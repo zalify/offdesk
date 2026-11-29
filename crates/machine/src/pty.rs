@@ -728,7 +728,30 @@ impl PtyManager {
         self.list_terminal_ids().contains(&terminal).then_some(terminal)
     }
 
+    pub fn update_terminal_size(&self, id: &str, cols: u16, rows: u16) {
+        if let Some(session) = self.sessions.lock().unwrap().get_mut(id) {
+            session.cols = cols;
+            session.rows = rows;
+        }
+    }
+
     pub fn list_terminals(&self) -> Vec<SessionInfo> {
+        #[cfg(unix)]
+        if use_native_pty_backend() {
+            let live_sizes: HashMap<String, (u16, u16)> = crate::pty_daemon::list_sessions()
+                .into_iter()
+                .filter(|s| s.cols > 0 && s.rows > 0)
+                .map(|s| (s.id, (s.cols, s.rows)))
+                .collect();
+            let mut sessions = self.sessions.lock().unwrap();
+            for session in sessions.values_mut() {
+                if let Some(&(cols, rows)) = live_sizes.get(&session.id) {
+                    session.cols = cols;
+                    session.rows = rows;
+                }
+            }
+            return sessions.values().cloned().collect();
+        }
         self.sessions.lock().unwrap().values().cloned().collect()
     }
 

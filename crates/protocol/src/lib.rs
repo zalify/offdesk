@@ -707,6 +707,10 @@ pub const AGENT_TRANSCRIPT_CAPABILITY: &str = "agent-transcript-v1";
 /// starts an agent that continues one (`AgentStart::resume`).
 pub const LOCAL_SESSIONS_CAPABILITY: &str = "local-sessions-v1";
 
+/// A node that reports live PTY dimensions (not stale startup dimensions) in
+/// `MachineToHub::ExistingTerminals` on reconnect.
+pub const LIVE_TERMINAL_SIZES_CAPABILITY: &str = "live-terminal-sizes-v1";
+
 /// One of the person's own recent agent sessions on a machine, from the agent's session
 /// files, that no Offdesk terminal runs: started in their own terminal, or ended.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]

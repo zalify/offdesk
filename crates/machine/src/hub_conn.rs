@@ -191,6 +191,7 @@ impl HubConnection {
                 offdesk_protocol::AGENT_START_DIRS_CAPABILITY.to_string(),
                 offdesk_protocol::AGENT_TRANSCRIPT_CAPABILITY.to_string(),
                 offdesk_protocol::LOCAL_SESSIONS_CAPABILITY.to_string(),
+                offdesk_protocol::LIVE_TERMINAL_SIZES_CAPABILITY.to_string(),
             ],
             version: Some(env!("CARGO_PKG_VERSION").to_string()),
         };
@@ -1196,17 +1197,22 @@ async fn handle_hub_message(
             // opens, so it is ordered before anything this client does once
             // it is attached — a controller's fit resize that followed it
             // would otherwise be overwritten by a stale report.
-            if let Some((actual_cols, actual_rows)) = tmux_window_size(&scanner_terminal_id) {
-                let _ = send_tx
-                    .send(OutboundHubMessage::Json(MachineToHub::TerminalResized {
-                        terminal_id: scanner_terminal_id.clone(),
-                        cols: actual_cols,
-                        rows: actual_rows,
-                    }))
-                    .await;
-            }
+            let (open_cols, open_rows) =
+                if let Some((actual_cols, actual_rows)) = tmux_window_size(&scanner_terminal_id) {
+                    pty.update_terminal_size(&scanner_terminal_id, actual_cols, actual_rows);
+                    let _ = send_tx
+                        .send(OutboundHubMessage::Json(MachineToHub::TerminalResized {
+                            terminal_id: scanner_terminal_id.clone(),
+                            cols: actual_cols,
+                            rows: actual_rows,
+                        }))
+                        .await;
+                    (actual_cols, actual_rows)
+                } else {
+                    (cols, rows)
+                };
             let mut events_rx = attach_mgr
-                .open(attach_id.clone(), terminal_id, cols, rows)
+                .open(attach_id.clone(), terminal_id, open_cols, open_rows)
                 .await;
             let send_tx = send_tx.clone();
             let title_pty = pty.clone();
@@ -1346,6 +1352,7 @@ async fn handle_hub_message(
                 // records the request draws every other client a window
                 // it does not have, and fills the difference with dots.
                 let (cols, rows) = tmux_window_size(&session_id).unwrap_or((cols, rows));
+                pty.update_terminal_size(&session_id, cols, rows);
                 let _ = send_tx
                     .send(OutboundHubMessage::Json(MachineToHub::TerminalResized {
                         terminal_id: session_id,
