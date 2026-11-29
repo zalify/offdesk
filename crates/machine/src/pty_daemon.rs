@@ -1160,14 +1160,12 @@ mod unix_impl {
                     );
                 }
 
-                // Resize if requested dimensions differ from current session size.
-                if cols > 0
-                    && rows > 0
-                    && (session.cols.load(Ordering::Relaxed) != cols
-                        || session.rows.load(Ordering::Relaxed) != rows)
-                {
-                    let _ = session.resize(cols, rows);
-                }
+                // Never resize the PTY on attach: just like `tmux` with
+                // `window-size manual`, the PTY keeps whatever size the last
+                // controller explicitly set via CMD_RESIZE / DaemonRequest::Resize.
+                // Resizing here would let a reconnecting viewer or stale Hub
+                // record silently desynchronize the PTY from the attached clients.
+                let _ = (cols, rows);
 
                 if write_json_frame(&mut stream, &DaemonResponse::Attached).is_err() {
                     if let Ok(mut subs) = session.subscribers.lock() {
@@ -1802,10 +1800,10 @@ mod unix_impl {
             let stream = NativeAttachStream::connect_at(&sock, "s-rsz", 120, 40).unwrap();
             let (mut reader, mut writer) = stream.split();
 
-            // Verify PTY size updated to 120x40.
+            // Attaching must preserve the existing PTY size (80x24), never silently resize it.
             writer.send_input(b"stty size\n").unwrap();
-            let screen = wait_for_screen_contains(&sock, "s-rsz", "40 120");
-            assert!(screen.contains("40 120"));
+            let screen = wait_for_screen_contains(&sock, "s-rsz", "24 80");
+            assert!(screen.contains("24 80"));
 
             // Dynamic resize to 100x30.
             writer.send_resize(100, 30).unwrap();

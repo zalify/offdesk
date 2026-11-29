@@ -3124,6 +3124,10 @@ impl MachineManager {
                 let mut machines = self.machines.lock().await;
                 if let Some(conn) = machines.get_mut(machine_id) {
                     let target_user_id = conn.user_id.clone();
+                    let reports_live_sizes = conn
+                        .capabilities
+                        .iter()
+                        .any(|c| c == offdesk_protocol::LIVE_TERMINAL_SIZES_CAPABILITY);
 
                     // 1. Terminals reported by machine
                     for mut terminal in terminals {
@@ -3136,6 +3140,16 @@ impl MachineManager {
                             terminal.title_source = persisted_terminal.title_source;
                             terminal.opened_by = persisted_terminal.opened_by.clone();
                             terminal.custom_title = persisted_terminal.custom_title.clone();
+                            // Older nodes report stale startup dimensions on reconnect
+                            // instead of live PTY sizes; keep the hub's last known size
+                            // so subsequent OpenAttach calls don't poison pty-daemon.
+                            if !reports_live_sizes
+                                && persisted_terminal.cols > 0
+                                && persisted_terminal.rows > 0
+                            {
+                                terminal.cols = persisted_terminal.cols;
+                                terminal.rows = persisted_terminal.rows;
+                            }
                         } else if let Ok(db_conn) = self.db.get() {
                             // Not in the in-memory stash (e.g. hub restarted
                             // or the row was marked destroyed): adopt the
@@ -8067,5 +8081,96 @@ mod tests {
         let info = manager.agent_browser_info("machine-a", "b1").await.unwrap();
         assert_eq!(info.controller, AgentBrowserController::Human);
         assert_eq!(info.controller_device_id.as_deref(), Some("dev-b"));
+    }
+
+    #[tokio::test]
+    async fn existing_terminals_preserves_live_size_for_legacy_nodes_on_reconnect() {
+        let manager = MachineManager::new(test_db());
+
+        // Legacy node (without LIVE_TERMINAL_SIZES_CAPABILITY) registers and reports 219x61.
+        let legacy = machine("machine-legacy");
+        let (conn_id_1, _rx1) = manager
+            .register_machine_with_capabilities(
+                legacy.clone(),
+                Some("user-a".to_string()),
+                Vec::new(),
+            )
+            .await;
+        let mut t = terminal("machine-legacy", "term-1");
+        t.cols = 219;
+        t.rows = 61;
+        manager
+            .handle_machine_message(
+                "machine-legacy",
+                MachineToHub::ExistingTerminals {
+                    terminals: vec![t.clone()],
+                },
+            )
+            .await;
+
+        // Terminal gets resized to 67x39 during the session.
+        manager
+            .handle_machine_message(
+                "machine-legacy",
+                MachineToHub::TerminalResized {
+                    terminal_id: "term-1".to_string(),
+                    cols: 67,
+                    rows: 39,
+                },
+            )
+            .await;
+        assert_eq!(
+            manager.terminal_dimensions("machine-legacy", "term-1").await,
+            Some((67, 39))
+        );
+
+        // Node disconnects and reconnects, reporting stale 219x61.
+        manager.unregister_machine("machine-legacy", &conn_id_1).await;
+        let (conn_id_2, _rx2) = manager
+            .register_machine_with_capabilities(
+                legacy,
+                Some("user-a".to_string()),
+                Vec::new(),
+            )
+            .await;
+        manager
+            .handle_machine_message(
+                "machine-legacy",
+                MachineToHub::ExistingTerminals {
+                    terminals: vec![t.clone()],
+                },
+            )
+            .await;
+        assert_eq!(
+            manager.terminal_dimensions("machine-legacy", "term-1").await,
+            Some((67, 39)),
+            "legacy node reconnect must not overwrite hub live dimensions with stale startup size"
+        );
+
+        // Modern node (with LIVE_TERMINAL_SIZES_CAPABILITY) is authoritative on reconnect.
+        let modern = machine("machine-legacy");
+        manager.unregister_machine("machine-legacy", &conn_id_2).await;
+        let (_conn_id_3, _rx3) = manager
+            .register_machine_with_capabilities(
+                modern,
+                Some("user-a".to_string()),
+                vec![offdesk_protocol::LIVE_TERMINAL_SIZES_CAPABILITY.to_string()],
+            )
+            .await;
+        let mut t_live = t;
+        t_live.cols = 137;
+        t_live.rows = 39;
+        manager
+            .handle_machine_message(
+                "machine-legacy",
+                MachineToHub::ExistingTerminals {
+                    terminals: vec![t_live],
+                },
+            )
+            .await;
+        assert_eq!(
+            manager.terminal_dimensions("machine-legacy", "term-1").await,
+            Some((137, 39))
+        );
     }
 }
