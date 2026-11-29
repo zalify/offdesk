@@ -90,21 +90,67 @@ export interface DraftInfo {
   inline_tags?: string[];
 }
 
-export const listDrafts = (options?: {
+export interface DraftStatsDaily {
+  date: string;
+  count: number;
+}
+
+export interface DraftStats {
+  total: number;
+  active: number;
+  archived: number;
+  pinned: number;
+  untagged: number;
+  tag_count: number;
+  active_days: number;
+  daily: DraftStatsDaily[];
+}
+
+export interface ListDraftsOptions {
   project?: string;
   spaceId?: string | null;
+  includeUnscoped?: boolean;
   includeArchived?: boolean;
-}) => {
+  archived?: "active" | "archived" | "all";
+  q?: string;
+  tag?: string | string[];
+  untagged?: boolean;
+  pinned?: boolean;
+  since?: number;
+  until?: number;
+  sort?: "updated" | "created";
+  limit?: number;
+  offset?: number;
+}
+
+export const listDrafts = (options?: ListDraftsOptions) => {
   const qs = new URLSearchParams();
   if (options?.project) qs.set("project", options.project);
   if (options?.spaceId) qs.set("space_id", options.spaceId);
-  if (options?.includeArchived) qs.set("include_archived", "true");
+  if (options?.includeUnscoped) qs.set("include_unscoped", "true");
+  if (options?.archived) {
+    qs.set("archived", options.archived);
+  } else if (options?.includeArchived) {
+    qs.set("include_archived", "true");
+  }
+  if (options?.q) qs.set("q", options.q);
+  if (options?.tag) {
+    const tagVal = Array.isArray(options.tag) ? options.tag.join(",") : options.tag;
+    if (tagVal) qs.set("tag", tagVal);
+  }
+  if (options?.untagged !== undefined) qs.set("untagged", String(options.untagged));
+  if (options?.pinned !== undefined) qs.set("pinned", String(options.pinned));
+  if (options?.since !== undefined) qs.set("since", String(options.since));
+  if (options?.until !== undefined) qs.set("until", String(options.until));
+  if (options?.sort) qs.set("sort", options.sort);
+  if (options?.limit !== undefined) qs.set("limit", String(options.limit));
+  if (options?.offset !== undefined) qs.set("offset", String(options.offset));
   const suffix = qs.toString() ? `?${qs.toString()}` : "";
   return request<DraftInfo[]>("GET", `/api/drafts${suffix}`);
 };
 
 export const upsertDraft = (payload: {
-  title: string;
+  title?: string;
   content: string;
   project_group?: string;
   source_terminal_id?: string | null;
@@ -112,7 +158,11 @@ export const upsertDraft = (payload: {
   pinned?: boolean;
   force_new?: boolean;
   tags?: string[];
-}) => request<DraftInfo>("POST", "/api/drafts", payload);
+}) =>
+  request<DraftInfo>("POST", "/api/drafts", {
+    ...payload,
+    title: payload.title ?? "",
+  });
 
 export const updateDraft = (
   draftId: string,
@@ -127,6 +177,39 @@ export const updateDraft = (
     tags?: string[];
   },
 ) => request<DraftInfo>("PATCH", `/api/drafts/${encodeURIComponent(draftId)}`, patch);
+
+export const appendDraft = (
+  draftId: string,
+  payload: {
+    content: string;
+    separator?: string;
+  },
+) =>
+  request<DraftInfo>(
+    "POST",
+    `/api/drafts/${encodeURIComponent(draftId)}/append`,
+    payload,
+  );
+
+export async function getDraftStats(options?: {
+  days?: number;
+  spaceId?: string | null;
+  includeUnscoped?: boolean;
+  project?: string;
+}): Promise<DraftStats | null> {
+  const qs = new URLSearchParams();
+  if (options?.days !== undefined) qs.set("days", String(options.days));
+  if (options?.spaceId) qs.set("space_id", options.spaceId);
+  if (options?.includeUnscoped) qs.set("include_unscoped", "true");
+  if (options?.project) qs.set("project", options.project);
+  const suffix = qs.toString() ? `?${qs.toString()}` : "";
+  try {
+    return await request<DraftStats>("GET", `/api/drafts/stats${suffix}`);
+  } catch (err) {
+    if (err instanceof ApiError && err.status === 404) return null;
+    throw err;
+  }
+}
 
 export const deleteDraft = (draftId: string) =>
   request<void>("DELETE", `/api/drafts/${encodeURIComponent(draftId)}`);

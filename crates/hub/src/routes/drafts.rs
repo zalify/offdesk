@@ -2,14 +2,16 @@ use axum::{
     extract::{Path, Query, State},
     http::StatusCode,
     response::Json,
-    routing::get,
+    routing::{get, post},
     Router,
 };
 use serde::Deserialize;
 
 use crate::auth::AuthUser;
 use crate::db;
-use crate::db::drafts::{DraftPatch, DraftRow};
+use crate::db::drafts::{
+    ArchivedFilter, DraftListFilter, DraftPatch, DraftRow, DraftSort, DraftStats, DraftWriteError,
+};
 use crate::AppState;
 
 fn deserialize_double_option<'de, T, D>(deserializer: D) -> Result<Option<Option<T>>, D::Error>
@@ -20,17 +22,40 @@ where
     Deserialize::deserialize(deserializer).map(Some)
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Default)]
 struct ListDraftsQuery {
     project: Option<String>,
     space_id: Option<String>,
     #[serde(default)]
-    include_archived: bool,
+    include_unscoped: Option<bool>,
+    #[serde(default)]
+    include_archived: Option<bool>,
+    archived: Option<String>,
+    q: Option<String>,
+    tag: Option<String>,
+    untagged: Option<bool>,
+    pinned: Option<bool>,
+    since: Option<i64>,
+    until: Option<i64>,
+    sort: Option<String>,
+    limit: Option<usize>,
+    offset: Option<usize>,
+}
+
+#[derive(Deserialize, Default)]
+struct DraftStatsQuery {
+    days: Option<i64>,
+    space_id: Option<String>,
+    #[serde(default)]
+    include_unscoped: Option<bool>,
+    project: Option<String>,
 }
 
 #[derive(Deserialize)]
 struct UpsertDraftRequest {
+    #[serde(default)]
     title: String,
+    #[serde(default)]
     content: String,
     #[serde(default)]
     project_group: Option<String>,
@@ -59,6 +84,13 @@ struct UpdateDraftRequest {
     space_id: Option<Option<String>>,
 }
 
+#[derive(Deserialize)]
+struct AppendDraftRequest {
+    content: String,
+    #[serde(default)]
+    separator: Option<String>,
+}
+
 type ApiErr = (StatusCode, Json<serde_json::Value>);
 
 fn db_err(e: impl std::fmt::Display) -> ApiErr {
@@ -68,15 +100,51 @@ fn db_err(e: impl std::fmt::Display) -> ApiErr {
     )
 }
 
+fn bad_req(msg: impl Into<String>) -> ApiErr {
+    (
+        StatusCode::BAD_REQUEST,
+        Json(serde_json::json!({"error": msg.into()})),
+    )
+}
+
 fn parse_tags(tags: Option<&[String]>) -> Result<Option<Vec<String>>, ApiErr> {
     tags.map(db::draft_tags::normalize_tags)
         .transpose()
-        .map_err(|msg| {
-            (
-                StatusCode::BAD_REQUEST,
-                Json(serde_json::json!({"error": msg})),
-            )
-        })
+        .map_err(bad_req)
+}
+
+fn parse_archived_filter(
+    archived: Option<&str>,
+    include_archived: Option<bool>,
+) -> Result<ArchivedFilter, ApiErr> {
+    if let Some(raw) = archived.map(str::trim).filter(|s| !s.is_empty()) {
+        return match raw.to_ascii_lowercase().as_str() {
+            "active" => Ok(ArchivedFilter::Active),
+            "archived" => Ok(ArchivedFilter::Archived),
+            "all" => Ok(ArchivedFilter::All),
+            other => Err(bad_req(format!(
+                "invalid archived filter '{other}' (expected active, archived, or all)"
+            ))),
+        };
+    }
+    Ok(if include_archived.unwrap_or(false) {
+        ArchivedFilter::All
+    } else {
+        ArchivedFilter::Active
+    })
+}
+
+fn parse_sort(sort: Option<&str>) -> Result<DraftSort, ApiErr> {
+    let Some(raw) = sort.map(str::trim).filter(|s| !s.is_empty()) else {
+        return Ok(DraftSort::Updated);
+    };
+    match raw.to_ascii_lowercase().as_str() {
+        "updated" | "updated_at" => Ok(DraftSort::Updated),
+        "created" | "created_at" => Ok(DraftSort::Created),
+        other => Err(bad_req(format!(
+            "invalid sort '{other}' (expected updated or created)"
+        ))),
+    }
 }
 
 async fn list_drafts(
@@ -84,16 +152,60 @@ async fn list_drafts(
     auth_user: AuthUser,
     Query(query): Query<ListDraftsQuery>,
 ) -> Result<Json<Vec<DraftRow>>, ApiErr> {
+    let archived = parse_archived_filter(query.archived.as_deref(), query.include_archived)?;
+    let sort = parse_sort(query.sort.as_deref())?;
+    let tags: Vec<String> = query
+        .tag
+        .as_deref()
+        .map(|raw| {
+            raw.split(',')
+                .map(|s| s.trim().trim_start_matches('#').trim().to_string())
+                .filter(|s| !s.is_empty())
+                .collect()
+        })
+        .unwrap_or_default();
+
     let conn = state.db.get().map_err(db_err)?;
-    let rows = db::drafts::list_drafts_in_space(
+    let rows = db::drafts::list_drafts_filtered(
+        &conn,
+        &auth_user.user_id,
+        &DraftListFilter {
+            project_group: query.project.as_deref(),
+            space_id: query.space_id.as_deref(),
+            include_unscoped: query.include_unscoped.unwrap_or(false),
+            archived: Some(archived),
+            q: query.q.as_deref(),
+            tags,
+            untagged: query.untagged.unwrap_or(false),
+            pinned: query.pinned,
+            since: query.since,
+            until: query.until,
+            sort: Some(sort),
+            limit: query.limit,
+            offset: query.offset,
+        },
+    )
+    .map_err(db_err)?;
+    Ok(Json(rows))
+}
+
+async fn draft_stats(
+    State(state): State<AppState>,
+    auth_user: AuthUser,
+    Query(query): Query<DraftStatsQuery>,
+) -> Result<Json<DraftStats>, ApiErr> {
+    let days = query.days.unwrap_or(90).clamp(1, 365);
+    let conn = state.db.get().map_err(db_err)?;
+    let stats = db::drafts::draft_stats(
         &conn,
         &auth_user.user_id,
         query.project.as_deref(),
         query.space_id.as_deref(),
-        query.include_archived,
+        query.include_unscoped.unwrap_or(false),
+        days,
     )
     .map_err(db_err)?;
-    Ok(Json(rows))
+    Ok(Json(stats))
 }
 
 async fn create_or_upsert_draft(
@@ -101,15 +213,12 @@ async fn create_or_upsert_draft(
     auth_user: AuthUser,
     Json(req): Json<UpsertDraftRequest>,
 ) -> Result<Json<DraftRow>, ApiErr> {
-    if req.title.trim().is_empty() {
-        return Err((
-            StatusCode::BAD_REQUEST,
-            Json(serde_json::json!({"error": "title must not be empty"})),
-        ));
+    if req.title.trim().is_empty() && req.content.trim().is_empty() {
+        return Err(bad_req("title and content must not both be empty"));
     }
     let tags = parse_tags(req.tags.as_deref())?;
     let conn = state.db.get().map_err(db_err)?;
-    let row = db::drafts::upsert_draft_with_tags_and_space(
+    let (row, created) = db::drafts::upsert_draft_with_tags_and_space_ex(
         &conn,
         &auth_user.user_id,
         &req.title,
@@ -122,6 +231,15 @@ async fn create_or_upsert_draft(
         req.space_id.as_deref(),
     )
     .map_err(db_err)?;
+    if created {
+        state
+            .manager
+            .publish_draft_created(&auth_user.user_id, row.to_info());
+    } else {
+        state
+            .manager
+            .publish_draft_updated(&auth_user.user_id, row.to_info());
+    }
     Ok(Json(row))
 }
 
@@ -150,7 +268,7 @@ async fn update_draft(
 ) -> Result<Json<DraftRow>, ApiErr> {
     let tags = parse_tags(req.tags.as_deref())?;
     let conn = state.db.get().map_err(db_err)?;
-    let row = db::drafts::update_draft(
+    let updated = db::drafts::update_draft_checked(
         &conn,
         &auth_user.user_id,
         &draft_id,
@@ -164,13 +282,54 @@ async fn update_draft(
             space_id: req.space_id.as_ref().map(|v| v.as_deref()),
         },
     )
-    .map_err(db_err)?
-    .ok_or_else(|| {
-        (
+    .map_err(|e| match e {
+        DraftWriteError::EmptyDraft => bad_req("title and content must not both be empty"),
+        DraftWriteError::Db(err) => db_err(err),
+    })?;
+    let Some((row, is_db_row)) = updated else {
+        return Err((
             StatusCode::NOT_FOUND,
             Json(serde_json::json!({"error": "draft not found"})),
-        )
-    })?;
+        ));
+    };
+    if !is_db_row {
+        state
+            .manager
+            .publish_draft_updated(&auth_user.user_id, row.to_info());
+    }
+    Ok(Json(row))
+}
+
+async fn append_draft(
+    State(state): State<AppState>,
+    auth_user: AuthUser,
+    Path(draft_id): Path<String>,
+    Json(req): Json<AppendDraftRequest>,
+) -> Result<Json<DraftRow>, ApiErr> {
+    if req.content.trim().is_empty() {
+        return Err(bad_req("content must not be empty"));
+    }
+    let separator = req.separator.as_deref().unwrap_or("\n\n");
+    let conn = state.db.get().map_err(db_err)?;
+    let updated = db::drafts::append_draft(
+        &conn,
+        &auth_user.user_id,
+        &draft_id,
+        &req.content,
+        separator,
+    )
+    .map_err(db_err)?;
+    let Some((row, is_db_row)) = updated else {
+        return Err((
+            StatusCode::NOT_FOUND,
+            Json(serde_json::json!({"error": "draft not found"})),
+        ));
+    };
+    if !is_db_row {
+        state
+            .manager
+            .publish_draft_updated(&auth_user.user_id, row.to_info());
+    }
     Ok(Json(row))
 }
 
@@ -180,12 +339,18 @@ async fn delete_draft(
     Path(draft_id): Path<String>,
 ) -> Result<StatusCode, ApiErr> {
     let conn = state.db.get().map_err(db_err)?;
-    let deleted = db::drafts::delete_draft(&conn, &auth_user.user_id, &draft_id).map_err(db_err)?;
-    if !deleted {
+    let deleted =
+        db::drafts::delete_draft_ex(&conn, &auth_user.user_id, &draft_id).map_err(db_err)?;
+    let Some(is_db_row) = deleted else {
         return Err((
             StatusCode::NOT_FOUND,
             Json(serde_json::json!({"error": "draft not found"})),
         ));
+    };
+    if !is_db_row {
+        state
+            .manager
+            .publish_draft_deleted(&auth_user.user_id, &draft_id);
     }
     Ok(StatusCode::NO_CONTENT)
 }
@@ -193,8 +358,237 @@ async fn delete_draft(
 pub fn router() -> Router<AppState> {
     Router::new()
         .route("/api/drafts", get(list_drafts).post(create_or_upsert_draft))
+        .route("/api/drafts/stats", get(draft_stats))
         .route(
             "/api/drafts/{draft_id}",
             get(get_draft).patch(update_draft).delete(delete_draft),
         )
+        .route("/api/drafts/{draft_id}/append", post(append_draft))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use axum::body::{to_bytes, Body};
+    use axum::http::{header, Request, StatusCode};
+    use offdesk_protocol::BrowserEvent;
+    use r2d2::Pool;
+    use r2d2_sqlite::SqliteConnectionManager;
+    use serde_json::{json, Value};
+    use tower::ServiceExt;
+
+    use crate::attach_router::HubRouter;
+    use crate::auth::sign_jwt;
+    use crate::machine_manager::MachineManager;
+    use crate::AppState;
+
+    fn test_state() -> AppState {
+        let pool = Pool::builder()
+            .max_size(1)
+            .build(SqliteConnectionManager::memory())
+            .unwrap();
+        let conn = pool.get().unwrap();
+        crate::db::init_db(&conn).unwrap();
+        for u in ["u1", "u2"] {
+            crate::db::users::create_user(&conn, u, "test", u, u, None, "admin").unwrap();
+        }
+        drop(conn);
+        AppState {
+            manager: Arc::new(MachineManager::new(pool.clone())),
+            router: Arc::new(HubRouter::new()),
+            db: pool,
+            jwt_secret: "test-secret".to_string(),
+            base_url: "https://hub.example.com".to_string(),
+            dev_mode: false,
+            github_client_id: None,
+            github_client_secret: None,
+            google_client_id: None,
+            google_client_secret: None,
+        }
+    }
+
+    async fn call(
+        state: &AppState,
+        user: &str,
+        method: &str,
+        uri: &str,
+        body: Option<Value>,
+    ) -> (StatusCode, Value) {
+        let token = sign_jwt(user, &state.jwt_secret);
+        let mut req = Request::builder()
+            .method(method)
+            .uri(uri)
+            .header(header::AUTHORIZATION, format!("Bearer {token}"));
+        let body = match body {
+            Some(v) => {
+                req = req.header(header::CONTENT_TYPE, "application/json");
+                Body::from(v.to_string())
+            }
+            None => Body::empty(),
+        };
+        let res = crate::routes::router()
+            .with_state(state.clone())
+            .oneshot(req.body(body).unwrap())
+            .await
+            .unwrap();
+        let status = res.status();
+        let bytes = to_bytes(res.into_body(), usize::MAX).await.unwrap();
+        (status, serde_json::from_slice(&bytes).unwrap_or(Value::Null))
+    }
+
+    #[tokio::test]
+    async fn titleless_memo_append_patch_validation_and_ws_events() {
+        let state = test_state();
+        let mut events = state.manager.subscribe_events();
+
+        // Both title and content empty -> 400.
+        let (st, _) = call(&state, "u1", "POST", "/api/drafts", Some(json!({"title": "  ", "content": " "}))).await;
+        assert_eq!(st, StatusCode::BAD_REQUEST);
+
+        // Empty title with non-empty content -> 200, never upserts previous empty-title memo.
+        let (st, m1) = call(&state, "u1", "POST", "/api/drafts", Some(json!({"content": "first #cafe"}))).await;
+        assert_eq!(st, StatusCode::OK);
+        assert_eq!(m1["title"], "");
+        assert_eq!(m1["tags"], json!(["cafe"]));
+        let ev1 = events.recv().await.unwrap();
+        assert_eq!(ev1.target_user_id.as_deref(), Some("u1"));
+        assert!(matches!(ev1.event, BrowserEvent::DraftCreated { ref draft } if draft.id == m1["id"].as_str().unwrap()));
+
+        let (st, m2) = call(&state, "u1", "POST", "/api/drafts", Some(json!({"title": "", "content": "second #work/api"}))).await;
+        assert_eq!(st, StatusCode::OK);
+        assert_ne!(m1["id"], m2["id"]);
+        let ev2 = events.recv().await.unwrap();
+        assert!(matches!(ev2.event, BrowserEvent::DraftCreated { ref draft } if draft.id == m2["id"].as_str().unwrap()));
+
+        // Append rejects whitespace-only content with 400.
+        let id1 = m1["id"].as_str().unwrap();
+        let (st, _) = call(&state, "u1", "POST", &format!("/api/drafts/{id1}/append"), Some(json!({"content": "   "}))).await;
+        assert_eq!(st, StatusCode::BAD_REQUEST);
+
+        // Append succeeds, records version, uses default separator "\n\n", broadcasts draft_updated.
+        let (st, appended) = call(&state, "u1", "POST", &format!("/api/drafts/{id1}/append"), Some(json!({"content": "addendum #more"}))).await;
+        assert_eq!(st, StatusCode::OK);
+        assert_eq!(appended["content"], "first #cafe\n\naddendum #more");
+        assert_eq!(appended["tags"], json!(["cafe", "more"]));
+        let ev3 = events.recv().await.unwrap();
+        assert!(matches!(ev3.event, BrowserEvent::DraftUpdated { ref draft } if draft.id == id1 && draft.content == "first #cafe\n\naddendum #more"));
+
+        // Custom separator works and version was saved.
+        let (st, appended2) = call(&state, "u1", "POST", &format!("/api/drafts/{id1}/append"), Some(json!({"content": "end", "separator": "\n---\n"}))).await;
+        assert_eq!(st, StatusCode::OK);
+        assert_eq!(appended2["content"], "first #cafe\n\naddendum #more\n---\nend");
+        let _ = events.recv().await.unwrap();
+        let (st, versions) = call(&state, "u1", "GET", &format!("/api/drafts/{id1}/versions"), None).await;
+        assert_eq!(st, StatusCode::OK);
+        assert_eq!(versions.as_array().unwrap().len(), 2);
+
+        // PATCH cannot make both title and content empty.
+        let (st, _) = call(&state, "u1", "PATCH", &format!("/api/drafts/{id1}"), Some(json!({"content": "  "}))).await;
+        assert_eq!(st, StatusCode::BAD_REQUEST);
+
+        // PATCH can clear title when content is non-empty.
+        let (st, titled) = call(&state, "u1", "POST", "/api/drafts", Some(json!({"title": "Doc", "content": "body"}))).await;
+        assert_eq!(st, StatusCode::OK);
+        let doc_id = titled["id"].as_str().unwrap();
+        let _ = events.recv().await.unwrap();
+        // Upserting same title emits DraftUpdated.
+        let (st, _) = call(&state, "u1", "POST", "/api/drafts", Some(json!({"title": "Doc", "content": "body2"}))).await;
+        assert_eq!(st, StatusCode::OK);
+        let ev_upsert = events.recv().await.unwrap();
+        assert!(matches!(ev_upsert.event, BrowserEvent::DraftUpdated { ref draft } if draft.id == doc_id));
+
+        let (st, cleared) = call(&state, "u1", "PATCH", &format!("/api/drafts/{doc_id}"), Some(json!({"title": ""}))).await;
+        assert_eq!(st, StatusCode::OK);
+        assert_eq!(cleared["title"], "");
+        let _ = events.recv().await.unwrap();
+
+        // DELETE broadcasts DraftDeleted.
+        let (st, _) = call(&state, "u1", "DELETE", &format!("/api/drafts/{doc_id}"), None).await;
+        assert_eq!(st, StatusCode::NO_CONTENT);
+        let ev_del = events.recv().await.unwrap();
+        assert!(matches!(ev_del.event, BrowserEvent::DraftDeleted { ref draft_id } if draft_id == doc_id));
+    }
+
+    #[tokio::test]
+    async fn server_side_query_filters_and_stats_endpoint() {
+        let state = test_state();
+        {
+            let conn = state.db.get().unwrap();
+            crate::db::spaces::create_space(&conn, "sp1", "u1", "Work", None, None, None, 0).unwrap();
+        }
+        let (_, d1) = call(&state, "u1", "POST", "/api/drafts", Some(json!({
+            "title": "API Plan", "content": "design #work/api #rust", "project_group": "webmux", "pinned": true, "space_id": "sp1"
+        }))).await;
+        let (_, d2) = call(&state, "u1", "POST", "/api/drafts", Some(json!({
+            "title": "", "content": "unscoped quick memo #work/ops", "project_group": "webmux"
+        }))).await;
+        let (_, d3) = call(&state, "u1", "POST", "/api/drafts", Some(json!({
+            "title": "", "content": "plain untagged thought", "project_group": "other"
+        }))).await;
+        let (_, d4) = call(&state, "u1", "POST", "/api/drafts", Some(json!({
+            "title": "Old", "content": "archived body #work", "project_group": "webmux"
+        }))).await;
+        call(&state, "u1", "PATCH", &format!("/api/drafts/{}", d4["id"].as_str().unwrap()), Some(json!({"archived": true}))).await;
+
+        // include_unscoped with space_id.
+        let (_, scoped_only) = call(&state, "u1", "GET", "/api/drafts?space_id=sp1", None).await;
+        assert_eq!(scoped_only.as_array().unwrap().len(), 1);
+        let (_, with_unscoped) = call(&state, "u1", "GET", "/api/drafts?space_id=sp1&include_unscoped=true", None).await;
+        assert_eq!(with_unscoped.as_array().unwrap().len(), 3);
+
+        // archived=archived / archived=all overrides include_archived.
+        let (_, only_arch) = call(&state, "u1", "GET", "/api/drafts?archived=archived", None).await;
+        assert_eq!(only_arch.as_array().unwrap().len(), 1);
+        assert_eq!(only_arch[0]["id"], d4["id"]);
+        let (_, all_drafts) = call(&state, "u1", "GET", "/api/drafts?archived=all", None).await;
+        assert_eq!(all_drafts.as_array().unwrap().len(), 4);
+
+        // tag filter: comma-separated AND + descendant match.
+        let (_, by_work) = call(&state, "u1", "GET", "/api/drafts?tag=work", None).await;
+        assert_eq!(by_work.as_array().unwrap().len(), 2);
+        let (_, by_work_rust) = call(&state, "u1", "GET", "/api/drafts?tag=work,rust", None).await;
+        assert_eq!(by_work_rust.as_array().unwrap().len(), 1);
+        assert_eq!(by_work_rust[0]["id"], d1["id"]);
+
+        // untagged & pinned filters.
+        let (_, untagged) = call(&state, "u1", "GET", "/api/drafts?untagged=true", None).await;
+        assert_eq!(untagged.as_array().unwrap().len(), 1);
+        assert_eq!(untagged[0]["id"], d3["id"]);
+        let (_, pinned_only) = call(&state, "u1", "GET", "/api/drafts?pinned=true", None).await;
+        assert_eq!(pinned_only.as_array().unwrap().len(), 1);
+        assert_eq!(pinned_only[0]["id"], d1["id"]);
+        let (_, unpinned_only) = call(&state, "u1", "GET", "/api/drafts?pinned=false", None).await;
+        assert_eq!(unpinned_only.as_array().unwrap().len(), 2);
+
+        // q multi-token AND + #tag descendant token.
+        let (_, q_res) = call(&state, "u1", "GET", "/api/drafts?q=webmux%20%23work", None).await;
+        assert_eq!(q_res.as_array().unwrap().len(), 2);
+        let (_, q_res2) = call(&state, "u1", "GET", "/api/drafts?q=quick%20%23work/ops", None).await;
+        assert_eq!(q_res2.as_array().unwrap().len(), 1);
+        assert_eq!(q_res2[0]["id"], d2["id"]);
+
+        // limit & offset.
+        let (_, page) = call(&state, "u1", "GET", "/api/drafts?limit=1&offset=1", None).await;
+        assert_eq!(page.as_array().unwrap().len(), 1);
+
+        // Invalid sort / archived -> 400.
+        let (st, _) = call(&state, "u1", "GET", "/api/drafts?sort=bogus", None).await;
+        assert_eq!(st, StatusCode::BAD_REQUEST);
+        let (st, _) = call(&state, "u1", "GET", "/api/drafts?archived=bogus", None).await;
+        assert_eq!(st, StatusCode::BAD_REQUEST);
+
+        // Stats endpoint.
+        let (st, stats) = call(&state, "u1", "GET", "/api/drafts/stats?days=30", None).await;
+        assert_eq!(st, StatusCode::OK);
+        assert_eq!(stats["total"], 4);
+        assert_eq!(stats["active"], 3);
+        assert_eq!(stats["archived"], 1);
+        assert_eq!(stats["pinned"], 1);
+        assert_eq!(stats["untagged"], 1);
+        assert_eq!(stats["tag_count"], 3); // work/api, rust, work/ops
+        assert_eq!(stats["active_days"], 1);
+        assert_eq!(stats["daily"].as_array().unwrap().len(), 1);
+        assert_eq!(stats["daily"][0]["count"], 4);
+    }
 }

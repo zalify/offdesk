@@ -108,6 +108,84 @@ export function ShareControl({
   );
 }
 
+/**
+ * Lightweight share trigger for cards in a list: fetches shares lazily only
+ * when opened, avoiding N+1 requests and test-id collisions with detail view.
+ */
+export function LazyShareButton({
+  targetId,
+  compact,
+  testId,
+  buttonStyle,
+  children,
+  onCreated,
+}: {
+  targetId: string;
+  compact: boolean;
+  testId?: string;
+  buttonStyle?: CSSProperties;
+  children: React.ReactNode;
+  onCreated?: () => void;
+}) {
+  const [open, setOpen] = useState(false);
+  const [shares, setShares] = useState<DraftShare[]>([]);
+  const [anchor, setAnchor] = useState<HTMLElement | null>(null);
+  const btnRef = useRef<HTMLButtonElement>(null);
+
+  const load = useCallback(async () => {
+    try {
+      const list = await listDraftShares(targetId);
+      setShares(list ?? []);
+    } catch {
+      // Keep previous list on transient failure.
+    }
+  }, [targetId]);
+
+  const handleToggle = () => {
+    const next = !open;
+    setAnchor(btnRef.current);
+    setOpen(next);
+    if (next) void load();
+  };
+
+  const panel = (
+    <SharePanel
+      kind="draft"
+      targetId={targetId}
+      compact={compact}
+      shares={shares}
+      reload={load}
+      onCreated={onCreated}
+    />
+  );
+
+  return (
+    <>
+      <button
+        ref={btnRef}
+        type="button"
+        data-testid={testId}
+        title="Share"
+        aria-label="Share"
+        onClick={handleToggle}
+        style={buttonStyle}
+      >
+        {children}
+      </button>
+      {open &&
+        (compact ? (
+          <Sheet title="Share" onClose={() => setOpen(false)} testId="draft-share-panel">
+            {panel}
+          </Sheet>
+        ) : (
+          <Popover anchor={anchor} onClose={() => setOpen(false)} width={380} testId="draft-share-panel">
+            {panel}
+          </Popover>
+        ))}
+    </>
+  );
+}
+
 function SharePanel({
   kind,
   targetId,

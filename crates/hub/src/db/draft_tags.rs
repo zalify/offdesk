@@ -78,6 +78,17 @@ pub fn to_stored(tags: &[String]) -> String {
     serde_json::to_string(tags).unwrap_or_else(|_| "[]".to_string())
 }
 
+/// True when `tag` equals `filter` or is a descendant of `filter` (case-insensitive).
+pub fn tag_matches(tag: &str, filter: &str) -> bool {
+    let filter = filter.trim().trim_start_matches('#').trim();
+    if filter.is_empty() {
+        return false;
+    }
+    let tag_lower = tag.to_lowercase();
+    let filter_lower = filter.to_lowercase();
+    tag_lower == filter_lower || tag_lower.starts_with(&format!("{filter_lower}/"))
+}
+
 /// Union of explicit tags (stored order) followed by inline tags not already
 /// present, plus the subset that exists only inline.
 pub fn merge(explicit: &[String], content: &str) -> (Vec<String>, Vec<String>) {
@@ -193,7 +204,13 @@ fn accept_candidate(raw: &str) -> Option<String> {
     if cand.chars().all(|c| c.is_ascii_digit()) {
         return None;
     }
-    if matches!(cand.chars().count(), 3 | 4 | 6 | 8) && cand.chars().all(|c| c.is_ascii_hexdigit()) {
+    // Require at least one ASCII digit so English words made of hex letters
+    // (e.g. #cafe, #feed, #dead, #face, #fade, #bad, #add, #bed, #ace) remain
+    // valid tags while hex colours like #1a2b3c, #000, #fff0 are still masked.
+    if matches!(cand.chars().count(), 3 | 4 | 6 | 8)
+        && cand.chars().all(|c| c.is_ascii_hexdigit())
+        && cand.chars().any(|c| c.is_ascii_digit())
+    {
         return None;
     }
     let segments: Vec<&str> = cand.split('/').collect();
@@ -306,12 +323,25 @@ mod tests {
     #[test]
     fn digits_and_hex_colours_are_discarded() {
         assert!(ex("see #123").is_empty());
-        assert!(ex("color #fff and #1a2b3c and #abcd and #11223344").is_empty());
-        assert!(ex("#abc").is_empty());
+        assert!(ex("color #000 and #fff0 and #1a2b3c and #11223344 and #f0a").is_empty());
+        assert_eq!(
+            ex("#cafe #feed #dead #face #fade #bad #add #bed #ace"),
+            v(&["cafe", "feed", "dead", "face", "fade", "bad", "add", "bed", "ace"])
+        );
         assert_eq!(ex("#abcx"), v(&["abcx"]));
-        // 5 hex letters is not a colour length.
-        assert_eq!(ex("#abcde"), v(&["abcde"]));
+        // 5 hex chars with digits is not a standard colour length.
+        assert_eq!(ex("#abc12"), v(&["abc12"]));
         assert_eq!(ex("#2024-01"), v(&["2024-01"]));
+    }
+
+    #[test]
+    fn tag_matches_exact_and_descendants_only() {
+        assert!(tag_matches("research", "research"));
+        assert!(tag_matches("Research/Competitors", "#research"));
+        assert!(tag_matches("a/b/c", "A/B"));
+        assert!(!tag_matches("researchers", "research"));
+        assert!(!tag_matches("research", "research/competitors"));
+        assert!(!tag_matches("a", ""));
     }
 
     #[test]

@@ -24,6 +24,7 @@ import type {
 } from "@offdesk/shared";
 import { AppTitleBar } from "./AppTitleBar.web";
 import { DraftsDrawer } from "./DraftsDrawer.web";
+import { emitDraftSyncEvent, isDraftSyncEvent } from "@/lib/draftEvents";
 import { BotChatWorkspace } from "./BotChatWorkspace.web";
 import { SpaceModal } from "./SpaceModal.web";
 import { TabBar } from "./TabBar.web";
@@ -784,6 +785,9 @@ function TerminalCanvasInner() {
           envelope.event.type === "machine_removed"
         ) {
           deleteLiveMachineStat(envelope.event.machine_id);
+        }
+        if (isDraftSyncEvent(envelope.event)) {
+          emitDraftSyncEvent(envelope.event);
         }
         setBrowserState((prev) =>
           applyBrowserEventEnvelope(prev, envelope, { skipGapCheck: true }),
@@ -1991,6 +1995,7 @@ function TerminalCanvasInner() {
   }, [prefixKey]);
   const [cheatSheetOpen, setCheatSheetOpen] = useState(false);
   const [draftsOpen, setDraftsOpen] = useState(false);
+  const [draftsFocusComposerNonce, setDraftsFocusComposerNonce] = useState(0);
   const [chatOpen, setChatOpen] = useState(false);
   const [draftsCount, setDraftsCount] = useState(0);
   const [shelvedIds, setShelvedIds] = useState<Set<string>>(() => {
@@ -2265,6 +2270,13 @@ function TerminalCanvasInner() {
         handleNextWaitingTerminal();
         return;
       }
+      if ((isCmdShift || isCtrlShift) && key === "d") {
+        event.preventDefault();
+        event.stopPropagation();
+        setDraftsOpen(true);
+        setDraftsFocusComposerNonce((n) => n + 1);
+        return;
+      }
       const insideTerminal =
         event.target instanceof Element &&
         Boolean(event.target.closest(".xterm"));
@@ -2473,6 +2485,25 @@ function TerminalCanvasInner() {
         }),
       ),
       {
+        id: "open-drafts",
+        section: "actions",
+        label: "open drafts",
+        keywords: "drafts memos notes flomo scratchpad",
+        meta: draftsCount > 0 ? `${draftsCount}` : undefined,
+        action: () => setDraftsOpen(true),
+      },
+      {
+        id: "quick-memo",
+        section: "actions",
+        label: "quick memo",
+        keywords: "draft memo note capture flomo write",
+        hint: "⌘⇧D / ⌃⇧D",
+        action: () => {
+          setDraftsOpen(true);
+          setDraftsFocusComposerNonce((n) => n + 1);
+        },
+      },
+      {
         id: "browse-files",
         section: "actions",
         label: "browse files",
@@ -2521,6 +2552,7 @@ function TerminalCanvasInner() {
     handleNextWaitingTerminal,
     handleSwitchToTerminal,
     workspaceTerminal?.id,
+    draftsCount,
     machineOnline,
     logout,
   ]);
@@ -3226,6 +3258,7 @@ function TerminalCanvasInner() {
         <DraftsDrawer
           open={draftsOpen}
           isCompact={isCompact}
+          focusComposerNonce={draftsFocusComposerNonce}
           defaultProjectGroup={
             workspaceTerminal?.cwd
               ?.replace(/\/+$/, "")

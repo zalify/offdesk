@@ -4,6 +4,7 @@ import { listMachines, readFile as apiReadFile } from "@/lib/api";
 import { colors, colorAlpha } from "@/lib/colors";
 import { rem } from "@/lib/rem";
 import { parseArtifactSegments } from "@/lib/artifactSegments";
+import { linkifyInlineTagsInHtml } from "@/lib/draftTags";
 import { useOpenDirectory } from "./OpenDirectoryContext";
 import { DatabaseEmbed } from "./draftdb/DatabaseEmbed.web";
 
@@ -127,14 +128,43 @@ const MARKDOWN_CSS = `
   padding: 4px 8px; border-radius: 6px; border: 1px dashed var(--odk-line);
 }
 .odk-md hr { border: none; border-top: 1px solid var(--odk-line); margin: 1em 0; }
+.odk-md .odk-inline-tag {
+  display: inline-block;
+  padding: 0 5px;
+  border-radius: 4px;
+  background: var(--odk-accent-soft);
+  color: var(--odk-accent);
+  font-family: var(--font-display);
+  font-size: 0.88em;
+  line-height: 1.45;
+  cursor: pointer;
+  transition: filter 100ms ease;
+}
+.odk-md .odk-inline-tag:hover { filter: brightness(1.15); }
+.odk-md--compact { font-size: 13px; line-height: 1.55; }
+.odk-md--compact p { margin: 0.28em 0; }
+.odk-md--compact p:first-child { margin-top: 0; }
+.odk-md--compact p:last-child { margin-bottom: 0; }
+.odk-md--compact ul, .odk-md--compact ol { margin: 0.25em 0; padding-left: 1.25em; }
+.odk-md--compact li { margin: 0.1em 0; }
+.odk-md--compact h1, .odk-md--compact h2, .odk-md--compact h3, .odk-md--compact h4 {
+  margin: 0.4em 0 0.2em; font-size: 1.05em; border-bottom: none; padding-bottom: 0;
+}
+.odk-md--compact pre { margin: 0.35em 0; padding: 6px 8px; }
+.odk-md--compact blockquote { margin: 0.35em 0; padding: 0.25em 0.65em; }
+.odk-md--compact img { max-height: 160px; margin: 4px 0; }
 `;
 
 const MarkdownSegmentView = memo(function MarkdownSegmentView({
   text,
+  compact = false,
   onZoomImage,
+  onSelectTag,
 }: {
   text: string;
+  compact?: boolean;
   onZoomImage?: (src: string, alt: string) => void;
+  onSelectTag?: (tag: string) => void;
 }) {
   const [html, setHtml] = useState<string>("");
   const containerRef = useRef<HTMLDivElement>(null);
@@ -154,7 +184,8 @@ const MarkdownSegmentView = memo(function MarkdownSegmentView({
       const wrapped = raw
         .replace(/<table/g, '<div class="odk-table-wrap"><table')
         .replace(/<\/table>/g, "</table></div>");
-      if (!cancelled) setHtml(wrapped);
+      const tagged = linkifyInlineTagsInHtml(wrapped);
+      if (!cancelled) setHtml(tagged);
     })();
     return () => {
       cancelled = true;
@@ -223,10 +254,20 @@ const MarkdownSegmentView = memo(function MarkdownSegmentView({
   return (
     <div
       ref={containerRef}
-      className="odk-md"
+      className={compact ? "odk-md odk-md--compact" : "odk-md"}
       onClick={(e) => {
         const target = e.target as HTMLElement | null;
         if (!target) return;
+        const inlineTag = target.closest(".odk-inline-tag") as HTMLElement | null;
+        if (inlineTag && onSelectTag) {
+          const tag = inlineTag.dataset.tag;
+          if (tag) {
+            e.preventDefault();
+            e.stopPropagation();
+            onSelectTag(tag);
+            return;
+          }
+        }
         const img = target.closest("img") as HTMLImageElement | null;
         if (img && img.src && onZoomImage) {
           e.preventDefault();
@@ -248,6 +289,16 @@ const MarkdownSegmentView = memo(function MarkdownSegmentView({
           }
         }
       }}
+      onKeyDown={(e) => {
+        if (e.key !== "Enter" && e.key !== " ") return;
+        const target = e.target as HTMLElement | null;
+        const inlineTag = target?.closest(".odk-inline-tag") as HTMLElement | null;
+        if (inlineTag && onSelectTag && inlineTag.dataset.tag) {
+          e.preventDefault();
+          e.stopPropagation();
+          onSelectTag(inlineTag.dataset.tag);
+        }
+      }}
       style={
         {
           "--odk-fg0": colors.fg0,
@@ -257,6 +308,7 @@ const MarkdownSegmentView = memo(function MarkdownSegmentView({
           "--odk-bg2": colors.bg2,
           "--odk-line": colors.lineSoft,
           "--odk-accent": colors.accent,
+          "--odk-accent-soft": colorAlpha.accentSoft,
         } as React.CSSProperties
       }
       dangerouslySetInnerHTML={htmlMarkup}
@@ -560,16 +612,35 @@ const SandboxedArtifactCard = memo(function SandboxedArtifactCard({
   );
 });
 
+/** Compact formatted markdown renderer for flomo short memo cards. */
+export const CompactMemoMarkdown = memo(function CompactMemoMarkdown({
+  content,
+  onSelectTag,
+}: {
+  content: string;
+  onSelectTag?: (tag: string) => void;
+}) {
+  return (
+    <div>
+      <style>{MARKDOWN_CSS}</style>
+      <MarkdownSegmentView text={content} compact onSelectTag={onSelectTag} />
+    </div>
+  );
+});
+
 export function DraftArtifactPreview({
   content,
   projectGroup,
   onOpenDatabase,
+  onSelectTag,
 }: {
   content: string;
   /** The draft's project group: database names resolve here first. */
   projectGroup?: string;
   /** Opens a database (and optionally a view) in the drafts drawer. */
   onOpenDatabase?: (databaseId: string, viewId?: string) => void;
+  /** Clicking an inline `#tag/subtag` pill in markdown filters the stream. */
+  onSelectTag?: (tag: string) => void;
 }) {
   const segments = useMemo(() => parseArtifactSegments(content), [content]);
   const [zoomed, setZoomed] = useState<{ src: string; alt: string } | null>(null);
@@ -605,6 +676,7 @@ export function DraftArtifactPreview({
                 key={idx}
                 text={seg.text}
                 onZoomImage={handleZoomImage}
+                onSelectTag={onSelectTag}
               />
             );
           case "mermaid":

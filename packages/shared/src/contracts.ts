@@ -73,6 +73,22 @@ export interface DraftInfo {
   space_id?: string | null
 }
 
+export interface DraftStatsDaily {
+  date: string
+  count: number
+}
+
+export interface DraftStats {
+  total: number
+  active: number
+  archived: number
+  pinned: number
+  untagged: number
+  tag_count: number
+  active_days: number
+  daily: DraftStatsDaily[]
+}
+
 export interface DraftDatabaseInfo {
   id: string
   name: string
@@ -586,6 +602,9 @@ export type BrowserEvent =
   | BrowserEvent.AgentBrowserUpdated
   | BrowserEvent.AgentBrowserDestroyed
   | BrowserEvent.AgentRunUpdated
+  | BrowserEvent.DraftCreated
+  | BrowserEvent.DraftUpdated
+  | BrowserEvent.DraftDeleted
 
 export namespace BrowserEvent {
   export interface MachineOnline {
@@ -727,6 +746,21 @@ export namespace BrowserEvent {
   export interface AgentRunUpdated {
     type: 'agent_run_updated'
     run: AgentRunInfo
+  }
+
+  export interface DraftCreated {
+    type: 'draft_created'
+    draft: DraftInfo
+  }
+
+  export interface DraftUpdated {
+    type: 'draft_updated'
+    draft: DraftInfo
+  }
+
+  export interface DraftDeleted {
+    type: 'draft_deleted'
+    draft_id: string
   }
 }
 

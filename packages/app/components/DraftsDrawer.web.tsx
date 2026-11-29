@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   Archive,
   Check,
@@ -23,9 +23,20 @@ import { ShareControl } from "./draftdb/ShareControl.web";
 import { HistoryButton, VersionBanner } from "./draftdb/VersionHistory.web";
 import { DraftsBrowser } from "./drafts/DraftsBrowser.web";
 import { TagEditor } from "./drafts/TagEditor.web";
-import { buildTagTree, flattenTagPaths } from "@/lib/draftTags";
+import {
+  buildTagTree,
+  draftDisplayTitle,
+  flattenTagPaths,
+  type DraftSmartView,
+} from "@/lib/draftTags";
+import {
+  applyDraftSyncEvent,
+  sortDraftsByDefault,
+  subscribeDraftSyncEvents,
+} from "@/lib/draftEvents";
 import { DEFAULT_SPACE_COLOR } from "@/lib/spaces";
 import {
+  appendDraft,
   deleteDraft,
   listDrafts,
   updateDraft,
@@ -43,6 +54,8 @@ interface DraftsDrawerProps {
   activeTerminalLabel?: string | null;
   spaces?: SpaceInfo[];
   activeSpaceId?: string | null;
+  /** Incrementing focuses the Quick Composer (e.g. from Cmd+Shift+D or Command Palette). */
+  focusComposerNonce?: number;
   onClose: () => void;
   onSendToTerminal?: (content: string) => void;
   onCountChange?: (activeCount: number) => void;
@@ -55,18 +68,22 @@ export function DraftsDrawer({
   activeTerminalLabel = null,
   spaces = [],
   activeSpaceId = null,
+  focusComposerNonce = 0,
   onClose,
   onSendToTerminal,
   onCountChange,
 }: DraftsDrawerProps) {
   const [drafts, setDrafts] = useState<DraftInfo[]>([]);
   const [loading, setLoading] = useState(false);
-  const [showArchived, setShowArchived] = useState(false);
+  const [smartView, setSmartView] = useState<DraftSmartView>("all");
   const [viewAllSpaces, setViewAllSpaces] = useState(false);
+  const [includeUnscoped, setIncludeUnscoped] = useState(true);
   const [projectFilter, setProjectFilter] = useState<string>("all");
   const [tagFilter, setTagFilter] = useState<string | null>(null);
+  const [selectedDate, setSelectedDate] = useState<string | null>(null);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [creating, setCreating] = useState(false);
+  const [createTags, setCreateTags] = useState<string[]>([]);
   const [mode, setMode] = useState<"preview" | "edit">("preview");
   const [wide, setWide] = useState(false);
   const [section, setSection] = useState<"drafts" | "databases">("drafts");
@@ -127,11 +144,13 @@ export function DraftsDrawer({
       // ignore
     }
   }, []);
+
   const [editTitle, setEditTitle] = useState("");
   const [editContent, setEditContent] = useState("");
   const [editProject, setEditProject] = useState(defaultProjectGroup);
   const [saving, setSaving] = useState(false);
   const [copiedId, setCopiedId] = useState<string | null>(null);
+  const [confirmDetailDelete, setConfirmDetailDelete] = useState(false);
   // An earlier version being viewed read-only in the preview.
   const [viewing, setViewing] = useState<DraftVersion | null>(null);
 
@@ -147,7 +166,18 @@ export function DraftsDrawer({
 
   useEffect(() => {
     setViewing(null);
+    setConfirmDetailDelete(false);
   }, [selectedId]);
+
+  // Focusing Quick Composer (e.g. Cmd+Shift+D) exits detail/databases view cleanly.
+  useEffect(() => {
+    if (focusComposerNonce > 0) {
+      setSection("drafts");
+      setCreating(false);
+      setSelectedId(null);
+      if (smartView === "archived") setSmartView("all");
+    }
+  }, [focusComposerNonce]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const refresh = useCallback(async () => {
     setLoading(true);
@@ -155,6 +185,7 @@ export function DraftsDrawer({
       const rows = await listDrafts({
         includeArchived: true,
         spaceId: effectiveSpaceId,
+        includeUnscoped: effectiveSpaceId ? includeUnscoped : undefined,
       });
       setDrafts(rows);
       onCountChange?.(rows.filter((d) => !d.archived).length);
@@ -163,14 +194,56 @@ export function DraftsDrawer({
     } finally {
       setLoading(false);
     }
-  }, [onCountChange, effectiveSpaceId]);
+  }, [onCountChange, effectiveSpaceId, includeUnscoped]);
 
   useEffect(() => {
     if (!open) return;
     void refresh();
   }, [open, refresh]);
 
-  // Background poll for badge count even when closed.
+  // Live WebSocket sync for draft_created / draft_updated / draft_deleted.
+  const scopeRef = useRef({ spaceId: effectiveSpaceId, includeUnscoped });
+  scopeRef.current = { spaceId: effectiveSpaceId, includeUnscoped };
+  const openRef = useRef(open);
+  openRef.current = open;
+  const selectedIdRef = useRef(selectedId);
+  selectedIdRef.current = selectedId;
+  const modeRef = useRef(mode);
+  modeRef.current = mode;
+
+  useEffect(() => {
+    return subscribeDraftSyncEvents((ev) => {
+      setDrafts((prev) => {
+        const next = applyDraftSyncEvent(prev, ev, scopeRef.current);
+        onCountChange?.(next.filter((d) => !d.archived).length);
+        return next;
+      });
+      if (ev.type === "draft_deleted" && selectedIdRef.current === ev.draft_id) {
+        setSelectedId(null);
+      }
+      if (
+        ev.type === "draft_updated" &&
+        selectedIdRef.current === ev.draft.id &&
+        modeRef.current === "preview"
+      ) {
+        setEditTitle(ev.draft.title);
+        setEditContent(ev.draft.content);
+        setEditProject(ev.draft.project_group);
+      }
+      // If closed and drafts haven't been hydrated yet, refresh count accurately.
+      if (!openRef.current) {
+        void listDrafts({
+          includeArchived: false,
+          spaceId: activeSpaceId ?? null,
+          includeUnscoped: activeSpaceId ? true : undefined,
+        })
+          .then((rows) => onCountChange?.(rows.length))
+          .catch(() => undefined);
+      }
+    });
+  }, [onCountChange, activeSpaceId]);
+
+  // Background poll for badge count (safety net if WS reconnects).
   useEffect(() => {
     let active = true;
     const poll = async () => {
@@ -178,6 +251,7 @@ export function DraftsDrawer({
         const rows = await listDrafts({
           includeArchived: false,
           spaceId: activeSpaceId ?? null,
+          includeUnscoped: activeSpaceId ? includeUnscoped : undefined,
         });
         if (active) onCountChange?.(rows.length);
       } catch {
@@ -190,7 +264,7 @@ export function DraftsDrawer({
       active = false;
       window.clearInterval(timer);
     };
-  }, [onCountChange, activeSpaceId]);
+  }, [onCountChange, activeSpaceId, includeUnscoped]);
 
   const dbs = useDraftDatabases(
     open,
@@ -218,8 +292,23 @@ export function DraftsDrawer({
 
   const allTagPaths = useMemo(() => flattenTagPaths(buildTagTree(drafts)), [drafts]);
 
+  const upsertLocalDraft = useCallback(
+    (saved: DraftInfo) => {
+      setDrafts((prev) => {
+        const exists = prev.some((r) => r.id === saved.id);
+        const next = sortDraftsByDefault(
+          exists ? prev.map((r) => (r.id === saved.id ? saved : r)) : [saved, ...prev],
+        );
+        onCountChange?.(next.filter((d) => !d.archived).length);
+        return next;
+      });
+    },
+    [onCountChange],
+  );
+
   const openEditorFor = (draft: DraftInfo) => {
     setCreating(false);
+    setCreateTags([]);
     setSelectedId(draft.id);
     setMode("preview");
     setEditTitle(draft.title);
@@ -230,38 +319,75 @@ export function DraftsDrawer({
   const startNewDraft = () => {
     setSelectedId(null);
     setCreating(true);
+    setCreateTags(tagFilter ? [tagFilter] : []);
     setMode("edit");
     setEditTitle("");
     setEditContent("");
     setEditProject(projectFilter !== "all" ? projectFilter : defaultProjectGroup || "~");
   };
 
+  const handleQuickCreate = async (payload: {
+    title: string;
+    content: string;
+    pinned: boolean;
+  }) => {
+    const created = await upsertDraft({
+      title: payload.title,
+      content: payload.content,
+      project_group: projectFilter !== "all" ? projectFilter : defaultProjectGroup || "~",
+      space_id: effectiveSpaceId,
+      pinned: payload.pinned,
+      force_new: true,
+    });
+    upsertLocalDraft(created);
+  };
+
+  const canSaveDetail = !saving && (editTitle.trim().length > 0 || editContent.trim().length > 0);
+
   const handleSave = async () => {
     const title = editTitle.trim();
-    if (!title) return;
+    const content = editContent;
+    if (!title && !content.trim()) return;
     setSaving(true);
     try {
       if (creating || !selected) {
         const created = await upsertDraft({
           title,
-          content: editContent,
+          content,
           project_group: editProject.trim() || "~",
           space_id: effectiveSpaceId,
           force_new: true,
+          tags: createTags.length > 0 ? createTags : undefined,
         });
+        upsertLocalDraft(created);
         setCreating(false);
+        setCreateTags([]);
         setSelectedId(created.id);
       } else {
-        await updateDraft(selected.id, {
+        const updated = await updateDraft(selected.id, {
           title,
-          content: editContent,
+          content,
           project_group: editProject.trim() || "~",
         });
+        upsertLocalDraft(updated);
       }
       await refresh();
     } finally {
       setSaving(false);
     }
+  };
+
+  const handleInlineEdit = async (draft: DraftInfo, patch: { title: string; content: string }) => {
+    const updated = await updateDraft(draft.id, {
+      title: patch.title,
+      content: patch.content,
+    });
+    upsertLocalDraft(updated);
+  };
+
+  const handleAppend = async (draft: DraftInfo, content: string) => {
+    const updated = await appendDraft(draft.id, { content });
+    upsertLocalDraft(updated);
   };
 
   const handleCopy = async (draft: DraftInfo) => {
@@ -275,14 +401,14 @@ export function DraftsDrawer({
   };
 
   const handleTogglePin = async (draft: DraftInfo) => {
-    await updateDraft(draft.id, { pinned: !draft.pinned });
-    await refresh();
+    const updated = await updateDraft(draft.id, { pinned: !draft.pinned });
+    upsertLocalDraft(updated);
   };
 
   const handleToggleArchive = async (draft: DraftInfo) => {
-    await updateDraft(draft.id, { archived: !draft.archived });
+    const updated = await updateDraft(draft.id, { archived: !draft.archived });
     if (selectedId === draft.id) setSelectedId(null);
-    await refresh();
+    upsertLocalDraft(updated);
   };
 
   // Optimistic: patch the row now, revert just that row's tags if the PATCH fails.
@@ -305,7 +431,12 @@ export function DraftsDrawer({
   const handleDelete = async (draft: DraftInfo) => {
     await deleteDraft(draft.id);
     if (selectedId === draft.id) setSelectedId(null);
-    await refresh();
+    setConfirmDetailDelete(false);
+    setDrafts((prev) => {
+      const next = prev.filter((r) => r.id !== draft.id);
+      onCountChange?.(next.filter((d) => !d.archived).length);
+      return next;
+    });
   };
 
   if (!open) return null;
@@ -338,8 +469,8 @@ export function DraftsDrawer({
               : customWidth !== null
                 ? `min(${customWidth}px, 95vw)`
                 : wide || (inDatabases && dbOpen)
-                  ? "min(920px, 94vw)"
-                  : "min(540px, 92vw)",
+                  ? "min(960px, 94vw)"
+                  : "min(700px, 92vw)",
           height: isBottomSheet ? "86vh" : "100%",
           transition: resizing ? "none" : "width 160ms ease",
           background: colors.bg1,
@@ -429,27 +560,28 @@ export function DraftsDrawer({
             </button>
           )}
           {!inDatabases && (
-          <button
-            type="button"
-            data-testid="drafts-new-btn"
-            onClick={startNewDraft}
-            style={{
-              display: "inline-flex",
-              alignItems: "center",
-              gap: 4,
-              padding: "5px 10px",
-              borderRadius: 6,
-              border: `1px solid ${colorAlpha.accentLine}`,
-              background: colorAlpha.accentSoft,
-              color: colors.accent,
-              fontSize: rem(12),
-              fontWeight: 600,
-              cursor: "pointer",
-            }}
-          >
-            <Plus size={13} />
-            New
-          </button>
+            <button
+              type="button"
+              data-testid="drafts-new-btn"
+              title="New long-form document"
+              onClick={startNewDraft}
+              style={{
+                display: "inline-flex",
+                alignItems: "center",
+                gap: 4,
+                padding: "5px 10px",
+                borderRadius: 6,
+                border: `1px solid ${colorAlpha.accentLine}`,
+                background: colorAlpha.accentSoft,
+                color: colors.accent,
+                fontSize: rem(12),
+                fontWeight: 600,
+                cursor: "pointer",
+              }}
+            >
+              <Plus size={13} />
+              New
+            </button>
           )}
           <button
             type="button"
@@ -520,85 +652,112 @@ export function DraftsDrawer({
               </div>
             )}
             {activeSpace && (
-              <button
-                type="button"
-                data-testid="drafts-space-toggle"
-                onClick={() => setViewAllSpaces((cur) => !cur)}
-                title={
-                  viewAllSpaces
-                    ? `Showing all spaces · Click to filter to ${activeSpace.name}`
-                    : `Filtered to ${activeSpace.name} · Click to view all spaces`
-                }
-                style={{
-                  display: "inline-flex",
-                  alignItems: "center",
-                  gap: 5,
-                  padding: "3px 9px",
-                  borderRadius: 999,
-                  border: `1px solid ${!viewAllSpaces ? colors.accent : colors.line}`,
-                  background: !viewAllSpaces ? colorAlpha.accentSoft : "transparent",
-                  color: !viewAllSpaces ? colors.fg0 : colors.fg2,
-                  fontSize: rem(11.5),
-                  cursor: "pointer",
-                  whiteSpace: "nowrap",
-                  flexShrink: 0,
-                }}
-              >
-                {!viewAllSpaces && (
-                  <span
-                    aria-hidden="true"
+              <>
+                <button
+                  type="button"
+                  data-testid="drafts-space-toggle"
+                  onClick={() => setViewAllSpaces((cur) => !cur)}
+                  title={
+                    viewAllSpaces
+                      ? `Showing all spaces · Click to filter to ${activeSpace.name}`
+                      : `Filtered to ${activeSpace.name} · Click to view all spaces`
+                  }
+                  style={{
+                    display: "inline-flex",
+                    alignItems: "center",
+                    gap: 5,
+                    padding: "3px 9px",
+                    borderRadius: 999,
+                    border: `1px solid ${!viewAllSpaces ? colors.accent : colors.line}`,
+                    background: !viewAllSpaces ? colorAlpha.accentSoft : "transparent",
+                    color: !viewAllSpaces ? colors.fg0 : colors.fg2,
+                    fontSize: rem(11.5),
+                    cursor: "pointer",
+                    whiteSpace: "nowrap",
+                    flexShrink: 0,
+                  }}
+                >
+                  {!viewAllSpaces && (
+                    <span
+                      aria-hidden="true"
+                      style={{
+                        width: 7,
+                        height: 7,
+                        borderRadius: 999,
+                        background: activeSpace.color || DEFAULT_SPACE_COLOR,
+                      }}
+                    />
+                  )}
+                  <span>
+                    {viewAllSpaces
+                      ? "All Spaces"
+                      : `${activeSpace.icon ? `${activeSpace.icon} ` : ""}${activeSpace.name}`}
+                  </span>
+                </button>
+                {!viewAllSpaces && !inDatabases && (
+                  <button
+                    type="button"
+                    data-testid="drafts-include-unscoped-toggle"
+                    onClick={() => setIncludeUnscoped((cur) => !cur)}
+                    title={
+                      includeUnscoped
+                        ? "Including unscoped CLI memos · Click to show only this space"
+                        : "Showing only this space · Click to also show unscoped CLI memos"
+                    }
                     style={{
-                      width: 7,
-                      height: 7,
+                      padding: "3px 9px",
                       borderRadius: 999,
-                      background: activeSpace.color || DEFAULT_SPACE_COLOR,
+                      border: `1px solid ${includeUnscoped ? colorAlpha.accentLine : colors.line}`,
+                      background: includeUnscoped ? colorAlpha.accentSoft : "transparent",
+                      color: includeUnscoped ? colors.accent : colors.fg2,
+                      fontSize: rem(11),
+                      cursor: "pointer",
+                      whiteSpace: "nowrap",
+                      flexShrink: 0,
                     }}
-                  />
+                  >
+                    {includeUnscoped ? "+ CLI unscoped" : "Space only"}
+                  </button>
                 )}
-                <span>
-                  {viewAllSpaces
-                    ? "All Spaces"
-                    : `${activeSpace.icon ? `${activeSpace.icon} ` : ""}${activeSpace.name}`}
-                </span>
-              </button>
+              </>
             )}
             {!inDatabases && (
-            <>
-            <button
-              type="button"
-              onClick={() => setShowArchived(false)}
-              style={{
-                padding: "3px 9px",
-                borderRadius: 999,
-                border: `1px solid ${!showArchived ? colors.accent : colors.line}`,
-                background: !showArchived ? colorAlpha.accentSoft : "transparent",
-                color: !showArchived ? colors.accent : colors.fg2,
-                fontSize: rem(11.5),
-                cursor: "pointer",
-                whiteSpace: "nowrap",
-              }}
-            >
-              Active
-            </button>
-            <button
-              type="button"
-              onClick={() => setShowArchived(true)}
-              style={{
-                padding: "3px 9px",
-                borderRadius: 999,
-                border: `1px solid ${showArchived ? colors.accent : colors.line}`,
-                background: showArchived ? colorAlpha.accentSoft : "transparent",
-                color: showArchived ? colors.accent : colors.fg2,
-                fontSize: rem(11.5),
-                cursor: "pointer",
-                whiteSpace: "nowrap",
-              }}
-            >
-              Archived
-            </button>
-            </>
+              <>
+                <button
+                  type="button"
+                  onClick={() => setSmartView("all")}
+                  style={{
+                    padding: "3px 9px",
+                    borderRadius: 999,
+                    border: `1px solid ${smartView !== "archived" ? colors.accent : colors.line}`,
+                    background: smartView !== "archived" ? colorAlpha.accentSoft : "transparent",
+                    color: smartView !== "archived" ? colors.accent : colors.fg2,
+                    fontSize: rem(11.5),
+                    cursor: "pointer",
+                    whiteSpace: "nowrap",
+                  }}
+                >
+                  Active
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setSmartView("archived")}
+                  style={{
+                    padding: "3px 9px",
+                    borderRadius: 999,
+                    border: `1px solid ${smartView === "archived" ? colors.accent : colors.line}`,
+                    background: smartView === "archived" ? colorAlpha.accentSoft : "transparent",
+                    color: smartView === "archived" ? colors.accent : colors.fg2,
+                    fontSize: rem(11.5),
+                    cursor: "pointer",
+                    whiteSpace: "nowrap",
+                  }}
+                >
+                  Archived
+                </button>
+              </>
             )}
-            {/* In drafts mode projects live in the tag tree; databases still filter by project here. */}
+            {/* In drafts mode projects live in the sidebar; databases still filter by project here. */}
             {inDatabases && projects.length > 0 && (
               <button
                 type="button"
@@ -617,29 +776,30 @@ export function DraftsDrawer({
                 All
               </button>
             )}
-            {inDatabases && projects.map((p) => (
-              <button
-                key={p}
-                type="button"
-                onClick={() => setProjectFilter((cur) => (cur === p ? "all" : p))}
-                style={{
-                  padding: "3px 9px",
-                  borderRadius: 999,
-                  border: `1px solid ${projectFilter === p ? colors.fg1 : colors.lineSoft}`,
-                  background: projectFilter === p ? colors.bg2 : "transparent",
-                  color: projectFilter === p ? colors.fg0 : colors.fg2,
-                  fontSize: rem(11.5),
-                  cursor: "pointer",
-                  whiteSpace: "nowrap",
-                }}
-              >
-                {p}
-              </button>
-            ))}
+            {inDatabases &&
+              projects.map((p) => (
+                <button
+                  key={p}
+                  type="button"
+                  onClick={() => setProjectFilter((cur) => (cur === p ? "all" : p))}
+                  style={{
+                    padding: "3px 9px",
+                    borderRadius: 999,
+                    border: `1px solid ${projectFilter === p ? colors.fg1 : colors.lineSoft}`,
+                    background: projectFilter === p ? colors.bg2 : "transparent",
+                    color: projectFilter === p ? colors.fg0 : colors.fg2,
+                    fontSize: rem(11.5),
+                    cursor: "pointer",
+                    whiteSpace: "nowrap",
+                  }}
+                >
+                  {p}
+                </button>
+              ))}
           </div>
         )}
 
-        {/* Body: Databases, or drafts List / Editor */}
+        {/* Body: Databases, or Drafts Browser (kept mounted to preserve search/scroll) + Detail view */}
         {inDatabases ? (
           <DatabasesPane
             databases={dbs.databases}
@@ -652,374 +812,473 @@ export function DraftsDrawer({
             openRequest={dbOpenRequest}
             onOpenChange={setDbOpen}
           />
-        ) : inDetail ? (
-          <div
-            style={{
-              flex: 1,
-              display: "flex",
-              flexDirection: "column",
-              padding: 14,
-              gap: 10,
-              overflow: "hidden",
-            }}
-          >
-            <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
-              <button
-                type="button"
-                onClick={() => {
-                  setCreating(false);
-                  setSelectedId(null);
-                }}
-                style={{
-                  padding: "4px 8px",
-                  borderRadius: 6,
-                  border: `1px solid ${colors.line}`,
-                  background: colors.bg2,
-                  color: colors.fg1,
-                  fontSize: rem(12),
-                  cursor: "pointer",
-                }}
-              >
-                ← Back
-              </button>
-              <input
-                value={editProject}
-                onChange={(e) => setEditProject(e.target.value)}
-                placeholder="project"
-                style={{
-                  width: 110,
-                  padding: "4px 8px",
-                  borderRadius: 6,
-                  border: `1px solid ${colors.line}`,
-                  background: colors.bg0,
-                  color: colors.fg1,
-                  fontSize: rem(12),
-                }}
-              />
-              <div style={{ flex: 1 }} />
-              {selected && (
-                <div
-                  style={{
-                    display: "inline-flex",
-                    borderRadius: 6,
-                    border: `1px solid ${colors.line}`,
-                    overflow: "hidden",
-                  }}
-                >
-                  <button
-                    type="button"
-                    data-testid="draft-mode-preview"
-                    onClick={() => setMode("preview")}
-                    style={{
-                      display: "inline-flex",
-                      alignItems: "center",
-                      gap: 4,
-                      padding: "4px 8px",
-                      border: "none",
-                      background: mode === "preview" ? colorAlpha.accentSoft : colors.bg2,
-                      color: mode === "preview" ? colors.accent : colors.fg2,
-                      fontSize: rem(11.5),
-                      fontWeight: 600,
-                      cursor: "pointer",
-                    }}
-                  >
-                    <Eye size={12} />
-                    Preview
-                  </button>
-                  <button
-                    type="button"
-                    data-testid="draft-mode-edit"
-                    onClick={() => setMode("edit")}
-                    style={{
-                      display: "inline-flex",
-                      alignItems: "center",
-                      gap: 4,
-                      padding: "4px 8px",
-                      border: "none",
-                      borderLeft: `1px solid ${colors.line}`,
-                      background: mode === "edit" ? colorAlpha.accentSoft : colors.bg2,
-                      color: mode === "edit" ? colors.accent : colors.fg2,
-                      fontSize: rem(11.5),
-                      fontWeight: 600,
-                      cursor: "pointer",
-                    }}
-                  >
-                    <Pencil size={12} />
-                    Edit
-                  </button>
-                </div>
-              )}
-              {selected && (
-                <>
-                  <ShareControl
-                    kind="draft"
-                    targetId={selected.id}
-                    compact={isCompact}
-                    onCreated={() => void refresh()}
-                  />
-                  <HistoryButton
-                    draftId={selected.id}
-                    currentTitle={selected.title}
-                    compact={isCompact}
-                    refreshKey={selected.updated_at}
-                    onView={setViewing}
-                  />
-                  <button
-                    type="button"
-                    title="Copy content"
-                    onClick={() => void handleCopy(selected)}
-                    style={{
-                      display: "inline-flex",
-                      alignItems: "center",
-                      gap: 4,
-                      padding: "4px 8px",
-                      borderRadius: 6,
-                      border: `1px solid ${colors.line}`,
-                      background: colors.bg2,
-                      color: copiedId === selected.id ? colors.ok : colors.fg1,
-                      fontSize: rem(12),
-                      cursor: "pointer",
-                    }}
-                  >
-                    {copiedId === selected.id ? <Check size={13} /> : <Copy size={13} />}
-                    {copiedId === selected.id ? "Copied" : "Copy"}
-                  </button>
-                  {onSendToTerminal && (
-                    <button
-                      type="button"
-                      title={
-                        activeTerminalLabel
-                          ? `Send to ${activeTerminalLabel}`
-                          : "Send to active terminal"
-                      }
-                      onClick={() => {
-                        onSendToTerminal(editContent);
+        ) : (
+          <>
+            <div
+              style={{
+                display: inDetail ? "none" : "flex",
+                flex: 1,
+                minHeight: 0,
+                minWidth: 0,
+              }}
+            >
+              <DraftsBrowser
+                drafts={drafts}
+                loading={loading}
+                smartView={smartView}
+                compact={isCompact}
+                project={projectFilter === "all" ? null : projectFilter}
+                tag={tagFilter}
+                selectedDate={selectedDate}
+                composerFocusNonce={focusComposerNonce}
+                onSmartViewChange={setSmartView}
+                onProjectChange={(p) => setProjectFilter(p ?? "all")}
+                onTagChange={setTagFilter}
+                onDateChange={setSelectedDate}
+                copiedId={copiedId}
+                onQuickCreate={handleQuickCreate}
+                onOpen={openEditorFor}
+                onCopy={(d) => void handleCopy(d)}
+                onPin={(d) => void handleTogglePin(d)}
+                onArchive={(d) => void handleToggleArchive(d)}
+                onDelete={handleDelete}
+                onInlineEdit={handleInlineEdit}
+                onAppend={handleAppend}
+                onShareCreated={() => void refresh()}
+                onSend={
+                  onSendToTerminal
+                    ? (d) => {
+                        onSendToTerminal(d.content);
                         onClose();
-                      }}
-                      style={{
-                        display: "inline-flex",
-                        alignItems: "center",
-                        gap: 4,
-                        padding: "4px 8px",
-                        borderRadius: 6,
-                        border: `1px solid ${colorAlpha.accentLine}`,
-                        background: colorAlpha.accentSoft,
-                        color: colors.accent,
-                        fontSize: rem(12),
-                        cursor: "pointer",
-                      }}
-                    >
-                      <Send size={13} />
-                      Send
-                    </button>
-                  )}
-                </>
-              )}
+                      }
+                    : undefined
+                }
+              />
             </div>
 
-            {selected && !creating && Array.isArray(selected.tags) && (
-              <TagEditor
-                tags={selected.tags}
-                inlineTags={selected.inline_tags ?? []}
-                allPaths={allTagPaths}
-                compact={isCompact}
-                onChange={(explicit) => handleTagsChange(selected, explicit)}
-              />
-            )}
-
-            {selected && viewing && !creating && (
-              <VersionBanner
-                draftId={selected.id}
-                version={viewing}
-                currentTitle={selected.title}
-                compact={isCompact}
-                onBack={() => setViewing(null)}
-                onRestored={(d) => {
-                  setViewing(null);
-                  openEditorFor(d);
-                  void refresh();
-                }}
-              />
-            )}
-
-            {(mode === "preview" || viewing) && !creating ? (
+            {inDetail && (
               <div
-                data-testid="draft-artifact-preview"
                 style={{
                   flex: 1,
-                  overflowY: "auto",
-                  padding: "12px 14px",
-                  borderRadius: 8,
-                  border: `1px solid ${colors.lineSoft}`,
-                  background: colors.bg0,
+                  display: "flex",
+                  flexDirection: "column",
+                  padding: 14,
+                  gap: 10,
+                  overflow: "hidden",
                 }}
               >
-                <div
-                  style={{
-                    fontSize: rem(16),
-                    fontWeight: 700,
-                    color: colors.fg0,
-                    marginBottom: 10,
-                    paddingBottom: 8,
-                    borderBottom: `1px solid ${colors.lineSoft}`,
-                  }}
-                >
-                  {(viewing ? viewing.title : editTitle) || "(untitled)"}
+                <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setCreating(false);
+                      setSelectedId(null);
+                    }}
+                    style={{
+                      padding: "4px 8px",
+                      borderRadius: 6,
+                      border: `1px solid ${colors.line}`,
+                      background: colors.bg2,
+                      color: colors.fg1,
+                      fontSize: rem(12),
+                      cursor: "pointer",
+                    }}
+                  >
+                    ← Back
+                  </button>
+                  <input
+                    value={editProject}
+                    onChange={(e) => setEditProject(e.target.value)}
+                    placeholder="project"
+                    style={{
+                      width: 110,
+                      padding: "4px 8px",
+                      borderRadius: 6,
+                      border: `1px solid ${colors.line}`,
+                      background: colors.bg0,
+                      color: colors.fg1,
+                      fontSize: rem(12),
+                    }}
+                  />
+                  <div style={{ flex: 1 }} />
+                  {selected && (
+                    <div
+                      style={{
+                        display: "inline-flex",
+                        borderRadius: 6,
+                        border: `1px solid ${colors.line}`,
+                        overflow: "hidden",
+                      }}
+                    >
+                      <button
+                        type="button"
+                        data-testid="draft-mode-preview"
+                        onClick={() => setMode("preview")}
+                        style={{
+                          display: "inline-flex",
+                          alignItems: "center",
+                          gap: 4,
+                          padding: "4px 8px",
+                          border: "none",
+                          background: mode === "preview" ? colorAlpha.accentSoft : colors.bg2,
+                          color: mode === "preview" ? colors.accent : colors.fg2,
+                          fontSize: rem(11.5),
+                          fontWeight: 600,
+                          cursor: "pointer",
+                        }}
+                      >
+                        <Eye size={12} />
+                        Preview
+                      </button>
+                      <button
+                        type="button"
+                        data-testid="draft-mode-edit"
+                        onClick={() => setMode("edit")}
+                        style={{
+                          display: "inline-flex",
+                          alignItems: "center",
+                          gap: 4,
+                          padding: "4px 8px",
+                          border: "none",
+                          borderLeft: `1px solid ${colors.line}`,
+                          background: mode === "edit" ? colorAlpha.accentSoft : colors.bg2,
+                          color: mode === "edit" ? colors.accent : colors.fg2,
+                          fontSize: rem(11.5),
+                          fontWeight: 600,
+                          cursor: "pointer",
+                        }}
+                      >
+                        <Pencil size={12} />
+                        Edit
+                      </button>
+                    </div>
+                  )}
+                  {selected && (
+                    <>
+                      <ShareControl
+                        kind="draft"
+                        targetId={selected.id}
+                        compact={isCompact}
+                        onCreated={() => void refresh()}
+                      />
+                      <HistoryButton
+                        draftId={selected.id}
+                        currentTitle={selected.title}
+                        compact={isCompact}
+                        refreshKey={selected.updated_at}
+                        onView={setViewing}
+                      />
+                      <button
+                        type="button"
+                        title="Copy content"
+                        onClick={() => void handleCopy(selected)}
+                        style={{
+                          display: "inline-flex",
+                          alignItems: "center",
+                          gap: 4,
+                          padding: "4px 8px",
+                          borderRadius: 6,
+                          border: `1px solid ${colors.line}`,
+                          background: colors.bg2,
+                          color: copiedId === selected.id ? colors.ok : colors.fg1,
+                          fontSize: rem(12),
+                          cursor: "pointer",
+                        }}
+                      >
+                        {copiedId === selected.id ? <Check size={13} /> : <Copy size={13} />}
+                        {copiedId === selected.id ? "Copied" : "Copy"}
+                      </button>
+                      {onSendToTerminal && (
+                        <button
+                          type="button"
+                          title={
+                            activeTerminalLabel
+                              ? `Send to ${activeTerminalLabel}`
+                              : "Send to active terminal"
+                          }
+                          onClick={() => {
+                            onSendToTerminal(editContent);
+                            onClose();
+                          }}
+                          style={{
+                            display: "inline-flex",
+                            alignItems: "center",
+                            gap: 4,
+                            padding: "4px 8px",
+                            borderRadius: 6,
+                            border: `1px solid ${colorAlpha.accentLine}`,
+                            background: colorAlpha.accentSoft,
+                            color: colors.accent,
+                            fontSize: rem(12),
+                            cursor: "pointer",
+                          }}
+                        >
+                          <Send size={13} />
+                          Send
+                        </button>
+                      )}
+                    </>
+                  )}
                 </div>
-                <DraftArtifactPreview
-                  content={viewing ? viewing.content : editContent}
-                  projectGroup={editProject.trim() || undefined}
-                  onOpenDatabase={(id, viewId) => {
-                    setDbOpenRequest({ id, viewId, nonce: Date.now() });
-                    setSection("databases");
-                  }}
-                />
+
+                {creating ? (
+                  <TagEditor
+                    tags={createTags}
+                    inlineTags={[]}
+                    allPaths={allTagPaths}
+                    compact={isCompact}
+                    onChange={async (explicit) => {
+                      setCreateTags(explicit);
+                    }}
+                  />
+                ) : (
+                  selected &&
+                  Array.isArray(selected.tags) && (
+                    <TagEditor
+                      tags={selected.tags}
+                      inlineTags={selected.inline_tags ?? []}
+                      allPaths={allTagPaths}
+                      compact={isCompact}
+                      onChange={(explicit) => handleTagsChange(selected, explicit)}
+                    />
+                  )
+                )}
+
+                {selected && viewing && !creating && (
+                  <VersionBanner
+                    draftId={selected.id}
+                    version={viewing}
+                    currentTitle={selected.title}
+                    compact={isCompact}
+                    onBack={() => setViewing(null)}
+                    onRestored={(d) => {
+                      setViewing(null);
+                      openEditorFor(d);
+                      void refresh();
+                    }}
+                  />
+                )}
+
+                {(mode === "preview" || viewing) && !creating ? (
+                  <div
+                    data-testid="draft-artifact-preview"
+                    style={{
+                      flex: 1,
+                      overflowY: "auto",
+                      padding: "12px 14px",
+                      borderRadius: 8,
+                      border: `1px solid ${colors.lineSoft}`,
+                      background: colors.bg0,
+                    }}
+                  >
+                    {(viewing ? viewing.title : editTitle).trim() && (
+                      <div
+                        style={{
+                          fontSize: rem(16),
+                          fontWeight: 700,
+                          color: colors.fg0,
+                          marginBottom: 10,
+                          paddingBottom: 8,
+                          borderBottom: `1px solid ${colors.lineSoft}`,
+                        }}
+                      >
+                        {viewing
+                          ? viewing.title
+                          : draftDisplayTitle({ title: editTitle, content: editContent })}
+                      </div>
+                    )}
+                    <DraftArtifactPreview
+                      content={viewing ? viewing.content : editContent}
+                      projectGroup={editProject.trim() || undefined}
+                      onSelectTag={(t) => {
+                        setSelectedId(null);
+                        setCreating(false);
+                        setTagFilter(t);
+                      }}
+                      onOpenDatabase={(id, viewId) => {
+                        setDbOpenRequest({ id, viewId, nonce: Date.now() });
+                        setSection("databases");
+                      }}
+                    />
+                  </div>
+                ) : (
+                  <>
+                    <input
+                      data-testid="draft-title-input"
+                      value={editTitle}
+                      onChange={(e) => setEditTitle(e.target.value)}
+                      placeholder="Optional title…"
+                      onKeyDown={(e) => {
+                        if ((e.metaKey || e.ctrlKey) && e.key === "Enter") {
+                          e.preventDefault();
+                          void handleSave();
+                        }
+                      }}
+                      style={{
+                        padding: "8px 10px",
+                        borderRadius: 8,
+                        border: `1px solid ${colors.line}`,
+                        background: colors.bg0,
+                        color: colors.fg0,
+                        fontSize: rem(14),
+                        fontWeight: 600,
+                      }}
+                    />
+
+                    <textarea
+                      data-testid="draft-content-input"
+                      value={editContent}
+                      onChange={(e) => setEditContent(e.target.value)}
+                      onKeyDown={(e) => {
+                        if ((e.metaKey || e.ctrlKey) && e.key === "Enter") {
+                          e.preventDefault();
+                          void handleSave();
+                        }
+                      }}
+                      placeholder="Write Markdown, #tag/subtag, GFM tables, ```mermaid diagrams, or ```svg / ```html artifacts…"
+                      style={{
+                        flex: 1,
+                        resize: "none",
+                        padding: 10,
+                        borderRadius: 8,
+                        border: `1px solid ${colors.line}`,
+                        background: colors.bg0,
+                        color: colors.fg0,
+                        fontFamily: "var(--font-mono)",
+                        fontSize: rem(13),
+                        lineHeight: 1.55,
+                      }}
+                    />
+                  </>
+                )}
+
+                <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+                  {selected && (
+                    <>
+                      <button
+                        type="button"
+                        onClick={() => void handleTogglePin(selected)}
+                        style={{
+                          display: "inline-flex",
+                          alignItems: "center",
+                          gap: 4,
+                          padding: "5px 9px",
+                          borderRadius: 6,
+                          border: `1px solid ${colors.line}`,
+                          background: selected.pinned ? colorAlpha.accentSoft : colors.bg2,
+                          color: selected.pinned ? colors.accent : colors.fg2,
+                          fontSize: rem(12),
+                          cursor: "pointer",
+                        }}
+                      >
+                        <Pin size={13} />
+                        {selected.pinned ? "Pinned" : "Pin"}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => void handleToggleArchive(selected)}
+                        style={{
+                          display: "inline-flex",
+                          alignItems: "center",
+                          gap: 4,
+                          padding: "5px 9px",
+                          borderRadius: 6,
+                          border: `1px solid ${colors.line}`,
+                          background: colors.bg2,
+                          color: colors.fg2,
+                          fontSize: rem(12),
+                          cursor: "pointer",
+                        }}
+                      >
+                        {selected.archived ? <RotateCcw size={13} /> : <Archive size={13} />}
+                        {selected.archived ? "Restore" : "Archive"}
+                      </button>
+                      {confirmDetailDelete ? (
+                        <>
+                          <button
+                            type="button"
+                            data-testid="draft-detail-delete-confirm"
+                            onClick={() => void handleDelete(selected)}
+                            style={{
+                              display: "inline-flex",
+                              alignItems: "center",
+                              gap: 4,
+                              padding: "5px 9px",
+                              borderRadius: 6,
+                              border: `1px solid ${colorAlpha.dangerLine}`,
+                              background: colorAlpha.dangerSoft,
+                              color: colors.err,
+                              fontSize: rem(12),
+                              fontWeight: 600,
+                              cursor: "pointer",
+                            }}
+                          >
+                            Confirm delete
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setConfirmDetailDelete(false)}
+                            style={{
+                              padding: "5px 9px",
+                              borderRadius: 6,
+                              border: `1px solid ${colors.line}`,
+                              background: colors.bg2,
+                              color: colors.fg2,
+                              fontSize: rem(12),
+                              cursor: "pointer",
+                            }}
+                          >
+                            Cancel
+                          </button>
+                        </>
+                      ) : (
+                        <button
+                          type="button"
+                          data-testid="draft-detail-delete"
+                          aria-label="Delete draft"
+                          onClick={() => setConfirmDetailDelete(true)}
+                          style={{
+                            display: "inline-flex",
+                            alignItems: "center",
+                            gap: 4,
+                            padding: "5px 9px",
+                            borderRadius: 6,
+                            border: `1px solid ${colors.line}`,
+                            background: colors.bg2,
+                            color: colors.err,
+                            fontSize: rem(12),
+                            cursor: "pointer",
+                          }}
+                        >
+                          <Trash2 size={13} />
+                        </button>
+                      )}
+                    </>
+                  )}
+                  <div style={{ flex: 1 }} />
+                  <button
+                    type="button"
+                    data-testid="draft-save-btn"
+                    disabled={!canSaveDetail}
+                    onClick={() => void handleSave()}
+                    style={{
+                      padding: "6px 14px",
+                      borderRadius: 6,
+                      border: "none",
+                      background: colors.accent,
+                      color: colors.onAccent,
+                      fontWeight: 700,
+                      fontSize: rem(12.5),
+                      cursor: canSaveDetail ? "pointer" : "not-allowed",
+                      opacity: canSaveDetail ? 1 : 0.5,
+                    }}
+                  >
+                    {saving ? "Saving…" : "Save"}
+                  </button>
+                </div>
               </div>
-            ) : (
-              <>
-                <input
-                  data-testid="draft-title-input"
-                  value={editTitle}
-                  onChange={(e) => setEditTitle(e.target.value)}
-                  placeholder="Draft title…"
-                  style={{
-                    padding: "8px 10px",
-                    borderRadius: 8,
-                    border: `1px solid ${colors.line}`,
-                    background: colors.bg0,
-                    color: colors.fg0,
-                    fontSize: rem(14),
-                    fontWeight: 600,
-                  }}
-                />
-
-                <textarea
-                  data-testid="draft-content-input"
-                  value={editContent}
-                  onChange={(e) => setEditContent(e.target.value)}
-                  placeholder="Write Markdown, GFM tables, ```mermaid diagrams, or ```svg / ```html artifacts…"
-                  style={{
-                    flex: 1,
-                    resize: "none",
-                    padding: 10,
-                    borderRadius: 8,
-                    border: `1px solid ${colors.line}`,
-                    background: colors.bg0,
-                    color: colors.fg0,
-                    fontFamily: "var(--font-mono)",
-                    fontSize: rem(13),
-                    lineHeight: 1.55,
-                  }}
-                />
-              </>
             )}
-
-            <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
-              {selected && (
-                <>
-                  <button
-                    type="button"
-                    onClick={() => void handleTogglePin(selected)}
-                    style={{
-                      display: "inline-flex",
-                      alignItems: "center",
-                      gap: 4,
-                      padding: "5px 9px",
-                      borderRadius: 6,
-                      border: `1px solid ${colors.line}`,
-                      background: selected.pinned ? colorAlpha.accentSoft : colors.bg2,
-                      color: selected.pinned ? colors.accent : colors.fg2,
-                      fontSize: rem(12),
-                      cursor: "pointer",
-                    }}
-                  >
-                    <Pin size={13} />
-                    {selected.pinned ? "Pinned" : "Pin"}
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => void handleToggleArchive(selected)}
-                    style={{
-                      display: "inline-flex",
-                      alignItems: "center",
-                      gap: 4,
-                      padding: "5px 9px",
-                      borderRadius: 6,
-                      border: `1px solid ${colors.line}`,
-                      background: colors.bg2,
-                      color: colors.fg2,
-                      fontSize: rem(12),
-                      cursor: "pointer",
-                    }}
-                  >
-                    {selected.archived ? <RotateCcw size={13} /> : <Archive size={13} />}
-                    {selected.archived ? "Restore" : "Archive"}
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => void handleDelete(selected)}
-                    style={{
-                      display: "inline-flex",
-                      alignItems: "center",
-                      gap: 4,
-                      padding: "5px 9px",
-                      borderRadius: 6,
-                      border: `1px solid ${colors.line}`,
-                      background: colors.bg2,
-                      color: colors.err,
-                      fontSize: rem(12),
-                      cursor: "pointer",
-                    }}
-                  >
-                    <Trash2 size={13} />
-                  </button>
-                </>
-              )}
-              <div style={{ flex: 1 }} />
-              <button
-                type="button"
-                data-testid="draft-save-btn"
-                disabled={saving || !editTitle.trim()}
-                onClick={() => void handleSave()}
-                style={{
-                  padding: "6px 14px",
-                  borderRadius: 6,
-                  border: "none",
-                  background: colors.accent,
-                  color: "#090a0c",
-                  fontWeight: 700,
-                  fontSize: rem(12.5),
-                  cursor: saving || !editTitle.trim() ? "not-allowed" : "pointer",
-                  opacity: saving || !editTitle.trim() ? 0.5 : 1,
-                }}
-              >
-                {saving ? "Saving…" : "Save"}
-              </button>
-            </div>
-          </div>
-        ) : (
-          <DraftsBrowser
-            drafts={drafts}
-            loading={loading}
-            showArchived={showArchived}
-            compact={isCompact}
-            project={projectFilter === "all" ? null : projectFilter}
-            tag={tagFilter}
-            onProjectChange={(p) => setProjectFilter(p ?? "all")}
-            onTagChange={setTagFilter}
-            copiedId={copiedId}
-            onOpen={openEditorFor}
-            onCopy={(d) => void handleCopy(d)}
-            onArchive={(d) => void handleToggleArchive(d)}
-            onSend={
-              onSendToTerminal
-                ? (d) => {
-                    onSendToTerminal(d.content);
-                    onClose();
-                  }
-                : undefined
-            }
-          />
+          </>
         )}
       </div>
     </div>

@@ -1,6 +1,6 @@
 ---
 name: offdesk
-description: Use the `offdesk` CLI when running inside an Offdesk terminal (`$OFFDESK_TERMINAL_ID` is set) or when the user asks to deliver drafts/tables, open or drive the live agent browser, share local file download links, read encrypted vault secrets, report run progress, or communicate with other terminals/agents.
+description: Use the `offdesk` CLI when running inside an Offdesk terminal (`$OFFDESK_TERMINAL_ID` is set) or when the user asks to deliver drafts/memos/tables, open or drive the live agent browser, share local file download links, read encrypted vault secrets, report run progress, or communicate with other terminals/agents.
 ---
 <!-- managed-by: offdesk-cli v{{VERSION}} -->
 
@@ -12,14 +12,24 @@ When `$OFFDESK_TERMINAL_ID` is set, you are running inside an **Offdesk** termin
 
 ## When to use which command
 
-### 1. Long documents, reports, plans, emails → `offdesk draft`
-Instead of printing multi-screen markdown in the terminal, save it as a draft so the user can read, edit, or share it cleanly on desktop & mobile:
+### 1. Quick memos & long-form drafts → `offdesk memo` / `offdesk draft`
+- **Quick flomo-style memos** (thoughts, findings, snippets with inline `#tag/subtag` — no title required, never overwrites existing memos):
+```bash
+offdesk memo "Found root cause in connection pool #debug/db"
+offdesk draft add "Follow-up idea #product/ux" --pin
+offdesk draft append <id> "Verified fix in staging" --ts
+offdesk draft ls --tag debug --since 7d
+offdesk draft search "connection pool"
+offdesk draft stats
+```
+- **Long documents, reports, plans, emails** (titled drafts; re-writing the same title in the same project updates in place unless `--new`):
 ```bash
 offdesk draft write --title "Title" < report.md
-# or pipe content via stdin:
+# or positional title / --file:
+offdesk draft write "Summary" -f report.md --tag research/q4
 printf '%s\n' "# Summary" "..." | offdesk draft write --title "Summary"
-offdesk draft list
-offdesk draft read <id>
+offdesk draft read <id> --meta
+offdesk draft edit <id> --title "New Title" --pin
 offdesk draft share <id>   # create a public read-only link (only when user asks)
 ```
 
@@ -27,9 +37,9 @@ offdesk draft share <id>   # create a public read-only link (only when user asks
 When presenting structured multi-row data (comparisons, checklists, bug lists, CSVs), create or update an Offdesk database:
 ```bash
 offdesk db list
-offdesk db create "Comparison" --col Status --col Score
-offdesk db add <db> --title "Item A" --prop Status=Done --prop Score=95
-offdesk db query <db> --where Status=Done
+offdesk db create "Comparison" --col Status:select=Todo,Done --col Score:number
+offdesk db add "Comparison" "Item A" --set Status=Done --set Score=95
+offdesk db query "Comparison" --where Status=Done
 ```
 
 ### 3. Live visible browser & human-in-the-loop login → `offdesk browser`
@@ -66,7 +76,7 @@ Inspect or coordinate with other terminals and agents on any connected machine:
 offdesk ls
 offdesk read <terminal-id>
 offdesk msg inbox
-offdesk msg send <terminal-id> "Finished API changes, ready for frontend"
+offdesk msg send --to <terminal-id> "Finished API changes, ready for frontend"
 offdesk msg post "Deployed staging build"
 ```
 

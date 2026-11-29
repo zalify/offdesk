@@ -1,11 +1,12 @@
+use std::collections::{BTreeMap, HashSet};
+
+use chrono::{DateTime, Duration, Utc};
+use offdesk_protocol::DraftInfo;
 use rusqlite::{params, Connection, OptionalExtension, Transaction, TransactionBehavior};
 use serde::{Deserialize, Serialize};
 
 use super::draft_tags;
 use super::now_ms;
-
-/// Unpinned drafts untouched for 7 days are automatically surfaced under Archived.
-pub const AUTO_ARCHIVE_AFTER_MS: i64 = 7 * 24 * 60 * 60 * 1000;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DraftRow {
@@ -30,6 +31,86 @@ pub struct DraftRow {
     pub space_id: Option<String>,
 }
 
+impl DraftRow {
+    pub fn to_info(&self) -> DraftInfo {
+        DraftInfo {
+            id: self.id.clone(),
+            user_id: self.user_id.clone(),
+            title: self.title.clone(),
+            content: self.content.clone(),
+            project_group: self.project_group.clone(),
+            source_terminal_id: self.source_terminal_id.clone(),
+            pinned: self.pinned,
+            archived: self.archived,
+            created_at: self.created_at,
+            updated_at: self.updated_at,
+            tags: self.tags.clone(),
+            inline_tags: self.inline_tags.clone(),
+            space_id: self.space_id.clone(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ArchivedFilter {
+    Active,
+    Archived,
+    All,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DraftSort {
+    Updated,
+    Created,
+}
+
+#[derive(Default, Debug, Clone)]
+pub struct DraftListFilter<'a> {
+    pub project_group: Option<&'a str>,
+    pub space_id: Option<&'a str>,
+    pub include_unscoped: bool,
+    pub archived: Option<ArchivedFilter>,
+    pub q: Option<&'a str>,
+    pub tags: Vec<String>,
+    pub untagged: bool,
+    pub pinned: Option<bool>,
+    pub since: Option<i64>,
+    pub until: Option<i64>,
+    pub sort: Option<DraftSort>,
+    pub limit: Option<usize>,
+    pub offset: Option<usize>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct DraftDailyCount {
+    pub date: String,
+    pub count: usize,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct DraftStats {
+    pub total: usize,
+    pub active: usize,
+    pub archived: usize,
+    pub pinned: usize,
+    pub untagged: usize,
+    pub tag_count: usize,
+    pub active_days: usize,
+    pub daily: Vec<DraftDailyCount>,
+}
+
+#[derive(Debug)]
+pub enum DraftWriteError {
+    EmptyDraft,
+    Db(rusqlite::Error),
+}
+
+impl From<rusqlite::Error> for DraftWriteError {
+    fn from(e: rusqlite::Error) -> Self {
+        DraftWriteError::Db(e)
+    }
+}
+
 fn map_draft_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<DraftRow> {
     let pinned_i: i64 = row.get(6)?;
     let archived_i: i64 = row.get(7)?;
@@ -43,12 +124,6 @@ fn map_draft_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<DraftRow> {
         draft_tags::merge(&draft_tags::parse_stored(&stored), &content)
     };
     let space_id: Option<String> = row.get(12)?;
-    let pinned = pinned_i != 0;
-    let explicitly_archived = archived_i != 0;
-    // Draft-database rows never auto-archive.
-    let stale_archived = database_id.is_none()
-        && !pinned
-        && (now_ms().saturating_sub(updated_at) > AUTO_ARCHIVE_AFTER_MS);
     Ok(DraftRow {
         id: row.get(0)?,
         user_id: row.get(1)?,
@@ -56,8 +131,8 @@ fn map_draft_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<DraftRow> {
         content,
         project_group: row.get(4)?,
         source_terminal_id: row.get(5)?,
-        pinned,
-        archived: explicitly_archived || stale_archived,
+        pinned: pinned_i != 0,
+        archived: archived_i != 0,
         created_at: row.get(8)?,
         updated_at,
         tags,
@@ -82,27 +157,227 @@ pub fn list_drafts_in_space(
     space_id: Option<&str>,
     include_archived: bool,
 ) -> rusqlite::Result<Vec<DraftRow>> {
-    let proj = project_group.map(str::trim).filter(|p| !p.is_empty());
-    let space = space_id.map(str::trim).filter(|s| !s.is_empty());
-    let mut stmt = conn.prepare(
+    list_drafts_filtered(
+        conn,
+        user_id,
+        &DraftListFilter {
+            project_group,
+            space_id,
+            archived: Some(if include_archived {
+                ArchivedFilter::All
+            } else {
+                ArchivedFilter::Active
+            }),
+            ..Default::default()
+        },
+    )
+}
+
+fn matches_query_token(draft: &DraftRow, token: &str) -> bool {
+    if let Some(tag_part) = token.strip_prefix('#') {
+        if !tag_part.is_empty() {
+            return draft
+                .tags
+                .iter()
+                .any(|t| draft_tags::tag_matches(t, tag_part));
+        }
+    }
+    let needle = token.to_lowercase();
+    draft.title.to_lowercase().contains(&needle)
+        || draft.content.to_lowercase().contains(&needle)
+        || draft.project_group.to_lowercase().contains(&needle)
+        || draft
+            .tags
+            .iter()
+            .any(|t| t.to_lowercase().contains(&needle))
+        || draft
+            .inline_tags
+            .iter()
+            .any(|t| t.to_lowercase().contains(&needle))
+}
+
+pub fn list_drafts_filtered(
+    conn: &Connection,
+    user_id: &str,
+    filter: &DraftListFilter<'_>,
+) -> rusqlite::Result<Vec<DraftRow>> {
+    let proj = filter.project_group.map(str::trim).filter(|p| !p.is_empty());
+    let space = filter.space_id.map(str::trim).filter(|s| !s.is_empty());
+    let sort = filter.sort.unwrap_or(DraftSort::Updated);
+    let order_clause = match sort {
+        DraftSort::Updated => "ORDER BY pinned DESC, updated_at DESC, rowid DESC",
+        DraftSort::Created => "ORDER BY pinned DESC, created_at DESC, rowid DESC",
+    };
+    let space_clause = if filter.include_unscoped {
+        "(?3 IS NULL OR space_id = ?3 OR space_id IS NULL)"
+    } else {
+        "(?3 IS NULL OR space_id = ?3)"
+    };
+    let sql = format!(
         "SELECT id, user_id, title, content, project_group, source_terminal_id,
                 pinned, archived, created_at, updated_at, database_id, tags, space_id
          FROM drafts
          WHERE user_id = ?1
            AND database_id IS NULL
            AND (?2 IS NULL OR project_group = ?2)
-           AND (?3 IS NULL OR space_id = ?3)
-         ORDER BY pinned DESC, updated_at DESC",
-    )?;
+           AND {space_clause}
+         {order_clause}"
+    );
+    let mut stmt = conn.prepare(&sql)?;
     let iter = stmt.query_map(params![user_id, proj, space], map_draft_row)?;
     let mut rows = Vec::new();
     for r in iter {
         rows.push(r?);
     }
-    if !include_archived {
-        rows.retain(|d| !d.archived);
+
+    let archived_filter = filter.archived.unwrap_or(ArchivedFilter::Active);
+    match archived_filter {
+        ArchivedFilter::Active => rows.retain(|d| !d.archived),
+        ArchivedFilter::Archived => rows.retain(|d| d.archived),
+        ArchivedFilter::All => {}
     }
+
+    if let Some(pinned) = filter.pinned {
+        rows.retain(|d| d.pinned == pinned);
+    }
+
+    if filter.untagged {
+        rows.retain(|d| d.tags.is_empty() && d.inline_tags.is_empty());
+    }
+
+    let required_tags: Vec<String> = filter
+        .tags
+        .iter()
+        .map(|t| t.trim().trim_start_matches('#').trim().to_string())
+        .filter(|t| !t.is_empty())
+        .collect();
+    if !required_tags.is_empty() {
+        rows.retain(|d| {
+            required_tags
+                .iter()
+                .all(|req| d.tags.iter().any(|t| draft_tags::tag_matches(t, req)))
+        });
+    }
+
+    if let Some(q) = filter.q.map(str::trim).filter(|q| !q.is_empty()) {
+        let tokens: Vec<&str> = q.split_whitespace().collect();
+        rows.retain(|d| tokens.iter().all(|tok| matches_query_token(d, tok)));
+    }
+
+    if filter.since.is_some() || filter.until.is_some() {
+        rows.retain(|d| {
+            let ts = match sort {
+                DraftSort::Created => d.created_at,
+                DraftSort::Updated => d.updated_at,
+            };
+            filter.since.is_none_or(|since| ts >= since)
+                && filter.until.is_none_or(|until| ts <= until)
+        });
+    }
+
+    if let Some(offset) = filter.offset {
+        if offset >= rows.len() {
+            rows.clear();
+        } else if offset > 0 {
+            rows.drain(..offset);
+        }
+    }
+    if let Some(limit) = filter.limit {
+        rows.truncate(limit);
+    }
+
     Ok(rows)
+}
+
+pub fn draft_stats(
+    conn: &Connection,
+    user_id: &str,
+    project_group: Option<&str>,
+    space_id: Option<&str>,
+    include_unscoped: bool,
+    days: i64,
+) -> rusqlite::Result<DraftStats> {
+    let days = days.clamp(1, 365);
+    let rows = list_drafts_filtered(
+        conn,
+        user_id,
+        &DraftListFilter {
+            project_group,
+            space_id,
+            include_unscoped,
+            archived: Some(ArchivedFilter::All),
+            ..Default::default()
+        },
+    )?;
+
+    let total = rows.len();
+    let mut active = 0usize;
+    let mut archived = 0usize;
+    let mut pinned = 0usize;
+    let mut untagged = 0usize;
+    let mut unique_tags: HashSet<String> = HashSet::new();
+    let mut all_days = HashSet::new();
+    let mut daily_map: BTreeMap<String, usize> = BTreeMap::new();
+
+    let today = Utc::now().date_naive();
+    let start_date = today - Duration::days(days - 1);
+
+    for d in &rows {
+        if d.archived {
+            archived += 1;
+        } else {
+            active += 1;
+            if d.pinned {
+                pinned += 1;
+            }
+            if d.tags.is_empty() && d.inline_tags.is_empty() {
+                untagged += 1;
+            }
+            for t in &d.tags {
+                unique_tags.insert(t.to_lowercase());
+            }
+        }
+        if let Some(dt) = DateTime::from_timestamp_millis(d.created_at) {
+            let date = dt.date_naive();
+            all_days.insert(date);
+            if date >= start_date && date <= today {
+                *daily_map
+                    .entry(date.format("%Y-%m-%d").to_string())
+                    .or_insert(0) += 1;
+            }
+        }
+    }
+
+    let daily = daily_map
+        .into_iter()
+        .map(|(date, count)| DraftDailyCount { date, count })
+        .collect();
+
+    Ok(DraftStats {
+        total,
+        active,
+        archived,
+        pinned,
+        untagged,
+        tag_count: unique_tags.len(),
+        active_days: all_days.len(),
+        daily,
+    })
+}
+
+pub fn is_database_row(
+    conn: &Connection,
+    user_id: &str,
+    draft_id: &str,
+) -> rusqlite::Result<bool> {
+    Ok(conn
+        .query_row(
+            "SELECT database_id IS NOT NULL FROM drafts WHERE id = ?1 AND user_id = ?2",
+            params![draft_id, user_id],
+            |r| r.get::<_, bool>(0),
+        )
+        .optional()?
+        .unwrap_or(false))
 }
 
 pub fn get_draft(
@@ -190,6 +465,37 @@ pub fn upsert_draft_with_tags_and_space(
     tags: Option<&[String]>,
     space_id: Option<&str>,
 ) -> rusqlite::Result<DraftRow> {
+    upsert_draft_with_tags_and_space_ex(
+        conn,
+        user_id,
+        title,
+        content,
+        project_group,
+        source_terminal_id,
+        pinned,
+        force_new,
+        tags,
+        space_id,
+    )
+    .map(|(row, _)| row)
+}
+
+/// Same as `upsert_draft_with_tags_and_space`, also returning `true` if a new
+/// row was inserted or `false` if an existing draft was updated in place.
+/// Empty-title drafts (quick memos) never overwrite an existing draft.
+#[allow(clippy::too_many_arguments)]
+pub fn upsert_draft_with_tags_and_space_ex(
+    conn: &Connection,
+    user_id: &str,
+    title: &str,
+    content: &str,
+    project_group: &str,
+    source_terminal_id: Option<&str>,
+    pinned: bool,
+    force_new: bool,
+    tags: Option<&[String]>,
+    space_id: Option<&str>,
+) -> rusqlite::Result<(DraftRow, bool)> {
     // IMMEDIATE: take the write lock up front so busy_timeout applies; the
     // version snapshot and the overwrite must be one atomic step.
     let tx = Transaction::new_unchecked(conn, TransactionBehavior::Immediate)?;
@@ -209,7 +515,7 @@ pub fn upsert_draft_with_tags_and_space(
         },
     };
 
-    if !force_new {
+    if !force_new && !title.is_empty() {
         let existing: Option<(String, String)> = conn
             .query_row(
                 "SELECT id, content FROM drafts
@@ -249,7 +555,7 @@ pub fn upsert_draft_with_tags_and_space(
             let out = get_draft(conn, user_id, &id)?
                 .ok_or(rusqlite::Error::QueryReturnedNoRows)?;
             tx.commit()?;
-            return Ok(out);
+            return Ok((out, false));
         }
     }
 
@@ -275,7 +581,7 @@ pub fn upsert_draft_with_tags_and_space(
     )?;
     let out = get_draft(conn, user_id, &id)?.ok_or(rusqlite::Error::QueryReturnedNoRows)?;
     tx.commit()?;
-    Ok(out)
+    Ok((out, true))
 }
 
 #[derive(Default)]
@@ -298,18 +604,37 @@ pub fn update_draft(
     draft_id: &str,
     patch: DraftPatch<'_>,
 ) -> rusqlite::Result<Option<DraftRow>> {
+    match update_draft_checked(conn, user_id, draft_id, patch) {
+        Ok(opt) => Ok(opt.map(|(row, _)| row)),
+        Err(DraftWriteError::Db(e)) => Err(e),
+        Err(DraftWriteError::EmptyDraft) => Err(rusqlite::Error::InvalidParameterName(
+            "title and content must not both be empty".into(),
+        )),
+    }
+}
+
+/// Atomically patch a draft, allowing an empty title as long as title and
+/// content are not both empty/whitespace. Also returns `is_db_row`.
+pub fn update_draft_checked(
+    conn: &Connection,
+    user_id: &str,
+    draft_id: &str,
+    patch: DraftPatch<'_>,
+) -> Result<Option<(DraftRow, bool)>, DraftWriteError> {
     // IMMEDIATE: the version snapshot and the overwrite are one atomic step.
     let tx = Transaction::new_unchecked(conn, TransactionBehavior::Immediate)?;
     let conn: &Connection = &tx;
     let Some(existing) = get_draft(conn, user_id, draft_id)? else {
         return Ok(None);
     };
-    let next_title = patch
-        .title
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .unwrap_or(&existing.title);
+    let next_title = match patch.title {
+        Some(t) => t.trim(),
+        None => &existing.title,
+    };
     let next_content = patch.content.unwrap_or(&existing.content);
+    if next_title.trim().is_empty() && next_content.trim().is_empty() {
+        return Err(DraftWriteError::EmptyDraft);
+    }
     let next_group = patch
         .project_group
         .map(str::trim)
@@ -366,7 +691,48 @@ pub fn update_draft(
     )?;
     let out = get_draft(conn, user_id, draft_id)?;
     tx.commit()?;
-    Ok(out)
+    Ok(out.map(|row| (row, is_db_row)))
+}
+
+/// Atomically append `content` to an existing draft (recording a version first).
+/// Returns `Ok(None)` if not found, else `Ok(Some((updated_row, is_db_row)))`.
+pub fn append_draft(
+    conn: &Connection,
+    user_id: &str,
+    draft_id: &str,
+    content: &str,
+    separator: &str,
+) -> rusqlite::Result<Option<(DraftRow, bool)>> {
+    let tx = Transaction::new_unchecked(conn, TransactionBehavior::Immediate)?;
+    let conn: &Connection = &tx;
+    let Some(existing) = get_draft(conn, user_id, draft_id)? else {
+        return Ok(None);
+    };
+    let is_db_row: bool = conn.query_row(
+        "SELECT database_id IS NOT NULL FROM drafts WHERE id = ?1 AND user_id = ?2",
+        params![draft_id, user_id],
+        |r| r.get(0),
+    )?;
+    super::draft_shares::record_version(
+        conn,
+        user_id,
+        draft_id,
+        &existing.title,
+        &existing.content,
+    )?;
+    let next_content = if existing.content.is_empty() {
+        content.to_string()
+    } else {
+        format!("{}{}{}", existing.content, separator, content)
+    };
+    let now = now_ms();
+    conn.execute(
+        "UPDATE drafts SET content = ?1, updated_at = ?2 WHERE id = ?3 AND user_id = ?4",
+        params![next_content, now, draft_id, user_id],
+    )?;
+    let out = get_draft(conn, user_id, draft_id)?;
+    tx.commit()?;
+    Ok(out.map(|row| (row, is_db_row)))
 }
 
 pub fn delete_draft(
@@ -374,7 +740,28 @@ pub fn delete_draft(
     user_id: &str,
     draft_id: &str,
 ) -> rusqlite::Result<bool> {
+    Ok(delete_draft_ex(conn, user_id, draft_id)?.is_some())
+}
+
+/// Delete a draft, its saved versions, and any live shares pointing at it
+/// (snapshot shares remain intact). Returns `None` if not found, or
+/// `Some(is_db_row)` if deleted.
+pub fn delete_draft_ex(
+    conn: &Connection,
+    user_id: &str,
+    draft_id: &str,
+) -> rusqlite::Result<Option<bool>> {
     let tx = Transaction::new_unchecked(conn, TransactionBehavior::Immediate)?;
+    let is_db_row: Option<bool> = tx
+        .query_row(
+            "SELECT database_id IS NOT NULL FROM drafts WHERE id = ?1 AND user_id = ?2",
+            params![draft_id, user_id],
+            |r| r.get(0),
+        )
+        .optional()?;
+    let Some(is_db_row) = is_db_row else {
+        return Ok(None);
+    };
     let affected = tx.execute(
         "DELETE FROM drafts WHERE id = ?1 AND user_id = ?2",
         params![draft_id, user_id],
@@ -384,9 +771,22 @@ pub fn delete_draft(
             "DELETE FROM draft_versions WHERE draft_id = ?1 AND user_id = ?2",
             params![draft_id, user_id],
         )?;
+        tx.execute(
+            "DELETE FROM draft_share_assets
+             WHERE share_id IN (
+                 SELECT id FROM draft_shares
+                 WHERE user_id = ?1 AND kind = 'draft' AND target_id = ?2 AND mode = 'live'
+             )",
+            params![user_id, draft_id],
+        )?;
+        tx.execute(
+            "DELETE FROM draft_shares
+             WHERE user_id = ?1 AND kind = 'draft' AND target_id = ?2 AND mode = 'live'",
+            params![user_id, draft_id],
+        )?;
     }
     tx.commit()?;
-    Ok(affected > 0)
+    Ok((affected > 0).then_some(is_db_row))
 }
 
 #[cfg(test)]
@@ -547,5 +947,172 @@ mod tests {
             .query_row("SELECT tags FROM drafts WHERE id = ?1", [&d.id], |r| r.get(0))
             .unwrap();
         assert_eq!(stored, "[\"x\"]");
+    }
+
+    #[test]
+    fn unpinned_drafts_over_7_days_stay_active_and_preserve_archived_on_update() {
+        let conn = test_conn();
+        let d = upsert_draft(&conn, "u1", "Old memo", "keep me", "p", None, false, false).unwrap();
+        let thirty_days_ago = now_ms() - 30 * 24 * 60 * 60 * 1000;
+        conn.execute(
+            "UPDATE drafts SET created_at = ?1, updated_at = ?1 WHERE id = ?2",
+            params![thirty_days_ago, d.id],
+        )
+        .unwrap();
+
+        let fetched = get_draft(&conn, "u1", &d.id).unwrap().unwrap();
+        assert!(!fetched.archived, "old unpinned drafts must not auto-archive");
+        assert_eq!(list_drafts(&conn, "u1", None, false).unwrap().len(), 1);
+
+        // Updating without archived field preserves archived = false.
+        let t = tv(&["note"]);
+        let updated = update_draft(&conn, "u1", &d.id, patch_of(None, Some(&t)))
+            .unwrap()
+            .unwrap();
+        assert!(!updated.archived);
+        let stored_archived: i64 = conn
+            .query_row("SELECT archived FROM drafts WHERE id = ?1", [&d.id], |r| r.get(0))
+            .unwrap();
+        assert_eq!(stored_archived, 0);
+
+        // Explicitly archiving persists archived = 1 and survives non-archived patches.
+        update_draft(
+            &conn,
+            "u1",
+            &d.id,
+            DraftPatch {
+                archived: Some(true),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let still_archived = update_draft(&conn, "u1", &d.id, patch_of(Some("edited"), None))
+            .unwrap()
+            .unwrap();
+        assert!(still_archived.archived);
+    }
+
+    #[test]
+    fn empty_title_never_overwrites_existing_memo() {
+        let conn = test_conn();
+        let (m1, c1) =
+            upsert_draft_with_tags_and_space_ex(&conn, "u1", "", "memo 1", "p", None, false, false, None, None)
+                .unwrap();
+        let (m2, c2) =
+            upsert_draft_with_tags_and_space_ex(&conn, "u1", "   ", "memo 2", "p", None, false, false, None, None)
+                .unwrap();
+        assert!(c1 && c2);
+        assert_ne!(m1.id, m2.id);
+        assert_eq!(m1.title, "");
+        assert_eq!(m2.title, "");
+        assert_eq!(list_drafts(&conn, "u1", None, false).unwrap().len(), 2);
+    }
+
+    #[test]
+    fn delete_draft_cleans_up_live_shares_but_keeps_snapshots() {
+        let mut conn = test_conn();
+        let d = upsert_draft(&conn, "u1", "Shared", "hello", "p", None, false, false).unwrap();
+        let p_snap = crate::db::draft_shares::prepare_share(&conn, "u1", "draft", &d.id, Some("snapshot"), None).unwrap();
+        let snap = crate::db::draft_shares::create_share(&mut conn, "u1", &p_snap, None, &[]).unwrap();
+        let p_live = crate::db::draft_shares::prepare_share(&conn, "u1", "draft", &d.id, Some("live"), None).unwrap();
+        let live = crate::db::draft_shares::create_share(
+            &mut conn,
+            "u1",
+            &p_live,
+            None,
+            &[crate::db::draft_shares::StoredAsset {
+                source: "file://m/a.png".into(),
+                mime: "image/png".into(),
+                bytes: vec![1, 2, 3],
+            }],
+        )
+        .unwrap();
+
+        assert_eq!(crate::db::draft_shares::list_shares(&conn, "u1", None).unwrap().len(), 2);
+        assert!(delete_draft(&conn, "u1", &d.id).unwrap());
+
+        // Live share and its assets are deleted; snapshot share stays listed & valid.
+        let remaining = crate::db::draft_shares::list_shares(&conn, "u1", None).unwrap();
+        assert_eq!(remaining.len(), 1);
+        assert_eq!(remaining[0].row.id, snap.row.id);
+        assert!(crate::db::draft_shares::resolve_token(&conn, &live.row.token).unwrap().is_none());
+        assert!(crate::db::draft_shares::get_asset(&conn, &live.row.id, 0).unwrap().is_none());
+        assert!(crate::db::draft_shares::resolve_token(&conn, &snap.row.token).unwrap().is_some());
+    }
+
+    #[test]
+    fn append_draft_records_version_and_handles_empty_content() {
+        let conn = test_conn();
+        let d = upsert_draft(&conn, "u1", "Note", "", "p", None, false, false).unwrap();
+        let (a1, is_db) = append_draft(&conn, "u1", &d.id, "line 1", "\n\n").unwrap().unwrap();
+        assert!(!is_db);
+        assert_eq!(a1.content, "line 1");
+        assert_eq!(version_count(&conn, &d.id), 1);
+
+        let (a2, _) = append_draft(&conn, "u1", &d.id, "line 2", "\n\n").unwrap().unwrap();
+        assert_eq!(a2.content, "line 1\n\nline 2");
+        assert_eq!(version_count(&conn, &d.id), 2);
+    }
+
+    #[test]
+    fn since_until_and_sort_created_vs_updated_and_stats_daily_order() {
+        let conn = test_conn();
+        let d1 = upsert_draft(&conn, "u1", "First", "a #t1", "p", None, false, false).unwrap();
+        let d2 = upsert_draft(&conn, "u1", "Second", "b #t2", "p", None, false, false).unwrap();
+        let now = now_ms();
+        let day_ms = 24 * 60 * 60 * 1000;
+        // d1 created 2 days ago, updated today; d2 created 1 day ago, updated 1 day ago.
+        conn.execute(
+            "UPDATE drafts SET created_at = ?1, updated_at = ?2 WHERE id = ?3",
+            params![now - 2 * day_ms, now, d1.id],
+        )
+        .unwrap();
+        conn.execute(
+            "UPDATE drafts SET created_at = ?1, updated_at = ?1 WHERE id = ?2",
+            params![now - day_ms, d2.id],
+        )
+        .unwrap();
+
+        let by_updated = list_drafts_filtered(
+            &conn,
+            "u1",
+            &DraftListFilter {
+                sort: Some(DraftSort::Updated),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(by_updated[0].id, d1.id);
+
+        let by_created = list_drafts_filtered(
+            &conn,
+            "u1",
+            &DraftListFilter {
+                sort: Some(DraftSort::Created),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(by_created[0].id, d2.id);
+
+        // since against created_at when sort=created.
+        let recent_created = list_drafts_filtered(
+            &conn,
+            "u1",
+            &DraftListFilter {
+                sort: Some(DraftSort::Created),
+                since: Some(now - day_ms - 1000),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(recent_created.len(), 1);
+        assert_eq!(recent_created[0].id, d2.id);
+
+        let stats = draft_stats(&conn, "u1", None, None, false, 7).unwrap();
+        assert_eq!(stats.total, 2);
+        assert_eq!(stats.active_days, 2);
+        assert_eq!(stats.daily.len(), 2);
+        assert!(stats.daily[0].date < stats.daily[1].date);
     }
 }

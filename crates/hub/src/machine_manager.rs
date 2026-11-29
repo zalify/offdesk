@@ -9,7 +9,7 @@ pub use agent_runs::{AnswerError, StartError, START_TIMEOUT};
 use offdesk_protocol::{
     AgentBrowserController, AgentBrowserHandoff, AgentBrowserInfo, AgentBrowserInputEvent,
     AgentBrowserReclaim, AgentSessionInfo, MouseAction, BrowserEvent, BrowserEventEnvelope, BrowserStateSnapshot,
-    ControlLeaseSnapshot, DirEntry, HubToMachine, MachineInfo, MachineStatsSnapshot, MachineToHub,
+    ControlLeaseSnapshot, DirEntry, DraftInfo, HubToMachine, MachineInfo, MachineStatsSnapshot, MachineToHub,
     SpaceInfo, TerminalInfo, TerminalOpener, WorkspaceGroupInfo, WorkspaceLayoutInfo,
     WorkspaceLayoutNode,
 };
@@ -1221,6 +1221,29 @@ impl MachineManager {
             Some(user_id.to_string()),
             BrowserEvent::SpaceDeleted {
                 space_id: space_id.to_string(),
+            },
+        );
+    }
+
+    pub fn publish_draft_created(&self, user_id: &str, draft: DraftInfo) {
+        self.send_event(
+            Some(user_id.to_string()),
+            BrowserEvent::DraftCreated { draft },
+        );
+    }
+
+    pub fn publish_draft_updated(&self, user_id: &str, draft: DraftInfo) {
+        self.send_event(
+            Some(user_id.to_string()),
+            BrowserEvent::DraftUpdated { draft },
+        );
+    }
+
+    pub fn publish_draft_deleted(&self, user_id: &str, draft_id: &str) {
+        self.send_event(
+            Some(user_id.to_string()),
+            BrowserEvent::DraftDeleted {
+                draft_id: draft_id.to_string(),
             },
         );
     }
