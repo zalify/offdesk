@@ -232,18 +232,74 @@ enum VaultAction {
     },
 }
 
+#[derive(clap::Args, Debug, Clone)]
+struct DraftAddArgs {
+    /// Memo text (joined by spaces; omit to use --file, stdin, or $EDITOR)
+    text: Vec<String>,
+    /// Optional title (omit for a flomo-style titleless memo)
+    #[arg(short = 't', long)]
+    title: Option<String>,
+    /// Tag the memo, e.g. `--tag idea/ux` (repeatable or comma-separated)
+    #[arg(short = 'T', long = "tag", value_delimiter = ',')]
+    tags: Vec<String>,
+    /// Project group name (auto-inferred from current directory if omitted)
+    #[arg(short, long)]
+    project: Option<String>,
+    /// Space name, id, or unique prefix
+    #[arg(short, long)]
+    space: Option<String>,
+    /// Pin this memo
+    #[arg(long)]
+    pin: bool,
+    /// Read content from a file (`-` for stdin)
+    #[arg(short, long, conflicts_with = "text")]
+    file: Option<String>,
+    /// Machine-readable JSON on stdout
+    #[arg(long)]
+    json: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, clap::ValueEnum)]
+enum DraftSortArg {
+    Updated,
+    Created,
+}
+
+impl From<DraftSortArg> for commands::draft::DraftSort {
+    fn from(value: DraftSortArg) -> Self {
+        match value {
+            DraftSortArg::Updated => Self::Updated,
+            DraftSortArg::Created => Self::Created,
+        }
+    }
+}
+
 #[derive(Subcommand)]
 enum DraftAction {
-    /// Save or update a temporary draft (reads content from stdin if omitted)
+    /// Capture a quick flomo-style memo (title optional; always creates a new card)
+    #[command(visible_aliases = ["memo", "new"])]
+    Add(DraftAddArgs),
+    /// Save or update a titled draft (re-writing same title in same project updates it in place)
     Write {
-        /// Draft title (re-writing same title in same project updates it in place)
-        title: String,
-        /// Optional inline content (omit to read from stdin)
-        content: Option<String>,
+        /// Draft title (or pass --title)
+        #[arg(value_name = "TITLE")]
+        pos1: Option<String>,
+        /// Optional inline content (omit to use --file or piped stdin)
+        #[arg(value_name = "CONTENT")]
+        pos2: Option<String>,
+        /// Draft title (alternative to positional TITLE)
+        #[arg(short = 't', long = "title")]
+        title_flag: Option<String>,
+        /// Read content from a file (`-` for stdin)
+        #[arg(short, long)]
+        file: Option<String>,
         /// Project group name (auto-inferred from current directory if omitted)
         #[arg(short, long)]
         project: Option<String>,
-        /// Pin this draft so it never auto-archives
+        /// Space name, id, or unique prefix
+        #[arg(short, long)]
+        space: Option<String>,
+        /// Pin this draft
         #[arg(long)]
         pin: bool,
         /// Always create a new draft even if one with the same title exists
@@ -257,54 +313,200 @@ enum DraftAction {
         #[arg(long)]
         json: bool,
     },
-    /// List active drafts
-    List {
-        /// Filter by project group
-        #[arg(short, long)]
-        project: Option<String>,
-        /// Include archived drafts
+    /// Append a follow-up note to an existing draft/memo (records previous version)
+    Append {
+        /// Draft id or unique prefix
+        draft: String,
+        /// Text to append (joined by spaces; omit to use --file or piped stdin)
+        text: Vec<String>,
+        /// Read appended content from a file (`-` for stdin)
+        #[arg(short, long, conflicts_with = "text")]
+        file: Option<String>,
+        /// Separator inserted between existing content and appended text
+        #[arg(long, default_value = "\n\n")]
+        sep: String,
+        /// Prepend a `[YYYY-MM-DD HH:MM]` timestamp to the appended text
         #[arg(long)]
-        all: bool,
-        /// Only drafts with this tag or any sub-tag (`--tag research` matches `research/competitors`)
-        #[arg(long)]
-        tag: Option<String>,
+        ts: bool,
         /// Machine-readable JSON on stdout
         #[arg(long)]
         json: bool,
     },
-    /// Add, remove or replace a draft's tags (explicit tags only; inline #tags come from the body)
+    /// Edit a draft's title, content, project, space, or pin (opens $EDITOR if no flags on TTY)
+    #[command(visible_alias = "update")]
+    Edit {
+        /// Draft id or unique prefix
+        draft: String,
+        /// New title (pass `""` to clear)
+        #[arg(short = 't', long)]
+        title: Option<String>,
+        /// New content (markdown)
+        #[arg(short = 'c', long, conflicts_with = "file")]
+        content: Option<String>,
+        /// Read new content from a file (`-` for stdin)
+        #[arg(short, long)]
+        file: Option<String>,
+        /// Move to a different project group
+        #[arg(short, long)]
+        project: Option<String>,
+        /// Assign to a Space (name, id, or unique prefix)
+        #[arg(short, long, conflicts_with = "no_space")]
+        space: Option<String>,
+        /// Remove from its current Space
+        #[arg(long)]
+        no_space: bool,
+        /// Pin this draft
+        #[arg(long, conflicts_with = "unpin")]
+        pin: bool,
+        /// Unpin this draft
+        #[arg(long)]
+        unpin: bool,
+        /// Machine-readable JSON on stdout
+        #[arg(long)]
+        json: bool,
+    },
+    /// Pin a draft to the top of the stream
+    Pin {
+        /// Draft id or unique prefix
+        draft: String,
+        /// Machine-readable JSON on stdout
+        #[arg(long)]
+        json: bool,
+    },
+    /// Unpin a draft
+    Unpin {
+        /// Draft id or unique prefix
+        draft: String,
+        /// Machine-readable JSON on stdout
+        #[arg(long)]
+        json: bool,
+    },
+    /// List drafts/memos with flomo-style filtering
+    #[command(visible_alias = "ls")]
+    List {
+        /// Filter by project group
+        #[arg(short, long)]
+        project: Option<String>,
+        /// Filter by Space (name, id, or unique prefix)
+        #[arg(short, long)]
+        space: Option<String>,
+        /// Search query (multi-word AND across title, content, project, and #tags)
+        #[arg(short = 'q', long = "query")]
+        query: Option<String>,
+        /// Only drafts with these tags or sub-tags (repeatable or comma-separated, ANDed)
+        #[arg(long = "tag", value_delimiter = ',')]
+        tags: Vec<String>,
+        /// Only drafts with no tags
+        #[arg(long)]
+        untagged: bool,
+        /// Only pinned drafts
+        #[arg(long)]
+        pinned: bool,
+        /// Show only archived drafts
+        #[arg(long, conflicts_with = "all")]
+        archived: bool,
+        /// Include archived drafts
+        #[arg(long)]
+        all: bool,
+        /// Only drafts since `today`, `yesterday`, `12h`, `7d`, `2w`, `1m`, or `YYYY-MM-DD`
+        #[arg(long)]
+        since: Option<String>,
+        /// Only drafts until `today`, `yesterday`, `12h`, `7d`, `2w`, `1m`, or `YYYY-MM-DD`
+        #[arg(long)]
+        until: Option<String>,
+        /// Max drafts to show
+        #[arg(short = 'n', long, default_value_t = 30)]
+        limit: usize,
+        /// Number of drafts to skip
+        #[arg(long)]
+        offset: Option<usize>,
+        /// Sort order: updated (default) or created
+        #[arg(long, value_enum, default_value_t = DraftSortArg::Updated)]
+        sort: DraftSortArg,
+        /// Render full flomo-style memo cards
+        #[arg(long)]
+        full: bool,
+        /// Machine-readable JSON on stdout
+        #[arg(long)]
+        json: bool,
+    },
+    /// Search drafts/memos by keyword and #tags with matching snippets
+    #[command(visible_alias = "find")]
+    Search {
+        /// Search terms (ANDed; `#tag` tokens filter by tag)
+        #[arg(required = true)]
+        query: Vec<String>,
+        /// Filter by tag (repeatable or comma-separated, ANDed)
+        #[arg(short = 'T', long = "tag", value_delimiter = ',')]
+        tags: Vec<String>,
+        /// Filter by project group
+        #[arg(short, long)]
+        project: Option<String>,
+        /// Filter by Space (name, id, or unique prefix)
+        #[arg(short, long)]
+        space: Option<String>,
+        /// Include archived drafts
+        #[arg(long)]
+        all: bool,
+        /// Max results to show
+        #[arg(short = 'n', long, default_value_t = 30)]
+        limit: usize,
+        /// Machine-readable JSON on stdout
+        #[arg(long)]
+        json: bool,
+    },
+    /// Inspect, add, remove, or replace a draft's tags (pass no flags to view current tags)
     Tag {
         /// Draft id or unique prefix
         draft: String,
         /// Add a tag (repeatable or comma-separated)
         #[arg(long, value_delimiter = ',')]
         add: Vec<String>,
-        /// Remove an explicit tag (repeatable or comma-separated)
+        /// Remove a tag (repeatable or comma-separated; pass --strip-inline for inline #tags)
         #[arg(long, value_delimiter = ',')]
         rm: Vec<String>,
         /// Replace all explicit tags with these (repeatable or comma-separated)
         #[arg(long, value_delimiter = ',')]
         set: Vec<String>,
-        /// Remove all explicit tags
+        /// Remove all explicit tags (and inline #tags if --strip-inline is also passed)
         #[arg(long)]
         clear: bool,
+        /// Also strip matching inline `#tag` mentions from the draft content
+        #[arg(long)]
+        strip_inline: bool,
         /// Machine-readable JSON on stdout
         #[arg(long)]
         json: bool,
     },
-    /// Show the tag tree with draft counts (active drafts)
+    /// Show the tag tree with draft counts
     Tags {
+        /// Filter by project group
+        #[arg(short, long)]
+        project: Option<String>,
+        /// Filter by Space (name, id, or unique prefix)
+        #[arg(short, long)]
+        space: Option<String>,
+        /// Include archived drafts
+        #[arg(long)]
+        all: bool,
+        /// Print flat `#tag/sub (count)` lines instead of an indented tree
+        #[arg(long)]
+        flat: bool,
         /// Machine-readable JSON on stdout
         #[arg(long)]
         json: bool,
     },
     /// Print a draft's content (or an older version with --version)
+    #[command(visible_aliases = ["get", "show"])]
     Read {
         /// Draft id or unique prefix (database rows need their full id)
         draft: String,
         /// Print this saved version instead (version id or unique prefix; see `draft history`)
         #[arg(long)]
         version: Option<String>,
+        /// Print metadata header (id, title, project, tags, timestamps) before content
+        #[arg(long)]
+        meta: bool,
         /// Machine-readable JSON on stdout
         #[arg(long)]
         json: bool,
@@ -313,14 +515,28 @@ enum DraftAction {
     Archive {
         /// Draft id or unique prefix
         draft: String,
-        /// Restore an archived draft back to active
+        /// Restore an archived draft back to active (alias for `draft unarchive`)
         #[arg(long)]
         restore: bool,
+        /// Machine-readable JSON on stdout
+        #[arg(long)]
+        json: bool,
+    },
+    /// Restore an archived draft back to active
+    Unarchive {
+        /// Draft id or unique prefix
+        draft: String,
+        /// Machine-readable JSON on stdout
+        #[arg(long)]
+        json: bool,
     },
     /// Permanently delete a draft
     Rm {
         /// Draft id or unique prefix
         draft: String,
+        /// Machine-readable JSON on stdout
+        #[arg(long)]
+        json: bool,
     },
     /// Create a PUBLIC read-only link to a draft (anyone with the URL can view it)
     Share {
@@ -366,6 +582,24 @@ enum DraftAction {
         draft: String,
         /// Version id or unique prefix (see `draft history`)
         version: String,
+        /// Machine-readable JSON on stdout
+        #[arg(long)]
+        json: bool,
+    },
+    /// Show flomo-style memo counts and a Unicode activity heatmap
+    Stats {
+        /// Number of days to include in the heatmap (1-365)
+        #[arg(long, default_value_t = 90)]
+        days: u32,
+        /// Filter by project group
+        #[arg(short, long)]
+        project: Option<String>,
+        /// Filter by Space (name, id, or unique prefix)
+        #[arg(short, long)]
+        space: Option<String>,
+        /// Machine-readable JSON on stdout
+        #[arg(long)]
+        json: bool,
     },
 }
 
@@ -635,7 +869,9 @@ enum Commands {
         #[command(subcommand)]
         action: MsgAction,
     },
-    /// Temporary scratchpad drafts (for agents & humans across desktop/mobile)
+    /// Quick flomo-style memo capture (shortcut for `offdesk draft add`)
+    Memo(DraftAddArgs),
+    /// Flomo-style memos & markdown drafts (for agents & humans across desktop/mobile)
     Draft {
         #[command(subcommand)]
         action: DraftAction,
@@ -2079,29 +2315,205 @@ async fn run(cli: Cli) -> Result<(), CliError> {
             VaultAction::Reveal { id, json } => commands::vault::reveal(&hub_client, &id, json).await,
             VaultAction::Rm { id } => commands::vault::rm(&hub_client, &id).await,
         },
+        Commands::Memo(args) => {
+            commands::draft::add(
+                &hub_client,
+                commands::draft::AddOptions {
+                    text: args.text,
+                    title: args.title,
+                    tags: args.tags,
+                    project: args.project,
+                    space: args.space,
+                    pin: args.pin,
+                    file: args.file,
+                    json: args.json,
+                },
+            )
+            .await
+        }
         Commands::Draft { action } => match action {
+            DraftAction::Add(args) => {
+                commands::draft::add(
+                    &hub_client,
+                    commands::draft::AddOptions {
+                        text: args.text,
+                        title: args.title,
+                        tags: args.tags,
+                        project: args.project,
+                        space: args.space,
+                        pin: args.pin,
+                        file: args.file,
+                        json: args.json,
+                    },
+                )
+                .await
+            }
             DraftAction::Write {
-                title,
-                content,
+                pos1,
+                pos2,
+                title_flag,
+                file,
                 project,
+                space,
                 pin,
                 new,
                 tags,
                 json,
             } => {
-                commands::draft::write(&hub_client, &title, content, project, pin, new, tags, json)
-                    .await
+                commands::draft::write(
+                    &hub_client,
+                    pos1,
+                    pos2,
+                    title_flag,
+                    file,
+                    project,
+                    space,
+                    pin,
+                    new,
+                    tags,
+                    json,
+                )
+                .await
             }
-            DraftAction::List { project, all, tag, json } => {
-                commands::draft::list(&hub_client, project, all, tag, json).await
+            DraftAction::Append {
+                draft,
+                text,
+                file,
+                sep,
+                ts,
+                json,
+            } => commands::draft::append(&hub_client, &draft, text, file, sep, ts, json).await,
+            DraftAction::Edit {
+                draft,
+                title,
+                content,
+                file,
+                project,
+                space,
+                no_space,
+                pin,
+                unpin,
+                json,
+            } => {
+                commands::draft::edit(
+                    &hub_client,
+                    &draft,
+                    commands::draft::EditOptions {
+                        title,
+                        content,
+                        file,
+                        project,
+                        space,
+                        no_space,
+                        pin,
+                        unpin,
+                        json,
+                    },
+                )
+                .await
             }
-            DraftAction::Tag { draft, add, rm, set, clear, json } => {
-                commands::draft::tag(&hub_client, &draft, add, rm, set, clear, json).await
+            DraftAction::Pin { draft, json } => {
+                commands::draft::pin(&hub_client, &draft, true, json).await
             }
-            DraftAction::Tags { json } => commands::draft::tags(&hub_client, json).await,
-            DraftAction::Read { draft, version, json } => {
-                commands::draft::read(&hub_client, &draft, version.as_deref(), json).await
+            DraftAction::Unpin { draft, json } => {
+                commands::draft::pin(&hub_client, &draft, false, json).await
             }
+            DraftAction::List {
+                project,
+                space,
+                query,
+                tags,
+                untagged,
+                pinned,
+                archived,
+                all,
+                since,
+                until,
+                limit,
+                offset,
+                sort,
+                full,
+                json,
+            } => {
+                commands::draft::list(
+                    &hub_client,
+                    commands::draft::ListOptions {
+                        project,
+                        space,
+                        query,
+                        tags,
+                        untagged,
+                        pinned,
+                        archived,
+                        all,
+                        since,
+                        until,
+                        limit: Some(limit),
+                        offset,
+                        sort: sort.into(),
+                        full,
+                        json,
+                    },
+                )
+                .await
+            }
+            DraftAction::Search {
+                query,
+                tags,
+                project,
+                space,
+                all,
+                limit,
+                json,
+            } => {
+                commands::draft::search(
+                    &hub_client,
+                    commands::draft::SearchOptions {
+                        query,
+                        tags,
+                        project,
+                        space,
+                        all,
+                        limit,
+                        json,
+                    },
+                )
+                .await
+            }
+            DraftAction::Tag {
+                draft,
+                add,
+                rm,
+                set,
+                clear,
+                strip_inline,
+                json,
+            } => {
+                commands::draft::tag(
+                    &hub_client,
+                    &draft,
+                    add,
+                    rm,
+                    set,
+                    clear,
+                    strip_inline,
+                    json,
+                )
+                .await
+            }
+            DraftAction::Tags {
+                project,
+                space,
+                all,
+                flat,
+                json,
+            } => commands::draft::tags(&hub_client, project, space, all, flat, json).await,
+            DraftAction::Read {
+                draft,
+                version,
+                meta,
+                json,
+            } => commands::draft::read(&hub_client, &draft, version.as_deref(), meta, json).await,
             DraftAction::Share { draft, live, expires, json } => {
                 commands::draft::share(&hub_client, &draft, live, expires.as_deref(), json).await
             }
@@ -2114,13 +2526,26 @@ async fn run(cli: Cli) -> Result<(), CliError> {
             DraftAction::History { draft, json } => {
                 commands::draft::history(&hub_client, &draft, json).await
             }
-            DraftAction::Restore { draft, version } => {
-                commands::draft::restore(&hub_client, &draft, &version).await
+            DraftAction::Restore {
+                draft,
+                version,
+                json,
+            } => commands::draft::restore(&hub_client, &draft, &version, json).await,
+            DraftAction::Archive {
+                draft,
+                restore,
+                json,
+            } => commands::draft::archive(&hub_client, &draft, restore, json).await,
+            DraftAction::Unarchive { draft, json } => {
+                commands::draft::archive(&hub_client, &draft, true, json).await
             }
-            DraftAction::Archive { draft, restore } => {
-                commands::draft::archive(&hub_client, &draft, restore).await
-            }
-            DraftAction::Rm { draft } => commands::draft::rm(&hub_client, &draft).await,
+            DraftAction::Rm { draft, json } => commands::draft::rm(&hub_client, &draft, json).await,
+            DraftAction::Stats {
+                days,
+                project,
+                space,
+                json,
+            } => commands::draft::stats(&hub_client, days, project, space, json).await,
         },
         Commands::Db { action } => match action {
             DbAction::Create { name, cols, project, if_not_exists, json } => {
@@ -2294,6 +2719,247 @@ mod tests {
             Commands::Spaces {
                 action: SpacesAction::Rm { ref space }
             } if space == "Work"
+        ));
+    }
+
+    #[test]
+    fn memo_and_draft_add_parse() {
+        let cli = parse(&[
+            "memo",
+            "Quick",
+            "idea",
+            "#ux/flomo",
+            "-T",
+            "idea,inbox",
+            "-s",
+            "Work",
+            "--pin",
+            "--json",
+        ])
+        .unwrap();
+        assert!(matches!(
+            cli.command,
+            Commands::Memo(ref a)
+                if a.text == vec!["Quick", "idea", "#ux/flomo"]
+                    && a.tags == vec!["idea", "inbox"]
+                    && a.space.as_deref() == Some("Work")
+                    && a.pin
+                    && a.json
+                    && a.title.is_none()
+        ));
+
+        for alias in ["add", "memo", "new"] {
+            let cli = parse(&["draft", alias, "-t", "Opt", "-f", "note.md"]).unwrap();
+            assert!(matches!(
+                cli.command,
+                Commands::Draft {
+                    action: DraftAction::Add(ref a)
+                } if a.title.as_deref() == Some("Opt") && a.file.as_deref() == Some("note.md")
+            ));
+        }
+
+        // Cannot pass both positional text and --file.
+        assert!(parse(&["memo", "hello", "-f", "a.md"]).is_err());
+    }
+
+    #[test]
+    fn draft_write_supports_positional_and_title_flag() {
+        let cli = parse(&["draft", "write", "My Title", "Body", "--pin", "--tag", "a,b"]).unwrap();
+        assert!(matches!(
+            cli.command,
+            Commands::Draft {
+                action: DraftAction::Write {
+                    ref pos1,
+                    ref pos2,
+                    ref title_flag,
+                    pin: true,
+                    ref tags,
+                    ..
+                }
+            } if pos1.as_deref() == Some("My Title")
+                && pos2.as_deref() == Some("Body")
+                && title_flag.is_none()
+                && tags == &vec!["a".to_string(), "b".to_string()]
+        ));
+
+        let cli = parse(&["draft", "write", "--title", "Report", "-f", "r.md", "-s", "Work"]).unwrap();
+        assert!(matches!(
+            cli.command,
+            Commands::Draft {
+                action: DraftAction::Write {
+                    pos1: None,
+                    ref title_flag,
+                    ref file,
+                    ref space,
+                    ..
+                }
+            } if title_flag.as_deref() == Some("Report")
+                && file.as_deref() == Some("r.md")
+                && space.as_deref() == Some("Work")
+        ));
+    }
+
+    #[test]
+    fn draft_new_and_upgraded_subcommands_parse() {
+        let cli = parse(&["draft", "append", "a1b2", "more", "notes", "--ts", "--sep", "\n---\n", "--json"]).unwrap();
+        assert!(matches!(
+            cli.command,
+            Commands::Draft {
+                action: DraftAction::Append {
+                    ref draft,
+                    ref text,
+                    ref sep,
+                    ts: true,
+                    json: true,
+                    ..
+                }
+            } if draft == "a1b2" && text == &vec!["more", "notes"] && sep == "\n---\n"
+        ));
+
+        for alias in ["edit", "update"] {
+            let cli = parse(&["draft", alias, "a1b2", "--title", "New", "--no-space", "--unpin", "--json"]).unwrap();
+            assert!(matches!(
+                cli.command,
+                Commands::Draft {
+                    action: DraftAction::Edit {
+                        ref draft,
+                        ref title,
+                        no_space: true,
+                        unpin: true,
+                        json: true,
+                        ..
+                    }
+                } if draft == "a1b2" && title.as_deref() == Some("New")
+            ));
+        }
+        assert!(parse(&["draft", "edit", "a1b2", "--pin", "--unpin"]).is_err());
+        assert!(parse(&["draft", "edit", "a1b2", "-s", "Work", "--no-space"]).is_err());
+
+        assert!(matches!(
+            parse(&["draft", "pin", "a1b2", "--json"]).unwrap().command,
+            Commands::Draft { action: DraftAction::Pin { ref draft, json: true } } if draft == "a1b2"
+        ));
+        assert!(matches!(
+            parse(&["draft", "unpin", "a1b2"]).unwrap().command,
+            Commands::Draft { action: DraftAction::Unpin { ref draft, json: false } } if draft == "a1b2"
+        ));
+
+        for alias in ["list", "ls"] {
+            let cli = parse(&[
+                "draft",
+                alias,
+                "-q",
+                "pool",
+                "--tag",
+                "dev,rust",
+                "--pinned",
+                "--since",
+                "7d",
+                "--until",
+                "today",
+                "-n",
+                "10",
+                "--offset",
+                "5",
+                "--sort",
+                "created",
+                "--full",
+                "-s",
+                "Work",
+            ])
+            .unwrap();
+            assert!(matches!(
+                cli.command,
+                Commands::Draft {
+                    action: DraftAction::List {
+                        ref query,
+                        ref tags,
+                        pinned: true,
+                        ref since,
+                        ref until,
+                        limit: 10,
+                        offset: Some(5),
+                        sort: DraftSortArg::Created,
+                        full: true,
+                        ref space,
+                        ..
+                    }
+                } if query.as_deref() == Some("pool")
+                    && tags == &vec!["dev", "rust"]
+                    && since.as_deref() == Some("7d")
+                    && until.as_deref() == Some("today")
+                    && space.as_deref() == Some("Work")
+            ));
+        }
+        assert!(parse(&["draft", "ls", "--archived", "--all"]).is_err());
+
+        for alias in ["search", "find"] {
+            let cli = parse(&["draft", alias, "root", "cause", "-T", "debug", "--all", "-n", "5"]).unwrap();
+            assert!(matches!(
+                cli.command,
+                Commands::Draft {
+                    action: DraftAction::Search {
+                        ref query,
+                        ref tags,
+                        all: true,
+                        limit: 5,
+                        ..
+                    }
+                } if query == &vec!["root", "cause"] && tags == &vec!["debug"]
+            ));
+        }
+
+        for alias in ["read", "get", "show"] {
+            let cli = parse(&["draft", alias, "a1b2", "--meta", "--json"]).unwrap();
+            assert!(matches!(
+                cli.command,
+                Commands::Draft {
+                    action: DraftAction::Read { ref draft, meta: true, json: true, .. }
+                } if draft == "a1b2"
+            ));
+        }
+
+        let cli = parse(&["draft", "tag", "a1b2", "--rm", "old", "--strip-inline"]).unwrap();
+        assert!(matches!(
+            cli.command,
+            Commands::Draft {
+                action: DraftAction::Tag { ref draft, ref rm, strip_inline: true, .. }
+            } if draft == "a1b2" && rm == &vec!["old"]
+        ));
+        assert!(parse(&["draft", "tag", "a1b2"]).is_ok());
+
+        let cli = parse(&["draft", "tags", "-p", "webmux", "-s", "Work", "--all", "--flat"]).unwrap();
+        assert!(matches!(
+            cli.command,
+            Commands::Draft {
+                action: DraftAction::Tags { ref project, ref space, all: true, flat: true, .. }
+            } if project.as_deref() == Some("webmux") && space.as_deref() == Some("Work")
+        ));
+
+        assert!(matches!(
+            parse(&["draft", "archive", "a1b2", "--json"]).unwrap().command,
+            Commands::Draft { action: DraftAction::Archive { ref draft, restore: false, json: true } } if draft == "a1b2"
+        ));
+        assert!(matches!(
+            parse(&["draft", "unarchive", "a1b2", "--json"]).unwrap().command,
+            Commands::Draft { action: DraftAction::Unarchive { ref draft, json: true } } if draft == "a1b2"
+        ));
+        assert!(matches!(
+            parse(&["draft", "rm", "a1b2", "--json"]).unwrap().command,
+            Commands::Draft { action: DraftAction::Rm { ref draft, json: true } } if draft == "a1b2"
+        ));
+        assert!(matches!(
+            parse(&["draft", "restore", "a1b2", "v1", "--json"]).unwrap().command,
+            Commands::Draft { action: DraftAction::Restore { ref draft, ref version, json: true } }
+                if draft == "a1b2" && version == "v1"
+        ));
+
+        let cli = parse(&["draft", "stats", "--days", "30", "-p", "webmux", "-s", "Work", "--json"]).unwrap();
+        assert!(matches!(
+            cli.command,
+            Commands::Draft {
+                action: DraftAction::Stats { days: 30, ref project, ref space, json: true }
+            } if project.as_deref() == Some("webmux") && space.as_deref() == Some("Work")
         ));
     }
 }

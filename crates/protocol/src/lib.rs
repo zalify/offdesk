@@ -326,6 +326,26 @@ pub struct SpaceInfo {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct DraftInfo {
+    pub id: String,
+    pub user_id: String,
+    pub title: String,
+    pub content: String,
+    pub project_group: String,
+    pub source_terminal_id: Option<String>,
+    pub pinned: bool,
+    pub archived: bool,
+    pub created_at: i64,
+    pub updated_at: i64,
+    #[serde(default)]
+    pub tags: Vec<String>,
+    #[serde(default)]
+    pub inline_tags: Vec<String>,
+    #[serde(default)]
+    pub space_id: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct WorkspaceGroupInfo {
     pub id: String,
     pub machine_id: String,
@@ -2537,6 +2557,12 @@ pub enum BrowserEvent {
     SpaceUpdated { space: SpaceInfo },
     #[serde(rename = "space_deleted")]
     SpaceDeleted { space_id: String },
+    #[serde(rename = "draft_created")]
+    DraftCreated { draft: DraftInfo },
+    #[serde(rename = "draft_updated")]
+    DraftUpdated { draft: DraftInfo },
+    #[serde(rename = "draft_deleted")]
+    DraftDeleted { draft_id: String },
     #[serde(rename = "workspace_layout_updated")]
     WorkspaceLayoutUpdated { layout: WorkspaceLayoutInfo },
     #[serde(rename = "machine_stats")]
@@ -3398,6 +3424,44 @@ mod tests {
         assert_eq!(event["type"], "agent_run_updated");
         assert!(event["run"].get("request").is_none());
         assert!(event["run"].get("ended_at_ms").is_none());
+    }
+
+    #[test]
+    fn draft_browser_events_serialize_and_roundtrip() {
+        use super::{BrowserEvent, DraftInfo};
+        let draft = DraftInfo {
+            id: "d1".into(),
+            user_id: "u1".into(),
+            title: "".into(),
+            content: "hello #cafe".into(),
+            project_group: "proj".into(),
+            source_terminal_id: Some("t1".into()),
+            pinned: false,
+            archived: false,
+            created_at: 100,
+            updated_at: 200,
+            tags: vec!["cafe".into()],
+            inline_tags: vec!["cafe".into()],
+            space_id: Some("sp1".into()),
+        };
+
+        let created = serde_json::to_value(BrowserEvent::DraftCreated { draft: draft.clone() }).unwrap();
+        assert_eq!(created["type"], "draft_created");
+        assert_eq!(created["draft"]["id"], "d1");
+        assert_eq!(created["draft"]["title"], "");
+        assert_eq!(created["draft"]["tags"], serde_json::json!(["cafe"]));
+        let roundtrip: BrowserEvent = serde_json::from_value(created).unwrap();
+        assert!(matches!(roundtrip, BrowserEvent::DraftCreated { draft: d } if d == draft));
+
+        let updated = serde_json::to_value(BrowserEvent::DraftUpdated { draft: draft.clone() }).unwrap();
+        assert_eq!(updated["type"], "draft_updated");
+        let roundtrip: BrowserEvent = serde_json::from_value(updated).unwrap();
+        assert!(matches!(roundtrip, BrowserEvent::DraftUpdated { draft: d } if d == draft));
+
+        let deleted = serde_json::to_value(BrowserEvent::DraftDeleted { draft_id: "d1".into() }).unwrap();
+        assert_eq!(deleted, serde_json::json!({"type": "draft_deleted", "draft_id": "d1"}));
+        let roundtrip: BrowserEvent = serde_json::from_value(deleted).unwrap();
+        assert!(matches!(roundtrip, BrowserEvent::DraftDeleted { draft_id } if draft_id == "d1"));
     }
 
     // ── deflate-raw-v1 negotiation: old-peer compatibility ──

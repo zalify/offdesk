@@ -2008,11 +2008,11 @@ mod tests {
         assert_eq!(l.len(), 1);
         assert_eq!(l[0].id, plain.id);
         assert!(list_drafts(&conn, "u1", Some("proj"), true).unwrap().iter().all(|d| d.id != row_id));
-        // get_draft returns the row; the stale auto-archive rule does not apply.
+        // get_draft returns the row; neither database rows nor plain drafts auto-archive.
         conn.execute("UPDATE drafts SET updated_at = 1 WHERE id IN (?1, ?2)", [&row_id, &plain.id]).unwrap();
         let d = get_draft(&conn, "u1", &row_id).unwrap().unwrap();
         assert!(!d.archived);
-        assert!(get_draft(&conn, "u1", &plain.id).unwrap().unwrap().archived);
+        assert!(!get_draft(&conn, "u1", &plain.id).unwrap().unwrap().archived);
         assert_eq!(d.project_group, "proj");
     }
 

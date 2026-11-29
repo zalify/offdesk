@@ -466,10 +466,24 @@ async fn create_share(
     // 3. Store.
     let SnapshotOutcome { stored, report } = outcome;
     let prepared_for_db = prepared.clone();
-    let rec = blocking(&state, move |c| {
-        shares::create_share(c, &user_id, &prepared_for_db, expires_at, &stored)
+    let user_id_for_broadcast = user_id.clone();
+    let (rec, updated_draft) = blocking(&state, move |c| {
+        let rec = shares::create_share(c, &user_id, &prepared_for_db, expires_at, &stored)?;
+        let updated_draft = if prepared_for_db.kind == "draft"
+            && !crate::db::drafts::is_database_row(c, &user_id, &prepared_for_db.target_id)?
+        {
+            crate::db::drafts::get_draft(c, &user_id, &prepared_for_db.target_id)?
+        } else {
+            None
+        };
+        Ok((rec, updated_draft))
     })
     .await?;
+    if let Some(draft) = updated_draft {
+        state
+            .manager
+            .publish_draft_updated(&user_id_for_broadcast, draft.to_info());
+    }
     Ok(Json(share_out(&state, rec, Some(report))))
 }
 
@@ -537,12 +551,25 @@ async fn restore_version(
     auth: AuthUser,
     Path((draft_id, version_id)): Path<(String, String)>,
 ) -> Result<Json<DraftRow>, ApiErr> {
-    blocking(&state, move |c| {
-        Ok(shares::restore_version(c, &auth.user_id, &draft_id, &version_id)?)
+    let user_id = auth.user_id.clone();
+    let draft_id_for_check = draft_id.clone();
+    let result = blocking(&state, move |c| {
+        let Some(row) = shares::restore_version(c, &auth.user_id, &draft_id, &version_id)? else {
+            return Ok(None);
+        };
+        let is_db_row = crate::db::drafts::is_database_row(c, &auth.user_id, &draft_id_for_check)?;
+        Ok(Some((row, is_db_row)))
     })
-    .await?
-    .map(Json)
-    .ok_or_else(|| not_found("version not found"))
+    .await?;
+    let Some((row, is_db_row)) = result else {
+        return Err(not_found("version not found"));
+    };
+    if !is_db_row {
+        state
+            .manager
+            .publish_draft_updated(&user_id, row.to_info());
+    }
+    Ok(Json(row))
 }
 
 pub fn router() -> Router<AppState> {

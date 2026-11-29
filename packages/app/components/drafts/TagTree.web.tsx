@@ -1,9 +1,10 @@
 import { useCallback, useState } from "react";
-import { ChevronDown, ChevronRight, X } from "lucide-react";
+import { Archive, ChevronDown, ChevronRight, Hash, Inbox, Pin, X } from "lucide-react";
 
 import { MONO } from "../draftdb/ui.web";
+import { ActivityHeatmap } from "./ActivityHeatmap.web";
 import { ellipsis } from "./chipStyle";
-import { tagTestId, type TagNode } from "@/lib/draftTags";
+import { tagTestId, type DraftSmartView, type TagNode } from "@/lib/draftTags";
 import { colors, colorAlpha } from "@/lib/colors";
 import { rem } from "@/lib/rem";
 
@@ -26,15 +27,29 @@ function saveCollapsed(set: Set<string>): void {
   }
 }
 
+export interface SmartViewCounts {
+  all: number;
+  pinned: number;
+  untagged: number;
+  archived: number;
+}
+
 interface TagTreeProps {
   tree: TagNode[];
   projects: { name: string; count: number }[];
   totalCount: number;
+  tagCount: number;
+  smartView: DraftSmartView;
+  smartCounts: SmartViewCounts;
+  heatmapDrafts: { created_at: number }[];
+  selectedDate: string | null;
   /** False on hubs that predate tags: only projects are listed. */
   tagsSupported: boolean;
   project: string | null;
   tag: string | null;
   compact: boolean;
+  onSelectSmartView: (view: DraftSmartView) => void;
+  onSelectDate: (date: string | null) => void;
   onSelectProject: (project: string | null) => void;
   onSelectTag: (tag: string | null) => void;
   onClear: () => void;
@@ -48,6 +63,7 @@ function sectionLabel(text: string) {
         fontFamily: MONO,
         fontSize: rem(10.5),
         letterSpacing: "0.04em",
+        textTransform: "uppercase",
         color: colors.fg2,
       }}
     >
@@ -63,6 +79,7 @@ function Row(props: {
   selected: boolean;
   compact: boolean;
   testId: string;
+  icon?: React.ReactNode;
   hasChildren?: boolean;
   collapsed?: boolean;
   toggleTestId?: string;
@@ -105,8 +122,21 @@ function Row(props: {
         >
           {props.collapsed ? <ChevronRight size={13} /> : <ChevronDown size={13} />}
         </button>
+      ) : props.icon ? (
+        <span
+          style={{
+            width: props.compact ? 28 : 20,
+            flexShrink: 0,
+            display: "inline-flex",
+            alignItems: "center",
+            justifyContent: "center",
+            color: props.selected ? colors.accent : colors.fg2,
+          }}
+        >
+          {props.icon}
+        </span>
       ) : (
-        <span style={{ width: props.compact ? 36 : 20, flexShrink: 0 }} />
+        <span style={{ width: props.compact ? 28 : 20, flexShrink: 0 }} />
       )}
       <button
         type="button"
@@ -143,10 +173,17 @@ export function TagTree({
   tree,
   projects,
   totalCount,
+  tagCount,
+  smartView,
+  smartCounts,
+  heatmapDrafts,
+  selectedDate,
   tagsSupported,
   project,
   tag,
   compact,
+  onSelectSmartView,
+  onSelectDate,
   onSelectProject,
   onSelectTag,
   onClear,
@@ -163,7 +200,7 @@ export function TagTree({
   }, []);
 
   const selLower = tag?.toLowerCase() ?? null;
-  const hasSelection = project !== null || tag !== null;
+  const hasSelection = project !== null || tag !== null || selectedDate !== null || smartView !== "all";
 
   const renderNodes = (nodes: TagNode[], depth: number) =>
     nodes.map((n) => {
@@ -174,7 +211,7 @@ export function TagTree({
       return (
         <div key={n.key}>
           <Row
-            label={n.name}
+            label={`#${n.name}`}
             count={n.total}
             depth={depth}
             compact={compact}
@@ -192,15 +229,54 @@ export function TagTree({
     });
 
   return (
-    <div data-testid="drafts-tag-tree" style={{ display: "flex", flexDirection: "column", paddingBottom: 8 }}>
+    <div data-testid="drafts-tag-tree" style={{ display: "flex", flexDirection: "column", paddingBottom: 12 }}>
+      <ActivityHeatmap
+        drafts={heatmapDrafts}
+        memoCount={smartCounts.all}
+        tagCount={tagCount}
+        selectedDate={selectedDate}
+        onSelectDate={onSelectDate}
+      />
+
       <Row
-        label="all drafts"
+        label="All"
         count={totalCount}
         compact={compact}
-        selected={!hasSelection}
+        icon={<Inbox size={12} />}
+        selected={smartView === "all" && project === null && tag === null && selectedDate === null}
         testId="drafts-tag-all"
         onSelect={onClear}
       />
+      <Row
+        label="Pinned"
+        count={smartCounts.pinned}
+        compact={compact}
+        icon={<Pin size={12} />}
+        selected={smartView === "pinned"}
+        testId="drafts-view-pinned"
+        onSelect={() => onSelectSmartView(smartView === "pinned" ? "all" : "pinned")}
+      />
+      {tagsSupported && (
+        <Row
+          label="Untagged"
+          count={smartCounts.untagged}
+          compact={compact}
+          icon={<Hash size={12} />}
+          selected={smartView === "untagged"}
+          testId="drafts-view-untagged"
+          onSelect={() => onSelectSmartView(smartView === "untagged" ? "all" : "untagged")}
+        />
+      )}
+      <Row
+        label="Archived"
+        count={smartCounts.archived}
+        compact={compact}
+        icon={<Archive size={12} />}
+        selected={smartView === "archived"}
+        testId="drafts-view-archived"
+        onSelect={() => onSelectSmartView(smartView === "archived" ? "all" : "archived")}
+      />
+
       {hasSelection && (
         <button
           type="button"
@@ -223,8 +299,25 @@ export function TagTree({
           }}
         >
           <X size={11} />
-          clear selection
+          clear filters
         </button>
+      )}
+
+      {tagsSupported && (
+        <>
+          {sectionLabel("tags")}
+          {tree.length === 0 ? (
+            <div
+              data-testid="drafts-tag-empty"
+              style={{ padding: "2px 8px", fontSize: rem(11.5), lineHeight: 1.5, color: colors.fg2 }}
+            >
+              Type <code style={{ fontFamily: MONO }}>#topic/sub</code> in a memo or run{" "}
+              <code style={{ fontFamily: MONO }}>offdesk memo &quot;... #topic&quot;</code>.
+            </div>
+          ) : (
+            renderNodes(tree, 0)
+          )}
+        </>
       )}
 
       {sectionLabel("projects")}
@@ -242,23 +335,6 @@ export function TagTree({
             onSelect={() => onSelectProject(project === p.name ? null : p.name)}
           />
         ))
-      )}
-
-      {tagsSupported && (
-        <>
-          {sectionLabel("tags")}
-          {tree.length === 0 ? (
-            <div
-              data-testid="drafts-tag-empty"
-              style={{ padding: "2px 8px", fontSize: rem(11.5), lineHeight: 1.5, color: colors.fg2 }}
-            >
-              Tags come from <code style={{ fontFamily: MONO }}>offdesk draft write --tag topic/sub</code> or{" "}
-              <code style={{ fontFamily: MONO }}>#topic/sub</code> in the body.
-            </div>
-          ) : (
-            renderNodes(tree, 0)
-          )}
-        </>
       )}
     </div>
   );

@@ -119,19 +119,42 @@ impl HubClient {
         parse_json(response).await
     }
 
+    pub async fn list_drafts_query(
+        &self,
+        query: &crate::commands::draft::ListDraftsQuery,
+    ) -> Result<Vec<crate::commands::draft::DraftInfo>, CliError> {
+        let mut req = self.http.get(self.url("/drafts"));
+        let params = query.to_query_pairs();
+        if !params.is_empty() {
+            req = req.query(&params);
+        }
+        let response = req.send().await.map_err(network_error)?;
+        parse_json(response).await
+    }
+
     pub async fn list_drafts(
         &self,
         project: Option<&str>,
         include_archived: bool,
     ) -> Result<Vec<crate::commands::draft::DraftInfo>, CliError> {
-        let mut req = self.http.get(self.url("/drafts"));
-        if let Some(p) = project {
-            req = req.query(&[("project", p)]);
-        }
-        if include_archived {
-            req = req.query(&[("include_archived", "true")]);
-        }
-        let response = req.send().await.map_err(network_error)?;
+        self.list_drafts_query(&crate::commands::draft::ListDraftsQuery {
+            project: project.map(str::to_string),
+            include_archived,
+            ..Default::default()
+        })
+        .await
+    }
+
+    pub async fn get_draft_info(
+        &self,
+        draft_id: &str,
+    ) -> Result<crate::commands::draft::DraftInfo, CliError> {
+        let response = self
+            .http
+            .get(self.url(&format!("/drafts/{draft_id}")))
+            .send()
+            .await
+            .map_err(network_error)?;
         parse_json(response).await
     }
 
@@ -161,6 +184,56 @@ impl HubClient {
             .send()
             .await
             .map_err(network_error)?;
+        parse_json(response).await
+    }
+
+    pub async fn append_draft(
+        &self,
+        draft_id: &str,
+        payload: &crate::commands::draft::AppendDraftPayload<'_>,
+    ) -> Result<crate::commands::draft::DraftInfo, CliError> {
+        let response = self
+            .http
+            .post(self.url(&format!("/drafts/{draft_id}/append")))
+            .json(payload)
+            .send()
+            .await
+            .map_err(network_error)?;
+        if response.status() == StatusCode::NOT_FOUND {
+            let body = response.text().await.unwrap_or_default();
+            if error_message(&body).is_none() {
+                return Err(CliError::Protocol(
+                    "this hub does not support `draft append` yet — update the hub".to_string(),
+                ));
+            }
+            return Err(CliError::Protocol(
+                error_message(&body).unwrap_or(body),
+            ));
+        }
+        parse_json(response).await
+    }
+
+    pub async fn draft_stats(
+        &self,
+        query: &crate::commands::draft::DraftStatsQuery,
+    ) -> Result<crate::commands::draft::DraftStats, CliError> {
+        let mut req = self.http.get(self.url("/drafts/stats"));
+        let params = query.to_query_pairs();
+        if !params.is_empty() {
+            req = req.query(&params);
+        }
+        let response = req.send().await.map_err(network_error)?;
+        if response.status() == StatusCode::NOT_FOUND {
+            let body = response.text().await.unwrap_or_default();
+            if error_message(&body).is_none() {
+                return Err(CliError::Protocol(
+                    "this hub does not support `draft stats` yet — update the hub".to_string(),
+                ));
+            }
+            return Err(CliError::Protocol(
+                error_message(&body).unwrap_or(body),
+            ));
+        }
         parse_json(response).await
     }
 

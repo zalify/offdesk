@@ -1,48 +1,76 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { Search, Tag, X } from "lucide-react";
+import { Calendar, Search, Tag, X } from "lucide-react";
 
 import { MONO, Popover, Sheet, fieldStyle, smallBtn } from "../draftdb/ui.web";
 import { DraftCard } from "./DraftCard.web";
-import { TagTree } from "./TagTree.web";
+import { QuickComposer } from "./QuickComposer.web";
+import { TagTree, type SmartViewCounts } from "./TagTree.web";
 import { chipStyle, ellipsis } from "./chipStyle";
-import { buildTagTree, filterDrafts, hubSupportsTags, projectCounts } from "@/lib/draftTags";
+import {
+  buildTagTree,
+  filterDrafts,
+  flattenTagPaths,
+  hubSupportsTags,
+  projectCounts,
+  type DraftSmartView,
+} from "@/lib/draftTags";
 import type { DraftInfo } from "@/lib/api";
 import { colors } from "@/lib/colors";
 import { rem } from "@/lib/rem";
 
-/** Drawer content width from which the tree becomes a left column. */
-const WIDE_LAYOUT_MIN = 720;
+/** Drawer content width from which the flomo sidebar becomes a persistent left column. */
+const WIDE_LAYOUT_MIN = 640;
 
 interface DraftsBrowserProps {
   drafts: DraftInfo[];
   loading: boolean;
-  showArchived: boolean;
+  smartView: DraftSmartView;
   compact: boolean;
   project: string | null;
   tag: string | null;
+  selectedDate: string | null;
+  composerFocusNonce?: number;
+  onSmartViewChange: (view: DraftSmartView) => void;
   onProjectChange: (project: string | null) => void;
   onTagChange: (tag: string | null) => void;
+  onDateChange: (date: string | null) => void;
   copiedId: string | null;
+  onQuickCreate: (payload: { title: string; content: string; pinned: boolean }) => Promise<void>;
   onOpen: (draft: DraftInfo) => void;
   onCopy: (draft: DraftInfo) => void;
+  onPin: (draft: DraftInfo) => void;
   onArchive: (draft: DraftInfo) => void;
+  onDelete: (draft: DraftInfo) => Promise<void>;
+  onInlineEdit: (draft: DraftInfo, patch: { title: string; content: string }) => Promise<void>;
+  onAppend: (draft: DraftInfo, content: string) => Promise<void>;
+  onShareCreated?: () => void;
   onSend?: (draft: DraftInfo) => void;
 }
 
-/** The drafts list: a tag/project tree for navigation beside (or behind a button above) a card stream. */
+/** The flomo-style drafts workspace: stats/heatmap/tag sidebar + top Quick Composer + hybrid card stream. */
 export function DraftsBrowser({
   drafts,
   loading,
-  showArchived,
+  smartView,
   compact,
   project,
   tag,
+  selectedDate,
+  composerFocusNonce = 0,
+  onSmartViewChange,
   onProjectChange,
   onTagChange,
+  onDateChange,
   copiedId,
+  onQuickCreate,
   onOpen,
   onCopy,
+  onPin,
   onArchive,
+  onDelete,
+  onInlineEdit,
+  onAppend,
+  onShareCreated,
   onSend,
 }: DraftsBrowserProps) {
   const rootRef = useRef<HTMLDivElement>(null);
@@ -68,21 +96,49 @@ export function DraftsBrowser({
   const wide = !compact && width >= WIDE_LAYOUT_MIN;
   const tagsSupported = hubSupportsTags(drafts);
 
-  // Drafts in scope: the Active / Archived toggle decides which side of the archive is shown.
-  const scope = useMemo(() => drafts.filter((d) => (showArchived ? d.archived : !d.archived)), [drafts, showArchived]);
+  const activeDrafts = useMemo(() => drafts.filter((d) => !d.archived), [drafts]);
+  const archivedDrafts = useMemo(() => drafts.filter((d) => d.archived), [drafts]);
+
+  const smartCounts = useMemo<SmartViewCounts>(
+    () => ({
+      all: activeDrafts.length,
+      pinned: activeDrafts.filter((d) => d.pinned).length,
+      untagged: activeDrafts.filter((d) => (d.tags ?? []).length === 0).length,
+      archived: archivedDrafts.length,
+    }),
+    [activeDrafts, archivedDrafts],
+  );
+
+  // Scope for tag tree / projects / stream based on active vs archived view.
+  const scope = smartView === "archived" ? archivedDrafts : activeDrafts;
   const tree = useMemo(() => buildTagTree(scope), [scope]);
+  const allTagPaths = useMemo(() => flattenTagPaths(buildTagTree(drafts)), [drafts]);
+  const activeTagCount = useMemo(() => flattenTagPaths(buildTagTree(activeDrafts)).length, [activeDrafts]);
   const projects = useMemo(() => projectCounts(scope), [scope]);
-  const visible = useMemo(() => filterDrafts(scope, { project, tag, query }), [scope, project, tag, query]);
+
+  const visible = useMemo(
+    () =>
+      filterDrafts(scope, {
+        project,
+        tag,
+        query,
+        pinnedOnly: smartView === "pinned",
+        untaggedOnly: smartView === "untagged",
+        date: selectedDate,
+      }),
+    [scope, project, tag, query, smartView, selectedDate],
+  );
 
   // Close the narrow tree when the layout switches to the wide column.
   useEffect(() => {
     if (wide) setTreeOpen(false);
   }, [wide]);
 
-  const hasFilter = project !== null || tag !== null || query.trim() !== "";
   const clearAll = () => {
+    onSmartViewChange("all");
     onProjectChange(null);
     onTagChange(null);
+    onDateChange(null);
     setQuery("");
   };
 
@@ -91,10 +147,23 @@ export function DraftsBrowser({
       tree={tree}
       projects={projects}
       totalCount={scope.length}
+      tagCount={activeTagCount}
+      smartView={smartView}
+      smartCounts={smartCounts}
+      heatmapDrafts={activeDrafts}
+      selectedDate={selectedDate}
       tagsSupported={tagsSupported}
       project={project}
       tag={tag}
       compact={compact}
+      onSelectSmartView={(v) => {
+        onSmartViewChange(v);
+        afterSelect?.();
+      }}
+      onSelectDate={(d) => {
+        onDateChange(d);
+        afterSelect?.();
+      }}
       onSelectProject={(p) => {
         onProjectChange(p);
         afterSelect?.();
@@ -104,8 +173,10 @@ export function DraftsBrowser({
         afterSelect?.();
       }}
       onClear={() => {
+        onSmartViewChange("all");
         onProjectChange(null);
         onTagChange(null);
+        onDateChange(null);
         afterSelect?.();
       }}
     />
@@ -116,17 +187,28 @@ export function DraftsBrowser({
     setTreeOpen(false);
   };
 
-  const buttonLabel = tag !== null ? `#${tag}` : tagsSupported ? "tags" : "projects";
+  const buttonLabel =
+    tag !== null
+      ? `#${tag}`
+      : selectedDate !== null
+        ? selectedDate
+        : smartView !== "all"
+          ? smartView
+          : tagsSupported
+            ? "tags"
+            : "projects";
 
   const emptyState = () => {
     if (loading && drafts.length === 0) {
-      return <div style={{ color: colors.fg2, fontSize: rem(13), padding: 16 }}>Loading drafts…</div>;
+      return <div style={{ color: colors.fg2, fontSize: rem(13), padding: 16 }}>Loading memos…</div>;
     }
     if (scope.length === 0) {
       return (
         <div style={{ color: colors.fg2, fontSize: rem(13), padding: 20, textAlign: "center", lineHeight: 1.6 }}>
-          {showArchived ? "No archived drafts." : "No drafts yet. Agents can write here anytime with:"}
-          {!showArchived && (
+          {smartView === "archived"
+            ? "No archived memos."
+            : "No memos yet. Jot a thought above or push from CLI:"}
+          {smartView !== "archived" && (
             <pre
               style={{
                 marginTop: 10,
@@ -140,7 +222,7 @@ export function DraftsBrowser({
                 overflowX: "auto",
               }}
             >
-              {`echo "..." | offdesk draft write "草稿标题"`}
+              {`offdesk memo "Quick thought #ideas/product"`}
             </pre>
           )}
         </div>
@@ -148,7 +230,7 @@ export function DraftsBrowser({
     }
     return (
       <div style={{ color: colors.fg2, fontSize: rem(13), padding: 20, textAlign: "center", lineHeight: 1.8 }}>
-        No drafts match.
+        No memos match.
         <div>
           <button type="button" data-testid="drafts-clear-filters" onClick={clearAll} style={smallBtn({ compact })}>
             clear filters
@@ -158,12 +240,18 @@ export function DraftsBrowser({
     );
   };
 
-  const filterChip = (kind: "project" | "tag", label: string, onRemove: () => void) => (
+  const filterChip = (
+    kind: "project" | "tag" | "date" | "view",
+    label: string,
+    onRemove: () => void,
+    icon?: React.ReactNode,
+  ) => (
     <span
       key={kind}
       data-testid={`drafts-active-filter-${kind}`}
       style={{ ...chipStyle({ compact, active: true }), cursor: "default", paddingRight: 0 }}
     >
+      {icon}
       <span style={ellipsis}>{label}</span>
       <button
         type="button"
@@ -187,12 +275,15 @@ export function DraftsBrowser({
     </span>
   );
 
+  const hasActiveChips =
+    selectedDate !== null || (!wide && (project !== null || tag !== null || smartView !== "all"));
+
   return (
     <div ref={rootRef} style={{ flex: 1, minHeight: 0, display: "flex", minWidth: 0 }}>
       {wide && (
         <div
           style={{
-            width: 200,
+            width: 224,
             flexShrink: 0,
             overflowY: "auto",
             padding: "4px 6px",
@@ -203,7 +294,8 @@ export function DraftsBrowser({
         </div>
       )}
       <div style={{ flex: 1, minWidth: 0, display: "flex", flexDirection: "column" }}>
-        <div style={{ display: "flex", alignItems: "center", gap: 6, padding: "10px 12px 4px", flexShrink: 0 }}>
+        {/* Search + mobile/narrow sidebar trigger */}
+        <div style={{ display: "flex", alignItems: "center", gap: 6, padding: "8px 12px 2px", flexShrink: 0 }}>
           {!wide && (
             <button
               type="button"
@@ -214,7 +306,14 @@ export function DraftsBrowser({
                 if (!treeOpen && Date.now() - closedAt.current < 250) return;
                 setTreeOpen((o) => !o);
               }}
-              style={{ ...smallBtn({ compact, active: tag !== null || project !== null }), maxWidth: "45%", minWidth: 0 }}
+              style={{
+                ...smallBtn({
+                  compact,
+                  active: tag !== null || project !== null || selectedDate !== null || smartView !== "all",
+                }),
+                maxWidth: "45%",
+                minWidth: 0,
+              }}
             >
               <Tag size={12} style={{ flexShrink: 0 }} />
               <span style={ellipsis}>{buttonLabel}</span>
@@ -229,29 +328,70 @@ export function DraftsBrowser({
             <input
               data-testid="drafts-search-input"
               value={query}
-              placeholder="search"
+              placeholder="search text or #tag…"
               aria-label="Search drafts"
               onChange={(e) => setQuery(e.target.value)}
-              style={{ ...fieldStyle(compact), width: "100%", paddingLeft: 24 }}
+              style={{ ...fieldStyle(compact), width: "100%", paddingLeft: 24, paddingRight: query ? 24 : 8 }}
             />
+            {query && (
+              <button
+                type="button"
+                aria-label="Clear search"
+                onClick={() => setQuery("")}
+                style={{
+                  position: "absolute",
+                  right: 4,
+                  top: "50%",
+                  transform: "translateY(-50%)",
+                  width: 20,
+                  height: 20,
+                  border: "none",
+                  background: "transparent",
+                  color: colors.fg2,
+                  cursor: "pointer",
+                  display: "inline-flex",
+                  alignItems: "center",
+                  justifyContent: "center",
+                  padding: 0,
+                }}
+              >
+                <X size={11} />
+              </button>
+            )}
           </div>
           <span style={{ fontFamily: MONO, fontSize: rem(11), color: colors.fg2, flexShrink: 0 }}>
             {visible.length}
           </span>
         </div>
 
-        {!wide && (project !== null || tag !== null) && (
-          <div style={{ display: "flex", flexWrap: "wrap", gap: 6, padding: "4px 12px", flexShrink: 0 }}>
-            {project !== null && filterChip("project", project, () => onProjectChange(null))}
-            {tag !== null && filterChip("tag", `#${tag}`, () => onTagChange(null))}
+        {/* Active filter chips */}
+        {hasActiveChips && (
+          <div style={{ display: "flex", flexWrap: "wrap", gap: 6, padding: "4px 12px 2px", flexShrink: 0 }}>
+            {!wide && smartView !== "all" && filterChip("view", smartView, () => onSmartViewChange("all"))}
+            {selectedDate !== null &&
+              filterChip("date", selectedDate, () => onDateChange(null), <Calendar size={11} />)}
+            {!wide && project !== null && filterChip("project", project, () => onProjectChange(null))}
+            {!wide && tag !== null && filterChip("tag", `#${tag}`, () => onTagChange(null))}
           </div>
         )}
 
+        {/* Always-on top flomo Quick Composer */}
+        {smartView !== "archived" && (
+          <QuickComposer
+            allTagPaths={allTagPaths}
+            activeTag={tag}
+            compact={compact}
+            focusNonce={composerFocusNonce}
+            onSubmit={onQuickCreate}
+          />
+        )}
+
+        {/* Card stream */}
         <div
           style={{
             flex: 1,
             overflowY: "auto",
-            padding: 12,
+            padding: "8px 12px 14px",
             display: "flex",
             flexDirection: "column",
             gap: 8,
@@ -270,7 +410,12 @@ export function DraftsBrowser({
                   onOpen={() => onOpen(d)}
                   onSelectTag={(t) => onTagChange(t)}
                   onCopy={() => onCopy(d)}
+                  onPin={() => onPin(d)}
                   onArchive={() => onArchive(d)}
+                  onDelete={() => onDelete(d)}
+                  onInlineEdit={(patch) => onInlineEdit(d, patch)}
+                  onAppend={(content) => onAppend(d, content)}
+                  onShareCreated={onShareCreated}
                   onSend={onSend ? () => onSend(d) : undefined}
                 />
               ))}
@@ -278,12 +423,12 @@ export function DraftsBrowser({
       </div>
 
       {treeOpen && !wide && compact && (
-        <Sheet title={tagsSupported ? "tags & projects" : "projects"} onClose={closeTree} testId="drafts-tag-sheet">
+        <Sheet title={tagsSupported ? "tags & stats" : "projects"} onClose={closeTree} testId="drafts-tag-sheet">
           {treeEl(closeTree)}
         </Sheet>
       )}
       {treeOpen && !wide && !compact && (
-        <Popover anchor={anchor} onClose={closeTree} width={260} testId="drafts-tag-popover">
+        <Popover anchor={anchor} onClose={closeTree} width={268} testId="drafts-tag-popover">
           {treeEl(closeTree)}
         </Popover>
       )}
