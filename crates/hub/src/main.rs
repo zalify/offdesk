@@ -18,6 +18,7 @@ mod machine_manager;
 mod routes;
 mod versions;
 mod ws;
+mod ws_mux;
 mod webhooks;
 
 use axum::body::Body;

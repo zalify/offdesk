@@ -48,7 +48,7 @@ fn schedule_device_disconnect_cleanup(
 
 #[derive(Deserialize)]
 #[serde(tag = "type")]
-enum ClientMessage {
+pub(crate) enum ClientMessage {
     #[serde(rename = "composer")]
     Composer {
         message: offdesk_protocol::ComposerMessage,
@@ -87,35 +87,32 @@ enum ClientMessage {
     UploadAbort { upload_id: String },
 }
 
-/// The text frame the browser gets for a finished upload step.
-fn upload_reply_frame(
+/// The JSON payload the browser gets for a finished upload step.
+pub(crate) fn upload_reply_value(
     upload_id: &str,
     result: Result<crate::machine_manager::UploadReply, crate::machine_manager::UploadFailure>,
-) -> String {
+) -> serde_json::Value {
     use crate::machine_manager::{UploadFailure, UploadReply};
     let (code, message) = match result {
         Ok(UploadReply::Ack {
             upload_id,
             received,
         }) => {
-            return serde_json::json!({"type":"upload_progress","upload_id":upload_id,"received":received})
-                .to_string();
+            return serde_json::json!({"type":"upload_progress","upload_id":upload_id,"received":received});
         }
         Ok(UploadReply::Done {
             upload_id,
             path,
             size,
         }) => {
-            return serde_json::json!({"type":"upload_result","upload_id":upload_id,"path":path,"size":size})
-                .to_string();
+            return serde_json::json!({"type":"upload_result","upload_id":upload_id,"path":path,"size":size});
         }
         Err(UploadFailure::Machine {
             upload_id,
             code,
             message,
         }) => {
-            return serde_json::json!({"type":"upload_error","upload_id":upload_id,"code":code,"message":message})
-                .to_string();
+            return serde_json::json!({"type":"upload_error","upload_id":upload_id,"code":code,"message":message});
         }
         Err(UploadFailure::Outdated) => (
             "outdated",
@@ -129,7 +126,14 @@ fn upload_reply_frame(
         Err(UploadFailure::Timeout) => ("timeout", "The machine did not answer in time."),
     };
     serde_json::json!({"type":"upload_error","upload_id":upload_id,"code":code,"message":message})
-        .to_string()
+}
+
+/// The text frame the browser gets for a finished upload step.
+fn upload_reply_frame(
+    upload_id: &str,
+    result: Result<crate::machine_manager::UploadReply, crate::machine_manager::UploadFailure>,
+) -> String {
+    upload_reply_value(upload_id, result).to_string()
 }
 
 #[derive(Serialize)]
@@ -165,7 +169,7 @@ struct PreviewAttach {
     task: JoinHandle<()>,
 }
 
-fn client_message_allowed(
+pub(crate) fn client_message_allowed(
     message: &ClientMessage,
     device_id: &str,
     is_controller: bool,
@@ -193,7 +197,7 @@ fn client_message_allowed(
     }
 }
 
-fn client_message_claims_control(
+pub(crate) fn client_message_claims_control(
     message: &ClientMessage,
     device_id: &str,
     is_controller: bool,
@@ -654,7 +658,7 @@ async fn handle_terminal_ws(
 }
 
 /// Output chunks a browser attach may have waiting for its socket.
-const ATTACH_OUTPUT_QUEUE: usize = 256;
+pub(crate) const ATTACH_OUTPUT_QUEUE: usize = 256;
 
 async fn terminal_previews_ws_handler(
     ws: WebSocketUpgrade,
@@ -1538,6 +1542,10 @@ pub fn router() -> Router<AppState> {
         .route(
             "/ws/terminal/{machine_id}/{terminal_id}",
             get(terminal_ws_handler),
+        )
+        .route(
+            "/ws/terminals-mux",
+            get(crate::ws_mux::terminals_mux_ws_handler),
         )
         .route("/ws/terminal-previews", get(terminal_previews_ws_handler))
         .route(
