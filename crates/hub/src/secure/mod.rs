@@ -296,8 +296,10 @@ fn websocket_url(path: &str, token: &str) -> Result<url::Url, String> {
         .unwrap()
         .join(path)
         .map_err(|_| "Invalid socket path")?;
-    let allowed = matches!(url.path(), "/ws/events" | "/ws/terminal-previews")
-        || url.path().starts_with("/ws/terminal/")
+    let allowed = matches!(
+        url.path(),
+        "/ws/events" | "/ws/terminal-previews" | "/ws/terminals-mux"
+    ) || url.path().starts_with("/ws/terminal/")
         || url.path().starts_with("/ws/agent-browser/");
     if !allowed || url.host_str() != Some("offdesk.internal") || url.fragment().is_some() {
         return Err("Unsupported socket path".into());
@@ -750,6 +752,12 @@ mod tests {
         assert_eq!(url.query_pairs().filter(|(k, _)| k == "token").count(), 1);
         assert_eq!(
             url.query_pairs().find(|(k, _)| k == "token").unwrap().1,
+            "internal"
+        );
+        let mux = websocket_url("/ws/terminals-mux?device_id=phone", "internal").unwrap();
+        assert_eq!(mux.path(), "/ws/terminals-mux");
+        assert_eq!(
+            mux.query_pairs().find(|(k, _)| k == "token").unwrap().1,
             "internal"
         );
     }

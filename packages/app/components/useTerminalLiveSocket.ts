@@ -1,4 +1,4 @@
-import { openSocket } from "@/lib/secureTransport";
+import { openTerminalSocket } from "@/lib/muxTerminalSocket";
 import { useEffect, useRef, type RefObject } from "react";
 import type { Terminal } from "@xterm/xterm";
 
@@ -93,7 +93,7 @@ export function useTerminalLiveSocket({
     if (!term || !wsUrl) return;
     let disposed = false;
 
-    const ws = openSocket(wsUrl);
+    const ws = openTerminalSocket(wsUrl);
     ws.binaryType = "arraybuffer";
     wsRef.current = ws;
 

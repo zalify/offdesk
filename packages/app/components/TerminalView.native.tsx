@@ -7,7 +7,7 @@ import {
   useState,
 } from "react";
 import { invoke } from "@tauri-apps/api/core";
-import { openSocket } from "@/lib/secureTransport";
+import { openTerminalSocket } from "@/lib/muxTerminalSocket";
 import { createDeflateRawV1Session } from "@/lib/attachCompression";
 import { createTerminalReconnectController } from "@/lib/terminalReconnect";
 import { DEFAULT_TERMINAL_FONT, TERMINAL_SYMBOL_FONT } from "@/lib/terminalFonts";
@@ -1554,7 +1554,7 @@ export const TerminalView = forwardRef<TerminalViewRef, TerminalViewProps>(
     useEffect(() => {
       if (!wsUrl) return;
       let disposed = false;
-      const ws = openSocket(wsUrl);
+      const ws = openTerminalSocket(wsUrl);
       ws.binaryType = "arraybuffer";
       wsRef.current = ws;
 
