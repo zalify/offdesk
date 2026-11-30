@@ -114,6 +114,8 @@ interface TerminalWorkspaceProps {
   onActivePaneReady?: (terminalId: string) => void;
   /** Compact: drawn over the terminal area (the boot screen while it loads). */
   compactCover?: ReactNode;
+  /** Desktop multi-machine keep-alive: false while this machine slice is hidden. */
+  isWorkspaceVisible?: boolean;
 }
 
 // Handlers the desktop chrome (TabBar, CommandPalette) invokes on the
@@ -225,6 +227,7 @@ function TerminalWorkspaceComponent({
   onActiveGroupChange,
   onActivePaneReady,
   compactCover,
+  isWorkspaceVisible = true,
 }: TerminalWorkspaceProps) {
   const [workspace, setWorkspace] = useState(() =>
     createTerminalWorkspace(
@@ -307,12 +310,24 @@ function TerminalWorkspaceComponent({
       // create-group HTTP response before the workspace_group_created
       // event lands here and reconciles the new group into local state.
       const pendingGroupId = pendingGroupSelectionRef.current;
+      let resolvedPendingGroup = false;
       if (pendingGroupId) {
         const selected = selectWorkspaceGroup(next, pendingGroupId);
         if (selected !== next) {
           next = selected;
           pendingGroupSelectionRef.current = null;
+          resolvedPendingGroup = true;
         }
+      }
+      const finalActive = getActiveWorkspaceGroup(next);
+      if (
+        finalActive &&
+        (resolvedPendingGroup ||
+          (externalTerminalChanged &&
+            (finalActive.id !== prevActive?.id ||
+              next.activeTerminalId !== prev.activeTerminalId)))
+      ) {
+        reshapedLayoutGroupIdRef.current = finalActive.id;
       }
       workspaceRef.current = next;
       return next;
@@ -609,11 +624,25 @@ function TerminalWorkspaceComponent({
     const groupId = reshapedLayoutGroupIdRef.current;
     if (!groupId) return;
     reshapedLayoutGroupIdRef.current = null;
-    if (!isController || workspace.activeGroupId !== groupId) return;
+    if (!isController || !isWorkspaceVisible || workspace.activeGroupId !== groupId) return;
     requestPaneFit(collectIds(getActiveWorkspaceGroup(workspace)?.root ?? null), {
       focusTerminalId: workspace.activeTerminalId,
     });
-  }, [isController, requestPaneFit, workspace]);
+  }, [isController, isWorkspaceVisible, requestPaneFit, workspace]);
+
+  // Desktop multi-machine keep-alive: refit visible panes when switching back
+  // to a previously hidden machine slice.
+  const wasWorkspaceVisibleRef = useRef(isWorkspaceVisible);
+  useEffect(() => {
+    const wasVisible = wasWorkspaceVisibleRef.current;
+    wasWorkspaceVisibleRef.current = isWorkspaceVisible;
+    if (!wasVisible && isWorkspaceVisible && !isCompact && isController) {
+      const ids = collectIds(getActiveWorkspaceGroup(workspaceRef.current)?.root ?? null);
+      if (ids.length > 0) {
+        requestPaneFit(ids, { focus: false });
+      }
+    }
+  }, [isCompact, isController, isWorkspaceVisible, requestPaneFit]);
   const handleFitRequestHandled = useCallback(
     (nonce: number, terminalId: string) => {
       setFitRequest((current) => {
@@ -1567,7 +1596,7 @@ function TerminalWorkspaceComponent({
                       // zoom comment in WorkspacePaneTree) and no zoom or
                       // fit requests; those are re-issued on switch-back.
                       maximizedTerminalId={
-                        isActiveGroup ? maximizedTerminalId : null
+                        isActiveGroup && isWorkspaceVisible ? maximizedTerminalId : null
                       }
                       terminalsById={
                         isActiveGroup
@@ -1575,7 +1604,7 @@ function TerminalWorkspaceComponent({
                           : hiddenTerminalsById
                       }
                       activeTerminalId={
-                        isActiveGroup ? activeTerminal?.id ?? null : null
+                        isActiveGroup && isWorkspaceVisible ? activeTerminal?.id ?? null : null
                       }
                       isController={isController}
                       canType={canType}
@@ -1583,7 +1612,7 @@ function TerminalWorkspaceComponent({
                       deviceId={deviceId}
                       isTouch={isTouch}
                       focusRing={collectIds(group.root).length > 1}
-                      fitRequest={isActiveGroup ? fitRequest : null}
+                      fitRequest={isActiveGroup && isWorkspaceVisible ? fitRequest : null}
                       onActiveRef={handleActiveCardRef}
                       onFitRequestHandled={handleFitRequestHandled}
                       onFocus={activateTerminal}

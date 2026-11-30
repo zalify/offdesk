@@ -944,6 +944,14 @@ function TerminalCanvasInner() {
     sidebarInLayoutRef.current = sidebarInLayout;
     workspaceCommandsRef.current.fitVisiblePanes?.();
   }, [sidebarInLayout]);
+  const activeSpaceIdRef = useRef(activeSpaceId);
+  useEffect(() => {
+    if (activeSpaceIdRef.current === activeSpaceId) return;
+    activeSpaceIdRef.current = activeSpaceId;
+    if (!isCompact) {
+      workspaceCommandsRef.current.fitVisiblePanes?.();
+    }
+  }, [activeSpaceId, isCompact]);
   const [paletteState, setPaletteState] = useState<{
     open: boolean;
     filter: PaletteFilter;
@@ -3001,6 +3009,7 @@ function TerminalCanvasInner() {
                         onReleaseControl={handleReleaseControl}
                         commandsRef={isCurrent ? workspaceCommandsRef : undefined}
                         onActiveGroupChange={isCurrent ? setActiveGroupId : undefined}
+                        isWorkspaceVisible={isCurrent}
                       />
                     </div>
                   );

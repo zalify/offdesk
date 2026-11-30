@@ -32,6 +32,7 @@ import {
   updateSelectionEnd,
   type NativeSelectionState,
 } from "@/lib/nativeTermSelection";
+import { decideNativeTerminalResize } from "@/lib/nativeTerminalFitDecision";
 import type { SelectionSnapshot, TerminalViewProps, TerminalViewRef } from "./TerminalView.types";
 
 const openExternalUrl = createExternalUrlOpener({
@@ -479,6 +480,7 @@ export const TerminalView = forwardRef<TerminalViewRef, TerminalViewProps>(
     });
     const lastSentResizeRef = useRef<{ cols: number; rows: number } | null>(null);
     const resizeDebounceTimerRef = useRef<number | null>(null);
+    const fitRetryTimerRef = useRef<number | null>(null);
     const resizeHudTimerRef = useRef<number | null>(null);
     const hasInitialFitRef = useRef(false);
     const [resizeHud, setResizeHud] = useState<{ cols: number; rows: number; visible: boolean }>({
@@ -1236,11 +1238,24 @@ export const TerminalView = forwardRef<TerminalViewRef, TerminalViewProps>(
     );
 
     const fitToContainer = useCallback(
-      (opts?: { skipIfUnchanged?: boolean; immediate?: boolean }) => {
+      (opts?: { skipIfUnchanged?: boolean; immediate?: boolean; attempt?: number }) => {
+        if (fitRetryTimerRef.current !== null) {
+          window.clearTimeout(fitRetryTimerRef.current);
+          fitRetryTimerRef.current = null;
+        }
         const container = containerRef.current;
         if (!container) return;
         const rect = container.getBoundingClientRect();
-        if (rect.width < 40 || rect.height < 40) return;
+        if (rect.width < 40 || rect.height < 40) {
+          const attempt = opts?.attempt ?? 0;
+          if (attempt < 5 && callbacksRef.current.canResizeTerminal) {
+            fitRetryTimerRef.current = window.setTimeout(() => {
+              fitRetryTimerRef.current = null;
+              fitToContainerRef.current({ ...opts, attempt: attempt + 1 });
+            }, 100);
+          }
+          return;
+        }
         containerSizeRef.current = { width: rect.width, height: rect.height };
 
         const { cellW, cellH } = measureCellMetrics();
@@ -1260,8 +1275,37 @@ export const TerminalView = forwardRef<TerminalViewRef, TerminalViewProps>(
         }
         hasInitialFitRef.current = true;
 
+        const skipIfUnchanged = Boolean(opts?.skipIfUnchanged);
+        const decision = decideNativeTerminalResize({
+          target: { cols, rows },
+          remotePty: remotePtyDimsRef.current,
+          lastSent: lastSentResizeRef.current,
+          canResizeTerminal: callbacksRef.current.canResizeTerminal,
+          skipIfUnchanged,
+          immediate: Boolean(opts?.immediate),
+        });
+        if (!decision.send) {
+          if (decision.syncLastSentToTarget) {
+            lastSentResizeRef.current = { cols, rows };
+          }
+          return;
+        }
+
         const sendResizeNow = () => {
-          if (!callbacksRef.current.canResizeTerminal) return;
+          const liveDecision = decideNativeTerminalResize({
+            target: { cols, rows },
+            remotePty: remotePtyDimsRef.current,
+            lastSent: lastSentResizeRef.current,
+            canResizeTerminal: callbacksRef.current.canResizeTerminal,
+            skipIfUnchanged,
+            immediate: true,
+          });
+          if (!liveDecision.send) {
+            if (liveDecision.syncLastSentToTarget) {
+              lastSentResizeRef.current = { cols, rows };
+            }
+            return;
+          }
           const ws = wsRef.current;
           if (!ws || ws.readyState !== WebSocket.OPEN) {
             fitAwaitingOpenRef.current = {
@@ -1271,20 +1315,6 @@ export const TerminalView = forwardRef<TerminalViewRef, TerminalViewProps>(
             return;
           }
           fitAwaitingOpenRef.current = null;
-          // Never send a no-op resize when the Hub-reported remote PTY is already at
-          // (cols, rows): Linux ioctl(TIOCSWINSZ) delivers SIGWINCH even on same-size
-          // resizes, which causes Ink/Claude/agy TUIs to duplicate lines mid-stream.
-          if (
-            remotePtyDimsRef.current.cols === cols &&
-            remotePtyDimsRef.current.rows === rows
-          ) {
-            lastSentResizeRef.current = { cols, rows };
-            return;
-          }
-          const prevSent = lastSentResizeRef.current;
-          if (opts?.skipIfUnchanged && prevSent && prevSent.cols === cols && prevSent.rows === rows) {
-            return;
-          }
           lastSentResizeRef.current = { cols, rows };
           ws.send(JSON.stringify({ type: "resize", cols, rows }));
           // Do NOT optimistically resize local alacritty_terminal here!
@@ -1295,21 +1325,17 @@ export const TerminalView = forwardRef<TerminalViewRef, TerminalViewProps>(
           // Local alacritty_terminal ONLY resizes when Hub confirms TerminalResized.
         };
 
-        if (callbacksRef.current.canResizeTerminal) {
-          if (opts?.immediate || !unchanged) {
-            if (resizeDebounceTimerRef.current !== null) {
-              window.clearTimeout(resizeDebounceTimerRef.current);
-              resizeDebounceTimerRef.current = null;
-            }
-            if (opts?.immediate) {
-              sendResizeNow();
-            } else {
-              resizeDebounceTimerRef.current = window.setTimeout(() => {
-                resizeDebounceTimerRef.current = null;
-                sendResizeNow();
-              }, 75);
-            }
-          }
+        if (resizeDebounceTimerRef.current !== null) {
+          window.clearTimeout(resizeDebounceTimerRef.current);
+          resizeDebounceTimerRef.current = null;
+        }
+        if (decision.immediate) {
+          sendResizeNow();
+        } else {
+          resizeDebounceTimerRef.current = window.setTimeout(() => {
+            resizeDebounceTimerRef.current = null;
+            sendResizeNow();
+          }, 75);
         }
       },
       [measureCellMetrics],
@@ -1350,6 +1376,10 @@ export const TerminalView = forwardRef<TerminalViewRef, TerminalViewProps>(
           window.clearTimeout(resizeDebounceTimerRef.current);
           resizeDebounceTimerRef.current = null;
         }
+        if (fitRetryTimerRef.current !== null) {
+          window.clearTimeout(fitRetryTimerRef.current);
+          fitRetryTimerRef.current = null;
+        }
         void enqueueTermOp(() => invoke("native_term_close", { id: terminalId })).catch(() => {});
       };
     }, [terminalId, enqueueTermOp, stopEdgeAutoScroll]);
@@ -1359,6 +1389,16 @@ export const TerminalView = forwardRef<TerminalViewRef, TerminalViewProps>(
     useEffect(() => {
       const nextCols = Math.max(20, initialCols || 80);
       const nextRows = Math.max(6, initialRows || 24);
+      // If another device resized the PTY away from what we last sent, clear
+      // lastSentResizeRef so a subsequent tab-switch refit (skipIfUnchanged: true)
+      // isn't falsely suppressed by our stale pre-phone dimensions.
+      if (
+        lastSentResizeRef.current &&
+        (lastSentResizeRef.current.cols !== nextCols ||
+          lastSentResizeRef.current.rows !== nextRows)
+      ) {
+        lastSentResizeRef.current = null;
+      }
       if (ptyDimsRef.current.cols === nextCols && ptyDimsRef.current.rows === nextRows) {
         return;
       }
