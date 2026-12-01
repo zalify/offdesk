@@ -3097,7 +3097,7 @@ function TerminalCanvasInner() {
                 const shelved = terminals
                   .filter((t) => shelvedIds.has(t.id) && (!activeMachine || t.machine_id === activeMachine.id))
                   .sort((a, b) => (a.attention === "confirmation" ? -1 : b.attention === "confirmation" ? 1 : 0));
-                if (shelved.length === 0 && (!workspaceTerminal || !isActiveController)) return null;
+                if (shelved.length === 0 && !workspaceTerminal) return null;
                 return (
                   <div
                     data-testid="background-shelf-bar"
@@ -3113,8 +3113,16 @@ function TerminalCanvasInner() {
                       flexShrink: 0,
                     }}
                   >
-                    {workspaceTerminal && isActiveController && (
-                      <div style={{ display: "inline-flex", alignItems: "center", gap: 4, flexShrink: 0 }}>
+                    {workspaceTerminal && (
+                      <div
+                        style={{
+                          display: "inline-flex",
+                          alignItems: "center",
+                          gap: 4,
+                          flexShrink: 0,
+                          opacity: isActiveController ? 1 : 0.45,
+                        }}
+                      >
                         <span style={{ color: "rgb(var(--color-fg-3))", fontSize: 11 }}>stage</span>
                         {(
                           [
@@ -3126,7 +3134,10 @@ function TerminalCanvasInner() {
                           <button
                             key={p.id}
                             type="button"
-                            onClick={() => applyStagePreset(p.id)}
+                            disabled={!isActiveController}
+                            onClick={() => {
+                              if (isActiveController) applyStagePreset(p.id);
+                            }}
                             style={{
                               border: "1px solid rgb(var(--color-border))",
                               background: "transparent",
@@ -3134,7 +3145,7 @@ function TerminalCanvasInner() {
                               borderRadius: 5,
                               padding: "1px 6px",
                               fontSize: 11,
-                              cursor: "pointer",
+                              cursor: isActiveController ? "pointer" : "default",
                             }}
                           >
                             {p.label}
@@ -3142,7 +3153,10 @@ function TerminalCanvasInner() {
                         ))}
                         <button
                           type="button"
-                          onClick={() => handleShelfTerminal(workspaceTerminal)}
+                          disabled={!isActiveController}
+                          onClick={() => {
+                            if (isActiveController) handleShelfTerminal(workspaceTerminal);
+                          }}
                           title="Minimize active terminal to background shelf (without killing)"
                           style={{
                             border: "1px solid rgb(var(--color-border))",
@@ -3151,7 +3165,7 @@ function TerminalCanvasInner() {
                             borderRadius: 5,
                             padding: "1px 7px",
                             fontSize: 11,
-                            cursor: "pointer",
+                            cursor: isActiveController ? "pointer" : "default",
                           }}
                         >
                           — Shelf
@@ -3217,6 +3231,7 @@ function TerminalCanvasInner() {
                 machineOnline={machineOnline}
                 groups={tabGroups}
                 isController={isActiveController}
+                controllerDeviceId={activeMachine ? controlLeases[activeMachine.id] ?? null : null}
                 viewOnlyLocked={viewOnlyLocked}
                 prefixArmed={prefixKey.armed}
                 deviceId={deviceId}

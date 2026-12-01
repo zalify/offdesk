@@ -27,6 +27,7 @@ export function WorkspaceStatusLine({
   groups,
   rttMs,
   isController,
+  controllerDeviceId = null,
   viewOnlyLocked,
   prefixArmed,
   deviceId,
@@ -54,6 +55,7 @@ export function WorkspaceStatusLine({
   groups: WorkspaceGroup[];
   rttMs: number | null;
   isController: boolean;
+  controllerDeviceId?: string | null;
   viewOnlyLocked: boolean;
   prefixArmed: boolean;
   deviceId: string | null;
@@ -279,7 +281,12 @@ export function WorkspaceStatusLine({
         </button>
       ) : !isController ? (
         <>
-          <span className="odk-status-muted">watching</span>
+          <span
+            className="odk-status-muted"
+            title={controllerDeviceId ? `Controlled by ${controllerDeviceId}` : "No active controller"}
+          >
+            watching
+          </span>
           <button
             type="button"
             data-testid="workbench-request-control"

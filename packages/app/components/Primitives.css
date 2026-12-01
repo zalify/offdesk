@@ -83,9 +83,9 @@
 .odk-status-muted{color:rgb(var(--color-fg-3));white-space:nowrap}
 .odk-status-fill{flex:1 1 auto;min-width:0}
 .odk-status-badge{flex-shrink:0;padding:2px 8px;background:rgb(var(--color-err));color:rgb(var(--color-on-err));font-weight:600}
-.odk-status-end{flex-shrink:0;align-self:stretch;display:flex;align-items:center;padding:0 12px;color:rgb(var(--color-fg-2));border-left:1px solid rgb(var(--color-line-soft))}
+.odk-status-end{flex-shrink:0;align-self:stretch;display:flex;align-items:center;padding:0 12px;color:rgb(var(--color-fg-2));border-left:1px solid rgb(var(--color-line-soft));white-space:nowrap}
 .odk-status-end--active{border-left-color:transparent;background:rgb(var(--color-primary));color:rgb(var(--color-on-primary));font-weight:600}
-.odk-status-btn{flex-shrink:0;padding:3px 10px;border:1px solid rgb(var(--color-line));border-radius:3px;background:transparent;color:rgb(var(--color-fg-0));font:inherit;font-weight:500;cursor:pointer}
+.odk-status-btn{flex-shrink:0;padding:3px 10px;border:1px solid rgb(var(--color-line));border-radius:3px;background:transparent;color:rgb(var(--color-fg-0));font:inherit;font-weight:500;cursor:pointer;white-space:nowrap}
 .odk-status-btn--quiet{border-color:transparent;color:rgb(var(--color-fg-3))}
 .odk-status-btn:disabled{opacity:.45;cursor:default}
 @media(hover:hover){.odk-status-btn:not(:disabled):hover{background:rgb(var(--color-bg-3));color:rgb(var(--color-fg-0))}}

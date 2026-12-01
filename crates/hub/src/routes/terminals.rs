@@ -150,13 +150,7 @@ fn workspace_group_info(row: crate::db::types::WorkspaceGroupRow) -> WorkspaceGr
 }
 
 pub(crate) fn control_action_allowed(controller_device_id: Option<&str>, device_id: Option<&str>) -> bool {
-    matches!(
-        (
-            controller_device_id,
-            device_id.and_then(|value| (!value.is_empty()).then_some(value)),
-        ),
-        (Some(controller_device_id), Some(device_id)) if controller_device_id == device_id
-    )
+    crate::machine_manager::control_action_allowed(controller_device_id, device_id)
 }
 
 pub(crate) async fn ensure_machine_row(
