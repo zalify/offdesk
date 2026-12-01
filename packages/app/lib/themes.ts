@@ -53,7 +53,12 @@ const graphiteTerminal: TerminalColors = {
   brightBlue: "#9dbde3", brightMagenta: "#d7b3e4", brightCyan: "#94d3c7", brightWhite: "#ecebe6",
 };
 
-export const THEME_IDS = ["graphite", "midnight", "slate", "ember", "paper", "sepia", "sage"] as const;
+export const THEME_IDS = [
+  "graphite", "midnight", "slate", "ember",
+  "tokyo", "mocha", "forest", "gruvbox",
+  "paper", "sepia", "sage",
+  "linen", "latte", "solarized", "mist", "dawn",
+] as const;
 export type ThemeId = (typeof THEME_IDS)[number];
 
 export const THEMES: Record<ThemeId, ThemeDefinition> = {
@@ -126,6 +131,82 @@ export const THEMES: Record<ThemeId, ThemeDefinition> = {
       brightBlue: "#a9bfd4", brightMagenta: "#dab3c4", brightCyan: "#a8d0c2", brightWhite: "#f0e6d4",
     },
   },
+  // Deep storm navy and crisp periwinkle, inspired by Tokyo Night.
+  tokyo: {
+    id: "tokyo", name: "Tokyo", tag: "indigo", scheme: "dark",
+    ui: {
+      bg0: "#1a1b26", bg1: "#1f2335", bg2: "#24283b", bg3: "#2f3549",
+      line: "#414868", lineSoft: "#2d3247",
+      fg0: "#d5ddf5", fg1: "#c0caf5", fg2: "#9aa5ce", fg3: "#7e88ad",
+      accent: "#7aa2f7", onAccent: "#161822", primary: "#7aa2f7", onPrimary: "#161822",
+      warn: "#f7768e", onErr: "#161822",
+    },
+    terminal: {
+      background: "#1a1b26", foreground: "#c0caf5", cursor: "#7aa2f7", cursorAccent: "#1a1b26",
+      selectionBackground: "rgba(122, 162, 247, 0.25)",
+      black: "#24283b", red: "#f7768e", green: "#9ece6a", yellow: "#e0af68",
+      blue: "#7aa2f7", magenta: "#bb9af7", cyan: "#7dcfff", white: "#a9b1d6",
+      brightBlack: "#6e779c", brightRed: "#ff8da3", brightGreen: "#b3de81", brightYellow: "#ecc380",
+      brightBlue: "#93b6ff", brightMagenta: "#ccb1ff", brightCyan: "#9ae0ff", brightWhite: "#d5ddf5",
+    },
+  },
+  // Velvety slate-plum and soft lavender, inspired by Catppuccin Mocha.
+  mocha: {
+    id: "mocha", name: "Mocha", tag: "pastel", scheme: "dark",
+    ui: {
+      bg0: "#1e1e2e", bg1: "#242437", bg2: "#2a2b3f", bg3: "#34364c",
+      line: "#4b4e68", lineSoft: "#33354a",
+      fg0: "#dde4fc", fg1: "#cdd6f4", fg2: "#a6adc8", fg3: "#8991ad",
+      accent: "#b4befe", onAccent: "#181825", primary: "#b4befe", onPrimary: "#181825",
+      warn: "#f38ba8", onErr: "#181825",
+    },
+    terminal: {
+      background: "#1e1e2e", foreground: "#cdd6f4", cursor: "#f5e0dc", cursorAccent: "#1e1e2e",
+      selectionBackground: "rgba(180, 190, 254, 0.25)",
+      black: "#313244", red: "#f38ba8", green: "#a6e3a1", yellow: "#f9e2af",
+      blue: "#89b4fa", magenta: "#cba6f7", cyan: "#94e2d5", white: "#bac2de",
+      brightBlack: "#79809c", brightRed: "#f7a3bc", brightGreen: "#bdf0b9", brightYellow: "#fcecc6",
+      brightBlue: "#a4c7fc", brightMagenta: "#dabefa", brightCyan: "#aeece1", brightWhite: "#eceff9",
+    },
+  },
+  // Muted deep pine and warm moss, inspired by Everforest Dark.
+  forest: {
+    id: "forest", name: "Forest", tag: "eye care", scheme: "dark",
+    ui: {
+      bg0: "#272e33", bg1: "#2d353b", bg2: "#333c43", bg3: "#3c474d",
+      line: "#536066", lineSoft: "#3c464d",
+      fg0: "#ddd3ba", fg1: "#d3c6aa", fg2: "#b0b8a4", fg3: "#929c8b",
+      accent: "#a7c080", onAccent: "#1f2529", primary: "#a7c080", onPrimary: "#1f2529",
+      warn: "#f08f90", onErr: "#1f2529",
+    },
+    terminal: {
+      background: "#272e33", foreground: "#d3c6aa", cursor: "#a7c080", cursorAccent: "#272e33",
+      selectionBackground: "rgba(167, 192, 128, 0.24)",
+      black: "#374145", red: "#e67e80", green: "#a7c080", yellow: "#dbbc7f",
+      blue: "#7fbbb3", magenta: "#d699b6", cyan: "#83c092", white: "#d3c6aa",
+      brightBlack: "#7f8c87", brightRed: "#ee989a", brightGreen: "#bcd397", brightYellow: "#e7ce99",
+      brightBlue: "#9ad0c9", brightMagenta: "#e3b2c9", brightCyan: "#9dd4ab", brightWhite: "#ece3cf",
+    },
+  },
+  // Warm umber and golden amber, inspired by Gruvbox Dark.
+  gruvbox: {
+    id: "gruvbox", name: "Gruvbox", tag: "retro", scheme: "dark",
+    ui: {
+      bg0: "#282828", bg1: "#2e2c2a", bg2: "#353230", bg3: "#3f3b38",
+      line: "#5c554e", lineSoft: "#423d38",
+      fg0: "#f2e5bc", fg1: "#ebdbb2", fg2: "#c2b399", fg3: "#a3947d",
+      accent: "#fabd2f", onAccent: "#1d1c1b", primary: "#e6b42c", onPrimary: "#1d1c1b",
+      warn: "#fc7a66", onErr: "#1d1c1b",
+    },
+    terminal: {
+      background: "#282828", foreground: "#ebdbb2", cursor: "#fabd2f", cursorAccent: "#282828",
+      selectionBackground: "rgba(250, 189, 47, 0.24)",
+      black: "#3c3836", red: "#fb4934", green: "#b8bb26", yellow: "#fabd2f",
+      blue: "#83a598", magenta: "#d3869b", cyan: "#8ec07c", white: "#d5c4a1",
+      brightBlack: "#857a6e", brightRed: "#fc6e5c", brightGreen: "#ccd049", brightYellow: "#fcd05c",
+      brightBlue: "#9dbdb0", brightMagenta: "#e2a2b4", brightCyan: "#a8d398", brightWhite: "#fbf1c7",
+    },
+  },
   // Ink on white. The terminal stays dark (Graphite's).
   paper: {
     id: "paper", name: "Paper", tag: "light", scheme: "light",
@@ -174,6 +255,101 @@ export const THEMES: Record<ThemeId, ThemeDefinition> = {
       blue: "#24557f", magenta: "#7a3f6b", cyan: "#1f6863", white: "#4f6b56",
       brightBlack: "#4f6b56", brightRed: "#a8412e", brightGreen: "#2f7032", brightYellow: "#735800",
       brightBlue: "#2a5d8a", brightMagenta: "#844575", brightCyan: "#22706a", brightWhite: "#2b4232",
+    },
+  },
+  // Warm editorial alabaster and muted terracotta.
+  linen: {
+    id: "linen", name: "Linen", tag: "warm", scheme: "light",
+    ui: {
+      bg0: "#f4efe6", bg1: "#f9f6f0", bg2: "#fdfbf7", bg3: "#eae3d7",
+      line: "#c7bca9", lineSoft: "#e2d9c9",
+      fg0: "#2c241e", fg1: "#42372e", fg2: "#5c4f44", fg3: "#736558",
+      accent: "#9e4829", onAccent: "#fdfbf7", primary: "#a64f2f", onPrimary: "#fdfbf7",
+      warn: "#a8382b", onErr: "#fdfbf7",
+    },
+    terminal: {
+      background: "#f7f3eb", foreground: "#2c241e", cursor: "#9e4829", cursorAccent: "#f7f3eb",
+      selectionBackground: "rgba(158, 72, 41, 0.18)",
+      black: "#2c241e", red: "#a8382b", green: "#486b2b", yellow: "#8c5c10",
+      blue: "#2e5c84", magenta: "#86466d", cyan: "#266c68", white: "#75685b",
+      brightBlack: "#827466", brightRed: "#b84335", brightGreen: "#537834", brightYellow: "#946416",
+      brightBlue: "#396a96", brightMagenta: "#96517a", brightCyan: "#2e7a76", brightWhite: "#4e4238",
+    },
+  },
+  // Airy soft cream and crisp sapphire, inspired by Catppuccin Latte.
+  latte: {
+    id: "latte", name: "Latte", tag: "pastel", scheme: "light",
+    ui: {
+      bg0: "#eff1f5", bg1: "#f5f7fa", bg2: "#ffffff", bg3: "#e4e7ee",
+      line: "#bcc0cc", lineSoft: "#dce0e8",
+      fg0: "#2e3142", fg1: "#4c4f69", fg2: "#5c5f77", fg3: "#6c6f85",
+      accent: "#1a5ce0", onAccent: "#ffffff", primary: "#1a5ce0", onPrimary: "#ffffff",
+      warn: "#c01c3d", onErr: "#ffffff",
+    },
+    terminal: {
+      background: "#f3f5f9", foreground: "#2e3142", cursor: "#1a5ce0", cursorAccent: "#f3f5f9",
+      selectionBackground: "rgba(26, 92, 224, 0.18)",
+      black: "#2e3142", red: "#c01c3d", green: "#347824", yellow: "#8f6008",
+      blue: "#1e60e0", magenta: "#7c32c8", cyan: "#12727e", white: "#6c6f85",
+      brightBlack: "#767a90", brightRed: "#cc2849", brightGreen: "#3d852c", brightYellow: "#99680e",
+      brightBlue: "#2b6ce8", brightMagenta: "#8a40d4", brightCyan: "#187e8b", brightWhite: "#4c4f69",
+    },
+  },
+  // Classic Solarized Light ivory and deep slate ink.
+  solarized: {
+    id: "solarized", name: "Solarized", tag: "eye care", scheme: "light",
+    ui: {
+      bg0: "#eee8d5", bg1: "#f6f0de", bg2: "#fdf6e3", bg3: "#e4ddc8",
+      line: "#bdb59f", lineSoft: "#dcd5c0",
+      fg0: "#073642", fg1: "#264d57", fg2: "#475c63", fg3: "#586e75",
+      accent: "#1a689e", onAccent: "#fdf6e3", primary: "#1a689e", onPrimary: "#fdf6e3",
+      warn: "#b82a27", onErr: "#fdf6e3",
+    },
+    terminal: {
+      background: "#fdf6e3", foreground: "#073642", cursor: "#1a689e", cursorAccent: "#fdf6e3",
+      selectionBackground: "rgba(38, 139, 210, 0.2)",
+      black: "#073642", red: "#c42c28", green: "#5d7400", yellow: "#8d6700",
+      blue: "#1d6fa5", magenta: "#a82d6a", cyan: "#1d7a72", white: "#6b7b7f",
+      brightBlack: "#7a8687", brightRed: "#cf3b22", brightGreen: "#688000", brightYellow: "#966f00",
+      brightBlue: "#267cb5", brightMagenta: "#6166b5", brightCyan: "#24877e", brightWhite: "#38565f",
+    },
+  },
+  // Nordic cool ice-mist and fjord slate-blue.
+  mist: {
+    id: "mist", name: "Mist", tag: "cool", scheme: "light",
+    ui: {
+      bg0: "#edf1f5", bg1: "#f4f7fa", bg2: "#fafcfe", bg3: "#e1e7ee",
+      line: "#b8c3d0", lineSoft: "#d7e0ea",
+      fg0: "#202a36", fg1: "#334152", fg2: "#4b5c70", fg3: "#5f7186",
+      accent: "#2f5f91", onAccent: "#fafcfe", primary: "#2f5f91", onPrimary: "#fafcfe",
+      warn: "#b33942", onErr: "#fafcfe",
+    },
+    terminal: {
+      background: "#f2f5f8", foreground: "#202a36", cursor: "#2f5f91", cursorAccent: "#f2f5f8",
+      selectionBackground: "rgba(47, 95, 145, 0.18)",
+      black: "#202a36", red: "#b33942", green: "#397246", yellow: "#896215",
+      blue: "#2f5f91", magenta: "#7e4884", cyan: "#1f6e78", white: "#657688",
+      brightBlack: "#718193", brightRed: "#c1454e", brightGreen: "#437f50", brightYellow: "#946b1c",
+      brightBlue: "#3a6ca0", brightMagenta: "#8d5594", brightCyan: "#277b86", brightWhite: "#3d4d60",
+    },
+  },
+  // Warm rose-ivory and muted rosewood, inspired by Rosé Pine Dawn.
+  dawn: {
+    id: "dawn", name: "Dawn", tag: "soft", scheme: "light",
+    ui: {
+      bg0: "#f2eae1", bg1: "#f7f1ea", bg2: "#faf4ed", bg3: "#e8ded3",
+      line: "#c7b8ab", lineSoft: "#e0d5ca",
+      fg0: "#352e4a", fg1: "#4a4263", fg2: "#5c5375", fg3: "#6f6687",
+      accent: "#99455e", onAccent: "#faf4ed", primary: "#286983", onPrimary: "#faf4ed",
+      warn: "#a83b58", onErr: "#faf4ed",
+    },
+    terminal: {
+      background: "#faf4ed", foreground: "#352e4a", cursor: "#99455e", cursorAccent: "#faf4ed",
+      selectionBackground: "rgba(153, 69, 94, 0.18)",
+      black: "#352e4a", red: "#a83b58", green: "#286983", yellow: "#945f18",
+      blue: "#3e6b89", magenta: "#785399", cyan: "#994f56", white: "#766d8c",
+      brightBlack: "#827996", brightRed: "#b84764", brightGreen: "#317691", brightYellow: "#9e6820",
+      brightBlue: "#487796", brightMagenta: "#8660a8", brightCyan: "#a85c63", brightWhite: "#575279",
     },
   },
 };

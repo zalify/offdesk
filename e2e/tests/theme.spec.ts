@@ -21,7 +21,11 @@ async function openSettings(page: Page) {
   await expect(page.getByRole("group", { name: "Theme", exact: true })).toBeVisible();
 }
 
-type ThemeName = "Graphite" | "Midnight" | "Slate" | "Ember" | "Paper" | "Sepia" | "Sage";
+type ThemeName =
+  | "Graphite" | "Midnight" | "Slate" | "Ember"
+  | "Tokyo" | "Mocha" | "Forest" | "Gruvbox"
+  | "Paper" | "Sepia" | "Sage"
+  | "Linen" | "Latte" | "Solarized" | "Mist" | "Dawn";
 
 async function chooseTheme(page: Page, name: ThemeName) {
   const button = page.getByRole("group", { name: "Theme", exact: true })
@@ -94,6 +98,18 @@ test("theme choice persists and follows system changes only when selected", asyn
   await page.emulateMedia({ colorScheme: "dark" });
   await page.emulateMedia({ colorScheme: "light" });
   await expect(page.locator("html")).toHaveAttribute("data-theme", "midnight");
+
+  // All 16 themes (8 dark + 8 light & eye care) are selectable and persist across reload.
+  await expect(page.getByRole("group", { name: "dark themes", exact: true }).getByRole("button")).toHaveCount(8);
+  await expect(page.getByRole("group", { name: "light & eye care themes", exact: true }).getByRole("button")).toHaveCount(8);
+  await chooseTheme(page, "Tokyo");
+  await expect(page.locator("html")).toHaveAttribute("data-theme", "tokyo");
+  await expect(page.locator("html")).toHaveCSS("color-scheme", "dark");
+  await chooseTheme(page, "Linen");
+  await expect(page.locator("html")).toHaveAttribute("data-theme", "linen");
+  await expect(page.locator("html")).toHaveCSS("color-scheme", "light");
+  await page.reload();
+  await expect(page.locator("html")).toHaveAttribute("data-theme", "linen");
 });
 
 test("an old light or dark choice opens in Paper or Graphite", async ({ page }) => {

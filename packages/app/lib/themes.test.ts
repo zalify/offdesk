@@ -6,19 +6,34 @@ import {
   terminalMinimumContrast, themeCssVariables,
 } from "./themes";
 
+const HEX_RE = /^#[0-9a-f]{6}$/i;
+
 describe("every theme is legible without glare", () => {
+  it("provides 16 themes balanced as 8 dark and 8 light & eye care", () => {
+    expect(THEME_IDS).toHaveLength(16);
+    expect(THEME_IDS.filter((id) => THEMES[id].scheme === "dark")).toHaveLength(8);
+    expect(THEME_IDS.filter((id) => THEMES[id].scheme === "light")).toHaveLength(8);
+  });
+
   for (const id of THEME_IDS) {
     const { ui, terminal } = THEMES[id];
     it(id, () => {
+      for (const [key, val] of Object.entries(ui)) {
+        expect(val, `ui.${key}`).toMatch(HEX_RE);
+      }
       const text = contrastRatio(ui.fg0, ui.bg0);
       // Comfortable reading: well above WCAG AAA, but short of white on black.
-      expect(text).toBeGreaterThanOrEqual(7);
-      expect(text).toBeLessThanOrEqual(18);
-      for (const muted of [ui.fg1, ui.fg2]) expect(contrastRatio(muted, ui.bg0)).toBeGreaterThanOrEqual(4.5);
+      expect(text, "fg0 on bg0").toBeGreaterThanOrEqual(7);
+      expect(text, "fg0 on bg0").toBeLessThanOrEqual(18);
+      for (const bg of [ui.bg0, ui.bg1, ui.bg2] as const) {
+        expect(contrastRatio(ui.fg0, bg), `fg0 on ${bg}`).toBeGreaterThanOrEqual(7);
+        for (const muted of [ui.fg1, ui.fg2]) {
+          expect(contrastRatio(muted, bg), `${muted} on ${bg}`).toBeGreaterThanOrEqual(4.5);
+        }
+        expect(contrastRatio(ui.accent, bg), `accent on ${bg}`).toBeGreaterThanOrEqual(4.5);
+      }
+      expect(contrastRatio(ui.warn, ui.bg0), "warn on bg0").toBeGreaterThanOrEqual(4.5);
       expect(contrastRatio(ui.fg3, ui.bg0)).toBeGreaterThanOrEqual(3.5);
-      // Accent and warn are also text colours (links, "!", "waiting for you").
-      expect(contrastRatio(ui.accent, ui.bg0)).toBeGreaterThanOrEqual(4.5);
-      expect(contrastRatio(ui.warn, ui.bg0)).toBeGreaterThanOrEqual(4.5);
       // Text on the fills: "in control", ^C, "waiting".
       expect(contrastRatio(ui.onPrimary, ui.primary)).toBeGreaterThanOrEqual(4.5);
       expect(contrastRatio(ui.onAccent, ui.accent)).toBeGreaterThanOrEqual(4.5);
@@ -34,10 +49,12 @@ describe("every theme is legible without glare", () => {
   }
 
   it("lifts pale program colours only on light terminals", () => {
-    expect(terminalMinimumContrast(THEMES.graphite)).toBe(1);
-    expect(terminalMinimumContrast(THEMES.paper)).toBe(1);
-    expect(terminalMinimumContrast(THEMES.sepia)).toBe(3);
-    expect(terminalMinimumContrast(THEMES.sage)).toBe(3);
+    for (const id of ["graphite", "midnight", "slate", "ember", "tokyo", "mocha", "forest", "gruvbox", "paper"] as const) {
+      expect(terminalMinimumContrast(THEMES[id]), id).toBe(1);
+    }
+    for (const id of ["sepia", "sage", "linen", "latte", "solarized", "mist", "dawn"] as const) {
+      expect(terminalMinimumContrast(THEMES[id]), id).toBe(3);
+    }
   });
 });
 
@@ -65,6 +82,7 @@ describe("the saved choice", () => {
     expect(parseTheme("light")).toBe("paper");
     expect(parseTheme("dark")).toBe("graphite");
     expect(parseTheme("sepia")).toBe("sepia");
+    for (const id of THEME_IDS) expect(parseTheme(id)).toBe(id);
     expect(parseTheme("system")).toBe("system");
     expect(parseTheme(null)).toBe("system");
     expect(parseTheme("neon")).toBe("system");
