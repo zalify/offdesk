@@ -112,14 +112,7 @@ fn ensure_control(
     device_id: Option<&str>,
 ) -> Result<(), (StatusCode, String)> {
     let controller_device_id = state.manager.get_controller(user_id, machine_id);
-    let allowed = matches!(
-        (
-            controller_device_id.as_deref(),
-            device_id.filter(|value| !value.is_empty()),
-        ),
-        (Some(controller_device_id), Some(device_id)) if controller_device_id == device_id
-    );
-    if !allowed {
+    if !crate::routes::terminals::control_action_allowed(controller_device_id.as_deref(), device_id) {
         return Err((StatusCode::FORBIDDEN, "Control required".to_string()));
     }
     Ok(())

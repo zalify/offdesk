@@ -391,7 +391,10 @@ impl MachineManager {
             .device_id
             .as_deref()
             .filter(|device| !device.is_empty());
-        if device.is_none() || self.get_controller(user_id, &run.machine_id).as_deref() != device {
+        if !super::control_action_allowed(
+            self.get_controller(user_id, &run.machine_id).as_deref(),
+            device,
+        ) {
             return Err(AnswerError::Conflict("Take control of the machine first"));
         }
 
@@ -660,7 +663,10 @@ impl MachineManager {
             .device_id
             .as_deref()
             .filter(|device| !device.is_empty());
-        if device.is_none() || self.get_controller(user_id, &run.machine_id).as_deref() != device {
+        if !super::control_action_allowed(
+            self.get_controller(user_id, &run.machine_id).as_deref(),
+            device,
+        ) {
             return Err(AnswerError::Conflict("Take control of the machine first"));
         }
         if self

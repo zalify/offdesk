@@ -609,8 +609,8 @@ const UPLOAD_SCOPE: &str = "This bridge can't attach files; it needs runs:messag
 /// Carries out a command as the bridge: its access decides, and it's audited.
 async fn command(state: &AppState, bridge: &Integration, message: ServerMessage) -> Value {
     let caller = bridge_caller(bridge);
-    // The bridge types as its own device, which takes the machine's control lease as
-    // the CLI does: only when it may do the thing at all
+    // The bridge acts as a headless device (`bridge-*`): it is authorized via
+    // scoped tokens/access rules and does not claim the interactive control lease.
     let device = format!("bridge-{}", bridge.id.get(..8).unwrap_or(&bridge.id));
     match message {
         ServerMessage::Answer { run_id, request_id, approve, option_id, text, .. } => {
@@ -618,12 +618,6 @@ async fn command(state: &AppState, bridge: &Integration, message: ServerMessage)
                 let reason = "This bridge can't answer; it needs runs:answer or runs:approve";
                 caller.audit(&state.db, "answer", &run_id, reason);
                 return json!({ "ok": false, "status": 403, "error": reason });
-            }
-            let machine = state.db.get().ok().and_then(|conn| {
-                db::agent_runs::find_for_user(&conn, &run_id, &bridge.user_id).ok().flatten()
-            });
-            if let Some(run) = machine.filter(|run| caller.may_reach_machine(&state.db, &run.machine_id)) {
-                state.manager.request_control(&bridge.user_id, &run.machine_id, &device);
             }
             let answer = AgentAnswer { request_id, approve, option_id, text, device_id: Some(device) };
             match crate::routes::agent_runs::answer_as(state, &caller, &run_id, answer).await {
@@ -636,9 +630,6 @@ async fn command(state: &AppState, bridge: &Integration, message: ServerMessage)
                 let reason = "This bridge can't start agents; it needs runs:start";
                 caller.audit(&state.db, "start", &machine_id, reason);
                 return json!({ "ok": false, "status": 403, "error": reason });
-            }
-            if caller.may_reach_machine(&state.db, &machine_id) {
-                state.manager.request_control(&bridge.user_id, &machine_id, &device);
             }
             let start = StartAgentRun {
                 machine_id,
@@ -661,12 +652,6 @@ async fn command(state: &AppState, bridge: &Integration, message: ServerMessage)
                 let reason = "This bridge can't send messages; it needs runs:message";
                 caller.audit(&state.db, "message", &run_id, reason);
                 return json!({ "ok": false, "status": 403, "error": reason });
-            }
-            let machine = state.db.get().ok().and_then(|conn| {
-                db::agent_runs::find_for_user(&conn, &run_id, &bridge.user_id).ok().flatten()
-            });
-            if let Some(run) = machine.filter(|run| caller.may_reach_machine(&state.db, &run.machine_id)) {
-                state.manager.request_control(&bridge.user_id, &run.machine_id, &device);
             }
             let message = offdesk_protocol::AgentRunMessage { text, device_id: Some(device) };
             match crate::routes::agent_runs::message_as(state, &caller, &run_id, message).await {

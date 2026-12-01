@@ -63,7 +63,9 @@ async fn request_control(
         .manager
         .request_control(&user.user_id, &body.machine_id, &body.device_id);
     Ok(Json(ModeResponse {
-        controller_device_id: Some(body.device_id),
+        controller_device_id: state
+            .manager
+            .get_controller(&user.user_id, &body.machine_id),
     }))
 }
 

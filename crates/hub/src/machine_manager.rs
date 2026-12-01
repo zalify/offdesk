@@ -15,6 +15,32 @@ use offdesk_protocol::{
 };
 use tokio::sync::{broadcast, mpsc, oneshot, watch, Mutex};
 
+/// Headless automation callers (`cli`, `cli-*`, `bridge-*`) have no viewport
+/// and do not resize PTYs; they must never evict a live interactive client
+/// (desktop/web/mobile) from its control lease.
+pub fn is_headless_device_id(device_id: &str) -> bool {
+    device_id == "cli"
+        || device_id.starts_with("cli-")
+        || device_id.starts_with("bridge-")
+}
+
+/// Whether `device_id` may perform a mutating action on a machine currently
+/// controlled by `controller_device_id`. Headless callers (`cli`, `cli-*`,
+/// `bridge-*`) are authorized via their auth token/bridge scopes and do not
+/// need to hold the interactive viewport control lease.
+pub fn control_action_allowed(
+    controller_device_id: Option<&str>,
+    device_id: Option<&str>,
+) -> bool {
+    let Some(device_id) = device_id.filter(|value| !value.is_empty()) else {
+        return false;
+    };
+    if is_headless_device_id(device_id) {
+        return true;
+    }
+    controller_device_id == Some(device_id)
+}
+
 struct ModeState {
     control_leases: HashMap<String, String>,
     connected_devices: HashMap<String, usize>,
@@ -3759,6 +3785,11 @@ impl MachineManager {
 
                 for machine_id in released_machines {
                     mode.control_leases.remove(&machine_id);
+                    tracing::info!(
+                        machine_id = %machine_id,
+                        device_id = %device_id,
+                        "control lease released on device disconnect"
+                    );
                     self.send_event(
                         Some(user_id.to_string()),
                         BrowserEvent::ModeChanged {
@@ -3792,13 +3823,25 @@ impl MachineManager {
     }
 
     pub fn request_control(&self, user_id: &str, machine_id: &str, device_id: &str) {
-        self.mode
+        if is_headless_device_id(device_id) {
+            return;
+        }
+        let prev = self
+            .mode
             .lock()
             .unwrap()
             .entry(user_id.to_string())
             .or_insert_with(new_mode_state)
             .control_leases
             .insert(machine_id.to_string(), device_id.to_string());
+        if prev.as_deref() != Some(device_id) {
+            tracing::info!(
+                machine_id = %machine_id,
+                prev = ?prev,
+                next = %device_id,
+                "control lease updated"
+            );
+        }
         self.send_event(
             Some(user_id.to_string()),
             BrowserEvent::ModeChanged {
@@ -4548,6 +4591,50 @@ mod tests {
             manager.get_controller("user-a", "machine-a"),
             Some("device-b".to_string())
         );
+    }
+
+    #[test]
+    fn headless_callers_do_not_steal_interactive_control_lease() {
+        let manager = MachineManager::new(test_db());
+        let mut rx = manager.subscribe_events();
+
+        manager.request_control("user-a", "machine-a", "desktop-uuid");
+        assert_eq!(
+            manager.get_controller("user-a", "machine-a").as_deref(),
+            Some("desktop-uuid")
+        );
+        // Drain the interactive claim event.
+        let _ = rx.try_recv();
+
+        // CLI and bridge device IDs must not evict the interactive controller or emit ModeChanged.
+        manager.request_control("user-a", "machine-a", "cli-9950");
+        manager.request_control("user-a", "machine-a", "cli");
+        manager.request_control("user-a", "machine-a", "bridge-metawork");
+
+        assert_eq!(
+            manager.get_controller("user-a", "machine-a").as_deref(),
+            Some("desktop-uuid")
+        );
+        assert!(rx.try_recv().is_err(), "headless claim must not broadcast ModeChanged");
+
+        // Headless callers are still allowed to pass mutating route control gates.
+        assert!(control_action_allowed(
+            Some("desktop-uuid"),
+            Some("cli-9950"),
+        ));
+        assert!(control_action_allowed(
+            Some("desktop-uuid"),
+            Some("bridge-metawork"),
+        ));
+        assert!(control_action_allowed(
+            None,
+            Some("cli"),
+        ));
+        // Another interactive device is still rejected until it explicitly takes control.
+        assert!(!control_action_allowed(
+            Some("desktop-uuid"),
+            Some("phone-uuid"),
+        ));
     }
 
     #[test]
