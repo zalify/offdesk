@@ -652,6 +652,10 @@ pub fn init_db(conn: &Connection) -> rusqlite::Result<()> {
     )?;
 
     // Todos: purely additive personal + agent-linked task list.
+    // Older hubs may already have a legacy `todos` table (with `position REAL NOT NULL`
+    // and without `due_date`, `priority`, `tags`, `project_group`, `space_id`, `draft_id`,
+    // `source_terminal_id`). Rebuild it cleanly before creating the new indexes.
+    migrate_legacy_todos_table(conn)?;
     conn.execute_batch(
         "
         CREATE TABLE IF NOT EXISTS todos (
@@ -689,6 +693,90 @@ pub fn init_db(conn: &Connection) -> rusqlite::Result<()> {
     // Startup recovery: mark all machines offline
     conn.execute("UPDATE machines SET status = 'offline'", [])?;
 
+    Ok(())
+}
+
+/// Rebuild a pre-0.37.0 `todos` table (which had `position REAL NOT NULL` and
+/// lacked `due_date`, `priority`, `tags`, `project_group`, `space_id`, `draft_id`,
+/// `source_terminal_id`) into the 0.37.0 schema while preserving existing rows.
+fn migrate_legacy_todos_table(conn: &Connection) -> Result<(), rusqlite::Error> {
+    let mut stmt = conn.prepare("PRAGMA table_info(todos)")?;
+    let cols: Vec<String> = stmt
+        .query_map([], |row| row.get::<_, String>(1))?
+        .collect::<Result<Vec<_>, _>>()?;
+    drop(stmt);
+
+    // Table doesn't exist yet, or already has the 0.37.0 schema.
+    if cols.is_empty() || (cols.iter().any(|c| c == "due_date") && !cols.iter().any(|c| c == "position")) {
+        return Ok(());
+    }
+
+    let has_cwd = cols.iter().any(|c| c == "cwd");
+    let has_terminal_id = cols.iter().any(|c| c == "terminal_id");
+    let has_completed_at = cols.iter().any(|c| c == "completed_at");
+
+    let project_group_expr = if has_cwd {
+        "COALESCE(NULLIF(cwd, ''), '~')"
+    } else {
+        "'~'"
+    };
+    let source_terminal_expr = if has_terminal_id { "terminal_id" } else { "NULL" };
+    let completed_at_expr = if has_completed_at { "completed_at" } else { "NULL" };
+
+    let copy_sql = format!(
+        "INSERT OR IGNORE INTO todos (
+            id, user_id, title, notes, status, priority, due_date, tags,
+            project_group, space_id, draft_id, source_terminal_id,
+            completed_at, created_at, updated_at
+        )
+        SELECT
+            id,
+            user_id,
+            title,
+            COALESCE(notes, ''),
+            CASE WHEN status IN ('open', 'done') THEN status ELSE 'open' END,
+            0,
+            NULL,
+            '[]',
+            {project_group_expr},
+            NULL,
+            NULL,
+            {source_terminal_expr},
+            {completed_at_expr},
+            created_at,
+            updated_at
+        FROM todos_legacy_v1;"
+    );
+
+    let batch = format!(
+        "BEGIN IMMEDIATE;
+        ALTER TABLE todos RENAME TO todos_legacy_v1;
+        CREATE TABLE todos (
+            id TEXT PRIMARY KEY,
+            user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+            title TEXT NOT NULL,
+            notes TEXT NOT NULL DEFAULT '',
+            status TEXT NOT NULL DEFAULT 'open',
+            priority INTEGER NOT NULL DEFAULT 0,
+            due_date TEXT,
+            tags TEXT NOT NULL DEFAULT '[]',
+            project_group TEXT NOT NULL DEFAULT '~',
+            space_id TEXT,
+            draft_id TEXT,
+            source_terminal_id TEXT,
+            completed_at INTEGER,
+            created_at INTEGER NOT NULL,
+            updated_at INTEGER NOT NULL
+        );
+        {copy_sql}
+        DROP TABLE todos_legacy_v1;
+        COMMIT;"
+    );
+    if let Err(err) = conn.execute_batch(&batch) {
+        let _ = conn.execute_batch("ROLLBACK;");
+        return Err(err);
+    }
+    tracing::info!("Migrated legacy todos table to 0.37.0 schema");
     Ok(())
 }
 
@@ -1022,5 +1110,69 @@ mod tests {
         assert_eq!(groups.len(), 2);
         assert_eq!(groups[1].name, "repo");
         assert_eq!(groups[1].sort_order, 4);
+    }
+
+    #[test]
+    fn migrates_legacy_todos_table_without_losing_rows_or_breaking_inserts() {
+        let conn = migrated_db();
+        // Replace `todos` with the exact pre-0.37.0 production schema (including
+        // `position REAL NOT NULL` and no `due_date`/`priority`/`tags`/`space_id`).
+        conn.execute_batch(
+            "DROP TABLE todos;
+             CREATE TABLE todos (
+                user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+                id TEXT NOT NULL,
+                title TEXT NOT NULL,
+                notes TEXT NOT NULL DEFAULT '',
+                status TEXT NOT NULL DEFAULT 'open',
+                position REAL NOT NULL,
+                machine_id TEXT REFERENCES machines(id) ON DELETE SET NULL,
+                cwd TEXT,
+                created_at INTEGER NOT NULL,
+                updated_at INTEGER NOT NULL,
+                completed_at INTEGER,
+                agent TEXT,
+                terminal_id TEXT,
+                progress_json TEXT,
+                PRIMARY KEY (user_id, id)
+             );
+             CREATE INDEX idx_todos_user_position ON todos(user_id, position);
+             INSERT INTO todos (user_id, id, title, notes, status, position, cwd, created_at, updated_at, terminal_id)
+             VALUES ('user-a', 'legacy-1', 'Legacy task', 'old notes', 'open', 1.0, '/projects/webmux', 1000, 2000, 'term-9');",
+        )
+        .unwrap();
+
+        // Re-running init_db must migrate cleanly and create the new indexes.
+        init_db(&conn).unwrap();
+        // Idempotent on second run.
+        init_db(&conn).unwrap();
+
+        let migrated = todos::get_todo(&conn, "user-a", "legacy-1")
+            .unwrap()
+            .expect("legacy row preserved");
+        assert_eq!(migrated.title, "Legacy task");
+        assert_eq!(migrated.notes, "old notes");
+        assert_eq!(migrated.project_group, "/projects/webmux");
+        assert_eq!(migrated.source_terminal_id.as_deref(), Some("term-9"));
+
+        // Creating a new 0.37.0 todo must succeed without NOT NULL constraint on `position`.
+        let tags = vec!["ops".to_string()];
+        let created = todos::create_todo(
+            &conn,
+            "user-a",
+            todos::NewTodo {
+                title: "New 0.37 todo",
+                notes: "",
+                priority: 1,
+                due_date: Some("2026-12-05"),
+                tags: &tags,
+                project_group: "",
+                space_id: None,
+                draft_id: None,
+                source_terminal_id: None,
+            },
+        )
+        .unwrap();
+        assert_eq!(created.title, "New 0.37 todo");
     }
 }
