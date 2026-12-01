@@ -1,20 +1,24 @@
-import { useEffect, useMemo, useRef, useState } from "react";
-import type { KeyboardEvent } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import type { FocusEvent, KeyboardEvent } from "react";
 import {
   Calendar,
   CalendarPlus,
   Check,
   FileText,
+  Flag,
+  Hash,
   MoreHorizontal,
+  Search,
   Send,
   Terminal,
   Trash2,
+  X,
 } from "lucide-react";
 import type { TodoInfo, TodoPriority } from "@offdesk/shared";
 
-import { MONO, Sheet, fieldStyle, smallBtn } from "../draftdb/ui.web";
-import { TagEditor } from "../drafts/TagEditor.web";
-import { chipStyle, ellipsis } from "../drafts/chipStyle";
+import { MONO, Popover, Sheet, fieldStyle, smallBtn } from "../draftdb/ui.web";
+import { ellipsis } from "../drafts/chipStyle";
+import { addExplicitTag, explicitTags, suggestTags, tagTestId } from "@/lib/draftTags";
 import {
   formatDueLabel,
   localTodayKey,
@@ -61,28 +65,67 @@ function checkboxColor(priority: TodoPriority, done: boolean): string {
     case 1:
       return colors.info;
     default:
-      return colors.line;
+      return "rgb(var(--color-fg-2) / 0.55)";
   }
 }
 
-function hoverBtn(color?: string) {
+function ghostIconBtn(active = false, color?: string) {
   return {
     display: "inline-flex",
     alignItems: "center",
     justifyContent: "center",
-    gap: 3,
-    height: 24,
-    padding: "0 6px",
-    borderRadius: 5,
-    border: "1px solid transparent",
-    background: "transparent",
-    color: color ?? colors.fg2,
-    fontFamily: MONO,
-    fontSize: rem(11),
+    gap: 4,
+    height: 26,
+    minWidth: 26,
+    padding: "0 5px",
+    borderRadius: 6,
+    border: "none",
+    background: active ? "rgb(var(--color-fg-0) / 0.08)" : "transparent",
+    color: color ?? (active ? colors.fg0 : colors.fg2),
+    fontFamily: "var(--font-sans)",
+    fontSize: rem(12),
     cursor: "pointer",
     flexShrink: 0,
+    transition: "background 120ms ease, color 120ms ease",
   } as const;
 }
+
+function metaPillStyle(active = false, toneColor?: string) {
+  return {
+    display: "inline-flex",
+    alignItems: "center",
+    gap: 4,
+    height: 24,
+    padding: "0 7px",
+    borderRadius: 6,
+    border: "none",
+    background: active ? "rgb(var(--color-accent) / 0.12)" : "rgb(var(--color-fg-0) / 0.055)",
+    color: toneColor ?? (active ? colors.accent : colors.fg1),
+    fontFamily: "var(--font-sans)",
+    fontSize: rem(11.5),
+    fontWeight: 500,
+    cursor: "pointer",
+    flexShrink: 0,
+    maxWidth: 160,
+    transition: "background 120ms ease",
+  } as const;
+}
+
+const POPOVER_ROW: React.CSSProperties = {
+  display: "flex",
+  alignItems: "center",
+  gap: 8,
+  width: "100%",
+  padding: "6px 8px",
+  borderRadius: 6,
+  border: "none",
+  background: "transparent",
+  color: colors.fg0,
+  fontFamily: "var(--font-sans)",
+  fontSize: rem(12.5),
+  textAlign: "left",
+  cursor: "pointer",
+};
 
 export function TodoRow({
   todo: t,
@@ -112,56 +155,180 @@ export function TodoRow({
 
   const [editTitle, setEditTitle] = useState(t.title);
   const [editNotes, setEditNotes] = useState(t.notes);
-  const [editDue, setEditDue] = useState<string | null>(t.due_date);
-  const [editPriority, setEditPriority] = useState<TodoPriority>(t.priority);
-  const [saving, setSaving] = useState(false);
   const [saveErr, setSaveErr] = useState<string | null>(null);
-  const titleInputRef = useRef<HTMLInputElement>(null);
+  const [saving, setSaving] = useState(false);
 
+  // Lightweight on-demand popovers inside expanded card.
+  const [dateOpen, setDateOpen] = useState(false);
+  const [dateAnchor, setDateAnchor] = useState<HTMLElement | null>(null);
+  const [priOpen, setPriOpen] = useState(false);
+  const [priAnchor, setPriAnchor] = useState<HTMLElement | null>(null);
+  const [noteOpen, setNoteOpen] = useState(false);
+  const [noteAnchor, setNoteAnchor] = useState<HTMLElement | null>(null);
+  const [noteSearch, setNoteSearch] = useState("");
+
+  // On-demand inline tag input (toggled by tiny ghost `#` button).
+  const [addingTag, setAddingTag] = useState(false);
+  const [tagText, setTagText] = useState("");
+  const [tagActiveIdx, setTagActiveIdx] = useState(-1);
+  const [tagBusy, setTagBusy] = useState(false);
+  const [tagErr, setTagErr] = useState<string | null>(null);
+
+  const cardRef = useRef<HTMLDivElement>(null);
+  const titleInputRef = useRef<HTMLInputElement>(null);
+  const notesInputRef = useRef<HTMLTextAreaElement>(null);
+  const tagInputRef = useRef<HTMLInputElement>(null);
+  const savingRef = useRef(false);
+  const draftRef = useRef({ title: t.title, notes: t.notes, origTitle: t.title, origNotes: t.notes });
+
+  draftRef.current = { title: editTitle, notes: editNotes, origTitle: t.title, origNotes: t.notes };
+
+  // Sync local inputs when expanding or when server updates while not actively dirty.
   useEffect(() => {
     if (expanded) {
       setEditTitle(t.title);
       setEditNotes(t.notes);
-      setEditDue(t.due_date);
-      setEditPriority(t.priority);
       setSaveErr(null);
+      setConfirmDelete(false);
+      setAddingTag(false);
+      setTagText("");
+      setTagErr(null);
       requestAnimationFrame(() => titleInputRef.current?.focus());
+    } else {
+      setDateOpen(false);
+      setPriOpen(false);
+      setNoteOpen(false);
+      setAddingTag(false);
+      setConfirmDelete(false);
     }
   }, [expanded, t.id]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // Auto-grow borderless Notes textarea cleanly to content height.
+  const autoResizeNotes = useCallback(() => {
+    const el = notesInputRef.current;
+    if (!el) return;
+    el.style.height = "auto";
+    el.style.height = `${Math.max(24, Math.min(el.scrollHeight, 240))}px`;
+  }, []);
+
+  useEffect(() => {
+    if (expanded) autoResizeNotes();
+  }, [expanded, editNotes, autoResizeNotes]);
+
+  useEffect(() => {
+    if (addingTag) {
+      requestAnimationFrame(() => tagInputRef.current?.focus());
+    }
+  }, [addingTag]);
 
   const done = t.status === "done";
   const dueBadge = useMemo(() => formatDueLabel(t.due_date, today), [t.due_date, today]);
   const priLabel = priorityLabel(t.priority);
   const inlineSet = useMemo(() => new Set(t.inline_tags.map((x) => x.toLowerCase())), [t.inline_tags]);
+  const explicit = useMemo(() => explicitTags(t.tags, t.inline_tags), [t.tags, t.inline_tags]);
   const todayKey = localTodayKey();
   const tomorrowKey = offsetLocalDateKey(1);
+  const nextWeekKey = offsetLocalDateKey(7);
 
-  const dirty =
-    editTitle.trim() !== t.title.trim() ||
-    editNotes !== t.notes ||
-    editDue !== t.due_date ||
-    editPriority !== t.priority;
+  const linkedNoteLabel = useMemo(() => {
+    if (!t.draft_id) return null;
+    const found = availableNotes.find((n) => n.id === t.draft_id);
+    return found?.label ?? "Linked note";
+  }, [t.draft_id, availableNotes]);
 
-  const commitEdit = async () => {
-    if (saving) return;
-    if (!editTitle.trim()) {
-      setSaveErr("Title cannot be empty.");
-      return;
-    }
-    setSaving(true);
-    setSaveErr(null);
+  const filteredNotes = useMemo(() => {
+    const q = noteSearch.trim().toLowerCase();
+    if (!q) return availableNotes.slice(0, 20);
+    return availableNotes.filter((n) => n.label.toLowerCase().includes(q)).slice(0, 20);
+  }, [availableNotes, noteSearch]);
+
+  const tagSuggestions = useMemo(
+    () => (addingTag && tagText.trim() ? suggestTags(allTagPaths, tagText, t.tags, 6) : []),
+    [addingTag, tagText, allTagPaths, t.tags],
+  );
+
+  // Auto-save helper: persists title/notes if changed, without forcing collapse unless requested.
+  const flushTextEdits = useCallback(
+    async (collapseAfter: boolean) => {
+      const { title, notes, origTitle, origNotes } = draftRef.current;
+      const trimmed = title.trim();
+      const hasChanges = trimmed !== origTitle.trim() || notes !== origNotes;
+      if (!hasChanges) {
+        if (collapseAfter) onToggleExpand();
+        return;
+      }
+      if (!trimmed) {
+        setSaveErr("Title cannot be empty.");
+        return;
+      }
+      if (savingRef.current) return;
+      savingRef.current = true;
+      setSaving(true);
+      setSaveErr(null);
+      try {
+        await onSaveEdit({ title: trimmed, notes });
+        if (collapseAfter) onToggleExpand();
+      } catch (err) {
+        setSaveErr(err instanceof Error ? err.message : String(err));
+      } finally {
+        savingRef.current = false;
+        setSaving(false);
+      }
+    },
+    [onSaveEdit, onToggleExpand],
+  );
+
+  const handleCardBlur = (e: FocusEvent<HTMLDivElement>) => {
+    const next = e.relatedTarget as Node | null;
+    if (next && cardRef.current?.contains(next)) return;
+    // Don't interrupt while a popover is open.
+    if (dateOpen || priOpen || noteOpen) return;
+    void flushTextEdits(false);
+  };
+
+  const handleSetDue = async (due: string | null) => {
+    setDateOpen(false);
     try {
-      await onSaveEdit({
-        title: editTitle.trim(),
-        notes: editNotes,
-        due_date: editDue,
-        priority: editPriority,
-      });
-      onToggleExpand();
+      await onSaveEdit({ due_date: due });
     } catch (err) {
       setSaveErr(err instanceof Error ? err.message : String(err));
+    }
+  };
+
+  const handleSetPriority = async (priority: TodoPriority) => {
+    setPriOpen(false);
+    try {
+      await onSaveEdit({ priority });
+    } catch (err) {
+      setSaveErr(err instanceof Error ? err.message : String(err));
+    }
+  };
+
+  const handleSubmitTag = async (raw: string) => {
+    const result = addExplicitTag(explicit, t.tags, raw);
+    if (!result.ok) {
+      setTagErr(result.error);
+      return;
+    }
+    setTagText("");
+    setTagActiveIdx(-1);
+    setTagErr(null);
+    setTagBusy(true);
+    try {
+      await onTagsChange(result.explicit);
+    } catch (err) {
+      setTagErr(err instanceof Error ? err.message : String(err));
     } finally {
-      setSaving(false);
+      setTagBusy(false);
+    }
+  };
+
+  const handleRemoveTag = async (tag: string) => {
+    setTagBusy(true);
+    try {
+      await onTagsChange(explicit.filter((x) => x.toLowerCase() !== tag.toLowerCase()));
+    } finally {
+      setTagBusy(false);
     }
   };
 
@@ -180,21 +347,37 @@ export function TodoRow({
   const onEditKeyDown = (e: KeyboardEvent<HTMLElement>) => {
     if ((e.metaKey || e.ctrlKey) && e.key === "Enter") {
       e.preventDefault();
-      void commitEdit();
+      void flushTextEdits(true);
     } else if (e.key === "Escape") {
       e.preventDefault();
       e.stopPropagation();
-      onToggleExpand();
+      void flushTextEdits(true);
     }
   };
 
-  const borderColor = expanded
-    ? colorAlpha.accentLine
-    : focused
-      ? colors.accent
-      : hovered
-        ? colors.line
-        : colors.lineSoft;
+  const onTagKeyDown = (e: KeyboardEvent<HTMLInputElement>) => {
+    if (e.key === "ArrowDown" && tagSuggestions.length > 0) {
+      e.preventDefault();
+      setTagActiveIdx((i) => (i + 1) % tagSuggestions.length);
+    } else if (e.key === "ArrowUp" && tagSuggestions.length > 0) {
+      e.preventDefault();
+      setTagActiveIdx((i) => (i <= 0 ? tagSuggestions.length - 1 : i - 1));
+    } else if (e.key === "Enter") {
+      e.preventDefault();
+      if (e.nativeEvent.isComposing) return;
+      if (!tagText.trim()) {
+        setAddingTag(false);
+        return;
+      }
+      void handleSubmitTag(tagActiveIdx >= 0 && tagSuggestions[tagActiveIdx] ? tagSuggestions[tagActiveIdx] : tagText);
+    } else if (e.key === "Escape") {
+      e.preventDefault();
+      e.stopPropagation();
+      setTagText("");
+      setTagErr(null);
+      setAddingTag(false);
+    }
+  };
 
   const dueColor =
     dueBadge?.tone === "overdue"
@@ -203,11 +386,727 @@ export function TodoRow({
         ? colors.accent
         : colors.fg2;
 
+  const checkboxEl = (
+    <button
+      type="button"
+      data-testid={`todo-checkbox-${t.id}`}
+      role="checkbox"
+      aria-checked={done}
+      aria-label={done ? `Reopen ${t.title}` : `Complete ${t.title}`}
+      onClick={(e) => {
+        e.stopPropagation();
+        onToggleComplete();
+      }}
+      style={{
+        width: compact ? 32 : 24,
+        height: compact ? 32 : 24,
+        border: "none",
+        background: "transparent",
+        display: "inline-flex",
+        alignItems: "center",
+        justifyContent: "center",
+        cursor: "pointer",
+        padding: 0,
+        flexShrink: 0,
+      }}
+    >
+      <span
+        style={{
+          width: 17,
+          height: 17,
+          borderRadius: 5,
+          border: `1.5px solid ${checkboxColor(t.priority, done)}`,
+          background: done ? colors.accent : "transparent",
+          color: colors.onAccent,
+          display: "inline-flex",
+          alignItems: "center",
+          justifyContent: "center",
+          transition: "background 120ms ease, border-color 120ms ease",
+        }}
+      >
+        {done && <Check size={11} strokeWidth={3} />}
+      </span>
+    </button>
+  );
+
+  // ── EXPANDED: 3-Line Things 3 Elevated Card ──────────────────────────────
+  if (expanded) {
+    const datePopoverContent = (
+      <div style={{ display: "flex", flexDirection: "column", gap: 3 }}>
+        <button
+          type="button"
+          onClick={() => void handleSetDue(todayKey)}
+          style={{
+            ...POPOVER_ROW,
+            background: t.due_date === todayKey ? colorAlpha.accentSoft : "transparent",
+            color: t.due_date === todayKey ? colors.accent : colors.fg0,
+          }}
+        >
+          <Calendar size={13} />
+          <span>Today</span>
+        </button>
+        <button
+          type="button"
+          onClick={() => void handleSetDue(tomorrowKey)}
+          style={{
+            ...POPOVER_ROW,
+            background: t.due_date === tomorrowKey ? colorAlpha.accentSoft : "transparent",
+            color: t.due_date === tomorrowKey ? colors.accent : colors.fg0,
+          }}
+        >
+          <CalendarPlus size={13} />
+          <span>Tomorrow</span>
+        </button>
+        <button
+          type="button"
+          onClick={() => void handleSetDue(nextWeekKey)}
+          style={{
+            ...POPOVER_ROW,
+            background: t.due_date === nextWeekKey ? colorAlpha.accentSoft : "transparent",
+            color: t.due_date === nextWeekKey ? colors.accent : colors.fg0,
+          }}
+        >
+          <Calendar size={13} />
+          <span>+1 week</span>
+        </button>
+        <div style={{ padding: "4px 6px 2px", borderTop: `1px solid ${colors.lineSoft}`, marginTop: 2 }}>
+          <input
+            type="date"
+            data-testid={`todo-edit-due-${t.id}`}
+            aria-label="Edit due date"
+            value={t.due_date ?? ""}
+            onChange={(e) => void handleSetDue(e.target.value || null)}
+            style={{ ...fieldStyle(false), width: "100%", height: 28, fontSize: rem(12) }}
+          />
+        </div>
+        {t.due_date && (
+          <button
+            type="button"
+            onClick={() => void handleSetDue(null)}
+            style={{ ...POPOVER_ROW, color: colors.fg2, marginTop: 2 }}
+          >
+            <X size={13} />
+            <span>Clear date</span>
+          </button>
+        )}
+      </div>
+    );
+
+    const priorityPopoverContent = (
+      <div style={{ display: "flex", flexDirection: "column", gap: 2 }}>
+        {([0, 3, 2, 1] as const).map((p) => {
+          const active = t.priority === p;
+          const label = priorityLabel(p) ?? "None";
+          const c = p > 0 ? checkboxColor(p, false) : colors.fg2;
+          return (
+            <button
+              key={p}
+              type="button"
+              data-testid={`todo-edit-priority-${t.id}-${p}`}
+              onClick={() => void handleSetPriority(p)}
+              style={{
+                ...POPOVER_ROW,
+                background: active ? "rgb(var(--color-fg-0) / 0.07)" : "transparent",
+                color: p > 0 ? c : colors.fg1,
+                fontWeight: active ? 600 : 400,
+              }}
+            >
+              <Flag size={12} color={c} />
+              <span>{label}</span>
+              <span style={{ flex: 1 }} />
+              {active && <Check size={12} color={colors.accent} />}
+            </button>
+          );
+        })}
+      </div>
+    );
+
+    const notePickerContent = (
+      <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
+        <div style={{ position: "relative" }}>
+          <Search
+            size={12}
+            color={colors.fg2}
+            style={{ position: "absolute", left: 8, top: "50%", transform: "translateY(-50%)", pointerEvents: "none" }}
+          />
+          <input
+            autoFocus
+            value={noteSearch}
+            onChange={(e) => setNoteSearch(e.target.value)}
+            placeholder="Find a note…"
+            aria-label="Filter notes"
+            style={{
+              ...fieldStyle(compact),
+              width: "100%",
+              paddingLeft: 26,
+              height: compact ? 34 : 28,
+              borderRadius: 6,
+            }}
+          />
+        </div>
+        <div style={{ display: "flex", flexDirection: "column", gap: 2, maxHeight: 200, overflowY: "auto" }}>
+          {filteredNotes.length === 0 ? (
+            <div style={{ fontSize: rem(12), color: colors.fg2, padding: "8px 6px", textAlign: "center" }}>
+              No matching notes
+            </div>
+          ) : (
+            filteredNotes.map((n) => (
+              <button
+                key={n.id}
+                type="button"
+                data-testid={`todo-link-note-option-${n.id}`}
+                onClick={() => {
+                  setNoteOpen(false);
+                  setNoteSearch("");
+                  onLinkNote?.(n.id);
+                }}
+                style={{
+                  ...POPOVER_ROW,
+                  background: t.draft_id === n.id ? colorAlpha.accentSoft : "transparent",
+                }}
+              >
+                <FileText size={12} color={colors.fg2} style={{ flexShrink: 0 }} />
+                <span style={{ ...ellipsis, flex: 1 }}>{n.label}</span>
+              </button>
+            ))
+          )}
+        </div>
+      </div>
+    );
+
+    return (
+      <div
+        ref={cardRef}
+        data-testid={`todo-row-${t.id}`}
+        data-status={t.status}
+        data-expanded="true"
+        onClick={(e) => e.stopPropagation()}
+        onBlur={handleCardBlur}
+        style={{
+          margin: "6px 0",
+          padding: compact ? "12px 12px 10px" : "12px 14px 10px",
+          borderRadius: 10,
+          border: `1px solid ${colors.lineSoft}`,
+          background: colors.bg2,
+          boxShadow: "0 4px 18px rgb(0 0 0 / 0.08), 0 1px 3px rgb(0 0 0 / 0.04)",
+          display: "flex",
+          flexDirection: "column",
+          gap: 4,
+          minWidth: 0,
+          flexShrink: 0,
+        }}
+      >
+        <div data-testid={`todo-row-expanded-${t.id}`} style={{ display: "flex", flexDirection: "column", gap: 4 }}>
+          {/* Line 1: Checkbox + Borderless Inline Title (ZERO duplicate title) */}
+          <div style={{ display: "flex", alignItems: "center", gap: 8, minWidth: 0 }}>
+            {checkboxEl}
+            <input
+              ref={titleInputRef}
+              data-testid={`todo-edit-title-${t.id}`}
+              value={editTitle}
+              onChange={(e) => {
+                setEditTitle(e.target.value);
+                if (saveErr) setSaveErr(null);
+              }}
+              onKeyDown={(e) => {
+                if (e.key === "Enter" && !e.metaKey && !e.ctrlKey && !e.nativeEvent.isComposing) {
+                  e.preventDefault();
+                  notesInputRef.current?.focus();
+                  return;
+                }
+                onEditKeyDown(e);
+              }}
+              placeholder="Todo title"
+              style={{
+                flex: 1,
+                minWidth: 0,
+                border: "none",
+                outline: "none",
+                background: "transparent",
+                color: done ? colors.fg2 : colors.fg0,
+                textDecoration: done ? "line-through" : "none",
+                fontFamily: "var(--font-sans)",
+                fontSize: compact ? "16px" : rem(14.5),
+                fontWeight: 600,
+                lineHeight: 1.35,
+                padding: "2px 0",
+              }}
+            />
+          </div>
+
+          {/* Line 2: Borderless Auto-Growing Notes aligned with Title */}
+          <div style={{ paddingLeft: compact ? 40 : 32 }}>
+            <textarea
+              ref={notesInputRef}
+              data-testid={`todo-edit-notes-${t.id}`}
+              value={editNotes}
+              onChange={(e) => setEditNotes(e.target.value)}
+              onKeyDown={onEditKeyDown}
+              placeholder="Notes"
+              rows={1}
+              style={{
+                width: "100%",
+                resize: "none",
+                overflow: "hidden",
+                minHeight: 24,
+                padding: "2px 0",
+                border: "none",
+                outline: "none",
+                background: "transparent",
+                color: colors.fg1,
+                fontFamily: "var(--font-sans)",
+                fontSize: compact ? "15px" : rem(13),
+                lineHeight: 1.5,
+                boxSizing: "border-box",
+              }}
+            />
+          </div>
+
+          {(saveErr || tagErr) && (
+            <div role="alert" style={{ paddingLeft: compact ? 40 : 32, fontFamily: MONO, fontSize: rem(11), color: colors.err }}>
+              {saveErr || tagErr}
+            </div>
+          )}
+
+          {/* Line 3: ONE Single Quiet Bottom Metadata & Action Bar */}
+          <div
+            style={{
+              paddingLeft: compact ? 40 : 32,
+              marginTop: 6,
+              paddingTop: 6,
+              borderTop: "1px solid rgb(var(--color-fg-0) / 0.06)",
+              display: "flex",
+              alignItems: "center",
+              gap: 5,
+              flexWrap: "wrap",
+            }}
+          >
+            {/* 1. Date pill or quiet ghost calendar icon */}
+            {dueBadge ? (
+              <span
+                style={{
+                  ...metaPillStyle(dueBadge.tone === "today", dueColor),
+                  paddingRight: 2,
+                }}
+              >
+                <button
+                  type="button"
+                  data-testid={`todo-edit-date-trigger-${t.id}`}
+                  onClick={(e) => {
+                    setDateAnchor(e.currentTarget);
+                    setDateOpen((o) => !o);
+                  }}
+                  style={{
+                    display: "inline-flex",
+                    alignItems: "center",
+                    gap: 4,
+                    border: "none",
+                    background: "transparent",
+                    color: "inherit",
+                    fontSize: "inherit",
+                    fontWeight: "inherit",
+                    padding: 0,
+                    cursor: "pointer",
+                  }}
+                >
+                  <Calendar size={12} />
+                  <span>{dueBadge.text}</span>
+                </button>
+                <button
+                  type="button"
+                  aria-label="Clear due date"
+                  onClick={() => void handleSetDue(null)}
+                  style={{
+                    display: "inline-flex",
+                    alignItems: "center",
+                    justifyContent: "center",
+                    width: 18,
+                    height: 18,
+                    border: "none",
+                    background: "transparent",
+                    color: "inherit",
+                    opacity: 0.7,
+                    cursor: "pointer",
+                    padding: 0,
+                  }}
+                >
+                  <X size={10} />
+                </button>
+              </span>
+            ) : (
+              <button
+                type="button"
+                data-testid={`todo-edit-date-trigger-${t.id}`}
+                title="Set due date"
+                aria-label="Set due date"
+                onClick={(e) => {
+                  setDateAnchor(e.currentTarget);
+                  setDateOpen((o) => !o);
+                }}
+                style={ghostIconBtn(dateOpen)}
+              >
+                <Calendar size={14} />
+              </button>
+            )}
+
+            {/* 2. Priority pill or quiet ghost flag icon */}
+            {priLabel ? (
+              <button
+                type="button"
+                data-testid={`todo-edit-priority-trigger-${t.id}`}
+                title="Change priority"
+                onClick={(e) => {
+                  setPriAnchor(e.currentTarget);
+                  setPriOpen((o) => !o);
+                }}
+                style={metaPillStyle(false, checkboxColor(t.priority, false))}
+              >
+                <Flag size={11} />
+                <span>{priLabel}</span>
+              </button>
+            ) : (
+              <button
+                type="button"
+                data-testid={`todo-edit-priority-trigger-${t.id}`}
+                title="Set priority"
+                aria-label="Set priority"
+                onClick={(e) => {
+                  setPriAnchor(e.currentTarget);
+                  setPriOpen((o) => !o);
+                }}
+                style={ghostIconBtn(priOpen)}
+              >
+                <Flag size={14} />
+              </button>
+            )}
+
+            {/* 3. Inline tag pills + on-demand `#` tag input */}
+            {t.tags.map((tag) => {
+              const isInline = inlineSet.has(tag.toLowerCase());
+              return (
+                <span
+                  key={tag}
+                  data-testid={`draft-tag-chip-${tag}`}
+                  style={{
+                    ...metaPillStyle(false, colors.fg2),
+                    paddingRight: isInline ? 7 : 3,
+                    cursor: "default",
+                  }}
+                >
+                  <span style={ellipsis}>#{tag}</span>
+                  {!isInline && (
+                    <button
+                      type="button"
+                      data-testid={`draft-tag-remove-${tag}`}
+                      aria-label={`Remove tag ${tag}`}
+                      disabled={tagBusy}
+                      onClick={() => void handleRemoveTag(tag)}
+                      style={{
+                        display: "inline-flex",
+                        alignItems: "center",
+                        justifyContent: "center",
+                        width: 16,
+                        height: 16,
+                        border: "none",
+                        background: "transparent",
+                        color: colors.fg2,
+                        cursor: "pointer",
+                        padding: 0,
+                      }}
+                    >
+                      <X size={10} />
+                    </button>
+                  )}
+                </span>
+              );
+            })}
+
+            {addingTag ? (
+              <div style={{ position: "relative", width: 124 }}>
+                <input
+                  ref={tagInputRef}
+                  data-testid="draft-tag-input"
+                  value={tagText}
+                  disabled={tagBusy}
+                  placeholder="tag…"
+                  aria-label="Add tag"
+                  autoCapitalize="none"
+                  autoCorrect="off"
+                  spellCheck={false}
+                  onChange={(e) => {
+                    setTagText(e.target.value);
+                    setTagActiveIdx(-1);
+                    if (tagErr) setTagErr(null);
+                  }}
+                  onKeyDown={onTagKeyDown}
+                  onBlur={() => {
+                    if (!tagText.trim()) setAddingTag(false);
+                  }}
+                  style={{
+                    width: "100%",
+                    height: 24,
+                    padding: "0 7px",
+                    borderRadius: 6,
+                    border: `1px solid ${colorAlpha.accentLine}`,
+                    background: colors.bg1,
+                    color: colors.fg0,
+                    fontFamily: MONO,
+                    fontSize: rem(11.5),
+                    outline: "none",
+                    boxSizing: "border-box",
+                  }}
+                />
+                {tagSuggestions.length > 0 && (
+                  <div
+                    role="listbox"
+                    data-testid="draft-tag-suggestions"
+                    style={{
+                      position: "absolute",
+                      left: 0,
+                      right: 0,
+                      top: "100%",
+                      marginTop: 3,
+                      zIndex: 30,
+                      background: colors.bg2,
+                      border: `1px solid ${colors.lineSoft}`,
+                      borderRadius: 8,
+                      boxShadow: "0 8px 24px rgb(0 0 0 / 0.18)",
+                      padding: 3,
+                    }}
+                  >
+                    {tagSuggestions.map((s, i) => (
+                      <button
+                        key={s}
+                        type="button"
+                        role="option"
+                        aria-selected={i === tagActiveIdx}
+                        data-testid={`draft-tag-suggestion-${tagTestId(s)}`}
+                        onMouseDown={(e) => {
+                          e.preventDefault();
+                          void handleSubmitTag(s);
+                        }}
+                        style={{
+                          display: "block",
+                          width: "100%",
+                          padding: "4px 7px",
+                          border: "none",
+                          borderRadius: 5,
+                          background: i === tagActiveIdx ? colorAlpha.accentSoft : "transparent",
+                          color: i === tagActiveIdx ? colors.accent : colors.fg1,
+                          fontFamily: MONO,
+                          fontSize: rem(11.5),
+                          textAlign: "left",
+                          cursor: "pointer",
+                          ...ellipsis,
+                        }}
+                      >
+                        #{s}
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </div>
+            ) : (
+              <button
+                type="button"
+                data-testid={`todo-edit-tag-trigger-${t.id}`}
+                title="Add tag"
+                aria-label="Add tag"
+                onClick={() => setAddingTag(true)}
+                style={ghostIconBtn(false)}
+              >
+                <Hash size={13} />
+              </button>
+            )}
+
+            {/* 4. Link Note chip or quiet ghost page icon */}
+            {t.draft_id ? (
+              <span style={{ ...metaPillStyle(false, colors.fg1), paddingRight: onLinkNote ? 2 : 7 }}>
+                <button
+                  type="button"
+                  data-testid={`todo-row-draft-${t.id}`}
+                  title={`Open linked note: ${linkedNoteLabel}`}
+                  onClick={() => onOpenDraft?.(t.draft_id!)}
+                  style={{
+                    display: "inline-flex",
+                    alignItems: "center",
+                    gap: 4,
+                    border: "none",
+                    background: "transparent",
+                    color: "inherit",
+                    fontSize: "inherit",
+                    padding: 0,
+                    cursor: onOpenDraft ? "pointer" : "default",
+                    maxWidth: 120,
+                  }}
+                >
+                  <FileText size={11} style={{ flexShrink: 0 }} />
+                  <span style={ellipsis}>{linkedNoteLabel}</span>
+                </button>
+                {onLinkNote && (
+                  <button
+                    type="button"
+                    data-testid={`todo-unlink-note-${t.id}`}
+                    aria-label="Unlink note"
+                    title="Unlink note"
+                    onClick={() => onLinkNote(null)}
+                    style={{
+                      display: "inline-flex",
+                      alignItems: "center",
+                      justifyContent: "center",
+                      width: 18,
+                      height: 18,
+                      border: "none",
+                      background: "transparent",
+                      color: colors.fg2,
+                      cursor: "pointer",
+                      padding: 0,
+                    }}
+                  >
+                    <X size={10} />
+                  </button>
+                )}
+              </span>
+            ) : (
+              onLinkNote &&
+              availableNotes.length > 0 && (
+                <button
+                  type="button"
+                  data-testid={`todo-link-note-${t.id}`}
+                  title="Link a Note"
+                  aria-label="Link a Note"
+                  onClick={(e) => {
+                    setNoteAnchor(e.currentTarget);
+                    setNoteSearch("");
+                    setNoteOpen((o) => !o);
+                  }}
+                  style={ghostIconBtn(noteOpen)}
+                >
+                  <FileText size={14} />
+                </button>
+              )
+            )}
+
+            <div style={{ flex: 1, minWidth: 8 }} />
+
+            {/* Right cluster: quiet ghost icons + subtle Done collapse */}
+            {onSendToTerminal && (
+              <button
+                type="button"
+                data-testid={`todo-row-send-${t.id}`}
+                title="Send to active terminal"
+                aria-label="Send to active terminal"
+                onClick={onSendToTerminal}
+                style={ghostIconBtn(false)}
+              >
+                <Send size={13} />
+              </button>
+            )}
+
+            {confirmDelete ? (
+              <div style={{ display: "inline-flex", alignItems: "center", gap: 4 }}>
+                <button
+                  type="button"
+                  data-testid={`todo-row-delete-confirm-${t.id}`}
+                  disabled={deleting}
+                  onClick={() => void handleDelete()}
+                  style={{
+                    ...ghostIconBtn(false, colors.err),
+                    background: colorAlpha.dangerSoft,
+                    padding: "0 8px",
+                    fontWeight: 600,
+                  }}
+                >
+                  {deleting ? "…" : "Delete"}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setConfirmDelete(false)}
+                  style={{ ...ghostIconBtn(false), padding: "0 6px" }}
+                >
+                  Cancel
+                </button>
+              </div>
+            ) : (
+              <button
+                type="button"
+                data-testid={`todo-row-delete-${t.id}`}
+                title="Delete todo"
+                aria-label="Delete todo"
+                onClick={() => setConfirmDelete(true)}
+                style={ghostIconBtn(false)}
+              >
+                <Trash2 size={13} />
+              </button>
+            )}
+
+            <button
+              type="button"
+              data-testid={`todo-edit-save-${t.id}`}
+              disabled={saving}
+              onClick={() => void flushTextEdits(true)}
+              style={{
+                border: "none",
+                background: "transparent",
+                color: colors.accent,
+                fontFamily: "var(--font-sans)",
+                fontSize: rem(12),
+                fontWeight: 600,
+                padding: "3px 6px",
+                borderRadius: 6,
+                cursor: saving ? "default" : "pointer",
+                opacity: saving ? 0.5 : 1,
+                flexShrink: 0,
+              }}
+            >
+              {saving ? "Saving…" : "Done"}
+            </button>
+          </div>
+        </div>
+
+        {/* On-demand Popovers / Mobile Sheets */}
+        {dateOpen &&
+          (compact ? (
+            <Sheet title="Schedule" onClose={() => setDateOpen(false)} testId={`todo-date-popover-${t.id}`}>
+              {datePopoverContent}
+            </Sheet>
+          ) : (
+            <Popover anchor={dateAnchor} onClose={() => setDateOpen(false)} width={210} testId={`todo-date-popover-${t.id}`}>
+              {datePopoverContent}
+            </Popover>
+          ))}
+
+        {priOpen &&
+          (compact ? (
+            <Sheet title="Priority" onClose={() => setPriOpen(false)} testId={`todo-priority-popover-${t.id}`}>
+              {priorityPopoverContent}
+            </Sheet>
+          ) : (
+            <Popover anchor={priAnchor} onClose={() => setPriOpen(false)} width={144} testId={`todo-priority-popover-${t.id}`}>
+              {priorityPopoverContent}
+            </Popover>
+          ))}
+
+        {noteOpen &&
+          (compact ? (
+            <Sheet title="Link Note" onClose={() => setNoteOpen(false)} testId={`todo-link-note-panel-${t.id}`}>
+              {notePickerContent}
+            </Sheet>
+          ) : (
+            <Popover anchor={noteAnchor} onClose={() => setNoteOpen(false)} width={260} testId={`todo-link-note-panel-${t.id}`}>
+              {notePickerContent}
+            </Popover>
+          ))}
+      </div>
+    );
+  }
+
+  // ── COLLAPSED: Whisper-Quiet Borderless Hairline List Row ────────────────
   return (
     <div
       data-testid={`todo-row-${t.id}`}
       data-status={t.status}
-      data-expanded={expanded ? "true" : "false"}
+      data-expanded="false"
       onMouseEnter={() => setHovered(true)}
       onMouseLeave={() => {
         setHovered(false);
@@ -215,71 +1114,35 @@ export function TodoRow({
       }}
       onClick={() => {
         onFocus();
-        if (!expanded) onToggleExpand();
+        onToggleExpand();
       }}
       style={{
-        borderRadius: 7,
-        border: `1px solid ${borderColor}`,
-        background: expanded ? colors.bg0 : focused ? colors.bg0 : "transparent",
-        transition: "border-color 120ms ease, background 120ms ease",
+        borderRadius: 8,
+        background: focused
+          ? "rgb(var(--color-fg-0) / 0.06)"
+          : hovered
+            ? "rgb(var(--color-fg-0) / 0.035)"
+            : "transparent",
+        boxShadow: focused || hovered ? "none" : "inset 0 -1px 0 rgb(var(--color-fg-0) / 0.055)",
+        transition: "background 120ms ease",
         minWidth: 0,
         flexShrink: 0,
       }}
     >
-      {/* Collapsed / header line (~40px) */}
       <div
         style={{
           display: "flex",
           alignItems: "center",
           gap: 8,
-          minHeight: compact ? 44 : 38,
-          padding: compact ? "6px 8px 6px 4px" : "5px 10px 5px 8px",
+          minHeight: compact ? 44 : 40,
+          padding: compact ? "6px 6px 6px 4px" : "6px 8px 6px 6px",
           cursor: "pointer",
           minWidth: 0,
         }}
       >
-        <button
-          type="button"
-          data-testid={`todo-checkbox-${t.id}`}
-          role="checkbox"
-          aria-checked={done}
-          aria-label={done ? `Reopen ${t.title}` : `Complete ${t.title}`}
-          onClick={(e) => {
-            e.stopPropagation();
-            onToggleComplete();
-          }}
-          style={{
-            width: compact ? 36 : 24,
-            height: compact ? 36 : 24,
-            border: "none",
-            background: "transparent",
-            display: "inline-flex",
-            alignItems: "center",
-            justifyContent: "center",
-            cursor: "pointer",
-            padding: 0,
-            flexShrink: 0,
-          }}
-        >
-          <span
-            style={{
-              width: 17,
-              height: 17,
-              borderRadius: 5,
-              border: `1.5px solid ${checkboxColor(t.priority, done)}`,
-              background: done ? colors.accent : "transparent",
-              color: colors.onAccent,
-              display: "inline-flex",
-              alignItems: "center",
-              justifyContent: "center",
-              transition: "background 120ms ease, border-color 120ms ease",
-            }}
-          >
-            {done && <Check size={11} strokeWidth={3} />}
-          </span>
-        </button>
+        {checkboxEl}
 
-        {/* Title + inline metadata */}
+        {/* Title + subtle inline badges */}
         <div
           style={{
             flex: 1,
@@ -292,7 +1155,8 @@ export function TodoRow({
         >
           <span
             style={{
-              fontSize: rem(13.5),
+              fontSize: rem(14),
+              fontWeight: 450,
               lineHeight: 1.35,
               color: done ? colors.fg2 : colors.fg0,
               textDecoration: done ? "line-through" : "none",
@@ -308,50 +1172,55 @@ export function TodoRow({
                 fontFamily: MONO,
                 fontSize: rem(10),
                 fontWeight: 600,
-                padding: "0 4px",
-                borderRadius: 3,
+                padding: "1px 5px",
+                borderRadius: 4,
                 color: checkboxColor(t.priority, false),
-                border: `1px solid ${checkboxColor(t.priority, false)}`,
-                lineHeight: 1.45,
+                background: "rgb(var(--color-fg-0) / 0.055)",
+                lineHeight: 1.4,
                 flexShrink: 0,
               }}
             >
               {priLabel}
             </span>
           )}
-          {t.notes.trim().length > 0 && !expanded && (
-            <FileText size={11} color={colors.fg2} aria-label="Has notes" style={{ flexShrink: 0 }} />
+          {t.notes.trim().length > 0 && (
+            <FileText size={11} color={colors.fg3} aria-label="Has notes" style={{ flexShrink: 0 }} />
           )}
-          {!expanded &&
-            t.tags.slice(0, 3).map((tag) => (
-              <button
-                key={tag}
-                type="button"
-                data-testid={`todo-row-tag-${t.id}-${tag}`}
-                onClick={(e) => {
-                  e.stopPropagation();
-                  onSelectTag(tag);
-                }}
-                style={{
-                  ...chipStyle({
-                    compact: false,
-                    inline: inlineSet.has(tag.toLowerCase()),
-                    active: selectedTag?.toLowerCase() === tag.toLowerCase(),
-                  }),
-                  minHeight: 18,
-                  fontSize: rem(10.5),
-                  padding: "0 5px",
-                }}
-              >
-                <span style={ellipsis}>#{tag}</span>
-              </button>
-            ))}
+          {t.tags.slice(0, 3).map((tag) => (
+            <button
+              key={tag}
+              type="button"
+              data-testid={`todo-row-tag-${t.id}-${tag}`}
+              onClick={(e) => {
+                e.stopPropagation();
+                onSelectTag(tag);
+              }}
+              style={{
+                display: "inline-flex",
+                alignItems: "center",
+                border: "none",
+                borderRadius: 4,
+                background:
+                  selectedTag?.toLowerCase() === tag.toLowerCase()
+                    ? colorAlpha.accentSoft
+                    : "rgb(var(--color-fg-0) / 0.05)",
+                color: selectedTag?.toLowerCase() === tag.toLowerCase() ? colors.accent : colors.fg2,
+                fontFamily: MONO,
+                fontSize: rem(10.5),
+                padding: "1px 5px",
+                cursor: "pointer",
+                maxWidth: 120,
+              }}
+            >
+              <span style={ellipsis}>#{tag}</span>
+            </button>
+          ))}
         </div>
 
-        {/* Right badges + quick actions */}
+        {/* Quiet right-aligned metadata & hover ghost actions */}
         <div
           onClick={(e) => e.stopPropagation()}
-          style={{ display: "inline-flex", alignItems: "center", gap: 5, flexShrink: 0 }}
+          style={{ display: "inline-flex", alignItems: "center", gap: 4, flexShrink: 0 }}
         >
           {t.draft_id && (
             <button
@@ -363,17 +1232,17 @@ export function TodoRow({
                 display: "inline-flex",
                 alignItems: "center",
                 gap: 3,
-                fontFamily: MONO,
-                fontSize: rem(10),
-                padding: "1px 5px",
-                borderRadius: 4,
-                border: `1px solid ${colors.lineSoft}`,
-                background: colors.bg2,
+                fontFamily: "var(--font-sans)",
+                fontSize: rem(11),
+                padding: "2px 6px",
+                borderRadius: 5,
+                border: "none",
+                background: "rgb(var(--color-fg-0) / 0.05)",
                 color: colors.fg2,
                 cursor: onOpenDraft ? "pointer" : "default",
               }}
             >
-              <FileText size={9} />
+              <FileText size={10} />
               Note
             </button>
           )}
@@ -387,10 +1256,9 @@ export function TodoRow({
                 gap: 3,
                 fontFamily: MONO,
                 fontSize: rem(10),
-                padding: "1px 5px",
+                padding: "2px 5px",
                 borderRadius: 4,
-                border: `1px solid ${colors.lineSoft}`,
-                background: colors.bg2,
+                background: "rgb(var(--color-fg-0) / 0.05)",
                 color: colors.fg2,
               }}
             >
@@ -402,11 +1270,12 @@ export function TodoRow({
             <span
               data-testid={`todo-row-due-${t.id}`}
               style={{
-                fontFamily: MONO,
-                fontSize: rem(11),
+                fontFamily: "var(--font-sans)",
+                fontSize: rem(12),
                 color: dueColor,
-                fontWeight: dueBadge.tone === "overdue" ? 600 : 400,
+                fontWeight: dueBadge.tone === "overdue" ? 600 : 450,
                 whiteSpace: "nowrap",
+                padding: "0 2px",
               }}
             >
               {dueBadge.text}
@@ -419,33 +1288,22 @@ export function TodoRow({
               data-testid={`todo-row-more-${t.id}`}
               aria-label="Todo actions"
               onClick={() => setMenuOpen(true)}
-              style={{
-                width: 30,
-                height: 28,
-                borderRadius: 5,
-                border: `1px solid ${colors.lineSoft}`,
-                background: colors.bg1,
-                color: colors.fg2,
-                display: "inline-flex",
-                alignItems: "center",
-                justifyContent: "center",
-                cursor: "pointer",
-              }}
+              style={ghostIconBtn(false)}
             >
-              <MoreHorizontal size={14} />
+              <MoreHorizontal size={15} />
             </button>
           ) : (
             (hovered || confirmDelete) && (
-              <div style={{ display: "inline-flex", alignItems: "center", gap: 2 }}>
+              <div style={{ display: "inline-flex", alignItems: "center", gap: 1, marginLeft: 2 }}>
                 {!done && t.due_date !== todayKey && (
                   <button
                     type="button"
                     data-testid={`todo-row-today-${t.id}`}
                     title="Schedule Today (t)"
                     onClick={() => onSchedule(todayKey)}
-                    style={hoverBtn()}
+                    style={ghostIconBtn(false)}
                   >
-                    <Calendar size={12} />
+                    <Calendar size={13} />
                   </button>
                 )}
                 {!done && (
@@ -454,9 +1312,9 @@ export function TodoRow({
                     data-testid={`todo-row-tomorrow-${t.id}`}
                     title="Defer to Tomorrow (m)"
                     onClick={() => onSchedule(tomorrowKey)}
-                    style={hoverBtn()}
+                    style={ghostIconBtn(false)}
                   >
-                    <CalendarPlus size={12} />
+                    <CalendarPlus size={13} />
                   </button>
                 )}
                 {onSendToTerminal && (
@@ -465,9 +1323,9 @@ export function TodoRow({
                     data-testid={`todo-row-send-${t.id}`}
                     title="Send to active terminal"
                     onClick={onSendToTerminal}
-                    style={hoverBtn()}
+                    style={ghostIconBtn(false)}
                   >
-                    <Send size={12} />
+                    <Send size={13} />
                   </button>
                 )}
                 {confirmDelete ? (
@@ -477,14 +1335,14 @@ export function TodoRow({
                       data-testid={`todo-row-delete-confirm-${t.id}`}
                       disabled={deleting}
                       onClick={() => void handleDelete()}
-                      style={hoverBtn(colors.err)}
+                      style={{ ...ghostIconBtn(false, colors.err), padding: "0 6px", fontWeight: 600 }}
                     >
                       {deleting ? "…" : "Delete"}
                     </button>
                     <button
                       type="button"
                       onClick={() => setConfirmDelete(false)}
-                      style={hoverBtn()}
+                      style={{ ...ghostIconBtn(false), padding: "0 5px" }}
                     >
                       Cancel
                     </button>
@@ -496,9 +1354,9 @@ export function TodoRow({
                     title="Delete"
                     aria-label="Delete todo"
                     onClick={() => setConfirmDelete(true)}
-                    style={hoverBtn()}
+                    style={ghostIconBtn(false)}
                   >
-                    <Trash2 size={12} />
+                    <Trash2 size={13} />
                   </button>
                 )}
               </div>
@@ -506,186 +1364,6 @@ export function TodoRow({
           )}
         </div>
       </div>
-
-      {/* Smooth Inline Accordion Editor (no separate detail view) */}
-      {expanded && (
-        <div
-          data-testid={`todo-row-expanded-${t.id}`}
-          onClick={(e) => e.stopPropagation()}
-          style={{
-            padding: "4px 12px 12px 36px",
-            display: "flex",
-            flexDirection: "column",
-            gap: 8,
-            borderTop: `1px solid ${colors.lineSoft}`,
-          }}
-        >
-          <input
-            ref={titleInputRef}
-            data-testid={`todo-edit-title-${t.id}`}
-            value={editTitle}
-            onChange={(e) => setEditTitle(e.target.value)}
-            onKeyDown={onEditKeyDown}
-            placeholder="Todo title"
-            style={{
-              ...fieldStyle(compact),
-              width: "100%",
-              fontFamily: "var(--font-sans)",
-              fontWeight: 600,
-              marginTop: 6,
-            }}
-          />
-
-          <textarea
-            data-testid={`todo-edit-notes-${t.id}`}
-            value={editNotes}
-            onChange={(e) => setEditNotes(e.target.value)}
-            onKeyDown={onEditKeyDown}
-            placeholder="Notes (Markdown & #tags supported)…"
-            rows={3}
-            style={{
-              width: "100%",
-              resize: "vertical",
-              minHeight: 68,
-              padding: 8,
-              borderRadius: 6,
-              border: `1px solid ${colors.line}`,
-              background: colors.bg1,
-              color: colors.fg0,
-              fontFamily: "var(--font-sans)",
-              fontSize: compact ? "16px" : rem(12.5),
-              lineHeight: 1.5,
-              boxSizing: "border-box",
-            }}
-          />
-
-          {/* Due Date & Priority Controls */}
-          <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: 6 }}>
-            <button
-              type="button"
-              onClick={() => setEditDue(todayKey)}
-              style={smallBtn({ compact: false, active: editDue === todayKey })}
-            >
-              Today
-            </button>
-            <button
-              type="button"
-              onClick={() => setEditDue(tomorrowKey)}
-              style={smallBtn({ compact: false, active: editDue === tomorrowKey })}
-            >
-              Tomorrow
-            </button>
-            <input
-              type="date"
-              data-testid={`todo-edit-due-${t.id}`}
-              aria-label="Edit due date"
-              value={editDue ?? ""}
-              onChange={(e) => setEditDue(e.target.value || null)}
-              style={{ ...fieldStyle(false), height: 26, fontSize: rem(11.5), width: 128 }}
-            />
-            {editDue && (
-              <button type="button" onClick={() => setEditDue(null)} style={smallBtn({ compact: false })}>
-                Clear date
-              </button>
-            )}
-            <div style={{ width: 6 }} />
-            {([0, 3, 2, 1] as const).map((p) => (
-              <button
-                key={p}
-                type="button"
-                data-testid={`todo-edit-priority-${t.id}-${p}`}
-                onClick={() => setEditPriority(p)}
-                style={{
-                  ...smallBtn({ compact: false, active: editPriority === p }),
-                  color:
-                    editPriority === p && p > 0
-                      ? checkboxColor(p, false)
-                      : editPriority === p
-                        ? colors.accent
-                        : colors.fg2,
-                }}
-              >
-                {priorityLabel(p) ?? "None"}
-              </button>
-            ))}
-          </div>
-
-          <TagEditor
-            tags={t.tags}
-            inlineTags={t.inline_tags}
-            allPaths={allTagPaths}
-            compact={compact}
-            onChange={onTagsChange}
-          />
-
-          {onLinkNote && availableNotes.length > 0 && (
-            <label
-              style={{
-                display: "flex",
-                alignItems: "center",
-                gap: 6,
-                fontFamily: MONO,
-                fontSize: rem(11.5),
-                color: colors.fg2,
-              }}
-            >
-              <FileText size={12} />
-              <span>Link Note</span>
-              <select
-                data-testid={`todo-link-note-${t.id}`}
-                value={t.draft_id ?? ""}
-                onChange={(e) => onLinkNote(e.target.value || null)}
-                style={{ ...fieldStyle(compact), flex: 1, maxWidth: 260 }}
-              >
-                <option value="">None</option>
-                {availableNotes.map((n) => (
-                  <option key={n.id} value={n.id}>
-                    {n.label}
-                  </option>
-                ))}
-              </select>
-            </label>
-          )}
-
-          {saveErr && (
-            <div role="alert" style={{ fontFamily: MONO, fontSize: rem(11), color: colors.err }}>
-              {saveErr}
-            </div>
-          )}
-
-          <div style={{ display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
-            {onSendToTerminal && (
-              <button type="button" onClick={onSendToTerminal} style={smallBtn({ compact })}>
-                <Send size={12} />
-                Send to Terminal
-              </button>
-            )}
-            {t.draft_id && onOpenDraft && (
-              <button type="button" onClick={() => onOpenDraft(t.draft_id!)} style={smallBtn({ compact })}>
-                <FileText size={12} />
-                Open Note
-              </button>
-            )}
-            <div style={{ flex: 1 }} />
-            <button type="button" onClick={onToggleExpand} style={smallBtn({ compact })}>
-              Close
-            </button>
-            <button
-              type="button"
-              data-testid={`todo-edit-save-${t.id}`}
-              disabled={saving || !dirty}
-              onClick={() => void commitEdit()}
-              style={{
-                ...smallBtn({ compact, active: true }),
-                opacity: saving || !dirty ? 0.5 : 1,
-                cursor: saving || !dirty ? "not-allowed" : "pointer",
-              }}
-            >
-              {saving ? "Saving…" : "Save"}
-            </button>
-          </div>
-        </div>
-      )}
 
       {/* Mobile overflow actions sheet */}
       {compact && menuOpen && (

@@ -2,6 +2,7 @@
 // `history` button with a version list, plus the banner shown while one
 // earlier version is being viewed.
 import { useCallback, useEffect, useRef, useState } from "react";
+import { History } from "lucide-react";
 
 import { getDraftVersion, listDraftVersions, restoreDraftVersion } from "@/lib/api";
 import type { DraftInfo, DraftVersion, DraftVersionInfo } from "@/lib/api";
@@ -15,12 +16,15 @@ export function HistoryButton({
   draftId,
   currentTitle,
   compact,
+  iconOnly = false,
   refreshKey,
   onView,
 }: {
   draftId: string;
   currentTitle: string;
   compact: boolean;
+  /** Render as a compact borderless ghost icon button (used in Notes header). */
+  iconOnly?: boolean;
   /** Changes whenever the draft is saved, so the list is re-read on next open. */
   refreshKey?: number | string;
   onView: (version: DraftVersion) => void;
@@ -125,14 +129,32 @@ export function HistoryButton({
         ref={btnRef}
         type="button"
         data-testid="draft-history-button"
+        title="Version history"
+        aria-label="Version history"
         onClick={() => {
           setAnchor(btnRef.current);
           setOpen((o) => !o);
           void load();
         }}
-        style={smallBtn({ compact, active: open })}
+        style={
+          iconOnly
+            ? {
+                display: "inline-flex",
+                alignItems: "center",
+                justifyContent: "center",
+                width: 28,
+                height: 28,
+                borderRadius: 6,
+                border: "none",
+                background: open ? colorAlpha.accentSoft : "transparent",
+                color: open ? colors.accent : colors.fg2,
+                cursor: "pointer",
+                flexShrink: 0,
+              }
+            : smallBtn({ compact, active: open })
+        }
       >
-        history
+        {iconOnly ? <History size={14} /> : "history"}
       </button>
       {open &&
         (compact ? (

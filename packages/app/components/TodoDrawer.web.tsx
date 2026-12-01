@@ -11,7 +11,7 @@ import {
 } from "lucide-react";
 import type { SpaceInfo, TodoCounts, TodoInfo, TodoPriority } from "@offdesk/shared";
 
-import { MONO, Popover, Sheet, fieldStyle, smallBtn } from "./draftdb/ui.web";
+import { MONO, Popover, Sheet, smallBtn } from "./draftdb/ui.web";
 import { chipStyle, ellipsis } from "./drafts/chipStyle";
 import { TodoQuickAdd } from "./todos/TodoQuickAdd.web";
 import { TodoRow } from "./todos/TodoRow.web";
@@ -88,6 +88,8 @@ export function TodoDrawer({
   const [view, setView] = useState<TodoSmartView>("today");
   const [selectedTag, setSelectedTag] = useState<string | null>(null);
   const [query, setQuery] = useState("");
+  const [searchOpen, setSearchOpen] = useState(false);
+  const searchInputRef = useRef<HTMLInputElement>(null);
   const [viewAllSpaces, setViewAllSpaces] = useState(false);
   const [includeUnscoped, setIncludeUnscoped] = useState(true);
   const [expandedId, setExpandedId] = useState<string | null>(null);
@@ -409,6 +411,12 @@ export function TodoDrawer({
         setLocalQuickAddFocus((c) => c + 1);
         return;
       }
+      if (key === "/") {
+        e.preventDefault();
+        setSearchOpen(true);
+        requestAnimationFrame(() => searchInputRef.current?.focus());
+        return;
+      }
       if (visible.length === 0) return;
 
       const curIdx = focusedId ? visible.findIndex((t) => t.id === focusedId) : -1;
@@ -582,7 +590,7 @@ export function TodoDrawer({
           display: "flex",
           alignItems: "center",
           gap: 8,
-          padding: "11px 14px",
+          padding: "10px 14px",
           borderBottom: `1px solid ${colors.lineSoft}`,
           flexShrink: 0,
         }}
@@ -600,8 +608,8 @@ export function TodoDrawer({
               gap: 4,
               padding: "3px 8px",
               borderRadius: 6,
-              border: `1px solid ${colors.line}`,
-              background: colors.bg2,
+              border: "none",
+              background: "rgb(var(--color-fg-0) / 0.055)",
               color: colors.fg0,
               fontWeight: 600,
               fontSize: rem(13),
@@ -611,13 +619,156 @@ export function TodoDrawer({
             <span>{VIEW_LABELS[view]}</span>
             <ChevronDown size={13} color={colors.fg2} />
           </button>
+        ) : !(isCompact && (searchOpen || query.length > 0)) ? (
+          <span style={{ fontWeight: 600, fontSize: rem(14), whiteSpace: "nowrap" }}>Todos · 待办</span>
+        ) : null}
+
+        {/* Inline header search pill (revealed via magnifying glass or `/`) */}
+        {searchOpen || query.length > 0 ? (
+          <div
+            style={{
+              position: "relative",
+              flex: 1,
+              minWidth: 110,
+              maxWidth: 280,
+              marginLeft: 4,
+              display: "flex",
+              alignItems: "center",
+            }}
+          >
+            <Search
+              size={12}
+              color={colors.fg2}
+              style={{ position: "absolute", left: 8, top: "50%", transform: "translateY(-50%)", pointerEvents: "none" }}
+            />
+            <input
+              ref={searchInputRef}
+              autoFocus
+              data-testid="todos-search-input"
+              value={query}
+              placeholder="Search todos…"
+              aria-label="Search todos"
+              onChange={(e) => setQuery(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === "Escape") {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  setQuery("");
+                  setSearchOpen(false);
+                }
+              }}
+              onBlur={() => {
+                if (!query.trim()) setSearchOpen(false);
+              }}
+              style={{
+                width: "100%",
+                height: 28,
+                paddingLeft: 26,
+                paddingRight: 26,
+                borderRadius: 7,
+                border: `1px solid ${colorAlpha.accentLine}`,
+                background: colors.bg2,
+                color: colors.fg0,
+                fontFamily: "var(--font-sans)",
+                fontSize: isCompact ? "15px" : rem(12.5),
+                outline: "none",
+                boxSizing: "border-box",
+              }}
+            />
+            <button
+              type="button"
+              aria-label="Close search"
+              onMouseDown={(e) => e.preventDefault()}
+              onClick={() => {
+                setQuery("");
+                setSearchOpen(false);
+              }}
+              style={{
+                position: "absolute",
+                right: 4,
+                top: "50%",
+                transform: "translateY(-50%)",
+                width: 20,
+                height: 20,
+                border: "none",
+                background: "transparent",
+                color: colors.fg2,
+                cursor: "pointer",
+                display: "inline-flex",
+                alignItems: "center",
+                justifyContent: "center",
+                padding: 0,
+              }}
+            >
+              <X size={12} />
+            </button>
+          </div>
         ) : (
-          <span style={{ fontWeight: 600, fontSize: rem(14) }}>Todos · 待办</span>
+          <div style={{ flex: 1 }} />
         )}
 
-        <div style={{ flex: 1 }} />
+        {(searchOpen || query.length > 0) && <div style={{ flex: 1 }} />}
 
-        {/* Mobile 1-tap Todos ↔ Drafts pill switcher */}
+        {/* Narrow / mobile tags trigger compactly in header */}
+        {!showDesktopSidebar && (
+          <button
+            type="button"
+            ref={setSidebarAnchor}
+            data-testid="todos-tags-button"
+            title="Filter by tags"
+            onClick={() => setSidebarOpen((o) => !o)}
+            style={{
+              display: "inline-flex",
+              alignItems: "center",
+              gap: 4,
+              height: 28,
+              padding: "0 8px",
+              borderRadius: 6,
+              border: "none",
+              background: selectedTag !== null ? colorAlpha.accentSoft : "transparent",
+              color: selectedTag !== null ? colors.accent : colors.fg2,
+              fontFamily: MONO,
+              fontSize: rem(11.5),
+              cursor: "pointer",
+              maxWidth: 110,
+              minWidth: 0,
+            }}
+          >
+            <Tag size={13} style={{ flexShrink: 0 }} />
+            {selectedTag && <span style={ellipsis}>#{selectedTag}</span>}
+          </button>
+        )}
+
+        {/* Quiet header search toggle icon */}
+        {!searchOpen && query.length === 0 && (
+          <button
+            type="button"
+            data-testid="todos-search-toggle"
+            aria-label="Search todos"
+            title="Search todos (/)"
+            onClick={() => {
+              setSearchOpen(true);
+              requestAnimationFrame(() => searchInputRef.current?.focus());
+            }}
+            style={{
+              width: 28,
+              height: 28,
+              borderRadius: 6,
+              border: "none",
+              background: "transparent",
+              color: colors.fg2,
+              cursor: "pointer",
+              display: "inline-flex",
+              alignItems: "center",
+              justifyContent: "center",
+              flexShrink: 0,
+            }}
+          >
+            <Search size={15} />
+          </button>
+        )}
+
+        {/* Mobile 1-tap Todos ↔ Notes pill switcher */}
         {isCompact && onSwitchToDrafts && (
           <button
             type="button"
@@ -629,8 +780,8 @@ export function TodoDrawer({
               gap: 4,
               padding: "4px 9px",
               borderRadius: 999,
-              border: `1px solid ${colors.line}`,
-              background: colors.bg2,
+              border: "none",
+              background: "rgb(var(--color-fg-0) / 0.06)",
               color: colors.fg1,
               fontFamily: MONO,
               fontSize: rem(11),
@@ -722,11 +873,12 @@ export function TodoDrawer({
                 style={{
                   padding: "4px 10px",
                   borderRadius: 999,
-                  border: `1px solid ${active ? colors.accent : colors.line}`,
-                  background: active ? colorAlpha.accentSoft : "transparent",
+                  border: "none",
+                  background: active ? colorAlpha.accentSoft : "rgb(var(--color-fg-0) / 0.05)",
                   color: active ? colors.accent : colors.fg2,
-                  fontFamily: MONO,
-                  fontSize: rem(11.5),
+                  fontFamily: "var(--font-sans)",
+                  fontWeight: active ? 600 : 450,
+                  fontSize: rem(12),
                   whiteSpace: "nowrap",
                   cursor: "pointer",
                   flexShrink: 0,
@@ -757,72 +909,9 @@ export function TodoDrawer({
         )}
 
         <div style={{ flex: 1, minWidth: 0, display: "flex", flexDirection: "column" }}>
-          {/* Search + narrow sidebar/tags trigger */}
-          <div style={{ display: "flex", alignItems: "center", gap: 6, padding: "8px 12px 4px", flexShrink: 0 }}>
-            {!showDesktopSidebar && (
-              <button
-                type="button"
-                ref={setSidebarAnchor}
-                data-testid="todos-tags-button"
-                onClick={() => setSidebarOpen((o) => !o)}
-                style={{
-                  ...smallBtn({ compact: isCompact, active: selectedTag !== null }),
-                  maxWidth: "42%",
-                  minWidth: 0,
-                }}
-              >
-                <Tag size={12} style={{ flexShrink: 0 }} />
-                <span style={ellipsis}>{selectedTag ? `#${selectedTag}` : "tags"}</span>
-              </button>
-            )}
-            <div style={{ position: "relative", flex: 1, minWidth: 0 }}>
-              <Search
-                size={12}
-                color={colors.fg2}
-                style={{ position: "absolute", left: 8, top: "50%", transform: "translateY(-50%)", pointerEvents: "none" }}
-              />
-              <input
-                data-testid="todos-search-input"
-                value={query}
-                placeholder="search todos or #tag…"
-                aria-label="Search todos"
-                onChange={(e) => setQuery(e.target.value)}
-                style={{ ...fieldStyle(isCompact), width: "100%", paddingLeft: 24, paddingRight: query ? 24 : 8 }}
-              />
-              {query && (
-                <button
-                  type="button"
-                  aria-label="Clear search"
-                  onClick={() => setQuery("")}
-                  style={{
-                    position: "absolute",
-                    right: 4,
-                    top: "50%",
-                    transform: "translateY(-50%)",
-                    width: 20,
-                    height: 20,
-                    border: "none",
-                    background: "transparent",
-                    color: colors.fg2,
-                    cursor: "pointer",
-                    display: "inline-flex",
-                    alignItems: "center",
-                    justifyContent: "center",
-                    padding: 0,
-                  }}
-                >
-                  <X size={11} />
-                </button>
-              )}
-            </div>
-            <span style={{ fontFamily: MONO, fontSize: rem(11), color: colors.fg2, flexShrink: 0 }}>
-              {visible.length}
-            </span>
-          </div>
-
           {/* Active tag filter chip when sidebar hidden */}
           {!showDesktopSidebar && selectedTag && (
-            <div style={{ display: "flex", gap: 6, padding: "2px 12px 4px", flexShrink: 0 }}>
+            <div style={{ display: "flex", gap: 6, padding: "6px 14px 0", flexShrink: 0 }}>
               <span
                 data-testid="todos-active-filter-tag"
                 style={{ ...chipStyle({ compact: isCompact, active: true }), cursor: "default", paddingRight: 0 }}
@@ -863,16 +952,16 @@ export function TodoDrawer({
             />
           )}
 
-          {/* Scannable Todo List */}
+          {/* Scannable Things-3-Style Todo List */}
           <div
             data-testid="todos-list"
             style={{
               flex: 1,
               overflowY: "auto",
-              padding: "8px 12px 14px",
+              padding: "4px 12px 16px",
               display: "flex",
               flexDirection: "column",
-              gap: 4,
+              gap: 0,
               minHeight: 0,
             }}
           >

@@ -205,9 +205,11 @@ test.describe("notes rename, embeds, media & diagrams", () => {
     await page.getByTestId("todos-view-inbox").click();
     await expect(todoDrawer).toContainText(unlinkedTitle, { timeout: 10_000 });
     await page.getByTestId(`todo-row-${unlinkedTodo.id}`).getByText(unlinkedTitle).click();
-    const linkSelect = page.getByTestId(`todo-link-note-${unlinkedTodo.id}`);
-    await expect(linkSelect).toBeVisible();
-    await linkSelect.selectOption(note.id);
+    const linkBtn = page.getByTestId(`todo-link-note-${unlinkedTodo.id}`);
+    await expect(linkBtn).toBeVisible();
+    await linkBtn.click();
+    await expect(page.getByTestId(`todo-link-note-panel-${unlinkedTodo.id}`)).toBeVisible();
+    await page.getByTestId(`todo-link-note-option-${note.id}`).click();
     await expect(page.getByTestId(`todo-row-draft-${unlinkedTodo.id}`)).toBeVisible({ timeout: 10_000 });
   });
 });

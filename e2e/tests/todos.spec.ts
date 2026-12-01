@@ -114,13 +114,26 @@ test.describe("offdesk todos v1", () => {
     await page.getByTestId("todos-view-upcoming").click();
     await expect(page.getByTestId(`todo-row-${upcomingItem!.id}`)).toBeVisible();
 
-    // 3. Inline accordion edit on Today item.
+    // 3. Inline Things-3 card edit on Today item (no duplicate title, priority popover, auto-save/Done).
     await page.getByTestId("todos-view-today").click();
     await row.click();
     await expect(page.getByTestId(`todo-row-expanded-${todayItem!.id}`)).toBeVisible();
     await page.getByTestId(`todo-edit-notes-${todayItem!.id}`).fill("Remember to verify Linux build");
+    // Open priority popover and switch to P2, then back to P1.
+    await page.getByTestId(`todo-edit-priority-trigger-${todayItem!.id}`).click();
+    await page.getByTestId(`todo-edit-priority-${todayItem!.id}-2`).click();
+    await expect(page.getByTestId(`todo-edit-priority-trigger-${todayItem!.id}`)).toContainText("P2");
     await page.getByTestId(`todo-edit-save-${todayItem!.id}`).click();
     await expect(page.getByTestId(`todo-row-expanded-${todayItem!.id}`)).toHaveCount(0);
+
+    // Header search toggle filters cleanly and clears on Escape.
+    await page.getByTestId("todos-search-toggle").click();
+    const searchInput = page.getByTestId("todos-search-input");
+    await expect(searchInput).toBeVisible();
+    await searchInput.fill(marker);
+    await expect(row).toBeVisible();
+    await searchInput.press("Escape");
+    await expect(page.getByTestId("todos-search-toggle")).toBeVisible();
 
     // 4. Complete via checkbox -> moves to Done & shows Undo notice -> Undo reopens it.
     await page.getByTestId(`todo-checkbox-${todayItem!.id}`).click();

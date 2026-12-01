@@ -13,6 +13,7 @@ interface EmbedTableButtonProps {
   defaultProject: string;
   defaultSpaceId?: string | null;
   compact: boolean;
+  iconOnly?: boolean;
   onEmbed: (db: DraftDatabase) => Promise<void> | void;
   onDatabaseCreated?: (db: DraftDatabase) => void;
 }
@@ -22,6 +23,7 @@ export function EmbedTableButton({
   defaultProject,
   defaultSpaceId,
   compact,
+  iconOnly = false,
   onEmbed,
   onDatabaseCreated,
 }: EmbedTableButtonProps) {
@@ -178,26 +180,43 @@ export function EmbedTableButton({
         ref={btnRef}
         type="button"
         data-testid="note-embed-table-btn"
-        title="Create or embed an inline table in this note"
+        aria-label="Embed Table"
+        title="Embed Table"
         onClick={() => {
           setAnchor(btnRef.current);
           setOpen((o) => !o);
         }}
-        style={{
-          display: "inline-flex",
-          alignItems: "center",
-          gap: 4,
-          padding: "4px 8px",
-          borderRadius: 6,
-          border: `1px solid ${open ? colorAlpha.accentLine : colors.line}`,
-          background: open ? colorAlpha.accentSoft : colors.bg2,
-          color: open ? colors.accent : colors.fg1,
-          fontSize: rem(12),
-          cursor: "pointer",
-        }}
+        style={
+          iconOnly
+            ? {
+                display: "inline-flex",
+                alignItems: "center",
+                justifyContent: "center",
+                width: 28,
+                height: 28,
+                borderRadius: 6,
+                border: "none",
+                background: open ? colorAlpha.accentSoft : "transparent",
+                color: open ? colors.accent : colors.fg2,
+                cursor: "pointer",
+                flexShrink: 0,
+              }
+            : {
+                display: "inline-flex",
+                alignItems: "center",
+                gap: 4,
+                padding: "4px 8px",
+                borderRadius: 6,
+                border: `1px solid ${open ? colorAlpha.accentLine : colors.line}`,
+                background: open ? colorAlpha.accentSoft : colors.bg2,
+                color: open ? colors.accent : colors.fg1,
+                fontSize: rem(12),
+                cursor: "pointer",
+              }
+        }
       >
-        <Table2 size={13} />
-        Embed Table
+        <Table2 size={iconOnly ? 14 : 13} />
+        {!iconOnly && "Embed Table"}
       </button>
       {open &&
         (compact ? (

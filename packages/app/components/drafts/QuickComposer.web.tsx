@@ -193,15 +193,19 @@ export function QuickComposer({
       data-testid="draft-quick-composer"
       style={{
         position: "relative",
-        margin: "8px 12px 4px",
-        padding: "8px 10px 6px",
-        borderRadius: 8,
-        border: `1px solid ${focused ? colorAlpha.accentLine : colors.line}`,
-        background: colors.bg0,
+        margin: "8px 14px 4px",
+        padding: "10px 12px 8px",
+        borderRadius: 10,
+        border: `1px solid ${focused ? colorAlpha.accentLine : colors.lineSoft}`,
+        background: colors.bg2,
+        boxShadow: focused
+          ? "0 4px 16px rgb(0 0 0 / 0.07), 0 1px 3px rgb(0 0 0 / 0.04)"
+          : "0 1px 3px rgb(0 0 0 / 0.03)",
         display: "flex",
         flexDirection: "column",
         gap: 6,
         flexShrink: 0,
+        transition: "border-color 120ms ease, box-shadow 120ms ease",
       }}
     >
       {showTitle && (

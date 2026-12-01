@@ -948,12 +948,13 @@ export function DraftsDrawer({
                   flex: 1,
                   display: "flex",
                   flexDirection: "column",
-                  padding: 14,
+                  padding: "12px 16px 14px",
                   gap: 10,
                   overflow: "hidden",
                 }}
               >
-                <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+                {/* Calm single-row detail header: ghost ← Back + subtle project + pill Preview/Edit + ghost action icons */}
+                <div style={{ display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
                   <button
                     type="button"
                     onClick={() => {
@@ -961,12 +962,16 @@ export function DraftsDrawer({
                       setSelectedId(null);
                     }}
                     style={{
-                      padding: "4px 8px",
+                      display: "inline-flex",
+                      alignItems: "center",
+                      height: 28,
+                      padding: "0 8px",
                       borderRadius: 6,
-                      border: `1px solid ${colors.line}`,
-                      background: colors.bg2,
+                      border: "none",
+                      background: "transparent",
                       color: colors.fg1,
-                      fontSize: rem(12),
+                      fontSize: rem(12.5),
+                      fontWeight: 500,
                       cursor: "pointer",
                     }}
                   >
@@ -976,14 +981,18 @@ export function DraftsDrawer({
                     value={editProject}
                     onChange={(e) => setEditProject(e.target.value)}
                     placeholder="project"
+                    aria-label="Project group"
                     style={{
-                      width: 110,
-                      padding: "4px 8px",
+                      width: 96,
+                      height: 26,
+                      padding: "0 8px",
                       borderRadius: 6,
-                      border: `1px solid ${colors.line}`,
-                      background: colors.bg0,
-                      color: colors.fg1,
-                      fontSize: rem(12),
+                      border: "none",
+                      background: "rgb(var(--color-fg-0) / 0.045)",
+                      color: colors.fg2,
+                      fontFamily: "var(--font-mono)",
+                      fontSize: rem(11.5),
+                      outline: "none",
                     }}
                   />
                   <div style={{ flex: 1 }} />
@@ -991,9 +1000,9 @@ export function DraftsDrawer({
                     <div
                       style={{
                         display: "inline-flex",
-                        borderRadius: 6,
-                        border: `1px solid ${colors.line}`,
-                        overflow: "hidden",
+                        padding: 2,
+                        borderRadius: 7,
+                        background: "rgb(var(--color-fg-0) / 0.055)",
                       }}
                     >
                       <button
@@ -1004,12 +1013,15 @@ export function DraftsDrawer({
                           display: "inline-flex",
                           alignItems: "center",
                           gap: 4,
-                          padding: "4px 8px",
+                          height: 24,
+                          padding: "0 8px",
                           border: "none",
-                          background: mode === "preview" ? colorAlpha.accentSoft : colors.bg2,
-                          color: mode === "preview" ? colors.accent : colors.fg2,
+                          borderRadius: 5,
+                          background: mode === "preview" ? colors.bg2 : "transparent",
+                          boxShadow: mode === "preview" ? "0 1px 2px rgb(0 0 0 / 0.06)" : "none",
+                          color: mode === "preview" ? colors.fg0 : colors.fg2,
                           fontSize: rem(11.5),
-                          fontWeight: 600,
+                          fontWeight: mode === "preview" ? 600 : 500,
                           cursor: "pointer",
                         }}
                       >
@@ -1024,13 +1036,15 @@ export function DraftsDrawer({
                           display: "inline-flex",
                           alignItems: "center",
                           gap: 4,
-                          padding: "4px 8px",
+                          height: 24,
+                          padding: "0 8px",
                           border: "none",
-                          borderLeft: `1px solid ${colors.line}`,
-                          background: mode === "edit" ? colorAlpha.accentSoft : colors.bg2,
-                          color: mode === "edit" ? colors.accent : colors.fg2,
+                          borderRadius: 5,
+                          background: mode === "edit" ? colors.bg2 : "transparent",
+                          boxShadow: mode === "edit" ? "0 1px 2px rgb(0 0 0 / 0.06)" : "none",
+                          color: mode === "edit" ? colors.fg0 : colors.fg2,
                           fontSize: rem(11.5),
-                          fontWeight: 600,
+                          fontWeight: mode === "edit" ? 600 : 500,
                           cursor: "pointer",
                         }}
                       >
@@ -1039,103 +1053,108 @@ export function DraftsDrawer({
                       </button>
                     </div>
                   )}
-                  {dbAvailable && (
-                    <EmbedTableButton
-                      databases={dbs.databases}
-                      defaultProject={editProject.trim() || defaultProjectGroup || "~"}
-                      defaultSpaceId={effectiveSpaceId}
-                      compact={isCompact}
-                      onDatabaseCreated={() => dbs.refresh()}
-                      onEmbed={handleEmbedTable}
-                    />
-                  )}
-                  {selected && (
-                    <>
-                      <ShareControl
-                        kind="draft"
-                        targetId={selected.id}
+                  <div style={{ display: "inline-flex", alignItems: "center", gap: 2 }}>
+                    {dbAvailable && (
+                      <EmbedTableButton
+                        databases={dbs.databases}
+                        defaultProject={editProject.trim() || defaultProjectGroup || "~"}
+                        defaultSpaceId={effectiveSpaceId}
                         compact={isCompact}
-                        onCreated={() => void refresh()}
+                        iconOnly
+                        onDatabaseCreated={() => dbs.refresh()}
+                        onEmbed={handleEmbedTable}
                       />
-                      <HistoryButton
-                        draftId={selected.id}
-                        currentTitle={selected.title}
-                        compact={isCompact}
-                        refreshKey={selected.updated_at}
-                        onView={setViewing}
-                      />
-                      <button
-                        type="button"
-                        data-testid="draft-detail-to-todo"
-                        title="Turn into Todo"
-                        onClick={() => void handleTurnIntoTodo(selected)}
-                        style={{
-                          display: "inline-flex",
-                          alignItems: "center",
-                          gap: 4,
-                          padding: "4px 8px",
-                          borderRadius: 6,
-                          border: `1px solid ${colors.line}`,
-                          background: colors.bg2,
-                          color: colors.fg1,
-                          fontSize: rem(12),
-                          cursor: "pointer",
-                        }}
-                      >
-                        <CheckSquare size={13} />
-                        To Todo
-                      </button>
-                      <button
-                        type="button"
-                        title="Copy content"
-                        onClick={() => void handleCopy(selected)}
-                        style={{
-                          display: "inline-flex",
-                          alignItems: "center",
-                          gap: 4,
-                          padding: "4px 8px",
-                          borderRadius: 6,
-                          border: `1px solid ${colors.line}`,
-                          background: colors.bg2,
-                          color: copiedId === selected.id ? colors.ok : colors.fg1,
-                          fontSize: rem(12),
-                          cursor: "pointer",
-                        }}
-                      >
-                        {copiedId === selected.id ? <Check size={13} /> : <Copy size={13} />}
-                        {copiedId === selected.id ? "Copied" : "Copy"}
-                      </button>
-                      {onSendToTerminal && (
+                    )}
+                    {selected && (
+                      <>
                         <button
                           type="button"
-                          title={
-                            activeTerminalLabel
-                              ? `Send to ${activeTerminalLabel}`
-                              : "Send to active terminal"
-                          }
-                          onClick={() => {
-                            onSendToTerminal(editContent);
-                            onClose();
-                          }}
+                          data-testid="draft-detail-to-todo"
+                          title="Turn into Todo"
+                          aria-label="Turn into Todo"
+                          onClick={() => void handleTurnIntoTodo(selected)}
                           style={{
                             display: "inline-flex",
                             alignItems: "center",
-                            gap: 4,
-                            padding: "4px 8px",
+                            justifyContent: "center",
+                            width: 28,
+                            height: 28,
                             borderRadius: 6,
-                            border: `1px solid ${colorAlpha.accentLine}`,
-                            background: colorAlpha.accentSoft,
-                            color: colors.accent,
-                            fontSize: rem(12),
+                            border: "none",
+                            background: "transparent",
+                            color: colors.fg2,
                             cursor: "pointer",
                           }}
                         >
-                          <Send size={13} />
-                          Send
+                          <CheckSquare size={14} />
                         </button>
-                      )}
-                    </>
-                  )}
+                        <ShareControl
+                          kind="draft"
+                          targetId={selected.id}
+                          compact={isCompact}
+                          iconOnly
+                          onCreated={() => void refresh()}
+                        />
+                        <HistoryButton
+                          draftId={selected.id}
+                          currentTitle={selected.title}
+                          compact={isCompact}
+                          iconOnly
+                          refreshKey={selected.updated_at}
+                          onView={setViewing}
+                        />
+                        <button
+                          type="button"
+                          title={copiedId === selected.id ? "Copied" : "Copy content"}
+                          aria-label="Copy content"
+                          onClick={() => void handleCopy(selected)}
+                          style={{
+                            display: "inline-flex",
+                            alignItems: "center",
+                            justifyContent: "center",
+                            width: 28,
+                            height: 28,
+                            borderRadius: 6,
+                            border: "none",
+                            background: "transparent",
+                            color: copiedId === selected.id ? colors.ok : colors.fg2,
+                            cursor: "pointer",
+                          }}
+                        >
+                          {copiedId === selected.id ? <Check size={14} /> : <Copy size={14} />}
+                        </button>
+                        {onSendToTerminal && (
+                          <button
+                            type="button"
+                            title={
+                              activeTerminalLabel
+                                ? `Send to ${activeTerminalLabel}`
+                                : "Send to active terminal"
+                            }
+                            aria-label="Send to active terminal"
+                            onClick={() => {
+                              onSendToTerminal(editContent);
+                              onClose();
+                            }}
+                            style={{
+                              display: "inline-flex",
+                              alignItems: "center",
+                              justifyContent: "center",
+                              width: 28,
+                              height: 28,
+                              borderRadius: 6,
+                              border: "none",
+                              background: "transparent",
+                              color: colors.accent,
+                              cursor: "pointer",
+                            }}
+                          >
+                            <Send size={14} />
+                          </button>
+                        )}
+                      </>
+                    )}
+                  </div>
                 </div>
 
                 {creating ? (
@@ -1182,19 +1201,20 @@ export function DraftsDrawer({
                     style={{
                       flex: 1,
                       overflowY: "auto",
-                      padding: "12px 14px",
-                      borderRadius: 8,
+                      padding: "16px 18px",
+                      borderRadius: 10,
                       border: `1px solid ${colors.lineSoft}`,
-                      background: colors.bg0,
+                      background: colors.bg2,
+                      boxShadow: "0 1px 4px rgb(0 0 0 / 0.04)",
                     }}
                   >
                     {(viewing ? viewing.title : editTitle).trim() && (
                       <div
                         style={{
-                          fontSize: rem(16),
+                          fontSize: rem(17),
                           fontWeight: 700,
                           color: colors.fg0,
-                          marginBottom: 10,
+                          marginBottom: 12,
                           paddingBottom: 8,
                           borderBottom: `1px solid ${colors.lineSoft}`,
                         }}
@@ -1222,12 +1242,25 @@ export function DraftsDrawer({
                     />
                   </div>
                 ) : (
-                  <>
+                  /* Clean unified borderless document canvas (no stacked heavy boxes) */
+                  <div
+                    style={{
+                      flex: 1,
+                      minHeight: 0,
+                      display: "flex",
+                      flexDirection: "column",
+                      padding: "14px 18px",
+                      borderRadius: 10,
+                      border: `1px solid ${colors.lineSoft}`,
+                      background: colors.bg2,
+                      boxShadow: "0 1px 4px rgb(0 0 0 / 0.04)",
+                    }}
+                  >
                     <input
                       data-testid="draft-title-input"
                       value={editTitle}
                       onChange={(e) => setEditTitle(e.target.value)}
-                      placeholder="Optional title…"
+                      placeholder="Untitled note"
                       onKeyDown={(e) => {
                         if ((e.metaKey || e.ctrlKey) && e.key === "Enter") {
                           e.preventDefault();
@@ -1235,13 +1268,17 @@ export function DraftsDrawer({
                         }
                       }}
                       style={{
-                        padding: "8px 10px",
-                        borderRadius: 8,
-                        border: `1px solid ${colors.line}`,
-                        background: colors.bg0,
+                        width: "100%",
+                        padding: "2px 0 10px",
+                        border: "none",
+                        borderBottom: `1px solid ${colors.lineSoft}`,
+                        outline: "none",
+                        background: "transparent",
                         color: colors.fg0,
-                        fontSize: rem(14),
-                        fontWeight: 600,
+                        fontFamily: "var(--font-sans)",
+                        fontSize: rem(18),
+                        fontWeight: 700,
+                        boxSizing: "border-box",
                       }}
                     />
 
@@ -1259,17 +1296,18 @@ export function DraftsDrawer({
                       style={{
                         flex: 1,
                         resize: "none",
-                        padding: 10,
-                        borderRadius: 8,
-                        border: `1px solid ${colors.line}`,
-                        background: colors.bg0,
+                        padding: "12px 0 4px",
+                        border: "none",
+                        outline: "none",
+                        background: "transparent",
                         color: colors.fg0,
                         fontFamily: "var(--font-mono)",
                         fontSize: rem(13),
-                        lineHeight: 1.55,
+                        lineHeight: 1.6,
+                        boxSizing: "border-box",
                       }}
                     />
-                  </>
+                  </div>
                 )}
 
                 {selected && !creating && (
@@ -1282,7 +1320,8 @@ export function DraftsDrawer({
                   />
                 )}
 
-                <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+                {/* Quiet borderless footer bar */}
+                <div style={{ display: "flex", alignItems: "center", gap: 4 }}>
                   {selected && (
                     <>
                       <button
@@ -1292,10 +1331,11 @@ export function DraftsDrawer({
                           display: "inline-flex",
                           alignItems: "center",
                           gap: 4,
-                          padding: "5px 9px",
+                          height: 28,
+                          padding: "0 8px",
                           borderRadius: 6,
-                          border: `1px solid ${colors.line}`,
-                          background: selected.pinned ? colorAlpha.accentSoft : colors.bg2,
+                          border: "none",
+                          background: selected.pinned ? colorAlpha.accentSoft : "transparent",
                           color: selected.pinned ? colors.accent : colors.fg2,
                           fontSize: rem(12),
                           cursor: "pointer",
@@ -1311,10 +1351,11 @@ export function DraftsDrawer({
                           display: "inline-flex",
                           alignItems: "center",
                           gap: 4,
-                          padding: "5px 9px",
+                          height: 28,
+                          padding: "0 8px",
                           borderRadius: 6,
-                          border: `1px solid ${colors.line}`,
-                          background: colors.bg2,
+                          border: "none",
+                          background: "transparent",
                           color: colors.fg2,
                           fontSize: rem(12),
                           cursor: "pointer",
@@ -1333,9 +1374,10 @@ export function DraftsDrawer({
                               display: "inline-flex",
                               alignItems: "center",
                               gap: 4,
-                              padding: "5px 9px",
+                              height: 28,
+                              padding: "0 9px",
                               borderRadius: 6,
-                              border: `1px solid ${colorAlpha.dangerLine}`,
+                              border: "none",
                               background: colorAlpha.dangerSoft,
                               color: colors.err,
                               fontSize: rem(12),
@@ -1349,10 +1391,11 @@ export function DraftsDrawer({
                             type="button"
                             onClick={() => setConfirmDetailDelete(false)}
                             style={{
-                              padding: "5px 9px",
+                              height: 28,
+                              padding: "0 8px",
                               borderRadius: 6,
-                              border: `1px solid ${colors.line}`,
-                              background: colors.bg2,
+                              border: "none",
+                              background: "transparent",
                               color: colors.fg2,
                               fontSize: rem(12),
                               cursor: "pointer",
@@ -1366,17 +1409,18 @@ export function DraftsDrawer({
                           type="button"
                           data-testid="draft-detail-delete"
                           aria-label="Delete draft"
+                          title="Delete note"
                           onClick={() => setConfirmDetailDelete(true)}
                           style={{
                             display: "inline-flex",
                             alignItems: "center",
-                            gap: 4,
-                            padding: "5px 9px",
+                            justifyContent: "center",
+                            width: 28,
+                            height: 28,
                             borderRadius: 6,
-                            border: `1px solid ${colors.line}`,
-                            background: colors.bg2,
-                            color: colors.err,
-                            fontSize: rem(12),
+                            border: "none",
+                            background: "transparent",
+                            color: colors.fg2,
                             cursor: "pointer",
                           }}
                         >
@@ -1392,15 +1436,17 @@ export function DraftsDrawer({
                     disabled={!canSaveDetail}
                     onClick={() => void handleSave()}
                     style={{
-                      padding: "6px 14px",
-                      borderRadius: 6,
+                      height: 30,
+                      padding: "0 14px",
+                      borderRadius: 7,
                       border: "none",
-                      background: colors.accent,
-                      color: colors.onAccent,
-                      fontWeight: 700,
+                      background: canSaveDetail ? colors.accent : "rgb(var(--color-fg-0) / 0.06)",
+                      color: canSaveDetail ? colors.onAccent : colors.fg2,
+                      fontWeight: 600,
                       fontSize: rem(12.5),
-                      cursor: canSaveDetail ? "pointer" : "not-allowed",
-                      opacity: canSaveDetail ? 1 : 0.5,
+                      cursor: canSaveDetail ? "pointer" : "default",
+                      opacity: canSaveDetail ? 1 : 0.6,
+                      transition: "background 120ms ease, color 120ms ease",
                     }}
                   >
                     {saving ? "Saving…" : "Save"}
