@@ -455,11 +455,27 @@ impl PtyManager {
 
     /// Inspect only the visible pane on this machine; never stream inactive
     /// terminals to the phone just to discover a confirmation prompt.
-    pub fn terminal_screens(&self, panes: &HashMap<String, PaneInfo>) -> HashMap<String, ScreenRead> {
+    /// Incremental screen capture for the 5s metadata poll: skips `capture_screen`
+    /// RPCs / `tmux capture-pane` subprocesses for sessions whose `activity_ms`
+    /// and foreground command haven't changed since the previous poll.
+    pub fn terminal_screens_incremental(
+        &self,
+        panes: &HashMap<String, PaneInfo>,
+        cache: &HashMap<String, (Option<i64>, Option<String>, ScreenRead)>,
+    ) -> HashMap<String, ScreenRead> {
         self.list_terminal_ids()
             .into_iter()
             .map(|id| {
-                let command = panes.get(&id).and_then(|p| p.current_command.as_deref());
+                let pane = panes.get(&id);
+                let command = pane.and_then(|p| p.current_command.as_deref());
+                let activity_ms = pane.and_then(|p| p.activity_ms);
+                if let (Some(ts), Some((cached_ts, cached_cmd, cached_read))) =
+                    (activity_ms, cache.get(&id))
+                {
+                    if *cached_ts == Some(ts) && cached_cmd.as_deref() == command {
+                        return (id, *cached_read);
+                    }
+                }
                 let read = if crate::terminal_attention::supports_command(command) {
                     #[cfg(unix)]
                     let captured: Option<String> = if use_native_pty_backend() {

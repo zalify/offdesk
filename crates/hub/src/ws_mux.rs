@@ -44,6 +44,11 @@ enum MuxClientMessage {
         channel: u16,
         payload: ClientMessage,
     },
+    #[serde(rename = "ping")]
+    Ping {
+        #[serde(default)]
+        id: Option<String>,
+    },
 }
 
 #[derive(Serialize)]
@@ -65,6 +70,11 @@ enum MuxServerMessage {
     Msg {
         channel: u16,
         payload: serde_json::Value,
+    },
+    #[serde(rename = "pong")]
+    Pong {
+        #[serde(skip_serializing_if = "Option::is_none")]
+        id: Option<String>,
     },
 }
 
@@ -516,6 +526,11 @@ async fn handle_terminals_mux_ws(
                                     &cmd_tx,
                                 )
                                 .await;
+                            }
+                            MuxClientMessage::Ping { id } => {
+                                let pong = serde_json::to_string(&MuxServerMessage::Pong { id })
+                                    .unwrap();
+                                let _ = cmd_tx.send(MuxOutboundCmd::SendText(pong)).await;
                             }
                         }
                     }

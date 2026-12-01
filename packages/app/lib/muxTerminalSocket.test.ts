@@ -425,4 +425,60 @@ describe("muxTerminalSocket", () => {
     expect(secureMock.openSocket).toHaveBeenCalledWith(url);
     expect(FakeWebSocket.instances).toHaveLength(0);
   });
+
+  it("probes mux liveness on online wake and closes dead socket if no pong arrives within 2s", async () => {
+    const onlineListeners: Array<() => void> = [];
+    const origWindow = globalThis.window;
+    Object.defineProperty(globalThis, "window", {
+      value: {
+        addEventListener: (type: string, fn: () => void) => {
+          if (type === "online") onlineListeners.push(fn);
+        },
+        removeEventListener: (type: string, fn: () => void) => {
+          if (type === "online") {
+            const idx = onlineListeners.indexOf(fn);
+            if (idx >= 0) onlineListeners.splice(idx, 1);
+          }
+        },
+      },
+      configurable: true,
+      writable: true,
+    });
+
+    try {
+      const { openTerminalSocket } = await import("./muxTerminalSocket");
+      const ws = openTerminalSocket("wss://hub.example/ws/terminal/m1/t1");
+      const mux = FakeWebSocket.instances[0];
+      const onClose = vi.fn();
+      ws.onclose = onClose;
+
+      mux.emitOpen();
+      mux.emitText(JSON.stringify({ type: "opened", channel: 1 }));
+      expect(ws.readyState).toBe(1);
+
+      // 1) Wake probe answered with pong → socket stays open.
+      onlineListeners.forEach((fn) => fn());
+      const ping1 = JSON.parse(mux.sent[mux.sent.length - 1] as string);
+      expect(ping1).toEqual({ type: "ping", id: "1" });
+      mux.emitText(JSON.stringify({ type: "pong", id: "1" }));
+      vi.advanceTimersByTime(3_000);
+      expect(mux.readyState).toBe(1);
+      expect(onClose).not.toHaveBeenCalled();
+
+      // 2) Wake probe with half-open dead TCP (no pong) → forced close after 2s.
+      onlineListeners.forEach((fn) => fn());
+      const ping2 = JSON.parse(mux.sent[mux.sent.length - 1] as string);
+      expect(ping2).toEqual({ type: "ping", id: "2" });
+      vi.advanceTimersByTime(2_000);
+      expect(mux.readyState).toBe(3);
+      expect(ws.readyState).toBe(3);
+      expect(onClose).toHaveBeenCalledOnce();
+    } finally {
+      Object.defineProperty(globalThis, "window", {
+        value: origWindow,
+        configurable: true,
+        writable: true,
+      });
+    }
+  });
 });

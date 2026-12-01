@@ -447,12 +447,18 @@ impl HubConnection {
             let mut last_sent_agent = std::collections::HashMap::new();
             let mut last_sent_activity: std::collections::HashMap<String, i64> =
                 std::collections::HashMap::new();
+            let mut last_screen_cache: std::collections::HashMap<
+                String,
+                (Option<i64>, Option<String>, crate::pty::ScreenRead),
+            > = std::collections::HashMap::new();
             loop {
                 interval.tick().await;
                 let poll_pty = pty_for_titles.clone();
+                let screen_cache_snapshot = last_screen_cache.clone();
                 let (pane_infos, screens, agents) = match tokio::task::spawn_blocking(move || {
                     let panes = poll_pty.pane_infos();
-                    let screens = poll_pty.terminal_screens(&panes);
+                    let screens =
+                        poll_pty.terminal_screens_incremental(&panes, &screen_cache_snapshot);
                     let agents = poll_pty.terminal_agents(&panes);
                     (panes, screens, agents)
                 })
@@ -472,6 +478,18 @@ impl HubConnection {
                 last_sent_attention.retain(|id, _| terminal_ids.contains(id));
                 last_sent_agent.retain(|id, _| terminal_ids.contains(id));
                 last_sent_activity.retain(|id, _| terminal_ids.contains(id));
+                last_screen_cache.retain(|id, _| terminal_ids.contains(id));
+                for (tid, read) in &screens {
+                    let pane = pane_infos.get(tid);
+                    last_screen_cache.insert(
+                        tid.clone(),
+                        (
+                            pane.and_then(|p| p.activity_ms),
+                            pane.and_then(|p| p.current_command.clone()),
+                            *read,
+                        ),
+                    );
+                }
                 attach_mgr_for_titles.retain_sessions(|id| terminal_ids.iter().any(|t| t == id));
                 let now_ms = std::time::SystemTime::now()
                     .duration_since(std::time::UNIX_EPOCH)
