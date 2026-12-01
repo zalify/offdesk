@@ -48,6 +48,8 @@ interface TerminalCardProps {
   isCompact: boolean;
   isTouch: boolean;
   isActive: boolean;
+  /** False while mounted in a hidden keep-alive layer (throttles & hibernates WS). */
+  isVisible?: boolean;
   isController: boolean;
   canType: boolean;
   eventsReconnecting: boolean;
@@ -70,6 +72,7 @@ const TerminalCardComponent = forwardRef<TerminalCardRef, TerminalCardProps>(fun
   isCompact,
   isTouch,
   isActive,
+  isVisible = true,
   isController,
   canType,
   eventsReconnecting,
@@ -580,7 +583,7 @@ const TerminalCardComponent = forwardRef<TerminalCardRef, TerminalCardProps>(fun
                   rows={terminal.rows}
                   displayMode={isTab ? "immersive" : "card"}
                   isController={isController}
-                  isActive={!isCompact || isActive}
+                  isActive={isVisible && (!isCompact || isActive)}
                   canType={canType}
                   canResizeTerminal={isTab && isController && (!isCompact || isActive)}
                   onReconnectingChange={setTerminalReconnecting}
@@ -737,6 +740,7 @@ function areTerminalCardPropsEqual(
     previous.isCompact === next.isCompact &&
     previous.isTouch === next.isTouch &&
     previous.isActive === next.isActive &&
+    previous.isVisible === next.isVisible &&
     previous.isController === next.isController &&
     previous.canType === next.canType &&
     previous.eventsReconnecting === next.eventsReconnecting &&

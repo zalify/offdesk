@@ -1,5 +1,5 @@
 import { openTerminalSocket } from "@/lib/muxTerminalSocket";
-import { useEffect, useRef, type RefObject } from "react";
+import { useEffect, useRef, useState, type RefObject } from "react";
 import type { Terminal } from "@xterm/xterm";
 
 import { createDeflateRawV1Session } from "@/lib/attachCompression";
@@ -48,6 +48,9 @@ const MAX_SYNC_OUTPUT_BYTES = 512 * 1024;
 const SYNC_IDLE_GUARD_MS = 150;
 const SYNC_MAX_GUARD_MS = 450;
 const HIDDEN_FLUSH_INTERVAL_MS = 250;
+// Release hidden keep-alive mux channels after 60s offscreen while keeping the
+// xterm buffer intact for 0ms visual switch-back (<10ms mux channel reopen).
+const HIDDEN_HIBERNATE_MS = 60_000;
 // Output arriving later than this after an input send is stream output, not
 // the echo of that input.
 const ECHO_PROBE_WINDOW_MS = 2000;
@@ -79,18 +82,27 @@ export function useTerminalLiveSocket({
   const isActiveRef = useRef(isActive);
   isActiveRef.current = isActive;
   const flushNowRef = useRef<(() => void) | null>(null);
+  const [hibernated, setHibernated] = useState(false);
 
-  // When a hidden keep-alive pane becomes active, immediately drain any
-  // throttled background output so the visible screen is up-to-date in 0ms.
+  // When a hidden keep-alive pane becomes visible, wake from hibernation (if
+  // hibernated) and immediately drain any throttled background output in 0ms.
+  // While hidden for > 60s, cleanly hibernate the socket to free server-side
+  // PTY attach threads while keeping the rendered xterm buffer in memory.
   useEffect(() => {
     if (isActive) {
+      setHibernated(false);
       flushNowRef.current?.();
+      return;
     }
+    const timer = window.setTimeout(() => {
+      setHibernated(true);
+    }, HIDDEN_HIBERNATE_MS);
+    return () => window.clearTimeout(timer);
   }, [isActive]);
 
   useEffect(() => {
     const term = termRef.current;
-    if (!term || !wsUrl) return;
+    if (!term || !wsUrl || hibernated) return;
     let disposed = false;
 
     const ws = openTerminalSocket(wsUrl);
@@ -389,5 +401,6 @@ export function useTerminalLiveSocket({
     outputPaintWatcherRef,
     wsRef,
     wsUrl,
+    hibernated,
   ]);
 }

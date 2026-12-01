@@ -443,6 +443,7 @@ export const TerminalView = forwardRef<TerminalViewRef, TerminalViewProps>(
       wsUrl,
       cols: initialCols,
       rows: initialRows,
+      isActive = true,
       canType = true,
       canResizeTerminal = true,
       onTitleChange,
@@ -1142,10 +1143,12 @@ export const TerminalView = forwardRef<TerminalViewRef, TerminalViewProps>(
         if (frame.clipboard_write) {
           void copyToClipboardRef.current?.(frame.clipboard_write);
         }
-        if (opts?.sync) {
-          paintFrame(frame);
-        } else {
-          schedulePaint();
+        if (isActiveRef.current) {
+          if (opts?.sync) {
+            paintFrame(frame);
+          } else {
+            schedulePaint();
+          }
         }
         if (!readyFiredRef.current) {
           readyFiredRef.current = true;
@@ -1550,9 +1553,31 @@ export const TerminalView = forwardRef<TerminalViewRef, TerminalViewProps>(
       };
     }, []);
 
+    const isActiveRef = useRef(isActive);
+    isActiveRef.current = isActive;
+    const flushHiddenRef = useRef<(() => void) | null>(null);
+    const [hibernated, setHibernated] = useState(false);
+
+    // When a hidden keep-alive pane becomes visible, wake from hibernation (if
+    // hibernated), immediately drain throttled chunks, and repaint 1 frame.
+    // While hidden for > 60s, cleanly close the mux channel while keeping the
+    // cached frame in memory so switching back paints at 0ms and reattaches in <10ms.
+    useEffect(() => {
+      if (isActive) {
+        setHibernated(false);
+        flushHiddenRef.current?.();
+        schedulePaint();
+        return;
+      }
+      const timer = window.setTimeout(() => {
+        setHibernated(true);
+      }, 60_000);
+      return () => window.clearTimeout(timer);
+    }, [isActive, schedulePaint]);
+
     // Live WebSocket stream with deflate-raw-v1 decompression + rAF batching into Rust alacritty_terminal.
     useEffect(() => {
-      if (!wsUrl) return;
+      if (!wsUrl || hibernated) return;
       let disposed = false;
       const ws = openTerminalSocket(wsUrl);
       ws.binaryType = "arraybuffer";
@@ -1567,7 +1592,9 @@ export const TerminalView = forwardRef<TerminalViewRef, TerminalViewProps>(
         },
       });
       let pendingChunks: Uint8Array[] = [];
+      let pendingBytes = 0;
       let rafId: number | null = null;
+      let hiddenFlushTimer: number | null = null;
       let inFlight = false;
       let inSyncUpdate = false;
       let syncTail: Uint8Array = new Uint8Array(0);
@@ -1581,12 +1608,21 @@ export const TerminalView = forwardRef<TerminalViewRef, TerminalViewProps>(
         }
       };
 
+      const clearHiddenFlushTimer = () => {
+        if (hiddenFlushTimer !== null) {
+          window.clearTimeout(hiddenFlushTimer);
+          hiddenFlushTimer = null;
+        }
+      };
+
       const flushToRust = () => {
         rafId = null;
+        clearHiddenFlushTimer();
         if (disposed || inFlight || pendingChunks.length === 0) return;
         if (inSyncUpdate) return;
         const batch = concatChunks(pendingChunks);
         pendingChunks = [];
+        pendingBytes = 0;
         inFlight = true;
         void enqueueTermOp(() => {
           if (disposed) return Promise.resolve(null);
@@ -1598,16 +1634,27 @@ export const TerminalView = forwardRef<TerminalViewRef, TerminalViewProps>(
           .then((frame) => {
             if (frame && !disposed) {
               hasLiveDataRef.current = true;
-              applyFrameRef.current(frame, { sync: true });
+              applyFrameRef.current(frame, { sync: isActiveRef.current });
             }
           })
           .catch(() => {})
           .finally(() => {
             inFlight = false;
-            if (!disposed && !inSyncUpdate && pendingChunks.length > 0 && rafId === null) {
-              rafId = requestAnimationFrame(flushToRust);
+            if (!disposed && !inSyncUpdate && pendingChunks.length > 0) {
+              if (!isActiveRef.current) {
+                if (hiddenFlushTimer === null) {
+                  hiddenFlushTimer = window.setTimeout(flushToRust, 250);
+                }
+              } else if (rafId === null) {
+                rafId = requestAnimationFrame(flushToRust);
+              }
             }
           });
+      };
+      flushHiddenRef.current = () => {
+        if (!disposed && !inSyncUpdate && !inFlight && pendingChunks.length > 0) {
+          flushToRust();
+        }
       };
 
       const enqueueBytes = (bytes: Uint8Array) => {
@@ -1616,6 +1663,7 @@ export const TerminalView = forwardRef<TerminalViewRef, TerminalViewProps>(
           daemonBackedRef.current = true;
         }
         pendingChunks.push(bytes);
+        pendingBytes += bytes.length;
         const scanned = scanSyncUpdateMarkers(syncTail, bytes, inSyncUpdate);
         syncTail = scanned.nextTail;
         inSyncUpdate = scanned.inSync;
@@ -1644,6 +1692,14 @@ export const TerminalView = forwardRef<TerminalViewRef, TerminalViewProps>(
         }
         clearSyncGuard();
         syncStartAt = 0;
+        // Throttle hidden keep-alive panes to 250ms batches (unless buffer hits 128 KiB)
+        // so background streaming agents never burn Tauri IPC / CPU while offscreen.
+        if (!isActiveRef.current && pendingBytes < 128 * 1024) {
+          if (hiddenFlushTimer === null && !inFlight) {
+            hiddenFlushTimer = window.setTimeout(flushToRust, 250);
+          }
+          return;
+        }
         // Flush immediately when idle so interactive echo & sparse output have 0-rAF
         // local latency; bursts arriving while inFlight coalesce into 1 rAF in finally().
         if (!inFlight) {
@@ -1748,7 +1804,9 @@ export const TerminalView = forwardRef<TerminalViewRef, TerminalViewProps>(
 
       return () => {
         disposed = true;
+        flushHiddenRef.current = null;
         clearSyncGuard();
+        clearHiddenFlushTimer();
         if (rafId !== null) cancelAnimationFrame(rafId);
         reconnect.cancelReconnect();
         document.removeEventListener("visibilitychange", handleVisibilityChange);
@@ -1757,7 +1815,7 @@ export const TerminalView = forwardRef<TerminalViewRef, TerminalViewProps>(
         ws.close();
         if (wsRef.current === ws) wsRef.current = null;
       };
-    }, [wsUrl, terminalId, sessionGen, enqueueTermOp]);
+    }, [wsUrl, terminalId, sessionGen, enqueueTermOp, hibernated]);
 
     const [copiedToast, setCopiedToast] = useState(false);
     const copiedToastTimerRef = useRef<number | null>(null);

@@ -1378,6 +1378,7 @@ function TerminalWorkspaceComponent({
                     <WorkspacePaneLeaf
                       terminal={paneTerminal}
                       isActive={isActivePane}
+                      isVisible={!isHiddenKeepAlive}
                       testIdOverride={
                         isHiddenKeepAlive
                           ? `compact-keepalive-pane-${paneTerminal.id}`
@@ -1606,6 +1607,7 @@ function TerminalWorkspaceComponent({
                       activeTerminalId={
                         isActiveGroup && isWorkspaceVisible ? activeTerminal?.id ?? null : null
                       }
+                      isVisible={(isActiveGroup || isHeldGroup) && isWorkspaceVisible}
                       isController={isController}
                       canType={canType}
                       eventsReconnecting={eventsReconnecting}
@@ -1706,6 +1708,7 @@ const WorkspacePaneTree = memo(function WorkspacePaneTree({
   maximizedTerminalId,
   terminalsById,
   activeTerminalId,
+  isVisible = true,
   isController,
   canType,
   eventsReconnecting,
@@ -1728,6 +1731,7 @@ const WorkspacePaneTree = memo(function WorkspacePaneTree({
   maximizedTerminalId: string | null;
   terminalsById: Map<string, TerminalInfo>;
   activeTerminalId: string | null;
+  isVisible?: boolean;
   isController: boolean;
   canType: boolean;
   eventsReconnecting: boolean;
@@ -1799,6 +1803,7 @@ const WorkspacePaneTree = memo(function WorkspacePaneTree({
                   ? isMaximized
                   : terminal.id === activeTerminalId
               }
+              isVisible={isVisible && (maximizedTerminalId === null || isMaximized)}
               isController={isController}
               canType={canType}
               eventsReconnecting={eventsReconnecting}
@@ -1837,6 +1842,7 @@ const WorkspacePaneTree = memo(function WorkspacePaneTree({
 export const WorkspacePaneLeaf = memo(function WorkspacePaneLeaf({
   terminal,
   isActive,
+  isVisible = true,
   testIdOverride,
   isController,
   canType,
@@ -1862,6 +1868,7 @@ export const WorkspacePaneLeaf = memo(function WorkspacePaneLeaf({
 }: {
   terminal: TerminalInfo;
   isActive: boolean;
+  isVisible?: boolean;
   testIdOverride?: string;
   isController: boolean;
   canType: boolean;
@@ -2030,6 +2037,7 @@ export const WorkspacePaneLeaf = memo(function WorkspacePaneLeaf({
         isCompact={isCompact}
         isTouch={isTouch}
         isActive={isActive}
+        isVisible={isVisible}
         isController={isController}
         canType={canType}
         eventsReconnecting={eventsReconnecting}

@@ -3,6 +3,7 @@ import { isSecureConnection, openSocket } from "./secureTransport";
 
 const CONNECT_TIMEOUT_MS = 10_000;
 const IDLE_TEARDOWN_MS = 5_000;
+const WAKE_PONG_TIMEOUT_MS = 2_000;
 const MAX_CHANNEL_ID = 65_535;
 
 interface ParsedTerminalUrl {
@@ -67,7 +68,8 @@ function createCloseEvent(code: number, reason = "", wasClean = code === 1000): 
 type ServerMuxMessage =
   | { type: "opened"; channel: number; compression?: string }
   | { type: "closed"; channel: number; reason?: string }
-  | { type: "msg"; channel: number; payload: unknown };
+  | { type: "msg"; channel: number; payload: unknown }
+  | { type: "pong"; id?: string };
 
 class MuxConnection {
   readonly muxUrl: string;
@@ -79,7 +81,17 @@ class MuxConnection {
   private nextChannelId = 1;
   private readonly channels = new Map<number, MuxTerminalSocket>();
   private idleTimer: ReturnType<typeof setTimeout> | null = null;
+  private pongTimer: ReturnType<typeof setTimeout> | null = null;
+  private pingSeq = 0;
   private binaryQueue: Promise<void> = Promise.resolve();
+  private readonly onVisibilityChange = () => {
+    if (typeof document !== "undefined" && document.visibilityState === "visible") {
+      this.probeLiveness();
+    }
+  };
+  private readonly onOnline = () => {
+    this.probeLiveness();
+  };
 
   constructor(muxUrl: string, originKey: string) {
     this.muxUrl = muxUrl;
@@ -87,6 +99,13 @@ class MuxConnection {
     const ws = new WebSocket(muxUrl);
     ws.binaryType = "arraybuffer";
     this.ws = ws;
+
+    if (typeof document !== "undefined") {
+      document.addEventListener("visibilitychange", this.onVisibilityChange);
+    }
+    if (typeof window !== "undefined") {
+      window.addEventListener("online", this.onOnline);
+    }
 
     ws.onopen = () => {
       if (this.disposed) return;
@@ -98,6 +117,8 @@ class MuxConnection {
 
     ws.onmessage = (event) => {
       if (this.disposed) return;
+      // Any inbound traffic proves the underlying TCP connection is alive.
+      this.clearPongTimer();
       if (typeof event.data === "string") {
         this.handleTextFrame(event.data);
         return;
@@ -125,6 +146,8 @@ class MuxConnection {
       if (this.disposed) return;
       this.disposed = true;
       this.clearIdleTimer();
+      this.clearPongTimer();
+      this.removeWakeListeners();
       if (pools.get(this.muxUrl) === this) {
         pools.delete(this.muxUrl);
       }
@@ -244,6 +267,8 @@ class MuxConnection {
 
   private teardownNow() {
     this.clearIdleTimer();
+    this.clearPongTimer();
+    this.removeWakeListeners();
     this.intentionalClose = true;
     this.disposed = true;
     if (pools.get(this.muxUrl) === this) {
@@ -254,6 +279,54 @@ class MuxConnection {
     } catch {
       // Ignore close errors.
     }
+  }
+
+  private removeWakeListeners() {
+    if (typeof document !== "undefined") {
+      document.removeEventListener("visibilitychange", this.onVisibilityChange);
+    }
+    if (typeof window !== "undefined") {
+      window.removeEventListener("online", this.onOnline);
+    }
+  }
+
+  private clearPongTimer() {
+    if (this.pongTimer !== null) {
+      clearTimeout(this.pongTimer);
+      this.pongTimer = null;
+    }
+  }
+
+  /**
+   * Actively probe a potentially half-open mux TCP connection after laptop
+   * sleep or network roam. If no pong/traffic arrives within 2s, force-close
+   * so all logical channels reconnect immediately instead of waiting 25-60s.
+   */
+  private probeLiveness() {
+    if (
+      this.disposed ||
+      !this.hasOpened ||
+      this.ws.readyState !== 1 ||
+      this.channels.size === 0 ||
+      this.pongTimer !== null
+    ) {
+      return;
+    }
+    const id = String(++this.pingSeq);
+    try {
+      this.ws.send(JSON.stringify({ type: "ping", id }));
+    } catch {
+      return;
+    }
+    this.pongTimer = setTimeout(() => {
+      this.pongTimer = null;
+      if (this.disposed || this.ws.readyState !== 1) return;
+      try {
+        this.ws.close(4000, "Mux wake ping timed out");
+      } catch {
+        // Ignore close errors.
+      }
+    }, WAKE_PONG_TIMEOUT_MS);
   }
 
   private clearIdleTimer() {
@@ -270,7 +343,12 @@ class MuxConnection {
     } catch {
       return;
     }
-    if (!msg || typeof msg.channel !== "number") return;
+    if (!msg) return;
+    if (msg.type === "pong") {
+      this.clearPongTimer();
+      return;
+    }
+    if (typeof msg.channel !== "number") return;
 
     const logical = this.channels.get(msg.channel);
     if (!logical) return;
