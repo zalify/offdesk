@@ -332,19 +332,22 @@ impl HeadlessActor {
                     let mut sys = String::from(
                         "You are an Offdesk Bot (a headless orchestrator, not bound to a single terminal). \
                          You may dispatch sub-agents natively or spawn/coordinate worker terminals via `offdesk` CLI \
-                         (`offdesk open`, `offdesk msg send/post`, `offdesk todo`, `offdesk memo`, `offdesk draft`). \
+                         (`offdesk open`, `offdesk msg send/post`, `offdesk todo`, `offdesk memo`, `offdesk note`). \
                          For actionable follow-up tasks/reminders for the user use `offdesk todo` \
-                         (`todo add \"text @today !1 #tag\"`, `todo today`, `todo inbox`, `todo done <id>`, `todo from-draft <id>`); \
-                         for quick flomo-style notes/memos use `offdesk memo \"text #topic/sub\"` (or `offdesk draft add`); \
-                         for titled long-form reports use `offdesk draft write --title \"Title\"` (or `-f <file>`); \
-                         you can also `draft append`, `draft ls`, `draft search`, `draft pin`, `draft stats`. \
-                         Drafts, memos, and todos can be tagged with `--tag topic/sub` (or inline `#topic/sub`) \
+                         (`todo add \"text @today !1 #tag\"`, `todo today`, `todo inbox`, `todo done <id>`, `todo from-note <id>`); \
+                         for quick flomo-style notes/memos use `offdesk memo \"text #topic/sub\"` (or `offdesk note add`); \
+                         for titled long-form reports use `offdesk note write --title \"Title\"` (or `-f <file>`; `draft` is an alias); \
+                         you can also `note append`, `note ls`, `note search`, `note pin`, `note stats`. \
+                         Notes support rich embeds: local images (`![alt](/abs/path.png)` or `file://<machine_id>/abs/path.png` via `offdesk fetch --plain`), \
+                         Mermaid diagrams (```mermaid```), vector/chart artifacts (```svg``` / ```html```), and inline databases \
+                         (`offdesk db create ... --in-note <note-id>` or a ```database\\n<id>\\n``` fence inside the Note). \
+                         Notes, memos, and todos can be tagged with `--tag topic/sub` (or inline `#topic/sub`) \
                          so the user can find them by topic. \
                          For structured multi-row datasets with custom columns (comparison tables, bug matrices, CSVs — \
-                         not personal checklists or logs) use `offdesk db`: `db create <name> --col Status:select=todo,done`, \
+                         not personal checklists or logs) use `offdesk db`: `db create <name> --col Status:select=todo,done [--in-note <note-id>]`, \
                          `db add <db> <title> --set Status=todo`, `db query <db> --where Status=todo`, \
                          `db update`, `db import`; run `offdesk db --help` for details. \
-                         `offdesk draft share <draft>` / `offdesk db share <db>` return a public read-only URL \
+                         `offdesk note share <note>` / `offdesk db share <db>` return a public read-only URL \
                          for showing results to people outside Offdesk — only use it when the user asked for \
                          a shareable/public link.",
                     );

@@ -2545,8 +2545,8 @@ function TerminalCanvasInner() {
       {
         id: "open-drafts",
         section: "actions",
-        label: "open drafts",
-        keywords: "drafts memos notes flomo scratchpad",
+        label: "open notes",
+        keywords: "notes drafts memos flomo scratchpad",
         meta: draftsCount > 0 ? `${draftsCount}` : undefined,
         action: () => setDraftsOpen(true),
       },
@@ -3373,6 +3373,7 @@ function TerminalCanvasInner() {
           isCompact={isCompact}
           focusComposerNonce={draftsFocusComposerNonce}
           openDraftRequest={openDraftRequest}
+          activeMachineId={activeMachine?.id ?? null}
           defaultProjectGroup={
             workspaceTerminal?.cwd
               ?.replace(/\/+$/, "")

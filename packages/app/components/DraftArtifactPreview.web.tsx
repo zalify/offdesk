@@ -1,82 +1,139 @@
 import { memo, useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
-import { Check, Code2, Copy, Eye, X } from "lucide-react";
+import { Check, Code2, Copy, Eye, Maximize2, Minimize2, X } from "lucide-react";
 import { listMachines, readFile as apiReadFile } from "@/lib/api";
 import { colors, colorAlpha } from "@/lib/colors";
 import { rem } from "@/lib/rem";
-import { parseArtifactSegments } from "@/lib/artifactSegments";
+import { useTheme } from "@/lib/theme";
+import { previewMime } from "@/lib/htmlPreview";
+import { describeFetchError } from "@/lib/fetchRemoteFile";
+import {
+  IMAGE_EXT_RE,
+  parseArtifactSegments,
+  parseRemoteFileHref,
+  preprocessMarkdownMediaUrls,
+} from "@/lib/artifactSegments";
 import { linkifyInlineTagsInHtml } from "@/lib/draftTags";
 import { useOpenDirectory } from "./OpenDirectoryContext";
 import { DatabaseEmbed } from "./draftdb/DatabaseEmbed.web";
 
-const IMAGE_EXT_RE = /\.(png|jpe?g|webp|gif|bmp|avif|svg)$/i;
 const remoteImageCache = new Map<string, string>();
-let machineLookupPromise: Promise<Map<string, string>> | null = null;
+const MACHINE_CACHE_TTL_MS = 30_000;
 
-function parseRemoteFileHref(href: string): { host: string; path: string } | null {
-  if (!/^file:\/\//i.test(href)) return null;
-  const rest = href.slice("file://".length);
-  const slashIdx = rest.indexOf("/");
-  if (slashIdx <= 0) return null;
-  const host = decodeURIComponent(rest.slice(0, slashIdx));
-  const rawPath = rest.slice(slashIdx);
-  let path = rawPath;
-  try {
-    path = decodeURIComponent(rawPath);
-  } catch {
-    path = rawPath;
-  }
-  return { host, path };
+interface MachineLookupCache {
+  fetchedAt: number;
+  byKey: Map<string, string>;
+  fallbackId: string | null;
 }
 
-async function resolveMachineId(host: string): Promise<string | null> {
-  if (!machineLookupPromise) {
-    machineLookupPromise = listMachines()
+let machineCache: MachineLookupCache | null = null;
+let machineInflight: Promise<MachineLookupCache> | null = null;
+
+function stripLocalSuffix(name: string): string {
+  return name.toLowerCase().replace(/\.local$/i, "");
+}
+
+async function fetchMachineLookup(forceRefresh = false): Promise<MachineLookupCache> {
+  const now = Date.now();
+  if (!forceRefresh && machineCache && now - machineCache.fetchedAt < MACHINE_CACHE_TTL_MS && machineCache.byKey.size > 0) {
+    return machineCache;
+  }
+  if (!machineInflight) {
+    machineInflight = listMachines()
       .then((machines) => {
-        const map = new Map<string, string>();
+        const byKey = new Map<string, string>();
         for (const m of machines) {
-          map.set(m.id.toLowerCase(), m.id);
-          map.set(m.id.slice(0, 8).toLowerCase(), m.id);
-          if (m.name) map.set(m.name.toLowerCase(), m.id);
+          const idLow = m.id.toLowerCase();
+          byKey.set(idLow, m.id);
+          byKey.set(idLow.slice(0, 8), m.id);
+          if (m.name) {
+            const nameLow = m.name.toLowerCase();
+            byKey.set(nameLow, m.id);
+            byKey.set(stripLocalSuffix(nameLow), m.id);
+          }
         }
-        return map;
+        const fallbackId = machines[0]?.id ?? null;
+        const entry: MachineLookupCache = { fetchedAt: Date.now(), byKey, fallbackId };
+        if (machines.length > 0) machineCache = entry;
+        return entry;
       })
-      .catch(() => {
-        machineLookupPromise = null;
-        return new Map<string, string>();
+      .catch(() => ({ fetchedAt: 0, byKey: new Map<string, string>(), fallbackId: null }))
+      .finally(() => {
+        machineInflight = null;
       });
   }
-  const map = await machineLookupPromise;
+  return machineInflight;
+}
+
+function lookupHostInMap(map: Map<string, string>, host: string): string | null {
   const key = host.toLowerCase();
   if (map.has(key)) return map.get(key)!;
+  const stripped = stripLocalSuffix(key);
+  if (map.has(stripped)) return map.get(stripped)!;
   for (const [k, id] of map.entries()) {
-    if (k.startsWith(key)) return id;
+    if (k.startsWith(key) || k.startsWith(stripped)) return id;
   }
   return null;
 }
 
-async function loadRemoteImageDataUrl(host: string, path: string): Promise<string | null> {
-  const cacheKey = `${host}:${path}`;
+async function resolveMachineId(
+  host: string | null,
+  fallbackMachineId?: string | null,
+): Promise<string | null> {
+  if (!host) {
+    if (fallbackMachineId) return fallbackMachineId;
+    const cache = await fetchMachineLookup(false);
+    return cache.fallbackId;
+  }
+  let cache = await fetchMachineLookup(false);
+  let found = lookupHostInMap(cache.byKey, host);
+  if (!found) {
+    // Retry once with a fresh fetch in case a machine connected after initial load.
+    cache = await fetchMachineLookup(true);
+    found = lookupHostInMap(cache.byKey, host);
+  }
+  return found ?? fallbackMachineId ?? null;
+}
+
+function baseFileName(path: string): string {
+  const clean = path.replace(/\/+$/, "");
+  const idx = clean.lastIndexOf("/");
+  return idx >= 0 ? clean.slice(idx + 1) || clean : clean;
+}
+
+type ImageLoadResult = { ok: true; dataUrl: string } | { ok: false; reason: string };
+
+async function loadRemoteImageDataUrl(
+  host: string | null,
+  path: string,
+  fallbackMachineId?: string | null,
+): Promise<ImageLoadResult> {
+  const machineId = await resolveMachineId(host, fallbackMachineId);
+  if (!machineId) {
+    return {
+      ok: false,
+      reason: host ? `machine "${host}" not found` : "no machine available",
+    };
+  }
+  const cacheKey = `${machineId}:${path}`;
   const cached = remoteImageCache.get(cacheKey);
-  if (cached) return cached;
-  const machineId = await resolveMachineId(host);
-  if (!machineId) return null;
+  if (cached) return { ok: true, dataUrl: cached };
   try {
     const file = await apiReadFile(machineId, path);
-    const mime = file.mime || "image/png";
+    const mime = previewMime(path, file.mime || "image/png");
     const dataUrl = `data:${mime};base64,${file.data_base64}`;
     if (remoteImageCache.size >= 48) {
       const oldest = remoteImageCache.keys().next().value;
       if (oldest !== undefined) remoteImageCache.delete(oldest);
     }
     remoteImageCache.set(cacheKey, dataUrl);
-    return dataUrl;
-  } catch {
-    return null;
+    return { ok: true, dataUrl };
+  } catch (err) {
+    return { ok: false, reason: describeFetchError(err, path) };
   }
 }
 
-export { parseArtifactSegments } from "@/lib/artifactSegments";
-export type { ArtifactSegment } from "@/lib/artifactSegments";
+export { parseArtifactSegments, parseRemoteFileHref, preprocessMarkdownMediaUrls } from "@/lib/artifactSegments";
+export type { ArtifactSegment, ParsedFileHref } from "@/lib/artifactSegments";
 
 const MARKDOWN_CSS = `
 .odk-md { color: var(--odk-fg0); font-size: 13.5px; line-height: 1.65; word-break: break-word; }
@@ -114,18 +171,26 @@ const MARKDOWN_CSS = `
 .odk-md th:last-child, .odk-md td:last-child { border-right: none; }
 .odk-md tr:last-child td { border-bottom: none; }
 .odk-md th { background: var(--odk-bg2); font-weight: 600; color: var(--odk-fg0); white-space: nowrap; }
-.odk-md tr:nth-child(even) td { background: rgba(255, 255, 255, 0.02); }
+.odk-md tr:nth-child(even) td { background: rgba(128, 128, 128, 0.04); }
 .odk-md a { color: var(--odk-accent); text-decoration: underline; cursor: pointer; }
 .odk-md img {
   display: block; max-width: 100%; max-height: 420px; width: auto; height: auto;
   margin: 8px 0; border-radius: 8px; border: 1px solid var(--odk-line);
-  background: repeating-conic-gradient(#1f2127 0% 25%, #2a2d36 0% 50%) 50% / 16px 16px;
+  background: repeating-conic-gradient(rgba(128,128,128,0.12) 0% 25%, rgba(128,128,128,0.22) 0% 50%) 50% / 16px 16px;
   cursor: zoom-in;
 }
+.odk-md svg { max-width: 100%; height: auto; display: inline-block; vertical-align: middle; }
 .odk-md .odk-inline-img-wrap { margin: 6px 0 10px; }
-.odk-md .odk-inline-img-loading {
-  display: inline-block; font-size: 11.5px; color: var(--odk-fg2);
-  padding: 4px 8px; border-radius: 6px; border: 1px dashed var(--odk-line);
+.odk-md .odk-inline-img-loading,
+.odk-md .odk-inline-img-error {
+  display: inline-flex; align-items: center; gap: 6px;
+  font-family: var(--font-display); font-size: 11.5px;
+  padding: 5px 9px; border-radius: 6px; margin: 4px 0;
+  border: 1px dashed var(--odk-line); color: var(--odk-fg2);
+  background: var(--odk-bg1);
+}
+.odk-md .odk-inline-img-error {
+  border-color: var(--odk-err); color: var(--odk-err);
 }
 .odk-md hr { border: none; border-top: 1px solid var(--odk-line); margin: 1em 0; }
 .odk-md .odk-inline-tag {
@@ -153,34 +218,35 @@ const MARKDOWN_CSS = `
 .odk-md--compact pre { margin: 0.35em 0; padding: 6px 8px; }
 .odk-md--compact blockquote { margin: 0.35em 0; padding: 0.25em 0.65em; }
 .odk-md--compact img { max-height: 160px; margin: 4px 0; }
+.odk-mmd-svg svg { max-width: 100%; height: auto; display: block; }
 `;
 
 const MarkdownSegmentView = memo(function MarkdownSegmentView({
   text,
   compact = false,
+  fallbackMachineId = null,
   onZoomImage,
   onSelectTag,
 }: {
   text: string;
   compact?: boolean;
+  fallbackMachineId?: string | null;
   onZoomImage?: (src: string, alt: string) => void;
   onSelectTag?: (tag: string) => void;
 }) {
   const [html, setHtml] = useState<string>("");
   const containerRef = useRef<HTMLDivElement>(null);
   const openDirectory = useOpenDirectory();
-  // Keep a stable object identity across parent re-renders: React 19 checks
-  // reference equality on `dangerouslySetInnerHTML` and re-assigns `innerHTML`
-  // on every new object, which destroys child DOM nodes and resets `<pre>` /
-  // table horizontal `scrollLeft`, text selection, and hydrated `file://` images.
+  // Keep a stable object identity across parent re-renders so React 19 does not
+  // reset DOM nodes, scroll positions, or hydrated remote images.
   const htmlMarkup = useMemo(() => ({ __html: html }), [html]);
 
   useEffect(() => {
     let cancelled = false;
     void (async () => {
       const { marked } = await import("marked");
-      const raw = marked.parse(text, { async: false, gfm: true, breaks: true }) as string;
-      // Wrap tables in a horizontal-scroll container so wide tables never clip on mobile.
+      const prepared = preprocessMarkdownMediaUrls(text);
+      const raw = marked.parse(prepared, { async: false, gfm: true, breaks: true }) as string;
       const wrapped = raw
         .replace(/<table/g, '<div class="odk-table-wrap"><table')
         .replace(/<\/table>/g, "</table></div>");
@@ -192,55 +258,89 @@ const MarkdownSegmentView = memo(function MarkdownSegmentView({
     };
   }, [text]);
 
-  // Hydrate `file://<machine>/path` <img> tags AND auto-preview `file://` image links inline.
+  // Hydrate local/remote machine <img> tags (`file://`, `file:///`, `/abs`, `~/`)
+  // AND auto-preview image links inline, plus set no-referrer on external images.
   useEffect(() => {
     const root = containerRef.current;
     if (!root || !html) return;
     let cancelled = false;
 
-    const hydrateImg = async (img: HTMLImageElement, host: string, path: string) => {
-      const dataUrl = await loadRemoteImageDataUrl(host, path);
-      if (cancelled || !dataUrl) return;
-      img.src = dataUrl;
+    const showImageError = (anchorEl: HTMLElement, filename: string, reason: string) => {
+      const badge = document.createElement("span");
+      badge.className = "odk-inline-img-error";
+      badge.dataset.testid = "note-image-error";
+      badge.textContent = `Image unavailable (${filename}): ${reason}`;
+      anchorEl.replaceWith(badge);
     };
 
-    // 1. Direct Markdown images: ![alt](file://machine/path)
+    // 1. Direct Markdown / HTML images: ![alt](file://...), ![alt](/abs/path.png), ![alt](https://...)
     const imgs = Array.from(root.querySelectorAll<HTMLImageElement>("img"));
     for (const img of imgs) {
+      if (img.dataset.odkHydrated) continue;
       const rawSrc = img.getAttribute("src") ?? "";
-      const parsed = parseRemoteFileHref(rawSrc);
+      const parsed = parseRemoteFileHref(rawSrc, { allowBarePath: true });
       if (parsed) {
+        img.dataset.odkHydrated = "1";
+        const filename = baseFileName(parsed.path);
+        const placeholder = document.createElement("span");
+        placeholder.className = "odk-inline-img-loading";
+        placeholder.textContent = `Loading ${filename}…`;
+        img.style.display = "none";
         img.removeAttribute("src");
-        void hydrateImg(img, parsed.host, parsed.path);
+        img.insertAdjacentElement("afterend", placeholder);
+
+        void loadRemoteImageDataUrl(parsed.host, parsed.path, fallbackMachineId).then((res) => {
+          if (cancelled) return;
+          if (res.ok) {
+            img.src = res.dataUrl;
+            img.style.display = "";
+            placeholder.remove();
+          } else {
+            img.remove();
+            showImageError(placeholder, filename, res.reason);
+          }
+        });
+      } else if (/^https?:\/\//i.test(rawSrc)) {
+        img.dataset.odkHydrated = "1";
+        img.referrerPolicy = "no-referrer";
+        img.addEventListener(
+          "error",
+          () => {
+            if (cancelled) return;
+            showImageError(img, img.alt || baseFileName(rawSrc), "failed to load external image");
+          },
+          { once: true },
+        );
       }
     }
 
-    // 2. Markdown links pointing to remote image files: [name.png](file://machine/path)
+    // 2. Markdown links pointing to local/remote image files: [name.png](file://...) or [name.png](/abs/name.png)
     const links = Array.from(root.querySelectorAll<HTMLAnchorElement>("a[href]"));
     for (const link of links) {
       const href = link.getAttribute("href") ?? "";
-      const parsed = parseRemoteFileHref(href);
+      const parsed = parseRemoteFileHref(href, { allowBarePath: true });
       if (!parsed || !IMAGE_EXT_RE.test(parsed.path)) continue;
       if (link.dataset.odkPreviewAttached) continue;
       link.dataset.odkPreviewAttached = "1";
 
+      const filename = baseFileName(parsed.path);
       const wrap = document.createElement("div");
       wrap.className = "odk-inline-img-wrap";
       const status = document.createElement("span");
       status.className = "odk-inline-img-loading";
-      status.textContent = "Loading preview…";
+      status.textContent = `Loading ${filename}…`;
       wrap.appendChild(status);
       link.insertAdjacentElement("afterend", wrap);
 
-      void loadRemoteImageDataUrl(parsed.host, parsed.path).then((dataUrl) => {
+      void loadRemoteImageDataUrl(parsed.host, parsed.path, fallbackMachineId).then((res) => {
         if (cancelled) return;
-        if (!dataUrl) {
-          wrap.remove();
+        if (!res.ok) {
+          showImageError(status, filename, res.reason);
           return;
         }
         const img = document.createElement("img");
-        img.src = dataUrl;
-        img.alt = link.textContent || parsed.path;
+        img.src = res.dataUrl;
+        img.alt = link.textContent || filename;
         wrap.innerHTML = "";
         wrap.appendChild(img);
       });
@@ -249,7 +349,7 @@ const MarkdownSegmentView = memo(function MarkdownSegmentView({
     return () => {
       cancelled = true;
     };
-  }, [html]);
+  }, [html, fallbackMachineId]);
 
   return (
     <div
@@ -278,12 +378,12 @@ const MarkdownSegmentView = memo(function MarkdownSegmentView({
         const link = target.closest("a") as HTMLAnchorElement | null;
         if (!link) return;
         const href = link.getAttribute("href") ?? "";
-        const parsed = parseRemoteFileHref(href);
+        const parsed = parseRemoteFileHref(href, { allowBarePath: true });
         if (parsed) {
           e.preventDefault();
           e.stopPropagation();
           if (openDirectory) {
-            void resolveMachineId(parsed.host).then((machineId) => {
+            void resolveMachineId(parsed.host, fallbackMachineId).then((machineId) => {
               if (machineId) openDirectory(machineId, parsed.path);
             });
           }
@@ -307,6 +407,7 @@ const MarkdownSegmentView = memo(function MarkdownSegmentView({
           "--odk-bg1": colors.bg1,
           "--odk-bg2": colors.bg2,
           "--odk-line": colors.lineSoft,
+          "--odk-err": colors.err,
           "--odk-accent": colors.accent,
           "--odk-accent-soft": colorAlpha.accentSoft,
         } as React.CSSProperties
@@ -316,9 +417,16 @@ const MarkdownSegmentView = memo(function MarkdownSegmentView({
   );
 });
 
-let mermaidInitialized = false;
+let lastMermaidScheme: "light" | "dark" | null = null;
 
-const MermaidArtifactCard = memo(function MermaidArtifactCard({ code }: { code: string }) {
+const MermaidArtifactCard = memo(function MermaidArtifactCard({
+  code,
+  onZoomSvg,
+}: {
+  code: string;
+  onZoomSvg?: (svg: string) => void;
+}) {
+  const { resolvedTheme } = useTheme();
   const rawId = useId().replace(/[^a-zA-Z0-9_-]/g, "");
   const [svg, setSvg] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -332,14 +440,14 @@ const MermaidArtifactCard = memo(function MermaidArtifactCard({ code }: { code: 
       try {
         const mod = await import("mermaid");
         const mermaid = mod.default ?? mod;
-        if (!mermaidInitialized) {
+        if (lastMermaidScheme !== resolvedTheme) {
           mermaid.initialize({
             startOnLoad: false,
-            theme: "dark",
+            theme: resolvedTheme === "light" ? "default" : "dark",
             securityLevel: "strict",
-            fontFamily: "var(--font-sans), system-ui, sans-serif",
+            fontFamily: "system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif",
           });
-          mermaidInitialized = true;
+          lastMermaidScheme = resolvedTheme;
         }
         const rendered = await mermaid.render(`odk_mmd_${rawId}_${Date.now()}`, code);
         if (!cancelled) {
@@ -356,7 +464,7 @@ const MermaidArtifactCard = memo(function MermaidArtifactCard({ code }: { code: 
     return () => {
       cancelled = true;
     };
-  }, [code, rawId]);
+  }, [code, rawId, resolvedTheme]);
 
   const handleCopy = async () => {
     try {
@@ -371,6 +479,7 @@ const MermaidArtifactCard = memo(function MermaidArtifactCard({ code }: { code: 
   return (
     <div
       data-testid="draft-artifact-mermaid"
+      data-mermaid-theme={resolvedTheme}
       style={{
         borderRadius: 8,
         border: `1px solid ${colors.line}`,
@@ -393,6 +502,29 @@ const MermaidArtifactCard = memo(function MermaidArtifactCard({ code }: { code: 
       >
         <span style={{ fontWeight: 600, color: colors.accent }}>mermaid</span>
         <div style={{ flex: 1 }} />
+        {svg && onZoomSvg && (
+          <button
+            type="button"
+            title="Zoom diagram"
+            aria-label="Zoom diagram"
+            onClick={() => onZoomSvg(svg)}
+            style={{
+              display: "inline-flex",
+              alignItems: "center",
+              gap: 4,
+              padding: "2px 7px",
+              borderRadius: 4,
+              border: `1px solid ${colors.lineSoft}`,
+              background: colors.bg1,
+              color: colors.fg1,
+              fontSize: rem(11),
+              cursor: "pointer",
+            }}
+          >
+            <Maximize2 size={11} />
+            Zoom
+          </button>
+        )}
         <button
           type="button"
           onClick={() => setShowSource((v) => !v)}
@@ -454,11 +586,16 @@ const MermaidArtifactCard = memo(function MermaidArtifactCard({ code }: { code: 
         </div>
       ) : svgMarkup ? (
         <div
+          className="odk-mmd-svg"
+          onClick={() => {
+            if (svg && onZoomSvg) onZoomSvg(svg);
+          }}
           style={{
             padding: 12,
             overflowX: "auto",
             display: "flex",
             justifyContent: "center",
+            cursor: onZoomSvg ? "zoom-in" : undefined,
           }}
           dangerouslySetInnerHTML={svgMarkup}
         />
@@ -478,23 +615,32 @@ const SandboxedArtifactCard = memo(function SandboxedArtifactCard({
   kind: "svg" | "html";
   code: string;
 }) {
+  const { definition } = useTheme();
   const [showSource, setShowSource] = useState(false);
+  const [expanded, setExpanded] = useState(false);
   const [copied, setCopied] = useState(false);
+
+  const bg = definition.ui.bg0;
+  const fg = definition.ui.fg0;
 
   const srcDoc = useMemo(() => {
     if (kind === "svg") {
+      // `svg:not([width]) { width: 100%; }` prevents viewBox-only SVGs from
+      // collapsing to 0x0 inside a flexbox container, while keeping small icons
+      // with explicit `width` attributes at their intended crisp size.
       return `<!doctype html><html><head><meta charset="utf-8"><style>
-        html, body { margin: 0; padding: 12px; background: #0f1115; color: #e5e7eb; display: flex; justify-content: center; align-items: center; min-height: calc(100vh - 24px); box-sizing: border-box; }
-        svg { max-width: 100%; height: auto; }
+        html, body { margin: 0; padding: 12px; background: ${bg}; color: ${fg}; display: flex; justify-content: center; align-items: center; min-height: calc(100vh - 24px); box-sizing: border-box; }
+        svg { max-width: 100%; max-height: calc(100vh - 24px); height: auto; display: block; }
+        svg:not([width]) { width: 100%; }
       </style></head><body>${code}</body></html>`;
     }
     if (/^<!doctype\s+html|^<html[\s>]/i.test(code)) {
       return code;
     }
     return `<!doctype html><html><head><meta charset="utf-8"><style>
-      body { margin: 12px; background: #0f1115; color: #e5e7eb; font-family: system-ui, -apple-system, sans-serif; }
+      body { margin: 12px; background: ${bg}; color: ${fg}; font-family: system-ui, -apple-system, sans-serif; }
     </style></head><body>${code}</body></html>`;
-  }, [kind, code]);
+  }, [kind, code, bg, fg]);
 
   const handleCopy = async () => {
     try {
@@ -538,9 +684,30 @@ const SandboxedArtifactCard = memo(function SandboxedArtifactCard({
             background: colorAlpha.accentSoft,
           }}
         >
-          {kind.toUpperCase()} Artifact
+          {kind.toUpperCase()}
         </span>
         <div style={{ flex: 1 }} />
+        {!showSource && (
+          <button
+            type="button"
+            onClick={() => setExpanded((v) => !v)}
+            style={{
+              display: "inline-flex",
+              alignItems: "center",
+              gap: 4,
+              padding: "2px 7px",
+              borderRadius: 4,
+              border: `1px solid ${colors.lineSoft}`,
+              background: colors.bg1,
+              color: colors.fg1,
+              fontSize: rem(11),
+              cursor: "pointer",
+            }}
+          >
+            {expanded ? <Minimize2 size={11} /> : <Maximize2 size={11} />}
+            {expanded ? "Compact" : "Tall"}
+          </button>
+        )}
         <button
           type="button"
           onClick={() => setShowSource((v) => !v)}
@@ -601,10 +768,10 @@ const SandboxedArtifactCard = memo(function SandboxedArtifactCard({
           srcDoc={srcDoc}
           style={{
             width: "100%",
-            height: kind === "html" ? 360 : 280,
+            height: expanded ? 560 : kind === "html" ? 360 : 260,
             border: "none",
             display: "block",
-            background: "#0f1115",
+            background: bg,
           }}
         />
       )}
@@ -612,129 +779,61 @@ const SandboxedArtifactCard = memo(function SandboxedArtifactCard({
   );
 });
 
-/** Compact formatted markdown renderer for flomo short memo cards. */
-export const CompactMemoMarkdown = memo(function CompactMemoMarkdown({
-  content,
-  onSelectTag,
+function ZoomModal({
+  zoomed,
+  onClose,
 }: {
-  content: string;
-  onSelectTag?: (tag: string) => void;
+  zoomed: { kind: "img"; src: string; alt: string } | { kind: "svg"; svg: string };
+  onClose: () => void;
 }) {
-  return (
-    <div>
-      <style>{MARKDOWN_CSS}</style>
-      <MarkdownSegmentView text={content} compact onSelectTag={onSelectTag} />
-    </div>
-  );
-});
-
-export function DraftArtifactPreview({
-  content,
-  projectGroup,
-  onOpenDatabase,
-  onSelectTag,
-}: {
-  content: string;
-  /** The draft's project group: database names resolve here first. */
-  projectGroup?: string;
-  /** Opens a database (and optionally a view) in the drafts drawer. */
-  onOpenDatabase?: (databaseId: string, viewId?: string) => void;
-  /** Clicking an inline `#tag/subtag` pill in markdown filters the stream. */
-  onSelectTag?: (tag: string) => void;
-}) {
-  const segments = useMemo(() => parseArtifactSegments(content), [content]);
-  const [zoomed, setZoomed] = useState<{ src: string; alt: string } | null>(null);
-  const handleZoomImage = useCallback((src: string, alt: string) => {
-    setZoomed({ src, alt });
-  }, []);
-
   useEffect(() => {
-    if (!zoomed) return;
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") setZoomed(null);
+      if (e.key === "Escape") onClose();
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [zoomed]);
-
-  if (segments.length === 0) {
-    return (
-      <div style={{ color: colors.fg2, fontSize: rem(13), padding: 12 }}>
-        (empty draft)
-      </div>
-    );
-  }
+  }, [onClose]);
 
   return (
-    <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
-      <style>{MARKDOWN_CSS}</style>
-      {segments.map((seg, idx) => {
-        switch (seg.kind) {
-          case "markdown":
-            return (
-              <MarkdownSegmentView
-                key={idx}
-                text={seg.text}
-                onZoomImage={handleZoomImage}
-                onSelectTag={onSelectTag}
-              />
-            );
-          case "mermaid":
-            return <MermaidArtifactCard key={idx} code={seg.code} />;
-          case "svg":
-            return <SandboxedArtifactCard key={idx} kind="svg" code={seg.code} />;
-          case "html":
-            return <SandboxedArtifactCard key={idx} kind="html" code={seg.code} />;
-          case "database":
-            return (
-              <DatabaseEmbed
-                key={idx}
-                database={seg.database}
-                view={seg.view}
-                projectGroup={projectGroup}
-                onOpenDatabase={onOpenDatabase}
-              />
-            );
-        }
-      })}
-      {zoomed && (
-        <div
-          onClick={() => setZoomed(null)}
-          style={{
-            position: "fixed",
-            inset: 0,
-            zIndex: 200,
-            background: "rgba(0,0,0,0.82)",
-            display: "flex",
-            flexDirection: "column",
-            alignItems: "center",
-            justifyContent: "center",
-            padding: 24,
-            cursor: "zoom-out",
-          }}
-        >
-          <button
-            type="button"
-            aria-label="Close image preview"
-            onClick={() => setZoomed(null)}
-            style={{
-              position: "fixed",
-              top: 16,
-              right: 16,
-              width: 32,
-              height: 32,
-              borderRadius: 999,
-              border: `1px solid ${colors.line}`,
-              background: colors.bg1,
-              color: colors.fg0,
-              display: "inline-flex",
-              alignItems: "center",
-              justifyContent: "center",
-              cursor: "pointer",
-            }}
-          >
-            <X size={16} />
-          </button>
+    <div
+      onClick={onClose}
+      style={{
+        position: "fixed",
+        inset: 0,
+        zIndex: 200,
+        background: "rgba(0,0,0,0.82)",
+        display: "flex",
+        flexDirection: "column",
+        alignItems: "center",
+        justifyContent: "center",
+        padding: 24,
+        cursor: "zoom-out",
+      }}
+    >
+      <button
+        type="button"
+        aria-label="Close preview"
+        onClick={onClose}
+        style={{
+          position: "fixed",
+          top: 16,
+          right: 16,
+          width: 32,
+          height: 32,
+          borderRadius: 999,
+          border: `1px solid ${colors.line}`,
+          background: colors.bg1,
+          color: colors.fg0,
+          display: "inline-flex",
+          alignItems: "center",
+          justifyContent: "center",
+          cursor: "pointer",
+        }}
+      >
+        <X size={16} />
+      </button>
+      {zoomed.kind === "img" ? (
+        <>
           <img
             src={zoomed.src}
             alt={zoomed.alt}
@@ -750,11 +849,142 @@ export function DraftArtifactPreview({
               cursor: "default",
             }}
           />
-          <div style={{ marginTop: 10, fontSize: rem(12), color: colors.fg2 }}>
+          <div style={{ marginTop: 10, fontSize: rem(12), color: "#d1d5db" }}>
             {zoomed.alt}
           </div>
-        </div>
+        </>
+      ) : (
+        <div
+          className="odk-mmd-svg"
+          onClick={(e) => e.stopPropagation()}
+          style={{
+            maxWidth: "94vw",
+            maxHeight: "88vh",
+            overflow: "auto",
+            padding: 20,
+            borderRadius: 10,
+            background: colors.bg0,
+            border: `1px solid ${colors.line}`,
+            cursor: "default",
+          }}
+          dangerouslySetInnerHTML={{ __html: zoomed.svg }}
+        />
       )}
+    </div>
+  );
+}
+
+/** Compact formatted markdown renderer for flomo short note cards (with image hydration + zoom). */
+export const CompactMemoMarkdown = memo(function CompactMemoMarkdown({
+  content,
+  sourceMachineId,
+  activeMachineId,
+  onSelectTag,
+}: {
+  content: string;
+  sourceMachineId?: string | null;
+  activeMachineId?: string | null;
+  onSelectTag?: (tag: string) => void;
+}) {
+  const [zoomed, setZoomed] = useState<{ kind: "img"; src: string; alt: string } | null>(null);
+  const handleZoomImage = useCallback((src: string, alt: string) => {
+    setZoomed({ kind: "img", src, alt });
+  }, []);
+  const fallbackMachineId = sourceMachineId || activeMachineId || null;
+
+  return (
+    <div>
+      <style>{MARKDOWN_CSS}</style>
+      <MarkdownSegmentView
+        text={content}
+        compact
+        fallbackMachineId={fallbackMachineId}
+        onZoomImage={handleZoomImage}
+        onSelectTag={onSelectTag}
+      />
+      {zoomed && <ZoomModal zoomed={zoomed} onClose={() => setZoomed(null)} />}
+    </div>
+  );
+});
+
+export function DraftArtifactPreview({
+  content,
+  projectGroup,
+  sourceMachineId,
+  activeMachineId,
+  compact = false,
+  onOpenDatabase,
+  onSelectTag,
+}: {
+  content: string;
+  /** The note's project group: database names resolve here first. */
+  projectGroup?: string;
+  /** Originating machine id of the note (used for `file:///path` & `/abs/path` images). */
+  sourceMachineId?: string | null;
+  /** Active machine fallback for hostless local image paths. */
+  activeMachineId?: string | null;
+  compact?: boolean;
+  /** Opens a database (and optionally a view) in full view. */
+  onOpenDatabase?: (databaseId: string, viewId?: string) => void;
+  /** Clicking an inline `#tag/subtag` pill in markdown filters the stream. */
+  onSelectTag?: (tag: string) => void;
+}) {
+  const segments = useMemo(() => parseArtifactSegments(content), [content]);
+  const [zoomed, setZoomed] = useState<
+    { kind: "img"; src: string; alt: string } | { kind: "svg"; svg: string } | null
+  >(null);
+  const handleZoomImage = useCallback((src: string, alt: string) => {
+    setZoomed({ kind: "img", src, alt });
+  }, []);
+  const handleZoomSvg = useCallback((svg: string) => {
+    setZoomed({ kind: "svg", svg });
+  }, []);
+
+  const fallbackMachineId = sourceMachineId || activeMachineId || null;
+
+  if (segments.length === 0) {
+    return (
+      <div style={{ color: colors.fg2, fontSize: rem(13), padding: 12 }}>
+        (empty note)
+      </div>
+    );
+  }
+
+  return (
+    <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
+      <style>{MARKDOWN_CSS}</style>
+      {segments.map((seg, idx) => {
+        switch (seg.kind) {
+          case "markdown":
+            return (
+              <MarkdownSegmentView
+                key={idx}
+                text={seg.text}
+                fallbackMachineId={fallbackMachineId}
+                onZoomImage={handleZoomImage}
+                onSelectTag={onSelectTag}
+              />
+            );
+          case "mermaid":
+            return <MermaidArtifactCard key={idx} code={seg.code} onZoomSvg={handleZoomSvg} />;
+          case "svg":
+            return <SandboxedArtifactCard key={idx} kind="svg" code={seg.code} />;
+          case "html":
+            return <SandboxedArtifactCard key={idx} kind="html" code={seg.code} />;
+          case "database":
+            return (
+              <DatabaseEmbed
+                key={idx}
+                database={seg.database}
+                view={seg.view}
+                projectGroup={projectGroup}
+                compact={compact}
+                onOpenDatabase={onOpenDatabase}
+              />
+            );
+        }
+      })}
+      {zoomed && <ZoomModal zoomed={zoomed} onClose={() => setZoomed(null)} />}
     </div>
   );
 }

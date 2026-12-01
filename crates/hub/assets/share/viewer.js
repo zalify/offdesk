@@ -198,15 +198,19 @@
   function installPurifyHook() {
     if (hookInstalled) return;
     hookInstalled = true;
-    // Runs before DOMPurify's URI check: swap file:// references for the
-    // stored asset URL (or drop them) so no file:// request is ever possible.
+    // Runs before DOMPurify's URI check: swap file:// (and snapshotted bare
+    // /abs/path.<ext>) references for the stored asset URL (or drop them) so
+    // no broken or file:// request is ever possible.
     DOMPurify.addHook('uponSanitizeAttribute', function (node, data) {
       var name = data.attrName;
       if (name !== 'src' && name !== 'href') return;
       var v = String(data.attrValue || '').trim();
-      if (!/^file:/i.test(v)) return;
+      var isFile = /^file:/i.test(v);
+      var isBareAbs = /^\/(?!\/)/.test(v) && !isAssetUrl(v);
+      if (!isFile && !isBareAbs) return;
       var tag = node.nodeName.toLowerCase();
       var asset = lookupAsset(v);
+      if (isBareAbs && !asset && !IMG_EXT_RE.test(v)) return;
       if (tag === 'img' && name === 'src') {
         if (asset) { data.attrValue = asset; } else { data.keepAttr = false; marks.set(node, 'img-missing'); }
       } else if (tag === 'a' && name === 'href') {

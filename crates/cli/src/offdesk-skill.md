@@ -1,6 +1,6 @@
 ---
 name: offdesk
-description: Use the `offdesk` CLI when running inside an Offdesk terminal (`$OFFDESK_TERMINAL_ID` is set) or when the user asks to deliver todos, drafts/memos, or tables, open or drive the live agent browser, share local file download links, read encrypted vault secrets, report run progress, or communicate with other terminals/agents.
+description: Use the `offdesk` CLI when running inside an Offdesk terminal (`$OFFDESK_TERMINAL_ID` is set) or when the user asks to deliver todos, notes/memos, or tables, open or drive the live agent browser, share local file download links, read encrypted vault secrets, report run progress, or communicate with other terminals/agents.
 ---
 <!-- managed-by: offdesk-cli v{{VERSION}} -->
 
@@ -13,8 +13,8 @@ When `$OFFDESK_TERMINAL_ID` is set, you are running inside an **Offdesk** termin
 ## When to use which command
 
 - **Actionable personal or follow-up tasks** (has a checkbox / due date / priority) → `offdesk todo`
-- **Thoughts, notes, snippets, or long markdown reports** (not a checklist) → `offdesk memo` / `offdesk draft`
-- **Multi-row structured datasets with typed columns** (comparison matrices, bug trackers, CSVs) → `offdesk db`
+- **Thoughts, notes, snippets, or rich markdown reports** (with images, diagrams, charts, or embedded tables) → `offdesk memo` / `offdesk note` *(alias: `offdesk draft`)*
+- **Multi-row structured datasets with typed columns** (standalone or embedded inside a Note) → `offdesk db`
 - **Live coding-agent execution status / blockers** (not personal reminders) → `offdesk run`
 
 ### 1. Actionable tasks & follow-ups → `offdesk todo`
@@ -22,7 +22,7 @@ Use `offdesk todo` for personal tasks, reminders, and follow-up action items dis
 ```bash
 offdesk todo                                           # Today view + Inbox/Overdue/Upcoming counts
 offdesk todo add "Rotate prod API key @today !1 #ops"  # Quick capture (pass --raw to disable @/! parsing)
-offdesk todo add "Review PR #42" --due tmr -P p2 --draft <draft-id>
+offdesk todo add "Review PR #42" --due tmr -P p2 --note-id <note-id>
 offdesk todo today                                     # Today (+ overdue)
 offdesk todo inbox                                     # Unscheduled open items
 offdesk todo upcoming                                  # Scheduled after today
@@ -32,35 +32,47 @@ offdesk todo done <id> [id2...]
 offdesk todo undone <id>
 offdesk todo defer <id> +3d                            # Defaults to tmr; `none` clears due date
 offdesk todo edit <id> --due fri --add-tag urgent
-offdesk todo from-draft <draft-id> --due today         # Promote a memo/draft into a linked Todo
+offdesk todo from-note <note-id> --due today           # Promote a note/memo into a linked Todo
 ```
 
-### 2. Quick memos & long-form drafts → `offdesk memo` / `offdesk draft`
+### 2. Quick memos & rich Notes → `offdesk memo` / `offdesk note` *(alias: `offdesk draft`)*
 - **Quick flomo-style memos** (thoughts, findings, snippets with inline `#tag/subtag` — no title required, never overwrites existing memos):
 ```bash
 offdesk memo "Found root cause in connection pool #debug/db"
-offdesk draft add "Follow-up idea #product/ux" --pin
-offdesk draft append <id> "Verified fix in staging" --ts
-offdesk draft ls --tag debug --since 7d
-offdesk draft search "connection pool"
-offdesk draft stats
+offdesk note add "Follow-up idea #product/ux" --pin
+offdesk note append <id> "Verified fix in staging" --ts
+offdesk note ls --tag debug --since 7d
+offdesk note search "connection pool"
+offdesk note stats
 ```
-- **Long documents, reports, plans, emails** (titled drafts; re-writing the same title in the same project updates in place unless `--new`):
+- **Long documents, reports, plans, emails** (titled notes; re-writing the same title in the same project updates in place unless `--new`):
 ```bash
-offdesk draft write --title "Title" < report.md
+offdesk note write --title "Title" < report.md
 # or positional title / --file:
-offdesk draft write "Summary" -f report.md --tag research/q4
-printf '%s\n' "# Summary" "..." | offdesk draft write --title "Summary"
-offdesk draft read <id> --meta
-offdesk draft edit <id> --title "New Title" --pin
-offdesk draft share <id>   # create a public read-only link (only when user asks)
+offdesk note write "Summary" -f report.md --tag research/q4
+printf '%s\n' "# Summary" "..." | offdesk note write --title "Summary"
+offdesk note read <id> --meta
+offdesk note edit <id> --title "New Title" --pin
+offdesk note share <id>   # create a public read-only link (only when user asks)
 ```
+- **Rich embeds inside Notes** (rendered natively on desktop, web, and mobile):
+  - **Local images / screenshots**: use `![caption](file://<machine>/abs/path.png)` (from `offdesk fetch --plain /abs/path.png`) or simply `![caption](/abs/path.png)` — Offdesk automatically attributes the local machine so images render cleanly everywhere.
+  - **Diagrams & flowcharts**: fenced ```` ```mermaid ```` blocks (flowcharts, sequence diagrams, Gantt, mindmaps, pie/xychart).
+  - **Vector icons, charts & rich widgets**: fenced ```` ```svg ```` or ```` ```html ```` blocks (rendered in sandboxed cards).
+  - **Inline embedded databases**: pass `--in-note <note-id>` when creating a database, or put a ```` ```database ```` fence directly in your Note markdown:
+    ````markdown
+    ```database
+    <database-id-or-name>
+    ```
+    ````
 
 ### 3. Structured tables & comparison matrices → `offdesk db`
 When presenting structured multi-row datasets with custom typed columns (comparisons, inventories, bug matrices, CSV imports — use `offdesk todo` instead for personal checklists and follow-up tasks):
 ```bash
 offdesk db list
 offdesk db create "Comparison" --col Status:select=Todo,Done --col Score:number
+# Create AND embed directly inside an existing Note:
+offdesk db create "Comparison" --col Status:select=Todo,Done --col Score:number --in-note <note-id>
 offdesk db add "Comparison" "Item A" --set Status=Done --set Score=95
 offdesk db query "Comparison" --where Status=Done
 ```
@@ -83,6 +95,7 @@ offdesk browser close "$BID"
 When you generate files (`.docx`, `.pdf`, `.png`, `.zip`, etc.) and want the user to download or open them in one click from desktop or mobile:
 ```bash
 offdesk fetch /abs/path/to/file.docx
+offdesk fetch --plain /abs/path/to/chart.png   # prints file://<machine_id>/... URL for Notes
 ```
 
 ### 6. Report status to the user's run tracker → `offdesk run`

@@ -232,6 +232,10 @@ pub struct PreparedShare {
     /// Draft shares: the content at preparation time (snapshot source and the
     /// text scanned for images).
     pub content: Option<String>,
+    /// Draft shares: the draft's originating machine id (if known), used to
+    /// resolve hostless `file:///`, `file://localhost/`, and bare `/abs/path`
+    /// image references.
+    pub source_machine_id: Option<String>,
 }
 
 fn bad<T>(msg: impl Into<String>) -> R<T> {
@@ -283,6 +287,7 @@ pub fn prepare_share(
                 view_id: None,
                 title: draft.title,
                 content: Some(draft.content),
+                source_machine_id: draft.source_machine_id,
             })
         }
         "database" => {
@@ -310,6 +315,7 @@ pub fn prepare_share(
                 view_id: Some(view.id.clone()),
                 title: db.name,
                 content: None,
+                source_machine_id: None,
             })
         }
         other => bad(format!("unknown kind '{other}' (expected draft or database)")),

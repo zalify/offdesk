@@ -777,7 +777,7 @@ function MobileWorkbenchComponent(props: MobileWorkbenchProps) {
             <TextButton
               square
               testId="mobile-title-bar-drafts"
-              label="Drafts"
+              label="Notes"
               onClick={onOpenDrafts}
               style={titleBarButton}
             >
@@ -1586,7 +1586,7 @@ function MobileWorkbenchComponent(props: MobileWorkbenchProps) {
           {onOpenDrafts && (
             <MenuRow
               icon={<FileText size={17} />}
-              label={draftsCount > 0 ? `Drafts (${draftsCount})` : "Drafts"}
+              label={draftsCount > 0 ? `Notes (${draftsCount})` : "Notes"}
               testid="mobile-menu-drafts"
               onClick={() => {
                 setHostSheetOpen(false);

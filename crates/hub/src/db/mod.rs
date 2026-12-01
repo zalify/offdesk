@@ -637,6 +637,9 @@ pub fn init_db(conn: &Connection) -> rusqlite::Result<()> {
     if !column_exists(conn, "drafts", "space_id")? {
         conn.execute("ALTER TABLE drafts ADD COLUMN space_id TEXT", [])?;
     }
+    if !column_exists(conn, "drafts", "source_machine_id")? {
+        conn.execute("ALTER TABLE drafts ADD COLUMN source_machine_id TEXT", [])?;
+    }
     if !column_exists(conn, "draft_databases", "space_id")? {
         conn.execute("ALTER TABLE draft_databases ADD COLUMN space_id TEXT", [])?;
     }

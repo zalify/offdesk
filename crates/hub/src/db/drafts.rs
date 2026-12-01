@@ -16,6 +16,8 @@ pub struct DraftRow {
     pub content: String,
     pub project_group: String,
     pub source_terminal_id: Option<String>,
+    #[serde(default)]
+    pub source_machine_id: Option<String>,
     pub pinned: bool,
     pub archived: bool,
     pub created_at: i64,
@@ -40,6 +42,7 @@ impl DraftRow {
             content: self.content.clone(),
             project_group: self.project_group.clone(),
             source_terminal_id: self.source_terminal_id.clone(),
+            source_machine_id: self.source_machine_id.clone(),
             pinned: self.pinned,
             archived: self.archived,
             created_at: self.created_at,
@@ -124,6 +127,7 @@ fn map_draft_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<DraftRow> {
         draft_tags::merge(&draft_tags::parse_stored(&stored), &content)
     };
     let space_id: Option<String> = row.get(12)?;
+    let source_machine_id: Option<String> = row.get(13)?;
     Ok(DraftRow {
         id: row.get(0)?,
         user_id: row.get(1)?,
@@ -131,6 +135,7 @@ fn map_draft_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<DraftRow> {
         content,
         project_group: row.get(4)?,
         source_terminal_id: row.get(5)?,
+        source_machine_id,
         pinned: pinned_i != 0,
         archived: archived_i != 0,
         created_at: row.get(8)?,
@@ -215,7 +220,11 @@ pub fn list_drafts_filtered(
     };
     let sql = format!(
         "SELECT id, user_id, title, content, project_group, source_terminal_id,
-                pinned, archived, created_at, updated_at, database_id, tags, space_id
+                pinned, archived, created_at, updated_at, database_id, tags, space_id,
+                COALESCE(
+                    drafts.source_machine_id,
+                    (SELECT machine_id FROM terminal_sessions WHERE id = drafts.source_terminal_id LIMIT 1)
+                )
          FROM drafts
          WHERE user_id = ?1
            AND database_id IS NULL
@@ -387,7 +396,11 @@ pub fn get_draft(
 ) -> rusqlite::Result<Option<DraftRow>> {
     conn.query_row(
         "SELECT id, user_id, title, content, project_group, source_terminal_id,
-                pinned, archived, created_at, updated_at, database_id, tags, space_id
+                pinned, archived, created_at, updated_at, database_id, tags, space_id,
+                COALESCE(
+                    drafts.source_machine_id,
+                    (SELECT machine_id FROM terminal_sessions WHERE id = drafts.source_terminal_id LIMIT 1)
+                )
          FROM drafts
          WHERE id = ?1 AND user_id = ?2",
         params![draft_id, user_id],
@@ -496,6 +509,38 @@ pub fn upsert_draft_with_tags_and_space_ex(
     tags: Option<&[String]>,
     space_id: Option<&str>,
 ) -> rusqlite::Result<(DraftRow, bool)> {
+    upsert_draft_with_tags_space_and_machine_ex(
+        conn,
+        user_id,
+        title,
+        content,
+        project_group,
+        source_terminal_id,
+        None,
+        pinned,
+        force_new,
+        tags,
+        space_id,
+    )
+}
+
+/// Same as `upsert_draft_with_tags_and_space_ex`, also persisting an optional
+/// `source_machine_id` (falling back to the machine of `source_terminal_id` in
+/// `terminal_sessions` when `source_machine_id` is omitted).
+#[allow(clippy::too_many_arguments)]
+pub fn upsert_draft_with_tags_space_and_machine_ex(
+    conn: &Connection,
+    user_id: &str,
+    title: &str,
+    content: &str,
+    project_group: &str,
+    source_terminal_id: Option<&str>,
+    source_machine_id: Option<&str>,
+    pinned: bool,
+    force_new: bool,
+    tags: Option<&[String]>,
+    space_id: Option<&str>,
+) -> rusqlite::Result<(DraftRow, bool)> {
     // IMMEDIATE: take the write lock up front so busy_timeout applies; the
     // version snapshot and the overwrite must be one atomic step.
     let tx = Transaction::new_unchecked(conn, TransactionBehavior::Immediate)?;
@@ -514,6 +559,20 @@ pub fn upsert_draft_with_tags_and_space_ex(
             None => None,
         },
     };
+    let resolved_machine_id: Option<String> =
+        match source_machine_id.map(str::trim).filter(|s| !s.is_empty()) {
+            Some(mid) => Some(mid.to_string()),
+            None => match source_terminal_id.map(str::trim).filter(|s| !s.is_empty()) {
+                Some(tid) => conn
+                    .query_row(
+                        "SELECT machine_id FROM terminal_sessions WHERE id = ?1 LIMIT 1",
+                        params![tid],
+                        |r| r.get::<_, String>(0),
+                    )
+                    .optional()?,
+                None => None,
+            },
+        };
 
     if !force_new && !title.is_empty() {
         let existing: Option<(String, String)> = conn
@@ -539,7 +598,8 @@ pub fn upsert_draft_with_tags_and_space_ex(
                      archived = 0,
                      updated_at = ?4,
                      tags = COALESCE(?7, tags),
-                     space_id = COALESCE(?8, space_id)
+                     space_id = COALESCE(?8, space_id),
+                     source_machine_id = COALESCE(?9, source_machine_id)
                  WHERE id = ?5 AND user_id = ?6",
                 params![
                     content,
@@ -550,6 +610,7 @@ pub fn upsert_draft_with_tags_and_space_ex(
                     user_id,
                     tags.map(draft_tags::to_stored),
                     resolved_space_id,
+                    resolved_machine_id,
                 ],
             )?;
             let out = get_draft(conn, user_id, &id)?
@@ -563,8 +624,8 @@ pub fn upsert_draft_with_tags_and_space_ex(
     conn.execute(
         "INSERT INTO drafts (
             id, user_id, title, content, project_group, source_terminal_id,
-            pinned, archived, created_at, updated_at, tags, space_id
-         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 0, ?8, ?9, ?10, ?11)",
+            source_machine_id, pinned, archived, created_at, updated_at, tags, space_id
+         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, 0, ?9, ?10, ?11, ?12)",
         params![
             id,
             user_id,
@@ -572,6 +633,7 @@ pub fn upsert_draft_with_tags_and_space_ex(
             content,
             project_group,
             source_terminal_id,
+            resolved_machine_id,
             i64::from(pinned),
             now,
             now,
@@ -1114,5 +1176,100 @@ mod tests {
         assert_eq!(stats.active_days, 2);
         assert_eq!(stats.daily.len(), 2);
         assert!(stats.daily[0].date < stats.daily[1].date);
+    }
+
+    #[test]
+    fn source_machine_id_persists_auto_resolves_and_falls_back_from_terminal_sessions() {
+        let conn = test_conn();
+        conn.execute(
+            "INSERT INTO machines (id, user_id, name, machine_secret_hash, status, created_at)
+             VALUES ('m1', 'u1', 'MacBook-Pro', 'hash', 'online', 100)",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO terminal_sessions (id, machine_id, title, cwd, cols, rows, created_at)
+             VALUES ('t1', 'm1', 'zsh', '/tmp', 80, 24, 100)",
+            [],
+        )
+        .unwrap();
+
+        // 1. Explicit source_machine_id persists directly and survives upsert without machine_id.
+        let (d_explicit, created) = upsert_draft_with_tags_space_and_machine_ex(
+            &conn,
+            "u1",
+            "Explicit",
+            "v1",
+            "p",
+            None,
+            Some("m1"),
+            false,
+            false,
+            None,
+            None,
+        )
+        .unwrap();
+        assert!(created);
+        assert_eq!(d_explicit.source_machine_id.as_deref(), Some("m1"));
+        assert_eq!(d_explicit.to_info().source_machine_id.as_deref(), Some("m1"));
+
+        let (d_updated, created2) = upsert_draft_with_tags_space_and_machine_ex(
+            &conn,
+            "u1",
+            "Explicit",
+            "v2",
+            "p",
+            None,
+            None,
+            false,
+            false,
+            None,
+            None,
+        )
+        .unwrap();
+        assert!(!created2);
+        assert_eq!(d_updated.source_machine_id.as_deref(), Some("m1"));
+
+        // 2. Omitting source_machine_id with source_terminal_id auto-resolves from terminal_sessions.
+        let (d_auto, _) = upsert_draft_with_tags_space_and_machine_ex(
+            &conn,
+            "u1",
+            "From Term",
+            "body",
+            "p",
+            Some("t1"),
+            None,
+            false,
+            false,
+            None,
+            None,
+        )
+        .unwrap();
+        assert_eq!(d_auto.source_machine_id.as_deref(), Some("m1"));
+        let stored_mid: Option<String> = conn
+            .query_row(
+                "SELECT source_machine_id FROM drafts WHERE id = ?1",
+                [&d_auto.id],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(stored_mid.as_deref(), Some("m1"));
+
+        // 3. Pre-existing draft with NULL source_machine_id falls back via COALESCE even after terminal exits.
+        conn.execute(
+            "UPDATE drafts SET source_machine_id = NULL WHERE id = ?1",
+            [&d_auto.id],
+        )
+        .unwrap();
+        conn.execute(
+            "UPDATE terminal_sessions SET destroyed_at = 999 WHERE id = 't1'",
+            [],
+        )
+        .unwrap();
+        let fetched = get_draft(&conn, "u1", &d_auto.id).unwrap().unwrap();
+        assert_eq!(fetched.source_machine_id.as_deref(), Some("m1"));
+        let listed = list_drafts(&conn, "u1", None, false).unwrap();
+        let listed_auto = listed.iter().find(|d| d.id == d_auto.id).unwrap();
+        assert_eq!(listed_auto.source_machine_id.as_deref(), Some("m1"));
     }
 }

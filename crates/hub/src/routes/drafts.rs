@@ -62,6 +62,8 @@ struct UpsertDraftRequest {
     #[serde(default)]
     source_terminal_id: Option<String>,
     #[serde(default)]
+    source_machine_id: Option<String>,
+    #[serde(default)]
     pinned: bool,
     #[serde(default)]
     force_new: bool,
@@ -218,13 +220,14 @@ async fn create_or_upsert_draft(
     }
     let tags = parse_tags(req.tags.as_deref())?;
     let conn = state.db.get().map_err(db_err)?;
-    let (row, created) = db::drafts::upsert_draft_with_tags_and_space_ex(
+    let (row, created) = db::drafts::upsert_draft_with_tags_space_and_machine_ex(
         &conn,
         &auth_user.user_id,
         &req.title,
         &req.content,
         req.project_group.as_deref().unwrap_or("~"),
         req.source_terminal_id.as_deref(),
+        req.source_machine_id.as_deref(),
         req.pinned,
         req.force_new,
         tags.as_deref(),
@@ -590,5 +593,77 @@ mod tests {
         assert_eq!(stats["active_days"], 1);
         assert_eq!(stats["daily"].as_array().unwrap().len(), 1);
         assert_eq!(stats["daily"][0]["count"], 4);
+    }
+
+    #[tokio::test]
+    async fn post_drafts_accepts_and_auto_resolves_source_machine_id() {
+        let state = test_state();
+        {
+            let conn = state.db.get().unwrap();
+            conn.execute(
+                "INSERT INTO machines (id, user_id, name, machine_secret_hash, status, created_at)
+                 VALUES ('mach-1', 'u1', 'DevBox', 'hash', 'online', 100)",
+                [],
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO terminal_sessions (id, machine_id, title, cwd, cols, rows, created_at)
+                 VALUES ('term-1', 'mach-1', 'zsh', '/tmp', 80, 24, 100)",
+                [],
+            )
+            .unwrap();
+        }
+        let mut events = state.manager.subscribe_events();
+
+        // Explicit source_machine_id
+        let (st, explicit) = call(
+            &state,
+            "u1",
+            "POST",
+            "/api/drafts",
+            Some(json!({
+                "title": "Explicit",
+                "content": "![img](/tmp/a.png)",
+                "source_machine_id": "mach-1"
+            })),
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK);
+        assert_eq!(explicit["source_machine_id"], "mach-1");
+        let ev1 = events.recv().await.unwrap();
+        assert!(matches!(
+            ev1.event,
+            BrowserEvent::DraftCreated { ref draft } if draft.source_machine_id.as_deref() == Some("mach-1")
+        ));
+
+        // Auto-resolved from source_terminal_id
+        let (st, auto) = call(
+            &state,
+            "u1",
+            "POST",
+            "/api/drafts",
+            Some(json!({
+                "title": "From Terminal",
+                "content": "![img](file:///tmp/b.png)",
+                "source_terminal_id": "term-1"
+            })),
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK);
+        assert_eq!(auto["source_machine_id"], "mach-1");
+
+        // Legacy row with NULL source_machine_id still gets resolved on GET
+        let auto_id = auto["id"].as_str().unwrap();
+        {
+            let conn = state.db.get().unwrap();
+            conn.execute(
+                "UPDATE drafts SET source_machine_id = NULL WHERE id = ?1",
+                [auto_id],
+            )
+            .unwrap();
+        }
+        let (st, fetched) = call(&state, "u1", "GET", &format!("/api/drafts/{auto_id}"), None).await;
+        assert_eq!(st, StatusCode::OK);
+        assert_eq!(fetched["source_machine_id"], "mach-1");
     }
 }

@@ -69,35 +69,88 @@ where
 // Image references and sniffing (pure)
 // ---------------------------------------------------------------------------
 
-/// A `file://<machine>/<abs path>` reference found in a draft.
+/// A local/machine image reference found in a draft (`file://<machine>/<path>`,
+/// `file:///<path>`, `file://localhost/<path>`, or bare `/<path>.<image-ext>`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ImageRef {
     /// The reference exactly as written in the markdown.
     pub source: String,
-    /// Machine id or display name (percent-decoded).
+    /// Machine id or display name (percent-decoded), or empty string when
+    /// hostless (`file:///`, `file://localhost/`, bare `/abs/path`) to resolve
+    /// against the draft's `source_machine_id`.
     pub host: String,
     /// Absolute path on that machine (percent-decoded).
     pub path: String,
 }
 
-const LINK_IMAGE_EXTS: [&str; 5] = [".png", ".jpg", ".jpeg", ".gif", ".webp"];
+const LINK_IMAGE_EXTS: [&str; 6] = [".png", ".jpg", ".jpeg", ".gif", ".webp", ".svg"];
+
+fn has_image_ext(path: &str) -> bool {
+    let lower = path.to_ascii_lowercase();
+    LINK_IMAGE_EXTS.iter().any(|e| lower.ends_with(e))
+}
+
+/// Strip an optional trailing markdown link title (`"..."` or `'...'`) preceded
+/// by whitespace.
+fn strip_trailing_title(raw: &str) -> &str {
+    let bytes = raw.as_bytes();
+    let Some(&quote) = bytes.last() else {
+        return raw;
+    };
+    if quote != b'"' && quote != b'\'' {
+        return raw;
+    }
+    let mut i = bytes.len() - 1;
+    while i > 0 {
+        i -= 1;
+        if bytes[i] == quote && (i == 0 || bytes[i - 1] != b'\\') {
+            let before = &raw[..i];
+            if before.chars().last().is_some_and(char::is_whitespace) {
+                return before.trim_end();
+            }
+            break;
+        }
+    }
+    raw
+}
 
 /// Destination of a markdown link starting right after `](`.
 fn link_destination(s: &str) -> Option<&str> {
+    let s = s.trim_start_matches([' ', '\t']);
     if let Some(rest) = s.strip_prefix('<') {
         return rest.find('>').map(|end| &rest[..end]);
     }
     let mut depth = 0usize;
+    let mut end = s.len();
     for (i, c) in s.char_indices() {
         match c {
             '(' => depth += 1,
-            ')' if depth == 0 => return Some(&s[..i]),
+            ')' if depth == 0 => {
+                end = i;
+                break;
+            }
             ')' => depth -= 1,
-            c if c.is_whitespace() => return Some(&s[..i]),
+            '\n' | '\r' => {
+                end = i;
+                break;
+            }
             _ => {}
         }
     }
-    Some(s)
+    let raw = s[..end].trim_end();
+    let stripped = strip_trailing_title(raw);
+    let is_file_uri = stripped
+        .get(..7)
+        .is_some_and(|p| p.eq_ignore_ascii_case("file://"));
+    let is_bare_abs = stripped.starts_with('/') && !stripped.starts_with("//");
+    if is_file_uri || is_bare_abs {
+        Some(stripped)
+    } else {
+        match stripped.find(char::is_whitespace) {
+            Some(ws) => Some(&stripped[..ws]),
+            None => Some(stripped),
+        }
+    }
 }
 
 /// Whether the `]` at byte `close` ends an image (`![alt](...)`).
@@ -117,31 +170,54 @@ fn closes_image(md: &str, close: usize) -> bool {
     false
 }
 
-/// `file://host/path` -> (host, path); both percent-decoded.
-fn parse_file_ref(dest: &str) -> Option<(String, String)> {
-    let prefix = dest.get(..7)?;
-    if !prefix.eq_ignore_ascii_case("file://") {
-        return None;
+/// Parse a `file://<host>/abs/path`, `file:///abs/path`,
+/// `file://localhost/abs/path`, or bare `/abs/path.<image-ext>` reference.
+/// Returns `(host, path, is_bare_path)` with both decoded; `host` is `""` for
+/// hostless forms (`file:///`, `file://localhost/`, bare `/abs/path`).
+fn parse_file_ref(dest: &str) -> Option<(String, String, bool)> {
+    if dest.get(..7).is_some_and(|p| p.eq_ignore_ascii_case("file://")) {
+        let rest = &dest[7..];
+        let slash = rest.find('/')?;
+        let raw_host = &rest[..slash];
+        let raw_path = &rest[slash..];
+        let host = if raw_host.is_empty() || raw_host.eq_ignore_ascii_case("localhost") {
+            String::new()
+        } else {
+            let decoded = urlencoding::decode(raw_host)
+                .map(|h| h.into_owned())
+                .unwrap_or_else(|_| raw_host.to_string());
+            if decoded.eq_ignore_ascii_case("localhost") {
+                String::new()
+            } else {
+                decoded
+            }
+        };
+        let path = urlencoding::decode(raw_path)
+            .map(|p| p.into_owned())
+            .unwrap_or_else(|_| raw_path.to_string());
+        if path.len() <= 1 || path.contains('\0') {
+            return None;
+        }
+        return Some((host, path, false));
     }
-    let rest = &dest[7..];
-    let slash = rest.find('/')?;
-    if slash == 0 {
-        return None;
+
+    // Bare absolute POSIX path with an image extension (exclude protocol-relative `//...`).
+    if dest.starts_with('/') && !dest.starts_with("//") {
+        let path = urlencoding::decode(dest)
+            .map(|p| p.into_owned())
+            .unwrap_or_else(|_| dest.to_string());
+        if path.len() <= 1 || path.contains('\0') || !has_image_ext(&path) {
+            return None;
+        }
+        return Some((String::new(), path, true));
     }
-    let host = urlencoding::decode(&rest[..slash]).ok()?.into_owned();
-    let raw_path = &rest[slash..];
-    let path = urlencoding::decode(raw_path)
-        .map(|p| p.into_owned())
-        .unwrap_or_else(|_| raw_path.to_string());
-    if host.is_empty() || path.contains('\0') {
-        return None;
-    }
-    Some((host, path))
+
+    None
 }
 
-/// Every `file://` reference used as a markdown image, or as a markdown link
-/// whose path ends in a raster image extension. Deduplicated, in order of
-/// appearance.
+/// Every `file://` reference used as a markdown image (or as a markdown link
+/// whose path ends in an image extension), plus bare `/abs/path.<image-ext>`
+/// references. Deduplicated, in order of appearance.
 pub fn extract_image_refs(markdown: &str) -> Vec<ImageRef> {
     let mut out: Vec<ImageRef> = Vec::new();
     let mut from = 0;
@@ -153,12 +229,11 @@ pub fn extract_image_refs(markdown: &str) -> Vec<ImageRef> {
             continue;
         };
         let dest = dest.trim();
-        let Some((host, path)) = parse_file_ref(dest) else {
+        let Some((host, path, is_bare)) = parse_file_ref(dest) else {
             continue;
         };
         let is_image = closes_image(markdown, close);
-        let lower = path.to_ascii_lowercase();
-        if !is_image && !LINK_IMAGE_EXTS.iter().any(|e| lower.ends_with(e)) {
+        if !is_bare && !is_image && !has_image_ext(&path) {
             continue;
         }
         if out.iter().any(|r| r.source == dest) {
@@ -173,8 +248,54 @@ pub fn extract_image_refs(markdown: &str) -> Vec<ImageRef> {
     out
 }
 
-/// The image mime type for these bytes, judged by magic number alone (PNG,
-/// JPEG, GIF87a/GIF89a, WebP). Everything else, SVG included, is `None`.
+/// Check whether `bytes` is a UTF-8 SVG document (allowing optional UTF-8 BOM,
+/// XML declaration, comments, and DOCTYPE prolog before the root `<svg` tag).
+fn is_svg(bytes: &[u8]) -> bool {
+    let bytes = bytes.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(bytes);
+    if bytes.is_empty() || bytes.contains(&0) {
+        return false;
+    }
+    let Ok(mut s) = std::str::from_utf8(bytes) else {
+        return false;
+    };
+    loop {
+        s = s.trim_start();
+        if let Some(rest) = s.strip_prefix("<?") {
+            let Some(end) = rest.find("?>") else {
+                return false;
+            };
+            s = &rest[end + 2..];
+        } else if let Some(rest) = s.strip_prefix("<!--") {
+            let Some(end) = rest.find("-->") else {
+                return false;
+            };
+            s = &rest[end + 3..];
+        } else if s
+            .get(..9)
+            .is_some_and(|p| p.eq_ignore_ascii_case("<!doctype"))
+        {
+            let Some(end) = s.find('>') else {
+                return false;
+            };
+            s = &s[end + 1..];
+        } else {
+            break;
+        }
+    }
+    let Some(prefix) = s.get(..4) else {
+        return false;
+    };
+    if !prefix.eq_ignore_ascii_case("<svg") {
+        return false;
+    }
+    matches!(
+        s.as_bytes().get(4).copied(),
+        Some(b'>' | b'/' | b' ' | b'\t' | b'\r' | b'\n')
+    )
+}
+
+/// The image mime type for these bytes, judged by magic number / SVG prolog
+/// (PNG, JPEG, GIF87a/GIF89a, WebP, SVG). Everything else is `None`.
 pub fn sniff_image(bytes: &[u8]) -> Option<&'static str> {
     if bytes.starts_with(&[0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A]) {
         Some("image/png")
@@ -184,6 +305,8 @@ pub fn sniff_image(bytes: &[u8]) -> Option<&'static str> {
         Some("image/gif")
     } else if bytes.len() >= 12 && &bytes[..4] == b"RIFF" && &bytes[8..12] == b"WEBP" {
         Some("image/webp")
+    } else if is_svg(bytes) {
+        Some("image/svg+xml")
     } else {
         None
     }
@@ -191,17 +314,30 @@ pub fn sniff_image(bytes: &[u8]) -> Option<&'static str> {
 
 /// Resolve a `file://` host to one of the user's machines, by id, 8-char id
 /// prefix or display name (case-insensitive), then by an unambiguous prefix of
-/// any of those (the app does the same). Only the given (the user's own)
-/// machines are considered; an ambiguous host resolves to nothing.
+/// any of those, with a stripped `.local` hostname fallback (the app does the
+/// same). Only the given (the user's own) machines are considered; an
+/// ambiguous host resolves to nothing.
 pub fn resolve_machine(host: &str, machines: &[(String, String)]) -> Option<String> {
-    let key = host.trim().to_lowercase();
-    if key.is_empty() {
+    let raw_key = host.trim().to_lowercase();
+    if raw_key.is_empty() {
         return None;
     }
+    let stripped_key = raw_key
+        .strip_suffix(".local")
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+
     let keys = |(id, name): &(String, String)| -> Vec<String> {
-        let mut k = vec![id.to_lowercase(), id.chars().take(8).collect::<String>().to_lowercase()];
+        let mut k = vec![
+            id.to_lowercase(),
+            id.chars().take(8).collect::<String>().to_lowercase(),
+        ];
         if !name.is_empty() {
-            k.push(name.to_lowercase());
+            let name_lower = name.to_lowercase();
+            if let Some(stripped) = name_lower.strip_suffix(".local").filter(|s| !s.is_empty()) {
+                k.push(stripped.to_string());
+            }
+            k.push(name_lower);
         }
         k
     };
@@ -215,20 +351,31 @@ pub fn resolve_machine(host: &str, machines: &[(String, String)]) -> Option<Stri
             _ => Some(None),
         }
     };
-    let exact: Vec<&String> = machines
-        .iter()
-        .filter(|m| keys(m).contains(&key))
-        .map(|m| &m.0)
-        .collect();
-    if let Some(r) = unique(exact) {
+    let try_resolve = |key: &str| -> Option<Option<String>> {
+        let exact: Vec<&String> = machines
+            .iter()
+            .filter(|m| keys(m).iter().any(|k| k == key))
+            .map(|m| &m.0)
+            .collect();
+        if let Some(r) = unique(exact) {
+            return Some(r);
+        }
+        let prefix: Vec<&String> = machines
+            .iter()
+            .filter(|m| keys(m).iter().any(|k| k.starts_with(key)))
+            .map(|m| &m.0)
+            .collect();
+        unique(prefix)
+    };
+    if let Some(r) = try_resolve(&raw_key) {
         return r;
     }
-    let prefix: Vec<&String> = machines
-        .iter()
-        .filter(|m| keys(m).iter().any(|k| k.starts_with(&key)))
-        .map(|m| &m.0)
-        .collect();
-    unique(prefix).flatten()
+    if let Some(stripped) = stripped_key {
+        if let Some(r) = try_resolve(stripped) {
+            return r;
+        }
+    }
+    None
 }
 
 /// Per-reference outcome in the `Share.assets` array.
@@ -257,10 +404,13 @@ pub struct SnapshotOutcome {
 
 /// Read, sniff and size-check every reference. `read(machine_id, path)` is the
 /// machine file read (faked in tests); it returns the raw bytes or a reason.
-/// A failed image never fails the snapshot.
+/// Hostless references (`file:///`, `file://localhost/`, bare `/abs/path`)
+/// resolve against `default_machine_id` (only if it is in the user's
+/// `machines` list). A failed image never fails the snapshot.
 pub async fn snapshot_images<F, Fut>(
     refs: Vec<ImageRef>,
     machines: &[(String, String)],
+    default_machine_id: Option<&str>,
     read: F,
 ) -> SnapshotOutcome
 where
@@ -281,7 +431,14 @@ where
             ))));
             continue;
         }
-        match resolve_machine(&r.host, machines) {
+        let resolved = if r.host.is_empty() {
+            default_machine_id
+                .filter(|mid| machines.iter().any(|(id, _)| id == mid))
+                .map(str::to_string)
+        } else {
+            resolve_machine(&r.host, machines)
+        };
+        match resolved {
             Some(machine_id) => {
                 report_slots.push(None);
                 jobs.push((i, r, machine_id));
@@ -324,7 +481,7 @@ where
                 } else {
                     out.report.push(AssetReport::failed(
                         &r.source,
-                        "not a supported image (png, jpeg, gif, webp)",
+                        "not a supported image (png, jpeg, gif, webp, svg)",
                     ));
                 }
             }
@@ -455,10 +612,15 @@ async fn create_share(
                 .map(|m| (m.id, m.name))
                 .collect();
             let st = state.clone();
-            outcome = snapshot_images(refs, &machines, |machine_id, path| {
-                let st = st.clone();
-                async move { read_from_machine(&st, &machine_id, &path).await }
-            })
+            outcome = snapshot_images(
+                refs,
+                &machines,
+                prepared.source_machine_id.as_deref(),
+                |machine_id, path| {
+                    let st = st.clone();
+                    async move { read_from_machine(&st, &machine_id, &path).await }
+                },
+            )
             .await;
         }
     }
@@ -611,7 +773,12 @@ see [notes](file://dev/home/me/n.md) and [web](https://x.com/a.png)\n\
 [svg link](file://dev/home/me/y.svg)\n\
 ![dup](file://dev/home/me/a.png)\n\
 ![enc](file://Dev%20Box/home/me/c%20d.gif \"title\")\n\
-![nohost](file:///etc/passwd.png)\n\
+![unenc](file://Dev Box/home/me/my shot (1).png \"caption\")\n\
+![triple](file:///Users/me/shot 2.png)\n\
+![localhost](file://localhost/Users/me/local.webp)\n\
+![bare](/Users/me/bare pic.png)\n\
+[bare link](/Users/me/bare.svg)\n\
+[bare non-img](/docs/guide) and ![proto](//cdn.example.com/a.png)\n\
 ![nested [brackets]](file://dev/n.png)\n";
         let refs = extract_image_refs(md);
         let sources: Vec<&str> = refs.iter().map(|r| r.source.as_str()).collect();
@@ -621,27 +788,56 @@ see [notes](file://dev/home/me/n.md) and [web](https://x.com/a.png)\n\
                 "file://dev/home/me/a.png",
                 "file://dev/home/me/b.JPG",
                 "file://dev/home/me/with space.webp",
-                "file://dev/home/me/x.svg", // images are extracted; sniffing rejects it
+                "file://dev/home/me/x.svg",
+                "file://dev/home/me/y.svg",
                 "file://Dev%20Box/home/me/c%20d.gif",
+                "file://Dev Box/home/me/my shot (1).png",
+                "file:///Users/me/shot 2.png",
+                "file://localhost/Users/me/local.webp",
+                "/Users/me/bare pic.png",
+                "/Users/me/bare.svg",
                 "file://dev/n.png",
             ]
         );
         assert_eq!(refs[0].host, "dev");
         assert_eq!(refs[0].path, "/home/me/a.png");
-        assert_eq!(refs[4].host, "Dev Box");
-        assert_eq!(refs[4].path, "/home/me/c d.gif");
+        assert_eq!(refs[5].host, "Dev Box");
+        assert_eq!(refs[5].path, "/home/me/c d.gif");
+        assert_eq!(refs[6].host, "Dev Box");
+        assert_eq!(refs[6].path, "/home/me/my shot (1).png");
+        assert_eq!(refs[7].host, "");
+        assert_eq!(refs[7].path, "/Users/me/shot 2.png");
+        assert_eq!(refs[8].host, "");
+        assert_eq!(refs[8].path, "/Users/me/local.webp");
+        assert_eq!(refs[9].host, "");
+        assert_eq!(refs[9].path, "/Users/me/bare pic.png");
+        assert_eq!(refs[10].host, "");
+        assert_eq!(refs[10].path, "/Users/me/bare.svg");
     }
 
     #[test]
-    fn sniffing_accepts_only_raster_magic_numbers() {
+    fn sniffing_accepts_raster_magic_numbers_and_svg() {
         assert_eq!(sniff_image(PNG), Some("image/png"));
         assert_eq!(sniff_image(&[0xFF, 0xD8, 0xFF, 0xE0]), Some("image/jpeg"));
         assert_eq!(sniff_image(b"GIF87a...."), Some("image/gif"));
         assert_eq!(sniff_image(b"GIF89a...."), Some("image/gif"));
         assert_eq!(sniff_image(b"RIFF\x10\0\0\0WEBPVP8 "), Some("image/webp"));
         assert_eq!(sniff_image(b"RIFF\x10\0\0\0WAVEfmt "), None);
-        assert_eq!(sniff_image(b"<svg xmlns=\"http://www.w3.org/2000/svg\"/>"), None);
-        assert_eq!(sniff_image(b"<?xml version=\"1.0\"?><svg/>"), None);
+        assert_eq!(
+            sniff_image(b"<svg xmlns=\"http://www.w3.org/2000/svg\"/>"),
+            Some("image/svg+xml")
+        );
+        assert_eq!(
+            sniff_image(b"<?xml version=\"1.0\"?><svg/>"),
+            Some("image/svg+xml")
+        );
+        assert_eq!(
+            sniff_image(b"\xEF\xBB\xBF<?xml version=\"1.0\"?>\n<!-- c -->\n<!DOCTYPE svg>\n<svg width=\"10\"></svg>"),
+            Some("image/svg+xml")
+        );
+        assert_eq!(sniff_image(b"<html><body><svg/></body></html>"), None);
+        assert_eq!(sniff_image(b"<?xml version=\"1.0\"?><root/>"), None);
+        assert_eq!(sniff_image(b"<svgfoo/>"), None);
         assert_eq!(sniff_image(b"GIF90a"), None);
         assert_eq!(sniff_image(b""), None);
         assert_eq!(sniff_image(b"plain text named .png"), None);
@@ -655,11 +851,19 @@ see [notes](file://dev/home/me/n.md) and [web](https://x.com/a.png)\n\
         assert_eq!(resolve_machine("dev box", &m).as_deref(), Some("abcdef1234567890"));
         assert_eq!(resolve_machine("LAPTOP", &m).as_deref(), Some("zzzz0000zzzz0000"));
         assert_eq!(resolve_machine("lap", &m).as_deref(), Some("zzzz0000zzzz0000"));
+        assert_eq!(resolve_machine("laptop.local", &m).as_deref(), Some("zzzz0000zzzz0000"));
+        assert_eq!(resolve_machine("LAPTOP.LOCAL", &m).as_deref(), Some("zzzz0000zzzz0000"));
         assert_eq!(resolve_machine("someone-elses", &m), None);
         assert_eq!(resolve_machine("", &m), None);
+        assert_eq!(resolve_machine(".local", &m), None);
+        // Machine registered with `.local` suffix also resolves without `.local`.
+        let with_local = vec![("m1".into(), "MacBook-Pro.local".into())];
+        assert_eq!(resolve_machine("macbook-pro", &with_local).as_deref(), Some("m1"));
+        assert_eq!(resolve_machine("MacBook-Pro.local", &with_local).as_deref(), Some("m1"));
         // Ambiguous prefix / duplicate names resolve to nothing.
         let dup = vec![("a1".into(), "same".into()), ("b2".into(), "same".into())];
         assert_eq!(resolve_machine("same", &dup), None);
+        assert_eq!(resolve_machine("same.local", &dup), None);
         let pre = vec![("a1".into(), "alpha".into()), ("a2".into(), "alps".into())];
         assert_eq!(resolve_machine("al", &pre), None);
         assert_eq!(resolve_machine("alph", &pre).as_deref(), Some("a1"));
@@ -686,14 +890,17 @@ see [notes](file://dev/home/me/n.md) and [web](https://x.com/a.png)\n\
             "file://dev/offline.png",
             "file://dev/huge.png",
             "file://laptop/real-jpeg-named.png",
+            "file:///triple.png",
+            "file://localhost/local.png",
+            "/bare.png",
         ]);
         let calls2 = calls.clone();
-        let out = snapshot_images(refs, &machines(), move |machine, path| {
+        let out = snapshot_images(refs, &machines(), Some("zzzz0000zzzz0000"), move |machine, path| {
             let calls = calls2.clone();
             async move {
                 calls.lock().unwrap().push((machine, path.clone()));
                 match path.as_str() {
-                    "/ok.png" => Ok(PNG.to_vec()),
+                    "/ok.png" | "/triple.png" | "/local.png" | "/bare.png" => Ok(PNG.to_vec()),
                     "/fake.png" => Ok(b"not an image at all".to_vec()),
                     "/vector.svg" => Ok(b"<svg xmlns='http://www.w3.org/2000/svg'/>".to_vec()),
                     "/offline.png" => Err("machine offline".to_string()),
@@ -712,24 +919,58 @@ see [notes](file://dev/home/me/n.md) and [web](https://x.com/a.png)\n\
         // Reads go to the resolved machine id, never the raw host.
         let calls = calls.lock().unwrap();
         assert!(calls.contains(&("abcdef1234567890".to_string(), "/ok.png".to_string())));
+        assert!(calls.contains(&("zzzz0000zzzz0000".to_string(), "/triple.png".to_string())));
+        assert!(calls.contains(&("zzzz0000zzzz0000".to_string(), "/local.png".to_string())));
+        assert!(calls.contains(&("zzzz0000zzzz0000".to_string(), "/bare.png".to_string())));
         assert!(calls.iter().all(|(m, _)| m == "abcdef1234567890" || m == "zzzz0000zzzz0000"));
         assert!(!calls.iter().any(|(_, p)| p == "/a.png")); // unknown machine never read
 
         let by_source = |s: &str| out.report.iter().find(|r| r.source == s).unwrap().clone();
         assert!(by_source("file://dev/ok.png").ok);
         assert!(!by_source("file://dev/fake.png").ok);
-        assert!(!by_source("file://dev/vector.svg").ok);
+        assert!(by_source("file://dev/vector.svg").ok);
         assert_eq!(by_source("file://nowhere/a.png").reason.as_deref(), Some("machine not found"));
         assert_eq!(by_source("file://dev/offline.png").reason.as_deref(), Some("machine offline"));
         assert!(by_source("file://dev/huge.png").reason.unwrap().contains("too large"));
         assert!(by_source("file://laptop/real-jpeg-named.png").ok);
-        assert_eq!(out.report.len(), 7);
+        assert!(by_source("file:///triple.png").ok);
+        assert!(by_source("file://localhost/local.png").ok);
+        assert!(by_source("/bare.png").ok);
+        assert_eq!(out.report.len(), 10);
 
         // The stored mime is the sniffed one, whatever the extension says.
-        assert_eq!(out.stored.len(), 2);
+        assert_eq!(out.stored.len(), 6);
         assert_eq!(out.stored[0].mime, "image/png");
-        assert_eq!(out.stored[1].source, "file://laptop/real-jpeg-named.png");
-        assert_eq!(out.stored[1].mime, "image/jpeg");
+        assert_eq!(out.stored[1].source, "file://dev/vector.svg");
+        assert_eq!(out.stored[1].mime, "image/svg+xml");
+        assert_eq!(out.stored[2].source, "file://laptop/real-jpeg-named.png");
+        assert_eq!(out.stored[2].mime, "image/jpeg");
+        assert_eq!(out.stored[3].source, "file:///triple.png");
+        assert_eq!(out.stored[4].source, "file://localhost/local.png");
+        assert_eq!(out.stored[5].source, "/bare.png");
+    }
+
+    #[tokio::test]
+    async fn snapshot_default_machine_enforces_user_ownership() {
+        let called: Arc<Mutex<usize>> = Arc::default();
+        let refs = refs_for(&["file:///secret.png", "/bare.png"]);
+        let c2 = called.clone();
+        // default_machine_id is NOT in the user's machines list -> must never read.
+        let out = snapshot_images(refs, &machines(), Some("other-users-machine"), move |_, _| {
+            let c = c2.clone();
+            async move {
+                *c.lock().unwrap() += 1;
+                Ok(PNG.to_vec())
+            }
+        })
+        .await;
+        assert_eq!(*called.lock().unwrap(), 0);
+        assert!(out.stored.is_empty());
+        assert_eq!(out.report.len(), 2);
+        assert!(out
+            .report
+            .iter()
+            .all(|r| !r.ok && r.reason.as_deref() == Some("machine not found")));
     }
 
     #[tokio::test]
@@ -737,7 +978,7 @@ see [notes](file://dev/home/me/n.md) and [web](https://x.com/a.png)\n\
         let sources: Vec<String> = (0..25).map(|i| format!("file://dev/{i}.png")).collect();
         let refs = refs_for(&sources.iter().map(String::as_str).collect::<Vec<_>>());
         assert_eq!(refs.len(), 25);
-        let out = snapshot_images(refs, &machines(), |_, _| async { Ok(PNG.to_vec()) }).await;
+        let out = snapshot_images(refs, &machines(), None, |_, _| async { Ok(PNG.to_vec()) }).await;
         assert_eq!(out.stored.len(), MAX_IMAGES);
         assert_eq!(out.report.len(), 25);
         assert_eq!(out.report.iter().filter(|r| r.ok).count(), MAX_IMAGES);

@@ -23,6 +23,8 @@ import { useDraftDatabases } from "./draftdb/useDraftDatabases";
 import { ShareControl } from "./draftdb/ShareControl.web";
 import { HistoryButton, VersionBanner } from "./draftdb/VersionHistory.web";
 import { DraftsBrowser } from "./drafts/DraftsBrowser.web";
+import { EmbedTableButton } from "./drafts/EmbedTableButton.web";
+import { LinkedTodosStrip } from "./drafts/LinkedTodosStrip.web";
 import { TagEditor } from "./drafts/TagEditor.web";
 import {
   buildTagTree,
@@ -45,6 +47,7 @@ import {
   listDrafts,
   updateDraft,
   upsertDraft,
+  type DraftDatabase,
   type DraftInfo,
   type DraftVersion,
 } from "@/lib/api";
@@ -56,6 +59,7 @@ interface DraftsDrawerProps {
   isCompact: boolean;
   defaultProjectGroup?: string;
   activeTerminalLabel?: string | null;
+  activeMachineId?: string | null;
   spaces?: SpaceInfo[];
   activeSpaceId?: string | null;
   /** Incrementing focuses the Quick Composer (e.g. from Cmd+Shift+D or Command Palette). */
@@ -73,6 +77,7 @@ export function DraftsDrawer({
   isCompact,
   defaultProjectGroup = "~",
   activeTerminalLabel = null,
+  activeMachineId = null,
   spaces = [],
   activeSpaceId = null,
   focusComposerNonce = 0,
@@ -416,6 +421,17 @@ export function DraftsDrawer({
     upsertLocalDraft(updated);
   };
 
+  const handleEmbedTable = async (db: DraftDatabase) => {
+    const fence = `\`\`\`database\n${db.id}\n\`\`\``;
+    if (selected && !creating && mode === "preview") {
+      const updated = await appendDraft(selected.id, { content: fence });
+      upsertLocalDraft(updated);
+      setEditContent(updated.content);
+      return;
+    }
+    setEditContent((cur) => (cur.trim().length > 0 ? `${cur.trimEnd()}\n\n${fence}\n` : `${fence}\n`));
+  };
+
   const handleTurnIntoTodo = async (draft: DraftInfo) => {
     const title = draftDisplayTitle(draft, 120);
     const notes = draft.title.trim() ? draft.content : "";
@@ -546,7 +562,7 @@ export function DraftsDrawer({
           <div
             role="separator"
             aria-orientation="vertical"
-            aria-label="Resize drafts drawer"
+            aria-label="Resize notes drawer"
             title="Drag to resize width · Double-click to reset"
             onMouseDown={startResize}
             onDoubleClick={resetWidth}
@@ -588,7 +604,7 @@ export function DraftsDrawer({
         >
           <FileText size={16} color={colors.accent} />
           <span style={{ fontWeight: 600, fontSize: rem(14), flex: 1 }}>
-            Drafts · 草稿板
+            Notes · 笔记
           </span>
           {isCompact && onSwitchToTodos && (
             <button
@@ -664,7 +680,7 @@ export function DraftsDrawer({
           )}
           <button
             type="button"
-            aria-label="Close drafts"
+            aria-label="Close notes"
             onClick={onClose}
             style={{
               width: 28,
@@ -696,39 +712,25 @@ export function DraftsDrawer({
               flexShrink: 0,
             }}
           >
-            {dbAvailable && (
-              <div
+            {inDatabases && (
+              <button
+                type="button"
+                data-testid="drafts-mode-drafts"
+                onClick={() => setSection("drafts")}
                 style={{
-                  display: "inline-flex",
-                  borderRadius: 4,
+                  padding: "3px 9px",
+                  borderRadius: 6,
                   border: `1px solid ${colors.line}`,
-                  overflow: "hidden",
+                  background: colors.bg2,
+                  color: colors.fg1,
+                  fontSize: rem(11.5),
+                  cursor: "pointer",
+                  whiteSpace: "nowrap",
                   flexShrink: 0,
-                  marginRight: 4,
                 }}
               >
-                {(["drafts", "databases"] as const).map((s) => (
-                  <button
-                    key={s}
-                    type="button"
-                    data-testid={`drafts-mode-${s}`}
-                    onClick={() => setSection(s)}
-                    style={{
-                      minHeight: isCompact ? 36 : undefined,
-                      padding: isCompact ? "0 12px" : "3px 10px",
-                      border: "none",
-                      borderLeft: s === "databases" ? `1px solid ${colors.line}` : "none",
-                      background: section === s ? colorAlpha.accentSoft : colors.bg2,
-                      color: section === s ? colors.accent : colors.fg2,
-                      fontFamily: "var(--font-display)",
-                      fontSize: rem(11.5),
-                      cursor: "pointer",
-                    }}
-                  >
-                    {s}
-                  </button>
-                ))}
-              </div>
+                ← Notes
+              </button>
             )}
             {activeSpace && (
               <>
@@ -906,10 +908,14 @@ export function DraftsDrawer({
                 loading={loading}
                 smartView={smartView}
                 compact={isCompact}
+                activeMachineId={activeMachineId}
+                dbAvailable={dbAvailable}
+                dbCount={dbs.databases.length}
                 project={projectFilter === "all" ? null : projectFilter}
                 tag={tagFilter}
                 selectedDate={selectedDate}
                 composerFocusNonce={focusComposerNonce}
+                onOpenTables={() => setSection("databases")}
                 onSmartViewChange={setSmartView}
                 onProjectChange={(p) => setProjectFilter(p ?? "all")}
                 onTagChange={setTagFilter}
@@ -1032,6 +1038,16 @@ export function DraftsDrawer({
                         Edit
                       </button>
                     </div>
+                  )}
+                  {dbAvailable && (
+                    <EmbedTableButton
+                      databases={dbs.databases}
+                      defaultProject={editProject.trim() || defaultProjectGroup || "~"}
+                      defaultSpaceId={effectiveSpaceId}
+                      compact={isCompact}
+                      onDatabaseCreated={() => dbs.refresh()}
+                      onEmbed={handleEmbedTable}
+                    />
                   )}
                   {selected && (
                     <>
@@ -1191,6 +1207,9 @@ export function DraftsDrawer({
                     <DraftArtifactPreview
                       content={viewing ? viewing.content : editContent}
                       projectGroup={editProject.trim() || undefined}
+                      sourceMachineId={selected?.source_machine_id}
+                      activeMachineId={activeMachineId}
+                      compact={isCompact}
                       onSelectTag={(t) => {
                         setSelectedId(null);
                         setCreating(false);
@@ -1251,6 +1270,16 @@ export function DraftsDrawer({
                       }}
                     />
                   </>
+                )}
+
+                {selected && !creating && (
+                  <LinkedTodosStrip
+                    noteId={selected.id}
+                    projectGroup={selected.project_group}
+                    spaceId={selected.space_id ?? effectiveSpaceId}
+                    compact={isCompact}
+                    onOpenTodos={onSwitchToTodos}
+                  />
                 )}
 
                 <div style={{ display: "flex", alignItems: "center", gap: 8 }}>

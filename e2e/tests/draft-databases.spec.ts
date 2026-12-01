@@ -115,6 +115,10 @@ async function openDatabasesDrawer(page: Page, phone = false): Promise<void> {
   if (phone) await opener.tap();
   else await opener.click();
   await expect(page.getByTestId("drafts-drawer")).toBeVisible();
+  if (phone) {
+    await page.getByTestId("drafts-tags-button").tap();
+    await expect(page.getByTestId("drafts-tag-tree")).toBeVisible();
+  }
   const tab = page.getByTestId("drafts-mode-databases");
   if (phone) await tab.tap();
   else await tab.click();
@@ -325,7 +329,7 @@ test.describe("draft databases (desktop)", () => {
     expect(made[0].properties[col("Status")]).toBe("done");
   });
 
-  test("a database fence in a draft renders a read-only view with an open button", async ({ page }) => {
+  test("a database fence in a note renders an interactive inline view with an open button", async ({ page }) => {
     await openApp(page);
     const { db, name } = await seedTasks(page);
     const headers = await getAuthHeaders(page);
@@ -355,8 +359,6 @@ test.describe("draft databases (desktop)", () => {
       await expect(embed).toContainText(name);
       await expect(embed.getByTestId("draftdb-board")).toBeVisible();
       await expect(embed.getByTestId("draftdb-board-count-todo")).toHaveText("3");
-      // Read-only: no move controls on the cards.
-      await expect(embed.locator('[data-testid^="draftdb-card-move-"]')).toHaveCount(0);
       // The unknown database is a quiet note, not an error.
       await expect(embeds.nth(1)).toHaveAttribute("data-state", "note");
       await expect(embeds.nth(1)).toContainText("not found");

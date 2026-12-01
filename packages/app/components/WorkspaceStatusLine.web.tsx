@@ -245,11 +245,11 @@ export function WorkspaceStatusLine({
           className="odk-status-btn odk-status-btn--quiet"
           data-testid="status-drafts"
           onClick={onOpenDrafts}
-          title="Agent Scratchpad Drafts"
-          aria-label="Open drafts"
+          title="Notes (⌘⇧D)"
+          aria-label="Open notes"
           style={draftsCount > 0 ? { color: "rgb(var(--color-accent))" } : undefined}
         >
-          {draftsCount > 0 ? `drafts (${draftsCount})` : "drafts"}
+          {draftsCount > 0 ? `notes (${draftsCount})` : "notes"}
         </button>
       ) : null}
       {onOpenCommandPalette ? (

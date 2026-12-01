@@ -1,97 +1,186 @@
-// A read-only, height-capped window onto one database view, embedded in a
-// markdown draft with a ```database fence. It reuses the paged data hooks of
-// the real table and board; an unknown database or view, or a hub without the
-// feature, shows one quiet line instead of anything that could throw.
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { ExternalLink } from "lucide-react";
+// Inline editable embedded database inside a Note (```database or ![[db:...]]).
+// Reuses the real DatabaseTable, DatabaseBoard, and RowPage so users can edit
+// cells, add rows, switch Table/Board views, or expand full-width right inside
+// the Note without leaving it.
+import { useCallback, useEffect, useRef, useState } from "react";
+import { ExternalLink, Maximize2, Minimize2, Table2 } from "lucide-react";
 
-import { getDraftDatabase, listDraftDatabases } from "@/lib/api";
-import type { DraftDatabase, DraftDbColumn, DraftDbView } from "@/lib/api";
+import { getDraftDatabase, listDraftDatabases, updateDraftDatabase } from "@/lib/api";
+import type {
+  DraftDatabase,
+  DraftDbColumnInput,
+  DraftDbView,
+  DraftDbViewInput,
+} from "@/lib/api";
 import {
-  boardGroupColumn,
+  hasIncompleteFilters,
   hubErrorMessage,
   resolveDatabaseRef,
   resolveViewRef,
-  rowAt,
-  visibleColumns,
-  visibleRowWindow,
+  sanitizeViewsForSave,
+  viewsWithUpdated,
 } from "@/lib/draftDatabases";
-import type { RowWindow } from "@/lib/draftDatabases";
-import { colors } from "@/lib/colors";
+import { colors, colorAlpha } from "@/lib/colors";
 import { rem } from "@/lib/rem";
-import { BoardView } from "./BoardView.web";
-import { OptionChip, optionColor } from "./chips.web";
+import { DatabaseBoard } from "./DatabaseBoard.web";
+import { DatabaseTable } from "./DatabaseTable.web";
+import { RowPage } from "./RowPage.web";
 import { MONO, smallBtn } from "./ui.web";
-import { useBoardCards } from "./useBoardCards";
-import { useDatabaseRows } from "./useDatabaseRows";
-import { useRefreshPoll } from "./usePoll";
 
-const EMBED_HEIGHT = 360;
-const EMBED_REFRESH_MS = 10_000;
-const ROW_H = 28;
-const TITLE_W = 220;
-const COL_W = 150;
+const COMPACT_HEIGHT = 360;
+const EXPANDED_HEIGHT = 560;
+const VIEW_SAVE_DEBOUNCE_MS = 500;
 
 type Resolved =
   | { status: "loading" }
   | { status: "note"; message: string }
-  | { status: "ready"; db: DraftDatabase; view: DraftDbView };
+  | { status: "ready"; db: DraftDatabase };
 
 export function DatabaseEmbed({
   database,
   view,
   projectGroup,
+  compact = false,
   onOpenDatabase,
 }: {
   database: string;
   view?: string;
   projectGroup?: string;
+  compact?: boolean;
   onOpenDatabase?: (databaseId: string, viewId?: string) => void;
 }) {
   const [resolved, setResolved] = useState<Resolved>({ status: "loading" });
+  const [activeViewId, setActiveViewId] = useState<string | null>(null);
+  const [expanded, setExpanded] = useState(false);
+  const [rowId, setRowId] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
 
-  useEffect(() => {
-    let cancelled = false;
-    const run = async (quiet: boolean) => {
+  const dbRef = useRef<DraftDatabase | null>(null);
+  dbRef.current = resolved.status === "ready" ? resolved.db : null;
+  const saveTimer = useRef<number | null>(null);
+  const saving = useRef(0);
+
+  const loadDb = useCallback(
+    async (quiet: boolean) => {
+      if (saveTimer.current !== null || saving.current > 0) return;
       try {
         const list = await listDraftDatabases();
-        if (cancelled) return;
         if (list === null) {
-          setResolved({ status: "note", message: "Databases are not available on this hub." });
+          setResolved({ status: "note", message: "Embedded tables are not available on this hub." });
           return;
         }
         const found = resolveDatabaseRef(list, database, projectGroup);
         if (!found) {
-          setResolved({ status: "note", message: `Database "${database}" was not found.` });
+          setResolved({ status: "note", message: `Table "${database}" was not found.` });
           return;
         }
-        // The list carries columns and views already; fetch only if a hub trims them.
         const full = found.views?.length ? found : await getDraftDatabase(found.id);
-        if (cancelled) return;
-        const v = resolveViewRef(full.views, view);
-        if (!v) {
+        const initialView = resolveViewRef(full.views, view);
+        if (view && !initialView) {
           setResolved({ status: "note", message: `View "${view}" was not found in "${full.name}".` });
           return;
         }
-        setResolved({ status: "ready", db: full, view: v });
+        const local = dbRef.current;
+        const views = local && hasIncompleteFilters(local.views) ? local.views : full.views;
+        setResolved({ status: "ready", db: { ...full, views } });
+        setActiveViewId((cur) => {
+          if (cur && full.views.some((v) => v.id === cur)) return cur;
+          return initialView?.id ?? full.views[0]?.id ?? null;
+        });
       } catch (err) {
-        if (!cancelled && !quiet) setResolved({ status: "note", message: `Could not load "${database}": ${hubErrorMessage(err)}` });
+        if (!quiet) {
+          setResolved({ status: "note", message: `Could not load "${database}": ${hubErrorMessage(err)}` });
+        }
       }
-    };
-    void run(false);
+    },
+    [database, view, projectGroup],
+  );
+
+  useEffect(() => {
+    setResolved({ status: "loading" });
+    setActiveViewId(null);
+    setRowId(null);
+    void loadDb(false);
     const t = window.setInterval(() => {
-      if (document.visibilityState === "visible") void run(true);
+      if (document.visibilityState === "visible") void loadDb(true);
     }, 30_000);
     return () => {
-      cancelled = true;
       window.clearInterval(t);
     };
-  }, [database, view, projectGroup]);
+  }, [loadDb]);
+
+  useEffect(
+    () => () => {
+      if (saveTimer.current !== null) {
+        window.clearTimeout(saveTimer.current);
+        saveTimer.current = null;
+      }
+    },
+    [],
+  );
+
+  const saveDb = useCallback(
+    async (patch: { name?: string; columns?: DraftDbColumnInput[]; views?: DraftDbViewInput[] }) => {
+      const local = dbRef.current;
+      if (!local) return null;
+      const pending = saveTimer.current !== null;
+      if (saveTimer.current !== null) {
+        window.clearTimeout(saveTimer.current);
+        saveTimer.current = null;
+      }
+      const payload = { ...patch };
+      if (!payload.views && pending) payload.views = sanitizeViewsForSave(local.views);
+      saving.current += 1;
+      try {
+        const resp = await updateDraftDatabase(local.id, payload);
+        const cur = dbRef.current;
+        const views = cur && hasIncompleteFilters(cur.views) && !patch.views ? cur.views : resp.views;
+        setResolved({ status: "ready", db: { ...resp, views } });
+        setError(null);
+        return resp;
+      } catch (err) {
+        setError(hubErrorMessage(err));
+        return null;
+      } finally {
+        saving.current -= 1;
+      }
+    },
+    [],
+  );
+
+  const onViewChange = useCallback(
+    (patch: Partial<Omit<DraftDbView, "id">>) => {
+      const local = dbRef.current;
+      if (!local) return;
+      const target = local.views.find((v) => v.id === activeViewId) ?? local.views[0];
+      if (!target) return;
+      setResolved({ status: "ready", db: { ...local, views: viewsWithUpdated(local.views, target.id, patch) } });
+      if (saveTimer.current !== null) window.clearTimeout(saveTimer.current);
+      saveTimer.current = window.setTimeout(() => {
+        saveTimer.current = null;
+        const latest = dbRef.current;
+        if (!latest) return;
+        saving.current += 1;
+        updateDraftDatabase(latest.id, { views: sanitizeViewsForSave(latest.views) })
+          .then((resp) => {
+            const cur = dbRef.current;
+            const views = cur && hasIncompleteFilters(cur.views) ? cur.views : resp.views;
+            setResolved({ status: "ready", db: { ...resp, views } });
+            setError(null);
+          })
+          .catch((err) => setError(hubErrorMessage(err)))
+          .finally(() => {
+            saving.current -= 1;
+          });
+      }, VIEW_SAVE_DEBOUNCE_MS);
+    },
+    [activeViewId],
+  );
 
   const frame: React.CSSProperties = {
-    margin: "8px 0",
-    border: `1px solid ${colors.lineSoft}`,
-    borderRadius: 6,
+    margin: "10px 0",
+    border: `1px solid ${colors.line}`,
+    borderRadius: 8,
     background: colors.bg1,
     fontFamily: MONO,
     overflow: "hidden",
@@ -99,145 +188,165 @@ export function DatabaseEmbed({
 
   if (resolved.status !== "ready") {
     return (
-      <div data-testid="draft-artifact-database" data-state={resolved.status} style={{ ...frame, padding: "8px 10px", fontSize: rem(12), color: colors.fg2 }}>
-        {resolved.status === "loading" ? "Loading database…" : resolved.message}
+      <div
+        data-testid="draft-artifact-database"
+        data-state={resolved.status}
+        style={{ ...frame, padding: "8px 10px", fontSize: rem(12), color: colors.fg2 }}
+      >
+        {resolved.status === "loading" ? "Loading table…" : resolved.message}
       </div>
     );
   }
 
-  const { db, view: activeView } = resolved;
+  const db = resolved.db;
+  const activeView = db.views.find((v) => v.id === activeViewId) ?? db.views[0];
+  if (!activeView) {
+    return (
+      <div data-testid="draft-artifact-database" data-state="note" style={{ ...frame, padding: "8px 10px", fontSize: rem(12), color: colors.fg2 }}>
+        Table &ldquo;{db.name}&rdquo; has no views.
+      </div>
+    );
+  }
+
   return (
     <div data-testid="draft-artifact-database" data-state="ready" style={frame}>
-      <div style={{ display: "flex", alignItems: "center", gap: 8, padding: "6px 10px", borderBottom: `1px solid ${colors.lineSoft}`, background: colors.bg2 }}>
-        <span style={{ flex: 1, minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", fontSize: rem(12.5), fontWeight: 600, color: colors.fg0 }}>
+      {/* Header: table name, inline view tabs, expand toggle, full-view link */}
+      <div
+        style={{
+          display: "flex",
+          alignItems: "center",
+          gap: 6,
+          padding: "6px 10px",
+          borderBottom: `1px solid ${colors.lineSoft}`,
+          background: colors.bg2,
+          flexWrap: "wrap",
+        }}
+      >
+        <Table2 size={13} color={colors.accent} style={{ flexShrink: 0 }} />
+        <span
+          style={{
+            minWidth: 0,
+            overflow: "hidden",
+            textOverflow: "ellipsis",
+            whiteSpace: "nowrap",
+            fontSize: rem(12.5),
+            fontWeight: 600,
+            color: colors.fg0,
+            marginRight: 4,
+          }}
+        >
           {db.name}
-          <span style={{ fontWeight: 400, color: colors.fg2 }}> · {activeView.name}</span>
         </span>
+
+        {/* Inline view tabs (Table / Board) */}
+        <div style={{ display: "inline-flex", alignItems: "center", gap: 3, flexWrap: "wrap" }}>
+          {db.views.map((v) => {
+            const active = v.id === activeView.id;
+            return (
+              <button
+                key={v.id}
+                type="button"
+                data-testid={`draft-embed-view-${v.id}`}
+                onClick={() => {
+                  setRowId(null);
+                  setActiveViewId(v.id);
+                }}
+                style={{
+                  padding: "2px 7px",
+                  borderRadius: 4,
+                  border: `1px solid ${active ? colorAlpha.accentLine : colors.lineSoft}`,
+                  background: active ? colorAlpha.accentSoft : colors.bg1,
+                  color: active ? colors.accent : colors.fg2,
+                  fontFamily: MONO,
+                  fontSize: rem(11),
+                  cursor: "pointer",
+                }}
+              >
+                {v.name}
+              </button>
+            );
+          })}
+        </div>
+
+        <div style={{ flex: 1 }} />
+
+        <button
+          type="button"
+          data-testid="draft-artifact-database-expand"
+          title={expanded ? "Compact height" : "Expand height"}
+          onClick={() => setExpanded((e) => !e)}
+          style={smallBtn({ compact: false })}
+        >
+          {expanded ? <Minimize2 size={11} /> : <Maximize2 size={11} />}
+        </button>
+
         {onOpenDatabase && (
           <button
             type="button"
             data-testid="draft-artifact-database-open"
+            title="Open full table"
             onClick={() => onOpenDatabase(db.id, activeView.id)}
             style={smallBtn({ compact: false })}
           >
-            <ExternalLink size={12} />
+            <ExternalLink size={11} />
             open
           </button>
         )}
       </div>
-      <div style={{ height: EMBED_HEIGHT, display: "flex", flexDirection: "column", minHeight: 0 }}>
-        {activeView.type === "board" ? (
-          <EmbedBoard db={db} view={activeView} />
+
+      {error && (
+        <div role="alert" style={{ padding: "5px 10px", background: colorAlpha.dangerSoft, fontSize: rem(11.5), color: colors.err }}>
+          {error}
+        </div>
+      )}
+
+      {/* Interactive embedded Table / Board / Row detail */}
+      <div
+        style={{
+          height: expanded ? EXPANDED_HEIGHT : COMPACT_HEIGHT,
+          display: "flex",
+          flexDirection: "column",
+          minHeight: 0,
+          position: "relative",
+        }}
+      >
+        {rowId ? (
+          <RowPage
+            db={db}
+            rowId={rowId}
+            compact={compact}
+            onBack={() => {
+              setRowId(null);
+              void loadDb(true);
+            }}
+            onDbChanged={() => void loadDb(true)}
+          />
+        ) : activeView.type === "board" ? (
+          <DatabaseBoard
+            key={activeView.id}
+            db={db}
+            view={activeView}
+            compact={compact}
+            active
+            onViewChange={onViewChange}
+            onSchemaChange={saveDb}
+            onRefreshDb={() => void loadDb(true)}
+            onOpenRow={setRowId}
+          />
         ) : (
-          <EmbedTable db={db} view={activeView} />
+          <DatabaseTable
+            key={activeView.id}
+            db={db}
+            view={activeView}
+            compact={compact}
+            active
+            onViewChange={onViewChange}
+            onSchemaChange={saveDb}
+            onRefreshDb={() => void loadDb(true)}
+            onOpenRow={setRowId}
+          />
         )}
       </div>
     </div>
   );
-}
-
-function EmbedBoard({ db, view }: { db: DraftDatabase; view: DraftDbView }) {
-  const groupColumn = boardGroupColumn(db.columns, view);
-  const cards = useBoardCards(db.id, view, "", groupColumn);
-  const { reload } = cards;
-  useRefreshPoll(true, () => void reload(), EMBED_REFRESH_MS);
-  if (!groupColumn) {
-    return <Note>This board has no select or checkbox column to group by.</Note>;
-  }
-  if (cards.error && !cards.ready) return <Note>{cards.error}</Note>;
-  if (!cards.ready) return <Note>Loading board…</Note>;
-  return (
-    <BoardView
-      db={db}
-      view={view}
-      groupColumn={groupColumn}
-      columns={cards.columns}
-      state={cards.state}
-      loadingMore={cards.loadingMore}
-      compact={false}
-      readOnly
-      onLoadMore={(k) => void cards.loadMore(k)}
-    />
-  );
-}
-
-function EmbedTable({ db, view }: { db: DraftDatabase; view: DraftDbView }) {
-  const rows = useDatabaseRows(db.id, view, "");
-  const columns = useMemo(() => visibleColumns(db.columns, view), [db.columns, view]);
-  const scrollerRef = useRef<HTMLDivElement>(null);
-  const [win, setWin] = useState<RowWindow>({ first: 0, last: -1 });
-  const total = rows.total;
-  const totalWidth = TITLE_W + columns.length * COL_W;
-
-  const recompute = () => {
-    const el = scrollerRef.current;
-    if (!el || total === null) return;
-    const next = visibleRowWindow(el.scrollTop, el.clientHeight || EMBED_HEIGHT, ROW_H, total);
-    setWin((w) => (w.first === next.first && w.last === next.last ? w : next));
-  };
-  useLayoutEffect(recompute, [total]); // eslint-disable-line react-hooks/exhaustive-deps
-
-  const { ensureWindow, reload } = rows;
-  useEffect(() => {
-    ensureWindow(win);
-  }, [win, rows.total, rows.pages, ensureWindow]);
-  useRefreshPoll(true, () => void reload(), EMBED_REFRESH_MS);
-
-  const idxs: number[] = [];
-  for (let i = win.first; i <= win.last; i++) idxs.push(i);
-  const border = `1px solid ${colors.lineSoft}`;
-
-  return (
-    <div ref={scrollerRef} onScroll={recompute} style={{ flex: 1, minHeight: 0, overflow: "auto", position: "relative" }}>
-      <div style={{ width: totalWidth, minWidth: "100%" }}>
-        <div style={{ position: "sticky", top: 0, zIndex: 2, display: "flex", height: ROW_H, width: totalWidth, background: colors.bg2, borderBottom: `1px solid ${colors.line}`, fontSize: rem(11.5), color: colors.fg2 }}>
-          <div style={{ width: TITLE_W, flexShrink: 0, padding: "0 8px", display: "flex", alignItems: "center", borderRight: border }}>Title</div>
-          {columns.map((c) => (
-            <div key={c.id} style={{ width: COL_W, flexShrink: 0, padding: "0 8px", display: "flex", alignItems: "center", borderRight: border, overflow: "hidden", whiteSpace: "nowrap", textOverflow: "ellipsis" }}>
-              {c.name}
-            </div>
-          ))}
-        </div>
-        <div style={{ position: "relative", height: (total ?? 0) * ROW_H, width: totalWidth }}>
-          {idxs.map((i) => {
-            const row = rowAt(rows.pages, i);
-            const top = i * ROW_H;
-            if (!row) return <div key={`s${i}`} aria-hidden style={{ position: "absolute", top, height: ROW_H, width: totalWidth, borderBottom: border }} />;
-            return (
-              <div key={row.id} data-testid={`draft-artifact-database-row-${row.id}`} style={{ position: "absolute", top, left: 0, height: ROW_H, width: totalWidth, display: "flex", borderBottom: border, fontSize: rem(12.5), color: colors.fg0 }}>
-                <Cell width={TITLE_W}>{row.title || "(untitled)"}</Cell>
-                {columns.map((c) => (
-                  <Cell key={c.id} width={COL_W}>
-                    <Value column={c} value={row.properties[c.id]} />
-                  </Cell>
-                ))}
-              </div>
-            );
-          })}
-        </div>
-      </div>
-      {total === 0 && <Note>No rows.</Note>}
-      {total === null && <Note>{rows.error ?? "Loading rows…"}</Note>}
-    </div>
-  );
-}
-
-function Cell({ width, children }: { width: number; children: React.ReactNode }) {
-  return (
-    <div style={{ width, flexShrink: 0, padding: "0 8px", display: "flex", alignItems: "center", gap: 4, overflow: "hidden", whiteSpace: "nowrap", borderRight: `1px solid ${colors.lineSoft}` }}>
-      {children}
-    </div>
-  );
-}
-
-function Value({ column, value }: { column: DraftDbColumn; value: unknown }) {
-  if (value === undefined || value === null || value === "") return null;
-  if (column.type === "checkbox") return <span>{value === true ? "✓" : ""}</span>;
-  if (Array.isArray(value)) return <>{value.map((v) => <OptionChip key={String(v)} name={String(v)} color={optionColor(column, String(v))} />)}</>;
-  if (column.type === "select") return <OptionChip name={String(value)} color={optionColor(column, String(value))} />;
-  return <span style={{ overflow: "hidden", textOverflow: "ellipsis" }}>{String(value)}</span>;
-}
-
-function Note({ children }: { children: React.ReactNode }) {
-  return <div style={{ padding: "10px 12px", fontSize: rem(12), color: colors.fg2, fontFamily: MONO }}>{children}</div>;
 }

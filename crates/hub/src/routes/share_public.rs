@@ -68,10 +68,11 @@ async fn security_headers(req: Request, next: Next) -> Response {
     };
     let h = res.headers_mut();
     for (name, value) in SECURITY_HEADERS {
-        h.insert(
-            header::HeaderName::from_static(name),
-            HeaderValue::from_static(value),
-        );
+        let key = header::HeaderName::from_static(name);
+        if key == header::CONTENT_SECURITY_POLICY && h.contains_key(&key) {
+            continue;
+        }
+        h.insert(key, HeaderValue::from_static(value));
     }
     if !h.contains_key(header::CACHE_CONTROL) {
         h.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
@@ -317,6 +318,14 @@ async fn asset(
             // The stored mime was sniffed from the bytes at snapshot time.
             if let Ok(v) = HeaderValue::from_str(&mime) {
                 res.headers_mut().insert(header::CONTENT_TYPE, v);
+            }
+            if mime.eq_ignore_ascii_case("image/svg+xml") {
+                res.headers_mut().insert(
+                    header::CONTENT_SECURITY_POLICY,
+                    HeaderValue::from_static(
+                        "sandbox; default-src 'none'; style-src 'unsafe-inline'",
+                    ),
+                );
             }
             res
         }
@@ -590,6 +599,26 @@ mod tests {
         assert_eq!(r.body, vec![0x89, b'P', b'N', b'G']);
         assert_eq!(call(&state, "GET", &format!("/s/{token}/assets/1"), "").await.status, StatusCode::NOT_FOUND);
         assert_eq!(call(&state, "GET", &format!("/s/{token}/assets/abc"), "").await.status, StatusCode::NOT_FOUND);
+
+        // SVG assets are served with image/svg+xml and a script-disabling CSP sandbox.
+        let svg_token = {
+            let mut conn = state.db.get().unwrap();
+            let d = upsert_draft(&conn, "u1", "SVG", "![x](/tmp/diagram.svg)", "p", None, false, false).unwrap();
+            let p = prepare_share(&conn, "u1", "draft", &d.id, None, None).unwrap();
+            let a = StoredAsset {
+                source: "/tmp/diagram.svg".into(),
+                mime: "image/svg+xml".into(),
+                bytes: b"<svg xmlns='http://www.w3.org/2000/svg'/>".to_vec(),
+            };
+            create_share(&mut conn, "u1", &p, None, &[a]).unwrap().row.token
+        };
+        let r_svg = call(&state, "GET", &format!("/s/{svg_token}/assets/0"), "").await;
+        assert_eq!(r_svg.status, StatusCode::OK);
+        assert_eq!(r_svg.headers["content-type"], "image/svg+xml");
+        assert_eq!(
+            r_svg.headers["content-security-policy"],
+            "sandbox; default-src 'none'; style-src 'unsafe-inline'"
+        );
     }
 
     fn database_share(state: &AppState) -> (String, String, Vec<String>) {

@@ -22,6 +22,8 @@ pub struct DraftInfo {
     pub content: String,
     pub project_group: String,
     pub source_terminal_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_machine_id: Option<String>,
     pub pinned: bool,
     pub archived: bool,
     pub created_at: i64,
@@ -43,6 +45,8 @@ pub struct UpsertDraftPayload<'a> {
     pub project_group: &'a str,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub source_terminal_id: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub source_machine_id: Option<&'a str>,
     pub pinned: bool,
     pub force_new: bool,
     /// Absent = keep the draft's existing tags.
@@ -1152,6 +1156,10 @@ pub async fn add(client: &HubClient, opts: AddOptions) -> Result<(), CliError> {
         None => None,
     };
     let source_terminal_id = std::env::var("OFFDESK_TERMINAL_ID").ok();
+    let source_machine_id = crate::local_machine::read_local_machine(
+        &crate::local_machine::local_machine_path(),
+    )
+    .map(|m| m.machine_id);
 
     let draft = client
         .upsert_draft(&UpsertDraftPayload {
@@ -1159,6 +1167,7 @@ pub async fn add(client: &HubClient, opts: AddOptions) -> Result<(), CliError> {
             content: &content,
             project_group: &project_group,
             source_terminal_id: source_terminal_id.as_deref(),
+            source_machine_id: source_machine_id.as_deref(),
             pinned: opts.pin,
             force_new: true,
             tags: if tags.is_empty() { None } else { Some(&tags) },
@@ -1224,12 +1233,17 @@ pub async fn write(
         None => None,
     };
     let source_terminal_id = std::env::var("OFFDESK_TERMINAL_ID").ok();
+    let source_machine_id = crate::local_machine::read_local_machine(
+        &crate::local_machine::local_machine_path(),
+    )
+    .map(|m| m.machine_id);
     let draft = client
         .upsert_draft(&UpsertDraftPayload {
             title: &title,
             content: &content,
             project_group: &project_group,
             source_terminal_id: source_terminal_id.as_deref(),
+            source_machine_id: source_machine_id.as_deref(),
             pinned: pin,
             force_new,
             tags: if tags.is_empty() { None } else { Some(&tags) },
@@ -1983,6 +1997,7 @@ mod tests {
             content: content.into(),
             project_group: "webmux".into(),
             source_terminal_id: None,
+            source_machine_id: None,
             pinned: false,
             archived: false,
             created_at: 1_700_000_000_000,
