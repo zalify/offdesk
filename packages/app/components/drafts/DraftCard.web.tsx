@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import {
   Archive,
   Check,
+  CheckSquare,
   Copy,
   Maximize2,
   MoreHorizontal,
@@ -48,6 +49,7 @@ interface DraftCardProps {
   onInlineEdit: (patch: { title: string; content: string }) => Promise<void>;
   onAppend: (content: string) => Promise<void>;
   onShareCreated?: () => void;
+  onTurnIntoTodo?: () => void;
   onSend?: () => void;
 }
 
@@ -84,6 +86,7 @@ export function DraftCard({
   onInlineEdit,
   onAppend,
   onShareCreated,
+  onTurnIntoTodo,
   onSend,
 }: DraftCardProps) {
   const shortMemo = useMemo(() => isShortMemo(d), [d.title, d.content]);
@@ -376,6 +379,18 @@ export function DraftCard({
             >
               <Plus size={12} />
             </button>
+            {onTurnIntoTodo && (
+              <button
+                type="button"
+                data-testid={`draft-card-to-todo-${d.id}`}
+                title="Turn into Todo"
+                aria-label="Turn into Todo"
+                onClick={onTurnIntoTodo}
+                style={iconActionBtn(false)}
+              >
+                <CheckSquare size={12} />
+              </button>
+            )}
             <button
               type="button"
               title="Copy content"
@@ -767,6 +782,20 @@ export function DraftCard({
               <Plus size={14} />
               Quick append
             </button>
+            {onTurnIntoTodo && (
+              <button
+                type="button"
+                data-testid={`draft-card-to-todo-${d.id}`}
+                onClick={() => {
+                  setMenuOpen(false);
+                  onTurnIntoTodo();
+                }}
+                style={{ ...smallBtn({ compact: true }), justifyContent: "flex-start" }}
+              >
+                <CheckSquare size={14} />
+                Turn into Todo
+              </button>
+            )}
             <button
               type="button"
               onClick={() => {

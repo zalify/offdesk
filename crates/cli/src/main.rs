@@ -603,6 +603,255 @@ enum DraftAction {
     },
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, clap::ValueEnum)]
+enum TodoViewArg {
+    Inbox,
+    Today,
+    Upcoming,
+    Open,
+    Done,
+    All,
+}
+
+impl From<TodoViewArg> for commands::todo::TodoView {
+    fn from(value: TodoViewArg) -> Self {
+        match value {
+            TodoViewArg::Inbox => Self::Inbox,
+            TodoViewArg::Today => Self::Today,
+            TodoViewArg::Upcoming => Self::Upcoming,
+            TodoViewArg::Open => Self::Open,
+            TodoViewArg::Done => Self::Done,
+            TodoViewArg::All => Self::All,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, clap::ValueEnum)]
+enum TodoPriorityArg {
+    P1,
+    P2,
+    P3,
+    None,
+}
+
+impl TodoPriorityArg {
+    fn as_u8(self) -> u8 {
+        match self {
+            TodoPriorityArg::P1 => 3,
+            TodoPriorityArg::P2 => 2,
+            TodoPriorityArg::P3 => 1,
+            TodoPriorityArg::None => 0,
+        }
+    }
+}
+
+#[derive(Subcommand)]
+enum TodoAction {
+    /// Add a todo (supports inline `#tag/subtag`, `@today`/`@tmr`/`@+3d`/`@fri`/`@YYYY-MM-DD`, `!1`..`!3`)
+    #[command(visible_alias = "new")]
+    Add {
+        /// Todo title/text (inline `@date` and `!1`..`!3` are parsed unless `--raw`)
+        text: Vec<String>,
+        /// Due date: `today`, `tmr`, `+Nd`, `+Nw`, `mon`..`sun`, or `YYYY-MM-DD`
+        #[arg(long)]
+        due: Option<String>,
+        /// Priority: p1 (high), p2 (medium), p3 (low), or none
+        #[arg(short = 'P', long, value_enum)]
+        priority: Option<TodoPriorityArg>,
+        /// Explicit tag(s), repeatable or comma-separated
+        #[arg(short = 'T', long = "tag", value_delimiter = ',')]
+        tags: Vec<String>,
+        /// Assign to a Space (name, id, or unique prefix)
+        #[arg(short, long, conflicts_with = "no_space")]
+        space: Option<String>,
+        /// Do not auto-assign a Space from the current terminal
+        #[arg(long)]
+        no_space: bool,
+        /// Optional project group (defaults to `~`)
+        #[arg(short, long)]
+        project: Option<String>,
+        /// Markdown notes for this todo
+        #[arg(long, conflicts_with = "file")]
+        note: Option<String>,
+        /// Read markdown notes from a file (`-` for stdin)
+        #[arg(short, long)]
+        file: Option<String>,
+        /// Link to a draft id or unique prefix
+        #[arg(long)]
+        draft: Option<String>,
+        /// Disable inline `@date` and `!1`..`!3` quick-add parsing
+        #[arg(long)]
+        raw: bool,
+        /// Machine-readable JSON on stdout
+        #[arg(long)]
+        json: bool,
+    },
+    /// Show todos due today (including overdue)
+    Today {
+        /// Filter by Space (name, id, or unique prefix)
+        #[arg(short, long)]
+        space: Option<String>,
+        /// Filter by tag (repeatable or comma-separated)
+        #[arg(short = 'T', long = "tag", value_delimiter = ',')]
+        tags: Vec<String>,
+        /// Machine-readable JSON on stdout
+        #[arg(long)]
+        json: bool,
+    },
+    /// Show unscheduled open todos (Inbox)
+    Inbox {
+        /// Filter by Space (name, id, or unique prefix)
+        #[arg(short, long)]
+        space: Option<String>,
+        /// Filter by tag (repeatable or comma-separated)
+        #[arg(short = 'T', long = "tag", value_delimiter = ',')]
+        tags: Vec<String>,
+        /// Machine-readable JSON on stdout
+        #[arg(long)]
+        json: bool,
+    },
+    /// Show open todos scheduled after today (Upcoming)
+    Upcoming {
+        /// Filter by Space (name, id, or unique prefix)
+        #[arg(short, long)]
+        space: Option<String>,
+        /// Filter by tag (repeatable or comma-separated)
+        #[arg(short = 'T', long = "tag", value_delimiter = ',')]
+        tags: Vec<String>,
+        /// Machine-readable JSON on stdout
+        #[arg(long)]
+        json: bool,
+    },
+    /// List todos with flexible filtering
+    #[command(visible_alias = "list")]
+    Ls {
+        /// Smart view: inbox, today, upcoming, open (default), done, or all
+        #[arg(long, value_enum, default_value_t = TodoViewArg::Open)]
+        view: TodoViewArg,
+        /// Filter by Space (name, id, or unique prefix)
+        #[arg(short, long)]
+        space: Option<String>,
+        /// Filter by tag (repeatable or comma-separated)
+        #[arg(short = 'T', long = "tag", value_delimiter = ',')]
+        tags: Vec<String>,
+        /// Filter by exact priority: p1, p2, p3, or none
+        #[arg(short = 'P', long, value_enum)]
+        priority: Option<TodoPriorityArg>,
+        /// Search query across title, notes, and tags
+        #[arg(short = 'q', long = "query")]
+        query: Option<String>,
+        /// Max todos to show
+        #[arg(short = 'n', long, default_value_t = 50)]
+        limit: usize,
+        /// Machine-readable JSON on stdout
+        #[arg(long)]
+        json: bool,
+    },
+    /// Show one todo with full metadata, notes, and linked draft/terminal
+    #[command(visible_aliases = ["get", "read"])]
+    Show {
+        /// Todo id or unique prefix
+        id: String,
+        /// Machine-readable JSON on stdout
+        #[arg(long)]
+        json: bool,
+    },
+    /// Mark one or more todos as completed
+    #[command(visible_aliases = ["check", "complete"])]
+    Done {
+        /// Todo ids or unique prefixes
+        #[arg(required = true)]
+        ids: Vec<String>,
+        /// Machine-readable JSON on stdout
+        #[arg(long)]
+        json: bool,
+    },
+    /// Reopen one or more completed todos
+    #[command(visible_alias = "reopen")]
+    Undone {
+        /// Todo ids or unique prefixes
+        #[arg(required = true)]
+        ids: Vec<String>,
+        /// Machine-readable JSON on stdout
+        #[arg(long)]
+        json: bool,
+    },
+    /// Edit a todo (opens $EDITOR when invoked with no flags on a TTY)
+    #[command(visible_alias = "update")]
+    Edit {
+        /// Todo id or unique prefix
+        id: String,
+        /// New title
+        #[arg(short = 't', long)]
+        title: Option<String>,
+        /// New markdown notes
+        #[arg(long, conflicts_with = "file")]
+        note: Option<String>,
+        /// Read new notes from a file (`-` for stdin)
+        #[arg(short, long)]
+        file: Option<String>,
+        /// New due date (`today`, `tmr`, `+Nd`, `+Nw`, `mon`..`sun`, `YYYY-MM-DD`, or `none`)
+        #[arg(long, conflicts_with = "clear_due")]
+        due: Option<String>,
+        /// Clear the due date (moves back to Inbox)
+        #[arg(long)]
+        clear_due: bool,
+        /// New priority: p1, p2, p3, or none
+        #[arg(short = 'P', long, value_enum)]
+        priority: Option<TodoPriorityArg>,
+        /// Assign to a Space (name, id, or unique prefix)
+        #[arg(short, long, conflicts_with = "no_space")]
+        space: Option<String>,
+        /// Remove from its current Space
+        #[arg(long)]
+        no_space: bool,
+        /// Add explicit tag(s) (repeatable or comma-separated)
+        #[arg(long = "add-tag", value_delimiter = ',')]
+        add_tags: Vec<String>,
+        /// Remove explicit tag(s) (repeatable or comma-separated)
+        #[arg(long = "rm-tag", value_delimiter = ',')]
+        rm_tags: Vec<String>,
+        /// Machine-readable JSON on stdout
+        #[arg(long)]
+        json: bool,
+    },
+    /// Reschedule one or more todos (defaults to `tmr`; pass `none` to clear due date)
+    #[command(visible_alias = "snooze")]
+    Defer {
+        /// Todo id(s) followed by optional WHEN (`today`, `tmr`, `+Nd`, `+Nw`, `mon`..`sun`, `YYYY-MM-DD`, `none`)
+        #[arg(required = true, value_name = "ID... [WHEN]")]
+        args: Vec<String>,
+        /// Machine-readable JSON on stdout
+        #[arg(long)]
+        json: bool,
+    },
+    /// Permanently delete one or more todos
+    #[command(visible_alias = "delete")]
+    Rm {
+        /// Todo ids or unique prefixes
+        #[arg(required = true)]
+        ids: Vec<String>,
+        /// Machine-readable JSON on stdout
+        #[arg(long)]
+        json: bool,
+    },
+    /// Promote an existing draft/memo into a linked Todo
+    #[command(name = "from-draft", visible_alias = "promote")]
+    FromDraft {
+        /// Draft id or unique prefix
+        draft: String,
+        /// Due date: `today`, `tmr`, `+Nd`, `+Nw`, `mon`..`sun`, or `YYYY-MM-DD`
+        #[arg(long)]
+        due: Option<String>,
+        /// Priority: p1, p2, p3, or none
+        #[arg(short = 'P', long, value_enum)]
+        priority: Option<TodoPriorityArg>,
+        /// Machine-readable JSON on stdout
+        #[arg(long)]
+        json: bool,
+    },
+}
+
 #[derive(Subcommand)]
 enum DbAction {
     /// Create a database (a table whose rows are drafts)
@@ -875,6 +1124,17 @@ enum Commands {
     Draft {
         #[command(subcommand)]
         action: DraftAction,
+    },
+    /// Personal & agent-linked todos (`today`, `inbox`, `add`, `done`, `defer`, `ls`)
+    Todo {
+        #[command(subcommand)]
+        action: Option<TodoAction>,
+        /// Filter by Space (when running bare `offdesk todo`)
+        #[arg(short, long)]
+        space: Option<String>,
+        /// Machine-readable JSON on stdout (when running bare `offdesk todo`)
+        #[arg(long)]
+        json: bool,
     },
     /// Structured tables of drafts (task boards, comparison tables, bug lists): create, add, query, import/export
     Db {
@@ -2547,6 +2807,177 @@ async fn run(cli: Cli) -> Result<(), CliError> {
                 json,
             } => commands::draft::stats(&hub_client, days, project, space, json).await,
         },
+        Commands::Todo {
+            action,
+            space,
+            json,
+        } => match action {
+            None => commands::todo::overview(&hub_client, space, json).await,
+            Some(TodoAction::Add {
+                text,
+                due,
+                priority,
+                tags,
+                space,
+                no_space,
+                project,
+                note,
+                file,
+                draft,
+                raw,
+                json,
+            }) => {
+                commands::todo::add(
+                    &hub_client,
+                    commands::todo::AddOptions {
+                        text,
+                        due,
+                        priority: priority.map(TodoPriorityArg::as_u8),
+                        tags,
+                        space,
+                        no_space,
+                        project,
+                        note,
+                        file,
+                        draft,
+                        raw,
+                        json,
+                    },
+                )
+                .await
+            }
+            Some(TodoAction::Today { space, tags, json }) => {
+                commands::todo::list(
+                    &hub_client,
+                    commands::todo::ListOptions {
+                        view: commands::todo::TodoView::Today,
+                        space,
+                        tags,
+                        priority: None,
+                        query: None,
+                        limit: None,
+                        json,
+                    },
+                )
+                .await
+            }
+            Some(TodoAction::Inbox { space, tags, json }) => {
+                commands::todo::list(
+                    &hub_client,
+                    commands::todo::ListOptions {
+                        view: commands::todo::TodoView::Inbox,
+                        space,
+                        tags,
+                        priority: None,
+                        query: None,
+                        limit: None,
+                        json,
+                    },
+                )
+                .await
+            }
+            Some(TodoAction::Upcoming { space, tags, json }) => {
+                commands::todo::list(
+                    &hub_client,
+                    commands::todo::ListOptions {
+                        view: commands::todo::TodoView::Upcoming,
+                        space,
+                        tags,
+                        priority: None,
+                        query: None,
+                        limit: None,
+                        json,
+                    },
+                )
+                .await
+            }
+            Some(TodoAction::Ls {
+                view,
+                space,
+                tags,
+                priority,
+                query,
+                limit,
+                json,
+            }) => {
+                commands::todo::list(
+                    &hub_client,
+                    commands::todo::ListOptions {
+                        view: view.into(),
+                        space,
+                        tags,
+                        priority: priority.map(TodoPriorityArg::as_u8),
+                        query,
+                        limit: Some(limit),
+                        json,
+                    },
+                )
+                .await
+            }
+            Some(TodoAction::Show { id, json }) => {
+                commands::todo::show(&hub_client, &id, json).await
+            }
+            Some(TodoAction::Done { ids, json }) => {
+                commands::todo::set_done(&hub_client, &ids, true, json).await
+            }
+            Some(TodoAction::Undone { ids, json }) => {
+                commands::todo::set_done(&hub_client, &ids, false, json).await
+            }
+            Some(TodoAction::Edit {
+                id,
+                title,
+                note,
+                file,
+                due,
+                clear_due,
+                priority,
+                space,
+                no_space,
+                add_tags,
+                rm_tags,
+                json,
+            }) => {
+                commands::todo::edit(
+                    &hub_client,
+                    &id,
+                    commands::todo::EditOptions {
+                        title,
+                        note,
+                        file,
+                        due,
+                        clear_due,
+                        priority: priority.map(TodoPriorityArg::as_u8),
+                        space,
+                        no_space,
+                        add_tags,
+                        rm_tags,
+                        json,
+                    },
+                )
+                .await
+            }
+            Some(TodoAction::Defer { args, json }) => {
+                commands::todo::defer(&hub_client, &args, json).await
+            }
+            Some(TodoAction::Rm { ids, json }) => {
+                commands::todo::rm(&hub_client, &ids, json).await
+            }
+            Some(TodoAction::FromDraft {
+                draft,
+                due,
+                priority,
+                json,
+            }) => {
+                commands::todo::from_draft(
+                    &hub_client,
+                    &draft,
+                    due,
+                    priority.map(TodoPriorityArg::as_u8),
+                    json,
+                )
+                .await
+            }
+        },
         Commands::Db { action } => match action {
             DbAction::Create { name, cols, project, if_not_exists, json } => {
                 commands::db::create(&hub_client, &name, &cols, project, if_not_exists, json).await
@@ -2961,5 +3392,184 @@ mod tests {
                 action: DraftAction::Stats { days: 30, ref project, ref space, json: true }
             } if project.as_deref() == Some("webmux") && space.as_deref() == Some("Work")
         ));
+    }
+
+    #[test]
+    fn todo_bare_and_all_subcommands_parse() {
+        // Bare `offdesk todo`
+        assert!(matches!(
+            parse(&["todo"]).unwrap().command,
+            Commands::Todo { action: None, space: None, json: false }
+        ));
+        assert!(matches!(
+            parse(&["todo", "-s", "Work", "--json"]).unwrap().command,
+            Commands::Todo { action: None, ref space, json: true } if space.as_deref() == Some("Work")
+        ));
+
+        // add / new
+        for alias in ["add", "new"] {
+            let cli = parse(&[
+                "todo", alias, "Ship", "v1", "@today", "!1", "#ops",
+                "--due", "tmr", "-P", "p1", "-T", "a,b", "-s", "Work",
+                "--note", "details", "--draft", "d123", "--raw", "--json",
+            ])
+            .unwrap();
+            assert!(matches!(
+                cli.command,
+                Commands::Todo {
+                    action: Some(TodoAction::Add {
+                        ref text,
+                        ref due,
+                        priority: Some(TodoPriorityArg::P1),
+                        ref tags,
+                        ref space,
+                        no_space: false,
+                        ref note,
+                        ref draft,
+                        raw: true,
+                        json: true,
+                        ..
+                    }),
+                    ..
+                } if text == &vec!["Ship", "v1", "@today", "!1", "#ops"]
+                    && due.as_deref() == Some("tmr")
+                    && tags == &vec!["a", "b"]
+                    && space.as_deref() == Some("Work")
+                    && note.as_deref() == Some("details")
+                    && draft.as_deref() == Some("d123")
+            ));
+        }
+        assert!(parse(&["todo", "add", "x", "-s", "Work", "--no-space"]).is_err());
+        assert!(parse(&["todo", "add", "x", "--note", "a", "-f", "b.md"]).is_err());
+
+        // today / inbox / upcoming
+        assert!(matches!(
+            parse(&["todo", "today", "-s", "Work", "-T", "ops", "--json"]).unwrap().command,
+            Commands::Todo { action: Some(TodoAction::Today { ref space, ref tags, json: true }), .. }
+                if space.as_deref() == Some("Work") && tags == &vec!["ops"]
+        ));
+        assert!(matches!(
+            parse(&["todo", "inbox"]).unwrap().command,
+            Commands::Todo { action: Some(TodoAction::Inbox { .. }), .. }
+        ));
+        assert!(matches!(
+            parse(&["todo", "upcoming"]).unwrap().command,
+            Commands::Todo { action: Some(TodoAction::Upcoming { .. }), .. }
+        ));
+
+        // ls / list
+        for alias in ["ls", "list"] {
+            let cli = parse(&[
+                "todo", alias, "--view", "done", "-s", "Work", "-T", "a,b",
+                "-P", "p2", "-q", "auth", "-n", "20", "--json",
+            ])
+            .unwrap();
+            assert!(matches!(
+                cli.command,
+                Commands::Todo {
+                    action: Some(TodoAction::Ls {
+                        view: TodoViewArg::Done,
+                        ref space,
+                        ref tags,
+                        priority: Some(TodoPriorityArg::P2),
+                        ref query,
+                        limit: 20,
+                        json: true,
+                    }),
+                    ..
+                } if space.as_deref() == Some("Work")
+                    && tags == &vec!["a", "b"]
+                    && query.as_deref() == Some("auth")
+            ));
+        }
+
+        // show / get / read
+        for alias in ["show", "get", "read"] {
+            assert!(matches!(
+                parse(&["todo", alias, "a1b2", "--json"]).unwrap().command,
+                Commands::Todo { action: Some(TodoAction::Show { ref id, json: true }), .. }
+                    if id == "a1b2"
+            ));
+        }
+
+        // done / check / complete & undone / reopen
+        for alias in ["done", "check", "complete"] {
+            assert!(matches!(
+                parse(&["todo", alias, "a1", "b2", "--json"]).unwrap().command,
+                Commands::Todo { action: Some(TodoAction::Done { ref ids, json: true }), .. }
+                    if ids == &vec!["a1", "b2"]
+            ));
+        }
+        for alias in ["undone", "reopen"] {
+            assert!(matches!(
+                parse(&["todo", alias, "a1", "--json"]).unwrap().command,
+                Commands::Todo { action: Some(TodoAction::Undone { ref ids, json: true }), .. }
+                    if ids == &vec!["a1"]
+            ));
+        }
+
+        // edit / update
+        for alias in ["edit", "update"] {
+            let cli = parse(&[
+                "todo", alias, "a1b2", "--title", "New", "--clear-due",
+                "-P", "none", "--no-space", "--add-tag", "x,y", "--rm-tag", "z", "--json",
+            ])
+            .unwrap();
+            assert!(matches!(
+                cli.command,
+                Commands::Todo {
+                    action: Some(TodoAction::Edit {
+                        ref id,
+                        ref title,
+                        clear_due: true,
+                        priority: Some(TodoPriorityArg::None),
+                        no_space: true,
+                        ref add_tags,
+                        ref rm_tags,
+                        json: true,
+                        ..
+                    }),
+                    ..
+                } if id == "a1b2"
+                    && title.as_deref() == Some("New")
+                    && add_tags == &vec!["x", "y"]
+                    && rm_tags == &vec!["z"]
+            ));
+        }
+        assert!(parse(&["todo", "edit", "a1", "--due", "tmr", "--clear-due"]).is_err());
+
+        // defer / snooze
+        for alias in ["defer", "snooze"] {
+            assert!(matches!(
+                parse(&["todo", alias, "a1", "b2", "+3d", "--json"]).unwrap().command,
+                Commands::Todo { action: Some(TodoAction::Defer { ref args, json: true }), .. }
+                    if args == &vec!["a1", "b2", "+3d"]
+            ));
+        }
+
+        // rm / delete
+        for alias in ["rm", "delete"] {
+            assert!(matches!(
+                parse(&["todo", alias, "a1", "b2", "--json"]).unwrap().command,
+                Commands::Todo { action: Some(TodoAction::Rm { ref ids, json: true }), .. }
+                    if ids == &vec!["a1", "b2"]
+            ));
+        }
+
+        // from-draft / promote
+        for alias in ["from-draft", "promote"] {
+            assert!(matches!(
+                parse(&["todo", alias, "d123", "--due", "today", "-P", "p1", "--json"]).unwrap().command,
+                Commands::Todo {
+                    action: Some(TodoAction::FromDraft {
+                        ref draft,
+                        ref due,
+                        priority: Some(TodoPriorityArg::P1),
+                        json: true,
+                    }),
+                    ..
+                } if draft == "d123" && due.as_deref() == Some("today")
+            ));
+        }
     }
 }

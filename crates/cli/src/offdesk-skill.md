@@ -1,6 +1,6 @@
 ---
 name: offdesk
-description: Use the `offdesk` CLI when running inside an Offdesk terminal (`$OFFDESK_TERMINAL_ID` is set) or when the user asks to deliver drafts/memos/tables, open or drive the live agent browser, share local file download links, read encrypted vault secrets, report run progress, or communicate with other terminals/agents.
+description: Use the `offdesk` CLI when running inside an Offdesk terminal (`$OFFDESK_TERMINAL_ID` is set) or when the user asks to deliver todos, drafts/memos, or tables, open or drive the live agent browser, share local file download links, read encrypted vault secrets, report run progress, or communicate with other terminals/agents.
 ---
 <!-- managed-by: offdesk-cli v{{VERSION}} -->
 
@@ -12,7 +12,30 @@ When `$OFFDESK_TERMINAL_ID` is set, you are running inside an **Offdesk** termin
 
 ## When to use which command
 
-### 1. Quick memos & long-form drafts → `offdesk memo` / `offdesk draft`
+- **Actionable personal or follow-up tasks** (has a checkbox / due date / priority) → `offdesk todo`
+- **Thoughts, notes, snippets, or long markdown reports** (not a checklist) → `offdesk memo` / `offdesk draft`
+- **Multi-row structured datasets with typed columns** (comparison matrices, bug trackers, CSVs) → `offdesk db`
+- **Live coding-agent execution status / blockers** (not personal reminders) → `offdesk run`
+
+### 1. Actionable tasks & follow-ups → `offdesk todo`
+Use `offdesk todo` for personal tasks, reminders, and follow-up action items discovered during work (supports inline `#tag/subtag`, `@today`/`@tmr`/`@+3d`/`@fri`/`@YYYY-MM-DD`, and `!1` high / `!2` med / `!3` low):
+```bash
+offdesk todo                                           # Today view + Inbox/Overdue/Upcoming counts
+offdesk todo add "Rotate prod API key @today !1 #ops"  # Quick capture (pass --raw to disable @/! parsing)
+offdesk todo add "Review PR #42" --due tmr -P p2 --draft <draft-id>
+offdesk todo today                                     # Today (+ overdue)
+offdesk todo inbox                                     # Unscheduled open items
+offdesk todo upcoming                                  # Scheduled after today
+offdesk todo ls --view open --tag ops -P p1
+offdesk todo show <id>
+offdesk todo done <id> [id2...]
+offdesk todo undone <id>
+offdesk todo defer <id> +3d                            # Defaults to tmr; `none` clears due date
+offdesk todo edit <id> --due fri --add-tag urgent
+offdesk todo from-draft <draft-id> --due today         # Promote a memo/draft into a linked Todo
+```
+
+### 2. Quick memos & long-form drafts → `offdesk memo` / `offdesk draft`
 - **Quick flomo-style memos** (thoughts, findings, snippets with inline `#tag/subtag` — no title required, never overwrites existing memos):
 ```bash
 offdesk memo "Found root cause in connection pool #debug/db"
@@ -33,8 +56,8 @@ offdesk draft edit <id> --title "New Title" --pin
 offdesk draft share <id>   # create a public read-only link (only when user asks)
 ```
 
-### 2. Structured tables, task boards, comparison matrices → `offdesk db`
-When presenting structured multi-row data (comparisons, checklists, bug lists, CSVs), create or update an Offdesk database:
+### 3. Structured tables & comparison matrices → `offdesk db`
+When presenting structured multi-row datasets with custom typed columns (comparisons, inventories, bug matrices, CSV imports — use `offdesk todo` instead for personal checklists and follow-up tasks):
 ```bash
 offdesk db list
 offdesk db create "Comparison" --col Status:select=Todo,Done --col Score:number
@@ -42,7 +65,7 @@ offdesk db add "Comparison" "Item A" --set Status=Done --set Score=95
 offdesk db query "Comparison" --where Status=Done
 ```
 
-### 3. Live visible browser & human-in-the-loop login → `offdesk browser`
+### 4. Live visible browser & human-in-the-loop login → `offdesk browser`
 Use Offdesk's managed Chromium whenever you need to browse pages, inspect live UIs, or let the user take over for login / 2FA / CAPTCHA:
 ```bash
 BID=$(offdesk browser open "https://example.com")
@@ -56,13 +79,13 @@ offdesk browser close "$BID"
 ```
 *(If a command exits with code `3`, the user currently controls the browser — wait with `offdesk browser wait-control "$BID"`.)*
 
-### 4. Local file download / preview links → `offdesk fetch`
+### 5. Local file download / preview links → `offdesk fetch`
 When you generate files (`.docx`, `.pdf`, `.png`, `.zip`, etc.) and want the user to download or open them in one click from desktop or mobile:
 ```bash
 offdesk fetch /abs/path/to/file.docx
 ```
 
-### 5. Report status to the user's run tracker → `offdesk run`
+### 6. Report status to the user's run tracker → `offdesk run`
 Keep the user's mobile/desktop run dashboard updated during long tasks:
 ```bash
 offdesk run note "Root cause found; running full test suite"
@@ -70,7 +93,7 @@ offdesk run blocked "Need confirmation on database migration strategy"
 offdesk run done "Fixed drag selection and published OTA" --link https://...
 ```
 
-### 6. Cross-terminal / multi-agent coordination → `offdesk msg`, `ls`, `read`, `send`, `wait`
+### 7. Cross-terminal / multi-agent coordination → `offdesk msg`, `ls`, `read`, `send`, `wait`
 Inspect or coordinate with other terminals and agents on any connected machine:
 ```bash
 offdesk ls
@@ -80,7 +103,7 @@ offdesk msg send --to <terminal-id> "Finished API changes, ready for frontend"
 offdesk msg post "Deployed staging build"
 ```
 
-### 7. Encrypted secrets & credentials → `offdesk vault`
+### 8. Encrypted secrets & credentials → `offdesk vault`
 Check saved secrets without asking the user to paste keys into chat (never echo decrypted secrets back into chat logs):
 ```bash
 offdesk vault list

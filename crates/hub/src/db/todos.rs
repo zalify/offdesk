@@ -1,0 +1,822 @@
+use chrono::{DateTime, NaiveDate, Utc};
+use offdesk_protocol::TodoInfo;
+use rusqlite::{params, Connection, OptionalExtension, Transaction, TransactionBehavior};
+use serde::{Deserialize, Serialize};
+
+use super::draft_tags;
+use super::now_ms;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TodoView {
+    Inbox,
+    Today,
+    Upcoming,
+    Open,
+    Done,
+    All,
+}
+
+#[derive(Default, Debug, Clone)]
+pub struct TodoListFilter<'a> {
+    pub view: Option<TodoView>,
+    pub today: &'a str,
+    pub space_id: Option<&'a str>,
+    pub include_unscoped: bool,
+    pub project_group: Option<&'a str>,
+    pub draft_id: Option<&'a str>,
+    pub priority: Option<u8>,
+    pub min_priority: Option<u8>,
+    pub tags: Vec<String>,
+    pub untagged: bool,
+    pub q: Option<&'a str>,
+    pub limit: Option<usize>,
+    pub offset: Option<usize>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct TodoCounts {
+    pub inbox: usize,
+    pub today: usize,
+    pub overdue: usize,
+    pub upcoming: usize,
+    pub open: usize,
+    pub done_today: usize,
+}
+
+#[derive(Debug)]
+pub enum TodoWriteError {
+    BadRequest(String),
+    Db(rusqlite::Error),
+}
+
+impl From<rusqlite::Error> for TodoWriteError {
+    fn from(e: rusqlite::Error) -> Self {
+        TodoWriteError::Db(e)
+    }
+}
+
+pub fn utc_today_str() -> String {
+    Utc::now().format("%Y-%m-%d").to_string()
+}
+
+/// Strict `YYYY-MM-DD` calendar date validation (rejects invalid dates like `2026-02-30`).
+pub fn validate_due_date(raw: &str) -> Result<String, String> {
+    let s = raw.trim();
+    let b = s.as_bytes();
+    let shape_ok = b.len() == 10
+        && b[4] == b'-'
+        && b[7] == b'-'
+        && b[0..4].iter().all(u8::is_ascii_digit)
+        && b[5..7].iter().all(u8::is_ascii_digit)
+        && b[8..10].iter().all(u8::is_ascii_digit);
+    if !shape_ok || NaiveDate::parse_from_str(s, "%Y-%m-%d").is_err() {
+        return Err(format!(
+            "invalid date '{raw}' (expected valid YYYY-MM-DD)"
+        ));
+    }
+    Ok(s.to_string())
+}
+
+pub fn validate_priority(p: i64) -> Result<u8, String> {
+    if (0..=3).contains(&p) {
+        Ok(p as u8)
+    } else {
+        Err(format!("invalid priority {p} (expected 0..=3)"))
+    }
+}
+
+pub fn validate_status(raw: &str) -> Result<&'static str, String> {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "open" => Ok("open"),
+        "done" => Ok("done"),
+        other => Err(format!("invalid status '{other}' (expected open or done)")),
+    }
+}
+
+fn map_todo_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<TodoInfo> {
+    let title: String = row.get(2)?;
+    let notes: String = row.get(3)?;
+    let priority_i: i64 = row.get(5)?;
+    let stored_tags: String = row.get(7)?;
+    let combined = format!("{title}\n{notes}");
+    let (tags, inline_tags) = draft_tags::merge(&draft_tags::parse_stored(&stored_tags), &combined);
+    Ok(TodoInfo {
+        id: row.get(0)?,
+        user_id: row.get(1)?,
+        title,
+        notes,
+        status: row.get(4)?,
+        priority: priority_i.clamp(0, 3) as u8,
+        due_date: row.get(6)?,
+        tags,
+        inline_tags,
+        project_group: row.get(8)?,
+        space_id: row.get(9)?,
+        draft_id: row.get(10)?,
+        source_terminal_id: row.get(11)?,
+        completed_at: row.get(12)?,
+        created_at: row.get(13)?,
+        updated_at: row.get(14)?,
+    })
+}
+
+const TODO_SELECT: &str = "id, user_id, title, notes, status, priority, due_date, tags,
+    project_group, space_id, draft_id, source_terminal_id, completed_at, created_at, updated_at";
+
+pub fn get_todo(
+    conn: &Connection,
+    user_id: &str,
+    todo_id: &str,
+) -> rusqlite::Result<Option<TodoInfo>> {
+    conn.query_row(
+        &format!("SELECT {TODO_SELECT} FROM todos WHERE id = ?1 AND user_id = ?2"),
+        params![todo_id, user_id],
+        map_todo_row,
+    )
+    .optional()
+}
+
+pub struct NewTodo<'a> {
+    pub title: &'a str,
+    pub notes: &'a str,
+    pub due_date: Option<&'a str>,
+    pub priority: u8,
+    pub tags: &'a [String],
+    pub project_group: &'a str,
+    /// `None` = omitted (auto-resolve from `source_terminal_id`);
+    /// `Some(None)` = explicitly unscoped; `Some(Some(id))` = explicit space.
+    pub space_id: Option<Option<&'a str>>,
+    pub draft_id: Option<&'a str>,
+    pub source_terminal_id: Option<&'a str>,
+}
+
+pub fn create_todo(
+    conn: &Connection,
+    user_id: &str,
+    input: NewTodo<'_>,
+) -> Result<TodoInfo, TodoWriteError> {
+    let title = input.title.trim();
+    if title.is_empty() {
+        return Err(TodoWriteError::BadRequest(
+            "title must not be empty".to_string(),
+        ));
+    }
+    let due_date = match input.due_date.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(raw) => Some(validate_due_date(raw).map_err(TodoWriteError::BadRequest)?),
+        None => None,
+    };
+    let priority = validate_priority(i64::from(input.priority))
+        .map_err(TodoWriteError::BadRequest)?;
+    let normalized_tags =
+        draft_tags::normalize_tags(input.tags).map_err(TodoWriteError::BadRequest)?;
+    let project_group = if input.project_group.trim().is_empty() {
+        "~"
+    } else {
+        input.project_group.trim()
+    };
+    let draft_id = input.draft_id.map(str::trim).filter(|s| !s.is_empty());
+    let source_terminal_id = input
+        .source_terminal_id
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+
+    let tx = Transaction::new_unchecked(conn, TransactionBehavior::Immediate)?;
+    let conn: &Connection = &tx;
+    let resolved_space_id: Option<String> = match input.space_id {
+        Some(explicit) => explicit
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string),
+        None => match source_terminal_id {
+            Some(tid) => super::spaces::resolve_space_id_for_terminal(conn, user_id, tid)?,
+            None => None,
+        },
+    };
+
+    let id = uuid::Uuid::new_v4().to_string();
+    let now = now_ms();
+    conn.execute(
+        "INSERT INTO todos (
+            id, user_id, title, notes, status, priority, due_date, tags,
+            project_group, space_id, draft_id, source_terminal_id,
+            completed_at, created_at, updated_at
+         ) VALUES (?1, ?2, ?3, ?4, 'open', ?5, ?6, ?7, ?8, ?9, ?10, ?11, NULL, ?12, ?13)",
+        params![
+            id,
+            user_id,
+            title,
+            input.notes,
+            i64::from(priority),
+            due_date,
+            draft_tags::to_stored(&normalized_tags),
+            project_group,
+            resolved_space_id,
+            draft_id,
+            source_terminal_id,
+            now,
+            now,
+        ],
+    )?;
+    let out = get_todo(conn, user_id, &id)?.ok_or(rusqlite::Error::QueryReturnedNoRows)?;
+    tx.commit()?;
+    Ok(out)
+}
+
+#[derive(Default)]
+pub struct TodoPatch<'a> {
+    pub title: Option<&'a str>,
+    pub notes: Option<&'a str>,
+    pub status: Option<&'a str>,
+    pub priority: Option<i64>,
+    pub due_date: Option<Option<&'a str>>,
+    pub tags: Option<&'a [String]>,
+    pub project_group: Option<&'a str>,
+    pub space_id: Option<Option<&'a str>>,
+    pub draft_id: Option<Option<&'a str>>,
+}
+
+pub fn update_todo(
+    conn: &Connection,
+    user_id: &str,
+    todo_id: &str,
+    patch: TodoPatch<'_>,
+) -> Result<Option<TodoInfo>, TodoWriteError> {
+    let tx = Transaction::new_unchecked(conn, TransactionBehavior::Immediate)?;
+    let conn: &Connection = &tx;
+    let Some(existing) = get_todo(conn, user_id, todo_id)? else {
+        return Ok(None);
+    };
+
+    let next_title = match patch.title {
+        Some(raw) => {
+            let trimmed = raw.trim();
+            if trimmed.is_empty() {
+                return Err(TodoWriteError::BadRequest(
+                    "title must not be empty".to_string(),
+                ));
+            }
+            trimmed.to_string()
+        }
+        None => existing.title.clone(),
+    };
+    let next_notes = patch.notes.unwrap_or(&existing.notes);
+    let next_status = match patch.status {
+        Some(raw) => validate_status(raw).map_err(TodoWriteError::BadRequest)?,
+        None => existing.status.as_str(),
+    };
+    let next_priority = match patch.priority {
+        Some(p) => validate_priority(p).map_err(TodoWriteError::BadRequest)?,
+        None => existing.priority,
+    };
+    let next_due_date: Option<String> = match patch.due_date {
+        Some(Some(raw)) if !raw.trim().is_empty() => {
+            Some(validate_due_date(raw).map_err(TodoWriteError::BadRequest)?)
+        }
+        Some(_) => None,
+        None => existing.due_date.clone(),
+    };
+    let next_tags_json: Option<String> = match patch.tags {
+        Some(tags) => Some(draft_tags::to_stored(
+            &draft_tags::normalize_tags(tags).map_err(TodoWriteError::BadRequest)?,
+        )),
+        None => None,
+    };
+    let next_project_group = patch
+        .project_group
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(&existing.project_group);
+    let next_space_id: Option<String> = match patch.space_id {
+        Some(v) => v.map(str::trim).filter(|s| !s.is_empty()).map(str::to_string),
+        None => existing.space_id.clone(),
+    };
+    let next_draft_id: Option<String> = match patch.draft_id {
+        Some(v) => v.map(str::trim).filter(|s| !s.is_empty()).map(str::to_string),
+        None => existing.draft_id.clone(),
+    };
+
+    let now = now_ms();
+    let next_completed_at = match (existing.status.as_str(), next_status) {
+        ("open", "done") => Some(now),
+        ("done", "open") => None,
+        _ => existing.completed_at,
+    };
+
+    conn.execute(
+        "UPDATE todos
+         SET title = ?1, notes = ?2, status = ?3, priority = ?4, due_date = ?5,
+             tags = COALESCE(?6, tags), project_group = ?7, space_id = ?8,
+             draft_id = ?9, completed_at = ?10, updated_at = ?11
+         WHERE id = ?12 AND user_id = ?13",
+        params![
+            next_title,
+            next_notes,
+            next_status,
+            i64::from(next_priority),
+            next_due_date,
+            next_tags_json,
+            next_project_group,
+            next_space_id,
+            next_draft_id,
+            next_completed_at,
+            now,
+            todo_id,
+            user_id,
+        ],
+    )?;
+    let out = get_todo(conn, user_id, todo_id)?;
+    tx.commit()?;
+    Ok(out)
+}
+
+pub fn complete_todo(
+    conn: &Connection,
+    user_id: &str,
+    todo_id: &str,
+) -> rusqlite::Result<Option<TodoInfo>> {
+    let tx = Transaction::new_unchecked(conn, TransactionBehavior::Immediate)?;
+    let conn: &Connection = &tx;
+    let Some(existing) = get_todo(conn, user_id, todo_id)? else {
+        return Ok(None);
+    };
+    let now = now_ms();
+    let completed_at = existing.completed_at.unwrap_or(now);
+    conn.execute(
+        "UPDATE todos SET status = 'done', completed_at = ?1, updated_at = ?2
+         WHERE id = ?3 AND user_id = ?4",
+        params![completed_at, now, todo_id, user_id],
+    )?;
+    let out = get_todo(conn, user_id, todo_id)?;
+    tx.commit()?;
+    Ok(out)
+}
+
+pub fn reopen_todo(
+    conn: &Connection,
+    user_id: &str,
+    todo_id: &str,
+) -> rusqlite::Result<Option<TodoInfo>> {
+    let tx = Transaction::new_unchecked(conn, TransactionBehavior::Immediate)?;
+    let conn: &Connection = &tx;
+    if get_todo(conn, user_id, todo_id)?.is_none() {
+        return Ok(None);
+    }
+    let now = now_ms();
+    conn.execute(
+        "UPDATE todos SET status = 'open', completed_at = NULL, updated_at = ?1
+         WHERE id = ?2 AND user_id = ?3",
+        params![now, todo_id, user_id],
+    )?;
+    let out = get_todo(conn, user_id, todo_id)?;
+    tx.commit()?;
+    Ok(out)
+}
+
+pub fn delete_todo(
+    conn: &Connection,
+    user_id: &str,
+    todo_id: &str,
+) -> rusqlite::Result<bool> {
+    let affected = conn.execute(
+        "DELETE FROM todos WHERE id = ?1 AND user_id = ?2",
+        params![todo_id, user_id],
+    )?;
+    Ok(affected > 0)
+}
+
+fn matches_query_token(todo: &TodoInfo, token: &str) -> bool {
+    if let Some(tag_part) = token.strip_prefix('#') {
+        if !tag_part.is_empty() {
+            return todo
+                .tags
+                .iter()
+                .any(|t| draft_tags::tag_matches(t, tag_part));
+        }
+    }
+    let needle = token.to_lowercase();
+    todo.title.to_lowercase().contains(&needle)
+        || todo.notes.to_lowercase().contains(&needle)
+        || todo.project_group.to_lowercase().contains(&needle)
+        || todo
+            .tags
+            .iter()
+            .any(|t| t.to_lowercase().contains(&needle))
+        || todo
+            .inline_tags
+            .iter()
+            .any(|t| t.to_lowercase().contains(&needle))
+}
+
+fn fetch_scoped_todos(
+    conn: &Connection,
+    user_id: &str,
+    project_group: Option<&str>,
+    space_id: Option<&str>,
+    include_unscoped: bool,
+    draft_id: Option<&str>,
+) -> rusqlite::Result<Vec<TodoInfo>> {
+    let proj = project_group.map(str::trim).filter(|p| !p.is_empty());
+    let space = space_id.map(str::trim).filter(|s| !s.is_empty());
+    let draft = draft_id.map(str::trim).filter(|d| !d.is_empty());
+    let space_clause = if include_unscoped {
+        "(?3 IS NULL OR space_id = ?3 OR space_id IS NULL)"
+    } else {
+        "(?3 IS NULL OR space_id = ?3)"
+    };
+    let sql = format!(
+        "SELECT {TODO_SELECT}
+         FROM todos
+         WHERE user_id = ?1
+           AND (?2 IS NULL OR project_group = ?2)
+           AND {space_clause}
+           AND (?4 IS NULL OR draft_id = ?4)"
+    );
+    let mut stmt = conn.prepare(&sql)?;
+    let iter = stmt.query_map(params![user_id, proj, space, draft], map_todo_row)?;
+    iter.collect()
+}
+
+pub fn list_todos(
+    conn: &Connection,
+    user_id: &str,
+    filter: &TodoListFilter<'_>,
+) -> rusqlite::Result<Vec<TodoInfo>> {
+    let mut rows = fetch_scoped_todos(
+        conn,
+        user_id,
+        filter.project_group,
+        filter.space_id,
+        filter.include_unscoped,
+        filter.draft_id,
+    )?;
+
+    let view = filter.view.unwrap_or(TodoView::Open);
+    let today = filter.today;
+    match view {
+        TodoView::Inbox => rows.retain(|t| t.status == "open" && t.due_date.is_none()),
+        TodoView::Today => {
+            rows.retain(|t| t.status == "open" && t.due_date.as_deref().is_some_and(|d| d <= today))
+        }
+        TodoView::Upcoming => {
+            rows.retain(|t| t.status == "open" && t.due_date.as_deref().is_some_and(|d| d > today))
+        }
+        TodoView::Open => rows.retain(|t| t.status == "open"),
+        TodoView::Done => rows.retain(|t| t.status == "done"),
+        TodoView::All => {}
+    }
+
+    if let Some(p) = filter.priority {
+        rows.retain(|t| t.priority == p);
+    }
+    if let Some(min_p) = filter.min_priority {
+        rows.retain(|t| t.priority >= min_p);
+    }
+    if filter.untagged {
+        rows.retain(|t| t.tags.is_empty() && t.inline_tags.is_empty());
+    }
+
+    let required_tags: Vec<String> = filter
+        .tags
+        .iter()
+        .map(|t| t.trim().trim_start_matches('#').trim().to_string())
+        .filter(|t| !t.is_empty())
+        .collect();
+    if !required_tags.is_empty() {
+        rows.retain(|t| {
+            required_tags
+                .iter()
+                .all(|req| t.tags.iter().any(|tag| draft_tags::tag_matches(tag, req)))
+        });
+    }
+
+    if let Some(q) = filter.q.map(str::trim).filter(|q| !q.is_empty()) {
+        let tokens: Vec<&str> = q.split_whitespace().collect();
+        rows.retain(|t| tokens.iter().all(|tok| matches_query_token(t, tok)));
+    }
+
+    match view {
+        TodoView::Done => {
+            rows.sort_by(|a, b| {
+                let a_done = a.completed_at.unwrap_or(i64::MIN);
+                let b_done = b.completed_at.unwrap_or(i64::MIN);
+                b_done
+                    .cmp(&a_done)
+                    .then_with(|| b.updated_at.cmp(&a.updated_at))
+                    .then_with(|| b.created_at.cmp(&a.created_at))
+            });
+        }
+        TodoView::Upcoming => {
+            rows.sort_by(|a, b| {
+                a.due_date
+                    .as_deref()
+                    .cmp(&b.due_date.as_deref())
+                    .then_with(|| b.priority.cmp(&a.priority))
+                    .then_with(|| b.created_at.cmp(&a.created_at))
+            });
+        }
+        TodoView::Inbox | TodoView::Today | TodoView::Open | TodoView::All => {
+            rows.sort_by(|a, b| {
+                let status_rank = |t: &TodoInfo| if t.status == "open" { 0u8 } else { 1u8 };
+                let overdue_rank = |t: &TodoInfo| {
+                    if t.status == "open" && t.due_date.as_deref().is_some_and(|d| d < today) {
+                        0u8
+                    } else {
+                        1u8
+                    }
+                };
+                fn due_key(t: &TodoInfo) -> (u8, &str) {
+                    match t.due_date.as_deref() {
+                        Some(d) => (0u8, d),
+                        None => (1u8, ""),
+                    }
+                }
+                status_rank(a)
+                    .cmp(&status_rank(b))
+                    .then_with(|| overdue_rank(a).cmp(&overdue_rank(b)))
+                    .then_with(|| due_key(a).cmp(&due_key(b)))
+                    .then_with(|| b.priority.cmp(&a.priority))
+                    .then_with(|| b.created_at.cmp(&a.created_at))
+            });
+        }
+    }
+
+    if let Some(offset) = filter.offset {
+        if offset >= rows.len() {
+            rows.clear();
+        } else if offset > 0 {
+            rows.drain(..offset);
+        }
+    }
+    if let Some(limit) = filter.limit {
+        rows.truncate(limit);
+    }
+
+    Ok(rows)
+}
+
+pub fn counts(
+    conn: &Connection,
+    user_id: &str,
+    today: &str,
+    space_id: Option<&str>,
+    include_unscoped: bool,
+    project_group: Option<&str>,
+    today_start_ms: Option<i64>,
+) -> rusqlite::Result<TodoCounts> {
+    let rows = fetch_scoped_todos(conn, user_id, project_group, space_id, include_unscoped, None)?;
+    let mut out = TodoCounts {
+        inbox: 0,
+        today: 0,
+        overdue: 0,
+        upcoming: 0,
+        open: 0,
+        done_today: 0,
+    };
+
+    for t in &rows {
+        if t.status == "open" {
+            out.open += 1;
+            match t.due_date.as_deref() {
+                None => out.inbox += 1,
+                Some(d) if d < today => {
+                    out.overdue += 1;
+                    out.today += 1;
+                }
+                Some(d) if d == today => {
+                    out.today += 1;
+                }
+                Some(_) => {
+                    out.upcoming += 1;
+                }
+            }
+        } else if t.status == "done" {
+            if let Some(ts) = t.completed_at {
+                let is_today = match today_start_ms {
+                    Some(start) => ts >= start && ts < start.saturating_add(86_400_000),
+                    None => DateTime::from_timestamp_millis(ts)
+                        .is_some_and(|dt| dt.format("%Y-%m-%d").to_string() == today),
+                };
+                if is_today {
+                    out.done_today += 1;
+                }
+            }
+        }
+    }
+
+    Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::db::{init_db, machines, spaces, users, workspace_groups};
+
+    fn test_conn() -> Connection {
+        let conn = Connection::open_in_memory().unwrap();
+        init_db(&conn).unwrap();
+        users::create_user(&conn, "u1", "local", "u1", "Test", None, "admin").unwrap();
+        machines::ensure_machine_for_user(&conn, "m1", "u1", "Mac", Some("macos"), Some("/Users/t")).unwrap();
+        conn
+    }
+
+    fn mk<'a>(title: &'a str) -> NewTodo<'a> {
+        NewTodo {
+            title,
+            notes: "",
+            due_date: None,
+            priority: 0,
+            tags: &[],
+            project_group: "~",
+            space_id: None,
+            draft_id: None,
+            source_terminal_id: None,
+        }
+    }
+
+    #[test]
+    fn crud_validation_and_inline_tags_from_title_and_notes() {
+        let conn = test_conn();
+
+        assert!(matches!(create_todo(&conn, "u1", mk("   ")), Err(TodoWriteError::BadRequest(_))));
+        assert!(matches!(
+            create_todo(&conn, "u1", NewTodo { due_date: Some("2026-02-30"), ..mk("Bad date") }),
+            Err(TodoWriteError::BadRequest(_))
+        ));
+        assert!(matches!(
+            create_todo(&conn, "u1", NewTodo { priority: 4, ..mk("Bad prio") }),
+            Err(TodoWriteError::BadRequest(_))
+        ));
+
+        let explicit = vec!["Work".to_string()];
+        let created = create_todo(
+            &conn,
+            "u1",
+            NewTodo {
+                title: "Fix login #auth/oauth",
+                notes: "Check #work and #cafe #1a2b3c",
+                due_date: Some("2026-12-01"),
+                priority: 3,
+                tags: &explicit,
+                project_group: "webmux",
+                space_id: None,
+                draft_id: Some("draft-1"),
+                source_terminal_id: None,
+            },
+        )
+        .unwrap();
+
+        assert_eq!(created.status, "open");
+        assert_eq!(created.priority, 3);
+        assert_eq!(created.due_date.as_deref(), Some("2026-12-01"));
+        assert_eq!(created.tags, vec!["Work", "auth/oauth", "cafe"]);
+        assert_eq!(created.inline_tags, vec!["auth/oauth", "cafe"]);
+        assert_eq!(created.draft_id.as_deref(), Some("draft-1"));
+        assert!(created.completed_at.is_none());
+
+        // Complete & reopen update completed_at cleanly.
+        let done = complete_todo(&conn, "u1", &created.id).unwrap().unwrap();
+        assert_eq!(done.status, "done");
+        assert!(done.completed_at.is_some());
+
+        let reopened = reopen_todo(&conn, "u1", &created.id).unwrap().unwrap();
+        assert_eq!(reopened.status, "open");
+        assert!(reopened.completed_at.is_none());
+
+        // Patch status to done sets completed_at; clearing due_date & draft_id works.
+        let patched = update_todo(
+            &conn,
+            "u1",
+            &created.id,
+            TodoPatch {
+                status: Some("done"),
+                due_date: Some(None),
+                draft_id: Some(None),
+                ..Default::default()
+            },
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(patched.status, "done");
+        assert!(patched.completed_at.is_some());
+        assert!(patched.due_date.is_none());
+        assert!(patched.draft_id.is_none());
+
+        assert!(delete_todo(&conn, "u1", &created.id).unwrap());
+        assert!(get_todo(&conn, "u1", &created.id).unwrap().is_none());
+    }
+
+    #[test]
+    fn smart_views_overdue_ordering_and_counts() {
+        let conn = test_conn();
+        let today = "2026-12-05";
+
+        let inbox_low = create_todo(&conn, "u1", NewTodo { priority: 1, ..mk("Inbox low") }).unwrap();
+        let inbox_hi = create_todo(&conn, "u1", NewTodo { priority: 3, ..mk("Inbox high") }).unwrap();
+        let overdue_old = create_todo(&conn, "u1", NewTodo { due_date: Some("2026-12-01"), priority: 1, ..mk("Overdue old") }).unwrap();
+        let overdue_new = create_todo(&conn, "u1", NewTodo { due_date: Some("2026-12-04"), priority: 3, ..mk("Overdue new") }).unwrap();
+        let due_today_lo = create_todo(&conn, "u1", NewTodo { due_date: Some("2026-12-05"), priority: 1, ..mk("Today low") }).unwrap();
+        let due_today_hi = create_todo(&conn, "u1", NewTodo { due_date: Some("2026-12-05"), priority: 3, ..mk("Today high") }).unwrap();
+        let upcoming_1 = create_todo(&conn, "u1", NewTodo { due_date: Some("2026-12-06"), priority: 1, ..mk("Tomorrow") }).unwrap();
+        let upcoming_2 = create_todo(&conn, "u1", NewTodo { due_date: Some("2026-12-10"), priority: 3, ..mk("Next week") }).unwrap();
+        let done_item = create_todo(&conn, "u1", mk("Finished")).unwrap();
+        complete_todo(&conn, "u1", &done_item.id).unwrap();
+        // Force completed_at to 2026-12-05T12:00:00Z so done_today matches `today`.
+        let done_ts = NaiveDate::from_ymd_opt(2026, 12, 5)
+            .unwrap()
+            .and_hms_opt(12, 0, 0)
+            .unwrap()
+            .and_utc()
+            .timestamp_millis();
+        conn.execute("UPDATE todos SET completed_at = ?1 WHERE id = ?2", params![done_ts, done_item.id]).unwrap();
+
+        let ids = |view: TodoView| -> Vec<String> {
+            list_todos(&conn, "u1", &TodoListFilter { view: Some(view), today, ..Default::default() })
+                .unwrap()
+                .into_iter()
+                .map(|t| t.id)
+                .collect()
+        };
+
+        assert_eq!(ids(TodoView::Inbox), vec![inbox_hi.id.clone(), inbox_low.id.clone()]);
+        // Today includes overdue first (oldest due_date first), then today by priority DESC.
+        assert_eq!(
+            ids(TodoView::Today),
+            vec![overdue_old.id.clone(), overdue_new.id.clone(), due_today_hi.id.clone(), due_today_lo.id.clone()]
+        );
+        assert_eq!(ids(TodoView::Upcoming), vec![upcoming_1.id.clone(), upcoming_2.id.clone()]);
+        assert_eq!(ids(TodoView::Done), vec![done_item.id.clone()]);
+
+        let all_ids = ids(TodoView::All);
+        assert_eq!(all_ids.len(), 9);
+        assert_eq!(all_ids.last().unwrap(), &done_item.id);
+        assert_eq!(all_ids[0], overdue_old.id);
+
+        let c = counts(&conn, "u1", today, None, false, None, None).unwrap();
+        assert_eq!(
+            c,
+            TodoCounts {
+                inbox: 2,
+                today: 4,
+                overdue: 2,
+                upcoming: 2,
+                open: 8,
+                done_today: 1,
+            }
+        );
+    }
+
+    #[test]
+    fn space_auto_resolution_and_space_delete_unassigns_todos() {
+        let conn = test_conn();
+        let sp = spaces::create_space(&conn, "sp-1", "u1", "Work", None, None, None, 0).unwrap();
+        let grp = workspace_groups::create_workspace_group_in_space(
+            &conn, "grp-1", "u1", "m1", "Backend", 0, Some(&sp.id),
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO terminal_sessions (id, machine_id, title, title_source, cwd, workspace_group_id, cols, rows, created_at)
+             VALUES ('term-1', 'm1', 'bash', 'none', '/work', ?1, 80, 24, 1)",
+            params![grp.id],
+        )
+        .unwrap();
+
+        // Auto-resolves space from source_terminal_id.
+        let t_auto = create_todo(
+            &conn,
+            "u1",
+            NewTodo { source_terminal_id: Some("term-1"), ..mk("Auto space") },
+        )
+        .unwrap();
+        assert_eq!(t_auto.space_id.as_deref(), Some("sp-1"));
+
+        // Explicitly cleared space_id stays None even with source_terminal_id.
+        let t_unscoped = create_todo(
+            &conn,
+            "u1",
+            NewTodo { space_id: Some(None), source_terminal_id: Some("term-1"), ..mk("No space") },
+        )
+        .unwrap();
+        assert!(t_unscoped.space_id.is_none());
+
+        // include_unscoped includes both.
+        let scoped = list_todos(
+            &conn,
+            "u1",
+            &TodoListFilter { today: "2026-12-01", space_id: Some("sp-1"), include_unscoped: false, ..Default::default() },
+        )
+        .unwrap();
+        assert_eq!(scoped.len(), 1);
+        let with_unscoped = list_todos(
+            &conn,
+            "u1",
+            &TodoListFilter { today: "2026-12-01", space_id: Some("sp-1"), include_unscoped: true, ..Default::default() },
+        )
+        .unwrap();
+        assert_eq!(with_unscoped.len(), 2);
+
+        // Deleting the space unassigns todo space_id without deleting the todo.
+        assert!(spaces::delete_space(&conn, "u1", "sp-1").unwrap());
+        let after = get_todo(&conn, "u1", &t_auto.id).unwrap().unwrap();
+        assert!(after.space_id.is_none());
+    }
+}

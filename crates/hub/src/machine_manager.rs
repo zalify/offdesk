@@ -10,7 +10,7 @@ use offdesk_protocol::{
     AgentBrowserController, AgentBrowserHandoff, AgentBrowserInfo, AgentBrowserInputEvent,
     AgentBrowserReclaim, AgentSessionInfo, MouseAction, BrowserEvent, BrowserEventEnvelope, BrowserStateSnapshot,
     ControlLeaseSnapshot, DirEntry, DraftInfo, HubToMachine, MachineInfo, MachineStatsSnapshot, MachineToHub,
-    SpaceInfo, TerminalInfo, TerminalOpener, WorkspaceGroupInfo, WorkspaceLayoutInfo,
+    SpaceInfo, TerminalInfo, TerminalOpener, TodoInfo, WorkspaceGroupInfo, WorkspaceLayoutInfo,
     WorkspaceLayoutNode,
 };
 use tokio::sync::{broadcast, mpsc, oneshot, watch, Mutex};
@@ -1244,6 +1244,29 @@ impl MachineManager {
             Some(user_id.to_string()),
             BrowserEvent::DraftDeleted {
                 draft_id: draft_id.to_string(),
+            },
+        );
+    }
+
+    pub fn publish_todo_created(&self, user_id: &str, todo: TodoInfo) {
+        self.send_event(
+            Some(user_id.to_string()),
+            BrowserEvent::TodoCreated { todo },
+        );
+    }
+
+    pub fn publish_todo_updated(&self, user_id: &str, todo: TodoInfo) {
+        self.send_event(
+            Some(user_id.to_string()),
+            BrowserEvent::TodoUpdated { todo },
+        );
+    }
+
+    pub fn publish_todo_deleted(&self, user_id: &str, todo_id: &str) {
+        self.send_event(
+            Some(user_id.to_string()),
+            BrowserEvent::TodoDeleted {
+                todo_id: todo_id.to_string(),
             },
         );
     }

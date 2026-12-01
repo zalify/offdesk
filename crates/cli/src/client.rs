@@ -255,6 +255,136 @@ impl HubClient {
         Ok(())
     }
 
+    // ---- Todos ----
+
+    async fn todo_json<T: DeserializeOwned>(&self, response: Response) -> Result<T, CliError> {
+        if response.status() == StatusCode::NOT_FOUND {
+            let body = response.text().await.unwrap_or_default();
+            if error_message(&body).is_none() {
+                return Err(CliError::Protocol(
+                    "this hub does not support `offdesk todo` yet — update the hub".to_string(),
+                ));
+            }
+            return Err(CliError::Protocol(error_message(&body).unwrap_or(body)));
+        }
+        parse_json(response).await
+    }
+
+    pub async fn list_todos(
+        &self,
+        query: &crate::commands::todo::ListTodosQuery,
+    ) -> Result<Vec<crate::commands::todo::TodoInfo>, CliError> {
+        let mut req = self.http.get(self.url("/todos"));
+        let params = query.to_query_pairs();
+        if !params.is_empty() {
+            req = req.query(&params);
+        }
+        let response = req.send().await.map_err(network_error)?;
+        self.todo_json(response).await
+    }
+
+    pub async fn todo_counts(
+        &self,
+        query: &crate::commands::todo::TodoCountsQuery,
+    ) -> Result<crate::commands::todo::TodoCounts, CliError> {
+        let mut req = self.http.get(self.url("/todos/counts"));
+        let params = query.to_query_pairs();
+        if !params.is_empty() {
+            req = req.query(&params);
+        }
+        let response = req.send().await.map_err(network_error)?;
+        self.todo_json(response).await
+    }
+
+    pub async fn get_todo(&self, id: &str) -> Result<crate::commands::todo::TodoInfo, CliError> {
+        let response = self
+            .http
+            .get(self.url(&format!("/todos/{id}")))
+            .send()
+            .await
+            .map_err(network_error)?;
+        self.todo_json(response).await
+    }
+
+    pub async fn create_todo(
+        &self,
+        payload: &crate::commands::todo::CreateTodoPayload<'_>,
+    ) -> Result<crate::commands::todo::TodoInfo, CliError> {
+        let response = self
+            .http
+            .post(self.url("/todos"))
+            .json(payload)
+            .send()
+            .await
+            .map_err(network_error)?;
+        self.todo_json(response).await
+    }
+
+    pub async fn patch_todo(
+        &self,
+        id: &str,
+        payload: &crate::commands::todo::PatchTodoPayload<'_>,
+    ) -> Result<crate::commands::todo::TodoInfo, CliError> {
+        let response = self
+            .http
+            .patch(self.url(&format!("/todos/{id}")))
+            .json(payload)
+            .send()
+            .await
+            .map_err(network_error)?;
+        self.todo_json(response).await
+    }
+
+    pub async fn complete_todo(
+        &self,
+        id: &str,
+    ) -> Result<crate::commands::todo::TodoInfo, CliError> {
+        let response = self
+            .http
+            .post(self.url(&format!("/todos/{id}/complete")))
+            .send()
+            .await
+            .map_err(network_error)?;
+        self.todo_json(response).await
+    }
+
+    pub async fn reopen_todo(&self, id: &str) -> Result<crate::commands::todo::TodoInfo, CliError> {
+        let response = self
+            .http
+            .post(self.url(&format!("/todos/{id}/reopen")))
+            .send()
+            .await
+            .map_err(network_error)?;
+        self.todo_json(response).await
+    }
+
+    pub async fn delete_todo(&self, id: &str) -> Result<(), CliError> {
+        let response = self
+            .http
+            .delete(self.url(&format!("/todos/{id}")))
+            .send()
+            .await
+            .map_err(network_error)?;
+        if response.status() == StatusCode::NOT_FOUND {
+            let body = response.text().await.unwrap_or_default();
+            if error_message(&body).is_none() {
+                return Err(CliError::Protocol(
+                    "this hub does not support `offdesk todo` yet — update the hub".to_string(),
+                ));
+            }
+            return Err(CliError::Protocol(error_message(&body).unwrap_or(body)));
+        }
+        if !response.status().is_success() {
+            let status = response.status();
+            let body = response.text().await.unwrap_or_default();
+            return Err(CliError::Protocol(format!(
+                "hub returned {status}: {}",
+                error_message(&body).unwrap_or(body)
+            )));
+        }
+        Ok(())
+    }
+
     // ---- Draft databases (Notion-style tables whose rows are drafts) ----
 
     /// Send one draft-database request and decode the JSON reply. An empty

@@ -34,6 +34,7 @@ import type {
 } from "@offdesk/shared";
 import {
   ArrowLeft,
+  CheckSquare,
   ChevronRight,
   CircuitBoard,
   Eye,
@@ -124,6 +125,8 @@ interface MobileWorkbenchProps {
   filesButton?: { open: boolean };
   onToggleFiles?: () => void;
   filesSurface?: React.ReactNode;
+  onOpenTodos?: () => void;
+  todosTodayCount?: number;
   onOpenDrafts?: () => void;
   onOpenChat?: () => void;
   draftsCount?: number;
@@ -205,6 +208,8 @@ function MobileWorkbenchComponent(props: MobileWorkbenchProps) {
     filesButton,
     onToggleFiles,
     filesSurface,
+    onOpenTodos,
+    todosTodayCount = 0,
     onOpenDrafts,
     onOpenChat,
     draftsCount = 0,
@@ -1564,6 +1569,17 @@ function MobileWorkbenchComponent(props: MobileWorkbenchProps) {
               onClick={() => {
                 setHostSheetOpen(false);
                 onOpenChat();
+              }}
+            />
+          )}
+          {onOpenTodos && (
+            <MenuRow
+              icon={<CheckSquare size={17} />}
+              label={todosTodayCount > 0 ? `Todos (${todosTodayCount})` : "Todos"}
+              testid="mobile-menu-todos"
+              onClick={() => {
+                setHostSheetOpen(false);
+                onOpenTodos();
               }}
             />
           )}

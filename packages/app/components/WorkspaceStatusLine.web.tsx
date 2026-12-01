@@ -8,6 +8,7 @@
 // `↑ update 0.9.1` sits before them and opens the update card.
 
 import { useEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import type { MachineInfo, TerminalInfo } from "@offdesk/shared";
 
 import { sendAttentionEnter } from "@/lib/attentionEnter";
@@ -35,11 +36,15 @@ export function WorkspaceStatusLine({
   onEngageViewOnly,
   onDisengageViewOnly,
   onOpenCommandPalette,
+  onOpenTodos,
   onOpenDrafts,
   onOpenChat,
+  todosTodayCount = 0,
+  todosOverdueCount = 0,
   draftsCount = 0,
   browserWaiting = null,
   rttShownElsewhere = false,
+  floatNotices = false,
 }: {
   terminals: TerminalInfo[];
   machines: MachineInfo[];
@@ -58,13 +63,18 @@ export function WorkspaceStatusLine({
   onEngageViewOnly: () => void;
   onDisengageViewOnly: () => void;
   onOpenCommandPalette?: () => void;
+  onOpenTodos?: () => void;
   onOpenDrafts?: () => void;
   onOpenChat?: () => void;
+  todosTodayCount?: number;
+  todosOverdueCount?: number;
   draftsCount?: number;
   /** An agent browser tab that handed off to a person. */
   browserWaiting?: { label: string; reason: string; open: () => void } | null;
   /** The sessions sidebar's machine row shows the round trip. */
   rttShownElsewhere?: boolean;
+  /** Float notices above modal overlays (e.g. Drafts/Todo drawers) so Undo/Open remain clickable. */
+  floatNotices?: boolean;
 }) {
   const message = useWorkspaceMessage();
   const update = useDesktopUpdate();
@@ -94,8 +104,9 @@ export function WorkspaceStatusLine({
   ].filter(Boolean);
 
   return (
+    <>
     <StatusLine testId="workspace-status-line">
-      {message ? (
+      {message && !floatNotices ? (
         <span
           data-testid={message.kind === "notice" ? "offdesk-notice" : "workspace-toast"}
           aria-live="polite"
@@ -209,6 +220,25 @@ export function WorkspaceStatusLine({
           chat (beta)
         </button>
       ) : null}
+      {onOpenTodos ? (
+        <button
+          type="button"
+          className="odk-status-btn odk-status-btn--quiet"
+          data-testid="status-todos"
+          onClick={onOpenTodos}
+          title="Todos (⌘⇧L)"
+          aria-label="Open todos"
+          style={
+            todosOverdueCount > 0
+              ? { color: "rgb(var(--color-err))" }
+              : todosTodayCount > 0
+                ? { color: "rgb(var(--color-accent))" }
+                : undefined
+          }
+        >
+          {todosTodayCount > 0 ? `todos (${todosTodayCount})` : "todos"}
+        </button>
+      ) : null}
       {onOpenDrafts ? (
         <button
           type="button"
@@ -276,6 +306,64 @@ export function WorkspaceStatusLine({
         </>
       )}
     </StatusLine>
+    {message && floatNotices && typeof document !== "undefined"
+      ? createPortal(
+          <div
+            data-testid={message.kind === "notice" ? "offdesk-notice" : "workspace-toast"}
+            role="status"
+            aria-live="polite"
+            onClick={message.dismiss}
+            style={{
+              position: "fixed",
+              bottom: 20,
+              left: "50%",
+              transform: "translateX(-50%)",
+              zIndex: 140,
+              display: "flex",
+              alignItems: "center",
+              gap: 10,
+              padding: "8px 14px",
+              borderRadius: 6,
+              background: "rgb(var(--color-bg-2))",
+              border: `1px solid ${message.tone === "error" ? "rgb(var(--color-err))" : "rgb(var(--color-line))"}`,
+              color: message.tone === "error" ? "rgb(var(--color-err))" : "rgb(var(--color-fg-0))",
+              fontFamily: "var(--font-display)",
+              fontSize: "12px",
+              boxShadow: "0 12px 32px rgb(0 0 0 / 0.42)",
+              cursor: "pointer",
+              maxWidth: "min(520px, 88vw)",
+            }}
+          >
+            <span style={{ minWidth: 0, overflowWrap: "anywhere" }}>{message.text}</span>
+            {message.action ? (
+              <button
+                type="button"
+                onClick={(event) => {
+                  event.stopPropagation();
+                  message.dismiss();
+                  message.action!.run();
+                }}
+                style={{
+                  background: "rgb(var(--color-accent) / 0.14)",
+                  border: "1px solid rgb(var(--color-accent) / 0.35)",
+                  borderRadius: 4,
+                  color: "rgb(var(--color-accent))",
+                  font: "inherit",
+                  fontWeight: 600,
+                  padding: "3px 9px",
+                  cursor: "pointer",
+                  whiteSpace: "nowrap",
+                  flexShrink: 0,
+                }}
+              >
+                {message.action.label}
+              </button>
+            ) : null}
+          </div>,
+          document.body,
+        )
+      : null}
+    </>
   );
 }
 

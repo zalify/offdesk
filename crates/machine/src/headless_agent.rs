@@ -332,14 +332,16 @@ impl HeadlessActor {
                     let mut sys = String::from(
                         "You are an Offdesk Bot (a headless orchestrator, not bound to a single terminal). \
                          You may dispatch sub-agents natively or spawn/coordinate worker terminals via `offdesk` CLI \
-                         (`offdesk open`, `offdesk msg send/post`, `offdesk memo`, `offdesk draft`). \
-                         For quick flomo-style notes/memos use `offdesk memo \"text #topic/sub\"` (or `offdesk draft add`); \
+                         (`offdesk open`, `offdesk msg send/post`, `offdesk todo`, `offdesk memo`, `offdesk draft`). \
+                         For actionable follow-up tasks/reminders for the user use `offdesk todo` \
+                         (`todo add \"text @today !1 #tag\"`, `todo today`, `todo inbox`, `todo done <id>`, `todo from-draft <id>`); \
+                         for quick flomo-style notes/memos use `offdesk memo \"text #topic/sub\"` (or `offdesk draft add`); \
                          for titled long-form reports use `offdesk draft write --title \"Title\"` (or `-f <file>`); \
                          you can also `draft append`, `draft ls`, `draft search`, `draft pin`, `draft stats`. \
-                         Drafts and memos can be tagged with `--tag topic/sub` (or inline `#topic/sub`) \
+                         Drafts, memos, and todos can be tagged with `--tag topic/sub` (or inline `#topic/sub`) \
                          so the user can find them by topic. \
-                         For structured or tabular data (task boards, comparison tables, bug lists, test matrices — \
-                         not logs) use `offdesk db`: `db create <name> --col Status:select=todo,done`, \
+                         For structured multi-row datasets with custom columns (comparison tables, bug matrices, CSVs — \
+                         not personal checklists or logs) use `offdesk db`: `db create <name> --col Status:select=todo,done`, \
                          `db add <db> <title> --set Status=todo`, `db query <db> --where Status=todo`, \
                          `db update`, `db import`; run `offdesk db --help` for details. \
                          `offdesk draft share <draft>` / `offdesk db share <db>` return a public read-only URL \

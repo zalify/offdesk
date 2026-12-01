@@ -214,6 +214,133 @@ export async function getDraftStats(options?: {
 export const deleteDraft = (draftId: string) =>
   request<void>("DELETE", `/api/drafts/${encodeURIComponent(draftId)}`);
 
+// Todos (Less Is More)
+export type TodoStatus = "open" | "done";
+export type TodoPriority = 0 | 1 | 2 | 3;
+export type TodoView = "inbox" | "today" | "upcoming" | "open" | "done" | "all";
+
+export interface TodoInfo {
+  id: string;
+  user_id: string;
+  title: string;
+  notes: string;
+  status: TodoStatus;
+  priority: TodoPriority;
+  due_date: string | null;
+  tags: string[];
+  inline_tags: string[];
+  project_group: string;
+  space_id: string | null;
+  draft_id: string | null;
+  source_terminal_id: string | null;
+  completed_at: number | null;
+  created_at: number;
+  updated_at: number;
+}
+
+export interface TodoCounts {
+  inbox: number;
+  today: number;
+  overdue: number;
+  upcoming: number;
+  open: number;
+  done_today: number;
+}
+
+export interface ListTodosOptions {
+  view?: TodoView;
+  today?: string;
+  spaceId?: string | null;
+  includeUnscoped?: boolean;
+  project?: string;
+  draftId?: string;
+  priority?: TodoPriority;
+  minPriority?: TodoPriority;
+  tag?: string | string[];
+  untagged?: boolean;
+  q?: string;
+  limit?: number;
+  offset?: number;
+}
+
+export const listTodos = (options?: ListTodosOptions) => {
+  const qs = new URLSearchParams();
+  if (options?.view) qs.set("view", options.view);
+  if (options?.today) qs.set("today", options.today);
+  if (options?.spaceId) qs.set("space_id", options.spaceId);
+  if (options?.includeUnscoped) qs.set("include_unscoped", "true");
+  if (options?.project) qs.set("project", options.project);
+  if (options?.draftId) qs.set("draft_id", options.draftId);
+  if (options?.priority !== undefined) qs.set("priority", String(options.priority));
+  if (options?.minPriority !== undefined) qs.set("min_priority", String(options.minPriority));
+  if (options?.tag) {
+    const tagVal = Array.isArray(options.tag) ? options.tag.join(",") : options.tag;
+    if (tagVal) qs.set("tag", tagVal);
+  }
+  if (options?.untagged !== undefined) qs.set("untagged", String(options.untagged));
+  if (options?.q) qs.set("q", options.q);
+  if (options?.limit !== undefined) qs.set("limit", String(options.limit));
+  if (options?.offset !== undefined) qs.set("offset", String(options.offset));
+  const suffix = qs.toString() ? `?${qs.toString()}` : "";
+  return request<TodoInfo[]>("GET", `/api/todos${suffix}`);
+};
+
+export async function getTodoCounts(options?: {
+  today?: string;
+  spaceId?: string | null;
+  includeUnscoped?: boolean;
+  project?: string;
+}): Promise<TodoCounts | null> {
+  const qs = new URLSearchParams();
+  if (options?.today) qs.set("today", options.today);
+  if (options?.spaceId) qs.set("space_id", options.spaceId);
+  if (options?.includeUnscoped) qs.set("include_unscoped", "true");
+  if (options?.project) qs.set("project", options.project);
+  const suffix = qs.toString() ? `?${qs.toString()}` : "";
+  try {
+    return await request<TodoCounts>("GET", `/api/todos/counts${suffix}`);
+  } catch (err) {
+    if (err instanceof ApiError && err.status === 404) return null;
+    throw err;
+  }
+}
+
+export const createTodo = (payload: {
+  title: string;
+  notes?: string;
+  priority?: TodoPriority;
+  due_date?: string | null;
+  tags?: string[];
+  project_group?: string;
+  space_id?: string | null;
+  draft_id?: string | null;
+  source_terminal_id?: string | null;
+}) => request<TodoInfo>("POST", "/api/todos", payload);
+
+export const patchTodo = (
+  todoId: string,
+  patch: {
+    title?: string;
+    notes?: string;
+    status?: TodoStatus;
+    priority?: TodoPriority;
+    due_date?: string | null;
+    tags?: string[];
+    project_group?: string;
+    space_id?: string | null;
+    draft_id?: string | null;
+  },
+) => request<TodoInfo>("PATCH", `/api/todos/${encodeURIComponent(todoId)}`, patch);
+
+export const completeTodo = (todoId: string) =>
+  request<TodoInfo>("POST", `/api/todos/${encodeURIComponent(todoId)}/complete`);
+
+export const reopenTodo = (todoId: string) =>
+  request<TodoInfo>("POST", `/api/todos/${encodeURIComponent(todoId)}/reopen`);
+
+export const deleteTodo = (todoId: string) =>
+  request<void>("DELETE", `/api/todos/${encodeURIComponent(todoId)}`);
+
 // Draft public sharing + version history
 export interface DraftShareAsset {
   source: string;

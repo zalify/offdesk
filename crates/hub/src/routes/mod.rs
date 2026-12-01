@@ -18,6 +18,7 @@ mod settings;
 pub(crate) mod share_public;
 pub(crate) mod spaces;
 mod terminals;
+mod todos;
 mod vault;
 mod version;
 
@@ -46,6 +47,7 @@ pub fn router() -> Router<AppState> {
         .merge(mode::router())
         .merge(settings::router())
         .merge(spaces::router())
+        .merge(todos::router())
         .merge(vault::router())
         .merge(version::router())
 }

@@ -21,6 +21,7 @@ pub mod onboarding;
 pub mod settings;
 pub mod spaces;
 pub mod terminal_sessions;
+pub mod todos;
 pub mod tokens;
 pub mod types;
 pub mod user_focus;
@@ -647,6 +648,37 @@ pub fn init_db(conn: &Connection) -> rusqlite::Result<()> {
             ON drafts(user_id, space_id);
         CREATE INDEX IF NOT EXISTS idx_draft_databases_space
             ON draft_databases(user_id, space_id);
+        ",
+    )?;
+
+    // Todos: purely additive personal + agent-linked task list.
+    conn.execute_batch(
+        "
+        CREATE TABLE IF NOT EXISTS todos (
+            id TEXT PRIMARY KEY,
+            user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+            title TEXT NOT NULL,
+            notes TEXT NOT NULL DEFAULT '',
+            status TEXT NOT NULL DEFAULT 'open',
+            priority INTEGER NOT NULL DEFAULT 0,
+            due_date TEXT,
+            tags TEXT NOT NULL DEFAULT '[]',
+            project_group TEXT NOT NULL DEFAULT '~',
+            space_id TEXT,
+            draft_id TEXT,
+            source_terminal_id TEXT,
+            completed_at INTEGER,
+            created_at INTEGER NOT NULL,
+            updated_at INTEGER NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_todos_user_status_due
+            ON todos(user_id, status, due_date);
+        CREATE INDEX IF NOT EXISTS idx_todos_user_space
+            ON todos(user_id, space_id, status);
+        CREATE INDEX IF NOT EXISTS idx_todos_user_completed
+            ON todos(user_id, completed_at DESC) WHERE status = 'done';
+        CREATE INDEX IF NOT EXISTS idx_todos_draft
+            ON todos(user_id, draft_id) WHERE draft_id IS NOT NULL;
         ",
     )?;
 
