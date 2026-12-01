@@ -114,17 +114,45 @@ test.describe("offdesk todos v1", () => {
     await page.getByTestId("todos-view-upcoming").click();
     await expect(page.getByTestId(`todo-row-${upcomingItem!.id}`)).toBeVisible();
 
-    // 3. Inline Things-3 card edit on Today item (no duplicate title, priority popover, auto-save/Done).
+    // 3. Inline Things-3 card edit on Today item (no duplicate title, priority popover, click-outside auto-save & collapse).
     await page.getByTestId("todos-view-today").click();
     await row.click();
     await expect(page.getByTestId(`todo-row-expanded-${todayItem!.id}`)).toBeVisible();
     await page.getByTestId(`todo-edit-notes-${todayItem!.id}`).fill("Remember to verify Linux build");
-    // Open priority popover and switch to P2, then back to P1.
+    // Open priority popover and switch to P2 — clicking inside the popover must NOT collapse the card!
     await page.getByTestId(`todo-edit-priority-trigger-${todayItem!.id}`).click();
+    await expect(page.getByTestId(`todo-priority-popover-${todayItem!.id}`)).toBeVisible();
     await page.getByTestId(`todo-edit-priority-${todayItem!.id}-2`).click();
     await expect(page.getByTestId(`todo-edit-priority-trigger-${todayItem!.id}`)).toContainText("P2");
-    await page.getByTestId(`todo-edit-save-${todayItem!.id}`).click();
+    await expect(page.getByTestId(`todo-row-expanded-${todayItem!.id}`)).toBeVisible();
+
+    // Open Date popover and click outside BOTH card & popover -> closes ONLY popover, keeps card open!
+    await page.getByTestId(`todo-edit-date-trigger-${todayItem!.id}`).click();
+    await expect(page.getByTestId(`todo-date-popover-${todayItem!.id}`)).toBeVisible();
+    await page.getByTestId("todos-list").click({ position: { x: 20, y: 360 } });
+    await expect(page.getByTestId(`todo-date-popover-${todayItem!.id}`)).toHaveCount(0);
+    await expect(page.getByTestId(`todo-row-expanded-${todayItem!.id}`)).toBeVisible();
+
+    // Now click outside the expanded card (empty area in todos-list) -> auto-saves edits & collapses cleanly!
+    await page.getByTestId("todos-list").click({ position: { x: 20, y: 360 } });
     await expect(page.getByTestId(`todo-row-expanded-${todayItem!.id}`)).toHaveCount(0);
+
+    // Verify edits were actually persisted to Hub by click-outside auto-save!
+    await expect
+      .poll(async () => {
+        const rows = await listTodosApi(page);
+        return rows.find((t) => t.id === todayItem!.id)?.notes ?? "";
+      })
+      .toBe("Remember to verify Linux build");
+
+    // Re-open, switch directly to another row by clicking it (via Inbox with 2 items) — verify smooth handoff!
+    await page.getByTestId("todos-view-inbox").click();
+    await page.getByTestId(`todo-row-${inboxItem!.id}`).click();
+    await expect(page.getByTestId(`todo-row-expanded-${inboxItem!.id}`)).toBeVisible();
+    // Clicking QuickAdd outside the card also collapses it immediately.
+    await page.getByTestId("todo-quick-add-input").click();
+    await expect(page.getByTestId(`todo-row-expanded-${inboxItem!.id}`)).toHaveCount(0);
+    await page.getByTestId("todos-view-today").click();
 
     // Header search toggle filters cleanly and clears on Escape.
     await page.getByTestId("todos-search-toggle").click();
@@ -159,6 +187,13 @@ test.describe("offdesk todos v1", () => {
     const wsTodo = (await wsResp.json()) as TodoRowData;
     createdTodos.push(wsTodo.id);
     await expect(page.getByTestId(`todo-row-${wsTodo.id}`)).toBeVisible({ timeout: 10_000 });
+
+    // Switching directly from one expanded Todo row to another saves & hands off cleanly (no double-toggle).
+    await page.getByTestId(`todo-row-${wsTodo.id}`).click();
+    await expect(page.getByTestId(`todo-row-expanded-${wsTodo.id}`)).toBeVisible();
+    await page.getByTestId(`todo-row-${inboxItem!.id}`).click();
+    await expect(page.getByTestId(`todo-row-expanded-${wsTodo.id}`)).toHaveCount(0);
+    await expect(page.getByTestId(`todo-row-expanded-${inboxItem!.id}`)).toBeVisible();
   });
 
   test("turn a Draft memo into a linked Todo and open the Draft back from Todo", async ({ page }) => {

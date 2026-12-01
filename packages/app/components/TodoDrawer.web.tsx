@@ -995,6 +995,7 @@ export function TodoDrawer({
                   selectedTag={selectedTag}
                   onFocus={() => setFocusedId(t.id)}
                   onToggleExpand={() => setExpandedId((cur) => (cur === t.id ? null : t.id))}
+                  onCollapse={() => setExpandedId((cur) => (cur === t.id ? null : cur))}
                   onToggleComplete={() => void handleToggleComplete(t)}
                   onSaveEdit={(patch) => handleSaveEdit(t, patch)}
                   onTagsChange={(explicit) => handleTagsChange(t, explicit)}
