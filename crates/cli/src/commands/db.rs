@@ -9,7 +9,9 @@ use std::path::PathBuf;
 use serde_json::{json, Map, Value};
 
 use crate::client::HubClient;
-use crate::commands::draft::infer_project_group;
+use crate::commands::draft::{
+    draft_display_title, infer_project_group, resolve_draft_full, AppendDraftPayload,
+};
 use crate::commands::{json_pretty, out_line, share as share_cmd};
 use crate::resolve::short_id;
 use crate::CliError;
@@ -640,12 +642,19 @@ fn print_json(value: &Value) -> Result<(), CliError> {
     Ok(())
 }
 
+/// Markdown fence that embeds a database inline inside a Note.
+pub fn database_embed_fence(db_id: &str) -> String {
+    format!("```database\n{db_id}\n```")
+}
+
+#[allow(clippy::too_many_arguments)]
 pub async fn create(
     client: &HubClient,
     name: &str,
     cols: &[String],
     project: Option<String>,
     if_not_exists: bool,
+    in_note: Option<String>,
     json: bool,
 ) -> Result<(), CliError> {
     let columns = cols.iter().map(|c| parse_col_spec(c)).collect::<Result<Vec<_>, _>>()?;
@@ -656,17 +665,50 @@ pub async fn create(
         "columns": columns,
         "if_not_exists": if_not_exists
     });
-    let db = client.db_create(&body).await?;
+    let mut db = client.db_create(&body).await?;
+    let db_id = str_field(&db, "id").to_string();
+
+    let embedded_note = if let Some(note_query) = in_note.as_deref() {
+        let note = resolve_draft_full(client, note_query).await?;
+        let fence = database_embed_fence(&db_id);
+        let updated = client
+            .append_draft(
+                &note.id,
+                &AppendDraftPayload {
+                    content: &fence,
+                    separator: Some("\n\n"),
+                },
+            )
+            .await?;
+        if let Some(obj) = db.as_object_mut() {
+            obj.insert("embedded_in_note_id".into(), json!(updated.id));
+        }
+        Some(updated)
+    } else {
+        None
+    };
+
     if json {
         return print_json(&db);
     }
     out_line(&format!(
         "database {} [{}] \"{}\" ({} columns)",
-        short_id(str_field(&db, "id")),
+        short_id(&db_id),
         str_field(&db, "project_group"),
         str_field(&db, "name"),
         columns_of(&db).len()
     ));
+    if let Some(note) = embedded_note {
+        out_line(&format!(
+            "embedded into note {} \"{}\"",
+            short_id(&note.id),
+            draft_display_title(&note, 56)
+        ));
+    } else {
+        out_line(&format!(
+            "Embed in a note: ```database\\n{db_id}\\n```"
+        ));
+    }
     Ok(())
 }
 
@@ -1122,6 +1164,14 @@ mod tests {
 
     fn s(items: &[&str]) -> Vec<String> {
         items.iter().map(|i| i.to_string()).collect()
+    }
+
+    #[test]
+    fn database_embed_fence_wraps_id() {
+        assert_eq!(
+            database_embed_fence("db-1234-5678"),
+            "```database\ndb-1234-5678\n```"
+        );
     }
 
     #[test]

@@ -225,8 +225,10 @@ export function extractInlineTags(markdown: string): string[] {
   return out;
 }
 
-const DROPPED_FENCE_LANGS = new Set(["mermaid", "svg", "html", "xml", "artifact", "database", "dot", "graphviz"]);
-const HEAVY_FENCE_RE = /(^|\n)[ \t]*(?:```|~~~)[ \t]*(mermaid|svg|html|database)\b/i;
+const DROPPED_FENCE_LANGS = new Set(["mermaid", "svg", "html", "xml", "artifact", "database", "db", "dot", "graphviz"]);
+const HEAVY_FENCE_RE = /(^|\n)[ \t]*(?:```|~~~)[ \t]*(mermaid|svg|html|database|db)\b/i;
+const INLINE_DB_RE = /!\[\[db:[^\]\n]+\]\]/i;
+const INLINE_SVG_RE = /<svg\b[^>]*>[\s\S]*?<\/svg>/i;
 const TABLE_SEP_RE = /^[ \t]*\|?[ \t]*:?-{2,}:?[ \t]*(\|[ \t]*:?-{2,}:?[ \t]*)+(\|[ \t]*)?$/m;
 const IMAGE_MD_RE = /!\[[^\]]*\]\([^)]+\)|\[[^\]]+\.(?:png|jpe?g|webp|gif|bmp|avif|svg)\]\(file:\/\/[^)]+\)/i;
 
@@ -237,6 +239,8 @@ export function hasHeavyArtifacts(content: string): boolean {
   if (/^<!doctype\s+html|^<html[\s>]/i.test(trimmed)) return true;
   if (/^<svg[\s>]/i.test(trimmed) && trimmed.endsWith("</svg>")) return true;
   if (HEAVY_FENCE_RE.test(content)) return true;
+  if (INLINE_DB_RE.test(content)) return true;
+  if (INLINE_SVG_RE.test(content)) return true;
   if (TABLE_SEP_RE.test(content)) return true;
   return false;
 }
@@ -246,12 +250,14 @@ export function detectArtifactBadges(content: string): string[] {
   const badges: string[] = [];
   const trimmed = content.trim();
   if (/(^|\n)[ \t]*(?:```|~~~)[ \t]*mermaid\b/i.test(content)) badges.push("Mermaid");
-  if (/(^|\n)[ \t]*(?:```|~~~)[ \t]*database\b/i.test(content)) badges.push("Database");
+  if (/(^|\n)[ \t]*(?:```|~~~)[ \t]*(?:database|db)\b/i.test(content) || INLINE_DB_RE.test(content)) {
+    badges.push("Table DB");
+  }
   if (/^<!doctype\s+html|^<html[\s>]/i.test(trimmed) || /(^|\n)[ \t]*(?:```|~~~)[ \t]*html\b/i.test(content)) {
     badges.push("HTML");
   }
   if (
-    (/^<svg[\s>]/i.test(trimmed) && trimmed.endsWith("</svg>")) ||
+    INLINE_SVG_RE.test(trimmed) ||
     /(^|\n)[ \t]*(?:```|~~~)[ \t]*svg\b/i.test(content)
   ) {
     badges.push("SVG");
@@ -500,7 +506,7 @@ function escapeAttr(val: string): string {
  * `<style>`, HTML tags, and hex color tokens.
  */
 export function linkifyInlineTagsInHtml(html: string): string {
-  const skipTags = new Set(["code", "pre", "a", "script", "style", "button"]);
+  const skipTags = new Set(["code", "pre", "a", "script", "style", "button", "svg"]);
   const tagStack: string[] = [];
   // Split HTML into tags and text segments.
   const parts = html.split(/(<[^>]+>)/g);

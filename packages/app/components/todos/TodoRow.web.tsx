@@ -31,6 +31,7 @@ interface TodoRowProps {
   focused: boolean;
   expanded: boolean;
   allTagPaths: string[];
+  availableNotes?: { id: string; label: string }[];
   selectedTag: string | null;
   onFocus: () => void;
   onToggleExpand: () => void;
@@ -43,6 +44,7 @@ interface TodoRowProps {
   }) => Promise<void>;
   onTagsChange: (explicit: string[]) => Promise<void>;
   onSchedule: (dueDate: string | null) => void;
+  onLinkNote?: (noteId: string | null) => void;
   onSelectTag: (tag: string) => void;
   onDelete: () => Promise<void>;
   onSendToTerminal?: () => void;
@@ -89,6 +91,7 @@ export function TodoRow({
   focused,
   expanded,
   allTagPaths,
+  availableNotes = [],
   selectedTag,
   onFocus,
   onToggleExpand,
@@ -96,6 +99,7 @@ export function TodoRow({
   onSaveEdit,
   onTagsChange,
   onSchedule,
+  onLinkNote,
   onSelectTag,
   onDelete,
   onSendToTerminal,
@@ -353,7 +357,7 @@ export function TodoRow({
             <button
               type="button"
               data-testid={`todo-row-draft-${t.id}`}
-              title="Open linked Draft"
+              title="Open linked Note"
               onClick={() => onOpenDraft?.(t.draft_id!)}
               style={{
                 display: "inline-flex",
@@ -370,7 +374,7 @@ export function TodoRow({
               }}
             >
               <FileText size={9} />
-              Draft
+              Note
             </button>
           )}
           {t.source_terminal_id && (
@@ -614,6 +618,35 @@ export function TodoRow({
             onChange={onTagsChange}
           />
 
+          {onLinkNote && availableNotes.length > 0 && (
+            <label
+              style={{
+                display: "flex",
+                alignItems: "center",
+                gap: 6,
+                fontFamily: MONO,
+                fontSize: rem(11.5),
+                color: colors.fg2,
+              }}
+            >
+              <FileText size={12} />
+              <span>Link Note</span>
+              <select
+                data-testid={`todo-link-note-${t.id}`}
+                value={t.draft_id ?? ""}
+                onChange={(e) => onLinkNote(e.target.value || null)}
+                style={{ ...fieldStyle(compact), flex: 1, maxWidth: 260 }}
+              >
+                <option value="">None</option>
+                {availableNotes.map((n) => (
+                  <option key={n.id} value={n.id}>
+                    {n.label}
+                  </option>
+                ))}
+              </select>
+            </label>
+          )}
+
           {saveErr && (
             <div role="alert" style={{ fontFamily: MONO, fontSize: rem(11), color: colors.err }}>
               {saveErr}
@@ -630,7 +663,7 @@ export function TodoRow({
             {t.draft_id && onOpenDraft && (
               <button type="button" onClick={() => onOpenDraft(t.draft_id!)} style={smallBtn({ compact })}>
                 <FileText size={12} />
-                Open Draft
+                Open Note
               </button>
             )}
             <div style={{ flex: 1 }} />
@@ -714,7 +747,7 @@ export function TodoRow({
                 style={{ ...smallBtn({ compact: true }), justifyContent: "flex-start" }}
               >
                 <FileText size={14} />
-                Open linked Draft
+                Open linked Note
               </button>
             )}
             {confirmDelete ? (

@@ -233,8 +233,8 @@ export function QuickComposer({
         ref={textareaRef}
         data-testid="draft-quick-composer-input"
         value={content}
-        placeholder="Write a memo… use #tag/subtag"
-        aria-label="Quick memo composer"
+        placeholder="Write a note… use #tag/subtag"
+        aria-label="Quick note composer"
         rows={2}
         onChange={(e) => {
           setContent(e.target.value);

@@ -26,10 +26,14 @@ interface DraftsBrowserProps {
   loading: boolean;
   smartView: DraftSmartView;
   compact: boolean;
+  activeMachineId?: string | null;
+  dbAvailable?: boolean;
+  dbCount?: number;
   project: string | null;
   tag: string | null;
   selectedDate: string | null;
   composerFocusNonce?: number;
+  onOpenTables?: () => void;
   onSmartViewChange: (view: DraftSmartView) => void;
   onProjectChange: (project: string | null) => void;
   onTagChange: (tag: string | null) => void;
@@ -54,10 +58,14 @@ export function DraftsBrowser({
   loading,
   smartView,
   compact,
+  activeMachineId = null,
+  dbAvailable = false,
+  dbCount = 0,
   project,
   tag,
   selectedDate,
   composerFocusNonce = 0,
+  onOpenTables,
   onSmartViewChange,
   onProjectChange,
   onTagChange,
@@ -158,6 +166,16 @@ export function DraftsBrowser({
       project={project}
       tag={tag}
       compact={compact}
+      dbAvailable={dbAvailable}
+      dbCount={dbCount}
+      onOpenTables={
+        onOpenTables
+          ? () => {
+              onOpenTables();
+              afterSelect?.();
+            }
+          : undefined
+      }
       onSelectSmartView={(v) => {
         onSmartViewChange(v);
         afterSelect?.();
@@ -202,14 +220,14 @@ export function DraftsBrowser({
 
   const emptyState = () => {
     if (loading && drafts.length === 0) {
-      return <div style={{ color: colors.fg2, fontSize: rem(13), padding: 16 }}>Loading memos…</div>;
+      return <div style={{ color: colors.fg2, fontSize: rem(13), padding: 16 }}>Loading notes…</div>;
     }
     if (scope.length === 0) {
       return (
         <div style={{ color: colors.fg2, fontSize: rem(13), padding: 20, textAlign: "center", lineHeight: 1.6 }}>
           {smartView === "archived"
-            ? "No archived memos."
-            : "No memos yet. Jot a thought above or push from CLI:"}
+            ? "No archived notes."
+            : "No notes yet. Jot a thought above or push from CLI:"}
           {smartView !== "archived" && (
             <pre
               style={{
@@ -224,7 +242,7 @@ export function DraftsBrowser({
                 overflowX: "auto",
               }}
             >
-              {`offdesk memo "Quick thought #ideas/product"`}
+              {`offdesk memo "Quick thought #ideas/product"\noffdesk note write "Report" < report.md`}
             </pre>
           )}
         </div>
@@ -232,7 +250,7 @@ export function DraftsBrowser({
     }
     return (
       <div style={{ color: colors.fg2, fontSize: rem(13), padding: 20, textAlign: "center", lineHeight: 1.8 }}>
-        No memos match.
+        No notes match.
         <div>
           <button type="button" data-testid="drafts-clear-filters" onClick={clearAll} style={smallBtn({ compact })}>
             clear filters
@@ -330,8 +348,8 @@ export function DraftsBrowser({
             <input
               data-testid="drafts-search-input"
               value={query}
-              placeholder="search text or #tag…"
-              aria-label="Search drafts"
+              placeholder="search notes or #tag…"
+              aria-label="Search notes"
               onChange={(e) => setQuery(e.target.value)}
               style={{ ...fieldStyle(compact), width: "100%", paddingLeft: 24, paddingRight: query ? 24 : 8 }}
             />
@@ -406,6 +424,7 @@ export function DraftsBrowser({
                 <DraftCard
                   key={d.id}
                   draft={d}
+                  activeMachineId={activeMachineId}
                   compact={compact}
                   copied={copiedId === d.id}
                   selectedTag={tag}

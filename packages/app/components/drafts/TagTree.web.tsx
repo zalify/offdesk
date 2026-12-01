@@ -1,5 +1,5 @@
 import { useCallback, useState } from "react";
-import { Archive, ChevronDown, ChevronRight, Hash, Inbox, Pin, X } from "lucide-react";
+import { Archive, ChevronDown, ChevronRight, Hash, Inbox, Pin, Table2, X } from "lucide-react";
 
 import { MONO } from "../draftdb/ui.web";
 import { ActivityHeatmap } from "./ActivityHeatmap.web";
@@ -48,6 +48,9 @@ interface TagTreeProps {
   project: string | null;
   tag: string | null;
   compact: boolean;
+  dbAvailable?: boolean;
+  dbCount?: number;
+  onOpenTables?: () => void;
   onSelectSmartView: (view: DraftSmartView) => void;
   onSelectDate: (date: string | null) => void;
   onSelectProject: (project: string | null) => void;
@@ -182,6 +185,9 @@ export function TagTree({
   project,
   tag,
   compact,
+  dbAvailable = false,
+  dbCount = 0,
+  onOpenTables,
   onSelectSmartView,
   onSelectDate,
   onSelectProject,
@@ -311,7 +317,7 @@ export function TagTree({
               data-testid="drafts-tag-empty"
               style={{ padding: "2px 8px", fontSize: rem(11.5), lineHeight: 1.5, color: colors.fg2 }}
             >
-              Type <code style={{ fontFamily: MONO }}>#topic/sub</code> in a memo or run{" "}
+              Type <code style={{ fontFamily: MONO }}>#topic/sub</code> in a note or run{" "}
               <code style={{ fontFamily: MONO }}>offdesk memo &quot;... #topic&quot;</code>.
             </div>
           ) : (
@@ -335,6 +341,21 @@ export function TagTree({
             onSelect={() => onSelectProject(project === p.name ? null : p.name)}
           />
         ))
+      )}
+
+      {dbAvailable && onOpenTables && (
+        <>
+          {sectionLabel("tables")}
+          <Row
+            label="Embedded Tables"
+            count={dbCount}
+            compact={compact}
+            icon={<Table2 size={12} />}
+            selected={false}
+            testId="drafts-mode-databases"
+            onSelect={onOpenTables}
+          />
+        </>
       )}
     </div>
   );

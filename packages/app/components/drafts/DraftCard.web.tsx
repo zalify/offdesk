@@ -37,6 +37,7 @@ const MAX_CHIPS = 5;
 
 interface DraftCardProps {
   draft: DraftInfo;
+  activeMachineId?: string | null;
   compact: boolean;
   copied: boolean;
   selectedTag: string | null;
@@ -74,6 +75,7 @@ function iconActionBtn(active = false, color?: string) {
 
 export function DraftCard({
   draft: d,
+  activeMachineId = null,
   compact,
   copied,
   selectedTag,
@@ -565,11 +567,16 @@ export function DraftCard({
           )}
           {d.content.trim() ? (
             <div style={{ maxHeight: 320, overflow: "hidden", color: colors.fg0 }}>
-              <CompactMemoMarkdown content={d.content} onSelectTag={onSelectTag} />
+              <CompactMemoMarkdown
+                content={d.content}
+                sourceMachineId={d.source_machine_id}
+                activeMachineId={activeMachineId}
+                onSelectTag={onSelectTag}
+              />
             </div>
           ) : (
             !hasExplicitTitle && (
-              <div style={{ fontSize: rem(12), color: colors.fg2 }}>(empty memo)</div>
+              <div style={{ fontSize: rem(12), color: colors.fg2 }}>(empty note)</div>
             )
           )}
         </div>

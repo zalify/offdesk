@@ -209,14 +209,15 @@ describe("hex color masking & extractInlineTags", () => {
     expect(extractInlineTags(md)).toEqual(["cafe", "ideas/product", "feed"]);
   });
 
-  test("linkifyInlineTagsInHtml turns inline tags into clickable pills while skipping code/links/hex", () => {
-    const html = `<p>Read #cafe and #work/plan but not #1a2b3c or <code>#code/tag</code> or <a href="https://x.y/#frag">#link</a>.</p>`;
+  test("linkifyInlineTagsInHtml turns inline tags into clickable pills while skipping code/links/hex/svg", () => {
+    const html = `<p>Read #cafe and #work/plan but not #1a2b3c or <code>#code/tag</code> or <a href="https://x.y/#frag">#link</a>.</p><svg viewBox="0 0 10 10"><text>#cafe #fff</text></svg>`;
     const out = linkifyInlineTagsInHtml(html);
     expect(out).toContain('data-tag="cafe">#cafe</span>');
     expect(out).toContain('data-tag="work/plan">#work/plan</span>');
     expect(out).not.toContain('data-tag="1a2b3c"');
     expect(out).not.toContain('data-tag="code/tag"');
     expect(out).not.toContain('data-tag="link"');
+    expect(out).toContain("<svg viewBox=\"0 0 10 10\"><text>#cafe #fff</text></svg>");
   });
 });
 

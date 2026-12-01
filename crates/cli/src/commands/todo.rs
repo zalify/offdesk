@@ -244,6 +244,7 @@ pub struct EditOptions {
     pub priority: Option<u8>,
     pub space: Option<String>,
     pub no_space: bool,
+    pub draft: Option<String>,
     pub add_tags: Vec<String>,
     pub rm_tags: Vec<String>,
     pub json: bool,
@@ -870,6 +871,7 @@ pub async fn edit(
         || opts.priority.is_some()
         || opts.space.is_some()
         || opts.no_space
+        || opts.draft.is_some()
         || !add_tags.is_empty()
         || !rm_tags.is_empty();
 
@@ -948,6 +950,12 @@ pub async fn edit(
         None
     };
 
+    let draft_patch: Option<Option<String>> = match opts.draft.as_deref() {
+        Some(q) if q.trim().is_empty() || q.eq_ignore_ascii_case("none") => Some(None),
+        Some(q) => Some(Some(resolve_draft_full(client, q).await?.id)),
+        None => None,
+    };
+
     let updated = client
         .patch_todo(
             &todo.id,
@@ -960,7 +968,7 @@ pub async fn edit(
                 tags: tags_patch.as_deref(),
                 project_group: None,
                 space_id: space_patch.as_ref().map(|o| o.as_deref()),
-                draft_id: None,
+                draft_id: draft_patch.as_ref().map(|o| o.as_deref()),
             },
         )
         .await?;

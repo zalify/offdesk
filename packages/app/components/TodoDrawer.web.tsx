@@ -16,7 +16,7 @@ import { chipStyle, ellipsis } from "./drafts/chipStyle";
 import { TodoQuickAdd } from "./todos/TodoQuickAdd.web";
 import { TodoRow } from "./todos/TodoRow.web";
 import { TodoSidebar } from "./todos/TodoSidebar.web";
-import { buildTagTree, flattenTagPaths } from "@/lib/draftTags";
+import { buildTagTree, draftDisplayTitle, flattenTagPaths } from "@/lib/draftTags";
 import { applyTodoSyncEvent, subscribeTodoSyncEvents } from "@/lib/todoEvents";
 import {
   computeLocalTodoCounts,
@@ -31,6 +31,7 @@ import {
   createTodo,
   deleteTodo,
   getTodoCounts,
+  listDrafts,
   listTodos,
   patchTodo,
   reopenTodo,
@@ -82,6 +83,7 @@ export function TodoDrawer({
   onCountsChange,
 }: TodoDrawerProps) {
   const [todos, setTodos] = useState<TodoInfo[]>([]);
+  const [availableNotes, setAvailableNotes] = useState<{ id: string; label: string }[]>([]);
   const [loading, setLoading] = useState(false);
   const [view, setView] = useState<TodoSmartView>("today");
   const [selectedTag, setSelectedTag] = useState<string | null>(null);
@@ -173,6 +175,11 @@ export function TodoDrawer({
   useEffect(() => {
     if (!open) return;
     void refresh();
+    void listDrafts({ includeArchived: false })
+      .then((rows) =>
+        setAvailableNotes(rows.slice(0, 60).map((d) => ({ id: d.id, label: draftDisplayTitle(d, 56) }))),
+      )
+      .catch(() => undefined);
   }, [open, refresh]);
 
   // Live WS sync for todo_created / todo_updated / todo_deleted.
@@ -317,6 +324,20 @@ export function TodoDrawer({
       upsertLocal(optimistic);
       try {
         const updated = await patchTodo(todo.id, { due_date: dueDate });
+        upsertLocal(updated);
+      } catch {
+        upsertLocal(todo);
+      }
+    },
+    [upsertLocal],
+  );
+
+  const handleLinkNote = useCallback(
+    async (todo: TodoInfo, noteId: string | null) => {
+      const optimistic = { ...todo, draft_id: noteId };
+      upsertLocal(optimistic);
+      try {
+        const updated = await patchTodo(todo.id, { draft_id: noteId });
         upsertLocal(updated);
       } catch {
         upsertLocal(todo);
@@ -617,7 +638,7 @@ export function TodoDrawer({
             }}
           >
             <FileText size={12} />
-            Drafts
+            Notes
           </button>
         )}
 
@@ -881,6 +902,7 @@ export function TodoDrawer({
                   focused={focusedId === t.id}
                   expanded={expandedId === t.id}
                   allTagPaths={allTagPaths}
+                  availableNotes={availableNotes}
                   selectedTag={selectedTag}
                   onFocus={() => setFocusedId(t.id)}
                   onToggleExpand={() => setExpandedId((cur) => (cur === t.id ? null : t.id))}
@@ -888,6 +910,7 @@ export function TodoDrawer({
                   onSaveEdit={(patch) => handleSaveEdit(t, patch)}
                   onTagsChange={(explicit) => handleTagsChange(t, explicit)}
                   onSchedule={(due) => void handleSchedule(t, due)}
+                  onLinkNote={(noteId) => void handleLinkNote(t, noteId)}
                   onSelectTag={(tag) => setSelectedTag((cur) => (cur === tag ? null : tag))}
                   onDelete={() => handleDelete(t)}
                   onOpenDraft={onOpenDraft}

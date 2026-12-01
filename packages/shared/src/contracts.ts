@@ -64,6 +64,7 @@ export interface DraftInfo {
   content: string
   project_group: string
   source_terminal_id: string | null
+  source_machine_id?: string | null
   pinned: boolean
   archived: boolean
   created_at: number

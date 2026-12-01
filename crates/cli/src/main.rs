@@ -676,8 +676,8 @@ enum TodoAction {
         /// Read markdown notes from a file (`-` for stdin)
         #[arg(short, long)]
         file: Option<String>,
-        /// Link to a draft id or unique prefix
-        #[arg(long)]
+        /// Link to a note/draft id or unique prefix
+        #[arg(long = "draft", visible_alias = "note-id")]
         draft: Option<String>,
         /// Disable inline `@date` and `!1`..`!3` quick-add parsing
         #[arg(long)]
@@ -805,6 +805,9 @@ enum TodoAction {
         /// Remove from its current Space
         #[arg(long)]
         no_space: bool,
+        /// Link to a note/draft id or unique prefix (pass `none` to unlink)
+        #[arg(long = "draft", visible_alias = "note-id")]
+        draft: Option<String>,
         /// Add explicit tag(s) (repeatable or comma-separated)
         #[arg(long = "add-tag", value_delimiter = ',')]
         add_tags: Vec<String>,
@@ -835,10 +838,10 @@ enum TodoAction {
         #[arg(long)]
         json: bool,
     },
-    /// Promote an existing draft/memo into a linked Todo
-    #[command(name = "from-draft", visible_alias = "promote")]
+    /// Promote an existing note/draft/memo into a linked Todo
+    #[command(name = "from-note", visible_aliases = ["from-draft", "promote"])]
     FromDraft {
-        /// Draft id or unique prefix
+        /// Note/draft id or unique prefix
         draft: String,
         /// Due date: `today`, `tmr`, `+Nd`, `+Nw`, `mon`..`sun`, or `YYYY-MM-DD`
         #[arg(long)]
@@ -854,7 +857,7 @@ enum TodoAction {
 
 #[derive(Subcommand)]
 enum DbAction {
-    /// Create a database (a table whose rows are drafts)
+    /// Create a database (a table whose rows are notes/drafts)
     Create {
         /// Database name (unique within the project)
         name: String,
@@ -867,6 +870,9 @@ enum DbAction {
         /// Succeed and return the existing database if the name is taken
         #[arg(long)]
         if_not_exists: bool,
+        /// Append an inline ```database``` embed block directly into this Note (id or unique prefix)
+        #[arg(long = "in-note", visible_alias = "in-draft")]
+        in_note: Option<String>,
         /// Machine-readable JSON on stdout
         #[arg(long)]
         json: bool,
@@ -1118,9 +1124,10 @@ enum Commands {
         #[command(subcommand)]
         action: MsgAction,
     },
-    /// Quick flomo-style memo capture (shortcut for `offdesk draft add`)
+    /// Quick flomo-style memo capture (shortcut for `offdesk note add`)
     Memo(DraftAddArgs),
-    /// Flomo-style memos & markdown drafts (for agents & humans across desktop/mobile)
+    /// Flomo-style notes, memos & markdown documents (for agents & humans across desktop/mobile)
+    #[command(name = "note", visible_alias = "draft", alias = "notes")]
     Draft {
         #[command(subcommand)]
         action: DraftAction,
@@ -2933,6 +2940,7 @@ async fn run(cli: Cli) -> Result<(), CliError> {
                 priority,
                 space,
                 no_space,
+                draft,
                 add_tags,
                 rm_tags,
                 json,
@@ -2949,6 +2957,7 @@ async fn run(cli: Cli) -> Result<(), CliError> {
                         priority: priority.map(TodoPriorityArg::as_u8),
                         space,
                         no_space,
+                        draft,
                         add_tags,
                         rm_tags,
                         json,
@@ -2979,8 +2988,8 @@ async fn run(cli: Cli) -> Result<(), CliError> {
             }
         },
         Commands::Db { action } => match action {
-            DbAction::Create { name, cols, project, if_not_exists, json } => {
-                commands::db::create(&hub_client, &name, &cols, project, if_not_exists, json).await
+            DbAction::Create { name, cols, project, if_not_exists, in_note, json } => {
+                commands::db::create(&hub_client, &name, &cols, project, if_not_exists, in_note, json).await
             }
             DbAction::List { project, all_projects, json } => {
                 commands::db::list(&hub_client, project, all_projects, json).await
@@ -3556,8 +3565,8 @@ mod tests {
             ));
         }
 
-        // from-draft / promote
-        for alias in ["from-draft", "promote"] {
+        // from-note / from-draft / promote
+        for alias in ["from-note", "from-draft", "promote"] {
             assert!(matches!(
                 parse(&["todo", alias, "d123", "--due", "today", "-P", "p1", "--json"]).unwrap().command,
                 Commands::Todo {
@@ -3569,6 +3578,62 @@ mod tests {
                     }),
                     ..
                 } if draft == "d123" && due.as_deref() == Some("today")
+            ));
+        }
+
+        // --note-id alias on todo add & todo edit (without breaking --note text)
+        let cli = parse(&["todo", "add", "Check report", "--note", "body", "--note-id", "n123"]).unwrap();
+        assert!(matches!(
+            cli.command,
+            Commands::Todo {
+                action: Some(TodoAction::Add { ref note, ref draft, .. }),
+                ..
+            } if note.as_deref() == Some("body") && draft.as_deref() == Some("n123")
+        ));
+        let cli = parse(&["todo", "edit", "t1", "--note", "updated body", "--note-id", "n456"]).unwrap();
+        assert!(matches!(
+            cli.command,
+            Commands::Todo {
+                action: Some(TodoAction::Edit { ref note, ref draft, .. }),
+                ..
+            } if note.as_deref() == Some("updated body") && draft.as_deref() == Some("n456")
+        ));
+    }
+
+    #[test]
+    fn note_aliases_and_db_in_note_parse() {
+        for top in ["note", "notes", "draft"] {
+            let cli = parse(&[top, "ls", "--tag", "design", "--json"]).unwrap();
+            assert!(matches!(
+                cli.command,
+                Commands::Draft {
+                    action: DraftAction::List { ref tags, json: true, .. }
+                } if tags == &vec!["design"]
+            ));
+        }
+
+        for flag in ["--in-note", "--in-draft"] {
+            let cli = parse(&[
+                "db",
+                "create",
+                "Benchmarks",
+                "--col",
+                "Score:number",
+                flag,
+                "a1b2c3d4",
+                "--json",
+            ])
+            .unwrap();
+            assert!(matches!(
+                cli.command,
+                Commands::Db {
+                    action: DbAction::Create {
+                        ref name,
+                        ref in_note,
+                        json: true,
+                        ..
+                    }
+                } if name == "Benchmarks" && in_note.as_deref() == Some("a1b2c3d4")
             ));
         }
     }

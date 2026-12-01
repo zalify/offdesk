@@ -333,6 +333,8 @@ pub struct DraftInfo {
     pub content: String,
     pub project_group: String,
     pub source_terminal_id: Option<String>,
+    #[serde(default)]
+    pub source_machine_id: Option<String>,
     pub pinned: bool,
     pub archived: bool,
     pub created_at: i64,
@@ -3472,6 +3474,7 @@ mod tests {
             content: "hello #cafe".into(),
             project_group: "proj".into(),
             source_terminal_id: Some("t1".into()),
+            source_machine_id: Some("m1".into()),
             pinned: false,
             archived: false,
             created_at: 100,
@@ -3485,9 +3488,26 @@ mod tests {
         assert_eq!(created["type"], "draft_created");
         assert_eq!(created["draft"]["id"], "d1");
         assert_eq!(created["draft"]["title"], "");
+        assert_eq!(created["draft"]["source_machine_id"], "m1");
         assert_eq!(created["draft"]["tags"], serde_json::json!(["cafe"]));
         let roundtrip: BrowserEvent = serde_json::from_value(created).unwrap();
         assert!(matches!(roundtrip, BrowserEvent::DraftCreated { draft: d } if d == draft));
+
+        // Backward compatibility: older payloads without source_machine_id default to None.
+        let legacy: DraftInfo = serde_json::from_value(serde_json::json!({
+            "id": "d2",
+            "user_id": "u1",
+            "title": "Legacy",
+            "content": "body",
+            "project_group": "~",
+            "source_terminal_id": null,
+            "pinned": false,
+            "archived": false,
+            "created_at": 1,
+            "updated_at": 2
+        }))
+        .unwrap();
+        assert_eq!(legacy.source_machine_id, None);
 
         let updated = serde_json::to_value(BrowserEvent::DraftUpdated { draft: draft.clone() }).unwrap();
         assert_eq!(updated["type"], "draft_updated");
