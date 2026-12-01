@@ -39,6 +39,7 @@ interface TodoRowProps {
   selectedTag: string | null;
   onFocus: () => void;
   onToggleExpand: () => void;
+  onCollapse?: () => void;
   onToggleComplete: () => void;
   onSaveEdit: (patch: {
     title?: string;
@@ -138,6 +139,7 @@ export function TodoRow({
   selectedTag,
   onFocus,
   onToggleExpand,
+  onCollapse,
   onToggleComplete,
   onSaveEdit,
   onTagsChange,
@@ -179,9 +181,23 @@ export function TodoRow({
   const notesInputRef = useRef<HTMLTextAreaElement>(null);
   const tagInputRef = useRef<HTMLInputElement>(null);
   const savingRef = useRef(false);
-  const draftRef = useRef({ title: t.title, notes: t.notes, origTitle: t.title, origNotes: t.notes });
+  const expandedRef = useRef(expanded);
+  expandedRef.current = expanded;
+  const anyPopoverOpenRef = useRef(false);
+  anyPopoverOpenRef.current = dateOpen || priOpen || noteOpen;
+  const draftRef = useRef({ title: t.title, notes: t.notes });
+  draftRef.current = { title: editTitle, notes: editNotes };
+  const lastSavedRef = useRef({ title: t.title, notes: t.notes });
 
-  draftRef.current = { title: editTitle, notes: editNotes, origTitle: t.title, origNotes: t.notes };
+  useEffect(() => {
+    lastSavedRef.current = { title: t.title, notes: t.notes };
+  }, [t.id, t.title, t.notes]);
+
+  const collapseCard = useCallback(() => {
+    if (!expandedRef.current) return;
+    if (onCollapse) onCollapse();
+    else onToggleExpand();
+  }, [onCollapse, onToggleExpand]);
 
   // Sync local inputs when expanding or when server updates while not actively dirty.
   useEffect(() => {
@@ -247,14 +263,15 @@ export function TodoRow({
     [addingTag, tagText, allTagPaths, t.tags],
   );
 
-  // Auto-save helper: persists title/notes if changed, without forcing collapse unless requested.
+  // Auto-save helper: persists title/notes if changed, deduplicated across blur / outside-click / Done.
   const flushTextEdits = useCallback(
     async (collapseAfter: boolean) => {
-      const { title, notes, origTitle, origNotes } = draftRef.current;
+      const { title, notes } = draftRef.current;
+      const { title: savedTitle, notes: savedNotes } = lastSavedRef.current;
       const trimmed = title.trim();
-      const hasChanges = trimmed !== origTitle.trim() || notes !== origNotes;
+      const hasChanges = trimmed !== savedTitle.trim() || notes !== savedNotes;
       if (!hasChanges) {
-        if (collapseAfter) onToggleExpand();
+        if (collapseAfter) collapseCard();
         return;
       }
       if (!trimmed) {
@@ -267,7 +284,8 @@ export function TodoRow({
       setSaveErr(null);
       try {
         await onSaveEdit({ title: trimmed, notes });
-        if (collapseAfter) onToggleExpand();
+        lastSavedRef.current = { title: trimmed, notes };
+        if (collapseAfter) collapseCard();
       } catch (err) {
         setSaveErr(err instanceof Error ? err.message : String(err));
       } finally {
@@ -275,14 +293,74 @@ export function TodoRow({
         setSaving(false);
       }
     },
-    [onSaveEdit, onToggleExpand],
+    [onSaveEdit, collapseCard],
   );
+
+  // Things 3 click-outside: save & collapse whenever user clicks/taps outside the expanded card.
+  useEffect(() => {
+    if (!expanded) return;
+    let pendingButtonCollapse: (() => void) | null = null;
+    const cleanupPending = () => {
+      if (pendingButtonCollapse) {
+        document.removeEventListener("click", pendingButtonCollapse, true);
+        pendingButtonCollapse = null;
+      }
+    };
+
+    const onDocPointerDown = (e: PointerEvent) => {
+      const target = e.target;
+      if (!(target instanceof Node)) return;
+      // 1. Inside this expanded card -> stay expanded.
+      if (cardRef.current?.contains(target)) return;
+      const el = target instanceof Element ? target : target.parentElement;
+      // 2. Inside one of this card's own Popover / Sheet portals -> stay expanded.
+      if (
+        el?.closest(
+          '[data-todo-editor-popover="true"], [data-testid^="todo-date-popover-"], [data-testid^="todo-priority-popover-"], [data-testid^="todo-link-note-panel-"]',
+        )
+      ) {
+        return;
+      }
+      // 3. If a popover/sheet of this card is open and the user clicked outside BOTH,
+      //    let that popover/sheet close cleanly without collapsing the card or losing edits.
+      if (anyPopoverOpenRef.current) return;
+
+      // 4. Clicked another TodoRow: flush edits now without collapsing on pointerdown (avoids
+      //    shifting the target row under the pointer before click lands). Clicking its body
+      //    atomically switches expandedId; clicking a button inside it collapses this card after.
+      const otherRow = el?.closest('[data-testid^="todo-row-"]');
+      if (otherRow && otherRow !== cardRef.current) {
+        void flushTextEdits(false);
+        if (el?.closest("button")) {
+          cleanupPending();
+          pendingButtonCollapse = () => {
+            cleanupPending();
+            queueMicrotask(() => {
+              if (expandedRef.current) collapseCard();
+            });
+          };
+          document.addEventListener("click", pendingButtonCollapse, true);
+        }
+        return;
+      }
+
+      // 5. Clicked anywhere else outside (whitespace, header, sidebar, QuickAdd, backdrop, terminal):
+      //    save any pending edits and collapse cleanly.
+      void flushTextEdits(true);
+    };
+
+    document.addEventListener("pointerdown", onDocPointerDown, true);
+    return () => {
+      document.removeEventListener("pointerdown", onDocPointerDown, true);
+      cleanupPending();
+    };
+  }, [expanded, flushTextEdits, collapseCard]);
 
   const handleCardBlur = (e: FocusEvent<HTMLDivElement>) => {
     const next = e.relatedTarget as Node | null;
     if (next && cardRef.current?.contains(next)) return;
     // Don't interrupt while a popover is open.
-    if (dateOpen || priOpen || noteOpen) return;
+    if (anyPopoverOpenRef.current) return;
     void flushTextEdits(false);
   };
 
@@ -432,7 +510,7 @@ export function TodoRow({
   // ── EXPANDED: 3-Line Things 3 Elevated Card ──────────────────────────────
   if (expanded) {
     const datePopoverContent = (
-      <div style={{ display: "flex", flexDirection: "column", gap: 3 }}>
+      <div data-todo-editor-popover="true" style={{ display: "flex", flexDirection: "column", gap: 3 }}>
         <button
           type="button"
           onClick={() => void handleSetDue(todayKey)}
@@ -493,7 +571,7 @@ export function TodoRow({
     );
 
     const priorityPopoverContent = (
-      <div style={{ display: "flex", flexDirection: "column", gap: 2 }}>
+      <div data-todo-editor-popover="true" style={{ display: "flex", flexDirection: "column", gap: 2 }}>
         {([0, 3, 2, 1] as const).map((p) => {
           const active = t.priority === p;
           const label = priorityLabel(p) ?? "None";
@@ -522,7 +600,7 @@ export function TodoRow({
     );
 
     const notePickerContent = (
-      <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
+      <div data-todo-editor-popover="true" style={{ display: "flex", flexDirection: "column", gap: 6 }}>
         <div style={{ position: "relative" }}>
           <Search
             size={12}
