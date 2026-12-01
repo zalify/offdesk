@@ -103,10 +103,10 @@ export function LinkedTodosStrip({
         display: "flex",
         flexDirection: "column",
         gap: 6,
-        padding: "7px 10px",
-        borderRadius: 8,
-        border: `1px solid ${colors.lineSoft}`,
-        background: colors.bg0,
+        padding: "8px 12px",
+        borderRadius: 9,
+        border: "none",
+        background: "rgb(var(--color-fg-0) / 0.035)",
         flexShrink: 0,
       }}
     >

@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { KeyboardEvent } from "react";
-import { Calendar, Flag, Plus } from "lucide-react";
+import { Calendar, CornerDownLeft, Flag, Plus } from "lucide-react";
 import type { TodoPriority } from "@offdesk/shared";
 
 import { MONO, fieldStyle } from "../draftdb/ui.web";
@@ -95,9 +95,10 @@ export function TodoQuickAdd({
 
   const today = localTodayKey();
   const tomorrow = offsetLocalDateKey(1);
+  const hasText = text.trim().length > 0;
 
   const handleSubmit = async () => {
-    if (busy || !text.trim()) return;
+    if (busy || !hasText) return;
     const parsed = parseQuickTodoInput(text);
     if (!parsed.title.trim()) return;
     setBusy(true);
@@ -156,20 +157,21 @@ export function TodoQuickAdd({
     }
   };
 
-  const showChips = focused || text.trim().length > 0 || priority !== 0 || dueTouched || compact;
+  const showChips = focused || hasText || priority !== 0 || dueTouched;
 
   const chipBtn = (active: boolean, activeColor?: string) => ({
     display: "inline-flex",
     alignItems: "center",
     gap: 4,
-    minHeight: compact ? 30 : 22,
+    minHeight: compact ? 28 : 22,
     padding: compact ? "0 9px" : "0 7px",
-    borderRadius: 5,
-    border: `1px solid ${active ? (activeColor ?? colorAlpha.accentLine) : colors.lineSoft}`,
-    background: active ? colorAlpha.accentSoft : colors.bg1,
+    borderRadius: 6,
+    border: "none",
+    background: active ? colorAlpha.accentSoft : "rgb(var(--color-fg-0) / 0.055)",
     color: active ? (activeColor ?? colors.accent) : colors.fg2,
-    fontFamily: MONO,
-    fontSize: rem(11),
+    fontFamily: "var(--font-sans)",
+    fontSize: rem(11.5),
+    fontWeight: active ? 500 : 400,
     cursor: "pointer",
     whiteSpace: "nowrap" as const,
     flexShrink: 0,
@@ -187,9 +189,8 @@ export function TodoQuickAdd({
       data-testid="todo-quick-add"
       style={{
         position: "relative",
-        padding: placement === "bottom" ? "8px 12px 10px" : "8px 12px 6px",
+        padding: placement === "bottom" ? "8px 14px 12px" : "10px 14px 6px",
         borderTop: placement === "bottom" ? `1px solid ${colors.lineSoft}` : undefined,
-        borderBottom: placement === "top" ? `1px solid ${colors.lineSoft}` : undefined,
         background: colors.bg1,
         display: "flex",
         flexDirection: "column",
@@ -203,16 +204,16 @@ export function TodoQuickAdd({
           data-testid="todo-quick-add-tag-suggestions"
           style={{
             position: "absolute",
-            left: 12,
-            right: 12,
+            left: 14,
+            right: 14,
             ...(placement === "bottom"
               ? { bottom: "100%", marginBottom: 4 }
               : { top: "100%", marginTop: 2 }),
             zIndex: 30,
-            background: colors.bg1,
-            border: `1px solid ${colors.line}`,
-            borderRadius: 6,
-            boxShadow: "0 8px 24px rgba(0,0,0,0.35)",
+            background: colors.bg2,
+            border: `1px solid ${colors.lineSoft}`,
+            borderRadius: 8,
+            boxShadow: "0 8px 24px rgb(0 0 0 / 0.18)",
             padding: 4,
           }}
         >
@@ -233,8 +234,8 @@ export function TodoQuickAdd({
                 minHeight: compact ? 34 : 26,
                 padding: "0 8px",
                 border: "none",
-                borderRadius: 4,
-                background: i === activeIdx ? colors.bg2 : "transparent",
+                borderRadius: 5,
+                background: i === activeIdx ? colorAlpha.accentSoft : "transparent",
                 color: i === activeIdx ? colors.accent : colors.fg1,
                 fontFamily: MONO,
                 fontSize: rem(12),
@@ -249,80 +250,87 @@ export function TodoQuickAdd({
         </div>
       )}
 
-      <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
-        <div
+      {/* Single calm, lightweight input pill — inline compact ↵ appears only when typing */}
+      <div
+        style={{
+          display: "flex",
+          alignItems: "center",
+          gap: 8,
+          padding: "0 8px 0 11px",
+          height: compact ? 40 : 36,
+          borderRadius: 9,
+          border: `1px solid ${focused ? colorAlpha.accentLine : "transparent"}`,
+          background: focused ? colors.bg2 : "rgb(var(--color-fg-0) / 0.045)",
+          boxShadow: focused ? "0 2px 10px rgb(0 0 0 / 0.06)" : "none",
+          transition: "background 120ms ease, border-color 120ms ease, box-shadow 120ms ease",
+          minWidth: 0,
+        }}
+      >
+        <Plus size={15} color={focused ? colors.accent : colors.fg2} style={{ flexShrink: 0 }} />
+        <input
+          ref={inputRef}
+          data-testid="todo-quick-add-input"
+          value={text}
+          placeholder="New todo…"
+          aria-label="Add a todo"
+          onChange={(e) => {
+            setText(e.target.value);
+            setCaret(e.target.selectionStart ?? e.target.value.length);
+            if (error) setError(null);
+          }}
+          onClick={(e) => setCaret(e.currentTarget.selectionStart ?? text.length)}
+          onKeyUp={(e) => setCaret(e.currentTarget.selectionStart ?? text.length)}
+          onKeyDown={onKeyDown}
+          onFocus={() => setFocused(true)}
+          onBlur={() => setFocused(false)}
           style={{
             flex: 1,
-            display: "flex",
-            alignItems: "center",
-            gap: 6,
-            padding: "0 8px",
-            height: compact ? 38 : 34,
-            borderRadius: 7,
-            border: `1px solid ${focused ? colorAlpha.accentLine : colors.line}`,
-            background: colors.bg0,
             minWidth: 0,
-          }}
-        >
-          <Plus size={14} color={colors.accent} style={{ flexShrink: 0 }} />
-          <input
-            ref={inputRef}
-            data-testid="todo-quick-add-input"
-            value={text}
-            placeholder="Add a todo… #tag @today !1"
-            aria-label="Add a todo"
-            onChange={(e) => {
-              setText(e.target.value);
-              setCaret(e.target.selectionStart ?? e.target.value.length);
-              if (error) setError(null);
-            }}
-            onClick={(e) => setCaret(e.currentTarget.selectionStart ?? text.length)}
-            onKeyUp={(e) => setCaret(e.currentTarget.selectionStart ?? text.length)}
-            onKeyDown={onKeyDown}
-            onFocus={() => setFocused(true)}
-            onBlur={() => setFocused(false)}
-            style={{
-              flex: 1,
-              minWidth: 0,
-              border: "none",
-              outline: "none",
-              background: "transparent",
-              color: colors.fg0,
-              fontFamily: "var(--font-sans)",
-              fontSize: compact ? "16px" : rem(13),
-            }}
-          />
-        </div>
-        <button
-          type="button"
-          data-testid="todo-quick-add-submit"
-          disabled={busy || !text.trim()}
-          onMouseDown={(e) => e.preventDefault()}
-          onClick={() => void handleSubmit()}
-          style={{
-            height: compact ? 38 : 34,
-            padding: compact ? "0 14px" : "0 12px",
-            borderRadius: 7,
             border: "none",
-            background: colors.accent,
-            color: colors.onAccent,
-            fontWeight: 700,
-            fontSize: rem(12),
-            cursor: busy || !text.trim() ? "not-allowed" : "pointer",
-            opacity: busy || !text.trim() ? 0.45 : 1,
-            flexShrink: 0,
+            outline: "none",
+            background: "transparent",
+            color: colors.fg0,
+            fontFamily: "var(--font-sans)",
+            fontSize: compact ? "16px" : rem(13.5),
           }}
-        >
-          {busy ? "…" : "Add"}
-        </button>
+        />
+        {hasText && (
+          <button
+            type="button"
+            data-testid="todo-quick-add-submit"
+            aria-label="Add todo"
+            disabled={busy}
+            onMouseDown={(e) => e.preventDefault()}
+            onClick={() => void handleSubmit()}
+            style={{
+              display: "inline-flex",
+              alignItems: "center",
+              justifyContent: "center",
+              height: 24,
+              padding: "0 8px",
+              borderRadius: 6,
+              border: "none",
+              background: colors.accent,
+              color: colors.onAccent,
+              fontWeight: 600,
+              fontSize: rem(11.5),
+              cursor: busy ? "default" : "pointer",
+              opacity: busy ? 0.6 : 1,
+              flexShrink: 0,
+            }}
+          >
+            {busy ? "…" : <CornerDownLeft size={12} />}
+          </button>
+        )}
       </div>
 
+      {/* Subtle scheduling chips & syntax hint revealed ONLY while focused */}
       {showChips && (
         <div
           onMouseDown={(e) => {
             if ((e.target as HTMLElement).tagName !== "INPUT") e.preventDefault();
           }}
-          style={{ display: "flex", alignItems: "center", gap: 5, flexWrap: "wrap" }}
+          style={{ display: "flex", alignItems: "center", gap: 5, flexWrap: "wrap", padding: "0 2px" }}
         >
           <button
             type="button"
@@ -358,10 +366,13 @@ export function TodoQuickAdd({
             }}
             style={{
               ...fieldStyle(false),
-              height: compact ? 30 : 22,
+              border: "none",
+              background: "rgb(var(--color-fg-0) / 0.055)",
+              borderRadius: 6,
+              height: compact ? 28 : 22,
               fontSize: rem(11),
               padding: "0 6px",
-              width: 118,
+              width: 112,
               color: dueDate ? colors.fg0 : colors.fg2,
             }}
           />
@@ -375,6 +386,11 @@ export function TodoQuickAdd({
             <Flag size={11} />
             {priorityLabel(priority) ?? "Priority"}
           </button>
+          {!compact && (
+            <span style={{ marginLeft: "auto", fontFamily: MONO, fontSize: rem(10.5), color: colors.fg3 }}>
+              #tag · @today · !1
+            </span>
+          )}
         </div>
       )}
 

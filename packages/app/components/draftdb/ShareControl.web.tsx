@@ -2,6 +2,7 @@
 // row (a row is a draft) or the open database view.
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { CSSProperties } from "react";
+import { Share2 } from "lucide-react";
 
 import { createDraftShare, listDraftShares, revokeDraftShare } from "@/lib/api";
 import type { DraftShare } from "@/lib/api";
@@ -25,6 +26,7 @@ export function ShareControl({
   targetId,
   viewId,
   compact,
+  iconOnly = false,
   onCreated,
 }: {
   kind: "draft" | "database";
@@ -32,6 +34,8 @@ export function ShareControl({
   /** Database shares: the currently open view. */
   viewId?: string;
   compact: boolean;
+  /** Render as a compact borderless ghost icon button (used in Notes header). */
+  iconOnly?: boolean;
   /** Called after a share is created (sharing pins a draft, so callers refresh it). */
   onCreated?: () => void;
 }) {
@@ -79,18 +83,48 @@ export function ShareControl({
         ref={btnRef}
         type="button"
         data-testid="draft-share-button"
+        title={active ? "Share (link active)" : "Share"}
         aria-label={active ? "Share (link active)" : "Share"}
         onClick={() => {
           setAnchor(btnRef.current);
           setOpen((o) => !o);
         }}
-        style={smallBtn({ compact, active: open })}
+        style={
+          iconOnly
+            ? {
+                position: "relative",
+                display: "inline-flex",
+                alignItems: "center",
+                justifyContent: "center",
+                width: 28,
+                height: 28,
+                borderRadius: 6,
+                border: "none",
+                background: open ? colorAlpha.accentSoft : "transparent",
+                color: open || active ? colors.accent : colors.fg2,
+                cursor: "pointer",
+                flexShrink: 0,
+              }
+            : smallBtn({ compact, active: open })
+        }
       >
-        share
+        {iconOnly ? <Share2 size={14} /> : "share"}
         {active && (
           <span
             data-testid="draft-share-marker"
-            style={{ width: 6, height: 6, borderRadius: 999, background: colors.accent, display: "inline-block" }}
+            style={
+              iconOnly
+                ? {
+                    position: "absolute",
+                    top: 4,
+                    right: 4,
+                    width: 6,
+                    height: 6,
+                    borderRadius: 999,
+                    background: colors.accent,
+                  }
+                : { width: 6, height: 6, borderRadius: 999, background: colors.accent, display: "inline-block" }
+            }
           />
         )}
       </button>

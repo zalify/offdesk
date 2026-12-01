@@ -235,17 +235,20 @@ export function DraftCard({
         setConfirmDelete(false);
       }}
       style={{
-        padding: "10px 12px",
-        borderRadius: 8,
-        border: `1px solid ${d.pinned ? colorAlpha.accentLine : hovered ? colors.line : colors.lineSoft}`,
-        background: colors.bg0,
+        padding: "12px 14px",
+        borderRadius: 10,
+        border: `1px solid ${d.pinned ? colorAlpha.accentLine : hovered ? colors.lineSoft : "rgb(var(--color-fg-0) / 0.05)"}`,
+        background: colors.bg2,
+        boxShadow: hovered
+          ? "0 3px 12px rgb(0 0 0 / 0.06), 0 1px 2px rgb(0 0 0 / 0.03)"
+          : "0 1px 2px rgb(0 0 0 / 0.03)",
         cursor: editing || appending ? "default" : "pointer",
         display: "flex",
         flexDirection: "column",
         gap: 6,
         minWidth: 0,
         flexShrink: 0,
-        transition: "border-color 120ms ease",
+        transition: "border-color 120ms ease, box-shadow 120ms ease",
       }}
     >
       {/* Top metadata + quick actions bar */}

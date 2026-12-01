@@ -2,7 +2,7 @@ import { useMemo, useState } from "react";
 import { X } from "lucide-react";
 import type { KeyboardEvent } from "react";
 
-import { MONO, fieldStyle } from "../draftdb/ui.web";
+import { MONO } from "../draftdb/ui.web";
 import { chipStyle, ellipsis } from "./chipStyle";
 import { addExplicitTag, explicitTags, suggestTags, tagTestId } from "@/lib/draftTags";
 import { colors } from "@/lib/colors";
@@ -140,7 +140,19 @@ export function TagEditor({ tags, inlineTags, allPaths, compact, onChange }: Tag
             onKeyDown={onKeyDown}
             onFocus={() => setFocused(true)}
             onBlur={() => setFocused(false)}
-            style={{ ...fieldStyle(compact), width: "100%" }}
+            style={{
+              width: "100%",
+              height: compact ? 32 : 24,
+              padding: "0 8px",
+              borderRadius: 6,
+              border: `1px solid ${focused ? "rgb(var(--color-accent) / 0.35)" : "transparent"}`,
+              background: focused ? colors.bg2 : "rgb(var(--color-fg-0) / 0.045)",
+              color: colors.fg0,
+              fontFamily: MONO,
+              fontSize: compact ? "14px" : rem(11.5),
+              outline: "none",
+              boxSizing: "border-box",
+            }}
           />
           {suggestions.length > 0 && (
             <div

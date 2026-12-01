@@ -1,7 +1,7 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Calendar, Search, Tag, X } from "lucide-react";
 
-import { MONO, Popover, Sheet, fieldStyle, smallBtn } from "../draftdb/ui.web";
+import { MONO, Popover, Sheet, smallBtn } from "../draftdb/ui.web";
 import { DraftCard } from "./DraftCard.web";
 import { QuickComposer } from "./QuickComposer.web";
 import { TagTree, type SmartViewCounts } from "./TagTree.web";
@@ -86,6 +86,7 @@ export function DraftsBrowser({
   const rootRef = useRef<HTMLDivElement>(null);
   const [width, setWidth] = useState(0);
   const [query, setQuery] = useState("");
+  const [searchFocused, setSearchFocused] = useState(false);
   const [treeOpen, setTreeOpen] = useState(false);
   const [anchor, setAnchor] = useState<HTMLElement | null>(null);
   const closedAt = useRef(0);
@@ -314,8 +315,8 @@ export function DraftsBrowser({
         </div>
       )}
       <div style={{ flex: 1, minWidth: 0, display: "flex", flexDirection: "column" }}>
-        {/* Search + mobile/narrow sidebar trigger */}
-        <div style={{ display: "flex", alignItems: "center", gap: 6, padding: "8px 12px 2px", flexShrink: 0 }}>
+        {/* Quiet low-contrast search bar + mobile/narrow sidebar trigger */}
+        <div style={{ display: "flex", alignItems: "center", gap: 6, padding: "10px 14px 4px", flexShrink: 0 }}>
           {!wide && (
             <button
               type="button"
@@ -327,10 +328,24 @@ export function DraftsBrowser({
                 setTreeOpen((o) => !o);
               }}
               style={{
-                ...smallBtn({
-                  compact,
-                  active: tag !== null || project !== null || selectedDate !== null || smartView !== "all",
-                }),
+                display: "inline-flex",
+                alignItems: "center",
+                gap: 5,
+                height: compact ? 36 : 30,
+                padding: "0 10px",
+                borderRadius: 8,
+                border: "none",
+                background:
+                  tag !== null || project !== null || selectedDate !== null || smartView !== "all"
+                    ? "rgb(var(--color-accent) / 0.14)"
+                    : "rgb(var(--color-fg-0) / 0.05)",
+                color:
+                  tag !== null || project !== null || selectedDate !== null || smartView !== "all"
+                    ? colors.accent
+                    : colors.fg1,
+                fontFamily: MONO,
+                fontSize: rem(11.5),
+                cursor: "pointer",
                 maxWidth: "45%",
                 minWidth: 0,
               }}
@@ -341,17 +356,33 @@ export function DraftsBrowser({
           )}
           <div style={{ position: "relative", flex: 1, minWidth: 0 }}>
             <Search
-              size={12}
-              color={colors.fg2}
-              style={{ position: "absolute", left: 8, top: "50%", transform: "translateY(-50%)", pointerEvents: "none" }}
+              size={13}
+              color={searchFocused ? colors.accent : colors.fg2}
+              style={{ position: "absolute", left: 10, top: "50%", transform: "translateY(-50%)", pointerEvents: "none" }}
             />
             <input
               data-testid="drafts-search-input"
               value={query}
-              placeholder="search notes or #tag…"
+              placeholder="Search notes or #tag…"
               aria-label="Search notes"
               onChange={(e) => setQuery(e.target.value)}
-              style={{ ...fieldStyle(compact), width: "100%", paddingLeft: 24, paddingRight: query ? 24 : 8 }}
+              onFocus={() => setSearchFocused(true)}
+              onBlur={() => setSearchFocused(false)}
+              style={{
+                width: "100%",
+                height: compact ? 36 : 30,
+                paddingLeft: 30,
+                paddingRight: query ? 26 : 10,
+                borderRadius: 8,
+                border: `1px solid ${searchFocused ? "rgb(var(--color-accent) / 0.35)" : "transparent"}`,
+                background: searchFocused ? colors.bg2 : "rgb(var(--color-fg-0) / 0.045)",
+                color: colors.fg0,
+                fontFamily: "var(--font-sans)",
+                fontSize: compact ? "16px" : rem(12.5),
+                outline: "none",
+                boxSizing: "border-box",
+                transition: "background 120ms ease, border-color 120ms ease",
+              }}
             />
             {query && (
               <button
@@ -360,7 +391,7 @@ export function DraftsBrowser({
                 onClick={() => setQuery("")}
                 style={{
                   position: "absolute",
-                  right: 4,
+                  right: 5,
                   top: "50%",
                   transform: "translateY(-50%)",
                   width: 20,
@@ -375,11 +406,11 @@ export function DraftsBrowser({
                   padding: 0,
                 }}
               >
-                <X size={11} />
+                <X size={12} />
               </button>
             )}
           </div>
-          <span style={{ fontFamily: MONO, fontSize: rem(11), color: colors.fg2, flexShrink: 0 }}>
+          <span style={{ fontFamily: MONO, fontSize: rem(11), color: colors.fg3, flexShrink: 0, paddingRight: 2 }}>
             {visible.length}
           </span>
         </div>
