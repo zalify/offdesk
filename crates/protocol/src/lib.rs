@@ -346,6 +346,32 @@ pub struct DraftInfo {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct TodoInfo {
+    pub id: String,
+    pub user_id: String,
+    pub title: String,
+    pub notes: String,
+    pub status: String,
+    pub priority: u8,
+    pub due_date: Option<String>,
+    #[serde(default)]
+    pub tags: Vec<String>,
+    #[serde(default)]
+    pub inline_tags: Vec<String>,
+    pub project_group: String,
+    #[serde(default)]
+    pub space_id: Option<String>,
+    #[serde(default)]
+    pub draft_id: Option<String>,
+    #[serde(default)]
+    pub source_terminal_id: Option<String>,
+    #[serde(default)]
+    pub completed_at: Option<i64>,
+    pub created_at: i64,
+    pub updated_at: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct WorkspaceGroupInfo {
     pub id: String,
     pub machine_id: String,
@@ -2567,6 +2593,12 @@ pub enum BrowserEvent {
     DraftUpdated { draft: DraftInfo },
     #[serde(rename = "draft_deleted")]
     DraftDeleted { draft_id: String },
+    #[serde(rename = "todo_created")]
+    TodoCreated { todo: TodoInfo },
+    #[serde(rename = "todo_updated")]
+    TodoUpdated { todo: TodoInfo },
+    #[serde(rename = "todo_deleted")]
+    TodoDeleted { todo_id: String },
     #[serde(rename = "workspace_layout_updated")]
     WorkspaceLayoutUpdated { layout: WorkspaceLayoutInfo },
     #[serde(rename = "machine_stats")]
@@ -3466,6 +3498,47 @@ mod tests {
         assert_eq!(deleted, serde_json::json!({"type": "draft_deleted", "draft_id": "d1"}));
         let roundtrip: BrowserEvent = serde_json::from_value(deleted).unwrap();
         assert!(matches!(roundtrip, BrowserEvent::DraftDeleted { draft_id } if draft_id == "d1"));
+    }
+
+    #[test]
+    fn todo_browser_events_serialize_and_roundtrip() {
+        use super::{BrowserEvent, TodoInfo};
+        let todo = TodoInfo {
+            id: "td1".into(),
+            user_id: "u1".into(),
+            title: "Ship todos #work/v1".into(),
+            notes: "Keep it clean".into(),
+            status: "open".into(),
+            priority: 3,
+            due_date: Some("2026-12-01".into()),
+            tags: vec!["urgent".into(), "work/v1".into()],
+            inline_tags: vec!["work/v1".into()],
+            project_group: "~".into(),
+            space_id: Some("sp1".into()),
+            draft_id: Some("d1".into()),
+            source_terminal_id: Some("t1".into()),
+            completed_at: None,
+            created_at: 100,
+            updated_at: 200,
+        };
+
+        let created = serde_json::to_value(BrowserEvent::TodoCreated { todo: todo.clone() }).unwrap();
+        assert_eq!(created["type"], "todo_created");
+        assert_eq!(created["todo"]["id"], "td1");
+        assert_eq!(created["todo"]["priority"], 3);
+        assert_eq!(created["todo"]["due_date"], "2026-12-01");
+        let roundtrip: BrowserEvent = serde_json::from_value(created).unwrap();
+        assert!(matches!(roundtrip, BrowserEvent::TodoCreated { todo: t } if t == todo));
+
+        let updated = serde_json::to_value(BrowserEvent::TodoUpdated { todo: todo.clone() }).unwrap();
+        assert_eq!(updated["type"], "todo_updated");
+        let roundtrip: BrowserEvent = serde_json::from_value(updated).unwrap();
+        assert!(matches!(roundtrip, BrowserEvent::TodoUpdated { todo: t } if t == todo));
+
+        let deleted = serde_json::to_value(BrowserEvent::TodoDeleted { todo_id: "td1".into() }).unwrap();
+        assert_eq!(deleted, serde_json::json!({"type": "todo_deleted", "todo_id": "td1"}));
+        let roundtrip: BrowserEvent = serde_json::from_value(deleted).unwrap();
+        assert!(matches!(roundtrip, BrowserEvent::TodoDeleted { todo_id } if todo_id == "td1"));
     }
 
     // ── deflate-raw-v1 negotiation: old-peer compatibility ──

@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   Archive,
   Check,
+  CheckSquare,
   Copy,
   Eye,
   FileText,
@@ -26,9 +27,11 @@ import { TagEditor } from "./drafts/TagEditor.web";
 import {
   buildTagTree,
   draftDisplayTitle,
+  explicitTags,
   flattenTagPaths,
   type DraftSmartView,
 } from "@/lib/draftTags";
+import { showNotice } from "@/lib/workspaceToast";
 import {
   applyDraftSyncEvent,
   sortDraftsByDefault,
@@ -37,6 +40,7 @@ import {
 import { DEFAULT_SPACE_COLOR } from "@/lib/spaces";
 import {
   appendDraft,
+  createTodo,
   deleteDraft,
   listDrafts,
   updateDraft,
@@ -56,7 +60,10 @@ interface DraftsDrawerProps {
   activeSpaceId?: string | null;
   /** Incrementing focuses the Quick Composer (e.g. from Cmd+Shift+D or Command Palette). */
   focusComposerNonce?: number;
+  /** Opens a specific draft directly (e.g. from a Todo's Draft link badge). */
+  openDraftRequest?: { id: string; nonce: number } | null;
   onClose: () => void;
+  onSwitchToTodos?: () => void;
   onSendToTerminal?: (content: string) => void;
   onCountChange?: (activeCount: number) => void;
 }
@@ -69,7 +76,9 @@ export function DraftsDrawer({
   spaces = [],
   activeSpaceId = null,
   focusComposerNonce = 0,
+  openDraftRequest = null,
   onClose,
+  onSwitchToTodos,
   onSendToTerminal,
   onCountChange,
 }: DraftsDrawerProps) {
@@ -178,6 +187,23 @@ export function DraftsDrawer({
       if (smartView === "archived") setSmartView("all");
     }
   }, [focusComposerNonce]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // Deep-link from a Todo row's Draft badge.
+  useEffect(() => {
+    if (!openDraftRequest || !open) return;
+    setSection("drafts");
+    setCreating(false);
+    const match = drafts.find((d) => d.id === openDraftRequest.id);
+    if (match) {
+      setSelectedId(match.id);
+      setMode("preview");
+      setEditTitle(match.title);
+      setEditContent(match.content);
+      setEditProject(match.project_group);
+    } else {
+      setSelectedId(openDraftRequest.id);
+    }
+  }, [openDraftRequest, open, drafts]);
 
   const refresh = useCallback(async () => {
     setLoading(true);
@@ -390,6 +416,36 @@ export function DraftsDrawer({
     upsertLocalDraft(updated);
   };
 
+  const handleTurnIntoTodo = async (draft: DraftInfo) => {
+    const title = draftDisplayTitle(draft, 120);
+    const notes = draft.title.trim() ? draft.content : "";
+    const explicit = explicitTags(draft.tags ?? [], draft.inline_tags ?? []);
+    try {
+      const created = await createTodo({
+        title,
+        notes,
+        draft_id: draft.id,
+        project_group: draft.project_group || "~",
+        space_id: draft.space_id ?? effectiveSpaceId,
+        tags: explicit.length > 0 ? explicit : undefined,
+      });
+      showNotice(`Added todo "${created.title}"`, {
+        action: onSwitchToTodos
+          ? {
+              label: "Open",
+              run: () => onSwitchToTodos(),
+            }
+          : undefined,
+        timeoutMs: 6000,
+      });
+    } catch (err) {
+      showNotice(
+        `Could not create todo: ${err instanceof Error ? err.message : String(err)}`,
+        { tone: "error", timeoutMs: 4000 },
+      );
+    }
+  };
+
   const handleCopy = async (draft: DraftInfo) => {
     try {
       await navigator.clipboard.writeText(draft.content);
@@ -534,6 +590,29 @@ export function DraftsDrawer({
           <span style={{ fontWeight: 600, fontSize: rem(14), flex: 1 }}>
             Drafts · 草稿板
           </span>
+          {isCompact && onSwitchToTodos && (
+            <button
+              type="button"
+              data-testid="mobile-switch-to-todos"
+              onClick={onSwitchToTodos}
+              style={{
+                display: "inline-flex",
+                alignItems: "center",
+                gap: 4,
+                padding: "4px 9px",
+                borderRadius: 999,
+                border: `1px solid ${colors.line}`,
+                background: colors.bg2,
+                color: colors.fg1,
+                fontFamily: "var(--font-display)",
+                fontSize: rem(11),
+                cursor: "pointer",
+              }}
+            >
+              <CheckSquare size={12} />
+              Todos
+            </button>
+          )}
           {!isCompact && (
             <button
               type="button"
@@ -845,6 +924,7 @@ export function DraftsDrawer({
                 onInlineEdit={handleInlineEdit}
                 onAppend={handleAppend}
                 onShareCreated={() => void refresh()}
+                onTurnIntoTodo={(d) => void handleTurnIntoTodo(d)}
                 onSend={
                   onSendToTerminal
                     ? (d) => {
@@ -968,6 +1048,27 @@ export function DraftsDrawer({
                         refreshKey={selected.updated_at}
                         onView={setViewing}
                       />
+                      <button
+                        type="button"
+                        data-testid="draft-detail-to-todo"
+                        title="Turn into Todo"
+                        onClick={() => void handleTurnIntoTodo(selected)}
+                        style={{
+                          display: "inline-flex",
+                          alignItems: "center",
+                          gap: 4,
+                          padding: "4px 8px",
+                          borderRadius: 6,
+                          border: `1px solid ${colors.line}`,
+                          background: colors.bg2,
+                          color: colors.fg1,
+                          fontSize: rem(12),
+                          cursor: "pointer",
+                        }}
+                      >
+                        <CheckSquare size={13} />
+                        To Todo
+                      </button>
                       <button
                         type="button"
                         title="Copy content"

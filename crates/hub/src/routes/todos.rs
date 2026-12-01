@@ -1,0 +1,574 @@
+use axum::{
+    extract::{Path, Query, State},
+    http::StatusCode,
+    response::Json,
+    routing::{get, post},
+    Router,
+};
+use offdesk_protocol::TodoInfo;
+use serde::Deserialize;
+
+use crate::auth::AuthUser;
+use crate::db;
+use crate::db::todos::{
+    NewTodo, TodoCounts, TodoListFilter, TodoPatch, TodoView, TodoWriteError,
+};
+use crate::AppState;
+
+fn deserialize_double_option<'de, T, D>(deserializer: D) -> Result<Option<Option<T>>, D::Error>
+where
+    T: Deserialize<'de>,
+    D: serde::Deserializer<'de>,
+{
+    Deserialize::deserialize(deserializer).map(Some)
+}
+
+#[derive(Deserialize, Default)]
+struct ListTodosQuery {
+    view: Option<String>,
+    today: Option<String>,
+    space_id: Option<String>,
+    #[serde(default)]
+    include_unscoped: Option<bool>,
+    project: Option<String>,
+    draft_id: Option<String>,
+    priority: Option<i64>,
+    min_priority: Option<i64>,
+    tag: Option<String>,
+    untagged: Option<bool>,
+    q: Option<String>,
+    limit: Option<usize>,
+    offset: Option<usize>,
+}
+
+#[derive(Deserialize, Default)]
+struct TodoCountsQuery {
+    today: Option<String>,
+    today_start_ms: Option<i64>,
+    space_id: Option<String>,
+    #[serde(default)]
+    include_unscoped: Option<bool>,
+    project: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct CreateTodoRequest {
+    title: String,
+    #[serde(default)]
+    notes: String,
+    #[serde(default)]
+    due_date: Option<String>,
+    #[serde(default)]
+    priority: i64,
+    #[serde(default)]
+    tags: Vec<String>,
+    #[serde(default)]
+    project_group: Option<String>,
+    #[serde(default, deserialize_with = "deserialize_double_option")]
+    space_id: Option<Option<String>>,
+    #[serde(default)]
+    draft_id: Option<String>,
+    #[serde(default)]
+    source_terminal_id: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct UpdateTodoRequest {
+    title: Option<String>,
+    notes: Option<String>,
+    status: Option<String>,
+    priority: Option<i64>,
+    #[serde(default, deserialize_with = "deserialize_double_option")]
+    due_date: Option<Option<String>>,
+    #[serde(default)]
+    tags: Option<Vec<String>>,
+    project_group: Option<String>,
+    #[serde(default, deserialize_with = "deserialize_double_option")]
+    space_id: Option<Option<String>>,
+    #[serde(default, deserialize_with = "deserialize_double_option")]
+    draft_id: Option<Option<String>>,
+}
+
+type ApiErr = (StatusCode, Json<serde_json::Value>);
+
+fn db_err(e: impl std::fmt::Display) -> ApiErr {
+    (
+        StatusCode::INTERNAL_SERVER_ERROR,
+        Json(serde_json::json!({"error": format!("DB error: {e}")})),
+    )
+}
+
+fn bad_req(msg: impl Into<String>) -> ApiErr {
+    (
+        StatusCode::BAD_REQUEST,
+        Json(serde_json::json!({"error": msg.into()})),
+    )
+}
+
+fn not_found() -> ApiErr {
+    (
+        StatusCode::NOT_FOUND,
+        Json(serde_json::json!({"error": "todo not found"})),
+    )
+}
+
+fn parse_view(raw: Option<&str>) -> Result<TodoView, ApiErr> {
+    let Some(v) = raw.map(str::trim).filter(|s| !s.is_empty()) else {
+        return Ok(TodoView::Open);
+    };
+    match v.to_ascii_lowercase().as_str() {
+        "inbox" => Ok(TodoView::Inbox),
+        "today" => Ok(TodoView::Today),
+        "upcoming" => Ok(TodoView::Upcoming),
+        "open" => Ok(TodoView::Open),
+        "done" => Ok(TodoView::Done),
+        "all" => Ok(TodoView::All),
+        other => Err(bad_req(format!(
+            "invalid view '{other}' (expected inbox, today, upcoming, open, done, or all)"
+        ))),
+    }
+}
+
+fn parse_today(raw: Option<&str>) -> Result<String, ApiErr> {
+    match raw.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(s) => db::todos::validate_due_date(s).map_err(bad_req),
+        None => Ok(db::todos::utc_today_str()),
+    }
+}
+
+async fn list_todos(
+    State(state): State<AppState>,
+    auth_user: AuthUser,
+    Query(query): Query<ListTodosQuery>,
+) -> Result<Json<Vec<TodoInfo>>, ApiErr> {
+    let view = parse_view(query.view.as_deref())?;
+    let today = parse_today(query.today.as_deref())?;
+    let priority = query
+        .priority
+        .map(db::todos::validate_priority)
+        .transpose()
+        .map_err(bad_req)?;
+    let min_priority = query
+        .min_priority
+        .map(db::todos::validate_priority)
+        .transpose()
+        .map_err(bad_req)?;
+    let tags: Vec<String> = query
+        .tag
+        .as_deref()
+        .map(|raw| {
+            raw.split(',')
+                .map(|s| s.trim().trim_start_matches('#').trim().to_string())
+                .filter(|s| !s.is_empty())
+                .collect()
+        })
+        .unwrap_or_default();
+
+    let conn = state.db.get().map_err(db_err)?;
+    let rows = db::todos::list_todos(
+        &conn,
+        &auth_user.user_id,
+        &TodoListFilter {
+            view: Some(view),
+            today: &today,
+            space_id: query.space_id.as_deref(),
+            include_unscoped: query.include_unscoped.unwrap_or(false),
+            project_group: query.project.as_deref(),
+            draft_id: query.draft_id.as_deref(),
+            priority,
+            min_priority,
+            tags,
+            untagged: query.untagged.unwrap_or(false),
+            q: query.q.as_deref(),
+            limit: query.limit,
+            offset: query.offset,
+        },
+    )
+    .map_err(db_err)?;
+    Ok(Json(rows))
+}
+
+async fn todo_counts(
+    State(state): State<AppState>,
+    auth_user: AuthUser,
+    Query(query): Query<TodoCountsQuery>,
+) -> Result<Json<TodoCounts>, ApiErr> {
+    let today = parse_today(query.today.as_deref())?;
+    let conn = state.db.get().map_err(db_err)?;
+    let out = db::todos::counts(
+        &conn,
+        &auth_user.user_id,
+        &today,
+        query.space_id.as_deref(),
+        query.include_unscoped.unwrap_or(false),
+        query.project.as_deref(),
+        query.today_start_ms,
+    )
+    .map_err(db_err)?;
+    Ok(Json(out))
+}
+
+async fn create_todo(
+    State(state): State<AppState>,
+    auth_user: AuthUser,
+    Json(req): Json<CreateTodoRequest>,
+) -> Result<Json<TodoInfo>, ApiErr> {
+    let priority = db::todos::validate_priority(req.priority).map_err(bad_req)?;
+    let conn = state.db.get().map_err(db_err)?;
+    let todo = db::todos::create_todo(
+        &conn,
+        &auth_user.user_id,
+        NewTodo {
+            title: &req.title,
+            notes: &req.notes,
+            due_date: req.due_date.as_deref(),
+            priority,
+            tags: &req.tags,
+            project_group: req.project_group.as_deref().unwrap_or("~"),
+            space_id: req.space_id.as_ref().map(|v| v.as_deref()),
+            draft_id: req.draft_id.as_deref(),
+            source_terminal_id: req.source_terminal_id.as_deref(),
+        },
+    )
+    .map_err(|e| match e {
+        TodoWriteError::BadRequest(msg) => bad_req(msg),
+        TodoWriteError::Db(err) => db_err(err),
+    })?;
+    state
+        .manager
+        .publish_todo_created(&auth_user.user_id, todo.clone());
+    Ok(Json(todo))
+}
+
+async fn get_todo(
+    State(state): State<AppState>,
+    auth_user: AuthUser,
+    Path(todo_id): Path<String>,
+) -> Result<Json<TodoInfo>, ApiErr> {
+    let conn = state.db.get().map_err(db_err)?;
+    let todo = db::todos::get_todo(&conn, &auth_user.user_id, &todo_id)
+        .map_err(db_err)?
+        .ok_or_else(not_found)?;
+    Ok(Json(todo))
+}
+
+async fn update_todo(
+    State(state): State<AppState>,
+    auth_user: AuthUser,
+    Path(todo_id): Path<String>,
+    Json(req): Json<UpdateTodoRequest>,
+) -> Result<Json<TodoInfo>, ApiErr> {
+    let conn = state.db.get().map_err(db_err)?;
+    let updated = db::todos::update_todo(
+        &conn,
+        &auth_user.user_id,
+        &todo_id,
+        TodoPatch {
+            title: req.title.as_deref(),
+            notes: req.notes.as_deref(),
+            status: req.status.as_deref(),
+            priority: req.priority,
+            due_date: req.due_date.as_ref().map(|v| v.as_deref()),
+            tags: req.tags.as_deref(),
+            project_group: req.project_group.as_deref(),
+            space_id: req.space_id.as_ref().map(|v| v.as_deref()),
+            draft_id: req.draft_id.as_ref().map(|v| v.as_deref()),
+        },
+    )
+    .map_err(|e| match e {
+        TodoWriteError::BadRequest(msg) => bad_req(msg),
+        TodoWriteError::Db(err) => db_err(err),
+    })?
+    .ok_or_else(not_found)?;
+    state
+        .manager
+        .publish_todo_updated(&auth_user.user_id, updated.clone());
+    Ok(Json(updated))
+}
+
+async fn complete_todo(
+    State(state): State<AppState>,
+    auth_user: AuthUser,
+    Path(todo_id): Path<String>,
+) -> Result<Json<TodoInfo>, ApiErr> {
+    let conn = state.db.get().map_err(db_err)?;
+    let updated = db::todos::complete_todo(&conn, &auth_user.user_id, &todo_id)
+        .map_err(db_err)?
+        .ok_or_else(not_found)?;
+    state
+        .manager
+        .publish_todo_updated(&auth_user.user_id, updated.clone());
+    Ok(Json(updated))
+}
+
+async fn reopen_todo(
+    State(state): State<AppState>,
+    auth_user: AuthUser,
+    Path(todo_id): Path<String>,
+) -> Result<Json<TodoInfo>, ApiErr> {
+    let conn = state.db.get().map_err(db_err)?;
+    let updated = db::todos::reopen_todo(&conn, &auth_user.user_id, &todo_id)
+        .map_err(db_err)?
+        .ok_or_else(not_found)?;
+    state
+        .manager
+        .publish_todo_updated(&auth_user.user_id, updated.clone());
+    Ok(Json(updated))
+}
+
+async fn delete_todo(
+    State(state): State<AppState>,
+    auth_user: AuthUser,
+    Path(todo_id): Path<String>,
+) -> Result<StatusCode, ApiErr> {
+    let conn = state.db.get().map_err(db_err)?;
+    let deleted = db::todos::delete_todo(&conn, &auth_user.user_id, &todo_id).map_err(db_err)?;
+    if !deleted {
+        return Err(not_found());
+    }
+    state
+        .manager
+        .publish_todo_deleted(&auth_user.user_id, &todo_id);
+    Ok(StatusCode::NO_CONTENT)
+}
+
+pub fn router() -> Router<AppState> {
+    Router::new()
+        .route("/api/todos", get(list_todos).post(create_todo))
+        .route("/api/todos/counts", get(todo_counts))
+        .route(
+            "/api/todos/{todo_id}",
+            get(get_todo).patch(update_todo).delete(delete_todo),
+        )
+        .route("/api/todos/{todo_id}/complete", post(complete_todo))
+        .route("/api/todos/{todo_id}/reopen", post(reopen_todo))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use axum::body::{to_bytes, Body};
+    use axum::http::{header, Request, StatusCode};
+    use offdesk_protocol::BrowserEvent;
+    use r2d2::Pool;
+    use r2d2_sqlite::SqliteConnectionManager;
+    use serde_json::{json, Value};
+    use tower::ServiceExt;
+
+    use crate::attach_router::HubRouter;
+    use crate::auth::sign_jwt;
+    use crate::machine_manager::MachineManager;
+    use crate::AppState;
+
+    fn test_state() -> AppState {
+        let pool = Pool::builder()
+            .max_size(1)
+            .build(SqliteConnectionManager::memory())
+            .unwrap();
+        let conn = pool.get().unwrap();
+        crate::db::init_db(&conn).unwrap();
+        for u in ["u1", "u2"] {
+            crate::db::users::create_user(&conn, u, "test", u, u, None, "admin").unwrap();
+        }
+        drop(conn);
+        AppState {
+            manager: Arc::new(MachineManager::new(pool.clone())),
+            router: Arc::new(HubRouter::new()),
+            db: pool,
+            jwt_secret: "test-secret".to_string(),
+            base_url: "https://hub.example.com".to_string(),
+            dev_mode: false,
+            github_client_id: None,
+            github_client_secret: None,
+            google_client_id: None,
+            google_client_secret: None,
+        }
+    }
+
+    async fn call(
+        state: &AppState,
+        user: &str,
+        method: &str,
+        uri: &str,
+        body: Option<Value>,
+    ) -> (StatusCode, Value) {
+        let token = sign_jwt(user, &state.jwt_secret);
+        let mut req = Request::builder()
+            .method(method)
+            .uri(uri)
+            .header(header::AUTHORIZATION, format!("Bearer {token}"));
+        let body = match body {
+            Some(v) => {
+                req = req.header(header::CONTENT_TYPE, "application/json");
+                Body::from(v.to_string())
+            }
+            None => Body::empty(),
+        };
+        let res = crate::routes::router()
+            .with_state(state.clone())
+            .oneshot(req.body(body).unwrap())
+            .await
+            .unwrap();
+        let status = res.status();
+        let bytes = to_bytes(res.into_body(), usize::MAX).await.unwrap();
+        (status, serde_json::from_slice(&bytes).unwrap_or(Value::Null))
+    }
+
+    #[tokio::test]
+    async fn todo_crud_complete_reopen_validation_and_ws_events() {
+        let state = test_state();
+        let mut events = state.manager.subscribe_events();
+
+        // Reject empty title & invalid due_date & invalid priority.
+        assert_eq!(
+            call(&state, "u1", "POST", "/api/todos", Some(json!({"title": "  "}))).await.0,
+            StatusCode::BAD_REQUEST
+        );
+        assert_eq!(
+            call(&state, "u1", "POST", "/api/todos", Some(json!({"title": "x", "due_date": "2026-13-01"}))).await.0,
+            StatusCode::BAD_REQUEST
+        );
+        assert_eq!(
+            call(&state, "u1", "POST", "/api/todos", Some(json!({"title": "x", "priority": 9}))).await.0,
+            StatusCode::BAD_REQUEST
+        );
+
+        // Create broadcasts todo_created.
+        let (st, created) = call(
+            &state,
+            "u1",
+            "POST",
+            "/api/todos",
+            Some(json!({
+                "title": "Review PR #work/review",
+                "notes": "Focus on #rust",
+                "due_date": "2026-12-01",
+                "priority": 3,
+                "tags": ["Urgent"],
+                "draft_id": "d-42"
+            })),
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK);
+        let id = created["id"].as_str().unwrap();
+        assert_eq!(created["tags"], json!(["Urgent", "work/review", "rust"]));
+        assert_eq!(created["inline_tags"], json!(["work/review", "rust"]));
+        assert_eq!(created["draft_id"], "d-42");
+
+        let ev = events.recv().await.unwrap();
+        assert_eq!(ev.target_user_id.as_deref(), Some("u1"));
+        assert!(matches!(ev.event, BrowserEvent::TodoCreated { ref todo } if todo.id == id));
+
+        // Per-user isolation: u2 cannot read or mutate u1's todo.
+        assert_eq!(call(&state, "u2", "GET", &format!("/api/todos/{id}"), None).await.0, StatusCode::NOT_FOUND);
+        assert_eq!(call(&state, "u2", "DELETE", &format!("/api/todos/{id}"), None).await.0, StatusCode::NOT_FOUND);
+
+        // PATCH updates nullable fields and broadcasts todo_updated.
+        let (st, patched) = call(
+            &state,
+            "u1",
+            "PATCH",
+            &format!("/api/todos/{id}"),
+            Some(json!({"due_date": null, "priority": 2})),
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK);
+        assert!(patched["due_date"].is_null());
+        assert_eq!(patched["priority"], 2);
+        let ev = events.recv().await.unwrap();
+        assert!(matches!(ev.event, BrowserEvent::TodoUpdated { ref todo } if todo.id == id && todo.priority == 2));
+
+        // Complete & reopen broadcast todo_updated.
+        let (st, completed) = call(&state, "u1", "POST", &format!("/api/todos/{id}/complete"), None).await;
+        assert_eq!(st, StatusCode::OK);
+        assert_eq!(completed["status"], "done");
+        assert!(completed["completed_at"].as_i64().is_some());
+        let ev = events.recv().await.unwrap();
+        assert!(matches!(ev.event, BrowserEvent::TodoUpdated { ref todo } if todo.status == "done"));
+
+        let (st, reopened) = call(&state, "u1", "POST", &format!("/api/todos/{id}/reopen"), None).await;
+        assert_eq!(st, StatusCode::OK);
+        assert_eq!(reopened["status"], "open");
+        assert!(reopened["completed_at"].is_null());
+        let ev = events.recv().await.unwrap();
+        assert!(matches!(ev.event, BrowserEvent::TodoUpdated { ref todo } if todo.status == "open"));
+
+        // Delete returns 204 and broadcasts todo_deleted.
+        let (st, _) = call(&state, "u1", "DELETE", &format!("/api/todos/{id}"), None).await;
+        assert_eq!(st, StatusCode::NO_CONTENT);
+        let ev = events.recv().await.unwrap();
+        assert!(matches!(ev.event, BrowserEvent::TodoDeleted { ref todo_id } if todo_id == id));
+    }
+
+    #[tokio::test]
+    async fn views_filters_tag_matching_and_counts_endpoints() {
+        let state = test_state();
+        {
+            let conn = state.db.get().unwrap();
+            crate::db::spaces::create_space(&conn, "sp1", "u1", "Work", None, None, None, 0).unwrap();
+        }
+        let (_, t1) = call(&state, "u1", "POST", "/api/todos", Some(json!({
+            "title": "Overdue fix #work/api", "due_date": "2026-11-30", "priority": 2, "space_id": "sp1", "draft_id": "d1"
+        }))).await;
+        let (_, t2) = call(&state, "u1", "POST", "/api/todos", Some(json!({
+            "title": "Today ship #work/ui", "due_date": "2026-12-01", "priority": 3
+        }))).await;
+        let (_, t3) = call(&state, "u1", "POST", "/api/todos", Some(json!({
+            "title": "Inbox untagged"
+        }))).await;
+        let (_, t4) = call(&state, "u1", "POST", "/api/todos", Some(json!({
+            "title": "Upcoming #personal", "due_date": "2026-12-05", "priority": 1
+        }))).await;
+
+        // Today view puts overdue before today.
+        let (st, today_rows) = call(&state, "u1", "GET", "/api/todos?view=today&today=2026-12-01", None).await;
+        assert_eq!(st, StatusCode::OK);
+        let today_ids: Vec<&str> = today_rows.as_array().unwrap().iter().map(|r| r["id"].as_str().unwrap()).collect();
+        assert_eq!(today_ids, vec![t1["id"].as_str().unwrap(), t2["id"].as_str().unwrap()]);
+
+        // Tag descendant filter + q multi-token #tag filter.
+        let (_, by_work) = call(&state, "u1", "GET", "/api/todos?tag=work", None).await;
+        assert_eq!(by_work.as_array().unwrap().len(), 2);
+        let (_, by_q) = call(&state, "u1", "GET", "/api/todos?q=ship%20%23work", None).await;
+        assert_eq!(by_q.as_array().unwrap().len(), 1);
+        assert_eq!(by_q[0]["id"], t2["id"]);
+
+        // Untagged, min_priority, draft_id, space_id + include_unscoped.
+        let (_, untagged) = call(&state, "u1", "GET", "/api/todos?untagged=true", None).await;
+        assert_eq!(untagged.as_array().unwrap().len(), 1);
+        assert_eq!(untagged[0]["id"], t3["id"]);
+
+        let (_, hi) = call(&state, "u1", "GET", "/api/todos?min_priority=2", None).await;
+        assert_eq!(hi.as_array().unwrap().len(), 2);
+
+        let (_, by_draft) = call(&state, "u1", "GET", "/api/todos?draft_id=d1", None).await;
+        assert_eq!(by_draft.as_array().unwrap().len(), 1);
+        assert_eq!(by_draft[0]["id"], t1["id"]);
+
+        let (_, sp_only) = call(&state, "u1", "GET", "/api/todos?space_id=sp1", None).await;
+        assert_eq!(sp_only.as_array().unwrap().len(), 1);
+        let (_, sp_plus) = call(&state, "u1", "GET", "/api/todos?space_id=sp1&include_unscoped=true", None).await;
+        assert_eq!(sp_plus.as_array().unwrap().len(), 4);
+
+        // Counts endpoint.
+        let (st, counts) = call(&state, "u1", "GET", "/api/todos/counts?today=2026-12-01", None).await;
+        assert_eq!(st, StatusCode::OK);
+        assert_eq!(
+            counts,
+            json!({
+                "inbox": 1,
+                "today": 2,
+                "overdue": 1,
+                "upcoming": 1,
+                "open": 4,
+                "done_today": 0
+            })
+        );
+        let _ = t4;
+
+        // Invalid view / today -> 400.
+        assert_eq!(call(&state, "u1", "GET", "/api/todos?view=bogus", None).await.0, StatusCode::BAD_REQUEST);
+        assert_eq!(call(&state, "u1", "GET", "/api/todos?today=nope", None).await.0, StatusCode::BAD_REQUEST);
+    }
+}

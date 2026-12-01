@@ -44,6 +44,7 @@ interface DraftsBrowserProps {
   onInlineEdit: (draft: DraftInfo, patch: { title: string; content: string }) => Promise<void>;
   onAppend: (draft: DraftInfo, content: string) => Promise<void>;
   onShareCreated?: () => void;
+  onTurnIntoTodo?: (draft: DraftInfo) => void;
   onSend?: (draft: DraftInfo) => void;
 }
 
@@ -71,6 +72,7 @@ export function DraftsBrowser({
   onInlineEdit,
   onAppend,
   onShareCreated,
+  onTurnIntoTodo,
   onSend,
 }: DraftsBrowserProps) {
   const rootRef = useRef<HTMLDivElement>(null);
@@ -416,6 +418,7 @@ export function DraftsBrowser({
                   onInlineEdit={(patch) => onInlineEdit(d, patch)}
                   onAppend={(content) => onAppend(d, content)}
                   onShareCreated={onShareCreated}
+                  onTurnIntoTodo={onTurnIntoTodo ? () => onTurnIntoTodo(d) : undefined}
                   onSend={onSend ? () => onSend(d) : undefined}
                 />
               ))}

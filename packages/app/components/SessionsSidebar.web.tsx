@@ -13,7 +13,7 @@
 
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { MouseEvent as ReactMouseEvent } from "react";
-import { Bot, Ellipsis, Folder, FolderGit2, Globe, History, Home, PanelLeft, Pencil, Plus, Settings as SettingsIcon, Smartphone, X } from "lucide-react";
+import { Bot, CheckSquare, Ellipsis, Folder, FolderGit2, Globe, History, Home, PanelLeft, Pencil, Plus, Settings as SettingsIcon, Smartphone, X } from "lucide-react";
 import type { MachineInfo, ResourceStats, SpaceInfo, TerminalInfo } from "@offdesk/shared";
 import { MAX_PANES_PER_TAB } from "@offdesk/shared";
 
@@ -77,6 +77,9 @@ export interface SessionsSidebarPanels {
   onToggleBrowser?: () => void;
   onOpenPhone?: () => void;
   onOpenChat?: () => void;
+  onOpenTodos?: () => void;
+  todosTodayCount?: number;
+  todosOpen?: boolean;
   onOpenSettings: () => void;
 }
 
@@ -1106,6 +1109,25 @@ function SessionsSidebarComponent({
 
           {panels && (
             <div className="odk-sessions-rail-utils">
+              {panels.onOpenTodos && (
+                <button
+                  type="button"
+                  data-testid="sessions-sidebar-todos"
+                  aria-label="Todos"
+                  title="Todos (⌘⇧L)"
+                  aria-pressed={panels.todosOpen}
+                  data-open={panels.todosOpen ? "true" : "false"}
+                  onClick={panels.onOpenTodos}
+                  className="odk-sessions-rail-util"
+                >
+                  <CheckSquare size={15} aria-hidden />
+                  {(panels.todosTodayCount ?? 0) > 0 && (
+                    <span aria-hidden="true" className="odk-sessions-rail-count">
+                      {(panels.todosTodayCount ?? 0) > 9 ? "9+" : panels.todosTodayCount}
+                    </span>
+                  )}
+                </button>
+              )}
               {panels.onOpenChat && (
                 <button
                   type="button"

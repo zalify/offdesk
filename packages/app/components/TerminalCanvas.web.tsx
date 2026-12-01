@@ -24,7 +24,10 @@ import type {
 } from "@offdesk/shared";
 import { AppTitleBar } from "./AppTitleBar.web";
 import { DraftsDrawer } from "./DraftsDrawer.web";
+import { TodoDrawer } from "./TodoDrawer.web";
 import { emitDraftSyncEvent, isDraftSyncEvent } from "@/lib/draftEvents";
+import { emitTodoSyncEvent, isTodoSyncEvent } from "@/lib/todoEvents";
+import type { TodoCounts } from "@offdesk/shared";
 import { BotChatWorkspace } from "./BotChatWorkspace.web";
 import { SpaceModal } from "./SpaceModal.web";
 import { TabBar } from "./TabBar.web";
@@ -788,6 +791,9 @@ function TerminalCanvasInner() {
         }
         if (isDraftSyncEvent(envelope.event)) {
           emitDraftSyncEvent(envelope.event);
+        }
+        if (isTodoSyncEvent(envelope.event)) {
+          emitTodoSyncEvent(envelope.event);
         }
         setBrowserState((prev) =>
           applyBrowserEventEnvelope(prev, envelope, { skipGapCheck: true }),
@@ -2004,6 +2010,24 @@ function TerminalCanvasInner() {
   const [cheatSheetOpen, setCheatSheetOpen] = useState(false);
   const [draftsOpen, setDraftsOpen] = useState(false);
   const [draftsFocusComposerNonce, setDraftsFocusComposerNonce] = useState(0);
+  const [openDraftRequest, setOpenDraftRequest] = useState<{ id: string; nonce: number } | null>(null);
+  const [todosOpen, setTodosOpen] = useState(false);
+  const [todosDocked, setTodosDocked] = useState<boolean>(() => {
+    try {
+      return window.localStorage.getItem("offdesk:todos-docked") === "true";
+    } catch {
+      return false;
+    }
+  });
+  const [todosFocusAddNonce, setTodosFocusAddNonce] = useState(0);
+  const [todoCounts, setTodoCounts] = useState<TodoCounts>({
+    inbox: 0,
+    today: 0,
+    overdue: 0,
+    upcoming: 0,
+    open: 0,
+    done_today: 0,
+  });
   const [chatOpen, setChatOpen] = useState(false);
   const [draftsCount, setDraftsCount] = useState(0);
   const [shelvedIds, setShelvedIds] = useState<Set<string>>(() => {
@@ -2285,6 +2309,13 @@ function TerminalCanvasInner() {
         setDraftsFocusComposerNonce((n) => n + 1);
         return;
       }
+      if ((isCmdShift || isCtrlShift) && key === "l") {
+        event.preventDefault();
+        event.stopPropagation();
+        setTodosOpen(true);
+        setTodosFocusAddNonce((n) => n + 1);
+        return;
+      }
       const insideTerminal =
         event.target instanceof Element &&
         Boolean(event.target.closest(".xterm"));
@@ -2493,6 +2524,25 @@ function TerminalCanvasInner() {
         }),
       ),
       {
+        id: "open-todos",
+        section: "actions",
+        label: "open todos (today)",
+        keywords: "todos tasks today inbox checklist",
+        meta: todoCounts.today > 0 ? `${todoCounts.today}` : undefined,
+        action: () => setTodosOpen(true),
+      },
+      {
+        id: "add-todo",
+        section: "actions",
+        label: "add todo",
+        keywords: "todo task new add quick",
+        hint: "⌘⇧L / ⌃⇧L",
+        action: () => {
+          setTodosOpen(true);
+          setTodosFocusAddNonce((n) => n + 1);
+        },
+      },
+      {
         id: "open-drafts",
         section: "actions",
         label: "open drafts",
@@ -2561,6 +2611,7 @@ function TerminalCanvasInner() {
     handleSwitchToTerminal,
     workspaceTerminal?.id,
     draftsCount,
+    todoCounts.today,
     machineOnline,
     logout,
   ]);
@@ -2570,6 +2621,23 @@ function TerminalCanvasInner() {
   const handleOpenChat = useCallback(() => setChatOpen(true), []);
   const handleOpenSettings = useCallback(() => setShowSettings(true), []);
   const handleOpenDrafts = useCallback(() => setDraftsOpen(true), []);
+  const handleOpenTodos = useCallback(() => setTodosOpen(true), []);
+  const handleToggleTodosDock = useCallback(() => {
+    setTodosDocked((cur) => {
+      const next = !cur;
+      try {
+        window.localStorage.setItem("offdesk:todos-docked", String(next));
+      } catch {
+        // ignore
+      }
+      return next;
+    });
+  }, []);
+  const handleOpenLinkedDraft = useCallback((draftId: string) => {
+    setOpenDraftRequest({ id: draftId, nonce: Date.now() });
+    setDraftsOpen(true);
+    setTodosOpen((open) => (todosDocked ? open : false));
+  }, [todosDocked]);
   const handleCloseBrowserSurface = useCallback(
     () => setBrowserOverlayOpen(false),
     [setBrowserOverlayOpen],
@@ -2619,6 +2687,9 @@ function TerminalCanvasInner() {
       onToggleBrowser: handleToggleBrowserOverlay,
       onOpenPhone: handleOpenPhone,
       onOpenChat: handleOpenChat,
+      onOpenTodos: handleOpenTodos,
+      todosTodayCount: todoCounts.today,
+      todosOpen,
       onOpenSettings: handleOpenSettings,
     }),
     [
@@ -2628,6 +2699,9 @@ function TerminalCanvasInner() {
       handleToggleBrowserOverlay,
       handleOpenPhone,
       handleOpenChat,
+      handleOpenTodos,
+      todoCounts.today,
+      todosOpen,
       handleOpenSettings,
     ],
   );
@@ -2723,6 +2797,8 @@ function TerminalCanvasInner() {
               onCloseBrowserSurface={handleCloseBrowserSurface}
               filesButton={filesButtonProps}
               onToggleFiles={handleToggleFiles}
+              onOpenTodos={handleOpenTodos}
+              todosTodayCount={todoCounts.today}
               onOpenDrafts={handleOpenDrafts}
               onOpenChat={handleOpenChat}
               draftsCount={draftsCount}
@@ -3159,6 +3235,9 @@ function TerminalCanvasInner() {
                 onOpenCommandPalette={() =>
                   setPaletteState({ open: true, filter: "all" })
                 }
+                onOpenTodos={handleOpenTodos}
+                todosTodayCount={todoCounts.today}
+                todosOverdueCount={todoCounts.overdue}
                 onOpenDrafts={() => setDraftsOpen(true)}
                 onOpenChat={() => setChatOpen(true)}
                 draftsCount={draftsCount}
@@ -3169,8 +3248,33 @@ function TerminalCanvasInner() {
                     : null;
                 })()}
                 rttShownElsewhere={Boolean(sessionsSidebar?.shown)}
+                floatNotices={draftsOpen || (todosOpen && !todosDocked)}
               />
               </main>
+              <TodoDrawer
+                open={todosOpen}
+                docked={todosDocked}
+                isCompact={false}
+                defaultProjectGroup={
+                  workspaceTerminal?.cwd
+                    ?.replace(/\/+$/, "")
+                    .split("/")
+                    .filter(Boolean)
+                    .slice(-1)[0] || "~"
+                }
+                spaces={spaces}
+                activeSpaceId={activeSpaceId}
+                focusQuickAddNonce={todosFocusAddNonce}
+                onClose={() => setTodosOpen(false)}
+                onToggleDock={handleToggleTodosDock}
+                onOpenDraft={handleOpenLinkedDraft}
+                onSendToTerminal={
+                  workspaceTerminal && canTypeOnMachine(workspaceTerminal.machine_id)
+                    ? handleSendDraftToTerminal
+                    : undefined
+                }
+                onCountsChange={setTodoCounts}
+              />
               </div>
             </KeyBarSlotProvider>
           )}
@@ -3268,6 +3372,7 @@ function TerminalCanvasInner() {
           open={draftsOpen}
           isCompact={isCompact}
           focusComposerNonce={draftsFocusComposerNonce}
+          openDraftRequest={openDraftRequest}
           defaultProjectGroup={
             workspaceTerminal?.cwd
               ?.replace(/\/+$/, "")
@@ -3281,6 +3386,10 @@ function TerminalCanvasInner() {
           spaces={spaces}
           activeSpaceId={activeSpaceId}
           onClose={() => setDraftsOpen(false)}
+          onSwitchToTodos={() => {
+            setDraftsOpen(false);
+            setTodosOpen(true);
+          }}
           onSendToTerminal={
             workspaceTerminal && canTypeOnMachine(workspaceTerminal.machine_id)
               ? handleSendDraftToTerminal
@@ -3288,6 +3397,36 @@ function TerminalCanvasInner() {
           }
           onCountChange={setDraftsCount}
         />
+
+        {isCompact && (
+          <TodoDrawer
+            open={todosOpen}
+            docked={false}
+            isCompact
+            defaultProjectGroup={
+              workspaceTerminal?.cwd
+                ?.replace(/\/+$/, "")
+                .split("/")
+                .filter(Boolean)
+                .slice(-1)[0] || "~"
+            }
+            spaces={spaces}
+            activeSpaceId={activeSpaceId}
+            focusQuickAddNonce={todosFocusAddNonce}
+            onClose={() => setTodosOpen(false)}
+            onSwitchToDrafts={() => {
+              setTodosOpen(false);
+              setDraftsOpen(true);
+            }}
+            onOpenDraft={handleOpenLinkedDraft}
+            onSendToTerminal={
+              workspaceTerminal && canTypeOnMachine(workspaceTerminal.machine_id)
+                ? handleSendDraftToTerminal
+                : undefined
+            }
+            onCountsChange={setTodoCounts}
+          />
+        )}
 
         <SpaceModal
           open={spaceModalState.open}

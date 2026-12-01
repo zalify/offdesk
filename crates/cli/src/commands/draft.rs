@@ -342,7 +342,7 @@ fn days_in_month(year: i64, month: u32) -> u32 {
     }
 }
 
-fn parse_iso_date(raw: &str) -> Option<(i64, u32, u32)> {
+pub(crate) fn parse_iso_date(raw: &str) -> Option<(i64, u32, u32)> {
     let bytes = raw.as_bytes();
     if bytes.len() != 10 || bytes[4] != b'-' || bytes[7] != b'-' {
         return None;
@@ -360,7 +360,7 @@ fn parse_iso_date(raw: &str) -> Option<(i64, u32, u32)> {
     Some((y, m, d))
 }
 
-fn format_iso_date(days_since_epoch: i64) -> String {
+pub(crate) fn format_iso_date(days_since_epoch: i64) -> String {
     let (y, m, d) = civil_from_days(days_since_epoch);
     format!("{y:04}-{m:02}-{d:02}")
 }
@@ -419,7 +419,7 @@ pub fn format_ts_prefix(epoch_secs: i64, tz_offset_secs: i64) -> String {
 }
 
 /// Best-effort local UTC offset in seconds via `date +%z` (falls back to 0 / UTC).
-fn local_tz_offset_secs() -> i64 {
+pub(crate) fn local_tz_offset_secs() -> i64 {
     let output = std::process::Command::new("date").arg("+%z").output().ok();
     let Some(output) = output.filter(|o| o.status.success()) else {
         return 0;
@@ -999,7 +999,7 @@ fn read_stdin_string() -> Result<String, CliError> {
     Ok(buf)
 }
 
-fn read_file_or_stdin(path: &str) -> Result<String, CliError> {
+pub(crate) fn read_file_or_stdin(path: &str) -> Result<String, CliError> {
     if path == "-" {
         read_stdin_string()
     } else {
@@ -1008,7 +1008,7 @@ fn read_file_or_stdin(path: &str) -> Result<String, CliError> {
     }
 }
 
-fn open_in_editor(initial: &str) -> Result<String, CliError> {
+pub(crate) fn open_in_editor(initial: &str) -> Result<String, CliError> {
     let editor_cmd = std::env::var("VISUAL")
         .ok()
         .filter(|s| !s.trim().is_empty())
@@ -1045,12 +1045,12 @@ fn open_in_editor(initial: &str) -> Result<String, CliError> {
     content
 }
 
-async fn resolve_space_id(client: &HubClient, query: &str) -> Result<String, CliError> {
+pub(crate) async fn resolve_space_id(client: &HubClient, query: &str) -> Result<String, CliError> {
     let spaces = client.spaces().await?;
     Ok(resolve_space(query, &spaces)?.id.clone())
 }
 
-async fn load_space_names(client: &HubClient) -> HashMap<String, String> {
+pub(crate) async fn load_space_names(client: &HubClient) -> HashMap<String, String> {
     client
         .spaces_optional()
         .await
@@ -1069,7 +1069,7 @@ async fn resolve_draft(client: &HubClient, query: &str) -> Result<DraftInfo, Cli
 
 /// Resolve a draft id or unique prefix; falls back to `GET /api/drafts/{id}` so
 /// database rows (which `GET /api/drafts` omits) still work by full id.
-async fn resolve_draft_full(client: &HubClient, query: &str) -> Result<DraftInfo, CliError> {
+pub(crate) async fn resolve_draft_full(client: &HubClient, query: &str) -> Result<DraftInfo, CliError> {
     let drafts = client.list_drafts(None, true).await?;
     match resolve_prefix(query, &drafts, |d| d.id.as_str()) {
         Ok(d) => Ok(d.clone()),

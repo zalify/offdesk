@@ -89,6 +89,37 @@ export interface DraftStats {
   daily: DraftStatsDaily[]
 }
 
+export type TodoStatus = 'open' | 'done'
+export type TodoPriority = 0 | 1 | 2 | 3
+
+export interface TodoInfo {
+  id: string
+  user_id: string
+  title: string
+  notes: string
+  status: TodoStatus
+  priority: TodoPriority
+  due_date: string | null
+  tags: string[]
+  inline_tags: string[]
+  project_group: string
+  space_id: string | null
+  draft_id: string | null
+  source_terminal_id: string | null
+  completed_at: number | null
+  created_at: number
+  updated_at: number
+}
+
+export interface TodoCounts {
+  inbox: number
+  today: number
+  overdue: number
+  upcoming: number
+  open: number
+  done_today: number
+}
+
 export interface DraftDatabaseInfo {
   id: string
   name: string
@@ -605,6 +636,9 @@ export type BrowserEvent =
   | BrowserEvent.DraftCreated
   | BrowserEvent.DraftUpdated
   | BrowserEvent.DraftDeleted
+  | BrowserEvent.TodoCreated
+  | BrowserEvent.TodoUpdated
+  | BrowserEvent.TodoDeleted
 
 export namespace BrowserEvent {
   export interface MachineOnline {
@@ -761,6 +795,21 @@ export namespace BrowserEvent {
   export interface DraftDeleted {
     type: 'draft_deleted'
     draft_id: string
+  }
+
+  export interface TodoCreated {
+    type: 'todo_created'
+    todo: TodoInfo
+  }
+
+  export interface TodoUpdated {
+    type: 'todo_updated'
+    todo: TodoInfo
+  }
+
+  export interface TodoDeleted {
+    type: 'todo_deleted'
+    todo_id: string
   }
 }
 

@@ -204,6 +204,10 @@ pub fn delete_space(conn: &Connection, user_id: &str, space_id: &str) -> rusqlit
         "UPDATE draft_databases SET space_id = NULL WHERE user_id = ?1 AND space_id = ?2",
         params![user_id, space_id],
     )?;
+    tx.execute(
+        "UPDATE todos SET space_id = NULL WHERE user_id = ?1 AND space_id = ?2",
+        params![user_id, space_id],
+    )?;
     let affected = tx.execute(
         "DELETE FROM spaces WHERE id = ?1 AND user_id = ?2",
         params![space_id, user_id],
