@@ -127,7 +127,6 @@ type DropTarget =
   | { kind: "group"; groupId: string; placement: SessionsDropPlacement | "into" }
   | { kind: "row"; groupId: string; terminalId: string; placement: SessionsDropPlacement }
   | { kind: "space"; spaceId: string | null };
-type SessionFilter = "all" | "waiting" | "working";
 
 function sameDropTarget(a: DropTarget | null, b: DropTarget | null): boolean {
   if (a === b) return true;
@@ -221,7 +220,6 @@ function SessionsSidebarComponent({
       return next;
     });
 
-  const [filter, setFilter] = useState<SessionFilter>("all");
 
   // Track terminals that finished working while in the background (working ->
   // quiet/waiting) so the user can spot completed agents at a glance.
@@ -725,41 +723,18 @@ function SessionsSidebarComponent({
     return result;
   }, [scopedGroups, terminalsById]);
   const hasTerminals = allMachineTerminals.length > 0;
-  const waitingTotal = useMemo(
-    () => allMachineTerminals.filter((t) => sessionState(t, now) === "waiting").length,
-    [allMachineTerminals, now],
-  );
-  const workingTotal = useMemo(
-    () => allMachineTerminals.filter((t) => sessionState(t, now) === "working").length,
-    [allMachineTerminals, now],
-  );
-  const matchesFilter = useCallback(
-    (terminal: TerminalInfo) => {
-      if (filter === "all") return true;
-      return sessionState(terminal, now) === filter;
-    },
-    [filter, now],
-  );
-
-  const filteredRecentRows = useMemo(
-    () => (filter === "all" ? recentRows : recentRows.filter(({ terminal }) => matchesFilter(terminal))),
-    [filter, matchesFilter, recentRows],
-  );
 
   const visibleGroups = useMemo(() => {
-    return scopedGroups
-      .map((group) => {
-        const all = collectPaneTerminalIds(group.root)
-          .map((id) => terminalsById.get(id))
-          .filter(
-            (terminal): terminal is TerminalInfo =>
-              terminal != null && !shelvedTerminalIds?.has(terminal.id),
-          );
-        const terminals = filter === "all" ? all : all.filter(matchesFilter);
-        return { group, terminals, totalCount: all.length };
-      })
-      .filter(({ terminals }) => filter === "all" || terminals.length > 0);
-  }, [filter, scopedGroups, matchesFilter, terminalsById, shelvedTerminalIds]);
+    return scopedGroups.map((group) => {
+      const terminals = collectPaneTerminalIds(group.root)
+        .map((id) => terminalsById.get(id))
+        .filter(
+          (terminal): terminal is TerminalInfo =>
+            terminal != null && !shelvedTerminalIds?.has(terminal.id),
+        );
+      return { group, terminals, totalCount: terminals.length };
+    });
+  }, [scopedGroups, terminalsById, shelvedTerminalIds]);
 
   const projectGroups = useMemo(() => {
     if (!projectMode) return [];
@@ -768,7 +743,6 @@ function SessionsSidebarComponent({
       for (const id of collectPaneTerminalIds(group.root)) {
         const terminal = terminalsById.get(id);
         if (!terminal || shelvedTerminalIds?.has(terminal.id)) continue;
-        if (filter !== "all" && !matchesFilter(terminal)) continue;
         const raw = (terminal.cwd || "~").replace(/\/+$/, "");
         const segs = raw.split("/").filter(Boolean);
         let proj = segs[segs.length - 1] || "~";
@@ -782,7 +756,7 @@ function SessionsSidebarComponent({
       }
     }
     return Array.from(byProject.entries()).sort((a, b) => a[0].localeCompare(b[0]));
-  }, [projectMode, scopedGroups, terminalsById, shelvedTerminalIds, filter, matchesFilter]);
+  }, [projectMode, scopedGroups, terminalsById, shelvedTerminalIds]);
 
   const list = !hasTerminals && scopedGroups.length === 0 ? (
     <div data-testid="sessions-empty" className="odk-sessions-empty">
@@ -804,18 +778,9 @@ function SessionsSidebarComponent({
         )}
       </div>
     </div>
-  ) : filter !== "all" &&
-    ((order === "recent" && filteredRecentRows.length === 0) ||
-      (order !== "recent" && visibleGroups.length === 0)) ? (
-    <div data-testid="sessions-filter-empty" className="odk-sessions-empty">
-      <span>No {filter} terminals right now.</span>
-      <Button kind="secondary" size="xs" onClick={() => setFilter("all")}>
-        show all
-      </Button>
-    </div>
   ) : order === "recent" ? (
     <div data-testid="sessions-recent" className="odk-sessions-section">
-      {filteredRecentRows
+      {recentRows
         .filter(({ terminal }) => !shelvedTerminalIds?.has(terminal.id))
         .map(({ terminal, group }) => renderRow(terminal, group, true))}
     </div>
@@ -1284,39 +1249,6 @@ function SessionsSidebarComponent({
             </button>
           </div>
         </div>
-
-        {(hasTerminals || groups.length > 0) && (
-          <div
-            className="odk-sessions-filters"
-            role="tablist"
-            aria-label="Filter terminals"
-            data-testid="sessions-filter-bar"
-          >
-            {(
-              [
-                { id: "all", label: "All", count: allMachineTerminals.length },
-                { id: "waiting", label: "Waiting", count: waitingTotal },
-                { id: "working", label: "Working", count: workingTotal },
-              ] as const
-            ).map((item) => (
-              <button
-                key={item.id}
-                type="button"
-                role="tab"
-                aria-selected={filter === item.id}
-                data-testid={`sessions-filter-${item.id}`}
-                data-alert={item.id === "waiting" && item.count > 0 ? "true" : undefined}
-                className="odk-sessions-filter-pill"
-                onClick={() => setFilter(item.id)}
-              >
-                <span>{item.label}</span>
-                {item.count > 0 && item.id !== "all" && (
-                  <span className="odk-sessions-filter-count">{item.count}</span>
-                )}
-              </button>
-            ))}
-          </div>
-        )}
 
         <div className="odk-sessions-list">{list}</div>
       </div>
