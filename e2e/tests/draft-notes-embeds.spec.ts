@@ -213,3 +213,94 @@ test.describe("notes rename, embeds, media & diagrams", () => {
     await expect(page.getByTestId(`todo-row-draft-${unlinkedTodo.id}`)).toBeVisible({ timeout: 10_000 });
   });
 });
+
+test.describe("mobile notes & todos sheet resize", () => {
+  test.use({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true });
+
+  test("expand toggle, drag to half-screen, and swipe-down dismiss work cleanly on mobile", async ({
+    page,
+  }) => {
+    await openApp(page);
+    await page.evaluate(() => {
+      localStorage.removeItem("offdesk:notes-sheet-snap");
+      localStorage.removeItem("offdesk:todos-sheet-snap");
+    });
+
+    await page.getByTestId("mobile-title-bar-drafts").click();
+    const drawer = page.getByTestId("drafts-drawer");
+    const handle = page.getByTestId("drafts-sheet-handle");
+    const expandBtn = page.getByTestId("drafts-sheet-expand");
+
+    await expect(drawer).toBeVisible({ timeout: 15_000 });
+    await expect(handle).toBeVisible();
+    await expect(expandBtn).toBeVisible();
+
+    // Starts at default ~86dvh (~726px on 844px viewport).
+    const initialBox = await drawer.boundingBox();
+    expect(initialBox).not.toBeNull();
+    expect(initialBox!.height).toBeGreaterThan(680);
+    expect(initialBox!.height).toBeLessThan(770);
+
+    // 1. Tap expand button -> full screen 100dvh (~844px) with 0px border-radius.
+    await expandBtn.click();
+    await expect(drawer).toHaveAttribute("data-sheet-snap", "full");
+    await expect
+      .poll(async () => (await drawer.boundingBox())?.height ?? 0)
+      .toBeGreaterThan(830);
+    await expect(drawer).toHaveCSS("border-top-left-radius", "0px");
+    await expect(expandBtn).toHaveAttribute("aria-label", "Restore sheet height");
+
+    // Toggle back -> restores to default ~86dvh.
+    await expandBtn.click();
+    await expect(drawer).toHaveAttribute("data-sheet-snap", "default");
+    await expect
+      .poll(async () => (await drawer.boundingBox())?.height ?? 0)
+      .toBeLessThan(770);
+
+    // 2. Drag the handle down smoothly to half-screen -> snaps to ~52% (~439px).
+    const handleBox = (await handle.boundingBox())!;
+    const cx = handleBox.x + handleBox.width / 2;
+    const cy = handleBox.y + handleBox.height / 2;
+    await page.mouse.move(cx, cy);
+    await page.mouse.down();
+    await page.mouse.move(cx, cy + 280, { steps: 14 });
+    // Pause slightly so velocity settles (slow drag, not a dismiss flick).
+    await page.waitForTimeout(160);
+    await page.mouse.up();
+
+    await expect(drawer).toBeVisible();
+    await expect(drawer).toHaveAttribute("data-sheet-snap", "half");
+    await expect
+      .poll(async () => (await drawer.boundingBox())?.height ?? 0)
+      .toBeGreaterThan(400);
+    await expect
+      .poll(async () => (await drawer.boundingBox())?.height ?? 0)
+      .toBeLessThan(480);
+
+    // 3. Verify Todos mobile sheet also exposes handle & expand toggle cleanly.
+    await page.getByTestId("mobile-switch-to-todos").click();
+    const todosDrawer = page.getByTestId("todos-drawer");
+    await expect(todosDrawer).toBeVisible();
+    await expect(page.getByTestId("todos-sheet-handle")).toBeVisible();
+    await page.getByTestId("todos-sheet-expand").click();
+    await expect(todosDrawer).toHaveAttribute("data-sheet-snap", "full");
+    await expect
+      .poll(async () => (await todosDrawer.boundingBox())?.height ?? 0)
+      .toBeGreaterThan(830);
+
+    // Switch back to Notes (persisted at "half" snap) and swipe far down to dismiss.
+    await page.getByTestId("mobile-switch-to-drafts").click();
+    await expect(drawer).toBeVisible();
+    await expect(drawer).toHaveAttribute("data-sheet-snap", "half");
+
+    const halfHandleBox = (await handle.boundingBox())!;
+    const hcx = halfHandleBox.x + halfHandleBox.width / 2;
+    const hcy = halfHandleBox.y + halfHandleBox.height / 2;
+    await page.mouse.move(hcx, hcy);
+    await page.mouse.down();
+    await page.mouse.move(hcx, 810, { steps: 8 });
+    await page.mouse.up();
+
+    await expect(drawer).toHaveCount(0);
+  });
+});
