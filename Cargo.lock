@@ -2848,6 +2848,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "offdesk-term-wasm"
+version = "0.38.0"
+dependencies = [
+ "base64",
+ "serde",
+ "serde_json",
+ "vt100",
+]
+
+[[package]]
 name = "offdesk-ui-updates"
 version = "0.1.0"
 dependencies = [

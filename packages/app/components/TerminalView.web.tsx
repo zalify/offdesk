@@ -1,9 +1,9 @@
 import { forwardRef, lazy, Suspense, useEffect, useState } from "react";
-import { invoke } from "@tauri-apps/api/core";
 import type { TerminalViewRef, TerminalViewProps } from "./TerminalView.types";
 import { LazyLoadingFallback } from "./LazyLoadingFallback";
 import { lazyWithReload } from "@/lib/lazyWithReload";
-import { isTauri, isTauriMobile } from "@/lib/platform";
+import { invokeNativeTerm, preloadTermWasm } from "@/lib/nativeTermBackend";
+import { isTauri } from "@/lib/platform";
 
 const LazyXtermImpl = lazy(() =>
   lazyWithReload(() =>
@@ -21,53 +21,51 @@ const LazyNativeImpl = lazy(loadNativeImpl);
 export const TERMINAL_RENDERER_STORAGE_KEY = "offdesk:terminalRenderer";
 
 /**
- * Desktop Tauri defaults to Native Rust (alacritty_terminal).
- * Mobile Tauri (iOS / Android) defaults to xterm.js because xterm.js carries
- * full mobile touch scrolling, Android/iOS IME composition patches, local echo,
- * and mobile viewport/keyboard fitting — unless the user explicitly selects
- * "native" in Settings.
+ * All Tauri clients (Desktop and Mobile iOS/Android) default to the unified
+ * Rust terminal renderer (`TerminalView.native.tsx`). Plain browsers can also
+ * opt into the WASM-backed unified renderer via `localStorage` or `?renderer=native`.
  */
 export function shouldPreferNativeRenderer(): boolean {
-  if (typeof window === "undefined" || !isTauri()) return false;
+  if (typeof window === "undefined") return false;
   let pref: string | null = null;
   try {
-    pref = window.localStorage.getItem(TERMINAL_RENDERER_STORAGE_KEY);
+    const queryPref = new URLSearchParams(window.location.search).get("renderer");
+    pref = queryPref ?? window.localStorage.getItem(TERMINAL_RENDERER_STORAGE_KEY);
   } catch {
     pref = null;
   }
   if (pref === "xterm") return false;
   if (pref === "native") return true;
-  return !isTauriMobile();
+  return isTauri();
 }
 
 let cachedNativeProbe: boolean | null = null;
 let cachedNativeProbeError: string | null = null;
 let nativeProbePromise: Promise<boolean> | null = null;
 
-// Eagerly kick off IPC probe + native module preload at boot so the first
+// Eagerly kick off backend probe + native module preload at boot so the first
 // terminal mount has zero probe latency and zero Suspense chunk stall.
 if (shouldPreferNativeRenderer()) {
   void loadNativeImpl();
+  preloadTermWasm();
   void Promise.resolve().then(() => probeNativeTerminalIpc());
 }
 
 function probeNativeTerminalIpc(): Promise<boolean> {
   if (cachedNativeProbe !== null) return Promise.resolve(cachedNativeProbe);
-  if (!isTauri()) {
-    cachedNativeProbe = false;
-    cachedNativeProbeError = "not running inside Tauri shell";
-    return Promise.resolve(false);
-  }
   if (!nativeProbePromise) {
-    nativeProbePromise = invoke<{ cols?: unknown; spans?: unknown } | null>("native_term_open", {
-      id: "__probe__",
-      cols: 2,
-      rows: 2,
-    })
+    nativeProbePromise = invokeNativeTerm<{ cols?: unknown; spans?: unknown } | null>(
+      "native_term_open",
+      {
+        id: "__probe__",
+        cols: 2,
+        rows: 2,
+      },
+    )
       .then((res) => {
         const ok = Boolean(res && typeof res.cols === "number" && Array.isArray(res.spans));
         if (ok) {
-          void invoke("native_term_close", { id: "__probe__" }).catch(() => {});
+          void invokeNativeTerm("native_term_close", { id: "__probe__" }).catch(() => {});
           cachedNativeProbeError = null;
         } else {
           cachedNativeProbeError = "unexpected native_term_open response";
