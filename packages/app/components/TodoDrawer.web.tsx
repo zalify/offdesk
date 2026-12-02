@@ -3,6 +3,8 @@ import {
   CheckSquare,
   ChevronDown,
   FileText,
+  Maximize2,
+  Minimize2,
   PanelRight,
   PanelRightClose,
   Search,
@@ -37,6 +39,7 @@ import {
   reopenTodo,
 } from "@/lib/api";
 import { showNotice } from "@/lib/workspaceToast";
+import { useMobileSheetHeight } from "@/lib/useMobileSheetHeight";
 import { colors, colorAlpha } from "@/lib/colors";
 import { rem } from "@/lib/rem";
 
@@ -137,6 +140,11 @@ export function TodoDrawer({
   }, [open, docked]);
 
   const isBottomSheet = isCompact && viewportWidth < 680;
+  const sheet = useMobileSheetHeight({
+    storageKey: "offdesk:todos-sheet-snap",
+    open,
+    onClose,
+  });
   const canDock = !isCompact && viewportWidth >= DOCK_MIN_VIEWPORT && Boolean(onToggleDock);
   const effectiveDocked = docked && canDock;
   const showDesktopSidebar = !isCompact && !effectiveDocked && bodyWidth >= WIDE_SIDEBAR_MIN;
@@ -522,6 +530,7 @@ export function TodoDrawer({
       ref={bodyRef}
       data-testid="todos-drawer"
       data-docked={effectiveDocked ? "true" : "false"}
+      data-sheet-snap={isBottomSheet ? sheet.snap : undefined}
       onClick={(e) => e.stopPropagation()}
       style={{
         position: "relative",
@@ -534,21 +543,70 @@ export function TodoDrawer({
               : customWidth !== null
                 ? `min(${customWidth}px, 92vw)`
                 : "min(680px, 92vw)",
-        height: effectiveDocked ? "100%" : isBottomSheet ? "86vh" : "100%",
+        height: effectiveDocked ? "100%" : isBottomSheet ? `${sheet.heightPct}dvh` : "100%",
+        maxHeight: isBottomSheet ? "100dvh" : undefined,
         flexShrink: 0,
-        transition: resizing ? "none" : "width 160ms ease",
+        transition:
+          resizing || sheet.dragging
+            ? "none"
+            : isBottomSheet
+              ? "height 180ms cubic-bezier(0.2, 0.8, 0.2, 1), border-radius 180ms ease"
+              : "width 160ms ease",
         background: colors.bg1,
         borderLeft: isBottomSheet ? undefined : `1px solid ${colors.line}`,
-        borderTop: isBottomSheet ? `1px solid ${colors.line}` : undefined,
-        borderRadius: isBottomSheet ? "14px 14px 0 0" : 0,
+        borderTop: isBottomSheet && !sheet.isFull ? `1px solid ${colors.line}` : undefined,
+        borderRadius: isBottomSheet ? (sheet.isFull ? 0 : "14px 14px 0 0") : 0,
+        paddingTop: isBottomSheet && sheet.isFull ? "env(safe-area-inset-top, 0px)" : undefined,
         display: "flex",
         flexDirection: "column",
         overflow: "hidden",
         color: colors.fg0,
         fontFamily: "var(--font-sans)",
-        userSelect: resizing ? "none" : undefined,
+        userSelect: resizing || sheet.dragging ? "none" : undefined,
+        boxSizing: "border-box",
       }}
     >
+      {/* Mobile top-center drag handle (drag to resize / swipe down to dismiss / tap to cycle snap) */}
+      {isBottomSheet && (
+        <div
+          role="slider"
+          tabIndex={0}
+          aria-label="Resize sheet"
+          aria-valuemin={52}
+          aria-valuemax={100}
+          aria-valuenow={Math.round(sheet.heightPct)}
+          data-testid="todos-sheet-handle"
+          {...sheet.handleProps}
+          onKeyDown={(e) => {
+            if (e.key === "Enter" || e.key === " ") {
+              e.preventDefault();
+              sheet.cycleSnap();
+            }
+          }}
+          style={{
+            display: "flex",
+            alignItems: "center",
+            justifyContent: "center",
+            minHeight: 24,
+            paddingTop: 6,
+            paddingBottom: 2,
+            cursor: sheet.dragging ? "grabbing" : "grab",
+            touchAction: "none",
+            flexShrink: 0,
+          }}
+        >
+          <span
+            style={{
+              width: 36,
+              height: 4,
+              borderRadius: 999,
+              background: sheet.dragging ? colors.accent : colors.line,
+              transition: "background 120ms ease",
+            }}
+          />
+        </div>
+      )}
+
       {/* Left-edge drag resize handle in desktop overlay mode */}
       {!isCompact && !effectiveDocked && (
         <div
@@ -590,7 +648,7 @@ export function TodoDrawer({
           display: "flex",
           alignItems: "center",
           gap: 8,
-          padding: "10px 14px",
+          padding: isBottomSheet ? "4px 14px 10px" : "10px 14px",
           borderBottom: `1px solid ${colors.lineSoft}`,
           flexShrink: 0,
         }}
@@ -815,6 +873,31 @@ export function TodoDrawer({
             }}
           >
             {effectiveDocked ? <PanelRightClose size={15} /> : <PanelRight size={15} />}
+          </button>
+        )}
+
+        {isBottomSheet && (
+          <button
+            type="button"
+            data-testid="todos-sheet-expand"
+            aria-label={sheet.isFull ? "Restore sheet height" : "Expand to full screen"}
+            title={sheet.isFull ? "Restore sheet height" : "Expand to full screen"}
+            onClick={sheet.toggleFullscreen}
+            style={{
+              width: 28,
+              height: 28,
+              borderRadius: 6,
+              border: "none",
+              background: "transparent",
+              color: colors.fg2,
+              cursor: "pointer",
+              display: "inline-flex",
+              alignItems: "center",
+              justifyContent: "center",
+              flexShrink: 0,
+            }}
+          >
+            {sheet.isFull ? <Minimize2 size={15} /> : <Maximize2 size={15} />}
           </button>
         )}
 

@@ -26,6 +26,7 @@ import { DraftsBrowser } from "./drafts/DraftsBrowser.web";
 import { EmbedTableButton } from "./drafts/EmbedTableButton.web";
 import { LinkedTodosStrip } from "./drafts/LinkedTodosStrip.web";
 import { TagEditor } from "./drafts/TagEditor.web";
+import { useMobileSheetHeight } from "@/lib/useMobileSheetHeight";
 import {
   buildTagTree,
   draftDisplayTitle,
@@ -124,6 +125,11 @@ export function DraftsDrawer({
   }, []);
   // Narrow phones use a bottom sheet; unfolded foldables (>= 680px) & desktop dock on the right.
   const isBottomSheet = isCompact && viewportWidth < 680;
+  const sheet = useMobileSheetHeight({
+    storageKey: "offdesk:notes-sheet-snap",
+    open,
+    onClose,
+  });
 
   const startResize = useCallback((e: React.MouseEvent) => {
     e.preventDefault();
@@ -531,6 +537,7 @@ export function DraftsDrawer({
     >
       <div
         data-testid="drafts-drawer"
+        data-sheet-snap={isBottomSheet ? sheet.snap : undefined}
         onClick={(e) => e.stopPropagation()}
         style={{
           position: "relative",
@@ -543,20 +550,68 @@ export function DraftsDrawer({
                 : wide || (inDatabases && dbOpen)
                   ? "min(960px, 94vw)"
                   : "min(700px, 92vw)",
-          height: isBottomSheet ? "86vh" : "100%",
-          transition: resizing ? "none" : "width 160ms ease",
+          height: isBottomSheet ? `${sheet.heightPct}dvh` : "100%",
+          maxHeight: isBottomSheet ? "100dvh" : undefined,
+          transition:
+            resizing || sheet.dragging
+              ? "none"
+              : isBottomSheet
+                ? "height 180ms cubic-bezier(0.2, 0.8, 0.2, 1), border-radius 180ms ease"
+                : "width 160ms ease",
           background: colors.bg1,
           borderLeft: isBottomSheet ? undefined : `1px solid ${colors.line}`,
-          borderTop: isBottomSheet ? `1px solid ${colors.line}` : undefined,
-          borderRadius: isBottomSheet ? "14px 14px 0 0" : 0,
+          borderTop: isBottomSheet && !sheet.isFull ? `1px solid ${colors.line}` : undefined,
+          borderRadius: isBottomSheet ? (sheet.isFull ? 0 : "14px 14px 0 0") : 0,
+          paddingTop: isBottomSheet && sheet.isFull ? "env(safe-area-inset-top, 0px)" : undefined,
           display: "flex",
           flexDirection: "column",
           overflow: "hidden",
           color: colors.fg0,
           fontFamily: "var(--font-sans)",
-          userSelect: resizing ? "none" : undefined,
+          userSelect: resizing || sheet.dragging ? "none" : undefined,
+          boxSizing: "border-box",
         }}
       >
+        {/* Mobile top-center drag handle (drag to resize / swipe down to dismiss / tap to cycle snap) */}
+        {isBottomSheet && (
+          <div
+            role="slider"
+            tabIndex={0}
+            aria-label="Resize sheet"
+            aria-valuemin={52}
+            aria-valuemax={100}
+            aria-valuenow={Math.round(sheet.heightPct)}
+            data-testid="drafts-sheet-handle"
+            {...sheet.handleProps}
+            onKeyDown={(e) => {
+              if (e.key === "Enter" || e.key === " ") {
+                e.preventDefault();
+                sheet.cycleSnap();
+              }
+            }}
+            style={{
+              display: "flex",
+              alignItems: "center",
+              justifyContent: "center",
+              minHeight: 24,
+              paddingTop: 6,
+              paddingBottom: 2,
+              cursor: sheet.dragging ? "grabbing" : "grab",
+              touchAction: "none",
+              flexShrink: 0,
+            }}
+          >
+            <span
+              style={{
+                width: 36,
+                height: 4,
+                borderRadius: 999,
+                background: sheet.dragging ? colors.accent : colors.line,
+                transition: "background 120ms ease",
+              }}
+            />
+          </div>
+        )}
         {/* Left-edge drag handle to resize drawer width */}
         {!isCompact && (
           <div
@@ -597,7 +652,7 @@ export function DraftsDrawer({
             display: "flex",
             alignItems: "center",
             gap: 8,
-            padding: "12px 14px",
+            padding: isBottomSheet ? "4px 14px 10px" : "12px 14px",
             borderBottom: `1px solid ${colors.lineSoft}`,
             flexShrink: 0,
           }}
@@ -676,6 +731,29 @@ export function DraftsDrawer({
             >
               <Plus size={13} />
               New
+            </button>
+          )}
+          {isBottomSheet && (
+            <button
+              type="button"
+              data-testid="drafts-sheet-expand"
+              aria-label={sheet.isFull ? "Restore sheet height" : "Expand to full screen"}
+              title={sheet.isFull ? "Restore sheet height" : "Expand to full screen"}
+              onClick={sheet.toggleFullscreen}
+              style={{
+                width: 28,
+                height: 28,
+                borderRadius: 6,
+                border: "none",
+                background: "transparent",
+                color: colors.fg2,
+                cursor: "pointer",
+                display: "inline-flex",
+                alignItems: "center",
+                justifyContent: "center",
+              }}
+            >
+              {sheet.isFull ? <Minimize2 size={15} /> : <Maximize2 size={15} />}
             </button>
           )}
           <button
