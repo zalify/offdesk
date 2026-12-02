@@ -13,6 +13,7 @@ import { createTerminalReconnectController } from "@/lib/terminalReconnect";
 import { DEFAULT_TERMINAL_FONT, TERMINAL_SYMBOL_FONT } from "@/lib/terminalFonts";
 import { readTerminalFontPreferences, subscribeFontPreferences } from "@/lib/fontPreferences";
 import { useTerminalTheme } from "@/lib/theme";
+import { ensureTerminalContrast } from "@/lib/terminalContrast";
 import {
   buildImagePasteMessage,
   MAX_IMAGE_PASTE_BYTES,
@@ -457,7 +458,7 @@ export const TerminalView = forwardRef<TerminalViewRef, TerminalViewProps>(
       style,
     } = props;
 
-    const { theme } = useTerminalTheme();
+    const { theme, minimumContrastRatio } = useTerminalTheme();
     const containerRef = useRef<HTMLDivElement>(null);
     const canvasRef = useRef<HTMLCanvasElement>(null);
     const inputRef = useRef<HTMLTextAreaElement>(null);
@@ -704,7 +705,9 @@ export const TerminalView = forwardRef<TerminalViewRef, TerminalViewProps>(
           ctx.translate(0, yOffset);
         }
 
-        // 1. Background runs
+        // 1. Background runs (+ per-row index for fast contrast lookup when lifting light themes)
+        const bgsByRow: (NativeBgRun[] | undefined)[] | null =
+          minimumContrastRatio > 1 && frame.bgs.length > 0 ? [] : null;
         for (const run of frame.bgs) {
           ctx.fillStyle = run.g;
           ctx.fillRect(
@@ -713,12 +716,29 @@ export const TerminalView = forwardRef<TerminalViewRef, TerminalViewProps>(
             run.l * cellW + 0.5,
             cellH + 0.5,
           );
+          if (bgsByRow) {
+            let rowRuns = bgsByRow[run.r];
+            if (!rowRuns) {
+              rowRuns = [];
+              bgsByRow[run.r] = rowRuns;
+            }
+            rowRuns.push(run);
+          }
         }
+        const cellBgAt = (row: number, col: number): string => {
+          const rowRuns = bgsByRow?.[row];
+          if (!rowRuns) return bg;
+          for (let i = 0; i < rowRuns.length; i++) {
+            const run = rowRuns[i];
+            if (col >= run.c && col < run.c + run.l) return run.g;
+          }
+          return bg;
+        };
 
         // 2. Selection highlight (content-anchored; supports stream & Option+Drag rectangular block)
         const sel = selectionRef.current;
         if (sel) {
-          ctx.fillStyle = "rgba(96, 165, 250, 0.32)";
+          ctx.fillStyle = theme.selectionBackground ?? "rgba(96, 165, 250, 0.32)";
           for (const seg of getVisibleSelectionRanges(sel, frame.cols, frame.rows)) {
             ctx.fillRect(
               padX + seg.startCol * cellW,
@@ -837,6 +857,10 @@ export const TerminalView = forwardRef<TerminalViewRef, TerminalViewProps>(
         let lastFont = `${fontSize}px ${fontFamily}`;
         ctx.font = lastFont;
         let lastFill = "";
+        const cursorGlyphFg =
+          minimumContrastRatio > 1
+            ? ensureTerminalContrast(theme.cursorAccent ?? bg, cursorCol, minimumContrastRatio)
+            : (theme.cursorAccent ?? bg);
         for (let r = 0; r < frame.spans.length; r++) {
           const spans = frame.spans[r];
           const rowY = padY + r * cellH;
@@ -851,7 +875,11 @@ export const TerminalView = forwardRef<TerminalViewRef, TerminalViewProps>(
               ctx.font = nextFont;
               lastFont = nextFont;
             }
-            const nextFill = sp.f ?? fg;
+            const rawFg = sp.f ?? fg;
+            const nextFill =
+              minimumContrastRatio > 1
+                ? ensureTerminalContrast(rawFg, cellBgAt(r, sp.c), minimumContrastRatio)
+                : rawFg;
             if (nextFill !== lastFill) {
               ctx.fillStyle = nextFill;
               lastFill = nextFill;
@@ -863,9 +891,9 @@ export const TerminalView = forwardRef<TerminalViewRef, TerminalViewProps>(
                 if (cursorIdx > 0) {
                   ctx.fillText(sp.t.slice(0, cursorIdx), padX + sp.c * cellW, y);
                 }
-                if (lastFill !== bg) {
-                  ctx.fillStyle = bg;
-                  lastFill = bg;
+                if (lastFill !== cursorGlyphFg) {
+                  ctx.fillStyle = cursorGlyphFg;
+                  lastFill = cursorGlyphFg;
                 }
                 ctx.fillText(sp.t[cursorIdx], padX + (sp.c + cursorIdx) * cellW, y);
                 if (lastFill !== nextFill) {
@@ -889,9 +917,9 @@ export const TerminalView = forwardRef<TerminalViewRef, TerminalViewProps>(
                 const cp = ch.codePointAt(0) ?? 0;
                 const w = isWideChar(cp) ? 2 : 1;
                 const isCursorCell = cursorOnRow >= col && cursorOnRow < col + w;
-                if (isCursorCell && lastFill !== bg) {
-                  ctx.fillStyle = bg;
-                  lastFill = bg;
+                if (isCursorCell && lastFill !== cursorGlyphFg) {
+                  ctx.fillStyle = cursorGlyphFg;
+                  lastFill = cursorGlyphFg;
                 } else if (!isCursorCell && lastFill !== nextFill) {
                   ctx.fillStyle = nextFill;
                   lastFill = nextFill;
@@ -920,7 +948,7 @@ export const TerminalView = forwardRef<TerminalViewRef, TerminalViewProps>(
         // 5. Cmd/Ctrl-hover link underline highlight
         const hl = hoverLinkRef.current;
         if (hl && hl.endCol > hl.startCol) {
-          ctx.fillStyle = "rgba(96, 165, 250, 0.9)";
+          ctx.fillStyle = cursorCol;
           ctx.fillRect(
             padX + hl.startCol * cellW,
             padY + hl.row * cellH + cellH - 2,
@@ -946,7 +974,7 @@ export const TerminalView = forwardRef<TerminalViewRef, TerminalViewProps>(
           ctx.fillStyle = bg;
           ctx.fillRect(preX - 1, preY, measuredW + 2, cellH);
           if (activePreedit) {
-            ctx.fillStyle = "rgba(255, 255, 255, 0.12)";
+            ctx.fillStyle = minimumContrastRatio > 1 ? "rgba(0, 0, 0, 0.08)" : "rgba(255, 255, 255, 0.12)";
             ctx.fillRect(preX - 1, preY, measuredW + 2, cellH);
           }
           ctx.fillStyle = fg;
@@ -961,7 +989,7 @@ export const TerminalView = forwardRef<TerminalViewRef, TerminalViewProps>(
 
         ctx.restore();
       },
-      [theme, fontSize, fontFamily, lineHeight],
+      [theme, minimumContrastRatio, fontSize, fontFamily, lineHeight],
     );
 
     const schedulePaint = useCallback(() => {
@@ -973,6 +1001,11 @@ export const TerminalView = forwardRef<TerminalViewRef, TerminalViewProps>(
     }, [paintFrame]);
     const schedulePaintRef = useRef(schedulePaint);
     schedulePaintRef.current = schedulePaint;
+
+    // Immediately repaint when theme, minimumContrastRatio, or font settings change.
+    useEffect(() => {
+      schedulePaint();
+    }, [schedulePaint]);
 
     const syncVisibleHistorySize = useCallback(() => {
       const frame = frameRef.current;

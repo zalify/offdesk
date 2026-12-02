@@ -135,7 +135,7 @@ test("the terminal recolours with the theme without reconnecting", async ({ page
   await openSettings(page);
   await chooseTheme(page, "Sepia");
   await page.getByTitle("Back", { exact: true }).click();
-  await expect.poll(() => terminalColors(page, id)).toEqual({ background: "#f4ead3", minimumContrast: 3 });
+  await expect.poll(() => terminalColors(page, id)).toEqual({ background: "#f4ead3", minimumContrast: 6 });
   await openSettings(page);
   await chooseTheme(page, "Slate");
   await page.getByTitle("Back", { exact: true }).click();

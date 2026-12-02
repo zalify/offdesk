@@ -32,6 +32,11 @@ describe("every theme is legible without glare", () => {
         }
         expect(contrastRatio(ui.accent, bg), `accent on ${bg}`).toBeGreaterThanOrEqual(4.5);
       }
+      if (THEMES[id].scheme === "light") {
+        for (const bg of [ui.bg0, ui.bg1, ui.bg2] as const) {
+          expect(contrastRatio(ui.fg3, bg), `fg3 on ${bg}`).toBeGreaterThanOrEqual(3.5);
+        }
+      }
       expect(contrastRatio(ui.warn, ui.bg0), "warn on bg0").toBeGreaterThanOrEqual(4.5);
       expect(contrastRatio(ui.fg3, ui.bg0)).toBeGreaterThanOrEqual(3.5);
       // Text on the fills: "in control", ^C, "waiting".
@@ -40,11 +45,16 @@ describe("every theme is legible without glare", () => {
       expect(contrastRatio(ui.onErr, ui.warn)).toBeGreaterThanOrEqual(4.5);
       expect(contrastRatio(terminal.foreground, terminal.background)).toBeGreaterThanOrEqual(7);
       expect(contrastRatio(terminal.cursor, terminal.background)).toBeGreaterThanOrEqual(3);
+      const isLightTerminal = terminalMinimumContrast(THEMES[id]) > 1;
+      const ansiFloor = isLightTerminal ? 4.5 : 3;
       for (const name of ["red", "green", "yellow", "blue", "magenta", "cyan", "white",
         "brightRed", "brightGreen", "brightYellow", "brightBlue", "brightMagenta", "brightCyan", "brightWhite"] as const) {
-        expect(contrastRatio(terminal[name], terminal.background), name).toBeGreaterThanOrEqual(3);
+        expect(contrastRatio(terminal[name], terminal.background), name).toBeGreaterThanOrEqual(ansiFloor);
       }
-      expect(contrastRatio(terminal.brightBlack, terminal.background)).toBeGreaterThanOrEqual(2.5);
+      expect(
+        contrastRatio(terminal.brightBlack, terminal.background),
+        "brightBlack",
+      ).toBeGreaterThanOrEqual(isLightTerminal ? 4.5 : 2.5);
     });
   }
 
@@ -53,7 +63,7 @@ describe("every theme is legible without glare", () => {
       expect(terminalMinimumContrast(THEMES[id]), id).toBe(1);
     }
     for (const id of ["sepia", "sage", "linen", "latte", "solarized", "mist", "dawn"] as const) {
-      expect(terminalMinimumContrast(THEMES[id]), id).toBe(3);
+      expect(terminalMinimumContrast(THEMES[id]), id).toBe(6);
     }
   });
 });
