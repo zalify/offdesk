@@ -231,11 +231,11 @@ export const THEMES: Record<ThemeId, ThemeDefinition> = {
     },
     terminal: {
       background: "#f4ead3", foreground: "#3a2f22", cursor: "#7a5a14", cursorAccent: "#f4ead3",
-      selectionBackground: "rgba(122, 90, 20, 0.2)",
-      black: "#3a2f22", red: "#a8432a", green: "#4f6b1e", yellow: "#8a6100",
-      blue: "#2f5f8a", magenta: "#84466f", cyan: "#2c6e66", white: "#7d6e57",
-      brightBlack: "#8a7b63", brightRed: "#b84a30", brightGreen: "#5f7d28", brightYellow: "#8f6600",
-      brightBlue: "#3d6f9c", brightMagenta: "#94537f", brightCyan: "#337a71", brightWhite: "#5a4c38",
+      selectionBackground: "rgba(122, 90, 20, 0.22)",
+      black: "#3a2f22", red: "#a33d24", green: "#466316", yellow: "#7d5700",
+      blue: "#295782", magenta: "#7d3f68", cyan: "#24635b", white: "#6b5d47",
+      brightBlack: "#6d5f49", brightRed: "#ad4128", brightGreen: "#4f6d1b", brightYellow: "#855c00",
+      brightBlue: "#32628e", brightMagenta: "#8a4874", brightCyan: "#2b6c64", brightWhite: "#4e412f",
     },
   },
   // The classic pale green eye-care page.
@@ -269,11 +269,11 @@ export const THEMES: Record<ThemeId, ThemeDefinition> = {
     },
     terminal: {
       background: "#f7f3eb", foreground: "#2c241e", cursor: "#9e4829", cursorAccent: "#f7f3eb",
-      selectionBackground: "rgba(158, 72, 41, 0.18)",
-      black: "#2c241e", red: "#a8382b", green: "#486b2b", yellow: "#8c5c10",
-      blue: "#2e5c84", magenta: "#86466d", cyan: "#266c68", white: "#75685b",
-      brightBlack: "#827466", brightRed: "#b84335", brightGreen: "#537834", brightYellow: "#946416",
-      brightBlue: "#396a96", brightMagenta: "#96517a", brightCyan: "#2e7a76", brightWhite: "#4e4238",
+      selectionBackground: "rgba(158, 72, 41, 0.2)",
+      black: "#2c241e", red: "#a8382b", green: "#466929", yellow: "#85560c",
+      blue: "#2c5a82", magenta: "#84446b", cyan: "#246965", white: "#6b5e51",
+      brightBlack: "#736659", brightRed: "#b53f31", brightGreen: "#4f7430", brightYellow: "#8e5d10",
+      brightBlue: "#346490", brightMagenta: "#914d76", brightCyan: "#2a736f", brightWhite: "#4e4238",
     },
   },
   // Airy soft cream and crisp sapphire, inspired by Catppuccin Latte.
@@ -288,11 +288,11 @@ export const THEMES: Record<ThemeId, ThemeDefinition> = {
     },
     terminal: {
       background: "#f3f5f9", foreground: "#2e3142", cursor: "#1a5ce0", cursorAccent: "#f3f5f9",
-      selectionBackground: "rgba(26, 92, 224, 0.18)",
-      black: "#2e3142", red: "#c01c3d", green: "#347824", yellow: "#8f6008",
-      blue: "#1e60e0", magenta: "#7c32c8", cyan: "#12727e", white: "#6c6f85",
-      brightBlack: "#767a90", brightRed: "#cc2849", brightGreen: "#3d852c", brightYellow: "#99680e",
-      brightBlue: "#2b6ce8", brightMagenta: "#8a40d4", brightCyan: "#187e8b", brightWhite: "#4c4f69",
+      selectionBackground: "rgba(26, 92, 224, 0.2)",
+      black: "#2e3142", red: "#c01c3d", green: "#2f7220", yellow: "#875a05",
+      blue: "#1b5bd6", magenta: "#7c32c8", cyan: "#106e7a", white: "#64677c",
+      brightBlack: "#696c82", brightRed: "#c92445", brightGreen: "#357c25", brightYellow: "#916108",
+      brightBlue: "#2264df", brightMagenta: "#873cd1", brightCyan: "#147683", brightWhite: "#4c4f69",
     },
   },
   // Classic Solarized Light ivory and deep slate ink.
@@ -307,11 +307,11 @@ export const THEMES: Record<ThemeId, ThemeDefinition> = {
     },
     terminal: {
       background: "#fdf6e3", foreground: "#073642", cursor: "#1a689e", cursorAccent: "#fdf6e3",
-      selectionBackground: "rgba(38, 139, 210, 0.2)",
-      black: "#073642", red: "#c42c28", green: "#5d7400", yellow: "#8d6700",
-      blue: "#1d6fa5", magenta: "#a82d6a", cyan: "#1d7a72", white: "#6b7b7f",
-      brightBlack: "#7a8687", brightRed: "#cf3b22", brightGreen: "#688000", brightYellow: "#966f00",
-      brightBlue: "#267cb5", brightMagenta: "#6166b5", brightCyan: "#24877e", brightWhite: "#38565f",
+      selectionBackground: "rgba(26, 104, 158, 0.2)",
+      black: "#073642", red: "#c02925", green: "#566c00", yellow: "#876100",
+      blue: "#1b6b9f", magenta: "#a82d6a", cyan: "#19726a", white: "#617175",
+      brightBlack: "#667476", brightRed: "#c9361e", brightGreen: "#5e7500", brightYellow: "#8f6800",
+      brightBlue: "#2072a8", brightMagenta: "#5d62b0", brightCyan: "#1e7971", brightWhite: "#38565f",
     },
   },
   // Nordic cool ice-mist and fjord slate-blue.
@@ -326,11 +326,11 @@ export const THEMES: Record<ThemeId, ThemeDefinition> = {
     },
     terminal: {
       background: "#f2f5f8", foreground: "#202a36", cursor: "#2f5f91", cursorAccent: "#f2f5f8",
-      selectionBackground: "rgba(47, 95, 145, 0.18)",
-      black: "#202a36", red: "#b33942", green: "#397246", yellow: "#896215",
-      blue: "#2f5f91", magenta: "#7e4884", cyan: "#1f6e78", white: "#657688",
-      brightBlack: "#718193", brightRed: "#c1454e", brightGreen: "#437f50", brightYellow: "#946b1c",
-      brightBlue: "#3a6ca0", brightMagenta: "#8d5594", brightCyan: "#277b86", brightWhite: "#3d4d60",
+      selectionBackground: "rgba(47, 95, 145, 0.2)",
+      black: "#202a36", red: "#b33942", green: "#356d42", yellow: "#845d12",
+      blue: "#2d5d8e", magenta: "#7e4884", cyan: "#1d6b75", white: "#5d6e80",
+      brightBlack: "#5f7082", brightRed: "#bf424b", brightGreen: "#3c7749", brightYellow: "#8c6416",
+      brightBlue: "#35679b", brightMagenta: "#8a5291", brightCyan: "#22747e", brightWhite: "#3d4d60",
     },
   },
   // Warm rose-ivory and muted rosewood, inspired by Rosé Pine Dawn.
@@ -345,11 +345,11 @@ export const THEMES: Record<ThemeId, ThemeDefinition> = {
     },
     terminal: {
       background: "#faf4ed", foreground: "#352e4a", cursor: "#99455e", cursorAccent: "#faf4ed",
-      selectionBackground: "rgba(153, 69, 94, 0.18)",
-      black: "#352e4a", red: "#a83b58", green: "#286983", yellow: "#945f18",
-      blue: "#3e6b89", magenta: "#785399", cyan: "#994f56", white: "#766d8c",
-      brightBlack: "#827996", brightRed: "#b84764", brightGreen: "#317691", brightYellow: "#9e6820",
-      brightBlue: "#487796", brightMagenta: "#8660a8", brightCyan: "#a85c63", brightWhite: "#575279",
+      selectionBackground: "rgba(153, 69, 94, 0.2)",
+      black: "#352e4a", red: "#a83b58", green: "#266680", yellow: "#8c5812",
+      blue: "#3a6684", magenta: "#785399", cyan: "#944950", white: "#6d6482",
+      brightBlack: "#726987", brightRed: "#b54461", brightGreen: "#2d708b", brightYellow: "#945f18",
+      brightBlue: "#42708f", brightMagenta: "#845ea6", brightCyan: "#a1545b", brightWhite: "#575279",
     },
   },
 };
@@ -388,9 +388,10 @@ export function themeCssVariables(theme: ThemeDefinition): Record<string, string
 }
 
 // Light terminals: programs that assume a dark background print pale
-// colours. xterm lifts any text below this contrast against its cell.
+// colours and SGR 2 dim text (which xterm divides by 2 -> 3.0:1 at ratio 6).
+// Lifting to 6 keeps normal truecolor razor-sharp and dim text clearly legible.
 export function terminalMinimumContrast(theme: ThemeDefinition): number {
-  return relativeLuminance(theme.terminal.background) > 0.5 ? 3 : 1;
+  return relativeLuminance(theme.terminal.background) > 0.5 ? 6 : 1;
 }
 
 // WCAG 2 relative luminance and contrast ratio, for the picker's checks and tests.
