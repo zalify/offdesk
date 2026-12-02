@@ -2725,9 +2725,11 @@ export const TerminalView = forwardRef<TerminalViewRef, TerminalViewProps>(
         const maxCount = selectionRef.current ? 2 : 5;
         const count = Math.min(maxCount, Math.max(1, Math.abs(lines)));
         const cell = pointerToCell(clientX, clientY);
+        const maxMouseCol = Math.max(0, (frameRef.current?.cols ?? dimsRef.current.cols) - 1);
+        const mouseCol = Math.min(cell.col, maxMouseCol);
         let seq = "";
         for (let i = 0; i < count; i++) {
-          seq += `\x1b[<${btn};${cell.col + 1};${cell.row + 1}M`;
+          seq += `\x1b[<${btn};${mouseCol + 1};${cell.row + 1}M`;
         }
         sendRawInput(seq);
       } else {
@@ -3082,8 +3084,10 @@ export const TerminalView = forwardRef<TerminalViewRef, TerminalViewProps>(
             !e.metaKey &&
             !e.ctrlKey
           ) {
+            const maxMouseCol = Math.max(0, (frameRef.current?.cols ?? dimsRef.current.cols) - 1);
+            const mouseCol = Math.min(cell.col, maxMouseCol);
             sendRawInput(
-              `\x1b[<0;${cell.col + 1};${cell.row + 1}M\x1b[<0;${cell.col + 1};${cell.row + 1}m`,
+              `\x1b[<0;${mouseCol + 1};${cell.row + 1}M\x1b[<0;${mouseCol + 1};${cell.row + 1}m`,
             );
           }
         }}
@@ -3178,9 +3182,11 @@ export const TerminalView = forwardRef<TerminalViewRef, TerminalViewProps>(
             const btn = lines > 0 ? 64 : 65;
             const count = Math.min(5, Math.max(1, Math.abs(lines)));
             const cell = pointerToCell(t.clientX, t.clientY);
+            const maxMouseCol = Math.max(0, (frameRef.current?.cols ?? dimsRef.current.cols) - 1);
+            const mouseCol = Math.min(cell.col, maxMouseCol);
             let seq = "";
             for (let i = 0; i < count; i++) {
-              seq += `\x1b[<${btn};${cell.col + 1};${cell.row + 1}M`;
+              seq += `\x1b[<${btn};${mouseCol + 1};${cell.row + 1}M`;
             }
             sendRawInput(seq);
           } else {
@@ -3221,9 +3227,11 @@ export const TerminalView = forwardRef<TerminalViewRef, TerminalViewProps>(
                       const btn = lines > 0 ? 64 : 65;
                       const count = Math.min(5, Math.max(1, Math.abs(lines)));
                       const cell = pointerToCell(pos.x, pos.y);
+                      const maxMouseCol = Math.max(0, (frameRef.current?.cols ?? dimsRef.current.cols) - 1);
+                      const mouseCol = Math.min(cell.col, maxMouseCol);
                       let seq = "";
                       for (let i = 0; i < count; i++) {
-                        seq += `\x1b[<${btn};${cell.col + 1};${cell.row + 1}M`;
+                        seq += `\x1b[<${btn};${mouseCol + 1};${cell.row + 1}M`;
                       }
                       sendRawInput(seq);
                     } else {
