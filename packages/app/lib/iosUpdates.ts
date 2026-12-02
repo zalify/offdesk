@@ -10,6 +10,7 @@
 // release. The newest build either names wins.
 
 import { isTauri } from "./platform";
+import { openExternalUrl } from "./openExternalUrl";
 import { compareVersions } from "./versions";
 
 export const TESTFLIGHT_URL = "https://testflight.apple.com/join/rV4ktaGv";
@@ -150,10 +151,5 @@ export function dismissIosUpdate(now = Date.now()) {
 }
 
 export async function openTestFlight() {
-  try {
-    const { openUrl } = await import("@tauri-apps/plugin-opener");
-    await openUrl(TESTFLIGHT_URL);
-  } catch {
-    window.open(TESTFLIGHT_URL, "_blank", "noopener");
-  }
+  openExternalUrl(TESTFLIGHT_URL);
 }

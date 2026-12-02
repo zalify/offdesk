@@ -1280,10 +1280,10 @@ for (const colorScheme of ["light", "dark"] as const) {
         await expect(machines).toBeVisible();
         await expect(bar).toHaveCSS("height", "44px");
         // All header elements — the title field, Drafts & Files (only >= 360px,
-        // below that they live in the Machines sheet), Browser, Machines — must be
+        // below that they live in the Machines sheet), Machines — must be
         // contained, non-overlapping and in one row; a clipped title is
         // intentional, clipped controls are not. In control shows no chip.
-        const expectedChildren = size.width >= 360 ? 5 : 3;
+        const expectedChildren = size.width >= 360 ? 4 : 2;
         await expect.poll(() => bar.evaluate((element, expected) => {
           const outer = element.getBoundingClientRect();
           const children = Array.from(element.children).map(child => child.getBoundingClientRect());

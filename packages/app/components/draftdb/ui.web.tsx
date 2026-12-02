@@ -6,8 +6,10 @@ import { createPortal } from "react-dom";
 
 import { colors, colorAlpha } from "@/lib/colors";
 import { rem } from "@/lib/rem";
-import { isTauri } from "@/lib/platform";
-import { createExternalUrlOpener, isSafeExternalUrl } from "@/lib/terminalLinks";
+import {
+  isExternalNavigableUrl,
+  openExternalUrl,
+} from "@/lib/openExternalUrl";
 
 export const MONO = "var(--font-display)";
 
@@ -49,32 +51,13 @@ export function fieldStyle(compact?: boolean): CSSProperties {
   };
 }
 
-const openUrl = createExternalUrlOpener({
-  isTauri,
-  tauriOpenUrl: (url) => invokeTauri("plugin:opener|open_url", { url }),
-  tauriShellOpen: (url) => invokeTauri("plugin:shell|open", { path: url }),
-  windowOpen: (url) => {
-    window.open(url, "_blank", "noopener,noreferrer");
-  },
-  canTrustWindowOpen: () =>
-    typeof navigator === "undefined" || !/\bwv\b/.test(navigator.userAgent),
-});
-
-function invokeTauri(cmd: string, args: Record<string, unknown>): Promise<unknown> {
-  const internals = (window as unknown as {
-    __TAURI_INTERNALS__?: { invoke: (cmd: string, args?: Record<string, unknown>) => Promise<unknown> };
-  }).__TAURI_INTERNALS__;
-  if (!internals?.invoke) return Promise.reject(new Error("__TAURI_INTERNALS__ not available"));
-  return internals.invoke(cmd, args);
-}
-
-/** Opens through the same channel the terminal's links use (Tauri opener, then window.open). */
+/** Opens through the centralized external URL opener (Tauri system opener, then window.open). */
 export function openExternalLink(url: string): void {
-  openUrl(url);
+  openExternalUrl(url);
 }
 
 export function isLinkable(url: string): boolean {
-  return isSafeExternalUrl(url);
+  return isExternalNavigableUrl(url);
 }
 
 /** Fixed-position popover anchored under an element; closes on outside press, Esc or scroll. */

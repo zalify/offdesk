@@ -34,6 +34,7 @@ import {
 } from "@/lib/desktopHub";
 import { portFailure, setupDiagnostics, setupFailure, setupProgress, SETUP_STEP_COUNT } from "@/lib/hubSetup";
 import { detectOS } from "@/lib/platform";
+import { openExternalUrl } from "@/lib/openExternalUrl";
 import { getServerUrl, setServerUrl } from "@/lib/serverUrl";
 import LoginScreen from "../app/login";
 import { AppTitleBar } from "./AppTitleBar.web";
@@ -45,12 +46,7 @@ const ANDROID_URL = "https://offdesk.dev/apk";
 const SETUP_HELP_URL = "https://github.com/zalify/offdesk/blob/main/docs/setup-lan.md";
 
 export async function openOutside(url: string) {
-  try {
-    const { open } = await import("@tauri-apps/plugin-shell");
-    await open(url);
-  } catch {
-    window.open(url, "_blank", "noopener");
-  }
+  openExternalUrl(url);
 }
 
 async function copyText(text: string) {

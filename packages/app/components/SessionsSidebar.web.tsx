@@ -13,7 +13,7 @@
 
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { MouseEvent as ReactMouseEvent } from "react";
-import { Bot, CheckSquare, Ellipsis, Folder, FolderGit2, Globe, History, Home, PanelLeft, Pencil, Plus, Settings as SettingsIcon, Smartphone, X } from "lucide-react";
+import { Bot, CheckSquare, Ellipsis, Folder, FolderGit2, History, Home, PanelLeft, Pencil, Plus, Settings as SettingsIcon, Smartphone, X } from "lucide-react";
 import type { MachineInfo, ResourceStats, SpaceInfo, TerminalInfo } from "@offdesk/shared";
 import { MAX_PANES_PER_TAB } from "@offdesk/shared";
 
@@ -73,8 +73,6 @@ export interface SessionsSidebarMachine {
 export interface SessionsSidebarPanels {
   filesButton?: { open: boolean };
   onToggleFiles?: () => void;
-  browserButton?: { count: number; needsPerson: boolean; open: boolean };
-  onToggleBrowser?: () => void;
   onOpenPhone?: () => void;
   onOpenChat?: () => void;
   onOpenTodos?: () => void;
@@ -1117,28 +1115,6 @@ function SessionsSidebarComponent({
                   className="odk-sessions-rail-util"
                 >
                   <Folder size={15} aria-hidden />
-                </button>
-              )}
-              {panels.browserButton && panels.onToggleBrowser && (
-                <button
-                  type="button"
-                  data-testid="sessions-sidebar-browser"
-                  aria-label={panels.browserButton.needsPerson ? "Browser, the agent needs you" : "Browser"}
-                  title={panels.browserButton.needsPerson ? "The agent needs you" : "Browser"}
-                  aria-pressed={panels.browserButton.open}
-                  data-open={panels.browserButton.open ? "true" : "false"}
-                  onClick={panels.onToggleBrowser}
-                  className="odk-sessions-rail-util"
-                >
-                  <Globe size={15} aria-hidden />
-                  {panels.browserButton.count > 0 && (
-                    <span aria-hidden="true" className="odk-sessions-rail-count">
-                      {panels.browserButton.count > 9 ? "9+" : panels.browserButton.count}
-                    </span>
-                  )}
-                  {panels.browserButton.needsPerson && (
-                    <span aria-hidden="true" className="odk-sessions-rail-badge">!</span>
-                  )}
                 </button>
               )}
               {panels.onOpenPhone && (
