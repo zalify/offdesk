@@ -39,7 +39,7 @@ test("trackpad scroll back to bottom exits tmux copy-mode despite lift-off jitte
     .poll(() => readTerminalText(page, terminalId), { timeout: 10_000 })
     .toContain("200");
 
-  const screen = getImmersiveTerminal(page).locator("[data-testid="native-terminal-view"]");
+  const screen = getImmersiveTerminal(page).locator("[data-testid='native-terminal-view']");
   const box = await screen.boundingBox();
   expect(box).not.toBeNull();
   await page.mouse.move(box!.x + box!.width / 2, box!.y + box!.height / 2);

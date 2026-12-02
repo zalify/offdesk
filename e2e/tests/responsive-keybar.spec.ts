@@ -140,7 +140,7 @@ test("touch key taps consume the native default action without changing input fo
   });
   const enter = page.getByTestId("extended-keybar-enter");
   const keyboard = page.getByTestId("extended-keybar-keyboard");
-  const textarea = page.locator("textarea[aria-label="Terminal input"]").first();
+  const textarea = page.locator("textarea[aria-label='Terminal input']").first();
   await expect(textarea).not.toBeFocused();
   await enter.tap();
   await expect(enter).toHaveAttribute("data-touch-default-cancelled", "true");
@@ -172,7 +172,7 @@ test("touch key taps consume the native default action without changing input fo
 test("IME dismissal releases retained focus and every command key keeps it closed", async ({ page }) => {
   await setup(page);
   const keyboard = page.getByTestId("extended-keybar-keyboard");
-  const direct = page.locator("textarea[aria-label="Terminal input"]").first();
+  const direct = page.locator("textarea[aria-label='Terminal input']").first();
   const nativeVisibility = (visible: boolean) => page.evaluate(value => {
     window.dispatchEvent(new CustomEvent("offdesk:keyboard-visibility", { detail: value }));
   }, visible);
@@ -231,7 +231,7 @@ test("Shift tap and two-finger hold modify commands and always release", async (
   await setup(page);
   const shift = page.getByTestId("extended-keybar-shift");
   const tab = page.getByTestId("extended-keybar-tab");
-  const textarea = page.locator("textarea[aria-label="Terminal input"]").first();
+  const textarea = page.locator("textarea[aria-label='Terminal input']").first();
   await shift.scrollIntoViewIfNeeded();
   await shift.tap();
   await expect(shift).toHaveAttribute("aria-pressed", "true");
@@ -287,6 +287,6 @@ test("Backspace taps once, holds to repeat, and scrolling never deletes", async 
   await cdp.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
   await page.waitForTimeout(400);
   expect(commands).toHaveLength(count);
-  await expect(page.locator("textarea[aria-label="Terminal input"]").first()).not.toBeFocused();
+  await expect(page.locator("textarea[aria-label='Terminal input']").first()).not.toBeFocused();
   await cdp.detach();
 });

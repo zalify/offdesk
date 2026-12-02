@@ -24,7 +24,7 @@ test("bulk input and legacy keypress preserve a whole dictated paragraph", async
   const id = await createTerminalViaApi(page, { cwd: "/tmp", startupCommand: "env BASH_SILENCE_DEPRECATION_WARNING=1 bash --noprofile --norc" });
   await expandTerminalById(page, id);
   await expect.poll(() => readTerminalBuffer(page, id)).toMatch(/bash-\d+\.\d+[#$]/);
-  const textarea = page.locator("textarea[aria-label="Terminal input"]").first();
+  const textarea = page.locator("textarea[aria-label='Terminal input']").first();
   await textarea.focus();
   inputs.length = 0;
   const text = "这是一次语音输入测试，请保留整段文字，包括重复词测试测试、English 和标点。";
@@ -52,7 +52,7 @@ test("Apple delayed 229 punctuation, tail replacement and dictation reach the te
   const id = await createTerminalViaApi(page, { cwd: "/tmp", startupCommand: "env BASH_SILENCE_DEPRECATION_WARNING=1 bash --noprofile --norc" });
   await expandTerminalById(page, id);
   await expect.poll(() => readTerminalBuffer(page, id)).toMatch(/bash-\d+\.\d+[#$]/);
-  const textarea = page.locator("textarea[aria-label="Terminal input"]").first();
+  const textarea = page.locator("textarea[aria-label='Terminal input']").first();
   await textarea.focus();
   inputs.length = 0;
   await textarea.evaluate(async element => {
@@ -104,7 +104,7 @@ test("Paste sends the full paragraph without Enter, mode switching or keyboard f
   await expandTerminalById(page, id);
   await expect.poll(() => readTerminalBuffer(page, id)).toMatch(/bash-\d+\.\d+[#$]/);
   inputs.length = 0;
-  const textarea = page.locator("textarea[aria-label="Terminal input"]").first();
+  const textarea = page.locator("textarea[aria-label='Terminal input']").first();
   await expect(textarea).not.toBeFocused();
   await page.getByRole("button", { name: "Paste", exact: true }).tap();
   // xterm normalizes pasted line breaks to CR and honors bracketed paste.
@@ -128,7 +128,7 @@ test("denied clipboard access reports an error and leaves direct input usable", 
   await expect(page.getByRole("alert")).toContainText("Could not read the clipboard");
   await expect(page.getByTestId("composer-input")).toHaveCount(0);
   await page.getByTestId("extended-keybar-keyboard").tap();
-  await expect(page.locator("textarea[aria-label="Terminal input"]").first()).toBeFocused();
+  await expect(page.locator("textarea[aria-label='Terminal input']").first()).toBeFocused();
 });
 
 test("terminal Enter preserves focus after the OS dismisses the keyboard", async ({ page }) => {
@@ -144,7 +144,7 @@ test("terminal Enter preserves focus after the OS dismisses the keyboard", async
   const id = await createTerminalViaApi(page, { cwd: "/tmp" });
   await expandTerminalById(page, id);
   await page.getByTitle("Show keyboard", { exact: true }).click();
-  const textarea = page.locator("textarea[aria-label="Terminal input"]").first();
+  const textarea = page.locator("textarea[aria-label='Terminal input']").first();
   await expect(textarea).toBeFocused();
   // Models dismissing the OS keyboard outside our toggle: the app's old
   // keyboardVisible flag remains true. Key-bar input must not refocus it.

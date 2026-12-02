@@ -50,7 +50,7 @@ test("tapping a terminal hyperlink on touch opens it", async ({ page }) => {
   // The WebGL renderer paints text onto canvases, so there are no DOM text
   // rows to search — the buffer is the renderer-agnostic source of truth.
   const target = await page.evaluate((link) => {
-    const screen = document.querySelector("[data-testid="native-terminal-view"]") as HTMLElement;
+    const screen = document.querySelector("[data-testid='native-terminal-view']") as HTMLElement;
     const screenRect = screen.getBoundingClientRect();
     const terminals = (
       window as unknown as {

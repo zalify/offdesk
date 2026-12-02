@@ -139,7 +139,7 @@ async function readScaledTerminalLayout(page: Page): Promise<ScaledLayout> {
     const root = document.querySelector(
       "[data-terminal-display-mode='immersive']",
     ) as HTMLElement | null;
-    const screen = root?.querySelector("[data-testid="native-terminal-view"]") as HTMLElement | null;
+    const screen = root?.querySelector("[data-testid='native-terminal-view']") as HTMLElement | null;
     const map = (
       window as unknown as {
         __offdeskTerminals?: Map<string, { cols: number; rows: number }>;
