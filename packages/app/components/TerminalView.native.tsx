@@ -37,6 +37,24 @@ import {
   decideNativeTerminalResize,
   shouldAutoFitOnPointerEnter,
 } from "@/lib/nativeTerminalFitDecision";
+import { fetchRemoteFile } from "@/lib/fetchRemoteFile";
+import {
+  findPathsAcrossRows,
+  parseFileUri,
+  type RowPathMatch,
+  type TerminalRow,
+} from "@/lib/remoteFileLinks";
+import {
+  mergeWrappedRows,
+  trimTrailingBlankLines,
+  type RawRow,
+} from "@/lib/terminalSelection";
+import {
+  shouldSendClipboardImagePaste,
+  type ImagePasteDedupeRecord,
+} from "@/lib/imagePasteDedupe";
+import { usePrefixKey } from "@/lib/prefixKeyContext";
+import { createWheelDirectionGate } from "@/lib/terminalWheelGate";
 import { openExternalUrl } from "@/lib/openExternalUrl";
 import { findUrlsAcrossRows, type TerminalLinkRow } from "@/lib/terminalLinks";
 import type { SelectionSnapshot, TerminalViewProps, TerminalViewRef } from "./TerminalView.types";
@@ -440,6 +458,7 @@ export const TerminalView = forwardRef<TerminalViewRef, TerminalViewProps>(
       wsUrl,
       cols: initialCols,
       rows: initialRows,
+      displayMode = "immersive",
       isActive = true,
       canType = true,
       canResizeTerminal = true,
@@ -452,6 +471,7 @@ export const TerminalView = forwardRef<TerminalViewRef, TerminalViewProps>(
     } = props;
 
     const { theme, minimumContrastRatio } = useTerminalTheme();
+    const prefixKey = usePrefixKey();
     const containerRef = useRef<HTMLDivElement>(null);
     const canvasRef = useRef<HTMLCanvasElement>(null);
     const inputRef = useRef<HTMLTextAreaElement>(null);
@@ -538,6 +558,9 @@ export const TerminalView = forwardRef<TerminalViewRef, TerminalViewProps>(
     const lastScrollBadgeUpdateRef = useRef(0);
     const fitAwaitingOpenRef = useRef<{ skipIfUnchanged?: boolean; immediate?: boolean } | null>(null);
     const lastHoverAutoFitRef = useRef<{ cols: number; rows: number; atMs: number } | null>(null);
+    const hoverAutoFitTimerRef = useRef<number | null>(null);
+    const wheelGateRef = useRef(createWheelDirectionGate());
+    const recentImagePasteRef = useRef<ImagePasteDedupeRecord | null>(null);
     const enqueueTermOp = useCallback(
       <T,>(op: () => Promise<T>): Promise<T> => enqueueTerminalIpc(terminalId, op),
       [terminalId],
@@ -608,12 +631,27 @@ export const TerminalView = forwardRef<TerminalViewRef, TerminalViewProps>(
     const focusedRef = useRef(false);
     const hoverLinkRef = useRef<{ row: number; startCol: number; endCol: number } | null>(null);
     const [hoverPointer, setHoverPointer] = useState(false);
+    const [hoverPathSegments, setHoverPathSegments] = useState<
+      { row: number; start: number; end: number }[] | null
+    >(null);
+    const touchMomentumRafRef = useRef<number | null>(null);
+    const touchVelocitySamplesRef = useRef<{ t: number; y: number }[]>([]);
+    const touchLastMomentumPosRef = useRef<{ x: number; y: number }>({ x: 0, y: 0 });
+    const tapInterruptedMomentumRef = useRef(false);
+    const stopTouchMomentum = useCallback(() => {
+      if (touchMomentumRafRef.current !== null) {
+        cancelAnimationFrame(touchMomentumRafRef.current);
+        touchMomentumRafRef.current = null;
+      }
+    }, []);
 
     useEffect(() => subscribeFontPreferences(() => setFontPrefs(readTerminalFontPreferences())), []);
 
     const fontFamily = fontPrefs.fontFamily;
     const fontSize = fontPrefs.fontSize || 14;
     const lineHeight = Math.round(fontSize * 1.32);
+    const e2eOptionsRef = useRef({ fontFamily, fontSize, theme, minimumContrastRatio });
+    e2eOptionsRef.current = { fontFamily, fontSize, theme, minimumContrastRatio };
 
     const measureCellMetrics = useCallback(() => {
       if (typeof document === "undefined") {
@@ -1189,9 +1227,14 @@ export const TerminalView = forwardRef<TerminalViewRef, TerminalViewProps>(
             schedulePaint();
           }
         }
-        if (!readyFiredRef.current) {
-          readyFiredRef.current = true;
-          callbacksRef.current.onReady?.();
+        if (!readyFiredRef.current && hasLiveDataRef.current) {
+          const hasVisibleContent = frame.spans.some((row) =>
+            row.some((sp) => sp.t.trim().length > 0),
+          );
+          if (hasVisibleContent) {
+            readyFiredRef.current = true;
+            callbacksRef.current.onReady?.();
+          }
         }
       },
       [terminalId, enqueueTermOp, paintFrame, schedulePaint, pingScrollbar],
@@ -1301,7 +1344,7 @@ export const TerminalView = forwardRef<TerminalViewRef, TerminalViewProps>(
         containerSizeRef.current = { width: rect.width, height: rect.height };
 
         const { cellW, cellH } = measureCellMetrics();
-        const cols = Math.max(20, Math.floor((rect.width - 20) / cellW));
+        const cols = Math.max(20, Math.floor((rect.width - 16) / cellW));
         const rows = Math.max(6, Math.floor((rect.height - 12) / cellH));
         const unchanged = dimsRef.current.cols === cols && dimsRef.current.rows === rows;
         dimsRef.current = { cols, rows };
@@ -1412,8 +1455,125 @@ export const TerminalView = forwardRef<TerminalViewRef, TerminalViewProps>(
           if (!cancelled) applyFrameRef.current(frame);
         })
         .catch(() => {});
+
+      let registeredE2eHandle = false;
+      try {
+        if (typeof window !== "undefined" && window.localStorage.getItem("offdesk:e2e") === "1") {
+          const winAny = window as unknown as { __offdeskTerminals?: Map<string, unknown> };
+          if (!winAny.__offdeskTerminals) {
+            winAny.__offdeskTerminals = new Map();
+          }
+          const readVisibleRowText = (rowIdx: number, trimRight: boolean): string => {
+            const frame = frameRef.current;
+            if (!frame || rowIdx < 0 || rowIdx >= frame.rows) return "";
+            const cells = new Array<string>(frame.cols).fill(" ");
+            for (const sp of frame.spans[rowIdx] ?? []) {
+              let col = sp.c;
+              for (const ch of sp.t) {
+                const cp = ch.codePointAt(0) ?? 0;
+                const w = isWideChar(cp) ? 2 : 1;
+                if (col < frame.cols) cells[col] = ch;
+                if (w === 2 && col + 1 < frame.cols) cells[col + 1] = "";
+                col += w;
+              }
+            }
+            const raw = cells.join("");
+            return trimRight ? raw.replace(/\s+$/, "") : raw;
+          };
+          const handle = {
+            get cols() {
+              return frameRef.current?.cols ?? ptyDimsRef.current.cols;
+            },
+            get rows() {
+              return frameRef.current?.rows ?? ptyDimsRef.current.rows;
+            },
+            options: {
+              get fontFamily() {
+                return e2eOptionsRef.current.fontFamily;
+              },
+              get fontSize() {
+                return e2eOptionsRef.current.fontSize;
+              },
+              get lineHeight() {
+                const { cellH } = measureCellMetrics();
+                return cellH / (e2eOptionsRef.current.fontSize || 14);
+              },
+              get theme() {
+                return e2eOptionsRef.current.theme;
+              },
+              get minimumContrastRatio() {
+                return e2eOptionsRef.current.minimumContrastRatio;
+              },
+            },
+            onData: (_listener: (data: string) => void) => ({
+              dispose: () => {},
+            }),
+            focus: () => {
+              inputRef.current?.focus({ preventScroll: true });
+            },
+            getSelection: () => {
+              const sel = selectionRef.current;
+              return sel ? extractSelectionText(sel) : "";
+            },
+            write: (data: string) => {
+              const bytes = new TextEncoder().encode(data);
+              let binary = "";
+              for (let i = 0; i < bytes.length; i++) binary += String.fromCharCode(bytes[i]);
+              const dataB64 = btoa(binary);
+              void enqueueTermOp(() =>
+                invokeNativeTerm<NativeTermFrame>("native_term_feed", { id: terminalId, dataB64 }),
+              )
+                .then((frame) => {
+                  if (!cancelled) applyFrameRef.current(frame);
+                })
+                .catch(() => {});
+            },
+            get cellMetrics() {
+              const { cellW, cellH } = measureCellMetrics();
+              return { padX: 8, padY: 6, cellW, cellH };
+            },
+            buffer: {
+              active: {
+                get length() {
+                  const f = frameRef.current;
+                  return f ? (f.history_size ?? 0) + f.rows : 0;
+                },
+                get baseY() {
+                  return frameRef.current?.history_size ?? 0;
+                },
+                get cursorY() {
+                  return frameRef.current?.cursor?.[1] ?? 0;
+                },
+                get viewportY() {
+                  const f = frameRef.current;
+                  return f ? Math.max(0, (f.history_size ?? 0) - (f.display_offset ?? 0)) : 0;
+                },
+                getLine: (index: number) => {
+                  const frame = frameRef.current;
+                  if (!frame) return undefined;
+                  const vpY = Math.max(0, (frame.history_size ?? 0) - (frame.display_offset ?? 0));
+                  const visRow = index - vpY;
+                  if (visRow < 0 || visRow >= frame.rows) return undefined;
+                  return {
+                    translateToString: (trimRight = false) => readVisibleRowText(visRow, trimRight),
+                  };
+                },
+              },
+            },
+          };
+          winAny.__offdeskTerminals.set(terminalId, handle);
+          registeredE2eHandle = true;
+        }
+      } catch {
+        /* ignore storage access errors */
+      }
+
       return () => {
         cancelled = true;
+        if (registeredE2eHandle && typeof window !== "undefined") {
+          const winAny = window as unknown as { __offdeskTerminals?: Map<string, unknown> };
+          winAny.__offdeskTerminals?.delete(terminalId);
+        }
         if (resizeDebounceTimerRef.current !== null) {
           window.clearTimeout(resizeDebounceTimerRef.current);
           resizeDebounceTimerRef.current = null;
@@ -1530,8 +1690,8 @@ export const TerminalView = forwardRef<TerminalViewRef, TerminalViewProps>(
           (nativeKeyboardOpen ||
             (isMobileTouch && focusedRef.current) ||
             performance.now() < keyboardDismissGraceUntil);
-        if (isMobileTouch && !softKeyboardTransition) {
-          fitToContainerRef.current({ skipIfUnchanged: true });
+        if (isMobileTouch) {
+          fitToContainerRef.current({ skipIfUnchanged: true, immediate: true });
         }
         schedulePaintRef.current();
       };
@@ -1623,6 +1783,17 @@ export const TerminalView = forwardRef<TerminalViewRef, TerminalViewProps>(
       wsRef.current = ws;
 
       const compression = createDeflateRawV1Session({
+        onAck: () => {
+          try {
+            if (typeof window !== "undefined" && window.localStorage.getItem("offdesk:e2e") === "1") {
+              const winAny = window as unknown as { __offdeskCompression?: Record<string, boolean> };
+              if (!winAny.__offdeskCompression) winAny.__offdeskCompression = {};
+              winAny.__offdeskCompression[terminalId] = true;
+            }
+          } catch {
+            /* ignore */
+          }
+        },
         onError: () => {
           // A corrupted deflate stream cannot recover in-place; force a clean reconnect.
           if (!disposed) {
@@ -2001,9 +2172,10 @@ export const TerminalView = forwardRef<TerminalViewRef, TerminalViewProps>(
       () => ({
         sendInput: sendRawInput,
         pasteText: (text: string) => {
+          const normalized = text.replace(/\r?\n/g, "\r");
           const payload = frameRef.current?.bracketed_paste
-            ? `\x1b[200~${text}\x1b[201~`
-            : text;
+            ? `\x1b[200~${normalized}\x1b[201~`
+            : normalized;
           sendRawInput(payload);
         },
         sendCommandInput: (data: string) => {
@@ -2059,17 +2231,52 @@ export const TerminalView = forwardRef<TerminalViewRef, TerminalViewProps>(
         getSelectionSnapshot: (): SelectionSnapshot | null => {
           const frame = frameRef.current;
           if (!frame) return null;
-          const lines = frame.spans.map((rowSpans) => {
+          const rawRows: RawRow[] = frame.spans.map((rowSpans, rowIdx) => {
             const chars = new Array<string>(frame.cols).fill(" ");
             for (const sp of rowSpans) {
               let col = sp.c;
               for (const ch of sp.t) {
+                const cp = ch.codePointAt(0) ?? 0;
+                const w = isWideChar(cp) ? 2 : 1;
                 if (col < frame.cols) chars[col] = ch;
-                col += 1;
+                if (w === 2 && col + 1 < frame.cols) chars[col + 1] = "";
+                col += w;
               }
             }
-            return chars.join("").trimEnd();
+            let fullText = "";
+            const columns: number[] = [];
+            for (let c = 0; c < frame.cols; c++) {
+              if (chars[c] === "") continue;
+              for (let k = 0; k < chars[c].length; k++) {
+                columns.push(c);
+              }
+              fullText += chars[c];
+            }
+            const nextWrapped = Boolean(frame.wrapped_rows?.[rowIdx]);
+            const text = nextWrapped ? fullText : fullText.trimEnd();
+            const isWrapped = rowIdx > 0 && Boolean(frame.wrapped_rows?.[rowIdx - 1]);
+            const width =
+              text.length < fullText.length ? (columns[text.length] ?? frame.cols) : frame.cols;
+            return { text, isWrapped, columns, width };
           });
+          // tmux redraws panes with explicit cursor positioning, which clears the
+          // terminal's row-wrapped bit. If a row starts at col 0 with non-whitespace
+          // and the previous row filled to the right edge (or 1 col short before a
+          // 2-col wide character), mark it wrapped so Select Mode joins it cleanly.
+          for (let r = 1; r < rawRows.length; r++) {
+            const cur = rawRows[r];
+            const prev = rawRows[r - 1];
+            if (cur.isWrapped || !cur.text || /^\s/.test(cur.text) || !prev.text.trim()) {
+              continue;
+            }
+            const firstCp = cur.text.codePointAt(0) ?? 0;
+            const firstW = isWideChar(firstCp) ? 2 : 1;
+            const prevW = prev.width ?? prev.text.length;
+            if (prevW >= frame.cols || (firstW === 2 && prevW === frame.cols - 1)) {
+              cur.isWrapped = true;
+            }
+          }
+          const lines = trimTrailingBlankLines(mergeWrappedRows(rawRows, frame.cols));
           return { lines, fontFamily, fontSize };
         },
       }),
@@ -2401,17 +2608,70 @@ export const TerminalView = forwardRef<TerminalViewRef, TerminalViewProps>(
     }, [ctxMenu]);
 
     const pointerToCell = (clientX: number, clientY: number) => {
-      const rect = containerRef.current?.getBoundingClientRect();
-      if (!rect) return { col: 0, row: 0 };
+      const container = containerRef.current;
+      const rect = container?.getBoundingClientRect();
+      if (!container || !rect) return { col: 0, row: 0 };
+      const scaleX = container.offsetWidth > 0 ? rect.width / container.offsetWidth : 1;
+      const scaleY = container.offsetHeight > 0 ? rect.height / container.offsetHeight : 1;
+      const localX = (clientX - rect.left) / (scaleX || 1);
+      const localY = (clientY - rect.top) / (scaleY || 1);
       const { cellW, cellH } = metricsRef.current;
       const maxCols = frameRef.current?.cols ?? dimsRef.current.cols;
       const maxRows = frameRef.current?.rows ?? dimsRef.current.rows;
-      const col = Math.max(0, Math.floor((clientX - rect.left - 8) / cellW));
-      const row = Math.max(0, Math.floor((clientY - rect.top - 6 - paintOffsetYRef.current) / cellH));
+      const col = Math.max(0, Math.floor((localX - 8) / cellW));
+      const row = Math.max(0, Math.floor((localY - 6 - paintOffsetYRef.current) / cellH));
       return {
         col: Math.min(col, maxCols),
         row: Math.min(row, Math.max(0, maxRows - 1)),
       };
+    };
+
+    const readFrameRowForLinks = (rowIdx: number): TerminalRow | undefined => {
+      const frame = frameRef.current;
+      if (!frame || rowIdx < 0 || rowIdx >= frame.rows) return undefined;
+      const rowSpans = frame.spans[rowIdx] ?? [];
+      const chars = new Array<string>(frame.cols).fill(" ");
+      let maxNonSpaceCol = -1;
+      for (const sp of rowSpans) {
+        let col = sp.c;
+        for (const ch of sp.t) {
+          const cp = ch.codePointAt(0) ?? 0;
+          const w = isWideChar(cp) ? 2 : 1;
+          if (col < frame.cols) {
+            chars[col] = ch;
+            if (ch !== " ") {
+              maxNonSpaceCol = Math.max(maxNonSpaceCol, col + w - 1);
+            }
+          }
+          if (w === 2 && col + 1 < frame.cols) chars[col + 1] = "";
+          col += w;
+        }
+      }
+      let text = "";
+      const columns: number[] = [];
+      for (let c = 0; c < frame.cols; c++) {
+        if (chars[c] === "") continue;
+        for (let k = 0; k < chars[c].length; k++) {
+          columns.push(c);
+        }
+        text += chars[c];
+      }
+      return {
+        text,
+        columns,
+        full: maxNonSpaceCol >= frame.cols - 1,
+        wrapped: rowIdx > 0 && Boolean(frame.wrapped_rows?.[rowIdx - 1]),
+      };
+    };
+
+    const pathAtCell = (col: number, row: number): RowPathMatch | null => {
+      const matches = findPathsAcrossRows(readFrameRowForLinks, row);
+      for (const m of matches) {
+        if (m.segments.some((seg) => seg.row === row && col >= seg.start && col <= seg.end)) {
+          return m;
+        }
+      }
+      return null;
     };
 
     const pointerToSelectionCell = (clientX: number, clientY: number) => {
@@ -2465,9 +2725,11 @@ export const TerminalView = forwardRef<TerminalViewRef, TerminalViewProps>(
         const maxCount = selectionRef.current ? 2 : 5;
         const count = Math.min(maxCount, Math.max(1, Math.abs(lines)));
         const cell = pointerToCell(clientX, clientY);
+        const maxMouseCol = Math.max(0, (frameRef.current?.cols ?? dimsRef.current.cols) - 1);
+        const mouseCol = Math.min(cell.col, maxMouseCol);
         let seq = "";
         for (let i = 0; i < count; i++) {
-          seq += `\x1b[<${btn};${cell.col + 1};${cell.row + 1}M`;
+          seq += `\x1b[<${btn};${mouseCol + 1};${cell.row + 1}M`;
         }
         sendRawInput(seq);
       } else {
@@ -2540,36 +2802,75 @@ export const TerminalView = forwardRef<TerminalViewRef, TerminalViewProps>(
       hasScrollback && (scrollbarVisible || scrollbarHover || scrollbarDragRef.current || scrollbackOffset > 0);
     scrollbarShownRef.current = showScrollbar;
 
+    const activeCols = frameRef.current?.cols ?? ptyDimsRef.current.cols;
+    const isNarrowerThanContainer =
+      containerSizeRef.current.width > 0 &&
+      activeCols < Math.max(20, Math.floor((containerSizeRef.current.width - 20) / measureCellMetrics().cellW));
+
     return (
+      <div
+        style={{
+          width: "100%",
+          height: "100%",
+          display: "flex",
+          flexDirection: "column",
+          minHeight: 0,
+        }}
+      >
+      <div
+        data-terminal-display-mode={displayMode}
+        data-terminal-view-scale="1"
+        data-terminal-view-justify={isNarrowerThanContainer ? "center" : "start"}
+        style={{
+          flex: 1,
+          width: "100%",
+          minHeight: 0,
+          display: "flex",
+        }}
+      >
       <div
         ref={containerRef}
         data-testid="native-terminal-view"
         onPointerEnter={(e) => {
-          const container = containerRef.current;
-          if (!container) return;
-          const rect = container.getBoundingClientRect();
-          if (rect.width < 40 || rect.height < 40) return;
-          const { cellW, cellH } = measureCellMetrics();
-          const cols = Math.max(20, Math.floor((rect.width - 20) / cellW));
-          const rows = Math.max(6, Math.floor((rect.height - 12) / cellH));
-          const nowMs = performance.now();
-          if (
-            !shouldAutoFitOnPointerEnter({
-              pointerType: e.pointerType,
-              isVisible: isActiveRef.current,
-              canResizeTerminal: callbacksRef.current.canResizeTerminal,
-              socketOpen: wsRef.current?.readyState === WebSocket.OPEN,
-              hasInitialFrame: frameRef.current !== null && hasLiveDataRef.current,
-              target: { cols, rows },
-              remotePty: remotePtyDimsRef.current,
-              nowMs,
-              lastAttempt: lastHoverAutoFitRef.current,
-            })
-          ) {
-            return;
+          if (hoverAutoFitTimerRef.current !== null) {
+            window.clearTimeout(hoverAutoFitTimerRef.current);
+            hoverAutoFitTimerRef.current = null;
           }
-          lastHoverAutoFitRef.current = { cols, rows, atMs: nowMs };
-          fitToContainerRef.current({ skipIfUnchanged: false, immediate: true });
+          const pointerType = e.pointerType;
+          hoverAutoFitTimerRef.current = window.setTimeout(() => {
+            hoverAutoFitTimerRef.current = null;
+            const container = containerRef.current;
+            if (!container) return;
+            const rect = container.getBoundingClientRect();
+            if (rect.width < 40 || rect.height < 40) return;
+            const { cellW, cellH } = measureCellMetrics();
+            const cols = Math.max(20, Math.floor((rect.width - 20) / cellW));
+            const rows = Math.max(6, Math.floor((rect.height - 12) / cellH));
+            const nowMs = performance.now();
+            if (
+              !shouldAutoFitOnPointerEnter({
+                pointerType,
+                isVisible: isActiveRef.current,
+                canResizeTerminal: callbacksRef.current.canResizeTerminal,
+                socketOpen: wsRef.current?.readyState === WebSocket.OPEN,
+                hasInitialFrame: frameRef.current !== null && hasLiveDataRef.current,
+                target: { cols, rows },
+                remotePty: remotePtyDimsRef.current,
+                nowMs,
+                lastAttempt: lastHoverAutoFitRef.current,
+              })
+            ) {
+              return;
+            }
+            lastHoverAutoFitRef.current = { cols, rows, atMs: nowMs };
+            fitToContainerRef.current({ skipIfUnchanged: false, immediate: true });
+          }, 120);
+        }}
+        onPointerLeave={() => {
+          if (hoverAutoFitTimerRef.current !== null) {
+            window.clearTimeout(hoverAutoFitTimerRef.current);
+            hoverAutoFitTimerRef.current = null;
+          }
         }}
         onDragOver={(e) => {
           if (e.dataTransfer?.types.includes("Files")) {
@@ -2584,6 +2885,10 @@ export const TerminalView = forwardRef<TerminalViewRef, TerminalViewProps>(
           }
         }}
         onMouseDown={(e) => {
+          if (hoverAutoFitTimerRef.current !== null) {
+            window.clearTimeout(hoverAutoFitTimerRef.current);
+            hoverAutoFitTimerRef.current = null;
+          }
           setCtxMenu(null);
           if (e.button === 0) {
             e.preventDefault();
@@ -2640,7 +2945,10 @@ export const TerminalView = forwardRef<TerminalViewRef, TerminalViewProps>(
           if (hoverLinkRef.current) {
             hoverLinkRef.current = null;
             setHoverPointer(false);
+            setHoverPathSegments(null);
             schedulePaint();
+          } else {
+            setHoverPathSegments(null);
           }
         }}
         onMouseMove={(e) => {
@@ -2657,6 +2965,7 @@ export const TerminalView = forwardRef<TerminalViewRef, TerminalViewProps>(
           lastHoverCellRef.current = cell;
           const rowSpans = frameRef.current?.spans[cell.row] ?? [];
           let nextLink: { row: number; startCol: number; endCol: number } | null = null;
+          let nextPathSegs: { row: number; start: number; end: number }[] | null = null;
           for (const sp of rowSpans) {
             if (!sp.h) continue;
             let spanEnd = sp.c;
@@ -2673,6 +2982,16 @@ export const TerminalView = forwardRef<TerminalViewRef, TerminalViewProps>(
             }
           }
           if (!nextLink) {
+            const pathMatch = pathAtCell(cell.col, cell.row);
+            if (pathMatch) {
+              nextPathSegs = pathMatch.segments;
+              const segOnRow = pathMatch.segments.find((s) => s.row === cell.row) ?? pathMatch.segments[0];
+              if (segOnRow) {
+                nextLink = { row: segOnRow.row, startCol: segOnRow.start, endCol: segOnRow.end + 1 };
+              }
+            }
+          }
+          if (!nextLink) {
             const tok = tokenAtCell(cell.col, cell.row);
             const looksLikeLink =
               tok &&
@@ -2684,6 +3003,7 @@ export const TerminalView = forwardRef<TerminalViewRef, TerminalViewProps>(
               nextLink = { row: cell.row, startCol: tok.startCol, endCol: tok.endCol };
             }
           }
+          setHoverPathSegments(nextPathSegs);
           const prev = hoverLinkRef.current;
           const changed =
             prev?.row !== nextLink?.row ||
@@ -2715,10 +3035,16 @@ export const TerminalView = forwardRef<TerminalViewRef, TerminalViewProps>(
             if (cell.col >= sp.c && cell.col < spanEnd) {
               if (/^https?:\/\//i.test(sp.h)) {
                 openExternalUrl(sp.h);
-              } else if (onOpenDirectory && machineId) {
-                const cleaned = sp.h.replace(/^file:\/\/[^/]*/i, "").replace(/:\d+(?::\d+)?$/, "");
+              } else if (machineId) {
+                const parsedFile = parseFileUri(sp.h);
+                const cleaned = (parsedFile ?? sp.h.replace(/^file:\/\/[^/]*/i, "")).replace(/:\d+(?::\d+)?$/, "");
                 const resolved = resolveRemotePath(cleaned, cwd) ?? cleaned;
-                onOpenDirectory(machineId, resolved);
+                void fetchRemoteFile({
+                  machineId,
+                  path: resolved,
+                  cwd,
+                  onDirectory: onOpenDirectory ? (dir) => onOpenDirectory(machineId, dir) : undefined,
+                });
               }
               return;
             }
@@ -2734,14 +3060,19 @@ export const TerminalView = forwardRef<TerminalViewRef, TerminalViewProps>(
               openExternalUrl(tok.token);
               return;
             }
-            const cleaned = tok.token.replace(/^file:\/\//i, "").replace(/:\d+(?::\d+)?$/, "");
+            const cleaned = (parseFileUri(tok.token) ?? tok.token.replace(/^file:\/\//i, "")).replace(/:\d+(?::\d+)?$/, "");
             const isExplicitPath =
               /^(?:\/|~\/|\.\/|\.\.\/)/.test(cleaned) ||
               (cleaned.includes("/") && /\.[a-z0-9]{1,8}$/i.test(cleaned)) ||
               ((e.metaKey || e.ctrlKey) && (cleaned.includes("/") || /\.[a-z0-9]{1,8}$/i.test(cleaned)));
-            if (onOpenDirectory && machineId && isExplicitPath) {
+            if (machineId && isExplicitPath) {
               const resolved = resolveRemotePath(cleaned, cwd) ?? cleaned;
-              onOpenDirectory(machineId, resolved);
+              void fetchRemoteFile({
+                machineId,
+                path: resolved,
+                cwd,
+                onDirectory: onOpenDirectory ? (dir) => onOpenDirectory(machineId, dir) : undefined,
+              });
               return;
             }
           }
@@ -2753,13 +3084,22 @@ export const TerminalView = forwardRef<TerminalViewRef, TerminalViewProps>(
             !e.metaKey &&
             !e.ctrlKey
           ) {
+            const maxMouseCol = Math.max(0, (frameRef.current?.cols ?? dimsRef.current.cols) - 1);
+            const mouseCol = Math.min(cell.col, maxMouseCol);
             sendRawInput(
-              `\x1b[<0;${cell.col + 1};${cell.row + 1}M\x1b[<0;${cell.col + 1};${cell.row + 1}m`,
+              `\x1b[<0;${mouseCol + 1};${cell.row + 1}M\x1b[<0;${mouseCol + 1};${cell.row + 1}m`,
             );
           }
         }}
         onWheel={(e) => {
           e.preventDefault();
+          if (hoverAutoFitTimerRef.current !== null) {
+            window.clearTimeout(hoverAutoFitTimerRef.current);
+            hoverAutoFitTimerRef.current = null;
+          }
+          if (!wheelGateRef.current(e.deltaY, e.deltaMode)) {
+            return;
+          }
           if (draggingRef.current) {
             lastPointerRef.current = { clientX: e.clientX, clientY: e.clientY };
           }
@@ -2788,10 +3128,15 @@ export const TerminalView = forwardRef<TerminalViewRef, TerminalViewProps>(
         }}
         onTouchStart={(e) => {
           if (e.touches.length !== 1) {
+            stopTouchMomentum();
             touchScrollRef.current = null;
             return;
           }
+          tapInterruptedMomentumRef.current = touchMomentumRafRef.current !== null;
+          stopTouchMomentum();
           const t = e.touches[0];
+          touchVelocitySamplesRef.current = [{ t: e.timeStamp, y: t.clientY }];
+          touchLastMomentumPosRef.current = { x: t.clientX, y: t.clientY };
           touchScrollRef.current = {
             lastY: t.clientY,
             accumPx: 0,
@@ -2817,9 +3162,13 @@ export const TerminalView = forwardRef<TerminalViewRef, TerminalViewProps>(
           state.lastY = t.clientY;
           state.clientX = t.clientX;
           state.clientY = t.clientY;
+          touchLastMomentumPosRef.current = { x: t.clientX, y: t.clientY };
+          const samples = touchVelocitySamplesRef.current;
+          samples.push({ t: e.timeStamp, y: t.clientY });
+          if (samples.length > 12) samples.shift();
           if (dy === 0) return;
 
-          const stepPx = Math.max(12, lineHeight);
+          const stepPx = Math.max(12, measureCellMetrics().cellH);
           if ((dy > 0 && state.accumPx < 0) || (dy < 0 && state.accumPx > 0)) {
             state.accumPx = 0;
           }
@@ -2833,9 +3182,11 @@ export const TerminalView = forwardRef<TerminalViewRef, TerminalViewProps>(
             const btn = lines > 0 ? 64 : 65;
             const count = Math.min(5, Math.max(1, Math.abs(lines)));
             const cell = pointerToCell(t.clientX, t.clientY);
+            const maxMouseCol = Math.max(0, (frameRef.current?.cols ?? dimsRef.current.cols) - 1);
+            const mouseCol = Math.min(cell.col, maxMouseCol);
             let seq = "";
             for (let i = 0; i < count; i++) {
-              seq += `\x1b[<${btn};${cell.col + 1};${cell.row + 1}M`;
+              seq += `\x1b[<${btn};${mouseCol + 1};${cell.row + 1}M`;
             }
             sendRawInput(seq);
           } else {
@@ -2849,7 +3200,64 @@ export const TerminalView = forwardRef<TerminalViewRef, TerminalViewProps>(
           const state = touchScrollRef.current;
           touchScrollRef.current = null;
           const touch = e.changedTouches[0];
+          const samples = touchVelocitySamplesRef.current;
+          touchVelocitySamplesRef.current = [];
+          if (e.touches.length === 0 && state?.moved && samples.length >= 2) {
+            const endedAt = e.timeStamp;
+            let win = samples.filter((s) => endedAt - s.t <= 100);
+            if (win.length < 2) win = samples.slice(-2);
+            const first = win[0];
+            const last = win[win.length - 1];
+            const dt = last.t - first.t;
+            if (dt > 0) {
+              let velocity = (last.y - first.y) / dt; // + = finger down = scroll UP (+lines)
+              if (Math.abs(velocity) >= 0.4) {
+                let accumPx = state.accumPx;
+                let prevFrame = endedAt;
+                const stepPx = Math.max(12, measureCellMetrics().cellH);
+                const step = (frameTime: number) => {
+                  const frameDt = Math.min(Math.max(frameTime - prevFrame, 0), 50);
+                  prevFrame = frameTime;
+                  accumPx += velocity * frameDt;
+                  const lines = Math.trunc(accumPx / stepPx);
+                  if (lines !== 0) {
+                    accumPx -= lines * stepPx;
+                    const pos = touchLastMomentumPosRef.current;
+                    if (frameRef.current?.wants_mouse || daemonBackedRef.current) {
+                      const btn = lines > 0 ? 64 : 65;
+                      const count = Math.min(5, Math.max(1, Math.abs(lines)));
+                      const cell = pointerToCell(pos.x, pos.y);
+                      const maxMouseCol = Math.max(0, (frameRef.current?.cols ?? dimsRef.current.cols) - 1);
+                      const mouseCol = Math.min(cell.col, maxMouseCol);
+                      let seq = "";
+                      for (let i = 0; i < count; i++) {
+                        seq += `\x1b[<${btn};${mouseCol + 1};${cell.row + 1}M`;
+                      }
+                      sendRawInput(seq);
+                    } else {
+                      pendingScrollLinesRef.current += lines;
+                      if (!scrollInFlightRef.current && scrollRafRef.current === null) {
+                        scrollRafRef.current = window.requestAnimationFrame(flushPendingScroll);
+                      }
+                    }
+                  }
+                  velocity *= Math.pow(0.94, frameDt / 16.7);
+                  if (Math.abs(velocity) >= 0.05) {
+                    touchMomentumRafRef.current = requestAnimationFrame(step);
+                  } else {
+                    touchMomentumRafRef.current = null;
+                  }
+                };
+                touchMomentumRafRef.current = requestAnimationFrame(step);
+              }
+            }
+          }
           if (!state || !touch || state.moved) return;
+          if (tapInterruptedMomentumRef.current) {
+            tapInterruptedMomentumRef.current = false;
+            e.preventDefault();
+            return;
+          }
           const moved = Math.hypot(touch.clientX - state.startX, touch.clientY - state.startY);
           if (moved >= 10 || Date.now() - state.startAt > 450) return;
           const cell = pointerToCell(touch.clientX, touch.clientY);
@@ -2859,38 +3267,71 @@ export const TerminalView = forwardRef<TerminalViewRef, TerminalViewProps>(
             let spanEnd = sp.c;
             for (const ch of sp.t) spanEnd += isWideChar(ch.codePointAt(0) ?? 0) ? 2 : 1;
             if (cell.col >= sp.c && cell.col < spanEnd) {
+              e.preventDefault();
               if (/^https?:\/\//i.test(sp.h)) {
                 openExternalUrl(sp.h);
-              } else if (onOpenDirectory && machineId) {
-                const cleaned = sp.h.replace(/^file:\/\/[^/]*/i, "").replace(/:\d+(?::\d+)?$/, "");
+              } else if (machineId) {
+                const parsedFile = parseFileUri(sp.h);
+                const cleaned = (parsedFile ?? sp.h.replace(/^file:\/\/[^/]*/i, "")).replace(/:\d+(?::\d+)?$/, "");
                 const resolved = resolveRemotePath(cleaned, cwd) ?? cleaned;
-                onOpenDirectory(machineId, resolved);
+                void fetchRemoteFile({
+                  machineId,
+                  path: resolved,
+                  cwd,
+                  onDirectory: onOpenDirectory ? (dir) => onOpenDirectory(machineId, dir) : undefined,
+                });
               }
               return;
             }
           }
           const urlMatch = urlAtCell(cell.col, cell.row);
           if (urlMatch) {
+            e.preventDefault();
             openExternalUrl(urlMatch.url);
+            return;
+          }
+          const pathMatch = pathAtCell(cell.col, cell.row);
+          if (pathMatch && machineId) {
+            e.preventDefault();
+            const cleaned = pathMatch.path.replace(/:\d+(?::\d+)?$/, "");
+            const resolved = resolveRemotePath(cleaned, cwd) ?? cleaned;
+            const fallbackResolved = pathMatch.fallback
+              ? resolveRemotePath(pathMatch.fallback.replace(/:\d+(?::\d+)?$/, ""), cwd) ?? undefined
+              : undefined;
+            void fetchRemoteFile({
+              machineId,
+              path: resolved,
+              fallbackPath: fallbackResolved,
+              cwd,
+              onDirectory: onOpenDirectory ? (dir) => onOpenDirectory(machineId, dir) : undefined,
+            });
             return;
           }
           const tok = tokenAtCell(cell.col, cell.row);
           if (tok) {
             if (/^https?:\/\//i.test(tok.token)) {
+              e.preventDefault();
               openExternalUrl(tok.token);
               return;
             }
-            const cleaned = tok.token.replace(/^file:\/\//i, "").replace(/:\d+(?::\d+)?$/, "");
+            const cleaned = (parseFileUri(tok.token) ?? tok.token.replace(/^file:\/\//i, "")).replace(/:\d+(?::\d+)?$/, "");
             const isExplicitPath =
               /^(?:\/|~\/|\.\/|\.\.\/)/.test(cleaned) ||
               (cleaned.includes("/") && /\.[a-z0-9]{1,8}$/i.test(cleaned));
-            if (onOpenDirectory && machineId && isExplicitPath) {
+            if (machineId && isExplicitPath) {
+              e.preventDefault();
               const resolved = resolveRemotePath(cleaned, cwd) ?? cleaned;
-              onOpenDirectory(machineId, resolved);
+              void fetchRemoteFile({
+                machineId,
+                path: resolved,
+                cwd,
+                onDirectory: onOpenDirectory ? (dir) => onOpenDirectory(machineId, dir) : undefined,
+              });
             }
           }
         }}
         onTouchCancel={() => {
+          stopTouchMomentum();
           touchScrollRef.current = null;
         }}
         style={{
@@ -2900,6 +3341,7 @@ export const TerminalView = forwardRef<TerminalViewRef, TerminalViewProps>(
           height: "100%",
           minHeight: 0,
           overflow: "hidden",
+          scrollbarWidth: "none",
           touchAction: "none",
           cursor: hoverPointer ? "pointer" : "text",
           userSelect: "none",
@@ -3004,11 +3446,33 @@ export const TerminalView = forwardRef<TerminalViewRef, TerminalViewProps>(
             schedulePaint();
           }}
           onInput={(e) => {
-            if (composingRef.current || (e.nativeEvent as InputEvent).isComposing) return;
-            const text = e.currentTarget.value;
-            if (text) {
-              sendRawInput(text);
+            const native = e.nativeEvent as InputEvent;
+            if (composingRef.current || native.isComposing) return;
+            if (native.inputType === "deleteContentBackward") {
+              sendRawInput("\x7f");
               e.currentTarget.value = "";
+              return;
+            }
+            const data =
+              native.inputType === "insertText" || native.inputType === "insertReplacementText"
+                ? (native.data ?? e.currentTarget.value)
+                : e.currentTarget.value;
+            if (data) {
+              sendRawInput(data);
+              e.currentTarget.value = "";
+            }
+          }}
+          onKeyPress={(e) => {
+            if (
+              e.key &&
+              e.key.length > 1 &&
+              e.key !== "Enter" &&
+              !e.ctrlKey &&
+              !e.metaKey &&
+              !e.altKey
+            ) {
+              e.preventDefault();
+              sendRawInput(e.key);
             }
           }}
           onKeyDown={(e) => {
@@ -3030,6 +3494,9 @@ export const TerminalView = forwardRef<TerminalViewRef, TerminalViewProps>(
               performance.now() - compositionEndAtRef.current < 60
             ) {
               e.preventDefault();
+              return;
+            }
+            if (prefixKey.isPrefixKeyEvent(e.nativeEvent)) {
               return;
             }
             if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "f") {
@@ -3065,15 +3532,34 @@ export const TerminalView = forwardRef<TerminalViewRef, TerminalViewProps>(
             }
             if (pastedFiles.length > 0) {
               e.preventDefault();
-              void uploadFiles(pastedFiles);
+              if (pastedFiles.length === 1 && pastedFiles[0].type.startsWith("image/")) {
+                const img = pastedFiles[0];
+                void readFileAsBase64(img)
+                  .then(({ base64, mime }) => {
+                    const decision = shouldSendClipboardImagePaste(
+                      recentImagePasteRef.current,
+                      { data: base64, mime },
+                    );
+                    recentImagePasteRef.current = decision.recent;
+                    if (decision.send) {
+                      void uploadFiles([img]);
+                    }
+                  })
+                  .catch(() => {
+                    void uploadFiles([img]);
+                  });
+              } else {
+                void uploadFiles(pastedFiles);
+              }
               return;
             }
             const text = e.clipboardData.getData("text");
             if (text) {
               e.preventDefault();
+              const normalized = text.replace(/\r?\n/g, "\r");
               const payload = frameRef.current?.bracketed_paste
-                ? `\x1b[200~${text}\x1b[201~`
-                : text;
+                ? `\x1b[200~${normalized}\x1b[201~`
+                : normalized;
               sendRawInput(payload);
             }
           }}
@@ -3244,8 +3730,38 @@ export const TerminalView = forwardRef<TerminalViewRef, TerminalViewProps>(
             ))}
           </div>
         )}
+        {hoverPathSegments && hoverPathSegments.length > 0 && (
+          <div
+            data-testid="terminal-link-underline"
+            style={{
+              position: "absolute",
+              left: 8,
+              top: 6 + paintOffsetYRef.current,
+              pointerEvents: "none",
+              zIndex: 4,
+            }}
+          >
+            {hoverPathSegments.map((seg, i) => {
+              const { cellW, cellH } = metricsRef.current;
+              return (
+                <div
+                  key={`${seg.row}-${seg.start}-${i}`}
+                  style={{
+                    position: "absolute",
+                    left: seg.start * cellW,
+                    top: (seg.row + 1) * cellH - 2,
+                    width: Math.max(1, seg.end - seg.start + 1) * cellW,
+                    height: 1,
+                    background: theme.foreground ?? "#e4e4e7",
+                  }}
+                />
+              );
+            })}
+          </div>
+        )}
         {uploadStatus && (
           <div
+            data-testid="terminal-upload-status"
             style={{
               position: "absolute",
               left: 12,
@@ -3352,6 +3868,8 @@ export const TerminalView = forwardRef<TerminalViewRef, TerminalViewProps>(
             Copied
           </div>
         )}
+      </div>
+      </div>
       </div>
     );
   },

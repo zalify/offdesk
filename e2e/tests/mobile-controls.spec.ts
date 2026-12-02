@@ -258,11 +258,16 @@ test("mobile terminal switch over a slow link keeps the previous screen until th
   // late, longer than any fixed hold timeout would wait.
   const SLOW_LINK_MS = 1500;
   let slowTerminalId: string | null = null;
-  await page.routeWebSocket(/\/ws\/terminal\//, (socket) => {
+  await page.routeWebSocket(/\/ws\/terminals-mux|\/ws\/terminal\//, (socket) => {
     const server = socket.connectToServer();
-    if (!slowTerminalId || !socket.url().includes(slowTerminalId)) return;
+    const isMux = socket.url().includes("/ws/terminals-mux");
+    if (!isMux && (!slowTerminalId || !socket.url().includes(slowTerminalId))) return;
     server.onMessage((message) => {
-      setTimeout(() => socket.send(message), SLOW_LINK_MS);
+      if (slowTerminalId && (isMux || socket.url().includes(slowTerminalId))) {
+        setTimeout(() => socket.send(message), SLOW_LINK_MS);
+      } else {
+        socket.send(message);
+      }
     });
   });
 
@@ -463,7 +468,7 @@ test("mobile touch drag sends terminal scroll input", async ({ page }) => {
   // line boundary, and it reports at whichever touchmove crossed first. On a
   // fitted terminal the first move (0.65h -> 0.5h) clears a line easily and
   // reports from the middle, which is what this test asserts. Before the fit
-  // lands, .xterm-screen is a few pixels tall, the first move produces
+  // lands, [data-testid='native-terminal-view'] is a few pixels tall, the first move produces
   // nothing, and the report comes from the second move at 0.35h instead —
   // roughly a sixth of the screen off, so the assertion misses by more than
   // its tolerance. hasXtermInstance is true well before the fit, so wait for
@@ -1138,7 +1143,7 @@ async function getXtermViewportState(
 
 async function dispatchTerminalTouchDrag(page: Page): Promise<void> {
   await getImmersiveTerminal(page)
-    .locator(".xterm-screen")
+    .locator("[data-testid='native-terminal-view']")
     .evaluate((screen) => {
       const rect = screen.getBoundingClientRect();
       const x = rect.left + rect.width / 2;
@@ -1180,7 +1185,7 @@ async function dispatchTerminalTouchDrag(page: Page): Promise<void> {
 /** Rendered height of the terminal screen, in CSS pixels. */
 async function terminalScreenHeight(page: Page): Promise<number> {
   return getImmersiveTerminal(page)
-    .locator(".xterm-screen")
+    .locator("[data-testid='native-terminal-view']")
     .evaluate((screen) => screen.getBoundingClientRect().height);
 }
 
@@ -1200,7 +1205,7 @@ async function terminalHasKeyboardFocus(
 ): Promise<boolean> {
   return page.evaluate(() => {
     const active = document.activeElement;
-    return active instanceof HTMLElement && active.closest(".xterm") !== null;
+    return active instanceof HTMLElement && active.closest("[data-testid='native-terminal-view']") !== null;
   });
 }
 

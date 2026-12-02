@@ -21,11 +21,12 @@ test("duplicate browser image paste events send one image_paste frame", async ({
   const imagePasteFrames: unknown[] = [];
 
   page.on("websocket", (socket: WebSocket) => {
-    if (!socket.url().includes("/ws/terminal/")) return;
+    if (!socket.url().includes("/ws/terminal/") && !socket.url().includes("/ws/terminals-mux")) return;
     socket.on("framesent", (frame) => {
       if (typeof frame.payload !== "string") return;
-      const payload = JSON.parse(frame.payload) as { type?: string };
-      if (payload.type === "image_paste") {
+      const raw = JSON.parse(frame.payload) as { type?: string; msg?: { type?: string } };
+      const payload = raw.type === "mux_msg" ? raw.msg : raw;
+      if (payload?.type === "image_paste" || payload?.type === "upload_begin") {
         imagePasteFrames.push(payload);
       }
     });
@@ -181,8 +182,8 @@ async function dispatchClipboardImagePaste(page: Page): Promise<void> {
     if (!immersive) throw new Error("immersive terminal is not mounted");
 
     const target =
-      immersive.querySelector(".xterm-helper-textarea") ??
-      immersive.querySelector(".xterm") ??
+      immersive.querySelector("textarea[aria-label='Terminal input']") ??
+      immersive.querySelector("[data-testid='native-terminal-view']") ??
       immersive;
 
     const data = new DataTransfer();
@@ -206,7 +207,7 @@ async function dispatchDocumentDrop(page: Page): Promise<void> {
     );
     if (!immersive) throw new Error("immersive terminal is not mounted");
 
-    const target = immersive.querySelector(".xterm") ?? immersive;
+    const target = immersive.querySelector("[data-testid='native-terminal-view']") ?? immersive;
     const data = new DataTransfer();
     data.items.add(
       new File(["offdesk-document"], "brief.docx", {

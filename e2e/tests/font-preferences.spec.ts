@@ -1,6 +1,7 @@
 import { devices, expect, test, type Page } from "@playwright/test";
-import type { Terminal } from "@xterm/xterm";
 import { mobileOpenHostSheet, openApp } from "./helpers";
+
+type Terminal = { options: { fontFamily?: string; fontSize?: number } };
 
 async function mockTerminal(page: Page) {
   await page.route("**/api/bootstrap", route => route.fulfill({ json: {

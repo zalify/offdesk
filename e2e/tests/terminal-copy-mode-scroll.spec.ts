@@ -39,7 +39,7 @@ test("trackpad scroll back to bottom exits tmux copy-mode despite lift-off jitte
     .poll(() => readTerminalText(page, terminalId), { timeout: 10_000 })
     .toContain("200");
 
-  const screen = getImmersiveTerminal(page).locator(".xterm-screen");
+  const screen = getImmersiveTerminal(page).locator("[data-testid='native-terminal-view']");
   const box = await screen.boundingBox();
   expect(box).not.toBeNull();
   await page.mouse.move(box!.x + box!.width / 2, box!.y + box!.height / 2);
@@ -94,6 +94,7 @@ async function readTerminalText(
       rows: number;
       buffer: {
         active: {
+          viewportY?: number;
           getLine(y: number): { translateToString(trim: boolean): string } | undefined;
         };
       };
@@ -105,9 +106,10 @@ async function readTerminalText(
     ).__offdeskTerminals;
     const term = map?.get(tid);
     if (!term) return "";
+    const vpY = term.buffer.active.viewportY ?? 0;
     const lines: string[] = [];
     for (let y = 0; y < term.rows; y++) {
-      lines.push(term.buffer.active.getLine(y)?.translateToString(true) ?? "");
+      lines.push(term.buffer.active.getLine(vpY + y)?.translateToString(true) ?? "");
     }
     return lines.join("\n");
   }, terminalId);

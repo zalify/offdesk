@@ -210,7 +210,7 @@ for (const width of [390, 1024]) {
           buffer: { active: { length: number; getLine: (row: number) => { translateToString: (trim: boolean) => string } | undefined } };
         }> }).__offdeskTerminals;
         const buffer = terminals?.get(id)?.buffer.active;
-        return buffer ? Array.from({ length: buffer.length }, (_, row) => buffer.getLine(row)?.translateToString(true) ?? "").join("\n") : "";
+        return buffer ? Array.from({ length: buffer.length }, (_, row) => buffer.getLine(row)?.translateToString(true) ?? "").join("") : "";
       }, terminalId)).toContain(marker);
       await page.getByTestId("extended-keybar-select-toggle").click();
       const overlay = page.getByTestId("terminal-select-overlay");

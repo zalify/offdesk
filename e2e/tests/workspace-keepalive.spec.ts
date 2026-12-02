@@ -111,7 +111,7 @@ async function focusTerminal(page: Page, terminalId: string): Promise<void> {
     map?.get(tid)?.focus();
   }, terminalId);
   const focused = await page.evaluate(() =>
-    document.activeElement?.classList.contains("xterm-helper-textarea"),
+    document.activeElement?.getAttribute("aria-label") === "Terminal input",
   );
   expect(focused, "xterm helper textarea is not focused").toBe(true);
 }

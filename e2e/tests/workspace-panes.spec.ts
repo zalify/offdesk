@@ -491,7 +491,7 @@ async function paneTerminalScale(page: Page, terminalId: string) {
 async function paneXtermScrollbarWidth(page: Page, terminalId: string) {
   return page
     .getByTestId(`workspace-pane-${terminalId}`)
-    .locator(".xterm-viewport")
+    .locator("[data-testid='native-terminal-view']")
     .first()
     .evaluate((element) => getComputedStyle(element).scrollbarWidth);
 }

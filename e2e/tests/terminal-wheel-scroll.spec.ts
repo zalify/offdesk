@@ -44,7 +44,7 @@ test("small wheel deltas send terminal scroll input immediately", async ({
   await expect(getImmersiveTerminal(page)).toBeVisible();
   await expect.poll(() => hasXtermInstance(page, terminalId)).toBe(true);
 
-  const screen = getImmersiveTerminal(page).locator(".xterm-screen");
+  const screen = getImmersiveTerminal(page).locator("[data-testid='native-terminal-view']");
   const box = await screen.boundingBox();
   expect(box).not.toBeNull();
 

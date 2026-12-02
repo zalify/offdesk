@@ -15,7 +15,8 @@ test("bulk input and legacy keypress preserve a whole dictated paragraph", async
     if (typeof frame.payload !== "string") return;
     try {
       const message = JSON.parse(frame.payload);
-      if (message.type === "input") inputs.push(message.data);
+      const inner = message.type === "mux_msg" ? message.msg : message;
+      if (inner?.type === "input") inputs.push(inner.data);
     } catch { /* binary output */ }
   }));
   await openApp(page);
@@ -24,7 +25,7 @@ test("bulk input and legacy keypress preserve a whole dictated paragraph", async
   const id = await createTerminalViaApi(page, { cwd: "/tmp", startupCommand: "env BASH_SILENCE_DEPRECATION_WARNING=1 bash --noprofile --norc" });
   await expandTerminalById(page, id);
   await expect.poll(() => readTerminalBuffer(page, id)).toMatch(/bash-\d+\.\d+[#$]/);
-  const textarea = page.locator(".xterm-helper-textarea").first();
+  const textarea = page.locator("textarea[aria-label='Terminal input']").first();
   await textarea.focus();
   inputs.length = 0;
   const text = "这是一次语音输入测试，请保留整段文字，包括重复词测试测试、English 和标点。";
@@ -44,7 +45,7 @@ test("Apple delayed 229 punctuation, tail replacement and dictation reach the te
   const inputs: string[] = [];
   page.on("websocket", socket => socket.on("framesent", frame => {
     if (typeof frame.payload !== "string") return;
-    try { const message = JSON.parse(frame.payload); if (message.type === "input") inputs.push(message.data); } catch {}
+    try { const message = JSON.parse(frame.payload); const inner = message.type === "mux_msg" ? message.msg : message; if (inner?.type === "input") inputs.push(inner.data); } catch {}
   }));
   await openApp(page);
   await resetMachineState(page);
@@ -52,7 +53,7 @@ test("Apple delayed 229 punctuation, tail replacement and dictation reach the te
   const id = await createTerminalViaApi(page, { cwd: "/tmp", startupCommand: "env BASH_SILENCE_DEPRECATION_WARNING=1 bash --noprofile --norc" });
   await expandTerminalById(page, id);
   await expect.poll(() => readTerminalBuffer(page, id)).toMatch(/bash-\d+\.\d+[#$]/);
-  const textarea = page.locator(".xterm-helper-textarea").first();
+  const textarea = page.locator("textarea[aria-label='Terminal input']").first();
   await textarea.focus();
   inputs.length = 0;
   await textarea.evaluate(async element => {
@@ -97,14 +98,14 @@ test("Paste sends the full paragraph without Enter, mode switching or keyboard f
   const inputs: string[] = [], commands: string[] = [];
   page.on("websocket", socket => socket.on("framesent", frame => {
     if (typeof frame.payload !== "string") return;
-    try { const m = JSON.parse(frame.payload); if (m.type === "input") inputs.push(m.data); if (m.type === "command_input") commands.push(m.data); } catch {}
+    try { const raw = JSON.parse(frame.payload); const m = raw.type === "mux_msg" ? raw.msg : raw; if (m?.type === "input") inputs.push(m.data); if (m?.type === "command_input") commands.push(m.data); } catch {}
   }));
   await openApp(page); await resetMachineState(page); await requestMachineControl(page);
   const id = await createTerminalViaApi(page, { cwd: "/tmp", startupCommand: "env BASH_SILENCE_DEPRECATION_WARNING=1 bash --noprofile --norc" });
   await expandTerminalById(page, id);
   await expect.poll(() => readTerminalBuffer(page, id)).toMatch(/bash-\d+\.\d+[#$]/);
   inputs.length = 0;
-  const textarea = page.locator(".xterm-helper-textarea").first();
+  const textarea = page.locator("textarea[aria-label='Terminal input']").first();
   await expect(textarea).not.toBeFocused();
   await page.getByRole("button", { name: "Paste", exact: true }).tap();
   // xterm normalizes pasted line breaks to CR and honors bracketed paste.
@@ -128,7 +129,7 @@ test("denied clipboard access reports an error and leaves direct input usable", 
   await expect(page.getByRole("alert")).toContainText("Could not read the clipboard");
   await expect(page.getByTestId("composer-input")).toHaveCount(0);
   await page.getByTestId("extended-keybar-keyboard").tap();
-  await expect(page.locator(".xterm-helper-textarea").first()).toBeFocused();
+  await expect(page.locator("textarea[aria-label='Terminal input']").first()).toBeFocused();
 });
 
 test("terminal Enter preserves focus after the OS dismisses the keyboard", async ({ page }) => {
@@ -144,7 +145,7 @@ test("terminal Enter preserves focus after the OS dismisses the keyboard", async
   const id = await createTerminalViaApi(page, { cwd: "/tmp" });
   await expandTerminalById(page, id);
   await page.getByTitle("Show keyboard", { exact: true }).click();
-  const textarea = page.locator(".xterm-helper-textarea").first();
+  const textarea = page.locator("textarea[aria-label='Terminal input']").first();
   await expect(textarea).toBeFocused();
   // Models dismissing the OS keyboard outside our toggle: the app's old
   // keyboardVisible flag remains true. Key-bar input must not refocus it.

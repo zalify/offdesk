@@ -225,7 +225,7 @@ test.describe("desktop drag-drop", () => {
       dt.items.add(new File([bytes], "dropped report.pdf", { type: "application/pdf" }));
       return dt;
     }, BIG_SIZE);
-    const target = getImmersiveTerminal(page).locator(".xterm").first();
+    const target = getImmersiveTerminal(page).locator("[data-testid='native-terminal-view']").first();
     await target.dispatchEvent("dragover", { dataTransfer: dt });
     await target.dispatchEvent("drop", { dataTransfer: dt });
     const strip = page.getByTestId("terminal-upload-status");
