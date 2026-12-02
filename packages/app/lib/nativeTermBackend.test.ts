@@ -26,7 +26,7 @@ describe("nativeTermBackend (WASM)", () => {
     };
     const wasmUrl = new URL("../public/term-wasm/offdesk_term_wasm.wasm", import.meta.url);
     const bytes = fsMod.readFileSync(wasmUrl);
-    await initTermWasmFromBytes(bytes);
+    await initTermWasmFromBytes(new Uint8Array(bytes));
   });
 
   it("round-trips open, feed (ANSI + CJK), resize, scroll, plain_lines, and close", async () => {
