@@ -1,12 +1,14 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import { Maximize2, Minimize2 } from "lucide-react";
+import { DrawerResizeHandle, useDrawerWidth } from "./DrawerResizeHandle.web";
 import { FileBrowser } from "./FileBrowser.web";
 import { colors } from "@/lib/colors";
 import { rem } from "@/lib/rem";
 import { UNSAVED_EDIT_NOTICE } from "@/lib/fileEdit";
 import { showNotice } from "@/lib/workspaceToast";
 
-// The phone's file browser: a full-screen surface over the terminal area (the
-// terminals underneath stay mounted) with a back button, sized for touch.
+// The phone / foldable / tablet file browser: full-screen on narrow phones,
+// resizable right-side split panel with a 1-tap expand toggle on wider screens.
 export function FileBrowserMobileSurface({
   machineId,
   machineName,
@@ -30,6 +32,8 @@ export function FileBrowserMobileSurface({
 }) {
   // An open editor with unsaved changes keeps the surface open.
   const [dirty, setDirty] = useState(false);
+  const [expanded, setExpanded] = useState(false);
+  const panelRef = useRef<HTMLDivElement>(null);
   const [isSplitPane, setIsSplitPane] = useState(() =>
     typeof window !== "undefined" ? window.innerWidth >= 680 : false,
   );
@@ -39,6 +43,21 @@ export function FileBrowserMobileSurface({
     window.addEventListener("resize", onResize);
     return () => window.removeEventListener("resize", onResize);
   }, []);
+
+  const getMaxContainerWidth = useCallback(
+    () => panelRef.current?.parentElement?.getBoundingClientRect().width ?? window.innerWidth,
+    [],
+  );
+
+  const { customWidth, resizing, handleProps } = useDrawerWidth({
+    storageKey: "offdesk:files-drawer-width",
+    panelRef,
+    minWidth: 320,
+    maxFraction: 0.96,
+    getMaxContainerWidth,
+    onDragStart: () => setExpanded(false),
+  });
+
   // Back first closes a sheet or leaves selection mode, then the surface.
   const backHandlerRef = useRef<(() => boolean) | null>(null);
   const onClose = useCallback(() => {
@@ -53,9 +72,20 @@ export function FileBrowserMobileSurface({
     },
     [onOpenTerminal, close],
   );
+
+  const panelWidth = !isSplitPane
+    ? "100%"
+    : expanded
+      ? "100%"
+      : customWidth !== null
+        ? `min(${customWidth}px, 96%)`
+        : "min(440px, 52vw)";
+
   return (
     <div
+      ref={panelRef}
       data-testid="mobile-file-browser-surface"
+      data-expanded={isSplitPane && expanded ? "true" : "false"}
       // The surface takes its own touches; edge swipes do not switch terminals.
       data-edge-swipe="off"
       style={{
@@ -64,9 +94,11 @@ export function FileBrowserMobileSurface({
         right: 0,
         bottom: 0,
         left: isSplitPane ? "auto" : 0,
-        width: isSplitPane ? "min(440px, 52vw)" : "100%",
-        borderLeft: isSplitPane ? `1px solid ${colors.line}` : undefined,
-        boxShadow: isSplitPane ? "-8px 0 24px rgba(0, 0, 0, 0.35)" : undefined,
+        width: panelWidth,
+        borderLeft: isSplitPane && !expanded ? `1px solid ${colors.line}` : undefined,
+        boxShadow: isSplitPane && !expanded ? "-8px 0 24px rgba(0, 0, 0, 0.35)" : undefined,
+        transition: resizing ? "none" : "width 160ms ease",
+        userSelect: resizing ? "none" : undefined,
         zIndex: 5,
         display: "flex",
         flexDirection: "column",
@@ -76,8 +108,25 @@ export function FileBrowserMobileSurface({
         color: colors.fg0,
       }}
     >
-      {/* P08: `← back to terminal`, then the Files heading and where. */}
-      <div style={{ flexShrink: 0, display: "flex", alignItems: "center", padding: "4px 8px" }}>
+      {isSplitPane && (
+        <DrawerResizeHandle
+          testId="files-drawer-resize-handle"
+          ariaLabel="Resize files panel"
+          resizing={resizing}
+          handleProps={handleProps}
+        />
+      )}
+      {/* P08: `← back to terminal` + 1-tap widen/fullscreen on foldables & tablets */}
+      <div
+        style={{
+          flexShrink: 0,
+          display: "flex",
+          alignItems: "center",
+          justifyContent: "space-between",
+          gap: 8,
+          padding: "4px 8px",
+        }}
+      >
         <button
           type="button"
           data-testid="mobile-file-browser-surface-back"
@@ -89,6 +138,29 @@ export function FileBrowserMobileSurface({
         >
           ← back to terminal
         </button>
+        {isSplitPane && (
+          <button
+            type="button"
+            data-testid="files-drawer-expand"
+            aria-label={expanded ? "Restore files panel width" : "Expand files panel to full width"}
+            aria-pressed={expanded}
+            title={expanded ? "Restore width" : "Full width"}
+            onClick={() => setExpanded((v) => !v)}
+            className="odk-text-btn"
+            style={{
+              height: 40,
+              minWidth: 40,
+              padding: "0 10px",
+              display: "inline-flex",
+              alignItems: "center",
+              justifyContent: "center",
+              gap: 6,
+              color: expanded ? colors.accent : colors.fg2,
+            }}
+          >
+            {expanded ? <Minimize2 size={16} aria-hidden /> : <Maximize2 size={16} aria-hidden />}
+          </button>
+        )}
       </div>
       <div style={{ flexShrink: 0, padding: "0 16px 10px", display: "flex", flexDirection: "column", gap: 6 }}>
         <h1 style={{ margin: 0, fontFamily: "var(--font-display)", fontSize: rem(28), lineHeight: rem(34), fontWeight: 600, letterSpacing: "-0.035em" }}>Files</h1>

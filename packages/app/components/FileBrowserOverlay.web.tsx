@@ -1,13 +1,15 @@
-import { useCallback, useEffect, useState } from "react";
-import { X } from "lucide-react";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { Maximize2, Minimize2 } from "lucide-react";
+import { DrawerResizeHandle, useDrawerWidth } from "./DrawerResizeHandle.web";
 import { FileBrowser } from "./FileBrowser.web";
 import { colors, colorAlpha } from "@/lib/colors";
 import { rem } from "@/lib/rem";
 import { UNSAVED_EDIT_NOTICE } from "@/lib/fileEdit";
 import { showNotice } from "@/lib/workspaceToast";
 
-// A floating panel over the workspace listing one machine's files, like the
-// agent browser overlay. The workspace underneath stays mounted.
+// A floating panel over the workspace listing one machine's files.
+// The workspace underneath stays mounted; users can drag the left edge to
+// adjust width or toggle full-screen in one tap.
 export function FileBrowserOverlay({
   machineId,
   machineName,
@@ -31,6 +33,15 @@ export function FileBrowserOverlay({
 }) {
   // An open editor with unsaved changes keeps the overlay open.
   const [dirty, setDirty] = useState(false);
+  const [expanded, setExpanded] = useState(false);
+  const panelRef = useRef<HTMLDivElement>(null);
+  const { customWidth, resizing, handleProps } = useDrawerWidth({
+    storageKey: "offdesk:files-drawer-width",
+    panelRef,
+    minWidth: 360,
+    maxFraction: 0.96,
+    onDragStart: () => setExpanded(false),
+  });
   const onClose = useCallback(() => {
     if (dirty) showNotice(UNSAVED_EDIT_NOTICE);
     else close();
@@ -70,34 +81,49 @@ export function FileBrowserOverlay({
         background: colorAlpha.overlay,
         display: "flex",
         alignItems: "center",
-        justifyContent: "center",
+        justifyContent: "flex-end",
       }}
     >
       <div
+        ref={panelRef}
         role="dialog"
         aria-label={`Files on ${machineName}`}
         data-testid="file-browser-overlay"
+        data-expanded={expanded ? "true" : "false"}
         tabIndex={-1}
         style={{
-          width: "min(96vw, 1400px)",
-          height: "min(90vh, 900px)",
+          position: "relative",
+          width: expanded
+            ? "100vw"
+            : customWidth !== null
+              ? `min(${customWidth}px, 96vw)`
+              : "min(92vw, 1240px)",
+          height: expanded ? "100vh" : "100%",
           display: "flex",
           flexDirection: "column",
           background: colors.bg1,
           color: colors.fg0,
-          border: `1px solid ${colors.line}`,
-          borderRadius: 6,
-          boxShadow: "0 24px 64px rgb(0 0 0 / 0.45)",
+          borderLeft: expanded ? undefined : `1px solid ${colors.line}`,
+          borderRadius: 0,
+          boxShadow: "-16px 0 48px rgb(0 0 0 / 0.42)",
+          transition: resizing ? "none" : "width 160ms ease",
+          userSelect: resizing ? "none" : undefined,
           overflow: "hidden",
           outline: "none",
         }}
       >
+        <DrawerResizeHandle
+          testId="files-drawer-resize-handle"
+          ariaLabel="Resize files panel"
+          resizing={resizing}
+          handleProps={handleProps}
+        />
         <div
           style={{
             display: "flex",
             alignItems: "center",
-            gap: 12,
-            padding: "14px 20px",
+            gap: 10,
+            padding: "12px 18px",
             borderBottom: `1px solid ${colors.lineSoft}`,
             flexShrink: 0,
           }}
@@ -105,6 +131,26 @@ export function FileBrowserOverlay({
           <h2 style={{ margin: 0, flex: 1, minWidth: 0, fontSize: rem(18), lineHeight: rem(24), fontWeight: 600, letterSpacing: "-0.02em", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
             files on {machineName}
           </h2>
+          <button
+            type="button"
+            data-testid="files-drawer-expand"
+            aria-label={expanded ? "Restore files panel width" : "Expand files panel to full width"}
+            aria-pressed={expanded}
+            title={expanded ? "Restore width" : "Full width"}
+            onClick={() => setExpanded((v) => !v)}
+            className="odk-text-btn"
+            style={{
+              display: "inline-flex",
+              alignItems: "center",
+              justifyContent: "center",
+              minWidth: 32,
+              height: 32,
+              padding: "0 6px",
+              color: expanded ? colors.accent : colors.fg2,
+            }}
+          >
+            {expanded ? <Minimize2 size={15} aria-hidden /> : <Maximize2 size={15} aria-hidden />}
+          </button>
           <button
             type="button"
             data-testid="file-browser-overlay-close"

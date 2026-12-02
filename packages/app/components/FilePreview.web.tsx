@@ -319,51 +319,66 @@ export function FilePreview({
       style={{ flex: 1, minHeight: 0, display: "flex", flexDirection: "column" }}
     >
       <div
+        data-testid="file-browser-preview-header"
         style={{
           display: "flex",
           alignItems: "center",
-          gap: 8,
+          flexWrap: "wrap",
+          rowGap: 6,
+          columnGap: 6,
           padding: touch ? "6px 10px" : "10px 20px",
           borderBottom: `1px solid ${colors.lineSoft}`,
           flexShrink: 0,
+          minWidth: 0,
         }}
       >
-        {!editor && (
-          <button
-            type="button"
-            data-testid="file-browser-preview-back"
-            aria-label="Back to the list"
-            title="Back to the list (Esc)"
-            onClick={onBack}
-            style={{ ...textButton(false, false), border: "none", color: colors.fg2, padding: "0 6px" }}
-          >
-            ←{!touch && " back to the list"}
-          </button>
-        )}
-        <div style={{ flex: 1, minWidth: 0, padding: "0 4px" }}>
-          <div
-            data-testid="file-browser-preview-name"
-            title={path}
-            style={{
-              fontSize: rem(13),
-              fontWeight: 500,
-              overflow: "hidden",
-              textOverflow: "ellipsis",
-              whiteSpace: "nowrap",
-            }}
-          >
-            {name}
-          </div>
-          {editor ? (
-            <div style={{ fontSize: rem(11), color: dirty ? colors.warn : colors.fg3 }}>
-              {dirty ? "editing · not saved" : "editing"}
-            </div>
-          ) : (
-            shownSize !== undefined && (
-              <div style={{ fontSize: rem(11), color: colors.fg3 }}>{formatBytes(shownSize)}</div>
-            )
+        <div style={{ display: "flex", alignItems: "center", gap: 6, flex: "1 1 160px", minWidth: 0 }}>
+          {!editor && (
+            <button
+              type="button"
+              data-testid="file-browser-preview-back"
+              aria-label="Back to the list"
+              title="Back to the list (Esc)"
+              onClick={onBack}
+              style={{ ...textButton(false, false), border: "none", color: colors.fg2, padding: "0 6px" }}
+            >
+              ←{!touch && " back to the list"}
+            </button>
           )}
+          <div style={{ flex: 1, minWidth: 0, padding: "0 4px" }}>
+            <div
+              data-testid="file-browser-preview-name"
+              title={path}
+              style={{
+                fontSize: rem(13),
+                fontWeight: 500,
+                overflow: "hidden",
+                textOverflow: "ellipsis",
+                whiteSpace: "nowrap",
+              }}
+            >
+              {name}
+            </div>
+            {editor ? (
+              <div style={{ fontSize: rem(11), color: dirty ? colors.warn : colors.fg3 }}>
+                {dirty ? "editing · not saved" : "editing"}
+              </div>
+            ) : (
+              shownSize !== undefined && (
+                <div style={{ fontSize: rem(11), color: colors.fg3 }}>{formatBytes(shownSize)}</div>
+              )
+            )}
+          </div>
         </div>
+        <div
+          style={{
+            display: "flex",
+            alignItems: "center",
+            flexWrap: "wrap",
+            gap: 6,
+            maxWidth: "100%",
+          }}
+        >
         {editor && editor.phase === "discard?" && (
           <>
             <button
@@ -478,6 +493,7 @@ export function FilePreview({
             {downloadButton(false)}
           </>
         )}
+        </div>
       </div>
 
       <div style={{ flex: 1, minHeight: 0, display: "flex", flexDirection: "column" }}>

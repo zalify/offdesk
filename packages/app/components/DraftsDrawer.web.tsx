@@ -19,6 +19,7 @@ import {
 } from "lucide-react";
 import type { SpaceInfo } from "@offdesk/shared";
 import { DraftArtifactPreview } from "./DraftArtifactPreview.web";
+import { DrawerResizeHandle, useDrawerWidth } from "./DrawerResizeHandle.web";
 import { DatabasesPane } from "./draftdb/DatabasesPane.web";
 import { useDraftDatabases } from "./draftdb/useDraftDatabases";
 import { ShareControl } from "./draftdb/ShareControl.web";
@@ -108,16 +109,7 @@ export function DraftsDrawer({
   const [section, setSection] = useState<"drafts" | "databases">("drafts");
   const [dbOpen, setDbOpen] = useState(false);
   const [dbOpenRequest, setDbOpenRequest] = useState<{ id: string; viewId?: string; nonce: number } | null>(null);
-  const [customWidth, setCustomWidth] = useState<number | null>(() => {
-    try {
-      const raw = Number(localStorage.getItem("offdesk:drafts-drawer-width"));
-      return Number.isFinite(raw) && raw >= 360 ? raw : null;
-    } catch {
-      return null;
-    }
-  });
-  const [resizing, setResizing] = useState(false);
-  const [resizeHover, setResizeHover] = useState(false);
+  const panelRef = useRef<HTMLDivElement>(null);
   const [viewportWidth, setViewportWidth] = useState(() =>
     typeof window !== "undefined" ? window.innerWidth : 1024,
   );
@@ -134,40 +126,17 @@ export function DraftsDrawer({
     open,
     onClose,
   });
-
-  const startResize = useCallback((e: React.MouseEvent) => {
-    e.preventDefault();
-    e.stopPropagation();
-    setResizing(true);
-    const onMove = (ev: MouseEvent) => {
-      const maxW = Math.max(420, Math.floor(window.innerWidth * 0.95));
-      const next = Math.max(360, Math.min(maxW, Math.round(window.innerWidth - ev.clientX)));
-      setCustomWidth(next);
-    };
-    const onUp = (ev: MouseEvent) => {
-      setResizing(false);
-      window.removeEventListener("mousemove", onMove);
-      window.removeEventListener("mouseup", onUp);
-      const maxW = Math.max(420, Math.floor(window.innerWidth * 0.95));
-      const finalW = Math.max(360, Math.min(maxW, Math.round(window.innerWidth - ev.clientX)));
-      try {
-        localStorage.setItem("offdesk:drafts-drawer-width", String(finalW));
-      } catch {
-        // ignore storage quota errors
-      }
-    };
-    window.addEventListener("mousemove", onMove);
-    window.addEventListener("mouseup", onUp);
-  }, []);
-
-  const resetWidth = useCallback(() => {
-    setCustomWidth(null);
-    try {
-      localStorage.removeItem("offdesk:drafts-drawer-width");
-    } catch {
-      // ignore
-    }
-  }, []);
+  const {
+    customWidth,
+    resizing,
+    resetWidth,
+    handleProps: resizeHandleProps,
+  } = useDrawerWidth({
+    storageKey: "offdesk:drafts-drawer-width",
+    panelRef,
+    minWidth: 320,
+    maxFraction: 0.96,
+  });
 
   const [editTitle, setEditTitle] = useState("");
   const [editContent, setEditContent] = useState("");
@@ -540,6 +509,7 @@ export function DraftsDrawer({
       }}
     >
       <div
+        ref={panelRef}
         data-testid="drafts-drawer"
         data-sheet-snap={isBottomSheet ? sheet.snap : undefined}
         onClick={(e) => e.stopPropagation()}
@@ -547,10 +517,10 @@ export function DraftsDrawer({
           position: "relative",
           width: isBottomSheet
             ? "100%"
-            : isCompact
-              ? "min(440px, 52vw)"
-              : customWidth !== null
-                ? `min(${customWidth}px, 95vw)`
+            : customWidth !== null
+              ? `min(${customWidth}px, 96vw)`
+              : isCompact
+                ? "min(440px, 52vw)"
                 : wide || (inDatabases && dbOpen)
                   ? "min(960px, 94vw)"
                   : "min(700px, 92vw)",
@@ -616,39 +586,14 @@ export function DraftsDrawer({
             />
           </div>
         )}
-        {/* Left-edge drag handle to resize drawer width */}
-        {!isCompact && (
-          <div
-            role="separator"
-            aria-orientation="vertical"
-            aria-label="Resize notes drawer"
-            title="Drag to resize width · Double-click to reset"
-            onMouseDown={startResize}
-            onDoubleClick={resetWidth}
-            onMouseEnter={() => setResizeHover(true)}
-            onMouseLeave={() => setResizeHover(false)}
-            style={{
-              position: "absolute",
-              left: 0,
-              top: 0,
-              bottom: 0,
-              width: 8,
-              cursor: "col-resize",
-              zIndex: 12,
-              display: "flex",
-              alignItems: "center",
-              justifyContent: "flex-start",
-            }}
-          >
-            <div
-              style={{
-                width: resizing || resizeHover ? 3 : 0,
-                height: "100%",
-                background: resizing ? colors.accent : colorAlpha.accentLine,
-                transition: "width 120ms ease, background 120ms ease",
-              }}
-            />
-          </div>
+        {/* Left-edge touch + mouse drag handle to resize drawer width (desktop + foldable/tablet) */}
+        {!isBottomSheet && (
+          <DrawerResizeHandle
+            testId="drafts-drawer-resize-handle"
+            ariaLabel="Resize notes drawer"
+            resizing={resizing}
+            handleProps={resizeHandleProps}
+          />
         )}
         {/* Header */}
         <div
