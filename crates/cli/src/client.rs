@@ -608,6 +608,19 @@ impl HubClient {
         unread: bool,
         limit: usize,
     ) -> Result<Vec<crate::commands::msg::AgentMessageInfo>, CliError> {
+        self.list_agent_messages_with_waiter(to, channel, thread, None, unread, limit)
+            .await
+    }
+
+    pub async fn list_agent_messages_with_waiter(
+        &self,
+        to: Option<&str>,
+        channel: Option<&str>,
+        thread: Option<&str>,
+        waiter_terminal_id: Option<&str>,
+        unread: bool,
+        limit: usize,
+    ) -> Result<Vec<crate::commands::msg::AgentMessageInfo>, CliError> {
         let mut req = self.http.get(self.url("/messages"));
         if let Some(v) = to {
             req = req.query(&[("to", v)]);
@@ -617,6 +630,9 @@ impl HubClient {
         }
         if let Some(v) = thread {
             req = req.query(&[("thread", v)]);
+        }
+        if let Some(v) = waiter_terminal_id {
+            req = req.query(&[("waiter_terminal_id", v)]);
         }
         if unread {
             req = req.query(&[("unread", "true")]);
