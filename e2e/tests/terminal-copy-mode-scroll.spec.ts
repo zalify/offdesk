@@ -94,6 +94,7 @@ async function readTerminalText(
       rows: number;
       buffer: {
         active: {
+          viewportY?: number;
           getLine(y: number): { translateToString(trim: boolean): string } | undefined;
         };
       };
@@ -105,9 +106,10 @@ async function readTerminalText(
     ).__offdeskTerminals;
     const term = map?.get(tid);
     if (!term) return "";
+    const vpY = term.buffer.active.viewportY ?? 0;
     const lines: string[] = [];
     for (let y = 0; y < term.rows; y++) {
-      lines.push(term.buffer.active.getLine(y)?.translateToString(true) ?? "");
+      lines.push(term.buffer.active.getLine(vpY + y)?.translateToString(true) ?? "");
     }
     return lines.join("\n");
   }, terminalId);

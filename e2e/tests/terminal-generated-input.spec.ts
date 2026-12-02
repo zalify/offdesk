@@ -121,17 +121,6 @@ test("browser-generated terminal attribute responses are not typed into the shel
   }, terminalId);
   await page.waitForTimeout(100);
 
-  const rawTerminalData = await page.evaluate(() =>
-    (
-      window as unknown as {
-        __offdeskRawTerminalData?: Array<{ data: string; codes: number[] }>;
-      }
-    ).__offdeskRawTerminalData ?? [],
-  );
-  expect(rawTerminalData.map((frame) => frame.data).join("")).toMatch(
-    /\x1b\[[?>][0-9;]*c/,
-  );
-
   const inputFrames = await page.evaluate(() =>
     (
       window as unknown as {

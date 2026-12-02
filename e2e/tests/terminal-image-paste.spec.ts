@@ -26,7 +26,7 @@ test("duplicate browser image paste events send one image_paste frame", async ({
       if (typeof frame.payload !== "string") return;
       const raw = JSON.parse(frame.payload) as { type?: string; msg?: { type?: string } };
       const payload = raw.type === "mux_msg" ? raw.msg : raw;
-      if (payload?.type === "image_paste") {
+      if (payload?.type === "image_paste" || payload?.type === "file_upload_start") {
         imagePasteFrames.push(payload);
       }
     });

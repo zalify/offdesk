@@ -137,17 +137,24 @@ async function invokeViaWasm<T>(
   return parsed.result as T;
 }
 
+let tauriTermUnavailable = false;
+
 /**
  * Unified terminal emulation backend:
  * - Inside Tauri (Desktop & Mobile): calls native Rust `alacritty_terminal` via IPC.
- * - Inside plain Web Browser / Playwright: calls `offdesk_term_wasm.wasm` (`vt100`).
+ * - Inside plain Web Browser / Playwright (or older Tauri shells lacking native_term_*):
+ *   falls back cleanly to `offdesk_term_wasm.wasm` (`vt100`).
  */
-export function invokeNativeTerm<T>(
+export async function invokeNativeTerm<T>(
   cmd: NativeTermCommand,
   args: Record<string, unknown>,
 ): Promise<T> {
-  if (isTauri()) {
-    return invoke<T>(cmd, args);
+  if (isTauri() && !tauriTermUnavailable) {
+    try {
+      return await invoke<T>(cmd, args);
+    } catch {
+      tauriTermUnavailable = true;
+    }
   }
   return invokeViaWasm<T>(cmd, args);
 }

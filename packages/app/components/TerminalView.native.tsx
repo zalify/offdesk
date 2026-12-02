@@ -49,6 +49,10 @@ import {
   trimTrailingBlankLines,
   type RawRow,
 } from "@/lib/terminalSelection";
+import {
+  shouldSendClipboardImagePaste,
+  type ImagePasteDedupeRecord,
+} from "@/lib/imagePasteDedupe";
 import { usePrefixKey } from "@/lib/prefixKeyContext";
 import { createWheelDirectionGate } from "@/lib/terminalWheelGate";
 import { openExternalUrl } from "@/lib/openExternalUrl";
@@ -556,6 +560,7 @@ export const TerminalView = forwardRef<TerminalViewRef, TerminalViewProps>(
     const lastHoverAutoFitRef = useRef<{ cols: number; rows: number; atMs: number } | null>(null);
     const hoverAutoFitTimerRef = useRef<number | null>(null);
     const wheelGateRef = useRef(createWheelDirectionGate());
+    const recentImagePasteRef = useRef<ImagePasteDedupeRecord | null>(null);
     const enqueueTermOp = useCallback(
       <T,>(op: () => Promise<T>): Promise<T> => enqueueTerminalIpc(terminalId, op),
       [terminalId],
@@ -1339,7 +1344,7 @@ export const TerminalView = forwardRef<TerminalViewRef, TerminalViewProps>(
         containerSizeRef.current = { width: rect.width, height: rect.height };
 
         const { cellW, cellH } = measureCellMetrics();
-        const cols = Math.max(20, Math.floor((rect.width - 20) / cellW));
+        const cols = Math.max(20, Math.floor((rect.width - 16) / cellW));
         const rows = Math.max(6, Math.floor((rect.height - 12) / cellH));
         const unchanged = dimsRef.current.cols === cols && dimsRef.current.rows === rows;
         dimsRef.current = { cols, rows };
@@ -2785,6 +2790,15 @@ export const TerminalView = forwardRef<TerminalViewRef, TerminalViewProps>(
 
     return (
       <div
+        style={{
+          width: "100%",
+          height: "100%",
+          display: "flex",
+          flexDirection: "column",
+          minHeight: 0,
+        }}
+      >
+      <div
         data-terminal-display-mode={displayMode}
         data-terminal-view-scale="1"
         data-terminal-view-justify={isNarrowerThanContainer ? "center" : "start"}
@@ -3489,7 +3503,25 @@ export const TerminalView = forwardRef<TerminalViewRef, TerminalViewProps>(
             }
             if (pastedFiles.length > 0) {
               e.preventDefault();
-              void uploadFiles(pastedFiles);
+              if (pastedFiles.length === 1 && pastedFiles[0].type.startsWith("image/")) {
+                const img = pastedFiles[0];
+                void readFileAsBase64(img)
+                  .then(({ base64, mime }) => {
+                    const decision = shouldSendClipboardImagePaste(
+                      recentImagePasteRef.current,
+                      { data: base64, mime },
+                    );
+                    recentImagePasteRef.current = decision.recent;
+                    if (decision.send) {
+                      void uploadFiles([img]);
+                    }
+                  })
+                  .catch(() => {
+                    void uploadFiles([img]);
+                  });
+              } else {
+                void uploadFiles(pastedFiles);
+              }
               return;
             }
             const text = e.clipboardData.getData("text");
@@ -3807,6 +3839,7 @@ export const TerminalView = forwardRef<TerminalViewRef, TerminalViewProps>(
             Copied
           </div>
         )}
+      </div>
       </div>
       </div>
     );
