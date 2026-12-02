@@ -22,6 +22,8 @@ pub struct AgentMessageInfo {
     pub draft_id: Option<String>,
     pub read_at: Option<i64>,
     pub created_at: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wake_suppressed_reason: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -126,16 +128,22 @@ pub async fn send(
         .await?;
 
     // Optional `--wake`: gently nudge the recipient terminal if resolved so it checks its inbox.
+    // Skip PTY injection if targeting self, if a human is actively typing in the recipient
+    // terminal, or if the recipient is already polling `offdesk msg wait`.
     if wake {
         if let Some(t) = &resolved_term {
-            let nudge = format!(
-                "# [offdesk msg from {} | thread {}] run: offdesk msg inbox --unread --mark-read",
-                msg.from_label,
-                short_id(&msg.thread_id)
-            );
-            let frames = attach::plan_send_frames(&nudge, true);
-            let device_id = format!("cli-msg-wake-{}", std::process::id());
-            let _ = attach::send_inputs(config, &t.machine_id, &t.id, &device_id, &frames).await;
+            let is_self = from_id.as_deref() == Some(t.id.as_str());
+            if !is_self && msg.wake_suppressed_reason.is_none() {
+                let nudge = format!(
+                    "# [offdesk msg from {} | thread {}] run: offdesk msg inbox --unread --mark-read",
+                    msg.from_label,
+                    short_id(&msg.thread_id)
+                );
+                let frames = attach::plan_send_frames(&nudge, true);
+                let device_id = format!("cli-msg-wake-{}", std::process::id());
+                let _ =
+                    attach::send_inputs(config, &t.machine_id, &t.id, &device_id, &frames).await;
+            }
         }
     }
 
@@ -290,7 +298,7 @@ pub async fn wait(
 
     // Snapshot existing message count so we wait for a NEW reply.
     let initial = client
-        .list_agent_messages(None, None, Some(thread), false, 50)
+        .list_agent_messages_with_waiter(None, None, Some(thread), my_id.as_deref(), false, 50)
         .await?;
     let mut seen_ids: std::collections::HashSet<String> =
         initial.into_iter().map(|m| m.id).collect();
@@ -301,7 +309,7 @@ pub async fn wait(
         }
         tokio::time::sleep(Duration::from_millis(800)).await;
         let msgs = client
-            .list_agent_messages(None, None, Some(thread), false, 50)
+            .list_agent_messages_with_waiter(None, None, Some(thread), my_id.as_deref(), false, 50)
             .await?;
         if let Some(reply) = msgs.into_iter().find(|m| {
             !seen_ids.contains(&m.id)
@@ -317,7 +325,14 @@ pub async fn wait(
         }
         seen_ids.extend(
             client
-                .list_agent_messages(None, None, Some(thread), false, 50)
+                .list_agent_messages_with_waiter(
+                    None,
+                    None,
+                    Some(thread),
+                    my_id.as_deref(),
+                    false,
+                    50,
+                )
                 .await?
                 .into_iter()
                 .filter(|m| my_id.is_some() && m.from_terminal_id.as_deref() == my_id.as_deref())

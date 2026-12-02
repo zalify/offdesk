@@ -564,8 +564,37 @@ async fn handle_terminal_ws(
                             | ClientMessage::UploadEnd { .. }
                             | ClientMessage::UploadAbort { .. } => unreachable!(),
                             ClientMessage::Input { data }
-                            | ClientMessage::CommandInput { data }
-                            | ClientMessage::TerminalResponse { data } => {
+                            | ClientMessage::CommandInput { data } => {
+                                if crate::machine_manager::is_msg_wake_device_id(&did) {
+                                    if let Some(reason) =
+                                        manager.msg_wake_suppression_reason(&tid_for_in, None)
+                                    {
+                                        tracing::info!(
+                                            terminal_id = %tid_for_in,
+                                            device_id = %did,
+                                            reason,
+                                            "Suppressing cli-msg-wake PTY injection"
+                                        );
+                                        None
+                                    } else {
+                                        Some(HubToMachine::AttachInput {
+                                            attach_id: aid_for_in.clone(),
+                                            data,
+                                        })
+                                    }
+                                } else {
+                                    if !crate::machine_manager::is_headless_device_id(&did)
+                                        && !crate::machine_manager::is_sgr_mouse_report_only(&data)
+                                    {
+                                        manager.record_human_input(&tid_for_in);
+                                    }
+                                    Some(HubToMachine::AttachInput {
+                                        attach_id: aid_for_in.clone(),
+                                        data,
+                                    })
+                                }
+                            }
+                            ClientMessage::TerminalResponse { data } => {
                                 Some(HubToMachine::AttachInput {
                                     attach_id: aid_for_in.clone(),
                                     data,

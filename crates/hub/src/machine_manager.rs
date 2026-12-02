@@ -24,6 +24,39 @@ pub fn is_headless_device_id(device_id: &str) -> bool {
         || device_id.starts_with("bridge-")
 }
 
+/// Whether `device_id` belongs to an automatic `offdesk msg send --wake` nudge.
+pub fn is_msg_wake_device_id(device_id: &str) -> bool {
+    device_id.starts_with("cli-msg-wake-")
+}
+
+/// True when `data` consists solely of SGR mouse reports (`\x1b[<...M/m`) such
+/// as trackpad/wheel scrolling, which should not count as human typing.
+pub fn is_sgr_mouse_report_only(data: &str) -> bool {
+    if data.is_empty() {
+        return true;
+    }
+    let bytes = data.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        if !bytes[i..].starts_with(b"\x1b[<") {
+            return false;
+        }
+        i += 3;
+        let start = i;
+        while i < bytes.len() && (bytes[i].is_ascii_digit() || bytes[i] == b';') {
+            i += 1;
+        }
+        if i == start || i >= bytes.len() || (bytes[i] != b'M' && bytes[i] != b'm') {
+            return false;
+        }
+        i += 1;
+    }
+    true
+}
+
+const HUMAN_TYPING_GUARD: Duration = Duration::from_secs(15);
+const MSG_WAIT_ACTIVE_WINDOW: Duration = Duration::from_secs(5);
+
 /// Whether `device_id` may perform a mutating action on a machine currently
 /// controlled by `controller_device_id`. Headless callers (`cli`, `cli-*`,
 /// `bridge-*`) are authorized via their auth token/bridge scopes and do not
@@ -405,6 +438,12 @@ pub struct MachineManager {
     pending_openers: Arc<std::sync::Mutex<HashMap<String, TerminalOpener>>>,
     /// Active `#channel` group-chat turns keyed by `agent_session_id`.
     pending_channel_replies: Arc<std::sync::Mutex<HashMap<String, PendingChannelReply>>>,
+    /// When an interactive human client last typed keyboard/paste input into a terminal.
+    terminal_human_input_at: Arc<std::sync::Mutex<HashMap<String, Instant>>>,
+    /// When a terminal last polled `offdesk msg wait` (by `waiter_terminal_id`).
+    terminal_msg_wait_at: Arc<std::sync::Mutex<HashMap<String, Instant>>>,
+    /// When a thread was last polled by `offdesk msg wait` (protects older CLI waiters too).
+    thread_msg_wait_at: Arc<std::sync::Mutex<HashMap<String, Instant>>>,
 }
 
 impl MachineManager {
@@ -474,7 +513,76 @@ impl MachineManager {
             persisted_terminals: Arc::new(Mutex::new(persisted_terminals)),
             pending_openers: Arc::new(std::sync::Mutex::new(HashMap::new())),
             pending_channel_replies: Arc::new(std::sync::Mutex::new(HashMap::new())),
+            terminal_human_input_at: Arc::new(std::sync::Mutex::new(HashMap::new())),
+            terminal_msg_wait_at: Arc::new(std::sync::Mutex::new(HashMap::new())),
+            thread_msg_wait_at: Arc::new(std::sync::Mutex::new(HashMap::new())),
         }
+    }
+
+    /// Record interactive human typing into `terminal_id` so automatic
+    /// `offdesk msg send --wake` nudges do not interrupt mid-sentence input.
+    pub fn record_human_input(&self, terminal_id: &str) {
+        let now = Instant::now();
+        let mut map = self.terminal_human_input_at.lock().unwrap();
+        if map.len() > 256 {
+            map.retain(|_, ts| now.saturating_duration_since(*ts) <= HUMAN_TYPING_GUARD);
+        }
+        map.insert(terminal_id.to_string(), now);
+    }
+
+    /// Record an active `offdesk msg wait` poll for a terminal and/or thread.
+    pub fn record_msg_wait(&self, waiter_terminal_id: Option<&str>, thread_id: Option<&str>) {
+        let now = Instant::now();
+        if let Some(tid) = waiter_terminal_id.filter(|s| !s.is_empty()) {
+            let mut map = self.terminal_msg_wait_at.lock().unwrap();
+            if map.len() > 256 {
+                map.retain(|_, ts| now.saturating_duration_since(*ts) <= MSG_WAIT_ACTIVE_WINDOW);
+            }
+            map.insert(tid.to_string(), now);
+        }
+        if let Some(th) = thread_id.filter(|s| !s.is_empty()) {
+            let mut map = self.thread_msg_wait_at.lock().unwrap();
+            if map.len() > 256 {
+                map.retain(|_, ts| now.saturating_duration_since(*ts) <= MSG_WAIT_ACTIVE_WINDOW);
+            }
+            map.insert(th.to_string(), now);
+        }
+    }
+
+    /// Returns a non-empty suppression reason when a `--wake` PTY injection for
+    /// `terminal_id` should be skipped (either a human typed recently, or the
+    /// recipient is already polling `offdesk msg wait`).
+    pub fn msg_wake_suppression_reason(
+        &self,
+        terminal_id: &str,
+        thread_id: Option<&str>,
+    ) -> Option<&'static str> {
+        let now = Instant::now();
+        {
+            let map = self.terminal_human_input_at.lock().unwrap();
+            if let Some(ts) = map.get(terminal_id) {
+                if now.saturating_duration_since(*ts) <= HUMAN_TYPING_GUARD {
+                    return Some("human_typing");
+                }
+            }
+        }
+        {
+            let map = self.terminal_msg_wait_at.lock().unwrap();
+            if let Some(ts) = map.get(terminal_id) {
+                if now.saturating_duration_since(*ts) <= MSG_WAIT_ACTIVE_WINDOW {
+                    return Some("active_waiter");
+                }
+            }
+        }
+        if let Some(th) = thread_id.filter(|s| !s.is_empty()) {
+            let map = self.thread_msg_wait_at.lock().unwrap();
+            if let Some(ts) = map.get(th) {
+                if now.saturating_duration_since(*ts) <= MSG_WAIT_ACTIVE_WINDOW {
+                    return Some("active_waiter");
+                }
+            }
+        }
+        None
     }
 
     /// Route a `#channel` group-chat message to `@mentioned` Bots (or the
@@ -4653,6 +4761,47 @@ mod tests {
             Some("desktop-uuid"),
             Some("phone-uuid"),
         ));
+    }
+
+    #[test]
+    fn msg_wake_suppressed_while_human_typing_or_waiter_active() {
+        let manager = MachineManager::new(test_db());
+
+        assert!(is_msg_wake_device_id("cli-msg-wake-12345"));
+        assert!(!is_msg_wake_device_id("cli-12345"));
+        assert!(!is_msg_wake_device_id("desktop-uuid"));
+
+        assert!(is_sgr_mouse_report_only(""));
+        assert!(is_sgr_mouse_report_only("\x1b[<64;10;5M"));
+        assert!(is_sgr_mouse_report_only("\x1b[<0;10;5M\x1b[<0;10;5m"));
+        assert!(!is_sgr_mouse_report_only("hello"));
+        assert!(!is_sgr_mouse_report_only("\x1b[<64;10;5Ma"));
+
+        // Idle terminal with no waiter is eligible for wake.
+        assert_eq!(manager.msg_wake_suppression_reason("term-1", Some("thread-1")), None);
+
+        // Recording human input suppresses wake on that terminal only.
+        manager.record_human_input("term-1");
+        assert_eq!(
+            manager.msg_wake_suppression_reason("term-1", Some("thread-1")),
+            Some("human_typing")
+        );
+        assert_eq!(manager.msg_wake_suppression_reason("term-2", Some("thread-1")), None);
+
+        // Active msg wait suppresses wake by terminal_id or thread_id.
+        manager.record_msg_wait(Some("term-2"), Some("thread-2"));
+        assert_eq!(
+            manager.msg_wake_suppression_reason("term-2", None),
+            Some("active_waiter")
+        );
+        assert_eq!(
+            manager.msg_wake_suppression_reason("term-3", Some("thread-2")),
+            Some("active_waiter")
+        );
+        assert_eq!(
+            manager.msg_wake_suppression_reason("term-3", Some("thread-other")),
+            None
+        );
     }
 
     #[test]

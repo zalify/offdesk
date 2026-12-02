@@ -723,9 +723,35 @@ async fn handle_channel_msg(
         | ClientMessage::UploadChunk { .. }
         | ClientMessage::UploadEnd { .. }
         | ClientMessage::UploadAbort { .. } => unreachable!(),
-        ClientMessage::Input { data }
-        | ClientMessage::CommandInput { data }
-        | ClientMessage::TerminalResponse { data } => Some(HubToMachine::AttachInput {
+        ClientMessage::Input { data } | ClientMessage::CommandInput { data } => {
+            if crate::machine_manager::is_msg_wake_device_id(device_id) {
+                if let Some(reason) = state.manager.msg_wake_suppression_reason(tid, None) {
+                    tracing::info!(
+                        terminal_id = %tid,
+                        device_id = %device_id,
+                        reason,
+                        "Suppressing cli-msg-wake PTY injection over mux"
+                    );
+                    None
+                } else {
+                    Some(HubToMachine::AttachInput {
+                        attach_id: aid.clone(),
+                        data,
+                    })
+                }
+            } else {
+                if !crate::machine_manager::is_headless_device_id(device_id)
+                    && !crate::machine_manager::is_sgr_mouse_report_only(&data)
+                {
+                    state.manager.record_human_input(tid);
+                }
+                Some(HubToMachine::AttachInput {
+                    attach_id: aid.clone(),
+                    data,
+                })
+            }
+        }
+        ClientMessage::TerminalResponse { data } => Some(HubToMachine::AttachInput {
             attach_id: aid.clone(),
             data,
         }),

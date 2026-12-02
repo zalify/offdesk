@@ -5,7 +5,7 @@ use axum::{
     routing::{get, post},
     Router,
 };
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 use crate::auth::AuthUser;
 use crate::db;
@@ -19,9 +19,19 @@ struct ListMessagesQuery {
     channel: Option<String>,
     thread: Option<String>,
     #[serde(default)]
+    waiter_terminal_id: Option<String>,
+    #[serde(default)]
     unread: bool,
     #[serde(default = "default_limit")]
     limit: usize,
+}
+
+#[derive(Serialize)]
+struct PostMessageResponse {
+    #[serde(flatten)]
+    message: AgentMessageRow,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    wake_suppressed_reason: Option<&'static str>,
 }
 
 fn default_limit() -> usize {
@@ -66,6 +76,11 @@ async fn list_messages(
     auth_user: AuthUser,
     Query(query): Query<ListMessagesQuery>,
 ) -> Result<Json<Vec<AgentMessageRow>>, ApiErr> {
+    if query.waiter_terminal_id.is_some() || query.thread.is_some() {
+        state
+            .manager
+            .record_msg_wait(query.waiter_terminal_id.as_deref(), query.thread.as_deref());
+    }
     let conn = state.db.get().map_err(db_err)?;
     let rows = db::messages::list_messages(
         &conn,
@@ -87,7 +102,7 @@ async fn post_message(
     State(state): State<AppState>,
     auth_user: AuthUser,
     Json(req): Json<PostMessageRequest>,
-) -> Result<Json<AgentMessageRow>, ApiErr> {
+) -> Result<Json<PostMessageResponse>, ApiErr> {
     if req.body.trim().is_empty() {
         return Err((
             StatusCode::BAD_REQUEST,
@@ -110,7 +125,15 @@ async fn post_message(
         },
     )
     .map_err(db_err)?;
-    Ok(Json(row))
+    let wake_suppressed_reason = req.to_terminal_id.as_deref().and_then(|to_tid| {
+        state
+            .manager
+            .msg_wake_suppression_reason(to_tid, Some(&row.thread_id))
+    });
+    Ok(Json(PostMessageResponse {
+        message: row,
+        wake_suppressed_reason,
+    }))
 }
 
 async fn mark_read(
