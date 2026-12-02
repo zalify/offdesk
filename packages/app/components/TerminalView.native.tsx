@@ -2259,6 +2259,23 @@ export const TerminalView = forwardRef<TerminalViewRef, TerminalViewProps>(
               text.length < fullText.length ? (columns[text.length] ?? frame.cols) : frame.cols;
             return { text, isWrapped, columns, width };
           });
+          // tmux redraws panes with explicit cursor positioning, which clears the
+          // terminal's row-wrapped bit. If a row starts at col 0 with non-whitespace
+          // and the previous row filled to the right edge (or 1 col short before a
+          // 2-col wide character), mark it wrapped so Select Mode joins it cleanly.
+          for (let r = 1; r < rawRows.length; r++) {
+            const cur = rawRows[r];
+            const prev = rawRows[r - 1];
+            if (cur.isWrapped || !cur.text || /^\s/.test(cur.text) || !prev.text.trim()) {
+              continue;
+            }
+            const firstCp = cur.text.codePointAt(0) ?? 0;
+            const firstW = isWideChar(firstCp) ? 2 : 1;
+            const prevW = prev.width ?? prev.text.length;
+            if (prevW >= frame.cols || (firstW === 2 && prevW === frame.cols - 1)) {
+              cur.isWrapped = true;
+            }
+          }
           const lines = trimTrailingBlankLines(mergeWrappedRows(rawRows, frame.cols));
           return { lines, fontFamily, fontSize };
         },
@@ -3072,6 +3089,10 @@ export const TerminalView = forwardRef<TerminalViewRef, TerminalViewProps>(
         }}
         onWheel={(e) => {
           e.preventDefault();
+          if (hoverAutoFitTimerRef.current !== null) {
+            window.clearTimeout(hoverAutoFitTimerRef.current);
+            hoverAutoFitTimerRef.current = null;
+          }
           if (!wheelGateRef.current(e.deltaY, e.deltaMode)) {
             return;
           }
