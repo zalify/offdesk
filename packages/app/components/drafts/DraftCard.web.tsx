@@ -6,6 +6,7 @@ import {
   Copy,
   Maximize2,
   MoreHorizontal,
+  PanelRight,
   Pencil,
   Pin,
   Plus,
@@ -29,6 +30,7 @@ import {
   isShortMemo,
   relativeTime,
 } from "@/lib/draftTags";
+import { hasStageableArtifact } from "@/lib/artifactStage";
 import type { DraftInfo } from "@/lib/api";
 import { colors, colorAlpha } from "@/lib/colors";
 import { rem } from "@/lib/rem";
@@ -51,6 +53,7 @@ interface DraftCardProps {
   onAppend: (content: string) => Promise<void>;
   onShareCreated?: () => void;
   onTurnIntoTodo?: () => void;
+  onOpenStage?: () => void;
   onSend?: () => void;
 }
 
@@ -89,9 +92,11 @@ export function DraftCard({
   onAppend,
   onShareCreated,
   onTurnIntoTodo,
+  onOpenStage,
   onSend,
 }: DraftCardProps) {
   const shortMemo = useMemo(() => isShortMemo(d), [d.title, d.content]);
+  const stageable = useMemo(() => hasStageableArtifact(d.content), [d.content]);
   const excerpt = useMemo(() => (shortMemo ? "" : excerptFromMarkdown(d.content)), [shortMemo, d.content]);
   const badges = useMemo(() => (shortMemo ? [] : detectArtifactBadges(d.content)), [shortMemo, d.content]);
   const displayTitle = useMemo(() => draftDisplayTitle(d), [d.title, d.content]);
@@ -384,6 +389,18 @@ export function DraftCard({
             >
               <Plus size={12} />
             </button>
+            {onOpenStage && stageable && (
+              <button
+                type="button"
+                data-testid={`draft-card-stage-${d.id}`}
+                title="Open in Artifact Stage"
+                aria-label="Open in Artifact Stage"
+                onClick={onOpenStage}
+                style={iconActionBtn(false, colors.accent)}
+              >
+                <PanelRight size={12} />
+              </button>
+            )}
             {onTurnIntoTodo && (
               <button
                 type="button"
@@ -792,6 +809,20 @@ export function DraftCard({
               <Plus size={14} />
               Quick append
             </button>
+            {onOpenStage && stageable && (
+              <button
+                type="button"
+                data-testid={`draft-card-stage-${d.id}`}
+                onClick={() => {
+                  setMenuOpen(false);
+                  onOpenStage();
+                }}
+                style={{ ...smallBtn({ compact: true }), justifyContent: "flex-start" }}
+              >
+                <PanelRight size={14} />
+                Open in Artifact Stage
+              </button>
+            )}
             {onTurnIntoTodo && (
               <button
                 type="button"

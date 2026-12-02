@@ -1,3 +1,4 @@
+pub mod artifact;
 pub mod bridges;
 pub mod browser;
 pub mod db;

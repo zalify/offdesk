@@ -1252,16 +1252,34 @@ impl MachineManager {
     }
 
     pub fn publish_draft_created(&self, user_id: &str, draft: DraftInfo) {
+        self.publish_draft_created_with_present(user_id, draft, false);
+    }
+
+    pub fn publish_draft_created_with_present(
+        &self,
+        user_id: &str,
+        draft: DraftInfo,
+        present: bool,
+    ) {
         self.send_event(
             Some(user_id.to_string()),
-            BrowserEvent::DraftCreated { draft },
+            BrowserEvent::DraftCreated { draft, present },
         );
     }
 
     pub fn publish_draft_updated(&self, user_id: &str, draft: DraftInfo) {
+        self.publish_draft_updated_with_present(user_id, draft, false);
+    }
+
+    pub fn publish_draft_updated_with_present(
+        &self,
+        user_id: &str,
+        draft: DraftInfo,
+        present: bool,
+    ) {
         self.send_event(
             Some(user_id.to_string()),
-            BrowserEvent::DraftUpdated { draft },
+            BrowserEvent::DraftUpdated { draft, present },
         );
     }
 

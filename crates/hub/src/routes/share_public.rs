@@ -34,7 +34,7 @@ const MERMAID_JS: &[u8] = include_bytes!("../../assets/share/mermaid.min.js");
 const SECURITY_HEADERS: [(&str, &str); 5] = [
     (
         "content-security-policy",
-        "sandbox allow-scripts allow-popups allow-popups-to-escape-sandbox",
+        "sandbox allow-scripts allow-forms allow-popups allow-popups-to-escape-sandbox",
     ),
     ("x-content-type-options", "nosniff"),
     ("x-robots-tag", "noindex, nofollow"),
@@ -431,7 +431,7 @@ mod tests {
         let get = |n: &str| r.headers.get(n).map(|v| v.to_str().unwrap().to_string());
         assert_eq!(
             get("content-security-policy").as_deref(),
-            Some("sandbox allow-scripts allow-popups allow-popups-to-escape-sandbox")
+            Some("sandbox allow-scripts allow-forms allow-popups allow-popups-to-escape-sandbox")
         );
         assert_eq!(get("x-content-type-options").as_deref(), Some("nosniff"));
         assert_eq!(get("x-robots-tag").as_deref(), Some("noindex, nofollow"));

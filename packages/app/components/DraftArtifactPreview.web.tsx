@@ -1,5 +1,5 @@
 import { memo, useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
-import { Check, Code2, Copy, Eye, Maximize2, Minimize2, X } from "lucide-react";
+import { Check, Code2, Copy, Eye, Maximize2, Minimize2, PanelRight, X } from "lucide-react";
 import { listMachines, readFile as apiReadFile } from "@/lib/api";
 import { colors, colorAlpha } from "@/lib/colors";
 import { rem } from "@/lib/rem";
@@ -422,9 +422,11 @@ let lastMermaidScheme: "light" | "dark" | null = null;
 const MermaidArtifactCard = memo(function MermaidArtifactCard({
   code,
   onZoomSvg,
+  onOpenStage,
 }: {
   code: string;
   onZoomSvg?: (svg: string) => void;
+  onOpenStage?: () => void;
 }) {
   const { resolvedTheme } = useTheme();
   const rawId = useId().replace(/[^a-zA-Z0-9_-]/g, "");
@@ -502,6 +504,31 @@ const MermaidArtifactCard = memo(function MermaidArtifactCard({
       >
         <span style={{ fontWeight: 600, color: colors.accent }}>mermaid</span>
         <div style={{ flex: 1 }} />
+        {onOpenStage && (
+          <button
+            type="button"
+            data-testid="draft-artifact-stage-btn"
+            title="Open in Artifact Stage"
+            aria-label="Open in Artifact Stage"
+            onClick={onOpenStage}
+            style={{
+              display: "inline-flex",
+              alignItems: "center",
+              gap: 4,
+              padding: "2px 7px",
+              borderRadius: 4,
+              border: `1px solid ${colorAlpha.accentLine}`,
+              background: colorAlpha.accentSoft,
+              color: colors.accent,
+              fontSize: rem(11),
+              fontWeight: 500,
+              cursor: "pointer",
+            }}
+          >
+            <PanelRight size={11} />
+            Stage
+          </button>
+        )}
         {svg && onZoomSvg && (
           <button
             type="button"
@@ -611,9 +638,11 @@ const MermaidArtifactCard = memo(function MermaidArtifactCard({
 const SandboxedArtifactCard = memo(function SandboxedArtifactCard({
   kind,
   code,
+  onOpenStage,
 }: {
   kind: "svg" | "html";
   code: string;
+  onOpenStage?: () => void;
 }) {
   const { definition } = useTheme();
   const [showSource, setShowSource] = useState(false);
@@ -687,6 +716,31 @@ const SandboxedArtifactCard = memo(function SandboxedArtifactCard({
           {kind.toUpperCase()}
         </span>
         <div style={{ flex: 1 }} />
+        {onOpenStage && (
+          <button
+            type="button"
+            data-testid="draft-artifact-stage-btn"
+            title="Open in Artifact Stage"
+            aria-label="Open in Artifact Stage"
+            onClick={onOpenStage}
+            style={{
+              display: "inline-flex",
+              alignItems: "center",
+              gap: 4,
+              padding: "2px 7px",
+              borderRadius: 4,
+              border: `1px solid ${colorAlpha.accentLine}`,
+              background: colorAlpha.accentSoft,
+              color: colors.accent,
+              fontSize: rem(11),
+              fontWeight: 500,
+              cursor: "pointer",
+            }}
+          >
+            <PanelRight size={11} />
+            Stage
+          </button>
+        )}
         {!showSource && (
           <button
             type="button"
@@ -914,6 +968,7 @@ export function DraftArtifactPreview({
   activeMachineId,
   compact = false,
   onOpenDatabase,
+  onOpenStage,
   onSelectTag,
 }: {
   content: string;
@@ -926,6 +981,8 @@ export function DraftArtifactPreview({
   compact?: boolean;
   /** Opens a database (and optionally a view) in full view. */
   onOpenDatabase?: (databaseId: string, viewId?: string) => void;
+  /** Opens this note's primary artifact in the live Artifact Stage. */
+  onOpenStage?: () => void;
   /** Clicking an inline `#tag/subtag` pill in markdown filters the stream. */
   onSelectTag?: (tag: string) => void;
 }) {
@@ -966,11 +1023,32 @@ export function DraftArtifactPreview({
               />
             );
           case "mermaid":
-            return <MermaidArtifactCard key={idx} code={seg.code} onZoomSvg={handleZoomSvg} />;
+            return (
+              <MermaidArtifactCard
+                key={idx}
+                code={seg.code}
+                onZoomSvg={handleZoomSvg}
+                onOpenStage={onOpenStage}
+              />
+            );
           case "svg":
-            return <SandboxedArtifactCard key={idx} kind="svg" code={seg.code} />;
+            return (
+              <SandboxedArtifactCard
+                key={idx}
+                kind="svg"
+                code={seg.code}
+                onOpenStage={onOpenStage}
+              />
+            );
           case "html":
-            return <SandboxedArtifactCard key={idx} kind="html" code={seg.code} />;
+            return (
+              <SandboxedArtifactCard
+                key={idx}
+                kind="html"
+                code={seg.code}
+                onOpenStage={onOpenStage}
+              />
+            );
           case "database":
             return (
               <DatabaseEmbed

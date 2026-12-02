@@ -786,11 +786,15 @@ export namespace BrowserEvent {
   export interface DraftCreated {
     type: 'draft_created'
     draft: DraftInfo
+    /** When true, clients should open and focus this artifact in the live Artifact Stage. */
+    present?: boolean
   }
 
   export interface DraftUpdated {
     type: 'draft_updated'
     draft: DraftInfo
+    /** When true, clients should open and focus this artifact in the live Artifact Stage. */
+    present?: boolean
   }
 
   export interface DraftDeleted {

@@ -855,6 +855,133 @@ enum TodoAction {
     },
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, clap::ValueEnum)]
+enum ArtifactTypeArg {
+    Auto,
+    Html,
+    Svg,
+    Mermaid,
+}
+
+impl From<ArtifactTypeArg> for commands::artifact::ArtifactType {
+    fn from(value: ArtifactTypeArg) -> Self {
+        match value {
+            ArtifactTypeArg::Auto => Self::Auto,
+            ArtifactTypeArg::Html => Self::Html,
+            ArtifactTypeArg::Svg => Self::Svg,
+            ArtifactTypeArg::Mermaid => Self::Mermaid,
+        }
+    }
+}
+
+#[derive(Subcommand)]
+enum ArtifactAction {
+    /// Push an HTML/SVG/Mermaid file (or stdin) to the live Artifact Stage
+    #[command(visible_aliases = ["create", "update"])]
+    Push {
+        /// Artifact file path (`.html`, `.svg`, `.mmd`, or `-` for stdin; omit to read piped stdin)
+        file: Option<String>,
+        /// Artifact title (defaults to filename stem, or "Untitled Artifact" from stdin)
+        #[arg(short = 't', long)]
+        title: Option<String>,
+        /// Update an existing artifact in-place (records previous version in history)
+        #[arg(long, conflicts_with = "new")]
+        id: Option<String>,
+        /// Content type: auto (default), html, svg, or mermaid
+        #[arg(long = "type", value_enum, default_value_t = ArtifactTypeArg::Auto)]
+        kind: ArtifactTypeArg,
+        /// Additional tags (repeatable or comma-separated; `#artifact` is always included)
+        #[arg(short = 'T', long = "tag", value_delimiter = ',')]
+        tags: Vec<String>,
+        /// Space name, id, or unique prefix
+        #[arg(short, long)]
+        space: Option<String>,
+        /// Project group name (auto-inferred from current directory if omitted)
+        #[arg(short, long)]
+        project: Option<String>,
+        /// Always create a new artifact even if one with the same title exists
+        #[arg(long)]
+        new: bool,
+        /// Save without popping open or focusing the Artifact Stage on connected apps
+        #[arg(long)]
+        no_open: bool,
+        /// Machine-readable JSON on stdout
+        #[arg(long)]
+        json: bool,
+    },
+    /// Watch a local artifact file and hot-reload the Artifact Stage on every save
+    Watch {
+        /// Artifact file path to watch
+        file: String,
+        /// Artifact title (defaults to filename stem)
+        #[arg(short = 't', long)]
+        title: Option<String>,
+        /// Existing artifact id or unique prefix to update in-place
+        #[arg(long)]
+        id: Option<String>,
+        /// Content type: auto (default), html, svg, or mermaid
+        #[arg(long = "type", value_enum, default_value_t = ArtifactTypeArg::Auto)]
+        kind: ArtifactTypeArg,
+        /// Additional tags (repeatable or comma-separated; `#artifact` is always included)
+        #[arg(short = 'T', long = "tag", value_delimiter = ',')]
+        tags: Vec<String>,
+        /// Space name, id, or unique prefix
+        #[arg(short, long)]
+        space: Option<String>,
+        /// Project group name (auto-inferred from current directory if omitted)
+        #[arg(short, long)]
+        project: Option<String>,
+        /// Poll interval in milliseconds (minimum 100)
+        #[arg(long, default_value_t = 300)]
+        interval: u64,
+    },
+    /// List artifacts (notes tagged `#artifact`)
+    #[command(visible_alias = "list")]
+    Ls {
+        /// Filter by Space (name, id, or unique prefix)
+        #[arg(short, long)]
+        space: Option<String>,
+        /// Filter by project group
+        #[arg(short, long)]
+        project: Option<String>,
+        /// Search query across title, content, and tags
+        #[arg(short = 'q', long = "query")]
+        query: Option<String>,
+        /// Max artifacts to show
+        #[arg(short = 'n', long, default_value_t = 30)]
+        limit: usize,
+        /// Machine-readable JSON on stdout
+        #[arg(long)]
+        json: bool,
+    },
+    /// Open/focus an existing artifact in the Artifact Stage on connected apps
+    #[command(visible_alias = "show")]
+    Open {
+        /// Artifact id or unique prefix
+        id: String,
+        /// Machine-readable JSON on stdout
+        #[arg(long)]
+        json: bool,
+    },
+    /// Create a PUBLIC read-only link to an artifact (live by default; pass --snapshot to freeze)
+    Share {
+        /// Artifact id or unique prefix
+        id: String,
+        /// Always show the latest version (default)
+        #[arg(long, conflicts_with = "snapshot")]
+        live: bool,
+        /// Freeze a snapshot copy instead of tracking live edits
+        #[arg(long)]
+        snapshot: bool,
+        /// Link lifetime: 7d, 30d or a bare number of days (default: never expires)
+        #[arg(long)]
+        expires: Option<String>,
+        /// Machine-readable JSON on stdout
+        #[arg(long)]
+        json: bool,
+    },
+}
+
 #[derive(Subcommand)]
 enum DbAction {
     /// Create a database (a table whose rows are notes/drafts)
@@ -1126,6 +1253,12 @@ enum Commands {
     },
     /// Quick flomo-style memo capture (shortcut for `offdesk note add`)
     Memo(DraftAddArgs),
+    /// Interactive HTML/SVG/Mermaid artifacts & wireframes (`push`, `watch`, `ls`, `open`, `share`)
+    #[command(name = "artifact", visible_aliases = ["art", "wireframe"])]
+    Artifact {
+        #[command(subcommand)]
+        action: ArtifactAction,
+    },
     /// Flomo-style notes, memos & markdown documents (for agents & humans across desktop/mobile)
     #[command(name = "note", visible_alias = "draft", alias = "notes")]
     Draft {
@@ -2598,6 +2731,100 @@ async fn run(cli: Cli) -> Result<(), CliError> {
             )
             .await
         }
+        Commands::Artifact { action } => match action {
+            ArtifactAction::Push {
+                file,
+                title,
+                id,
+                kind,
+                tags,
+                space,
+                project,
+                new,
+                no_open,
+                json,
+            } => {
+                commands::artifact::push(
+                    &hub_client,
+                    commands::artifact::PushOptions {
+                        file,
+                        title,
+                        id,
+                        kind: kind.into(),
+                        tags,
+                        space,
+                        project,
+                        force_new: new,
+                        no_open,
+                        json,
+                    },
+                )
+                .await
+            }
+            ArtifactAction::Watch {
+                file,
+                title,
+                id,
+                kind,
+                tags,
+                space,
+                project,
+                interval,
+            } => {
+                commands::artifact::watch(
+                    &hub_client,
+                    commands::artifact::WatchOptions {
+                        file,
+                        title,
+                        id,
+                        kind: kind.into(),
+                        tags,
+                        space,
+                        project,
+                        interval_ms: interval,
+                    },
+                )
+                .await
+            }
+            ArtifactAction::Ls {
+                space,
+                project,
+                query,
+                limit,
+                json,
+            } => {
+                commands::artifact::list(
+                    &hub_client,
+                    commands::artifact::ListOptions {
+                        space,
+                        project,
+                        query,
+                        limit,
+                        json,
+                    },
+                )
+                .await
+            }
+            ArtifactAction::Open { id, json } => {
+                commands::artifact::open(&hub_client, &id, json).await
+            }
+            ArtifactAction::Share {
+                id,
+                live: _,
+                snapshot,
+                expires,
+                json,
+            } => {
+                commands::artifact::share_artifact(
+                    &hub_client,
+                    &id,
+                    snapshot,
+                    expires.as_deref(),
+                    json,
+                )
+                .await
+            }
+        },
         Commands::Draft { action } => match action {
             DraftAction::Add(args) => {
                 commands::draft::add(
@@ -3636,5 +3863,119 @@ mod tests {
                 } if name == "Benchmarks" && in_note.as_deref() == Some("a1b2c3d4")
             ));
         }
+    }
+
+    #[test]
+    fn artifact_aliases_and_subcommands_parse() {
+        for top in ["artifact", "art", "wireframe"] {
+            for push_alias in ["push", "create", "update"] {
+                let cli = parse(&[
+                    top,
+                    push_alias,
+                    "./checkout.html",
+                    "-t",
+                    "Checkout Wireframe",
+                    "--type",
+                    "html",
+                    "-T",
+                    "ux,checkout",
+                    "-s",
+                    "Work",
+                    "--no-open",
+                    "--json",
+                ])
+                .unwrap();
+                assert!(matches!(
+                    cli.command,
+                    Commands::Artifact {
+                        action: ArtifactAction::Push {
+                            ref file,
+                            ref title,
+                            kind: ArtifactTypeArg::Html,
+                            ref tags,
+                            ref space,
+                            no_open: true,
+                            json: true,
+                            ..
+                        }
+                    } if file.as_deref() == Some("./checkout.html")
+                        && title.as_deref() == Some("Checkout Wireframe")
+                        && tags == &vec!["ux", "checkout"]
+                        && space.as_deref() == Some("Work")
+                ));
+            }
+        }
+
+        // --id conflicts with --new
+        assert!(parse(&["artifact", "push", "a.html", "--id", "abc", "--new"]).is_err());
+
+        // watch
+        let cli = parse(&[
+            "art",
+            "watch",
+            "./wireframe.html",
+            "--title",
+            "Settings",
+            "--id",
+            "a1b2",
+            "--interval",
+            "500",
+        ])
+        .unwrap();
+        assert!(matches!(
+            cli.command,
+            Commands::Artifact {
+                action: ArtifactAction::Watch {
+                    ref file,
+                    ref title,
+                    ref id,
+                    interval: 500,
+                    ..
+                }
+            } if file == "./wireframe.html"
+                && title.as_deref() == Some("Settings")
+                && id.as_deref() == Some("a1b2")
+        ));
+
+        // ls / list
+        for alias in ["ls", "list"] {
+            let cli = parse(&["artifact", alias, "-s", "Work", "-q", "checkout", "-n", "10", "--json"]).unwrap();
+            assert!(matches!(
+                cli.command,
+                Commands::Artifact {
+                    action: ArtifactAction::Ls {
+                        ref space,
+                        ref query,
+                        limit: 10,
+                        json: true,
+                        ..
+                    }
+                } if space.as_deref() == Some("Work") && query.as_deref() == Some("checkout")
+            ));
+        }
+
+        // open / show
+        for alias in ["open", "show"] {
+            assert!(matches!(
+                parse(&["artifact", alias, "a1b2", "--json"]).unwrap().command,
+                Commands::Artifact { action: ArtifactAction::Open { ref id, json: true } }
+                    if id == "a1b2"
+            ));
+        }
+
+        // share (defaults live; --snapshot freezes; --live conflicts with --snapshot)
+        assert!(matches!(
+            parse(&["artifact", "share", "a1b2", "--expires", "7d", "--json"]).unwrap().command,
+            Commands::Artifact {
+                action: ArtifactAction::Share { ref id, snapshot: false, ref expires, json: true, .. }
+            } if id == "a1b2" && expires.as_deref() == Some("7d")
+        ));
+        assert!(matches!(
+            parse(&["artifact", "share", "a1b2", "--snapshot"]).unwrap().command,
+            Commands::Artifact {
+                action: ArtifactAction::Share { ref id, snapshot: true, .. }
+            } if id == "a1b2"
+        ));
+        assert!(parse(&["artifact", "share", "a1b2", "--live", "--snapshot"]).is_err());
     }
 }

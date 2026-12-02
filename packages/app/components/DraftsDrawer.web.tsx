@@ -8,6 +8,7 @@ import {
   FileText,
   Maximize2,
   Minimize2,
+  PanelRight,
   Pencil,
   Pin,
   Plus,
@@ -27,6 +28,7 @@ import { EmbedTableButton } from "./drafts/EmbedTableButton.web";
 import { LinkedTodosStrip } from "./drafts/LinkedTodosStrip.web";
 import { TagEditor } from "./drafts/TagEditor.web";
 import { useMobileSheetHeight } from "@/lib/useMobileSheetHeight";
+import { hasStageableArtifact } from "@/lib/artifactStage";
 import {
   buildTagTree,
   draftDisplayTitle,
@@ -69,6 +71,7 @@ interface DraftsDrawerProps {
   openDraftRequest?: { id: string; nonce: number } | null;
   onClose: () => void;
   onSwitchToTodos?: () => void;
+  onOpenStage?: (draft: DraftInfo) => void;
   onSendToTerminal?: (content: string) => void;
   onCountChange?: (activeCount: number) => void;
 }
@@ -85,6 +88,7 @@ export function DraftsDrawer({
   openDraftRequest = null,
   onClose,
   onSwitchToTodos,
+  onOpenStage,
   onSendToTerminal,
   onCountChange,
 }: DraftsDrawerProps) {
@@ -1009,6 +1013,14 @@ export function DraftsDrawer({
                 onAppend={handleAppend}
                 onShareCreated={() => void refresh()}
                 onTurnIntoTodo={(d) => void handleTurnIntoTodo(d)}
+                onOpenStage={
+                  onOpenStage
+                    ? (d) => {
+                        onOpenStage(d);
+                        onClose();
+                      }
+                    : undefined
+                }
                 onSend={
                   onSendToTerminal
                     ? (d) => {
@@ -1145,6 +1157,45 @@ export function DraftsDrawer({
                     )}
                     {selected && (
                       <>
+                        {onOpenStage && (
+                          <button
+                            type="button"
+                            data-testid="note-open-stage-btn"
+                            title="Open in Artifact Stage"
+                            aria-label="Open in Artifact Stage"
+                            onClick={() => {
+                              onOpenStage({
+                                ...selected,
+                                title: editTitle,
+                                content: editContent,
+                                project_group: editProject.trim() || selected.project_group,
+                              });
+                              onClose();
+                            }}
+                            style={{
+                              display: "inline-flex",
+                              alignItems: "center",
+                              justifyContent: "center",
+                              gap: 4,
+                              height: 28,
+                              padding: hasStageableArtifact(editContent) ? "0 8px" : "0 6px",
+                              borderRadius: 6,
+                              border: "none",
+                              background: hasStageableArtifact(editContent)
+                                ? colorAlpha.accentSoft
+                                : "transparent",
+                              color: hasStageableArtifact(editContent)
+                                ? colors.accent
+                                : colors.fg2,
+                              fontSize: rem(11.5),
+                              fontWeight: 500,
+                              cursor: "pointer",
+                            }}
+                          >
+                            <PanelRight size={13} />
+                            {hasStageableArtifact(editContent) ? "Stage" : null}
+                          </button>
+                        )}
                         <button
                           type="button"
                           data-testid="draft-detail-to-todo"
@@ -1308,6 +1359,19 @@ export function DraftsDrawer({
                       sourceMachineId={selected?.source_machine_id}
                       activeMachineId={activeMachineId}
                       compact={isCompact}
+                      onOpenStage={
+                        selected && onOpenStage
+                          ? () => {
+                              onOpenStage({
+                                ...selected,
+                                title: editTitle,
+                                content: editContent,
+                                project_group: editProject.trim() || selected.project_group,
+                              });
+                              onClose();
+                            }
+                          : undefined
+                      }
                       onSelectTag={(t) => {
                         setSelectedId(null);
                         setCreating(false);

@@ -14,6 +14,7 @@ import type { ComponentProps, CSSProperties } from "react";
 import type {
   AgentBrowserInfo,
   CreateSpaceRequest,
+  DraftInfo,
   SpaceInfo,
   TerminalInfo,
   Bookmark,
@@ -23,9 +24,14 @@ import type {
   WorkspaceLayoutNode,
 } from "@offdesk/shared";
 import { AppTitleBar } from "./AppTitleBar.web";
+import { ArtifactStage } from "./ArtifactStage.web";
 import { DraftsDrawer } from "./DraftsDrawer.web";
 import { TodoDrawer } from "./TodoDrawer.web";
-import { emitDraftSyncEvent, isDraftSyncEvent } from "@/lib/draftEvents";
+import {
+  emitDraftSyncEvent,
+  isDraftSyncEvent,
+  subscribeDraftSyncEvents,
+} from "@/lib/draftEvents";
 import { emitTodoSyncEvent, isTodoSyncEvent } from "@/lib/todoEvents";
 import type { TodoCounts } from "@offdesk/shared";
 import { BotChatWorkspace } from "./BotChatWorkspace.web";
@@ -2011,6 +2017,8 @@ function TerminalCanvasInner() {
   const [draftsOpen, setDraftsOpen] = useState(false);
   const [draftsFocusComposerNonce, setDraftsFocusComposerNonce] = useState(0);
   const [openDraftRequest, setOpenDraftRequest] = useState<{ id: string; nonce: number } | null>(null);
+  const [artifactOpen, setArtifactOpen] = useState(false);
+  const [activeArtifact, setActiveArtifact] = useState<DraftInfo | null>(null);
   const [todosOpen, setTodosOpen] = useState(false);
   const [todosDocked, setTodosDocked] = useState<boolean>(() => {
     try {
@@ -2019,6 +2027,35 @@ function TerminalCanvasInner() {
       return false;
     }
   });
+  const todosDockedRef = useRef(todosDocked);
+  todosDockedRef.current = todosDocked;
+
+  // Live Artifact Stage sync: auto-open on `present: true` events and hot-reload
+  // any currently displayed artifact in-place when its draft updates.
+  useEffect(() => {
+    return subscribeDraftSyncEvents((ev) => {
+      if (ev.type === "draft_deleted") {
+        setActiveArtifact((cur) => {
+          if (cur?.id === ev.draft_id) {
+            setArtifactOpen(false);
+            return null;
+          }
+          return cur;
+        });
+        return;
+      }
+      if (ev.present) {
+        setActiveArtifact(ev.draft);
+        setArtifactOpen(true);
+        setDraftsOpen(false);
+        if (todosDockedRef.current) {
+          setTodosOpen(false);
+        }
+        return;
+      }
+      setActiveArtifact((cur) => (cur?.id === ev.draft.id ? ev.draft : cur));
+    });
+  }, []);
   const [todosFocusAddNonce, setTodosFocusAddNonce] = useState(0);
   const [todoCounts, setTodoCounts] = useState<TodoCounts>({
     inbox: 0,
@@ -2550,6 +2587,27 @@ function TerminalCanvasInner() {
         meta: draftsCount > 0 ? `${draftsCount}` : undefined,
         action: () => setDraftsOpen(true),
       },
+      ...(activeArtifact
+        ? [
+            {
+              id: "open-artifact-stage",
+              section: "actions" as const,
+              label: artifactOpen ? "close artifact stage" : "open artifact stage",
+              keywords: "artifact stage wireframe preview html svg mermaid",
+              meta: activeArtifact.title || undefined,
+              action: () => {
+                setArtifactOpen((open) => {
+                  const next = !open;
+                  if (next) {
+                    setDraftsOpen(false);
+                    if (todosDockedRef.current) setTodosOpen(false);
+                  }
+                  return next;
+                });
+              },
+            },
+          ]
+        : []),
       {
         id: "quick-memo",
         section: "actions",
@@ -2611,6 +2669,8 @@ function TerminalCanvasInner() {
     handleSwitchToTerminal,
     workspaceTerminal?.id,
     draftsCount,
+    activeArtifact,
+    artifactOpen,
     todoCounts.today,
     machineOnline,
     logout,
@@ -2621,10 +2681,40 @@ function TerminalCanvasInner() {
   const handleOpenChat = useCallback(() => setChatOpen(true), []);
   const handleOpenSettings = useCallback(() => setShowSettings(true), []);
   const handleOpenDrafts = useCallback(() => setDraftsOpen(true), []);
-  const handleOpenTodos = useCallback(() => setTodosOpen(true), []);
+  const handleOpenTodos = useCallback(() => {
+    setTodosOpen(true);
+    if (todosDockedRef.current) {
+      setArtifactOpen(false);
+    }
+  }, []);
+  const handleOpenArtifactStage = useCallback((draft: DraftInfo) => {
+    setActiveArtifact(draft);
+    setArtifactOpen(true);
+    setDraftsOpen(false);
+    if (todosDockedRef.current) {
+      setTodosOpen(false);
+    }
+  }, []);
+  const handleToggleArtifactStage = useCallback(() => {
+    setArtifactOpen((open) => {
+      const next = !open;
+      if (next) {
+        setDraftsOpen(false);
+        if (todosDockedRef.current) setTodosOpen(false);
+      }
+      return next;
+    });
+  }, []);
+  const handleOpenArtifactInNotes = useCallback((draftId: string) => {
+    setOpenDraftRequest({ id: draftId, nonce: Date.now() });
+    setDraftsOpen(true);
+  }, []);
   const handleToggleTodosDock = useCallback(() => {
     setTodosDocked((cur) => {
       const next = !cur;
+      if (next) {
+        setArtifactOpen(false);
+      }
       try {
         window.localStorage.setItem("offdesk:todos-docked", String(next));
       } catch {
@@ -3253,6 +3343,9 @@ function TerminalCanvasInner() {
                 onOpenTodos={handleOpenTodos}
                 todosTodayCount={todoCounts.today}
                 todosOverdueCount={todoCounts.overdue}
+                onOpenArtifact={activeArtifact ? handleToggleArtifactStage : undefined}
+                artifactOpen={artifactOpen}
+                artifactTitle={activeArtifact?.title ?? null}
                 onOpenDrafts={() => setDraftsOpen(true)}
                 onOpenChat={() => setChatOpen(true)}
                 draftsCount={draftsCount}
@@ -3289,6 +3382,23 @@ function TerminalCanvasInner() {
                     : undefined
                 }
                 onCountsChange={setTodoCounts}
+              />
+              <ArtifactStage
+                open={artifactOpen}
+                draft={activeArtifact}
+                isCompact={false}
+                activeMachineId={activeMachine?.id ?? null}
+                activeTerminalLabel={
+                  workspaceTerminal ? displayTerminalTitle(workspaceTerminal) : null
+                }
+                onClose={() => setArtifactOpen(false)}
+                onOpenInNotes={handleOpenArtifactInNotes}
+                onSendToTerminal={
+                  workspaceTerminal && canTypeOnMachine(workspaceTerminal.machine_id)
+                    ? handleSendDraftToTerminal
+                    : undefined
+                }
+                onDraftUpdated={(updated) => setActiveArtifact(updated)}
               />
               </div>
             </KeyBarSlotProvider>
@@ -3405,7 +3515,11 @@ function TerminalCanvasInner() {
           onSwitchToTodos={() => {
             setDraftsOpen(false);
             setTodosOpen(true);
+            if (todosDockedRef.current) {
+              setArtifactOpen(false);
+            }
           }}
+          onOpenStage={handleOpenArtifactStage}
           onSendToTerminal={
             workspaceTerminal && canTypeOnMachine(workspaceTerminal.machine_id)
               ? handleSendDraftToTerminal
@@ -3413,6 +3527,26 @@ function TerminalCanvasInner() {
           }
           onCountChange={setDraftsCount}
         />
+
+        {isCompact && (
+          <ArtifactStage
+            open={artifactOpen}
+            draft={activeArtifact}
+            isCompact
+            activeMachineId={activeMachine?.id ?? null}
+            activeTerminalLabel={
+              workspaceTerminal ? displayTerminalTitle(workspaceTerminal) : null
+            }
+            onClose={() => setArtifactOpen(false)}
+            onOpenInNotes={handleOpenArtifactInNotes}
+            onSendToTerminal={
+              workspaceTerminal && canTypeOnMachine(workspaceTerminal.machine_id)
+                ? handleSendDraftToTerminal
+                : undefined
+            }
+            onDraftUpdated={(updated) => setActiveArtifact(updated)}
+          />
+        )}
 
         {isCompact && (
           <TodoDrawer
