@@ -12,6 +12,7 @@ export async function locate(page: Page, needle: string) {
           {
             cols: number;
             rows: number;
+            cellMetrics?: { padX: number; padY: number; cellW: number; cellH: number };
             buffer: {
               active: {
                 viewportY: number;
@@ -23,8 +24,10 @@ export async function locate(page: Page, needle: string) {
       }
     ).__offdeskTerminals?.values().next().value;
     if (!term) return null;
-    const cw = rect.width / term.cols;
-    const ch = rect.height / term.rows;
+    const padX = term.cellMetrics?.padX ?? 0;
+    const padY = term.cellMetrics?.padY ?? 0;
+    const cw = term.cellMetrics?.cellW ?? rect.width / term.cols;
+    const ch = term.cellMetrics?.cellH ?? rect.height / term.rows;
     const buf = term.buffer.active;
     // Last match: the shell echoes the startup command, which can contain
     // the same text higher up.
@@ -33,8 +36,8 @@ export async function locate(page: Page, needle: string) {
       const index = line.indexOf(text);
       if (index < 0) continue;
       return {
-        x: Math.round(rect.left + cw * (index + text.length / 2)),
-        y: Math.round(rect.top + ch * (row + 0.5)),
+        x: Math.round(rect.left + padX + cw * (index + text.length / 2)),
+        y: Math.round(rect.top + padY + ch * (row + 0.5)),
       };
     }
     return null;

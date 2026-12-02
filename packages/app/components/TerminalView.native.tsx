@@ -1482,10 +1482,15 @@ export const TerminalView = forwardRef<TerminalViewRef, TerminalViewProps>(
                 })
                 .catch(() => {});
             },
+            get cellMetrics() {
+              const { cellW, cellH } = measureCellMetrics();
+              return { padX: 10, padY: 6, cellW, cellH };
+            },
             buffer: {
               active: {
                 get length() {
-                  return frameRef.current?.rows ?? 0;
+                  const f = frameRef.current;
+                  return f ? (f.history_size ?? 0) + f.rows : 0;
                 },
                 get baseY() {
                   return frameRef.current?.history_size ?? 0;
@@ -1496,9 +1501,12 @@ export const TerminalView = forwardRef<TerminalViewRef, TerminalViewProps>(
                 },
                 getLine: (index: number) => {
                   const frame = frameRef.current;
-                  if (!frame || index < 0 || index >= frame.rows) return undefined;
+                  if (!frame) return undefined;
+                  const vpY = Math.max(0, (frame.history_size ?? 0) - (frame.display_offset ?? 0));
+                  const visRow = index - vpY;
+                  if (visRow < 0 || visRow >= frame.rows) return undefined;
                   return {
-                    translateToString: (trimRight = false) => readVisibleRowText(index, trimRight),
+                    translateToString: (trimRight = false) => readVisibleRowText(visRow, trimRight),
                   };
                 },
               },
@@ -2656,9 +2664,20 @@ export const TerminalView = forwardRef<TerminalViewRef, TerminalViewProps>(
 
     return (
       <div
+        data-terminal-display-mode={displayMode}
+        data-terminal-view-scale="1"
+        data-terminal-view-justify="start"
+        style={{
+          flex: 1,
+          width: "100%",
+          height: "100%",
+          minHeight: 0,
+          display: "flex",
+        }}
+      >
+      <div
         ref={containerRef}
         data-testid="native-terminal-view"
-        data-terminal-display-mode={displayMode}
         onPointerEnter={(e) => {
           const container = containerRef.current;
           if (!container) return;
@@ -3487,6 +3506,7 @@ export const TerminalView = forwardRef<TerminalViewRef, TerminalViewProps>(
             Copied
           </div>
         )}
+      </div>
       </div>
     );
   },

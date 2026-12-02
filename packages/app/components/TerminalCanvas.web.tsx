@@ -2216,7 +2216,7 @@ function TerminalCanvasInner() {
       }
       const insideTerminal =
         event.target instanceof Element &&
-        Boolean(event.target.closest(".xterm"));
+        Boolean(event.target.closest("[data-testid='native-terminal-view']"));
       if (!insideTerminal && isEditableShortcutTarget(event.target)) return;
       const result = prefixKeyRef.current.handleKeydown(event);
       if (result.type === "pass") return;
@@ -2238,7 +2238,7 @@ function TerminalCanvasInner() {
         !e.ctrlKey && !e.metaKey && !e.shiftKey && !e.altKey
       ) {
         const target = e.target as HTMLElement | null;
-        if (target?.closest(".xterm")) return;
+        if (target?.closest("[data-testid='native-terminal-view']")) return;
         dispatchLayout({ type: "UNZOOM" });
         pushScreenHistory(window.location.pathname);
       }
