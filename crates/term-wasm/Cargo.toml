@@ -1,0 +1,14 @@
+[package]
+name = "offdesk-term-wasm"
+version.workspace = true
+edition = "2021"
+license = "FSL-1.1-MIT"
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+base64 = "0.22"
+serde = { workspace = true }
+serde_json = { workspace = true }
+vt100 = { workspace = true }

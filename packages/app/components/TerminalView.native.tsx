@@ -7,6 +7,7 @@ import {
   useState,
 } from "react";
 import { invoke } from "@tauri-apps/api/core";
+import { invokeNativeTerm } from "@/lib/nativeTermBackend";
 import { openTerminalSocket } from "@/lib/muxTerminalSocket";
 import { createDeflateRawV1Session } from "@/lib/attachCompression";
 import { createTerminalReconnectController } from "@/lib/terminalReconnect";
@@ -1076,7 +1077,7 @@ export const TerminalView = forwardRef<TerminalViewRef, TerminalViewProps>(
         ) {
           ptyDimsRef.current = { cols: remoteDims.cols, rows: remoteDims.rows };
           void enqueueTermOp(() =>
-            invoke<NativeTermFrame>("native_term_resize", {
+            invokeNativeTerm<NativeTermFrame>("native_term_resize", {
               id: terminalId,
               cols: remoteDims.cols,
               rows: remoteDims.rows,
@@ -1107,7 +1108,7 @@ export const TerminalView = forwardRef<TerminalViewRef, TerminalViewProps>(
           // keep local alacritty_terminal pinned to bottom so local offset never
           // drifts out of sync with the remote viewport.
           void enqueueTermOp(() =>
-            invoke<NativeTermFrame>("native_term_snap_bottom", { id: terminalId }),
+            invokeNativeTerm<NativeTermFrame>("native_term_snap_bottom", { id: terminalId }),
           )
             .then((snapped) => {
               frameRef.current = snapped;
@@ -1215,7 +1216,7 @@ export const TerminalView = forwardRef<TerminalViewRef, TerminalViewProps>(
       pendingScrollLinesRef.current = queued - deltaLines;
       scrollInFlightRef.current = true;
       void enqueueTermOp(() =>
-        invoke<NativeTermFrame>("native_term_scroll", {
+        invokeNativeTerm<NativeTermFrame>("native_term_scroll", {
           id: terminalId,
           deltaLines,
         }),
@@ -1245,7 +1246,7 @@ export const TerminalView = forwardRef<TerminalViewRef, TerminalViewProps>(
         if (ws && ws.readyState === WebSocket.OPEN) {
           if ((frameRef.current?.display_offset ?? 0) > 0) {
             void enqueueTermOp(() =>
-              invoke<NativeTermFrame>("native_term_snap_bottom", { id: terminalId }),
+              invokeNativeTerm<NativeTermFrame>("native_term_snap_bottom", { id: terminalId }),
             )
               .then((frame) => applyFrameRef.current(frame))
               .catch(() => {});
@@ -1265,7 +1266,7 @@ export const TerminalView = forwardRef<TerminalViewRef, TerminalViewProps>(
         const nextRows = Math.max(6, rows);
         ptyDimsRef.current = { cols: nextCols, rows: nextRows };
         void enqueueTermOp(() =>
-          invoke<NativeTermFrame>("native_term_resize", {
+          invokeNativeTerm<NativeTermFrame>("native_term_resize", {
             id: terminalId,
             cols: nextCols,
             rows: nextRows,
@@ -1400,7 +1401,7 @@ export const TerminalView = forwardRef<TerminalViewRef, TerminalViewProps>(
       const openRows = remotePtyDimsRef.current.rows;
       ptyDimsRef.current = { cols: openCols, rows: openRows };
       void enqueueTermOp(() =>
-        invoke<NativeTermFrame>("native_term_open", {
+        invokeNativeTerm<NativeTermFrame>("native_term_open", {
           id: terminalId,
           cols: openCols,
           rows: openRows,
@@ -1420,7 +1421,7 @@ export const TerminalView = forwardRef<TerminalViewRef, TerminalViewProps>(
           window.clearTimeout(fitRetryTimerRef.current);
           fitRetryTimerRef.current = null;
         }
-        void enqueueTermOp(() => invoke("native_term_close", { id: terminalId })).catch(() => {});
+        void enqueueTermOp(() => invokeNativeTerm("native_term_close", { id: terminalId })).catch(() => {});
       };
     }, [terminalId, enqueueTermOp, stopEdgeAutoScroll]);
 
@@ -1663,7 +1664,7 @@ export const TerminalView = forwardRef<TerminalViewRef, TerminalViewProps>(
         inFlight = true;
         void enqueueTermOp(() => {
           if (disposed) return Promise.resolve(null);
-          return invoke<NativeTermFrame>("native_term_feed", {
+          return invokeNativeTerm<NativeTermFrame>("native_term_feed", {
             id: terminalId,
             dataB64: bytesToBase64(batch),
           });
@@ -2013,7 +2014,7 @@ export const TerminalView = forwardRef<TerminalViewRef, TerminalViewProps>(
         fitToContainer,
         scrollToBottom: () => {
           void enqueueTermOp(() =>
-            invoke<NativeTermFrame>("native_term_snap_bottom", { id: terminalId }),
+            invokeNativeTerm<NativeTermFrame>("native_term_snap_bottom", { id: terminalId }),
           )
             .then((frame) => applyFrameRef.current(frame))
             .catch(() => {});
@@ -2247,7 +2248,7 @@ export const TerminalView = forwardRef<TerminalViewRef, TerminalViewProps>(
         (frameRef.current?.display_offset ?? 0) > 0
       ) {
         void enqueueTermOp(() =>
-          invoke<NativeTermFrame>("native_term_snap_bottom", { id: terminalId }),
+          invokeNativeTerm<NativeTermFrame>("native_term_snap_bottom", { id: terminalId }),
         )
           .then(applyFrame)
           .catch(() => {});
@@ -2259,7 +2260,7 @@ export const TerminalView = forwardRef<TerminalViewRef, TerminalViewProps>(
 
     const openSearchBar = useCallback(() => {
       setSearchOpen(true);
-      void enqueueTermOp(() => invoke<string[]>("native_term_plain_lines", { id: terminalId }))
+      void enqueueTermOp(() => invokeNativeTerm<string[]>("native_term_plain_lines", { id: terminalId }))
         .then((lines) => {
           plainLinesRef.current = lines;
           setSearchLinesGen((v) => v + 1);
@@ -2290,7 +2291,7 @@ export const TerminalView = forwardRef<TerminalViewRef, TerminalViewProps>(
         const deltaLines = targetOff - curOff;
         if (deltaLines !== 0) {
           void enqueueTermOp(() =>
-            invoke<NativeTermFrame>("native_term_scroll", { id: terminalId, deltaLines }),
+            invokeNativeTerm<NativeTermFrame>("native_term_scroll", { id: terminalId, deltaLines }),
           )
             .then((scrolled) => applyFrame(scrolled, { sync: true }))
             .catch(() => {});
@@ -2389,7 +2390,7 @@ export const TerminalView = forwardRef<TerminalViewRef, TerminalViewProps>(
         }
         if (off > 0) {
           void enqueueTermOp(() =>
-            invoke<NativeTermFrame>("native_term_snap_bottom", { id: terminalId }),
+            invokeNativeTerm<NativeTermFrame>("native_term_snap_bottom", { id: terminalId }),
           )
             .then((f) => applyFrameRef.current(f))
             .catch(() => {});
@@ -3088,7 +3089,7 @@ export const TerminalView = forwardRef<TerminalViewRef, TerminalViewProps>(
                 label: "Jump to Bottom",
                 action: () => {
                   void enqueueTermOp(() =>
-                    invoke<NativeTermFrame>("native_term_snap_bottom", { id: terminalId }),
+                    invokeNativeTerm<NativeTermFrame>("native_term_snap_bottom", { id: terminalId }),
                   )
                     .then((frame) => applyFrameRef.current(frame))
                     .catch(() => {});
@@ -3186,7 +3187,7 @@ export const TerminalView = forwardRef<TerminalViewRef, TerminalViewProps>(
             onClick={(e) => {
               e.stopPropagation();
               void enqueueTermOp(() =>
-                invoke<NativeTermFrame>("native_term_snap_bottom", { id: terminalId }),
+                invokeNativeTerm<NativeTermFrame>("native_term_snap_bottom", { id: terminalId }),
               )
                 .then((frame) => applyFrameRef.current(frame))
                 .catch(() => {});
