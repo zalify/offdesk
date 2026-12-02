@@ -21,6 +21,7 @@ import {
   matchesTag,
   normalizeTag,
   projectCounts,
+  stripDuplicateLeadingH1,
   suggestTags,
   tagTestId,
 } from "./draftTags";
@@ -276,5 +277,35 @@ describe("multi-token search, smart filters & heatmap", () => {
     expect(findActiveHashTrigger("#", 1)).toEqual({ start: 0, query: "" });
     expect(findActiveHashTrigger("foo#bar", 7)).toBeNull();
     expect(findActiveHashTrigger("hello #res world", 16)).toBeNull();
+  });
+});
+
+describe("stripDuplicateLeadingH1", () => {
+  test("strips exact matching leading H1 and following blank lines", () => {
+    const md = "\n# Weekly Architecture Review\n\nBody paragraph here.";
+    expect(stripDuplicateLeadingH1("Weekly Architecture Review", md)).toBe("Body paragraph here.");
+  });
+
+  test("strips near-matching Chinese/English H1 with minor phrase or punctuation differences (screenshot case)", () => {
+    const title = "Danny Lopez (Domaure XLII) 深度复盘、工艺锁死与防 AI 扯皮作战手册";
+    const md = [
+      "# Danny Lopez （Domaure XLII） 深度复盘、与防 AI 扯皮作战手册",
+      "",
+      "> 客户档案: Danny Lopez",
+    ].join("\n");
+    expect(stripDuplicateLeadingH1(title, md)).toBe("> 客户档案: Danny Lopez");
+  });
+
+  test("preserves non-matching leading H1 and H2 headings", () => {
+    const mdH1 = "# Background Context\n\nDetails.";
+    expect(stripDuplicateLeadingH1("Q3 Launch Plan", mdH1)).toBe(mdH1);
+
+    const mdH2 = "## Q3 Launch Plan\n\nDetails.";
+    expect(stripDuplicateLeadingH1("Q3 Launch Plan", mdH2)).toBe(mdH2);
+  });
+
+  test("does not strip inline #tag lines without space", () => {
+    const md = "#playbook\n\nBody text.";
+    expect(stripDuplicateLeadingH1("playbook", md)).toBe(md);
   });
 });

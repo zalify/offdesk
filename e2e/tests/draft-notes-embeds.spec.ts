@@ -303,4 +303,93 @@ test.describe("mobile notes & todos sheet resize", () => {
 
     await expect(drawer).toHaveCount(0);
   });
+
+  test("mobile Note reader uses single-row header, full-bleed body (>=75% sheet height), dedupes H1, and tucks actions into More sheet", async ({
+    page,
+  }) => {
+    await openApp(page);
+    await page.evaluate(() => {
+      localStorage.removeItem("offdesk:notes-sheet-snap");
+    });
+    const headers = await getAuthHeaders(page);
+
+    const stamp = Date.now();
+    const title = `Danny Lopez (Domaure XLII) 深度复盘、工艺锁死与防 AI 扯皮作战手册 ${stamp}`;
+    const body = [
+      `# Danny Lopez (Domaure XLII) 深度复盘、与防 AI 扯皮作战手册 ${stamp}`,
+      "",
+      "> 客户档案: Danny Lopez (`+1 845-337-9551` | 邮箱 `Lope8725@gmail.com` | KITIK ID: `01m2p10s9fvphvpz8gngcdhj34`)",
+      "",
+      "## 核心结论",
+      "这是一段用于验证手机端阅读体验的完整复盘正文内容。",
+    ].join("\n");
+
+    const resp = await page.request.post("/api/drafts", {
+      headers,
+      data: {
+        title,
+        content: body,
+        project_group: "tenon",
+        tags: ["jiashun", "danny-lopez", "playbook"],
+      },
+    });
+    expect(resp.ok(), await resp.text()).toBeTruthy();
+    const note = (await resp.json()) as { id: string };
+    createdDrafts.push(note.id);
+
+    await page.getByTestId("mobile-title-bar-drafts").click();
+    const drawer = page.getByTestId("drafts-drawer");
+    await expect(drawer).toBeVisible({ timeout: 15_000 });
+
+    const card = page.getByTestId(`draft-card-${note.id}`);
+    await expect(card).toBeVisible({ timeout: 10_000 });
+    await card.click();
+
+    // (a) Single-row mobile detail header, no sticky Save bar, no + add tag input in Preview, no duplicate H1.
+    const preview = page.getByTestId("draft-artifact-preview");
+    await expect(preview).toBeVisible({ timeout: 10_000 });
+    await expect(page.getByTestId("drafts-detail-back")).toBeVisible();
+    await expect(page.getByTestId("draft-mode-edit")).toBeVisible();
+    await expect(page.getByTestId("drafts-mobile-more")).toBeVisible();
+    await expect(page.getByTestId("drafts-sheet-expand")).toBeVisible();
+
+    await expect(page.getByTestId("draft-save-btn")).toHaveCount(0);
+    await expect(page.getByTestId("draft-tag-input")).toHaveCount(0);
+    await expect(page.getByTestId("mobile-switch-to-todos")).toHaveCount(0);
+
+    // Leading H1 matching the title must be deduplicated (zero <h1> inside preview body).
+    await expect(preview.locator("h1")).toHaveCount(0);
+    await expect(preview).toContainText("Danny Lopez (Domaure XLII)");
+    await expect(preview).toContainText("核心结论");
+
+    // (d) Reading container gets >= 75% of sheet height!
+    const drawerBox = (await drawer.boundingBox())!;
+    const previewBox = (await preview.boundingBox())!;
+    expect(previewBox.height / drawerBox.height).toBeGreaterThanOrEqual(0.75);
+
+    // Inline code wraps inside viewport (no horizontal overflow past drawer right edge).
+    const codeRect = await preview.locator("code").last().boundingBox();
+    expect(codeRect).not.toBeNull();
+    expect(codeRect!.x + codeRect!.width).toBeLessThanOrEqual(drawerBox.x + drawerBox.width + 1);
+
+    // (b) Opening ··· More sheet exposes Turn into Todo, Pin, Archive, Delete, Copy.
+    await page.getByTestId("drafts-mobile-more").click();
+    const moreSheet = page.getByTestId("drafts-mobile-more-sheet");
+    await expect(moreSheet).toBeVisible();
+    await expect(moreSheet.getByTestId("draft-detail-to-todo")).toBeVisible();
+    await expect(moreSheet.getByTestId("draft-mobile-pin")).toBeVisible();
+    await expect(moreSheet.getByTestId("draft-mobile-archive")).toBeVisible();
+    await expect(moreSheet.getByTestId("draft-detail-delete")).toBeVisible();
+    await expect(moreSheet.getByTestId("draft-mobile-copy")).toBeVisible();
+
+    // Dismiss More sheet cleanly via backdrop click at top edge.
+    await page.mouse.click(10, 10);
+    await expect(moreSheet).toHaveCount(0);
+
+    // (c) Tapping Edit reveals tag editor & Save cleanly in top bar.
+    await page.getByTestId("draft-mode-edit").click();
+    await expect(page.getByTestId("draft-tag-editor")).toBeVisible();
+    await expect(page.getByTestId("draft-save-btn")).toBeVisible();
+    await expect(page.getByTestId("draft-mode-preview")).toBeVisible();
+  });
 });

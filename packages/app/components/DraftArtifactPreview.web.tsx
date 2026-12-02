@@ -148,21 +148,29 @@ const MARKDOWN_CSS = `
 .odk-md ul, .odk-md ol { margin: 0.5em 0; padding-left: 1.4em; }
 .odk-md li { margin: 0.2em 0; }
 .odk-md blockquote {
-  margin: 0.65em 0; padding: 0.4em 0.85em;
+  margin: 0.7em 0; padding: 0.5em 0.85em;
   border-left: 3px solid var(--odk-accent);
   background: var(--odk-bg1); color: var(--odk-fg2); border-radius: 0 6px 6px 0;
+  max-width: 100%; overflow-wrap: anywhere; box-sizing: border-box;
 }
+.odk-md blockquote p:first-child { margin-top: 0; }
+.odk-md blockquote p:last-child { margin-bottom: 0; }
 .odk-md code {
-  font-family: var(--font-mono); font-size: 0.9em;
-  padding: 0.12em 0.38em; border-radius: 4px;
+  font-family: var(--font-mono); font-size: 0.88em;
+  padding: 0.12em 0.36em; border-radius: 4px;
   background: var(--odk-bg2); color: var(--odk-fg0);
+  word-break: break-word; overflow-wrap: anywhere;
+  box-decoration-break: clone; -webkit-box-decoration-break: clone;
 }
 .odk-md pre {
   margin: 0.7em 0; padding: 10px 12px; border-radius: 8px;
   background: var(--odk-bg0); border: 1px solid var(--odk-line);
   overflow-x: auto;
 }
-.odk-md pre code { padding: 0; background: transparent; font-size: 12.5px; line-height: 1.5; }
+.odk-md pre code {
+  padding: 0; background: transparent; font-size: 12.5px; line-height: 1.5;
+  word-break: normal; overflow-wrap: normal;
+}
 .odk-md .odk-table-wrap { overflow-x: auto; margin: 0.75em 0; border-radius: 8px; border: 1px solid var(--odk-line); }
 .odk-md table { width: 100%; border-collapse: collapse; font-size: 12.5px; }
 .odk-md th, .odk-md td {
