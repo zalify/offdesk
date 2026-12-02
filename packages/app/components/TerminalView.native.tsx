@@ -37,6 +37,9 @@ import {
   decideNativeTerminalResize,
   shouldAutoFitOnPointerEnter,
 } from "@/lib/nativeTerminalFitDecision";
+import { fetchRemoteFile } from "@/lib/fetchRemoteFile";
+import { parseFileUri } from "@/lib/remoteFileLinks";
+import { usePrefixKey } from "@/lib/prefixKeyContext";
 import { openExternalUrl } from "@/lib/openExternalUrl";
 import { findUrlsAcrossRows, type TerminalLinkRow } from "@/lib/terminalLinks";
 import type { SelectionSnapshot, TerminalViewProps, TerminalViewRef } from "./TerminalView.types";
@@ -440,6 +443,7 @@ export const TerminalView = forwardRef<TerminalViewRef, TerminalViewProps>(
       wsUrl,
       cols: initialCols,
       rows: initialRows,
+      displayMode = "immersive",
       isActive = true,
       canType = true,
       canResizeTerminal = true,
@@ -452,6 +456,7 @@ export const TerminalView = forwardRef<TerminalViewRef, TerminalViewProps>(
     } = props;
 
     const { theme, minimumContrastRatio } = useTerminalTheme();
+    const prefixKey = usePrefixKey();
     const containerRef = useRef<HTMLDivElement>(null);
     const canvasRef = useRef<HTMLCanvasElement>(null);
     const inputRef = useRef<HTMLTextAreaElement>(null);
@@ -1721,6 +1726,17 @@ export const TerminalView = forwardRef<TerminalViewRef, TerminalViewProps>(
       wsRef.current = ws;
 
       const compression = createDeflateRawV1Session({
+        onAck: () => {
+          try {
+            if (typeof window !== "undefined" && window.localStorage.getItem("offdesk:e2e") === "1") {
+              const winAny = window as unknown as { __offdeskCompression?: Record<string, boolean> };
+              if (!winAny.__offdeskCompression) winAny.__offdeskCompression = {};
+              winAny.__offdeskCompression[terminalId] = true;
+            }
+          } catch {
+            /* ignore */
+          }
+        },
         onError: () => {
           // A corrupted deflate stream cannot recover in-place; force a clean reconnect.
           if (!disposed) {
@@ -2642,6 +2658,7 @@ export const TerminalView = forwardRef<TerminalViewRef, TerminalViewProps>(
       <div
         ref={containerRef}
         data-testid="native-terminal-view"
+        data-terminal-display-mode={displayMode}
         onPointerEnter={(e) => {
           const container = containerRef.current;
           if (!container) return;
@@ -2813,10 +2830,16 @@ export const TerminalView = forwardRef<TerminalViewRef, TerminalViewProps>(
             if (cell.col >= sp.c && cell.col < spanEnd) {
               if (/^https?:\/\//i.test(sp.h)) {
                 openExternalUrl(sp.h);
-              } else if (onOpenDirectory && machineId) {
-                const cleaned = sp.h.replace(/^file:\/\/[^/]*/i, "").replace(/:\d+(?::\d+)?$/, "");
+              } else if (machineId) {
+                const parsedFile = parseFileUri(sp.h);
+                const cleaned = (parsedFile ?? sp.h.replace(/^file:\/\/[^/]*/i, "")).replace(/:\d+(?::\d+)?$/, "");
                 const resolved = resolveRemotePath(cleaned, cwd) ?? cleaned;
-                onOpenDirectory(machineId, resolved);
+                void fetchRemoteFile({
+                  machineId,
+                  path: resolved,
+                  cwd,
+                  onDirectory: onOpenDirectory ? (dir) => onOpenDirectory(machineId, dir) : undefined,
+                });
               }
               return;
             }
@@ -2832,14 +2855,19 @@ export const TerminalView = forwardRef<TerminalViewRef, TerminalViewProps>(
               openExternalUrl(tok.token);
               return;
             }
-            const cleaned = tok.token.replace(/^file:\/\//i, "").replace(/:\d+(?::\d+)?$/, "");
+            const cleaned = (parseFileUri(tok.token) ?? tok.token.replace(/^file:\/\//i, "")).replace(/:\d+(?::\d+)?$/, "");
             const isExplicitPath =
               /^(?:\/|~\/|\.\/|\.\.\/)/.test(cleaned) ||
               (cleaned.includes("/") && /\.[a-z0-9]{1,8}$/i.test(cleaned)) ||
               ((e.metaKey || e.ctrlKey) && (cleaned.includes("/") || /\.[a-z0-9]{1,8}$/i.test(cleaned)));
-            if (onOpenDirectory && machineId && isExplicitPath) {
+            if (machineId && isExplicitPath) {
               const resolved = resolveRemotePath(cleaned, cwd) ?? cleaned;
-              onOpenDirectory(machineId, resolved);
+              void fetchRemoteFile({
+                machineId,
+                path: resolved,
+                cwd,
+                onDirectory: onOpenDirectory ? (dir) => onOpenDirectory(machineId, dir) : undefined,
+              });
               return;
             }
           }
@@ -2959,10 +2987,16 @@ export const TerminalView = forwardRef<TerminalViewRef, TerminalViewProps>(
             if (cell.col >= sp.c && cell.col < spanEnd) {
               if (/^https?:\/\//i.test(sp.h)) {
                 openExternalUrl(sp.h);
-              } else if (onOpenDirectory && machineId) {
-                const cleaned = sp.h.replace(/^file:\/\/[^/]*/i, "").replace(/:\d+(?::\d+)?$/, "");
+              } else if (machineId) {
+                const parsedFile = parseFileUri(sp.h);
+                const cleaned = (parsedFile ?? sp.h.replace(/^file:\/\/[^/]*/i, "")).replace(/:\d+(?::\d+)?$/, "");
                 const resolved = resolveRemotePath(cleaned, cwd) ?? cleaned;
-                onOpenDirectory(machineId, resolved);
+                void fetchRemoteFile({
+                  machineId,
+                  path: resolved,
+                  cwd,
+                  onDirectory: onOpenDirectory ? (dir) => onOpenDirectory(machineId, dir) : undefined,
+                });
               }
               return;
             }
@@ -3128,6 +3162,9 @@ export const TerminalView = forwardRef<TerminalViewRef, TerminalViewProps>(
               performance.now() - compositionEndAtRef.current < 60
             ) {
               e.preventDefault();
+              return;
+            }
+            if (prefixKey.isPrefixKeyEvent(e.nativeEvent)) {
               return;
             }
             if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "f") {

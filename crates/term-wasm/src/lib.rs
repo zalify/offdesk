@@ -92,6 +92,8 @@ struct TermInstance {
     rows: u16,
     last_title: String,
     scrollback_offset: usize,
+    active_hyperlink: Option<String>,
+    hyperlinks: HashMap<(u16, u16), String>,
 }
 
 impl TermInstance {
@@ -104,15 +106,86 @@ impl TermInstance {
             rows,
             last_title: String::new(),
             scrollback_offset: 0,
+            active_hyperlink: None,
+            hyperlinks: HashMap::new(),
         }
     }
 
     fn feed(&mut self, bytes: &[u8]) {
-        if !bytes.is_empty() {
-            self.parser.process(bytes);
-            if self.scrollback_offset > 0 {
-                self.parser.set_scrollback(self.scrollback_offset);
-                self.scrollback_offset = self.parser.screen().scrollback();
+        if bytes.is_empty() {
+            return;
+        }
+        // Scan for OSC 8 hyperlink sequences (`\x1b]8;params;uri(\x07|\x1b\\)`) so
+        // clickable file:// and https:// OSC 8 links work identically to native alacritty.
+        let mut idx = 0;
+        while idx < bytes.len() {
+            if let Some(rel) = bytes[idx..].windows(4).position(|w| w == b"\x1b]8;") {
+                let start = idx + rel;
+                if start > idx {
+                    self.feed_chunk_with_hyperlink(&bytes[idx..start]);
+                }
+                // Find ST (`\x1b\\`) or BEL (`\x07`)
+                let after = &bytes[start + 4..];
+                let end_info = after
+                    .iter()
+                    .enumerate()
+                    .find_map(|(i, &b)| {
+                        if b == 0x07 {
+                            Some((i, 1))
+                        } else if b == 0x1b && after.get(i + 1) == Some(&b'\\') {
+                            Some((i, 2))
+                        } else {
+                            None
+                        }
+                    });
+                if let Some((payload_len, term_len)) = end_info {
+                    let payload = &after[..payload_len];
+                    if let Ok(s) = std::str::from_utf8(payload) {
+                        if let Some((_, uri)) = s.split_once(';') {
+                            if uri.is_empty() {
+                                self.active_hyperlink = None;
+                            } else {
+                                self.active_hyperlink = Some(uri.to_string());
+                            }
+                        }
+                    }
+                    idx = start + 4 + payload_len + term_len;
+                    continue;
+                }
+            }
+            self.feed_chunk_with_hyperlink(&bytes[idx..]);
+            break;
+        }
+        if self.scrollback_offset > 0 {
+            self.parser.set_scrollback(self.scrollback_offset);
+            self.scrollback_offset = self.parser.screen().scrollback();
+        }
+    }
+
+    fn feed_chunk_with_hyperlink(&mut self, chunk: &[u8]) {
+        if chunk.is_empty() {
+            return;
+        }
+        let (r0, c0) = self.parser.screen().cursor_position();
+        self.parser.process(chunk);
+        if let Some(uri) = self.active_hyperlink.clone() {
+            let (r1, c1) = self.parser.screen().cursor_position();
+            if r0 == r1 {
+                for c in c0..c1 {
+                    self.hyperlinks.insert((r0, c), uri.clone());
+                }
+            } else if r1 > r0 {
+                for c in c0..self.cols {
+                    self.hyperlinks.insert((r0, c), uri.clone());
+                }
+                for r in (r0 + 1)..r1 {
+                    for c in 0..self.cols {
+                        self.hyperlinks.insert((r, c), uri.clone());
+                    }
+                }
+                for c in 0..c1 {
+                    self.hyperlinks.insert((r1, c), uri.clone());
+                }
             }
         }
     }
@@ -267,6 +340,11 @@ impl TermInstance {
                 let bold = cell.bold();
                 let italic = cell.italic();
                 let underline = cell.underline();
+                let hyperlink = if display_offset == 0 {
+                    self.hyperlinks.get(&(vis_row as u16, col as u16)).cloned()
+                } else {
+                    None
+                };
 
                 let can_merge = match &cur_span {
                     Some(sp) => {
@@ -277,7 +355,7 @@ impl TermInstance {
                             && sp.i == italic
                             && sp.u == underline
                             && !sp.s
-                            && sp.h.is_none()
+                            && sp.h == hyperlink
                     }
                     None => false,
                 };
@@ -297,7 +375,7 @@ impl TermInstance {
                         i: italic,
                         u: underline,
                         s: false,
-                        h: None,
+                        h: hyperlink,
                     });
                 }
             }
