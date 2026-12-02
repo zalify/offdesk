@@ -1644,7 +1644,7 @@ export const TerminalView = forwardRef<TerminalViewRef, TerminalViewProps>(
           (nativeKeyboardOpen ||
             (isMobileTouch && focusedRef.current) ||
             performance.now() < keyboardDismissGraceUntil);
-        if (isMobileTouch && !softKeyboardTransition) {
+        if (isMobileTouch) {
           fitToContainerRef.current({ skipIfUnchanged: true });
         }
         schedulePaintRef.current();
@@ -2184,18 +2184,29 @@ export const TerminalView = forwardRef<TerminalViewRef, TerminalViewProps>(
         getSelectionSnapshot: (): SelectionSnapshot | null => {
           const frame = frameRef.current;
           if (!frame) return null;
-          const lines = frame.spans.map((rowSpans) => {
+          const rawRows = frame.spans.map((rowSpans) => {
             const chars = new Array<string>(frame.cols).fill(" ");
             for (const sp of rowSpans) {
               let col = sp.c;
               for (const ch of sp.t) {
+                const cp = ch.codePointAt(0) ?? 0;
+                const w = isWideChar(cp) ? 2 : 1;
                 if (col < frame.cols) chars[col] = ch;
-                col += 1;
+                if (w === 2 && col + 1 < frame.cols) chars[col + 1] = "";
+                col += w;
               }
             }
-            return chars.join("").trimEnd();
+            return chars.join("");
           });
-          return { lines, fontFamily, fontSize };
+          const lines: string[] = [];
+          for (let r = 0; r < rawRows.length; r++) {
+            if (r > 0 && frame.wrapped_rows?.[r - 1] && lines.length > 0) {
+              lines[lines.length - 1] += rawRows[r];
+            } else {
+              lines.push(rawRows[r]);
+            }
+          }
+          return { lines: lines.map((l) => l.trimEnd()), fontFamily, fontSize };
         },
       }),
       [sendRawInput, fitToContainer, terminalId, applyFrame, getSelectionText, fontFamily, fontSize],

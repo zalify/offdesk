@@ -15,7 +15,8 @@ test("bulk input and legacy keypress preserve a whole dictated paragraph", async
     if (typeof frame.payload !== "string") return;
     try {
       const message = JSON.parse(frame.payload);
-      if (message.type === "input") inputs.push(message.data);
+      const inner = message.type === "mux_msg" ? message.msg : message;
+      if (inner?.type === "input") inputs.push(inner.data);
     } catch { /* binary output */ }
   }));
   await openApp(page);
@@ -44,7 +45,7 @@ test("Apple delayed 229 punctuation, tail replacement and dictation reach the te
   const inputs: string[] = [];
   page.on("websocket", socket => socket.on("framesent", frame => {
     if (typeof frame.payload !== "string") return;
-    try { const message = JSON.parse(frame.payload); if (message.type === "input") inputs.push(message.data); } catch {}
+    try { const message = JSON.parse(frame.payload); const inner = message.type === "mux_msg" ? message.msg : message; if (inner?.type === "input") inputs.push(inner.data); } catch {}
   }));
   await openApp(page);
   await resetMachineState(page);
@@ -97,7 +98,7 @@ test("Paste sends the full paragraph without Enter, mode switching or keyboard f
   const inputs: string[] = [], commands: string[] = [];
   page.on("websocket", socket => socket.on("framesent", frame => {
     if (typeof frame.payload !== "string") return;
-    try { const m = JSON.parse(frame.payload); if (m.type === "input") inputs.push(m.data); if (m.type === "command_input") commands.push(m.data); } catch {}
+    try { const raw = JSON.parse(frame.payload); const m = raw.type === "mux_msg" ? raw.msg : raw; if (m?.type === "input") inputs.push(m.data); if (m?.type === "command_input") commands.push(m.data); } catch {}
   }));
   await openApp(page); await resetMachineState(page); await requestMachineControl(page);
   const id = await createTerminalViaApi(page, { cwd: "/tmp", startupCommand: "env BASH_SILENCE_DEPRECATION_WARNING=1 bash --noprofile --norc" });

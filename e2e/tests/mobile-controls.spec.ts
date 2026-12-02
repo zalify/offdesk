@@ -258,7 +258,7 @@ test("mobile terminal switch over a slow link keeps the previous screen until th
   // late, longer than any fixed hold timeout would wait.
   const SLOW_LINK_MS = 1500;
   let slowTerminalId: string | null = null;
-  await page.routeWebSocket(/\/ws\/terminal\//, (socket) => {
+  await page.routeWebSocket(/\/ws\/terminals-mux|\/ws\/terminal\//, (socket) => {
     const server = socket.connectToServer();
     if (!slowTerminalId || !socket.url().includes(slowTerminalId)) return;
     server.onMessage((message) => {
