@@ -333,31 +333,57 @@
 
   // ------------------------------------------------------------ artifacts
 
-  // Mirrors packages/app/components/DraftArtifactPreview.web.tsx
-  // (parseArtifactSegments), plus the shared-page-only `database` fence.
+  // Mirrors packages/app/lib/artifactSegments.ts (parseArtifactSegments),
+  // plus the shared-page-only `database` placeholder.
+  function splitInlineEmbeds(md) {
+    var out = [];
+    var tokenRe = /!\[\[db:([^\]|\n]+?)(?:\|([^\]\n]+?))?\]\]|<svg\b[^>]*>[\s\S]*?<\/svg>/gi;
+    var last = 0;
+    var m;
+    while ((m = tokenRe.exec(md)) !== null) {
+      if (m.index > last) {
+        var before = md.slice(last, m.index).trim();
+        if (before) out.push({ kind: 'markdown', text: before });
+      }
+      if (m[1] !== undefined) {
+        if (m[1].trim()) out.push({ kind: 'database' });
+      } else {
+        var svgCode = m[0].trim();
+        if (svgCode) out.push({ kind: 'svg', code: svgCode });
+      }
+      last = tokenRe.lastIndex;
+    }
+    if (last < md.length) {
+      var tail = md.slice(last).trim();
+      if (tail) out.push({ kind: 'markdown', text: tail });
+    }
+    return out;
+  }
+
   function parseSegments(source) {
     var trimmed = source.trim();
     if (!trimmed) return [];
     if (/^<!doctype\s+html|^<html[\s>]/i.test(trimmed)) return [{ kind: 'html', code: trimmed, standalone: true }];
     if (/^<svg[\s>]/i.test(trimmed) && /<\/svg>$/.test(trimmed)) return [{ kind: 'svg', code: trimmed, standalone: true }];
     var segs = [];
-    var re = /```(mermaid|svg|html|database)\s*\n([\s\S]*?)```/gi;
+    var re = /(?:^|\n)[ \t]{0,3}(```|~~~)[ \t]*(mermaid|svg|html|database|db)\b[^\n]*\r?\n((?:[\s\S]*?\r?\n)?)[ \t]{0,3}\1[ \t]*(?=\r?\n|$)/gi;
     var last = 0;
     var m;
     while ((m = re.exec(source)) !== null) {
       if (m.index > last) {
         var md = source.slice(last, m.index).trim();
-        if (md) segs.push({ kind: 'markdown', text: md });
+        if (md) segs.push.apply(segs, splitInlineEmbeds(md));
       }
-      var kind = m[1].toLowerCase();
-      var code = m[2].trim();
+      var rawKind = m[2].toLowerCase();
+      var kind = rawKind === 'db' ? 'database' : rawKind;
+      var code = m[3].trim();
       if (kind === 'database') segs.push({ kind: 'database' });
       else if (code) segs.push({ kind: kind, code: code });
       last = re.lastIndex;
     }
     if (last < source.length) {
       var tail = source.slice(last).trim();
-      if (tail) segs.push({ kind: 'markdown', text: tail });
+      if (tail) segs.push.apply(segs, splitInlineEmbeds(tail));
     }
     return segs;
   }
@@ -387,7 +413,7 @@
     if (kind === 'svg') {
       return '<!doctype html><html><head><meta charset="utf-8"><style>' +
         'html,body{margin:0;padding:12px;background:' + bg + ';color:' + fg + ';display:flex;justify-content:center;align-items:center;min-height:calc(100vh - 24px);box-sizing:border-box}' +
-        'svg{max-width:100%;height:auto}</style></head><body>' + code + '</body></html>';
+        'svg{max-width:100%;height:auto}svg:not([width]){width:100%}</style></head><body>' + code + '</body></html>';
     }
     if (/^<!doctype\s+html|^<html[\s>]/i.test(code)) return code;
     return '<!doctype html><html><head><meta charset="utf-8"><style>' +
@@ -398,7 +424,7 @@
     var label = kind.toUpperCase() + ' artifact';
     return artifactCard(label, 'Preview', 'View source', function () {
       var f = document.createElement('iframe');
-      f.setAttribute('sandbox', kind === 'html' ? 'allow-scripts' : '');
+      f.setAttribute('sandbox', kind === 'html' ? 'allow-scripts allow-forms' : '');
       f.setAttribute('title', kind + ' artifact preview');
       f.setAttribute('referrerpolicy', 'no-referrer');
       f.setAttribute('loading', 'lazy');

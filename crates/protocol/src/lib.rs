@@ -2590,9 +2590,17 @@ pub enum BrowserEvent {
     #[serde(rename = "space_deleted")]
     SpaceDeleted { space_id: String },
     #[serde(rename = "draft_created")]
-    DraftCreated { draft: DraftInfo },
+    DraftCreated {
+        draft: DraftInfo,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        present: bool,
+    },
     #[serde(rename = "draft_updated")]
-    DraftUpdated { draft: DraftInfo },
+    DraftUpdated {
+        draft: DraftInfo,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        present: bool,
+    },
     #[serde(rename = "draft_deleted")]
     DraftDeleted { draft_id: String },
     #[serde(rename = "todo_created")]
@@ -3484,14 +3492,28 @@ mod tests {
             space_id: Some("sp1".into()),
         };
 
-        let created = serde_json::to_value(BrowserEvent::DraftCreated { draft: draft.clone() }).unwrap();
+        let created = serde_json::to_value(BrowserEvent::DraftCreated {
+            draft: draft.clone(),
+            present: false,
+        })
+        .unwrap();
         assert_eq!(created["type"], "draft_created");
         assert_eq!(created["draft"]["id"], "d1");
         assert_eq!(created["draft"]["title"], "");
         assert_eq!(created["draft"]["source_machine_id"], "m1");
         assert_eq!(created["draft"]["tags"], serde_json::json!(["cafe"]));
+        assert!(created.get("present").is_none());
         let roundtrip: BrowserEvent = serde_json::from_value(created).unwrap();
-        assert!(matches!(roundtrip, BrowserEvent::DraftCreated { draft: d } if d == draft));
+        assert!(matches!(roundtrip, BrowserEvent::DraftCreated { draft: d, present: false } if d == draft));
+
+        let created_present = serde_json::to_value(BrowserEvent::DraftCreated {
+            draft: draft.clone(),
+            present: true,
+        })
+        .unwrap();
+        assert_eq!(created_present["present"], true);
+        let roundtrip: BrowserEvent = serde_json::from_value(created_present).unwrap();
+        assert!(matches!(roundtrip, BrowserEvent::DraftCreated { draft: d, present: true } if d == draft));
 
         // Backward compatibility: older payloads without source_machine_id default to None.
         let legacy: DraftInfo = serde_json::from_value(serde_json::json!({
@@ -3509,10 +3531,24 @@ mod tests {
         .unwrap();
         assert_eq!(legacy.source_machine_id, None);
 
-        let updated = serde_json::to_value(BrowserEvent::DraftUpdated { draft: draft.clone() }).unwrap();
+        let updated = serde_json::to_value(BrowserEvent::DraftUpdated {
+            draft: draft.clone(),
+            present: false,
+        })
+        .unwrap();
         assert_eq!(updated["type"], "draft_updated");
+        assert!(updated.get("present").is_none());
         let roundtrip: BrowserEvent = serde_json::from_value(updated).unwrap();
-        assert!(matches!(roundtrip, BrowserEvent::DraftUpdated { draft: d } if d == draft));
+        assert!(matches!(roundtrip, BrowserEvent::DraftUpdated { draft: d, present: false } if d == draft));
+
+        let updated_present = serde_json::to_value(BrowserEvent::DraftUpdated {
+            draft: draft.clone(),
+            present: true,
+        })
+        .unwrap();
+        assert_eq!(updated_present["present"], true);
+        let roundtrip: BrowserEvent = serde_json::from_value(updated_present).unwrap();
+        assert!(matches!(roundtrip, BrowserEvent::DraftUpdated { draft: d, present: true } if d == draft));
 
         let deleted = serde_json::to_value(BrowserEvent::DraftDeleted { draft_id: "d1".into() }).unwrap();
         assert_eq!(deleted, serde_json::json!({"type": "draft_deleted", "draft_id": "d1"}));

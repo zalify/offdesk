@@ -54,6 +54,8 @@ pub struct UpsertDraftPayload<'a> {
     pub tags: Option<&'a [String]>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub space_id: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub present: Option<bool>,
 }
 
 #[derive(Serialize, Default)]
@@ -73,6 +75,8 @@ pub struct PatchDraftPayload<'a> {
     /// `None` = leave unchanged; `Some(None)` = clear (`null`); `Some(Some(id))` = set.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub space_id: Option<Option<&'a str>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub present: Option<bool>,
 }
 
 #[derive(Serialize)]
@@ -995,7 +999,7 @@ pub(crate) fn infer_project_group() -> String {
 // I/O helpers (stdin, file, $EDITOR, spaces, draft resolution)
 // ---------------------------------------------------------------------------
 
-fn read_stdin_string() -> Result<String, CliError> {
+pub(crate) fn read_stdin_string() -> Result<String, CliError> {
     let mut buf = String::new();
     std::io::stdin()
         .read_to_string(&mut buf)
@@ -1172,6 +1176,7 @@ pub async fn add(client: &HubClient, opts: AddOptions) -> Result<(), CliError> {
             force_new: true,
             tags: if tags.is_empty() { None } else { Some(&tags) },
             space_id: space_id.as_deref(),
+            present: None,
         })
         .await?;
 
@@ -1248,6 +1253,7 @@ pub async fn write(
             force_new,
             tags: if tags.is_empty() { None } else { Some(&tags) },
             space_id: space_id.as_deref(),
+            present: None,
         })
         .await?;
     if !tags.is_empty() && draft.tags.is_none() {
@@ -1384,6 +1390,7 @@ pub async fn edit(
                 archived: None,
                 tags: None,
                 space_id: space_patch.as_ref().map(|o| o.as_deref()),
+                present: None,
             },
         )
         .await?;

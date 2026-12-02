@@ -160,6 +160,8 @@ export const upsertDraft = (payload: {
   pinned?: boolean;
   force_new?: boolean;
   tags?: string[];
+  /** When true, Hub broadcasts present: true so connected clients auto-open Artifact Stage. */
+  present?: boolean;
 }) =>
   request<DraftInfo>("POST", "/api/drafts", {
     ...payload,
@@ -177,6 +179,8 @@ export const updateDraft = (
     archived?: boolean;
     /** Replaces the EXPLICIT tag set; omit to leave tags unchanged. */
     tags?: string[];
+    /** When true, Hub broadcasts present: true so connected clients auto-open/focus Artifact Stage. */
+    present?: boolean;
   },
 ) => request<DraftInfo>("PATCH", `/api/drafts/${encodeURIComponent(draftId)}`, patch);
 

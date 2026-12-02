@@ -71,6 +71,8 @@ struct UpsertDraftRequest {
     tags: Option<Vec<String>>,
     #[serde(default)]
     space_id: Option<String>,
+    #[serde(default)]
+    present: bool,
 }
 
 #[derive(Deserialize)]
@@ -84,6 +86,8 @@ struct UpdateDraftRequest {
     tags: Option<Vec<String>>,
     #[serde(default, deserialize_with = "deserialize_double_option")]
     space_id: Option<Option<String>>,
+    #[serde(default)]
+    present: bool,
 }
 
 #[derive(Deserialize)]
@@ -235,13 +239,17 @@ async fn create_or_upsert_draft(
     )
     .map_err(db_err)?;
     if created {
-        state
-            .manager
-            .publish_draft_created(&auth_user.user_id, row.to_info());
+        state.manager.publish_draft_created_with_present(
+            &auth_user.user_id,
+            row.to_info(),
+            req.present,
+        );
     } else {
-        state
-            .manager
-            .publish_draft_updated(&auth_user.user_id, row.to_info());
+        state.manager.publish_draft_updated_with_present(
+            &auth_user.user_id,
+            row.to_info(),
+            req.present,
+        );
     }
     Ok(Json(row))
 }
@@ -269,8 +277,41 @@ async fn update_draft(
     Path(draft_id): Path<String>,
     Json(req): Json<UpdateDraftRequest>,
 ) -> Result<Json<DraftRow>, ApiErr> {
-    let tags = parse_tags(req.tags.as_deref())?;
+    let has_mutations = req.title.is_some()
+        || req.content.is_some()
+        || req.project_group.is_some()
+        || req.pinned.is_some()
+        || req.archived.is_some()
+        || req.tags.is_some()
+        || req.space_id.is_some();
+
     let conn = state.db.get().map_err(db_err)?;
+
+    // Present-only PATCH (e.g. `offdesk artifact open <id>`): fetch the
+    // existing draft without mutating updated_at and broadcast DraftUpdated
+    // with present: true.
+    if req.present && !has_mutations {
+        let Some(row) = db::drafts::get_draft(&conn, &auth_user.user_id, &draft_id)
+            .map_err(db_err)?
+        else {
+            return Err((
+                StatusCode::NOT_FOUND,
+                Json(serde_json::json!({"error": "draft not found"})),
+            ));
+        };
+        let is_db_row =
+            db::drafts::is_database_row(&conn, &auth_user.user_id, &draft_id).map_err(db_err)?;
+        if !is_db_row {
+            state.manager.publish_draft_updated_with_present(
+                &auth_user.user_id,
+                row.to_info(),
+                true,
+            );
+        }
+        return Ok(Json(row));
+    }
+
+    let tags = parse_tags(req.tags.as_deref())?;
     let updated = db::drafts::update_draft_checked(
         &conn,
         &auth_user.user_id,
@@ -296,9 +337,11 @@ async fn update_draft(
         ));
     };
     if !is_db_row {
-        state
-            .manager
-            .publish_draft_updated(&auth_user.user_id, row.to_info());
+        state.manager.publish_draft_updated_with_present(
+            &auth_user.user_id,
+            row.to_info(),
+            req.present,
+        );
     }
     Ok(Json(row))
 }
@@ -456,13 +499,13 @@ mod tests {
         assert_eq!(m1["tags"], json!(["cafe"]));
         let ev1 = events.recv().await.unwrap();
         assert_eq!(ev1.target_user_id.as_deref(), Some("u1"));
-        assert!(matches!(ev1.event, BrowserEvent::DraftCreated { ref draft } if draft.id == m1["id"].as_str().unwrap()));
+        assert!(matches!(ev1.event, BrowserEvent::DraftCreated { ref draft, present: false } if draft.id == m1["id"].as_str().unwrap()));
 
         let (st, m2) = call(&state, "u1", "POST", "/api/drafts", Some(json!({"title": "", "content": "second #work/api"}))).await;
         assert_eq!(st, StatusCode::OK);
         assert_ne!(m1["id"], m2["id"]);
         let ev2 = events.recv().await.unwrap();
-        assert!(matches!(ev2.event, BrowserEvent::DraftCreated { ref draft } if draft.id == m2["id"].as_str().unwrap()));
+        assert!(matches!(ev2.event, BrowserEvent::DraftCreated { ref draft, present: false } if draft.id == m2["id"].as_str().unwrap()));
 
         // Append rejects whitespace-only content with 400.
         let id1 = m1["id"].as_str().unwrap();
@@ -475,7 +518,7 @@ mod tests {
         assert_eq!(appended["content"], "first #cafe\n\naddendum #more");
         assert_eq!(appended["tags"], json!(["cafe", "more"]));
         let ev3 = events.recv().await.unwrap();
-        assert!(matches!(ev3.event, BrowserEvent::DraftUpdated { ref draft } if draft.id == id1 && draft.content == "first #cafe\n\naddendum #more"));
+        assert!(matches!(ev3.event, BrowserEvent::DraftUpdated { ref draft, present: false } if draft.id == id1 && draft.content == "first #cafe\n\naddendum #more"));
 
         // Custom separator works and version was saved.
         let (st, appended2) = call(&state, "u1", "POST", &format!("/api/drafts/{id1}/append"), Some(json!({"content": "end", "separator": "\n---\n"}))).await;
@@ -499,7 +542,7 @@ mod tests {
         let (st, _) = call(&state, "u1", "POST", "/api/drafts", Some(json!({"title": "Doc", "content": "body2"}))).await;
         assert_eq!(st, StatusCode::OK);
         let ev_upsert = events.recv().await.unwrap();
-        assert!(matches!(ev_upsert.event, BrowserEvent::DraftUpdated { ref draft } if draft.id == doc_id));
+        assert!(matches!(ev_upsert.event, BrowserEvent::DraftUpdated { ref draft, present: false } if draft.id == doc_id));
 
         let (st, cleared) = call(&state, "u1", "PATCH", &format!("/api/drafts/{doc_id}"), Some(json!({"title": ""}))).await;
         assert_eq!(st, StatusCode::OK);
@@ -633,7 +676,7 @@ mod tests {
         let ev1 = events.recv().await.unwrap();
         assert!(matches!(
             ev1.event,
-            BrowserEvent::DraftCreated { ref draft } if draft.source_machine_id.as_deref() == Some("mach-1")
+            BrowserEvent::DraftCreated { ref draft, present: false } if draft.source_machine_id.as_deref() == Some("mach-1")
         ));
 
         // Auto-resolved from source_terminal_id
@@ -665,5 +708,116 @@ mod tests {
         let (st, fetched) = call(&state, "u1", "GET", &format!("/api/drafts/{auto_id}"), None).await;
         assert_eq!(st, StatusCode::OK);
         assert_eq!(fetched["source_machine_id"], "mach-1");
+    }
+
+    #[tokio::test]
+    async fn artifact_present_flag_and_patch_version_history() {
+        let state = test_state();
+        let mut events = state.manager.subscribe_events();
+
+        // 1. POST /api/drafts with present: true emits DraftCreated { present: true }.
+        let (st, created) = call(
+            &state,
+            "u1",
+            "POST",
+            "/api/drafts",
+            Some(json!({
+                "title": "Checkout Wireframe",
+                "content": "```html\n<h1>v1</h1>\n```",
+                "tags": ["artifact", "artifact/html"],
+                "present": true
+            })),
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK);
+        let id = created["id"].as_str().unwrap().to_string();
+        let ev1 = events.recv().await.unwrap();
+        assert!(matches!(
+            ev1.event,
+            BrowserEvent::DraftCreated { ref draft, present: true } if draft.id == id
+        ));
+
+        // 2. Upserting the same title with present: true emits DraftUpdated { present: true }
+        //    and records v1 in draft_versions.
+        let (st, _) = call(
+            &state,
+            "u1",
+            "POST",
+            "/api/drafts",
+            Some(json!({
+                "title": "Checkout Wireframe",
+                "content": "```html\n<h1>v2</h1>\n```",
+                "present": true
+            })),
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK);
+        let ev2 = events.recv().await.unwrap();
+        assert!(matches!(
+            ev2.event,
+            BrowserEvent::DraftUpdated { ref draft, present: true }
+                if draft.id == id && draft.content.contains("v2")
+        ));
+
+        // 3. PATCH with updated content + present: true records another version and broadcasts present: true.
+        let (st, patched) = call(
+            &state,
+            "u1",
+            "PATCH",
+            &format!("/api/drafts/{id}"),
+            Some(json!({
+                "content": "```html\n<h1>v3</h1>\n```",
+                "present": true
+            })),
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK);
+        assert!(patched["content"].as_str().unwrap().contains("v3"));
+        let ev3 = events.recv().await.unwrap();
+        assert!(matches!(
+            ev3.event,
+            BrowserEvent::DraftUpdated { ref draft, present: true }
+                if draft.id == id && draft.content.contains("v3")
+        ));
+
+        let (st, versions) = call(&state, "u1", "GET", &format!("/api/drafts/{id}/versions"), None).await;
+        assert_eq!(st, StatusCode::OK);
+        assert_eq!(versions.as_array().unwrap().len(), 2);
+
+        // 4. Present-only PATCH ({ "present": true }) broadcasts DraftUpdated { present: true }
+        //    without returning 400 and without creating a spurious version.
+        let prev_updated_at = patched["updated_at"].as_i64().unwrap();
+        let (st, re_presented) = call(
+            &state,
+            "u1",
+            "PATCH",
+            &format!("/api/drafts/{id}"),
+            Some(json!({"present": true})),
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK);
+        assert_eq!(re_presented["id"], id);
+        assert_eq!(re_presented["updated_at"].as_i64().unwrap(), prev_updated_at);
+        let ev4 = events.recv().await.unwrap();
+        assert!(matches!(
+            ev4.event,
+            BrowserEvent::DraftUpdated { ref draft, present: true } if draft.id == id
+        ));
+
+        let (st, versions_after) =
+            call(&state, "u1", "GET", &format!("/api/drafts/{id}/versions"), None).await;
+        assert_eq!(st, StatusCode::OK);
+        assert_eq!(versions_after.as_array().unwrap().len(), 2);
+
+        // 5. Present-only PATCH on missing draft returns 404.
+        let (st, _) = call(
+            &state,
+            "u1",
+            "PATCH",
+            "/api/drafts/does-not-exist",
+            Some(json!({"present": true})),
+        )
+        .await;
+        assert_eq!(st, StatusCode::NOT_FOUND);
     }
 }

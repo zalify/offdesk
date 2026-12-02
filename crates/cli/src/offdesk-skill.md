@@ -1,6 +1,6 @@
 ---
 name: offdesk
-description: Use the `offdesk` CLI when running inside an Offdesk terminal (`$OFFDESK_TERMINAL_ID` is set) or when the user asks to deliver todos, notes/memos, or tables, open or drive the live agent browser, share local file download links, read encrypted vault secrets, report run progress, or communicate with other terminals/agents.
+description: Use the `offdesk` CLI when running inside an Offdesk terminal (`$OFFDESK_TERMINAL_ID` is set) or when the user asks to deliver interactive artifacts/wireframes, todos, notes/memos, or tables, open or drive the live agent browser, share local file download links, read encrypted vault secrets, report run progress, or communicate with other terminals/agents.
 ---
 <!-- managed-by: offdesk-cli v{{VERSION}} -->
 
@@ -12,12 +12,28 @@ When `$OFFDESK_TERMINAL_ID` is set, you are running inside an **Offdesk** termin
 
 ## When to use which command
 
+- **Interactive UI wireframes, prototypes, dashboards, visual explainers & playgrounds** → `offdesk artifact` *(aliases: `offdesk art`, `offdesk wireframe`)*
 - **Actionable personal or follow-up tasks** (has a checkbox / due date / priority) → `offdesk todo`
 - **Thoughts, notes, snippets, or rich markdown reports** (with images, diagrams, charts, or embedded tables) → `offdesk memo` / `offdesk note` *(alias: `offdesk draft`)*
 - **Multi-row structured datasets with typed columns** (standalone or embedded inside a Note) → `offdesk db`
 - **Live coding-agent execution status / blockers** (not personal reminders) → `offdesk run`
 
-### 1. Actionable tasks & follow-ups → `offdesk todo`
+### 1. Interactive Artifacts, Wireframes & Prototypes → `offdesk artifact` *(aliases: `art`, `wireframe`)*
+When the user asks for UI wireframes, interactive prototypes, dashboards, visual explainers, SVG diagrams, or playgrounds, write a **self-contained HTML file** (inline CSS + vanilla JS, **zero external CDN dependencies** so it renders fast & offline everywhere) and push it to the live side-by-side **Artifact Stage**:
+```bash
+offdesk artifact push ./wireframe.html --title "Checkout Wireframe"
+# Re-run with the same title or --id to iterate v2 / v3 in-place (auto hot-reloads + saves history):
+offdesk artifact push ./wireframe.html --id <id>
+# Or live-reload on every file save:
+offdesk artifact watch ./wireframe.html --title "Checkout Wireframe"
+offdesk artifact ls
+offdesk artifact open <id>             # focus/open in Artifact Stage on desktop & mobile
+offdesk artifact share <id>            # create a live public /s/... link (only when user asks)
+```
+- **Interactive feedback bridge**: Inside HTML artifacts, call `window.offdesk.sendPrompt("Use layout B with sticky header")` on buttons/choices so user clicks send structured feedback straight back into this terminal! (Also supports `window.offdesk.notify("Saved")`; runtime JS errors automatically surface a "Send Error to Terminal" button.)
+- Supports `.html`/`.htm`, `.svg`, and `.mmd`/`.mermaid` (auto-detected or via `--type html|svg|mermaid`); automatically tagged `#artifact`.
+
+### 2. Actionable tasks & follow-ups → `offdesk todo`
 Use `offdesk todo` for personal tasks, reminders, and follow-up action items discovered during work (supports inline `#tag/subtag`, `@today`/`@tmr`/`@+3d`/`@fri`/`@YYYY-MM-DD`, and `!1` high / `!2` med / `!3` low):
 ```bash
 offdesk todo                                           # Today view + Inbox/Overdue/Upcoming counts
@@ -35,7 +51,7 @@ offdesk todo edit <id> --due fri --add-tag urgent
 offdesk todo from-note <note-id> --due today           # Promote a note/memo into a linked Todo
 ```
 
-### 2. Quick memos & rich Notes → `offdesk memo` / `offdesk note` *(alias: `offdesk draft`)*
+### 3. Quick memos & rich Notes → `offdesk memo` / `offdesk note` *(alias: `offdesk draft`)*
 - **Quick flomo-style memos** (thoughts, findings, snippets with inline `#tag/subtag` — no title required, never overwrites existing memos):
 ```bash
 offdesk memo "Found root cause in connection pool #debug/db"
@@ -66,7 +82,7 @@ offdesk note share <id>   # create a public read-only link (only when user asks)
     ```
     ````
 
-### 3. Structured tables & comparison matrices → `offdesk db`
+### 4. Structured tables & comparison matrices → `offdesk db`
 When presenting structured multi-row datasets with custom typed columns (comparisons, inventories, bug matrices, CSV imports — use `offdesk todo` instead for personal checklists and follow-up tasks):
 ```bash
 offdesk db list
@@ -77,7 +93,7 @@ offdesk db add "Comparison" "Item A" --set Status=Done --set Score=95
 offdesk db query "Comparison" --where Status=Done
 ```
 
-### 4. Live visible browser & human-in-the-loop login → `offdesk browser`
+### 5. Live visible browser & human-in-the-loop login → `offdesk browser`
 Use Offdesk's managed Chromium whenever you need to browse pages, inspect live UIs, or let the user take over for login / 2FA / CAPTCHA:
 ```bash
 BID=$(offdesk browser open "https://example.com")
@@ -91,14 +107,14 @@ offdesk browser close "$BID"
 ```
 *(If a command exits with code `3`, the user currently controls the browser — wait with `offdesk browser wait-control "$BID"`.)*
 
-### 5. Local file download / preview links → `offdesk fetch`
+### 6. Local file download / preview links → `offdesk fetch`
 When you generate files (`.docx`, `.pdf`, `.png`, `.zip`, etc.) and want the user to download or open them in one click from desktop or mobile:
 ```bash
 offdesk fetch /abs/path/to/file.docx
 offdesk fetch --plain /abs/path/to/chart.png   # prints file://<machine_id>/... URL for Notes
 ```
 
-### 6. Report status to the user's run tracker → `offdesk run`
+### 7. Report status to the user's run tracker → `offdesk run`
 Keep the user's mobile/desktop run dashboard updated during long tasks:
 ```bash
 offdesk run note "Root cause found; running full test suite"
@@ -106,7 +122,7 @@ offdesk run blocked "Need confirmation on database migration strategy"
 offdesk run done "Fixed drag selection and published OTA" --link https://...
 ```
 
-### 7. Cross-terminal / multi-agent coordination → `offdesk msg`, `ls`, `read`, `send`, `wait`
+### 8. Cross-terminal / multi-agent coordination → `offdesk msg`, `ls`, `read`, `send`, `wait`
 Inspect or coordinate with other terminals and agents on any connected machine:
 ```bash
 offdesk ls
@@ -116,7 +132,7 @@ offdesk msg send --to <terminal-id> "Finished API changes, ready for frontend"
 offdesk msg post "Deployed staging build"
 ```
 
-### 8. Encrypted secrets & credentials → `offdesk vault`
+### 9. Encrypted secrets & credentials → `offdesk vault`
 Check saved secrets without asking the user to paste keys into chat (never echo decrypted secrets back into chat logs):
 ```bash
 offdesk vault list

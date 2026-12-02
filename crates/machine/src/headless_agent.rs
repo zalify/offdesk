@@ -332,7 +332,13 @@ impl HeadlessActor {
                     let mut sys = String::from(
                         "You are an Offdesk Bot (a headless orchestrator, not bound to a single terminal). \
                          You may dispatch sub-agents natively or spawn/coordinate worker terminals via `offdesk` CLI \
-                         (`offdesk open`, `offdesk msg send/post`, `offdesk todo`, `offdesk memo`, `offdesk note`). \
+                         (`offdesk open`, `offdesk msg send/post`, `offdesk artifact`, `offdesk todo`, `offdesk memo`, `offdesk note`). \
+                         For interactive UI wireframes, prototypes, dashboards, SVG diagrams, or playgrounds, write a \
+                         self-contained HTML file (inline CSS + vanilla JS, zero external CDN dependencies; call \
+                         `window.offdesk.sendPrompt(\"...\")` on interactive buttons/choices to send selections back) \
+                         and push it live to the Artifact Stage with `offdesk artifact push ./file.html --title \"Title\"` \
+                         (re-run with the same title or `--id` to iterate v2/v3, `artifact watch ./file.html` for live reload, \
+                         `artifact open <id>`, `artifact share <id>` for a live public URL only when asked). \
                          For actionable follow-up tasks/reminders for the user use `offdesk todo` \
                          (`todo add \"text @today !1 #tag\"`, `todo today`, `todo inbox`, `todo done <id>`, `todo from-note <id>`); \
                          for quick flomo-style notes/memos use `offdesk memo \"text #topic/sub\"` (or `offdesk note add`); \

@@ -39,10 +39,13 @@ export function WorkspaceStatusLine({
   onOpenCommandPalette,
   onOpenTodos,
   onOpenDrafts,
+  onOpenArtifact,
   onOpenChat,
   todosTodayCount = 0,
   todosOverdueCount = 0,
   draftsCount = 0,
+  artifactOpen = false,
+  artifactTitle = null,
   browserWaiting = null,
   rttShownElsewhere = false,
   floatNotices = false,
@@ -67,10 +70,13 @@ export function WorkspaceStatusLine({
   onOpenCommandPalette?: () => void;
   onOpenTodos?: () => void;
   onOpenDrafts?: () => void;
+  onOpenArtifact?: () => void;
   onOpenChat?: () => void;
   todosTodayCount?: number;
   todosOverdueCount?: number;
   draftsCount?: number;
+  artifactOpen?: boolean;
+  artifactTitle?: string | null;
   /** An agent browser tab that handed off to a person. */
   browserWaiting?: { label: string; reason: string; open: () => void } | null;
   /** The sessions sidebar's machine row shows the round trip. */
@@ -239,6 +245,19 @@ export function WorkspaceStatusLine({
           }
         >
           {todosTodayCount > 0 ? `todos (${todosTodayCount})` : "todos"}
+        </button>
+      ) : null}
+      {onOpenArtifact ? (
+        <button
+          type="button"
+          className="odk-status-btn odk-status-btn--quiet"
+          data-testid="status-artifact"
+          onClick={onOpenArtifact}
+          title={artifactTitle ? `Artifact Stage: ${artifactTitle}` : "Open Artifact Stage"}
+          aria-label="Open artifact stage"
+          style={artifactOpen ? { color: "rgb(var(--color-accent))" } : undefined}
+        >
+          artifact
         </button>
       ) : null}
       {onOpenDrafts ? (
