@@ -8,6 +8,7 @@ import {
   FileText,
   Maximize2,
   Minimize2,
+  MoreHorizontal,
   PanelRight,
   Pencil,
   Pin,
@@ -23,6 +24,7 @@ import { DrawerResizeHandle, useDrawerWidth } from "./DrawerResizeHandle.web";
 import { DatabasesPane } from "./draftdb/DatabasesPane.web";
 import { useDraftDatabases } from "./draftdb/useDraftDatabases";
 import { ShareControl } from "./draftdb/ShareControl.web";
+import { Sheet, smallBtn } from "./draftdb/ui.web";
 import { HistoryButton, VersionBanner } from "./draftdb/VersionHistory.web";
 import { DraftsBrowser } from "./drafts/DraftsBrowser.web";
 import { EmbedTableButton } from "./drafts/EmbedTableButton.web";
@@ -35,6 +37,7 @@ import {
   draftDisplayTitle,
   explicitTags,
   flattenTagPaths,
+  stripDuplicateLeadingH1,
   type DraftSmartView,
 } from "@/lib/draftTags";
 import { showNotice } from "@/lib/workspaceToast";
@@ -146,6 +149,8 @@ export function DraftsDrawer({
   const [confirmDetailDelete, setConfirmDetailDelete] = useState(false);
   // An earlier version being viewed read-only in the preview.
   const [viewing, setViewing] = useState<DraftVersion | null>(null);
+  // Mobile ··· overflow action sheet in detail view.
+  const [mobileMoreOpen, setMobileMoreOpen] = useState(false);
 
   useEffect(() => {
     setViewAllSpaces(false);
@@ -160,7 +165,8 @@ export function DraftsDrawer({
   useEffect(() => {
     setViewing(null);
     setConfirmDetailDelete(false);
-  }, [selectedId]);
+    setMobileMoreOpen(false);
+  }, [selectedId, open]);
 
   // Focusing Quick Composer (e.g. Cmd+Shift+D) exits detail/databases view cleanly.
   useEffect(() => {
@@ -493,6 +499,18 @@ export function DraftsDrawer({
   if (!open) return null;
 
   const inDetail = !inDatabases && (creating || selected !== null);
+  const mobileDetail = isCompact && inDetail;
+  const isPreviewBody = (mode === "preview" || Boolean(viewing)) && !creating;
+  const mobilePreview = mobileDetail && isPreviewBody;
+  const shownPreviewTitle = viewing
+    ? viewing.title
+    : editTitle.trim()
+      ? draftDisplayTitle({ title: editTitle, content: editContent })
+      : "";
+  const shownPreviewRaw = viewing ? viewing.content : editContent;
+  const shownPreviewContent = shownPreviewTitle.trim()
+    ? stripDuplicateLeadingH1(shownPreviewTitle, shownPreviewRaw)
+    : shownPreviewRaw;
 
   return (
     <div
@@ -595,136 +613,138 @@ export function DraftsDrawer({
             handleProps={resizeHandleProps}
           />
         )}
-        {/* Header */}
-        <div
-          style={{
-            display: "flex",
-            alignItems: "center",
-            gap: 8,
-            padding: isBottomSheet ? "4px 14px 10px" : "12px 14px",
-            borderBottom: `1px solid ${colors.lineSoft}`,
-            flexShrink: 0,
-          }}
-        >
-          <FileText size={16} color={colors.accent} />
-          <span style={{ fontWeight: 600, fontSize: rem(14), flex: 1 }}>
-            Notes · 笔记
-          </span>
-          {isCompact && onSwitchToTodos && (
-            <button
-              type="button"
-              data-testid="mobile-switch-to-todos"
-              onClick={onSwitchToTodos}
-              style={{
-                display: "inline-flex",
-                alignItems: "center",
-                gap: 4,
-                padding: "4px 9px",
-                borderRadius: 999,
-                border: `1px solid ${colors.line}`,
-                background: colors.bg2,
-                color: colors.fg1,
-                fontFamily: "var(--font-display)",
-                fontSize: rem(11),
-                cursor: "pointer",
-              }}
-            >
-              <CheckSquare size={12} />
-              Todos
-            </button>
-          )}
-          {!isCompact && (
-            <button
-              type="button"
-              aria-label={wide ? "Narrow panel" : "Expand panel"}
-              title={wide ? "Narrow panel" : "Expand panel for tables & diagrams"}
-              onClick={() => {
-                resetWidth();
-                setWide((w) => !w);
-              }}
-              style={{
-                width: 28,
-                height: 28,
-                borderRadius: 6,
-                border: "none",
-                background: "transparent",
-                color: colors.fg2,
-                cursor: "pointer",
-                display: "inline-flex",
-                alignItems: "center",
-                justifyContent: "center",
-              }}
-            >
-              {wide ? <Minimize2 size={15} /> : <Maximize2 size={15} />}
-            </button>
-          )}
-          {!inDatabases && (
-            <button
-              type="button"
-              data-testid="drafts-new-btn"
-              title="New long-form document"
-              onClick={startNewDraft}
-              style={{
-                display: "inline-flex",
-                alignItems: "center",
-                gap: 4,
-                padding: "5px 10px",
-                borderRadius: 6,
-                border: `1px solid ${colorAlpha.accentLine}`,
-                background: colorAlpha.accentSoft,
-                color: colors.accent,
-                fontSize: rem(12),
-                fontWeight: 600,
-                cursor: "pointer",
-              }}
-            >
-              <Plus size={13} />
-              New
-            </button>
-          )}
-          {isBottomSheet && (
-            <button
-              type="button"
-              data-testid="drafts-sheet-expand"
-              aria-label={sheet.isFull ? "Restore sheet height" : "Expand to full screen"}
-              title={sheet.isFull ? "Restore sheet height" : "Expand to full screen"}
-              onClick={sheet.toggleFullscreen}
-              style={{
-                width: 28,
-                height: 28,
-                borderRadius: 6,
-                border: "none",
-                background: "transparent",
-                color: colors.fg2,
-                cursor: "pointer",
-                display: "inline-flex",
-                alignItems: "center",
-                justifyContent: "center",
-              }}
-            >
-              {sheet.isFull ? <Minimize2 size={15} /> : <Maximize2 size={15} />}
-            </button>
-          )}
-          <button
-            type="button"
-            aria-label="Close notes"
-            onClick={onClose}
+        {/* List-level Header (hidden in mobile detail view so mobile reader gets ONE single 44px bar) */}
+        {!mobileDetail && (
+          <div
             style={{
-              width: 28,
-              height: 28,
-              borderRadius: 6,
-              border: "none",
-              background: "transparent",
-              color: colors.fg2,
-              cursor: "pointer",
-              display: "inline-flex",
+              display: "flex",
               alignItems: "center",
-              justifyContent: "center",
+              gap: 8,
+              padding: isBottomSheet ? "4px 14px 8px" : "12px 14px",
+              borderBottom: `1px solid ${colors.lineSoft}`,
+              flexShrink: 0,
             }}
           >
-            <X size={16} />
-          </button>
-        </div>
+            <FileText size={16} color={colors.accent} />
+            <span style={{ fontWeight: 600, fontSize: rem(14), flex: 1 }}>
+              Notes · 笔记
+            </span>
+            {isCompact && onSwitchToTodos && (
+              <button
+                type="button"
+                data-testid="mobile-switch-to-todos"
+                onClick={onSwitchToTodos}
+                style={{
+                  display: "inline-flex",
+                  alignItems: "center",
+                  gap: 4,
+                  padding: "4px 9px",
+                  borderRadius: 999,
+                  border: `1px solid ${colors.line}`,
+                  background: colors.bg2,
+                  color: colors.fg1,
+                  fontFamily: "var(--font-display)",
+                  fontSize: rem(11),
+                  cursor: "pointer",
+                }}
+              >
+                <CheckSquare size={12} />
+                Todos
+              </button>
+            )}
+            {!isCompact && (
+              <button
+                type="button"
+                aria-label={wide ? "Narrow panel" : "Expand panel"}
+                title={wide ? "Narrow panel" : "Expand panel for tables & diagrams"}
+                onClick={() => {
+                  resetWidth();
+                  setWide((w) => !w);
+                }}
+                style={{
+                  width: 28,
+                  height: 28,
+                  borderRadius: 6,
+                  border: "none",
+                  background: "transparent",
+                  color: colors.fg2,
+                  cursor: "pointer",
+                  display: "inline-flex",
+                  alignItems: "center",
+                  justifyContent: "center",
+                }}
+              >
+                {wide ? <Minimize2 size={15} /> : <Maximize2 size={15} />}
+              </button>
+            )}
+            {!inDatabases && (
+              <button
+                type="button"
+                data-testid="drafts-new-btn"
+                title="New long-form document"
+                onClick={startNewDraft}
+                style={{
+                  display: "inline-flex",
+                  alignItems: "center",
+                  gap: 4,
+                  padding: "5px 10px",
+                  borderRadius: 6,
+                  border: `1px solid ${colorAlpha.accentLine}`,
+                  background: colorAlpha.accentSoft,
+                  color: colors.accent,
+                  fontSize: rem(12),
+                  fontWeight: 600,
+                  cursor: "pointer",
+                }}
+              >
+                <Plus size={13} />
+                New
+              </button>
+            )}
+            {isBottomSheet && (
+              <button
+                type="button"
+                data-testid="drafts-sheet-expand"
+                aria-label={sheet.isFull ? "Restore sheet height" : "Expand to full screen"}
+                title={sheet.isFull ? "Restore sheet height" : "Expand to full screen"}
+                onClick={sheet.toggleFullscreen}
+                style={{
+                  width: 28,
+                  height: 28,
+                  borderRadius: 6,
+                  border: "none",
+                  background: "transparent",
+                  color: colors.fg2,
+                  cursor: "pointer",
+                  display: "inline-flex",
+                  alignItems: "center",
+                  justifyContent: "center",
+                }}
+              >
+                {sheet.isFull ? <Minimize2 size={15} /> : <Maximize2 size={15} />}
+              </button>
+            )}
+            <button
+              type="button"
+              aria-label="Close notes"
+              onClick={onClose}
+              style={{
+                width: 28,
+                height: 28,
+                borderRadius: 6,
+                border: "none",
+                background: "transparent",
+                color: colors.fg2,
+                cursor: "pointer",
+                display: "inline-flex",
+                alignItems: "center",
+                justifyContent: "center",
+              }}
+            >
+              <X size={16} />
+            </button>
+          </div>
+        )}
 
         {/* Filter bar */}
         {!inDetail && !(inDatabases && dbOpen) && (
@@ -733,7 +753,7 @@ export function DraftsDrawer({
               display: "flex",
               alignItems: "center",
               gap: 6,
-              padding: "8px 14px",
+              padding: isCompact ? "5px 12px" : "8px 14px",
               borderBottom: `1px solid ${colors.lineSoft}`,
               overflowX: "auto",
               flexShrink: 0,
@@ -977,7 +997,654 @@ export function DraftsDrawer({
               />
             </div>
 
-            {inDetail && (
+            {inDetail && mobileDetail && (
+              <div
+                style={{
+                  flex: 1,
+                  minHeight: 0,
+                  display: "flex",
+                  flexDirection: "column",
+                  overflow: "hidden",
+                }}
+              >
+                {/* Single-row 44px mobile detail bar directly under the drag handle */}
+                <div
+                  data-testid="drafts-mobile-detail-header"
+                  style={{
+                    display: "flex",
+                    alignItems: "center",
+                    gap: 4,
+                    padding: isBottomSheet ? "2px 10px 6px" : "6px 10px",
+                    minHeight: 42,
+                    borderBottom: `1px solid ${colors.lineSoft}`,
+                    flexShrink: 0,
+                  }}
+                >
+                  <button
+                    type="button"
+                    data-testid="drafts-detail-back"
+                    aria-label="Back to notes"
+                    onClick={() => {
+                      setCreating(false);
+                      setSelectedId(null);
+                      setMobileMoreOpen(false);
+                    }}
+                    style={{
+                      display: "inline-flex",
+                      alignItems: "center",
+                      gap: 4,
+                      height: 32,
+                      padding: "0 8px",
+                      borderRadius: 6,
+                      border: "none",
+                      background: "transparent",
+                      color: colors.fg1,
+                      fontSize: rem(13.5),
+                      fontWeight: 500,
+                      cursor: "pointer",
+                    }}
+                  >
+                    ←
+                  </button>
+                  <div style={{ flex: 1 }} />
+                  {mobilePreview ? (
+                    <>
+                      {selected && (
+                        <button
+                          type="button"
+                          data-testid="draft-mode-edit"
+                          aria-label="Edit note"
+                          onClick={() => {
+                            setViewing(null);
+                            setMode("edit");
+                          }}
+                          style={{
+                            display: "inline-flex",
+                            alignItems: "center",
+                            gap: 4,
+                            height: 28,
+                            padding: "0 10px",
+                            borderRadius: 999,
+                            border: "none",
+                            background: "rgb(var(--color-fg-0) / 0.07)",
+                            color: colors.fg0,
+                            fontSize: rem(12),
+                            fontWeight: 500,
+                            cursor: "pointer",
+                          }}
+                        >
+                          <Pencil size={12} />
+                          Edit
+                        </button>
+                      )}
+                      {selected && (
+                        <ShareControl
+                          kind="draft"
+                          targetId={selected.id}
+                          compact
+                          iconOnly
+                          onCreated={() => void refresh()}
+                        />
+                      )}
+                      {selected && (
+                        <button
+                          type="button"
+                          data-testid="drafts-mobile-more"
+                          aria-label="More actions"
+                          title="More actions"
+                          onClick={() => setMobileMoreOpen(true)}
+                          style={{
+                            display: "inline-flex",
+                            alignItems: "center",
+                            justifyContent: "center",
+                            width: 30,
+                            height: 30,
+                            borderRadius: 6,
+                            border: "none",
+                            background: "transparent",
+                            color: colors.fg2,
+                            cursor: "pointer",
+                          }}
+                        >
+                          <MoreHorizontal size={16} />
+                        </button>
+                      )}
+                      {isBottomSheet && (
+                        <button
+                          type="button"
+                          data-testid="drafts-sheet-expand"
+                          aria-label={sheet.isFull ? "Restore sheet height" : "Expand to full screen"}
+                          title={sheet.isFull ? "Restore sheet height" : "Expand to full screen"}
+                          onClick={sheet.toggleFullscreen}
+                          style={{
+                            display: "inline-flex",
+                            alignItems: "center",
+                            justifyContent: "center",
+                            width: 30,
+                            height: 30,
+                            borderRadius: 6,
+                            border: "none",
+                            background: "transparent",
+                            color: colors.fg2,
+                            cursor: "pointer",
+                          }}
+                        >
+                          {sheet.isFull ? <Minimize2 size={15} /> : <Maximize2 size={15} />}
+                        </button>
+                      )}
+                    </>
+                  ) : (
+                    <>
+                      {selected && (
+                        <button
+                          type="button"
+                          data-testid="draft-mode-preview"
+                          aria-label="Preview note"
+                          onClick={() => setMode("preview")}
+                          style={{
+                            display: "inline-flex",
+                            alignItems: "center",
+                            gap: 4,
+                            height: 28,
+                            padding: "0 10px",
+                            borderRadius: 999,
+                            border: "none",
+                            background: "rgb(var(--color-fg-0) / 0.07)",
+                            color: colors.fg0,
+                            fontSize: rem(12),
+                            fontWeight: 500,
+                            cursor: "pointer",
+                          }}
+                        >
+                          <Eye size={12} />
+                          Preview
+                        </button>
+                      )}
+                      {dbAvailable && (
+                        <EmbedTableButton
+                          databases={dbs.databases}
+                          defaultProject={editProject.trim() || defaultProjectGroup || "~"}
+                          defaultSpaceId={effectiveSpaceId}
+                          compact
+                          iconOnly
+                          onDatabaseCreated={() => dbs.refresh()}
+                          onEmbed={handleEmbedTable}
+                        />
+                      )}
+                      <button
+                        type="button"
+                        data-testid="draft-save-btn"
+                        disabled={!canSaveDetail}
+                        onClick={() => void handleSave()}
+                        style={{
+                          height: 28,
+                          padding: "0 12px",
+                          borderRadius: 999,
+                          border: "none",
+                          background: canSaveDetail ? colors.accent : "rgb(var(--color-fg-0) / 0.06)",
+                          color: canSaveDetail ? colors.onAccent : colors.fg2,
+                          fontWeight: 600,
+                          fontSize: rem(12),
+                          cursor: canSaveDetail ? "pointer" : "default",
+                          opacity: canSaveDetail ? 1 : 0.6,
+                        }}
+                      >
+                        {saving ? "Saving…" : "Save"}
+                      </button>
+                      {selected && (
+                        <button
+                          type="button"
+                          data-testid="drafts-mobile-more"
+                          aria-label="More actions"
+                          title="More actions"
+                          onClick={() => setMobileMoreOpen(true)}
+                          style={{
+                            display: "inline-flex",
+                            alignItems: "center",
+                            justifyContent: "center",
+                            width: 30,
+                            height: 30,
+                            borderRadius: 6,
+                            border: "none",
+                            background: "transparent",
+                            color: colors.fg2,
+                            cursor: "pointer",
+                          }}
+                        >
+                          <MoreHorizontal size={16} />
+                        </button>
+                      )}
+                    </>
+                  )}
+                  <button
+                    type="button"
+                    aria-label="Close notes"
+                    onClick={onClose}
+                    style={{
+                      display: "inline-flex",
+                      alignItems: "center",
+                      justifyContent: "center",
+                      width: 30,
+                      height: 30,
+                      borderRadius: 6,
+                      border: "none",
+                      background: "transparent",
+                      color: colors.fg2,
+                      cursor: "pointer",
+                    }}
+                  >
+                    <X size={16} />
+                  </button>
+                </div>
+
+                {selected && viewing && !creating && (
+                  <div style={{ padding: "8px 14px 0", flexShrink: 0 }}>
+                    <VersionBanner
+                      draftId={selected.id}
+                      version={viewing}
+                      currentTitle={selected.title}
+                      compact
+                      onBack={() => setViewing(null)}
+                      onRestored={(d) => {
+                        setViewing(null);
+                        openEditorFor(d);
+                        void refresh();
+                      }}
+                    />
+                  </div>
+                )}
+
+                {mobilePreview ? (
+                  /* Full-bleed calm mobile reading body (~90% of sheet height) */
+                  <div
+                    data-testid="draft-artifact-preview"
+                    style={{
+                      flex: 1,
+                      minHeight: 0,
+                      overflowY: "auto",
+                      padding: "12px 18px 32px",
+                      WebkitOverflowScrolling: "touch",
+                    }}
+                  >
+                    {shownPreviewTitle.trim() && (
+                      <div
+                        data-testid="draft-preview-title"
+                        style={{
+                          fontSize: rem(20),
+                          fontWeight: 700,
+                          lineHeight: 1.32,
+                          letterSpacing: "-0.015em",
+                          color: colors.fg0,
+                          marginBottom: 8,
+                          wordBreak: "break-word",
+                        }}
+                      >
+                        {shownPreviewTitle}
+                      </div>
+                    )}
+                    {selected &&
+                      ((editProject.trim() && editProject.trim() !== "~") ||
+                        (selected.tags && selected.tags.length > 0)) && (
+                        <div
+                          data-testid="draft-preview-meta"
+                          style={{
+                            display: "flex",
+                            alignItems: "center",
+                            flexWrap: "wrap",
+                            gap: 6,
+                            marginBottom: 14,
+                            paddingBottom: 10,
+                            borderBottom: `1px solid ${colors.lineSoft}`,
+                          }}
+                        >
+                          {editProject.trim() && editProject.trim() !== "~" && (
+                            <span
+                              style={{
+                                fontFamily: "var(--font-mono)",
+                                fontSize: rem(11),
+                                color: colors.fg2,
+                              }}
+                            >
+                              {editProject.trim()}
+                            </span>
+                          )}
+                          {editProject.trim() &&
+                            editProject.trim() !== "~" &&
+                            selected.tags &&
+                            selected.tags.length > 0 && (
+                              <span style={{ color: colors.fg3, fontSize: rem(11) }}>·</span>
+                            )}
+                          {(selected.tags ?? []).map((t) => (
+                            <button
+                              key={t}
+                              type="button"
+                              onClick={() => {
+                                setSelectedId(null);
+                                setCreating(false);
+                                setTagFilter(t);
+                              }}
+                              style={{
+                                padding: "1px 6px",
+                                borderRadius: 4,
+                                border: "none",
+                                background: colorAlpha.accentSoft,
+                                color: colors.accent,
+                                fontFamily: "var(--font-display)",
+                                fontSize: rem(11),
+                                lineHeight: 1.45,
+                                cursor: "pointer",
+                              }}
+                            >
+                              #{t}
+                            </button>
+                          ))}
+                        </div>
+                      )}
+                    <DraftArtifactPreview
+                      content={shownPreviewContent}
+                      projectGroup={editProject.trim() || undefined}
+                      sourceMachineId={selected?.source_machine_id}
+                      activeMachineId={activeMachineId}
+                      compact
+                      onOpenStage={
+                        selected && onOpenStage
+                          ? () => {
+                              onOpenStage({
+                                ...selected,
+                                title: editTitle,
+                                content: editContent,
+                                project_group: editProject.trim() || selected.project_group,
+                              });
+                              onClose();
+                            }
+                          : undefined
+                      }
+                      onSelectTag={(t) => {
+                        setSelectedId(null);
+                        setCreating(false);
+                        setTagFilter(t);
+                      }}
+                      onOpenDatabase={(id, viewId) => {
+                        setDbOpenRequest({ id, viewId, nonce: Date.now() });
+                        setSection("databases");
+                      }}
+                    />
+                    {selected && !creating && (
+                      <LinkedTodosStrip
+                        noteId={selected.id}
+                        projectGroup={selected.project_group}
+                        spaceId={selected.space_id ?? effectiveSpaceId}
+                        compact
+                        inline
+                        onOpenTodos={onSwitchToTodos}
+                      />
+                    )}
+                  </div>
+                ) : (
+                  /* Mobile Edit mode: full-bleed scrollable editor with inline project + TagEditor */
+                  <div
+                    style={{
+                      flex: 1,
+                      minHeight: 0,
+                      display: "flex",
+                      flexDirection: "column",
+                      overflowY: "auto",
+                      padding: "10px 16px 20px",
+                      gap: 10,
+                    }}
+                  >
+                    <input
+                      data-testid="draft-title-input"
+                      value={editTitle}
+                      onChange={(e) => setEditTitle(e.target.value)}
+                      placeholder="Untitled note"
+                      style={{
+                        width: "100%",
+                        padding: "2px 0 8px",
+                        border: "none",
+                        borderBottom: `1px solid ${colors.lineSoft}`,
+                        outline: "none",
+                        background: "transparent",
+                        color: colors.fg0,
+                        fontFamily: "var(--font-sans)",
+                        fontSize: rem(18),
+                        fontWeight: 700,
+                        boxSizing: "border-box",
+                      }}
+                    />
+                    <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
+                      <input
+                        value={editProject}
+                        onChange={(e) => setEditProject(e.target.value)}
+                        placeholder="project"
+                        aria-label="Project group"
+                        style={{
+                          alignSelf: "flex-start",
+                          width: 120,
+                          height: 28,
+                          padding: "0 8px",
+                          borderRadius: 6,
+                          border: "none",
+                          background: "rgb(var(--color-fg-0) / 0.055)",
+                          color: colors.fg2,
+                          fontFamily: "var(--font-mono)",
+                          fontSize: rem(12),
+                          outline: "none",
+                        }}
+                      />
+                      {creating ? (
+                        <TagEditor
+                          tags={createTags}
+                          inlineTags={[]}
+                          allPaths={allTagPaths}
+                          compact
+                          onChange={async (explicit) => {
+                            setCreateTags(explicit);
+                          }}
+                        />
+                      ) : (
+                        selected &&
+                        Array.isArray(selected.tags) && (
+                          <TagEditor
+                            tags={selected.tags}
+                            inlineTags={selected.inline_tags ?? []}
+                            allPaths={allTagPaths}
+                            compact
+                            onChange={(explicit) => handleTagsChange(selected, explicit)}
+                          />
+                        )
+                      )}
+                    </div>
+                    <textarea
+                      data-testid="draft-content-input"
+                      value={editContent}
+                      onChange={(e) => setEditContent(e.target.value)}
+                      placeholder="Write Markdown, #tag/subtag, GFM tables, ```mermaid diagrams, or ```svg / ```html artifacts…"
+                      style={{
+                        flex: 1,
+                        minHeight: 260,
+                        resize: "none",
+                        padding: "8px 0 4px",
+                        border: "none",
+                        outline: "none",
+                        background: "transparent",
+                        color: colors.fg0,
+                        fontFamily: "var(--font-mono)",
+                        fontSize: "15px",
+                        lineHeight: 1.6,
+                        boxSizing: "border-box",
+                      }}
+                    />
+                  </div>
+                )}
+
+                {mobileMoreOpen && selected && (
+                  <Sheet
+                    title="Note actions"
+                    onClose={() => {
+                      setMobileMoreOpen(false);
+                      setConfirmDetailDelete(false);
+                    }}
+                    testId="drafts-mobile-more-sheet"
+                  >
+                    <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
+                      <button
+                        type="button"
+                        data-testid="draft-detail-to-todo"
+                        onClick={() => {
+                          setMobileMoreOpen(false);
+                          void handleTurnIntoTodo(selected);
+                        }}
+                        style={{ ...smallBtn({ compact: true }), minHeight: 44, justifyContent: "flex-start", gap: 10 }}
+                      >
+                        <CheckSquare size={15} />
+                        Turn into Todo
+                      </button>
+                      {onOpenStage && hasStageableArtifact(editContent) && (
+                        <button
+                          type="button"
+                          data-testid="note-open-stage-btn"
+                          onClick={() => {
+                            setMobileMoreOpen(false);
+                            onOpenStage({
+                              ...selected,
+                              title: editTitle,
+                              content: editContent,
+                              project_group: editProject.trim() || selected.project_group,
+                            });
+                            onClose();
+                          }}
+                          style={{ ...smallBtn({ compact: true }), minHeight: 44, justifyContent: "flex-start", gap: 10, color: colors.accent }}
+                        >
+                          <PanelRight size={15} />
+                          Open in Artifact Stage
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        data-testid="draft-mobile-copy"
+                        onClick={() => {
+                          setMobileMoreOpen(false);
+                          void handleCopy(selected);
+                        }}
+                        style={{ ...smallBtn({ compact: true }), minHeight: 44, justifyContent: "flex-start", gap: 10 }}
+                      >
+                        {copiedId === selected.id ? <Check size={15} /> : <Copy size={15} />}
+                        {copiedId === selected.id ? "Copied" : "Copy content"}
+                      </button>
+                      {onSendToTerminal && (
+                        <button
+                          type="button"
+                          data-testid="draft-mobile-send"
+                          onClick={() => {
+                            setMobileMoreOpen(false);
+                            onSendToTerminal(editContent);
+                            onClose();
+                          }}
+                          style={{ ...smallBtn({ compact: true }), minHeight: 44, justifyContent: "flex-start", gap: 10, color: colors.accent }}
+                        >
+                          <Send size={15} />
+                          {activeTerminalLabel ? `Send to ${activeTerminalLabel}` : "Send to terminal"}
+                        </button>
+                      )}
+                      <div style={{ display: "flex", gap: 8, flexWrap: "wrap", padding: "2px 0" }}>
+                        <HistoryButton
+                          draftId={selected.id}
+                          currentTitle={selected.title}
+                          compact
+                          refreshKey={selected.updated_at}
+                          onView={(v) => {
+                            setViewing(v);
+                            setMobileMoreOpen(false);
+                          }}
+                        />
+                        {dbAvailable && (
+                          <EmbedTableButton
+                            databases={dbs.databases}
+                            defaultProject={editProject.trim() || defaultProjectGroup || "~"}
+                            defaultSpaceId={effectiveSpaceId}
+                            compact
+                            onDatabaseCreated={() => dbs.refresh()}
+                            onEmbed={(snippet) => {
+                              handleEmbedTable(snippet);
+                              setMobileMoreOpen(false);
+                            }}
+                          />
+                        )}
+                      </div>
+                      <button
+                        type="button"
+                        data-testid="draft-mobile-pin"
+                        onClick={() => {
+                          setMobileMoreOpen(false);
+                          void handleTogglePin(selected);
+                        }}
+                        style={{
+                          ...smallBtn({ compact: true, active: selected.pinned }),
+                          minHeight: 44,
+                          justifyContent: "flex-start",
+                          gap: 10,
+                        }}
+                      >
+                        <Pin size={15} />
+                        {selected.pinned ? "Unpin note" : "Pin note"}
+                      </button>
+                      <button
+                        type="button"
+                        data-testid="draft-mobile-archive"
+                        onClick={() => {
+                          setMobileMoreOpen(false);
+                          void handleToggleArchive(selected);
+                        }}
+                        style={{ ...smallBtn({ compact: true }), minHeight: 44, justifyContent: "flex-start", gap: 10 }}
+                      >
+                        {selected.archived ? <RotateCcw size={15} /> : <Archive size={15} />}
+                        {selected.archived ? "Restore from archive" : "Archive note"}
+                      </button>
+                      {confirmDetailDelete ? (
+                        <div style={{ display: "flex", gap: 8 }}>
+                          <button
+                            type="button"
+                            data-testid="draft-detail-delete-confirm"
+                            onClick={() => {
+                              setMobileMoreOpen(false);
+                              void handleDelete(selected);
+                            }}
+                            style={{ ...smallBtn({ compact: true, danger: true }), flex: 1, minHeight: 44 }}
+                          >
+                            Confirm delete
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setConfirmDetailDelete(false)}
+                            style={{ ...smallBtn({ compact: true }), minHeight: 44 }}
+                          >
+                            Cancel
+                          </button>
+                        </div>
+                      ) : (
+                        <button
+                          type="button"
+                          data-testid="draft-detail-delete"
+                          onClick={() => setConfirmDetailDelete(true)}
+                          style={{
+                            ...smallBtn({ compact: true, danger: true }),
+                            minHeight: 44,
+                            justifyContent: "flex-start",
+                            gap: 10,
+                          }}
+                        >
+                          <Trash2 size={15} />
+                          Delete note
+                        </button>
+                      )}
+                    </div>
+                  </Sheet>
+                )}
+              </div>
+            )}
+
+            {inDetail && !mobileDetail && (
               <div
                 style={{
                   flex: 1,
@@ -992,6 +1659,7 @@ export function DraftsDrawer({
                 <div style={{ display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
                   <button
                     type="button"
+                    data-testid="drafts-detail-back"
                     onClick={() => {
                       setCreating(false);
                       setSelectedId(null);
@@ -1094,7 +1762,7 @@ export function DraftsDrawer({
                         databases={dbs.databases}
                         defaultProject={editProject.trim() || defaultProjectGroup || "~"}
                         defaultSpaceId={effectiveSpaceId}
-                        compact={isCompact}
+                        compact={false}
                         iconOnly
                         onDatabaseCreated={() => dbs.refresh()}
                         onEmbed={handleEmbedTable}
@@ -1165,14 +1833,14 @@ export function DraftsDrawer({
                         <ShareControl
                           kind="draft"
                           targetId={selected.id}
-                          compact={isCompact}
+                          compact={false}
                           iconOnly
                           onCreated={() => void refresh()}
                         />
                         <HistoryButton
                           draftId={selected.id}
                           currentTitle={selected.title}
-                          compact={isCompact}
+                          compact={false}
                           iconOnly
                           refreshKey={selected.updated_at}
                           onView={setViewing}
@@ -1236,7 +1904,7 @@ export function DraftsDrawer({
                     tags={createTags}
                     inlineTags={[]}
                     allPaths={allTagPaths}
-                    compact={isCompact}
+                    compact={false}
                     onChange={async (explicit) => {
                       setCreateTags(explicit);
                     }}
@@ -1248,7 +1916,7 @@ export function DraftsDrawer({
                       tags={selected.tags}
                       inlineTags={selected.inline_tags ?? []}
                       allPaths={allTagPaths}
-                      compact={isCompact}
+                      compact={false}
                       onChange={(explicit) => handleTagsChange(selected, explicit)}
                     />
                   )
@@ -1259,7 +1927,7 @@ export function DraftsDrawer({
                     draftId={selected.id}
                     version={viewing}
                     currentTitle={selected.title}
-                    compact={isCompact}
+                    compact={false}
                     onBack={() => setViewing(null)}
                     onRestored={(d) => {
                       setViewing(null);
@@ -1269,7 +1937,7 @@ export function DraftsDrawer({
                   />
                 )}
 
-                {(mode === "preview" || viewing) && !creating ? (
+                {isPreviewBody ? (
                   <div
                     data-testid="draft-artifact-preview"
                     style={{
@@ -1282,8 +1950,9 @@ export function DraftsDrawer({
                       boxShadow: "0 1px 4px rgb(0 0 0 / 0.04)",
                     }}
                   >
-                    {(viewing ? viewing.title : editTitle).trim() && (
+                    {shownPreviewTitle.trim() && (
                       <div
+                        data-testid="draft-preview-title"
                         style={{
                           fontSize: rem(17),
                           fontWeight: 700,
@@ -1293,17 +1962,15 @@ export function DraftsDrawer({
                           borderBottom: `1px solid ${colors.lineSoft}`,
                         }}
                       >
-                        {viewing
-                          ? viewing.title
-                          : draftDisplayTitle({ title: editTitle, content: editContent })}
+                        {shownPreviewTitle}
                       </div>
                     )}
                     <DraftArtifactPreview
-                      content={viewing ? viewing.content : editContent}
+                      content={shownPreviewContent}
                       projectGroup={editProject.trim() || undefined}
                       sourceMachineId={selected?.source_machine_id}
                       activeMachineId={activeMachineId}
-                      compact={isCompact}
+                      compact={false}
                       onOpenStage={
                         selected && onOpenStage
                           ? () => {

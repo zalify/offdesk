@@ -557,3 +557,78 @@ export function relativeTime(ms: number, now: number = Date.now()): string {
 export function tagTestId(path: string): string {
   return path.replace(/\//g, "__");
 }
+
+function normalizeHeadingForCompare(raw: string): string {
+  return raw
+    .replace(/[*_`~]/g, "")
+    .toLowerCase()
+    .replace(/[\p{P}\p{S}\s]+/gu, "");
+}
+
+function lcsLength(a: string, b: string): number {
+  const m = a.length;
+  const n = b.length;
+  if (m === 0 || n === 0) return 0;
+  let prev = new Uint16Array(n + 1);
+  let curr = new Uint16Array(n + 1);
+  for (let i = 1; i <= m; i++) {
+    const ch = a.charCodeAt(i - 1);
+    for (let j = 1; j <= n; j++) {
+      if (ch === b.charCodeAt(j - 1)) {
+        curr[j] = prev[j - 1] + 1;
+      } else {
+        curr[j] = prev[j] >= curr[j - 1] ? prev[j] : curr[j - 1];
+      }
+    }
+    const tmp = prev;
+    prev = curr;
+    curr = tmp;
+    curr.fill(0);
+  }
+  return prev[n];
+}
+
+/**
+ * Strips a redundant leading Markdown H1 (`# ...`) when it duplicates or
+ * closely overlaps the Note's explicit `title` (exact match, substring match,
+ * or >=70% normalized character-sequence overlap such as minor wording/punctuation
+ * differences), so the title is never rendered twice in Preview mode.
+ */
+export function stripDuplicateLeadingH1(title: string, markdown: string): string {
+  const normTitle = normalizeHeadingForCompare(title);
+  if (!normTitle || !markdown) return markdown;
+
+  const lines = markdown.split(/\r?\n/);
+  let firstIdx = 0;
+  while (firstIdx < lines.length && lines[firstIdx].trim() === "") {
+    firstIdx++;
+  }
+  if (firstIdx >= lines.length) return markdown;
+
+  const h1Match = /^#\s+(.+?)\s*#*\s*$/.exec(lines[firstIdx].trim());
+  if (!h1Match) return markdown;
+
+  const normH1 = normalizeHeadingForCompare(h1Match[1]);
+  if (!normH1) return markdown;
+
+  let isDuplicate = normTitle === normH1;
+  if (!isDuplicate) {
+    const minLen = Math.min(normTitle.length, normH1.length);
+    const maxLen = Math.max(normTitle.length, normH1.length);
+    if (minLen >= 4) {
+      if ((normTitle.includes(normH1) || normH1.includes(normTitle)) && minLen / maxLen >= 0.6) {
+        isDuplicate = true;
+      } else if (maxLen <= 240 && lcsLength(normTitle, normH1) / maxLen >= 0.7) {
+        isDuplicate = true;
+      }
+    }
+  }
+
+  if (!isDuplicate) return markdown;
+
+  let nextIdx = firstIdx + 1;
+  while (nextIdx < lines.length && lines[nextIdx].trim() === "") {
+    nextIdx++;
+  }
+  return lines.slice(nextIdx).join("\n");
+}

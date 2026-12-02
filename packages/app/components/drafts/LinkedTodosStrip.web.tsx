@@ -14,6 +14,8 @@ interface LinkedTodosStripProps {
   projectGroup: string;
   spaceId?: string | null;
   compact: boolean;
+  /** When true, renders inline inside the scrollable article bottom (quiet link when empty). */
+  inline?: boolean;
   onOpenTodos?: () => void;
 }
 
@@ -22,6 +24,7 @@ export function LinkedTodosStrip({
   projectGroup,
   spaceId = null,
   compact,
+  inline = false,
   onOpenTodos,
 }: LinkedTodosStripProps) {
   const [todos, setTodos] = useState<TodoInfo[]>([]);
@@ -96,14 +99,53 @@ export function LinkedTodosStrip({
   const today = localTodayKey();
   const openCount = todos.filter((t) => t.status === "open").length;
 
+  if (inline && todos.length === 0 && !adding) {
+    return (
+      <div
+        data-testid="note-linked-todos"
+        data-inline="true"
+        style={{
+          marginTop: 22,
+          paddingTop: 14,
+          borderTop: `1px solid ${colors.lineSoft}`,
+          display: "flex",
+          alignItems: "center",
+        }}
+      >
+        <button
+          type="button"
+          data-testid="note-linked-todos-add-toggle"
+          onClick={() => setAdding(true)}
+          style={{
+            display: "inline-flex",
+            alignItems: "center",
+            gap: 5,
+            padding: "4px 2px",
+            border: "none",
+            background: "transparent",
+            color: colors.fg2,
+            fontFamily: MONO,
+            fontSize: rem(12),
+            cursor: "pointer",
+          }}
+        >
+          <Plus size={13} />
+          Link a todo
+        </button>
+      </div>
+    );
+  }
+
   return (
     <div
       data-testid="note-linked-todos"
+      data-inline={inline ? "true" : undefined}
       style={{
         display: "flex",
         flexDirection: "column",
         gap: 6,
-        padding: "8px 12px",
+        marginTop: inline ? 22 : undefined,
+        padding: inline ? "12px 12px" : "8px 12px",
         borderRadius: 9,
         border: "none",
         background: "rgb(var(--color-fg-0) / 0.035)",
