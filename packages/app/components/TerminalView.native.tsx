@@ -32,7 +32,10 @@ import {
   updateSelectionEnd,
   type NativeSelectionState,
 } from "@/lib/nativeTermSelection";
-import { decideNativeTerminalResize } from "@/lib/nativeTerminalFitDecision";
+import {
+  decideNativeTerminalResize,
+  shouldAutoFitOnPointerEnter,
+} from "@/lib/nativeTerminalFitDecision";
 import type { SelectionSnapshot, TerminalViewProps, TerminalViewRef } from "./TerminalView.types";
 
 const openExternalUrl = createExternalUrlOpener({
@@ -531,6 +534,7 @@ export const TerminalView = forwardRef<TerminalViewRef, TerminalViewProps>(
     const paintRafRef = useRef<number | null>(null);
     const lastScrollBadgeUpdateRef = useRef(0);
     const fitAwaitingOpenRef = useRef<{ skipIfUnchanged?: boolean; immediate?: boolean } | null>(null);
+    const lastHoverAutoFitRef = useRef<{ cols: number; rows: number; atMs: number } | null>(null);
     const enqueueTermOp = useCallback(
       <T,>(op: () => Promise<T>): Promise<T> => enqueueTerminalIpc(terminalId, op),
       [terminalId],
@@ -2443,6 +2447,33 @@ export const TerminalView = forwardRef<TerminalViewRef, TerminalViewProps>(
       <div
         ref={containerRef}
         data-testid="native-terminal-view"
+        onPointerEnter={(e) => {
+          const container = containerRef.current;
+          if (!container) return;
+          const rect = container.getBoundingClientRect();
+          if (rect.width < 40 || rect.height < 40) return;
+          const { cellW, cellH } = measureCellMetrics();
+          const cols = Math.max(20, Math.floor((rect.width - 20) / cellW));
+          const rows = Math.max(6, Math.floor((rect.height - 12) / cellH));
+          const nowMs = performance.now();
+          if (
+            !shouldAutoFitOnPointerEnter({
+              pointerType: e.pointerType,
+              isVisible: isActiveRef.current,
+              canResizeTerminal: callbacksRef.current.canResizeTerminal,
+              socketOpen: wsRef.current?.readyState === WebSocket.OPEN,
+              hasInitialFrame: frameRef.current !== null && hasLiveDataRef.current,
+              target: { cols, rows },
+              remotePty: remotePtyDimsRef.current,
+              nowMs,
+              lastAttempt: lastHoverAutoFitRef.current,
+            })
+          ) {
+            return;
+          }
+          lastHoverAutoFitRef.current = { cols, rows, atMs: nowMs };
+          fitToContainerRef.current({ skipIfUnchanged: false, immediate: true });
+        }}
         onDragOver={(e) => {
           if (e.dataTransfer?.types.includes("Files")) {
             e.preventDefault();

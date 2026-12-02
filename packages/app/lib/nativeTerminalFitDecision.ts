@@ -55,3 +55,49 @@ export function decideNativeTerminalResize(
     immediate: input.immediate || !input.skipIfUnchanged,
   };
 }
+
+export interface HoverAutoFitInput {
+  pointerType: string;
+  isVisible: boolean;
+  canResizeTerminal: boolean;
+  socketOpen: boolean;
+  hasInitialFrame: boolean;
+  target: NativeResizeDims;
+  remotePty: NativeResizeDims;
+  nowMs: number;
+  lastAttempt: { cols: number; rows: number; atMs: number } | null;
+  cooldownMs?: number;
+}
+
+/**
+ * Pure guard for auto-fitting a mismatched desktop terminal pane when the user
+ * moves the mouse onto it.
+ *
+ * Returns `true` ONLY when:
+ * - pointer is non-touch (desktop mouse / pen)
+ * - pane is visible, controllable (`canResizeTerminal`), connected, and has
+ *   already received its initial snapshot frame (never races attach snapshot)
+ * - remote PTY dimensions actually differ from the container's fitted grid
+ * - the same target dimensions were not already attempted within `cooldownMs`
+ */
+export function shouldAutoFitOnPointerEnter(input: HoverAutoFitInput): boolean {
+  if (input.pointerType === "touch") return false;
+  if (!input.isVisible || !input.canResizeTerminal) return false;
+  if (!input.socketOpen || !input.hasInitialFrame) return false;
+  if (
+    input.remotePty.cols === input.target.cols &&
+    input.remotePty.rows === input.target.rows
+  ) {
+    return false;
+  }
+  const cooldownMs = input.cooldownMs ?? 1000;
+  if (
+    input.lastAttempt &&
+    input.lastAttempt.cols === input.target.cols &&
+    input.lastAttempt.rows === input.target.rows &&
+    input.nowMs - input.lastAttempt.atMs < cooldownMs
+  ) {
+    return false;
+  }
+  return true;
+}
