@@ -40,6 +40,7 @@ import {
 import { fetchRemoteFile } from "@/lib/fetchRemoteFile";
 import { parseFileUri } from "@/lib/remoteFileLinks";
 import { usePrefixKey } from "@/lib/prefixKeyContext";
+import { createWheelDirectionGate } from "@/lib/terminalWheelGate";
 import { openExternalUrl } from "@/lib/openExternalUrl";
 import { findUrlsAcrossRows, type TerminalLinkRow } from "@/lib/terminalLinks";
 import type { SelectionSnapshot, TerminalViewProps, TerminalViewRef } from "./TerminalView.types";
@@ -543,6 +544,8 @@ export const TerminalView = forwardRef<TerminalViewRef, TerminalViewProps>(
     const lastScrollBadgeUpdateRef = useRef(0);
     const fitAwaitingOpenRef = useRef<{ skipIfUnchanged?: boolean; immediate?: boolean } | null>(null);
     const lastHoverAutoFitRef = useRef<{ cols: number; rows: number; atMs: number } | null>(null);
+    const hoverAutoFitTimerRef = useRef<number | null>(null);
+    const wheelGateRef = useRef(createWheelDirectionGate());
     const enqueueTermOp = useCallback(
       <T,>(op: () => Promise<T>): Promise<T> => enqueueTerminalIpc(terminalId, op),
       [terminalId],
@@ -2662,11 +2665,16 @@ export const TerminalView = forwardRef<TerminalViewRef, TerminalViewProps>(
       hasScrollback && (scrollbarVisible || scrollbarHover || scrollbarDragRef.current || scrollbackOffset > 0);
     scrollbarShownRef.current = showScrollbar;
 
+    const activeCols = frameRef.current?.cols ?? ptyDimsRef.current.cols;
+    const isNarrowerThanContainer =
+      containerSizeRef.current.width > 0 &&
+      activeCols < Math.max(20, Math.floor((containerSizeRef.current.width - 20) / measureCellMetrics().cellW));
+
     return (
       <div
         data-terminal-display-mode={displayMode}
         data-terminal-view-scale="1"
-        data-terminal-view-justify="start"
+        data-terminal-view-justify={isNarrowerThanContainer ? "center" : "start"}
         style={{
           flex: 1,
           width: "100%",
@@ -2679,31 +2687,45 @@ export const TerminalView = forwardRef<TerminalViewRef, TerminalViewProps>(
         ref={containerRef}
         data-testid="native-terminal-view"
         onPointerEnter={(e) => {
-          const container = containerRef.current;
-          if (!container) return;
-          const rect = container.getBoundingClientRect();
-          if (rect.width < 40 || rect.height < 40) return;
-          const { cellW, cellH } = measureCellMetrics();
-          const cols = Math.max(20, Math.floor((rect.width - 20) / cellW));
-          const rows = Math.max(6, Math.floor((rect.height - 12) / cellH));
-          const nowMs = performance.now();
-          if (
-            !shouldAutoFitOnPointerEnter({
-              pointerType: e.pointerType,
-              isVisible: isActiveRef.current,
-              canResizeTerminal: callbacksRef.current.canResizeTerminal,
-              socketOpen: wsRef.current?.readyState === WebSocket.OPEN,
-              hasInitialFrame: frameRef.current !== null && hasLiveDataRef.current,
-              target: { cols, rows },
-              remotePty: remotePtyDimsRef.current,
-              nowMs,
-              lastAttempt: lastHoverAutoFitRef.current,
-            })
-          ) {
-            return;
+          if (hoverAutoFitTimerRef.current !== null) {
+            window.clearTimeout(hoverAutoFitTimerRef.current);
+            hoverAutoFitTimerRef.current = null;
           }
-          lastHoverAutoFitRef.current = { cols, rows, atMs: nowMs };
-          fitToContainerRef.current({ skipIfUnchanged: false, immediate: true });
+          const pointerType = e.pointerType;
+          hoverAutoFitTimerRef.current = window.setTimeout(() => {
+            hoverAutoFitTimerRef.current = null;
+            const container = containerRef.current;
+            if (!container) return;
+            const rect = container.getBoundingClientRect();
+            if (rect.width < 40 || rect.height < 40) return;
+            const { cellW, cellH } = measureCellMetrics();
+            const cols = Math.max(20, Math.floor((rect.width - 20) / cellW));
+            const rows = Math.max(6, Math.floor((rect.height - 12) / cellH));
+            const nowMs = performance.now();
+            if (
+              !shouldAutoFitOnPointerEnter({
+                pointerType,
+                isVisible: isActiveRef.current,
+                canResizeTerminal: callbacksRef.current.canResizeTerminal,
+                socketOpen: wsRef.current?.readyState === WebSocket.OPEN,
+                hasInitialFrame: frameRef.current !== null && hasLiveDataRef.current,
+                target: { cols, rows },
+                remotePty: remotePtyDimsRef.current,
+                nowMs,
+                lastAttempt: lastHoverAutoFitRef.current,
+              })
+            ) {
+              return;
+            }
+            lastHoverAutoFitRef.current = { cols, rows, atMs: nowMs };
+            fitToContainerRef.current({ skipIfUnchanged: false, immediate: true });
+          }, 120);
+        }}
+        onPointerLeave={() => {
+          if (hoverAutoFitTimerRef.current !== null) {
+            window.clearTimeout(hoverAutoFitTimerRef.current);
+            hoverAutoFitTimerRef.current = null;
+          }
         }}
         onDragOver={(e) => {
           if (e.dataTransfer?.types.includes("Files")) {
@@ -2718,6 +2740,10 @@ export const TerminalView = forwardRef<TerminalViewRef, TerminalViewProps>(
           }
         }}
         onMouseDown={(e) => {
+          if (hoverAutoFitTimerRef.current !== null) {
+            window.clearTimeout(hoverAutoFitTimerRef.current);
+            hoverAutoFitTimerRef.current = null;
+          }
           setCtxMenu(null);
           if (e.button === 0) {
             e.preventDefault();
@@ -2905,6 +2931,9 @@ export const TerminalView = forwardRef<TerminalViewRef, TerminalViewProps>(
         }}
         onWheel={(e) => {
           e.preventDefault();
+          if (!wheelGateRef.current(e.deltaY, e.deltaMode)) {
+            return;
+          }
           if (draggingRef.current) {
             lastPointerRef.current = { clientX: e.clientX, clientY: e.clientY };
           }
