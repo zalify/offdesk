@@ -2,16 +2,14 @@ import { useEffect, useRef, useState } from "react";
 import { sendAttentionEnter } from "@/lib/attentionEnter";
 import { answerAgentRun } from "@/lib/api";
 import { answerChoices, waitingRunsByTerminal } from "@/lib/agentRunRequests";
-import type { AgentBrowserInfo, AgentRunInfo, MachineInfo, TerminalInfo } from "@offdesk/shared";
+import type { AgentRunInfo, MachineInfo, TerminalInfo } from "@offdesk/shared";
 import { colors } from "@/lib/colors";
 import { displayTerminalTitle } from "@/lib/displayTerminalTitle";
-import { browserLabel } from "@/lib/agentBrowserOverlay";
 import { rem } from "@/lib/rem";
 
-const NO_BROWSERS: AgentBrowserInfo[] = [];
 const NO_RUNS: AgentRunInfo[] = [];
 
-export function MobileTerminalAttention({ terminals, machines, activeTerminalId, groupLabels, onPick, deviceId, canSend, browsers = NO_BROWSERS, activeBrowserId = null, onPickBrowser, runs = NO_RUNS }: {
+export function MobileTerminalAttention({ terminals, machines, activeTerminalId, groupLabels, onPick, deviceId, canSend, runs = NO_RUNS }: {
   terminals: TerminalInfo[];
   machines: MachineInfo[];
   activeTerminalId: string | null;
@@ -19,10 +17,6 @@ export function MobileTerminalAttention({ terminals, machines, activeTerminalId,
   onPick: (id: string) => void;
   deviceId: string | null;
   canSend: (machineId: string) => boolean;
-  /** Agent browsers of the active machine; a pending handoff asks for a person. */
-  browsers?: AgentBrowserInfo[];
-  activeBrowserId?: string | null;
-  onPickBrowser?: (id: string) => void;
   /** Agent runs; one waiting on a person shows its question here, answerable in place. */
   runs?: AgentRunInfo[];
 }) {
@@ -31,9 +25,6 @@ export function MobileTerminalAttention({ terminals, machines, activeTerminalId,
     && (t.attention === "confirmation" || waitingRuns.has(t.id))
     && machines.some(m => m.id === t.machine_id));
   const [answering, setAnswering] = useState<Set<string>>(() => new Set());
-  // A browser the agent handed off, that this device is not already helping with.
-  const handoffs = browsers.filter(b => b.handoff && b.id !== activeBrowserId
-    && !(b.controller === "human" && b.controller_device_id === deviceId));
   const live = useRef({ pending, canSend, deviceId });
   live.current = { pending, canSend, deviceId };
   const requests = useRef(new Map<string, AbortController>());
@@ -88,7 +79,7 @@ export function MobileTerminalAttention({ terminals, machines, activeTerminalId,
         : "Couldn't send the answer. Open the terminal to check.");
     }
   };
-  const waiting = pending.length + handoffs.length;
+  const waiting = pending.length;
   if (waiting === 0) return null;
   return (
     <nav aria-label="Sessions needing attention" data-testid="mobile-terminal-attention"
@@ -97,20 +88,6 @@ export function MobileTerminalAttention({ terminals, machines, activeTerminalId,
         {waiting} waiting
       </span>
       <div style={{ display: "flex", gap: 6, overflowX: "auto", minWidth: 0, flex: 1, overscrollBehaviorX: "contain" }}>
-        {handoffs.map(browser => {
-          const title = browserLabel(browser);
-          const reason = browser.handoff?.reason ?? "";
-          return (
-            <button key={browser.id} type="button" data-testid={`mobile-attention-browser-${browser.id}`}
-              aria-label={`Open browser ${title}, the agent needs you: ${reason}`}
-              title={`${title} — the agent needs you: ${reason}`}
-              onClick={() => onPickBrowser?.(browser.id)}
-              style={{ ...chip, padding: "0 10px", color: colors.fg2 }}>
-              <span style={{ overflow: "hidden", textOverflow: "ellipsis" }}>browser · {title}</span>
-              <span data-testid={`mobile-attention-browser-reason-${browser.id}`} style={{ overflow: "hidden", textOverflow: "ellipsis", color: colors.fg3, maxWidth: 120 }}>{reason}</span>
-            </button>
-          );
-        })}
         {pending.map(terminal => {
           const title = displayTerminalTitle(terminal);
           const machine = machines.find(m => m.id === terminal.machine_id)?.name;

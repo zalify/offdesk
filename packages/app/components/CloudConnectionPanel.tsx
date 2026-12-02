@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { Body, Button } from "./Primitives.web";
 import { SecurePairingPanel } from "./SecureConnectionPanel";
 import { colors } from "../lib/colors";
+import { openExternalUrl } from "../lib/openExternalUrl";
 import { rem } from "../lib/rem";
 
 type CloudStatus = {
@@ -15,8 +16,7 @@ async function cloud(action: Action): Promise<CloudStatus> {
   return invoke<CloudStatus>("cloud_action", { action });
 }
 async function openCloud(url: string) {
-  const { openUrl } = await import("@tauri-apps/plugin-opener");
-  await openUrl(url);
+  openExternalUrl(url);
 }
 const message = (cause: unknown) => cause instanceof Error ? cause.message : String(cause);
 

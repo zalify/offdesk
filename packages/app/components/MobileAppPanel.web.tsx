@@ -7,6 +7,7 @@ import { getAuthProviders, mintLoginCode } from "@/lib/api";
 import { colors } from "@/lib/colors";
 import { desktopRole, isDesktopShell } from "@/lib/desktopHub";
 import { getServerUrl } from "@/lib/serverUrl";
+import { openExternalUrl } from "@/lib/openExternalUrl";
 import { openSettings } from "@/lib/openSettings";
 import { hostOf, hubWarning, useVersions } from "@/lib/hubVersions";
 import { HubPhoneCode } from "./DesktopSetup.web";
@@ -206,8 +207,17 @@ export function MobileAppPanel() {
               { label: "iPhone · TestFlight", href: "https://testflight.apple.com/join/rV4ktaGv" },
               { label: "Android APK", href: "https://offdesk.dev/apk" },
             ].map(({ label, href }) => (
-              <a key={href} href={href} target="_blank" rel="noreferrer"
-                className="odk-btn odk-btn--secondary odk-btn--sm">
+              <a
+                key={href}
+                href={href}
+                target="_blank"
+                rel="noreferrer"
+                onClick={(event) => {
+                  event.preventDefault();
+                  openExternalUrl(href);
+                }}
+                className="odk-btn odk-btn--secondary odk-btn--sm"
+              >
                 {label}
               </a>
             ))}

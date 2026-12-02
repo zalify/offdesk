@@ -13,6 +13,7 @@ import {
   preprocessMarkdownMediaUrls,
 } from "@/lib/artifactSegments";
 import { linkifyInlineTagsInHtml } from "@/lib/draftTags";
+import { isExternalNavigableUrl, openExternalUrl } from "@/lib/openExternalUrl";
 import { useOpenDirectory } from "./OpenDirectoryContext";
 import { DatabaseEmbed } from "./draftdb/DatabaseEmbed.web";
 
@@ -387,6 +388,12 @@ const MarkdownSegmentView = memo(function MarkdownSegmentView({
               if (machineId) openDirectory(machineId, parsed.path);
             });
           }
+          return;
+        }
+        if (isExternalNavigableUrl(href)) {
+          e.preventDefault();
+          e.stopPropagation();
+          openExternalUrl(href);
         }
       }}
       onKeyDown={(e) => {

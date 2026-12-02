@@ -11,7 +11,6 @@ import {
 import { Terminal } from "@xterm/xterm";
 import { FitAddon } from "@xterm/addon-fit";
 import { ClipboardAddon } from "@xterm/addon-clipboard";
-import { WebLinksAddon } from "@xterm/addon-web-links";
 import "@xterm/xterm/css/xterm.css";
 
 import type { TerminalViewRef, TerminalViewProps } from "./TerminalView.types";
@@ -47,7 +46,8 @@ import { isTauri } from "@/lib/platform";
 import { bulkKeypressText } from "@/lib/terminalBulkKey";
 import { patchCompositionHelperSendRace, type TerminalWithCompositionHelper } from "@/lib/compositionHelperPatch";
 import { readClipboardText } from "@/lib/readClipboardText";
-import { createExternalUrlOpener } from "@/lib/terminalLinks";
+import { createAppExternalUrlOpener } from "@/lib/openExternalUrl";
+import { findUrlsAcrossRows } from "@/lib/terminalLinks";
 import { fetchRemoteFile } from "@/lib/fetchRemoteFile";
 import {
   findPathsAcrossRows,
@@ -108,40 +108,7 @@ const MOUSE_REPORT_RE = /\x1b\[<\d+;\d+;\d+[Mm]|\x1b\[M[\s\S]{3}/g;
 // been observed to resolve without reaching the native side (see the
 // clipboard-manager note in clipboardWrite below) — a link tap then looks
 // like it succeeded while nothing opens.
-function invokeTauri(
-  cmd: string,
-  args: Record<string, unknown>,
-): Promise<unknown> {
-  const internals = (window as unknown as {
-    __TAURI_INTERNALS__?: {
-      invoke: <T = unknown>(
-        cmd: string,
-        args?: Record<string, unknown>,
-      ) => Promise<T>;
-    };
-  }).__TAURI_INTERNALS__;
-  if (!internals?.invoke) {
-    return Promise.reject(new Error("__TAURI_INTERNALS__ not available"));
-  }
-  return internals.invoke(cmd, args);
-}
-
-const openExternalUrlInner = createExternalUrlOpener({
-  isTauri,
-  // tauri-plugin-opener: Intent.ACTION_VIEW on Android, system default
-  // browser on desktop.
-  tauriOpenUrl: (url) => invokeTauri("plugin:opener|open_url", { url }),
-  // Older installed shells predate the opener plugin; plugin-shell's open
-  // still works there (desktop only — it spawns a system opener process).
-  tauriShellOpen: (url) => invokeTauri("plugin:shell|open", { path: url }),
-  windowOpen: (url) => {
-    window.open(url, "_blank", "noopener,noreferrer");
-  },
-  // Android WebViews advertise a `wv` UA token and ignore `window.open`
-  // unless the host app implements onCreateWindow — which this shell does
-  // not. Anywhere else (real browsers) it is the normal, working path.
-  canTrustWindowOpen: () =>
-    typeof navigator === "undefined" || !/\bwv\b/.test(navigator.userAgent),
+const openExternalUrl = createAppExternalUrlOpener({
   onOutcome: (outcome) => {
     if (outcome.channel) return;
     // Nothing opened the link. Mobile users have no console, so surface it —
@@ -149,20 +116,6 @@ const openExternalUrlInner = createExternalUrlOpener({
     showLinkDiagnostic(outcome.url, outcome.errors);
   },
 });
-
-let lastLinkOpen: { url: string; at: number } | null = null;
-function openExternalUrl(url: string): void {
-  // A single tap can reach here twice: through the touchend tap-activation
-  // path below AND through the Linkifier when the browser also synthesizes
-  // compat mouse events (desktop emulation does, Android WebView does not).
-  // Collapse duplicates instead of opening the URL twice.
-  const now = Date.now();
-  if (lastLinkOpen && lastLinkOpen.url === url && now - lastLinkOpen.at < 600) {
-    return;
-  }
-  lastLinkOpen = { url, at: now };
-  openExternalUrlInner(url);
-}
 
 interface XtermMouseService {
   getCoords: (
@@ -970,21 +923,42 @@ export const TerminalView = forwardRef<TerminalViewRef, TerminalViewProps>(
           }),
         ),
       );
-      term.loadAddon(
-        new WebLinksAddon(
-          (_event, url) => {
-            openTerminalLink(url);
-          },
-          {
-            hover: (_event, url) => {
-              hoveredLink = url;
-            },
-            leave: () => {
-              hoveredLink = null;
-            },
-          },
-        ),
-      );
+      // Multi-line URL provider (replaces WebLinksAddon so both soft-wrapped
+      // and TUI hanging-indent wrapped URLs like Claude Code's
+      // `   • 网址：https://yogasew-catalog.chareice.\n   workers.dev/` join
+      // cleanly whether the user clicks/taps line 1 or line 2).
+      term.registerLinkProvider({
+        provideLinks(y, callback) {
+          const buffer = term.buffer.active;
+          const matches = findUrlsAcrossRows((row) => {
+            const line = buffer.getLine(row);
+            return line && { ...readTerminalRow(line, term.cols), cols: term.cols };
+          }, y - 1);
+          if (matches.length === 0) return callback(undefined);
+          callback(
+            matches.map((m) => {
+              const ownUnderline = m.segments.length > 1;
+              return {
+                range: {
+                  start: { x: m.start.column + 1, y: m.start.row + 1 },
+                  end: { x: m.end.column + 1, y: m.end.row + 1 },
+                },
+                text: m.url,
+                decorations: { underline: !ownUnderline, pointerCursor: true },
+                activate: () => openTerminalLink(m.url),
+                hover: () => {
+                  hoveredLink = m.url;
+                  if (ownUnderline) showLinkUnderline(m.segments);
+                },
+                leave: () => {
+                  hoveredLink = null;
+                  if (ownUnderline) hideLinkUnderline();
+                },
+              };
+            }),
+          );
+        },
+      });
       // xterm underlines a link's range row by row, from its first cell to the
       // right edge and from the left edge to its last cell, so a path joined
       // across indented rows would underline the indent too. Those links

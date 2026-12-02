@@ -22,7 +22,6 @@ import {
   waitForWsOpen,
 } from "@/lib/terminalImagePaste";
 import { UploadError, uploadFallsBackToLegacy, uploadFileChunked } from "@/lib/terminalUpload";
-import { createExternalUrlOpener } from "@/lib/terminalLinks";
 import { readClipboardText } from "@/lib/readClipboardText";
 import {
   createSelection,
@@ -37,16 +36,9 @@ import {
   decideNativeTerminalResize,
   shouldAutoFitOnPointerEnter,
 } from "@/lib/nativeTerminalFitDecision";
+import { openExternalUrl } from "@/lib/openExternalUrl";
+import { findUrlsAcrossRows, type TerminalLinkRow } from "@/lib/terminalLinks";
 import type { SelectionSnapshot, TerminalViewProps, TerminalViewRef } from "./TerminalView.types";
-
-const openExternalUrl = createExternalUrlOpener({
-  isTauri: () => typeof window !== "undefined" && "__TAURI_INTERNALS__" in window,
-  tauriOpenUrl: (url) => invoke("plugin:opener|open_url", { url }),
-  tauriShellOpen: (url) => invoke("plugin:shell|open", { path: url }),
-  windowOpen: (url) => {
-    window.open(url, "_blank", "noopener,noreferrer");
-  },
-});
 
 function resolveRemotePath(raw: string, cwd?: string): string {
   const trimmed = raw.trim();
@@ -527,7 +519,16 @@ export const TerminalView = forwardRef<TerminalViewRef, TerminalViewProps>(
     const wheelAccumPxRef = useRef(0);
     const remoteWheelActiveRef = useRef(false);
     const daemonBackedRef = useRef(false);
-    const touchScrollRef = useRef<{ lastY: number; accumPx: number; clientX: number; clientY: number } | null>(null);
+    const touchScrollRef = useRef<{
+      lastY: number;
+      accumPx: number;
+      clientX: number;
+      clientY: number;
+      startX: number;
+      startY: number;
+      startAt: number;
+      moved: boolean;
+    } | null>(null);
     const paintOffsetYRef = useRef(0);
     const pendingScrollLinesRef = useRef(0);
     const scrollInFlightRef = useRef(false);
@@ -2239,6 +2240,68 @@ export const TerminalView = forwardRef<TerminalViewRef, TerminalViewProps>(
       [],
     );
 
+    const urlAtCell = useCallback(
+      (
+        col: number,
+        row: number,
+      ): { url: string; startCol: number; endCol: number } | null => {
+        const frame = frameRef.current;
+        if (!frame || row < 0 || row >= frame.spans.length) return null;
+        const readRow = (r: number): TerminalLinkRow | undefined => {
+          if (r < 0 || r >= frame.spans.length) return undefined;
+          const cells = new Array<string>(frame.cols).fill(" ");
+          const widths = new Array<number>(frame.cols).fill(1);
+          for (const sp of frame.spans[r] ?? []) {
+            let c = sp.c;
+            for (const ch of sp.t) {
+              const cp = ch.codePointAt(0) ?? 0;
+              const w = isWideChar(cp) ? 2 : 1;
+              if (c < frame.cols) {
+                cells[c] = ch;
+                widths[c] = w;
+              }
+              if (w === 2 && c + 1 < frame.cols) {
+                cells[c + 1] = "";
+                widths[c + 1] = 0;
+              }
+              c += w;
+            }
+          }
+          let text = "";
+          const columns: number[] = [];
+          for (let x = 0; x < frame.cols; x++) {
+            if (widths[x] === 0) continue;
+            const ch = cells[x] || " ";
+            for (let i = 0; i < ch.length; i++) columns.push(x);
+            text += ch;
+          }
+          const lastIdx = frame.cols - 1;
+          const full =
+            lastIdx >= 0 &&
+            (widths[lastIdx] === 0 || /\S/.test(cells[lastIdx] ?? ""));
+          return {
+            text,
+            columns,
+            full,
+            wrapped: r > 0 && Boolean(frame.wrapped_rows?.[r - 1]),
+            cols: frame.cols,
+          };
+        };
+
+        const matches = findUrlsAcrossRows(readRow, row);
+        for (const m of matches) {
+          const seg = m.segments.find(
+            (s) => s.row === row && col >= s.start && col <= s.end,
+          );
+          if (seg) {
+            return { url: m.url, startCol: seg.start, endCol: seg.end + 1 };
+          }
+        }
+        return null;
+      },
+      [],
+    );
+
     const closeSearchBar = useCallback(() => {
       setSearchOpen(false);
       activeSearchLineRef.current = null;
@@ -2603,6 +2666,12 @@ export const TerminalView = forwardRef<TerminalViewRef, TerminalViewProps>(
             }
           }
           if (!nextLink) {
+            const urlMatch = urlAtCell(cell.col, cell.row);
+            if (urlMatch) {
+              nextLink = { row: cell.row, startCol: urlMatch.startCol, endCol: urlMatch.endCol };
+            }
+          }
+          if (!nextLink) {
             const tok = tokenAtCell(cell.col, cell.row);
             const looksLikeLink =
               tok &&
@@ -2636,7 +2705,7 @@ export const TerminalView = forwardRef<TerminalViewRef, TerminalViewProps>(
             return;
           }
           const cell = pointerToCell(e.clientX, e.clientY);
-          // 1. Direct click on OSC 8 hyperlink, URL, or remote file path opens preview / browser.
+          // 1. Direct click on OSC 8 hyperlink, multi-line URL, or remote file path opens preview / external browser.
           const rowSpans = frameRef.current?.spans[cell.row] ?? [];
           for (const sp of rowSpans) {
             if (!sp.h) continue;
@@ -2652,6 +2721,11 @@ export const TerminalView = forwardRef<TerminalViewRef, TerminalViewProps>(
               }
               return;
             }
+          }
+          const urlMatch = urlAtCell(cell.col, cell.row);
+          if (urlMatch) {
+            openExternalUrl(urlMatch.url);
+            return;
           }
           const tok = tokenAtCell(cell.col, cell.row);
           if (tok) {
@@ -2722,12 +2796,22 @@ export const TerminalView = forwardRef<TerminalViewRef, TerminalViewProps>(
             accumPx: 0,
             clientX: t.clientX,
             clientY: t.clientY,
+            startX: t.clientX,
+            startY: t.clientY,
+            startAt: Date.now(),
+            moved: false,
           };
         }}
         onTouchMove={(e) => {
           const state = touchScrollRef.current;
           if (!state || e.touches.length !== 1) return;
           const t = e.touches[0];
+          if (
+            !state.moved &&
+            Math.hypot(t.clientX - state.startX, t.clientY - state.startY) >= 10
+          ) {
+            state.moved = true;
+          }
           const dy = t.clientY - state.lastY;
           state.lastY = t.clientY;
           state.clientX = t.clientX;
@@ -2760,8 +2844,50 @@ export const TerminalView = forwardRef<TerminalViewRef, TerminalViewProps>(
             }
           }
         }}
-        onTouchEnd={() => {
+        onTouchEnd={(e) => {
+          const state = touchScrollRef.current;
           touchScrollRef.current = null;
+          const touch = e.changedTouches[0];
+          if (!state || !touch || state.moved) return;
+          const moved = Math.hypot(touch.clientX - state.startX, touch.clientY - state.startY);
+          if (moved >= 10 || Date.now() - state.startAt > 450) return;
+          const cell = pointerToCell(touch.clientX, touch.clientY);
+          const rowSpans = frameRef.current?.spans[cell.row] ?? [];
+          for (const sp of rowSpans) {
+            if (!sp.h) continue;
+            let spanEnd = sp.c;
+            for (const ch of sp.t) spanEnd += isWideChar(ch.codePointAt(0) ?? 0) ? 2 : 1;
+            if (cell.col >= sp.c && cell.col < spanEnd) {
+              if (/^https?:\/\//i.test(sp.h)) {
+                openExternalUrl(sp.h);
+              } else if (onOpenDirectory && machineId) {
+                const cleaned = sp.h.replace(/^file:\/\/[^/]*/i, "").replace(/:\d+(?::\d+)?$/, "");
+                const resolved = resolveRemotePath(cleaned, cwd) ?? cleaned;
+                onOpenDirectory(machineId, resolved);
+              }
+              return;
+            }
+          }
+          const urlMatch = urlAtCell(cell.col, cell.row);
+          if (urlMatch) {
+            openExternalUrl(urlMatch.url);
+            return;
+          }
+          const tok = tokenAtCell(cell.col, cell.row);
+          if (tok) {
+            if (/^https?:\/\//i.test(tok.token)) {
+              openExternalUrl(tok.token);
+              return;
+            }
+            const cleaned = tok.token.replace(/^file:\/\//i, "").replace(/:\d+(?::\d+)?$/, "");
+            const isExplicitPath =
+              /^(?:\/|~\/|\.\/|\.\.\/)/.test(cleaned) ||
+              (cleaned.includes("/") && /\.[a-z0-9]{1,8}$/i.test(cleaned));
+            if (onOpenDirectory && machineId && isExplicitPath) {
+              const resolved = resolveRemotePath(cleaned, cwd) ?? cleaned;
+              onOpenDirectory(machineId, resolved);
+            }
+          }
         }}
         onTouchCancel={() => {
           touchScrollRef.current = null;
