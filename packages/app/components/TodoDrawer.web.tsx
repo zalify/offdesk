@@ -14,6 +14,7 @@ import {
 import type { SpaceInfo, TodoCounts, TodoInfo, TodoPriority } from "@offdesk/shared";
 
 import { MONO, Popover, Sheet, smallBtn } from "./draftdb/ui.web";
+import { DrawerResizeHandle, useDrawerWidth } from "./DrawerResizeHandle.web";
 import { chipStyle, ellipsis } from "./drafts/chipStyle";
 import { TodoQuickAdd } from "./todos/TodoQuickAdd.web";
 import { TodoRow } from "./todos/TodoRow.web";
@@ -103,21 +104,21 @@ export function TodoDrawer({
   const [viewMenuOpen, setViewMenuOpen] = useState(false);
   const [viewMenuAnchor, setViewMenuAnchor] = useState<HTMLElement | null>(null);
 
-  const [customWidth, setCustomWidth] = useState<number | null>(() => {
-    try {
-      const raw = Number(localStorage.getItem("offdesk:todos-drawer-width"));
-      return Number.isFinite(raw) && raw >= 360 ? raw : null;
-    } catch {
-      return null;
-    }
-  });
-  const [resizing, setResizing] = useState(false);
-  const [resizeHover, setResizeHover] = useState(false);
   const [viewportWidth, setViewportWidth] = useState(() =>
     typeof window !== "undefined" ? window.innerWidth : 1024,
   );
   const bodyRef = useRef<HTMLDivElement>(null);
   const [bodyWidth, setBodyWidth] = useState(0);
+  const {
+    customWidth,
+    resizing,
+    handleProps: resizeHandleProps,
+  } = useDrawerWidth({
+    storageKey: "offdesk:todos-drawer-width",
+    panelRef: bodyRef,
+    minWidth: 320,
+    maxFraction: 0.96,
+  });
 
   useEffect(() => {
     if (typeof window === "undefined") return;
@@ -462,40 +463,6 @@ export function TodoDrawer({
     return () => window.removeEventListener("keydown", onKey);
   }, [open, effectiveDocked, expandedId, focusedId, visible, view, onClose, handleToggleComplete, handleSchedule]);
 
-  const startResize = useCallback((e: React.MouseEvent) => {
-    e.preventDefault();
-    e.stopPropagation();
-    setResizing(true);
-    const onMove = (ev: MouseEvent) => {
-      const maxW = Math.max(420, Math.floor(window.innerWidth * 0.92));
-      const next = Math.max(360, Math.min(maxW, Math.round(window.innerWidth - ev.clientX)));
-      setCustomWidth(next);
-    };
-    const onUp = (ev: MouseEvent) => {
-      setResizing(false);
-      window.removeEventListener("mousemove", onMove);
-      window.removeEventListener("mouseup", onUp);
-      const maxW = Math.max(420, Math.floor(window.innerWidth * 0.92));
-      const finalW = Math.max(360, Math.min(maxW, Math.round(window.innerWidth - ev.clientX)));
-      try {
-        localStorage.setItem("offdesk:todos-drawer-width", String(finalW));
-      } catch {
-        // ignore
-      }
-    };
-    window.addEventListener("mousemove", onMove);
-    window.addEventListener("mouseup", onUp);
-  }, []);
-
-  const resetWidth = useCallback(() => {
-    setCustomWidth(null);
-    try {
-      localStorage.removeItem("offdesk:todos-drawer-width");
-    } catch {
-      // ignore
-    }
-  }, []);
-
   if (!open) return null;
 
   const combinedFocusNonce = focusQuickAddNonce + localQuickAddFocus;
@@ -535,13 +502,15 @@ export function TodoDrawer({
       style={{
         position: "relative",
         width: effectiveDocked
-          ? 380
+          ? customWidth !== null
+            ? `min(${customWidth}px, calc(100vw - 340px))`
+            : 380
           : isBottomSheet
             ? "100%"
-            : isCompact
-              ? "min(440px, 52vw)"
-              : customWidth !== null
-                ? `min(${customWidth}px, 92vw)`
+            : customWidth !== null
+              ? `min(${customWidth}px, 96vw)`
+              : isCompact
+                ? "min(440px, 52vw)"
                 : "min(680px, 92vw)",
         height: effectiveDocked ? "100%" : isBottomSheet ? `${sheet.heightPct}dvh` : "100%",
         maxHeight: isBottomSheet ? "100dvh" : undefined,
@@ -607,39 +576,14 @@ export function TodoDrawer({
         </div>
       )}
 
-      {/* Left-edge drag resize handle in desktop overlay mode */}
-      {!isCompact && !effectiveDocked && (
-        <div
-          role="separator"
-          aria-orientation="vertical"
-          aria-label="Resize todos drawer"
-          title="Drag to resize width · Double-click to reset"
-          onMouseDown={startResize}
-          onDoubleClick={resetWidth}
-          onMouseEnter={() => setResizeHover(true)}
-          onMouseLeave={() => setResizeHover(false)}
-          style={{
-            position: "absolute",
-            left: 0,
-            top: 0,
-            bottom: 0,
-            width: 8,
-            cursor: "col-resize",
-            zIndex: 12,
-            display: "flex",
-            alignItems: "center",
-            justifyContent: "flex-start",
-          }}
-        >
-          <div
-            style={{
-              width: resizing || resizeHover ? 3 : 0,
-              height: "100%",
-              background: resizing ? colors.accent : colorAlpha.accentLine,
-              transition: "width 120ms ease, background 120ms ease",
-            }}
-          />
-        </div>
+      {/* Left-edge touch + mouse horizontal resize handle (desktop docked/overlay + foldable/tablet) */}
+      {!isBottomSheet && (
+        <DrawerResizeHandle
+          testId="todos-drawer-resize-handle"
+          ariaLabel="Resize todos drawer"
+          resizing={resizing}
+          handleProps={resizeHandleProps}
+        />
       )}
 
       {/* Header */}

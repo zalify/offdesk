@@ -26,6 +26,7 @@ import {
 } from "lucide-react";
 
 import { DraftArtifactPreview } from "./DraftArtifactPreview.web";
+import { DrawerResizeHandle, useDrawerWidth } from "./DrawerResizeHandle.web";
 import { ShareControl } from "./draftdb/ShareControl.web";
 import { MONO, Popover, Sheet } from "./draftdb/ui.web";
 import {
@@ -61,16 +62,6 @@ const MIN_DOCKED_WIDTH = 360;
 const MIN_TERMINAL_CLEARANCE = 340;
 
 let lastStageMermaidScheme: "light" | "dark" | null = null;
-
-function readStoredWidth(): number | null {
-  try {
-    const raw = window.localStorage.getItem(STORAGE_WIDTH_KEY);
-    const n = raw ? Number.parseInt(raw, 10) : NaN;
-    return Number.isFinite(n) && n >= MIN_DOCKED_WIDTH && n <= 1200 ? n : null;
-  } catch {
-    return null;
-  }
-}
 
 function ghostIconBtn(active = false, accentColor?: string) {
   return {
@@ -264,50 +255,20 @@ export function ArtifactStage({
     onClose,
   });
 
-  // Left-edge drag resize for docked desktop stage.
-  const [customWidth, setCustomWidth] = useState<number | null>(() => readStoredWidth());
-  const [resizing, setResizing] = useState(false);
-  const [resizeHover, setResizeHover] = useState(false);
+  // Left-edge touch + mouse drag resize for docked desktop stage and foldable/tablet split overlay.
   const panelRef = useRef<HTMLDivElement>(null);
-
-  const startResize = useCallback(
-    (e: React.MouseEvent) => {
-      e.preventDefault();
-      e.stopPropagation();
-      const startX = e.clientX;
-      const startW = panelRef.current?.getBoundingClientRect().width ?? customWidth ?? 580;
-      const maxW = Math.max(MIN_DOCKED_WIDTH, Math.min(1100, window.innerWidth - MIN_TERMINAL_CLEARANCE));
-      let latest = startW;
-      setResizing(true);
-      const onMove = (ev: MouseEvent) => {
-        const next = Math.round(Math.max(MIN_DOCKED_WIDTH, Math.min(maxW, startW + (startX - ev.clientX))));
-        latest = next;
-        setCustomWidth(next);
-      };
-      const onUp = () => {
-        window.removeEventListener("mousemove", onMove);
-        window.removeEventListener("mouseup", onUp);
-        setResizing(false);
-        try {
-          window.localStorage.setItem(STORAGE_WIDTH_KEY, String(latest));
-        } catch {
-          // ignore
-        }
-      };
-      window.addEventListener("mousemove", onMove);
-      window.addEventListener("mouseup", onUp);
-    },
-    [customWidth],
-  );
-
-  const resetWidth = useCallback(() => {
-    setCustomWidth(null);
-    try {
-      window.localStorage.removeItem(STORAGE_WIDTH_KEY);
-    } catch {
-      // ignore
-    }
-  }, []);
+  const {
+    customWidth,
+    resizing,
+    handleProps: resizeHandleProps,
+  } = useDrawerWidth({
+    storageKey: STORAGE_WIDTH_KEY,
+    panelRef,
+    minWidth: effectiveDocked ? MIN_DOCKED_WIDTH : 320,
+    maxFraction: 0.96,
+    maxWidthCap: effectiveDocked ? 1100 : undefined,
+    minClearance: effectiveDocked ? MIN_TERMINAL_CLEARANCE : undefined,
+  });
 
   // Load version list whenever the active draft opens or updates.
   const loadVersions = useCallback(async (draftId: string) => {
@@ -675,7 +636,9 @@ export function ArtifactStage({
             ? "min(90vw, 1180px)"
             : isBottomSheet
               ? "100%"
-              : "min(680px, 92vw)",
+              : customWidth !== null
+                ? `min(${customWidth}px, 96vw)`
+                : "min(680px, 92vw)",
         height: effectiveDocked
           ? "100%"
           : isBottomSheet
@@ -757,39 +720,14 @@ export function ArtifactStage({
         </div>
       )}
 
-      {/* Left-edge drag resize handle in docked desktop mode */}
-      {effectiveDocked && (
-        <div
-          role="separator"
-          aria-orientation="vertical"
-          aria-label="Resize artifact stage"
-          title="Drag to resize · Double-click to reset"
-          onMouseDown={startResize}
-          onDoubleClick={resetWidth}
-          onMouseEnter={() => setResizeHover(true)}
-          onMouseLeave={() => setResizeHover(false)}
-          style={{
-            position: "absolute",
-            left: -3,
-            top: 0,
-            bottom: 0,
-            width: 8,
-            cursor: "col-resize",
-            zIndex: 10,
-            display: "flex",
-            alignItems: "center",
-            justifyContent: "center",
-          }}
-        >
-          <span
-            style={{
-              width: 2,
-              height: "100%",
-              background: resizing || resizeHover ? colors.accent : "transparent",
-              transition: "background 120ms ease",
-            }}
-          />
-        </div>
+      {/* Left-edge touch + mouse drag resize handle (docked desktop & foldable/tablet split overlay) */}
+      {(effectiveDocked || (!isBottomSheet && !expanded)) && (
+        <DrawerResizeHandle
+          testId="artifact-stage-resize-handle"
+          ariaLabel="Resize artifact stage"
+          resizing={resizing}
+          handleProps={resizeHandleProps}
+        />
       )}
 
       {/* Calm single-row toolbar */}
