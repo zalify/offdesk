@@ -41,10 +41,12 @@ test("browser-generated terminal attribute responses are not typed into the shel
     ).__offdeskRawTerminalData = [];
     WebSocket.prototype.send = function patchedSend(data) {
       try {
-        const message = JSON.parse(String(data)) as {
+        const raw = JSON.parse(String(data)) as {
           type?: string;
           data?: string;
+          msg?: { type?: string; data?: string };
         };
+        const message = raw.type === "mux_msg" && raw.msg ? raw.msg : raw;
         if (message.type === "input" && typeof message.data === "string") {
           (
             window as unknown as {

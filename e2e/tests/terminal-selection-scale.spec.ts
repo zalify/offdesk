@@ -142,13 +142,35 @@ async function readScaledTerminalLayout(page: Page): Promise<ScaledLayout> {
     const screen = root?.querySelector("[data-testid='native-terminal-view']") as HTMLElement | null;
     const map = (
       window as unknown as {
-        __offdeskTerminals?: Map<string, { cols: number; rows: number }>;
+        __offdeskTerminals?: Map<
+          string,
+          {
+            cols: number;
+            rows: number;
+            cellMetrics?: { padX: number; padY: number; cellW: number; cellH: number };
+          }
+        >;
       }
     ).__offdeskTerminals;
     const terminal = Array.from(map?.values() ?? [])[0];
     const rect = screen?.getBoundingClientRect();
     if (!root || !screen || !terminal || !rect) {
       throw new Error("terminal layout is not ready");
+    }
+    const scaleX = screen.offsetWidth > 0 ? rect.width / screen.offsetWidth : 1;
+    const scaleY = screen.offsetHeight > 0 ? rect.height / screen.offsetHeight : 1;
+    const m = terminal.cellMetrics;
+    if (m) {
+      return {
+        screen: {
+          left: rect.left + m.padX * scaleX,
+          top: rect.top + m.padY * scaleY,
+          width: terminal.cols * m.cellW * scaleX,
+          height: terminal.rows * m.cellH * scaleY,
+        },
+        cols: terminal.cols,
+        rows: terminal.rows,
+      };
     }
     return {
       screen: {

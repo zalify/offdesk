@@ -21,11 +21,12 @@ test("duplicate browser image paste events send one image_paste frame", async ({
   const imagePasteFrames: unknown[] = [];
 
   page.on("websocket", (socket: WebSocket) => {
-    if (!socket.url().includes("/ws/terminal/")) return;
+    if (!socket.url().includes("/ws/terminal/") && !socket.url().includes("/ws/terminals-mux")) return;
     socket.on("framesent", (frame) => {
       if (typeof frame.payload !== "string") return;
-      const payload = JSON.parse(frame.payload) as { type?: string };
-      if (payload.type === "image_paste") {
+      const raw = JSON.parse(frame.payload) as { type?: string; msg?: { type?: string } };
+      const payload = raw.type === "mux_msg" ? raw.msg : raw;
+      if (payload?.type === "image_paste") {
         imagePasteFrames.push(payload);
       }
     });

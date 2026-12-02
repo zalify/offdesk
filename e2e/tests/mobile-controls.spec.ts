@@ -260,9 +260,14 @@ test("mobile terminal switch over a slow link keeps the previous screen until th
   let slowTerminalId: string | null = null;
   await page.routeWebSocket(/\/ws\/terminals-mux|\/ws\/terminal\//, (socket) => {
     const server = socket.connectToServer();
-    if (!slowTerminalId || !socket.url().includes(slowTerminalId)) return;
+    const isMux = socket.url().includes("/ws/terminals-mux");
+    if (!isMux && (!slowTerminalId || !socket.url().includes(slowTerminalId))) return;
     server.onMessage((message) => {
-      setTimeout(() => socket.send(message), SLOW_LINK_MS);
+      if (slowTerminalId && (isMux || socket.url().includes(slowTerminalId))) {
+        setTimeout(() => socket.send(message), SLOW_LINK_MS);
+      } else {
+        socket.send(message);
+      }
     });
   });
 

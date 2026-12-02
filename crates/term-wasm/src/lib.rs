@@ -94,6 +94,7 @@ struct TermInstance {
     scrollback_offset: usize,
     active_hyperlink: Option<String>,
     hyperlinks: HashMap<(u16, u16), String>,
+    pending_clipboard_write: Option<String>,
 }
 
 impl TermInstance {
@@ -108,6 +109,7 @@ impl TermInstance {
             scrollback_offset: 0,
             active_hyperlink: None,
             hyperlinks: HashMap::new(),
+            pending_clipboard_write: None,
         }
     }
 
@@ -115,17 +117,32 @@ impl TermInstance {
         if bytes.is_empty() {
             return;
         }
-        // Scan for OSC 8 hyperlink sequences (`\x1b]8;params;uri(\x07|\x1b\\)`) so
-        // clickable file:// and https:// OSC 8 links work identically to native alacritty.
+        // Scan for OSC 8 hyperlink (`\x1b]8;params;uri(\x07|\x1b\\)`) and OSC 52
+        // clipboard write (`\x1b]52;sel;b64(\x07|\x1b\\)`) sequences so web/WASM
+        // matches native alacritty behavior.
         let mut idx = 0;
         while idx < bytes.len() {
-            if let Some(rel) = bytes[idx..].windows(4).position(|w| w == b"\x1b]8;") {
+            let next_osc8 = bytes[idx..].windows(4).position(|w| w == b"\x1b]8;");
+            let next_osc52 = bytes[idx..].windows(5).position(|w| w == b"\x1b]52;");
+            let next_match = match (next_osc8, next_osc52) {
+                (Some(a), Some(b)) => {
+                    if a <= b {
+                        Some((a, 4, true))
+                    } else {
+                        Some((b, 5, false))
+                    }
+                }
+                (Some(a), None) => Some((a, 4, true)),
+                (None, Some(b)) => Some((b, 5, false)),
+                (None, None) => None,
+            };
+            if let Some((rel, prefix_len, is_osc8)) = next_match {
                 let start = idx + rel;
                 if start > idx {
                     self.feed_chunk_with_hyperlink(&bytes[idx..start]);
                 }
                 // Find ST (`\x1b\\`) or BEL (`\x07`)
-                let after = &bytes[start + 4..];
+                let after = &bytes[start + prefix_len..];
                 let end_info = after
                     .iter()
                     .enumerate()
@@ -141,15 +158,28 @@ impl TermInstance {
                 if let Some((payload_len, term_len)) = end_info {
                     let payload = &after[..payload_len];
                     if let Ok(s) = std::str::from_utf8(payload) {
-                        if let Some((_, uri)) = s.split_once(';') {
-                            if uri.is_empty() {
-                                self.active_hyperlink = None;
-                            } else {
-                                self.active_hyperlink = Some(uri.to_string());
+                        if is_osc8 {
+                            if let Some((_, uri)) = s.split_once(';') {
+                                if uri.is_empty() {
+                                    self.active_hyperlink = None;
+                                } else {
+                                    self.active_hyperlink = Some(uri.to_string());
+                                }
+                            }
+                        } else if let Some((_, b64)) = s.split_once(';') {
+                            let trimmed = b64.trim();
+                            if !trimmed.is_empty() && trimmed != "?" {
+                                if let Ok(decoded) =
+                                    base64::engine::general_purpose::STANDARD.decode(trimmed)
+                                {
+                                    if let Ok(text) = String::from_utf8(decoded) {
+                                        self.pending_clipboard_write = Some(text);
+                                    }
+                                }
                             }
                         }
                     }
-                    idx = start + 4 + payload_len + term_len;
+                    idx = start + prefix_len + payload_len + term_len;
                     continue;
                 }
             }
@@ -221,6 +251,9 @@ impl TermInstance {
     }
 
     fn history_size(&mut self) -> usize {
+        if self.parser.screen().alternate_screen() {
+            return 0;
+        }
         let prev = self.scrollback_offset;
         self.parser.set_scrollback(usize::MAX);
         let max_scrollback = self.parser.screen().scrollback();
@@ -257,10 +290,15 @@ impl TermInstance {
 
     fn snapshot(&mut self) -> NativeTermFrame {
         let history_size = self.history_size();
+        let clipboard_write = self.pending_clipboard_write.take();
         let screen = self.parser.screen();
         let cols = self.cols as usize;
         let rows = self.rows as usize;
-        let display_offset = screen.scrollback();
+        let display_offset = if screen.alternate_screen() {
+            0
+        } else {
+            screen.scrollback()
+        };
 
         let mut spans_by_row = Vec::with_capacity(rows);
         let mut bgs = Vec::new();
@@ -427,7 +465,7 @@ impl TermInstance {
             bracketed_paste,
             app_cursor,
             title,
-            clipboard_write: None,
+            clipboard_write,
             wrapped_rows: if any_wrapped { wrapped_rows } else { Vec::new() },
         }
     }

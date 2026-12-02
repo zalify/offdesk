@@ -387,7 +387,6 @@ function TerminalWorkspaceComponent({
     workspace,
     recentGroupIdsRef.current,
     isTouch,
-    !isTouch ? { maxGroups: 10, maxPanes: 32 } : undefined,
   )
     .map((id) => workspace.groups.find((group) => group.id === id))
     .filter((group): group is WorkspaceGroup => Boolean(group));
