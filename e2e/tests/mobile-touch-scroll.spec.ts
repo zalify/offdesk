@@ -74,7 +74,7 @@ async function readScrollPosition(
 
 async function terminalCenter(page: Page): Promise<{ x: number; y: number }> {
   const box = await getImmersiveTerminal(page)
-    .locator(".xterm-screen")
+    .locator("[data-testid="native-terminal-view"]")
     .boundingBox();
   expect(box).not.toBeNull();
   return { x: box!.x + box!.width / 2, y: box!.y + box!.height / 2 };
@@ -98,13 +98,13 @@ async function dispatchTouch(
 // Drag the finger DOWN: in natural touch scrolling that pulls older content
 // into view — the app turns it into wheel-up reports, entering tmux
 // copy-mode and scrolling into history.
-// Fast swipe that stays inside .xterm-screen. CDP round-trips are ~50ms
+// Fast swipe that stays inside [data-testid="native-terminal-view"]. CDP round-trips are ~50ms
 // each, so 4 moves across the pane still clear the 0.4 px/ms fling
 // threshold; 8×16ms over 20 line-heights starts above the pane on a
 // short iPhone viewport and the touchstart misses.
 async function fling(page: Page, cdp: CDPSession): Promise<{ x: number; y: number }> {
   const box = await getImmersiveTerminal(page)
-    .locator(".xterm-screen")
+    .locator("[data-testid="native-terminal-view"]")
     .boundingBox();
   expect(box).not.toBeNull();
   const inset = 12;

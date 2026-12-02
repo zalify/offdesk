@@ -90,7 +90,7 @@ test("mobile attention shortcuts switch tabs and machines and track live resolut
   await expect(strip).toBeVisible();
   await expect(page.getByTestId("mobile-title-bar-label")).toContainText("Review deployment");
   await expect(page.getByTestId("mobile-title-bar-label")).toContainText("Build server");
-  await expect(page.locator(".xterm").first()).toBeVisible();
+  await expect(page.locator("[data-testid=\"native-terminal-view\"]").first()).toBeVisible();
   await expect(page.getByText("Picked up where you left off", { exact: true })).toHaveCount(0);
   await page.screenshot({ path: testInfo.outputPath("mobile-attention-dark.png") });
   // Tight mobile widths and long names scroll within the strip, not the page.

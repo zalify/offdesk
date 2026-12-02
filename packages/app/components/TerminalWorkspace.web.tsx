@@ -24,7 +24,6 @@ import { ContextMenu, type ContextMenuEntry } from "./ContextMenu";
 import { AgentMarker, Button } from "./Primitives.web";
 import { displayTerminalTitle, shortenCwd } from "@/lib/displayTerminalTitle";
 import { TerminalCard, type TerminalCardRef } from "./TerminalCard.web";
-import { useNativeRustTerminal } from "./TerminalView.web";
 import { colors, colorAlpha } from "@/lib/colors";
 import {
   type CompactSwitchHold,
@@ -380,7 +379,6 @@ function TerminalWorkspaceComponent({
     }
     renderedActiveGroupIdRef.current = workspace.activeGroupId;
   }
-  const nativeRustTerminal = useNativeRustTerminal();
   if (groupHoldRef.current && !groupWaiting(groupHoldRef.current.to)) {
     groupHoldRef.current = null;
   }
@@ -389,7 +387,7 @@ function TerminalWorkspaceComponent({
     workspace,
     recentGroupIdsRef.current,
     isTouch,
-    nativeRustTerminal ? { maxGroups: 10, maxPanes: 32 } : undefined,
+    { maxGroups: 10, maxPanes: 32 },
   )
     .map((id) => workspace.groups.find((group) => group.id === id))
     .filter((group): group is WorkspaceGroup => Boolean(group));

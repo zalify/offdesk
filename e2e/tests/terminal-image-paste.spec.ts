@@ -181,8 +181,8 @@ async function dispatchClipboardImagePaste(page: Page): Promise<void> {
     if (!immersive) throw new Error("immersive terminal is not mounted");
 
     const target =
-      immersive.querySelector(".xterm-helper-textarea") ??
-      immersive.querySelector(".xterm") ??
+      immersive.querySelector("textarea[aria-label="Terminal input"]") ??
+      immersive.querySelector("[data-testid=\"native-terminal-view\"]") ??
       immersive;
 
     const data = new DataTransfer();
@@ -206,7 +206,7 @@ async function dispatchDocumentDrop(page: Page): Promise<void> {
     );
     if (!immersive) throw new Error("immersive terminal is not mounted");
 
-    const target = immersive.querySelector(".xterm") ?? immersive;
+    const target = immersive.querySelector("[data-testid=\"native-terminal-view\"]") ?? immersive;
     const data = new DataTransfer();
     data.items.add(
       new File(["offdesk-document"], "brief.docx", {

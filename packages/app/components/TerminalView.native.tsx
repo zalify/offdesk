@@ -614,6 +614,8 @@ export const TerminalView = forwardRef<TerminalViewRef, TerminalViewProps>(
     const fontFamily = fontPrefs.fontFamily;
     const fontSize = fontPrefs.fontSize || 14;
     const lineHeight = Math.round(fontSize * 1.32);
+    const e2eOptionsRef = useRef({ fontFamily, fontSize, theme });
+    e2eOptionsRef.current = { fontFamily, fontSize, theme };
 
     const measureCellMetrics = useCallback(() => {
       if (typeof document === "undefined") {
@@ -1412,8 +1414,104 @@ export const TerminalView = forwardRef<TerminalViewRef, TerminalViewProps>(
           if (!cancelled) applyFrameRef.current(frame);
         })
         .catch(() => {});
+
+      let registeredE2eHandle = false;
+      try {
+        if (typeof window !== "undefined" && window.localStorage.getItem("offdesk:e2e") === "1") {
+          const winAny = window as unknown as { __offdeskTerminals?: Map<string, unknown> };
+          if (!winAny.__offdeskTerminals) {
+            winAny.__offdeskTerminals = new Map();
+          }
+          const readVisibleRowText = (rowIdx: number, trimRight: boolean): string => {
+            const frame = frameRef.current;
+            if (!frame || rowIdx < 0 || rowIdx >= frame.rows) return "";
+            const cells = new Array<string>(frame.cols).fill(" ");
+            for (const sp of frame.spans[rowIdx] ?? []) {
+              let col = sp.c;
+              for (const ch of sp.t) {
+                const cp = ch.codePointAt(0) ?? 0;
+                const w = isWideChar(cp) ? 2 : 1;
+                if (col < frame.cols) cells[col] = ch;
+                if (w === 2 && col + 1 < frame.cols) cells[col + 1] = "";
+                col += w;
+              }
+            }
+            const raw = cells.join("");
+            return trimRight ? raw.replace(/\s+$/, "") : raw;
+          };
+          const handle = {
+            get cols() {
+              return frameRef.current?.cols ?? ptyDimsRef.current.cols;
+            },
+            get rows() {
+              return frameRef.current?.rows ?? ptyDimsRef.current.rows;
+            },
+            options: {
+              get fontFamily() {
+                return e2eOptionsRef.current.fontFamily;
+              },
+              get fontSize() {
+                return e2eOptionsRef.current.fontSize;
+              },
+              get theme() {
+                return e2eOptionsRef.current.theme;
+              },
+            },
+            focus: () => {
+              inputRef.current?.focus({ preventScroll: true });
+            },
+            getSelection: () => {
+              const sel = selectionRef.current;
+              return sel ? extractSelectionText(sel) : "";
+            },
+            write: (data: string) => {
+              const bytes = new TextEncoder().encode(data);
+              let binary = "";
+              for (let i = 0; i < bytes.length; i++) binary += String.fromCharCode(bytes[i]);
+              const dataB64 = btoa(binary);
+              void enqueueTermOp(() =>
+                invokeNativeTerm<NativeTermFrame>("native_term_feed", { id: terminalId, dataB64 }),
+              )
+                .then((frame) => {
+                  if (!cancelled) applyFrameRef.current(frame);
+                })
+                .catch(() => {});
+            },
+            buffer: {
+              active: {
+                get length() {
+                  return frameRef.current?.rows ?? 0;
+                },
+                get baseY() {
+                  return frameRef.current?.history_size ?? 0;
+                },
+                get viewportY() {
+                  const f = frameRef.current;
+                  return f ? Math.max(0, (f.history_size ?? 0) - (f.display_offset ?? 0)) : 0;
+                },
+                getLine: (index: number) => {
+                  const frame = frameRef.current;
+                  if (!frame || index < 0 || index >= frame.rows) return undefined;
+                  return {
+                    translateToString: (trimRight = false) => readVisibleRowText(index, trimRight),
+                  };
+                },
+              },
+            },
+          };
+          winAny.__offdeskTerminals.set(terminalId, handle);
+          registeredE2eHandle = true;
+        }
+      } catch {
+        /* ignore storage access errors */
+      }
+
       return () => {
         cancelled = true;
+        if (registeredE2eHandle && typeof window !== "undefined") {
+          const winAny = window as unknown as { __offdeskTerminals?: Map<string, unknown> };
+          winAny.__offdeskTerminals?.delete(terminalId);
+        }
         if (resizeDebounceTimerRef.current !== null) {
           window.clearTimeout(resizeDebounceTimerRef.current);
           resizeDebounceTimerRef.current = null;

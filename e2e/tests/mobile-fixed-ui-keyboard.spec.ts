@@ -19,7 +19,7 @@ async function state(page: Page, id: string) {
     if(!term) return null;
     const buffer=term.buffer.active;
     const viewport=document.querySelector('[data-terminal-display-mode="immersive"]');
-    const screen=viewport?.querySelector('.xterm-screen');
+    const screen=viewport?.querySelector('[data-testid="native-terminal-view"]');
     return { rows:term.rows, lines:Array.from({length:term.rows},(_,i)=>buffer.getLine(buffer.baseY+i)?.translateToString(true) ?? '').join('\n'), fits:!!screen && !!viewport && screen.getBoundingClientRect().bottom <= viewport.getBoundingClientRect().bottom+1 };
   },id);
 }

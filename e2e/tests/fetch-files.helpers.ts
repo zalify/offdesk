@@ -3,7 +3,7 @@ import { expect, type Download, type Page } from "@playwright/test";
 /** Pointer position at the middle of `needle` in the visible terminal rows. */
 export async function locate(page: Page, needle: string) {
   const target = await page.evaluate((text) => {
-    const screen = document.querySelector(".xterm-screen") as HTMLElement;
+    const screen = document.querySelector("[data-testid="native-terminal-view"]") as HTMLElement;
     const rect = screen.getBoundingClientRect();
     const term = (
       window as unknown as {

@@ -77,7 +77,7 @@ for (const [half, needle] of [
     expect(await readDownload(download)).toBe("joined\n");
     // The link took the tap: the terminal did not take focus (and the keyboard).
     expect(
-      await page.evaluate(() => document.activeElement?.classList.contains("xterm-helper-textarea") ?? false),
+      await page.evaluate(() => document.activeElement?.getAttribute("aria-label") === "Terminal input" ?? false),
     ).toBe(false);
   });
 }

@@ -1,8 +1,7 @@
 // Every theme the app offers: the interface tokens (global.css names them;
-// lib/theme.tsx writes them onto <html>) and the terminal's colours (xterm).
+// lib/theme.tsx writes them onto <html>) and the terminal's colours.
 // Graphite is the default dark theme and Paper the default light one;
 // global.css carries their values too, for the first paint.
-import type { ITheme } from "@xterm/xterm";
 
 export type ThemeScheme = "light" | "dark";
 
@@ -19,7 +18,7 @@ export interface ThemeTokens {
   warn: string; onErr: string;
 }
 
-export interface TerminalColors extends ITheme {
+export interface TerminalColors {
   background: string;
   foreground: string;
   cursor: string;
