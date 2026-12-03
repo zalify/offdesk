@@ -2631,25 +2631,35 @@ export const TerminalView = forwardRef<TerminalViewRef, TerminalViewProps>(
       if (!frame || rowIdx < 0 || rowIdx >= frame.rows) return undefined;
       const rowSpans = frame.spans[rowIdx] ?? [];
       const chars = new Array<string>(frame.cols).fill(" ");
+      const underlined = new Array<boolean>(frame.cols).fill(false);
+      let firstNonSpaceCol = -1;
       let maxNonSpaceCol = -1;
       for (const sp of rowSpans) {
         let col = sp.c;
+        const isUnderlined = Boolean(sp.u);
         for (const ch of sp.t) {
           const cp = ch.codePointAt(0) ?? 0;
           const w = isWideChar(cp) ? 2 : 1;
           if (col < frame.cols) {
             chars[col] = ch;
+            underlined[col] = isUnderlined;
             if (ch !== " ") {
+              if (firstNonSpaceCol === -1) firstNonSpaceCol = col;
               maxNonSpaceCol = Math.max(maxNonSpaceCol, col + w - 1);
             }
           }
-          if (w === 2 && col + 1 < frame.cols) chars[col + 1] = "";
+          if (w === 2 && col + 1 < frame.cols) {
+            chars[col + 1] = "";
+            underlined[col + 1] = isUnderlined;
+          }
           col += w;
         }
       }
+      const nextWrapped = Boolean(frame.wrapped_rows?.[rowIdx]);
+      const limitCol = nextWrapped ? frame.cols - 1 : maxNonSpaceCol;
       let text = "";
       const columns: number[] = [];
-      for (let c = 0; c < frame.cols; c++) {
+      for (let c = 0; c <= limitCol && c < frame.cols; c++) {
         if (chars[c] === "") continue;
         for (let k = 0; k < chars[c].length; k++) {
           columns.push(c);
@@ -2661,6 +2671,8 @@ export const TerminalView = forwardRef<TerminalViewRef, TerminalViewProps>(
         columns,
         full: maxNonSpaceCol >= frame.cols - 1,
         wrapped: rowIdx > 0 && Boolean(frame.wrapped_rows?.[rowIdx - 1]),
+        headUnderlined: firstNonSpaceCol >= 0 && underlined[firstNonSpaceCol],
+        tailUnderlined: maxNonSpaceCol >= 0 && underlined[maxNonSpaceCol],
       };
     };
 
@@ -3052,6 +3064,22 @@ export const TerminalView = forwardRef<TerminalViewRef, TerminalViewProps>(
           const urlMatch = urlAtCell(cell.col, cell.row);
           if (urlMatch) {
             openExternalUrl(urlMatch.url);
+            return;
+          }
+          const pathMatch = pathAtCell(cell.col, cell.row);
+          if (pathMatch && machineId) {
+            const cleaned = pathMatch.path.replace(/:\d+(?::\d+)?$/, "");
+            const resolved = resolveRemotePath(cleaned, cwd) ?? cleaned;
+            const fallbackResolved = pathMatch.fallback
+              ? resolveRemotePath(pathMatch.fallback.replace(/:\d+(?::\d+)?$/, ""), cwd) ?? undefined
+              : undefined;
+            void fetchRemoteFile({
+              machineId,
+              path: resolved,
+              fallbackPath: fallbackResolved,
+              cwd,
+              onDirectory: onOpenDirectory ? (dir) => onOpenDirectory(machineId, dir) : undefined,
+            });
             return;
           }
           const tok = tokenAtCell(cell.col, cell.row);

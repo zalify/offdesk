@@ -95,6 +95,10 @@ export interface TerminalRow {
   full: boolean;
   /** The terminal itself wrapped the row above onto this one. */
   wrapped: boolean;
+  /** The last non-space cell on this row is styled with underline (e.g. a wrapped TUI link). */
+  tailUnderlined?: boolean;
+  /** The first non-space cell on this row is styled with underline. */
+  headUnderlined?: boolean;
 }
 
 export interface CellPosition {
@@ -149,12 +153,17 @@ export function findPathsAcrossRows(
   };
   if (!getRow(row)) return [];
 
+  const canJoinRows = (above: TerminalRow, current: TerminalRow): boolean =>
+    current.wrapped ||
+    ((above.full || Boolean(above.tailUnderlined && current.headUnderlined)) &&
+      CONTINUES_PATH.test(current.text));
+
   // How far up the logical line containing `row` could begin.
   let first = row;
   while (row - first < MAX_JOINED_ROWS) {
     const above = getRow(first - 1);
     const here = getRow(first)!;
-    if (!above || !(here.wrapped || (above.full && CONTINUES_PATH.test(here.text)))) break;
+    if (!above || !canJoinRows(above, here)) break;
     first--;
   }
 
@@ -170,7 +179,9 @@ export function findPathsAcrossRows(
       r > first &&
       above !== undefined &&
       (current.wrapped ||
-        (above.full && OPEN_PATH_TAIL.test(text) && CONTINUES_PATH.test(current.text)));
+        ((above.full || Boolean(above.tailUnderlined && current.headUnderlined)) &&
+          OPEN_PATH_TAIL.test(text) &&
+          CONTINUES_PATH.test(current.text)));
     if (joins) {
       const from = current.wrapped ? 0 : current.text.length - current.text.trimStart().length;
       pieces.push({ row: r, from, base: text.length });
