@@ -1,9 +1,13 @@
 import { describe, expect, it } from "vitest";
 import {
   buildReplyPayload,
+  canConfirmPhase,
   formatWaitingDuration,
+  goalSpecSections,
   needsYouKindLabel,
+  orchestrationPhaseLabel,
   sortNeedsYouOldestFirst,
+  type GoalSpec,
   type NeedsYouItem,
 } from "./orchestrationApi";
 
@@ -78,5 +82,37 @@ describe("orchestrationApi helpers", () => {
       mail_id: "mail-9",
       text: "Proceed with option A",
     });
+  });
+
+  it("enforces Goal Room phase confirmation gate and formats spec sections", () => {
+    expect(canConfirmPhase("aligning")).toBe(true);
+    expect(canConfirmPhase("review")).toBe(true);
+    expect(canConfirmPhase("running")).toBe(false);
+    expect(canConfirmPhase("done")).toBe(false);
+    expect(canConfirmPhase("cancelled")).toBe(false);
+    expect(canConfirmPhase(undefined)).toBe(false);
+
+    expect(orchestrationPhaseLabel("aligning")).toBe("Aligning");
+    expect(orchestrationPhaseLabel("review")).toBe("Review");
+    expect(orchestrationPhaseLabel(undefined)).toBe("Running");
+
+    expect(goalSpecSections(null)).toEqual([]);
+    const spec: GoalSpec = {
+      outcome: "Ship Goal Room",
+      acceptance_criteria: ["Dual pane", "Confirm gate"],
+      scope: ["Hub", "Web"],
+      boundaries: ["Backwards compatible"],
+      non_goals: ["Mobile"],
+      decisions: ["SQLite JSON column"],
+      open_questions: [],
+    };
+    const sections = goalSpecSections(spec);
+    expect(sections).toHaveLength(6);
+    expect(sections[0]).toEqual({
+      key: "acceptance_criteria",
+      label: "Acceptance Criteria",
+      items: ["Dual pane", "Confirm gate"],
+    });
+    expect(sections[5].items).toEqual([]);
   });
 });

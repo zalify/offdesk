@@ -12,8 +12,9 @@ pub mod orchestration;
 pub mod preview;
 pub mod service;
 pub use orchestration::{
-    NeedsYouItem, NeedsYouKind, OrchestrationDetail, OrchestrationInfo, OrchestrationMailInfo,
-    OrchestrationMailKind, OrchestrationStatus, SpawnChildRunRequest, WorktreeMode,
+    GoalSpec, NeedsYouItem, NeedsYouKind, OrchestrationDetail, OrchestrationInfo,
+    OrchestrationMailInfo, OrchestrationMailKind, OrchestrationPhase, OrchestrationStatus,
+    SpawnChildRunRequest, WorktreeMode,
 };
 
 // ── Shared data types ──

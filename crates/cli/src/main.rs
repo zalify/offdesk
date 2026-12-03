@@ -273,6 +273,49 @@ enum OrchestrateAction {
         #[arg(long)]
         json: bool,
     },
+    /// Update the Goal Room specification and/or alignment phase for an orchestration
+    Spec {
+        /// Orchestration id or prefix
+        id: String,
+        /// Load full GoalSpec JSON from file
+        #[arg(long)]
+        file: Option<String>,
+        /// Target outcome statement
+        #[arg(long)]
+        outcome: Option<String>,
+        /// Acceptance criteria (repeatable)
+        #[arg(long = "criteria")]
+        criteria: Vec<String>,
+        /// Scope items (repeatable)
+        #[arg(long = "scope")]
+        scope: Vec<String>,
+        /// Boundaries / constraints (repeatable)
+        #[arg(long = "boundary")]
+        boundaries: Vec<String>,
+        /// Explicit non-goals (repeatable)
+        #[arg(long = "non-goal")]
+        non_goals: Vec<String>,
+        /// Recorded decisions (repeatable)
+        #[arg(long = "decision")]
+        decisions: Vec<String>,
+        /// Open questions (repeatable)
+        #[arg(long = "question")]
+        questions: Vec<String>,
+        /// Target phase: aligning or review
+        #[arg(long)]
+        phase: Option<String>,
+        /// Machine-readable JSON on stdout
+        #[arg(long)]
+        json: bool,
+    },
+    /// Confirm an orchestration's Goal Spec (`aligning`/`review` -> `running`)
+    Confirm {
+        /// Orchestration id or prefix
+        id: String,
+        /// Machine-readable JSON on stdout
+        #[arg(long)]
+        json: bool,
+    },
 }
 
 #[derive(Subcommand)]
@@ -3026,6 +3069,40 @@ async fn run(cli: Cli) -> Result<(), CliError> {
             }
             OrchestrateAction::Cancel { id, json } => {
                 commands::orchestrate::cancel(&hub_client, &id, json).await
+            }
+            OrchestrateAction::Spec {
+                id,
+                file,
+                outcome,
+                criteria,
+                scope,
+                boundaries,
+                non_goals,
+                decisions,
+                questions,
+                phase,
+                json,
+            } => {
+                commands::orchestrate::update_spec(
+                    &hub_client,
+                    &id,
+                    commands::orchestrate::SpecArgs {
+                        file,
+                        outcome,
+                        criteria,
+                        scope,
+                        boundaries,
+                        non_goals,
+                        decisions,
+                        questions,
+                        phase,
+                    },
+                    json,
+                )
+                .await
+            }
+            OrchestrateAction::Confirm { id, json } => {
+                commands::orchestrate::confirm(&hub_client, &id, json).await
             }
         },
         Commands::Vault { action } => match action {

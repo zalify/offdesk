@@ -12,6 +12,70 @@ pub enum OrchestrationStatus {
     Failed,
 }
 
+/// Goal Room alignment & execution phase of an orchestration.
+/// Defaults to `Running` for backwards compatibility with pre-Goal-Room rows/payloads.
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum OrchestrationPhase {
+    Aligning,
+    Review,
+    #[default]
+    Running,
+    Done,
+    Cancelled,
+}
+
+impl OrchestrationPhase {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Aligning => "aligning",
+            Self::Review => "review",
+            Self::Running => "running",
+            Self::Done => "done",
+            Self::Cancelled => "cancelled",
+        }
+    }
+
+    pub fn from_name(name: &str) -> Option<Self> {
+        match name.trim().to_ascii_lowercase().as_str() {
+            "aligning" => Some(Self::Aligning),
+            "review" => Some(Self::Review),
+            "running" => Some(Self::Running),
+            "done" => Some(Self::Done),
+            "cancelled" => Some(Self::Cancelled),
+            _ => None,
+        }
+    }
+
+    pub fn from_name_or_default(name: &str) -> Self {
+        Self::from_name(name).unwrap_or_default()
+    }
+
+    /// Confirmation gate: only `aligning` or `review` may transition to `running`.
+    pub fn can_confirm(self) -> bool {
+        matches!(self, Self::Aligning | Self::Review)
+    }
+}
+
+/// Structured Goal Room specification attached to an orchestration.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct GoalSpec {
+    #[serde(default)]
+    pub outcome: String,
+    #[serde(default)]
+    pub acceptance_criteria: Vec<String>,
+    #[serde(default)]
+    pub scope: Vec<String>,
+    #[serde(default)]
+    pub boundaries: Vec<String>,
+    #[serde(default)]
+    pub non_goals: Vec<String>,
+    #[serde(default)]
+    pub decisions: Vec<String>,
+    #[serde(default)]
+    pub open_questions: Vec<String>,
+}
+
 impl OrchestrationStatus {
     pub fn as_str(self) -> &'static str {
         match self {
@@ -121,6 +185,10 @@ pub struct OrchestrationInfo {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub space_id: Option<String>,
     pub status: OrchestrationStatus,
+    #[serde(default)]
+    pub phase: OrchestrationPhase,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub spec: Option<GoalSpec>,
     pub created_at_ms: i64,
     pub updated_at_ms: i64,
 }
@@ -286,5 +354,39 @@ mod tests {
         assert_eq!(decoded, item);
         assert_eq!(WorktreeMode::from_name("new-child"), Some(WorktreeMode::NewChild));
         assert_eq!(WorktreeMode::from_name("current"), Some(WorktreeMode::Current));
+    }
+
+    #[test]
+    fn orchestration_info_defaults_phase_and_spec_for_legacy_json() {
+        let legacy = r#"{
+            "id": "orch-1",
+            "title": "Legacy",
+            "status": "active",
+            "created_at_ms": 1,
+            "updated_at_ms": 2
+        }"#;
+        let decoded: OrchestrationInfo = serde_json::from_str(legacy).unwrap();
+        assert_eq!(decoded.phase, OrchestrationPhase::Running);
+        assert_eq!(decoded.spec, None);
+        assert!(!decoded.phase.can_confirm());
+        assert!(OrchestrationPhase::Aligning.can_confirm());
+        assert!(OrchestrationPhase::Review.can_confirm());
+
+        let with_spec = OrchestrationInfo {
+            phase: OrchestrationPhase::Review,
+            spec: Some(GoalSpec {
+                outcome: "Ship Goal Room".into(),
+                acceptance_criteria: vec!["Dual pane renders".into()],
+                scope: vec!["Hub + CLI + Web".into()],
+                boundaries: vec!["No breaking API changes".into()],
+                non_goals: vec!["Mobile layout".into()],
+                decisions: vec!["Reuse agent_orchestrations".into()],
+                open_questions: vec![],
+            }),
+            ..decoded
+        };
+        let encoded = serde_json::to_string(&with_spec).unwrap();
+        let round_trip: OrchestrationInfo = serde_json::from_str(&encoded).unwrap();
+        assert_eq!(round_trip, with_spec);
     }
 }
