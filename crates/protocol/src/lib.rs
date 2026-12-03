@@ -8,8 +8,13 @@ pub mod compression;
 pub mod domain;
 pub mod keep_awake;
 pub mod local_host;
+pub mod orchestration;
 pub mod preview;
 pub mod service;
+pub use orchestration::{
+    NeedsYouItem, NeedsYouKind, OrchestrationDetail, OrchestrationInfo, OrchestrationMailInfo,
+    OrchestrationMailKind, OrchestrationStatus, SpawnChildRunRequest, WorktreeMode,
+};
 
 // ── Shared data types ──
 
@@ -1424,6 +1429,15 @@ pub struct AgentRunInfo {
     /// started with a label.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub title: Option<String>,
+    /// Parent run id when spawned as a child worker in an orchestration.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent_run_id: Option<String>,
+    /// Orchestration id when this run belongs to a multi-agent orchestration.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub orchestration_id: Option<String>,
+    /// Optional worker role within an orchestration (e.g. "planner", "implementer", "verifier").
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub role: Option<String>,
     pub started_at_ms: i64,
     pub updated_at_ms: i64,
     #[serde(default, skip_serializing_if = "Option::is_none")]

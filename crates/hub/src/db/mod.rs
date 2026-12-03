@@ -18,6 +18,7 @@ pub mod hub_state;
 pub mod machines;
 pub mod messages;
 pub mod onboarding;
+pub mod orchestrations;
 pub mod settings;
 pub mod spaces;
 pub mod terminal_sessions;
@@ -692,6 +693,7 @@ pub fn init_db(conn: &Connection) -> rusqlite::Result<()> {
     migrate_scrollable_workspace_layouts(conn)?;
     migrate_ungrouped_terminals_into_tabs(conn)?;
     delete_empty_auto_tabs(conn)?;
+    orchestrations::init_schema(conn)?;
 
     // Startup recovery: mark all machines offline
     conn.execute("UPDATE machines SET status = 'offline'", [])?;

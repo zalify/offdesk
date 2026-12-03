@@ -661,6 +661,161 @@ impl HubClient {
         Ok(())
     }
 
+    pub async fn needs_you(&self) -> Result<Vec<offdesk_protocol::NeedsYouItem>, CliError> {
+        let response = self
+            .http
+            .get(self.url("/needs-you"))
+            .send()
+            .await
+            .map_err(network_error)?;
+        parse_json(response).await
+    }
+
+    pub async fn list_orchestrations(
+        &self,
+        status: Option<&str>,
+        limit: usize,
+    ) -> Result<Vec<offdesk_protocol::OrchestrationInfo>, CliError> {
+        let mut req = self.http.get(self.url("/orchestrations"));
+        if let Some(s) = status {
+            req = req.query(&[("status", s)]);
+        }
+        req = req.query(&[("limit", limit.to_string())]);
+        let response = req.send().await.map_err(network_error)?;
+        parse_json(response).await
+    }
+
+    pub async fn create_orchestration(
+        &self,
+        title: &str,
+        root_run_id: Option<&str>,
+        space_id: Option<&str>,
+    ) -> Result<offdesk_protocol::OrchestrationInfo, CliError> {
+        let response = self
+            .http
+            .post(self.url("/orchestrations"))
+            .json(&serde_json::json!({
+                "title": title,
+                "root_run_id": root_run_id,
+                "space_id": space_id,
+            }))
+            .send()
+            .await
+            .map_err(network_error)?;
+        parse_json(response).await
+    }
+
+    pub async fn get_orchestration(
+        &self,
+        id: &str,
+    ) -> Result<offdesk_protocol::OrchestrationDetail, CliError> {
+        let response = self
+            .http
+            .get(self.url(&format!("/orchestrations/{id}")))
+            .send()
+            .await
+            .map_err(network_error)?;
+        parse_json(response).await
+    }
+
+    pub async fn spawn_orchestration_child(
+        &self,
+        orchestration_id: &str,
+        req: &offdesk_protocol::SpawnChildRunRequest,
+    ) -> Result<offdesk_protocol::StartedAgentRun, CliError> {
+        let response = self
+            .http
+            .post(self.url(&format!("/orchestrations/{orchestration_id}/spawn")))
+            .json(req)
+            .send()
+            .await
+            .map_err(network_error)?;
+        parse_json(response).await
+    }
+
+    pub async fn cancel_orchestration(
+        &self,
+        id: &str,
+    ) -> Result<offdesk_protocol::OrchestrationInfo, CliError> {
+        let response = self
+            .http
+            .post(self.url(&format!("/orchestrations/{id}/cancel")))
+            .send()
+            .await
+            .map_err(network_error)?;
+        parse_json(response).await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub async fn post_orchestration_mail(
+        &self,
+        orchestration_id: &str,
+        kind: offdesk_protocol::OrchestrationMailKind,
+        body: &str,
+        thread_id: Option<&str>,
+        from_run_id: Option<&str>,
+        from_label: Option<&str>,
+        to_run_id: Option<&str>,
+        to_label: Option<&str>,
+    ) -> Result<offdesk_protocol::OrchestrationMailInfo, CliError> {
+        let response = self
+            .http
+            .post(self.url(&format!("/orchestrations/{orchestration_id}/mail")))
+            .json(&serde_json::json!({
+                "kind": kind,
+                "body": body,
+                "thread_id": thread_id,
+                "from_run_id": from_run_id,
+                "from_label": from_label,
+                "to_run_id": to_run_id,
+                "to_label": to_label,
+            }))
+            .send()
+            .await
+            .map_err(network_error)?;
+        parse_json(response).await
+    }
+
+    pub async fn list_orchestration_mail(
+        &self,
+        orchestration_id: &str,
+        to_run_id: Option<&str>,
+        thread_id: Option<&str>,
+        unresolved: bool,
+        limit: usize,
+    ) -> Result<Vec<offdesk_protocol::OrchestrationMailInfo>, CliError> {
+        let mut req = self
+            .http
+            .get(self.url(&format!("/orchestrations/{orchestration_id}/mail")));
+        if let Some(v) = to_run_id {
+            req = req.query(&[("to_run_id", v)]);
+        }
+        if let Some(v) = thread_id {
+            req = req.query(&[("thread_id", v)]);
+        }
+        if unresolved {
+            req = req.query(&[("unresolved", "true")]);
+        }
+        req = req.query(&[("limit", limit.to_string())]);
+        let response = req.send().await.map_err(network_error)?;
+        parse_json(response).await
+    }
+
+    pub async fn agent_run_messages(
+        &self,
+        run_id: &str,
+        limit: usize,
+    ) -> Result<offdesk_protocol::AgentConversation, CliError> {
+        let response = self
+            .http
+            .get(self.url(&format!("/agent-runs/{run_id}/messages")))
+            .query(&[("limit", limit.to_string())])
+            .send()
+            .await
+            .map_err(network_error)?;
+        parse_json(response).await
+    }
+
     pub async fn list_vault(
         &self,
         project: Option<&str>,

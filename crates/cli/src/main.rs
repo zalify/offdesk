@@ -90,6 +90,192 @@ struct Cli {
 }
 
 #[derive(Subcommand)]
+enum OrchestrateAction {
+    /// Create a new multi-agent orchestration
+    Create {
+        /// Title of the orchestration
+        title: String,
+        /// Optional root agent run id (defaults to $OFFDESK_RUN_ID)
+        #[arg(long)]
+        root_run: Option<String>,
+        /// Optional space id
+        #[arg(long)]
+        space: Option<String>,
+        /// Machine-readable JSON on stdout
+        #[arg(long)]
+        json: bool,
+    },
+    /// List orchestrations (aliases: ls, status)
+    #[command(visible_aliases = ["ls", "status"])]
+    List {
+        /// Optional status filter (active, completed, cancelled, failed)
+        #[arg(long)]
+        status: Option<String>,
+        /// Max results
+        #[arg(long, default_value_t = 50)]
+        limit: usize,
+        /// Machine-readable JSON on stdout
+        #[arg(long)]
+        json: bool,
+    },
+    /// Show the parent/child run tree and recent mail for an orchestration
+    Tree {
+        /// Orchestration id or prefix
+        id: String,
+        /// Machine-readable JSON on stdout
+        #[arg(long)]
+        json: bool,
+    },
+    /// Spawn a child worker run inside an orchestration (alias: worker-start)
+    #[command(visible_alias = "worker-start")]
+    Spawn {
+        /// Orchestration id or prefix (creates a new orchestration if omitted)
+        #[arg(long, short = 'o')]
+        orchestration: Option<String>,
+        /// Agent engine (claude, codex, antigravity)
+        #[arg(long, default_value = "claude")]
+        agent: String,
+        /// Worktree mode: current or new-child
+        #[arg(long, default_value = "current")]
+        worktree: String,
+        /// Target machine id or name (optional when only one machine exists)
+        #[arg(long)]
+        machine: Option<String>,
+        /// Working directory (defaults to current dir)
+        #[arg(long)]
+        cwd: Option<String>,
+        /// Worker role (e.g. planner, implementer, verifier)
+        #[arg(long)]
+        role: Option<String>,
+        /// Optional run label
+        #[arg(long)]
+        label: Option<String>,
+        /// Parent run id (defaults to $OFFDESK_RUN_ID)
+        #[arg(long)]
+        parent: Option<String>,
+        /// Task specification / initial prompt
+        #[arg(long, visible_alias = "prompt")]
+        spec: Option<String>,
+        /// Machine-readable JSON on stdout
+        #[arg(long)]
+        json: bool,
+    },
+    /// Send event-driven orchestration mail (`status` never wakes; others wake idle recipients)
+    Send {
+        /// Orchestration id or prefix
+        orchestration: String,
+        /// Recipient (`dispatch:<run_id>`, `<run_id>`, or `human`)
+        #[arg(long)]
+        to: Option<String>,
+        /// Mail kind: status, question, handoff, reply, worker_done, escalation
+        #[arg(long, default_value = "handoff")]
+        kind: String,
+        /// Existing thread id
+        #[arg(long)]
+        thread: Option<String>,
+        /// Sender label override
+        #[arg(long)]
+        from: Option<String>,
+        /// Machine-readable JSON on stdout
+        #[arg(long)]
+        json: bool,
+        /// Message body
+        #[arg(required = true)]
+        message: Vec<String>,
+    },
+    /// Ask a question in an orchestration (wakes recipient, or surfaces in `Needs you` if `--to human`)
+    Ask {
+        /// Orchestration id or prefix
+        orchestration: String,
+        /// Recipient (`dispatch:<run_id>` or `human`)
+        #[arg(long, default_value = "human")]
+        to: String,
+        /// Existing thread id
+        #[arg(long)]
+        thread: Option<String>,
+        /// Sender label override
+        #[arg(long)]
+        from: Option<String>,
+        /// Machine-readable JSON on stdout
+        #[arg(long)]
+        json: bool,
+        /// Question text
+        #[arg(required = true)]
+        message: Vec<String>,
+    },
+    /// Reply on an orchestration mail thread
+    Reply {
+        /// Orchestration id or prefix
+        orchestration: String,
+        /// Thread id to reply on
+        #[arg(long)]
+        thread: String,
+        /// Recipient (`dispatch:<run_id>` or `human`)
+        #[arg(long)]
+        to: Option<String>,
+        /// Sender label override
+        #[arg(long)]
+        from: Option<String>,
+        /// Machine-readable JSON on stdout
+        #[arg(long)]
+        json: bool,
+        /// Reply text
+        #[arg(required = true)]
+        message: Vec<String>,
+    },
+    /// Report worker completion (`worker_done` mail)
+    WorkerDone {
+        /// Orchestration id or prefix
+        orchestration: String,
+        /// Optional recipient run id
+        #[arg(long)]
+        to: Option<String>,
+        /// Sender label override
+        #[arg(long)]
+        from: Option<String>,
+        /// Machine-readable JSON on stdout
+        #[arg(long)]
+        json: bool,
+        /// Summary of completed work
+        #[arg(required = true)]
+        summary: Vec<String>,
+    },
+    /// Read recent structured transcript messages from a worker run
+    WorkerRead {
+        /// Worker run id (or `dispatch:<run_id>`)
+        run: String,
+        /// Max messages to show
+        #[arg(long, default_value_t = 30)]
+        limit: usize,
+        /// Machine-readable JSON on stdout
+        #[arg(long)]
+        json: bool,
+    },
+    /// Wait for the next actionable mail in an orchestration (or thread)
+    Wait {
+        /// Orchestration id or prefix
+        orchestration: String,
+        /// Optional thread id filter
+        #[arg(long)]
+        thread: Option<String>,
+        /// Timeout in seconds
+        #[arg(long, default_value_t = 300)]
+        timeout: u64,
+        /// Machine-readable JSON on stdout
+        #[arg(long)]
+        json: bool,
+    },
+    /// Cancel an orchestration and nudge active child runs
+    Cancel {
+        /// Orchestration id or prefix
+        id: String,
+        /// Machine-readable JSON on stdout
+        #[arg(long)]
+        json: bool,
+    },
+}
+
+#[derive(Subcommand)]
 enum MsgAction {
     /// Send a direct message to another agent/terminal (optionally attaching a draft or waking it)
     Send {
@@ -1250,6 +1436,18 @@ enum Commands {
     Msg {
         #[command(subcommand)]
         action: MsgAction,
+    },
+    /// Unified queue of runs, terminals, bots, and orchestrations waiting on you
+    NeedsYou {
+        /// Machine-readable JSON on stdout
+        #[arg(long)]
+        json: bool,
+    },
+    /// Multi-agent orchestration (spawn workers, inspect run tree, event-driven mail)
+    #[command(visible_alias = "orch")]
+    Orchestrate {
+        #[command(subcommand)]
+        action: OrchestrateAction,
     },
     /// Quick flomo-style memo capture (shortcut for `offdesk note add`)
     Memo(DraftAddArgs),
@@ -2684,6 +2882,151 @@ async fn run(cli: Cli) -> Result<(), CliError> {
                 timeout,
                 json,
             } => commands::msg::wait(&hub_client, &thread, timeout, json).await,
+        },
+        Commands::NeedsYou { json } => commands::orchestrate::needs_you(&hub_client, json).await,
+        Commands::Orchestrate { action } => match action {
+            OrchestrateAction::Create {
+                title,
+                root_run,
+                space,
+                json,
+            } => commands::orchestrate::create(&hub_client, &title, root_run, space, json).await,
+            OrchestrateAction::List {
+                status,
+                limit,
+                json,
+            } => commands::orchestrate::list(&hub_client, status, limit, json).await,
+            OrchestrateAction::Tree { id, json } => {
+                commands::orchestrate::tree(&hub_client, &id, json).await
+            }
+            OrchestrateAction::Spawn {
+                orchestration,
+                agent,
+                worktree,
+                machine,
+                cwd,
+                role,
+                label,
+                parent,
+                spec,
+                json,
+            } => {
+                commands::orchestrate::spawn(
+                    &hub_client,
+                    orchestration,
+                    &agent,
+                    &worktree,
+                    machine,
+                    cwd,
+                    role,
+                    label,
+                    parent,
+                    spec,
+                    json,
+                )
+                .await
+            }
+            OrchestrateAction::Send {
+                orchestration,
+                to,
+                kind,
+                thread,
+                from,
+                json,
+                message,
+            } => {
+                let mail_kind =
+                    offdesk_protocol::OrchestrationMailKind::from_name(&kind).ok_or_else(|| {
+                        CliError::Usage(format!(
+                            "invalid --kind '{kind}'; expected status, question, handoff, reply, worker_done, or escalation"
+                        ))
+                    })?;
+                commands::orchestrate::send_mail(
+                    &hub_client,
+                    &orchestration,
+                    mail_kind,
+                    to,
+                    thread,
+                    from,
+                    message,
+                    json,
+                )
+                .await
+            }
+            OrchestrateAction::Ask {
+                orchestration,
+                to,
+                thread,
+                from,
+                json,
+                message,
+            } => {
+                commands::orchestrate::send_mail(
+                    &hub_client,
+                    &orchestration,
+                    offdesk_protocol::OrchestrationMailKind::Question,
+                    Some(to),
+                    thread,
+                    from,
+                    message,
+                    json,
+                )
+                .await
+            }
+            OrchestrateAction::Reply {
+                orchestration,
+                thread,
+                to,
+                from,
+                json,
+                message,
+            } => {
+                commands::orchestrate::send_mail(
+                    &hub_client,
+                    &orchestration,
+                    offdesk_protocol::OrchestrationMailKind::Reply,
+                    to,
+                    Some(thread),
+                    from,
+                    message,
+                    json,
+                )
+                .await
+            }
+            OrchestrateAction::WorkerDone {
+                orchestration,
+                to,
+                from,
+                json,
+                summary,
+            } => {
+                commands::orchestrate::send_mail(
+                    &hub_client,
+                    &orchestration,
+                    offdesk_protocol::OrchestrationMailKind::WorkerDone,
+                    to,
+                    None,
+                    from,
+                    summary,
+                    json,
+                )
+                .await
+            }
+            OrchestrateAction::WorkerRead { run, limit, json } => {
+                commands::orchestrate::worker_read(&hub_client, &run, limit, json).await
+            }
+            OrchestrateAction::Wait {
+                orchestration,
+                thread,
+                timeout,
+                json,
+            } => {
+                commands::orchestrate::wait(&hub_client, &orchestration, thread, timeout, json)
+                    .await
+            }
+            OrchestrateAction::Cancel { id, json } => {
+                commands::orchestrate::cancel(&hub_client, &id, json).await
+            }
         },
         Commands::Vault { action } => match action {
             VaultAction::List { project, json } => {
