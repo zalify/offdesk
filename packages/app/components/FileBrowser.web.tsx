@@ -363,8 +363,20 @@ export function FileBrowser({
             ? toggleSelect(current, entry.path)
             : selectOne(current, entry.path),
       );
+      if (
+        previewPath !== null &&
+        !mods.range &&
+        !mods.toggle &&
+        !entry.is_dir &&
+        !isTooLarge(entry) &&
+        entry.path !== previewPath
+      ) {
+        if (!dirty || window.confirm("Discard unsaved changes?")) {
+          setPreviewPath(entry.path);
+        }
+      }
     },
-    [order],
+    [order, previewPath, dirty],
   );
 
   // On the phone rows only show a selection while selection mode is on.
@@ -609,15 +621,16 @@ export function FileBrowser({
     if (target.getAttribute("data-testid") === "file-browser-path-input") return;
 
     if (previewPath !== null) {
+      const inPreviewInput = target.tagName === "INPUT" || target.tagName === "TEXTAREA";
       // Handled (and prevented) here so the overlay's window-level Escape
       // listener sees defaultPrevented and leaves the overlay open.
-      if (key === "Escape" || (key === "Backspace" && target !== filterRef.current)) {
+      if (key === "Escape" || (key === "Backspace" && !inPreviewInput)) {
         event.preventDefault();
         closePreview();
-      } else if (key === "ArrowLeft") {
+      } else if (!inPreviewInput && (key === "ArrowLeft" || key === "ArrowUp")) {
         event.preventDefault();
         onPrev?.();
-      } else if (key === "ArrowRight") {
+      } else if (!inPreviewInput && (key === "ArrowRight" || key === "ArrowDown")) {
         event.preventDefault();
         onNext?.();
       }
@@ -897,7 +910,13 @@ export function FileBrowser({
                 />
               )}
               {listing.status === "ready" && visible.length > 0 && (effective.view === "list" || touch) && (
-                <FileListView {...viewProps} touch={touch} sort={effective.sort} onSort={setSort} />
+                <FileListView
+                  {...viewProps}
+                  touch={touch}
+                  compact={previewPath !== null}
+                  sort={effective.sort}
+                  onSort={setSort}
+                />
               )}
             </div>
             {actions.downloadTransfer && (
