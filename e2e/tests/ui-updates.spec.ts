@@ -267,21 +267,25 @@ test('UI updates allow cancelling auto-reload and reloading manually from Settin
     .toContain('ui_apply');
 });
 
-test('UI updates defer auto-reload while typing in a form input and resume on blur', async ({
+test('UI updates defer auto-reload while editing an unsaved note and resume once cleared', async ({
   page,
 }) => {
   await bridge(page, { pending: null, canApplyInPlace: true, mobile: true });
-  await page.goto('/login');
+  await openApp(page);
   await expect.poll(() => page.evaluate(() => (window as any).__uiUpdatesTest.calls)).toContain(
     'plugin:event|listen',
   );
 
-  // Focus a text input on the login page
-  const input = page.locator('input').first();
-  await input.waitFor({ state: 'visible' });
-  await input.focus();
+  // Open Notes drawer via mobile host menu and type unsaved text in Quick Composer
+  await page.getByTestId('mobile-title-bar-label').click();
+  await page.getByTestId('mobile-host-button').click();
+  await page.getByTestId('mobile-menu-drafts').click();
 
-  // Emit ready while input is focused -> countdown must NOT start
+  const composer = page.getByTestId('draft-quick-composer-input');
+  await expect(composer).toBeVisible();
+  await composer.fill('unsaved note in progress');
+
+  // Emit ready while composer has unsaved text & focus -> countdown must NOT start
   await page.evaluate(() => {
     (window as any).__uiUpdatesTest.pending = 'rc-next';
     (window as any).__uiUpdatesTest.emit('ui-update-progress', {
@@ -303,8 +307,9 @@ test('UI updates defer auto-reload while typing in a form input and resume on bl
   await expect(page.getByTestId('offdesk-notice')).toHaveCount(0);
   expect(await page.evaluate(() => (window as any).__uiUpdatesTest.calls)).not.toContain('ui_apply');
 
-  // Blur input -> countdown starts cleanly
-  await input.blur();
+  // Clear unsaved text and blur -> countdown resumes cleanly
+  await composer.fill('');
+  await composer.blur();
   await expect(page.getByTestId('offdesk-notice')).toContainText('UI updated · reloading in');
   await page.getByRole('button', { name: 'Cancel', exact: true }).click();
 });
