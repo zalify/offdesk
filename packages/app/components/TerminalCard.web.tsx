@@ -72,6 +72,90 @@ interface TerminalCardProps {
   onOpenDirectory?: (machineId: string, path: string) => void;
   /** The live terminal has its first screen up, or failed to attach. */
   onReady?: () => void;
+  /** Controlled Chat/Terminal mode when the toggle lives in the desktop PaneHeader. */
+  viewMode?: TerminalViewMode;
+  onViewModeChange?: (mode: TerminalViewMode) => void;
+}
+
+export function TerminalViewModeToggle({
+  viewMode,
+  onSelect,
+}: {
+  viewMode: TerminalViewMode;
+  onSelect: (mode: TerminalViewMode) => void;
+}) {
+  return (
+    <div
+      data-testid="terminal-view-toggle"
+      role="tablist"
+      aria-label="Terminal view mode"
+      title="Switch Chat / Terminal view (⌘⇧J / Ctrl+Shift+J)"
+      onMouseDown={(e) => e.stopPropagation()}
+      onClick={(e) => e.stopPropagation()}
+      style={{
+        display: "inline-flex",
+        alignItems: "center",
+        padding: 2,
+        borderRadius: 6,
+        background: colors.bg1,
+        border: `1px solid ${colors.border}`,
+        gap: 2,
+        height: 22,
+        boxSizing: "border-box",
+      }}
+    >
+      <button
+        type="button"
+        role="tab"
+        aria-selected={viewMode === "chat"}
+        data-testid="terminal-view-toggle-chat"
+        onClick={() => onSelect("chat")}
+        style={{
+          display: "inline-flex",
+          alignItems: "center",
+          gap: 4,
+          height: 16,
+          padding: "0 7px",
+          borderRadius: 4,
+          border: "none",
+          background: viewMode === "chat" ? colors.bg3 : "transparent",
+          color: viewMode === "chat" ? colors.fg0 : colors.fg3,
+          fontSize: rem(11),
+          fontWeight: viewMode === "chat" ? 500 : 400,
+          cursor: "pointer",
+          lineHeight: 1,
+        }}
+      >
+        <MessageSquare size={10} aria-hidden />
+        Chat
+      </button>
+      <button
+        type="button"
+        role="tab"
+        aria-selected={viewMode === "terminal"}
+        data-testid="terminal-view-toggle-terminal"
+        onClick={() => onSelect("terminal")}
+        style={{
+          display: "inline-flex",
+          alignItems: "center",
+          gap: 4,
+          height: 16,
+          padding: "0 7px",
+          borderRadius: 4,
+          border: "none",
+          background: viewMode === "terminal" ? colors.bg3 : "transparent",
+          color: viewMode === "terminal" ? colors.fg0 : colors.fg3,
+          fontSize: rem(11),
+          fontWeight: viewMode === "terminal" ? 500 : 400,
+          cursor: "pointer",
+          lineHeight: 1,
+        }}
+      >
+        <TerminalIcon size={10} aria-hidden />
+        Terminal
+      </button>
+    </div>
+  );
 }
 
 const TerminalCardComponent = forwardRef<TerminalCardRef, TerminalCardProps>(function TerminalCardComponent({
@@ -93,6 +177,8 @@ const TerminalCardComponent = forwardRef<TerminalCardRef, TerminalCardProps>(fun
   onReleaseControl,
   onOpenDirectory: onOpenDirectoryProp,
   onReady,
+  viewMode: controlledViewMode,
+  onViewModeChange,
 }, ref) {
   const contextOpenDirectory = useOpenDirectory();
   const unlockViewOnly = useContext(ViewOnlyUnlockContext);
@@ -105,14 +191,16 @@ const TerminalCardComponent = forwardRef<TerminalCardRef, TerminalCardProps>(fun
   const [selectMode, setSelectMode] = useState(false);
   const [terminalReconnecting, setTerminalReconnecting] = useState(false);
   const [selectSnapshot, setSelectSnapshot] = useState<SelectionSnapshot | null>(null);
-  const [viewMode, setViewMode] = useState<TerminalViewMode>(() =>
+  const [uncontrolledViewMode, setUncontrolledViewMode] = useState<TerminalViewMode>(() =>
     loadTerminalViewMode(terminal.id),
   );
+  const isViewModeControlled = controlledViewMode !== undefined;
+  const viewMode = controlledViewMode ?? uncontrolledViewMode;
   const isTab = displayMode === "tab";
   const keyBarSlot = useKeyBarSlot();
 
   useEffect(() => {
-    setViewMode(loadTerminalViewMode(terminal.id));
+    setUncontrolledViewMode(loadTerminalViewMode(terminal.id));
   }, [terminal.id]);
 
   // Share modifiers between command keys and direct/IME input. They never
@@ -353,32 +441,25 @@ const TerminalCardComponent = forwardRef<TerminalCardRef, TerminalCardProps>(fun
 
   const handleSelectViewMode = useCallback(
     (nextMode: TerminalViewMode) => {
-      setViewMode((prev) => {
-        if (prev === nextMode) return prev;
-        saveTerminalViewMode(terminal.id, nextMode);
-        if (nextMode === "terminal") {
-          requestAnimationFrame(() => {
-            fitToContainer({ skipIfUnchanged: false, focusAfterFit: !isTouch });
-          });
-        }
-        return nextMode;
-      });
-    },
-    [fitToContainer, isTouch, terminal.id],
-  );
-
-  const handleToggleViewMode = useCallback(() => {
-    setViewMode((prev) => {
-      const nextMode = toggleTerminalViewMode(prev);
+      if (viewMode === nextMode) return;
       saveTerminalViewMode(terminal.id, nextMode);
+      if (isViewModeControlled) {
+        onViewModeChange?.(nextMode);
+      } else {
+        setUncontrolledViewMode(nextMode);
+      }
       if (nextMode === "terminal") {
         requestAnimationFrame(() => {
           fitToContainer({ skipIfUnchanged: false, focusAfterFit: !isTouch });
         });
       }
-      return nextMode;
-    });
-  }, [fitToContainer, isTouch, terminal.id]);
+    },
+    [fitToContainer, isTouch, isViewModeControlled, onViewModeChange, terminal.id, viewMode],
+  );
+
+  const handleToggleViewMode = useCallback(() => {
+    handleSelectViewMode(toggleTerminalViewMode(viewMode));
+  }, [handleSelectViewMode, viewMode]);
 
   const handleChatSendInput = useCallback((data: string) => {
     termViewRef.current?.sendInput(data);
@@ -609,9 +690,9 @@ const TerminalCardComponent = forwardRef<TerminalCardRef, TerminalCardProps>(fun
         </div>
       )}
 
-      {/* Tab mode: slim view-mode header bar above the terminal so it never
-          overlaps row 0 cells (e.g. right-aligned wrapped file paths). */}
-      {isTab && (
+      {/* Compact/uncontrolled tab mode: slim view-mode header bar above the terminal.
+          On desktop, PaneHeader renders this inline so there is no extra second bar. */}
+      {isTab && !isViewModeControlled && (
         <div
           style={{
             display: "flex",
@@ -619,72 +700,11 @@ const TerminalCardComponent = forwardRef<TerminalCardRef, TerminalCardProps>(fun
             justifyContent: "flex-end",
             padding: "4px 10px",
             borderBottom: `1px solid ${colors.border}`,
-            background: colors.bg1,
+            background: colors.bg0,
             flexShrink: 0,
           }}
         >
-          <div
-            data-testid="terminal-view-toggle"
-            role="tablist"
-            aria-label="Terminal view mode"
-            title="Switch Chat / Terminal view (⌘⇧J / Ctrl+Shift+J)"
-            style={{
-              display: "inline-flex",
-              alignItems: "center",
-              padding: 2,
-              borderRadius: 999,
-              background: colors.bg0,
-              border: `1px solid ${colors.line}`,
-              gap: 2,
-            }}
-          >
-            <button
-              type="button"
-              role="tab"
-              aria-selected={viewMode === "chat"}
-              data-testid="terminal-view-toggle-chat"
-              onClick={() => handleSelectViewMode("chat")}
-              style={{
-                display: "inline-flex",
-                alignItems: "center",
-                gap: 4,
-                padding: "2px 9px",
-                borderRadius: 999,
-                border: "none",
-                background: viewMode === "chat" ? colors.accent : "transparent",
-                color: viewMode === "chat" ? "#fff" : colors.fg1,
-                fontSize: rem(11),
-                fontWeight: 500,
-                cursor: "pointer",
-              }}
-            >
-              <MessageSquare size={11} aria-hidden />
-              Chat
-            </button>
-            <button
-              type="button"
-              role="tab"
-              aria-selected={viewMode === "terminal"}
-              data-testid="terminal-view-toggle-terminal"
-              onClick={() => handleSelectViewMode("terminal")}
-              style={{
-                display: "inline-flex",
-                alignItems: "center",
-                gap: 4,
-                padding: "2px 9px",
-                borderRadius: 999,
-                border: "none",
-                background: viewMode === "terminal" ? colors.accent : "transparent",
-                color: viewMode === "terminal" ? "#fff" : colors.fg1,
-                fontSize: rem(11),
-                fontWeight: 500,
-                cursor: "pointer",
-              }}
-            >
-              <TerminalIcon size={11} aria-hidden />
-              Terminal
-            </button>
-          </div>
+          <TerminalViewModeToggle viewMode={viewMode} onSelect={handleSelectViewMode} />
         </div>
       )}
 
@@ -904,7 +924,9 @@ function areTerminalCardPropsEqual(
     previous.onDestroy === next.onDestroy &&
     previous.onRequestControl === next.onRequestControl &&
     previous.onReleaseControl === next.onReleaseControl &&
-    previous.onReady === next.onReady
+    previous.onReady === next.onReady &&
+    previous.viewMode === next.viewMode &&
+    previous.onViewModeChange === next.onViewModeChange
   );
 }
 
