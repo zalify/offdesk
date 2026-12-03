@@ -18,6 +18,7 @@ mod registration;
 mod settings;
 pub(crate) mod share_public;
 pub(crate) mod spaces;
+mod terminal_transcript;
 mod terminals;
 mod todos;
 mod vault;
@@ -32,6 +33,7 @@ pub fn router() -> Router<AppState> {
         .merge(crate::secure::management_router())
         .merge(auth::router())
         .merge(terminals::router())
+        .merge(terminal_transcript::router())
         .merge(agent_browser::router())
         .merge(agent_sessions::router())
         .merge(agent_runs::router())
