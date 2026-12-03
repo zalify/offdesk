@@ -34,6 +34,7 @@ pub fn resolve_direct_binary(
     let key = match kind {
         AgentKind::Claude => "claude",
         AgentKind::Codex => "codex",
+        AgentKind::Antigravity => "agy",
         AgentKind::Grok | AgentKind::Kimi => return None,
     };
     if overrides.contains_key(key) {
@@ -406,6 +407,25 @@ impl HeadlessActor {
                 );
                 cmd.arg(final_prompt);
             }
+            AgentKind::Antigravity => {
+                let is_first_turn = self.cli_session_id.is_none();
+                cmd.args(["--output-format", "stream-json"]);
+                if self.auto_run {
+                    cmd.arg("--dangerously-skip-permissions");
+                }
+                if let Some(ref sid) = self.cli_session_id {
+                    cmd.args(["--resume", sid]);
+                }
+                if let Some(ref model) = self.model_id {
+                    cmd.args(["--model", model]);
+                }
+                let final_prompt = compose_codex_prompt(
+                    prompt,
+                    is_first_turn,
+                    self.system_prompt_extra.as_deref(),
+                );
+                cmd.args(["-p", &final_prompt]);
+            }
             _ => {
                 cmd.arg(prompt);
             }
@@ -425,6 +445,7 @@ impl HeadlessActor {
         let parsed = match self.agent_kind {
             AgentKind::Claude => parse_claude_event(&value, state),
             AgentKind::Codex => parse_codex_event(&value, state),
+            AgentKind::Antigravity => parse_antigravity_event(&value, state),
             _ => ParsedLine::default(),
         };
 
@@ -863,10 +884,171 @@ fn parse_codex_event(value: &Value, _state: &mut TurnParseState) -> ParsedLine {
     out
 }
 
+/// Parse one NDJSON line emitted by `agy --output-format stream-json -p ...`.
+fn parse_antigravity_event(value: &Value, state: &mut TurnParseState) -> ParsedLine {
+    let mut out = ParsedLine::default();
+    let kind = value.get("event").and_then(Value::as_str).unwrap_or("");
+
+    match kind {
+        "init" => {
+            if let Some(cid) = value.get("conversation_id").and_then(Value::as_str) {
+                if !cid.is_empty() {
+                    out.session_id = Some(cid.to_string());
+                }
+            }
+        }
+        "step_update" => {
+            if let Some(step) = value.get("step_update") {
+                if let Some(cid) = step.get("conversation_id").and_then(Value::as_str) {
+                    if !cid.is_empty() {
+                        out.session_id = Some(cid.to_string());
+                    }
+                }
+                let step_type = step.get("step_type").and_then(Value::as_str).unwrap_or("");
+                let step_state = step.get("state").and_then(Value::as_str).unwrap_or("");
+                let step_index = step.get("step_index").and_then(Value::as_u64).unwrap_or(0);
+                let text_delta = step.get("text_delta").and_then(Value::as_str).unwrap_or("");
+
+                match step_type {
+                    "agent_response" => {
+                        if !text_delta.is_empty() {
+                            state.saw_stream_text = true;
+                            out.events.push(AgentEvent::AgentMessageChunk {
+                                text: text_delta.to_string(),
+                            });
+                        }
+                    }
+                    "thought" | "thinking" => {
+                        if !text_delta.is_empty() {
+                            out.events.push(AgentEvent::ThoughtChunk {
+                                text: text_delta.to_string(),
+                            });
+                        }
+                    }
+                    "user_input" | "error_message" | "" => {}
+                    other => {
+                        let call_id = format!("agy-step-{step_index}");
+                        if step_state == "DONE" {
+                            out.events.push(AgentEvent::ToolCallUpdate {
+                                tool_call_id: call_id,
+                                status: Some("completed".to_string()),
+                                content: (!text_delta.is_empty())
+                                    .then(|| truncate_cap(text_delta, TOOL_CONTENT_CAP)),
+                            });
+                        } else if step_state == "ACTIVE" || step_state == "PENDING" {
+                            out.events.push(AgentEvent::ToolCall {
+                                tool_call_id: call_id,
+                                title: other.to_string(),
+                                kind: Some(other.to_string()),
+                                status: "running".to_string(),
+                            });
+                        }
+                    }
+                }
+            }
+        }
+        "result" => {
+            if let Some(res) = value.get("result") {
+                if let Some(cid) = res.get("conversation_id").and_then(Value::as_str) {
+                    if !cid.is_empty() {
+                        out.session_id = Some(cid.to_string());
+                    }
+                }
+                let status = res.get("status").and_then(Value::as_str).unwrap_or("SUCCESS");
+                if !state.saw_stream_text {
+                    if let Some(resp) = res.get("response").and_then(Value::as_str) {
+                        if !resp.trim().is_empty() {
+                            out.events.push(AgentEvent::AgentMessageChunk {
+                                text: resp.to_string(),
+                            });
+                        }
+                    }
+                }
+                if status != "SUCCESS" {
+                    let err_msg = res
+                        .get("error")
+                        .and_then(Value::as_str)
+                        .unwrap_or("Antigravity turn failed");
+                    out.events.push(AgentEvent::Error {
+                        message: err_msg.to_string(),
+                    });
+                    out.events.push(AgentEvent::TurnEnded {
+                        stop_reason: "error".to_string(),
+                    });
+                } else {
+                    out.events.push(AgentEvent::TurnEnded {
+                        stop_reason: "end_turn".to_string(),
+                    });
+                }
+            }
+        }
+        _ => {}
+    }
+
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn parses_real_antigravity_stream_json_sequence() {
+        let mut state = TurnParseState::default();
+
+        let init = parse_antigravity_event(
+            &json!({
+                "event": "init",
+                "conversation_id": "78d54455-2082-41aa-aba9-6ed0511b2dd7",
+                "init": { "cwd": "/tmp" }
+            }),
+            &mut state,
+        );
+        assert_eq!(
+            init.session_id.as_deref(),
+            Some("78d54455-2082-41aa-aba9-6ed0511b2dd7")
+        );
+
+        let delta = parse_antigravity_event(
+            &json!({
+                "event": "step_update",
+                "step_update": {
+                    "conversation_id": "78d54455-2082-41aa-aba9-6ed0511b2dd7",
+                    "step_index": 2,
+                    "state": "ACTIVE",
+                    "step_type": "agent_response",
+                    "text_delta": "OK"
+                }
+            }),
+            &mut state,
+        );
+        assert_eq!(
+            delta.events,
+            vec![AgentEvent::AgentMessageChunk {
+                text: "OK".to_string()
+            }]
+        );
+
+        let result = parse_antigravity_event(
+            &json!({
+                "event": "result",
+                "result": {
+                    "conversation_id": "78d54455-2082-41aa-aba9-6ed0511b2dd7",
+                    "status": "SUCCESS",
+                    "response": "OK\n"
+                }
+            }),
+            &mut state,
+        );
+        // Should not duplicate already-streamed delta
+        assert_eq!(
+            result.events,
+            vec![AgentEvent::TurnEnded {
+                stop_reason: "end_turn".to_string()
+            }]
+        );
+    }
 
     #[test]
     fn parses_real_claude_stream_json_sequence() {

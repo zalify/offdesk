@@ -62,6 +62,7 @@ import {
   listSpaces,
   listVaultSecrets,
   promptBotSession,
+  requestControl,
   resumeBotSession,
   revealVaultSecret,
   sendChannelMessage,
@@ -72,6 +73,7 @@ import {
   type VaultSecretSummary,
 } from "@/lib/api";
 import { colors, colorAlpha } from "@/lib/colors";
+import { isTauri, isTauriMobile } from "@/lib/platform";
 
 interface BotChatWorkspaceProps {
   open: boolean;
@@ -232,7 +234,8 @@ export function BotChatWorkspace({
   // New Bot modal
   const [showNewBotModal, setShowNewBotModal] = useState(false);
   const [newBotMachineId, setNewBotMachineId] = useState<string>(activeMachineId ?? "");
-  const [newBotEngine, setNewBotEngine] = useState<BotAgentKind>("claude");
+  const [newBotEngine, setNewBotEngine] = useState<BotAgentKind>("antigravity");
+  const [coordEngine, setCoordEngine] = useState<BotAgentKind>("antigravity");
   const [newBotHandle, setNewBotHandle] = useState("");
   const [newBotCwd, setNewBotCwd] = useState(defaultCwd ?? "");
   const [newBotRole, setNewBotRole] = useState("");
@@ -427,12 +430,16 @@ export function BotChatWorkspace({
     setCoordBusy(true);
     setErrorBanner(null);
     try {
+      if (deviceId) {
+        await requestControl(onlineMachine.id, deviceId).catch(() => {});
+      }
       const res = await provisionSpaceCoordinator(activeSpace.id, {
         machine_id: onlineMachine.id,
-        agent_kind: "claude",
+        agent_kind: coordEngine,
         cwd: defaultCwd || onlineMachine.home_dir || ".",
         title: "Offdesk Bot",
         handle: "offdesk-bot",
+        device_id: deviceId ?? undefined,
       });
       setSpaceCoord(res);
       await refreshWorkspace();
@@ -469,6 +476,9 @@ export function BotChatWorkspace({
     setCreatingBot(true);
     setErrorBanner(null);
     try {
+      if (deviceId) {
+        await requestControl(newBotMachineId, deviceId).catch(() => {});
+      }
       const created = await createBotSession(newBotMachineId, {
         agent_kind: newBotEngine,
         cwd: newBotCwd.trim() || defaultCwd || ".",
@@ -616,12 +626,17 @@ export function BotChatWorkspace({
     allItems.filter((i) => !activeSpace || !i.space_id || i.space_id === activeSpace.id),
   );
 
+  const desktopTitlebarOffset = isTauri() && !isTauriMobile() ? 36 : 0;
+
   return (
     <div
       data-testid="bot-chat-workspace"
       style={{
         position: "fixed",
-        inset: 0,
+        top: desktopTitlebarOffset,
+        left: 0,
+        right: 0,
+        bottom: 0,
         zIndex: 60,
         background: colors.bg0,
         color: colors.fg0,
@@ -781,29 +796,49 @@ export function BotChatWorkspace({
                   </div>
                 </button>
               ) : (
-                <button
-                  type="button"
-                  disabled={coordBusy || !activeSpace || !onlineMachine}
-                  onClick={() => void handleProvisionCoordinator()}
-                  style={{
-                    width: "100%",
-                    padding: "10px 10px",
-                    borderRadius: 9,
-                    border: `1px dashed ${colors.accent}`,
-                    background: colorAlpha.accentSoft,
-                    color: colors.accent,
-                    cursor: coordBusy || !onlineMachine ? "not-allowed" : "pointer",
-                    fontSize: 12,
-                    fontWeight: 600,
-                    display: "flex",
-                    alignItems: "center",
-                    justifyContent: "center",
-                    gap: 6,
-                  }}
-                >
-                  <Sparkles size={13} />
-                  {coordBusy ? "Enabling Offdesk Bot…" : "Enable Offdesk Bot"}
-                </button>
+                <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
+                  <select
+                    aria-label="Coordinator engine"
+                    value={coordEngine}
+                    onChange={(e) => setCoordEngine(e.target.value as BotAgentKind)}
+                    style={{
+                      width: "100%",
+                      background: colors.bg0,
+                      color: colors.fg1,
+                      border: `1px solid ${colors.border}`,
+                      borderRadius: 7,
+                      padding: "5px 8px",
+                      fontSize: 12,
+                    }}
+                  >
+                    <option value="antigravity">Antigravity (agy)</option>
+                    <option value="claude">Claude Code</option>
+                    <option value="codex">Codex CLI</option>
+                  </select>
+                  <button
+                    type="button"
+                    disabled={coordBusy || !activeSpace || !onlineMachine}
+                    onClick={() => void handleProvisionCoordinator()}
+                    style={{
+                      width: "100%",
+                      padding: "9px 10px",
+                      borderRadius: 9,
+                      border: `1px dashed ${colors.accent}`,
+                      background: colorAlpha.accentSoft,
+                      color: colors.accent,
+                      cursor: coordBusy || !onlineMachine ? "not-allowed" : "pointer",
+                      fontSize: 12,
+                      fontWeight: 600,
+                      display: "flex",
+                      alignItems: "center",
+                      justifyContent: "center",
+                      gap: 6,
+                    }}
+                  >
+                    <Sparkles size={13} />
+                    {coordBusy ? "Enabling Offdesk Bot…" : "Enable Offdesk Bot"}
+                  </button>
+                </div>
               )}
             </div>
 
@@ -1936,6 +1971,7 @@ export function BotChatWorkspace({
                   onChange={(e) => setNewBotEngine(e.target.value as BotAgentKind)}
                   style={inputStyle}
                 >
+                  <option value="antigravity">Antigravity (agy)</option>
                   <option value="claude">Claude Code</option>
                   <option value="codex">Codex CLI</option>
                 </select>

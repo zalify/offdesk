@@ -13,6 +13,7 @@ import {
 import { colors } from "@/lib/colors";
 import { rem } from "@/lib/rem";
 import { enqueueTerminalPrompt, steerTerminalPrompt } from "@/lib/promptQueueApi";
+import { DraftArtifactPreview } from "./DraftArtifactPreview.web";
 import { PromptQueueBar } from "./PromptQueueBar.web";
 import {
   getTerminalTranscript,
@@ -60,10 +61,14 @@ export function TerminalChatOverlay({
   onSwitchToTerminal,
 }: TerminalChatOverlayProps) {
   const [messages, setMessages] = useState<TerminalTranscriptMessage[]>([]);
+  const [pendingSends, setPendingSends] = useState<
+    Array<{ id: string; text: string; at_ms: number; mode: "send" | "steer" }>
+  >([]);
   const [found, setFound] = useState<boolean | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [draft, setDraft] = useState("");
   const [queueRefreshTick, setQueueRefreshTick] = useState(0);
+  const [pollTrigger, setPollTrigger] = useState(0);
   const [answeredQuestionIds, setAnsweredQuestionIds] = useState<Record<string, string>>({});
 
   const lastIdRef = useRef<string | undefined>(undefined);
@@ -74,6 +79,7 @@ export function TerminalChatOverlay({
   // Reset state when switching to a different terminal
   useEffect(() => {
     setMessages([]);
+    setPendingSends([]);
     setFound(null);
     setError(null);
     setDraft("");
@@ -110,6 +116,18 @@ export function TerminalChatOverlay({
             }
             return next;
           });
+          setPendingSends((prev) => {
+            if (prev.length === 0) return prev;
+            const incoming = res.messages;
+            return prev.filter((pending) => {
+              const matched = incoming.some(
+                (m) =>
+                  (m.role === "user" && m.text.trim() === pending.text.trim()) ||
+                  (typeof m.at_ms === "number" && m.at_ms >= pending.at_ms - 2000 && m.role !== "user"),
+              );
+              return !matched && Date.now() - pending.at_ms < 120_000;
+            });
+          });
         }
       } catch (err) {
         if (cancelled || (err instanceof DOMException && err.name === "AbortError")) return;
@@ -126,14 +144,14 @@ export function TerminalChatOverlay({
       window.clearInterval(interval);
       controller?.abort();
     };
-  }, [terminal.id, terminal.machine_id, terminal.reachable, isActive, isVisible]);
+  }, [terminal.id, terminal.machine_id, terminal.reachable, isActive, isVisible, pollTrigger]);
 
-  // Auto-scroll to bottom when new messages arrive if user hasn't scrolled up
+  // Auto-scroll to bottom when new messages or optimistic sends arrive
   useEffect(() => {
     const el = scrollRef.current;
     if (!el || !stickToBottomRef.current) return;
     el.scrollTop = el.scrollHeight;
-  }, [messages.length, terminal.attention]);
+  }, [messages.length, pendingSends.length, terminal.attention]);
 
   const handleScroll = useCallback(() => {
     const el = scrollRef.current;
@@ -153,13 +171,24 @@ export function TerminalChatOverlay({
     [canType, isController, onRequestControl, onSendInput, terminal.machine_id],
   );
 
+  const scheduleFastPoll = useCallback(() => {
+    window.setTimeout(() => setPollTrigger((t) => t + 1), 350);
+    window.setTimeout(() => setPollTrigger((t) => t + 1), 1200);
+  }, []);
+
   const handleSubmit = useCallback(() => {
     const trimmed = draft.trim();
     if (!trimmed || !canType) return;
+    const now = Date.now();
     sendToPty(`${trimmed}\r`);
+    setPendingSends((prev) => [
+      ...prev,
+      { id: `pending-${now}`, text: trimmed, at_ms: now, mode: "send" },
+    ]);
     setDraft("");
     stickToBottomRef.current = true;
-  }, [canType, draft, sendToPty]);
+    scheduleFastPoll();
+  }, [canType, draft, scheduleFastPoll, sendToPty]);
 
   const handleEnqueue = useCallback(async () => {
     const trimmed = draft.trim();
@@ -178,14 +207,21 @@ export function TerminalChatOverlay({
     const trimmed = draft.trim();
     if (!trimmed || !canType) return;
     try {
+      const now = Date.now();
       await steerTerminalPrompt(terminal.id, trimmed, deviceId);
+      setPendingSends((prev) => [
+        ...prev,
+        { id: `pending-steer-${now}`, text: trimmed, at_ms: now, mode: "steer" },
+      ]);
       setDraft("");
+      stickToBottomRef.current = true;
       setQueueRefreshTick((t) => t + 1);
       setError(null);
+      scheduleFastPoll();
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to steer terminal");
     }
-  }, [canType, deviceId, draft, terminal.id]);
+  }, [canType, deviceId, draft, scheduleFastPoll, terminal.id]);
 
   const handleAnswerQuestion = useCallback(
     (messageId: string, qIndex: number, answerLabel: string) => {
@@ -388,25 +424,86 @@ export function TerminalChatOverlay({
               data-testid="chat-item-agent"
               style={{
                 alignSelf: "flex-start",
-                maxWidth: "90%",
-                padding: "8px 12px",
+                maxWidth: "92%",
+                padding: "10px 13px",
                 borderRadius: 10,
                 background: colors.surface,
                 border: `1px solid ${colors.border}`,
                 color: colors.fg0,
                 fontSize: rem(13),
                 lineHeight: 1.55,
-                whiteSpace: "pre-wrap",
                 overflowWrap: "anywhere",
               }}
             >
-              <div>{msg.text}</div>
+              <DraftArtifactPreview content={msg.text} compact />
               {time && (
                 <div style={{ marginTop: 4, fontSize: rem(10), color: colors.fg2 }}>{time}</div>
               )}
             </div>
           );
         })}
+
+        {pendingSends.map((p) => (
+          <div
+            key={p.id}
+            data-testid="chat-item-pending-user"
+            style={{
+              alignSelf: "flex-end",
+              maxWidth: "82%",
+              padding: "8px 12px",
+              borderRadius: 10,
+              background: colors.bg2,
+              border: `1px solid ${colors.line}`,
+              color: colors.fg0,
+              fontSize: rem(13),
+              lineHeight: 1.5,
+              whiteSpace: "pre-wrap",
+              overflowWrap: "anywhere",
+              opacity: 0.9,
+            }}
+          >
+            <div>{p.text}</div>
+            <div
+              style={{
+                marginTop: 4,
+                fontSize: rem(10),
+                color: colors.fg2,
+                textAlign: "right",
+              }}
+            >
+              {p.mode === "steer" ? "Steered · sent to terminal" : "Sent · waiting for reply…"}
+            </div>
+          </div>
+        ))}
+
+        {pendingSends.length > 0 && (
+          <div
+            data-testid="chat-pending-indicator"
+            style={{
+              alignSelf: "flex-start",
+              display: "inline-flex",
+              alignItems: "center",
+              gap: 6,
+              padding: "5px 10px",
+              borderRadius: 999,
+              background: colors.bg1,
+              border: `1px solid ${colors.border}`,
+              color: colors.fg2,
+              fontSize: rem(11.5),
+            }}
+          >
+            <span
+              style={{
+                width: 6,
+                height: 6,
+                borderRadius: 99,
+                background: colors.accent,
+                display: "inline-block",
+              }}
+            />
+            Agent is responding…
+          </div>
+        )}
       </div>
 
       {/* Confirmation quick-action bar when terminal needs interactive approval */}
@@ -527,16 +624,17 @@ export function TerminalChatOverlay({
           }}
           placeholder={
             canType
-              ? "Send a message to this terminal… (Enter to send, Shift+Enter for newline)"
-              : "View only — take control to send input"
+              ? "Message agent…"
+              : "View only — take control to send"
           }
           rows={1}
           style={{
             flex: 1,
             resize: "none",
-            minHeight: 36,
+            minHeight: 38,
             maxHeight: 120,
-            padding: "8px 10px",
+            padding: "8px 11px",
+            boxSizing: "border-box",
             borderRadius: 8,
             border: `1px solid ${colors.line}`,
             background: colors.bg0,
@@ -545,6 +643,7 @@ export function TerminalChatOverlay({
             lineHeight: 1.4,
             fontFamily: "inherit",
             outline: "none",
+            overflowY: "auto",
           }}
         />
         <button

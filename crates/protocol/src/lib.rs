@@ -432,6 +432,8 @@ pub struct WorkspaceLayoutInfo {
 pub enum AgentKind {
     Claude,
     Codex,
+    #[serde(alias = "agy")]
+    Antigravity,
     Grok,
     Kimi,
 }

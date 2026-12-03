@@ -1350,7 +1350,7 @@ export const revokeSecureDevice = (id: string) => request<void>("DELETE", `/api/
 
 // ── Headless Bots (Agent Sessions), Group Chat Channels, and Encrypted Vault ──
 
-export type BotAgentKind = "claude" | "codex" | "grok" | "kimi";
+export type BotAgentKind = "claude" | "codex" | "antigravity" | "grok" | "kimi";
 export type BotSessionStatus =
   | "starting"
   | "working"

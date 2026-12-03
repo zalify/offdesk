@@ -13,6 +13,7 @@ pub fn kind_name(kind: AgentKind) -> &'static str {
     match kind {
         AgentKind::Claude => "claude",
         AgentKind::Codex => "codex",
+        AgentKind::Antigravity => "antigravity",
         AgentKind::Grok => "grok",
         AgentKind::Kimi => "kimi",
     }
@@ -21,6 +22,7 @@ pub fn kind_name(kind: AgentKind) -> &'static str {
 pub fn kind_from_name(name: &str) -> AgentKind {
     match name {
         "codex" => AgentKind::Codex,
+        "antigravity" | "agy" => AgentKind::Antigravity,
         "grok" => AgentKind::Grok,
         "kimi" => AgentKind::Kimi,
         _ => AgentKind::Claude,
