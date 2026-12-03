@@ -750,6 +750,7 @@ const TerminalCardComponent = forwardRef<TerminalCardRef, TerminalCardProps>(fun
             {isTab && viewMode === "chat" && (
               <TerminalChatOverlay
                 terminal={terminal}
+                deviceId={deviceId}
                 isActive={isActive}
                 isVisible={isVisible}
                 isController={isController}

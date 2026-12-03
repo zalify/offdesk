@@ -16,6 +16,7 @@ mod first_run;
 mod setup_check;
 pub mod db;
 mod machine_manager;
+mod prompt_queue;
 mod routes;
 mod versions;
 mod ws;

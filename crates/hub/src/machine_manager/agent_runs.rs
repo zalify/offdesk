@@ -226,6 +226,21 @@ impl MachineManager {
             };
             (conn.user_id.clone(), terminal.cwd.clone())
         };
+        let queue_dispatch = matches!(
+            &signal,
+            AgentSignal::Idle
+                | AgentSignal::Report {
+                    kind: AgentReportKind::Finished,
+                    ..
+                }
+        );
+        let queue_pause = matches!(
+            &signal,
+            AgentSignal::Report {
+                kind: AgentReportKind::Blocked,
+                ..
+            }
+        );
         let Ok(db) = self.db.get() else { return };
         let result = (|| -> rusqlite::Result<Vec<AgentRunRow>> {
             let latest = agent_runs::latest_for_terminal(&db, terminal_id)?;
@@ -339,7 +354,15 @@ impl MachineManager {
                 (None, false) => Vec::new(),
             })
         })();
-        self.announce_runs(user_id, &db, result, terminal_id);
+        self.announce_runs(user_id.clone(), &db, result, terminal_id);
+        if let Some(uid) = user_id.as_deref() {
+            if queue_dispatch {
+                self.try_dispatch_next_queued_prompt(uid, machine_id, terminal_id)
+                    .await;
+            } else if queue_pause {
+                self.pause_prompt_queue_if_non_empty(uid, terminal_id, "Agent reported blocked");
+            }
+        }
     }
 
     /// A person answers a run's open request: the answer is typed into its terminal by

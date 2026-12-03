@@ -587,6 +587,15 @@ async fn handle_terminal_ws(
                                         && !crate::machine_manager::is_sgr_mouse_report_only(&data)
                                     {
                                         manager.record_human_input(&tid_for_in);
+                                        if data.contains('\x03') {
+                                            if let Some(uid_str) = uid.as_deref() {
+                                                manager.pause_prompt_queue_if_non_empty(
+                                                    uid_str,
+                                                    &tid_for_in,
+                                                    "Interrupted by Ctrl+C",
+                                                );
+                                            }
+                                        }
                                     }
                                     Some(HubToMachine::AttachInput {
                                         attach_id: aid_for_in.clone(),

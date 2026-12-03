@@ -596,6 +596,7 @@ impl PtyManager {
                     }
                     AgentKey::Enter => crate::pty_daemon::write_input(id, b"\r")?,
                     AgentKey::Escape => crate::pty_daemon::write_input(id, b"\x1b")?,
+                    AgentKey::CtrlC => crate::pty_daemon::write_input(id, b"\x03")?,
                     AgentKey::Choose(_) => unreachable!(),
                 }
                 after_text = matches!(key, AgentKey::Text(_));
@@ -615,6 +616,7 @@ impl PtyManager {
                 AgentKey::Digit(digit) => (true, digit.to_string()),
                 AgentKey::Enter => (false, "Enter".to_string()),
                 AgentKey::Escape => (false, "Escape".to_string()),
+                AgentKey::CtrlC => (false, "C-c".to_string()),
                 AgentKey::Choose(_) => unreachable!(),
             };
             if after_text && matches!(key, AgentKey::Enter) {

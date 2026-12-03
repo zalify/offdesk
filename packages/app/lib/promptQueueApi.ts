@@ -1,0 +1,129 @@
+import { ApiError, eventsWsUrl, getBaseUrl } from "./api";
+import { isSecureConnection, secureFetch } from "./secureTransport";
+
+export type QueuedPromptStatus = "queued" | "dispatched" | "cancelled" | "failed";
+
+export interface QueuedPromptInfo {
+  id: string;
+  terminal_id: string;
+  machine_id: string;
+  body: string;
+  position: number;
+  status: QueuedPromptStatus;
+  error_reason?: string | null;
+  created_at: number;
+  updated_at: number;
+}
+
+export interface TerminalQueueSnapshot {
+  terminal_id: string;
+  paused: boolean;
+  pause_reason?: string | null;
+  items: QueuedPromptInfo[];
+}
+
+export function buildPromptQueuePath(terminalId: string, suffix = ""): string {
+  const base = `/api/terminals/${encodeURIComponent(terminalId)}/queue`;
+  return suffix ? `${base}/${suffix}` : base;
+}
+
+function currentAuthToken(): string | null {
+  try {
+    const ws = eventsWsUrl();
+    const qIdx = ws.indexOf("?");
+    if (qIdx === -1) return null;
+    return new URLSearchParams(ws.slice(qIdx + 1)).get("token");
+  } catch {
+    return null;
+  }
+}
+
+async function queueRequest<T>(
+  method: string,
+  path: string,
+  body?: unknown,
+  signal?: AbortSignal,
+): Promise<T> {
+  const headers: Record<string, string> = {
+    "Content-Type": "application/json",
+  };
+  const token = currentAuthToken();
+  if (token) headers["Authorization"] = `Bearer ${token}`;
+  const serialized = body !== undefined ? JSON.stringify(body) : undefined;
+
+  const res = isSecureConnection()
+    ? await secureFetch(method, path, serialized, signal)
+    : await fetch(`${getBaseUrl()}${path}`, {
+        method,
+        headers,
+        body: serialized,
+        signal,
+      });
+
+  if (!res.ok) {
+    const text = await res.text();
+    throw new ApiError(res.status, text);
+  }
+  return (await res.json()) as T;
+}
+
+export const getTerminalPromptQueue = (terminalId: string, signal?: AbortSignal) =>
+  queueRequest<TerminalQueueSnapshot>("GET", buildPromptQueuePath(terminalId), undefined, signal);
+
+export const enqueueTerminalPrompt = (terminalId: string, body: string) =>
+  queueRequest<TerminalQueueSnapshot>("POST", buildPromptQueuePath(terminalId), { body });
+
+export const removeQueuedTerminalPrompt = (terminalId: string, itemId: string) =>
+  queueRequest<TerminalQueueSnapshot>(
+    "DELETE",
+    buildPromptQueuePath(terminalId, encodeURIComponent(itemId)),
+  );
+
+export const reorderTerminalPromptQueue = (terminalId: string, itemIds: string[]) =>
+  queueRequest<TerminalQueueSnapshot>("POST", buildPromptQueuePath(terminalId, "reorder"), {
+    item_ids: itemIds,
+  });
+
+export const steerTerminalPrompt = (terminalId: string, body: string, deviceId?: string) =>
+  queueRequest<TerminalQueueSnapshot>("POST", buildPromptQueuePath(terminalId, "steer"), {
+    body,
+    ...(deviceId ? { device_id: deviceId } : {}),
+  });
+
+export const jumpQueuedTerminalPrompt = (
+  terminalId: string,
+  itemId: string,
+  deviceId?: string,
+) =>
+  queueRequest<TerminalQueueSnapshot>(
+    "POST",
+    buildPromptQueuePath(terminalId, `${encodeURIComponent(itemId)}/jump`),
+    deviceId ? { device_id: deviceId } : {},
+  );
+
+export const resumeTerminalPromptQueue = (terminalId: string, deviceId?: string) =>
+  queueRequest<TerminalQueueSnapshot>(
+    "POST",
+    buildPromptQueuePath(terminalId, "resume"),
+    deviceId ? { device_id: deviceId } : {},
+  );
+
+export const discardTerminalPromptQueue = (terminalId: string) =>
+  queueRequest<TerminalQueueSnapshot>("POST", buildPromptQueuePath(terminalId, "discard"));
+
+/** Pure helper to move an item up or down by one slot and return the new id order. */
+export function moveQueueItem(
+  items: readonly Pick<QueuedPromptInfo, "id">[],
+  itemId: string,
+  direction: "up" | "down",
+): string[] {
+  const ids = items.map((item) => item.id);
+  const idx = ids.indexOf(itemId);
+  if (idx === -1) return ids;
+  const target = direction === "up" ? idx - 1 : idx + 1;
+  if (target < 0 || target >= ids.length) return ids;
+  const next = [...ids];
+  const [moved] = next.splice(idx, 1);
+  next.splice(target, 0, moved);
+  return next;
+}
