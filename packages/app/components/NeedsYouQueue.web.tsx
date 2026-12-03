@@ -9,6 +9,7 @@ import {
   replyNeedsYou,
   type NeedsYouItem,
 } from "@/lib/orchestrationApi";
+import { GoalRoomPanel } from "./GoalRoomPanel.web";
 
 export function NeedsYouQueue({
   terminals,
@@ -21,6 +22,7 @@ export function NeedsYouQueue({
 }) {
   const [items, setItems] = useState<NeedsYouItem[]>([]);
   const [open, setOpen] = useState(false);
+  const [goalRoomOrchId, setGoalRoomOrchId] = useState<string | null | undefined>(undefined);
   const [drafts, setDrafts] = useState<Record<string, string>>({});
   const [busyId, setBusyId] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -147,13 +149,26 @@ export function NeedsYouQueue({
             }}
           >
             <span>Needs you ({count})</span>
-            <button
-              type="button"
-              className="odk-status-btn odk-status-btn--quiet"
-              onClick={() => void refresh()}
-            >
-              refresh
-            </button>
+            <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
+              <button
+                type="button"
+                className="odk-status-btn odk-status-btn--quiet"
+                data-testid="needs-you-open-goal-room"
+                onClick={() => {
+                  setOpen(false);
+                  setGoalRoomOrchId(null);
+                }}
+              >
+                goal room
+              </button>
+              <button
+                type="button"
+                className="odk-status-btn odk-status-btn--quiet"
+                onClick={() => void refresh()}
+              >
+                refresh
+              </button>
+            </div>
           </div>
 
           {error ? (
@@ -301,6 +316,18 @@ export function NeedsYouQueue({
                             ? "enter"
                             : "reply"}
                       </button>
+                      {item.orchestration_id ? (
+                        <button
+                          type="button"
+                          className="odk-status-btn odk-status-btn--quiet"
+                          onClick={() => {
+                            setOpen(false);
+                            setGoalRoomOrchId(item.orchestration_id!);
+                          }}
+                        >
+                          spec
+                        </button>
+                      ) : null}
                       {matchedTerminal ? (
                         <button
                           type="button"
@@ -320,6 +347,14 @@ export function NeedsYouQueue({
             </div>
           )}
         </div>
+      ) : null}
+      {goalRoomOrchId !== undefined ? (
+        <GoalRoomPanel
+          initialOrchestrationId={goalRoomOrchId}
+          terminals={terminals}
+          onOpenTerminal={onOpenTerminal}
+          onClose={() => setGoalRoomOrchId(undefined)}
+        />
       ) : null}
     </div>
   );

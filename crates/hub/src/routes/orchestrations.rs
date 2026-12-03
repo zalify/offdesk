@@ -17,20 +17,20 @@ use axum::{
     extract::{Path, Query, State},
     http::StatusCode,
     response::Json,
-    routing::{get, post},
+    routing::{get, patch, post},
     Router,
 };
 use offdesk_protocol::{
-    AgentAnswer, AgentKey, AgentSessionStatus, HubToMachine, NeedsYouItem,
+    AgentAnswer, AgentKey, AgentSessionStatus, GoalSpec, HubToMachine, NeedsYouItem,
     NeedsYouKind, OrchestrationDetail, OrchestrationInfo, OrchestrationMailInfo,
-    OrchestrationMailKind, OrchestrationStatus, SpawnChildRunRequest, StartAgentRun,
-    StartedAgentRun, TerminalAttention, WorktreeMode,
+    OrchestrationMailKind, OrchestrationPhase, OrchestrationStatus, SpawnChildRunRequest,
+    StartAgentRun, StartedAgentRun, TerminalAttention, WorktreeMode,
 };
 use serde::Deserialize;
 
 use crate::auth::AuthUser;
 use crate::db;
-use crate::db::orchestrations::NewOrchestrationMail;
+use crate::db::orchestrations::{ConfirmError, NewOrchestrationMail};
 use crate::AppState;
 
 type ApiErr = (StatusCode, Json<serde_json::Value>);
@@ -61,6 +61,17 @@ struct CreateOrchestrationRequest {
     root_run_id: Option<String>,
     #[serde(default)]
     space_id: Option<String>,
+    #[serde(default)]
+    phase: Option<OrchestrationPhase>,
+    #[serde(default)]
+    spec: Option<GoalSpec>,
+}
+
+#[derive(Deserialize)]
+struct UpdateSpecRequest {
+    spec: GoalSpec,
+    #[serde(default)]
+    phase: Option<OrchestrationPhase>,
 }
 
 #[derive(Deserialize)]
@@ -485,15 +496,101 @@ async fn create_orchestration(
         return Err(err(StatusCode::BAD_REQUEST, "title must not be empty"));
     }
     let conn = state.db.get().map_err(db_err)?;
-    let info = db::orchestrations::create_orchestration(
+    let info = db::orchestrations::create_orchestration_with_spec(
         &conn,
         &auth_user.user_id,
         &req.title,
         req.root_run_id.as_deref(),
         req.space_id.as_deref(),
+        req.phase.unwrap_or_default(),
+        req.spec.as_ref(),
     )
     .map_err(db_err)?;
     Ok(Json(info))
+}
+
+async fn update_orchestration_spec(
+    State(state): State<AppState>,
+    auth_user: AuthUser,
+    Path(id): Path<String>,
+    Json(req): Json<UpdateSpecRequest>,
+) -> Result<Json<OrchestrationInfo>, ApiErr> {
+    let conn = state.db.get().map_err(db_err)?;
+    let updated = db::orchestrations::update_spec(
+        &conn,
+        &auth_user.user_id,
+        &id,
+        &req.spec,
+        req.phase,
+    )
+    .map_err(db_err)?
+    .ok_or_else(|| err(StatusCode::NOT_FOUND, "Orchestration not found"))?;
+    Ok(Json(updated))
+}
+
+async fn confirm_orchestration(
+    State(state): State<AppState>,
+    auth_user: AuthUser,
+    Path(id): Path<String>,
+) -> Result<Json<OrchestrationInfo>, ApiErr> {
+    let (confirmed, mail_row, wake_target) = {
+        let conn = state.db.get().map_err(db_err)?;
+        let confirmed =
+            db::orchestrations::confirm_orchestration(&conn, &auth_user.user_id, &id).map_err(
+                |e| match e {
+                    ConfirmError::NotFound => err(StatusCode::NOT_FOUND, "Orchestration not found"),
+                    ConfirmError::InvalidPhase(phase) => err(
+                        StatusCode::CONFLICT,
+                        format!(
+                            "Orchestration in phase '{}' cannot be confirmed (expected aligning or review)",
+                            phase.as_str()
+                        ),
+                    ),
+                    ConfirmError::Db(db_e) => db_err(db_e),
+                },
+            )?;
+
+        let mail_row = db::orchestrations::post_mail(
+            &conn,
+            NewOrchestrationMail {
+                user_id: &auth_user.user_id,
+                orchestration_id: &confirmed.id,
+                thread_id: None,
+                kind: OrchestrationMailKind::Handoff,
+                from_run_id: None,
+                from_label: "human",
+                to_run_id: confirmed.root_run_id.as_deref(),
+                to_label: confirmed.root_run_id.as_deref().map(|_| "root"),
+                body: "Goal Spec confirmed — starting execution.",
+            },
+        )
+        .map_err(db_err)?;
+
+        let wake_target = confirmed
+            .root_run_id
+            .as_deref()
+            .and_then(|rid| {
+                db::agent_runs::find_for_user(&conn, rid, &auth_user.user_id)
+                    .ok()
+                    .flatten()
+            })
+            .and_then(|r| r.terminal_id.map(|tid| (r.machine_id, tid)));
+
+        (confirmed, mail_row, wake_target)
+    };
+
+    if let Some((machine_id, terminal_id)) = wake_target {
+        let _ = maybe_wake_terminal(
+            &state,
+            &machine_id,
+            &terminal_id,
+            &mail_row,
+            Some(&mail_row.thread_id),
+        )
+        .await;
+    }
+
+    Ok(Json(confirmed))
 }
 
 async fn get_orchestration(
@@ -799,6 +896,14 @@ pub fn router() -> Router<AppState> {
             get(list_orchestrations).post(create_orchestration),
         )
         .route("/api/orchestrations/{id}", get(get_orchestration))
+        .route(
+            "/api/orchestrations/{id}/spec",
+            patch(update_orchestration_spec),
+        )
+        .route(
+            "/api/orchestrations/{id}/confirm",
+            post(confirm_orchestration),
+        )
         .route("/api/orchestrations/{id}/spawn", post(spawn_child_run))
         .route("/api/orchestrations/{id}/cancel", post(cancel_orchestration))
         .route(
@@ -1192,5 +1297,133 @@ mod tests {
         )
         .await;
         assert_eq!(st, StatusCode::NOT_FOUND);
+    }
+
+    #[tokio::test]
+    async fn goal_room_spec_and_confirm_routes_enforce_phase_gate_and_isolation() {
+        let state = test_state();
+        {
+            let conn = state.db.get().unwrap();
+            db::users::create_user(&conn, "u2", "test", "u2", "Other", None, "user").unwrap();
+        }
+        let tok1 = crate::auth::sign_jwt("u1", &state.jwt_secret);
+        let tok2 = crate::auth::sign_jwt("u2", &state.jwt_secret);
+        let app = router().with_state(state.clone());
+
+        // 1. Create an orchestration in `aligning` phase with initial spec
+        let (st, created) = send_json(
+            &app,
+            "POST",
+            "/api/orchestrations",
+            &tok1,
+            Some(serde_json::json!({
+                "title": "Goal Room Launch",
+                "phase": "aligning",
+                "spec": {
+                    "outcome": "Launch dual-pane Goal Room",
+                    "acceptance_criteria": ["Confirm button works"]
+                }
+            })),
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK);
+        assert_eq!(created["phase"], "aligning");
+        assert_eq!(created["spec"]["outcome"], "Launch dual-pane Goal Room");
+        let orch_id = created["id"].as_str().unwrap().to_string();
+
+        // 2. PATCH /spec updates spec and moves phase -> review
+        let (st, updated) = send_json(
+            &app,
+            "PATCH",
+            &format!("/api/orchestrations/{orch_id}/spec"),
+            &tok1,
+            Some(serde_json::json!({
+                "phase": "review",
+                "spec": {
+                    "outcome": "Launch dual-pane Goal Room v1",
+                    "acceptance_criteria": ["Confirm button works", "409 on double confirm"],
+                    "scope": ["Hub", "CLI", "Web"],
+                    "boundaries": ["Keep legacy rows valid"],
+                    "non_goals": ["Mobile split view"],
+                    "decisions": ["Store spec_json"],
+                    "open_questions": []
+                }
+            })),
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK);
+        assert_eq!(updated["phase"], "review");
+        assert_eq!(updated["spec"]["scope"].as_array().unwrap().len(), 3);
+
+        // Cross-user PATCH /spec -> 404, unknown PATCH /spec -> 404
+        let (st, _) = send_json(
+            &app,
+            "PATCH",
+            &format!("/api/orchestrations/{orch_id}/spec"),
+            &tok2,
+            Some(serde_json::json!({ "spec": { "outcome": "hijack" } })),
+        )
+        .await;
+        assert_eq!(st, StatusCode::NOT_FOUND);
+
+        let (st, _) = send_json(
+            &app,
+            "PATCH",
+            "/api/orchestrations/unknown-id/spec",
+            &tok1,
+            Some(serde_json::json!({ "spec": { "outcome": "x" } })),
+        )
+        .await;
+        assert_eq!(st, StatusCode::NOT_FOUND);
+
+        // Cross-user POST /confirm -> 404, unknown POST /confirm -> 404
+        let (st, _) = send_json(
+            &app,
+            "POST",
+            &format!("/api/orchestrations/{orch_id}/confirm"),
+            &tok2,
+            None,
+        )
+        .await;
+        assert_eq!(st, StatusCode::NOT_FOUND);
+
+        let (st, _) = send_json(
+            &app,
+            "POST",
+            "/api/orchestrations/unknown-id/confirm",
+            &tok1,
+            None,
+        )
+        .await;
+        assert_eq!(st, StatusCode::NOT_FOUND);
+
+        // 3. POST /confirm transitions review -> running and posts confirmation mail
+        let (st, confirmed) = send_json(
+            &app,
+            "POST",
+            &format!("/api/orchestrations/{orch_id}/confirm"),
+            &tok1,
+            None,
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK);
+        assert_eq!(confirmed["phase"], "running");
+
+        let (st, detail) =
+            send_json(&app, "GET", &format!("/api/orchestrations/{orch_id}"), &tok1, None).await;
+        assert_eq!(st, StatusCode::OK);
+        assert_eq!(detail["mail"].as_array().unwrap().len(), 1);
+        assert_eq!(detail["mail"][0]["kind"], "handoff");
+
+        // 4. Confirming again while already running -> 409 Conflict
+        let (st, _) = send_json(
+            &app,
+            "POST",
+            &format!("/api/orchestrations/{orch_id}/confirm"),
+            &tok1,
+            None,
+        )
+        .await;
+        assert_eq!(st, StatusCode::CONFLICT);
     }
 }

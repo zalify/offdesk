@@ -3,8 +3,8 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use offdesk_protocol::{
-    AgentRunInfo, NeedsYouItem, OrchestrationDetail, OrchestrationMailKind, RunAgent,
-    SpawnChildRunRequest, WorktreeMode,
+    AgentRunInfo, GoalSpec, NeedsYouItem, OrchestrationDetail, OrchestrationMailKind,
+    OrchestrationPhase, RunAgent, SpawnChildRunRequest, WorktreeMode,
 };
 
 use crate::client::HubClient;
@@ -521,6 +521,105 @@ pub async fn cancel(client: &HubClient, id: &str, json: bool) -> Result<(), CliE
     Ok(())
 }
 
+#[derive(Debug, Default)]
+pub struct SpecArgs {
+    pub file: Option<String>,
+    pub outcome: Option<String>,
+    pub criteria: Vec<String>,
+    pub scope: Vec<String>,
+    pub boundaries: Vec<String>,
+    pub non_goals: Vec<String>,
+    pub decisions: Vec<String>,
+    pub questions: Vec<String>,
+    pub phase: Option<String>,
+}
+
+pub fn build_goal_spec(base: Option<GoalSpec>, args: &SpecArgs) -> Result<GoalSpec, CliError> {
+    let mut spec = if let Some(path) = args.file.as_deref() {
+        let raw = std::fs::read_to_string(path)
+            .map_err(|e| CliError::Usage(format!("failed to read spec file '{path}': {e}")))?;
+        serde_json::from_str::<GoalSpec>(&raw)
+            .map_err(|e| CliError::Usage(format!("invalid GoalSpec JSON in '{path}': {e}")))?
+    } else {
+        base.unwrap_or_default()
+    };
+
+    if let Some(outcome) = args.outcome.as_deref() {
+        spec.outcome = outcome.trim().to_string();
+    }
+    if !args.criteria.is_empty() {
+        spec.acceptance_criteria = args.criteria.clone();
+    }
+    if !args.scope.is_empty() {
+        spec.scope = args.scope.clone();
+    }
+    if !args.boundaries.is_empty() {
+        spec.boundaries = args.boundaries.clone();
+    }
+    if !args.non_goals.is_empty() {
+        spec.non_goals = args.non_goals.clone();
+    }
+    if !args.decisions.is_empty() {
+        spec.decisions = args.decisions.clone();
+    }
+    if !args.questions.is_empty() {
+        spec.open_questions = args.questions.clone();
+    }
+    Ok(spec)
+}
+
+pub async fn update_spec(
+    client: &HubClient,
+    id: &str,
+    args: SpecArgs,
+    json: bool,
+) -> Result<(), CliError> {
+    let phase = match args.phase.as_deref() {
+        Some(raw) => Some(OrchestrationPhase::from_name(raw).ok_or_else(|| {
+            CliError::Usage(format!(
+                "invalid --phase '{raw}'; expected aligning, review, running, done, or cancelled"
+            ))
+        })?),
+        None => None,
+    };
+
+    let existing_spec = if args.file.is_none() {
+        client
+            .get_orchestration(id)
+            .await
+            .ok()
+            .and_then(|d| d.orchestration.spec)
+    } else {
+        None
+    };
+    let spec = build_goal_spec(existing_spec, &args)?;
+    let updated = client.update_orchestration_spec(id, &spec, phase).await?;
+    if json {
+        out_line(&json_pretty(&updated)?);
+    } else {
+        out_line(&format!(
+            "updated spec for orchestration {} [phase: {}]",
+            short_id(&updated.id),
+            updated.phase.as_str()
+        ));
+    }
+    Ok(())
+}
+
+pub async fn confirm(client: &HubClient, id: &str, json: bool) -> Result<(), CliError> {
+    let confirmed = client.confirm_orchestration(id).await?;
+    if json {
+        out_line(&json_pretty(&confirmed)?);
+    } else {
+        out_line(&format!(
+            "confirmed orchestration {} — phase is now {}",
+            short_id(&confirmed.id),
+            confirmed.phase.as_str()
+        ));
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -561,6 +660,8 @@ mod tests {
                 root_run_id: Some("root-11111111".into()),
                 space_id: None,
                 status: OrchestrationStatus::Active,
+                phase: OrchestrationPhase::Running,
+                spec: None,
                 created_at_ms: 1,
                 updated_at_ms: 1,
             },
@@ -599,5 +700,31 @@ mod tests {
         assert_eq!(lines.len(), 2);
         assert!(lines[1].contains("run_request"));
         assert!(lines[1].contains("Approve PR?"));
+    }
+
+    #[test]
+    fn build_goal_spec_merges_flags_over_existing_spec() {
+        let base = GoalSpec {
+            outcome: "Old outcome".into(),
+            acceptance_criteria: vec!["Existing criterion".into()],
+            scope: vec!["Hub".into()],
+            boundaries: vec![],
+            non_goals: vec![],
+            decisions: vec!["Keep SQLite".into()],
+            open_questions: vec!["Need mobile?".into()],
+        };
+        let merged = build_goal_spec(
+            Some(base),
+            &SpecArgs {
+                outcome: Some("New outcome".into()),
+                scope: vec!["Hub".into(), "Web".into()],
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(merged.outcome, "New outcome");
+        assert_eq!(merged.acceptance_criteria, vec!["Existing criterion"]);
+        assert_eq!(merged.scope, vec!["Hub", "Web"]);
+        assert_eq!(merged.decisions, vec!["Keep SQLite"]);
     }
 }

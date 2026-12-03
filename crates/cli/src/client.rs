@@ -746,6 +746,38 @@ impl HubClient {
         parse_json(response).await
     }
 
+    pub async fn update_orchestration_spec(
+        &self,
+        id: &str,
+        spec: &offdesk_protocol::GoalSpec,
+        phase: Option<offdesk_protocol::OrchestrationPhase>,
+    ) -> Result<offdesk_protocol::OrchestrationInfo, CliError> {
+        let response = self
+            .http
+            .patch(self.url(&format!("/orchestrations/{id}/spec")))
+            .json(&serde_json::json!({
+                "spec": spec,
+                "phase": phase,
+            }))
+            .send()
+            .await
+            .map_err(network_error)?;
+        parse_json(response).await
+    }
+
+    pub async fn confirm_orchestration(
+        &self,
+        id: &str,
+    ) -> Result<offdesk_protocol::OrchestrationInfo, CliError> {
+        let response = self
+            .http
+            .post(self.url(&format!("/orchestrations/{id}/confirm")))
+            .send()
+            .await
+            .map_err(network_error)?;
+        parse_json(response).await
+    }
+
     #[allow(clippy::too_many_arguments)]
     pub async fn post_orchestration_mail(
         &self,

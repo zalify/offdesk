@@ -33,6 +33,23 @@ export interface NeedsYouItem {
 
 export type OrchestrationStatus = "active" | "completed" | "cancelled" | "failed";
 
+export type OrchestrationPhase =
+  | "aligning"
+  | "review"
+  | "running"
+  | "done"
+  | "cancelled";
+
+export interface GoalSpec {
+  outcome: string;
+  acceptance_criteria: string[];
+  scope: string[];
+  boundaries: string[];
+  non_goals: string[];
+  decisions: string[];
+  open_questions: string[];
+}
+
 export type OrchestrationMailKind =
   | "status"
   | "question"
@@ -47,8 +64,24 @@ export interface OrchestrationInfo {
   root_run_id?: string | null;
   space_id?: string | null;
   status: OrchestrationStatus;
+  phase?: OrchestrationPhase;
+  spec?: GoalSpec | null;
   created_at_ms: number;
   updated_at_ms: number;
+}
+
+export interface OrchestrationRunSummary {
+  id: string;
+  machine_id: string;
+  terminal_id?: string | null;
+  agent: string;
+  cwd: string;
+  status: string;
+  label?: string | null;
+  title?: string | null;
+  role?: string | null;
+  parent_run_id?: string | null;
+  orchestration_id?: string | null;
 }
 
 export interface OrchestrationMailInfo {
@@ -68,7 +101,7 @@ export interface OrchestrationMailInfo {
 
 export interface OrchestrationDetail {
   orchestration: OrchestrationInfo;
-  runs: unknown[];
+  runs: OrchestrationRunSummary[];
   mail: OrchestrationMailInfo[];
 }
 
@@ -157,6 +190,80 @@ export async function getOrchestration(
     undefined,
     signal,
   );
+}
+
+export async function updateOrchestrationSpec(
+  id: string,
+  spec: GoalSpec,
+  phase?: OrchestrationPhase,
+): Promise<OrchestrationInfo> {
+  return orchRequest<OrchestrationInfo>(
+    "PATCH",
+    `/api/orchestrations/${encodeURIComponent(id)}/spec`,
+    { spec, phase },
+  );
+}
+
+export async function confirmOrchestration(id: string): Promise<OrchestrationInfo> {
+  return orchRequest<OrchestrationInfo>(
+    "POST",
+    `/api/orchestrations/${encodeURIComponent(id)}/confirm`,
+  );
+}
+
+export async function postOrchestrationMail(
+  id: string,
+  payload: {
+    kind: OrchestrationMailKind;
+    body: string;
+    thread_id?: string;
+    from_label?: string;
+    to_run_id?: string;
+    to_label?: string;
+  },
+): Promise<OrchestrationMailInfo> {
+  return orchRequest<OrchestrationMailInfo>(
+    "POST",
+    `/api/orchestrations/${encodeURIComponent(id)}/mail`,
+    payload,
+  );
+}
+
+export function canConfirmPhase(phase?: OrchestrationPhase | null): boolean {
+  return phase === "aligning" || phase === "review";
+}
+
+export function orchestrationPhaseLabel(phase?: OrchestrationPhase | null): string {
+  switch (phase ?? "running") {
+    case "aligning":
+      return "Aligning";
+    case "review":
+      return "Review";
+    case "running":
+      return "Running";
+    case "done":
+      return "Done";
+    case "cancelled":
+      return "Cancelled";
+  }
+}
+
+export interface GoalSpecSection {
+  key: keyof Omit<GoalSpec, "outcome">;
+  label: string;
+  items: string[];
+}
+
+export function goalSpecSections(spec?: GoalSpec | null): GoalSpecSection[] {
+  if (!spec) return [];
+  return [
+    { key: "acceptance_criteria", label: "Acceptance Criteria", items: spec.acceptance_criteria ?? [] },
+    { key: "scope", label: "Scope", items: spec.scope ?? [] },
+    { key: "boundaries", label: "Boundaries", items: spec.boundaries ?? [] },
+    { key: "non_goals", label: "Non-Goals", items: spec.non_goals ?? [] },
+    { key: "decisions", label: "Decisions", items: spec.decisions ?? [] },
+    { key: "open_questions", label: "Open Questions", items: spec.open_questions ?? [] },
+  ];
 }
 
 export function sortNeedsYouOldestFirst(items: NeedsYouItem[]): NeedsYouItem[] {

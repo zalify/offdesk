@@ -1,10 +1,23 @@
 use offdesk_protocol::{
-    AgentRunInfo, OrchestrationInfo, OrchestrationMailInfo, OrchestrationMailKind,
-    OrchestrationStatus,
+    AgentRunInfo, GoalSpec, OrchestrationInfo, OrchestrationMailInfo, OrchestrationMailKind,
+    OrchestrationPhase, OrchestrationStatus,
 };
 use rusqlite::{params, Connection, OptionalExtension};
 
 use super::{agent_runs, column_exists, now_ms};
+
+#[derive(Debug)]
+pub enum ConfirmError {
+    NotFound,
+    InvalidPhase(OrchestrationPhase),
+    Db(rusqlite::Error),
+}
+
+impl From<rusqlite::Error> for ConfirmError {
+    fn from(e: rusqlite::Error) -> Self {
+        Self::Db(e)
+    }
+}
 
 /// Idempotent schema initialization for multi-agent orchestrations & event-driven mail.
 pub fn init_schema(conn: &Connection) -> rusqlite::Result<()> {
@@ -67,16 +80,39 @@ pub fn init_schema(conn: &Connection) -> rusqlite::Result<()> {
             WHERE resolved_at IS NULL AND to_run_id IS NULL;
         ",
     )?;
+
+    for (col, ddl) in [
+        (
+            "phase",
+            "ALTER TABLE agent_orchestrations ADD COLUMN phase TEXT NOT NULL DEFAULT 'running'",
+        ),
+        (
+            "spec_json",
+            "ALTER TABLE agent_orchestrations ADD COLUMN spec_json TEXT",
+        ),
+    ] {
+        if !column_exists(conn, "agent_orchestrations", col)? {
+            conn.execute(ddl, [])?;
+        }
+    }
+
     Ok(())
 }
 
 fn map_orchestration(row: &rusqlite::Row<'_>) -> rusqlite::Result<OrchestrationInfo> {
+    let phase_str: String = row.get(7)?;
+    let spec_json: Option<String> = row.get(8)?;
+    let spec = spec_json
+        .as_deref()
+        .and_then(|s| serde_json::from_str::<GoalSpec>(s).ok());
     Ok(OrchestrationInfo {
         id: row.get(0)?,
         title: row.get(1)?,
         root_run_id: row.get(2)?,
         space_id: row.get(3)?,
         status: OrchestrationStatus::from_name(&row.get::<_, String>(4)?),
+        phase: OrchestrationPhase::from_name_or_default(&phase_str),
+        spec,
         created_at_ms: row.get(5)?,
         updated_at_ms: row.get(6)?,
     })
@@ -107,6 +143,26 @@ pub fn create_orchestration(
     root_run_id: Option<&str>,
     space_id: Option<&str>,
 ) -> rusqlite::Result<OrchestrationInfo> {
+    create_orchestration_with_spec(
+        conn,
+        user_id,
+        title,
+        root_run_id,
+        space_id,
+        OrchestrationPhase::Running,
+        None,
+    )
+}
+
+pub fn create_orchestration_with_spec(
+    conn: &Connection,
+    user_id: &str,
+    title: &str,
+    root_run_id: Option<&str>,
+    space_id: Option<&str>,
+    phase: OrchestrationPhase,
+    spec: Option<&GoalSpec>,
+) -> rusqlite::Result<OrchestrationInfo> {
     let id = uuid::Uuid::new_v4().to_string();
     let now = now_ms();
     let title = title.trim();
@@ -115,11 +171,22 @@ pub fn create_orchestration(
     } else {
         title
     };
+    let spec_json = spec.and_then(|s| serde_json::to_string(s).ok());
     conn.execute(
         "INSERT INTO agent_orchestrations (
-            id, user_id, title, root_run_id, space_id, status, created_at, updated_at
-         ) VALUES (?1, ?2, ?3, ?4, ?5, 'active', ?6, ?7)",
-        params![id, user_id, title, root_run_id, space_id, now, now],
+            id, user_id, title, root_run_id, space_id, status, phase, spec_json, created_at, updated_at
+         ) VALUES (?1, ?2, ?3, ?4, ?5, 'active', ?6, ?7, ?8, ?9)",
+        params![
+            id,
+            user_id,
+            title,
+            root_run_id,
+            space_id,
+            phase.as_str(),
+            spec_json,
+            now,
+            now
+        ],
     )?;
     if let Some(root_id) = root_run_id.filter(|s| !s.trim().is_empty()) {
         let _ = link_run_to_orchestration(conn, user_id, root_id, &id, None, Some("root"));
@@ -130,6 +197,8 @@ pub fn create_orchestration(
         root_run_id: root_run_id.map(str::to_string),
         space_id: space_id.map(str::to_string),
         status: OrchestrationStatus::Active,
+        phase,
+        spec: spec.cloned(),
         created_at_ms: now,
         updated_at_ms: now,
     })
@@ -142,7 +211,7 @@ pub fn get_orchestration(
 ) -> rusqlite::Result<Option<OrchestrationInfo>> {
     if let Some(exact) = conn
         .query_row(
-            "SELECT id, title, root_run_id, space_id, status, created_at, updated_at
+            "SELECT id, title, root_run_id, space_id, status, created_at, updated_at, phase, spec_json
              FROM agent_orchestrations
              WHERE user_id = ?1 AND id = ?2",
             params![user_id, id_or_prefix],
@@ -154,7 +223,7 @@ pub fn get_orchestration(
     }
     let pattern = format!("{id_or_prefix}%");
     let mut stmt = conn.prepare(
-        "SELECT id, title, root_run_id, space_id, status, created_at, updated_at
+        "SELECT id, title, root_run_id, space_id, status, created_at, updated_at, phase, spec_json
          FROM agent_orchestrations
          WHERE user_id = ?1 AND id LIKE ?2
          ORDER BY updated_at DESC
@@ -179,7 +248,7 @@ pub fn list_orchestrations(
     let limit = limit.clamp(1, 200) as i64;
     let status_str = status.map(OrchestrationStatus::as_str);
     let mut stmt = conn.prepare(
-        "SELECT id, title, root_run_id, space_id, status, created_at, updated_at
+        "SELECT id, title, root_run_id, space_id, status, created_at, updated_at, phase, spec_json
          FROM agent_orchestrations
          WHERE user_id = ?1 AND (?2 IS NULL OR status = ?2)
          ORDER BY updated_at DESC
@@ -195,12 +264,61 @@ pub fn update_orchestration_status(
     id: &str,
     status: OrchestrationStatus,
 ) -> rusqlite::Result<bool> {
+    let phase_override = match status {
+        OrchestrationStatus::Cancelled => Some(OrchestrationPhase::Cancelled.as_str()),
+        OrchestrationStatus::Completed => Some(OrchestrationPhase::Done.as_str()),
+        _ => None,
+    };
     let changed = conn.execute(
-        "UPDATE agent_orchestrations SET status = ?1, updated_at = ?2
-         WHERE id = ?3 AND user_id = ?4",
-        params![status.as_str(), now_ms(), id, user_id],
+        "UPDATE agent_orchestrations
+         SET status = ?1, phase = COALESCE(?2, phase), updated_at = ?3
+         WHERE id = ?4 AND user_id = ?5",
+        params![status.as_str(), phase_override, now_ms(), id, user_id],
     )?;
     Ok(changed > 0)
+}
+
+pub fn update_spec(
+    conn: &Connection,
+    user_id: &str,
+    id_or_prefix: &str,
+    spec: &GoalSpec,
+    phase: Option<OrchestrationPhase>,
+) -> rusqlite::Result<Option<OrchestrationInfo>> {
+    let Some(existing) = get_orchestration(conn, user_id, id_or_prefix)? else {
+        return Ok(None);
+    };
+    let next_phase = phase.unwrap_or(existing.phase);
+    let spec_json = serde_json::to_string(spec).unwrap_or_else(|_| "{}".to_string());
+    let now = now_ms();
+    conn.execute(
+        "UPDATE agent_orchestrations
+         SET spec_json = ?1, phase = ?2, updated_at = ?3
+         WHERE id = ?4 AND user_id = ?5",
+        params![spec_json, next_phase.as_str(), now, existing.id, user_id],
+    )?;
+    get_orchestration(conn, user_id, &existing.id)
+}
+
+pub fn confirm_orchestration(
+    conn: &Connection,
+    user_id: &str,
+    id_or_prefix: &str,
+) -> Result<OrchestrationInfo, ConfirmError> {
+    let Some(existing) = get_orchestration(conn, user_id, id_or_prefix)? else {
+        return Err(ConfirmError::NotFound);
+    };
+    if !existing.phase.can_confirm() {
+        return Err(ConfirmError::InvalidPhase(existing.phase));
+    }
+    let now = now_ms();
+    conn.execute(
+        "UPDATE agent_orchestrations
+         SET phase = 'running', status = 'active', updated_at = ?1
+         WHERE id = ?2 AND user_id = ?3",
+        params![now, existing.id, user_id],
+    )?;
+    get_orchestration(conn, user_id, &existing.id)?.ok_or(ConfirmError::NotFound)
 }
 
 pub fn link_run_to_orchestration(
@@ -530,5 +648,85 @@ mod tests {
 
         assert!(resolve_mail(&conn, "u1", &q.id).unwrap());
         assert!(list_unresolved_human_mail(&conn, "u1").unwrap().is_empty());
+    }
+
+    #[test]
+    fn migrates_legacy_agent_orchestrations_idempotently_and_enforces_confirm_gate() {
+        let conn = test_db();
+        // Simulate a legacy pre-Goal-Room `agent_orchestrations` table without `phase`/`spec_json`.
+        conn.execute_batch(
+            "DROP TABLE orchestration_mail;
+             DROP TABLE agent_orchestrations;
+             CREATE TABLE agent_orchestrations (
+                id TEXT PRIMARY KEY,
+                user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+                title TEXT NOT NULL,
+                root_run_id TEXT,
+                space_id TEXT,
+                status TEXT NOT NULL DEFAULT 'active',
+                created_at INTEGER NOT NULL,
+                updated_at INTEGER NOT NULL
+             );
+             INSERT INTO agent_orchestrations (id, user_id, title, status, created_at, updated_at)
+             VALUES ('legacy-orch', 'u1', 'Legacy Orch', 'active', 100, 200);",
+        )
+        .unwrap();
+
+        // Running init_schema twice must succeed and preserve legacy rows with phase='running'
+        init_schema(&conn).unwrap();
+        init_schema(&conn).unwrap();
+
+        let legacy = get_orchestration(&conn, "u1", "legacy-orch")
+            .unwrap()
+            .expect("legacy row preserved");
+        assert_eq!(legacy.phase, OrchestrationPhase::Running);
+        assert_eq!(legacy.spec, None);
+        assert!(matches!(
+            confirm_orchestration(&conn, "u1", "legacy-orch"),
+            Err(ConfirmError::InvalidPhase(OrchestrationPhase::Running))
+        ));
+
+        // Create an aligning Goal Room orchestration, update spec to review, then confirm -> running
+        let goal = create_orchestration_with_spec(
+            &conn,
+            "u1",
+            "Goal Room Feature",
+            None,
+            None,
+            OrchestrationPhase::Aligning,
+            None,
+        )
+        .unwrap();
+        assert_eq!(goal.phase, OrchestrationPhase::Aligning);
+
+        let spec = GoalSpec {
+            outcome: "Deliver dual-pane Goal Room".into(),
+            acceptance_criteria: vec!["Confirm button transitions to running".into()],
+            scope: vec!["Hub + CLI + Web".into()],
+            boundaries: vec!["Backwards compatible".into()],
+            non_goals: vec!["Mobile redesign".into()],
+            decisions: vec!["Store spec_json on agent_orchestrations".into()],
+            open_questions: vec![],
+        };
+        let reviewed = update_spec(
+            &conn,
+            "u1",
+            &goal.id,
+            &spec,
+            Some(OrchestrationPhase::Review),
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(reviewed.phase, OrchestrationPhase::Review);
+        assert_eq!(reviewed.spec.as_ref(), Some(&spec));
+
+        let confirmed = confirm_orchestration(&conn, "u1", &goal.id).unwrap();
+        assert_eq!(confirmed.phase, OrchestrationPhase::Running);
+
+        // Confirming again must fail with InvalidPhase(Running)
+        assert!(matches!(
+            confirm_orchestration(&conn, "u1", &goal.id),
+            Err(ConfirmError::InvalidPhase(OrchestrationPhase::Running))
+        ));
     }
 }
