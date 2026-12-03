@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   createSelection,
+  cursorCellSpan,
   detectScrollShift,
   extractSelectionText,
   getVisibleSelectionRanges,
@@ -28,6 +29,37 @@ function makeFrame(
     wrapped_rows: opts?.wrapped_rows,
   };
 }
+
+describe("cursorCellSpan", () => {
+  // Claude Code's input box: the prompt, then a Chinese placeholder with the
+  // cursor on its first character.
+  const row = [
+    { c: 0, t: "❯" },
+    { c: 2, t: "部署好了去看一下" },
+  ];
+
+  it("covers both cells of a wide character", () => {
+    expect(cursorCellSpan(row, 2)).toEqual({ col: 2, width: 2 });
+    expect(cursorCellSpan(row, 4)).toEqual({ col: 4, width: 2 });
+  });
+
+  it("starts at the character's first cell when the cursor is on its second", () => {
+    expect(cursorCellSpan(row, 3)).toEqual({ col: 2, width: 2 });
+  });
+
+  it("is one cell on a narrow character", () => {
+    expect(cursorCellSpan(row, 0)).toEqual({ col: 0, width: 1 });
+    expect(cursorCellSpan([{ c: 0, t: "ab部c" }], 1)).toEqual({ col: 1, width: 1 });
+    expect(cursorCellSpan([{ c: 0, t: "ab部c" }], 4)).toEqual({ col: 4, width: 1 });
+  });
+
+  it("is one cell where nothing is written", () => {
+    expect(cursorCellSpan(row, 1)).toEqual({ col: 1, width: 1 });
+    expect(cursorCellSpan(row, 18)).toEqual({ col: 18, width: 1 });
+    expect(cursorCellSpan([], 5)).toEqual({ col: 5, width: 1 });
+    expect(cursorCellSpan(undefined, 5)).toEqual({ col: 5, width: 1 });
+  });
+});
 
 describe("detectScrollShift", () => {
   it("detects full-screen upward and downward scroll", () => {
