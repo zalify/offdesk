@@ -10,17 +10,14 @@ import {
 } from "./helpers";
 import { locate, readDownload } from "./fetch-files.helpers";
 
-async function clickAndDownload(page: Page, needle: string) {
+async function clickPath(page: Page, needle: string) {
   const { x, y } = await locate(page, needle);
-  // xterm's Linkifier needs a hover before it will activate on click.
   await page.mouse.move(x - 4, y);
   await page.mouse.move(x, y);
-  const download = page.waitForEvent("download", { timeout: 15_000 });
   await page.mouse.click(x, y);
-  return download;
 }
 
-test("clicking a bare absolute path downloads the file", async ({ page }) => {
+test("clicking a bare absolute path previews the file in-app and can download it", async ({ page }) => {
   await openApp(page);
   await resetMachineState(page);
   await requestMachineControl(page);
@@ -33,7 +30,12 @@ test("clicking a bare absolute path downloads the file", async ({ page }) => {
   await expandTerminalById(page, id);
   await expect.poll(() => readTerminalBuffer(page, id)).toContain("wrote /tmp/e2e-fetch-bare.txt");
 
-  const download = await clickAndDownload(page, "/tmp/e2e-fetch-bare.txt");
+  await clickPath(page, "/tmp/e2e-fetch-bare.txt");
+  await expect(page.getByTestId("file-browser-preview-name")).toHaveText("e2e-fetch-bare.txt", { timeout: 15_000 });
+  await expect(page.getByTestId("file-browser-preview-text")).toContainText("bare contents");
+  const downloadPromise = page.waitForEvent("download", { timeout: 15_000 });
+  await page.getByTestId("file-browser-preview-download").click();
+  const download = await downloadPromise;
   expect(download.suggestedFilename()).toBe("e2e-fetch-bare.txt");
   expect(await readDownload(download)).toBe("bare contents\n");
 });
@@ -51,9 +53,9 @@ test("clicking a ./relative path resolves against the terminal cwd", async ({ pa
   await expandTerminalById(page, id);
   await expect.poll(() => readTerminalBuffer(page, id)).toContain("see ./e2e-fetch-rel.txt");
 
-  const download = await clickAndDownload(page, "./e2e-fetch-rel.txt");
-  expect(download.suggestedFilename()).toBe("e2e-fetch-rel.txt");
-  expect(await readDownload(download)).toBe("rel contents\n");
+  await clickPath(page, "./e2e-fetch-rel.txt");
+  await expect(page.getByTestId("file-browser-preview-name")).toHaveText("e2e-fetch-rel.txt", { timeout: 15_000 });
+  await expect(page.getByTestId("file-browser-preview-text")).toContainText("rel contents");
 });
 
 test("a missing file shows an error notice instead of downloading", async ({ page }) => {
@@ -66,14 +68,11 @@ test("a missing file shows an error notice instead of downloading", async ({ pag
   });
   await expandTerminalById(page, id);
   await expect.poll(() => readTerminalBuffer(page, id)).toContain("gone /tmp/e2e-no");
-  const { x, y } = await locate(page, "/tmp/e2e-no/such-file.txt");
-  await page.mouse.move(x - 4, y);
-  await page.mouse.move(x, y);
-  await page.mouse.click(x, y);
+  await clickPath(page, "/tmp/e2e-no/such-file.txt");
   await expect(page.getByTestId("offdesk-notice")).toContainText("such-file.txt not found");
 });
 
-test("clicking an OSC 8 file link downloads the file", async ({ page }) => {
+test("clicking an OSC 8 file link previews the file in-app", async ({ page }) => {
   await openApp(page);
   await resetMachineState(page);
   await requestMachineControl(page);
@@ -86,7 +85,7 @@ test("clicking an OSC 8 file link downloads the file", async ({ page }) => {
   await expandTerminalById(page, id);
   await expect.poll(() => readTerminalBuffer(page, id)).toContain("OSC_LINK");
 
-  const download = await clickAndDownload(page, "OSC_LINK");
-  expect(download.suggestedFilename()).toBe("e2e osc 文件.txt");
-  expect(await readDownload(download)).toBe("中文内容\n");
+  await clickPath(page, "OSC_LINK");
+  await expect(page.getByTestId("file-browser-preview-name")).toHaveText("e2e osc 文件.txt", { timeout: 15_000 });
+  await expect(page.getByTestId("file-browser-preview-text")).toContainText("中文内容");
 });

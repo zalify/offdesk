@@ -56,6 +56,37 @@ export function imageMimeFor(name: string, mime: string): string | null {
   return null;
 }
 
+/**
+ * Whether the built-in FilePreview can render this file in-app (image,
+ * markdown, PDF, docx, or text/code). Non-previewable binaries (archives,
+ * installers, etc.) return false so callers can download them directly.
+ */
+export function isPreviewableFile(name: string, mime = ""): boolean {
+  const ext = extensionOf(name);
+  const lowerMime = mime.toLowerCase();
+  if (imageMimeFor(name, lowerMime)) return true;
+  if (MARKDOWN_EXTS.has(ext) || lowerMime === "text/markdown" || lowerMime === "text/x-markdown") {
+    return true;
+  }
+  if (ext === "pdf" || lowerMime === "application/pdf") return true;
+  if (
+    ext === "docx" ||
+    lowerMime === "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+  ) {
+    return true;
+  }
+  const base = (name.split(/[\\/]/).pop() ?? name).toLowerCase();
+  if (
+    TEXT_EXTS.has(ext) ||
+    TEXT_NAMES.has(base) ||
+    lowerMime.startsWith("text/") ||
+    TEXT_APP_MIME.test(lowerMime)
+  ) {
+    return true;
+  }
+  return false;
+}
+
 export function base64ToBytes(b64: string): Uint8Array {
   const bin = atob(b64);
   const out = new Uint8Array(bin.length);

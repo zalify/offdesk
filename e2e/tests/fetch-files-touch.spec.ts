@@ -1,6 +1,6 @@
 import { test, expect, devices, type Page } from "@playwright/test";
 import { createTerminalViaApi, mobileTakeControl, openApp, readTerminalBuffer, resetMachineState } from "./helpers";
-import { locate, readDownload } from "./fetch-files.helpers";
+import { locate } from "./fetch-files.helpers";
 
 test.use({ ...devices["iPhone 14"], browserName: "chromium" });
 
@@ -13,11 +13,9 @@ const tap = async (page: Page, needle: string) => {
       type,
       touchPoints: type === "touchEnd" ? [] : [{ x, y, radiusX: 12, radiusY: 12, force: 1, id: 1 }],
     });
-  const download = page.waitForEvent("download", { timeout: 15_000 });
   await touch("touchStart");
   await page.waitForTimeout(60);
   await touch("touchEnd");
-  return download;
 };
 
 for (const [name, command, needle, filename, body] of [
@@ -26,18 +24,18 @@ for (const [name, command, needle, filename, body] of [
     `printf 'tap two\\n' > /tmp/e2e-tap-bare.txt; printf 'out: /tmp/e2e-tap-bare.txt\\n'; sleep 600`,
     "/tmp/e2e-tap-bare.txt",
     "e2e-tap-bare.txt",
-    "tap two\n",
+    "tap two",
   ],
 ] as const) {
-  test(`tapping ${name} downloads the file`, async ({ page }) => {
+  test(`tapping ${name} previews the file in-app`, async ({ page }) => {
     await openApp(page);
     await resetMachineState(page);
     await mobileTakeControl(page);
     const id = await createTerminalViaApi(page, { cwd: "/tmp", startupCommand: command });
     await expect.poll(() => readTerminalBuffer(page, id)).toContain(needle);
-    const download = await tap(page, needle);
-    expect(download.suggestedFilename()).toBe(filename);
-    expect(await readDownload(download)).toBe(body);
+    await tap(page, needle);
+    await expect(page.getByTestId("file-browser-preview-name")).toHaveText(filename, { timeout: 15_000 });
+    await expect(page.getByTestId("file-browser-preview-text")).toContainText(body);
   });
 }
 
@@ -53,7 +51,7 @@ for (const [half, needle] of [
   ["second-row", TAIL],
   ["first-row", HEAD],
 ] as const) {
-  test(`tapping the ${half} half of a path broken over two rows downloads it without the keyboard`, async ({ page }) => {
+  test(`tapping the ${half} half of a path broken over two rows previews it without the keyboard`, async ({ page }) => {
     await openApp(page);
     await resetMachineState(page);
     await mobileTakeControl(page);
@@ -72,9 +70,9 @@ for (const [half, needle] of [
       .toBe(true);
 
     await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
-    const download = await tap(page, needle);
-    expect(download.suggestedFilename()).toBe("hard-wrapped-path-file.txt");
-    expect(await readDownload(download)).toBe("joined\n");
+    await tap(page, needle);
+    await expect(page.getByTestId("file-browser-preview-name")).toHaveText("hard-wrapped-path-file.txt", { timeout: 15_000 });
+    await expect(page.getByTestId("file-browser-preview-text")).toContainText("joined");
     // The link took the tap: the terminal did not take focus (and the keyboard).
     expect(
       await page.evaluate(() => document.activeElement?.getAttribute("aria-label") === "Terminal input" ?? false),

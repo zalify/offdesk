@@ -3,7 +3,8 @@ import type { RemoteFile } from "./api";
 import { saveDownloadedFile } from "./saveDownload";
 import type { SavedDownload } from "./saveDownload";
 import { baseName } from "./remoteFileLinks";
-import { showNotice } from "./workspaceToast";
+import { isPreviewableFile } from "./filePreview";
+import { dismissNotice, showNotice } from "./workspaceToast";
 import type { NoticeAction } from "./workspaceToast";
 
 export const MAX_FETCH_BYTES = 20 * 1024 * 1024;
@@ -19,6 +20,8 @@ export interface FetchRemoteFileOptions {
   cwd?: string;
   /** Called with the resolved path when the target turns out to be a directory. */
   onDirectory?: (resolvedPath: string) => void;
+  /** Called with the canonical path when the file can be previewed in-app. */
+  onPreview?: (resolvedPath: string) => void;
 }
 
 export interface FetchRemoteFileDeps {
@@ -32,12 +35,14 @@ export interface FetchRemoteFileDeps {
     message: string,
     opts?: { action?: NoticeAction; timeoutMs?: number; tone?: "info" | "error" },
   ) => void;
+  dismiss?: () => void;
 }
 
 const defaultDeps: FetchRemoteFileDeps = {
   read: apiReadFile,
   save: saveDownloadedFile,
   notify: showNotice,
+  dismiss: () => dismissNotice(),
 };
 
 const inFlight = new Set<string>();
@@ -151,7 +156,7 @@ export async function fetchRemoteFile(
   options: FetchRemoteFileOptions,
   deps: FetchRemoteFileDeps = defaultDeps,
 ): Promise<void> {
-  const { machineId, path, fallbackPath, cwd, onDirectory } = options;
+  const { machineId, path, fallbackPath, cwd, onDirectory, onPreview } = options;
   const key = `${machineId}\0${cwd ?? ""}\0${path}`;
   if (inFlight.has(key)) return;
   inFlight.add(key);
@@ -175,6 +180,11 @@ export async function fetchRemoteFile(
         return;
       }
       deps.notify(describeFetchError(err, path), { tone: "error", timeoutMs: 8000 });
+      return;
+    }
+    if (onPreview && isPreviewableFile(file.name, file.mime)) {
+      deps.dismiss?.();
+      onPreview(file.path || path);
       return;
     }
     await saveFetchedFile(file, deps);
