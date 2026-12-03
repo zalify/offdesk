@@ -76,6 +76,27 @@ export function isWideChar(cp: number): boolean {
   );
 }
 
+/**
+ * The cells the glyph under the cursor takes up. A CJK character or emoji is
+ * two cells wide, so a cursor on either of its cells covers both, starting at
+ * its first cell; anything else, or an empty cell, is the one cell.
+ */
+export function cursorCellSpan(
+  rowSpans: readonly NativeTermSpanLike[] | undefined,
+  cursorCol: number,
+): { col: number; width: 1 | 2 } {
+  for (const sp of rowSpans ?? []) {
+    if (sp.c > cursorCol) continue;
+    let col = sp.c;
+    for (const ch of sp.t) {
+      const w = isWideChar(ch.codePointAt(0) ?? 0) ? 2 : 1;
+      if (cursorCol < col + w) return { col, width: w };
+      col += w;
+    }
+  }
+  return { col: cursorCol, width: 1 };
+}
+
 export function extractFrameRows(frame: NativeTermFrameLike): StoredRow[] {
   const rows: StoredRow[] = new Array(frame.rows);
   for (let r = 0; r < frame.rows; r++) {

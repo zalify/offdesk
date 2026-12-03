@@ -28,6 +28,7 @@ import {
   createSelection,
   extractSelectionText,
   getVisibleSelectionRanges,
+  cursorCellSpan,
   isWideChar,
   syncSelectionWithFrame,
   updateSelectionEnd,
@@ -792,9 +793,14 @@ export const TerminalView = forwardRef<TerminalViewRef, TerminalViewProps>(
         // 3. Cursor (dynamic DECSCUSR shape + unfocused hollow outline + IME anchor)
         let solidBlockCursor: { col: number; row: number } | null = null;
         if (frame.cursor) {
-          const [cx, cy] = frame.cursor;
+          const cy = frame.cursor[1];
+          // A wide character (CJK, emoji) takes two cells: the cursor covers
+          // both. One cell wide, the block hid the half of the glyph that is
+          // painted in the cursor's text color outside it.
+          const { col: cx, width: cursorCells } = cursorCellSpan(frame.spans[cy], frame.cursor[0]);
           const cursorX = padX + cx * cellW;
           const cursorY = padY + cy * cellH;
+          const cursorW = cursorCells * cellW;
           const shape = !focusedRef.current ? "hollow" : (frame.cursor_shape ?? "block");
           ctx.fillStyle = cursorCol;
           ctx.strokeStyle = cursorCol;
@@ -803,14 +809,14 @@ export const TerminalView = forwardRef<TerminalViewRef, TerminalViewProps>(
             ctx.fillRect(Math.round(cursorX), cursorY, 2, cellH);
           } else if (shape === "underline") {
             ctx.globalAlpha = 0.92;
-            ctx.fillRect(cursorX, cursorY + cellH - 2, cellW, 2);
+            ctx.fillRect(cursorX, cursorY + cellH - 2, cursorW, 2);
           } else if (shape === "hollow") {
             ctx.globalAlpha = 0.7;
             ctx.lineWidth = 1.25;
-            ctx.strokeRect(cursorX + 0.75, cursorY + 0.75, cellW - 1.5, cellH - 1.5);
+            ctx.strokeRect(cursorX + 0.75, cursorY + 0.75, cursorW - 1.5, cellH - 1.5);
           } else {
             ctx.globalAlpha = 0.92;
-            ctx.fillRect(cursorX, cursorY, cellW, cellH);
+            ctx.fillRect(cursorX, cursorY, cursorW, cellH);
             solidBlockCursor = { col: cx, row: cy };
           }
           ctx.globalAlpha = 1;
