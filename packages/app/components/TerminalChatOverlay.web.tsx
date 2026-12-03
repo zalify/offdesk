@@ -177,7 +177,7 @@ export function TerminalChatOverlay({
         style={{
           flex: 1,
           overflowY: "auto",
-          padding: "44px 16px 16px 16px",
+          padding: "14px 16px 16px 16px",
           display: "flex",
           flexDirection: "column",
           gap: 10,

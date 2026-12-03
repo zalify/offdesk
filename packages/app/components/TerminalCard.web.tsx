@@ -609,6 +609,85 @@ const TerminalCardComponent = forwardRef<TerminalCardRef, TerminalCardProps>(fun
         </div>
       )}
 
+      {/* Tab mode: slim view-mode header bar above the terminal so it never
+          overlaps row 0 cells (e.g. right-aligned wrapped file paths). */}
+      {isTab && (
+        <div
+          style={{
+            display: "flex",
+            alignItems: "center",
+            justifyContent: "flex-end",
+            padding: "4px 10px",
+            borderBottom: `1px solid ${colors.border}`,
+            background: colors.bg1,
+            flexShrink: 0,
+          }}
+        >
+          <div
+            data-testid="terminal-view-toggle"
+            role="tablist"
+            aria-label="Terminal view mode"
+            title="Switch Chat / Terminal view (⌘⇧J / Ctrl+Shift+J)"
+            style={{
+              display: "inline-flex",
+              alignItems: "center",
+              padding: 2,
+              borderRadius: 999,
+              background: colors.bg0,
+              border: `1px solid ${colors.line}`,
+              gap: 2,
+            }}
+          >
+            <button
+              type="button"
+              role="tab"
+              aria-selected={viewMode === "chat"}
+              data-testid="terminal-view-toggle-chat"
+              onClick={() => handleSelectViewMode("chat")}
+              style={{
+                display: "inline-flex",
+                alignItems: "center",
+                gap: 4,
+                padding: "2px 9px",
+                borderRadius: 999,
+                border: "none",
+                background: viewMode === "chat" ? colors.accent : "transparent",
+                color: viewMode === "chat" ? "#fff" : colors.fg1,
+                fontSize: rem(11),
+                fontWeight: 500,
+                cursor: "pointer",
+              }}
+            >
+              <MessageSquare size={11} aria-hidden />
+              Chat
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={viewMode === "terminal"}
+              data-testid="terminal-view-toggle-terminal"
+              onClick={() => handleSelectViewMode("terminal")}
+              style={{
+                display: "inline-flex",
+                alignItems: "center",
+                gap: 4,
+                padding: "2px 9px",
+                borderRadius: 999,
+                border: "none",
+                background: viewMode === "terminal" ? colors.accent : "transparent",
+                color: viewMode === "terminal" ? "#fff" : colors.fg1,
+                fontSize: rem(11),
+                fontWeight: 500,
+                cursor: "pointer",
+              }}
+            >
+              <TerminalIcon size={11} aria-hidden />
+              Terminal
+            </button>
+          </div>
+        </div>
+      )}
+
       {/* Terminal content */}
       <div
         style={isTab ? {
@@ -629,108 +708,30 @@ const TerminalCardComponent = forwardRef<TerminalCardRef, TerminalCardProps>(fun
           } : {
             width: "100%", height: "100%",
           }}>
-            {isTab && (
-              <div
-                data-testid="terminal-view-toggle"
-                role="tablist"
-                aria-label="Terminal view mode"
-                title="Switch Chat / Terminal view (⌘⇧J / Ctrl+Shift+J)"
-                style={{
-                  position: "absolute",
-                  top: 8,
-                  right: 10,
-                  zIndex: 8,
-                  display: "inline-flex",
-                  alignItems: "center",
-                  padding: 2,
-                  borderRadius: 999,
-                  background: colors.bg1,
-                  border: `1px solid ${colors.line}`,
-                  boxShadow: "0 2px 8px rgba(0, 0, 0, 0.25)",
-                  gap: 2,
-                }}
-              >
-                <button
-                  type="button"
-                  role="tab"
-                  aria-selected={viewMode === "chat"}
-                  data-testid="terminal-view-toggle-chat"
-                  onClick={() => handleSelectViewMode("chat")}
-                  style={{
-                    display: "inline-flex",
-                    alignItems: "center",
-                    gap: 4,
-                    padding: "3px 9px",
-                    borderRadius: 999,
-                    border: "none",
-                    background: viewMode === "chat" ? colors.accent : "transparent",
-                    color: viewMode === "chat" ? "#fff" : colors.fg1,
-                    fontSize: rem(11),
-                    fontWeight: 500,
-                    cursor: "pointer",
-                  }}
-                >
-                  <MessageSquare size={11} aria-hidden />
-                  Chat
-                </button>
-                <button
-                  type="button"
-                  role="tab"
-                  aria-selected={viewMode === "terminal"}
-                  data-testid="terminal-view-toggle-terminal"
-                  onClick={() => handleSelectViewMode("terminal")}
-                  style={{
-                    display: "inline-flex",
-                    alignItems: "center",
-                    gap: 4,
-                    padding: "3px 9px",
-                    borderRadius: 999,
-                    border: "none",
-                    background: viewMode === "terminal" ? colors.accent : "transparent",
-                    color: viewMode === "terminal" ? "#fff" : colors.fg1,
-                    fontSize: rem(11),
-                    fontWeight: 500,
-                    cursor: "pointer",
-                  }}
-                >
-                  <TerminalIcon size={11} aria-hidden />
-                  Terminal
-                </button>
-              </div>
-            )}
-
             {terminal.reachable && isTab ? (
-              <div
-                style={{
-                  width: "100%",
-                  height: "100%",
-                  display: viewMode === "chat" ? "none" : "block",
-                }}
+              <Suspense
+                fallback={<LazyLoadingFallback />}
               >
-                <Suspense
-                  fallback={<LazyLoadingFallback />}
-                >
-                  <LiveTerminalView
-                    key={terminal.id}
-                    ref={termViewRef}
-                    machineId={terminal.machine_id}
-                    terminalId={terminal.id}
-                    wsUrl={wsUrl!}
-                    cols={terminal.cols}
-                    rows={terminal.rows}
-                    displayMode={isTab ? "immersive" : "card"}
-                    isController={isController}
-                    isActive={isVisible && (!isCompact || isActive)}
-                    canType={canType}
-                    canResizeTerminal={isTab && isController && viewMode === "terminal" && (!isCompact || isActive)}
-                    onReconnectingChange={setTerminalReconnecting}
-                    onReady={onReady}
-                    inputTransformRef={inputTransformRef}
-                    cwd={terminal.cwd}
-                    onOpenDirectory={onOpenDirectory}
-                  />
-                </Suspense>
-              </div>
+                <LiveTerminalView
+                  key={terminal.id}
+                  ref={termViewRef}
+                  machineId={terminal.machine_id}
+                  terminalId={terminal.id}
+                  wsUrl={wsUrl!}
+                  cols={terminal.cols}
+                  rows={terminal.rows}
+                  displayMode={isTab ? "immersive" : "card"}
+                  isController={isController}
+                  isActive={isVisible && (!isCompact || isActive)}
+                  canType={canType}
+                  canResizeTerminal={isTab && isController && viewMode === "terminal" && (!isCompact || isActive)}
+                  onReconnectingChange={setTerminalReconnecting}
+                  onReady={onReady}
+                  inputTransformRef={inputTransformRef}
+                  cwd={terminal.cwd}
+                  onOpenDirectory={onOpenDirectory}
+                />
+              </Suspense>
             ) : !isTab ? (
               <TerminalPreviewText
                 machineId={terminal.machine_id}
