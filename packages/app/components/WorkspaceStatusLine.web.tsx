@@ -27,6 +27,7 @@ import {
   getUiUpdateState,
   subscribeUiUpdates,
 } from "@/lib/uiUpdates";
+import { NeedsYouQueue } from "./NeedsYouQueue.web";
 import { StatusBadge, StatusEnd, StatusLine } from "./Primitives.web";
 
 export function WorkspaceStatusLine({
@@ -230,6 +231,11 @@ export function WorkspaceStatusLine({
           ↑ reload UI
         </button>
       ) : null}
+      <NeedsYouQueue
+        terminals={terminals}
+        deviceId={deviceId}
+        onOpenTerminal={onOpenTerminal}
+      />
       {onOpenChat ? (
         <button
           type="button"

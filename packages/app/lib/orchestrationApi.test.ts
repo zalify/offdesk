@@ -1,0 +1,82 @@
+import { describe, expect, it } from "vitest";
+import {
+  buildReplyPayload,
+  formatWaitingDuration,
+  needsYouKindLabel,
+  sortNeedsYouOldestFirst,
+  type NeedsYouItem,
+} from "./orchestrationApi";
+
+describe("orchestrationApi helpers", () => {
+  it("sorts NeedsYou items oldest-first without mutating input", () => {
+    const items: NeedsYouItem[] = [
+      {
+        id: "b",
+        kind: "run_request",
+        title: "newer",
+        waiting_since_ms: 2000,
+      },
+      {
+        id: "a",
+        kind: "orchestration_question",
+        title: "older",
+        waiting_since_ms: 1000,
+      },
+    ];
+    const sorted = sortNeedsYouOldestFirst(items);
+    expect(sorted.map((i) => i.id)).toEqual(["a", "b"]);
+    expect(items.map((i) => i.id)).toEqual(["b", "a"]);
+  });
+
+  it("formats waiting durations cleanly", () => {
+    expect(formatWaitingDuration(10_000, 10_000)).toBe("0s");
+    expect(formatWaitingDuration(10_000, 45_000)).toBe("35s");
+    expect(formatWaitingDuration(0, 180_000)).toBe("3m");
+    expect(formatWaitingDuration(0, 7_200_000)).toBe("2h");
+  });
+
+  it("labels all four NeedsYou kinds", () => {
+    expect(needsYouKindLabel("run_request")).toBe("run");
+    expect(needsYouKindLabel("terminal_confirmation")).toBe("confirm");
+    expect(needsYouKindLabel("bot_question")).toBe("bot");
+    expect(needsYouKindLabel("orchestration_question")).toBe("orch");
+  });
+
+  it("builds reply payloads for run requests, confirmations, and orchestration questions", () => {
+    const runItem: NeedsYouItem = {
+      id: "run_request:req-1",
+      kind: "run_request",
+      title: "worker-1",
+      run_id: "run-1",
+      request_id: "req-1",
+      machine_id: "m-1",
+      terminal_id: "t-1",
+      waiting_since_ms: 1000,
+    };
+    expect(
+      buildReplyPayload(runItem, { optionId: "opt-yes", deviceId: "dev-1" }),
+    ).toEqual({
+      kind: "run_request",
+      run_id: "run-1",
+      request_id: "req-1",
+      machine_id: "m-1",
+      terminal_id: "t-1",
+      option_id: "opt-yes",
+      device_id: "dev-1",
+    });
+
+    const orchItem: NeedsYouItem = {
+      id: "orchestration_question:mail-9",
+      kind: "orchestration_question",
+      title: "implementer (question)",
+      orchestration_id: "orch-1",
+      mail_id: "mail-9",
+      waiting_since_ms: 1000,
+    };
+    expect(buildReplyPayload(orchItem, { text: "Proceed with option A" })).toEqual({
+      kind: "orchestration_question",
+      mail_id: "mail-9",
+      text: "Proceed with option A",
+    });
+  });
+});

@@ -1,0 +1,211 @@
+import { ApiError, eventsWsUrl, getBaseUrl } from "./api";
+import { isSecureConnection, secureFetch } from "./secureTransport";
+
+export type NeedsYouKind =
+  | "run_request"
+  | "terminal_confirmation"
+  | "bot_question"
+  | "orchestration_question";
+
+export interface NeedsYouOption {
+  id: string;
+  label: string;
+  detail?: string | null;
+}
+
+export interface NeedsYouItem {
+  id: string;
+  kind: NeedsYouKind;
+  title: string;
+  prompt?: string | null;
+  options?: NeedsYouOption[];
+  machine_id?: string | null;
+  terminal_id?: string | null;
+  run_id?: string | null;
+  request_id?: string | null;
+  bot_session_id?: string | null;
+  orchestration_id?: string | null;
+  mail_id?: string | null;
+  agent?: string | null;
+  cwd?: string | null;
+  waiting_since_ms: number;
+}
+
+export type OrchestrationStatus = "active" | "completed" | "cancelled" | "failed";
+
+export type OrchestrationMailKind =
+  | "status"
+  | "question"
+  | "handoff"
+  | "reply"
+  | "worker_done"
+  | "escalation";
+
+export interface OrchestrationInfo {
+  id: string;
+  title: string;
+  root_run_id?: string | null;
+  space_id?: string | null;
+  status: OrchestrationStatus;
+  created_at_ms: number;
+  updated_at_ms: number;
+}
+
+export interface OrchestrationMailInfo {
+  id: string;
+  orchestration_id: string;
+  thread_id: string;
+  kind: OrchestrationMailKind;
+  from_run_id?: string | null;
+  from_label: string;
+  to_run_id?: string | null;
+  to_label?: string | null;
+  body: string;
+  resolved_at_ms?: number | null;
+  created_at_ms: number;
+  wake_suppressed_reason?: string | null;
+}
+
+export interface OrchestrationDetail {
+  orchestration: OrchestrationInfo;
+  runs: unknown[];
+  mail: OrchestrationMailInfo[];
+}
+
+export interface ReplyNeedsYouPayload {
+  kind: NeedsYouKind;
+  run_id?: string;
+  request_id?: string;
+  machine_id?: string;
+  terminal_id?: string;
+  bot_session_id?: string;
+  mail_id?: string;
+  approve?: boolean;
+  option_id?: string;
+  text?: string;
+  device_id?: string;
+}
+
+function currentBearerToken(): string | null {
+  try {
+    const ws = eventsWsUrl();
+    const parsed = new URL(ws, "http://localhost");
+    return parsed.searchParams.get("token");
+  } catch {
+    return null;
+  }
+}
+
+async function orchRequest<T>(
+  method: string,
+  path: string,
+  body?: unknown,
+  signal?: AbortSignal,
+): Promise<T> {
+  const headers: Record<string, string> = {
+    "Content-Type": "application/json",
+  };
+  const token = currentBearerToken();
+  if (token) {
+    headers["Authorization"] = `Bearer ${token}`;
+  }
+
+  const res = isSecureConnection()
+    ? await secureFetch(method, path, body ? JSON.stringify(body) : undefined, signal)
+    : await fetch(`${getBaseUrl()}${path}`, {
+        method,
+        headers,
+        body: body ? JSON.stringify(body) : undefined,
+        signal,
+      });
+
+  if (!res.ok) {
+    const text = await res.text();
+    throw new ApiError(res.status, text);
+  }
+  const text = await res.text();
+  if (!text) return undefined as T;
+  return JSON.parse(text) as T;
+}
+
+export async function fetchNeedsYou(signal?: AbortSignal): Promise<NeedsYouItem[]> {
+  const items = await orchRequest<NeedsYouItem[]>("GET", "/api/needs-you", undefined, signal);
+  return sortNeedsYouOldestFirst(items ?? []);
+}
+
+export async function replyNeedsYou(
+  payload: ReplyNeedsYouPayload,
+): Promise<{ ok: boolean; reply?: OrchestrationMailInfo }> {
+  return orchRequest("POST", "/api/needs-you/reply", payload);
+}
+
+export async function listOrchestrations(
+  status?: OrchestrationStatus,
+  signal?: AbortSignal,
+): Promise<OrchestrationInfo[]> {
+  const qs = status ? `?status=${encodeURIComponent(status)}` : "";
+  return orchRequest<OrchestrationInfo[]>("GET", `/api/orchestrations${qs}`, undefined, signal);
+}
+
+export async function getOrchestration(
+  id: string,
+  signal?: AbortSignal,
+): Promise<OrchestrationDetail> {
+  return orchRequest<OrchestrationDetail>(
+    "GET",
+    `/api/orchestrations/${encodeURIComponent(id)}`,
+    undefined,
+    signal,
+  );
+}
+
+export function sortNeedsYouOldestFirst(items: NeedsYouItem[]): NeedsYouItem[] {
+  return [...items].sort((a, b) => a.waiting_since_ms - b.waiting_since_ms);
+}
+
+export function needsYouKindLabel(kind: NeedsYouKind): string {
+  switch (kind) {
+    case "run_request":
+      return "run";
+    case "terminal_confirmation":
+      return "confirm";
+    case "bot_question":
+      return "bot";
+    case "orchestration_question":
+      return "orch";
+  }
+}
+
+export function formatWaitingDuration(waitingSinceMs: number, nowMs = Date.now()): string {
+  const deltaSec = Math.max(0, Math.floor((nowMs - waitingSinceMs) / 1000));
+  if (deltaSec < 60) return `${deltaSec}s`;
+  const mins = Math.floor(deltaSec / 60);
+  if (mins < 60) return `${mins}m`;
+  const hours = Math.floor(mins / 60);
+  return `${hours}h`;
+}
+
+export function buildReplyPayload(
+  item: NeedsYouItem,
+  opts: {
+    text?: string;
+    optionId?: string;
+    approve?: boolean;
+    deviceId?: string | null;
+  },
+): ReplyNeedsYouPayload {
+  const payload: ReplyNeedsYouPayload = {
+    kind: item.kind,
+  };
+  if (item.run_id) payload.run_id = item.run_id;
+  if (item.request_id) payload.request_id = item.request_id;
+  if (item.machine_id) payload.machine_id = item.machine_id;
+  if (item.terminal_id) payload.terminal_id = item.terminal_id;
+  if (item.bot_session_id) payload.bot_session_id = item.bot_session_id;
+  if (item.mail_id) payload.mail_id = item.mail_id;
+  if (opts.approve !== undefined) payload.approve = opts.approve;
+  if (opts.optionId) payload.option_id = opts.optionId;
+  if (opts.text !== undefined) payload.text = opts.text;
+  if (opts.deviceId) payload.device_id = opts.deviceId;
+  return payload;
+}

@@ -26,11 +26,14 @@ pub struct AgentRunRow {
     pub report: Option<AgentRunReport>,
     pub label: Option<String>,
     pub external_ref: Option<String>,
+    pub parent_run_id: Option<String>,
+    pub orchestration_id: Option<String>,
+    pub role: Option<String>,
 }
 
 const COLUMNS: &str = "id, machine_id, terminal_id, agent, cwd, status, started_at, updated_at, \
      ended_at, progress_done, progress_total, progress_current, report_kind, report_text, \
-     report_link, report_at, label, external_ref";
+     report_link, report_at, label, external_ref, parent_run_id, orchestration_id, role";
 /// Events kept per run; older ones are trimmed on insert.
 const EVENTS_PER_RUN: i64 = 500;
 /// Prompts, notes and current steps are cut to this many characters.
@@ -81,6 +84,9 @@ fn map_row(row: &rusqlite::Row) -> rusqlite::Result<AgentRunRow> {
         },
         label: row.get(16)?,
         external_ref: row.get(17)?,
+        parent_run_id: row.get(18)?,
+        orchestration_id: row.get(19)?,
+        role: row.get(20)?,
     })
 }
 
@@ -132,6 +138,9 @@ pub fn insert(
         report: None,
         label: None,
         external_ref: None,
+        parent_run_id: None,
+        orchestration_id: None,
+        role: None,
     };
     insert_row(conn, &row)?;
     Ok(row)
@@ -165,6 +174,9 @@ pub fn insert_started(
         report: None,
         label: label.map(str::to_string),
         external_ref: external_ref.map(str::to_string),
+        parent_run_id: None,
+        orchestration_id: None,
+        role: None,
     };
     insert_row(conn, &row)?;
     Ok(row)
@@ -529,6 +541,9 @@ pub fn to_info(conn: &Connection, row: &AgentRunRow) -> rusqlite::Result<AgentRu
         label: row.label.clone(),
         external_ref: row.external_ref.clone(),
         title,
+        parent_run_id: row.parent_run_id.clone(),
+        orchestration_id: row.orchestration_id.clone(),
+        role: row.role.clone(),
         started_at_ms: row.started_at,
         updated_at_ms: row.updated_at,
         ended_at_ms: row.ended_at,

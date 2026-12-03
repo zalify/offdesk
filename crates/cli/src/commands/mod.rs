@@ -12,6 +12,7 @@ pub mod onepassword;
 pub mod machines;
 pub mod msg;
 pub mod open;
+pub mod orchestrate;
 pub mod read;
 pub mod read_all;
 pub mod runs;

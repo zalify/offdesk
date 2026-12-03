@@ -13,6 +13,7 @@ mod integrations;
 mod messages;
 mod mode;
 pub(crate) mod onboarding;
+mod orchestrations;
 mod registration;
 mod settings;
 pub(crate) mod share_public;
@@ -43,6 +44,7 @@ pub fn router() -> Router<AppState> {
         .merge(drafts::router())
         .merge(draft_shares::router())
         .merge(messages::router())
+        .merge(orchestrations::router())
         .merge(api_tokens::router())
         .merge(mode::router())
         .merge(settings::router())
