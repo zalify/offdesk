@@ -3056,6 +3056,7 @@ export const TerminalView = forwardRef<TerminalViewRef, TerminalViewProps>(
                   path: resolved,
                   cwd,
                   onDirectory: onOpenDirectory ? (dir) => onOpenDirectory(machineId, dir) : undefined,
+                  onPreview: onOpenDirectory ? (filePath) => onOpenDirectory(machineId, filePath) : undefined,
                 });
               }
               return;
@@ -3079,6 +3080,7 @@ export const TerminalView = forwardRef<TerminalViewRef, TerminalViewProps>(
               fallbackPath: fallbackResolved,
               cwd,
               onDirectory: onOpenDirectory ? (dir) => onOpenDirectory(machineId, dir) : undefined,
+              onPreview: onOpenDirectory ? (filePath) => onOpenDirectory(machineId, filePath) : undefined,
             });
             return;
           }
@@ -3100,6 +3102,7 @@ export const TerminalView = forwardRef<TerminalViewRef, TerminalViewProps>(
                 path: resolved,
                 cwd,
                 onDirectory: onOpenDirectory ? (dir) => onOpenDirectory(machineId, dir) : undefined,
+              onPreview: onOpenDirectory ? (filePath) => onOpenDirectory(machineId, filePath) : undefined,
               });
               return;
             }
@@ -3307,6 +3310,7 @@ export const TerminalView = forwardRef<TerminalViewRef, TerminalViewProps>(
                   path: resolved,
                   cwd,
                   onDirectory: onOpenDirectory ? (dir) => onOpenDirectory(machineId, dir) : undefined,
+                  onPreview: onOpenDirectory ? (filePath) => onOpenDirectory(machineId, filePath) : undefined,
                 });
               }
               return;
@@ -3332,6 +3336,7 @@ export const TerminalView = forwardRef<TerminalViewRef, TerminalViewProps>(
               fallbackPath: fallbackResolved,
               cwd,
               onDirectory: onOpenDirectory ? (dir) => onOpenDirectory(machineId, dir) : undefined,
+              onPreview: onOpenDirectory ? (filePath) => onOpenDirectory(machineId, filePath) : undefined,
             });
             return;
           }
@@ -3354,6 +3359,7 @@ export const TerminalView = forwardRef<TerminalViewRef, TerminalViewProps>(
                 path: resolved,
                 cwd,
                 onDirectory: onOpenDirectory ? (dir) => onOpenDirectory(machineId, dir) : undefined,
+              onPreview: onOpenDirectory ? (filePath) => onOpenDirectory(machineId, filePath) : undefined,
               });
             }
           }

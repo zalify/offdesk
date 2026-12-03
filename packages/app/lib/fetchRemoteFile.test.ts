@@ -91,6 +91,26 @@ describe("fetchRemoteFile", () => {
     await fetchRemoteFile({ machineId: "m", path: "/tmp/report.pdf" }, d as never);
     expect(d.read).toHaveBeenCalledTimes(2);
   });
+
+  it("opens preview instead of downloading for previewable files when onPreview is provided", async () => {
+    const mdFile = { ...file, name: "plan.md", path: "/home/u/plan.md", mime: "text/markdown" };
+    const dismiss = vi.fn();
+    const d = deps({ read: vi.fn().mockResolvedValue(mdFile), dismiss });
+    const onPreview = vi.fn();
+    await fetchRemoteFile({ machineId: "m", path: "~/plan.md", onPreview }, d as never);
+    expect(onPreview).toHaveBeenCalledWith("/home/u/plan.md");
+    expect(dismiss).toHaveBeenCalledTimes(1);
+    expect(d.save).not.toHaveBeenCalled();
+  });
+
+  it("still downloads non-previewable binaries even when onPreview is provided", async () => {
+    const zipFile = { ...file, name: "bundle.zip", path: "/tmp/bundle.zip", mime: "application/zip" };
+    const d = deps({ read: vi.fn().mockResolvedValue(zipFile) });
+    const onPreview = vi.fn();
+    await fetchRemoteFile({ machineId: "m", path: "/tmp/bundle.zip", onPreview }, d as never);
+    expect(onPreview).not.toHaveBeenCalled();
+    expect(d.save).toHaveBeenCalledTimes(1);
+  });
 });
 
 describe("saveFetchedFile", () => {
