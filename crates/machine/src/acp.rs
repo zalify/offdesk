@@ -172,6 +172,7 @@ impl AcpManager {
         requested_model_id: Option<String>,
         initial_seq: u64,
         env_vars: HashMap<String, String>,
+        system_prompt_extra: Option<String>,
     ) {
         // A stale handle (session already running, e.g. duplicate start) is
         // replaced: kill the old process before spawning a new one.
@@ -193,6 +194,7 @@ impl AcpManager {
                 requested_model_id,
                 initial_seq,
                 env_vars,
+                system_prompt_extra,
                 self.outbound.clone(),
             );
             self.sessions.lock().unwrap().insert(
@@ -1410,6 +1412,7 @@ mod tests {
                 None,
                 0,
                 HashMap::new(),
+                None,
             )
             .await;
         collect_until(rx, session_ready).await
@@ -1530,6 +1533,7 @@ mod tests {
                 None,
                 0,
                 HashMap::new(),
+                None,
             )
             .await;
         manager.prompt("s-queued", "hello early".to_string()).await;
@@ -1812,6 +1816,7 @@ mod tests {
                 Some("fake-model-b".to_string()),
                 0,
                 HashMap::new(),
+                None,
             )
             .await;
         manager

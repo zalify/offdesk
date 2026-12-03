@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import {
+import { BookOpen,
   Bot,
   Check,
   ChevronDown,
@@ -19,6 +19,8 @@ import {
 } from "lucide-react";
 import type { MachineInfo } from "@offdesk/shared";
 import { DraftArtifactPreview } from "./DraftArtifactPreview.web";
+import { BotProfilePanel } from "./BotProfilePanel.web";
+import { listBotItems } from "@/lib/botsApi";
 import {
   cancelBotSession,
   createBotSession,
@@ -220,6 +222,26 @@ export function BotChatWorkspace({
         : null,
     [bots, selection],
   );
+  const [profilePanelOpen, setProfilePanelOpen] = useState(false);
+  const [activeBotNeedsYouCount, setActiveBotNeedsYouCount] = useState(0);
+
+  useEffect(() => {
+    if (!open || !activeBot) {
+      setActiveBotNeedsYouCount(0);
+      return;
+    }
+    let cancelled = false;
+    void listBotItems(activeBot.id, "needs_you")
+      .then((items) => {
+        if (!cancelled) setActiveBotNeedsYouCount(items.length);
+      })
+      .catch(() => {
+        /* ignore */
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [open, activeBot]);
 
   const refreshActivePane = useCallback(async () => {
     if (!open) return;
@@ -846,6 +868,40 @@ export function BotChatWorkspace({
                       <Play size={12} /> Resume
                     </button>
                   )}
+                    <button
+                      type="button"
+                      onClick={() => setProfilePanelOpen((prev) => !prev)}
+                      title="SOUL.md, MEMORY.md & Bot Items"
+                      style={{
+                        border: `1px solid ${profilePanelOpen ? colors.accent : colors.border}`,
+                        background: profilePanelOpen ? colorAlpha.accentSoft : "transparent",
+                        color: profilePanelOpen ? colors.accent : colors.fg2,
+                        borderRadius: 6,
+                        padding: "4px 9px",
+                        fontSize: 12,
+                        cursor: "pointer",
+                        display: "flex",
+                        alignItems: "center",
+                        gap: 5,
+                      }}
+                    >
+                      <BookOpen size={12} />
+                      <span>SOUL &amp; Items</span>
+                      {activeBotNeedsYouCount > 0 && (
+                        <span
+                          style={{
+                            fontSize: 10,
+                            fontWeight: 700,
+                            padding: "0 5px",
+                            borderRadius: 999,
+                            background: "rgba(245, 158, 11, 0.22)",
+                            color: "#f59e0b",
+                          }}
+                        >
+                          {activeBotNeedsYouCount}
+                        </span>
+                      )}
+                    </button>
                   <button
                     type="button"
                     onClick={() =>
@@ -1460,6 +1516,15 @@ export function BotChatWorkspace({
             </>
           )}
         </section>
+      )}
+      {selection.kind === "bot" && activeBot && profilePanelOpen && (
+        <BotProfilePanel
+          sessionId={activeBot.id}
+          botTitle={activeBot.title}
+          onClose={() => setProfilePanelOpen(false)}
+          onProfileUpdated={() => void refreshSidebar()}
+          onNeedsYouCountChange={setActiveBotNeedsYouCount}
+        />
       )}
 
       {/* New Bot Modal */}

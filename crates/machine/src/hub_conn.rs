@@ -1480,6 +1480,7 @@ async fn handle_hub_message(
             model_id,
             initial_seq,
             env_vars,
+            system_prompt_extra,
         } => {
             acp_manager
                 .start_session(
@@ -1491,6 +1492,7 @@ async fn handle_hub_message(
                     model_id,
                     initial_seq.unwrap_or(0),
                     env_vars,
+                    system_prompt_extra,
                 )
                 .await;
         }

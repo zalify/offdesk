@@ -470,6 +470,12 @@ pub struct AgentSessionInfo {
     pub current_model_id: Option<String>,
     pub last_event_seq: u64,
     pub created_at_ms: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub space_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub handle: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub persistent: Option<bool>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -2247,6 +2253,10 @@ pub enum HubToMachine {
         /// process (never echoed in logs or transcripts).
         #[serde(skip_serializing_if = "HashMap::is_empty", default)]
         env_vars: HashMap<String, String>,
+        /// Optional extra system prompt injected into the headless agent
+        /// (e.g., persistent Bot SOUL.md + MEMORY.md + workspace bot-file paths).
+        #[serde(skip_serializing_if = "Option::is_none", default)]
+        system_prompt_extra: Option<String>,
     },
     #[serde(rename = "agent_session_prompt")]
     AgentSessionPrompt { session_id: String, text: String },
@@ -3281,16 +3291,19 @@ mod tests {
             model_id: Some("kimi-code/k3".to_string()),
             initial_seq: None,
             env_vars: std::collections::HashMap::new(),
+            system_prompt_extra: Some("## SOUL.md\nYou are Atlas.".to_string()),
         };
         let json = serde_json::to_string(&start).unwrap();
         assert!(json.contains(r#""type":"agent_session_start""#));
+        assert!(json.contains(r###""system_prompt_extra":"## SOUL.md\nYou are Atlas.""###));
         let parsed = serde_json::from_str::<HubToMachine>(&json).unwrap();
         assert!(matches!(
             parsed,
             HubToMachine::AgentSessionStart {
                 resume_acp_session_id: Some(id),
+                system_prompt_extra: Some(extra),
                 ..
-            } if id == "acp-9"
+            } if id == "acp-9" && extra.contains("Atlas")
         ));
 
         let event = MachineToHub::AgentSessionEvent {
@@ -3335,8 +3348,11 @@ mod tests {
             model_id: None,
             initial_seq: None,
             env_vars: std::collections::HashMap::new(),
+            system_prompt_extra: None,
         };
-        assert!(!serde_json::to_string(&start).unwrap().contains("model_id"));
+        let start_json = serde_json::to_string(&start).unwrap();
+        assert!(!start_json.contains("model_id"));
+        assert!(!start_json.contains("system_prompt_extra"));
 
         // An update with only a model change leaves the other fields out;
         // the browser-facing info tolerates missing model fields.

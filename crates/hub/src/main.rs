@@ -10,6 +10,7 @@ mod cloud_relay;
 mod composer;
 mod attach_router;
 mod auth;
+mod bot_routing;
 mod bridge;
 mod first_run;
 mod setup_check;

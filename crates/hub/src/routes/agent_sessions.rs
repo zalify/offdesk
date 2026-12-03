@@ -32,6 +32,16 @@ pub struct CreateAgentSessionRequest {
     pub model_id: Option<String>,
     #[serde(default)]
     pub device_id: Option<String>,
+    #[serde(default)]
+    pub space_id: Option<String>,
+    #[serde(default)]
+    pub handle: Option<String>,
+    #[serde(default)]
+    pub persistent: Option<bool>,
+    #[serde(default)]
+    pub soul_md: Option<String>,
+    #[serde(default)]
+    pub memory_md: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -188,6 +198,18 @@ async fn create_agent_session(
         &project_group,
     );
 
+    let effective_handle = req
+        .handle
+        .as_deref()
+        .map(crate::bot_routing::bot_handle_slug)
+        .filter(|s| !s.is_empty());
+    let system_prompt_extra = crate::db::bot_items::build_bot_system_prompt_extra(
+        req.soul_md.as_deref(),
+        req.memory_md.as_deref(),
+        &req.cwd,
+        effective_handle.as_deref(),
+    );
+
     // The machine must be online to host the session; create nothing otherwise.
     state
         .manager
@@ -202,6 +224,7 @@ async fn create_agent_session(
                 model_id: req.model_id.clone(),
                 initial_seq: None,
                 env_vars,
+                system_prompt_extra,
             },
         )
         .await
@@ -221,6 +244,31 @@ async fn create_agent_session(
         req.model_id.as_deref(),
     )
     .map_err(db_error)?;
+
+    if effective_handle.is_some()
+        || req.space_id.is_some()
+        || req.persistent.unwrap_or(false)
+    {
+        crate::db::bot_items::update_bot_profile(
+            &conn,
+            &auth_user.user_id,
+            &session_id,
+            crate::db::bot_items::BotProfilePatch {
+                handle: effective_handle.as_deref().map(Some),
+                space_id: req.space_id.as_deref().map(Some),
+                persistent: req.persistent,
+            },
+        )
+        .map_err(db_error)?;
+    }
+    if let Some(ref soul) = req.soul_md {
+        crate::db::bot_items::set_bot_soul(&conn, &auth_user.user_id, &session_id, soul)
+            .map_err(db_error)?;
+    }
+    if let Some(ref memory) = req.memory_md {
+        crate::db::bot_items::set_bot_memory(&conn, &auth_user.user_id, &session_id, memory)
+            .map_err(db_error)?;
+    }
 
     let row = agent_sessions::find_session(&conn, &session_id)
         .map_err(db_error)?
@@ -378,6 +426,18 @@ async fn resume_agent_session(
         crate::db::vault::resolve_env_for_project(&conn, &vault_key, &auth_user.user_id, &project_group)
     };
 
+    let handle = crate::bot_routing::effective_bot_handle(&row);
+    let system_prompt_extra = crate::db::bot_items::build_bot_system_prompt_extra(
+        row.soul_md.as_deref(),
+        row.memory_md.as_deref(),
+        &row.cwd,
+        if row.handle.is_some() || row.persistent {
+            Some(handle.as_str())
+        } else {
+            None
+        },
+    );
+
     state
         .manager
         .send_to_machine(
@@ -391,6 +451,7 @@ async fn resume_agent_session(
                 model_id: None,
                 initial_seq: Some(row.last_event_seq.max(0) as u64),
                 env_vars,
+                system_prompt_extra,
             },
         )
         .await

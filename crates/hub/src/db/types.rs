@@ -41,6 +41,11 @@ pub struct AgentSessionRow {
     pub last_event_seq: i64,
     pub created_at: i64,
     pub updated_at: i64,
+    pub space_id: Option<String>,
+    pub handle: Option<String>,
+    pub soul_md: Option<String>,
+    pub memory_md: Option<String>,
+    pub persistent: bool,
 }
 
 pub struct BookmarkRow {

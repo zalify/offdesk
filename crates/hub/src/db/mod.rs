@@ -10,6 +10,7 @@ pub mod agent_runs;
 pub mod integrations;
 pub mod agent_sessions;
 pub mod bookmarks;
+pub mod bot_items;
 pub mod draft_databases;
 pub mod draft_shares;
 pub mod draft_tags;
@@ -694,6 +695,7 @@ pub fn init_db(conn: &Connection) -> rusqlite::Result<()> {
     migrate_ungrouped_terminals_into_tabs(conn)?;
     delete_empty_auto_tabs(conn)?;
     orchestrations::init_schema(conn)?;
+    bot_items::init_schema(conn)?;
 
     // Startup recovery: mark all machines offline
     conn.execute("UPDATE machines SET status = 'offline'", [])?;
