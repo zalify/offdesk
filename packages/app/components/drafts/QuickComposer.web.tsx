@@ -5,6 +5,7 @@ import { Hash, Pin, SendHorizontal, Type } from "lucide-react";
 import { MONO, fieldStyle } from "../draftdb/ui.web";
 import { ellipsis } from "./chipStyle";
 import { findActiveHashTrigger, suggestTags, tagTestId } from "@/lib/draftTags";
+import { useReloadBlocker } from "@/lib/reloadGuard";
 import { colors, colorAlpha } from "@/lib/colors";
 import { rem } from "@/lib/rem";
 
@@ -34,6 +35,8 @@ export function QuickComposer({
   const [focused, setFocused] = useState(false);
   const [activeIdx, setActiveIdx] = useState(0);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
+
+  useReloadBlocker("draft-quick-composer", content.trim().length > 0 || title.trim().length > 0);
 
   const resize = useCallback(() => {
     const el = textareaRef.current;

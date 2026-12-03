@@ -6,6 +6,7 @@ import { ChevronLeft, Eye, Pencil } from "lucide-react";
 import { getDraftDbRow, patchDraftDbRow } from "@/lib/api";
 import type { DraftDatabase, DraftDbRowFull, DraftDbValue, DraftVersion } from "@/lib/api";
 import { applyRowPatch, hubErrorMessage, revertRow } from "@/lib/draftDatabases";
+import { useReloadBlocker } from "@/lib/reloadGuard";
 import { colors, colorAlpha } from "@/lib/colors";
 import { rem } from "@/lib/rem";
 import { DraftArtifactPreview } from "../DraftArtifactPreview.web";
@@ -118,6 +119,7 @@ export function RowPage({
   };
 
   const dirty = content !== savedContent;
+  useReloadBlocker("draftdb-row-edit", dirty);
   const label: React.CSSProperties = { fontFamily: MONO, fontSize: rem(11.5), color: colors.fg2 };
 
   return (

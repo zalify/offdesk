@@ -19,6 +19,7 @@ import type { TodoInfo, TodoPriority } from "@offdesk/shared";
 import { MONO, Popover, Sheet, fieldStyle, smallBtn } from "../draftdb/ui.web";
 import { ellipsis } from "../drafts/chipStyle";
 import { addExplicitTag, explicitTags, suggestTags, tagTestId } from "@/lib/draftTags";
+import { useReloadBlocker } from "@/lib/reloadGuard";
 import {
   formatDueLabel,
   localTodayKey,
@@ -238,6 +239,10 @@ export function TodoRow({
   }, [addingTag]);
 
   const done = t.status === "done";
+  useReloadBlocker(
+    `todo-row-edit:${t.id}`,
+    expanded && (editTitle.trim() !== t.title.trim() || editNotes !== t.notes),
+  );
   const dueBadge = useMemo(() => formatDueLabel(t.due_date, today), [t.due_date, today]);
   const priLabel = priorityLabel(t.priority);
   const inlineSet = useMemo(() => new Set(t.inline_tags.map((x) => x.toLowerCase())), [t.inline_tags]);

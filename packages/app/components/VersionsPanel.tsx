@@ -7,6 +7,7 @@ import type { CSSProperties, ReactNode } from "react";
 
 import { colors } from "@/lib/colors";
 import { checkDesktopUpdate, restartToUpdate, useDesktopUpdate } from "@/lib/desktopUpdate";
+import { checkUiUpdate } from "@/lib/uiUpdates";
 import { isDesktopShell } from "@/lib/desktopHub";
 import { useBundledServices } from "@/lib/bundledServices";
 import { detectOS } from "@/lib/platform";
@@ -34,6 +35,7 @@ export function VersionsPanel({ hubAddress }: { hubAddress: string }) {
   const checkNow = () => {
     void refreshVersions();
     if (desktop) void checkDesktopUpdate();
+    void checkUiUpdate();
   };
   const checking = versions.checking || update.checking;
   const latest = latestRelease(versions.hub);

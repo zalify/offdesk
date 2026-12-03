@@ -3417,6 +3417,7 @@ export const TerminalView = forwardRef<TerminalViewRef, TerminalViewProps>(
         <textarea
           ref={inputRef}
           aria-label="Terminal input"
+          data-offdesk-terminal-input="true"
           autoCapitalize="off"
           autoComplete="off"
           autoCorrect="off"

@@ -29,6 +29,7 @@ import {
 } from "@/lib/filePreview";
 import { isHtmlFile } from "@/lib/htmlPreview";
 import { canPreviewHtml, openHtmlPreview } from "@/lib/nativeHtmlPreview";
+import { useReloadBlocker } from "@/lib/reloadGuard";
 import { showNotice } from "@/lib/workspaceToast";
 import { PdfPreview } from "./PdfPreview.web";
 import { formatBytes } from "@/lib/resourceStats";
@@ -185,6 +186,7 @@ export function FilePreview({
 
   const editable = state.status === "ready" && canEdit ? state.editable : null;
   const dirty = !!editor && !!editable && editor.draft !== editable.text;
+  useReloadBlocker("file-preview-edit", dirty);
 
   useEffect(() => {
     onDirtyChange?.(dirty);
