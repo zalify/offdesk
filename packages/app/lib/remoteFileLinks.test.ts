@@ -237,4 +237,33 @@ describe("lineTextWithColumns", () => {
     expect(lineTextWithColumns(line([{ c: "a", w: 1 }, { c: " ", w: 1 }])).full).toBe(false);
     expect(lineTextWithColumns(line([{ c: "报", w: 2 }, { c: "", w: 0 }])).full).toBe(true);
   });
+
+  it("joins a 3-row underlined TUI path even when rows are narrower than the terminal", () => {
+    const makeRow = (text: string, opts: { tailUnderlined?: boolean; headUnderlined?: boolean }) => ({
+      text,
+      columns: Array.from(text, (_, i) => i),
+      full: false,
+      wrapped: false,
+      ...opts,
+    });
+    const rows = [
+      makeRow("  文件下载：~/.gemini/antigravity-cli/brain/32695f0d-53f2-4b6e-81fc-", {
+        tailUnderlined: true,
+      }),
+      makeRow("7372bd736cc8/scrat", {
+        headUnderlined: true,
+        tailUnderlined: true,
+      }),
+      makeRow("  ch/EMIRIS_首轮样衣生产技术包_3款黑色L码.pdf", {
+        headUnderlined: true,
+        tailUnderlined: true,
+      }),
+    ];
+    const matches = findPathsAcrossRows((r) => rows[r], 2);
+    expect(matches).toHaveLength(1);
+    expect(matches[0].path).toBe(
+      "~/.gemini/antigravity-cli/brain/32695f0d-53f2-4b6e-81fc-7372bd736cc8/scratch/EMIRIS_首轮样衣生产技术包_3款黑色L码.pdf",
+    );
+    expect(matches[0].segments).toHaveLength(3);
+  });
 });
