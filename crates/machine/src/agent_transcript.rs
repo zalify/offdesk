@@ -49,29 +49,48 @@ pub fn locate(pane_pid: u32, processes: &[Process]) -> Option<(Format, PathBuf)>
 }
 
 /// Resolve an Antigravity CLI transcript file from a process's open presence lock
-/// (`.../antigravity-cli/presence/<uuid>.lock` ->
-/// `.../antigravity-cli/brain/<uuid>/.system_generated/logs/transcript.jsonl`).
+/// (`.../antigravity-cli/presence/<uuid>.lock`) or, when no presence lock is open,
+/// its open conversation SQLite handle (`.../antigravity-cli/conversations/<uuid>.db{,-wal,-shm}`),
+/// mapping to `.../antigravity-cli/brain/<uuid>/.system_generated/logs/transcript.jsonl`.
 pub(crate) fn agy_transcript_from_files(files: &[PathBuf]) -> Option<PathBuf> {
-    let mut resolved: Option<PathBuf> = None;
+    let mut from_presence: Option<PathBuf> = None;
+    let mut presence_ambiguous = false;
+    let mut from_conversations: Option<PathBuf> = None;
+    let mut conversations_ambiguous = false;
+
     for path in files {
         let Some(name) = path.file_name().and_then(|s| s.to_str()) else {
             continue;
         };
-        let Some(id) = name.strip_suffix(".lock") else {
+        let Some(parent_dir) = path.parent() else {
             continue;
         };
-        let Some(presence_dir) = path.parent() else {
+        let Some(parent_name) = parent_dir.file_name().and_then(|s| s.to_str()) else {
             continue;
         };
-        if presence_dir.file_name().and_then(|s| s.to_str()) != Some("presence") {
-            continue;
-        }
-        let Some(root_dir) = presence_dir.parent() else {
+        let Some(root_dir) = parent_dir.parent() else {
             continue;
         };
         if root_dir.file_name().and_then(|s| s.to_str()) != Some("antigravity-cli") {
             continue;
         }
+
+        let (id, is_presence) = match parent_name {
+            "presence" => match name.strip_suffix(".lock") {
+                Some(id) => (id, true),
+                None => continue,
+            },
+            "conversations" => match name
+                .strip_suffix(".db")
+                .or_else(|| name.strip_suffix(".db-wal"))
+                .or_else(|| name.strip_suffix(".db-shm"))
+            {
+                Some(id) => (id, false),
+                None => continue,
+            },
+            _ => continue,
+        };
+
         if uuid::Uuid::parse_str(id).is_err() {
             continue;
         }
@@ -81,15 +100,34 @@ pub(crate) fn agy_transcript_from_files(files: &[PathBuf]) -> Option<PathBuf> {
             .join(".system_generated")
             .join("logs")
             .join("transcript.jsonl");
-        if let Some(existing) = &resolved {
+
+        if is_presence {
+            if let Some(existing) = &from_presence {
+                if existing != &transcript {
+                    presence_ambiguous = true;
+                }
+            } else {
+                from_presence = Some(transcript);
+            }
+        } else if let Some(existing) = &from_conversations {
             if existing != &transcript {
-                return None;
+                conversations_ambiguous = true;
             }
         } else {
-            resolved = Some(transcript);
+            from_conversations = Some(transcript);
         }
     }
-    resolved
+
+    if presence_ambiguous {
+        return None;
+    }
+    if from_presence.is_some() {
+        return from_presence;
+    }
+    if conversations_ambiguous {
+        return None;
+    }
+    from_conversations
 }
 
 pub(crate) fn claude_home() -> Option<PathBuf> {
@@ -816,5 +854,20 @@ mod tests {
             "/home/u/.gemini/antigravity-cli/presence/3e3764dc-b3c0-469b-ab41-f8ffc03ed285.lock",
         );
         assert_eq!(agy_transcript_from_files(&[lock, other]), None);
+
+        // Falls back to conversations/<uuid>.db{,-wal,-shm} when no presence lock is open.
+        let conv_db = PathBuf::from(format!("/home/u/.gemini/antigravity-cli/conversations/{id}.db"));
+        let conv_wal = PathBuf::from(format!("/home/u/.gemini/antigravity-cli/conversations/{id}.db-wal"));
+        let conv_shm = PathBuf::from(format!("/home/u/.gemini/antigravity-cli/conversations/{id}.db-shm"));
+        assert_eq!(
+            agy_transcript_from_files(&[conv_db.clone(), conv_wal, conv_shm]),
+            Some(PathBuf::from(format!(
+                "/home/u/.gemini/antigravity-cli/brain/{id}/.system_generated/logs/transcript.jsonl"
+            )))
+        );
+        let other_db = PathBuf::from(
+            "/home/u/.gemini/antigravity-cli/conversations/3e3764dc-b3c0-469b-ab41-f8ffc03ed285.db",
+        );
+        assert_eq!(agy_transcript_from_files(&[conv_db, other_db]), None);
     }
 }
