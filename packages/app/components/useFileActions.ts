@@ -37,6 +37,7 @@ import {
   validateName,
 } from "@/lib/fileManager";
 import { fetchRemoteFile, saveFetchedFile } from "@/lib/fetchRemoteFile";
+import { useReloadBlocker } from "@/lib/reloadGuard";
 import { showNotice } from "@/lib/workspaceToast";
 import { SpeedMeter, UploadQueue } from "@/lib/uploadQueue";
 import type { QueueSnapshot } from "@/lib/uploadQueue";
@@ -122,6 +123,7 @@ export function useFileActions(options: FileActionsOptions) {
   const [transfer, setTransfer] = useState<TransferState | null>(null);
   const [downloadState, setDownloadState] = useState<TransferState | null>(null);
   const [conflict, setConflict] = useState<ConflictPrompt | null>(null);
+  useReloadBlocker("file-transfer", Boolean(transfer || downloadState || conflict));
   const abortRef = useRef<AbortController | null>(null);
   const conflictRef = useRef<ConflictPrompt | null>(null);
   const queueRef = useRef<UploadQueue<File> | null>(null);

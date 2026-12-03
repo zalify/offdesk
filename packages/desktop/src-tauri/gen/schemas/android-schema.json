@@ -555,6 +555,24 @@
       "description": "Permission identifier",
       "oneOf": [
         {
+          "description": "Enables the app_update_state command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-app-update-state",
+          "markdownDescription": "Enables the app_update_state command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the app_update_status command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-app-update-status",
+          "markdownDescription": "Enables the app_update_status command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the bundled_services command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-bundled-services",
+          "markdownDescription": "Enables the bundled_services command without any pre-configured scope."
+        },
+        {
           "description": "Enables the clear_mobile_hub_url command without any pre-configured scope.",
           "type": "string",
           "const": "allow-clear-mobile-hub-url",
@@ -571,6 +589,18 @@
           "type": "string",
           "const": "allow-desktop-role",
           "markdownDescription": "Enables the desktop_role command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the file_preview_open command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-file-preview-open",
+          "markdownDescription": "Enables the file_preview_open command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the file_preview_respond command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-file-preview-respond",
+          "markdownDescription": "Enables the file_preview_respond command without any pre-configured scope."
         },
         {
           "description": "Enables the hub_install command without any pre-configured scope.",
@@ -607,6 +637,48 @@
           "type": "string",
           "const": "allow-mobile-hub-url",
           "markdownDescription": "Enables the mobile_hub_url command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the native_term_close command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-native-term-close",
+          "markdownDescription": "Enables the native_term_close command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the native_term_feed command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-native-term-feed",
+          "markdownDescription": "Enables the native_term_feed command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the native_term_open command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-native-term-open",
+          "markdownDescription": "Enables the native_term_open command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the native_term_plain_lines command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-native-term-plain-lines",
+          "markdownDescription": "Enables the native_term_plain_lines command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the native_term_resize command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-native-term-resize",
+          "markdownDescription": "Enables the native_term_resize command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the native_term_scroll command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-native-term-scroll",
+          "markdownDescription": "Enables the native_term_scroll command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the native_term_snap_bottom command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-native-term-snap-bottom",
+          "markdownDescription": "Enables the native_term_snap_bottom command without any pre-configured scope."
         },
         {
           "description": "Enables the open_download command without any pre-configured scope.",
@@ -729,6 +801,54 @@
           "markdownDescription": "Enables the start_oauth_listener command without any pre-configured scope."
         },
         {
+          "description": "Enables the ui_apply command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-ui-apply",
+          "markdownDescription": "Enables the ui_apply command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the ui_check command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-ui-check",
+          "markdownDescription": "Enables the ui_check command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the ui_ready command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-ui-ready",
+          "markdownDescription": "Enables the ui_ready command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the ui_recover command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-ui-recover",
+          "markdownDescription": "Enables the ui_recover command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the ui_status command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-ui-status",
+          "markdownDescription": "Enables the ui_status command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the app_update_state command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-app-update-state",
+          "markdownDescription": "Denies the app_update_state command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the app_update_status command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-app-update-status",
+          "markdownDescription": "Denies the app_update_status command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the bundled_services command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-bundled-services",
+          "markdownDescription": "Denies the bundled_services command without any pre-configured scope."
+        },
+        {
           "description": "Denies the clear_mobile_hub_url command without any pre-configured scope.",
           "type": "string",
           "const": "deny-clear-mobile-hub-url",
@@ -745,6 +865,18 @@
           "type": "string",
           "const": "deny-desktop-role",
           "markdownDescription": "Denies the desktop_role command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the file_preview_open command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-file-preview-open",
+          "markdownDescription": "Denies the file_preview_open command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the file_preview_respond command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-file-preview-respond",
+          "markdownDescription": "Denies the file_preview_respond command without any pre-configured scope."
         },
         {
           "description": "Denies the hub_install command without any pre-configured scope.",
@@ -781,6 +913,48 @@
           "type": "string",
           "const": "deny-mobile-hub-url",
           "markdownDescription": "Denies the mobile_hub_url command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the native_term_close command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-native-term-close",
+          "markdownDescription": "Denies the native_term_close command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the native_term_feed command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-native-term-feed",
+          "markdownDescription": "Denies the native_term_feed command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the native_term_open command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-native-term-open",
+          "markdownDescription": "Denies the native_term_open command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the native_term_plain_lines command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-native-term-plain-lines",
+          "markdownDescription": "Denies the native_term_plain_lines command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the native_term_resize command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-native-term-resize",
+          "markdownDescription": "Denies the native_term_resize command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the native_term_scroll command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-native-term-scroll",
+          "markdownDescription": "Denies the native_term_scroll command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the native_term_snap_bottom command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-native-term-snap-bottom",
+          "markdownDescription": "Denies the native_term_snap_bottom command without any pre-configured scope."
         },
         {
           "description": "Denies the open_download command without any pre-configured scope.",
@@ -901,6 +1075,36 @@
           "type": "string",
           "const": "deny-start-oauth-listener",
           "markdownDescription": "Denies the start_oauth_listener command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the ui_apply command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-ui-apply",
+          "markdownDescription": "Denies the ui_apply command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the ui_check command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-ui-check",
+          "markdownDescription": "Denies the ui_check command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the ui_ready command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-ui-ready",
+          "markdownDescription": "Denies the ui_ready command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the ui_recover command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-ui-recover",
+          "markdownDescription": "Denies the ui_recover command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the ui_status command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-ui-status",
+          "markdownDescription": "Denies the ui_status command without any pre-configured scope."
         },
         {
           "description": "This permission set configures which\nbarcode scanning features are by default exposed.\n\n#### Granted Permissions\n\nIt allows all barcode related features.\n\n\n#### This default permission set includes:\n\n- `allow-cancel`\n- `allow-check-permissions`\n- `allow-open-app-settings`\n- `allow-request-permissions`\n- `allow-scan`\n- `allow-vibrate`",

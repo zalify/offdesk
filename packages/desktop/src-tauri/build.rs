@@ -20,6 +20,7 @@ fn main() {
         "ui_check",
         "ui_ready",
         "ui_recover",
+        "ui_apply",
         "app_update_state",
         "app_update_status",
         "bundled_services",

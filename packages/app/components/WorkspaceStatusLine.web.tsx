@@ -7,16 +7,26 @@
 // "take control" while watching. When the desktop app has an update,
 // `↑ update 0.9.1` sits before them and opens the update card.
 
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { createPortal } from "react-dom";
 import type { MachineInfo, TerminalInfo } from "@offdesk/shared";
 
 import { sendAttentionEnter } from "@/lib/attentionEnter";
 import { displayTerminalTitle } from "@/lib/displayTerminalTitle";
 import { collectPaneTerminalIds, type WorkspaceGroup } from "@/lib/terminalWorkspaceLayout";
-import { subscribeWorkspaceMessages, type WorkspaceMessage } from "@/lib/workspaceToast";
+import {
+  subscribeWorkspaceDismiss,
+  subscribeWorkspaceMessages,
+  type WorkspaceMessage,
+} from "@/lib/workspaceToast";
 import { subscribePaneSizeNotice, type PaneSizeNotice } from "@/lib/paneSizeNotice";
 import { openUpdateCard, useDesktopUpdate } from "@/lib/desktopUpdate";
+import {
+  applyUiUpdate,
+  canAutoApplyUiUpdate,
+  getUiUpdateState,
+  subscribeUiUpdates,
+} from "@/lib/uiUpdates";
 import { StatusBadge, StatusEnd, StatusLine } from "./Primitives.web";
 
 export function WorkspaceStatusLine({
@@ -83,6 +93,7 @@ export function WorkspaceStatusLine({
 }) {
   const message = useWorkspaceMessage();
   const update = useDesktopUpdate();
+  const uiUpdate = useSyncExternalStore(subscribeUiUpdates, getUiUpdateState, getUiUpdateState);
   const sizeNotice = usePaneSizeNotice();
   const waiting = terminals.filter(
     (t) => t.reachable && t.attention === "confirmation" && machines.some((m) => m.id === t.machine_id),
@@ -117,7 +128,7 @@ export function WorkspaceStatusLine({
           aria-live="polite"
           className="odk-status-text"
           style={message.tone === "error" ? { color: "rgb(var(--color-err))" } : undefined}
-          onClick={message.dismiss}
+          onClick={message.dismissOnClick === false ? undefined : message.dismiss}
         >
           {message.text}
           {message.action ? (
@@ -201,6 +212,22 @@ export function WorkspaceStatusLine({
           onClick={openUpdateCard}
         >
           ↑ update {update.available}
+        </button>
+      ) : null}
+      {uiUpdate.status?.enabled &&
+      uiUpdate.status.pendingVersion &&
+      canAutoApplyUiUpdate(uiUpdate.status) &&
+      uiUpdate.countdownSec === null &&
+      !uiUpdate.applying ? (
+        <button
+          type="button"
+          className="odk-status-btn"
+          data-testid="status-ui-reload"
+          style={{ color: "rgb(var(--color-accent))" }}
+          title={`Reload interface to apply ${uiUpdate.status.pendingVersion}`}
+          onClick={() => void applyUiUpdate()}
+        >
+          ↑ reload UI
         </button>
       ) : null}
       {onOpenChat ? (
@@ -325,7 +352,7 @@ export function WorkspaceStatusLine({
             data-testid={message.kind === "notice" ? "offdesk-notice" : "workspace-toast"}
             role="status"
             aria-live="polite"
-            onClick={message.dismiss}
+            onClick={message.dismissOnClick === false ? undefined : message.dismiss}
             style={{
               position: "fixed",
               bottom: 20,
@@ -343,7 +370,7 @@ export function WorkspaceStatusLine({
               fontFamily: "var(--font-display)",
               fontSize: "12px",
               boxShadow: "0 12px 32px rgb(0 0 0 / 0.42)",
-              cursor: "pointer",
+              cursor: message.dismissOnClick === false ? "default" : "pointer",
               maxWidth: "min(520px, 88vw)",
             }}
           >
@@ -396,9 +423,18 @@ function useWorkspaceMessage() {
       setMessage({ ...next, dismiss });
       if (next.timeoutMs > 0) timer = setTimeout(dismiss, next.timeoutMs);
     });
+    const unsubscribeDismiss = subscribeWorkspaceDismiss((key) => {
+      setMessage((current) => {
+        if (!current) return null;
+        if (key && current.key !== key) return current;
+        clearTimeout(timer);
+        return null;
+      });
+    });
     return () => {
       clearTimeout(timer);
       unsubscribe();
+      unsubscribeDismiss();
     };
   }, []);
   return message;

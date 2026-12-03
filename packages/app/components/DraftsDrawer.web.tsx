@@ -40,6 +40,7 @@ import {
   stripDuplicateLeadingH1,
   type DraftSmartView,
 } from "@/lib/draftTags";
+import { useReloadBlocker } from "@/lib/reloadGuard";
 import { showNotice } from "@/lib/workspaceToast";
 import {
   applyDraftSyncEvent,
@@ -359,6 +360,16 @@ export function DraftsDrawer({
   };
 
   const canSaveDetail = !saving && (editTitle.trim().length > 0 || editContent.trim().length > 0);
+
+  const hasUnsavedDetail =
+    open &&
+    ((creating && (editTitle.trim().length > 0 || editContent.trim().length > 0)) ||
+      (mode === "edit" &&
+        selected !== null &&
+        (editTitle !== selected.title ||
+          editContent !== selected.content ||
+          editProject !== selected.project_group)));
+  useReloadBlocker("draft-detail-edit", hasUnsavedDetail);
 
   const handleSave = async () => {
     const title = editTitle.trim();

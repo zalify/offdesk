@@ -48,6 +48,7 @@
     "allow-ui-check",
     "allow-ui-ready",
     "allow-ui-recover",
+    "allow-ui-apply",
     "allow-native-term-open",
     "allow-native-term-feed",
     "allow-native-term-resize",
