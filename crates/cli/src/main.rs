@@ -3894,6 +3894,55 @@ mod tests {
                 }
             }
         ));
+        let cli = parse(&["bot", "coordinator", "get", "--space", "Orca", "--json"]).unwrap();
+        assert!(matches!(
+            cli.command,
+            Commands::Bot {
+                action: commands::bots::BotAction::Coordinator {
+                    action: commands::bots::CoordinatorAction::Get {
+                        ref space,
+                        json: true,
+                    }
+                }
+            } if space == "Orca"
+        ));
+        let cli = parse(&[
+            "bot",
+            "coordinator",
+            "provision",
+            "--space",
+            "Orca",
+            "--machine",
+            "mac",
+            "--agent",
+            "claude",
+        ])
+        .unwrap();
+        assert!(matches!(
+            cli.command,
+            Commands::Bot {
+                action: commands::bots::BotAction::Coordinator {
+                    action: commands::bots::CoordinatorAction::Provision {
+                        ref space,
+                        ref machine,
+                        ref agent,
+                        ..
+                    }
+                }
+            } if space == "Orca" && machine.as_deref() == Some("mac") && agent == "claude"
+        ));
+        let cli = parse(&["bot", "coordinator", "unset", "--space", "Orca"]).unwrap();
+        assert!(matches!(
+            cli.command,
+            Commands::Bot {
+                action: commands::bots::BotAction::Coordinator {
+                    action: commands::bots::CoordinatorAction::Unset {
+                        ref space,
+                        json: false,
+                    }
+                }
+            } if space == "Orca"
+        ));
     }
 
     #[test]

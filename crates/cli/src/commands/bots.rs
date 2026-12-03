@@ -71,6 +71,68 @@ pub enum BotAction {
         #[command(subcommand)]
         action: BotItemAction,
     },
+    /// Manage a Space's default Coordinator Bot ("Offdesk Bot")
+    Coordinator {
+        #[command(subcommand)]
+        action: CoordinatorAction,
+    },
+}
+
+#[derive(Subcommand)]
+pub enum CoordinatorAction {
+    /// Show the Space's current Coordinator Bot and Space Bot directory
+    Get {
+        /// Space id, prefix, or name
+        #[arg(long)]
+        space: String,
+        /// Machine-readable JSON on stdout
+        #[arg(long)]
+        json: bool,
+    },
+    /// Promote an existing Bot to be the Space's Coordinator Bot
+    Set {
+        /// Bot session id, unique prefix, handle, or title
+        bot: String,
+        /// Space id, prefix, or name
+        #[arg(long)]
+        space: String,
+        /// Machine-readable JSON on stdout
+        #[arg(long)]
+        json: bool,
+    },
+    /// Auto-provision a default "Offdesk Bot" coordinator in a Space
+    Provision {
+        /// Space id, prefix, or name
+        #[arg(long)]
+        space: String,
+        /// Target machine id or name (defaults to the only online machine)
+        #[arg(long)]
+        machine: Option<String>,
+        /// Agent engine (claude|codex|grok|kimi)
+        #[arg(long, default_value = "claude")]
+        agent: String,
+        /// Working directory (defaults to Space's default_cwd)
+        #[arg(long)]
+        cwd: Option<String>,
+        /// Optional custom title (defaults to "Offdesk Bot")
+        #[arg(long)]
+        title: Option<String>,
+        /// Optional custom @handle (defaults to "offdesk-bot")
+        #[arg(long)]
+        handle: Option<String>,
+        /// Machine-readable JSON on stdout
+        #[arg(long)]
+        json: bool,
+    },
+    /// Unset the Space's Coordinator Bot without deleting the Bot
+    Unset {
+        /// Space id, prefix, or name
+        #[arg(long)]
+        space: String,
+        /// Machine-readable JSON on stdout
+        #[arg(long)]
+        json: bool,
+    },
 }
 
 #[derive(Subcommand)]
@@ -364,6 +426,140 @@ pub async fn run(client: &HubClient, action: BotAction) -> Result<(), CliError> 
             Ok(())
         }
         BotAction::Item { action } => run_item(client, action).await,
+        BotAction::Coordinator { action } => run_coordinator(client, action).await,
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct SpaceBotDirectoryEntry {
+    session_id: String,
+    title: String,
+    handle: String,
+    status: String,
+    is_coordinator: bool,
+    persistent: bool,
+    soul_excerpt: String,
+    active_items_count: usize,
+    needs_you_count: usize,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct SpaceCoordinatorResponse {
+    space_id: String,
+    coordinator: Option<AgentSessionInfo>,
+    directory: Vec<SpaceBotDirectoryEntry>,
+}
+
+fn print_coordinator_response(resp: &SpaceCoordinatorResponse, json: bool) -> Result<(), CliError> {
+    if json {
+        super::out_line(&super::json_pretty(resp)?);
+        return Ok(());
+    }
+    match &resp.coordinator {
+        Some(c) => {
+            let handle = c
+                .handle
+                .as_deref()
+                .map(|h| format!("@{h}"))
+                .unwrap_or_else(|| c.title.clone());
+            super::out_line(&format!(
+                "Coordinator: {} ({}) [{}] {:?}",
+                handle,
+                short_id(&c.id),
+                c.title,
+                c.status
+            ));
+        }
+        None => super::out_line("Coordinator: (none)"),
+    }
+    if !resp.directory.is_empty() {
+        super::out_line(&format!(
+            "{:<10} {:<16} {:<10} {:<6} {:<8} {}",
+            "ID", "HANDLE", "STATUS", "COORD", "ITEMS", "TITLE"
+        ));
+        for entry in &resp.directory {
+            super::out_line(&format!(
+                "{:<10} {:<16} {:<10} {:<6} {:<8} {}",
+                short_id(&entry.session_id),
+                format!("@{}", entry.handle),
+                entry.status,
+                if entry.is_coordinator { "yes" } else { "-" },
+                entry.active_items_count,
+                entry.title,
+            ));
+        }
+    }
+    Ok(())
+}
+
+async fn run_coordinator(client: &HubClient, action: CoordinatorAction) -> Result<(), CliError> {
+    let spaces = client.spaces().await?;
+    match action {
+        CoordinatorAction::Get { space, json } => {
+            let sp = super::spaces::resolve_space(&space, &spaces)?;
+            let path = format!("/spaces/{}/coordinator", sp.id);
+            let resp: SpaceCoordinatorResponse = client.call(Method::GET, &path, None).await?;
+            print_coordinator_response(&resp, json)
+        }
+        CoordinatorAction::Set { bot, space, json } => {
+            let sp = super::spaces::resolve_space(&space, &spaces)?;
+            let sessions = list_sessions(client).await?;
+            let target = resolve_bot(&bot, &sessions)?;
+            let path = format!("/spaces/{}/coordinator", sp.id);
+            let body = serde_json::json!({ "session_id": target.id });
+            let resp: SpaceCoordinatorResponse =
+                client.call(Method::PUT, &path, Some(&body)).await?;
+            print_coordinator_response(&resp, json)
+        }
+        CoordinatorAction::Provision {
+            space,
+            machine,
+            agent,
+            cwd,
+            title,
+            handle,
+            json,
+        } => {
+            let sp = super::spaces::resolve_space(&space, &spaces)?;
+            let machines = client.machines().await?;
+            let target_machine = if let Some(ref query) = machine {
+                machines
+                    .iter()
+                    .find(|m| m.id == *query || m.name.eq_ignore_ascii_case(query))
+                    .ok_or_else(|| CliError::Usage(format!("no online machine matching '{query}'")))?
+            } else if machines.len() == 1 {
+                &machines[0]
+            } else {
+                return Err(CliError::Usage(
+                    "specify --machine <id|name> when multiple or zero machines are online"
+                        .to_string(),
+                ));
+            };
+
+            let mut body = serde_json::Map::new();
+            body.insert("machine_id".to_string(), serde_json::json!(target_machine.id));
+            body.insert("agent_kind".to_string(), serde_json::json!(agent));
+            if let Some(c) = cwd {
+                body.insert("cwd".to_string(), serde_json::json!(c));
+            }
+            if let Some(t) = title {
+                body.insert("title".to_string(), serde_json::json!(t));
+            }
+            if let Some(h) = handle {
+                body.insert("handle".to_string(), serde_json::json!(h));
+            }
+            let val = serde_json::Value::Object(body);
+            let path = format!("/spaces/{}/coordinator", sp.id);
+            let resp: SpaceCoordinatorResponse =
+                client.call(Method::PUT, &path, Some(&val)).await?;
+            print_coordinator_response(&resp, json)
+        }
+        CoordinatorAction::Unset { space, json } => {
+            let sp = super::spaces::resolve_space(&space, &spaces)?;
+            let path = format!("/spaces/{}/coordinator", sp.id);
+            let resp: SpaceCoordinatorResponse = client.call(Method::DELETE, &path, None).await?;
+            print_coordinator_response(&resp, json)
+        }
     }
 }
 

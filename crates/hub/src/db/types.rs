@@ -46,6 +46,7 @@ pub struct AgentSessionRow {
     pub soul_md: Option<String>,
     pub memory_md: Option<String>,
     pub persistent: bool,
+    pub is_coordinator: bool,
 }
 
 pub struct BookmarkRow {

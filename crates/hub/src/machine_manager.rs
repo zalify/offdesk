@@ -613,16 +613,48 @@ impl MachineManager {
         };
 
         let mut routed = Vec::new();
+        let matched_space_id = plan.matched_space_id.clone();
+        let matched_space_name = plan.matched_space_name.clone();
         for target in plan.targets {
             let bot = target.session;
+            let coordinator_directory_block = if bot.is_coordinator {
+                let target_space_id = bot
+                    .space_id
+                    .as_deref()
+                    .or(matched_space_id.as_deref());
+                if let (Some(sid), Ok(conn)) = (target_space_id, self.db.get()) {
+                    let space_label = matched_space_name
+                        .as_deref()
+                        .unwrap_or(channel.trim_start_matches('#'));
+                    crate::db::space_coordinator::list_space_bot_directory(&conn, user_id, sid)
+                        .ok()
+                        .map(|entries| {
+                            crate::db::space_coordinator::format_space_directory_block(
+                                space_label,
+                                &entries,
+                            )
+                        })
+                } else {
+                    None
+                }
+            } else {
+                None
+            };
+
             if target.needs_resume {
                 let handle = crate::bot_routing::effective_bot_handle(&bot);
-                let system_prompt_extra = crate::db::bot_items::build_bot_system_prompt_extra(
+                let mut system_prompt_extra = crate::db::bot_items::build_bot_system_prompt_extra(
                     bot.soul_md.as_deref(),
                     bot.memory_md.as_deref(),
                     &bot.cwd,
                     Some(&handle),
                 );
+                if let Some(ref dir_block) = coordinator_directory_block {
+                    system_prompt_extra = Some(match system_prompt_extra {
+                        Some(existing) => format!("{existing}\n\n{dir_block}"),
+                        None => dir_block.clone(),
+                    });
+                }
                 let resumed = self
                     .send_to_machine(
                         &bot.machine_id,
@@ -660,8 +692,12 @@ impl MachineManager {
                 }
             }
 
+            let dir_section = coordinator_directory_block
+                .as_deref()
+                .map(|b| format!("{b}\n\n"))
+                .unwrap_or_default();
             let prompt = format!(
-                "[Group Chat {channel} | Participants: {}]\n{context_block}[New message from @{from_label}]:\n{body}\n\n\
+                "[Group Chat {channel} | Participants: {}]\n{dir_section}{context_block}[New message from @{from_label}]:\n{body}\n\n\
                  Reply directly for the group chat. Prefix pure status updates with `[status]` (status never wakes other bots); \
                  only @mention another participant when asking a question or handing off work.",
                 peer_handles.join(", ")

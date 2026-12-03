@@ -482,6 +482,9 @@ pub struct AgentSessionInfo {
     pub handle: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub persistent: Option<bool>,
+    /// Whether this Bot is the designated Space Coordinator ("Offdesk Bot").
+    #[serde(default)]
+    pub is_coordinator: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -3390,6 +3393,15 @@ mod tests {
         let start_json = serde_json::to_string(&start).unwrap();
         assert!(!start_json.contains("model_id"));
         assert!(!start_json.contains("system_prompt_extra"));
+
+        // Legacy AgentSessionInfo JSON without is_coordinator/space_id/handle defaults cleanly.
+        let legacy_info: super::AgentSessionInfo = serde_json::from_str(
+            r#"{"id":"s-1","machine_id":"m-1","agent_kind":"claude","cwd":"/work","title":"Bot","status":"idle","auto_run":true,"last_event_seq":0,"created_at_ms":1}"#,
+        )
+        .unwrap();
+        assert!(!legacy_info.is_coordinator);
+        assert!(legacy_info.space_id.is_none());
+        assert!(legacy_info.handle.is_none());
 
         // An update with only a model change leaves the other fields out;
         // the browser-facing info tolerates missing model fields.
