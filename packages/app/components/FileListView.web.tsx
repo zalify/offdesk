@@ -10,6 +10,8 @@ import { iconForEntry, kindLabel } from "./FileBrowserShared.web";
 
 // Name | Size | Modified | Kind
 const COLUMNS = "minmax(0, 1fr) 92px 112px 84px";
+// Compact split-preview list (380px pane): Name | Size so filenames stay readable.
+const COMPACT_COLUMNS = "minmax(0, 1fr) 72px";
 
 const HEADERS: { key: SortKey; label: string; align: "left" | "right" }[] = [
   { key: "name", label: "Name", align: "left" },
@@ -17,6 +19,7 @@ const HEADERS: { key: SortKey; label: string; align: "left" | "right" }[] = [
   { key: "modified", label: "Modified", align: "right" },
   { key: "kind", label: "Kind", align: "left" },
 ];
+const COMPACT_HEADERS = HEADERS.slice(0, 2);
 
 export interface FileViewProps {
   entries: DirEntry[];
@@ -40,6 +43,7 @@ export function FileListView({
   entries,
   selected,
   touch,
+  compact = false,
   sort,
   onSort,
   onSelect,
@@ -47,7 +51,9 @@ export function FileListView({
   interaction,
   selecting,
   rename,
-}: FileViewProps & { sort: SortSpec; onSort: (key: SortKey) => void }) {
+}: FileViewProps & { compact?: boolean; sort: SortSpec; onSort: (key: SortKey) => void }) {
+  const columns = compact ? COMPACT_COLUMNS : COLUMNS;
+  const headers = compact ? COMPACT_HEADERS : HEADERS;
   return (
     <>
       {!touch && (
@@ -59,14 +65,14 @@ export function FileListView({
             top: 0,
             zIndex: 1,
             display: "grid",
-            gridTemplateColumns: COLUMNS,
+            gridTemplateColumns: columns,
             gap: 12,
             padding: "0 20px 0 46px",
             background: colors.bg1,
             borderBottom: `1px solid ${colors.lineSoft}`,
           }}
         >
-          {HEADERS.map((h) => {
+          {headers.map((h) => {
             const active = sort.key === h.key;
             return (
               <button
@@ -103,6 +109,7 @@ export function FileListView({
           entry={entry}
           isSelected={selected.has(entry.path)}
           touch={touch}
+          compact={compact}
           selecting={selecting}
           rename={rename}
           onSelect={onSelect}
@@ -118,6 +125,7 @@ function FileListRow({
   entry,
   isSelected,
   touch,
+  compact,
   onSelect,
   onOpen,
   interaction,
@@ -127,6 +135,7 @@ function FileListRow({
   entry: DirEntry;
   isSelected: boolean;
   touch: boolean;
+  compact: boolean;
   selecting?: boolean;
   rename?: FileViewProps["rename"];
   onSelect: FileViewProps["onSelect"];
@@ -167,7 +176,7 @@ function FileListRow({
       style={{
         width: "100%",
         display: touch ? "flex" : "grid",
-        gridTemplateColumns: touch ? undefined : COLUMNS,
+        gridTemplateColumns: touch ? undefined : compact ? COMPACT_COLUMNS : COLUMNS,
         alignItems: "center",
         gap: 12,
         minHeight: touch ? 52 : 32,
@@ -266,12 +275,16 @@ function FileListRow({
           >
             {size}
           </span>
-          <span style={{ textAlign: "right", fontSize: rem(12), fontWeight: 400, color: subtle }}>
-            {formatRelativeTime(entry.modified_ms)}
-          </span>
-          <span style={{ fontSize: rem(12), fontWeight: 400, color: subtle, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
-            {kindLabel(entry)}
-          </span>
+          {!compact && (
+            <>
+              <span style={{ textAlign: "right", fontSize: rem(12), fontWeight: 400, color: subtle }}>
+                {formatRelativeTime(entry.modified_ms)}
+              </span>
+              <span style={{ fontSize: rem(12), fontWeight: 400, color: subtle, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                {kindLabel(entry)}
+              </span>
+            </>
+          )}
         </>
       )}
     </Root>
