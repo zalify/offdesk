@@ -381,7 +381,7 @@ pub struct MachineManager {
     /// Where run updates go for webhooks (`crate::webhooks::spawn`); none in most tests.
     webhook_sink: std::sync::OnceLock<tokio::sync::mpsc::UnboundedSender<crate::webhooks::HubUpdate>>,
     mode: Arc<std::sync::Mutex<HashMap<String, ModeState>>>,
-    db: crate::db::DbPool,
+    pub(crate) db: crate::db::DbPool,
     /// Persisted terminals loaded at startup, consumed during machine reconnect reconciliation
     persisted_terminals: Arc<Mutex<HashMap<String, Vec<TerminalInfo>>>>,
     /// Who asked for each terminal still being created, by request id, so
@@ -4227,7 +4227,7 @@ impl MachineManager {
         let _ = self.webhook_sink.set(sink);
     }
 
-    fn send_event(&self, target_user_id: Option<String>, event: BrowserEvent) {
+    pub(crate) fn send_event(&self, target_user_id: Option<String>, event: BrowserEvent) {
         // Runs and machines coming and going, for webhooks and bridges (the worker finds a
         // run's owner from its machine when no user is named)
         if let Some(sink) = self.webhook_sink.get() {

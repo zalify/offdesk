@@ -10,11 +10,16 @@ pub mod keep_awake;
 pub mod local_host;
 pub mod orchestration;
 pub mod preview;
+pub mod prompt_queue;
 pub mod service;
 pub use orchestration::{
     GoalSpec, NeedsYouItem, NeedsYouKind, OrchestrationDetail, OrchestrationInfo,
     OrchestrationMailInfo, OrchestrationMailKind, OrchestrationPhase, OrchestrationStatus,
     SpawnChildRunRequest, WorktreeMode,
+};
+pub use prompt_queue::{
+    EnqueuePromptRequest, QueueActionRequest, QueuedPromptInfo, QueuedPromptStatus,
+    ReorderQueueRequest, SteerPromptRequest, TerminalQueueSnapshot,
 };
 
 // ── Shared data types ──
@@ -576,6 +581,8 @@ pub enum AgentKey {
     Digit(u8),
     Enter,
     Escape,
+    /// Ctrl+C (`\x03`) interrupt — used by prompt queue "Stop & run" (`jump`).
+    CtrlC,
     /// Highlight the menu option whose line reads this, then Enter: for menus without
     /// numbers. The node finds it on the screen (nodes with AGENT_CHOOSE_CAPABILITY).
     Choose(String),
@@ -589,7 +596,7 @@ impl AgentKey {
                 !text.is_empty() && text.chars().count() <= 2000 && !text.chars().any(char::is_control)
             }
             AgentKey::Digit(digit) => (1..=9).contains(digit),
-            AgentKey::Enter | AgentKey::Escape => true,
+            AgentKey::Enter | AgentKey::Escape | AgentKey::CtrlC => true,
             AgentKey::Choose(label) => {
                 !label.trim().is_empty() && label.chars().count() <= 200 && !label.chars().any(char::is_control)
             }
@@ -2626,6 +2633,8 @@ pub enum BrowserEvent {
         terminal_id: String,
         reachable: bool,
     },
+    #[serde(rename = "terminal_queue_updated")]
+    TerminalQueueUpdated(TerminalQueueSnapshot),
     #[serde(rename = "workspace_group_created")]
     WorkspaceGroupCreated { group: WorkspaceGroupInfo },
     #[serde(rename = "workspace_group_updated")]

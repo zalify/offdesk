@@ -671,6 +671,114 @@ impl HubClient {
         parse_json(response).await
     }
 
+    pub async fn get_prompt_queue(
+        &self,
+        terminal_id: &str,
+    ) -> Result<offdesk_protocol::TerminalQueueSnapshot, CliError> {
+        let response = self
+            .http
+            .get(self.url(&format!("/terminals/{terminal_id}/queue")))
+            .send()
+            .await
+            .map_err(network_error)?;
+        parse_json(response).await
+    }
+
+    pub async fn enqueue_prompt(
+        &self,
+        terminal_id: &str,
+        body: &str,
+    ) -> Result<offdesk_protocol::TerminalQueueSnapshot, CliError> {
+        let response = self
+            .http
+            .post(self.url(&format!("/terminals/{terminal_id}/queue")))
+            .json(&offdesk_protocol::EnqueuePromptRequest {
+                body: body.to_string(),
+            })
+            .send()
+            .await
+            .map_err(network_error)?;
+        parse_json(response).await
+    }
+
+    pub async fn remove_queued_prompt(
+        &self,
+        terminal_id: &str,
+        item_id: &str,
+    ) -> Result<offdesk_protocol::TerminalQueueSnapshot, CliError> {
+        let response = self
+            .http
+            .delete(self.url(&format!("/terminals/{terminal_id}/queue/{item_id}")))
+            .send()
+            .await
+            .map_err(network_error)?;
+        parse_json(response).await
+    }
+
+    pub async fn steer_prompt(
+        &self,
+        terminal_id: &str,
+        body: &str,
+    ) -> Result<offdesk_protocol::TerminalQueueSnapshot, CliError> {
+        let response = self
+            .http
+            .post(self.url(&format!("/terminals/{terminal_id}/queue/steer")))
+            .json(&offdesk_protocol::SteerPromptRequest {
+                body: body.to_string(),
+                device_id: Some(self.device_id.clone()),
+            })
+            .send()
+            .await
+            .map_err(network_error)?;
+        parse_json(response).await
+    }
+
+    pub async fn jump_queued_prompt(
+        &self,
+        terminal_id: &str,
+        item_id: &str,
+    ) -> Result<offdesk_protocol::TerminalQueueSnapshot, CliError> {
+        let response = self
+            .http
+            .post(self.url(&format!("/terminals/{terminal_id}/queue/{item_id}/jump")))
+            .json(&offdesk_protocol::QueueActionRequest {
+                device_id: Some(self.device_id.clone()),
+            })
+            .send()
+            .await
+            .map_err(network_error)?;
+        parse_json(response).await
+    }
+
+    pub async fn resume_prompt_queue(
+        &self,
+        terminal_id: &str,
+    ) -> Result<offdesk_protocol::TerminalQueueSnapshot, CliError> {
+        let response = self
+            .http
+            .post(self.url(&format!("/terminals/{terminal_id}/queue/resume")))
+            .json(&offdesk_protocol::QueueActionRequest {
+                device_id: Some(self.device_id.clone()),
+            })
+            .send()
+            .await
+            .map_err(network_error)?;
+        parse_json(response).await
+    }
+
+    pub async fn discard_prompt_queue(
+        &self,
+        terminal_id: &str,
+    ) -> Result<offdesk_protocol::TerminalQueueSnapshot, CliError> {
+        let response = self
+            .http
+            .post(self.url(&format!("/terminals/{terminal_id}/queue/discard")))
+            .send()
+            .await
+            .map_err(network_error)?;
+        parse_json(response).await
+    }
+
     pub async fn list_orchestrations(
         &self,
         status: Option<&str>,

@@ -1497,6 +1497,11 @@ enum Commands {
         #[command(subcommand)]
         action: OrchestrateAction,
     },
+    /// Manage per-terminal prompt queue and live steering
+    Queue {
+        #[command(subcommand)]
+        action: commands::queue::QueueAction,
+    },
     /// Quick flomo-style memo capture (shortcut for `offdesk note add`)
     Memo(DraftAddArgs),
     /// Interactive HTML/SVG/Mermaid artifacts & wireframes (`push`, `watch`, `ls`, `open`, `share`)
@@ -2933,6 +2938,7 @@ async fn run(cli: Cli) -> Result<(), CliError> {
             } => commands::msg::wait(&hub_client, &thread, timeout, json).await,
         },
         Commands::NeedsYou { json } => commands::orchestrate::needs_you(&hub_client, json).await,
+        Commands::Queue { action } => commands::queue::run(&hub_client, action).await,
         Commands::Orchestrate { action } => match action {
             OrchestrateAction::Create {
                 title,

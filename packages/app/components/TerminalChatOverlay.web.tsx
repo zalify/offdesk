@@ -1,8 +1,19 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { TerminalInfo } from "@offdesk/shared";
-import { ArrowUp, Check, MessageSquare, Terminal as TerminalIcon, Wrench, X } from "lucide-react";
+import {
+  ArrowUp,
+  Check,
+  ListPlus,
+  MessageSquare,
+  Navigation,
+  Terminal as TerminalIcon,
+  Wrench,
+  X,
+} from "lucide-react";
 import { colors } from "@/lib/colors";
 import { rem } from "@/lib/rem";
+import { enqueueTerminalPrompt, steerTerminalPrompt } from "@/lib/promptQueueApi";
+import { PromptQueueBar } from "./PromptQueueBar.web";
 import {
   getTerminalTranscript,
   mergeTranscriptMessages,
@@ -15,6 +26,7 @@ const INITIAL_LIMIT = 120;
 
 interface TerminalChatOverlayProps {
   terminal: TerminalInfo;
+  deviceId: string;
   isActive: boolean;
   isVisible: boolean;
   isController: boolean;
@@ -38,6 +50,7 @@ function formatTime(atMs?: number): string | null {
 
 export function TerminalChatOverlay({
   terminal,
+  deviceId,
   isActive,
   isVisible,
   isController,
@@ -50,6 +63,7 @@ export function TerminalChatOverlay({
   const [found, setFound] = useState<boolean | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [draft, setDraft] = useState("");
+  const [queueRefreshTick, setQueueRefreshTick] = useState(0);
   const [answeredQuestionIds, setAnsweredQuestionIds] = useState<Record<string, string>>({});
 
   const lastIdRef = useRef<string | undefined>(undefined);
@@ -146,6 +160,32 @@ export function TerminalChatOverlay({
     setDraft("");
     stickToBottomRef.current = true;
   }, [canType, draft, sendToPty]);
+
+  const handleEnqueue = useCallback(async () => {
+    const trimmed = draft.trim();
+    if (!trimmed) return;
+    try {
+      await enqueueTerminalPrompt(terminal.id, trimmed);
+      setDraft("");
+      setQueueRefreshTick((t) => t + 1);
+      setError(null);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to queue prompt");
+    }
+  }, [draft, terminal.id]);
+
+  const handleSteer = useCallback(async () => {
+    const trimmed = draft.trim();
+    if (!trimmed || !canType) return;
+    try {
+      await steerTerminalPrompt(terminal.id, trimmed, deviceId);
+      setDraft("");
+      setQueueRefreshTick((t) => t + 1);
+      setError(null);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to steer terminal");
+    }
+  }, [canType, deviceId, draft, terminal.id]);
 
   const handleAnswerQuestion = useCallback(
     (messageId: string, qIndex: number, answerLabel: string) => {
@@ -451,7 +491,18 @@ export function TerminalChatOverlay({
         </div>
       )}
 
-      {/* Composer sending directly into the underlying PTY */}
+      {/* Per-terminal prompt queue bar (mounted inside Chat view so raw terminal layout is untouched) */}
+      <PromptQueueBar
+        terminalId={terminal.id}
+        deviceId={deviceId}
+        isActive={isActive}
+        isVisible={isVisible}
+        reachable={terminal.reachable}
+        canType={canType}
+        refreshSignal={queueRefreshTick}
+      />
+
+      {/* Composer sending directly into the underlying PTY, queueing, or steering */}
       <div
         style={{
           padding: "10px 14px",
@@ -459,7 +510,7 @@ export function TerminalChatOverlay({
           background: colors.bg1,
           display: "flex",
           alignItems: "flex-end",
-          gap: 8,
+          gap: 6,
         }}
       >
         <textarea
@@ -496,6 +547,54 @@ export function TerminalChatOverlay({
             outline: "none",
           }}
         />
+        <button
+          type="button"
+          data-testid="terminal-chat-queue"
+          disabled={!draft.trim()}
+          onClick={() => void handleEnqueue()}
+          title="Queue prompt to run after current turn finishes"
+          style={{
+            height: 36,
+            padding: "0 9px",
+            borderRadius: 8,
+            border: `1px solid ${colors.line}`,
+            background: colors.bg2,
+            color: draft.trim() ? colors.fg0 : colors.fg2,
+            display: "inline-flex",
+            alignItems: "center",
+            gap: 4,
+            fontSize: rem(11.5),
+            cursor: draft.trim() ? "pointer" : "not-allowed",
+            flexShrink: 0,
+          }}
+        >
+          <ListPlus size={14} />
+          Queue
+        </button>
+        <button
+          type="button"
+          data-testid="terminal-chat-steer"
+          disabled={!canType || !draft.trim()}
+          onClick={() => void handleSteer()}
+          title="Inject steering prompt immediately without changing queue"
+          style={{
+            height: 36,
+            padding: "0 9px",
+            borderRadius: 8,
+            border: `1px solid ${colors.line}`,
+            background: colors.bg2,
+            color: canType && draft.trim() ? colors.fg0 : colors.fg2,
+            display: "inline-flex",
+            alignItems: "center",
+            gap: 4,
+            fontSize: rem(11.5),
+            cursor: canType && draft.trim() ? "pointer" : "not-allowed",
+            flexShrink: 0,
+          }}
+        >
+          <Navigation size={13} />
+          Steer
+        </button>
         <button
           type="button"
           data-testid="terminal-chat-send"
