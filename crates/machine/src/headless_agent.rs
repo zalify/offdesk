@@ -82,6 +82,7 @@ pub fn spawn_headless_session(
     requested_model_id: Option<String>,
     initial_seq: u64,
     env_vars: HashMap<String, String>,
+    system_prompt_extra: Option<String>,
     outbound: mpsc::Sender<MachineToHub>,
 ) -> HeadlessSessionHandle {
     let (cmd_tx, cmd_rx) = mpsc::channel::<SessionCommand>(64);
@@ -97,6 +98,7 @@ pub fn spawn_headless_session(
         model_id: requested_model_id,
         seq: initial_seq,
         env_vars,
+        system_prompt_extra,
         outbound,
         ended: ended.clone(),
     };
@@ -115,6 +117,7 @@ struct HeadlessActor {
     model_id: Option<String>,
     seq: u64,
     env_vars: HashMap<String, String>,
+    system_prompt_extra: Option<String>,
     outbound: mpsc::Sender<MachineToHub>,
     ended: Arc<AtomicBool>,
 }
@@ -367,6 +370,15 @@ impl HeadlessActor {
                             keys.join(", ")
                         ));
                     }
+                    if let Some(extra) = self
+                        .system_prompt_extra
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                    {
+                        sys.push_str("\n\n");
+                        sys.push_str(extra);
+                    }
                     cmd.args(["--append-system-prompt", &sys]);
                 }
                 if let Some(ref model) = self.model_id {
@@ -376,6 +388,7 @@ impl HeadlessActor {
             }
             AgentKind::Codex => {
                 cmd.arg("exec");
+                let is_first_turn = self.cli_session_id.is_none();
                 if let Some(ref thread_id) = self.cli_session_id {
                     cmd.args(["resume", thread_id]);
                 }
@@ -386,7 +399,12 @@ impl HeadlessActor {
                 if let Some(ref model) = self.model_id {
                     cmd.args(["-m", model]);
                 }
-                cmd.arg(prompt);
+                let final_prompt = compose_codex_prompt(
+                    prompt,
+                    is_first_turn,
+                    self.system_prompt_extra.as_deref(),
+                );
+                cmd.arg(final_prompt);
             }
             _ => {
                 cmd.arg(prompt);
@@ -951,5 +969,33 @@ mod tests {
                 stop_reason: "end_turn".to_string()
             }]
         );
+    }
+
+    #[test]
+    fn codex_prompt_injects_extra_only_on_first_turn() {
+        let first = compose_codex_prompt("hello", true, Some("## SOUL.md\nBe helpful."));
+        assert!(first.contains("## SOUL.md"));
+        assert!(first.contains("Be helpful."));
+        assert!(first.ends_with("hello"));
+
+        let resumed = compose_codex_prompt("follow up", false, Some("## SOUL.md\nBe helpful."));
+        assert_eq!(resumed, "follow up");
+
+        let empty = compose_codex_prompt("hello", true, Some("   "));
+        assert_eq!(empty, "hello");
+    }
+}
+
+fn compose_codex_prompt(
+    prompt: &str,
+    is_first_turn: bool,
+    system_prompt_extra: Option<&str>,
+) -> String {
+    if !is_first_turn {
+        return prompt.to_string();
+    }
+    match system_prompt_extra.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(extra) => format!("[Bot Context]\n{extra}\n\n[User Message]\n{prompt}"),
+        None => prompt.to_string(),
     }
 }

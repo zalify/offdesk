@@ -68,6 +68,9 @@ pub fn row_to_info(row: &AgentSessionRow) -> AgentSessionInfo {
         current_model_id: row.current_model_id.clone(),
         last_event_seq: row.last_event_seq.max(0) as u64,
         created_at_ms: row.created_at,
+        space_id: row.space_id.clone(),
+        handle: row.handle.clone(),
+        persistent: if row.persistent { Some(true) } else { None },
     }
 }
 
@@ -89,12 +92,18 @@ fn map_row(row: &rusqlite::Row) -> rusqlite::Result<AgentSessionRow> {
         last_event_seq: row.get(13)?,
         created_at: row.get(14)?,
         updated_at: row.get(15)?,
+        space_id: row.get(16)?,
+        handle: row.get(17)?,
+        soul_md: row.get(18)?,
+        memory_md: row.get(19)?,
+        persistent: row.get::<_, i64>(20).unwrap_or(0) != 0,
     })
 }
 
 const COLUMNS: &str = "id, user_id, machine_id, agent_kind, cwd, title, status, auto_run, \
      acp_session_id, workspace_group_id, available_models, current_model_id, \
-     requested_model_id, last_event_seq, created_at, updated_at";
+     requested_model_id, last_event_seq, created_at, updated_at, \
+     space_id, handle, soul_md, memory_md, persistent";
 
 #[allow(clippy::too_many_arguments)]
 pub fn insert_session(

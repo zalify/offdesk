@@ -1432,6 +1432,11 @@ enum Commands {
         #[command(subcommand)]
         action: SpacesAction,
     },
+    /// Manage persistent Bots (SOUL.md, MEMORY.md, profiles, work items)
+    Bot {
+        #[command(subcommand)]
+        action: commands::bots::BotAction,
+    },
     /// Agent-to-agent communication bus (direct messages, project channels, threads)
     Msg {
         #[command(subcommand)]
@@ -2624,6 +2629,7 @@ async fn run(cli: Cli) -> Result<(), CliError> {
                 commands::browser::screenshot(&hub_client, &browser, output.as_deref(), full).await
             }
         },
+        Commands::Bot { action } => commands::bots::run(&hub_client, action).await,
         Commands::Spaces { action } => match action {
             SpacesAction::Ls { json } => commands::spaces::ls(&hub_client, json).await,
             SpacesAction::Create {
@@ -3729,6 +3735,81 @@ mod tests {
             Commands::Spaces {
                 action: SpacesAction::Rm { ref space }
             } if space == "Work"
+        ));
+    }
+
+    #[test]
+    fn bot_subcommands_parse() {
+        let cli = parse(&["bot", "ls", "--json"]).unwrap();
+        assert!(matches!(
+            cli.command,
+            Commands::Bot {
+                action: commands::bots::BotAction::Ls { space: None, json: true }
+            }
+        ));
+        let cli = parse(&["bot", "soul", "@atlas", "--set", "Be concise"]).unwrap();
+        assert!(matches!(
+            cli.command,
+            Commands::Bot {
+                action: commands::bots::BotAction::Soul {
+                    ref bot,
+                    ref set,
+                    file: None,
+                    json: false,
+                }
+            } if bot == "@atlas" && set.as_deref() == Some("Be concise")
+        ));
+        let cli = parse(&["bot", "memory", "atlas", "--append", "Uses Rust"]).unwrap();
+        assert!(matches!(
+            cli.command,
+            Commands::Bot {
+                action: commands::bots::BotAction::Memory {
+                    ref bot,
+                    set: None,
+                    ref append,
+                    file: None,
+                    json: false,
+                }
+            } if bot == "atlas" && append.as_deref() == Some("Uses Rust")
+        ));
+        let cli = parse(&[
+            "bot",
+            "item",
+            "add",
+            "atlas",
+            "Approve deploy",
+            "--status",
+            "needs_you",
+            "--kind",
+            "question",
+        ])
+        .unwrap();
+        assert!(matches!(
+            cli.command,
+            Commands::Bot {
+                action: commands::bots::BotAction::Item {
+                    action: commands::bots::BotItemAction::Add {
+                        ref bot,
+                        ref title,
+                        ref status,
+                        ref kind,
+                        ..
+                    }
+                }
+            } if bot == "atlas" && title == "Approve deploy" && status == "needs_you" && kind == "question"
+        ));
+        let cli = parse(&["bot", "item", "ls", "--needs-you"]).unwrap();
+        assert!(matches!(
+            cli.command,
+            Commands::Bot {
+                action: commands::bots::BotAction::Item {
+                    action: commands::bots::BotItemAction::Ls {
+                        bot: None,
+                        needs_you: true,
+                        ..
+                    }
+                }
+            }
         ));
     }
 

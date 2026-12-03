@@ -347,55 +347,6 @@ struct PendingChannelReply {
     buffer: String,
 }
 
-/// Extract lowercase `@handle` mentions from a chat message.
-pub fn extract_mentions(text: &str) -> Vec<String> {
-    let mut out = Vec::new();
-    let bytes = text.as_bytes();
-    let mut i = 0;
-    while i < bytes.len() {
-        if bytes[i] == b'@' {
-            let prev_ok = i == 0 || !bytes[i - 1].is_ascii_alphanumeric();
-            if prev_ok {
-                let start = i + 1;
-                let mut end = start;
-                while end < bytes.len()
-                    && (bytes[end].is_ascii_alphanumeric()
-                        || bytes[end] == b'-'
-                        || bytes[end] == b'_')
-                {
-                    end += 1;
-                }
-                if end > start {
-                    let handle = text[start..end].to_ascii_lowercase();
-                    if !out.contains(&handle) {
-                        out.push(handle);
-                    }
-                }
-                i = end;
-                continue;
-            }
-        }
-        i += 1;
-    }
-    out
-}
-
-fn bot_handle_slug(title: &str) -> String {
-    title
-        .trim()
-        .trim_start_matches('@')
-        .chars()
-        .map(|c| {
-            if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
-                c.to_ascii_lowercase()
-            } else {
-                '-'
-            }
-        })
-        .collect::<String>()
-        .trim_matches('-')
-        .to_string()
-}
 
 pub struct MachineManager {
     machines: Arc<Mutex<HashMap<String, MachineConnection>>>,
@@ -438,6 +389,8 @@ pub struct MachineManager {
     pending_openers: Arc<std::sync::Mutex<HashMap<String, TerminalOpener>>>,
     /// Active `#channel` group-chat turns keyed by `agent_session_id`.
     pending_channel_replies: Arc<std::sync::Mutex<HashMap<String, PendingChannelReply>>>,
+    /// Cycle guard for `(thread_id, bot_session_id)` group-chat hops.
+    bot_routing_guard: Arc<std::sync::Mutex<crate::bot_routing::RoutingCycleGuard>>,
     /// When an interactive human client last typed keyboard/paste input into a terminal.
     terminal_human_input_at: Arc<std::sync::Mutex<HashMap<String, Instant>>>,
     /// When a terminal last polled `offdesk msg wait` (by `waiter_terminal_id`).
@@ -513,6 +466,9 @@ impl MachineManager {
             persisted_terminals: Arc::new(Mutex::new(persisted_terminals)),
             pending_openers: Arc::new(std::sync::Mutex::new(HashMap::new())),
             pending_channel_replies: Arc::new(std::sync::Mutex::new(HashMap::new())),
+            bot_routing_guard: Arc::new(std::sync::Mutex::new(
+                crate::bot_routing::RoutingCycleGuard::default(),
+            )),
             terminal_human_input_at: Arc::new(std::sync::Mutex::new(HashMap::new())),
             terminal_msg_wait_at: Arc::new(std::sync::Mutex::new(HashMap::new())),
             thread_msg_wait_at: Arc::new(std::sync::Mutex::new(HashMap::new())),
@@ -600,16 +556,13 @@ impl MachineManager {
         if hop > MAX_GROUP_CHAT_HOPS {
             return Vec::new();
         }
-        let (live_bots, recent_lines) = {
+        let (sessions, spaces, recent_lines) = {
             let Ok(conn) = self.db.get() else {
                 return Vec::new();
             };
             let sessions = crate::db::agent_sessions::find_sessions_by_user(&conn, user_id)
                 .unwrap_or_default();
-            let live: Vec<_> = sessions
-                .into_iter()
-                .filter(|s| matches!(s.status.as_str(), "idle" | "working" | "starting"))
-                .collect();
+            let spaces = crate::db::spaces::list_spaces(&conn, user_id).unwrap_or_default();
             let recent = crate::db::messages::list_messages(
                 &conn,
                 user_id,
@@ -627,44 +580,32 @@ impl MachineManager {
                 .into_iter()
                 .map(|m| format!("[{}]: {}", m.from_label, m.body))
                 .collect();
-            (live, lines)
+            (sessions, spaces, lines)
         };
 
-        if live_bots.is_empty() {
+        if sessions.is_empty() {
             return Vec::new();
         }
 
-        let from_slug = bot_handle_slug(from_label);
-        let mentions = extract_mentions(body);
-        let mut targets: Vec<_> = live_bots
-            .iter()
-            .filter(|b| {
-                let slug = bot_handle_slug(&b.title);
-                !slug.is_empty() && slug != from_slug && mentions.iter().any(|m| m == &slug)
-            })
-            .cloned()
-            .collect();
+        let plan = {
+            let mut guard = self.bot_routing_guard.lock().unwrap();
+            crate::bot_routing::plan_channel_routing(
+                &sessions,
+                &spaces,
+                channel,
+                thread_id,
+                from_label,
+                body,
+                hop,
+                &mut guard,
+            )
+        };
 
-        // Only human-originated messages (hop == 0) fall back to a default bot.
-        if targets.is_empty() && hop == 0 && mentions.is_empty() {
-            let channel_slug = channel.trim_start_matches('#').to_ascii_lowercase();
-            let preferred = live_bots.iter().find(|b| {
-                b.cwd
-                    .trim_end_matches('/')
-                    .rsplit('/')
-                    .next()
-                    .map(|seg| seg.eq_ignore_ascii_case(&channel_slug))
-                    .unwrap_or(false)
-            });
-            if let Some(bot) = preferred.or_else(|| live_bots.first()) {
-                targets.push(bot.clone());
-            }
+        if plan.targets.is_empty() {
+            return Vec::new();
         }
 
-        let peer_handles: Vec<String> = live_bots
-            .iter()
-            .map(|b| format!("@{}", bot_handle_slug(&b.title)))
-            .collect();
+        let peer_handles = plan.peer_handles;
         let context_block = if recent_lines.is_empty() {
             String::new()
         } else {
@@ -672,10 +613,57 @@ impl MachineManager {
         };
 
         let mut routed = Vec::new();
-        for bot in targets {
+        for target in plan.targets {
+            let bot = target.session;
+            if target.needs_resume {
+                let handle = crate::bot_routing::effective_bot_handle(&bot);
+                let system_prompt_extra = crate::db::bot_items::build_bot_system_prompt_extra(
+                    bot.soul_md.as_deref(),
+                    bot.memory_md.as_deref(),
+                    &bot.cwd,
+                    Some(&handle),
+                );
+                let resumed = self
+                    .send_to_machine(
+                        &bot.machine_id,
+                        HubToMachine::AgentSessionStart {
+                            session_id: bot.id.clone(),
+                            agent_kind: crate::db::agent_sessions::kind_from_name(&bot.agent_kind),
+                            cwd: bot.cwd.clone(),
+                            auto_run: bot.auto_run,
+                            resume_acp_session_id: bot.acp_session_id.clone(),
+                            model_id: bot.requested_model_id.clone(),
+                            initial_seq: Some(bot.last_event_seq.max(0) as u64),
+                            env_vars: HashMap::new(),
+                            system_prompt_extra,
+                        },
+                    )
+                    .await
+                    .is_ok();
+                if !resumed {
+                    continue;
+                }
+                if let Ok(conn) = self.db.get() {
+                    let _ = crate::db::agent_sessions::set_status(
+                        &conn,
+                        &bot.id,
+                        offdesk_protocol::AgentSessionStatus::Starting,
+                    );
+                    if let Ok(Some(updated_row)) =
+                        crate::db::agent_sessions::find_session(&conn, &bot.id)
+                    {
+                        self.publish_agent_session_updated(
+                            user_id,
+                            crate::db::agent_sessions::row_to_info(&updated_row),
+                        );
+                    }
+                }
+            }
+
             let prompt = format!(
                 "[Group Chat {channel} | Participants: {}]\n{context_block}[New message from @{from_label}]:\n{body}\n\n\
-                 Reply directly for the group chat. Only @mention another participant if you explicitly need them to take over.",
+                 Reply directly for the group chat. Prefix pure status updates with `[status]` (status never wakes other bots); \
+                 only @mention another participant when asking a question or handing off work.",
                 peer_handles.join(", ")
             );
             {

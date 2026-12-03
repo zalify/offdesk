@@ -5,6 +5,7 @@ mod api_tokens;
 mod auth;
 mod bookmarks;
 mod bootstrap;
+mod bots;
 mod draft_databases;
 mod draft_shares;
 mod drafts;
@@ -39,6 +40,7 @@ pub fn router() -> Router<AppState> {
         .merge(agent_runs::router())
         .merge(integrations::router())
         .merge(bootstrap::router())
+        .merge(bots::router())
         .merge(focus::router())
         .merge(registration::router())
         .merge(bookmarks::router())
