@@ -831,8 +831,9 @@ const TerminalCardComponent = forwardRef<TerminalCardRef, TerminalCardProps>(fun
         </div>
 
         {/* Compact phone: inline key bar. Large+touch: portal into the
-            workspace bottom slot so one bar operates on the focused pane. */}
-        {isTab && (isCompact || isTouch) && (
+            workspace bottom slot so one bar operates on the focused pane.
+            Hidden in Chat mode so mobile Chat has full room for its composer. */}
+        {isTab && viewMode !== "chat" && (isCompact || isTouch) && (
           <TerminalKeyBarPortal target={!isCompact && isActive ? keyBarSlot : null} hidden={!isCompact && !isActive}>
             <ExtendedKeyBar onKey={handleToolbarKey} onToggleKeyboard={handleToggleKeyboard}
               onPasteText={handlePasteText} onAttachFile={handleAttachFile}
