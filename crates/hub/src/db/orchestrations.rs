@@ -122,7 +122,7 @@ pub fn create_orchestration(
         params![id, user_id, title, root_run_id, space_id, now, now],
     )?;
     if let Some(root_id) = root_run_id.filter(|s| !s.trim().is_empty()) {
-        let _ = link_run_to_orchestration(conn, root_id, &id, None, Some("root"));
+        let _ = link_run_to_orchestration(conn, user_id, root_id, &id, None, Some("root"));
     }
     Ok(OrchestrationInfo {
         id,
@@ -205,6 +205,7 @@ pub fn update_orchestration_status(
 
 pub fn link_run_to_orchestration(
     conn: &Connection,
+    user_id: &str,
     run_id: &str,
     orchestration_id: &str,
     parent_run_id: Option<&str>,
@@ -213,13 +214,14 @@ pub fn link_run_to_orchestration(
     let changed = conn.execute(
         "UPDATE agent_runs
          SET orchestration_id = ?1, parent_run_id = COALESCE(?2, parent_run_id), role = COALESCE(?3, role)
-         WHERE id = ?4",
-        params![orchestration_id, parent_run_id, role, run_id],
+         WHERE id = ?4
+           AND machine_id IN (SELECT id FROM machines WHERE user_id = ?5)",
+        params![orchestration_id, parent_run_id, role, run_id, user_id],
     )?;
     if changed > 0 {
         let _ = conn.execute(
-            "UPDATE agent_orchestrations SET updated_at = ?1 WHERE id = ?2",
-            params![now_ms(), orchestration_id],
+            "UPDATE agent_orchestrations SET updated_at = ?1 WHERE id = ?2 AND user_id = ?3",
+            params![now_ms(), orchestration_id, user_id],
         );
     }
     Ok(changed > 0)
@@ -428,10 +430,23 @@ mod tests {
                 .unwrap();
         assert!(link_run_to_orchestration(
             &conn,
+            "u1",
             &child.id,
             &orch.id,
             Some(&root.id),
             Some("implementer"),
+        )
+        .unwrap());
+
+        // Cross-user link must be rejected
+        users::create_user(&conn, "u2", "test", "u2", "Other", None, "user").unwrap();
+        assert!(!link_run_to_orchestration(
+            &conn,
+            "u2",
+            &child.id,
+            &orch.id,
+            None,
+            Some("hijack"),
         )
         .unwrap());
 

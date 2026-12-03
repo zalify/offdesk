@@ -195,7 +195,7 @@ pub(crate) async fn collect_needs_you(
             db::orchestrations::list_unresolved_human_mail(&conn, user_id).map_err(db_err)?;
         for m in open_mail {
             let (machine_id, terminal_id, agent, cwd) = match m.from_run_id.as_deref() {
-                Some(rid) => db::agent_runs::find(&conn, rid)
+                Some(rid) => db::agent_runs::find_for_user(&conn, rid, user_id)
                     .ok()
                     .flatten()
                     .map(|r| {
@@ -394,7 +394,11 @@ async fn reply_needs_you(
                 let wake_target = orig
                     .from_run_id
                     .as_deref()
-                    .and_then(|rid| db::agent_runs::find(&conn, rid).ok().flatten())
+                    .and_then(|rid| {
+                        db::agent_runs::find_for_user(&conn, rid, &auth_user.user_id)
+                            .ok()
+                            .flatten()
+                    })
                     .and_then(|r| r.terminal_id.map(|tid| (r.machine_id, tid)));
                 (orig, reply_row, wake_target)
             };
@@ -568,6 +572,7 @@ async fn spawn_child_run(
         let conn = state.db.get().map_err(db_err)?;
         db::orchestrations::link_run_to_orchestration(
             &conn,
+            &auth_user.user_id,
             &started.run.id,
             &orch.id,
             parent_run_id.as_deref(),
@@ -760,7 +765,11 @@ async fn post_mail(
         let wake_target = req
             .to_run_id
             .as_deref()
-            .and_then(|rid| db::agent_runs::find(&conn, rid).ok().flatten())
+            .and_then(|rid| {
+                db::agent_runs::find_for_user(&conn, rid, &auth_user.user_id)
+                    .ok()
+                    .flatten()
+            })
             .and_then(|r| r.terminal_id.map(|tid| (r.machine_id, tid)));
         (mail, wake_target)
     };
@@ -969,5 +978,219 @@ mod tests {
             question_mail.wake_suppressed_reason.as_deref(),
             Some("human_typing")
         );
+    }
+
+    async fn send_json(
+        app: &Router,
+        method: &str,
+        uri: &str,
+        token: &str,
+        body: Option<serde_json::Value>,
+    ) -> (StatusCode, serde_json::Value) {
+        use axum::body::Body;
+        use http_body_util::BodyExt;
+        use tower::ServiceExt;
+
+        let builder = axum::http::Request::builder()
+            .method(method)
+            .uri(uri)
+            .header("authorization", format!("Bearer {token}"));
+        let req = match body {
+            Some(v) => builder
+                .header("content-type", "application/json")
+                .body(Body::from(v.to_string()))
+                .unwrap(),
+            None => builder.body(Body::empty()).unwrap(),
+        };
+        let resp = app.clone().oneshot(req).await.unwrap();
+        let status = resp.status();
+        let bytes = resp.into_body().collect().await.unwrap().to_bytes();
+        let json = serde_json::from_slice(&bytes).unwrap_or(serde_json::Value::Null);
+        (status, json)
+    }
+
+    #[tokio::test]
+    async fn http_routes_cover_happy_paths_errors_and_cross_user_isolation() {
+        let state = test_state();
+        let u2_run_id = {
+            let conn = state.db.get().unwrap();
+            db::users::create_user(&conn, "u2", "test", "u2", "Other", None, "user").unwrap();
+            db::machines::ensure_machine_for_user(
+                &conn,
+                "m2",
+                "u2",
+                "other-box",
+                Some("linux"),
+                Some("/tmp"),
+            )
+            .unwrap();
+            db::agent_runs::insert(
+                &conn,
+                "m2",
+                "t-u2",
+                RunAgent::Claude,
+                "/other",
+                AgentRunStatus::Working,
+            )
+            .unwrap()
+            .id
+        };
+
+        let tok1 = crate::auth::sign_jwt("u1", &state.jwt_secret);
+        let tok2 = crate::auth::sign_jwt("u2", &state.jwt_secret);
+        let app = router().with_state(state.clone());
+
+        // POST /api/orchestrations: empty title -> 400
+        let (st, _) = send_json(
+            &app,
+            "POST",
+            "/api/orchestrations",
+            &tok1,
+            Some(serde_json::json!({ "title": "   " })),
+        )
+        .await;
+        assert_eq!(st, StatusCode::BAD_REQUEST);
+
+        // POST /api/orchestrations: happy path (with cross-user root_run_id ignored!)
+        let (st, created) = send_json(
+            &app,
+            "POST",
+            "/api/orchestrations",
+            &tok1,
+            Some(serde_json::json!({ "title": "Release 1.0", "root_run_id": u2_run_id })),
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK);
+        let orch_id = created["id"].as_str().unwrap().to_string();
+
+        // Verify u2's run was NOT hijacked into u1's orchestration
+        {
+            let conn = state.db.get().unwrap();
+            let u2_run = db::agent_runs::find(&conn, &u2_run_id).unwrap().unwrap();
+            assert_eq!(u2_run.orchestration_id, None);
+        }
+
+        // GET /api/orchestrations/{id}: 200 for u1, 404 for unknown, 404 for u2
+        let (st, detail) =
+            send_json(&app, "GET", &format!("/api/orchestrations/{orch_id}"), &tok1, None).await;
+        assert_eq!(st, StatusCode::OK);
+        assert_eq!(detail["orchestration"]["title"], "Release 1.0");
+
+        let (st, _) = send_json(&app, "GET", "/api/orchestrations/does-not-exist", &tok1, None).await;
+        assert_eq!(st, StatusCode::NOT_FOUND);
+
+        let (st, _) =
+            send_json(&app, "GET", &format!("/api/orchestrations/{orch_id}"), &tok2, None).await;
+        assert_eq!(st, StatusCode::NOT_FOUND);
+
+        // POST /api/orchestrations/{id}/mail: empty body -> 400, unknown orch -> 404
+        let (st, _) = send_json(
+            &app,
+            "POST",
+            &format!("/api/orchestrations/{orch_id}/mail"),
+            &tok1,
+            Some(serde_json::json!({ "kind": "question", "body": "   " })),
+        )
+        .await;
+        assert_eq!(st, StatusCode::BAD_REQUEST);
+
+        let (st, _) = send_json(
+            &app,
+            "POST",
+            "/api/orchestrations/unknown-id/mail",
+            &tok1,
+            Some(serde_json::json!({ "kind": "question", "body": "hello?" })),
+        )
+        .await;
+        assert_eq!(st, StatusCode::NOT_FOUND);
+
+        // Post a human-directed question -> surfaces in GET /api/needs-you
+        let (st, mail) = send_json(
+            &app,
+            "POST",
+            &format!("/api/orchestrations/{orch_id}/mail"),
+            &tok1,
+            Some(serde_json::json!({
+                "kind": "question",
+                "from_label": "worker-1",
+                "to_label": "human",
+                "body": "Ship tonight?"
+            })),
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK);
+        let mail_id = mail["id"].as_str().unwrap().to_string();
+
+        let (st, queue) = send_json(&app, "GET", "/api/needs-you", &tok1, None).await;
+        assert_eq!(st, StatusCode::OK);
+        assert_eq!(queue.as_array().unwrap().len(), 1);
+        assert_eq!(queue[0]["mail_id"], mail_id);
+
+        // POST /api/needs-you/reply: missing fields -> 400, unknown mail -> 404
+        let (st, _) = send_json(
+            &app,
+            "POST",
+            "/api/needs-you/reply",
+            &tok1,
+            Some(serde_json::json!({ "kind": "orchestration_question" })),
+        )
+        .await;
+        assert_eq!(st, StatusCode::BAD_REQUEST);
+
+        let (st, _) = send_json(
+            &app,
+            "POST",
+            "/api/needs-you/reply",
+            &tok1,
+            Some(serde_json::json!({
+                "kind": "orchestration_question",
+                "mail_id": "nonexistent",
+                "text": "Yes"
+            })),
+        )
+        .await;
+        assert_eq!(st, StatusCode::NOT_FOUND);
+
+        // POST /api/needs-you/reply: happy path resolves orchestration_question & clears queue
+        let (st, reply_resp) = send_json(
+            &app,
+            "POST",
+            "/api/needs-you/reply",
+            &tok1,
+            Some(serde_json::json!({
+                "kind": "orchestration_question",
+                "mail_id": mail_id,
+                "text": "Yes, ship it!"
+            })),
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK);
+        assert_eq!(reply_resp["ok"], true);
+
+        let (st, queue_after) = send_json(&app, "GET", "/api/needs-you", &tok1, None).await;
+        assert_eq!(st, StatusCode::OK);
+        assert!(queue_after.as_array().unwrap().is_empty());
+
+        // POST /api/orchestrations/{id}/cancel: 200 + 404
+        let (st, cancelled) = send_json(
+            &app,
+            "POST",
+            &format!("/api/orchestrations/{orch_id}/cancel"),
+            &tok1,
+            None,
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK);
+        assert_eq!(cancelled["status"], "cancelled");
+
+        let (st, _) = send_json(
+            &app,
+            "POST",
+            "/api/orchestrations/does-not-exist/cancel",
+            &tok1,
+            None,
+        )
+        .await;
+        assert_eq!(st, StatusCode::NOT_FOUND);
     }
 }
