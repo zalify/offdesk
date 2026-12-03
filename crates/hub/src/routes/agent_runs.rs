@@ -1186,6 +1186,8 @@ mod tests {
             role: AgentMessageRole::User,
             text: "Why is CI red?".into(),
             at_ms: None,
+            tool_name: None,
+            questions: None,
         };
         state
             .manager
@@ -1335,6 +1337,8 @@ mod tests {
             role: AgentMessageRole::Agent,
             text: "Done.".into(),
             at_ms: None,
+            tool_name: None,
+            questions: None,
         };
         state
             .manager

@@ -2,9 +2,10 @@ import { createPortal } from "react-dom";
 import { useOpenDirectory } from "./OpenDirectoryContext";
 import { lazy, memo, Suspense, useContext, useRef, useCallback, useEffect, useState, forwardRef, useImperativeHandle } from "react";
 import type { TerminalInfo } from "@offdesk/shared";
-import { X } from "lucide-react";
+import { MessageSquare, Terminal as TerminalIcon, X } from "lucide-react";
 import type { TerminalViewRef, SelectionSnapshot } from "./TerminalView.types";
 import { ExtendedKeyBar } from "./ExtendedKeyBar";
+import { TerminalChatOverlay } from "./TerminalChatOverlay.web";
 import { TerminalPreviewText } from "./TerminalPreviewText.web";
 import { terminalWsUrl } from "@/lib/api";
 import { colors } from "@/lib/colors";
@@ -20,6 +21,13 @@ import { clearPaneSizeNotice, publishPaneSizeNotice } from "@/lib/paneSizeNotice
 import { lazyWithReload } from "@/lib/lazyWithReload";
 import { LazyLoadingFallback } from "./LazyLoadingFallback";
 import { rem } from "@/lib/rem";
+import {
+  isChatToggleShortcut,
+  loadTerminalViewMode,
+  saveTerminalViewMode,
+  toggleTerminalViewMode,
+  type TerminalViewMode,
+} from "@/lib/terminalViewMode";
 
 const LiveTerminalView = lazy(() =>
   lazyWithReload(() =>
@@ -97,8 +105,15 @@ const TerminalCardComponent = forwardRef<TerminalCardRef, TerminalCardProps>(fun
   const [selectMode, setSelectMode] = useState(false);
   const [terminalReconnecting, setTerminalReconnecting] = useState(false);
   const [selectSnapshot, setSelectSnapshot] = useState<SelectionSnapshot | null>(null);
+  const [viewMode, setViewMode] = useState<TerminalViewMode>(() =>
+    loadTerminalViewMode(terminal.id),
+  );
   const isTab = displayMode === "tab";
   const keyBarSlot = useKeyBarSlot();
+
+  useEffect(() => {
+    setViewMode(loadTerminalViewMode(terminal.id));
+  }, [terminal.id]);
 
   // Share modifiers between command keys and direct/IME input. They never
   // focus the terminal, and cannot leak across tabs, leases or reconnects.
@@ -336,6 +351,51 @@ const TerminalCardComponent = forwardRef<TerminalCardRef, TerminalCardProps>(fun
     termViewRef.current?.scrollToBottom();
   }, []);
 
+  const handleSelectViewMode = useCallback(
+    (nextMode: TerminalViewMode) => {
+      setViewMode((prev) => {
+        if (prev === nextMode) return prev;
+        saveTerminalViewMode(terminal.id, nextMode);
+        if (nextMode === "terminal") {
+          requestAnimationFrame(() => {
+            fitToContainer({ skipIfUnchanged: false, focusAfterFit: !isTouch });
+          });
+        }
+        return nextMode;
+      });
+    },
+    [fitToContainer, isTouch, terminal.id],
+  );
+
+  const handleToggleViewMode = useCallback(() => {
+    setViewMode((prev) => {
+      const nextMode = toggleTerminalViewMode(prev);
+      saveTerminalViewMode(terminal.id, nextMode);
+      if (nextMode === "terminal") {
+        requestAnimationFrame(() => {
+          fitToContainer({ skipIfUnchanged: false, focusAfterFit: !isTouch });
+        });
+      }
+      return nextMode;
+    });
+  }, [fitToContainer, isTouch, terminal.id]);
+
+  const handleChatSendInput = useCallback((data: string) => {
+    termViewRef.current?.sendInput(data);
+  }, []);
+
+  useEffect(() => {
+    if (!isTab || !isActive || !isVisible || typeof window === "undefined") return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (!isChatToggleShortcut(event)) return;
+      event.preventDefault();
+      event.stopPropagation();
+      handleToggleViewMode();
+    };
+    window.addEventListener("keydown", onKeyDown, true);
+    return () => window.removeEventListener("keydown", onKeyDown, true);
+  }, [handleToggleViewMode, isActive, isTab, isVisible]);
+
 
   return (
     <div
@@ -569,30 +629,108 @@ const TerminalCardComponent = forwardRef<TerminalCardRef, TerminalCardProps>(fun
           } : {
             width: "100%", height: "100%",
           }}>
-            {terminal.reachable && isTab ? (
-              <Suspense
-                fallback={<LazyLoadingFallback />}
+            {isTab && (
+              <div
+                data-testid="terminal-view-toggle"
+                role="tablist"
+                aria-label="Terminal view mode"
+                title="Switch Chat / Terminal view (⌘⇧J / Ctrl+Shift+J)"
+                style={{
+                  position: "absolute",
+                  top: 8,
+                  right: 10,
+                  zIndex: 8,
+                  display: "inline-flex",
+                  alignItems: "center",
+                  padding: 2,
+                  borderRadius: 999,
+                  background: colors.bg1,
+                  border: `1px solid ${colors.line}`,
+                  boxShadow: "0 2px 8px rgba(0, 0, 0, 0.25)",
+                  gap: 2,
+                }}
               >
-                <LiveTerminalView
-                  key={terminal.id}
-                  ref={termViewRef}
-                  machineId={terminal.machine_id}
-                  terminalId={terminal.id}
-                  wsUrl={wsUrl!}
-                  cols={terminal.cols}
-                  rows={terminal.rows}
-                  displayMode={isTab ? "immersive" : "card"}
-                  isController={isController}
-                  isActive={isVisible && (!isCompact || isActive)}
-                  canType={canType}
-                  canResizeTerminal={isTab && isController && (!isCompact || isActive)}
-                  onReconnectingChange={setTerminalReconnecting}
-                  onReady={onReady}
-                  inputTransformRef={inputTransformRef}
-                  cwd={terminal.cwd}
-                  onOpenDirectory={onOpenDirectory}
-                />
-              </Suspense>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={viewMode === "chat"}
+                  data-testid="terminal-view-toggle-chat"
+                  onClick={() => handleSelectViewMode("chat")}
+                  style={{
+                    display: "inline-flex",
+                    alignItems: "center",
+                    gap: 4,
+                    padding: "3px 9px",
+                    borderRadius: 999,
+                    border: "none",
+                    background: viewMode === "chat" ? colors.accent : "transparent",
+                    color: viewMode === "chat" ? "#fff" : colors.fg1,
+                    fontSize: rem(11),
+                    fontWeight: 500,
+                    cursor: "pointer",
+                  }}
+                >
+                  <MessageSquare size={11} aria-hidden />
+                  Chat
+                </button>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={viewMode === "terminal"}
+                  data-testid="terminal-view-toggle-terminal"
+                  onClick={() => handleSelectViewMode("terminal")}
+                  style={{
+                    display: "inline-flex",
+                    alignItems: "center",
+                    gap: 4,
+                    padding: "3px 9px",
+                    borderRadius: 999,
+                    border: "none",
+                    background: viewMode === "terminal" ? colors.accent : "transparent",
+                    color: viewMode === "terminal" ? "#fff" : colors.fg1,
+                    fontSize: rem(11),
+                    fontWeight: 500,
+                    cursor: "pointer",
+                  }}
+                >
+                  <TerminalIcon size={11} aria-hidden />
+                  Terminal
+                </button>
+              </div>
+            )}
+
+            {terminal.reachable && isTab ? (
+              <div
+                style={{
+                  width: "100%",
+                  height: "100%",
+                  display: viewMode === "chat" ? "none" : "block",
+                }}
+              >
+                <Suspense
+                  fallback={<LazyLoadingFallback />}
+                >
+                  <LiveTerminalView
+                    key={terminal.id}
+                    ref={termViewRef}
+                    machineId={terminal.machine_id}
+                    terminalId={terminal.id}
+                    wsUrl={wsUrl!}
+                    cols={terminal.cols}
+                    rows={terminal.rows}
+                    displayMode={isTab ? "immersive" : "card"}
+                    isController={isController}
+                    isActive={isVisible && (!isCompact || isActive)}
+                    canType={canType}
+                    canResizeTerminal={isTab && isController && viewMode === "terminal" && (!isCompact || isActive)}
+                    onReconnectingChange={setTerminalReconnecting}
+                    onReady={onReady}
+                    inputTransformRef={inputTransformRef}
+                    cwd={terminal.cwd}
+                    onOpenDirectory={onOpenDirectory}
+                  />
+                </Suspense>
+              </div>
             ) : !isTab ? (
               <TerminalPreviewText
                 machineId={terminal.machine_id}
@@ -607,6 +745,19 @@ const TerminalCardComponent = forwardRef<TerminalCardRef, TerminalCardProps>(fun
                 padding={10}
               />
             ) : null}
+
+            {isTab && viewMode === "chat" && (
+              <TerminalChatOverlay
+                terminal={terminal}
+                isActive={isActive}
+                isVisible={isVisible}
+                isController={isController}
+                canType={canType}
+                onSendInput={handleChatSendInput}
+                onRequestControl={onRequestControl}
+                onSwitchToTerminal={() => handleSelectViewMode("terminal")}
+              />
+            )}
 
             {/* Mobile select overlay — xterm renders to canvas so its
                 text isn't selectable by touch (xterm.js #3727). When

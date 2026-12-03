@@ -9,10 +9,10 @@
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 
-use offdesk_protocol::{AgentMessage, AgentMessageRole};
+use offdesk_protocol::{AgentMessage, AgentMessageRole, TranscriptQuestion, TranscriptQuestionOption};
 use serde_json::Value;
 
-use crate::codex_title::{find_named_descendants, Process};
+use crate::codex_title::{find_named_descendants, open_files, Process};
 
 /// The most read from the end of a file when there's no `after`.
 const TAIL_BYTES: u64 = 4 * 1024 * 1024;
@@ -27,6 +27,7 @@ const MAX_TOOL_CHARS: usize = 240;
 pub enum Format {
     Claude,
     Codex,
+    Antigravity,
 }
 
 /// The session file of the agent running in the pane whose root process is `pane_pid`.
@@ -35,8 +36,60 @@ pub fn locate(pane_pid: u32, processes: &[Process]) -> Option<(Format, PathBuf)>
         let session = claude_session_id(*pid)?;
         return claude_transcript(&session).map(|path| (Format::Claude, path));
     }
-    crate::codex_title::rollout_path_for_pane_pid(pane_pid, processes)
-        .map(|path| (Format::Codex, path))
+    if let Some(path) = crate::codex_title::rollout_path_for_pane_pid(pane_pid, processes) {
+        return Some((Format::Codex, path));
+    }
+    if let [pid] = find_named_descendants(processes, pane_pid, "agy").as_slice() {
+        let files = open_files(*pid);
+        if let Some(path) = agy_transcript_from_files(&files).filter(|p| p.is_file()) {
+            return Some((Format::Antigravity, path));
+        }
+    }
+    None
+}
+
+/// Resolve an Antigravity CLI transcript file from a process's open presence lock
+/// (`.../antigravity-cli/presence/<uuid>.lock` ->
+/// `.../antigravity-cli/brain/<uuid>/.system_generated/logs/transcript.jsonl`).
+pub(crate) fn agy_transcript_from_files(files: &[PathBuf]) -> Option<PathBuf> {
+    let mut resolved: Option<PathBuf> = None;
+    for path in files {
+        let Some(name) = path.file_name().and_then(|s| s.to_str()) else {
+            continue;
+        };
+        let Some(id) = name.strip_suffix(".lock") else {
+            continue;
+        };
+        let Some(presence_dir) = path.parent() else {
+            continue;
+        };
+        if presence_dir.file_name().and_then(|s| s.to_str()) != Some("presence") {
+            continue;
+        }
+        let Some(root_dir) = presence_dir.parent() else {
+            continue;
+        };
+        if root_dir.file_name().and_then(|s| s.to_str()) != Some("antigravity-cli") {
+            continue;
+        }
+        if uuid::Uuid::parse_str(id).is_err() {
+            continue;
+        }
+        let transcript = root_dir
+            .join("brain")
+            .join(id)
+            .join(".system_generated")
+            .join("logs")
+            .join("transcript.jsonl");
+        if let Some(existing) = &resolved {
+            if existing != &transcript {
+                return None;
+            }
+        } else {
+            resolved = Some(transcript);
+        }
+    }
+    resolved
 }
 
 pub(crate) fn claude_home() -> Option<PathBuf> {
@@ -102,6 +155,33 @@ fn parse_id(id: &str) -> Option<(u64, u32)> {
     Some((offset.parse().ok()?, block.parse().ok()?))
 }
 
+struct ParsedEntry {
+    role: AgentMessageRole,
+    text: String,
+    tool_name: Option<String>,
+    questions: Option<Vec<TranscriptQuestion>>,
+}
+
+impl ParsedEntry {
+    fn text(role: AgentMessageRole, text: String) -> Self {
+        Self {
+            role,
+            text,
+            tool_name: None,
+            questions: None,
+        }
+    }
+
+    fn tool(name: &str, text: String, questions: Option<Vec<TranscriptQuestion>>) -> Self {
+        Self {
+            role: AgentMessageRole::Tool,
+            text,
+            tool_name: Some(name.to_string()),
+            questions,
+        }
+    }
+}
+
 /// The messages in `bytes`, which start at `base` in the file. `skip_first`: it starts
 /// mid-line (a tail), so the first line is cut and skipped. Only whole lines are read.
 pub fn parse(format: Format, bytes: &[u8], base: u64, skip_first: bool) -> Vec<AgentMessage> {
@@ -126,20 +206,24 @@ pub fn parse(format: Format, bytes: &[u8], base: u64, skip_first: bool) -> Vec<A
             continue;
         };
         let entries = match format {
-            Format::Claude => claude_entries(&value),
-            Format::Codex => codex_entries(&value),
+            Format::Claude => claude_entries_rich(&value),
+            Format::Codex => codex_entries_rich(&value),
+            Format::Antigravity => antigravity_entries_rich(&value),
         };
         let at_ms = value
             .get("timestamp")
+            .or_else(|| value.get("created_at"))
             .and_then(Value::as_str)
             .and_then(|time| chrono::DateTime::parse_from_rfc3339(time).ok())
             .map(|time| time.timestamp_millis());
-        for (block, (role, text)) in entries.into_iter().enumerate() {
+        for (block, entry) in entries.into_iter().enumerate() {
             messages.push(AgentMessage {
                 id: format!("{at}:{block}"),
-                role,
-                text,
+                role: entry.role,
+                text: entry.text,
                 at_ms,
+                tool_name: entry.tool_name,
+                questions: entry.questions,
             });
         }
     }
@@ -168,8 +252,9 @@ fn said_by_person(text: &str) -> Option<String> {
 fn tool_line(name: &str, input: &Value) -> String {
     let field = |key: &str| input.get(key).and_then(Value::as_str);
     let detail = match name {
-        "Bash" | "shell" | "exec_command" | "local_shell" => field("command")
+        "Bash" | "shell" | "exec_command" | "local_shell" | "run_command" => field("command")
             .or(field("cmd"))
+            .or(field("CommandLine"))
             .map(str::to_string)
             .or_else(|| {
                 input.get("command").and_then(Value::as_array).map(|parts| {
@@ -180,13 +265,21 @@ fn tool_line(name: &str, input: &Value) -> String {
                         .join(" ")
                 })
             }),
-        "Read" | "Edit" | "Write" | "MultiEdit" | "NotebookEdit" => field("file_path")
+        "Read" | "Edit" | "Write" | "MultiEdit" | "NotebookEdit" | "read_file" | "edit_file"
+        | "write_file" => field("file_path")
             .or(field("notebook_path"))
+            .or(field("Path"))
             .map(str::to_string),
         "Grep" | "Glob" => field("pattern").map(str::to_string),
         "WebFetch" => field("url").map(str::to_string),
-        "WebSearch" => field("query").map(str::to_string),
+        "WebSearch" | "search_web" => field("query").map(str::to_string),
         "Task" | "Agent" => field("description").map(str::to_string),
+        "AskUserQuestion" | "ask_question" => input
+            .get("questions")
+            .and_then(Value::as_array)
+            .and_then(|qs| qs.first())
+            .and_then(|q| q.get("question").and_then(Value::as_str))
+            .map(str::to_string),
         _ => None,
     };
     let detail = detail
@@ -201,7 +294,83 @@ fn tool_line(name: &str, input: &Value) -> String {
     )
 }
 
+/// Extract structured questions from Claude's `AskUserQuestion` or Antigravity's `ask_question`.
+fn extract_questions(name: &str, input: &Value) -> Option<Vec<TranscriptQuestion>> {
+    if !matches!(name, "AskUserQuestion" | "ask_question") {
+        return None;
+    }
+    let raw = input.get("questions").and_then(Value::as_array)?;
+    let questions: Vec<TranscriptQuestion> = raw
+        .iter()
+        .filter_map(|q| {
+            let question = q.get("question").and_then(Value::as_str)?.trim();
+            if question.is_empty() {
+                return None;
+            }
+            let header = q
+                .get("header")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(|s| clip(s, 120));
+            let multi_select = q
+                .get("multiSelect")
+                .or_else(|| q.get("is_multi_select"))
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            let options = q
+                .get("options")
+                .and_then(Value::as_array)
+                .map(|opts| {
+                    opts.iter()
+                        .filter_map(|opt| match opt {
+                            Value::String(label) => {
+                                let label = label.trim();
+                                (!label.is_empty()).then(|| TranscriptQuestionOption {
+                                    label: clip(label, 240),
+                                    description: None,
+                                })
+                            }
+                            Value::Object(_) => {
+                                let label = opt.get("label").and_then(Value::as_str)?.trim();
+                                if label.is_empty() {
+                                    return None;
+                                }
+                                let description = opt
+                                    .get("description")
+                                    .and_then(Value::as_str)
+                                    .map(str::trim)
+                                    .filter(|s| !s.is_empty())
+                                    .map(|s| clip(s, 400));
+                                Some(TranscriptQuestionOption {
+                                    label: clip(label, 240),
+                                    description,
+                                })
+                            }
+                            _ => None,
+                        })
+                        .collect()
+                })
+                .unwrap_or_default();
+            Some(TranscriptQuestion {
+                question: clip(question, MAX_TEXT_CHARS),
+                header,
+                multi_select,
+                options,
+            })
+        })
+        .collect();
+    (!questions.is_empty()).then_some(questions)
+}
+
 pub(crate) fn claude_entries(value: &Value) -> Vec<(AgentMessageRole, String)> {
+    claude_entries_rich(value)
+        .into_iter()
+        .map(|entry| (entry.role, entry.text))
+        .collect()
+}
+
+fn claude_entries_rich(value: &Value) -> Vec<ParsedEntry> {
     let kind = value.get("type").and_then(Value::as_str);
     if !matches!(kind, Some("user" | "assistant"))
         || value.get("isSidechain").and_then(Value::as_bool) == Some(true)
@@ -218,9 +387,8 @@ pub(crate) fn claude_entries(value: &Value) -> Vec<(AgentMessageRole, String)> {
     let mut entries = Vec::new();
     if kind == Some("user") {
         match content {
-            Value::String(text) => {
-                entries.extend(said_by_person(text).map(|text| (AgentMessageRole::User, text)))
-            }
+            Value::String(text) => entries
+                .extend(said_by_person(text).map(|text| ParsedEntry::text(AgentMessageRole::User, text))),
             Value::Array(blocks) => {
                 // A tool's result comes back as a user message: not the person's
                 if blocks
@@ -241,7 +409,7 @@ pub(crate) fn claude_entries(value: &Value) -> Vec<(AgentMessageRole, String)> {
                     })
                     .collect();
                 if !text.is_empty() {
-                    entries.push((AgentMessageRole::User, text.join("\n\n")));
+                    entries.push(ParsedEntry::text(AgentMessageRole::User, text.join("\n\n")));
                 }
             }
             _ => {}
@@ -257,14 +425,16 @@ pub(crate) fn claude_entries(value: &Value) -> Vec<(AgentMessageRole, String)> {
                     .map(|text| clip(text, MAX_TEXT_CHARS))
                     .filter(|t| !t.is_empty())
                 {
-                    entries.push((AgentMessageRole::Agent, text));
+                    entries.push(ParsedEntry::text(AgentMessageRole::Agent, text));
                 }
             }
             Some("tool_use") => {
                 let name = block.get("name").and_then(Value::as_str).unwrap_or("tool");
-                entries.push((
-                    AgentMessageRole::Tool,
-                    tool_line(name, block.get("input").unwrap_or(&Value::Null)),
+                let input = block.get("input").unwrap_or(&Value::Null);
+                entries.push(ParsedEntry::tool(
+                    name,
+                    tool_line(name, input),
+                    extract_questions(name, input),
                 ));
             }
             _ => {}
@@ -274,6 +444,13 @@ pub(crate) fn claude_entries(value: &Value) -> Vec<(AgentMessageRole, String)> {
 }
 
 pub(crate) fn codex_entries(value: &Value) -> Vec<(AgentMessageRole, String)> {
+    codex_entries_rich(value)
+        .into_iter()
+        .map(|entry| (entry.role, entry.text))
+        .collect()
+}
+
+fn codex_entries_rich(value: &Value) -> Vec<ParsedEntry> {
     if value.get("type").and_then(Value::as_str) != Some("response_item") {
         return Vec::new();
     }
@@ -305,7 +482,7 @@ pub(crate) fn codex_entries(value: &Value) -> Vec<(AgentMessageRole, String)> {
             if text.is_empty() {
                 Vec::new()
             } else {
-                vec![(role, text.join("\n\n"))]
+                vec![ParsedEntry::text(role, text.join("\n\n"))]
             }
         }
         Some("function_call") => {
@@ -318,7 +495,11 @@ pub(crate) fn codex_entries(value: &Value) -> Vec<(AgentMessageRole, String)> {
                 .and_then(Value::as_str)
                 .and_then(|arguments| serde_json::from_str::<Value>(arguments).ok())
                 .unwrap_or(Value::Null);
-            vec![(AgentMessageRole::Tool, tool_line(name, &input))]
+            vec![ParsedEntry::tool(
+                name,
+                tool_line(name, &input),
+                extract_questions(name, &input),
+            )]
         }
         Some("custom_tool_call" | "local_shell_call") => {
             let name = payload
@@ -333,8 +514,8 @@ pub(crate) fn codex_entries(value: &Value) -> Vec<(AgentMessageRole, String)> {
                 .lines()
                 .map(str::trim)
                 .find(|line| !line.is_empty() && !line.starts_with("//"));
-            vec![(
-                AgentMessageRole::Tool,
+            vec![ParsedEntry::tool(
+                name,
                 clip(
                     &match first {
                         Some(line) => format!("{name}: {line}"),
@@ -342,10 +523,60 @@ pub(crate) fn codex_entries(value: &Value) -> Vec<(AgentMessageRole, String)> {
                     },
                     MAX_TOOL_CHARS,
                 ),
+                None,
             )]
         }
         _ => Vec::new(),
     }
+}
+
+/// Antigravity CLI `transcript.jsonl` entries: user turns, planner responses, and tool calls.
+fn antigravity_entries_rich(value: &Value) -> Vec<ParsedEntry> {
+    let source = value.get("source").and_then(Value::as_str);
+    let kind = value.get("type").and_then(Value::as_str);
+    if source == Some("USER") || kind == Some("USER_INPUT") {
+        let Some(text) = value
+            .get("content")
+            .or_else(|| value.get("text"))
+            .and_then(Value::as_str)
+            .and_then(said_by_person)
+        else {
+            return Vec::new();
+        };
+        return vec![ParsedEntry::text(AgentMessageRole::User, text)];
+    }
+    if source == Some("MODEL") && kind == Some("PLANNER_RESPONSE") {
+        let mut entries = Vec::new();
+        if let Some(text) = value
+            .get("response")
+            .or_else(|| value.get("content"))
+            .and_then(Value::as_str)
+            .map(|t| clip(t, MAX_TEXT_CHARS))
+            .filter(|t| !t.is_empty())
+        {
+            entries.push(ParsedEntry::text(AgentMessageRole::Agent, text));
+        }
+        for call in value
+            .get("tool_calls")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+        {
+            let name = call.get("name").and_then(Value::as_str).unwrap_or("tool");
+            let raw_args = call.get("args").unwrap_or(&Value::Null);
+            let parsed_args = match raw_args {
+                Value::String(s) => serde_json::from_str::<Value>(s).unwrap_or(Value::Null),
+                other => other.clone(),
+            };
+            entries.push(ParsedEntry::tool(
+                name,
+                tool_line(name, &parsed_args),
+                extract_questions(name, &parsed_args),
+            ));
+        }
+        return entries;
+    }
+    Vec::new()
 }
 
 #[cfg(test)]
@@ -477,5 +708,113 @@ mod tests {
             "{}:",
             bytes.iter().position(|b| *b == b'\n').unwrap() + 1
         )));
+    }
+
+    #[test]
+    fn claude_extracts_ask_user_question_cards_and_tool_name() {
+        let bytes = lines(&[serde_json::json!({
+            "type": "assistant",
+            "message": {
+                "role": "assistant",
+                "content": [{
+                    "type": "tool_use",
+                    "name": "AskUserQuestion",
+                    "input": {
+                        "questions": [{
+                            "header": "Database",
+                            "question": "Which database should we use?",
+                            "multiSelect": false,
+                            "options": [
+                                {"label": "SQLite", "description": "Zero config local file"},
+                                {"label": "Postgres", "description": "Managed server"}
+                            ]
+                        }]
+                    }
+                }]
+            }
+        })]);
+        let messages = parse(Format::Claude, &bytes, 0, false);
+        assert_eq!(messages.len(), 1);
+        assert_eq!(messages[0].role, AgentMessageRole::Tool);
+        assert_eq!(messages[0].tool_name.as_deref(), Some("AskUserQuestion"));
+        assert_eq!(
+            messages[0].text,
+            "AskUserQuestion: Which database should we use?"
+        );
+        let qs = messages[0].questions.as_ref().expect("questions extracted");
+        assert_eq!(qs.len(), 1);
+        assert_eq!(qs[0].header.as_deref(), Some("Database"));
+        assert_eq!(qs[0].options.len(), 2);
+        assert_eq!(qs[0].options[0].label, "SQLite");
+        assert_eq!(
+            qs[0].options[0].description.as_deref(),
+            Some("Zero config local file")
+        );
+    }
+
+    #[test]
+    fn antigravity_parses_user_model_tools_and_questions() {
+        let bytes = lines(&[
+            serde_json::json!({
+                "source": "SYSTEM",
+                "type": "SYSTEM_MESSAGE",
+                "created_at": "2026-12-03T12:00:00Z",
+                "content": "internal system prompt"
+            }),
+            serde_json::json!({
+                "source": "USER",
+                "type": "USER_INPUT",
+                "created_at": "2026-12-03T12:00:05Z",
+                "content": "Implement chat toggle"
+            }),
+            serde_json::json!({
+                "source": "MODEL",
+                "type": "PLANNER_RESPONSE",
+                "created_at": "2026-12-03T12:00:10Z",
+                "response": "Checking the repo first.",
+                "tool_calls": [
+                    {"name": "run_command", "args": {"CommandLine": "git status"}},
+                    {"name": "ask_question", "args": {"questions": [{"question": "Deploy now?", "options": ["Yes", "No"]}]}}
+                ]
+            }),
+            serde_json::json!({
+                "source": "MODEL",
+                "type": "GENERIC",
+                "created_at": "2026-12-03T12:00:11Z",
+                "content": "raw tool output should be ignored"
+            }),
+        ]);
+        let messages = parse(Format::Antigravity, &bytes, 0, false);
+        assert_eq!(messages.len(), 4);
+        assert_eq!(messages[0].role, AgentMessageRole::User);
+        assert_eq!(messages[0].text, "Implement chat toggle");
+        assert!(messages[0].at_ms.is_some());
+        assert_eq!(messages[1].role, AgentMessageRole::Agent);
+        assert_eq!(messages[1].text, "Checking the repo first.");
+        assert_eq!(messages[2].role, AgentMessageRole::Tool);
+        assert_eq!(messages[2].tool_name.as_deref(), Some("run_command"));
+        assert_eq!(messages[2].text, "run_command: git status");
+        assert_eq!(messages[3].role, AgentMessageRole::Tool);
+        assert_eq!(messages[3].tool_name.as_deref(), Some("ask_question"));
+        let qs = messages[3].questions.as_ref().expect("ask_question parsed");
+        assert_eq!(qs[0].question, "Deploy now?");
+        assert_eq!(qs[0].options.len(), 2);
+        assert_eq!(qs[0].options[0].label, "Yes");
+    }
+
+    #[test]
+    fn agy_transcript_from_files_resolves_unique_lock() {
+        let id = "6d0eb52f-71b8-482a-b883-1d1156a3afec";
+        let lock = PathBuf::from(format!("/home/u/.gemini/antigravity-cli/presence/{id}.lock"));
+        assert_eq!(
+            agy_transcript_from_files(&[lock.clone()]),
+            Some(PathBuf::from(format!(
+                "/home/u/.gemini/antigravity-cli/brain/{id}/.system_generated/logs/transcript.jsonl"
+            )))
+        );
+        let other = PathBuf::from(
+            "/home/u/.gemini/antigravity-cli/presence/3e3764dc-b3c0-469b-ab41-f8ffc03ed285.lock",
+        );
+        assert_eq!(agy_transcript_from_files(&[lock, other]), None);
     }
 }

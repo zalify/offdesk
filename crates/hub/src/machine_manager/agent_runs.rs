@@ -464,11 +464,25 @@ impl MachineManager {
         let (Some(terminal_id), None) = (run.terminal_id.clone(), run.ended_at) else {
             return Ok(offdesk_protocol::AgentConversation::default());
         };
-        if !self.user_can_access_machine(user_id, &run.machine_id).await {
+        self.terminal_transcript(user_id, &run.machine_id, &terminal_id, after, limit)
+            .await
+    }
+
+    /// Read the live coding-agent conversation for any terminal directly by
+    /// `(machine_id, terminal_id)` — works even without an `agent_run` row or across `/resume`.
+    pub async fn terminal_transcript(
+        &self,
+        user_id: &str,
+        machine_id: &str,
+        terminal_id: &str,
+        after: Option<String>,
+        limit: u32,
+    ) -> Result<offdesk_protocol::AgentConversation, AnswerError> {
+        if !self.user_can_access_machine(user_id, machine_id).await {
             return Err(AnswerError::Unavailable("The machine is offline"));
         }
         if !self
-            .machine_supports(&run.machine_id, AGENT_TRANSCRIPT_CAPABILITY)
+            .machine_supports(machine_id, AGENT_TRANSCRIPT_CAPABILITY)
             .await
         {
             return Err(AnswerError::Unavailable(
@@ -479,12 +493,12 @@ impl MachineManager {
         let rx = self.register_pending(&request_id).await;
         let message = HubToMachine::AgentTranscript {
             request_id: request_id.clone(),
-            terminal_id,
+            terminal_id: terminal_id.to_string(),
             after,
             limit: limit.clamp(1, 200),
         };
         if self
-            .send_to_machine(&run.machine_id, message)
+            .send_to_machine(machine_id, message)
             .await
             .is_err()
         {
@@ -494,7 +508,7 @@ impl MachineManager {
         match tokio::time::timeout(std::time::Duration::from_secs(10), rx).await {
             Ok(Ok(Ok(super::PendingResult::AgentTranscript(conversation)))) => Ok(conversation),
             Ok(Ok(Err(error))) => {
-                tracing::warn!("agent run {run_id} conversation: {error}");
+                tracing::warn!("terminal {terminal_id} transcript: {error}");
                 Err(AnswerError::Unavailable(
                     "The machine couldn't read the conversation",
                 ))

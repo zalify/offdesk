@@ -774,6 +774,27 @@ pub enum AgentMessageRole {
     Tool,
 }
 
+/// One selectable option inside a coding agent's structured question (`AskUserQuestion` / `ask_question`).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct TranscriptQuestionOption {
+    pub label: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+}
+
+/// One structured question asked by a coding agent (e.g. Claude `AskUserQuestion` or
+/// Antigravity `ask_question`), surfaced as an interactive card in Chat view.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct TranscriptQuestion {
+    pub question: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub header: Option<String>,
+    #[serde(default)]
+    pub multi_select: bool,
+    #[serde(default)]
+    pub options: Vec<TranscriptQuestionOption>,
+}
+
 /// One message of an agent run's conversation, read from the agent's session file.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct AgentMessage {
@@ -783,6 +804,12 @@ pub struct AgentMessage {
     pub text: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub at_ms: Option<i64>,
+    /// Tool name when `role == AgentMessageRole::Tool` (e.g. `"Bash"`, `"Read"`, `"AskUserQuestion"`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tool_name: Option<String>,
+    /// Structured questions when the tool call is an interactive question prompt.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub questions: Option<Vec<TranscriptQuestion>>,
 }
 
 /// A run's conversation as the hub serves it (`GET /api/agent-runs/{id}/messages`).
