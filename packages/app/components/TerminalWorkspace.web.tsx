@@ -23,7 +23,16 @@ import { Columns2, Maximize2, Minimize2, Plus, X } from "lucide-react";
 import { ContextMenu, type ContextMenuEntry } from "./ContextMenu";
 import { AgentMarker, Button } from "./Primitives.web";
 import { displayTerminalTitle, shortenCwd } from "@/lib/displayTerminalTitle";
-import { TerminalCard, type TerminalCardRef } from "./TerminalCard.web";
+import {
+  TerminalCard,
+  TerminalViewModeToggle,
+  type TerminalCardRef,
+} from "./TerminalCard.web";
+import {
+  loadTerminalViewMode,
+  saveTerminalViewMode,
+  type TerminalViewMode,
+} from "@/lib/terminalViewMode";
 import { colors, colorAlpha } from "@/lib/colors";
 import {
   type CompactSwitchHold,
@@ -1896,6 +1905,19 @@ export const WorkspacePaneLeaf = memo(function WorkspacePaneLeaf({
 }) {
   const cardRef = useRef<TerminalCardRef>(null);
   const terminalId = terminal.id;
+  const [paneViewMode, setPaneViewMode] = useState<TerminalViewMode>(() =>
+    loadTerminalViewMode(terminalId),
+  );
+  useEffect(() => {
+    setPaneViewMode(loadTerminalViewMode(terminalId));
+  }, [terminalId]);
+  const handleSelectPaneViewMode = useCallback(
+    (nextMode: TerminalViewMode) => {
+      setPaneViewMode(nextMode);
+      saveTerminalViewMode(terminalId, nextMode);
+    },
+    [terminalId],
+  );
   const handleReady = useCallback(
     () => onReady?.(terminalId),
     [onReady, terminalId],
@@ -2020,6 +2042,8 @@ export const WorkspacePaneLeaf = memo(function WorkspacePaneLeaf({
           isTouch={isTouch}
           isMaximized={isMaximized}
           canMaximize={canMaximize}
+          viewMode={paneViewMode}
+          onSelectViewMode={handleSelectPaneViewMode}
           onToggleMaximize={
             onToggleMaximize ? handleToggleMaximize : undefined
           }
@@ -2040,6 +2064,8 @@ export const WorkspacePaneLeaf = memo(function WorkspacePaneLeaf({
         eventsReconnecting={eventsReconnecting}
         reconnectIndicatorActive={isActive}
         deviceId={deviceId}
+        viewMode={isCompact ? undefined : paneViewMode}
+        onViewModeChange={isCompact ? undefined : handleSelectPaneViewMode}
         onSelectTab={NOOP_SELECT_TAB}
         onDestroy={onDestroy}
         onRequestControl={onRequestControl}
@@ -2093,6 +2119,8 @@ const PaneHeader = memo(function PaneHeader({
   isTouch,
   isMaximized,
   canMaximize,
+  viewMode,
+  onSelectViewMode,
   onToggleMaximize,
   onSplitRight,
   onClose,
@@ -2103,6 +2131,8 @@ const PaneHeader = memo(function PaneHeader({
   isTouch: boolean;
   isMaximized: boolean;
   canMaximize: boolean;
+  viewMode: TerminalViewMode;
+  onSelectViewMode: (mode: TerminalViewMode) => void;
   onToggleMaximize?: () => void;
   onSplitRight?: () => void;
   onClose: () => void;
@@ -2143,7 +2173,8 @@ const PaneHeader = memo(function PaneHeader({
           {"\u200e" + shortCwd}
         </span>
       )}
-      <span style={{ marginLeft: "auto", display: "flex", alignItems: "center", gap: 4, flexShrink: 0 }}>
+      <span style={{ marginLeft: "auto", display: "flex", alignItems: "center", gap: 6, flexShrink: 0 }}>
+        <TerminalViewModeToggle viewMode={viewMode} onSelect={onSelectViewMode} />
         {opener && (
           <AgentMarker
             label={opener.label}

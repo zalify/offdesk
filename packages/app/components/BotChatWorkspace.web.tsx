@@ -1,17 +1,21 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { BookOpen,
+import {
   Bot,
+  BookOpen,
+  Brain,
   Check,
-  ChevronDown,
-  ChevronRight,
-  Copy,
-  Eye,
-  EyeOff,
+  CheckCircle2,
+  ClipboardList,
+  Crown,
   Hash,
   KeyRound,
+  PanelRight,
   Play,
   Plus,
+  RefreshCw,
+  Save,
   Send,
+  Sparkles,
   Square,
   Trash2,
   Wrench,
@@ -19,11 +23,27 @@ import { BookOpen,
 } from "lucide-react";
 import type { MachineInfo, SpaceInfo } from "@offdesk/shared";
 import { DraftArtifactPreview } from "./DraftArtifactPreview.web";
-import { BotProfilePanel } from "./BotProfilePanel.web";
-import { listBotItems } from "@/lib/botsApi";
 import {
+  createBotItem,
+  deleteBotItem,
+  formatBotHandle,
+  getBotMemory,
+  getBotSoul,
+  listAllBotItems,
+  listBotItems,
+  patchBotProfile,
+  putBotMemory,
+  putBotSoul,
+  sortBotItems,
+  updateBotItem,
+  type BotItemInfo,
+  type BotItemStatus,
+} from "@/lib/botsApi";
+import {
+  channelSlug,
   findSpaceForChannel,
   getSpaceCoordinator,
+  promoteSpaceCoordinator,
   provisionSpaceCoordinator,
   unsetSpaceCoordinator,
   type CoordinatorBotSessionInfo,
@@ -48,7 +68,6 @@ import {
   type AgentMessageInfo,
   type BotAgentKind,
   type BotEventEntry,
-  type BotSessionInfo,
   type VaultCategory,
   type VaultSecretSummary,
 } from "@/lib/api";
@@ -65,12 +84,14 @@ interface BotChatWorkspaceProps {
   onClose: () => void;
 }
 
-type ActiveSelection =
+type Selection =
   | { kind: "bot"; sessionId: string }
   | { kind: "channel"; channel: string }
   | { kind: "vault" };
 
-interface RenderedTurnItem {
+type InspectorTab = "items" | "soul" | "memory";
+
+interface DisplayEvent {
   key: string;
   kind: "user" | "assistant" | "thought" | "tool" | "error";
   text: string;
@@ -78,67 +99,93 @@ interface RenderedTurnItem {
   status?: string;
 }
 
-function coalesceBotEvents(entries: BotEventEntry[]): RenderedTurnItem[] {
-  const items: RenderedTurnItem[] = [];
+function coalesceEvents(entries: BotEventEntry[]): DisplayEvent[] {
+  const out: DisplayEvent[] = [];
   const toolIndex = new Map<string, number>();
-
   for (const entry of entries) {
-    const ev = entry.event as Record<string, unknown>;
+    const ev = entry.event;
     const type = typeof ev.type === "string" ? ev.type : "";
     if (type === "user_message" && typeof ev.text === "string") {
-      items.push({ key: `u-${entry.seq}`, kind: "user", text: ev.text });
+      out.push({ key: `u-${entry.seq}`, kind: "user", text: ev.text });
     } else if (type === "agent_message_chunk" && typeof ev.text === "string") {
-      const last = items[items.length - 1];
-      if (last && last.kind === "assistant") {
-        last.text += ev.text;
-      } else {
-        items.push({ key: `a-${entry.seq}`, kind: "assistant", text: ev.text });
-      }
+      const prev = out[out.length - 1];
+      if (prev && prev.kind === "assistant") prev.text += ev.text;
+      else out.push({ key: `a-${entry.seq}`, kind: "assistant", text: ev.text });
     } else if (type === "thought_chunk" && typeof ev.text === "string") {
-      const last = items[items.length - 1];
-      if (last && last.kind === "thought") {
-        last.text += ev.text;
-      } else {
-        items.push({ key: `th-${entry.seq}`, kind: "thought", text: ev.text });
-      }
+      const prev = out[out.length - 1];
+      if (prev && prev.kind === "thought") prev.text += ev.text;
+      else out.push({ key: `th-${entry.seq}`, kind: "thought", text: ev.text });
     } else if (type === "tool_call") {
       const id = String(ev.tool_call_id ?? entry.seq);
-      const title = String(ev.title ?? "Tool");
-      const status = String(ev.status ?? "running");
-      toolIndex.set(id, items.length);
-      items.push({ key: `tc-${entry.seq}`, kind: "tool", title, status, text: "" });
+      toolIndex.set(id, out.length);
+      out.push({
+        key: `tc-${entry.seq}`,
+        kind: "tool",
+        title: String(ev.title ?? "Tool"),
+        status: String(ev.status ?? "running"),
+        text: "",
+      });
     } else if (type === "tool_call_update") {
-      const id = String(ev.tool_call_id ?? "");
-      const idx = toolIndex.get(id);
-      if (idx !== undefined && items[idx]) {
-        if (typeof ev.status === "string") items[idx].status = ev.status;
-        if (typeof ev.content === "string") items[idx].text = ev.content;
+      const idx = toolIndex.get(String(ev.tool_call_id ?? ""));
+      if (idx !== undefined && out[idx]) {
+        if (typeof ev.status === "string") out[idx].status = ev.status;
+        if (typeof ev.content === "string") out[idx].text = ev.content;
       }
     } else if (type === "error" && typeof ev.message === "string") {
-      items.push({ key: `e-${entry.seq}`, kind: "error", text: ev.message });
+      out.push({ key: `e-${entry.seq}`, kind: "error", text: ev.message });
     }
   }
-  return items;
+  return out;
 }
 
-function handleSlug(title: string): string {
-  return title
-    .trim()
-    .replace(/^@+/, "")
-    .toLowerCase()
-    .replace(/[^a-z0-9_-]+/g, "-")
-    .replace(/^-+|-+$/g, "");
+function statusDotColor(status: string): string {
+  switch (status) {
+    case "running":
+    case "working":
+      return colors.accent;
+    case "idle":
+    case "done":
+      return colors.ok;
+    case "needs_you":
+      return colors.warn;
+    case "error":
+    case "failed":
+      return colors.err;
+    default:
+      return colors.fg3;
+  }
 }
 
-function relativeTime(ms: number): string {
-  const diff = Math.max(0, Math.floor((Date.now() - ms) / 1000));
-  if (diff < 60) return "just now";
-  const mins = Math.floor(diff / 60);
-  if (mins < 60) return `${mins}m`;
-  const hrs = Math.floor(mins / 60);
-  if (hrs < 24) return `${hrs}h`;
-  return `${Math.floor(hrs / 24)}d`;
+function itemStatusTone(status: BotItemStatus): { bg: string; fg: string; label: string } {
+  switch (status) {
+    case "needs_you":
+      return { bg: "rgba(245, 158, 11, 0.16)", fg: colors.warn, label: "needs you" };
+    case "working":
+      return { bg: colorAlpha.accentSoft, fg: colors.accent, label: "working" };
+    case "done":
+      return { bg: "rgba(34, 197, 94, 0.15)", fg: colors.ok, label: "done" };
+    case "failed":
+      return { bg: "rgba(239, 68, 68, 0.16)", fg: colors.err, label: "failed" };
+    default:
+      return { bg: colors.bg0, fg: colors.fg2, label: "open" };
+  }
 }
+
+function formatAge(ms: number): string {
+  const sec = Math.max(0, Math.floor((Date.now() - ms) / 1000));
+  if (sec < 60) return "just now";
+  const min = Math.floor(sec / 60);
+  if (min < 60) return `${min}m`;
+  const hr = Math.floor(min / 60);
+  if (hr < 24) return `${hr}h`;
+  return `${Math.floor(hr / 24)}d`;
+}
+
+const STARTER_PROMPTS = [
+  "Inspect this repository and summarize open priorities",
+  "Review my latest changes and flag any risks",
+  "Create a work item to audit tests and run the suite",
+];
 
 export function BotChatWorkspace({
   open,
@@ -150,79 +197,65 @@ export function BotChatWorkspace({
   deviceId,
   onClose,
 }: BotChatWorkspaceProps) {
-  const [bots, setBots] = useState<BotSessionInfo[]>([]);
+  const [spaces, setSpaces] = useState<SpaceInfo[]>([]);
+  const [selectedSpaceId, setSelectedSpaceId] = useState<string>("");
+  const [bots, setBots] = useState<CoordinatorBotSessionInfo[]>([]);
   const [channels, setChannels] = useState<string[]>(["#general"]);
-  const [selection, setSelection] = useState<ActiveSelection>({
-    kind: "channel",
-    channel: "#general",
-  });
+  const [allItems, setAllItems] = useState<BotItemInfo[]>([]);
+  const [spaceCoord, setSpaceCoord] = useState<SpaceCoordinatorResponse | null>(null);
+  const [selection, setSelection] = useState<Selection>({ kind: "channel", channel: "#general" });
+  const [inspectorOpen, setInspectorOpen] = useState(!isCompact);
+  const [inspectorTab, setInspectorTab] = useState<InspectorTab>("items");
   const [sidebarOpenMobile, setSidebarOpenMobile] = useState(false);
 
-  // Bot 1v1 state
+  // Active conversation data
+  const [channelMessages, setChannelMessages] = useState<AgentMessageInfo[]>([]);
   const [botEvents, setBotEvents] = useState<BotEventEntry[]>([]);
-  const [expandedTools, setExpandedTools] = useState<Record<string, boolean>>({});
-  const [newBotOpen, setNewBotOpen] = useState(false);
-  const [newBotMachineId, setNewBotMachineId] = useState(activeMachineId ?? machines[0]?.id ?? "");
-  const [newBotKind, setNewBotKind] = useState<BotAgentKind>("claude");
-  const [newBotName, setNewBotName] = useState("");
+  const [activeBotItems, setActiveBotItems] = useState<BotItemInfo[]>([]);
+  const [soulText, setSoulText] = useState("");
+  const [soulDirty, setSoulDirty] = useState(false);
+  const [memoryText, setMemoryText] = useState("");
+  const [memoryDirty, setMemoryDirty] = useState(false);
+  const [savingDoc, setSavingDoc] = useState(false);
+  const [docSavedNotice, setDocSavedNotice] = useState<string | null>(null);
+
+  // Composer & actions
+  const [composerText, setComposerText] = useState("");
+  const [sending, setSending] = useState(false);
+  const [coordBusy, setCoordBusy] = useState(false);
+  const [errorBanner, setErrorBanner] = useState<string | null>(null);
+
+  // Quick work-item creation
+  const [newItemTitle, setNewItemTitle] = useState("");
+  const [creatingItem, setCreatingItem] = useState(false);
+
+  // New Bot modal
+  const [showNewBotModal, setShowNewBotModal] = useState(false);
+  const [newBotMachineId, setNewBotMachineId] = useState<string>(activeMachineId ?? "");
+  const [newBotEngine, setNewBotEngine] = useState<BotAgentKind>("claude");
+  const [newBotHandle, setNewBotHandle] = useState("");
   const [newBotCwd, setNewBotCwd] = useState(defaultCwd ?? "");
+  const [newBotRole, setNewBotRole] = useState("");
   const [newBotAutoRun, setNewBotAutoRun] = useState(true);
   const [creatingBot, setCreatingBot] = useState(false);
 
-  // Channel state
-  const [channelMessages, setChannelMessages] = useState<AgentMessageInfo[]>([]);
-  const [newChannelOpen, setNewChannelOpen] = useState(false);
-  const [newChannelName, setNewChannelName] = useState("");
-  const [routedNotice, setRoutedNotice] = useState<string | null>(null);
+  // New Room modal
+  const [showNewRoomModal, setShowNewRoomModal] = useState(false);
+  const [newRoomName, setNewRoomName] = useState("");
 
   // Vault state
-  const [secrets, setSecrets] = useState<VaultSecretSummary[]>([]);
-  const [revealed, setRevealed] = useState<Record<string, string>>({});
-  const [copiedId, setCopiedId] = useState<string | null>(null);
-  const [newSecretOpen, setNewSecretOpen] = useState(false);
-  const [secName, setSecName] = useState("");
-  const [secCategory, setSecCategory] = useState<VaultCategory>("api_key");
-  const [secScope, setSecScope] = useState("*");
-  const [secEnvVar, setSecEnvVar] = useState("");
-  const [secUsername, setSecUsername] = useState("");
-  const [secValue, setSecValue] = useState("");
-  const [secNotes, setSecNotes] = useState("");
-  const [savingSecret, setSavingSecret] = useState(false);
+  const [vaultSecrets, setVaultSecrets] = useState<VaultSecretSummary[]>([]);
+  const [vaultName, setVaultName] = useState("");
+  const [vaultCategory, setVaultCategory] = useState<VaultCategory>("api_key");
+  const [vaultValue, setVaultValue] = useState("");
+  const [revealedSecret, setRevealedSecret] = useState<{ id: string; value: string } | null>(null);
 
-  // Shared composer state
-  const [draftInput, setDraftInput] = useState("");
-  const [sending, setSending] = useState(false);
-  const [errorMsg, setErrorMsg] = useState<string | null>(null);
-  const timelineEndRef = useRef<HTMLDivElement | null>(null);
+  const scrollRef = useRef<HTMLDivElement | null>(null);
 
-  useEffect(() => {
-    if (!newBotMachineId && machines.length > 0) {
-      setNewBotMachineId(activeMachineId ?? machines[0].id);
-    }
-  }, [activeMachineId, machines, newBotMachineId]);
-
-  useEffect(() => {
-    if (defaultCwd && !newBotCwd) setNewBotCwd(defaultCwd);
-  }, [defaultCwd, newBotCwd]);
-
-  const refreshSidebar = useCallback(async () => {
-    try {
-      const [botRows, chRows] = await Promise.all([
-        listBotSessions(),
-        listChatChannels(),
-      ]);
-      setBots(botRows);
-      setChannels((prev) => {
-        const merged = [...chRows];
-        for (const p of prev) {
-          if (!merged.some((c) => c.toLowerCase() === p.toLowerCase())) merged.push(p);
-        }
-        return merged.length > 0 ? merged : ["#general"];
-      });
-    } catch {
-      /* ignore transient offline */
-    }
-  }, []);
+  const activeSpace = useMemo(
+    () => spaces.find((s) => s.id === selectedSpaceId) ?? spaces[0] ?? null,
+    [spaces, selectedSpaceId],
+  );
 
   const activeBot = useMemo(
     () =>
@@ -231,555 +264,356 @@ export function BotChatWorkspace({
         : null,
     [bots, selection],
   );
-  const [profilePanelOpen, setProfilePanelOpen] = useState(false);
-  const [activeBotNeedsYouCount, setActiveBotNeedsYouCount] = useState(0);
-  const [spaces, setSpaces] = useState<SpaceInfo[]>([]);
-  const [spaceCoord, setSpaceCoord] = useState<SpaceCoordinatorResponse | null>(null);
-  const [coordBusy, setCoordBusy] = useState(false);
+
+  const onlineMachine = useMemo(
+    () =>
+      machines.find((m) => m.id === activeMachineId && Boolean(machineOnline[m.id])) ??
+      machines.find((m) => Boolean(machineOnline[m.id])) ??
+      null,
+    [machines, activeMachineId, machineOnline],
+  );
+
+  const itemsByBot = useMemo(() => {
+    const map = new Map<string, { open: number; needsYou: number }>();
+    for (const item of allItems) {
+      if (item.status === "done" || item.status === "failed") continue;
+      const cur = map.get(item.bot_session_id) ?? { open: 0, needsYou: 0 };
+      cur.open += 1;
+      if (item.status === "needs_you") cur.needsYou += 1;
+      map.set(item.bot_session_id, cur);
+    }
+    return map;
+  }, [allItems]);
+
+  // Sync defaults for New Bot modal
+  useEffect(() => {
+    if (!newBotMachineId && onlineMachine) setNewBotMachineId(onlineMachine.id);
+  }, [newBotMachineId, onlineMachine]);
+
+  useEffect(() => {
+    if (!newBotCwd && defaultCwd) setNewBotCwd(defaultCwd);
+  }, [newBotCwd, defaultCwd]);
+
+  // Close on Escape
+  useEffect(() => {
+    if (!open) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape" && !showNewBotModal && !showNewRoomModal) {
+        onClose();
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [open, onClose, showNewBotModal, showNewRoomModal]);
+
+  const refreshWorkspace = useCallback(async () => {
+    try {
+      const [sessionsRes, spacesRes, channelsRes, itemsRes] = await Promise.all([
+        listBotSessions().catch(() => [] as CoordinatorBotSessionInfo[]),
+        listSpaces().catch(() => [] as SpaceInfo[]),
+        listChatChannels().catch(() => [] as string[]),
+        listAllBotItems().catch(() => [] as BotItemInfo[]),
+      ]);
+      setBots(sessionsRes as CoordinatorBotSessionInfo[]);
+      setSpaces(spacesRes);
+      setAllItems(itemsRes);
+      setSelectedSpaceId((prev) => prev || spacesRes[0]?.id || "");
+      const mergedChannels = new Set<string>(["#general"]);
+      for (const s of spacesRes) {
+        const slug = channelSlug(s.name);
+        if (slug) mergedChannels.add(`#${slug}`);
+      }
+      for (const ch of channelsRes) {
+        if (ch.trim()) mergedChannels.add(ch.startsWith("#") ? ch : `#${ch}`);
+      }
+      setChannels(Array.from(mergedChannels));
+    } catch {
+      // ignore transient errors
+    }
+  }, []);
 
   useEffect(() => {
     if (!open) return;
-    let cancelled = false;
-    void listSpaces()
-      .then((rows) => {
-        if (!cancelled) setSpaces(rows);
-      })
-      .catch(() => {
-        /* ignore */
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [open]);
+    void refreshWorkspace();
+    const id = setInterval(() => void refreshWorkspace(), 5000);
+    return () => clearInterval(id);
+  }, [open, refreshWorkspace]);
 
-  const activeChannelSpace = useMemo(
-    () =>
-      selection.kind === "channel"
-        ? findSpaceForChannel(spaces, selection.channel)
-        : null,
-    [spaces, selection],
-  );
-
-  useEffect(() => {
-    if (!open || !activeChannelSpace) {
+  // Load Space Coordinator for activeSpace
+  const refreshCoordinator = useCallback(async () => {
+    if (!activeSpace) {
       setSpaceCoord(null);
       return;
     }
-    let cancelled = false;
-    void getSpaceCoordinator(activeChannelSpace.id)
-      .then((res) => {
-        if (!cancelled) setSpaceCoord(res);
-      })
-      .catch(() => {
-        if (!cancelled) setSpaceCoord(null);
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [open, activeChannelSpace, bots.length]);
+    try {
+      const res = await getSpaceCoordinator(activeSpace.id);
+      setSpaceCoord(res);
+    } catch {
+      setSpaceCoord(null);
+    }
+  }, [activeSpace]);
 
   useEffect(() => {
-    if (!open || !activeBot) {
-      setActiveBotNeedsYouCount(0);
-      return;
-    }
-    let cancelled = false;
-    void listBotItems(activeBot.id, "needs_you")
-      .then((items) => {
-        if (!cancelled) setActiveBotNeedsYouCount(items.length);
-      })
-      .catch(() => {
-        /* ignore */
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [open, activeBot]);
+    if (!open) return;
+    void refreshCoordinator();
+  }, [open, refreshCoordinator]);
 
-  const refreshActivePane = useCallback(async () => {
+  // Poll active conversation (channel messages or bot events)
+  const refreshActiveStream = useCallback(async () => {
     if (!open) return;
     try {
-      if (selection.kind === "bot" && activeBot) {
-        const page = await getBotSessionEvents(activeBot.machine_id, activeBot.id, 0, 500);
-        setBotEvents(page.events);
-      } else if (selection.kind === "channel") {
-        const rows = await listChannelMessages(selection.channel, 100);
-        setChannelMessages(rows);
+      if (selection.kind === "channel") {
+        const msgs = await listChannelMessages(selection.channel, 100);
+        setChannelMessages(msgs);
+      } else if (selection.kind === "bot" && activeBot) {
+        const [evPage, items] = await Promise.all([
+          getBotSessionEvents(activeBot.machine_id, activeBot.id),
+          listBotItems(activeBot.id).catch(() => [] as BotItemInfo[]),
+        ]);
+        setBotEvents(evPage.events);
+        setActiveBotItems(sortBotItems(items));
       } else if (selection.kind === "vault") {
-        const rows = await listVaultSecrets();
-        setSecrets(rows);
+        const secrets = await listVaultSecrets();
+        setVaultSecrets(secrets);
       }
     } catch {
-      /* ignore transient */
+      // ignore transient poll failures
     }
   }, [open, selection, activeBot]);
 
   useEffect(() => {
     if (!open) return;
-    void refreshSidebar();
-    void refreshActivePane();
-    const timer = window.setInterval(() => {
-      void refreshSidebar();
-      void refreshActivePane();
-    }, 1500);
-    return () => window.clearInterval(timer);
-  }, [open, refreshSidebar, refreshActivePane]);
+    void refreshActiveStream();
+    const id = setInterval(() => void refreshActiveStream(), 2500);
+    return () => clearInterval(id);
+  }, [open, refreshActiveStream]);
 
-  const renderedBotItems = useMemo(() => coalesceBotEvents(botEvents), [botEvents]);
-
+  // Load SOUL.md & MEMORY.md when switching activeBot
   useEffect(() => {
-    timelineEndRef.current?.scrollIntoView({ behavior: "smooth" });
-  }, [renderedBotItems.length, channelMessages.length]);
+    if (!open || !activeBot) {
+      setSoulText("");
+      setMemoryText("");
+      setSoulDirty(false);
+      setMemoryDirty(false);
+      return;
+    }
+    let cancelled = false;
+    setSoulDirty(false);
+    setMemoryDirty(false);
+    void Promise.all([
+      getBotSoul(activeBot.id).catch(() => ({ content: "" })),
+      getBotMemory(activeBot.id).catch(() => ({ content: "" })),
+    ]).then(([s, m]) => {
+      if (cancelled) return;
+      setSoulText(s.content ?? "");
+      setMemoryText(m.content ?? "");
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [open, activeBot?.id]);
+
+  // Auto-scroll conversation on new messages
+  const displayEvents = useMemo(() => coalesceEvents(botEvents), [botEvents]);
+  useEffect(() => {
+    const el = scrollRef.current;
+    if (el) el.scrollTop = el.scrollHeight;
+  }, [channelMessages.length, displayEvents.length, selection]);
 
   if (!open) return null;
 
+  const handleProvisionCoordinator = async () => {
+    if (!activeSpace || !onlineMachine) return;
+    setCoordBusy(true);
+    setErrorBanner(null);
+    try {
+      const res = await provisionSpaceCoordinator(activeSpace.id, {
+        machine_id: onlineMachine.id,
+        agent_kind: "claude",
+        cwd: defaultCwd || onlineMachine.home_dir || ".",
+        title: "Offdesk Bot",
+        handle: "offdesk-bot",
+      });
+      setSpaceCoord(res);
+      await refreshWorkspace();
+      if (res.coordinator) {
+        setSelection({ kind: "bot", sessionId: res.coordinator.id });
+      }
+    } catch (err) {
+      setErrorBanner(err instanceof Error ? err.message : "Failed to enable Offdesk Bot");
+    } finally {
+      setCoordBusy(false);
+    }
+  };
+
+  const handleToggleBotCoordinator = async (bot: CoordinatorBotSessionInfo) => {
+    if (!activeSpace) return;
+    setCoordBusy(true);
+    setErrorBanner(null);
+    try {
+      const res = bot.is_coordinator
+        ? await unsetSpaceCoordinator(activeSpace.id)
+        : await promoteSpaceCoordinator(activeSpace.id, bot.id);
+      setSpaceCoord(res);
+      await refreshWorkspace();
+    } catch (err) {
+      setErrorBanner(err instanceof Error ? err.message : "Failed to update Space Coordinator");
+    } finally {
+      setCoordBusy(false);
+    }
+  };
+
   const handleCreateBot = async () => {
     if (!newBotMachineId) return;
+    const handleClean = formatBotHandle(newBotHandle || newBotEngine).replace(/^@/, "");
     setCreatingBot(true);
-    setErrorMsg(null);
+    setErrorBanner(null);
     try {
-      const machine = machines.find((m) => m.id === newBotMachineId);
-      const cwd = newBotCwd.trim() || machine?.home_dir || "~";
       const created = await createBotSession(newBotMachineId, {
-        agent_kind: newBotKind,
-        cwd,
-        title: newBotName.trim() || undefined,
+        agent_kind: newBotEngine,
+        cwd: newBotCwd.trim() || defaultCwd || ".",
+        title: handleClean,
         auto_run: newBotAutoRun,
         device_id: deviceId ?? undefined,
       });
-      setBots((prev) => [...prev, created]);
+      await patchBotProfile(created.id, {
+        handle: handleClean,
+        space_id: activeSpace?.id ?? null,
+        persistent: true,
+      }).catch(() => {});
+      if (newBotRole.trim()) {
+        await putBotSoul(created.id, `# ${handleClean}\n\n${newBotRole.trim()}\n`).catch(() => {});
+      }
+      setShowNewBotModal(false);
+      setNewBotHandle("");
+      setNewBotRole("");
+      await refreshWorkspace();
+      await refreshCoordinator();
       setSelection({ kind: "bot", sessionId: created.id });
-      setNewBotOpen(false);
-      setNewBotName("");
-      setSidebarOpenMobile(false);
-    } catch (e) {
-      setErrorMsg(e instanceof Error ? e.message : String(e));
+    } catch (err) {
+      setErrorBanner(err instanceof Error ? err.message : "Failed to create Bot");
     } finally {
       setCreatingBot(false);
     }
   };
 
   const handleSend = async () => {
-    const text = draftInput.trim();
+    const text = composerText.trim();
     if (!text || sending) return;
     setSending(true);
-    setErrorMsg(null);
-    setRoutedNotice(null);
+    setErrorBanner(null);
     try {
-      if (selection.kind === "bot" && activeBot) {
+      if (selection.kind === "channel") {
+        await sendChannelMessage(selection.channel, { body: text });
+        setComposerText("");
+        await refreshActiveStream();
+      } else if (selection.kind === "bot" && activeBot) {
         await promptBotSession(activeBot.machine_id, activeBot.id, {
           text,
           device_id: deviceId ?? undefined,
         });
-        setDraftInput("");
-        void refreshActivePane();
-      } else if (selection.kind === "channel") {
-        const res = await sendChannelMessage(selection.channel, { body: text });
-        setDraftInput("");
-        if (res.routed_bots.length > 0) {
-          setRoutedNotice(`Routed to ${res.routed_bots.map((b) => `@${handleSlug(b)}`).join(", ")}`);
-        }
-        void refreshActivePane();
+        setComposerText("");
+        await refreshActiveStream();
       }
-    } catch (e) {
-      setErrorMsg(e instanceof Error ? e.message : String(e));
+    } catch (err) {
+      setErrorBanner(err instanceof Error ? err.message : "Failed to send message");
     } finally {
       setSending(false);
     }
   };
 
-  const handleCreateSecret = async () => {
-    if (!secName.trim() || !secValue) return;
-    setSavingSecret(true);
-    setErrorMsg(null);
+  const handleCreateWorkItem = async (botId: string) => {
+    const title = newItemTitle.trim();
+    if (!title || creatingItem) return;
+    setCreatingItem(true);
+    setErrorBanner(null);
+    try {
+      await createBotItem(botId, {
+        title,
+        status: "open",
+        space_id: activeSpace?.id ?? null,
+      });
+      setNewItemTitle("");
+      await Promise.all([refreshWorkspace(), refreshActiveStream()]);
+    } catch (err) {
+      setErrorBanner(err instanceof Error ? err.message : "Failed to create work item");
+    } finally {
+      setCreatingItem(false);
+    }
+  };
+
+  const handleUpdateItemStatus = async (item: BotItemInfo, status: BotItemStatus) => {
+    try {
+      await updateBotItem(item.id, { status });
+      await Promise.all([refreshWorkspace(), refreshActiveStream()]);
+    } catch (err) {
+      setErrorBanner(err instanceof Error ? err.message : "Failed to update item");
+    }
+  };
+
+  const handleDeleteItem = async (itemId: string) => {
+    try {
+      await deleteBotItem(itemId);
+      await Promise.all([refreshWorkspace(), refreshActiveStream()]);
+    } catch (err) {
+      setErrorBanner(err instanceof Error ? err.message : "Failed to delete item");
+    }
+  };
+
+  const handleSaveSoul = async () => {
+    if (!activeBot || savingDoc) return;
+    setSavingDoc(true);
+    try {
+      await putBotSoul(activeBot.id, soulText);
+      setSoulDirty(false);
+      setDocSavedNotice("SOUL.md saved");
+      setTimeout(() => setDocSavedNotice(null), 2000);
+      await refreshCoordinator();
+    } catch (err) {
+      setErrorBanner(err instanceof Error ? err.message : "Failed to save SOUL.md");
+    } finally {
+      setSavingDoc(false);
+    }
+  };
+
+  const handleSaveMemory = async () => {
+    if (!activeBot || savingDoc) return;
+    setSavingDoc(true);
+    try {
+      await putBotMemory(activeBot.id, memoryText, false);
+      setMemoryDirty(false);
+      setDocSavedNotice("MEMORY.md saved");
+      setTimeout(() => setDocSavedNotice(null), 2000);
+    } catch (err) {
+      setErrorBanner(err instanceof Error ? err.message : "Failed to save MEMORY.md");
+    } finally {
+      setSavingDoc(false);
+    }
+  };
+
+  const handleAddVaultSecret = async () => {
+    if (!vaultName.trim() || !vaultValue.trim()) return;
     try {
       await createVaultSecret({
-        name: secName.trim(),
-        category: secCategory,
-        project_group: secScope.trim() || "*",
-        env_var: secEnvVar.trim() || undefined,
-        username: secUsername.trim() || undefined,
-        secret_value: secValue,
-        notes: secNotes.trim() || undefined,
+        name: vaultName.trim(),
+        category: vaultCategory,
+        secret_value: vaultValue.trim(),
       });
-      setSecName("");
-      setSecEnvVar("");
-      setSecUsername("");
-      setSecValue("");
-      setSecNotes("");
-      setNewSecretOpen(false);
-      void refreshActivePane();
-    } catch (e) {
-      setErrorMsg(e instanceof Error ? e.message : String(e));
-    } finally {
-      setSavingSecret(false);
+      setVaultName("");
+      setVaultValue("");
+      await refreshActiveStream();
+    } catch (err) {
+      setErrorBanner(err instanceof Error ? err.message : "Failed to save secret");
     }
   };
 
-  const handleRevealOrHide = async (id: string) => {
-    if (revealed[id] !== undefined) {
-      setRevealed((prev) => {
-        const next = { ...prev };
-        delete next[id];
-        return next;
-      });
-      return;
-    }
-    try {
-      const res = await revealVaultSecret(id);
-      setRevealed((prev) => ({ ...prev, [id]: res.value }));
-    } catch (e) {
-      setErrorMsg(e instanceof Error ? e.message : String(e));
-    }
-  };
+  const activeChannelSpace =
+    selection.kind === "channel" ? findSpaceForChannel(spaces, selection.channel) : activeSpace;
 
-  const handleCopySecret = async (id: string) => {
-    try {
-      const val = revealed[id] ?? (await revealVaultSecret(id)).value;
-      await navigator.clipboard.writeText(val);
-      setCopiedId(id);
-      window.setTimeout(() => setCopiedId((c) => (c === id ? null : c)), 1500);
-    } catch {
-      /* ignore clipboard error */
-    }
-  };
-
-  const workingBots = bots.filter((b) => b.status === "working");
-
-  const sidebarContent = (
-    <aside
-      style={{
-        width: isCompact ? "100%" : 260,
-        flexShrink: 0,
-        borderRight: isCompact ? "none" : `1px solid ${colors.border}`,
-        background: colors.bg1,
-        display: "flex",
-        flexDirection: "column",
-        overflow: "hidden",
-      }}
-    >
-      <div
-        style={{
-          padding: "12px 14px",
-          borderBottom: `1px solid ${colors.border}`,
-          display: "flex",
-          alignItems: "center",
-          justifyContent: "space-between",
-          gap: 8,
-        }}
-      >
-        <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
-          <Bot size={16} color={colors.accent} />
-          <span style={{ fontWeight: 600, fontSize: 13, color: colors.fg0 }}>
-            Bots &amp; Rooms
-          </span>
-          <span
-            style={{
-              fontSize: 10,
-              padding: "1px 6px",
-              borderRadius: 999,
-              background: colorAlpha.accentSoft,
-              color: colors.accent,
-              fontWeight: 600,
-            }}
-          >
-            BETA
-          </span>
-        </div>
-        <button
-          type="button"
-          onClick={onClose}
-          title="Back to Terminals"
-          style={{
-            border: `1px solid ${colors.border}`,
-            background: "transparent",
-            color: colors.fg2,
-            borderRadius: 6,
-            padding: "3px 8px",
-            fontSize: 11,
-            cursor: "pointer",
-          }}
-        >
-          Terminals ✕
-        </button>
-      </div>
-
-      <div style={{ flex: 1, overflowY: "auto", padding: "10px 8px", display: "flex", flexDirection: "column", gap: 16 }}>
-        {/* Group Chat Channels */}
-        <div>
-          <div
-            style={{
-              display: "flex",
-              alignItems: "center",
-              justifyContent: "space-between",
-              padding: "0 6px 6px",
-              fontSize: 11,
-              fontWeight: 600,
-              color: colors.fg3,
-              textTransform: "uppercase",
-              letterSpacing: "0.04em",
-            }}
-          >
-            <span>Group Channels</span>
-            <button
-              type="button"
-              onClick={() => setNewChannelOpen((v) => !v)}
-              style={{
-                border: "none",
-                background: "transparent",
-                color: colors.fg2,
-                cursor: "pointer",
-                padding: 2,
-              }}
-              title="New channel"
-            >
-              <Plus size={13} />
-            </button>
-          </div>
-          {newChannelOpen && (
-            <div style={{ display: "flex", gap: 4, padding: "0 4px 6px" }}>
-              <input
-                value={newChannelName}
-                onChange={(e) => setNewChannelName(e.target.value)}
-                onKeyDown={(e) => {
-                  if (e.key === "Enter" && newChannelName.trim()) {
-                    const ch = newChannelName.trim().startsWith("#")
-                      ? newChannelName.trim()
-                      : `#${newChannelName.trim()}`;
-                    setChannels((prev) =>
-                      prev.includes(ch) ? prev : [...prev, ch],
-                    );
-                    setSelection({ kind: "channel", channel: ch });
-                    setNewChannelName("");
-                    setNewChannelOpen(false);
-                    setSidebarOpenMobile(false);
-                  }
-                }}
-                placeholder="#project-room"
-                style={{
-                  flex: 1,
-                  minWidth: 0,
-                  background: colors.bg0,
-                  color: colors.fg0,
-                  border: `1px solid ${colors.border}`,
-                  borderRadius: 6,
-                  padding: "4px 8px",
-                  fontSize: 12,
-                }}
-              />
-            </div>
-          )}
-          {channels.map((ch) => {
-            const active = selection.kind === "channel" && selection.channel === ch;
-            return (
-              <button
-                key={ch}
-                type="button"
-                onClick={() => {
-                  setSelection({ kind: "channel", channel: ch });
-                  setSidebarOpenMobile(false);
-                }}
-                style={{
-                  width: "100%",
-                  display: "flex",
-                  alignItems: "center",
-                  gap: 8,
-                  padding: "7px 8px",
-                  borderRadius: 7,
-                  border: "none",
-                  background: active ? colorAlpha.accentSoft : "transparent",
-                  color: active ? colors.fg0 : colors.fg2,
-                  fontSize: 13,
-                  fontWeight: active ? 600 : 400,
-                  cursor: "pointer",
-                  textAlign: "left",
-                }}
-              >
-                <Hash size={14} color={active ? colors.accent : colors.fg3} />
-                <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
-                  {ch.replace(/^#/, "")}
-                </span>
-              </button>
-            );
-          })}
-        </div>
-
-        {/* 1v1 Headless Bots */}
-        <div>
-          <div
-            style={{
-              display: "flex",
-              alignItems: "center",
-              justifyContent: "space-between",
-              padding: "0 6px 6px",
-              fontSize: 11,
-              fontWeight: 600,
-              color: colors.fg3,
-              textTransform: "uppercase",
-              letterSpacing: "0.04em",
-            }}
-          >
-            <span>Bots ({bots.length})</span>
-            <button
-              type="button"
-              onClick={() => setNewBotOpen(true)}
-              data-testid="chat-new-bot-btn"
-              style={{
-                border: "none",
-                background: colorAlpha.accentSoft,
-                color: colors.accent,
-                borderRadius: 5,
-                cursor: "pointer",
-                padding: "2px 6px",
-                fontSize: 11,
-                fontWeight: 600,
-                display: "flex",
-                alignItems: "center",
-                gap: 3,
-              }}
-            >
-              <Plus size={12} /> New
-            </button>
-          </div>
-          {bots.length === 0 ? (
-            <div style={{ padding: "6px 8px", fontSize: 12, color: colors.fg3 }}>
-              No bots yet. Create a Claude or Codex bot to chat or mention in #channels.
-            </div>
-          ) : (
-            bots.map((bot) => {
-              const active = selection.kind === "bot" && selection.sessionId === bot.id;
-              const statusColor =
-                bot.status === "working"
-                  ? "#f59e0b"
-                  : bot.status === "idle"
-                    ? "#22c55e"
-                    : bot.status === "error"
-                      ? "#ef4444"
-                      : colors.fg3;
-              const machineName =
-                machines.find((m) => m.id === bot.machine_id)?.name ?? "node";
-              return (
-                <button
-                  key={bot.id}
-                  type="button"
-                  onClick={() => {
-                    setSelection({ kind: "bot", sessionId: bot.id });
-                    setSidebarOpenMobile(false);
-                  }}
-                  style={{
-                    width: "100%",
-                    display: "flex",
-                    alignItems: "center",
-                    gap: 8,
-                    padding: "7px 8px",
-                    borderRadius: 7,
-                    border: "none",
-                    background: active ? colorAlpha.accentSoft : "transparent",
-                    color: active ? colors.fg0 : colors.fg2,
-                    fontSize: 13,
-                    cursor: "pointer",
-                    textAlign: "left",
-                  }}
-                >
-                  <span
-                    style={{
-                      width: 8,
-                      height: 8,
-                      borderRadius: "50%",
-                      background: statusColor,
-                      flexShrink: 0,
-                    }}
-                  />
-                  <div style={{ flex: 1, minWidth: 0 }}>
-                    <div
-                      style={{
-                        fontWeight: active ? 600 : 500,
-                        overflow: "hidden",
-                        textOverflow: "ellipsis",
-                        whiteSpace: "nowrap",
-                        display: "flex",
-                        alignItems: "center",
-                        gap: 5,
-                      }}
-                    >
-                      <span style={{ overflow: "hidden", textOverflow: "ellipsis" }}>
-                        @{handleSlug((bot as CoordinatorBotSessionInfo).handle || bot.title) || bot.title}
-                      </span>
-                      {(bot as CoordinatorBotSessionInfo).is_coordinator && (
-                        <span
-                          style={{
-                            fontSize: 9,
-                            fontWeight: 700,
-                            padding: "1px 5px",
-                            borderRadius: 999,
-                            background: colorAlpha.accentSoft,
-                            color: colors.accent,
-                            flexShrink: 0,
-                          }}
-                        >
-                          Coordinator
-                        </span>
-                      )}
-                    </div>
-                    <div style={{ fontSize: 11, color: colors.fg3 }}>
-                      {bot.agent_kind} · {machineName}
-                    </div>
-                  </div>
-                </button>
-              );
-            })
-          )}
-        </div>
-
-        {/* Encrypted Secrets / Accounts / API Keys Vault */}
-        <div>
-          <div
-            style={{
-              padding: "0 6px 6px",
-              fontSize: 11,
-              fontWeight: 600,
-              color: colors.fg3,
-              textTransform: "uppercase",
-              letterSpacing: "0.04em",
-            }}
-          >
-            Credentials
-          </div>
-          <button
-            type="button"
-            data-testid="chat-vault-tab"
-            onClick={() => {
-              setSelection({ kind: "vault" });
-              setSidebarOpenMobile(false);
-            }}
-            style={{
-              width: "100%",
-              display: "flex",
-              alignItems: "center",
-              gap: 8,
-              padding: "8px 8px",
-              borderRadius: 7,
-              border: "none",
-              background:
-                selection.kind === "vault"
-                  ? colorAlpha.accentSoft
-                  : "transparent",
-              color: selection.kind === "vault" ? colors.fg0 : colors.fg2,
-              fontSize: 13,
-              fontWeight: selection.kind === "vault" ? 600 : 400,
-              cursor: "pointer",
-              textAlign: "left",
-            }}
-          >
-            <KeyRound
-              size={14}
-              color={selection.kind === "vault" ? colors.accent : colors.fg3}
-            />
-            <span>Secrets &amp; Keys Vault</span>
-          </button>
-        </div>
-      </div>
-    </aside>
+  const coordinator = spaceCoord?.coordinator ?? bots.find((b) => b.is_coordinator) ?? null;
+  const specialistBots = bots.filter((b) => !coordinator || b.id !== coordinator.id);
+  const spaceItems = sortBotItems(
+    allItems.filter((i) => !activeSpace || !i.space_id || i.space_id === activeSpace.id),
   );
 
   return (
@@ -793,25 +627,386 @@ export function BotChatWorkspace({
         color: colors.fg0,
         display: "flex",
         flexDirection: "row",
+        overflow: "hidden",
       }}
     >
-      {(!isCompact || sidebarOpenMobile) && sidebarContent}
+      {/* LEFT RAIL: Space + Coordinator + Team Bots + Rooms */}
+      {(!isCompact || sidebarOpenMobile) && (
+        <aside
+          style={{
+            width: isCompact ? "100%" : 256,
+            flexShrink: 0,
+            borderRight: `1px solid ${colors.border}`,
+            background: colors.bg1,
+            display: "flex",
+            flexDirection: "column",
+            minHeight: 0,
+          }}
+        >
+          {/* Rail Header */}
+          <div
+            style={{
+              height: 48,
+              padding: "0 14px",
+              borderBottom: `1px solid ${colors.border}`,
+              display: "flex",
+              alignItems: "center",
+              justifyContent: "space-between",
+              gap: 8,
+            }}
+          >
+            <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+              <Bot size={16} color={colors.accent} />
+              <span style={{ fontWeight: 700, fontSize: 14, letterSpacing: "0.01em" }}>
+                Bots Workbench
+              </span>
+            </div>
+            <button
+              type="button"
+              onClick={onClose}
+              title="Close Bots Workbench (Esc)"
+              style={{
+                border: "none",
+                background: "transparent",
+                color: colors.fg2,
+                cursor: "pointer",
+                padding: 4,
+                borderRadius: 6,
+                display: "inline-flex",
+              }}
+            >
+              <X size={16} />
+            </button>
+          </div>
 
-      {/* Main Content */}
+          {/* Space Switcher */}
+          {spaces.length > 0 && (
+            <div
+              style={{
+                padding: "10px 12px 8px",
+                borderBottom: `1px solid ${colors.border}`,
+                display: "flex",
+                alignItems: "center",
+                gap: 6,
+              }}
+            >
+              <span style={{ fontSize: 11, color: colors.fg3, fontWeight: 600 }}>SPACE</span>
+              <select
+                value={activeSpace?.id ?? ""}
+                onChange={(e) => setSelectedSpaceId(e.target.value)}
+                style={{
+                  flex: 1,
+                  background: colors.bg0,
+                  color: colors.fg0,
+                  border: `1px solid ${colors.border}`,
+                  borderRadius: 6,
+                  padding: "4px 8px",
+                  fontSize: 12,
+                }}
+              >
+                {spaces.map((s) => (
+                  <option key={s.id} value={s.id}>
+                    {s.name}
+                  </option>
+                ))}
+              </select>
+            </div>
+          )}
+
+          {/* Scrollable Roster */}
+          <div style={{ flex: 1, overflowY: "auto", padding: "12px 10px", display: "flex", flexDirection: "column", gap: 16 }}>
+            {/* Pinned Space Coordinator Card */}
+            <div>
+              <div style={sectionHeaderStyle}>
+                <span style={{ display: "inline-flex", alignItems: "center", gap: 4 }}>
+                  <Crown size={11} color={colors.accent} /> SPACE COORDINATOR
+                </span>
+              </div>
+              {coordinator ? (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSelection({ kind: "bot", sessionId: coordinator.id });
+                    setSidebarOpenMobile(false);
+                  }}
+                  style={{
+                    width: "100%",
+                    textAlign: "left",
+                    padding: "10px 10px",
+                    borderRadius: 9,
+                    border: `1px solid ${
+                      selection.kind === "bot" && selection.sessionId === coordinator.id
+                        ? colors.accent
+                        : colors.border
+                    }`,
+                    background:
+                      selection.kind === "bot" && selection.sessionId === coordinator.id
+                        ? colorAlpha.accentSoft
+                        : colors.bg0,
+                    color: colors.fg0,
+                    cursor: "pointer",
+                    display: "flex",
+                    flexDirection: "column",
+                    gap: 4,
+                  }}
+                >
+                  <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 6 }}>
+                    <span style={{ fontWeight: 600, fontSize: 13, display: "inline-flex", alignItems: "center", gap: 6 }}>
+                      <span
+                        style={{
+                          width: 7,
+                          height: 7,
+                          borderRadius: 99,
+                          background: statusDotColor(coordinator.status),
+                          flexShrink: 0,
+                        }}
+                      />
+                      {formatBotHandle(coordinator.handle, coordinator.title)}
+                    </span>
+                    <span
+                      style={{
+                        fontSize: 10,
+                        fontWeight: 700,
+                        padding: "1px 6px",
+                        borderRadius: 999,
+                        background: colorAlpha.accentSoft,
+                        color: colors.accent,
+                      }}
+                    >
+                      Coordinator
+                    </span>
+                  </div>
+                  <div style={{ fontSize: 11, color: colors.fg3 }}>
+                    Auto-routes Space requests · {coordinator.agent_kind}
+                  </div>
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  disabled={coordBusy || !activeSpace || !onlineMachine}
+                  onClick={() => void handleProvisionCoordinator()}
+                  style={{
+                    width: "100%",
+                    padding: "10px 10px",
+                    borderRadius: 9,
+                    border: `1px dashed ${colors.accent}`,
+                    background: colorAlpha.accentSoft,
+                    color: colors.accent,
+                    cursor: coordBusy || !onlineMachine ? "not-allowed" : "pointer",
+                    fontSize: 12,
+                    fontWeight: 600,
+                    display: "flex",
+                    alignItems: "center",
+                    justifyContent: "center",
+                    gap: 6,
+                  }}
+                >
+                  <Sparkles size={13} />
+                  {coordBusy ? "Enabling Offdesk Bot…" : "Enable Offdesk Bot"}
+                </button>
+              )}
+            </div>
+
+            {/* Team Bots Roster */}
+            <div>
+              <div style={sectionHeaderStyle}>
+                <span>TEAM BOTS ({specialistBots.length})</span>
+                <button
+                  type="button"
+                  onClick={() => setShowNewBotModal(true)}
+                  style={tinyActionBtnStyle}
+                  title="Create a new persistent Bot"
+                >
+                  <Plus size={12} /> New
+                </button>
+              </div>
+              {specialistBots.length === 0 ? (
+                <div style={{ fontSize: 12, color: colors.fg3, padding: "6px 8px" }}>
+                  No specialist bots yet. Click <strong>+ New</strong> to create one.
+                </div>
+              ) : (
+                <div style={{ display: "flex", flexDirection: "column", gap: 3 }}>
+                  {specialistBots.map((bot) => {
+                    const selected = selection.kind === "bot" && selection.sessionId === bot.id;
+                    const counts = itemsByBot.get(bot.id);
+                    return (
+                      <button
+                        key={bot.id}
+                        type="button"
+                        onClick={() => {
+                          setSelection({ kind: "bot", sessionId: bot.id });
+                          setSidebarOpenMobile(false);
+                        }}
+                        style={{
+                          width: "100%",
+                          display: "flex",
+                          alignItems: "center",
+                          justifyContent: "space-between",
+                          gap: 8,
+                          padding: "8px 9px",
+                          borderRadius: 7,
+                          border: "none",
+                          background: selected ? colorAlpha.accentSoft : "transparent",
+                          color: selected ? colors.fg0 : colors.fg1,
+                          cursor: "pointer",
+                          textAlign: "left",
+                        }}
+                      >
+                        <div style={{ display: "flex", alignItems: "center", gap: 7, minWidth: 0 }}>
+                          <span
+                            style={{
+                              width: 7,
+                              height: 7,
+                              borderRadius: 99,
+                              background: statusDotColor(bot.status),
+                              flexShrink: 0,
+                            }}
+                          />
+                          <span
+                            style={{
+                              fontSize: 13,
+                              fontWeight: selected ? 600 : 500,
+                              overflow: "hidden",
+                              textOverflow: "ellipsis",
+                              whiteSpace: "nowrap",
+                            }}
+                          >
+                            {formatBotHandle(bot.handle, bot.title)}
+                          </span>
+                        </div>
+                        <div style={{ display: "inline-flex", alignItems: "center", gap: 4, flexShrink: 0 }}>
+                          {counts && counts.needsYou > 0 && (
+                            <span
+                              style={{
+                                fontSize: 10,
+                                fontWeight: 700,
+                                padding: "1px 5px",
+                                borderRadius: 999,
+                                background: "rgba(245, 158, 11, 0.2)",
+                                color: colors.warn,
+                              }}
+                            >
+                              {counts.needsYou}
+                            </span>
+                          )}
+                          {counts && counts.open > 0 && counts.needsYou === 0 && (
+                            <span
+                              style={{
+                                fontSize: 10,
+                                padding: "1px 5px",
+                                borderRadius: 999,
+                                background: colors.bg0,
+                                color: colors.fg2,
+                              }}
+                            >
+                              {counts.open}
+                            </span>
+                          )}
+                        </div>
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+
+            {/* Space Rooms / Channels */}
+            <div>
+              <div style={sectionHeaderStyle}>
+                <span>ROOMS</span>
+                <button
+                  type="button"
+                  onClick={() => setShowNewRoomModal(true)}
+                  style={tinyActionBtnStyle}
+                  title="New multi-bot room"
+                >
+                  <Plus size={12} /> Room
+                </button>
+              </div>
+              <div style={{ display: "flex", flexDirection: "column", gap: 2 }}>
+                {channels.map((ch) => {
+                  const selected = selection.kind === "channel" && selection.channel === ch;
+                  return (
+                    <button
+                      key={ch}
+                      type="button"
+                      onClick={() => {
+                        setSelection({ kind: "channel", channel: ch });
+                        setSidebarOpenMobile(false);
+                      }}
+                      style={{
+                        width: "100%",
+                        display: "flex",
+                        alignItems: "center",
+                        gap: 7,
+                        padding: "7px 9px",
+                        borderRadius: 7,
+                        border: "none",
+                        background: selected ? colorAlpha.accentSoft : "transparent",
+                        color: selected ? colors.fg0 : colors.fg2,
+                        fontSize: 13,
+                        fontWeight: selected ? 600 : 400,
+                        cursor: "pointer",
+                        textAlign: "left",
+                      }}
+                    >
+                      <Hash size={13} color={selected ? colors.accent : colors.fg3} />
+                      <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                        {ch.replace(/^#/, "")}
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          </div>
+
+          {/* Slim Vault Footer */}
+          <div style={{ padding: "8px 10px", borderTop: `1px solid ${colors.border}` }}>
+            <button
+              type="button"
+              data-testid="chat-vault-tab"
+              onClick={() => {
+                setSelection({ kind: "vault" });
+                setSidebarOpenMobile(false);
+              }}
+              style={{
+                width: "100%",
+                display: "flex",
+                alignItems: "center",
+                gap: 8,
+                padding: "7px 9px",
+                borderRadius: 7,
+                border: "none",
+                background: selection.kind === "vault" ? colorAlpha.accentSoft : "transparent",
+                color: selection.kind === "vault" ? colors.fg0 : colors.fg2,
+                fontSize: 12.5,
+                cursor: "pointer",
+                textAlign: "left",
+              }}
+            >
+              <KeyRound size={13} color={selection.kind === "vault" ? colors.accent : colors.fg3} />
+              <span>Secrets Vault</span>
+            </button>
+          </div>
+        </aside>
+      )}
+
+      {/* CENTER PANE: Live Stream & Composer */}
       {(!isCompact || !sidebarOpenMobile) && (
-        <section style={{ flex: 1, minWidth: 0, display: "flex", flexDirection: "column" }}>
-          {/* Header */}
+        <main style={{ flex: 1, minWidth: 0, display: "flex", flexDirection: "column", background: colors.bg0 }}>
+          {/* Center Header */}
           <header
             style={{
               height: 48,
               flexShrink: 0,
-              borderBottom: `1px solid ${colors.border}`,
               padding: "0 16px",
+              borderBottom: `1px solid ${colors.border}`,
+              background: colors.bg1,
               display: "flex",
               alignItems: "center",
               justifyContent: "space-between",
               gap: 10,
-              background: colors.bg1,
             }}
           >
             <div style={{ display: "flex", alignItems: "center", gap: 8, minWidth: 0 }}>
@@ -819,51 +1014,31 @@ export function BotChatWorkspace({
                 <button
                   type="button"
                   onClick={() => setSidebarOpenMobile(true)}
-                  style={{
-                    border: `1px solid ${colors.border}`,
-                    background: "transparent",
-                    color: colors.fg1,
-                    borderRadius: 6,
-                    padding: "4px 8px",
-                    fontSize: 12,
-                    cursor: "pointer",
-                  }}
+                  style={ghostBtnStyle}
                 >
                   ☰
                 </button>
               )}
-              {selection.kind === "channel" && (
-                <>
-                  <Hash size={16} color={colors.accent} />
-                  <span style={{ fontWeight: 600, fontSize: 14 }}>
-                    {selection.channel.replace(/^#/, "")}
-                  </span>
-                  <span style={{ fontSize: 12, color: colors.fg3 }}>
-                    Multi-Agent Room · @mention any bot
-                  </span>
-                </>
-              )}
               {selection.kind === "bot" && activeBot && (
                 <>
-                  <Bot size={16} color={colors.accent} />
-                  <span style={{ fontWeight: 600, fontSize: 14 }}>
-                    @{handleSlug(activeBot.title) || activeBot.title}
-                  </span>
                   <span
                     style={{
-                      fontSize: 11,
-                      padding: "2px 7px",
-                      borderRadius: 999,
-                      background: colors.bg0,
-                      border: `1px solid ${colors.border}`,
-                      color: colors.fg2,
+                      width: 8,
+                      height: 8,
+                      borderRadius: 99,
+                      background: statusDotColor(activeBot.status),
+                      flexShrink: 0,
                     }}
-                  >
+                  />
+                  <span style={{ fontWeight: 700, fontSize: 14 }}>
+                    {formatBotHandle(activeBot.handle, activeBot.title)}
+                  </span>
+                  <span style={pillStyle}>
                     {activeBot.agent_kind} · {activeBot.status}
                   </span>
                   <span
                     style={{
-                      fontSize: 11,
+                      fontSize: 11.5,
                       color: colors.fg3,
                       overflow: "hidden",
                       textOverflow: "ellipsis",
@@ -874,903 +1049,920 @@ export function BotChatWorkspace({
                   </span>
                 </>
               )}
+              {selection.kind === "channel" && (
+                <>
+                  <Hash size={15} color={colors.accent} />
+                  <span style={{ fontWeight: 700, fontSize: 14 }}>
+                    {selection.channel.replace(/^#/, "")}
+                  </span>
+                  <span style={{ fontSize: 12, color: colors.fg3 }}>
+                    {coordinator
+                      ? `Auto-routes to ${formatBotHandle(coordinator.handle, coordinator.title)} · @mention any bot`
+                      : "Multi-Bot Room · @mention any bot"}
+                  </span>
+                </>
+              )}
               {selection.kind === "vault" && (
                 <>
-                  <KeyRound size={16} color={colors.accent} />
-                  <span style={{ fontWeight: 600, fontSize: 14 }}>
-                    Secrets, Accounts &amp; API Keys Vault
-                  </span>
+                  <KeyRound size={15} color={colors.accent} />
+                  <span style={{ fontWeight: 700, fontSize: 14 }}>Secrets &amp; API Keys Vault</span>
                 </>
               )}
             </div>
 
-            <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
-              {selection.kind === "channel" && activeChannelSpace && (
-                spaceCoord?.coordinator ? (
-                  <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
-                    <span
-                      style={{
-                        fontSize: 11,
-                        padding: "3px 8px",
-                        borderRadius: 999,
-                        background: colorAlpha.accentSoft,
-                        color: colors.accent,
-                        fontWeight: 600,
-                      }}
-                    >
-                      Coordinator: @{spaceCoord.coordinator.handle || handleSlug(spaceCoord.coordinator.title)}
-                    </span>
+            <div style={{ display: "flex", alignItems: "center", gap: 6, flexShrink: 0 }}>
+              {selection.kind === "bot" && activeBot && (
+                <>
+                  {activeSpace && (
                     <button
                       type="button"
                       disabled={coordBusy}
-                      onClick={() => {
-                        setCoordBusy(true);
-                        void unsetSpaceCoordinator(activeChannelSpace.id)
-                          .then((res) => {
-                            setSpaceCoord(res);
-                            return refreshSidebar();
-                          })
-                          .finally(() => setCoordBusy(false));
-                      }}
-                      style={{
-                        border: `1px solid ${colors.border}`,
-                        background: "transparent",
-                        color: colors.fg3,
-                        borderRadius: 6,
-                        padding: "3px 8px",
-                        fontSize: 11,
-                        cursor: coordBusy ? "not-allowed" : "pointer",
-                      }}
+                      onClick={() => void handleToggleBotCoordinator(activeBot)}
+                      style={ghostBtnStyle}
+                      title={
+                        activeBot.is_coordinator
+                          ? "Unset as Space Coordinator"
+                          : "Promote to Space Coordinator"
+                      }
                     >
-                      Unset
+                      <Crown size={12} color={activeBot.is_coordinator ? colors.accent : colors.fg2} />
+                      {activeBot.is_coordinator ? "Coordinator" : "Make Coordinator"}
                     </button>
-                  </div>
-                ) : (
+                  )}
+                  {(activeBot.status === "working" || activeBot.status === "starting") && (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        void cancelBotSession(activeBot.machine_id, activeBot.id).then(refreshWorkspace)
+                      }
+                      style={ghostBtnStyle}
+                    >
+                      <Square size={11} /> Stop
+                    </button>
+                  )}
+                  {(activeBot.status === "disconnected" || activeBot.status === "error") && (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        void resumeBotSession(activeBot.machine_id, activeBot.id).then(refreshWorkspace)
+                      }
+                      style={ghostBtnStyle}
+                    >
+                      <Play size={11} /> Resume
+                    </button>
+                  )}
                   <button
                     type="button"
-                    disabled={coordBusy || !machines.some((m) => Boolean(machineOnline[m.id]))}
                     onClick={() => {
-                      const targetMachine =
-                        machines.find((m) => m.id === activeMachineId && Boolean(machineOnline[m.id])) ??
-                        machines.find((m) => Boolean(machineOnline[m.id]));
-                      if (!targetMachine) return;
-                      setCoordBusy(true);
-                      void provisionSpaceCoordinator(activeChannelSpace.id, {
-                        machine_id: targetMachine.id,
-                        agent_kind: "claude",
-                        cwd: activeChannelSpace.default_cwd ?? defaultCwd ?? targetMachine.home_dir ?? "~",
-                        device_id: deviceId ?? undefined,
-                      })
-                        .then((res) => {
-                          setSpaceCoord(res);
-                          return refreshSidebar();
-                        })
-                        .finally(() => setCoordBusy(false));
-                    }}
-                    style={{
-                      border: "none",
-                      background: colors.accent,
-                      color: colors.bg0,
-                      borderRadius: 6,
-                      padding: "4px 10px",
-                      fontSize: 11,
-                      fontWeight: 600,
-                      cursor: coordBusy ? "not-allowed" : "pointer",
-                    }}
-                  >
-                    {coordBusy ? "Provisioning…" : "Provision Offdesk Bot"}
-                  </button>
-                )
-              )}
-              {selection.kind === "bot" && activeBot && (
-                <>
-                  {activeBot.status === "working" && (
-                    <button
-                      type="button"
-                      onClick={() =>
-                        void cancelBotSession(
-                          activeBot.machine_id,
-                          activeBot.id,
-                          deviceId ?? undefined,
-                        )
+                      if (!window.confirm(`Delete bot ${formatBotHandle(activeBot.handle, activeBot.title)}?`)) {
+                        return;
                       }
-                      style={{
-                        border: `1px solid ${colors.border}`,
-                        background: "transparent",
-                        color: "#f59e0b",
-                        borderRadius: 6,
-                        padding: "4px 10px",
-                        fontSize: 12,
-                        cursor: "pointer",
-                        display: "flex",
-                        alignItems: "center",
-                        gap: 4,
-                      }}
-                    >
-                      <Square size={12} /> Stop
-                    </button>
-                  )}
-                  {(activeBot.status === "disconnected" ||
-                    activeBot.status === "error") && (
-                    <button
-                      type="button"
-                      onClick={() =>
-                        void resumeBotSession(
-                          activeBot.machine_id,
-                          activeBot.id,
-                          deviceId ?? undefined,
-                        ).then(() => refreshSidebar())
-                      }
-                      style={{
-                        border: "none",
-                        background: colors.accent,
-                        color: colors.bg0,
-                        borderRadius: 6,
-                        padding: "4px 10px",
-                        fontSize: 12,
-                        fontWeight: 600,
-                        cursor: "pointer",
-                        display: "flex",
-                        alignItems: "center",
-                        gap: 4,
-                      }}
-                    >
-                      <Play size={12} /> Resume
-                    </button>
-                  )}
-                    <button
-                      type="button"
-                      onClick={() => setProfilePanelOpen((prev) => !prev)}
-                      title="SOUL.md, MEMORY.md & Bot Items"
-                      style={{
-                        border: `1px solid ${profilePanelOpen ? colors.accent : colors.border}`,
-                        background: profilePanelOpen ? colorAlpha.accentSoft : "transparent",
-                        color: profilePanelOpen ? colors.accent : colors.fg2,
-                        borderRadius: 6,
-                        padding: "4px 9px",
-                        fontSize: 12,
-                        cursor: "pointer",
-                        display: "flex",
-                        alignItems: "center",
-                        gap: 5,
-                      }}
-                    >
-                      <BookOpen size={12} />
-                      <span>SOUL &amp; Items</span>
-                      {activeBotNeedsYouCount > 0 && (
-                        <span
-                          style={{
-                            fontSize: 10,
-                            fontWeight: 700,
-                            padding: "0 5px",
-                            borderRadius: 999,
-                            background: "rgba(245, 158, 11, 0.22)",
-                            color: "#f59e0b",
-                          }}
-                        >
-                          {activeBotNeedsYouCount}
-                        </span>
-                      )}
-                    </button>
-                  <button
-                    type="button"
-                    onClick={() =>
-                      void deleteBotSession(
-                        activeBot.machine_id,
-                        activeBot.id,
-                        deviceId ?? undefined,
-                      ).then(() => {
-                        setSelection({ kind: "channel", channel: channels[0] ?? "#general" });
-                        void refreshSidebar();
-                      })
-                    }
-                    title="Delete bot"
-                    style={{
-                      border: `1px solid ${colors.border}`,
-                      background: "transparent",
-                      color: colors.fg3,
-                      borderRadius: 6,
-                      padding: "4px 8px",
-                      cursor: "pointer",
+                      void deleteBotSession(activeBot.machine_id, activeBot.id).then(async () => {
+                        setSelection({ kind: "channel", channel: "#general" });
+                        await refreshWorkspace();
+                        await refreshCoordinator();
+                      });
                     }}
+                    style={{ ...ghostBtnStyle, color: colors.err }}
+                    title="Delete Bot"
                   >
-                    <Trash2 size={13} />
+                    <Trash2 size={12} />
                   </button>
                 </>
               )}
-              {selection.kind === "vault" && (
+              {selection.kind !== "vault" && (
                 <button
                   type="button"
-                  onClick={() => setNewSecretOpen(true)}
+                  onClick={() => setInspectorOpen((v) => !v)}
                   style={{
-                    border: "none",
-                    background: colors.accent,
-                    color: colors.bg0,
-                    borderRadius: 6,
-                    padding: "5px 12px",
-                    fontSize: 12,
-                    fontWeight: 600,
-                    cursor: "pointer",
-                    display: "flex",
-                    alignItems: "center",
-                    gap: 4,
+                    ...ghostBtnStyle,
+                    borderColor: inspectorOpen ? colors.accent : colors.border,
+                    color: inspectorOpen ? colors.accent : colors.fg2,
                   }}
+                  title="Toggle Work Items & Soul/Memory panel"
                 >
-                  <Plus size={13} /> Add Secret
-                </button>
-              )}
-              {isCompact && (
-                <button
-                  type="button"
-                  onClick={onClose}
-                  style={{
-                    border: `1px solid ${colors.border}`,
-                    background: "transparent",
-                    color: colors.fg2,
-                    borderRadius: 6,
-                    padding: "4px 8px",
-                    cursor: "pointer",
-                  }}
-                >
-                  <X size={14} />
+                  <PanelRight size={13} />
                 </button>
               )}
             </div>
           </header>
 
-          {errorMsg && (
+          {errorBanner && (
             <div
               style={{
                 padding: "8px 16px",
-                background: colorAlpha.dangerSoft,
-                color: "#fca5a5",
-                fontSize: 12,
+                background: "rgba(239, 68, 68, 0.12)",
+                color: colors.err,
+                fontSize: 12.5,
                 display: "flex",
                 justifyContent: "space-between",
                 alignItems: "center",
+                borderBottom: `1px solid ${colors.border}`,
               }}
             >
-              <span>{errorMsg}</span>
+              <span>{errorBanner}</span>
               <button
                 type="button"
-                onClick={() => setErrorMsg(null)}
-                style={{ border: "none", background: "transparent", color: "inherit", cursor: "pointer" }}
+                onClick={() => setErrorBanner(null)}
+                style={{ border: "none", background: "transparent", color: colors.err, cursor: "pointer" }}
               >
-                ✕
+                <X size={13} />
               </button>
             </div>
           )}
 
-          {/* Body: Vault OR Chat Timeline */}
+          {/* VAULT VIEW */}
           {selection.kind === "vault" ? (
-            <div style={{ flex: 1, overflowY: "auto", padding: 20, maxWidth: 920, width: "100%", margin: "0 auto" }}>
+            <div style={{ flex: 1, overflowY: "auto", padding: 20, maxWidth: 720, width: "100%", margin: "0 auto" }}>
               <div
                 style={{
-                  padding: "10px 14px",
-                  borderRadius: 8,
-                  border: `1px solid ${colors.border}`,
                   background: colors.bg1,
-                  fontSize: 12,
-                  color: colors.fg2,
-                  marginBottom: 16,
+                  border: `1px solid ${colors.border}`,
+                  borderRadius: 10,
+                  padding: 16,
+                  display: "flex",
+                  flexDirection: "column",
+                  gap: 10,
+                  marginBottom: 20,
                 }}
               >
-                Encrypted at rest (ChaCha20-Poly1305). Secrets with an <code>Env Var</code> are
-                automatically injected into Bots matching the scope (<code>*</code> = Global or
-                project folder name) and auto-redacted from chat output.
-              </div>
-
-              {newSecretOpen && (
-                <div
-                  style={{
-                    padding: 16,
-                    borderRadius: 10,
-                    border: `1px solid ${colors.border}`,
-                    background: colors.bg1,
-                    marginBottom: 16,
-                    display: "grid",
-                    gridTemplateColumns: isCompact ? "1fr" : "1fr 1fr",
-                    gap: 10,
-                  }}
-                >
+                <div style={{ fontWeight: 600, fontSize: 13.5 }}>Add Encrypted Secret</div>
+                <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
                   <input
-                    placeholder="Name (e.g. OpenAI Prod Key)"
-                    value={secName}
-                    onChange={(e) => setSecName(e.target.value)}
-                    style={inputStyle}
+                    placeholder="Secret name (e.g. OPENAI_API_KEY)"
+                    value={vaultName}
+                    onChange={(e) => setVaultName(e.target.value)}
+                    style={{ ...inputStyle, flex: 2, minWidth: 160 }}
                   />
                   <select
-                    value={secCategory}
-                    onChange={(e) => setSecCategory(e.target.value as VaultCategory)}
-                    style={inputStyle}
+                    value={vaultCategory}
+                    onChange={(e) => setVaultCategory(e.target.value as VaultCategory)}
+                    style={{ ...inputStyle, flex: 1, minWidth: 120 }}
                   >
                     <option value="api_key">API Key</option>
-                    <option value="account">Account / Password</option>
-                    <option value="token">Access Token</option>
-                    <option value="ssh">SSH / Server</option>
-                    <option value="other">Other</option>
+                    <option value="account">Account</option>
+                    <option value="token">Token</option>
+                    <option value="env">Env Var</option>
                   </select>
-                  <input
-                    placeholder="Env Var (optional, e.g. OPENAI_API_KEY)"
-                    value={secEnvVar}
-                    onChange={(e) => setSecEnvVar(e.target.value)}
-                    style={inputStyle}
-                  />
-                  <input
-                    placeholder="Project Scope (* for Global, or e.g. webmux)"
-                    value={secScope}
-                    onChange={(e) => setSecScope(e.target.value)}
-                    style={inputStyle}
-                  />
-                  <input
-                    placeholder="Username / Account (optional)"
-                    value={secUsername}
-                    onChange={(e) => setSecUsername(e.target.value)}
-                    style={inputStyle}
-                  />
-                  <input
-                    type="password"
-                    placeholder="Secret Value / Password"
-                    value={secValue}
-                    onChange={(e) => setSecValue(e.target.value)}
-                    style={inputStyle}
-                  />
-                  <input
-                    placeholder="Notes (optional)"
-                    value={secNotes}
-                    onChange={(e) => setSecNotes(e.target.value)}
-                    style={{ ...inputStyle, gridColumn: isCompact ? undefined : "1 / -1" }}
-                  />
+                </div>
+                <input
+                  type="password"
+                  placeholder="Secret value"
+                  value={vaultValue}
+                  onChange={(e) => setVaultValue(e.target.value)}
+                  style={inputStyle}
+                />
+                <div style={{ display: "flex", justifyContent: "flex-end" }}>
+                  <button type="button" onClick={() => void handleAddVaultSecret()} style={primaryBtnStyle}>
+                    Save Secret
+                  </button>
+                </div>
+              </div>
+
+              <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+                {vaultSecrets.map((s) => (
                   <div
+                    key={s.id}
                     style={{
-                      gridColumn: isCompact ? undefined : "1 / -1",
+                      padding: "10px 14px",
+                      borderRadius: 8,
+                      border: `1px solid ${colors.border}`,
+                      background: colors.bg1,
                       display: "flex",
-                      justifyContent: "flex-end",
-                      gap: 8,
+                      justifyContent: "space-between",
+                      alignItems: "center",
+                      gap: 10,
                     }}
                   >
-                    <button
-                      type="button"
-                      onClick={() => setNewSecretOpen(false)}
-                      style={secondaryBtnStyle}
-                    >
-                      Cancel
-                    </button>
-                    <button
-                      type="button"
-                      disabled={savingSecret || !secName.trim() || !secValue}
-                      onClick={() => void handleCreateSecret()}
-                      style={primaryBtnStyle}
-                    >
-                      {savingSecret ? "Saving…" : "Save Encrypted"}
-                    </button>
-                  </div>
-                </div>
-              )}
-
-              {secrets.length === 0 ? (
-                <div style={{ textAlign: "center", padding: 48, color: colors.fg3, fontSize: 13 }}>
-                  No secrets saved yet. Click <strong>+ Add Secret</strong> to store an API key,
-                  token, or account password securely.
-                </div>
-              ) : (
-                <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
-                  {secrets.map((s) => (
-                    <div
-                      key={s.id}
-                      style={{
-                        padding: "12px 14px",
-                        borderRadius: 10,
-                        border: `1px solid ${colors.border}`,
-                        background: colors.bg1,
-                        display: "flex",
-                        flexWrap: "wrap",
-                        alignItems: "center",
-                        justifyContent: "space-between",
-                        gap: 10,
-                      }}
-                    >
-                      <div style={{ minWidth: 200, flex: 1 }}>
-                        <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
-                          <span style={{ fontWeight: 600, fontSize: 14 }}>{s.name}</span>
-                          <span style={badgeStyle}>{s.category}</span>
-                          <span style={badgeStyle}>
-                            {s.project_group === "*" ? "Global (*)" : s.project_group}
-                          </span>
-                          {s.env_var && (
-                            <code
-                              style={{
-                                fontSize: 11,
-                                color: colors.accent,
-                                background: colorAlpha.accentSoft,
-                                padding: "1px 6px",
-                                borderRadius: 4,
-                              }}
-                            >
-                              ${s.env_var}
-                            </code>
-                          )}
-                        </div>
-                        <div style={{ fontSize: 12, color: colors.fg3, marginTop: 4, fontFamily: "monospace" }}>
-                          {s.username ? `${s.username} · ` : ""}
-                          {revealed[s.id] ?? s.masked_preview}
-                        </div>
-                        {s.notes && (
-                          <div style={{ fontSize: 12, color: colors.fg2, marginTop: 3 }}>
-                            {s.notes}
-                          </div>
-                        )}
-                      </div>
-                      <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
-                        <button
-                          type="button"
-                          onClick={() => void handleRevealOrHide(s.id)}
-                          style={secondaryBtnStyle}
-                          title={revealed[s.id] ? "Hide" : "Reveal"}
-                        >
-                          {revealed[s.id] ? <EyeOff size={13} /> : <Eye size={13} />}
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => void handleCopySecret(s.id)}
-                          style={secondaryBtnStyle}
-                          title="Copy secret"
-                        >
-                          {copiedId === s.id ? <Check size={13} color={colors.accent} /> : <Copy size={13} />}
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() =>
-                            void deleteVaultSecret(s.id).then(() => refreshActivePane())
-                          }
-                          style={secondaryBtnStyle}
-                          title="Delete"
-                        >
-                          <Trash2 size={13} />
-                        </button>
-                      </div>
+                    <div>
+                      <div style={{ fontWeight: 600, fontSize: 13 }}>{s.name}</div>
+                      <div style={{ fontSize: 11.5, color: colors.fg3 }}>{s.category}</div>
+                      {revealedSecret?.id === s.id && (
+                        <code style={{ fontSize: 11.5, color: colors.accent }}>{revealedSecret.value}</code>
+                      )}
                     </div>
-                  ))}
-                </div>
-              )}
+                    <div style={{ display: "flex", gap: 6 }}>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          void revealVaultSecret(s.id).then((res) =>
+                            setRevealedSecret({ id: s.id, value: res.value }),
+                          )
+                        }
+                        style={ghostBtnStyle}
+                      >
+                        Reveal
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => void deleteVaultSecret(s.id).then(refreshActiveStream)}
+                        style={{ ...ghostBtnStyle, color: colors.err }}
+                      >
+                        Delete
+                      </button>
+                    </div>
+                  </div>
+                ))}
+              </div>
             </div>
           ) : (
             <>
-              {/* Chat Timeline */}
+              {/* CONVERSATION STREAM */}
               <div
+                ref={scrollRef}
                 style={{
                   flex: 1,
                   overflowY: "auto",
-                  padding: "16px 20px",
+                  padding: "18px 20px",
                   display: "flex",
                   flexDirection: "column",
-                  gap: 14,
-                  maxWidth: 940,
-                  width: "100%",
-                  margin: "0 auto",
+                  gap: 12,
                 }}
               >
-                {selection.kind === "bot" && activeBot ? (
-                  renderedBotItems.length === 0 ? (
-                    <div style={{ textAlign: "center", padding: 48, color: colors.fg3, fontSize: 13 }}>
-                      Start chatting with <strong>@{handleSlug(activeBot.title)}</strong>.
-                      <div style={{ marginTop: 6, fontSize: 12 }}>
-                        This Bot runs headlessly (not bound to a terminal) and can orchestrate
-                        sub-agents, worker terminals, and Vault credentials.
-                      </div>
-                    </div>
-                  ) : (
-                    renderedBotItems.map((item) => {
-                      if (item.kind === "user") {
-                        return (
-                          <div key={item.key} style={{ alignSelf: "flex-end", maxWidth: "82%" }}>
-                            <div
-                              style={{
-                                background: colorAlpha.accentSoft,
-                                border: `1px solid ${colorAlpha.accentLine}`,
-                                borderRadius: 12,
-                                padding: "10px 14px",
-                                fontSize: 13.5,
-                                whiteSpace: "pre-wrap",
-                              }}
-                            >
-                              {item.text}
-                            </div>
-                          </div>
-                        );
-                      }
-                      if (item.kind === "thought") {
-                        const openT = Boolean(expandedTools[item.key]);
-                        return (
-                          <div key={item.key} style={{ maxWidth: "88%" }}>
-                            <button
-                              type="button"
-                              onClick={() =>
-                                setExpandedTools((p) => ({ ...p, [item.key]: !p[item.key] }))
-                              }
-                              style={{
-                                border: `1px solid ${colors.border}`,
-                                background: colors.bg1,
-                                color: colors.fg3,
-                                borderRadius: 8,
-                                padding: "4px 10px",
-                                fontSize: 11.5,
-                                cursor: "pointer",
-                                display: "inline-flex",
-                                alignItems: "center",
-                                gap: 5,
-                              }}
-                            >
-                              {openT ? <ChevronDown size={12} /> : <ChevronRight size={12} />}
-                              Thinking ({item.text.length} chars)
-                            </button>
-                            {openT && (
-                              <pre
-                                style={{
-                                  marginTop: 6,
-                                  padding: 10,
-                                  borderRadius: 8,
-                                  background: colors.bg1,
-                                  border: `1px solid ${colors.border}`,
-                                  color: colors.fg2,
-                                  fontSize: 12,
-                                  whiteSpace: "pre-wrap",
-                                  overflowX: "auto",
-                                }}
-                              >
-                                {item.text}
-                              </pre>
-                            )}
-                          </div>
-                        );
-                      }
-                      if (item.kind === "tool") {
-                        const openT = Boolean(expandedTools[item.key]);
-                        return (
-                          <div key={item.key} style={{ maxWidth: "88%" }}>
-                            <button
-                              type="button"
-                              onClick={() =>
-                                setExpandedTools((p) => ({ ...p, [item.key]: !p[item.key] }))
-                              }
-                              style={{
-                                border: `1px solid ${colors.border}`,
-                                background: colors.bg1,
-                                color: colors.fg2,
-                                borderRadius: 8,
-                                padding: "5px 10px",
-                                fontSize: 12,
-                                cursor: "pointer",
-                                display: "inline-flex",
-                                alignItems: "center",
-                                gap: 6,
-                              }}
-                            >
-                              <Wrench size={12} color={colors.accent} />
-                              <span>{item.title}</span>
-                              <span style={{ fontSize: 11, color: colors.fg3 }}>
-                                · {item.status}
-                              </span>
-                            </button>
-                            {openT && item.text && (
-                              <pre
-                                style={{
-                                  marginTop: 6,
-                                  padding: 10,
-                                  borderRadius: 8,
-                                  background: colors.bg1,
-                                  border: `1px solid ${colors.border}`,
-                                  color: colors.fg2,
-                                  fontSize: 11.5,
-                                  maxHeight: 240,
-                                  overflow: "auto",
-                                  whiteSpace: "pre-wrap",
-                                }}
-                              >
-                                {item.text}
-                              </pre>
-                            )}
-                          </div>
-                        );
-                      }
-                      if (item.kind === "error") {
-                        return (
-                          <div
-                            key={item.key}
-                            style={{
-                              padding: "8px 12px",
-                              borderRadius: 8,
-                              background: colorAlpha.dangerSoft,
-                              color: "#fca5a5",
-                              fontSize: 12.5,
-                            }}
-                          >
-                            {item.text}
-                          </div>
-                        );
-                      }
-                      return (
-                        <div
-                          key={item.key}
-                          style={{
-                            borderRadius: 12,
-                            border: `1px solid ${colors.border}`,
-                            background: colors.bg1,
-                            padding: "12px 16px",
-                          }}
-                        >
-                          <DraftArtifactPreview content={item.text} />
-                        </div>
-                      );
-                    })
-                  )
-                ) : selection.kind === "channel" ? (
-                  channelMessages.length === 0 ? (
-                    <div style={{ textAlign: "center", padding: 48, color: colors.fg3, fontSize: 13 }}>
-                      Welcome to <strong>{selection.channel}</strong>.
-                      <div style={{ marginTop: 6, fontSize: 12 }}>
-                        Send a message or click a <code>@bot</code> chip below to collaborate with
-                        multiple headless Bots in one room.
-                      </div>
-                    </div>
-                  ) : (
-                    channelMessages.map((m) => {
-                      const isHuman = m.from_label === "you" || !m.from_terminal_id;
-                      return (
-                        <div
-                          key={m.id}
-                          style={{
-                            borderRadius: 12,
-                            border: `1px solid ${isHuman ? colorAlpha.accentLine : colors.border}`,
-                            background: isHuman ? colorAlpha.accentSoft : colors.bg1,
-                            padding: "10px 14px",
-                          }}
-                        >
-                          <div
-                            style={{
-                              display: "flex",
-                              alignItems: "center",
-                              justifyContent: "space-between",
-                              marginBottom: 6,
-                              fontSize: 12,
-                            }}
-                          >
-                            <span
-                              style={{
-                                fontWeight: 600,
-                                color: isHuman ? colors.accent : colors.fg0,
-                              }}
-                            >
-                              @{handleSlug(m.from_label) || m.from_label}
-                            </span>
-                            <span style={{ color: colors.fg3, fontSize: 11 }}>
-                              {relativeTime(m.created_at)}
-                            </span>
-                          </div>
-                          <DraftArtifactPreview content={m.body} />
-                        </div>
-                      );
-                    })
-                  )
-                ) : null}
-
-                {selection.kind === "channel" && workingBots.length > 0 && (
-                  <div style={{ fontSize: 12, color: "#f59e0b", padding: "4px 6px" }}>
-                    ● {workingBots.map((b) => `@${handleSlug(b.title)}`).join(", ")} working…
-                  </div>
+                {selection.kind === "channel" && channelMessages.length === 0 && (
+                  <EmptyStarter
+                    title={`Welcome to ${selection.channel}`}
+                    subtitle={
+                      coordinator
+                        ? `Say what you need — ${formatBotHandle(coordinator.handle, coordinator.title)} will route it to the right specialist Bot, or @mention any Bot directly.`
+                        : "Enable Offdesk Bot on the left for automatic routing, or @mention any specialist Bot."
+                    }
+                    onPick={(p) => setComposerText(p)}
+                  />
                 )}
-                <div ref={timelineEndRef} />
+
+                {selection.kind === "channel" &&
+                  channelMessages.map((msg) => {
+                    const isHuman = !msg.from_terminal_id;
+                    return (
+                      <div
+                        key={msg.id}
+                        style={{
+                          alignSelf: isHuman ? "flex-end" : "flex-start",
+                          maxWidth: "82%",
+                          background: isHuman ? colorAlpha.accentSoft : colors.bg1,
+                          border: `1px solid ${isHuman ? colors.accent : colors.border}`,
+                          borderRadius: 11,
+                          padding: "10px 13px",
+                        }}
+                      >
+                        <div
+                          style={{
+                            display: "flex",
+                            alignItems: "center",
+                            justifyContent: "space-between",
+                            gap: 10,
+                            marginBottom: 4,
+                            fontSize: 11,
+                            color: colors.fg3,
+                          }}
+                        >
+                          <span style={{ fontWeight: 600, color: isHuman ? colors.accent : colors.fg1 }}>
+                            {msg.from_label || (isHuman ? "You" : "Bot")}
+                          </span>
+                          <span>{formatAge(msg.created_at)}</span>
+                        </div>
+                        <div style={{ fontSize: 13.5, lineHeight: 1.55, whiteSpace: "pre-wrap", wordBreak: "break-word" }}>
+                          <DraftArtifactPreview content={msg.body} compact />
+                        </div>
+                      </div>
+                    );
+                  })}
+
+                {selection.kind === "bot" && activeBot && displayEvents.length === 0 && (
+                  <EmptyStarter
+                    title={`Chat with ${formatBotHandle(activeBot.handle, activeBot.title)}`}
+                    subtitle="Direct messages stay in this Bot's persistent context. Edit its SOUL.md, MEMORY.md, and Work Items in the right panel."
+                    onPick={(p) => setComposerText(p)}
+                  />
+                )}
+
+                {selection.kind === "bot" &&
+                  displayEvents.map((ev) => {
+                    if (ev.kind === "thought") {
+                      return (
+                        <details
+                          key={ev.key}
+                          style={{
+                            fontSize: 12,
+                            color: colors.fg3,
+                            background: colors.bg1,
+                            border: `1px solid ${colors.border}`,
+                            borderRadius: 8,
+                            padding: "6px 10px",
+                          }}
+                        >
+                          <summary style={{ cursor: "pointer", fontWeight: 500 }}>Thinking</summary>
+                          <div style={{ marginTop: 6, whiteSpace: "pre-wrap" }}>{ev.text}</div>
+                        </details>
+                      );
+                    }
+                    if (ev.kind === "tool") {
+                      return (
+                        <div
+                          key={ev.key}
+                          style={{
+                            fontSize: 12,
+                            color: colors.fg2,
+                            background: colors.bg1,
+                            border: `1px solid ${colors.border}`,
+                            borderRadius: 8,
+                            padding: "7px 10px",
+                            display: "flex",
+                            alignItems: "center",
+                            gap: 8,
+                          }}
+                        >
+                          <Wrench size={12} color={colors.accent} />
+                          <span style={{ fontWeight: 600 }}>{ev.title}</span>
+                          {ev.status && <span style={pillStyle}>{ev.status}</span>}
+                        </div>
+                      );
+                    }
+                    const isUser = ev.kind === "user";
+                    return (
+                      <div
+                        key={ev.key}
+                        style={{
+                          alignSelf: isUser ? "flex-end" : "flex-start",
+                          maxWidth: "85%",
+                          background:
+                            ev.kind === "error"
+                              ? "rgba(239, 68, 68, 0.14)"
+                              : isUser
+                                ? colorAlpha.accentSoft
+                                : colors.bg1,
+                          border: `1px solid ${
+                            ev.kind === "error"
+                              ? colors.err
+                              : isUser
+                                ? colors.accent
+                                : colors.border
+                          }`,
+                          borderRadius: 11,
+                          padding: "10px 13px",
+                          fontSize: 13.5,
+                          lineHeight: 1.55,
+                          whiteSpace: "pre-wrap",
+                          wordBreak: "break-word",
+                        }}
+                      >
+                        {ev.text}
+                      </div>
+                    );
+                  })}
               </div>
 
-              {/* Composer */}
+              {/* COMPOSER */}
               <div
                 style={{
+                  padding: "12px 16px",
                   borderTop: `1px solid ${colors.border}`,
                   background: colors.bg1,
-                  padding: "10px 16px 14px",
+                  display: "flex",
+                  gap: 8,
+                  alignItems: "flex-end",
                 }}
               >
-                <div style={{ maxWidth: 940, margin: "0 auto" }}>
-                  {selection.kind === "channel" && bots.length > 0 && (
-                    <div
-                      style={{
-                        display: "flex",
-                        flexWrap: "wrap",
-                        gap: 6,
-                        marginBottom: 8,
-                        alignItems: "center",
-                      }}
-                    >
-                      <span style={{ fontSize: 11, color: colors.fg3 }}>Mention:</span>
-                      {bots.map((b) => {
-                        const slug = `@${handleSlug(b.title)}`;
-                        return (
-                          <button
-                            key={b.id}
-                            type="button"
-                            onClick={() =>
-                              setDraftInput((prev) =>
-                                prev.trim().length === 0 ? `${slug} ` : `${prev.trimEnd()} ${slug} `,
-                              )
-                            }
-                            style={{
-                              border: `1px solid ${colors.border}`,
-                              background: colors.bg0,
-                              color: colors.fg1,
-                              borderRadius: 999,
-                              padding: "2px 9px",
-                              fontSize: 11.5,
-                              cursor: "pointer",
-                            }}
-                          >
-                            {slug}
-                          </button>
-                        );
-                      })}
-                      {routedNotice && (
-                        <span style={{ fontSize: 11, color: colors.accent, marginLeft: "auto" }}>
-                          {routedNotice}
-                        </span>
-                      )}
-                    </div>
-                  )}
-
-                  <div style={{ display: "flex", gap: 8, alignItems: "flex-end" }}>
-                    <textarea
-                      rows={2}
-                      value={draftInput}
-                      onChange={(e) => setDraftInput(e.target.value)}
-                      onKeyDown={(e) => {
-                        if (e.key === "Enter" && !e.shiftKey) {
-                          e.preventDefault();
-                          void handleSend();
-                        }
-                      }}
-                      placeholder={
-                        selection.kind === "channel"
-                          ? `Message ${selection.channel} (use @bot to route, Enter to send)…`
-                          : activeBot
-                            ? `Message @${handleSlug(activeBot.title)} (Enter to send, Shift+Enter for newline)…`
-                            : "Select or create a Bot…"
-                      }
-                      style={{
-                        flex: 1,
-                        resize: "none",
-                        background: colors.bg0,
-                        color: colors.fg0,
-                        border: `1px solid ${colors.border}`,
-                        borderRadius: 10,
-                        padding: "10px 12px",
-                        fontSize: 13.5,
-                        fontFamily: "inherit",
-                      }}
-                    />
-                    <button
-                      type="button"
-                      disabled={sending || !draftInput.trim()}
-                      onClick={() => void handleSend()}
-                      style={{
-                        ...primaryBtnStyle,
-                        height: 44,
-                        padding: "0 16px",
-                        display: "flex",
-                        alignItems: "center",
-                        gap: 6,
-                      }}
-                    >
-                      <Send size={14} /> Send
-                    </button>
-                  </div>
-                </div>
+                <textarea
+                  rows={2}
+                  value={composerText}
+                  onChange={(e) => setComposerText(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter" && !e.shiftKey) {
+                      e.preventDefault();
+                      void handleSend();
+                    }
+                  }}
+                  placeholder={
+                    selection.kind === "channel"
+                      ? coordinator
+                        ? `Ask ${selection.channel} (auto-routes to ${formatBotHandle(coordinator.handle, coordinator.title)} or @mention a bot)…`
+                        : `Message ${selection.channel} (@mention a bot, Enter to send)…`
+                      : activeBot
+                        ? `Message ${formatBotHandle(activeBot.handle, activeBot.title)} (Enter to send, Shift+Enter for newline)…`
+                        : "Select a Bot or Room…"
+                  }
+                  style={{
+                    flex: 1,
+                    resize: "none",
+                    background: colors.bg0,
+                    color: colors.fg0,
+                    border: `1px solid ${colors.border}`,
+                    borderRadius: 10,
+                    padding: "9px 12px",
+                    fontSize: 13.5,
+                    fontFamily: "inherit",
+                  }}
+                />
+                <button
+                  type="button"
+                  disabled={sending || !composerText.trim()}
+                  onClick={() => void handleSend()}
+                  style={{ ...primaryBtnStyle, height: 42, padding: "0 16px" }}
+                >
+                  <Send size={14} /> Send
+                </button>
               </div>
             </>
           )}
-        </section>
-      )}
-      {selection.kind === "bot" && activeBot && profilePanelOpen && (
-        <BotProfilePanel
-          sessionId={activeBot.id}
-          botTitle={activeBot.title}
-          onClose={() => setProfilePanelOpen(false)}
-          onProfileUpdated={() => void refreshSidebar()}
-          onNeedsYouCountChange={setActiveBotNeedsYouCount}
-        />
+        </main>
       )}
 
-      {/* New Bot Modal */}
-      {newBotOpen && (
-        <div
+      {/* RIGHT INSPECTOR PANE: Work Items + SOUL.md + MEMORY.md (always visible on desktop) */}
+      {inspectorOpen && selection.kind !== "vault" && (!isCompact || !sidebarOpenMobile) && (
+        <aside
           style={{
-            position: "fixed",
-            inset: 0,
-            zIndex: 70,
-            background: "rgba(0,0,0,0.55)",
+            width: isCompact ? "100%" : 336,
+            flexShrink: 0,
+            borderLeft: `1px solid ${colors.border}`,
+            background: colors.bg1,
             display: "flex",
-            alignItems: "center",
-            justifyContent: "center",
-            padding: 16,
+            flexDirection: "column",
+            minHeight: 0,
           }}
         >
-          <div
-            style={{
-              width: "100%",
-              maxWidth: 440,
-              borderRadius: 12,
-              border: `1px solid ${colors.border}`,
-              background: colors.bg1,
-              padding: 20,
-              display: "flex",
-              flexDirection: "column",
-              gap: 12,
-            }}
-          >
+          {selection.kind === "bot" && activeBot ? (
+            <>
+              {/* Inspector Tabs */}
+              <div
+                style={{
+                  height: 48,
+                  padding: "0 12px",
+                  borderBottom: `1px solid ${colors.border}`,
+                  display: "flex",
+                  alignItems: "center",
+                  gap: 4,
+                }}
+              >
+                {(
+                  [
+                    { id: "items", label: `Items (${activeBotItems.length})`, icon: ClipboardList },
+                    { id: "soul", label: "SOUL.md", icon: BookOpen },
+                    { id: "memory", label: "MEMORY.md", icon: Brain },
+                  ] as const
+                ).map((tab) => {
+                  const Icon = tab.icon;
+                  const active = inspectorTab === tab.id;
+                  return (
+                    <button
+                      key={tab.id}
+                      type="button"
+                      onClick={() => setInspectorTab(tab.id)}
+                      style={{
+                        border: "none",
+                        background: active ? colorAlpha.accentSoft : "transparent",
+                        color: active ? colors.accent : colors.fg2,
+                        borderRadius: 7,
+                        padding: "6px 10px",
+                        fontSize: 12,
+                        fontWeight: active ? 600 : 500,
+                        cursor: "pointer",
+                        display: "inline-flex",
+                        alignItems: "center",
+                        gap: 5,
+                      }}
+                    >
+                      <Icon size={12} /> {tab.label}
+                    </button>
+                  );
+                })}
+              </div>
+
+              {inspectorTab === "items" && (
+                <div style={{ flex: 1, display: "flex", flexDirection: "column", minHeight: 0 }}>
+                  {/* Quick add item */}
+                  <div
+                    style={{
+                      padding: 12,
+                      borderBottom: `1px solid ${colors.border}`,
+                      display: "flex",
+                      gap: 6,
+                    }}
+                  >
+                    <input
+                      placeholder="New work item title…"
+                      value={newItemTitle}
+                      onChange={(e) => setNewItemTitle(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === "Enter") {
+                          e.preventDefault();
+                          void handleCreateWorkItem(activeBot.id);
+                        }
+                      }}
+                      style={{ ...inputStyle, flex: 1, padding: "6px 9px", fontSize: 12.5 }}
+                    />
+                    <button
+                      type="button"
+                      disabled={creatingItem || !newItemTitle.trim()}
+                      onClick={() => void handleCreateWorkItem(activeBot.id)}
+                      style={{ ...primaryBtnStyle, padding: "6px 10px", fontSize: 12 }}
+                    >
+                      <Plus size={13} />
+                    </button>
+                  </div>
+
+                  {/* Items list */}
+                  <div style={{ flex: 1, overflowY: "auto", padding: 12, display: "flex", flexDirection: "column", gap: 8 }}>
+                    {activeBotItems.length === 0 ? (
+                      <div style={{ fontSize: 12.5, color: colors.fg3, padding: 8 }}>
+                        No work items for this Bot yet. Add one above or via{" "}
+                        <code>offdesk bot items add</code>.
+                      </div>
+                    ) : (
+                      activeBotItems.map((item) => {
+                        const tone = itemStatusTone(item.status);
+                        return (
+                          <div
+                            key={item.id}
+                            style={{
+                              padding: "10px 11px",
+                              borderRadius: 9,
+                              border: `1px solid ${colors.border}`,
+                              background: colors.bg0,
+                              display: "flex",
+                              flexDirection: "column",
+                              gap: 6,
+                            }}
+                          >
+                            <div style={{ display: "flex", justifyContent: "space-between", gap: 6, alignItems: "flex-start" }}>
+                              <span style={{ fontSize: 13, fontWeight: 600, lineHeight: 1.35 }}>
+                                {item.title}
+                              </span>
+                              <span
+                                style={{
+                                  fontSize: 10,
+                                  fontWeight: 700,
+                                  padding: "2px 6px",
+                                  borderRadius: 999,
+                                  background: tone.bg,
+                                  color: tone.fg,
+                                  flexShrink: 0,
+                                }}
+                              >
+                                {tone.label}
+                              </span>
+                            </div>
+                            {item.body && (
+                              <div style={{ fontSize: 12, color: colors.fg2, whiteSpace: "pre-wrap" }}>
+                                {item.body}
+                              </div>
+                            )}
+                            <div style={{ display: "flex", gap: 5, flexWrap: "wrap", marginTop: 2 }}>
+                              {item.status !== "working" && item.status !== "done" && (
+                                <button
+                                  type="button"
+                                  onClick={() => void handleUpdateItemStatus(item, "working")}
+                                  style={tinyItemBtnStyle}
+                                >
+                                  Start
+                                </button>
+                              )}
+                              {item.status !== "done" && (
+                                <button
+                                  type="button"
+                                  onClick={() => void handleUpdateItemStatus(item, "done")}
+                                  style={{ ...tinyItemBtnStyle, color: colors.ok }}
+                                >
+                                  <CheckCircle2 size={11} /> Done
+                                </button>
+                              )}
+                              <button
+                                type="button"
+                                onClick={() => void handleDeleteItem(item.id)}
+                                style={{ ...tinyItemBtnStyle, color: colors.fg3, marginLeft: "auto" }}
+                              >
+                                <Trash2 size={11} />
+                              </button>
+                            </div>
+                          </div>
+                        );
+                      })
+                    )}
+                  </div>
+                </div>
+              )}
+
+              {inspectorTab === "soul" && (
+                <div style={{ flex: 1, display: "flex", flexDirection: "column", padding: 12, gap: 10 }}>
+                  <div style={{ fontSize: 12, color: colors.fg3 }}>
+                    Defines this Bot&apos;s identity, scope, and permanent operating rules (injected on start &amp; auto-resume).
+                  </div>
+                  <textarea
+                    value={soulText}
+                    onChange={(e) => {
+                      setSoulText(e.target.value);
+                      setSoulDirty(true);
+                    }}
+                    placeholder="# Role & Rules&#10;Only touch packages/app/ and run pnpm test before finishing."
+                    style={{
+                      flex: 1,
+                      resize: "none",
+                      background: colors.bg0,
+                      color: colors.fg0,
+                      border: `1px solid ${colors.border}`,
+                      borderRadius: 8,
+                      padding: 10,
+                      fontSize: 12.5,
+                      fontFamily: "monospace",
+                      lineHeight: 1.5,
+                    }}
+                  />
+                  <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+                    <span style={{ fontSize: 11.5, color: colors.ok }}>
+                      {docSavedNotice && <><Check size={12} /> {docSavedNotice}</>}
+                    </span>
+                    <button
+                      type="button"
+                      disabled={savingDoc || !soulDirty}
+                      onClick={() => void handleSaveSoul()}
+                      style={primaryBtnStyle}
+                    >
+                      <Save size={13} /> Save SOUL.md
+                    </button>
+                  </div>
+                </div>
+              )}
+
+              {inspectorTab === "memory" && (
+                <div style={{ flex: 1, display: "flex", flexDirection: "column", padding: 12, gap: 10 }}>
+                  <div style={{ fontSize: 12, color: colors.fg3 }}>
+                    Persistent scratchpad &amp; learned context carried across restarts.
+                  </div>
+                  <textarea
+                    value={memoryText}
+                    onChange={(e) => {
+                      setMemoryText(e.target.value);
+                      setMemoryDirty(true);
+                    }}
+                    placeholder="Key decisions, repo conventions, and recurring context…"
+                    style={{
+                      flex: 1,
+                      resize: "none",
+                      background: colors.bg0,
+                      color: colors.fg0,
+                      border: `1px solid ${colors.border}`,
+                      borderRadius: 8,
+                      padding: 10,
+                      fontSize: 12.5,
+                      fontFamily: "monospace",
+                      lineHeight: 1.5,
+                    }}
+                  />
+                  <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+                    <span style={{ fontSize: 11.5, color: colors.ok }}>
+                      {docSavedNotice && <><Check size={12} /> {docSavedNotice}</>}
+                    </span>
+                    <button
+                      type="button"
+                      disabled={savingDoc || !memoryDirty}
+                      onClick={() => void handleSaveMemory()}
+                      style={primaryBtnStyle}
+                    >
+                      <Save size={13} /> Save MEMORY.md
+                    </button>
+                  </div>
+                </div>
+              )}
+            </>
+          ) : (
+            /* ROOM / SPACE OVERVIEW INSPECTOR */
+            <div style={{ flex: 1, display: "flex", flexDirection: "column", minHeight: 0 }}>
+              <div
+                style={{
+                  height: 48,
+                  padding: "0 14px",
+                  borderBottom: `1px solid ${colors.border}`,
+                  display: "flex",
+                  alignItems: "center",
+                  justifyContent: "space-between",
+                }}
+              >
+                <span style={{ fontWeight: 700, fontSize: 13 }}>
+                  {activeChannelSpace ? `${activeChannelSpace.name} · Work Items` : "All Work Items"}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => void Promise.all([refreshWorkspace(), refreshCoordinator()])}
+                  style={tinyActionBtnStyle}
+                  title="Refresh"
+                >
+                  <RefreshCw size={12} />
+                </button>
+              </div>
+              <div style={{ flex: 1, overflowY: "auto", padding: 12, display: "flex", flexDirection: "column", gap: 14 }}>
+                {/* Space Bot Directory */}
+                {spaceCoord && spaceCoord.directory.length > 0 && (
+                  <div>
+                    <div style={{ ...sectionHeaderStyle, marginBottom: 6 }}>
+                      <span>BOT DIRECTORY ({spaceCoord.directory.length})</span>
+                    </div>
+                    <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
+                      {spaceCoord.directory.map((entry) => (
+                        <button
+                          key={entry.session_id}
+                          type="button"
+                          onClick={() => setSelection({ kind: "bot", sessionId: entry.session_id })}
+                          style={{
+                            width: "100%",
+                            textAlign: "left",
+                            padding: "8px 10px",
+                            borderRadius: 8,
+                            border: `1px solid ${colors.border}`,
+                            background: colors.bg0,
+                            color: colors.fg0,
+                            cursor: "pointer",
+                          }}
+                        >
+                          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+                            <span style={{ fontWeight: 600, fontSize: 12.5 }}>
+                              {formatBotHandle(entry.handle, entry.title)}
+                            </span>
+                            <span style={{ fontSize: 10.5, color: colors.fg3 }}>
+                              {entry.active_items_count} open
+                              {entry.needs_you_count > 0 ? ` · ${entry.needs_you_count} needs you` : ""}
+                            </span>
+                          </div>
+                          {entry.soul_excerpt && (
+                            <div
+                              style={{
+                                fontSize: 11.5,
+                                color: colors.fg3,
+                                marginTop: 3,
+                                overflow: "hidden",
+                                textOverflow: "ellipsis",
+                                display: "-webkit-box",
+                                WebkitLineClamp: 2,
+                                WebkitBoxOrient: "vertical",
+                              }}
+                            >
+                              {entry.soul_excerpt}
+                            </div>
+                          )}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
+                {/* Space-wide Work Items */}
+                <div>
+                  <div style={{ ...sectionHeaderStyle, marginBottom: 6 }}>
+                    <span>WORK ITEMS ({spaceItems.length})</span>
+                  </div>
+                  {spaceItems.length === 0 ? (
+                    <div style={{ fontSize: 12.5, color: colors.fg3, padding: 6 }}>
+                      No work items yet. Select a Bot to dispatch items or ask{" "}
+                      {coordinator ? formatBotHandle(coordinator.handle, coordinator.title) : "a Bot"} in the room.
+                    </div>
+                  ) : (
+                    <div style={{ display: "flex", flexDirection: "column", gap: 7 }}>
+                      {spaceItems.map((item) => {
+                        const tone = itemStatusTone(item.status);
+                        const owner = bots.find((b) => b.id === item.bot_session_id);
+                        return (
+                          <div
+                            key={item.id}
+                            style={{
+                              padding: "9px 10px",
+                              borderRadius: 8,
+                              border: `1px solid ${colors.border}`,
+                              background: colors.bg0,
+                              display: "flex",
+                              flexDirection: "column",
+                              gap: 4,
+                            }}
+                          >
+                            <div style={{ display: "flex", justifyContent: "space-between", gap: 6 }}>
+                              <span style={{ fontSize: 12.5, fontWeight: 600 }}>{item.title}</span>
+                              <span
+                                style={{
+                                  fontSize: 10,
+                                  fontWeight: 700,
+                                  padding: "1px 6px",
+                                  borderRadius: 999,
+                                  background: tone.bg,
+                                  color: tone.fg,
+                                  flexShrink: 0,
+                                }}
+                              >
+                                {tone.label}
+                              </span>
+                            </div>
+                            {owner && (
+                              <button
+                                type="button"
+                                onClick={() => setSelection({ kind: "bot", sessionId: owner.id })}
+                                style={{
+                                  alignSelf: "flex-start",
+                                  border: "none",
+                                  background: "transparent",
+                                  padding: 0,
+                                  color: colors.accent,
+                                  fontSize: 11.5,
+                                  cursor: "pointer",
+                                }}
+                              >
+                                {formatBotHandle(owner.handle, owner.title)}
+                              </button>
+                            )}
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+              </div>
+            </div>
+          )}
+        </aside>
+      )}
+
+      {/* NEW BOT MODAL */}
+      {showNewBotModal && (
+        <div style={modalBackdropStyle}>
+          <div style={modalCardStyle}>
             <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
-              <span style={{ fontWeight: 600, fontSize: 15 }}>New Headless Bot</span>
+              <span style={{ fontWeight: 700, fontSize: 15 }}>New Persistent Bot</span>
               <button
                 type="button"
-                onClick={() => setNewBotOpen(false)}
+                onClick={() => setShowNewBotModal(false)}
                 style={{ border: "none", background: "transparent", color: colors.fg2, cursor: "pointer" }}
               >
                 <X size={16} />
               </button>
             </div>
+
             <label style={labelStyle}>
-              Machine
-              <select
-                value={newBotMachineId}
-                onChange={(e) => setNewBotMachineId(e.target.value)}
-                style={inputStyle}
-              >
-                {machines.map((m) => (
-                  <option key={m.id} value={m.id}>
-                    {m.name} {machineOnline[m.id] ? "(online)" : "(offline)"}
-                  </option>
-                ))}
-              </select>
-            </label>
-            <label style={labelStyle}>
-              Engine
-              <select
-                value={newBotKind}
-                onChange={(e) => setNewBotKind(e.target.value as BotAgentKind)}
-                style={inputStyle}
-              >
-                <option value="claude">Claude Code (stream-json)</option>
-                <option value="codex">Codex CLI (exec --json)</option>
-              </select>
-            </label>
-            <label style={labelStyle}>
-              Bot Name / @Handle
+              Bot @Handle
               <input
-                placeholder="e.g. architect, backend, reviewer"
-                value={newBotName}
-                onChange={(e) => setNewBotName(e.target.value)}
+                placeholder="e.g. architect, reviewer, ops"
+                value={newBotHandle}
+                onChange={(e) => setNewBotHandle(e.target.value)}
                 style={inputStyle}
               />
             </label>
+
+            <label style={labelStyle}>
+              What does this Bot own? (saved to SOUL.md)
+              <textarea
+                rows={3}
+                placeholder="One sentence is enough, e.g. 'Review PRs under packages/app and run pnpm test before replying.'"
+                value={newBotRole}
+                onChange={(e) => setNewBotRole(e.target.value)}
+                style={{ ...inputStyle, resize: "vertical", fontFamily: "inherit" }}
+              />
+            </label>
+
+            <div style={{ display: "flex", gap: 8 }}>
+              <label style={{ ...labelStyle, flex: 1 }}>
+                Machine
+                <select
+                  value={newBotMachineId}
+                  onChange={(e) => setNewBotMachineId(e.target.value)}
+                  style={inputStyle}
+                >
+                  {machines.map((m) => (
+                    <option key={m.id} value={m.id}>
+                      {m.name} {machineOnline[m.id] ? "(online)" : "(offline)"}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <label style={{ ...labelStyle, flex: 1 }}>
+                Engine
+                <select
+                  value={newBotEngine}
+                  onChange={(e) => setNewBotEngine(e.target.value as BotAgentKind)}
+                  style={inputStyle}
+                >
+                  <option value="claude">Claude Code</option>
+                  <option value="codex">Codex CLI</option>
+                </select>
+              </label>
+            </div>
+
             <label style={labelStyle}>
               Working Directory
               <input
-                placeholder="/home/user/projects/my-app"
+                placeholder="/home/user/projects/app"
                 value={newBotCwd}
                 onChange={(e) => setNewBotCwd(e.target.value)}
                 style={inputStyle}
               />
             </label>
+
             <label style={{ display: "flex", alignItems: "center", gap: 8, fontSize: 12.5, color: colors.fg2 }}>
               <input
                 type="checkbox"
                 checked={newBotAutoRun}
                 onChange={(e) => setNewBotAutoRun(e.target.checked)}
               />
-              Auto-run tools (bypass interactive permission prompts)
+              Auto-run tools without interactive approval prompts
             </label>
+
             <div style={{ display: "flex", justifyContent: "flex-end", gap: 8, marginTop: 4 }}>
-              <button
-                type="button"
-                onClick={() => setNewBotOpen(false)}
-                style={secondaryBtnStyle}
-              >
+              <button type="button" onClick={() => setShowNewBotModal(false)} style={ghostBtnStyle}>
                 Cancel
               </button>
               <button
@@ -1779,7 +1971,62 @@ export function BotChatWorkspace({
                 onClick={() => void handleCreateBot()}
                 style={primaryBtnStyle}
               >
-                {creatingBot ? "Starting…" : "Create Bot"}
+                {creatingBot ? "Creating…" : "Create Bot"}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* NEW ROOM MODAL */}
+      {showNewRoomModal && (
+        <div style={modalBackdropStyle}>
+          <div style={{ ...modalCardStyle, maxWidth: 360 }}>
+            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+              <span style={{ fontWeight: 700, fontSize: 15 }}>New Multi-Bot Room</span>
+              <button
+                type="button"
+                onClick={() => setShowNewRoomModal(false)}
+                style={{ border: "none", background: "transparent", color: colors.fg2, cursor: "pointer" }}
+              >
+                <X size={16} />
+              </button>
+            </div>
+            <label style={labelStyle}>
+              Room Name
+              <input
+                placeholder="e.g. release, frontend, ops"
+                value={newRoomName}
+                onChange={(e) => setNewRoomName(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter" && newRoomName.trim()) {
+                    const ch = `#${channelSlug(newRoomName)}`;
+                    if (!channels.includes(ch)) setChannels((prev) => [...prev, ch]);
+                    setSelection({ kind: "channel", channel: ch });
+                    setNewRoomName("");
+                    setShowNewRoomModal(false);
+                  }
+                }}
+                style={inputStyle}
+              />
+            </label>
+            <div style={{ display: "flex", justifyContent: "flex-end", gap: 8 }}>
+              <button type="button" onClick={() => setShowNewRoomModal(false)} style={ghostBtnStyle}>
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={!newRoomName.trim()}
+                onClick={() => {
+                  const ch = `#${channelSlug(newRoomName)}`;
+                  if (!channels.includes(ch)) setChannels((prev) => [...prev, ch]);
+                  setSelection({ kind: "channel", channel: ch });
+                  setNewRoomName("");
+                  setShowNewRoomModal(false);
+                }}
+                style={primaryBtnStyle}
+              >
+                Create Room
               </button>
             </div>
           </div>
@@ -1788,6 +2035,105 @@ export function BotChatWorkspace({
     </div>
   );
 }
+
+function EmptyStarter({
+  title,
+  subtitle,
+  onPick,
+}: {
+  title: string;
+  subtitle: string;
+  onPick: (prompt: string) => void;
+}) {
+  return (
+    <div
+      style={{
+        margin: "auto",
+        maxWidth: 520,
+        textAlign: "center",
+        padding: "24px 16px",
+        display: "flex",
+        flexDirection: "column",
+        alignItems: "center",
+        gap: 12,
+      }}
+    >
+      <div
+        style={{
+          width: 44,
+          height: 44,
+          borderRadius: 12,
+          background: colorAlpha.accentSoft,
+          color: colors.accent,
+          display: "flex",
+          alignItems: "center",
+          justifyContent: "center",
+        }}
+      >
+        <Sparkles size={20} />
+      </div>
+      <div style={{ fontWeight: 700, fontSize: 16 }}>{title}</div>
+      <div style={{ fontSize: 13, color: colors.fg2, lineHeight: 1.5 }}>{subtitle}</div>
+      <div style={{ display: "flex", flexWrap: "wrap", justifyContent: "center", gap: 8, marginTop: 6 }}>
+        {STARTER_PROMPTS.map((p) => (
+          <button
+            key={p}
+            type="button"
+            onClick={() => onPick(p)}
+            style={{
+              border: `1px solid ${colors.border}`,
+              background: colors.bg1,
+              color: colors.fg1,
+              borderRadius: 999,
+              padding: "6px 12px",
+              fontSize: 12,
+              cursor: "pointer",
+            }}
+          >
+            {p}
+          </button>
+        ))}
+      </div>
+    </div>
+  );
+}
+
+const sectionHeaderStyle: React.CSSProperties = {
+  display: "flex",
+  alignItems: "center",
+  justifyContent: "space-between",
+  fontSize: 10.5,
+  fontWeight: 700,
+  letterSpacing: "0.06em",
+  color: colors.fg3,
+  padding: "0 4px 6px",
+};
+
+const tinyActionBtnStyle: React.CSSProperties = {
+  border: `1px solid ${colors.border}`,
+  background: "transparent",
+  color: colors.fg2,
+  borderRadius: 6,
+  padding: "2px 7px",
+  fontSize: 11,
+  cursor: "pointer",
+  display: "inline-flex",
+  alignItems: "center",
+  gap: 3,
+};
+
+const tinyItemBtnStyle: React.CSSProperties = {
+  border: `1px solid ${colors.border}`,
+  background: colors.bg1,
+  color: colors.fg1,
+  borderRadius: 6,
+  padding: "3px 7px",
+  fontSize: 11,
+  cursor: "pointer",
+  display: "inline-flex",
+  alignItems: "center",
+  gap: 4,
+};
 
 const inputStyle: React.CSSProperties = {
   width: "100%",
@@ -1817,14 +2163,18 @@ const primaryBtnStyle: React.CSSProperties = {
   fontSize: 12.5,
   fontWeight: 600,
   cursor: "pointer",
+  display: "inline-flex",
+  alignItems: "center",
+  justifyContent: "center",
+  gap: 6,
 };
 
-const secondaryBtnStyle: React.CSSProperties = {
+const ghostBtnStyle: React.CSSProperties = {
   border: `1px solid ${colors.border}`,
   background: "transparent",
   color: colors.fg1,
   borderRadius: 7,
-  padding: "6px 10px",
+  padding: "5px 9px",
   fontSize: 12,
   cursor: "pointer",
   display: "inline-flex",
@@ -1832,11 +2182,34 @@ const secondaryBtnStyle: React.CSSProperties = {
   gap: 4,
 };
 
-const badgeStyle: React.CSSProperties = {
+const pillStyle: React.CSSProperties = {
   fontSize: 11,
-  padding: "1px 7px",
+  padding: "2px 7px",
   borderRadius: 999,
   background: colors.bg0,
   border: `1px solid ${colors.border}`,
   color: colors.fg2,
+};
+
+const modalBackdropStyle: React.CSSProperties = {
+  position: "fixed",
+  inset: 0,
+  zIndex: 70,
+  background: "rgba(0, 0, 0, 0.58)",
+  display: "flex",
+  alignItems: "center",
+  justifyContent: "center",
+  padding: 16,
+};
+
+const modalCardStyle: React.CSSProperties = {
+  width: "100%",
+  maxWidth: 460,
+  borderRadius: 12,
+  border: `1px solid ${colors.border}`,
+  background: colors.bg1,
+  padding: 20,
+  display: "flex",
+  flexDirection: "column",
+  gap: 12,
 };

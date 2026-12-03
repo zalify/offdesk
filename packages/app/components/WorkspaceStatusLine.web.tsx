@@ -245,7 +245,7 @@ export function WorkspaceStatusLine({
           title="Headless Bots, Group Chat & Secrets Vault (Beta)"
           aria-label="Open Bots and Chat"
         >
-          chat (beta)
+          bots
         </button>
       ) : null}
       {onOpenTodos ? (
