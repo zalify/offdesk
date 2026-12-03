@@ -53,6 +53,10 @@ pub fn default_agent_commands() -> HashMap<String, Vec<String>> {
                 "@zed-industries/codex-acp".to_string(),
             ],
         ),
+        (
+            "antigravity".to_string(),
+            vec!["agy".to_string(), "acp".to_string()],
+        ),
     ])
 }
 
@@ -60,6 +64,7 @@ fn agent_kind_key(kind: AgentKind) -> &'static str {
     match kind {
         AgentKind::Claude => "claude",
         AgentKind::Codex => "codex",
+        AgentKind::Antigravity => "antigravity",
         AgentKind::Grok => "grok",
         AgentKind::Kimi => "kimi",
     }
