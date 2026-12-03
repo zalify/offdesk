@@ -145,13 +145,17 @@ pub struct RoutedTarget {
 pub struct ChannelRoutingPlan {
     pub targets: Vec<RoutedTarget>,
     pub peer_handles: Vec<String>,
+    pub matched_space_id: Option<String>,
+    pub matched_space_name: Option<String>,
 }
 
 /// Select which Bots should receive a `#channel` message, applying:
 /// - Space-scoped participant discovery (matching `#<space>` when present)
 /// - `@handle` matching (fallback to slugified `title`)
 /// - Status-never-wakes vs question/handoff-wakes for bot->bot hops (`hop > 0`)
-/// - Auto-resume for `persistent` disconnected/error Bots when explicitly `@mentioned`
+/// - Natural-language fallback to Space Coordinator Bot (`is_coordinator`) when
+///   `hop == 0`, no explicit `@mention`, and not a status-only message
+/// - Auto-resume for `persistent` disconnected/error Bots
 /// - `(thread_id, bot_id)` cycle guard
 pub fn plan_channel_routing(
     sessions: &[AgentSessionRow],
@@ -168,10 +172,11 @@ pub fn plan_channel_routing(
     }
 
     let channel_slug = bot_handle_slug(channel.trim_start_matches('#'));
-    let matched_space_id = spaces
+    let matched_space = spaces
         .iter()
-        .find(|sp| bot_handle_slug(&sp.name) == channel_slug)
-        .map(|sp| sp.id.as_str());
+        .find(|sp| bot_handle_slug(&sp.name) == channel_slug);
+    let matched_space_id = matched_space.map(|sp| sp.id.as_str());
+    let matched_space_name = matched_space.map(|sp| sp.name.clone());
 
     // Space-scoped discovery: if the channel matches a Space and at least one
     // bot is bound to that Space, scope participants to that Space.
@@ -203,6 +208,8 @@ pub fn plan_channel_routing(
         return ChannelRoutingPlan {
             targets: Vec::new(),
             peer_handles,
+            matched_space_id: matched_space_id.map(str::to_string),
+            matched_space_name,
         };
     }
 
@@ -234,24 +241,40 @@ pub fn plan_channel_routing(
     }
 
     // Only human-originated messages (hop == 0) with no explicit @mention fall
-    // back to a default live bot.
-    if targets.is_empty() && hop == 0 && mentions.is_empty() {
-        let live_bots: Vec<&AgentSessionRow> =
-            scoped_sessions.into_iter().filter(|s| is_live(s)).collect();
-        let preferred = live_bots.iter().find(|b| {
-            b.cwd
-                .trim_end_matches('/')
-                .rsplit('/')
-                .next()
-                .map(|seg| bot_handle_slug(seg) == channel_slug)
-                .unwrap_or(false)
+    // back to a default bot. Prefer the Space's designated Coordinator Bot
+    // (auto-resuming if persistent) when not a status-only message.
+    if targets.is_empty() && hop == 0 && mentions.is_empty() && !is_status_only_message(body) {
+        let coordinator = scoped_sessions.iter().copied().find(|b| {
+            b.is_coordinator
+                && matched_space_id.map_or(true, |sid| b.space_id.as_deref() == Some(sid))
+                && (is_live(b) || can_auto_resume(b))
         });
-        if let Some(bot) = preferred.or_else(|| live_bots.first()) {
-            if cycle_guard.try_enter(thread_id, &bot.id) {
+
+        if let Some(coord) = coordinator {
+            if cycle_guard.try_enter(thread_id, &coord.id) {
                 targets.push(RoutedTarget {
-                    session: (*bot).clone(),
-                    needs_resume: false,
+                    session: coord.clone(),
+                    needs_resume: !is_live(coord),
                 });
+            }
+        } else {
+            let live_bots: Vec<&AgentSessionRow> =
+                scoped_sessions.into_iter().filter(|s| is_live(s)).collect();
+            let preferred = live_bots.iter().find(|b| {
+                b.cwd
+                    .trim_end_matches('/')
+                    .rsplit('/')
+                    .next()
+                    .map(|seg| bot_handle_slug(seg) == channel_slug)
+                    .unwrap_or(false)
+            });
+            if let Some(bot) = preferred.or_else(|| live_bots.first()) {
+                if cycle_guard.try_enter(thread_id, &bot.id) {
+                    targets.push(RoutedTarget {
+                        session: (*bot).clone(),
+                        needs_resume: false,
+                    });
+                }
             }
         }
     }
@@ -259,6 +282,8 @@ pub fn plan_channel_routing(
     ChannelRoutingPlan {
         targets,
         peer_handles,
+        matched_space_id: matched_space_id.map(str::to_string),
+        matched_space_name,
     }
 }
 
@@ -296,6 +321,7 @@ mod tests {
             soul_md: None,
             memory_md: None,
             persistent,
+            is_coordinator: false,
         }
     }
 
@@ -413,5 +439,72 @@ mod tests {
             &mut guard,
         );
         assert!(plan.targets.is_empty());
+    }
+
+    #[test]
+    fn natural_language_space_message_routes_to_coordinator_and_auto_resumes() {
+        let spaces = vec![make_space("sp-orca", "Orca")];
+        let mut coord = make_bot(
+            "b-coord",
+            "Offdesk Bot",
+            Some("offdesk-bot"),
+            "disconnected",
+            true,
+            Some("sp-orca"),
+        );
+        coord.is_coordinator = true;
+        let specialist = make_bot(
+            "b-spec",
+            "Reviewer",
+            Some("reviewer"),
+            "idle",
+            true,
+            Some("sp-orca"),
+        );
+        let bots = vec![specialist, coord];
+
+        let mut guard = RoutingCycleGuard::default();
+        // No @mention -> routes to coordinator even though specialist is listed first & live
+        let plan = plan_channel_routing(
+            &bots,
+            &spaces,
+            "#orca",
+            "t1",
+            "you",
+            "Can someone check why CI failed on PR #42?",
+            0,
+            &mut guard,
+        );
+        assert_eq!(plan.targets.len(), 1);
+        assert_eq!(plan.targets[0].session.id, "b-coord");
+        assert!(plan.targets[0].needs_resume);
+
+        // Explicit @reviewer still goes directly to specialist
+        let plan_explicit = plan_channel_routing(
+            &bots,
+            &spaces,
+            "#orca",
+            "t2",
+            "you",
+            "@reviewer please inspect the diff",
+            0,
+            &mut guard,
+        );
+        assert_eq!(plan_explicit.targets.len(), 1);
+        assert_eq!(plan_explicit.targets[0].session.id, "b-spec");
+        assert!(!plan_explicit.targets[0].needs_resume);
+
+        // Status-only message with no @mention does not wake coordinator
+        let plan_status = plan_channel_routing(
+            &bots,
+            &spaces,
+            "#orca",
+            "t3",
+            "you",
+            "[status] deployed v1.2 to staging",
+            0,
+            &mut guard,
+        );
+        assert!(plan_status.targets.is_empty());
     }
 }

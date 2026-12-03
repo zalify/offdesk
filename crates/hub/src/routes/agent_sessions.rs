@@ -427,7 +427,7 @@ async fn resume_agent_session(
     };
 
     let handle = crate::bot_routing::effective_bot_handle(&row);
-    let system_prompt_extra = crate::db::bot_items::build_bot_system_prompt_extra(
+    let mut system_prompt_extra = crate::db::bot_items::build_bot_system_prompt_extra(
         row.soul_md.as_deref(),
         row.memory_md.as_deref(),
         &row.cwd,
@@ -437,6 +437,29 @@ async fn resume_agent_session(
             None
         },
     );
+    if row.is_coordinator {
+        if let Some(ref sid) = row.space_id {
+            if let Ok(conn) = state.db.get() {
+                if let Ok(entries) =
+                    crate::db::space_coordinator::list_space_bot_directory(&conn, &auth_user.user_id, sid)
+                {
+                    let space_name = crate::db::spaces::get_space(&conn, &auth_user.user_id, sid)
+                        .ok()
+                        .flatten()
+                        .map(|s| s.name)
+                        .unwrap_or_else(|| sid.clone());
+                    let dir_block = crate::db::space_coordinator::format_space_directory_block(
+                        &space_name,
+                        &entries,
+                    );
+                    system_prompt_extra = Some(match system_prompt_extra {
+                        Some(existing) => format!("{existing}\n\n{dir_block}"),
+                        None => dir_block,
+                    });
+                }
+            }
+        }
+    }
 
     state
         .manager

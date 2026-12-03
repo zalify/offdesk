@@ -19,6 +19,7 @@ mod prompt_queue;
 mod registration;
 mod settings;
 pub(crate) mod share_public;
+mod space_coordinator;
 pub(crate) mod spaces;
 mod terminal_transcript;
 mod terminals;
@@ -54,6 +55,7 @@ pub fn router() -> Router<AppState> {
         .merge(api_tokens::router())
         .merge(mode::router())
         .merge(settings::router())
+        .merge(space_coordinator::router())
         .merge(spaces::router())
         .merge(todos::router())
         .merge(vault::router())

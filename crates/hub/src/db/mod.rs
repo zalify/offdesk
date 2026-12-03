@@ -22,6 +22,7 @@ pub mod onboarding;
 pub mod orchestrations;
 pub mod prompt_queue;
 pub mod settings;
+pub mod space_coordinator;
 pub mod spaces;
 pub mod terminal_sessions;
 pub mod todos;
@@ -698,6 +699,7 @@ pub fn init_db(conn: &Connection) -> rusqlite::Result<()> {
     orchestrations::init_schema(conn)?;
     bot_items::init_schema(conn)?;
     prompt_queue::init_schema(conn)?;
+    space_coordinator::init_schema(conn)?;
 
     // Startup recovery: mark all machines offline
     conn.execute("UPDATE machines SET status = 'offline'", [])?;

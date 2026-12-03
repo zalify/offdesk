@@ -17,10 +17,18 @@ import { BookOpen,
   Wrench,
   X,
 } from "lucide-react";
-import type { MachineInfo } from "@offdesk/shared";
+import type { MachineInfo, SpaceInfo } from "@offdesk/shared";
 import { DraftArtifactPreview } from "./DraftArtifactPreview.web";
 import { BotProfilePanel } from "./BotProfilePanel.web";
 import { listBotItems } from "@/lib/botsApi";
+import {
+  findSpaceForChannel,
+  getSpaceCoordinator,
+  provisionSpaceCoordinator,
+  unsetSpaceCoordinator,
+  type CoordinatorBotSessionInfo,
+  type SpaceCoordinatorResponse,
+} from "@/lib/spaceCoordinatorApi";
 import {
   cancelBotSession,
   createBotSession,
@@ -31,6 +39,7 @@ import {
   listBotSessions,
   listChannelMessages,
   listChatChannels,
+  listSpaces,
   listVaultSecrets,
   promptBotSession,
   resumeBotSession,
@@ -224,6 +233,50 @@ export function BotChatWorkspace({
   );
   const [profilePanelOpen, setProfilePanelOpen] = useState(false);
   const [activeBotNeedsYouCount, setActiveBotNeedsYouCount] = useState(0);
+  const [spaces, setSpaces] = useState<SpaceInfo[]>([]);
+  const [spaceCoord, setSpaceCoord] = useState<SpaceCoordinatorResponse | null>(null);
+  const [coordBusy, setCoordBusy] = useState(false);
+
+  useEffect(() => {
+    if (!open) return;
+    let cancelled = false;
+    void listSpaces()
+      .then((rows) => {
+        if (!cancelled) setSpaces(rows);
+      })
+      .catch(() => {
+        /* ignore */
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [open]);
+
+  const activeChannelSpace = useMemo(
+    () =>
+      selection.kind === "channel"
+        ? findSpaceForChannel(spaces, selection.channel)
+        : null,
+    [spaces, selection],
+  );
+
+  useEffect(() => {
+    if (!open || !activeChannelSpace) {
+      setSpaceCoord(null);
+      return;
+    }
+    let cancelled = false;
+    void getSpaceCoordinator(activeChannelSpace.id)
+      .then((res) => {
+        if (!cancelled) setSpaceCoord(res);
+      })
+      .catch(() => {
+        if (!cancelled) setSpaceCoord(null);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [open, activeChannelSpace, bots.length]);
 
   useEffect(() => {
     if (!open || !activeBot) {
@@ -644,9 +697,29 @@ export function BotChatWorkspace({
                         overflow: "hidden",
                         textOverflow: "ellipsis",
                         whiteSpace: "nowrap",
+                        display: "flex",
+                        alignItems: "center",
+                        gap: 5,
                       }}
                     >
-                      @{handleSlug(bot.title) || bot.title}
+                      <span style={{ overflow: "hidden", textOverflow: "ellipsis" }}>
+                        @{handleSlug((bot as CoordinatorBotSessionInfo).handle || bot.title) || bot.title}
+                      </span>
+                      {(bot as CoordinatorBotSessionInfo).is_coordinator && (
+                        <span
+                          style={{
+                            fontSize: 9,
+                            fontWeight: 700,
+                            padding: "1px 5px",
+                            borderRadius: 999,
+                            background: colorAlpha.accentSoft,
+                            color: colors.accent,
+                            flexShrink: 0,
+                          }}
+                        >
+                          Coordinator
+                        </span>
+                      )}
                     </div>
                     <div style={{ fontSize: 11, color: colors.fg3 }}>
                       {bot.agent_kind} · {machineName}
@@ -812,6 +885,83 @@ export function BotChatWorkspace({
             </div>
 
             <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+              {selection.kind === "channel" && activeChannelSpace && (
+                spaceCoord?.coordinator ? (
+                  <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
+                    <span
+                      style={{
+                        fontSize: 11,
+                        padding: "3px 8px",
+                        borderRadius: 999,
+                        background: colorAlpha.accentSoft,
+                        color: colors.accent,
+                        fontWeight: 600,
+                      }}
+                    >
+                      Coordinator: @{spaceCoord.coordinator.handle || handleSlug(spaceCoord.coordinator.title)}
+                    </span>
+                    <button
+                      type="button"
+                      disabled={coordBusy}
+                      onClick={() => {
+                        setCoordBusy(true);
+                        void unsetSpaceCoordinator(activeChannelSpace.id)
+                          .then((res) => {
+                            setSpaceCoord(res);
+                            return refreshSidebar();
+                          })
+                          .finally(() => setCoordBusy(false));
+                      }}
+                      style={{
+                        border: `1px solid ${colors.border}`,
+                        background: "transparent",
+                        color: colors.fg3,
+                        borderRadius: 6,
+                        padding: "3px 8px",
+                        fontSize: 11,
+                        cursor: coordBusy ? "not-allowed" : "pointer",
+                      }}
+                    >
+                      Unset
+                    </button>
+                  </div>
+                ) : (
+                  <button
+                    type="button"
+                    disabled={coordBusy || !machines.some((m) => Boolean(machineOnline[m.id]))}
+                    onClick={() => {
+                      const targetMachine =
+                        machines.find((m) => m.id === activeMachineId && Boolean(machineOnline[m.id])) ??
+                        machines.find((m) => Boolean(machineOnline[m.id]));
+                      if (!targetMachine) return;
+                      setCoordBusy(true);
+                      void provisionSpaceCoordinator(activeChannelSpace.id, {
+                        machine_id: targetMachine.id,
+                        agent_kind: "claude",
+                        cwd: activeChannelSpace.default_cwd ?? defaultCwd ?? targetMachine.home_dir ?? "~",
+                        device_id: deviceId ?? undefined,
+                      })
+                        .then((res) => {
+                          setSpaceCoord(res);
+                          return refreshSidebar();
+                        })
+                        .finally(() => setCoordBusy(false));
+                    }}
+                    style={{
+                      border: "none",
+                      background: colors.accent,
+                      color: colors.bg0,
+                      borderRadius: 6,
+                      padding: "4px 10px",
+                      fontSize: 11,
+                      fontWeight: 600,
+                      cursor: coordBusy ? "not-allowed" : "pointer",
+                    }}
+                  >
+                    {coordBusy ? "Provisioning…" : "Provision Offdesk Bot"}
+                  </button>
+                )
+              )}
               {selection.kind === "bot" && activeBot && (
                 <>
                   {activeBot.status === "working" && (
