@@ -10,8 +10,8 @@ import { iconForEntry, kindLabel } from "./FileBrowserShared.web";
 
 // Name | Size | Modified | Kind
 const COLUMNS = "minmax(0, 1fr) 92px 112px 84px";
-// Compact split-preview list (380px pane): Name | Size so filenames stay readable.
-const COMPACT_COLUMNS = "minmax(0, 1fr) 72px";
+// Compact split-preview list (~260px pane): Name | Size so filenames stay readable.
+const COMPACT_COLUMNS = "minmax(0, 1fr) 64px";
 
 const HEADERS: { key: SortKey; label: string; align: "left" | "right" }[] = [
   { key: "name", label: "Name", align: "left" },
@@ -66,8 +66,8 @@ export function FileListView({
             zIndex: 1,
             display: "grid",
             gridTemplateColumns: columns,
-            gap: 12,
-            padding: "0 20px 0 46px",
+            gap: compact ? 8 : 12,
+            padding: compact ? "0 12px 0 38px" : "0 20px 0 46px",
             background: colors.bg1,
             borderBottom: `1px solid ${colors.lineSoft}`,
           }}
@@ -178,9 +178,9 @@ function FileListRow({
         display: touch ? "flex" : "grid",
         gridTemplateColumns: touch ? undefined : compact ? COMPACT_COLUMNS : COLUMNS,
         alignItems: "center",
-        gap: 12,
+        gap: compact ? 8 : 12,
         minHeight: touch ? 52 : 32,
-        padding: touch ? "0 16px" : "0 20px 0 20px",
+        padding: touch ? "0 16px" : compact ? "0 12px" : "0 20px 0 20px",
         border: "none",
         borderRadius: touch ? 0 : 3,
         borderBottom: touch ? `1px solid ${colors.lineSoft}` : "none",

@@ -217,6 +217,7 @@ export function FileBrowser({
           const parent = idx > 0 ? path.slice(0, idx) : "/";
           setPath(parent);
           setPreviewPath(path);
+          setSelection(selectionOf([path]));
           return;
         }
         const message = describeListError(err, path);
@@ -335,6 +336,7 @@ export function FileBrowser({
   const openPreview = useCallback((entry: DirEntry) => {
     if (listRef.current) listScroll.current = listRef.current.scrollTop;
     setPreviewPath(entry.path);
+    setSelection((current) => selectOne(current, entry.path));
   }, []);
 
   const closePreview = useCallback(() => {
@@ -789,10 +791,10 @@ export function FileBrowser({
         }}
       />
 
-      {/* Sidebar, then the list and the open file side by side on the desktop
-          (D08); on the phone the preview takes the whole surface (P08). */}
+      {/* Sidebar while browsing, or slim master list + wide preview pane when a
+          file is open on desktop; on the phone the preview takes the whole surface. */}
       <div style={{ flex: 1, minHeight: 0, display: "flex" }}>
-        {!touch && (
+        {!touch && previewPath === null && (
           <FileBrowserSidebar
             path={path}
             homeDir={homeDir}
@@ -807,7 +809,7 @@ export function FileBrowser({
         {(previewPath === null || !touch) && (
           <div
             style={{
-              flex: previewPath !== null ? "0 0 380px" : 1,
+              flex: previewPath !== null ? "0 0 clamp(220px, 24%, 280px)" : 1,
               minWidth: 0,
               minHeight: 0,
               display: "flex",

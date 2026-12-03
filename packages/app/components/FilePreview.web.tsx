@@ -8,6 +8,7 @@ import {
   File as FileIcon,
   Globe,
   Loader2,
+  X,
 } from "lucide-react";
 import { readFile, RemoteFileError, writeFile } from "@/lib/api";
 import type { RemoteFile } from "@/lib/api";
@@ -335,7 +336,7 @@ export function FilePreview({
         }}
       >
         <div style={{ display: "flex", alignItems: "center", gap: 6, flex: "1 1 160px", minWidth: 0 }}>
-          {!editor && (
+          {!editor && touch && (
             <button
               type="button"
               data-testid="file-browser-preview-back"
@@ -344,7 +345,7 @@ export function FilePreview({
               onClick={onBack}
               style={{ ...textButton(false, false), border: "none", color: colors.fg2, padding: "0 6px" }}
             >
-              ←{!touch && " back to the list"}
+              ←
             </button>
           )}
           <div style={{ flex: 1, minWidth: 0, padding: "0 4px" }}>
@@ -493,6 +494,18 @@ export function FilePreview({
               </button>
             )}
             {downloadButton(false)}
+            {!touch && (
+              <button
+                type="button"
+                data-testid="file-browser-preview-back"
+                aria-label="Close preview"
+                title="Close preview (Esc)"
+                onClick={onBack}
+                style={iconButton(false)}
+              >
+                <X size={14} aria-hidden />
+              </button>
+            )}
           </>
         )}
         </div>
