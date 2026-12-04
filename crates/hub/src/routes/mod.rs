@@ -23,6 +23,7 @@ mod space_coordinator;
 pub(crate) mod spaces;
 mod bot_asks;
 mod bot_dossier;
+mod bot_messages;
 mod terminal_bots;
 mod terminal_transcript;
 mod terminals;
@@ -49,6 +50,7 @@ pub fn router() -> Router<AppState> {
         .merge(terminal_bots::router())
         .merge(bot_asks::router())
         .merge(bot_dossier::router())
+        .merge(bot_messages::router())
         .merge(focus::router())
         .merge(registration::router())
         .merge(bookmarks::router())

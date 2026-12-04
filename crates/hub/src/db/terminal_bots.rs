@@ -199,8 +199,18 @@ pub fn init_schema(conn: &Connection) -> rusqlite::Result<()> {
     if !super::column_exists(conn, "terminal_bots", "dossier_notices")? {
         conn.execute("ALTER TABLE terminal_bots ADD COLUMN dossier_notices INTEGER NOT NULL DEFAULT 1", [])?;
     }
+    // Batch 4 (delegation): who handed an item over (NULL = owner/self) and what kind of
+    // work it is (`general` | `code`; code items need a PR or diff to enter review).
+    if !super::column_exists(conn, "bot_work_items", "requested_by_bot_id")? {
+        conn.execute("ALTER TABLE bot_work_items ADD COLUMN requested_by_bot_id TEXT", [])?;
+    }
+    if !super::column_exists(conn, "bot_work_items", "kind")? {
+        conn.execute("ALTER TABLE bot_work_items ADD COLUMN kind TEXT NOT NULL DEFAULT 'general'", [])?;
+    }
     conn.execute_batch(
-        "CREATE UNIQUE INDEX IF NOT EXISTS idx_terminal_bots_manager
+        "CREATE INDEX IF NOT EXISTS idx_bot_work_items_requester
+            ON bot_work_items(requested_by_bot_id) WHERE requested_by_bot_id IS NOT NULL;
+         CREATE UNIQUE INDEX IF NOT EXISTS idx_terminal_bots_manager
             ON terminal_bots(user_id, COALESCE(space_id, ''))
             WHERE is_manager = 1 AND archived_at IS NULL;",
     )
@@ -650,6 +660,7 @@ pub fn archive_bot(conn: &Connection, user_id: &str, id: &str) -> Result<Termina
     // Nobody is left to answer to: close its asks (an undelivered answer is given up).
     super::bot_asks::close_for_bot(conn, id)?;
     super::bot_dossier::close_notices_for_bot(conn, id)?;
+    super::bot_messages::close_for_bot(conn, id)?;
     get_bot(conn, user_id, id)?.ok_or_else(|| BotError::NotFound("bot not found".into()))
 }
 

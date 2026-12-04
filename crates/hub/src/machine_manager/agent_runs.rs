@@ -362,6 +362,7 @@ impl MachineManager {
                 // Also a safe moment to tell a Bot what the owner answered
                 self.deliver_bot_asks_for_terminal(terminal_id).await;
                 self.deliver_dossier_notices_for_terminal(terminal_id).await;
+                self.deliver_bot_messages_for_terminal(terminal_id).await;
             } else if queue_pause {
                 self.pause_prompt_queue_if_non_empty(uid, terminal_id, "Agent reported blocked");
             }
