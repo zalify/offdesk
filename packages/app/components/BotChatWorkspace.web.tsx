@@ -628,10 +628,29 @@ export function BotChatWorkspace({
       if (selection.kind === "channel") {
         await sendChannelMessage(selection.channel, { body: text });
       } else if (selection.kind === "bot" && activeBot) {
-        await promptBotSession(activeBot.machine_id, activeBot.id, {
-          text,
-          device_id: deviceId ?? undefined,
-        });
+        if (deviceId) {
+          await requestControl(activeBot.machine_id, deviceId).catch(() => {});
+        }
+        if (activeBot.status === "disconnected" || activeBot.status === "error") {
+          await resumeBotSession(activeBot.machine_id, activeBot.id, deviceId ?? undefined);
+        }
+        try {
+          await promptBotSession(activeBot.machine_id, activeBot.id, {
+            text,
+            device_id: deviceId ?? undefined,
+          });
+        } catch (firstErr) {
+          const msg = firstErr instanceof Error ? firstErr.message : String(firstErr);
+          if (msg.includes("409") || msg.toLowerCase().includes("not running")) {
+            await resumeBotSession(activeBot.machine_id, activeBot.id, deviceId ?? undefined);
+            await promptBotSession(activeBot.machine_id, activeBot.id, {
+              text,
+              device_id: deviceId ?? undefined,
+            });
+          } else {
+            throw firstErr;
+          }
+        }
       }
       await Promise.all([refreshActiveStream(), refreshWorkspace()]);
     } catch (err) {
