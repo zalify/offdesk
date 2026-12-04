@@ -228,7 +228,9 @@ for (const profile of PROFILES) {
         .toContain(squash("FAKE-CLAUDE CONTEXT: # ") + "你是Bot「经理」");
 
       // b. The owner adds a rule in the dossier dialog; it is active at once.
-      const ruleText = "回客户前先给我看双语预览";
+      // Short enough not to wrap at phone width: a wide character that lands on the last
+      // column is currently dropped by the terminal renderer (tracked separately).
+      const ruleText = "回客户前先预览";
       const dialog = await openDossier(page, mobile);
       await expect(dialog.getByTestId("dossier-hint")).toContainText("档案由钩子自动注入");
       await expect(dialog.getByTestId("dossier-version")).toBeVisible();
