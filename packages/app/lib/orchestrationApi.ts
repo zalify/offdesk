@@ -5,7 +5,19 @@ export type NeedsYouKind =
   | "run_request"
   | "terminal_confirmation"
   | "bot_question"
-  | "orchestration_question";
+  | "orchestration_question"
+  | "bot_ask"
+  | "bot_item";
+
+/** Kinds this build can render; items of any other kind (a newer hub) are dropped. */
+export const KNOWN_NEEDS_YOU_KINDS: readonly NeedsYouKind[] = [
+  "run_request",
+  "terminal_confirmation",
+  "bot_question",
+  "orchestration_question",
+  "bot_ask",
+  "bot_item",
+];
 
 export interface NeedsYouOption {
   id: string;
@@ -29,6 +41,21 @@ export interface NeedsYouItem {
   agent?: string | null;
   cwd?: string | null;
   waiting_since_ms: number;
+  /** Option id the asker recommends (question cards: run_request, bot_ask). */
+  recommended?: string | null;
+  /** Bot-sourced and terminal-derived items; null/absent is the Default Space. */
+  space_id?: string | null;
+  bot_id?: string | null;
+  bot_name?: string | null;
+  item_id?: string | null;
+  item_number?: number | null;
+  ask_id?: string | null;
+  allow_free_text?: boolean | null;
+  stale?: boolean;
+  waited_days?: number | null;
+  /** An answered ask not yet typed into the Bot: "held_no_agent" or "failed". */
+  delivery_status?: string | null;
+  answer_text?: string | null;
 }
 
 export type OrchestrationStatus = "active" | "completed" | "cancelled" | "failed";
@@ -117,6 +144,9 @@ export interface ReplyNeedsYouPayload {
   option_id?: string;
   text?: string;
   device_id?: string;
+  /** kind "bot_ask": which ask, and skip instead of answering. */
+  ask_id?: string;
+  skip?: boolean;
 }
 
 function currentBearerToken(): string | null {
@@ -161,9 +191,26 @@ async function orchRequest<T>(
   return JSON.parse(text) as T;
 }
 
-export async function fetchNeedsYou(signal?: AbortSignal): Promise<NeedsYouItem[]> {
-  const items = await orchRequest<NeedsYouItem[]>("GET", "/api/needs-you", undefined, signal);
-  return sortNeedsYouOldestFirst(items ?? []);
+/** Space filter: a Space id, "default" (the Default Space only), or undefined (all). */
+export async function fetchNeedsYou(
+  signal?: AbortSignal,
+  space?: string | "default",
+): Promise<NeedsYouItem[]> {
+  const query =
+    space === undefined
+      ? ""
+      : space === "default"
+        ? "?unscoped=true"
+        : `?space_id=${encodeURIComponent(space)}`;
+  const items = await orchRequest<NeedsYouItem[]>(
+    "GET",
+    `/api/needs-you${query}`,
+    undefined,
+    signal,
+  );
+  return sortNeedsYouOldestFirst(
+    (items ?? []).filter((item) => KNOWN_NEEDS_YOU_KINDS.includes(item.kind)),
+  );
 }
 
 export async function replyNeedsYou(
@@ -280,6 +327,10 @@ export function needsYouKindLabel(kind: NeedsYouKind): string {
       return "bot";
     case "orchestration_question":
       return "orch";
+    case "bot_ask":
+      return "ask";
+    case "bot_item":
+      return "item";
   }
 }
 
@@ -310,6 +361,7 @@ export function buildReplyPayload(
   if (item.terminal_id) payload.terminal_id = item.terminal_id;
   if (item.bot_session_id) payload.bot_session_id = item.bot_session_id;
   if (item.mail_id) payload.mail_id = item.mail_id;
+  if (item.ask_id) payload.ask_id = item.ask_id;
   if (opts.approve !== undefined) payload.approve = opts.approve;
   if (opts.optionId) payload.option_id = opts.optionId;
   if (opts.text !== undefined) payload.text = opts.text;

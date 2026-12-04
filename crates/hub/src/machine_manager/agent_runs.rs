@@ -359,6 +359,8 @@ impl MachineManager {
             if queue_dispatch {
                 self.try_dispatch_next_queued_prompt(uid, machine_id, terminal_id)
                     .await;
+                // Also a safe moment to tell a Bot what the owner answered
+                self.deliver_bot_asks_for_terminal(terminal_id).await;
             } else if queue_pause {
                 self.pause_prompt_queue_if_non_empty(uid, terminal_id, "Agent reported blocked");
             }

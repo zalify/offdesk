@@ -523,6 +523,10 @@ pub fn update_bot(
             "UPDATE bot_work_items SET space_id = ?1 WHERE bot_id = ?2 AND user_id = ?3",
             params![space_id, id, user_id],
         )?;
+        conn.execute(
+            "UPDATE bot_asks SET space_id = ?1 WHERE bot_id = ?2 AND user_id = ?3",
+            params![space_id, id, user_id],
+        )?;
     }
     get_bot(conn, user_id, id)?.ok_or_else(|| BotError::NotFound("bot not found".into()))
 }
@@ -539,6 +543,8 @@ pub fn archive_bot(conn: &Connection, user_id: &str, id: &str) -> Result<Termina
     if n == 0 {
         return Err(BotError::NotFound("bot not found".into()));
     }
+    // Nobody is left to answer to: close its asks (an undelivered answer is given up).
+    super::bot_asks::close_for_bot(conn, id)?;
     get_bot(conn, user_id, id)?.ok_or_else(|| BotError::NotFound("bot not found".into()))
 }
 

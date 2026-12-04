@@ -33,13 +33,13 @@ use crate::db::terminal_bots::{
 use crate::db::now_ms;
 use crate::AppState;
 
-type ApiErr = (StatusCode, Json<serde_json::Value>);
+pub(super) type ApiErr = (StatusCode, Json<serde_json::Value>);
 
-fn err_resp(status: StatusCode, msg: impl Into<String>) -> ApiErr {
+pub(super) fn err_resp(status: StatusCode, msg: impl Into<String>) -> ApiErr {
     (status, Json(serde_json::json!({ "error": msg.into() })))
 }
 
-fn bot_err(e: BotError) -> ApiErr {
+pub(super) fn bot_err(e: BotError) -> ApiErr {
     match e {
         BotError::Invalid(m) => err_resp(StatusCode::BAD_REQUEST, m),
         BotError::Forbidden(m) => err_resp(StatusCode::FORBIDDEN, m),
@@ -49,7 +49,7 @@ fn bot_err(e: BotError) -> ApiErr {
     }
 }
 
-fn db_err(e: impl std::fmt::Display) -> ApiErr {
+pub(super) fn db_err(e: impl std::fmt::Display) -> ApiErr {
     err_resp(StatusCode::INTERNAL_SERVER_ERROR, format!("DB error: {e}"))
 }
 
@@ -57,7 +57,7 @@ fn header_str<'a>(headers: &'a HeaderMap, name: &str) -> Option<&'a str> {
     headers.get(name).and_then(|v| v.to_str().ok())
 }
 
-fn actor_from_headers(
+pub(super) fn actor_from_headers(
     conn: &rusqlite::Connection,
     user_id: &str,
     headers: &HeaderMap,

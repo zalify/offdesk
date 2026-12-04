@@ -166,7 +166,7 @@ fn clean_title(value: &str) -> Result<String, BotError> {
 
 // --- events ------------------------------------------------------------------------------
 
-fn append_event(
+pub(crate) fn append_event(
     conn: &Connection,
     item_id: &str,
     kind: &str,
@@ -418,6 +418,16 @@ pub fn update_item(
     };
     if status_changes {
         check_transition(&item.status, to, actor, item.canceled_by_owner, &waiting_on, &note)?;
+        // A Bot cannot park an item as `waiting` to bury the question it just asked.
+        if to == "waiting"
+            && item.status == "needs_you"
+            && matches!(actor, Actor::Bot(_))
+            && super::bot_asks::item_has_open_ask(conn, &item.id)?
+        {
+            return Err(BotError::Forbidden(
+                "the owner has an open question on this item; it stays needs_you until they answer".into(),
+            ));
+        }
     } else if !is_valid_status(to) {
         return Err(BotError::Invalid(format!("invalid status '{to}'")));
     } else if to == "waiting" && waiting_on.is_empty() {

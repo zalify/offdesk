@@ -696,6 +696,7 @@ mod tests {
             agent: Some("claude".into()),
             cwd: Some("/repo".into()),
             waiting_since_ms: 10,
+            ..Default::default()
         }]);
         assert_eq!(lines.len(), 2);
         assert!(lines[1].contains("run_request"));
