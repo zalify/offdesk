@@ -1,0 +1,670 @@
+//! Terminal Bots and their work-item ledger.
+//!
+//! Actor model: requests from the CLI inside a terminal carry that terminal's id in the
+//! `X-Offdesk-Terminal-Id` header. If it belongs to a non-archived Bot of the caller, the
+//! request acts as that Bot; any other terminal id on an item/comment write is a 400
+//! `not a bot terminal`. Only requests without the header (the UI) act as the owner;
+//! there is no override, so an agent in a Bot terminal cannot impersonate the owner.
+//!
+//! Spaces: a NULL `space_id` is the Default Space. List routes take `space_id=<id>`
+//! (that Space only, must be the caller's), `unscoped=true` (Default only), or neither
+//! (all). `PATCH /api/terminal-bots/{id}` moves a Bot with `"space_id": "<id>"`, or to
+//! Default with `"space_id": null` (a blank string means Default too); omit to keep it.
+//!
+//! Scope: these routes are not listed in `auth::scoped_route`, so (like the legacy bot
+//! routes) they are reachable with full access only, never with a scoped API token.
+
+use axum::{
+    extract::{Path, Query, State},
+    http::{HeaderMap, StatusCode},
+    response::Json,
+    routing::{get, patch, post},
+    Router,
+};
+use serde::{Deserialize, Serialize};
+
+use crate::auth::AuthUser;
+use crate::db::bot_work_items::{
+    self, ItemFilter, ItemPatch, NewItem, WorkItemEvent, WorkItemView, DEFAULT_STALE_DAYS,
+};
+use crate::db::terminal_bots::{
+    self, Actor, AdoptRequest, BotError, BotPatch, TerminalBotRow, SpaceScope, TERMINAL_ID_HEADER,
+};
+use crate::db::now_ms;
+use crate::AppState;
+
+type ApiErr = (StatusCode, Json<serde_json::Value>);
+
+fn err_resp(status: StatusCode, msg: impl Into<String>) -> ApiErr {
+    (status, Json(serde_json::json!({ "error": msg.into() })))
+}
+
+fn bot_err(e: BotError) -> ApiErr {
+    match e {
+        BotError::Invalid(m) => err_resp(StatusCode::BAD_REQUEST, m),
+        BotError::Forbidden(m) => err_resp(StatusCode::FORBIDDEN, m),
+        BotError::NotFound(m) => err_resp(StatusCode::NOT_FOUND, m),
+        BotError::Conflict(m) => err_resp(StatusCode::CONFLICT, m),
+        BotError::Db(e) => err_resp(StatusCode::INTERNAL_SERVER_ERROR, format!("DB error: {e}")),
+    }
+}
+
+fn db_err(e: impl std::fmt::Display) -> ApiErr {
+    err_resp(StatusCode::INTERNAL_SERVER_ERROR, format!("DB error: {e}"))
+}
+
+fn header_str<'a>(headers: &'a HeaderMap, name: &str) -> Option<&'a str> {
+    headers.get(name).and_then(|v| v.to_str().ok())
+}
+
+fn actor_from_headers(
+    conn: &rusqlite::Connection,
+    user_id: &str,
+    headers: &HeaderMap,
+) -> Result<Actor, ApiErr> {
+    terminal_bots::resolve_actor(conn, user_id, header_str(headers, TERMINAL_ID_HEADER))
+        .map_err(bot_err)
+}
+
+// --- bots ---------------------------------------------------------------------------------
+
+#[derive(Deserialize)]
+struct AdoptBody {
+    terminal_id: String,
+    name: String,
+    #[serde(default)]
+    role: Option<String>,
+    #[serde(default)]
+    handle: Option<String>,
+    #[serde(default)]
+    space_id: Option<String>,
+}
+
+async fn adopt_bot(
+    State(state): State<AppState>,
+    auth_user: AuthUser,
+    Json(body): Json<AdoptBody>,
+) -> Result<(StatusCode, Json<TerminalBotRow>), ApiErr> {
+    let conn = state.db.get().map_err(db_err)?;
+    let bot = terminal_bots::adopt_terminal(
+        &conn,
+        &auth_user.user_id,
+        &AdoptRequest {
+            terminal_id: &body.terminal_id,
+            name: &body.name,
+            role: body.role.as_deref(),
+            handle: body.handle.as_deref(),
+            space_id: body.space_id.as_deref(),
+        },
+    )
+    .map_err(bot_err)?;
+    Ok((StatusCode::CREATED, Json(bot)))
+}
+
+#[derive(Deserialize)]
+struct SpaceQuery {
+    space_id: Option<String>,
+    #[serde(default)]
+    unscoped: bool,
+}
+
+/// Tells a missing field (keep) from an explicit `null` (Default Space).
+fn double_option<'de, D>(d: D) -> Result<Option<Option<String>>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    Option::<String>::deserialize(d).map(Some)
+}
+
+async fn list_bots(
+    State(state): State<AppState>,
+    auth_user: AuthUser,
+    Query(query): Query<SpaceQuery>,
+) -> Result<Json<Vec<TerminalBotRow>>, ApiErr> {
+    let conn = state.db.get().map_err(db_err)?;
+    let scope = SpaceScope::from_query(query.space_id.as_deref(), query.unscoped).map_err(bot_err)?;
+    let bots = terminal_bots::list_bots(&conn, &auth_user.user_id, scope).map_err(bot_err)?;
+    Ok(Json(bots))
+}
+
+#[derive(Deserialize)]
+struct PatchBotBody {
+    #[serde(default)]
+    name: Option<String>,
+    #[serde(default)]
+    role: Option<String>,
+    #[serde(default, deserialize_with = "double_option")]
+    space_id: Option<Option<String>>,
+}
+
+/// A Bot may manage only itself; the owner may manage any of their Bots.
+fn require_self_or_owner(actor: &Actor, bot_id: &str) -> Result<(), ApiErr> {
+    match actor {
+        Actor::Bot(id) if id != bot_id => Err(err_resp(
+            StatusCode::FORBIDDEN,
+            "a bot can only change itself",
+        )),
+        _ => Ok(()),
+    }
+}
+
+async fn patch_bot(
+    State(state): State<AppState>,
+    auth_user: AuthUser,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    Json(body): Json<PatchBotBody>,
+) -> Result<Json<TerminalBotRow>, ApiErr> {
+    let conn = state.db.get().map_err(db_err)?;
+    let actor = actor_from_headers(&conn, &auth_user.user_id, &headers)?;
+    require_self_or_owner(&actor, &id)?;
+    let bot = terminal_bots::update_bot(
+        &conn,
+        &auth_user.user_id,
+        &id,
+        &BotPatch {
+            name: body.name.as_deref(),
+            role: body.role.as_deref(),
+            space_id: body.space_id.as_ref().map(|s| s.as_deref()),
+        },
+    )
+    .map_err(bot_err)?;
+    Ok(Json(bot))
+}
+
+/// Archive: sets `archived_at`. Never touches the terminal.
+async fn archive_bot(
+    State(state): State<AppState>,
+    auth_user: AuthUser,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+) -> Result<Json<TerminalBotRow>, ApiErr> {
+    let conn = state.db.get().map_err(db_err)?;
+    let actor = actor_from_headers(&conn, &auth_user.user_id, &headers)?;
+    require_self_or_owner(&actor, &id)?;
+    let bot = terminal_bots::archive_bot(&conn, &auth_user.user_id, &id).map_err(bot_err)?;
+    Ok(Json(bot))
+}
+
+#[derive(Serialize)]
+struct ByTerminalResponse {
+    bot: Option<TerminalBotRow>,
+}
+
+/// "Am I a bot?" for the CLI: the non-archived Bot on this terminal, or `{"bot": null}`.
+async fn bot_by_terminal(
+    State(state): State<AppState>,
+    auth_user: AuthUser,
+    Path(terminal_id): Path<String>,
+) -> Result<Json<ByTerminalResponse>, ApiErr> {
+    let conn = state.db.get().map_err(db_err)?;
+    let bot = terminal_bots::find_bot_for_terminal(&conn, &auth_user.user_id, &terminal_id)
+        .map_err(db_err)?;
+    Ok(Json(ByTerminalResponse { bot }))
+}
+
+// --- work items ----------------------------------------------------------------------------
+
+#[derive(Deserialize)]
+struct CreateItemBody {
+    title: String,
+    #[serde(default)]
+    body: String,
+    #[serde(default)]
+    done_means: String,
+    #[serde(default)]
+    status: Option<String>,
+    /// Required when the owner creates an item; a Bot always creates for itself.
+    #[serde(default)]
+    bot_id: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct ListItemsQuery {
+    space_id: Option<String>,
+    #[serde(default)]
+    unscoped: bool,
+    bot_id: Option<String>,
+    status: Option<String>,
+    #[serde(default)]
+    include_closed: bool,
+    stale_days: Option<i64>,
+}
+
+#[derive(Deserialize)]
+struct GetItemQuery {
+    stale_days: Option<i64>,
+}
+
+#[derive(Serialize)]
+struct ItemDetail {
+    #[serde(flatten)]
+    item: WorkItemView,
+    events: Vec<WorkItemEvent>,
+}
+
+#[derive(Deserialize)]
+struct PatchItemBody {
+    #[serde(default)]
+    title: Option<String>,
+    #[serde(default)]
+    body: Option<String>,
+    #[serde(default)]
+    done_means: Option<String>,
+    #[serde(default)]
+    status: Option<String>,
+    #[serde(default)]
+    waiting_on: Option<String>,
+    #[serde(default)]
+    note: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct CommentBody {
+    text: String,
+}
+
+fn stale_days(q: Option<i64>) -> i64 {
+    q.filter(|d| *d > 0).unwrap_or(DEFAULT_STALE_DAYS)
+}
+
+async fn create_item(
+    State(state): State<AppState>,
+    auth_user: AuthUser,
+    headers: HeaderMap,
+    Json(body): Json<CreateItemBody>,
+) -> Result<(StatusCode, Json<WorkItemView>), ApiErr> {
+    let conn = state.db.get().map_err(db_err)?;
+    let actor = actor_from_headers(&conn, &auth_user.user_id, &headers)?;
+    let item = bot_work_items::create_item(
+        &conn,
+        &auth_user.user_id,
+        &actor,
+        body.bot_id.as_deref(),
+        &NewItem {
+            title: &body.title,
+            body: &body.body,
+            done_means: &body.done_means,
+            status: body.status.as_deref(),
+        },
+    )
+    .map_err(bot_err)?;
+    let view = bot_work_items::view_item(&conn, item, now_ms(), DEFAULT_STALE_DAYS).map_err(db_err)?;
+    Ok((StatusCode::CREATED, Json(view)))
+}
+
+async fn list_items(
+    State(state): State<AppState>,
+    auth_user: AuthUser,
+    Query(query): Query<ListItemsQuery>,
+) -> Result<Json<Vec<WorkItemView>>, ApiErr> {
+    let conn = state.db.get().map_err(db_err)?;
+    let non_empty = |s: &Option<String>| s.as_deref().map(str::trim).filter(|v| !v.is_empty()).map(str::to_string);
+    let (bot_id, status) = (non_empty(&query.bot_id), non_empty(&query.status));
+    let scope = SpaceScope::from_query(query.space_id.as_deref(), query.unscoped).map_err(bot_err)?;
+    let items = bot_work_items::list_items(
+        &conn,
+        &auth_user.user_id,
+        &ItemFilter {
+            scope,
+            bot_id: bot_id.as_deref(),
+            status: status.as_deref(),
+            include_closed: query.include_closed,
+        },
+        now_ms(),
+        stale_days(query.stale_days),
+    )
+    .map_err(bot_err)?;
+    Ok(Json(items))
+}
+
+async fn get_item(
+    State(state): State<AppState>,
+    auth_user: AuthUser,
+    Path(key): Path<String>,
+    Query(query): Query<GetItemQuery>,
+) -> Result<Json<ItemDetail>, ApiErr> {
+    let conn = state.db.get().map_err(db_err)?;
+    let item = bot_work_items::find_item(&conn, &auth_user.user_id, &key)
+        .map_err(db_err)?
+        .ok_or_else(|| err_resp(StatusCode::NOT_FOUND, "item not found"))?;
+    let events = bot_work_items::list_events(&conn, &item.id).map_err(db_err)?;
+    let view = bot_work_items::view_item(&conn, item, now_ms(), stale_days(query.stale_days)).map_err(db_err)?;
+    Ok(Json(ItemDetail { item: view, events }))
+}
+
+async fn patch_item(
+    State(state): State<AppState>,
+    auth_user: AuthUser,
+    headers: HeaderMap,
+    Path(key): Path<String>,
+    Json(body): Json<PatchItemBody>,
+) -> Result<Json<WorkItemView>, ApiErr> {
+    let conn = state.db.get().map_err(db_err)?;
+    let actor = actor_from_headers(&conn, &auth_user.user_id, &headers)?;
+    let item = bot_work_items::update_item(
+        &conn,
+        &auth_user.user_id,
+        &actor,
+        &key,
+        &ItemPatch {
+            title: body.title.as_deref(),
+            body: body.body.as_deref(),
+            done_means: body.done_means.as_deref(),
+            status: body.status.as_deref(),
+            waiting_on: body.waiting_on.as_deref(),
+            note: body.note.as_deref(),
+        },
+    )
+    .map_err(bot_err)?;
+    let view = bot_work_items::view_item(&conn, item, now_ms(), DEFAULT_STALE_DAYS).map_err(db_err)?;
+    Ok(Json(view))
+}
+
+async fn comment_item(
+    State(state): State<AppState>,
+    auth_user: AuthUser,
+    headers: HeaderMap,
+    Path(key): Path<String>,
+    Json(body): Json<CommentBody>,
+) -> Result<(StatusCode, Json<WorkItemEvent>), ApiErr> {
+    let conn = state.db.get().map_err(db_err)?;
+    let actor = actor_from_headers(&conn, &auth_user.user_id, &headers)?;
+    let event = bot_work_items::add_comment(&conn, &auth_user.user_id, &actor, &key, &body.text)
+        .map_err(bot_err)?;
+    Ok((StatusCode::CREATED, Json(event)))
+}
+
+pub fn router() -> Router<AppState> {
+    Router::new()
+        .route("/api/terminal-bots", post(adopt_bot).get(list_bots))
+        .route("/api/terminal-bots/{id}", patch(patch_bot).delete(archive_bot))
+        .route("/api/terminal-bots/by-terminal/{terminal_id}", get(bot_by_terminal))
+        .route("/api/work-items", post(create_item).get(list_items))
+        .route("/api/work-items/{id}", get(get_item).patch(patch_item))
+        .route("/api/work-items/{id}/comments", post(comment_item))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use axum::{
+        body::{to_bytes, Body},
+        http::{header, Method, Request, StatusCode},
+    };
+    use r2d2::Pool;
+    use r2d2_sqlite::SqliteConnectionManager;
+    use serde_json::{json, Value};
+    use tower::ServiceExt;
+
+    use super::TERMINAL_ID_HEADER;
+    use crate::{
+        attach_router::HubRouter, auth::sign_jwt, machine_manager::MachineManager, AppState,
+    };
+
+    fn test_state() -> AppState {
+        let pool = Pool::builder()
+            .max_size(1)
+            .build(SqliteConnectionManager::memory())
+            .unwrap();
+        let conn = pool.get().unwrap();
+        crate::db::init_db(&conn).unwrap();
+        for (user, machine) in [("user-a", "m-a"), ("user-b", "m-b")] {
+            crate::db::users::create_user(&conn, user, "test", user, user, None, "admin").unwrap();
+            crate::db::machines::ensure_machine_for_user(&conn, machine, user, machine, Some("linux"), Some("/tmp"))
+                .unwrap();
+        }
+        for (term, machine) in [("t1", "m-a"), ("t2", "m-a"), ("t-plain", "m-a"), ("t-b", "m-b")] {
+            crate::db::terminal_sessions::insert(&conn, term, machine, "t", "/tmp", 80, 24).unwrap();
+        }
+        crate::db::spaces::create_space(&conn, "s-b", "user-b", "Theirs", None, None, None, 0).unwrap();
+        drop(conn);
+        AppState {
+            manager: Arc::new(MachineManager::new(pool.clone())),
+            router: Arc::new(HubRouter::new()),
+            db: pool,
+            jwt_secret: "test-secret".to_string(),
+            base_url: "http://localhost:4317".to_string(),
+            dev_mode: false,
+            github_client_id: None,
+            github_client_secret: None,
+            google_client_id: None,
+            google_client_secret: None,
+        }
+    }
+
+    async fn call(
+        state: &AppState,
+        method: Method,
+        uri: &str,
+        terminal: Option<&str>,
+        body: Option<Value>,
+    ) -> (StatusCode, Value) {
+        call_with(state, method, uri, terminal, &[], body).await
+    }
+
+    async fn call_with(
+        state: &AppState,
+        method: Method,
+        uri: &str,
+        terminal: Option<&str>,
+        extra_headers: &[(&str, &str)],
+        body: Option<Value>,
+    ) -> (StatusCode, Value) {
+        let token = sign_jwt("user-a", &state.jwt_secret);
+        let mut req = Request::builder()
+            .method(method)
+            .uri(uri)
+            .header(header::AUTHORIZATION, format!("Bearer {token}"))
+            .header(header::CONTENT_TYPE, "application/json");
+        if let Some(t) = terminal {
+            req = req.header(TERMINAL_ID_HEADER, t);
+        }
+        for (k, v) in extra_headers {
+            req = req.header(*k, *v);
+        }
+        let response = super::router()
+            .with_state(state.clone())
+            .oneshot(req.body(Body::from(body.map(|b| b.to_string()).unwrap_or_default())).unwrap())
+            .await
+            .unwrap();
+        let status = response.status();
+        let bytes = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+        (status, serde_json::from_slice(&bytes).unwrap_or(Value::Null))
+    }
+
+    #[tokio::test]
+    async fn adopt_list_patch_archive_round_trip() {
+        let state = test_state();
+        let (status, bot) = call(
+            &state, Method::POST, "/api/terminal-bots", None,
+            Some(json!({"terminal_id": "t1", "name": "Probe", "role": "tests things"})),
+        )
+        .await;
+        assert_eq!(status, StatusCode::CREATED, "{bot}");
+        assert_eq!(bot["handle"], "probe");
+        let id = bot["id"].as_str().unwrap().to_string();
+
+        // Adopting again, or someone else's terminal, fails.
+        let (status, _) = call(&state, Method::POST, "/api/terminal-bots", None, Some(json!({"terminal_id": "t1", "name": "X"}))).await;
+        assert_eq!(status, StatusCode::CONFLICT);
+        let (status, _) = call(&state, Method::POST, "/api/terminal-bots", None, Some(json!({"terminal_id": "t-b", "name": "X"}))).await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+        // An explicit Space of another user is refused.
+        let (status, _) = call(
+            &state, Method::POST, "/api/terminal-bots", None,
+            Some(json!({"terminal_id": "t2", "name": "Y", "space_id": "s-b"})),
+        )
+        .await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+
+        let (status, list) = call(&state, Method::GET, "/api/terminal-bots", None, None).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(list.as_array().unwrap().len(), 1);
+        let (status, _) = call(&state, Method::GET, "/api/terminal-bots?space_id=s-b", None, None).await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "foreign space is refused on list routes");
+
+        let (status, by) = call(&state, Method::GET, "/api/terminal-bots/by-terminal/t1", None, None).await;
+        assert_eq!((status, by["bot"]["id"].as_str()), (StatusCode::OK, Some(id.as_str())));
+        let (_, by) = call(&state, Method::GET, "/api/terminal-bots/by-terminal/t-plain", None, None).await;
+        assert!(by["bot"].is_null());
+
+        let (status, patched) = call(&state, Method::PATCH, &format!("/api/terminal-bots/{id}"), None, Some(json!({"name": "Probe 2"}))).await;
+        assert_eq!((status, patched["name"].as_str()), (StatusCode::OK, Some("Probe 2")));
+
+        let (status, archived) = call(&state, Method::DELETE, &format!("/api/terminal-bots/{id}"), None, None).await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(archived["archived_at"].is_number());
+        let (_, list) = call(&state, Method::GET, "/api/terminal-bots", None, None).await;
+        assert!(list.as_array().unwrap().is_empty());
+        let (_, by) = call(&state, Method::GET, "/api/terminal-bots/by-terminal/t1", None, None).await;
+        assert!(by["bot"].is_null());
+    }
+
+    #[tokio::test]
+    async fn default_space_is_null_and_lists_filter_all_space_or_unscoped() {
+        let state = test_state();
+        {
+            let conn = state.db.get().unwrap();
+            crate::db::spaces::create_space(&conn, "s-a", "user-a", "A", None, None, None, 0).unwrap();
+        }
+        // No group Space and no explicit one: Default, which is null. No Space row is created.
+        let (status, dflt) = call(&state, Method::POST, "/api/terminal-bots", None, Some(json!({"terminal_id": "t1", "name": "Dflt"}))).await;
+        assert_eq!(status, StatusCode::CREATED, "{dflt}");
+        assert!(dflt["space_id"].is_null());
+        let (_, in_a) = call(&state, Method::POST, "/api/terminal-bots", None, Some(json!({"terminal_id": "t2", "name": "InA", "space_id": "s-a"}))).await;
+        assert_eq!(in_a["space_id"], "s-a");
+        {
+            let conn = state.db.get().unwrap();
+            assert_eq!(crate::db::spaces::list_spaces(&conn, "user-a").unwrap().len(), 1);
+        }
+
+        let count = |v: &Value| v.as_array().unwrap().len();
+        let (_, all) = call(&state, Method::GET, "/api/terminal-bots", None, None).await;
+        let (_, only_a) = call(&state, Method::GET, "/api/terminal-bots?space_id=s-a", None, None).await;
+        let (_, unscoped) = call(&state, Method::GET, "/api/terminal-bots?unscoped=true", None, None).await;
+        assert_eq!((count(&all), count(&only_a), count(&unscoped)), (2, 1, 1));
+        assert_eq!(unscoped[0]["name"], "Dflt");
+        let (status, _) = call(&state, Method::GET, "/api/terminal-bots?space_id=s-a&unscoped=true", None, None).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+
+        // Items inherit the Bot's Space (null for Default) and filter the same way.
+        call(&state, Method::POST, "/api/work-items", Some("t1"), Some(json!({"title": "default item"}))).await;
+        let (_, item_a) = call(&state, Method::POST, "/api/work-items", Some("t2"), Some(json!({"title": "a item"}))).await;
+        assert_eq!(item_a["space_id"], "s-a");
+        let (_, all) = call(&state, Method::GET, "/api/work-items", None, None).await;
+        let (_, only_a) = call(&state, Method::GET, "/api/work-items?space_id=s-a", None, None).await;
+        let (_, unscoped) = call(&state, Method::GET, "/api/work-items?unscoped=true", None, None).await;
+        assert_eq!((count(&all), count(&only_a), count(&unscoped)), (2, 1, 1));
+        assert!(unscoped[0]["space_id"].is_null());
+        let (status, _) = call(&state, Method::GET, "/api/work-items?space_id=s-b", None, None).await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "foreign Space rejected");
+
+        // Patch: explicit null moves to Default (and re-stamps items); omitted keeps; "" is Default too.
+        let id = in_a["id"].as_str().unwrap();
+        let uri = format!("/api/terminal-bots/{id}");
+        let (_, kept) = call(&state, Method::PATCH, &uri, None, Some(json!({"name": "InA2"}))).await;
+        assert_eq!(kept["space_id"], "s-a");
+        let (status, moved) = call(&state, Method::PATCH, &uri, None, Some(json!({"space_id": null}))).await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(moved["space_id"].is_null());
+        let (_, unscoped) = call(&state, Method::GET, "/api/work-items?unscoped=true", None, None).await;
+        assert_eq!(count(&unscoped), 2);
+        call(&state, Method::PATCH, &uri, None, Some(json!({"space_id": "s-a"}))).await;
+        let (_, blank) = call(&state, Method::PATCH, &uri, None, Some(json!({"space_id": ""}))).await;
+        assert!(blank["space_id"].is_null());
+        let (status, _) = call(&state, Method::PATCH, &uri, None, Some(json!({"space_id": "s-b"}))).await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "foreign Space rejected on patch");
+    }
+
+    #[tokio::test]
+    async fn an_actor_header_cannot_turn_a_bot_terminal_into_the_owner() {
+        let state = test_state();
+        call(&state, Method::POST, "/api/terminal-bots", None, Some(json!({"terminal_id": "t1", "name": "A"}))).await;
+        call(&state, Method::POST, "/api/terminal-bots", None, Some(json!({"terminal_id": "t2", "name": "B"}))).await;
+        call(&state, Method::POST, "/api/work-items", Some("t1"), Some(json!({"title": "mine"}))).await;
+        // Bot B claims to be the owner: still Bot B, so still forbidden on A's item.
+        for claim in ["owner", "Owner"] {
+            let (status, _) = call_with(
+                &state, Method::PATCH, "/api/work-items/1", Some("t2"),
+                &[("x-offdesk-actor", claim)], Some(json!({"status": "canceled", "note": "x"})),
+            )
+            .await;
+            assert_eq!(status, StatusCode::FORBIDDEN);
+        }
+        // And a Bot's own cancel is recorded as the bot's, never the owner's.
+        let (status, item) = call_with(
+            &state, Method::PATCH, "/api/work-items/1", Some("t1"),
+            &[("x-offdesk-actor", "owner")], Some(json!({"status": "canceled", "note": "dropping"})),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(item["canceled_by_owner"], false);
+        // A non-bot terminal with the header is still `not a bot terminal`.
+        let (status, body) = call_with(
+            &state, Method::POST, "/api/work-items", Some("t-plain"),
+            &[("x-offdesk-actor", "owner")], Some(json!({"title": "x"})),
+        )
+        .await;
+        assert_eq!((status, body["error"].as_str()), (StatusCode::BAD_REQUEST, Some("not a bot terminal")));
+    }
+
+    #[tokio::test]
+    async fn item_flow_with_bot_and_owner_actors() {
+        let state = test_state();
+        let (_, a) = call(&state, Method::POST, "/api/terminal-bots", None, Some(json!({"terminal_id": "t1", "name": "A"}))).await;
+        let (_, b) = call(&state, Method::POST, "/api/terminal-bots", None, Some(json!({"terminal_id": "t2", "name": "B"}))).await;
+        let a_id = a["id"].as_str().unwrap().to_string();
+
+        // The bot adds an item from its own terminal.
+        let (status, item) = call(&state, Method::POST, "/api/work-items", Some("t1"), Some(json!({"title": "Ship it", "done_means": "merged"}))).await;
+        assert_eq!(status, StatusCode::CREATED, "{item}");
+        assert_eq!((item["number"].as_i64(), item["bot_id"].as_str()), (Some(1), Some(a_id.as_str())));
+        assert_eq!(item["stale"], false);
+
+        // A terminal that is not a bot is refused; so is the UI without a bot id.
+        let (status, body) = call(&state, Method::POST, "/api/work-items", Some("t-plain"), Some(json!({"title": "x"}))).await;
+        assert_eq!((status, body["error"].as_str()), (StatusCode::BAD_REQUEST, Some("not a bot terminal")));
+        let (status, _) = call(&state, Method::POST, "/api/work-items", None, Some(json!({"title": "x"}))).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+
+        // The other bot cannot change or comment on it.
+        let (status, _) = call(&state, Method::PATCH, "/api/work-items/1", Some("t2"), Some(json!({"status": "review"}))).await;
+        assert_eq!(status, StatusCode::FORBIDDEN);
+        let (status, _) = call(&state, Method::POST, "/api/work-items/1/comments", Some("t2"), Some(json!({"text": "hi"}))).await;
+        assert_eq!(status, StatusCode::FORBIDDEN);
+        let _ = b;
+
+        // Waiting needs a reason.
+        let (status, _) = call(&state, Method::PATCH, "/api/work-items/1", Some("t1"), Some(json!({"status": "waiting"}))).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        let (status, waiting) = call(&state, Method::PATCH, "/api/work-items/1", Some("t1"), Some(json!({"status": "waiting", "waiting_on": "CI"}))).await;
+        assert_eq!((status, waiting["waiting_on"].as_str()), (StatusCode::OK, Some("CI")));
+
+        // The owner (UI, no header) cancels; the bot cannot reopen.
+        let (status, canceled) = call(&state, Method::PATCH, "/api/work-items/1", None, Some(json!({"status": "canceled", "note": "dropped"}))).await;
+        assert_eq!((status, canceled["canceled_by_owner"].as_bool()), (StatusCode::OK, Some(true)));
+        let (status, _) = call(&state, Method::PATCH, "/api/work-items/1", Some("t1"), Some(json!({"status": "working"}))).await;
+        assert_eq!(status, StatusCode::FORBIDDEN);
+
+        // Detail by number and by id, with events in order.
+        let (status, detail) = call(&state, Method::GET, "/api/work-items/1", None, None).await;
+        assert_eq!(status, StatusCode::OK);
+        let kinds: Vec<_> = detail["events"].as_array().unwrap().iter().map(|e| e["kind"].as_str().unwrap()).collect();
+        assert_eq!(kinds, ["made", "status", "status"]);
+        let id = detail["id"].as_str().unwrap();
+        let (status, by_id) = call(&state, Method::GET, &format!("/api/work-items/{id}"), None, None).await;
+        assert_eq!((status, by_id["number"].as_i64()), (StatusCode::OK, Some(1)));
+
+        // Closed items are hidden by default, and foreign Spaces are refused.
+        let (_, open) = call(&state, Method::GET, "/api/work-items", None, None).await;
+        assert!(open.as_array().unwrap().is_empty());
+        let (_, all) = call(&state, Method::GET, "/api/work-items?include_closed=true", None, None).await;
+        assert_eq!(all.as_array().unwrap().len(), 1);
+        let (status, _) = call(&state, Method::GET, "/api/work-items?space_id=s-b", None, None).await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+        let (status, _) = call(&state, Method::GET, "/api/work-items/999", None, None).await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+    }
+}

@@ -11,6 +11,8 @@ pub mod integrations;
 pub mod agent_sessions;
 pub mod bookmarks;
 pub mod bot_items;
+pub mod bot_text;
+pub mod bot_work_items;
 pub mod draft_databases;
 pub mod draft_shares;
 pub mod draft_tags;
@@ -24,6 +26,7 @@ pub mod prompt_queue;
 pub mod settings;
 pub mod space_coordinator;
 pub mod spaces;
+pub mod terminal_bots;
 pub mod terminal_sessions;
 pub mod todos;
 pub mod tokens;
@@ -710,6 +713,7 @@ pub fn init_db(conn: &Connection) -> rusqlite::Result<()> {
     delete_empty_auto_tabs(conn)?;
     orchestrations::init_schema(conn)?;
     bot_items::init_schema(conn)?;
+    terminal_bots::init_schema(conn)?;
     prompt_queue::init_schema(conn)?;
     space_coordinator::init_schema(conn)?;
 
