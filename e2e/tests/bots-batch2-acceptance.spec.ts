@@ -316,7 +316,9 @@ for (const profile of PROFILES) {
 
       // Held, not delivered: nothing reaches the terminal for ~5 s (two delivery ticks).
       await page.waitForTimeout(Math.max(0, 5_000 - (Date.now() - typedAt)));
-      expect(await terminalText(page, probe.terminalId)).not.toContain("FAKE-CLAUDEGOT:");
+      // Only the answer counts: since batch 3 an adopted Bot also gets a typed dossier notice
+      // (「[Offdesk] 你是 Bot…」), which may arrive inside this window.
+      expect(await terminalText(page, probe.terminalId)).not.toContain("主人回答了你的问题");
 
       // After the guard (15 s of no typing, plus up to one 3 s tick) it is delivered, once.
       const line = DELIVERED("先跑测试", question);

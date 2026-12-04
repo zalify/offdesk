@@ -66,12 +66,19 @@ export function botInitial(name: string): string {
 
 // --- team status -------------------------------------------------------------------------
 
-export type BotStatusKey = "offline" | "waiting" | "working" | "idle" | "starting" | "running" | "no_agent";
+export type BotStatusKey = "disconnected" | "stuck" | "offline" | "waiting" | "working" | "idle" | "starting" | "running" | "no_agent";
 
 export interface BotStatus {
   key: BotStatusKey;
   label: string;
+  /** Extra explanation, shown as a tooltip (set for 卡住). */
+  detail?: string;
 }
+
+const STUCK_DETAIL: Record<string, string> = {
+  stale_item: "有事项超过 24 小时没有进展",
+  run_error: "上次运行出错",
+};
 
 /**
  * The status chip for a Bot row. Never invented: `working` / `idle` only from a run whose
@@ -81,12 +88,23 @@ export interface BotStatus {
 export function botStatus(
   bot: Pick<
     TerminalBot,
-    "reachable" | "open_asks" | "run_status" | "run_reporting" | "agent_present"
+    | "reachable"
+    | "machine_online"
+    | "stuck_reason"
+    | "open_asks"
+    | "run_status"
+    | "run_reporting"
+    | "agent_present"
   >,
 ): BotStatus | null {
+  // Priority: 断线 (machine down) -> 离线 (terminal gone) -> 等你 -> 卡住 -> the rest.
+  if (bot.machine_online === false) return { key: "disconnected", label: "断线" };
   if (bot.reachable === false) return { key: "offline", label: "离线" };
   if ((bot.open_asks ?? 0) > 0 || bot.run_status === "waiting") {
     return { key: "waiting", label: "等你" };
+  }
+  if (bot.stuck_reason) {
+    return { key: "stuck", label: "卡住", detail: STUCK_DETAIL[bot.stuck_reason] };
   }
   if (bot.run_reporting) {
     if (bot.run_status === "working" || bot.run_status === "starting") {

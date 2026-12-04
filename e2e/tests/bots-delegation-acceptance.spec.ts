@@ -102,6 +102,8 @@ async function openBots(page: Page, mobile: boolean): Promise<Locator> {
 }
 
 async function closeBots(page: Page, mobile: boolean): Promise<void> {
+  // The desktop Team section lives in the sidebar and stays put; only the phone sheet closes.
+  if (!mobile) return;
   const panel = page.getByTestId(mobile ? "mobile-team-panel" : "team-list");
   // Creating a Bot already puts its terminal up and closes the list on a phone.
   if (await panel.isVisible()) {

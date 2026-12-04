@@ -14,7 +14,7 @@
 //! Scope: these routes are not listed in `auth::scoped_route`, so (like the legacy bot
 //! routes) they are reachable with full access only, never with a scoped API token.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use axum::{
     extract::{Path, Query, State},
@@ -93,8 +93,13 @@ async fn live_terminals(state: &AppState, user_id: &str) -> HashMap<String, Live
         .list_terminals_for_user(user_id, None)
         .await
         .into_iter()
-        .map(|t| (t.id, LiveTerminal { title: t.title, cwd: t.cwd, reachable: t.reachable }))
+        .map(|t| (t.id, LiveTerminal { title: t.title, cwd: t.cwd, reachable: t.reachable, machine_id: t.machine_id }))
         .collect()
+}
+
+/// Ids of the user's machines that are connected now.
+async fn online_machines(state: &AppState, user_id: &str) -> HashSet<String> {
+    state.manager.list_machines_for_user(user_id).await.into_iter().map(|m| m.id).collect()
 }
 
 async fn adopt_bot(
@@ -137,8 +142,9 @@ async fn adopt_bot(
 /// One Bot with its live state.
 async fn view_one(state: &AppState, user_id: &str, bot: TerminalBotRow) -> Result<TerminalBotView, ApiErr> {
     let live = live_terminals(state, user_id).await;
+    let online = online_machines(state, user_id).await;
     let conn = state.db.get().map_err(db_err)?;
-    let mut views = terminal_bots::bot_views(&conn, user_id, vec![bot], &live).map_err(db_err)?;
+    let mut views = terminal_bots::bot_views(&conn, user_id, vec![bot], &live, &online).map_err(db_err)?;
     views.pop().ok_or_else(|| err_resp(StatusCode::INTERNAL_SERVER_ERROR, "bot view missing"))
 }
 
@@ -168,8 +174,9 @@ async fn list_bots(
         terminal_bots::list_bots(&conn, &auth_user.user_id, scope).map_err(bot_err)?
     };
     let live = live_terminals(&state, &auth_user.user_id).await;
+    let online = online_machines(&state, &auth_user.user_id).await;
     let conn = state.db.get().map_err(db_err)?;
-    let views = terminal_bots::bot_views(&conn, &auth_user.user_id, bots, &live).map_err(db_err)?;
+    let views = terminal_bots::bot_views(&conn, &auth_user.user_id, bots, &live, &online).map_err(db_err)?;
     Ok(Json(views))
 }
 
@@ -928,7 +935,7 @@ mod tests {
             let conn = state.db.get().unwrap();
             let bots = crate::db::terminal_bots::list_bots(&conn, "user-a", crate::db::terminal_bots::SpaceScope::All).unwrap();
             let bot = bots.into_iter().find(|b| b.terminal_id == terminal).unwrap();
-            crate::db::terminal_bots::bot_views(&conn, "user-a", vec![bot], &Default::default()).unwrap()[0].enforced
+            crate::db::terminal_bots::bot_views(&conn, "user-a", vec![bot], &Default::default(), &Default::default()).unwrap()[0].enforced
         };
         let run = |agent: RunAgent, manager: bool| {
             let conn = state.db.get().unwrap();

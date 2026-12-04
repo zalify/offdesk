@@ -1,9 +1,9 @@
 // The work-item ledger: what every Bot is working on, as an overlay drawer. Items are
 // grouped by status; a row opens the item's detail (fields, event log, owner actions).
 
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
 import type { SpaceInfo } from "@offdesk/shared";
-import { X } from "lucide-react";
+import { PanelRightClose, PanelRightOpen, X } from "lucide-react";
 
 import { colors } from "@/lib/colors";
 import { describeBotError } from "@/lib/botErrors";
@@ -22,7 +22,13 @@ import {
   staleLabel,
   statusLabel,
 } from "@/lib/botsModel";
-import { closeLedger, useLedgerRequest, useTerminalBots } from "@/lib/botsStore";
+import {
+  closeLedger,
+  setLedgerDocked,
+  useLedgerDocked,
+  useLedgerRequest,
+  useTerminalBots,
+} from "@/lib/botsStore";
 import {
   acceptWorkItem,
   commentWorkItem,
@@ -66,15 +72,39 @@ const REQUIRED_PLACEHOLDER = {
   reason: "取消原因（必填）",
 } as const;
 
+/** Width of the docked column; the terminal area gives up this much. */
+const DOCK_WIDTH = 360;
+
+/**
+ * `overlay` is the drawer over the workbench (mounted once, at the root). `dock` is the right-hand
+ * column (mounted in the desktop workbench row). Exactly one of them renders, by the persisted
+ * docked choice; the phone layout never docks. `onDockedChange` tells the workbench when the
+ * column appears or goes so it can re-fit the terminals.
+ */
 export function LedgerPanel({
   spaces,
   activeSpaceId,
+  placement = "overlay",
+  onDockedChange,
 }: {
   spaces: SpaceInfo[];
   activeSpaceId: string | null;
+  placement?: "overlay" | "dock";
+  onDockedChange?: (shown: boolean) => void;
 }) {
   const request = useLedgerRequest();
-  if (!request) return null;
+  const docked = useLedgerDocked();
+  const narrow = useNarrow();
+  const asDock = docked && !narrow;
+  const visible = Boolean(request) && (placement === "dock" ? asDock : !asDock);
+
+  useEffect(() => {
+    if (placement !== "dock" || !onDockedChange) return;
+    onDockedChange(visible);
+    return () => onDockedChange(false);
+  }, [placement, visible, onDockedChange]);
+
+  if (!request || !visible) return null;
   return (
     <LedgerPanelBody
       key={request.nonce}
@@ -82,6 +112,7 @@ export function LedgerPanel({
       activeSpaceId={activeSpaceId}
       initialBotId={request.botId ?? null}
       initialItemId={request.itemId ?? null}
+      docked={asDock}
     />
   );
 }
@@ -91,11 +122,13 @@ function LedgerPanelBody({
   activeSpaceId,
   initialBotId,
   initialItemId,
+  docked,
 }: {
   spaces: SpaceInfo[];
   activeSpaceId: string | null;
   initialBotId: string | null;
   initialItemId: string | null;
+  docked: boolean;
 }) {
   const { bots } = useTerminalBots();
   const narrow = useNarrow();
@@ -134,6 +167,8 @@ function LedgerPanelBody({
   }, [refresh]);
 
   useEffect(() => {
+    // Docked, the ledger sits beside the terminals: Escape belongs to them.
+    if (docked) return;
     const onKey = (e: KeyboardEvent) => {
       if (e.key !== "Escape") return;
       if (selectedId) setSelectedId(null);
@@ -141,30 +176,50 @@ function LedgerPanelBody({
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [selectedId]);
+  }, [selectedId, docked]);
 
   const groups = useMemo(() => groupLedgerItems(items), [items]);
   const filterBot = botFilter ? botsById.get(botFilter) : null;
 
-  return (
-    <div
-      data-testid="ledger-backdrop"
-      data-narrow={narrow ? "true" : undefined}
-      onClick={narrow ? undefined : closeLedger}
-      style={{
-        position: "fixed",
-        inset: 0,
-        zIndex: 90,
-        background: "rgba(0, 0, 0, 0.48)",
-        display: "flex",
-        justifyContent: "flex-end",
-      }}
-    >
+  const shell = (children: ReactNode) =>
+    docked ? (
+      <div
+        data-testid="ledger-docked"
+        style={{
+          width: DOCK_WIDTH,
+          flexShrink: 0,
+          height: "100%",
+          minHeight: 0,
+          display: "flex",
+        }}
+      >
+        {children}
+      </div>
+    ) : (
+      <div
+        data-testid="ledger-backdrop"
+        data-narrow={narrow ? "true" : undefined}
+        onClick={narrow ? undefined : closeLedger}
+        style={{
+          position: "fixed",
+          inset: 0,
+          zIndex: 90,
+          background: "rgba(0, 0, 0, 0.48)",
+          display: "flex",
+          justifyContent: "flex-end",
+        }}
+      >
+        {children}
+      </div>
+    );
+
+  return shell(
       <div
         data-testid="ledger-panel"
+        data-docked={docked ? "true" : "false"}
         onClick={(e) => e.stopPropagation()}
         style={{
-          width: narrow ? "100%" : "min(540px, 94vw)",
+          width: docked ? "100%" : narrow ? "100%" : "min(540px, 94vw)",
           height: "100%",
           background: colors.bg1,
           borderLeft: narrow ? "none" : `1px solid ${colors.line}`,
@@ -186,6 +241,7 @@ function LedgerPanelBody({
             padding: "12px 14px",
             borderBottom: `1px solid ${colors.lineSoft}`,
             flexShrink: 0,
+            flexWrap: "wrap",
           }}
         >
           <span style={{ fontWeight: 600, fontSize: rem(14), flex: 1 }}>账本</span>
@@ -200,6 +256,20 @@ function LedgerPanelBody({
           >
             {allSpaces ? "全部 Space" : `当前 Space：${spaceName(activeSpaceId)}`}
           </button>
+          {narrow ? null : (
+            <button
+              type="button"
+              data-testid="ledger-dock-toggle"
+              className="odk-btn odk-btn--secondary odk-btn--sm"
+              aria-pressed={docked}
+              title={docked ? "取消固定，回到浮层" : "固定在工作台右侧"}
+              onClick={() => setLedgerDocked(!docked)}
+              style={{ textTransform: "none", display: "inline-flex", alignItems: "center", gap: 4 }}
+            >
+              {docked ? <PanelRightClose size={14} aria-hidden /> : <PanelRightOpen size={14} aria-hidden />}
+              {docked ? "取消固定" : "固定在右侧"}
+            </button>
+          )}
           <button
             type="button"
             aria-label="关闭账本"
@@ -307,8 +377,7 @@ function LedgerPanelBody({
             })
           )}
         </div>
-      </div>
-    </div>
+      </div>,
   );
 }
 

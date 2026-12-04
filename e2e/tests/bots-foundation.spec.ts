@@ -75,7 +75,7 @@ test.describe("bots unify: team list and create dialog", () => {
     const list = page.getByTestId("team-list");
     await expect(list).toBeVisible();
     await expect(page.getByTestId("bot-chat-workspace")).toHaveCount(0);
-    await expect(list.getByTestId("team-list-title")).toHaveText(`${SPACE_NAME} · Bots`);
+    await expect(list.getByTestId("team-space-select").locator("option:checked")).toHaveText(SPACE_NAME);
     await expect(list.getByTestId("team-empty")).toBeVisible();
     await expect(list.getByTestId("team-new-bot")).toBeVisible();
 
@@ -133,8 +133,6 @@ test.describe("bots unify: team list and create dialog", () => {
     await expect(member.getByTestId("team-status")).toBeVisible({ timeout: 20_000 });
     await expect(list.getByTestId("team-ask-badge")).toHaveCount(0);
     await page.screenshot({ path: `${SHOTS}/team-list.png` });
-    await page.keyboard.press("Escape");
-    await expect(list).toBeHidden();
 
     // Focus another terminal, then click the manager: its real tab comes forward in chat view.
     const botList = (await (await page.request.get("/api/terminal-bots", { headers })).json()) as Array<{
@@ -151,7 +149,6 @@ test.describe("bots unify: team list and create dialog", () => {
 
     await page.getByTestId("status-bot-chat").click();
     await page.getByTestId("team-manager").getByRole("button", { name: /经理/ }).first().click();
-    await expect(list).toBeHidden();
     await expect(
       page.locator('[data-testid="terminal-view-toggle-chat"]:visible[aria-selected="true"]'),
     ).toHaveCount(1, { timeout: 15_000 });

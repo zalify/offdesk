@@ -13,13 +13,16 @@
 
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { MouseEvent as ReactMouseEvent } from "react";
-import { Bot, CheckSquare, Ellipsis, Folder, FolderGit2, Globe, History, Home, PanelLeft, Pencil, Plus, Settings as SettingsIcon, Smartphone, X } from "lucide-react";
+import { Bot, CheckSquare, ChevronDown, ChevronRight, Ellipsis, Folder, FolderGit2, Globe, History, Home, PanelLeft, Pencil, Plus, Settings as SettingsIcon, Smartphone, X } from "lucide-react";
 import type { MachineInfo, ResourceStats, SpaceInfo, TerminalInfo } from "@offdesk/shared";
 import { MAX_PANES_PER_TAB } from "@offdesk/shared";
 
 import { displayTerminalTitle } from "@/lib/displayTerminalTitle";
 import { botForTerminal, openBotDialog, openLedger, useTerminalBots } from "@/lib/botsStore";
 import { BotAvatar } from "./BotAvatar.web";
+import { TeamSection } from "./TeamSection.web";
+import { readTerminalsCollapsed, writeTerminalsCollapsed } from "@/lib/teamHome";
+import type { TerminalBot } from "@/lib/terminalBotsApi";
 import { useLiveMachineStats, useLiveRttMs } from "@/lib/liveMetricsStore";
 import { useSidebarHoverPreferences } from "@/lib/sidebarHoverPreferences";
 import { terminalOpenerDescription } from "@/lib/terminalOpener";
@@ -123,6 +126,8 @@ interface SessionsSidebarProps {
   onSelectSpace?: (spaceId: string | null) => void;
   onOpenSpaceModal?: (space?: SpaceInfo | null) => void;
   onMoveGroupToSpace?: (group: WorkspaceGroup, spaceId: string | null) => void;
+  /** Desktop sidebar only: show the Team section above the 「终端」 tree. */
+  onOpenTeamBot?: (bot: TerminalBot) => void;
 }
 
 type Drag =
@@ -179,7 +184,15 @@ function SessionsSidebarComponent({
   onSelectSpace,
   onOpenSpaceModal,
   onMoveGroupToSpace,
+  onOpenTeamBot,
 }: SessionsSidebarProps) {
+  const [terminalsCollapsed, setTerminalsCollapsedState] = useState(readTerminalsCollapsed);
+  const toggleTerminals = useCallback(() => {
+    setTerminalsCollapsedState((cur) => {
+      writeTerminalsCollapsed(!cur);
+      return !cur;
+    });
+  }, []);
   const [renamingTerminalId, setRenamingTerminalId] = useState<string | null>(null);
   const [renameDraft, setRenameDraft] = useState("");
   const startRenameTerminal = (terminal: TerminalInfo) => {
@@ -1278,6 +1291,47 @@ function SessionsSidebarComponent({
           </button>
         </div>
 
+        {onOpenTeamBot && !isDrawer ? (
+          <>
+            <TeamSection
+              spaces={spaces}
+              activeSpaceId={activeSpaceId}
+              onSelectSpace={onSelectSpace}
+              onOpenBot={onOpenTeamBot}
+            />
+            <button
+              type="button"
+              data-testid="sessions-terminals-toggle"
+              aria-expanded={!terminalsCollapsed}
+              onClick={toggleTerminals}
+              style={{
+                flexShrink: 0,
+                display: "flex",
+                alignItems: "center",
+                gap: 2,
+                padding: "6px 10px 2px 6px",
+                border: "none",
+                background: "transparent",
+                color: "rgb(var(--color-fg-1))",
+                font: "inherit",
+                fontSize: "0.75rem",
+                fontWeight: 600,
+                cursor: "pointer",
+                textAlign: "left",
+              }}
+            >
+              {terminalsCollapsed ? (
+                <ChevronRight size={13} aria-hidden />
+              ) : (
+                <ChevronDown size={13} aria-hidden />
+              )}
+              <span>终端</span>
+            </button>
+          </>
+        ) : null}
+
+        {terminalsCollapsed && onOpenTeamBot && !isDrawer ? null : (
+        <>
         <div className="odk-sessions-subbar">
           {machine && <SessionsSidebarMachineRow machine={machine} />}
           <div className="odk-sessions-subbar-tools">
@@ -1307,6 +1361,8 @@ function SessionsSidebarComponent({
         </div>
 
         <div className="odk-sessions-list">{list}</div>
+        </>
+        )}
       </div>
 
       {drag && (

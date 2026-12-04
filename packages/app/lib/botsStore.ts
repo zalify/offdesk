@@ -6,6 +6,7 @@
 import { useEffect, useSyncExternalStore } from "react";
 
 import { listTerminalBots, type TerminalBot } from "./terminalBotsApi";
+import { readLedgerDocked, writeLedgerDocked } from "./teamHome";
 
 const POLL_MS = 15_000;
 
@@ -112,6 +113,52 @@ export function openLedger(opts: { botId?: string | null; itemId?: string | null
 
 export function closeLedger(): void {
   set({ ledger: null });
+}
+
+// Reveal request for the sidebar Team section (status-line 「Bots」): the section expands and
+// scrolls into view. consumeTeamReveal makes it one-shot, so a remounted sidebar doesn't replay it.
+let teamRevealNonce = 0;
+let teamRevealConsumed = 0;
+const revealListeners = new Set<() => void>();
+
+export function requestTeamReveal(): void {
+  teamRevealNonce += 1;
+  for (const l of revealListeners) l();
+}
+
+export function consumeTeamReveal(): boolean {
+  if (teamRevealNonce === teamRevealConsumed) return false;
+  teamRevealConsumed = teamRevealNonce;
+  return true;
+}
+
+export function subscribeTeamReveal(listener: () => void): () => void {
+  revealListeners.add(listener);
+  return () => {
+    revealListeners.delete(listener);
+  };
+}
+
+// Whether the ledger is docked as a right-hand column (persisted); undocked it is the overlay.
+let ledgerDocked = readLedgerDocked();
+const dockListeners = new Set<() => void>();
+
+export function useLedgerDocked(): boolean {
+  return useSyncExternalStore(
+    (l) => {
+      dockListeners.add(l);
+      return () => dockListeners.delete(l);
+    },
+    () => ledgerDocked,
+    () => false,
+  );
+}
+
+export function setLedgerDocked(next: boolean): void {
+  if (ledgerDocked === next) return;
+  ledgerDocked = next;
+  writeLedgerDocked(next);
+  for (const l of dockListeners) l();
 }
 
 export function useTeamListOpen(): boolean {
