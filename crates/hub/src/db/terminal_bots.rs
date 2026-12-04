@@ -469,7 +469,7 @@ pub fn list_bots(
     let mut stmt = conn.prepare(&format!(
         "SELECT {BOT_COLUMNS} FROM terminal_bots
          WHERE user_id = ?1 AND archived_at IS NULL AND (?2 IS NULL OR space_id = ?2) AND (?3 = 0 OR space_id IS NULL)
-         ORDER BY created_at ASC, id ASC"
+         ORDER BY created_at ASC, rowid ASC"
     ))?;
     let rows = stmt.query_map(params![user_id, space_id, unscoped], bot_row)?;
     Ok(rows.collect::<Result<Vec<_>, _>>()?)
