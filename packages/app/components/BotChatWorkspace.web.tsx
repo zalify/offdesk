@@ -478,7 +478,6 @@ export function BotChatWorkspace({
         setBotEvents((prev) =>
           mergeBotEventEntry(prev, {
             seq: ev.seq,
-            created_at: Date.now(),
             event: ev.event,
           }),
         );

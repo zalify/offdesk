@@ -35,8 +35,8 @@ describe("botEvents", () => {
   });
 
   it("merges and deduplicates BotEventEntry by monotonic seq", () => {
-    const e1 = { seq: 1, created_at: 100, event: { type: "user_message", text: "hi" } };
-    const e2 = { seq: 2, created_at: 101, event: { type: "agent_message_chunk", text: "ok" } };
+    const e1 = { seq: 1, event: { type: "user_message", text: "hi" } };
+    const e2 = { seq: 2, event: { type: "agent_message_chunk", text: "ok" } };
     const merged = mergeBotEventEntry(mergeBotEventEntry([], e1), e2);
     expect(merged.map((e) => e.seq)).toEqual([1, 2]);
     // Duplicate seq is ignored
