@@ -2,7 +2,7 @@
 // A modal on desktop (like BotCreateDialog), a full-screen sheet with a back arrow on a phone.
 // The owner edits directly; what a Bot proposes (a rule, a SOUL) waits here or in Needs-you.
 
-import { useCallback, useEffect, useMemo, useState, type CSSProperties, type ReactNode } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import { ArrowLeft } from "lucide-react";
 
 import { colors, colorAlpha } from "@/lib/colors";
@@ -31,18 +31,43 @@ import {
   type RuleRow,
   type SoulRow,
 } from "@/lib/botDossierApi";
+import {
+  createRoutine,
+  deleteRoutine,
+  formatSchedule,
+  listRoutineRuns,
+  listRoutines,
+  runRoutineNow,
+  updateRoutine,
+  type BotRoutine,
+  type BotRoutineRun,
+} from "@/lib/botRoutinesApi";
+import {
+  KIND_HINTS,
+  KIND_LABELS,
+  WEEKDAY_CHIPS,
+  buildRoutineInput,
+  emptyRoutineForm,
+  firstLine,
+  hasRunningRun,
+  routineToForm,
+  runStatusLabel,
+  sortRuns,
+  type RoutineForm,
+} from "@/lib/botRoutinesForm";
 import type { TerminalBot } from "@/lib/terminalBotsApi";
 import { openExternalUrl } from "@/lib/openExternalUrl";
 import { rem } from "@/lib/rem";
 import "./Primitives.css";
 
-type TabId = "soul" | "rules" | "memory" | "journal" | "team";
+type TabId = "soul" | "rules" | "memory" | "journal" | "routines" | "team";
 
 const TABS: ReadonlyArray<{ id: TabId; label: string }> = [
   { id: "soul", label: "SOUL" },
   { id: "rules", label: "规矩" },
   { id: "memory", label: "记忆" },
   { id: "journal", label: "日志" },
+  { id: "routines", label: "定时任务" },
   { id: "team", label: "团队规矩" },
 ];
 
@@ -146,6 +171,7 @@ export function BotDossierDialog({ bot: requested }: { bot: TerminalBot }) {
         {tab === "rules" ? <RulesTab botId={bot.id} narrow={narrow} onChanged={dossier.reload} /> : null}
         {tab === "memory" ? <MemoryTab botId={bot.id} narrow={narrow} onChanged={dossier.reload} /> : null}
         {tab === "journal" ? <JournalTab botId={bot.id} /> : null}
+        {tab === "routines" ? <RoutinesTab botId={bot.id} narrow={narrow} /> : null}
         {tab === "team" ? <TeamTab narrow={narrow} onChanged={dossier.reload} /> : null}
       </div>
     </>
@@ -689,6 +715,503 @@ function TeamTab({ narrow, onChanged }: { narrow: boolean; onChanged: () => void
         </button>
       </div>
       <ErrorLine error={error} />
+    </>
+  );
+}
+
+// --- routines ------------------------------------------------------------------------------
+
+const RUN_POLL_MS = 2_000;
+const RUN_POLL_MAX_MS = 60_000;
+
+const timeText = (ms: number | null | undefined) => (ms ? new Date(ms).toLocaleString() : "");
+
+const chipStyle = (on: boolean, narrow: boolean): CSSProperties => ({
+  ...btn(narrow),
+  minWidth: narrow ? TOUCH : 36,
+  padding: "0 8px",
+  ...(on ? null : { opacity: 0.85 }),
+});
+
+function RoutineFormCard({
+  initial,
+  narrow,
+  busy,
+  error,
+  onSubmit,
+  onCancel,
+}: {
+  initial: RoutineForm;
+  narrow: boolean;
+  busy: boolean;
+  error: string | null;
+  onSubmit: (form: RoutineForm) => void;
+  onCancel: () => void;
+}) {
+  const [form, setForm] = useState<RoutineForm>(initial);
+  const [advanced, setAdvanced] = useState(false);
+  const set = (patch: Partial<RoutineForm>) => setForm((f) => ({ ...f, ...patch }));
+  const label: CSSProperties = { fontSize: rem(12), fontWeight: 600, color: colors.fg1 };
+  const toggleDay = (d: number) =>
+    set({ weekdays: form.weekdays.includes(d) ? form.weekdays.filter((x) => x !== d) : [...form.weekdays, d] });
+  return (
+    <Card testId="routine-form">
+      <div style={label}>名称</div>
+      <input
+        data-testid="routine-form-name"
+        value={form.name}
+        maxLength={60}
+        placeholder="例如：早上看收件箱"
+        onChange={(e) => set({ name: e.target.value })}
+        style={{ ...fieldStyle(narrow), ...(narrow ? { minHeight: TOUCH } : null) }}
+      />
+      <div style={label}>类型</div>
+      <div style={{ display: "flex", gap: 4, flexWrap: "wrap" }}>
+        {(["remind", "patrol", "tidy"] as const).map((k) => (
+          <button
+            key={k}
+            type="button"
+            data-testid={`routine-form-kind-${k}`}
+            aria-pressed={form.kind === k}
+            className={`odk-btn odk-btn--sm ${form.kind === k ? "odk-btn--primary" : "odk-btn--secondary"}`}
+            style={btn(narrow)}
+            onClick={() => set({ kind: k })}
+          >
+            {KIND_LABELS[k]}
+          </button>
+        ))}
+      </div>
+      <Muted>{KIND_HINTS[form.kind]}</Muted>
+      <div style={label}>什么时候</div>
+      <div style={{ display: "flex", gap: 4, flexWrap: "wrap" }}>
+        {(["daily", "every_hours"] as const).map((k) => (
+          <button
+            key={k}
+            type="button"
+            data-testid={`routine-form-schedule-${k}`}
+            aria-pressed={form.scheduleKind === k}
+            className={`odk-btn odk-btn--sm ${form.scheduleKind === k ? "odk-btn--primary" : "odk-btn--secondary"}`}
+            style={btn(narrow)}
+            onClick={() => set({ scheduleKind: k })}
+          >
+            {k === "daily" ? "每天定点" : "每隔几小时"}
+          </button>
+        ))}
+      </div>
+      {form.scheduleKind === "daily" ? (
+        <>
+          <input
+            data-testid="routine-form-at"
+            type="time"
+            value={form.at}
+            onChange={(e) => set({ at: e.target.value })}
+            style={{ ...fieldStyle(narrow), width: "auto", ...(narrow ? { minHeight: TOUCH } : null) }}
+          />
+          <div style={{ display: "flex", gap: 4, flexWrap: "wrap" }}>
+            {WEEKDAY_CHIPS.map((name, d) => {
+              const on = form.weekdays.includes(d);
+              return (
+                <button
+                  key={d}
+                  type="button"
+                  data-testid={`routine-form-day-${d}`}
+                  aria-pressed={on}
+                  className={`odk-btn odk-btn--sm ${on ? "odk-btn--primary" : "odk-btn--secondary"}`}
+                  style={chipStyle(on, narrow)}
+                  onClick={() => toggleDay(d)}
+                >
+                  周{name}
+                </button>
+              );
+            })}
+          </div>
+        </>
+      ) : (
+        <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+          <span style={{ fontSize: rem(13), color: colors.fg1 }}>每</span>
+          <input
+            data-testid="routine-form-every"
+            inputMode="numeric"
+            value={form.everyHours}
+            onChange={(e) => set({ everyHours: e.target.value })}
+            style={{ ...fieldStyle(narrow), width: 80, ...(narrow ? { minHeight: TOUCH } : null) }}
+          />
+          <span style={{ fontSize: rem(13), color: colors.fg1 }}>小时（从 0 点起算）</span>
+        </div>
+      )}
+      {form.kind !== "tidy" ? (
+        <>
+          <div style={label}>{form.kind === "remind" ? "提醒内容" : "巡查要做什么"}</div>
+          <textarea
+            data-testid="routine-form-prompt"
+            value={form.prompt}
+            rows={narrow ? 4 : 3}
+            placeholder={form.kind === "remind" ? "例如：看一下收件箱" : "例如：检查有没有失败的 CI，有就 offdesk ask 我"}
+            onChange={(e) => set({ prompt: e.target.value })}
+            style={fieldStyle(narrow)}
+          />
+        </>
+      ) : null}
+      <button
+        type="button"
+        data-testid="routine-form-advanced"
+        aria-expanded={advanced}
+        className="odk-btn odk-btn--ghost odk-btn--sm"
+        style={{ ...btn(narrow), alignSelf: "flex-start" }}
+        onClick={() => setAdvanced((v) => !v)}
+      >
+        {advanced ? "收起高级选项" : "高级选项"}
+      </button>
+      {advanced ? (
+        <>
+          <div style={label}>补跑宽限（分钟）</div>
+          <input
+            data-testid="routine-form-grace"
+            inputMode="numeric"
+            value={form.graceMinutes}
+            onChange={(e) => set({ graceMinutes: e.target.value })}
+            style={{ ...fieldStyle(narrow), width: 120, ...(narrow ? { minHeight: TOUCH } : null) }}
+          />
+          <Muted>Hub 或机器停机后，最晚多久之内还会补跑一次；更久的记为「错过」。</Muted>
+        </>
+      ) : null}
+      <ErrorLine error={error} />
+      <div style={{ display: "flex", gap: 8 }}>
+        <button
+          type="button"
+          data-testid="routine-form-save"
+          className="odk-btn odk-btn--primary odk-btn--sm"
+          style={btn(narrow)}
+          disabled={busy}
+          onClick={() => onSubmit(form)}
+        >
+          保存
+        </button>
+        <button
+          type="button"
+          data-testid="routine-form-cancel"
+          className="odk-btn odk-btn--secondary odk-btn--sm"
+          style={btn(narrow)}
+          onClick={onCancel}
+        >
+          取消
+        </button>
+      </div>
+    </Card>
+  );
+}
+
+function RunList({ routine, runs, error }: { routine: BotRoutine; runs: BotRoutineRun[] | null; error: string | null }) {
+  const mono = routine.kind !== "remind";
+  return (
+    <div data-testid="routine-runs" style={{ display: "flex", flexDirection: "column", gap: 6 }}>
+      <ErrorLine error={error} />
+      {runs && runs.length === 0 ? <Muted testId="routine-runs-empty">还没有运行记录。</Muted> : null}
+      {!runs && !error ? <Muted>加载中…</Muted> : null}
+      {runs ? (
+        <div style={{ display: "flex", flexDirection: "column", gap: 6, maxHeight: 260, overflowY: "auto" }}>
+          {sortRuns(runs).map((run) => (
+            <div
+              key={run.id}
+              data-testid="routine-run"
+              data-status={run.status}
+              style={{ borderTop: `1px solid ${colors.lineSoft}`, paddingTop: 6 }}
+            >
+              <div style={{ display: "flex", gap: 8, fontSize: rem(12), color: colors.fg2 }}>
+                <span data-testid="routine-run-status" style={{ fontWeight: 600, color: run.status === "failed" ? colors.err : colors.fg1 }}>
+                  {runStatusLabel(run.status)}
+                </span>
+                <span>{timeText(run.started_at)}</span>
+              </div>
+              {run.result ? (
+                <div
+                  data-testid="routine-run-result"
+                  style={{
+                    ...textStyle,
+                    fontSize: rem(12),
+                    ...(mono ? { fontFamily: "ui-monospace, SFMono-Regular, Menlo, monospace" } : null),
+                    maxHeight: 180,
+                    overflowY: "auto",
+                  }}
+                >
+                  {run.result}
+                </div>
+              ) : null}
+            </div>
+          ))}
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
+function RoutineCard({
+  routine,
+  narrow,
+  busy,
+  act,
+  onEdit,
+  onChanged,
+}: {
+  routine: BotRoutine;
+  narrow: boolean;
+  busy: boolean;
+  act: (fn: () => Promise<unknown>, fallback: string) => Promise<boolean>;
+  onEdit: () => void;
+  onChanged: () => Promise<void>;
+}) {
+  const [open, setOpen] = useState(false);
+  const [confirming, setConfirming] = useState(false);
+  const [runs, setRuns] = useState<BotRoutineRun[] | null>(null);
+  const [runsError, setRunsError] = useState<string | null>(null);
+  const [polling, setPolling] = useState(false);
+  const alive = useRef(true);
+  useEffect(() => () => void (alive.current = false), []);
+
+  const loadRuns = useCallback(async () => {
+    try {
+      const list = await listRoutineRuns(routine.id);
+      if (!alive.current) return [] as BotRoutineRun[];
+      setRuns(list);
+      setRunsError(null);
+      return list;
+    } catch (err) {
+      if (alive.current) setRunsError(describeBotError(err, "加载运行记录失败").message);
+      return null;
+    }
+  }, [routine.id]);
+
+  useEffect(() => {
+    if (open) void loadRuns();
+  }, [open, loadRuns, routine.last_run_at]);
+
+  // After 「立即运行」: refresh every ~2 s until nothing is running, for at most ~60 s.
+  useEffect(() => {
+    if (!polling) return;
+    let stopped = false;
+    const started = Date.now();
+    const tick = async () => {
+      const list = await loadRuns();
+      if (stopped) return;
+      await onChanged();
+      if ((list && !hasRunningRun(list)) || Date.now() - started >= RUN_POLL_MAX_MS) {
+        setPolling(false);
+        return;
+      }
+      timer = setTimeout(() => void tick(), RUN_POLL_MS);
+    };
+    let timer = setTimeout(() => void tick(), 0);
+    return () => {
+      stopped = true;
+      clearTimeout(timer);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [polling, loadRuns]);
+
+  const running = polling || hasRunningRun(runs);
+  const result = firstLine(routine.last_result);
+  return (
+    <Card testId="routine" dim={!routine.enabled}>
+      <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+        <span data-testid="routine-name" style={{ ...textStyle, fontWeight: 600, flex: 1, minWidth: 120 }}>
+          {routine.name}
+        </span>
+        <span
+          data-testid="routine-kind"
+          style={{ fontSize: rem(11), color: colors.fg2, border: `1px solid ${colors.lineSoft}`, borderRadius: 4, padding: "1px 6px" }}
+        >
+          {KIND_LABELS[routine.kind]}
+        </span>
+      </div>
+      <div data-testid="routine-schedule" style={{ fontSize: rem(12), color: colors.fg1 }}>
+        {formatSchedule(routine)}
+      </div>
+      {routine.last_run_at ? (
+        <div data-testid="routine-last" style={{ fontSize: rem(12), color: colors.fg2, overflowWrap: "anywhere" }}>
+          上次 {timeText(routine.last_run_at)}
+          {result ? ` · ${result}` : ""}
+        </div>
+      ) : (
+        <Muted testId="routine-last-none">还没有运行过。</Muted>
+      )}
+      {routine.missed_count > 0 ? (
+        <div data-testid="routine-missed" style={{ fontSize: rem(12), color: colors.warn }}>
+          错过 {routine.missed_count} 次
+        </div>
+      ) : null}
+      {running ? (
+        <div data-testid="routine-running" style={{ fontSize: rem(12), color: colors.info }}>
+          运行中…
+        </div>
+      ) : null}
+      <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+        <button
+          type="button"
+          data-testid="routine-toggle"
+          role="switch"
+          aria-checked={routine.enabled}
+          className={`odk-btn odk-btn--sm ${routine.enabled ? "odk-btn--primary" : "odk-btn--secondary"}`}
+          style={btn(narrow)}
+          disabled={busy}
+          onClick={() => void act(() => updateRoutine(routine.id, { enabled: !routine.enabled }), "操作失败")}
+        >
+          {routine.enabled ? "已启用" : "已停用"}
+        </button>
+        <button
+          type="button"
+          data-testid="routine-run-now"
+          className="odk-btn odk-btn--secondary odk-btn--sm"
+          style={btn(narrow)}
+          disabled={busy || running}
+          onClick={async () => {
+            const ok = await act(() => runRoutineNow(routine.id), "运行失败");
+            if (ok) {
+              setOpen(true);
+              setPolling(true);
+            }
+          }}
+        >
+          立即运行
+        </button>
+        <button
+          type="button"
+          data-testid="routine-runs-toggle"
+          aria-expanded={open}
+          className="odk-btn odk-btn--secondary odk-btn--sm"
+          style={btn(narrow)}
+          onClick={() => setOpen((v) => !v)}
+        >
+          {open ? "收起记录" : "运行记录"}
+        </button>
+        <button
+          type="button"
+          data-testid="routine-edit"
+          className="odk-btn odk-btn--secondary odk-btn--sm"
+          style={btn(narrow)}
+          onClick={onEdit}
+        >
+          编辑
+        </button>
+        {confirming ? (
+          <>
+            <button
+              type="button"
+              data-testid="routine-delete-confirm"
+              className="odk-btn odk-btn--primary odk-btn--sm"
+              style={btn(narrow)}
+              disabled={busy}
+              onClick={() => void act(() => deleteRoutine(routine.id), "删除失败")}
+            >
+              确认删除
+            </button>
+            <button
+              type="button"
+              className="odk-btn odk-btn--secondary odk-btn--sm"
+              style={btn(narrow)}
+              onClick={() => setConfirming(false)}
+            >
+              取消
+            </button>
+          </>
+        ) : (
+          <button
+            type="button"
+            data-testid="routine-delete"
+            className="odk-btn odk-btn--secondary odk-btn--sm"
+            style={btn(narrow)}
+            disabled={busy}
+            onClick={() => setConfirming(true)}
+          >
+            删除
+          </button>
+        )}
+      </div>
+      {open ? <RunList routine={routine} runs={runs} error={runsError} /> : null}
+    </Card>
+  );
+}
+
+function RoutinesTab({ botId, narrow }: { botId: string; narrow: boolean }) {
+  const routines = useLoad<BotRoutine[]>(() => listRoutines(botId), [botId]);
+  const [editing, setEditing] = useState<{ id: string | null; form: RoutineForm } | null>(null);
+  const [formError, setFormError] = useState<string | null>(null);
+  const { act, busy, error } = useAct(async () => {
+    await routines.reload();
+  });
+
+  const submit = async (form: RoutineForm) => {
+    const built = buildRoutineInput(form);
+    if (!built.ok) {
+      setFormError(built.error);
+      return;
+    }
+    setFormError(null);
+    const id = editing?.id ?? null;
+    const ok = await act(
+      () => (id ? updateRoutine(id, built.input) : createRoutine(botId, built.input)),
+      "保存失败",
+    );
+    if (ok) setEditing(null);
+  };
+
+  return (
+    <>
+      <Muted>让 Bot 按时做事：到点提醒它、让它后台巡查、或整理自己的记忆。时间按这台设备的时区。</Muted>
+      <div>
+        <button
+          type="button"
+          data-testid="routine-add"
+          className="odk-btn odk-btn--primary odk-btn--sm"
+          style={btn(narrow)}
+          disabled={editing != null}
+          onClick={() => {
+            setFormError(null);
+            setEditing({ id: null, form: emptyRoutineForm() });
+          }}
+        >
+          新增定时任务
+        </button>
+      </div>
+      <ErrorLine error={error ?? routines.error} />
+      {editing && editing.id == null ? (
+        <RoutineFormCard
+          initial={editing.form}
+          narrow={narrow}
+          busy={busy}
+          error={formError}
+          onSubmit={(f) => void submit(f)}
+          onCancel={() => setEditing(null)}
+        />
+      ) : null}
+      {routines.data && routines.data.length === 0 && !editing ? (
+        <Muted testId="routines-empty">还没有定时任务。</Muted>
+      ) : null}
+      {(routines.data ?? []).map((r) =>
+        editing?.id === r.id ? (
+          <RoutineFormCard
+            key={r.id}
+            initial={editing.form}
+            narrow={narrow}
+            busy={busy}
+            error={formError}
+            onSubmit={(f) => void submit(f)}
+            onCancel={() => setEditing(null)}
+          />
+        ) : (
+          <RoutineCard
+            key={r.id}
+            routine={r}
+            narrow={narrow}
+            busy={busy}
+            act={act}
+            onEdit={() => {
+              setFormError(null);
+              setEditing({ id: r.id, form: routineToForm(r) });
+            }}
+            onChanged={routines.reload}
+          />
+        ),
+      )}
     </>
   );
 }

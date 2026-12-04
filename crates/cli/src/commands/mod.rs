@@ -19,6 +19,7 @@ pub mod orchestrate;
 pub mod queue;
 pub mod read;
 pub mod read_all;
+pub mod routine;
 pub mod runs;
 pub mod send;
 pub mod share;

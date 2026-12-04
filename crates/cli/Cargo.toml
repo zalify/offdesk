@@ -24,6 +24,7 @@ dirs = { workspace = true }
 csv = { workspace = true }
 unicode-width = "0.2"
 thiserror = { workspace = true }
+chrono = { workspace = true }
 clap = { version = "4", features = ["derive"] }
 regex = "1"
 base64 = "0.22"

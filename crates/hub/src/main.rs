@@ -496,6 +496,8 @@ async fn main() {
     state.manager.start_seq_flush_task();
     // Types the owner's answers to Bot asks into their terminals once it is safe
     state.manager.start_bot_ask_delivery_task();
+    // Runs due Bot routines (reminders now, patrols and tidies later)
+    state.manager.start_bot_routine_task();
 
     let inner = routes::router()
         .merge(connections::router(args.listen.clone(), env_opt("OFFDESK_SECURE_BASE_URL"), database.clone()))

@@ -11,17 +11,21 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use offdesk_protocol::{AgentKey, HubToMachine, TerminalAttention, AGENT_KEYS_CAPABILITY};
+use offdesk_protocol::{AgentKey, HubToMachine, RoutineMode, TerminalAttention, AGENT_KEYS_CAPABILITY, ROUTINE_RUN_CAPABILITY};
 
 use crate::db::bot_asks::{self, BotAskRow};
 use crate::db::bot_dossier;
 use crate::db::bot_messages;
+use crate::db::bot_routines;
 use crate::db::{agent_runs, now_ms};
 use crate::machine_manager::MachineManager;
 use crate::prompt_queue::sanitize_prompt_body;
 
 /// How often pending deliveries are re-checked.
 pub const DELIVERY_TICK: Duration = Duration::from_secs(3);
+
+/// How often routines are checked for a due slot.
+pub const ROUTINE_TICK: Duration = Duration::from_secs(30);
 
 /// What the hub knows about a Bot's terminal right now.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -275,6 +279,71 @@ impl MachineManager {
                 sent
             }
         }
+    }
+
+    /// One routine scheduler pass at `now` (ms). Reminder lines it queues go through the same
+    /// guarded delivery loop; this also tries them at once. Returns what the pass did.
+    pub async fn tick_bot_routines(&self, now: i64) -> bot_routines::TickReport {
+        let report = {
+            let Ok(conn) = self.db.get() else { return Default::default() };
+            match bot_routines::tick(&conn, now) {
+                Ok(report) => report,
+                Err(error) => {
+                    tracing::warn!("bot routines: {error}");
+                    return Default::default();
+                }
+            }
+        };
+        if report.queued_notices > 0 {
+            self.deliver_due_bot_messages().await;
+        }
+        for job in &report.jobs {
+            self.dispatch_routine_job(job).await;
+        }
+        report
+    }
+
+    /// Send a claimed patrol or tidy run to its Bot's machine. When that is not possible
+    /// (machine offline, or a node too old to know `RunRoutine`) the run fails at once; when
+    /// it is, the run waits for `finish_routine_run` or for the hub's timeout.
+    pub async fn dispatch_routine_job(&self, job: &bot_routines::RoutineJob) {
+        let why = if !self.machine_supports(&job.machine_id, ROUTINE_RUN_CAPABILITY).await {
+            Some("the Bot's machine is offline or its node is too old to run patrol/tidy routines".to_string())
+        } else {
+            let message = HubToMachine::RunRoutine {
+                run_id: job.run_id.clone(),
+                terminal_id: job.terminal_id.clone(),
+                cwd: job.cwd.clone(),
+                prompt: job.prompt.clone(),
+                mode: if job.tidy { RoutineMode::Tidy } else { RoutineMode::Patrol },
+            };
+            self.send_to_machine(&job.machine_id, message).await.err().map(|e| format!("could not reach the Bot's machine: {e}"))
+        };
+        if let Some(why) = why {
+            self.finish_routine_run(&job.run_id, None, false, &why).await;
+        }
+    }
+
+    /// The end of a patrol or tidy run: the node's `RoutineResult`, or a failure the hub found.
+    /// A result from a machine other than the Bot's, or for a run that already ended, is ignored.
+    pub async fn finish_routine_run(&self, run_id: &str, from_machine: Option<&str>, ok: bool, output: &str) {
+        let Ok(conn) = self.db.get() else { return };
+        if let Err(error) = bot_routines::complete_run(&conn, run_id, from_machine, ok, output, now_ms()) {
+            tracing::warn!("bot routine result: {error}");
+        }
+    }
+
+    /// The hub task that runs due routines (`ROUTINE_TICK`).
+    pub fn start_bot_routine_task(self: &Arc<Self>) {
+        let manager = Arc::clone(self);
+        tokio::spawn(async move {
+            let mut interval = tokio::time::interval(ROUTINE_TICK);
+            interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+            loop {
+                interval.tick().await;
+                manager.tick_bot_routines(now_ms()).await;
+            }
+        });
     }
 
     /// The hub task that keeps retrying held deliveries.
@@ -728,5 +797,167 @@ mod tests {
         assert_eq!(row.delivery_status, "pending");
         assert!(row.delivered_at.is_none());
         assert_eq!(bot_messages::due_messages(&conn, now_ms()).unwrap().len(), 1);
+    }
+    #[tokio::test]
+    async fn a_due_routine_reminder_is_typed_into_the_bots_terminal_once() {
+        use crate::db::bot_routines::{create_routine, RoutineInput};
+        let mut f = fixture(Some(RunAgent::Claude), false).await;
+        // 2026-12-05 09:30 UTC; the routine is due at 09:00 UTC that day.
+        let now = 1_796_463_000_000_i64;
+        {
+            let conn = f.manager.db.get().unwrap();
+            let probe = crate::db::terminal_bots::find_bot_for_terminal(&conn, "u1", "t1").unwrap().unwrap();
+            let input = RoutineInput {
+                name: "Standup".into(),
+                kind: "remind".into(),
+                schedule_kind: "daily".into(),
+                at: Some("09:00".into()),
+                prompt: "stand up".into(),
+                ..Default::default()
+            };
+            let r = create_routine(&conn, "u1", &Actor::Owner, &probe.id, &input).unwrap();
+            conn.execute("UPDATE bot_routines SET armed_at = 0 WHERE id = ?1", [&r.id]).unwrap();
+        }
+        let report = f.manager.tick_bot_routines(now).await;
+        assert_eq!((report.done, report.queued_notices), (1, 1));
+        let (terminal, sent) = keys(f.rx.try_recv().expect("the reminder is typed at once"));
+        assert_eq!(terminal, "t1");
+        assert_eq!(sent, vec![AgentKey::Text("[Offdesk] 定时提醒「Standup」：stand up".into()), AgentKey::Enter]);
+        // The same slot never fires again.
+        assert_eq!(f.manager.tick_bot_routines(now + 30_000).await, Default::default());
+        assert!(f.rx.try_recv().is_err(), "typed exactly once");
+    }
+
+    /// A fixture whose machine also declares the routine capability (or not).
+    async fn routine_fixture(with_capability: bool) -> (Fixture, String, String) {
+        let mut f = fixture(None, false).await;
+        let mut conn_id = String::new();
+        if with_capability {
+            // Register again with the capability; the new connection replaces the old one.
+            let (id, rx) = f
+                .manager
+                .register_machine_with_capabilities(
+                    info(),
+                    Some("u1".into()),
+                    vec![AGENT_KEYS_CAPABILITY.to_string(), ROUTINE_RUN_CAPABILITY.to_string()],
+                )
+                .await;
+            f.rx = rx;
+            conn_id = id;
+        }
+        let bot_id = {
+            let conn = f.manager.db.get().unwrap();
+            crate::db::terminal_bots::find_bot_for_terminal(&conn, "u1", "t1").unwrap().unwrap().id
+        };
+        (f, bot_id, conn_id)
+    }
+
+    fn add_routine(f: &Fixture, bot_id: &str, kind: &str) -> String {
+        use crate::db::bot_routines::{create_routine, RoutineInput};
+        let conn = f.manager.db.get().unwrap();
+        let input = RoutineInput {
+            name: "Nightly".into(),
+            kind: kind.into(),
+            schedule_kind: "daily".into(),
+            at: Some("09:00".into()),
+            prompt: "look around".into(),
+            ..Default::default()
+        };
+        let r = create_routine(&conn, "u1", &Actor::Owner, bot_id, &input).unwrap();
+        conn.execute("UPDATE bot_routines SET armed_at = 0 WHERE id = ?1", [&r.id]).unwrap();
+        r.id
+    }
+
+    fn run_of(f: &Fixture, routine_id: &str) -> crate::db::bot_routines::RunRow {
+        let conn = f.manager.db.get().unwrap();
+        bot_routines::list_runs(&conn, "u1", &Actor::Owner, routine_id).unwrap().remove(0)
+    }
+
+    // 2026-12-05 09:30 UTC; routines are due at 09:00 UTC that day.
+    const NOW: i64 = 1_796_463_000_000;
+
+    #[tokio::test]
+    async fn a_due_patrol_is_sent_to_the_node_and_its_result_finishes_the_run() {
+        let (mut f, bot_id, _) = routine_fixture(true).await;
+        let routine = add_routine(&f, &bot_id, "patrol");
+        let report = f.manager.tick_bot_routines(NOW).await;
+        assert_eq!(report.jobs.len(), 1);
+        let HubToMachine::RunRoutine { run_id, terminal_id, cwd, prompt, mode } = f.rx.try_recv().expect("sent to the node") else {
+            panic!("expected RunRoutine");
+        };
+        assert_eq!((terminal_id.as_str(), cwd.as_str(), mode), ("t1", "/tmp", RoutineMode::Patrol));
+        assert!(prompt.contains("定时巡查「Nightly」：\nlook around"), "{prompt}");
+        assert_eq!(run_of(&f, &routine).status, "running");
+
+        // A result from some other machine is ignored; the Bot's machine finishes the run.
+        f.manager
+            .handle_machine_message("m-other", MachineToHub::RoutineResult { run_id: run_id.clone(), ok: true, output: "spoof".into() })
+            .await;
+        assert_eq!(run_of(&f, &routine).status, "running");
+        f.manager
+            .handle_machine_message("m1", MachineToHub::RoutineResult { run_id, ok: true, output: "all quiet".into() })
+            .await;
+        let run = run_of(&f, &routine);
+        assert_eq!((run.status.as_str(), run.result.as_deref()), ("done", Some("all quiet")));
+        assert!(f.rx.try_recv().is_err(), "nothing else was sent");
+    }
+
+    #[tokio::test]
+    async fn a_tidy_result_from_the_node_is_applied() {
+        let (mut f, bot_id, _) = routine_fixture(true).await;
+        let memory = {
+            let conn = f.manager.db.get().unwrap();
+            crate::db::bot_dossier::add_memory(&conn, "u1", &Actor::Owner, &bot_id, "deploy", "use the NAS").unwrap().id
+        };
+        let routine = add_routine(&f, &bot_id, "tidy");
+        f.manager.tick_bot_routines(NOW).await;
+        let HubToMachine::RunRoutine { run_id, prompt, mode, .. } = f.rx.try_recv().expect("sent to the node") else {
+            panic!("expected RunRoutine");
+        };
+        assert_eq!(mode, RoutineMode::Tidy);
+        assert!(prompt.contains(&memory));
+        let answer = format!("{{\"ops\":[{{\"op\":\"rewrite\",\"id\":\"{memory}\",\"text\":\"deploy to the NAS\"}}]}}");
+        f.manager.handle_machine_message("m1", MachineToHub::RoutineResult { run_id, ok: true, output: answer }).await;
+        let run = run_of(&f, &routine);
+        assert_eq!(run.status, "done", "{:?}", run.result);
+        let conn = f.manager.db.get().unwrap();
+        let live = crate::db::bot_dossier::list_memories(&conn, "u1", &Actor::Owner, &bot_id, false, None).unwrap();
+        assert_eq!(live[0].text, "deploy to the NAS");
+    }
+
+    #[tokio::test]
+    async fn a_node_without_the_routine_capability_fails_the_run_at_once() {
+        let (mut f, bot_id, _) = routine_fixture(false).await;
+        let routine = add_routine(&f, &bot_id, "patrol");
+        f.manager.tick_bot_routines(NOW).await;
+        let run = run_of(&f, &routine);
+        assert_eq!(run.status, "failed");
+        assert!(run.result.unwrap().contains("offline or its node is too old"));
+        assert!(f.rx.try_recv().is_err(), "nothing was sent to an old node");
+    }
+
+    #[tokio::test]
+    async fn an_offline_machine_fails_the_run_at_once() {
+        let (f, bot_id, conn_id) = routine_fixture(true).await;
+        let routine = add_routine(&f, &bot_id, "patrol");
+        assert!(f.manager.unregister_machine("m1", &conn_id).await);
+        f.manager.tick_bot_routines(NOW).await;
+        let run = run_of(&f, &routine);
+        assert_eq!(run.status, "failed");
+        assert!(run.result.unwrap().contains("offline"), "the run says why");
+    }
+
+    #[tokio::test]
+    async fn a_run_the_node_never_answers_is_failed_by_the_next_ticks() {
+        let (mut f, bot_id, _) = routine_fixture(true).await;
+        let routine = add_routine(&f, &bot_id, "patrol");
+        f.manager.tick_bot_routines(NOW).await;
+        assert!(f.rx.try_recv().is_ok());
+        f.manager.tick_bot_routines(NOW + 10 * 60_000).await;
+        assert_eq!(run_of(&f, &routine).status, "running");
+        f.manager.tick_bot_routines(NOW + 11 * 60_000).await;
+        let run = run_of(&f, &routine);
+        assert_eq!(run.status, "failed");
+        assert!(run.result.unwrap().contains("within 11 minutes"));
     }
 }
