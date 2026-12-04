@@ -182,6 +182,9 @@ impl AcpManager {
         // A stale handle (session already running, e.g. duplicate start) is
         // replaced: kill the old process before spawning a new one.
         self.kill(&session_id).await;
+        // Space directories may be saved as `~/...`; a process's working
+        // directory is never shell-expanded, so expand it here.
+        let cwd = crate::hub_conn::expand_tilde(&cwd);
 
         // Fast path: when local `claude` or `codex` CLI is installed and no
         // explicit `acp_agents` override is configured, use the direct
@@ -236,7 +239,7 @@ impl AcpManager {
                     "failed to spawn agent: {error}"
                 );
                 self.emit_event(&session_id, 1, AgentEvent::Error {
-                    message: format!("failed to spawn {}: {error}", argv.join(" ")),
+                    message: crate::headless_agent::spawn_error_message(&argv.join(" "), &cwd, &error),
                 })
                 .await;
                 let _ = self
@@ -1276,6 +1279,43 @@ fn map_session_update(update: &Value) -> Option<AgentEvent> {
 mod tests {
     use super::*;
     use std::path::PathBuf;
+
+    // A Space directory saved as `~/...` must start the agent in $HOME/..., not
+    // fail with "No such file or directory" (the cwd was used unexpanded).
+    #[tokio::test]
+    async fn start_session_expands_a_tilde_working_directory() {
+        let home = std::env::var("HOME").expect("HOME is set");
+        let out = std::env::temp_dir().join(format!("offdesk-acp-cwd-{}", std::process::id()));
+        let _ = std::fs::remove_file(&out);
+        let overrides = HashMap::from([(
+            "kimi".to_string(),
+            vec!["sh".to_string(), "-c".to_string(), format!("pwd > {}", out.display())],
+        )]);
+        let (tx, mut rx) = mpsc::channel(64);
+        let manager = AcpManager::new(overrides, tx);
+        manager
+            .start_session("s1".into(), AgentKind::Kimi, "~".into(), true, None, None, 0, HashMap::new(), None)
+            .await;
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while !out.exists() && std::time::Instant::now() < deadline {
+            while rx.try_recv().is_ok() {}
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+        let pwd = std::fs::read_to_string(&out).expect("the agent process started");
+        let _ = std::fs::remove_file(&out);
+        assert_eq!(std::fs::canonicalize(pwd.trim()).unwrap(), std::fs::canonicalize(&home).unwrap());
+        manager.kill("s1").await;
+    }
+
+    #[test]
+    fn spawn_error_names_a_missing_working_directory() {
+        let err = std::io::Error::from(std::io::ErrorKind::NotFound);
+        assert_eq!(
+            crate::headless_agent::spawn_error_message("/bin/claude", "/nonexistent/offdesk-dir", &err),
+            "working directory not found: /nonexistent/offdesk-dir"
+        );
+        assert!(crate::headless_agent::spawn_error_message("/bin/claude", "/", &err).starts_with("failed to spawn /bin/claude"));
+    }
 
     #[test]
     fn override_with_absolute_path_is_untouched() {

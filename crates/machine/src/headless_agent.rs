@@ -66,6 +66,16 @@ fn find_binary(name: &str) -> Option<String> {
         .map(|p| p.to_string_lossy().into_owned())
 }
 
+/// A spawn that fails because the working directory is missing reports the
+/// same "No such file or directory" as a missing binary; say which it was.
+pub(crate) fn spawn_error_message(binary: &str, cwd: &str, err: &std::io::Error) -> String {
+    if !std::path::Path::new(cwd).is_dir() {
+        format!("working directory not found: {cwd}")
+    } else {
+        format!("failed to spawn {binary}: {err}")
+    }
+}
+
 pub struct HeadlessSessionHandle {
     pub cmd_tx: mpsc::Sender<SessionCommand>,
     pub ended: Arc<AtomicBool>,
@@ -182,7 +192,7 @@ impl HeadlessActor {
             Ok(child) => child,
             Err(err) => {
                 self.emit(AgentEvent::Error {
-                    message: format!("failed to spawn {}: {err}", self.binary),
+                    message: spawn_error_message(&self.binary, &self.cwd, &err),
                 })
                 .await;
                 self.emit(AgentEvent::TurnEnded {
