@@ -26,6 +26,7 @@ import {
   loadTerminalViewMode,
   saveTerminalViewMode,
   toggleTerminalViewMode,
+  VIEW_MODE_REQUEST_EVENT,
   type TerminalViewMode,
 } from "@/lib/terminalViewMode";
 
@@ -202,6 +203,17 @@ const TerminalCardComponent = forwardRef<TerminalCardRef, TerminalCardProps>(fun
   useEffect(() => {
     setUncontrolledViewMode(loadTerminalViewMode(terminal.id));
   }, [terminal.id]);
+  // A Bot picked from the Team list asks for chat view on a card that may already be mounted
+  // (the phone's cards manage their own view mode; the desktop pane controls it instead).
+  useEffect(() => {
+    if (isViewModeControlled) return;
+    const onRequest = (event: Event) => {
+      const detail = (event as CustomEvent<{ terminalId: string; mode: TerminalViewMode }>).detail;
+      if (detail?.terminalId === terminal.id) setUncontrolledViewMode(detail.mode);
+    };
+    window.addEventListener(VIEW_MODE_REQUEST_EVENT, onRequest);
+    return () => window.removeEventListener(VIEW_MODE_REQUEST_EVENT, onRequest);
+  }, [isViewModeControlled, terminal.id]);
 
   // Share modifiers between command keys and direct/IME input. They never
   // focus the terminal, and cannot leak across tabs, leases or reconnects.

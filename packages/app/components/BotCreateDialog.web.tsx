@@ -181,6 +181,10 @@ export function BotCreateDialog({
   const label = { fontSize: rem(12), color: colors.fg2 } as const;
   const field = { display: "flex", flexDirection: "column", gap: 4 } as const;
   const disabledForm = busy || Boolean(started);
+  // Phones: 16px inputs (iOS zooms the page on focus below that) and 44px buttons.
+  const narrow = typeof window !== "undefined" && window.matchMedia("(max-width: 640px)").matches;
+  const inputStyle = narrow ? ({ fontSize: 16, minHeight: 44 } as const) : undefined;
+  const buttonStyle = { textTransform: "none", ...(narrow ? { minHeight: 44 } : null) } as const;
 
   return (
     <div
@@ -207,6 +211,9 @@ export function BotCreateDialog({
           minWidth: 300,
           maxWidth: 460,
           width: "100%",
+          maxHeight: "100%",
+          overflowY: "auto",
+          boxSizing: "border-box",
           padding: 24,
           display: "flex",
           flexDirection: "column",
@@ -241,6 +248,7 @@ export function BotCreateDialog({
               }
             }}
             className="odk-input"
+            style={inputStyle}
           />
         </label>
         <label style={field}>
@@ -254,6 +262,7 @@ export function BotCreateDialog({
             placeholder="例如：负责后端重构"
             onChange={(e) => setRole(e.target.value)}
             className="odk-input"
+            style={inputStyle}
           />
         </label>
         <label style={field}>
@@ -264,6 +273,7 @@ export function BotCreateDialog({
             disabled={disabledForm}
             onChange={(e) => setEngine(e.target.value as Engine)}
             className="odk-input"
+            style={inputStyle}
           >
             {ENGINES.map((e) => (
               <option key={e.id} value={e.id} disabled={!engineAvailable(e.id)}>
@@ -283,6 +293,7 @@ export function BotCreateDialog({
             placeholder="/path/to/project"
             onChange={(e) => setCwd(e.target.value)}
             className="odk-input"
+            style={inputStyle}
             spellCheck={false}
           />
         </label>
@@ -294,6 +305,7 @@ export function BotCreateDialog({
             disabled={disabledForm || onlineMachines.length === 0}
             onChange={(e) => setMachineId(e.target.value)}
             className="odk-input"
+            style={inputStyle}
           >
             {onlineMachines.length === 0 ? <option value="">没有在线的机器</option> : null}
             {onlineMachines.map((m) => (
@@ -314,7 +326,7 @@ export function BotCreateDialog({
           </div>
         ) : null}
         <div style={{ display: "flex", justifyContent: "flex-end", gap: 8, marginTop: 4 }}>
-          <button type="button" onClick={closeBotDialog} className="odk-btn odk-btn--secondary odk-btn--sm">
+          <button type="button" onClick={closeBotDialog} className="odk-btn odk-btn--secondary odk-btn--sm" style={buttonStyle}>
             {started ? "稍后" : "取消"}
           </button>
           {started ? (
@@ -324,7 +336,7 @@ export function BotCreateDialog({
               disabled={busy}
               onClick={() => void retryAdopt()}
               className="odk-btn odk-btn--primary odk-btn--sm"
-              style={{ textTransform: "none" }}
+              style={buttonStyle}
             >
               {busy ? "…" : "重试设为 Bot"}
             </button>
@@ -335,7 +347,7 @@ export function BotCreateDialog({
               disabled={!canSubmit}
               onClick={() => void submit()}
               className="odk-btn odk-btn--primary odk-btn--sm"
-              style={{ textTransform: "none" }}
+              style={buttonStyle}
             >
               {busy ? "创建中…" : "创建"}
             </button>
