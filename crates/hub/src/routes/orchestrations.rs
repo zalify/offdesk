@@ -15,7 +15,7 @@ use std::collections::HashSet;
 
 use axum::{
     extract::{Path, Query, State},
-    http::StatusCode,
+    http::{HeaderMap, StatusCode},
     response::Json,
     routing::{get, patch, post},
     Router,
@@ -30,7 +30,10 @@ use serde::Deserialize;
 
 use crate::auth::AuthUser;
 use crate::db;
+use crate::db::bot_asks::{self, AnswerInput};
+use crate::db::bot_work_items::{self, ItemFilter, DEFAULT_STALE_DAYS};
 use crate::db::orchestrations::{ConfirmError, NewOrchestrationMail};
+use crate::db::terminal_bots::{self, SpaceScope};
 use crate::AppState;
 
 type ApiErr = (StatusCode, Json<serde_json::Value>);
@@ -123,19 +126,70 @@ struct ReplyNeedsYouRequest {
     text: Option<String>,
     #[serde(default)]
     device_id: Option<String>,
+    /// `kind: bot_ask`: which ask, and whether to skip it instead of answering.
+    #[serde(default)]
+    ask_id: Option<String>,
+    #[serde(default)]
+    skip: bool,
 }
 
-/// Collect unified `Needs you` items for `user_id`, sorted oldest waiting first.
+#[derive(Deserialize)]
+struct NeedsYouQuery {
+    space_id: Option<String>,
+    #[serde(default)]
+    unscoped: bool,
+    stale_days: Option<i64>,
+}
+
+fn in_scope(scope: SpaceScope<'_>, space_id: Option<&str>) -> bool {
+    match scope {
+        SpaceScope::All => true,
+        SpaceScope::Space(id) => space_id == Some(id),
+        SpaceScope::Unscoped => space_id.is_none(),
+    }
+}
+
+/// Collect unified `Needs you` items for `user_id` across all Spaces, oldest waiting first.
+#[cfg(test)]
 pub(crate) async fn collect_needs_you(
     state: &AppState,
     user_id: &str,
+) -> Result<Vec<NeedsYouItem>, ApiErr> {
+    collect_needs_you_scoped(state, user_id, SpaceScope::All, DEFAULT_STALE_DAYS).await
+}
+
+/// Same, narrowed to a Space. Space of each source: Bot asks and ledger items carry their
+/// Bot's Space; terminal-derived kinds (run requests, terminal confirmations, mail from a
+/// run) use their terminal's workspace-group Space; headless Bot sessions and
+/// orchestration mail without a terminal use their own Space; whatever has none is in the
+/// Default Space (`unscoped=true`). `All` (no filter) shows everything.
+pub(crate) async fn collect_needs_you_scoped(
+    state: &AppState,
+    user_id: &str,
+    scope: SpaceScope<'_>,
+    stale_days: i64,
 ) -> Result<Vec<NeedsYouItem>, ApiErr> {
     let mut items: Vec<NeedsYouItem> = Vec::new();
     let mut covered_terminal_ids: HashSet<String> = HashSet::new();
 
     // 1. Open agent_run_requests + 3. Asked bot sessions + 4. Unresolved human orchestration mail
+    //    + 5. Bot asks and ledger items
     {
         let conn = state.db.get().map_err(db_err)?;
+        scope.verify(&conn, user_id).map_err(crate::routes::terminal_bots::bot_err)?;
+        let terminal_space = |terminal_id: Option<&str>| -> Option<String> {
+            terminal_id.and_then(|t| {
+                db::spaces::resolve_space_id_for_terminal(&conn, user_id, t).ok().flatten()
+            })
+        };
+        let orchestration_space = |orchestration_id: Option<&str>| -> Option<String> {
+            orchestration_id.and_then(|o| {
+                db::orchestrations::get_orchestration(&conn, user_id, o)
+                    .ok()
+                    .flatten()
+                    .and_then(|o| o.space_id)
+            })
+        };
 
         let active_runs =
             db::agent_runs::list_for_user(&conn, user_id, i64::MAX, None, 200).map_err(db_err)?;
@@ -148,6 +202,11 @@ pub(crate) async fn collect_needs_you(
                     covered_terminal_ids.insert(tid.clone());
                 }
                 let info = db::agent_runs::to_info(&conn, &row).map_err(db_err)?;
+                let space_id = terminal_space(info.terminal_id.as_deref())
+                    .or_else(|| orchestration_space(info.orchestration_id.as_deref()));
+                if !in_scope(scope, space_id.as_deref()) {
+                    continue;
+                }
                 let title = info
                     .label
                     .clone()
@@ -170,6 +229,8 @@ pub(crate) async fn collect_needs_you(
                     agent: Some(info.agent.as_str().to_string()),
                     cwd: Some(info.cwd),
                     waiting_since_ms: req.created_at_ms,
+                    space_id,
+                    ..Default::default()
                 });
             }
         }
@@ -177,7 +238,9 @@ pub(crate) async fn collect_needs_you(
         let sessions =
             db::agent_sessions::find_sessions_by_user(&conn, user_id).unwrap_or_default();
         for s in sessions {
-            if db::agent_sessions::status_from_name(&s.status) == AgentSessionStatus::Asked {
+            if db::agent_sessions::status_from_name(&s.status) == AgentSessionStatus::Asked
+                && in_scope(scope, s.space_id.as_deref())
+            {
                 items.push(NeedsYouItem {
                     id: format!("bot_question:{}", s.id),
                     kind: NeedsYouKind::BotQuestion,
@@ -198,6 +261,8 @@ pub(crate) async fn collect_needs_you(
                     agent: Some(s.agent_kind),
                     cwd: Some(s.cwd),
                     waiting_since_ms: s.created_at,
+                    space_id: s.space_id,
+                    ..Default::default()
                 });
             }
         }
@@ -220,6 +285,11 @@ pub(crate) async fn collect_needs_you(
                     .unwrap_or((None, None, None, None)),
                 None => (None, None, None, None),
             };
+            let space_id = terminal_space(terminal_id.as_deref())
+                .or_else(|| orchestration_space(Some(&m.orchestration_id)));
+            if !in_scope(scope, space_id.as_deref()) {
+                continue;
+            }
             items.push(NeedsYouItem {
                 id: format!("orchestration_question:{}", m.id),
                 kind: NeedsYouKind::OrchestrationQuestion,
@@ -240,17 +310,123 @@ pub(crate) async fn collect_needs_you(
                 agent,
                 cwd,
                 waiting_since_ms: m.created_at_ms,
+                space_id,
+                ..Default::default()
+            });
+        }
+
+        // 5. Bot asks, answers still waiting to reach the Bot, and ledger items that need
+        //    the owner or have waited too long
+        let now = db::now_ms();
+        let mut bot_cache: std::collections::HashMap<String, Option<terminal_bots::TerminalBotRow>> =
+            std::collections::HashMap::new();
+        let mut bot_of = |bot_id: &str| {
+            bot_cache
+                .entry(bot_id.to_string())
+                .or_insert_with(|| terminal_bots::get_bot(&conn, user_id, bot_id).ok().flatten())
+                .clone()
+        };
+        let open_asks = bot_asks::list_asks(&conn, user_id, scope, Some("open"), 500)
+            .map_err(crate::routes::terminal_bots::bot_err)?;
+        for ask in open_asks {
+            let machine_id = bot_of(&ask.bot_id).map(|b| b.machine_id);
+            items.push(NeedsYouItem {
+                id: format!("bot_ask:{}", ask.id),
+                kind: NeedsYouKind::BotAsk,
+                title: ask.bot_name.clone(),
+                prompt: Some(ask.question.clone()),
+                options: ask.options.clone(),
+                machine_id,
+                terminal_id: Some(ask.terminal_id.clone()),
+                waiting_since_ms: ask.created_at,
+                recommended: ask.recommended.clone(),
+                space_id: ask.space_id.clone(),
+                bot_id: Some(ask.bot_id.clone()),
+                bot_name: Some(ask.bot_name.clone()),
+                item_id: ask.item_id.clone(),
+                item_number: ask.item_number,
+                ask_id: Some(ask.id.clone()),
+                allow_free_text: Some(ask.allow_free_text),
+                ..Default::default()
+            });
+        }
+        let stuck = bot_asks::list_stuck_deliveries(&conn, user_id, scope)
+            .map_err(crate::routes::terminal_bots::bot_err)?;
+        for ask in stuck {
+            let machine_id = bot_of(&ask.bot_id).map(|b| b.machine_id);
+            items.push(NeedsYouItem {
+                id: format!("bot_ask:{}", ask.id),
+                kind: NeedsYouKind::BotAsk,
+                title: ask.bot_name.clone(),
+                prompt: Some(ask.question.clone()),
+                machine_id,
+                terminal_id: Some(ask.terminal_id.clone()),
+                waiting_since_ms: ask.answered_at.unwrap_or(ask.created_at),
+                space_id: ask.space_id.clone(),
+                bot_id: Some(ask.bot_id.clone()),
+                bot_name: Some(ask.bot_name.clone()),
+                item_id: ask.item_id.clone(),
+                item_number: ask.item_number,
+                ask_id: Some(ask.id.clone()),
+                allow_free_text: Some(ask.allow_free_text),
+                delivery_status: ask.delivery_status.clone(),
+                answer_text: ask.answer_text.clone(),
+                ..Default::default()
+            });
+        }
+        let asked_items = bot_asks::open_ask_item_ids(&conn, user_id).map_err(db_err)?;
+        let ledger = bot_work_items::list_items(
+            &conn,
+            user_id,
+            &ItemFilter { scope, ..Default::default() },
+            now,
+            stale_days,
+        )
+        .map_err(crate::routes::terminal_bots::bot_err)?;
+        for view in ledger {
+            let item = &view.item;
+            if asked_items.contains(&item.id) || !(item.status == "needs_you" || view.stale) {
+                continue;
+            }
+            // An archived Bot's leftovers are no longer anyone's to chase
+            let Some(bot) = bot_of(&item.bot_id).filter(|b| b.archived_at.is_none()) else {
+                continue;
+            };
+            let bot = Some(bot);
+            items.push(NeedsYouItem {
+                id: format!("bot_item:{}", item.id),
+                kind: NeedsYouKind::BotItem,
+                title: item.title.clone(),
+                prompt: Some(item.waiting_on.clone()).filter(|w| !w.is_empty()),
+                machine_id: bot.as_ref().map(|b| b.machine_id.clone()),
+                terminal_id: bot.as_ref().map(|b| b.terminal_id.clone()),
+                waiting_since_ms: item.updated_at,
+                space_id: item.space_id.clone(),
+                bot_id: Some(item.bot_id.clone()),
+                bot_name: bot.map(|b| b.name),
+                item_id: Some(item.id.clone()),
+                item_number: Some(item.number),
+                stale: view.stale,
+                waited_days: Some(view.waited_days),
+                ..Default::default()
             });
         }
     }
 
     // 2. Live terminals requesting confirmation (skip those already covered by an open run request)
     let terminals = state.manager.list_terminals_for_user(user_id, None).await;
+    let conn = state.db.get().map_err(db_err)?;
     for t in terminals {
         if !t.reachable
             || t.attention != Some(TerminalAttention::Confirmation)
             || covered_terminal_ids.contains(&t.id)
         {
+            continue;
+        }
+        let space_id = db::spaces::resolve_space_id_for_terminal(&conn, user_id, &t.id)
+            .ok()
+            .flatten();
+        if !in_scope(scope, space_id.as_deref()) {
             continue;
         }
         let title = t
@@ -275,6 +451,8 @@ pub(crate) async fn collect_needs_you(
             agent: None,
             cwd: Some(t.cwd),
             waiting_since_ms: t.last_activity_ms.unwrap_or_else(db::now_ms),
+            space_id,
+            ..Default::default()
         });
     }
 
@@ -283,20 +461,55 @@ pub(crate) async fn collect_needs_you(
     Ok(items)
 }
 
+/// `GET /api/needs-you`: `space_id=<id>` (that Space only), `unscoped=true` (Default
+/// Space only) or neither (everything); `stale_days` overrides the stale threshold.
 async fn get_needs_you(
     State(state): State<AppState>,
     auth_user: AuthUser,
+    Query(query): Query<NeedsYouQuery>,
 ) -> Result<Json<Vec<NeedsYouItem>>, ApiErr> {
-    let items = collect_needs_you(&state, &auth_user.user_id).await?;
+    let scope = SpaceScope::from_query(query.space_id.as_deref(), query.unscoped)
+        .map_err(crate::routes::terminal_bots::bot_err)?;
+    let stale_days = query.stale_days.filter(|d| *d > 0).unwrap_or(DEFAULT_STALE_DAYS);
+    let items = collect_needs_you_scoped(&state, &auth_user.user_id, scope, stale_days).await?;
     Ok(Json(items))
 }
 
 async fn reply_needs_you(
     State(state): State<AppState>,
     auth_user: AuthUser,
+    headers: HeaderMap,
     Json(req): Json<ReplyNeedsYouRequest>,
 ) -> Result<Json<serde_json::Value>, ApiErr> {
     match req.kind {
+        NeedsYouKind::BotAsk => {
+            let ask_id = req
+                .ask_id
+                .as_deref()
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| err(StatusCode::BAD_REQUEST, "ask_id is required"))?;
+            // Owner only: a request from a terminal is never the owner
+            let actor = {
+                let conn = state.db.get().map_err(db_err)?;
+                crate::routes::terminal_bots::actor_from_headers(&conn, &auth_user.user_id, &headers)?
+            };
+            let input = AnswerInput { option_id: req.option_id.as_deref(), text: req.text.as_deref() };
+            let ask = crate::routes::bot_asks::close_as_owner(
+                &state,
+                &auth_user.user_id,
+                &actor,
+                ask_id,
+                req.skip,
+                &input,
+                req.device_id.as_deref(),
+            )
+            .await?;
+            Ok(Json(serde_json::json!({ "ok": true, "ask": ask })))
+        }
+        NeedsYouKind::BotItem => Err(err(
+            StatusCode::BAD_REQUEST,
+            "this ledger item has no question to answer; open it in the ledger",
+        )),
         NeedsYouKind::RunRequest => {
             let run_id = req
                 .run_id

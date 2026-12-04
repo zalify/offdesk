@@ -486,6 +486,19 @@ impl MachineManager {
         map.insert(terminal_id.to_string(), now);
     }
 
+    /// Whether a person typed into `terminal_id` within the typing guard.
+    pub fn human_typing_recently(&self, terminal_id: &str) -> bool {
+        let map = self.terminal_human_input_at.lock().unwrap();
+        map.get(terminal_id)
+            .is_some_and(|ts| Instant::now().saturating_duration_since(*ts) <= HUMAN_TYPING_GUARD)
+    }
+
+    /// Test helper: forget recorded typing, as if the guard window had passed.
+    #[cfg(test)]
+    pub(crate) fn clear_human_input(&self, terminal_id: &str) {
+        self.terminal_human_input_at.lock().unwrap().remove(terminal_id);
+    }
+
     /// Record an active `offdesk msg wait` poll for a terminal and/or thread.
     pub fn record_msg_wait(&self, waiter_terminal_id: Option<&str>, thread_id: Option<&str>) {
         let now = Instant::now();

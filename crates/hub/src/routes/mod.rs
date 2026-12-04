@@ -21,6 +21,7 @@ mod settings;
 pub(crate) mod share_public;
 mod space_coordinator;
 pub(crate) mod spaces;
+mod bot_asks;
 mod terminal_bots;
 mod terminal_transcript;
 mod terminals;
@@ -45,6 +46,7 @@ pub fn router() -> Router<AppState> {
         .merge(bootstrap::router())
         .merge(bots::router())
         .merge(terminal_bots::router())
+        .merge(bot_asks::router())
         .merge(focus::router())
         .merge(registration::router())
         .merge(bookmarks::router())

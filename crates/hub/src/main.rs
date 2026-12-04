@@ -10,6 +10,7 @@ mod cloud_relay;
 mod composer;
 mod attach_router;
 mod auth;
+mod bot_ask_delivery;
 mod bot_routing;
 mod bridge;
 mod first_run;
@@ -493,6 +494,8 @@ async fn main() {
     let dev_mode = state.dev_mode;
 
     state.manager.start_seq_flush_task();
+    // Types the owner's answers to Bot asks into their terminals once it is safe
+    state.manager.start_bot_ask_delivery_task();
 
     let inner = routes::router()
         .merge(connections::router(args.listen.clone(), env_opt("OFFDESK_SECURE_BASE_URL"), database.clone()))

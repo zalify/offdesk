@@ -251,15 +251,23 @@ pub struct SpawnChildRunRequest {
 }
 
 /// Source category for a unified `Needs you` item.
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum NeedsYouKind {
     RunRequest,
     TerminalConfirmation,
     BotQuestion,
     OrchestrationQuestion,
+    /// A terminal Bot's structured question (`offdesk ask`): options, recommended,
+    /// answered by the owner and typed into the Bot's terminal. Renders like a
+    /// `RunRequest` question card.
+    BotAsk,
+    /// A terminal Bot's ledger item that needs the owner (no open question), or that
+    /// has been open too long (`stale`).
+    BotItem,
     /// A kind from a newer or older peer that this build doesn't know; keeps
     /// deserialization from failing across versions. Never produced by the hub.
+    #[default]
     #[serde(other)]
     Unknown,
 }
@@ -271,13 +279,20 @@ impl NeedsYouKind {
             Self::TerminalConfirmation => "terminal_confirmation",
             Self::BotQuestion => "bot_question",
             Self::OrchestrationQuestion => "orchestration_question",
+            Self::BotAsk => "bot_ask",
+            Self::BotItem => "bot_item",
             Self::Unknown => "unknown",
         }
     }
 }
 
 /// One item waiting on a human answer (`GET /api/needs-you`), sorted oldest-first.
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+///
+/// Every field after `waiting_since_ms` is optional on the wire (`#[serde(default)]`), so
+/// peers on different versions read each other's payloads. Question cards share one
+/// shape: `prompt` + `options` (+ `recommended`, an option id) whether the source is a
+/// native agent question (`RunRequest`) or a Bot ask (`BotAsk`).
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
 pub struct NeedsYouItem {
     pub id: String,
     pub kind: NeedsYouKind,
@@ -305,6 +320,40 @@ pub struct NeedsYouItem {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cwd: Option<String>,
     pub waiting_since_ms: i64,
+    /// The option id the asker recommends, when it names one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recommended: Option<String>,
+    /// The Space this item belongs to (`None`: Default Space or no Space). Set for
+    /// Bot-sourced items.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub space_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bot_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bot_name: Option<String>,
+    /// The ledger item this refers to (`bot_work_items.id`) and its per-user number.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub item_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub item_number: Option<i64>,
+    /// A Bot ask's id (answer it with `kind: bot_ask`, `ask_id`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ask_id: Option<String>,
+    /// Whether a free-text answer is accepted (Bot asks).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub allow_free_text: Option<bool>,
+    /// Open longer than the stale threshold (Bot items).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub stale: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub waited_days: Option<i64>,
+    /// An answered ask whose answer could not be typed in yet or failed:
+    /// `held_no_agent` or `failed`. Open asks leave it unset.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub delivery_status: Option<String>,
+    /// What the owner answered, on an answered ask that is still not delivered.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub answer_text: Option<String>,
 }
 
 #[cfg(test)]
@@ -313,11 +362,46 @@ mod tests {
 
     #[test]
     fn unknown_needs_you_kind_deserializes_instead_of_failing() {
-        let kind: NeedsYouKind = serde_json::from_str("\"bot_ask\"").unwrap();
+        let kind: NeedsYouKind = serde_json::from_str("\"bot_ledger_v9\"").unwrap();
         assert_eq!(kind, NeedsYouKind::Unknown);
         assert_eq!(kind.as_str(), "unknown");
+        let ask: NeedsYouKind = serde_json::from_str("\"bot_ask\"").unwrap();
+        assert_eq!(ask, NeedsYouKind::BotAsk);
         let known: NeedsYouKind = serde_json::from_str("\"run_request\"").unwrap();
         assert_eq!(known, NeedsYouKind::RunRequest);
+    }
+
+    #[test]
+    fn needs_you_item_without_the_new_fields_still_deserializes() {
+        // What a hub from before Bot asks sends.
+        let old = r#"{
+            "id": "run_request:r1",
+            "kind": "run_request",
+            "title": "worker",
+            "prompt": "Approve?",
+            "options": [{"id": "1", "label": "Yes"}],
+            "waiting_since_ms": 5
+        }"#;
+        let item: NeedsYouItem = serde_json::from_str(old).unwrap();
+        assert_eq!(item.recommended, None);
+        assert_eq!(item.space_id, None);
+        assert_eq!(item.ask_id, None);
+        assert!(!item.stale);
+        // New fields stay off the wire when unset, so older clients see the old shape.
+        let encoded = serde_json::to_value(&item).unwrap();
+        assert!(encoded.get("recommended").is_none() && encoded.get("stale").is_none());
+
+        // And a Bot ask round-trips with its extras.
+        let ask = NeedsYouItem {
+            id: "bot_ask:a1".into(),
+            kind: NeedsYouKind::BotAsk,
+            recommended: Some("2".into()),
+            ask_id: Some("a1".into()),
+            allow_free_text: Some(true),
+            ..Default::default()
+        };
+        let round: NeedsYouItem = serde_json::from_str(&serde_json::to_string(&ask).unwrap()).unwrap();
+        assert_eq!(round, ask);
     }
 
     #[test]
@@ -362,6 +446,7 @@ mod tests {
             agent: Some("claude".into()),
             cwd: Some("/repo".into()),
             waiting_since_ms: 1700000000000,
+            ..Default::default()
         };
         let encoded = serde_json::to_string(&item).unwrap();
         let decoded: NeedsYouItem = serde_json::from_str(&encoded).unwrap();
