@@ -306,7 +306,7 @@ fn query_string(pairs: &[(&str, String)]) -> String {
     format!("?{}", encoded.join("&"))
 }
 
-fn urlencode(raw: &str) -> String {
+pub(crate) fn urlencode(raw: &str) -> String {
     let mut out = String::with_capacity(raw.len());
     for byte in raw.bytes() {
         match byte {

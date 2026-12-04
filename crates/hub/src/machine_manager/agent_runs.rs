@@ -768,6 +768,7 @@ impl MachineManager {
                 .map(str::trim)
                 .filter(|id| !id.is_empty())
                 .map(str::to_string),
+            bot: start.bot,
         };
         agent_start.validate().map_err(bad)?;
         if agent_start.resume.is_some()
@@ -847,6 +848,10 @@ impl MachineManager {
                 external_ref.as_deref(),
             )?,
         };
+        if start.bot {
+            // So adopting this terminal later knows Claude already has its dossier hooks
+            agent_runs::mark_bot(&db, &row.id)?;
+        }
         agent_runs::insert_event(&db, &row.id, "start", &summary)?;
         let info = agent_runs::to_info(&db, &row)?;
         self.send_event(

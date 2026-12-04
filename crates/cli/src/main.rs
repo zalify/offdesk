@@ -1456,6 +1456,36 @@ enum Commands {
     },
     /// Ask the owner a question with options and return immediately; the answer is typed into this terminal
     Ask(commands::terminal_bots::AskArgs),
+    /// Print your dossier as a Bot: who you are, the owner's rules, teammates, your notes, open items
+    Dossier {
+        /// For agent hooks: print nothing and exit 0 on any problem or outside a Bot terminal
+        #[arg(long)]
+        hook: bool,
+        /// With --hook: print only a dossier newer than the last one shown in this terminal
+        #[arg(long, requires = "hook")]
+        changed: bool,
+    },
+    /// Your notes as a Bot (`add`, `list`, `show`, `forget`): durable learnings that outlive this session
+    Memory {
+        #[command(subcommand)]
+        action: commands::dossier::MemoryAction,
+    },
+    /// Your rules as a Bot: `propose` one for the owner to confirm, `list` them
+    Rule {
+        #[command(subcommand)]
+        action: commands::dossier::RuleAction,
+    },
+    /// Your SOUL as a Bot: `show` it or `propose` a new one for the owner to confirm
+    Soul {
+        #[command(subcommand)]
+        action: commands::dossier::SoulAction,
+    },
+    /// The journal of what you closed (one line per finished or canceled item)
+    Journal {
+        /// How many lines
+        #[arg(long, default_value_t = 20)]
+        limit: i64,
+    },
     /// Agent-to-agent communication bus (direct messages, project channels, threads)
     Msg {
         #[command(subcommand)]
@@ -2527,6 +2557,20 @@ async fn run(cli: Cli) -> Result<(), CliError> {
         mcp::serve(mcp::Server::new(client, local.map(|m| m.machine_id))).await;
         return Ok(());
     }
+    // An agent hook never fails: with no usable config it still has its cache
+    if let Commands::Dossier { hook: true, changed } = cli.command {
+        let client = config::resolve(
+            cli.url.as_deref(),
+            cli.token.as_deref(),
+            env_url.as_deref(),
+            env_token.as_deref(),
+            file.as_ref(),
+        )
+        .and_then(|resolved| client::HubClient::new(&resolved))
+        .ok();
+        let _ = commands::dossier::dossier(client.as_ref(), true, changed).await;
+        return Ok(());
+    }
     let resolved = config::resolve(
         cli.url.as_deref(),
         cli.token.as_deref(),
@@ -2656,6 +2700,11 @@ async fn run(cli: Cli) -> Result<(), CliError> {
         Commands::Bot { action } => commands::bots::run(&hub_client, action).await,
         Commands::Item { action } => commands::terminal_bots::run_item(&hub_client, action).await,
         Commands::Ask(args) => commands::terminal_bots::ask(&hub_client, args).await,
+        Commands::Dossier { hook, changed } => commands::dossier::dossier(Some(&hub_client), hook, changed).await,
+        Commands::Memory { action } => commands::dossier::run_memory(&hub_client, action).await,
+        Commands::Rule { action } => commands::dossier::run_rule(&hub_client, action).await,
+        Commands::Soul { action } => commands::dossier::run_soul(&hub_client, action).await,
+        Commands::Journal { limit } => commands::dossier::run_journal(&hub_client, limit).await,
         Commands::Spaces { action } => match action {
             SpacesAction::Ls { json } => commands::spaces::ls(&hub_client, json).await,
             SpacesAction::Create {
@@ -2799,6 +2848,7 @@ async fn run(cli: Cli) -> Result<(), CliError> {
                 resume: None,
                 device_id: None,
                 space_id: None,
+                bot: false,
             };
             commands::runs::start(&hub_client, &machine, start, json).await
         }
@@ -3855,6 +3905,24 @@ mod tests {
             parse(&["item", "show", "3", "--json"]).unwrap().command,
             Commands::Item { action: ItemAction::Show { json: true, .. } }
         ));
+        assert!(matches!(parse(&["dossier"]).unwrap().command, Commands::Dossier { hook: false, changed: false }));
+        assert!(matches!(
+            parse(&["dossier", "--hook", "--changed"]).unwrap().command,
+            Commands::Dossier { hook: true, changed: true }
+        ));
+        assert!(parse(&["dossier", "--changed"]).is_err(), "--changed needs --hook");
+        assert!(matches!(
+            parse(&["memory", "add", "--topic", "deploy", "uses", "fly"]).unwrap().command,
+            Commands::Memory { action: commands::dossier::MemoryAction::Add { ref topic, ref text } }
+                if topic == "deploy" && text.len() == 2
+        ));
+        assert!(parse(&["memory", "add", "no topic"]).is_err());
+        assert!(matches!(
+            parse(&["rule", "propose", "never", "force-push"]).unwrap().command,
+            Commands::Rule { action: commands::dossier::RuleAction::Propose { .. } }
+        ));
+        assert!(matches!(parse(&["soul", "show"]).unwrap().command, Commands::Soul { .. }));
+        assert!(matches!(parse(&["journal", "--limit", "5"]).unwrap().command, Commands::Journal { limit: 5 }));
         match parse(&["ask", "Ship it?", "--option", "A", "--option", "B", "--recommended", "A", "--item", "4", "--no-free-text"])
             .unwrap()
             .command

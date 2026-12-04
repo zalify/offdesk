@@ -731,6 +731,10 @@ pub struct StartAgentRun {
     /// which the apps show in the Default Space.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub space_id: Option<String>,
+    /// The terminal will be adopted as a Bot right after it exists (the create dialog):
+    /// Claude then gets the Bot's dossier through its own hooks.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub bot: bool,
 }
 
 /// A started run and the terminal it runs in (`POST /api/agent-runs`).
@@ -762,6 +766,10 @@ pub struct AgentStart {
     /// `LOCAL_SESSIONS_CAPABILITY`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub resume: Option<String>,
+    /// A Bot's terminal: Claude starts with the dossier hooks and without the person's
+    /// global CLAUDE.md / AGENTS.md. Other agents ignore it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub bot: bool,
 }
 
 /// A node that checks `AgentStart::allowed_dirs` against real paths.
@@ -4192,6 +4200,7 @@ mod tests {
             external_ref: None,
             allowed_dirs: None,
             resume: None,
+            bot: false,
         };
         assert_eq!(start.validate(), Ok(()));
         start.prompt = Some(" Fix it".into());

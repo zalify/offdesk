@@ -115,6 +115,26 @@ pub fn latest_for_terminal(
     .optional()
 }
 
+/// Marks a run as started for a Bot's terminal (`StartAgentRun::bot`).
+pub fn mark_bot(conn: &Connection, run_id: &str) -> rusqlite::Result<()> {
+    conn.execute("UPDATE agent_runs SET bot = 1 WHERE id = ?1", params![run_id])?;
+    Ok(())
+}
+
+/// Whether the terminal's latest run is a Claude run started with `bot: true`: its node
+/// gave it the dossier hooks, so it needs no typed notice.
+pub fn latest_is_hooked_claude_bot(conn: &Connection, terminal_id: &str) -> rusqlite::Result<bool> {
+    let hooked: Option<bool> = conn
+        .query_row(
+            "SELECT bot != 0 AND agent = 'claude' FROM agent_runs WHERE terminal_id = ?1
+             ORDER BY started_at DESC, rowid DESC LIMIT 1",
+            params![terminal_id],
+            |r| r.get(0),
+        )
+        .optional()?;
+    Ok(hooked.unwrap_or(false))
+}
+
 pub fn insert(
     conn: &Connection,
     machine_id: &str,

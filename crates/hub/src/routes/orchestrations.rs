@@ -940,6 +940,7 @@ async fn spawn_child_run(
         resume: None,
         device_id: req.device_id,
         space_id: None,
+        bot: false,
     };
 
     let mut started = crate::routes::agent_runs::start_as(&state, &auth_user, start)

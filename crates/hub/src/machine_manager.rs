@@ -5864,6 +5864,7 @@ mod tests {
             resume: None,
             device_id: None,
             space_id: None,
+            bot: false,
         };
         let status = |id: &str| crate::db::agent_runs::find(&pool.get().unwrap(), id).unwrap().unwrap().status;
 

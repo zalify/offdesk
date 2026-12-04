@@ -176,6 +176,7 @@ pub fn startup_command(terminal_id: &str, start: &AgentStart) -> Result<String, 
         cli: tools.cli.as_deref(),
         claude_settings: claude_settings_path(),
         codex_config: codex_config_path(),
+        home: dirs::home_dir(),
     };
     startup_command_in(&dir, terminal_id, start, &hooks)
 }
@@ -186,6 +187,8 @@ struct Hooks<'a> {
     cli: Option<&'a Path>,
     claude_settings: Option<PathBuf>,
     codex_config: Option<PathBuf>,
+    /// The person's home: whose `CLAUDE.md` / `AGENTS.md` a Bot's Claude leaves out.
+    home: Option<PathBuf>,
 }
 
 fn startup_command_in(
@@ -246,18 +249,16 @@ fn startup_command_in(
     }
     if let Some(cli) = hooks.cli.map(|cli| cli.to_string_lossy().into_owned()) {
         match start.agent {
-            RunAgent::Claude if !claude_has_hooks(hooks.claude_settings.as_deref()) => {
-                let settings = serde_json::json!({
-                    "hooks": offdesk_protocol::claude_hook_groups(&cli)
-                        .into_iter()
-                        .map(|(event, group)| (event.to_string(), serde_json::json!([group])))
-                        .collect::<serde_json::Map<_, _>>()
-                });
-                let path = dir.join(format!("{terminal_id}.settings.json"));
-                write_private_file(&path, settings.to_string().as_bytes())
-                    .map_err(|e| format!("Could not save the agent's files: {e}"))?;
-                words.push("--settings".into());
-                words.push(quote(&path.to_string_lossy())?);
+            RunAgent::Claude => {
+                let has_state_hooks = claude_has_hooks(hooks.claude_settings.as_deref());
+                if !has_state_hooks || start.bot {
+                    let settings = claude_settings(&cli, start.bot, has_state_hooks, hooks.home.as_deref());
+                    let path = dir.join(format!("{terminal_id}.settings.json"));
+                    write_private_file(&path, settings.to_string().as_bytes())
+                        .map_err(|e| format!("Could not save the agent's files: {e}"))?;
+                    words.push("--settings".into());
+                    words.push(quote(&path.to_string_lossy())?);
+                }
             }
             RunAgent::Codex => {
                 if let Some(notify) = codex_notify(&cli, hooks.codex_config.as_deref()) {
@@ -309,6 +310,47 @@ fn codex_config_path() -> Option<PathBuf> {
         Some(dir) => Some(PathBuf::from(dir).join("config.toml")),
         None => dirs::home_dir().map(|home| home.join(".codex").join("config.toml")),
     }
+}
+
+/// The `--settings` JSON for a started Claude: Offdesk's state hooks (unless the person
+/// installed them already) and, for a Bot, the dossier hooks (`SessionStart` also fires
+/// on resume and compact, so compaction re-injects it; `UserPromptSubmit` prints only
+/// when the dossier changed) and the person's global instruction files left out, since
+/// the dossier carries the owner's rules.
+fn claude_settings(cli: &str, bot: bool, has_state_hooks: bool, home: Option<&Path>) -> serde_json::Value {
+    let mut events: serde_json::Map<String, serde_json::Value> = if has_state_hooks {
+        Default::default()
+    } else {
+        offdesk_protocol::claude_hook_groups(cli)
+            .into_iter()
+            .map(|(event, group)| (event.to_string(), serde_json::json!([group])))
+            .collect()
+    };
+    let mut settings = serde_json::Map::new();
+    if bot {
+        let cli = offdesk_protocol::shell_word(cli);
+        for (event, flags) in [("SessionStart", "--hook"), ("UserPromptSubmit", "--hook --changed")] {
+            let group = serde_json::json!({
+                "hooks": [{ "type": "command", "command": format!("{cli} dossier {flags}"), "timeout": 10 }]
+            });
+            // Claude runs every group of an event, so this sits beside the state hook's
+            match events.entry(event.to_string()).or_insert_with(|| serde_json::json!([])) {
+                serde_json::Value::Array(groups) => groups.push(group),
+                other => *other = serde_json::json!([group]),
+            }
+        }
+        if let Some(home) = home {
+            settings.insert(
+                "claudeMdExcludes".into(),
+                serde_json::json!([
+                    home.join(".claude").join("CLAUDE.md").to_string_lossy(),
+                    home.join("AGENTS.md").to_string_lossy()
+                ]),
+            );
+        }
+    }
+    settings.insert("hooks".into(), events.into());
+    settings.into()
 }
 
 /// Whether the person installed Offdesk's hooks in Claude's settings already (then a
@@ -424,6 +466,7 @@ mod tests {
             external_ref: None,
             allowed_dirs: None,
             resume: None,
+            bot: false,
         }
     }
 
@@ -432,6 +475,7 @@ mod tests {
             cli: None,
             claude_settings: None,
             codex_config: None,
+            home: None,
         }
     }
 
@@ -556,6 +600,7 @@ mod tests {
             cli: Some(&cli),
             claude_settings: Some(settings.clone()),
             codex_config: None,
+            home: None,
         };
         let command =
             startup_command_in(&dir, TERMINAL, &start(RunAgent::Claude, None), &hooks).unwrap();
@@ -583,6 +628,98 @@ mod tests {
         assert!(!command.contains("--settings"));
     }
 
+    fn read_settings(dir: &Path) -> serde_json::Value {
+        let file = dir.join(format!("{TERMINAL}.settings.json"));
+        serde_json::from_str(&std::fs::read_to_string(file).unwrap()).unwrap()
+    }
+
+    fn bot_hooks<'a>(cli: &'a Path, settings: Option<PathBuf>) -> Hooks<'a> {
+        Hooks {
+            cli: Some(cli),
+            claude_settings: settings,
+            codex_config: None,
+            home: Some(PathBuf::from("/fake/home")),
+        }
+    }
+
+    #[test]
+    fn a_bot_claude_gets_dossier_hooks_and_excludes_beside_the_state_hooks() {
+        let dir = temp_dir("bot-claude");
+        let cli = PathBuf::from("/Users/a b/.local/bin/offdesk");
+        let mut claude = start(RunAgent::Claude, None);
+        claude.bot = true;
+        let command = startup_command_in(&dir, TERMINAL, &claude, &bot_hooks(&cli, Some(dir.join("none.json")))).unwrap();
+        assert!(command.contains(" claude --settings "), "{command}");
+        let written = read_settings(&dir);
+        assert_eq!(
+            written["hooks"]["SessionStart"][1]["hooks"][0],
+            serde_json::json!({"type": "command", "command": "'/Users/a b/.local/bin/offdesk' dossier --hook", "timeout": 10})
+        );
+        assert_eq!(
+            written["hooks"]["UserPromptSubmit"][1]["hooks"][0]["command"],
+            "'/Users/a b/.local/bin/offdesk' dossier --hook --changed"
+        );
+        // The state hooks stay, first in each event's list
+        assert_eq!(
+            written["hooks"]["SessionStart"][0]["hooks"][0]["command"],
+            "'/Users/a b/.local/bin/offdesk' hook claude SessionStart"
+        );
+        assert_eq!(
+            written["hooks"]["PreToolUse"][0]["hooks"][0]["command"],
+            "'/Users/a b/.local/bin/offdesk' hook claude PreToolUse"
+        );
+        assert_eq!(
+            written["claudeMdExcludes"],
+            serde_json::json!(["/fake/home/.claude/CLAUDE.md", "/fake/home/AGENTS.md"])
+        );
+    }
+
+    #[test]
+    fn a_bot_claude_with_the_persons_own_state_hooks_gets_only_the_bot_parts() {
+        let dir = temp_dir("bot-claude-own");
+        let cli = PathBuf::from("/bin/offdesk");
+        let settings = dir.join("settings.json");
+        std::fs::write(&settings, serde_json::json!({"hooks": {"Stop": [{"hooks": [{"type": "command", "command": "/x/offdesk hook claude Stop"}]}]}}).to_string()).unwrap();
+        let mut claude = start(RunAgent::Claude, None);
+        claude.bot = true;
+        let command = startup_command_in(&dir, TERMINAL, &claude, &bot_hooks(&cli, Some(settings.clone()))).unwrap();
+        assert!(command.contains("--settings"), "{command}");
+        let written = read_settings(&dir);
+        let events: Vec<_> = written["hooks"].as_object().unwrap().keys().cloned().collect();
+        assert_eq!(events, ["SessionStart", "UserPromptSubmit"]);
+        assert_eq!(written["hooks"]["SessionStart"].as_array().unwrap().len(), 1);
+        assert_eq!(written["hooks"]["SessionStart"][0]["hooks"][0]["command"], "/bin/offdesk dossier --hook");
+        assert!(written["claudeMdExcludes"].is_array());
+    }
+
+    #[test]
+    fn bot_changes_nothing_for_a_plain_claude_or_other_agents() {
+        let dir = temp_dir("bot-other");
+        let cli = PathBuf::from("/bin/offdesk");
+        let hooks = bot_hooks(&cli, Some(dir.join("none.json")));
+        // Not a Bot: no dossier parts, no excludes
+        let command = startup_command_in(&dir, TERMINAL, &start(RunAgent::Claude, None), &hooks).unwrap();
+        assert!(command.contains("--settings"));
+        let written = read_settings(&dir);
+        assert!(written.get("claudeMdExcludes").is_none());
+        assert_eq!(written["hooks"]["SessionStart"].as_array().unwrap().len(), 1);
+        assert!(!written.to_string().contains("dossier"));
+        // Codex and agy: the same command with or without `bot`
+        for agent in [RunAgent::Codex, RunAgent::Antigravity] {
+            let plain = startup_command_in(&dir, TERMINAL, &start(agent, Some("hi")), &hooks).unwrap();
+            let mut bot = start(agent, Some("hi"));
+            bot.bot = true;
+            let with_bot = startup_command_in(&dir, TERMINAL, &bot, &hooks).unwrap();
+            assert_eq!(plain, with_bot);
+            assert!(!with_bot.contains("--settings") && !with_bot.contains("dossier"));
+        }
+        // Without the CLI a Bot's Claude can't run the hooks, and keeps the person's files
+        let mut claude = start(RunAgent::Claude, None);
+        claude.bot = true;
+        let command = startup_command_in(&dir, TERMINAL, &claude, &no_hooks()).unwrap();
+        assert!(!command.contains("--settings"));
+    }
+
     #[test]
     fn codex_notify_chains_the_persons_own_program() {
         let dir = temp_dir("codex-notify");
@@ -605,6 +742,7 @@ mod tests {
             cli: Some(&cli),
             claude_settings: None,
             codex_config: Some(config.clone()),
+            home: None,
         };
         let command =
             startup_command_in(&dir, TERMINAL, &start(RunAgent::Codex, None), &hooks).unwrap();

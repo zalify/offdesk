@@ -486,8 +486,13 @@ pub fn adopt_terminal(
         other => BotError::Db(other),
     })?;
     tx.commit()?;
+    // A Claude started for a Bot (agent run with `bot: true`) has the dossier through its
+    // own hooks: no typed notice for it.
+    if agent_runs::latest_is_hooked_claude_bot(conn, terminal_id)? {
+        conn.execute("UPDATE terminal_bots SET dossier_notices = 0 WHERE id = ?1", params![id])?;
+    }
     let bot = get_bot(conn, user_id, &id)?.ok_or_else(|| BotError::NotFound("bot not found".into()))?;
-    // An adopted terminal gets no hook injection: queue the one-line dossier notice.
+    // Any other adopted terminal gets no hook injection: queue the one-line dossier notice.
     super::bot_dossier::ensure_notice(conn, &bot)?;
     Ok(bot)
 }
@@ -826,6 +831,30 @@ pub(crate) mod tests {
         assert_eq!(bot.handle, "probe");
         assert_eq!(bot.machine_id, "m1");
         assert!(bot.archived_at.is_none());
+    }
+
+    #[test]
+    fn adopting_a_hooked_claude_bot_run_turns_the_typed_notice_off() {
+        use offdesk_protocol::RunAgent;
+        let conn = test_conn();
+        for (term, agent, bot, expect_notices) in [
+            ("t-claude-bot", RunAgent::Claude, true, false),
+            ("t-claude-plain", RunAgent::Claude, false, true),
+            ("t-codex-bot", RunAgent::Codex, true, true),
+            ("t-no-run", RunAgent::Claude, false, true),
+        ] {
+            add_terminal(&conn, term, "m1");
+            if term != "t-no-run" {
+                let run = agent_runs::insert_started(&conn, &format!("run-{term}"), "m1", term, agent, "/tmp", None, None).unwrap();
+                if bot {
+                    agent_runs::mark_bot(&conn, &run.id).unwrap();
+                }
+            }
+            let adopted = adopt(&conn, term, &format!("B {term}")).unwrap();
+            assert_eq!(adopted.dossier_notices, expect_notices, "{term}");
+            let stored = get_bot(&conn, "u1", &adopted.id).unwrap().unwrap();
+            assert_eq!(stored.dossier_notices, expect_notices, "{term}");
+        }
     }
 
     #[test]
