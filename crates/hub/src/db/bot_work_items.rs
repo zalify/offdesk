@@ -1,0 +1,981 @@
+//! The Bot ledger: work items a terminal Bot keeps, with an append-only event log.
+//!
+//! Rules live in small pure functions (`check_actor`, `check_transition`, `stale_info`)
+//! so they can be unit-tested without a database.
+
+use rusqlite::{params, Connection, OptionalExtension};
+use serde::Serialize;
+use serde_json::json;
+
+use super::bot_text::{
+    check_len, clean_text, MAX_BODY, MAX_CLOSE_NOTE, MAX_COMMENT, MAX_DONE_MEANS, MAX_TITLE,
+    MAX_WAITING_ON,
+};
+use super::now_ms;
+use super::terminal_bots::{get_bot, Actor, BotError, SpaceScope};
+
+pub const OPEN_STATUSES: &[&str] = &["planned", "working", "waiting", "needs_you", "review"];
+pub const CLOSED_STATUSES: &[&str] = &["done", "canceled"];
+pub const DAY_MS: i64 = 86_400_000;
+pub const DEFAULT_STALE_DAYS: i64 = 3;
+/// Planned items are expected to sit longer before they count as stale.
+pub const PLANNED_STALE_FACTOR: i64 = 3;
+
+pub fn is_valid_status(status: &str) -> bool {
+    OPEN_STATUSES.contains(&status) || CLOSED_STATUSES.contains(&status)
+}
+
+pub fn is_open_status(status: &str) -> bool {
+    OPEN_STATUSES.contains(&status)
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq)]
+pub struct WorkItemRow {
+    pub id: String,
+    pub number: i64,
+    pub user_id: String,
+    /// `None` is the Default Space.
+    pub space_id: Option<String>,
+    pub bot_id: String,
+    pub title: String,
+    pub body: String,
+    pub done_means: String,
+    pub status: String,
+    pub waiting_on: String,
+    pub close_note: String,
+    pub canceled_by_owner: bool,
+    pub created_at: i64,
+    pub updated_at: i64,
+    pub closed_at: Option<i64>,
+}
+
+/// An item as the API shows it: the row plus derived staleness.
+#[derive(Debug, Clone, Serialize, PartialEq)]
+pub struct WorkItemView {
+    #[serde(flatten)]
+    pub item: WorkItemRow,
+    pub stale: bool,
+    pub waited_days: i64,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq)]
+pub struct WorkItemEvent {
+    pub id: String,
+    pub item_id: String,
+    pub seq: i64,
+    pub kind: String,
+    pub actor_kind: String,
+    pub actor_ref: Option<String>,
+    pub payload: serde_json::Value,
+    pub at: i64,
+}
+
+const ITEM_COLUMNS: &str = "id, number, user_id, space_id, bot_id, title, body, done_means, status, \
+     waiting_on, close_note, canceled_by_owner, created_at, updated_at, closed_at";
+
+fn item_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<WorkItemRow> {
+    Ok(WorkItemRow {
+        id: row.get(0)?,
+        number: row.get(1)?,
+        user_id: row.get(2)?,
+        space_id: row.get(3)?,
+        bot_id: row.get(4)?,
+        title: row.get(5)?,
+        body: row.get(6)?,
+        done_means: row.get(7)?,
+        status: row.get(8)?,
+        waiting_on: row.get(9)?,
+        close_note: row.get(10)?,
+        canceled_by_owner: row.get(11)?,
+        created_at: row.get(12)?,
+        updated_at: row.get(13)?,
+        closed_at: row.get(14)?,
+    })
+}
+
+// --- pure rules -------------------------------------------------------------------------
+
+/// Only the owning Bot or the owner (or the system) may change an item.
+pub fn check_actor(actor: &Actor, item_bot_id: &str) -> Result<(), BotError> {
+    match actor {
+        Actor::Bot(id) if id != item_bot_id => Err(BotError::Forbidden(
+            "only the bot that owns this item or the owner can change it".into(),
+        )),
+        _ => Ok(()),
+    }
+}
+
+/// Status transition rules. `waiting_on` is the value the item will have after the change.
+pub fn check_transition(
+    from: &str,
+    to: &str,
+    actor: &Actor,
+    canceled_by_owner: bool,
+    waiting_on: &str,
+    note: &str,
+) -> Result<(), BotError> {
+    if !is_valid_status(to) {
+        return Err(BotError::Invalid(format!(
+            "invalid status '{to}' (use planned, working, waiting, needs_you, review, done or canceled)"
+        )));
+    }
+    if to == "waiting" && waiting_on.trim().is_empty() {
+        return Err(BotError::Invalid("waiting requires waiting_on (what are you waiting for?)".into()));
+    }
+    if to == "canceled" && note.trim().is_empty() {
+        return Err(BotError::Invalid("canceling requires a reason".into()));
+    }
+    if to == "done" && (from == "working" || from == "review") && note.trim().is_empty() {
+        return Err(BotError::Invalid("marking an item done requires a close note".into()));
+    }
+    // A Bot may not undo the owner's cancel by moving the item out of `canceled`.
+    if from == "canceled" && to != "canceled" && canceled_by_owner && matches!(actor, Actor::Bot(_)) {
+        return Err(BotError::Forbidden("the owner canceled this item; a bot cannot reopen it".into()));
+    }
+    Ok(())
+}
+
+/// Derived staleness for an item: `(stale, waited_days)`. Closed items are never stale.
+/// An open item is stale when its last activity is older than `stale_days` days
+/// (`planned` items use `PLANNED_STALE_FACTOR` times that).
+pub fn stale_info(status: &str, last_activity_at: i64, now: i64, stale_days: i64) -> (bool, i64) {
+    if !is_open_status(status) {
+        return (false, 0);
+    }
+    let stale_days = stale_days.max(1);
+    let threshold_days = if status == "planned" { stale_days * PLANNED_STALE_FACTOR } else { stale_days };
+    let elapsed = (now - last_activity_at).max(0);
+    (elapsed > threshold_days * DAY_MS, elapsed / DAY_MS)
+}
+
+// --- cleaning helpers ---------------------------------------------------------------------
+
+fn clean_field(field: &str, value: &str, multiline: bool, max: usize) -> Result<String, BotError> {
+    let cleaned = clean_text(value, multiline);
+    check_len(field, &cleaned, max).map_err(BotError::Invalid)?;
+    Ok(cleaned)
+}
+
+fn clean_title(value: &str) -> Result<String, BotError> {
+    let title = clean_field("title", value, false, MAX_TITLE)?;
+    if title.is_empty() {
+        return Err(BotError::Invalid("title must not be empty".into()));
+    }
+    Ok(title)
+}
+
+// --- events ------------------------------------------------------------------------------
+
+fn append_event(
+    conn: &Connection,
+    item_id: &str,
+    kind: &str,
+    actor: &Actor,
+    payload: serde_json::Value,
+    at: i64,
+) -> rusqlite::Result<()> {
+    let seq: i64 = conn.query_row(
+        "SELECT COALESCE(MAX(seq), 0) + 1 FROM bot_work_item_events WHERE item_id = ?1",
+        params![item_id],
+        |r| r.get(0),
+    )?;
+    conn.execute(
+        "INSERT INTO bot_work_item_events (id, item_id, seq, kind, actor_kind, actor_ref, payload_json, at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+        params![
+            uuid::Uuid::new_v4().to_string(),
+            item_id,
+            seq,
+            kind,
+            actor.kind(),
+            actor.actor_ref(),
+            payload.to_string(),
+            at
+        ],
+    )?;
+    Ok(())
+}
+
+pub fn list_events(conn: &Connection, item_id: &str) -> rusqlite::Result<Vec<WorkItemEvent>> {
+    let mut stmt = conn.prepare(
+        "SELECT id, item_id, seq, kind, actor_kind, actor_ref, payload_json, at
+         FROM bot_work_item_events WHERE item_id = ?1 ORDER BY seq ASC",
+    )?;
+    let rows = stmt.query_map(params![item_id], |r| {
+        let payload: String = r.get(6)?;
+        Ok(WorkItemEvent {
+            id: r.get(0)?,
+            item_id: r.get(1)?,
+            seq: r.get(2)?,
+            kind: r.get(3)?,
+            actor_kind: r.get(4)?,
+            actor_ref: r.get(5)?,
+            payload: serde_json::from_str(&payload).unwrap_or(serde_json::Value::Null),
+            at: r.get(7)?,
+        })
+    })?;
+    rows.collect()
+}
+
+// --- queries -----------------------------------------------------------------------------
+
+/// Look an item up by uuid or by its per-user number (all digits).
+pub fn find_item(conn: &Connection, user_id: &str, id_or_number: &str) -> rusqlite::Result<Option<WorkItemRow>> {
+    let key = id_or_number.trim().trim_start_matches('#');
+    if !key.is_empty() && key.bytes().all(|b| b.is_ascii_digit()) {
+        if let Ok(number) = key.parse::<i64>() {
+            return conn
+                .query_row(
+                    &format!("SELECT {ITEM_COLUMNS} FROM bot_work_items WHERE user_id = ?1 AND number = ?2"),
+                    params![user_id, number],
+                    item_row,
+                )
+                .optional();
+        }
+    }
+    conn.query_row(
+        &format!("SELECT {ITEM_COLUMNS} FROM bot_work_items WHERE user_id = ?1 AND id = ?2"),
+        params![user_id, key],
+        item_row,
+    )
+    .optional()
+}
+
+fn last_activity(conn: &Connection, item: &WorkItemRow) -> rusqlite::Result<i64> {
+    let last: Option<i64> = conn.query_row(
+        "SELECT MAX(at) FROM bot_work_item_events WHERE item_id = ?1",
+        params![item.id],
+        |r| r.get(0),
+    )?;
+    Ok(last.unwrap_or(item.updated_at))
+}
+
+pub fn view_item(conn: &Connection, item: WorkItemRow, now: i64, stale_days: i64) -> rusqlite::Result<WorkItemView> {
+    let (stale, waited_days) = stale_info(&item.status, last_activity(conn, &item)?, now, stale_days);
+    Ok(WorkItemView { item, stale, waited_days })
+}
+
+#[derive(Default)]
+pub struct ItemFilter<'a> {
+    pub scope: SpaceScope<'a>,
+    pub bot_id: Option<&'a str>,
+    pub status: Option<&'a str>,
+    pub include_closed: bool,
+}
+
+/// List items, newest activity first. Closed items are hidden unless `include_closed`
+/// or an explicit closed `status` filter asks for them. A named Space must be the user's.
+pub fn list_items(
+    conn: &Connection,
+    user_id: &str,
+    filter: &ItemFilter<'_>,
+    now: i64,
+    stale_days: i64,
+) -> Result<Vec<WorkItemView>, BotError> {
+    filter.scope.verify(conn, user_id)?;
+    let (space_id, unscoped) = filter.scope.sql_params();
+    if let Some(status) = filter.status {
+        if !is_valid_status(status) {
+            return Err(BotError::Invalid(format!("invalid status '{status}'")));
+        }
+    }
+    let include_closed = filter.include_closed || filter.status.is_some_and(|s| !is_open_status(s));
+    let mut stmt = conn.prepare(&format!(
+        "SELECT {ITEM_COLUMNS} FROM bot_work_items
+         WHERE user_id = ?1
+           AND (?2 IS NULL OR space_id = ?2)
+           AND (?6 = 0 OR space_id IS NULL)
+           AND (?3 IS NULL OR bot_id = ?3)
+           AND (?4 IS NULL OR status = ?4)
+           AND (?5 = 1 OR status NOT IN ('done', 'canceled'))
+         ORDER BY updated_at DESC, number DESC"
+    ))?;
+    let rows = stmt
+        .query_map(
+            params![user_id, space_id, filter.bot_id, filter.status, include_closed as i64, unscoped],
+            item_row,
+        )?
+        .collect::<Result<Vec<_>, _>>()?;
+    let mut out = Vec::with_capacity(rows.len());
+    for row in rows {
+        out.push(view_item(conn, row, now, stale_days)?);
+    }
+    Ok(out)
+}
+
+// --- mutations ---------------------------------------------------------------------------
+
+pub struct NewItem<'a> {
+    pub title: &'a str,
+    pub body: &'a str,
+    pub done_means: &'a str,
+    /// `planned` or `working` (default `working`).
+    pub status: Option<&'a str>,
+}
+
+/// Create an item. A Bot actor always creates for itself; the owner must name the Bot.
+/// The item inherits the Bot's Space.
+pub fn create_item(
+    conn: &Connection,
+    user_id: &str,
+    actor: &Actor,
+    bot_id: Option<&str>,
+    new: &NewItem<'_>,
+) -> Result<WorkItemRow, BotError> {
+    let bot_id = match (actor, bot_id.map(str::trim).filter(|b| !b.is_empty())) {
+        (Actor::Bot(own), None) => own.as_str(),
+        (Actor::Bot(own), Some(given)) if given == own => own.as_str(),
+        (Actor::Bot(_), Some(_)) => {
+            return Err(BotError::Forbidden("a bot can only add items to itself".into()));
+        }
+        (_, Some(given)) => given,
+        (_, None) => return Err(BotError::Invalid("bot_id is required".into())),
+    };
+    let bot = get_bot(conn, user_id, bot_id)?
+        .filter(|b| b.archived_at.is_none())
+        .ok_or_else(|| BotError::NotFound("bot not found".into()))?;
+    let title = clean_title(new.title)?;
+    let body = clean_field("body", new.body, true, MAX_BODY)?;
+    let done_means = clean_field("done_means", new.done_means, true, MAX_DONE_MEANS)?;
+    let status = new.status.unwrap_or("working");
+    if !matches!(status, "planned" | "working") {
+        return Err(BotError::Invalid("a new item starts as planned or working".into()));
+    }
+    let tx = conn.unchecked_transaction()?;
+    let number: i64 = tx.query_row(
+        "SELECT COALESCE(MAX(number), 0) + 1 FROM bot_work_items WHERE user_id = ?1",
+        params![user_id],
+        |r| r.get(0),
+    )?;
+    let id = uuid::Uuid::new_v4().to_string();
+    let now = now_ms();
+    tx.execute(
+        "INSERT INTO bot_work_items
+            (id, number, user_id, space_id, bot_id, title, body, done_means, status, created_at, updated_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?10)",
+        params![id, number, user_id, bot.space_id, bot.id, title, body, done_means, status, now],
+    )?;
+    append_event(&tx, &id, "made", actor, json!({ "status": status, "title": title }), now)?;
+    tx.commit()?;
+    find_item(conn, user_id, &id)?.ok_or_else(|| BotError::NotFound("item not found".into()))
+}
+
+#[derive(Default)]
+pub struct ItemPatch<'a> {
+    pub title: Option<&'a str>,
+    pub body: Option<&'a str>,
+    pub done_means: Option<&'a str>,
+    pub status: Option<&'a str>,
+    pub waiting_on: Option<&'a str>,
+    /// Close note / cancel reason / status comment; needs a status change.
+    pub note: Option<&'a str>,
+}
+
+/// Apply a patch. Appends an `edited` event for field changes and a `status` event for
+/// status / waiting_on changes; bumps `updated_at` when anything changed.
+pub fn update_item(
+    conn: &Connection,
+    user_id: &str,
+    actor: &Actor,
+    id_or_number: &str,
+    patch: &ItemPatch<'_>,
+) -> Result<WorkItemRow, BotError> {
+    let item = find_item(conn, user_id, id_or_number)?
+        .ok_or_else(|| BotError::NotFound("item not found".into()))?;
+    check_actor(actor, &item.bot_id)?;
+
+    let title = match patch.title {
+        Some(t) => clean_title(t)?,
+        None => item.title.clone(),
+    };
+    let body = match patch.body {
+        Some(b) => clean_field("body", b, true, MAX_BODY)?,
+        None => item.body.clone(),
+    };
+    let done_means = match patch.done_means {
+        Some(d) => clean_field("done_means", d, true, MAX_DONE_MEANS)?,
+        None => item.done_means.clone(),
+    };
+    let note = match patch.note {
+        Some(n) => clean_field("note", n, true, MAX_CLOSE_NOTE)?,
+        None => String::new(),
+    };
+    let new_waiting = match patch.waiting_on {
+        Some(w) => Some(clean_field("waiting_on", w, false, MAX_WAITING_ON)?),
+        None => None,
+    };
+
+    let to = patch.status.map(str::trim).unwrap_or(&item.status);
+    let status_changes = to != item.status;
+    if !note.is_empty() && !status_changes {
+        return Err(BotError::Invalid("note needs a status change (use a comment instead)".into()));
+    }
+    // Waiting keeps its reason; every other status clears it.
+    let waiting_on = if to == "waiting" {
+        new_waiting.clone().unwrap_or_else(|| item.waiting_on.clone())
+    } else {
+        String::new()
+    };
+    if status_changes {
+        check_transition(&item.status, to, actor, item.canceled_by_owner, &waiting_on, &note)?;
+    } else if !is_valid_status(to) {
+        return Err(BotError::Invalid(format!("invalid status '{to}'")));
+    } else if to == "waiting" && waiting_on.is_empty() {
+        return Err(BotError::Invalid("waiting requires waiting_on (what are you waiting for?)".into()));
+    }
+
+    let mut changed_fields = Vec::new();
+    if title != item.title {
+        changed_fields.push("title");
+    }
+    if body != item.body {
+        changed_fields.push("body");
+    }
+    if done_means != item.done_means {
+        changed_fields.push("done_means");
+    }
+    let status_event = status_changes || waiting_on != item.waiting_on;
+    if changed_fields.is_empty() && !status_event {
+        return Ok(item);
+    }
+
+    let now = now_ms();
+    let (mut close_note, mut canceled_by_owner, mut closed_at) =
+        (item.close_note.clone(), item.canceled_by_owner, item.closed_at);
+    if status_changes {
+        if is_open_status(to) {
+            // Reopened (or still open): a close note and cancel flag no longer apply.
+            close_note.clear();
+            canceled_by_owner = false;
+            closed_at = None;
+        } else {
+            close_note = note.clone();
+            canceled_by_owner = to == "canceled" && matches!(actor, Actor::Owner);
+            if is_open_status(&item.status) {
+                closed_at = Some(now);
+            }
+        }
+    }
+
+    let tx = conn.unchecked_transaction()?;
+    tx.execute(
+        "UPDATE bot_work_items
+         SET title = ?1, body = ?2, done_means = ?3, status = ?4, waiting_on = ?5, close_note = ?6,
+             canceled_by_owner = ?7, closed_at = ?8, updated_at = ?9
+         WHERE id = ?10",
+        params![title, body, done_means, to, waiting_on, close_note, canceled_by_owner, closed_at, now, item.id],
+    )?;
+    if !changed_fields.is_empty() {
+        append_event(&tx, &item.id, "edited", actor, json!({ "fields": changed_fields }), now)?;
+    }
+    if status_event {
+        let mut payload = json!({ "from": item.status, "to": to });
+        if !waiting_on.is_empty() {
+            payload["waiting_on"] = json!(waiting_on);
+        }
+        if !note.is_empty() {
+            payload["note"] = json!(note);
+        }
+        append_event(&tx, &item.id, "status", actor, payload, now)?;
+    }
+    tx.commit()?;
+    find_item(conn, user_id, &item.id)?.ok_or_else(|| BotError::NotFound("item not found".into()))
+}
+
+/// Append a comment event and bump the item's `updated_at`.
+pub fn add_comment(
+    conn: &Connection,
+    user_id: &str,
+    actor: &Actor,
+    id_or_number: &str,
+    text: &str,
+) -> Result<WorkItemEvent, BotError> {
+    let item = find_item(conn, user_id, id_or_number)?
+        .ok_or_else(|| BotError::NotFound("item not found".into()))?;
+    check_actor(actor, &item.bot_id)?;
+    let text = clean_field("comment", text, true, MAX_COMMENT)?;
+    if text.is_empty() {
+        return Err(BotError::Invalid("comment must not be empty".into()));
+    }
+    let now = now_ms();
+    let tx = conn.unchecked_transaction()?;
+    append_event(&tx, &item.id, "commented", actor, json!({ "text": text }), now)?;
+    tx.execute("UPDATE bot_work_items SET updated_at = ?1 WHERE id = ?2", params![now, item.id])?;
+    tx.commit()?;
+    let events = list_events(conn, &item.id)?;
+    events.into_iter().last().ok_or_else(|| BotError::NotFound("event not found".into()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::db::terminal_bots::tests::{add_terminal, test_conn};
+    use crate::db::terminal_bots::{adopt_terminal, archive_bot, update_bot, AdoptRequest, BotPatch};
+    use crate::db::spaces;
+
+    fn bot(conn: &Connection, term: &str, name: &str) -> String {
+        add_terminal(conn, term, "m1");
+        adopt_terminal(
+            conn,
+            "u1",
+            &AdoptRequest { terminal_id: term, name, role: None, handle: None, space_id: None },
+        )
+        .unwrap()
+        .id
+    }
+
+    fn new_item<'a>(title: &'a str) -> NewItem<'a> {
+        NewItem { title, body: "", done_means: "", status: None }
+    }
+
+    fn make(conn: &Connection, bot_id: &str, title: &str) -> WorkItemRow {
+        create_item(conn, "u1", &Actor::Bot(bot_id.to_string()), None, &new_item(title)).unwrap()
+    }
+
+    fn set_status(conn: &Connection, actor: &Actor, n: i64, status: &str, note: Option<&str>) -> Result<WorkItemRow, BotError> {
+        update_item(
+            conn,
+            "u1",
+            actor,
+            &n.to_string(),
+            &ItemPatch { status: Some(status), note, ..Default::default() },
+        )
+    }
+
+    #[test]
+    fn pure_transition_rules() {
+        let bot = Actor::Bot("b1".into());
+        let owner = Actor::Owner;
+        // waiting needs waiting_on
+        assert!(check_transition("working", "waiting", &bot, false, "", "").is_err());
+        assert!(check_transition("working", "waiting", &bot, false, "  ", "").is_err());
+        assert!(check_transition("working", "waiting", &bot, false, "CI", "").is_ok());
+        // canceled needs a reason
+        assert!(check_transition("working", "canceled", &owner, false, "", "").is_err());
+        assert!(check_transition("working", "canceled", &owner, false, "", "no longer needed").is_ok());
+        // done needs a note from working and review, but not from planned
+        assert!(check_transition("review", "done", &bot, false, "", "").is_err());
+        assert!(check_transition("working", "done", &bot, false, "", "").is_err());
+        assert!(check_transition("review", "done", &bot, false, "", "shipped").is_ok());
+        assert!(check_transition("planned", "done", &bot, false, "", "").is_ok());
+        // bad status
+        assert!(matches!(check_transition("working", "bogus", &bot, false, "", ""), Err(BotError::Invalid(_))));
+        // owner-cancel reopen guard: bots forbidden, owner fine, bot cancel is reopenable
+        assert!(matches!(
+            check_transition("canceled", "working", &bot, true, "", ""),
+            Err(BotError::Forbidden(_))
+        ));
+        assert!(matches!(
+            check_transition("canceled", "done", &bot, true, "", "x"),
+            Err(BotError::Forbidden(_))
+        ));
+        assert!(check_transition("canceled", "working", &owner, true, "", "").is_ok());
+        assert!(check_transition("canceled", "working", &bot, false, "", "").is_ok());
+        assert!(check_transition("done", "working", &bot, false, "", "").is_ok());
+    }
+
+    #[test]
+    fn pure_actor_rule() {
+        assert!(check_actor(&Actor::Owner, "b1").is_ok());
+        assert!(check_actor(&Actor::System, "b1").is_ok());
+        assert!(check_actor(&Actor::Bot("b1".into()), "b1").is_ok());
+        assert!(matches!(check_actor(&Actor::Bot("b2".into()), "b1"), Err(BotError::Forbidden(_))));
+    }
+
+    #[test]
+    fn pure_stale_derivation_with_planned_three_times() {
+        let now = 100 * DAY_MS;
+        // Fresh and just past the threshold for working.
+        assert_eq!(stale_info("working", now - 2 * DAY_MS, now, 3), (false, 2));
+        assert_eq!(stale_info("working", now - 3 * DAY_MS, now, 3), (false, 3));
+        assert_eq!(stale_info("working", now - 3 * DAY_MS - 1, now, 3), (true, 3));
+        assert_eq!(stale_info("waiting", now - 4 * DAY_MS, now, 3), (true, 4));
+        assert_eq!(stale_info("needs_you", now - 4 * DAY_MS, now, 3), (true, 4));
+        assert_eq!(stale_info("review", now - 4 * DAY_MS, now, 3), (true, 4));
+        // Planned uses 3x.
+        assert_eq!(stale_info("planned", now - 8 * DAY_MS, now, 3), (false, 8));
+        assert_eq!(stale_info("planned", now - 9 * DAY_MS - 1, now, 3), (true, 9));
+        // Closed items are never stale.
+        assert_eq!(stale_info("done", now - 50 * DAY_MS, now, 3), (false, 0));
+        assert_eq!(stale_info("canceled", now - 50 * DAY_MS, now, 3), (false, 0));
+        // Custom threshold, clock skew.
+        assert_eq!(stale_info("working", now - 2 * DAY_MS - 1, now, 1), (true, 2));
+        assert_eq!(stale_info("working", now + DAY_MS, now, 3), (false, 0));
+    }
+
+    #[test]
+    fn numbers_are_sequential_per_user_and_items_inherit_the_bot_space() {
+        let conn = test_conn();
+        spaces::create_space(&conn, "s-a", "u1", "A", None, None, None, 0).unwrap();
+        let b = bot(&conn, "t1", "Probe");
+        let one = make(&conn, &b, "first");
+        let two = make(&conn, &b, "second");
+        assert_eq!((one.number, two.number), (1, 2));
+        assert_eq!(one.space_id, None, "no group Space: the Default Space is NULL");
+        assert_eq!(one.status, "working");
+        // Another user's numbering is independent.
+        add_terminal(&conn, "t-u2", "m2");
+        let b2 = adopt_terminal(
+            &conn,
+            "u2",
+            &AdoptRequest { terminal_id: "t-u2", name: "Other", role: None, handle: None, space_id: None },
+        )
+        .unwrap();
+        let theirs = create_item(&conn, "u2", &Actor::Bot(b2.id), None, &new_item("x")).unwrap();
+        assert_eq!(theirs.number, 1);
+        // Lookup by number or id, scoped to the user.
+        assert_eq!(find_item(&conn, "u1", "2").unwrap().unwrap().id, two.id);
+        assert_eq!(find_item(&conn, "u1", "#2").unwrap().unwrap().id, two.id);
+        assert_eq!(find_item(&conn, "u1", &two.id).unwrap().unwrap().number, 2);
+        assert!(find_item(&conn, "u2", &two.id).unwrap().is_none());
+        // Moving the Bot re-stamps its items.
+        spaces::create_space(&conn, "s-b", "u1", "B", None, None, None, 1).unwrap();
+        update_bot(&conn, "u1", &b, &BotPatch { space_id: Some(Some("s-b")), ..Default::default() }).unwrap();
+        assert_eq!(find_item(&conn, "u1", "1").unwrap().unwrap().space_id.as_deref(), Some("s-b"));
+        // Moving to Default re-stamps NULL.
+        update_bot(&conn, "u1", &b, &BotPatch { space_id: Some(None), ..Default::default() }).unwrap();
+        assert_eq!(find_item(&conn, "u1", "1").unwrap().unwrap().space_id, None);
+        // New items follow the Bot's current Space.
+        update_bot(&conn, "u1", &b, &BotPatch { space_id: Some(Some("s-a")), ..Default::default() }).unwrap();
+        assert_eq!(make(&conn, &b, "later").space_id.as_deref(), Some("s-a"));
+    }
+
+    #[test]
+    fn create_permissions_and_initial_status() {
+        let conn = test_conn();
+        let a = bot(&conn, "t1", "A");
+        let b = bot(&conn, "t2", "B");
+        // A bot cannot add to another bot.
+        assert!(matches!(
+            create_item(&conn, "u1", &Actor::Bot(a.clone()), Some(&b), &new_item("x")),
+            Err(BotError::Forbidden(_))
+        ));
+        // The owner must name a bot, and it must be live.
+        assert!(matches!(create_item(&conn, "u1", &Actor::Owner, None, &new_item("x")), Err(BotError::Invalid(_))));
+        assert!(create_item(&conn, "u1", &Actor::Owner, Some(&b), &new_item("x")).is_ok());
+        assert!(matches!(
+            create_item(&conn, "u2", &Actor::Owner, Some(&b), &new_item("x")),
+            Err(BotError::NotFound(_))
+        ));
+        archive_bot(&conn, "u1", &b).unwrap();
+        assert!(matches!(
+            create_item(&conn, "u1", &Actor::Owner, Some(&b), &new_item("x")),
+            Err(BotError::NotFound(_))
+        ));
+        // Initial status: planned or working only.
+        let planned = create_item(
+            &conn,
+            "u1",
+            &Actor::Bot(a.clone()),
+            None,
+            &NewItem { title: "p", body: "", done_means: "", status: Some("planned") },
+        )
+        .unwrap();
+        assert_eq!(planned.status, "planned");
+        assert!(create_item(
+            &conn,
+            "u1",
+            &Actor::Bot(a),
+            None,
+            &NewItem { title: "p", body: "", done_means: "", status: Some("done") },
+        )
+        .is_err());
+    }
+
+    #[test]
+    fn other_bot_is_forbidden_but_owner_and_owning_bot_can_change() {
+        let conn = test_conn();
+        let a = bot(&conn, "t1", "A");
+        let b = bot(&conn, "t2", "B");
+        let item = make(&conn, &a, "mine");
+        let other = Actor::Bot(b);
+        assert!(matches!(set_status(&conn, &other, item.number, "review", None), Err(BotError::Forbidden(_))));
+        assert!(matches!(
+            update_item(&conn, "u1", &other, "1", &ItemPatch { title: Some("hijack"), ..Default::default() }),
+            Err(BotError::Forbidden(_))
+        ));
+        assert!(matches!(add_comment(&conn, "u1", &other, "1", "hi"), Err(BotError::Forbidden(_))));
+        assert!(set_status(&conn, &Actor::Bot(a), item.number, "review", None).is_ok());
+        assert!(set_status(&conn, &Actor::Owner, item.number, "working", None).is_ok());
+        // Nothing the forbidden bot tried left a trace.
+        assert!(list_events(&conn, &item.id).unwrap().iter().all(|e| e.actor_ref.as_deref() != Some("b")));
+        // Another user cannot see the item at all.
+        assert!(matches!(
+            update_item(&conn, "u2", &Actor::Owner, "1", &ItemPatch::default()),
+            Err(BotError::NotFound(_))
+        ));
+    }
+
+    #[test]
+    fn waiting_needs_waiting_on_and_other_statuses_clear_it() {
+        let conn = test_conn();
+        let a = bot(&conn, "t1", "A");
+        let actor = Actor::Bot(a.clone());
+        let item = make(&conn, &a, "t");
+        assert!(matches!(set_status(&conn, &actor, item.number, "waiting", None), Err(BotError::Invalid(_))));
+        let waiting = update_item(
+            &conn,
+            "u1",
+            &actor,
+            "1",
+            &ItemPatch { status: Some("waiting"), waiting_on: Some("CI to finish"), ..Default::default() },
+        )
+        .unwrap();
+        assert_eq!((waiting.status.as_str(), waiting.waiting_on.as_str()), ("waiting", "CI to finish"));
+        // Clearing the reason while staying in waiting is refused.
+        assert!(update_item(
+            &conn,
+            "u1",
+            &actor,
+            "1",
+            &ItemPatch { waiting_on: Some("  "), ..Default::default() }
+        )
+        .is_err());
+        // Changing the reason logs a status event.
+        let changed = update_item(
+            &conn,
+            "u1",
+            &actor,
+            "1",
+            &ItemPatch { waiting_on: Some("review from Sam"), ..Default::default() },
+        )
+        .unwrap();
+        assert_eq!(changed.waiting_on, "review from Sam");
+        let back = set_status(&conn, &actor, 1, "working", None).unwrap();
+        assert_eq!(back.waiting_on, "");
+    }
+
+    #[test]
+    fn done_and_cancel_need_notes_and_record_who_canceled() {
+        let conn = test_conn();
+        let a = bot(&conn, "t1", "A");
+        let actor = Actor::Bot(a.clone());
+        make(&conn, &a, "one");
+        make(&conn, &a, "two");
+        assert!(set_status(&conn, &actor, 1, "done", None).is_err());
+        let done = set_status(&conn, &actor, 1, "done", Some("merged in #12")).unwrap();
+        assert_eq!((done.status.as_str(), done.close_note.as_str()), ("done", "merged in #12"));
+        assert!(done.closed_at.is_some());
+        assert!(!done.canceled_by_owner);
+        // Cancel needs a reason; the owner's cancel is flagged.
+        assert!(set_status(&conn, &Actor::Owner, 2, "canceled", None).is_err());
+        let canceled = set_status(&conn, &Actor::Owner, 2, "canceled", Some("not needed")).unwrap();
+        assert!(canceled.canceled_by_owner);
+        assert_eq!(canceled.close_note, "not needed");
+    }
+
+    #[test]
+    fn bot_cannot_reopen_owner_canceled_item_but_can_reopen_its_own_closures() {
+        let conn = test_conn();
+        let a = bot(&conn, "t1", "A");
+        let actor = Actor::Bot(a.clone());
+        make(&conn, &a, "one");
+        make(&conn, &a, "two");
+        set_status(&conn, &Actor::Owner, 1, "canceled", Some("stop")).unwrap();
+        assert!(matches!(set_status(&conn, &actor, 1, "working", None), Err(BotError::Forbidden(_))));
+        assert!(matches!(set_status(&conn, &actor, 1, "done", Some("x")), Err(BotError::Forbidden(_))));
+        // Still canceled.
+        assert_eq!(find_item(&conn, "u1", "1").unwrap().unwrap().status, "canceled");
+        // The owner can reopen; the flag and close note clear.
+        let reopened = set_status(&conn, &Actor::Owner, 1, "working", None).unwrap();
+        assert!(!reopened.canceled_by_owner);
+        assert_eq!(reopened.close_note, "");
+        assert!(reopened.closed_at.is_none());
+        // A bot's own cancel is reopenable by the bot.
+        set_status(&conn, &actor, 2, "canceled", Some("dup")).unwrap();
+        assert!(!find_item(&conn, "u1", "2").unwrap().unwrap().canceled_by_owner);
+        assert!(set_status(&conn, &actor, 2, "working", None).is_ok());
+    }
+
+    #[test]
+    fn every_mutation_appends_an_event_with_the_actor_and_bumps_updated_at() {
+        let conn = test_conn();
+        let a = bot(&conn, "t1", "A");
+        let actor = Actor::Bot(a.clone());
+        let item = make(&conn, &a, "t");
+        // Back-date so the bump is observable.
+        conn.execute("UPDATE bot_work_items SET updated_at = 1", []).unwrap();
+        update_item(
+            &conn,
+            "u1",
+            &actor,
+            "1",
+            &ItemPatch { title: Some("t2"), body: Some("details"), ..Default::default() },
+        )
+        .unwrap();
+        assert!(find_item(&conn, "u1", "1").unwrap().unwrap().updated_at > 1);
+        conn.execute("UPDATE bot_work_items SET updated_at = 1", []).unwrap();
+        add_comment(&conn, "u1", &Actor::Owner, "1", "looks good").unwrap();
+        assert!(find_item(&conn, "u1", "1").unwrap().unwrap().updated_at > 1);
+        set_status(&conn, &actor, 1, "review", None).unwrap();
+
+        let events = list_events(&conn, &item.id).unwrap();
+        let kinds: Vec<_> = events.iter().map(|e| e.kind.as_str()).collect();
+        assert_eq!(kinds, ["made", "edited", "commented", "status"]);
+        assert_eq!(events.iter().map(|e| e.seq).collect::<Vec<_>>(), [1, 2, 3, 4]);
+        assert_eq!((events[0].actor_kind.as_str(), events[0].actor_ref.as_deref()), ("bot", Some(a.as_str())));
+        assert_eq!((events[2].actor_kind.as_str(), events[2].actor_ref.as_deref()), ("owner", None));
+        assert_eq!(events[3].payload["from"], "working");
+        assert_eq!(events[3].payload["to"], "review");
+        // A no-op patch is not a mutation: no event.
+        update_item(&conn, "u1", &actor, "1", &ItemPatch { title: Some("t2"), ..Default::default() }).unwrap();
+        assert_eq!(list_events(&conn, &item.id).unwrap().len(), 4);
+    }
+
+    #[test]
+    fn note_without_status_change_is_refused() {
+        let conn = test_conn();
+        let a = bot(&conn, "t1", "A");
+        make(&conn, &a, "t");
+        let r = update_item(
+            &conn,
+            "u1",
+            &Actor::Bot(a),
+            "1",
+            &ItemPatch { note: Some("hello"), ..Default::default() },
+        );
+        assert!(matches!(r, Err(BotError::Invalid(_))));
+    }
+
+    #[test]
+    fn length_limits_refuse_and_never_truncate() {
+        let conn = test_conn();
+        let a = bot(&conn, "t1", "A");
+        let actor = Actor::Bot(a.clone());
+        let cases: [(&str, usize); 3] = [("title", MAX_TITLE), ("body", MAX_BODY), ("done_means", MAX_DONE_MEANS)];
+        for (field, max) in cases {
+            let long = "x".repeat(max + 1);
+            let ok = "x".repeat(max);
+            let mk = |v: &str| {
+                let mut n = NewItem { title: "t", body: "", done_means: "", status: None };
+                match field {
+                    "title" => n.title = v,
+                    "body" => n.body = v,
+                    _ => n.done_means = v,
+                }
+                create_item(&conn, "u1", &actor, None, &n)
+            };
+            assert!(matches!(mk(&long), Err(BotError::Invalid(m)) if m.contains(&format!("{field} is too long"))));
+            let made = mk(&ok).unwrap();
+            let stored = match field {
+                "title" => made.title,
+                "body" => made.body,
+                _ => made.done_means,
+            };
+            assert_eq!(stored.chars().count(), max);
+        }
+        make(&conn, &a, "item");
+        // Three valid items came from the loop above; this is the fourth.
+        let number = "4".to_string();
+        let r = update_item(
+            &conn,
+            "u1",
+            &actor,
+            &number,
+            &ItemPatch { status: Some("waiting"), waiting_on: Some(&"w".repeat(MAX_WAITING_ON + 1)), ..Default::default() },
+        );
+        assert!(matches!(r, Err(BotError::Invalid(m)) if m.contains("waiting_on is too long")));
+        let r = add_comment(&conn, "u1", &actor, &number, &"c".repeat(MAX_COMMENT + 1));
+        assert!(matches!(r, Err(BotError::Invalid(m)) if m.contains("comment is too long")));
+        let r = set_status(&conn, &actor, number.parse().unwrap(), "canceled", Some(&"n".repeat(MAX_CLOSE_NOTE + 1)));
+        assert!(matches!(r, Err(BotError::Invalid(m)) if m.contains("note is too long")));
+        // Nothing changed.
+        assert_eq!(find_item(&conn, "u1", &number).unwrap().unwrap().status, "working");
+        // Empty title refused.
+        assert!(create_item(&conn, "u1", &actor, None, &new_item("  \u{1b}[0m ")).is_err());
+    }
+
+    #[test]
+    fn text_is_sanitized_and_redacted_before_storage() {
+        let conn = test_conn();
+        let a = bot(&conn, "t1", "A");
+        let actor = Actor::Bot(a.clone());
+        let item = create_item(
+            &conn,
+            "u1",
+            &actor,
+            None,
+            &NewItem {
+                title: "\u{1b}[1mDeploy\u{1b}[0m with sk-abcdefghijklmnop1234\nnow",
+                body: "line1\u{0}\n\tline2 \u{1b}[31mred\u{1b}[0m ghp_A1b2C3d4E5f6G7h8I9j0",
+                done_means: "AKIAIOSFODNN7EXAMPLE gone",
+                status: None,
+            },
+        )
+        .unwrap();
+        assert_eq!(item.title, "Deploy with [redacted] now");
+        assert_eq!(item.body, "line1\n\tline2 red [redacted]");
+        assert_eq!(item.done_means, "[redacted] gone");
+        let ev = add_comment(&conn, "u1", &actor, "1", "key xoxb-1234567890-abcdef \u{7}ok").unwrap();
+        assert_eq!(ev.payload["text"], "key [redacted] ok");
+        let done = set_status(&conn, &actor, 1, "done", Some("password in sk-abcdefghijklmnop1234")).unwrap();
+        assert_eq!(done.close_note, "password in [redacted]");
+    }
+
+    #[test]
+    fn list_filters_space_bot_status_and_closed_and_checks_space_ownership() {
+        let conn = test_conn();
+        spaces::create_space(&conn, "s-a", "u1", "A", None, None, None, 0).unwrap();
+        spaces::create_space(&conn, "s-b", "u1", "B", None, None, None, 1).unwrap();
+        spaces::create_space(&conn, "s-u2", "u2", "Theirs", None, None, None, 0).unwrap();
+        let a = bot(&conn, "t1", "A");
+        add_terminal(&conn, "t2", "m1");
+        let b = adopt_terminal(
+            &conn,
+            "u1",
+            &AdoptRequest { terminal_id: "t2", name: "B", role: None, handle: None, space_id: Some("s-b") },
+        )
+        .unwrap()
+        .id;
+        make(&conn, &a, "in a");
+        make(&conn, &b, "in b");
+        make(&conn, &b, "closed b");
+        update_item(&conn, "u1", &Actor::Owner, "3", &ItemPatch { status: Some("canceled"), note: Some("n"), ..Default::default() }).unwrap();
+
+        let list = |f: ItemFilter<'_>| list_items(&conn, "u1", &f, now_ms(), 3).map(|v| v.len());
+        assert_eq!(list(ItemFilter::default()).unwrap(), 2);
+        assert_eq!(list(ItemFilter { include_closed: true, ..Default::default() }).unwrap(), 3);
+        // Bot A has no Space (Default, NULL); bot B is in s-b; s-a is empty.
+        assert_eq!(list(ItemFilter { scope: SpaceScope::Space("s-a"), ..Default::default() }).unwrap(), 0);
+        assert_eq!(list(ItemFilter { scope: SpaceScope::Space("s-b"), ..Default::default() }).unwrap(), 1);
+        assert_eq!(list(ItemFilter { scope: SpaceScope::Unscoped, ..Default::default() }).unwrap(), 1);
+        assert_eq!(list(ItemFilter { bot_id: Some(&b), include_closed: true, ..Default::default() }).unwrap(), 2);
+        assert_eq!(list(ItemFilter { status: Some("canceled"), ..Default::default() }).unwrap(), 1);
+        assert_eq!(list(ItemFilter { status: Some("working"), ..Default::default() }).unwrap(), 2);
+        assert!(matches!(list(ItemFilter { scope: SpaceScope::Space("s-u2"), ..Default::default() }), Err(BotError::NotFound(_))));
+        assert!(matches!(list(ItemFilter { scope: SpaceScope::Space("nope"), ..Default::default() }), Err(BotError::NotFound(_))));
+        assert!(matches!(list(ItemFilter { status: Some("bogus"), ..Default::default() }), Err(BotError::Invalid(_))));
+    }
+
+    #[test]
+    fn stale_flag_comes_from_the_last_event() {
+        let conn = test_conn();
+        let a = bot(&conn, "t1", "A");
+        let actor = Actor::Bot(a.clone());
+        make(&conn, &a, "working item");
+        create_item(
+            &conn,
+            "u1",
+            &actor,
+            None,
+            &NewItem { title: "planned item", body: "", done_means: "", status: Some("planned") },
+        )
+        .unwrap();
+        let now = now_ms();
+        let old = now - 4 * DAY_MS;
+        // Both items have only a 4-day-old event.
+        conn.execute("UPDATE bot_work_item_events SET at = ?1", params![old]).unwrap();
+        let items = list_items(&conn, "u1", &ItemFilter::default(), now, DEFAULT_STALE_DAYS).unwrap();
+        let by_number = |n: i64| items.iter().find(|i| i.item.number == n).unwrap();
+        assert!(by_number(1).stale, "working item 4 days old is stale");
+        assert_eq!(by_number(1).waited_days, 4);
+        assert!(!by_number(2).stale, "planned items use 3x the threshold");
+        // A comment resets the clock.
+        add_comment(&conn, "u1", &Actor::Owner, "1", "still on it").unwrap();
+        let items = list_items(&conn, "u1", &ItemFilter::default(), now_ms(), DEFAULT_STALE_DAYS).unwrap();
+        assert!(!items.iter().find(|i| i.item.number == 1).unwrap().stale);
+        // The view serializes the derived fields next to the row.
+        let json = serde_json::to_value(&items[0]).unwrap();
+        assert!(json.get("stale").is_some() && json.get("waited_days").is_some() && json.get("title").is_some());
+    }
+}

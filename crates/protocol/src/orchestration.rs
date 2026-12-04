@@ -258,6 +258,10 @@ pub enum NeedsYouKind {
     TerminalConfirmation,
     BotQuestion,
     OrchestrationQuestion,
+    /// A kind from a newer or older peer that this build doesn't know; keeps
+    /// deserialization from failing across versions. Never produced by the hub.
+    #[serde(other)]
+    Unknown,
 }
 
 impl NeedsYouKind {
@@ -267,6 +271,7 @@ impl NeedsYouKind {
             Self::TerminalConfirmation => "terminal_confirmation",
             Self::BotQuestion => "bot_question",
             Self::OrchestrationQuestion => "orchestration_question",
+            Self::Unknown => "unknown",
         }
     }
 }
@@ -305,6 +310,15 @@ pub struct NeedsYouItem {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn unknown_needs_you_kind_deserializes_instead_of_failing() {
+        let kind: NeedsYouKind = serde_json::from_str("\"bot_ask\"").unwrap();
+        assert_eq!(kind, NeedsYouKind::Unknown);
+        assert_eq!(kind.as_str(), "unknown");
+        let known: NeedsYouKind = serde_json::from_str("\"run_request\"").unwrap();
+        assert_eq!(known, NeedsYouKind::RunRequest);
+    }
 
     #[test]
     fn status_mail_never_wakes_while_actionable_kinds_wake() {

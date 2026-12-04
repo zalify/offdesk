@@ -471,6 +471,7 @@ async fn reply_needs_you(
                 .map_err(|_| err(StatusCode::SERVICE_UNAVAILABLE, "Machine is offline"))?;
             Ok(Json(serde_json::json!({ "ok": true })))
         }
+        NeedsYouKind::Unknown => Err(err(StatusCode::BAD_REQUEST, "unknown needs-you kind")),
     }
 }
 
