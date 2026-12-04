@@ -63,7 +63,7 @@ export function NeedsYouQueue({
           if (!open) void refresh();
         }}
         title="Unified queue of runs, terminals, bots, and orchestrations waiting on you"
-        aria-label={count > 0 ? `Needs you (${count})` : "Needs you"}
+        aria-label={count > 0 ? `需要你（${count}）` : "需要你"}
       >
         {count > 0 ? `needs you (${count})` : "needs you"}
       </button>
@@ -100,7 +100,7 @@ export function NeedsYouQueue({
               fontWeight: 600,
             }}
           >
-            <span>Needs you ({count})</span>
+            <span>需要你（{count}）</span>
             <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
               <button
                 type="button"
@@ -131,7 +131,7 @@ export function NeedsYouQueue({
                 className="odk-status-btn odk-status-btn--quiet"
                 onClick={() => void refresh()}
               >
-                refresh
+                刷新
               </button>
             </div>
           </div>

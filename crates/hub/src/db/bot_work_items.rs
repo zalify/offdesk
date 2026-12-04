@@ -264,7 +264,8 @@ pub struct ItemFilter<'a> {
 }
 
 /// List items, newest activity first. Closed items are hidden unless `include_closed`
-/// or an explicit closed `status` filter asks for them. A named Space must be the user's.
+/// or an explicit closed `status` filter asks for them. Items of archived Bots are hidden
+/// unless `bot_id` names the Bot. A named Space must be the user's.
 pub fn list_items(
     conn: &Connection,
     user_id: &str,
@@ -288,6 +289,8 @@ pub fn list_items(
            AND (?3 IS NULL OR bot_id = ?3)
            AND (?4 IS NULL OR status = ?4)
            AND (?5 = 1 OR status NOT IN ('done', 'canceled'))
+           AND (?3 IS NOT NULL OR NOT EXISTS (
+                SELECT 1 FROM terminal_bots b WHERE b.id = bot_work_items.bot_id AND b.archived_at IS NOT NULL))
          ORDER BY updated_at DESC, number DESC"
     ))?;
     let rows = stmt

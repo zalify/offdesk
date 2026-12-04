@@ -78,7 +78,7 @@ export function MobileNeedsYouPanel({
           <ArrowLeft size={18} aria-hidden />
         </button>
         <span style={{ flex: 1, minWidth: 0, fontWeight: 600, fontSize: rem(15) }}>
-          Needs you ({items.length})
+          需要你（{items.length}）
         </span>
         <button
           type="button"
@@ -135,7 +135,7 @@ export function MobileNeedsYouPanel({
           onClick={() => void refresh()}
           style={{ ...TOUCH, marginTop: 8 }}
         >
-          refresh
+          刷新
         </button>
       </div>
     </div>

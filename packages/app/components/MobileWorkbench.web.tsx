@@ -899,9 +899,9 @@ function MobileWorkbenchComponent(props: MobileWorkbenchProps) {
             type="button"
             className="odk-text-btn odk-text-btn--square"
             data-testid="mobile-needs-you-open"
-            aria-label={needsYouItems.length > 0 ? `Needs you (${needsYouItems.length})` : "Needs you"}
+            aria-label={needsYouItems.length > 0 ? `需要你（${needsYouItems.length}）` : "需要你"}
             aria-expanded={needsYouOpen}
-            title="Needs you"
+            title="需要你"
             onClick={() => setNeedsYouOpen(true)}
             style={titleBarButton}
           >
