@@ -674,7 +674,7 @@ export function BotChatWorkspace({
             machineId: targetMachineId,
             destDir: "/tmp",
             file: namedFile,
-            onConflict: "rename",
+            onConflict: "keep_both",
             api: { uploadBegin, uploadChunk, uploadEnd, uploadAbort },
           });
           uploadedPaths.push(res.path);
