@@ -2666,6 +2666,7 @@ name = "offdesk-cli"
 version = "0.43.0"
 dependencies = [
  "base64",
+ "chrono",
  "clap",
  "crossterm",
  "csv",

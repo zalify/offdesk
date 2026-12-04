@@ -1443,7 +1443,9 @@ impl HubClient {
         if !status.is_success() {
             return Err(bot_status_error(status, &text));
         }
-        serde_json::from_str(&text)
+        // A 204 has no body: read it as JSON null, so `()` and `Value` callers both work
+        let text = if text.trim().is_empty() { "null" } else { text.as_str() };
+        serde_json::from_str(text)
             .map_err(|error| CliError::Protocol(format!("unexpected hub response: {error}")))
     }
 

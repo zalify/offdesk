@@ -1483,6 +1483,11 @@ enum Commands {
         #[command(subcommand)]
         action: commands::dossier::RuleAction,
     },
+    /// Scheduled routines for a Bot (`list`, `add`, `rm`, `run`, `runs`): reminders typed into its terminal on a schedule
+    Routine {
+        #[command(subcommand)]
+        action: commands::routine::RoutineAction,
+    },
     /// Your SOUL as a Bot: `show` it or `propose` a new one for the owner to confirm
     Soul {
         #[command(subcommand)]
@@ -2713,6 +2718,7 @@ async fn run(cli: Cli) -> Result<(), CliError> {
         Commands::Reply(args) => commands::delegation::reply(&hub_client, args).await,
         Commands::Inbox(args) => commands::delegation::inbox(&hub_client, args).await,
         Commands::Dossier { hook, changed } => commands::dossier::dossier(Some(&hub_client), hook, changed).await,
+        Commands::Routine { action } => commands::routine::run(&hub_client, action).await,
         Commands::Memory { action } => commands::dossier::run_memory(&hub_client, action).await,
         Commands::Rule { action } => commands::dossier::run_rule(&hub_client, action).await,
         Commands::Soul { action } => commands::dossier::run_soul(&hub_client, action).await,
@@ -3881,6 +3887,32 @@ mod tests {
         ));
         // the legacy `bot item` group still parses
         assert!(parse(&["bot", "item", "ls"]).is_ok());
+    }
+
+    #[test]
+    fn routine_commands_parse() {
+        use commands::routine::RoutineAction;
+        assert!(matches!(
+            parse(&["routine", "list", "--bot", "@dev"]).unwrap().command,
+            Commands::Routine { action: RoutineAction::List { bot: Some(ref b), json: false } } if b == "@dev"
+        ));
+        assert!(matches!(parse(&["routine", "ls"]).unwrap().command, Commands::Routine { action: RoutineAction::List { bot: None, .. } }));
+        assert!(matches!(
+            parse(&["routine", "add", "--bot", "@dev", "--name", "Standup", "--kind", "remind", "--daily", "09:00", "--weekdays", "mon,tue", "--prompt", "hi", "--grace", "30"]).unwrap().command,
+            Commands::Routine { action: RoutineAction::Add(ref a) } if a.daily.as_deref() == Some("09:00")
+                && a.weekdays.as_deref() == Some("mon,tue") && a.grace == Some(30) && a.prompt.as_deref() == Some("hi")
+        ));
+        assert!(matches!(
+            parse(&["routine", "add", "--bot", "dev", "--name", "P", "--kind", "patrol", "--every-hours", "4", "--prompt", "-"]).unwrap().command,
+            Commands::Routine { action: RoutineAction::Add(ref a) } if a.every_hours == Some(4) && a.daily.is_none()
+        ));
+        // A schedule is required, the two forms exclude each other, kind is checked.
+        assert!(parse(&["routine", "add", "--bot", "dev", "--name", "P", "--kind", "remind"]).is_err());
+        assert!(parse(&["routine", "add", "--bot", "dev", "--name", "P", "--kind", "remind", "--daily", "09:00", "--every-hours", "2"]).is_err());
+        assert!(parse(&["routine", "add", "--bot", "dev", "--name", "P", "--kind", "spy", "--daily", "09:00"]).is_err());
+        assert!(matches!(parse(&["routine", "rm", "ab12"]).unwrap().command, Commands::Routine { action: RoutineAction::Rm { ref id } } if id == "ab12"));
+        assert!(matches!(parse(&["routine", "run", "ab12"]).unwrap().command, Commands::Routine { action: RoutineAction::Run { .. } }));
+        assert!(matches!(parse(&["routine", "runs", "ab12", "--json"]).unwrap().command, Commands::Routine { action: RoutineAction::Runs { json: true, .. } }));
     }
 
     #[test]

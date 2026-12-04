@@ -472,6 +472,23 @@ pub fn queue_notice(
     Ok(())
 }
 
+/// Queue a finished line for a Bot that belongs to no work item (routine reminders). Returns
+/// whether a line was queued: `false` when the Bot is gone or archived.
+pub fn queue_line_notice(conn: &Connection, user_id: &str, to_bot_id: &str, text: &str) -> rusqlite::Result<bool> {
+    let Some(target) = get_bot(conn, user_id, to_bot_id)?.filter(|b| b.archived_at.is_none()) else {
+        return Ok(false);
+    };
+    let now = now_ms();
+    conn.execute(
+        "INSERT INTO bot_messages
+            (id, user_id, space_id, from_bot_id, to_bot_id, kind, item_id, text, delivery_status,
+             delivery_updated_at, created_at)
+         VALUES (?1, ?2, ?3, NULL, ?4, 'notice', NULL, ?5, 'pending', ?6, ?6)",
+        params![uuid::Uuid::new_v4().to_string(), user_id, target.space_id, target.id, text, now],
+    )?;
+    Ok(true)
+}
+
 // --- delivery state --------------------------------------------------------------------------
 
 /// An archived Bot has nobody to tell: undelivered messages to it are canceled.

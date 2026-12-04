@@ -16,12 +16,16 @@ use offdesk_protocol::{AgentKey, HubToMachine, TerminalAttention, AGENT_KEYS_CAP
 use crate::db::bot_asks::{self, BotAskRow};
 use crate::db::bot_dossier;
 use crate::db::bot_messages;
+use crate::db::bot_routines;
 use crate::db::{agent_runs, now_ms};
 use crate::machine_manager::MachineManager;
 use crate::prompt_queue::sanitize_prompt_body;
 
 /// How often pending deliveries are re-checked.
 pub const DELIVERY_TICK: Duration = Duration::from_secs(3);
+
+/// How often routines are checked for a due slot.
+pub const ROUTINE_TICK: Duration = Duration::from_secs(30);
 
 /// What the hub knows about a Bot's terminal right now.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -275,6 +279,38 @@ impl MachineManager {
                 sent
             }
         }
+    }
+
+    /// One routine scheduler pass at `now` (ms). Reminder lines it queues go through the same
+    /// guarded delivery loop; this also tries them at once. Returns what the pass did.
+    pub async fn tick_bot_routines(&self, now: i64) -> bot_routines::TickReport {
+        let report = {
+            let Ok(conn) = self.db.get() else { return Default::default() };
+            match bot_routines::tick(&conn, now) {
+                Ok(report) => report,
+                Err(error) => {
+                    tracing::warn!("bot routines: {error}");
+                    return Default::default();
+                }
+            }
+        };
+        if report.queued_notices > 0 {
+            self.deliver_due_bot_messages().await;
+        }
+        report
+    }
+
+    /// The hub task that runs due routines (`ROUTINE_TICK`).
+    pub fn start_bot_routine_task(self: &Arc<Self>) {
+        let manager = Arc::clone(self);
+        tokio::spawn(async move {
+            let mut interval = tokio::time::interval(ROUTINE_TICK);
+            interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+            loop {
+                interval.tick().await;
+                manager.tick_bot_routines(now_ms()).await;
+            }
+        });
     }
 
     /// The hub task that keeps retrying held deliveries.
@@ -728,5 +764,34 @@ mod tests {
         assert_eq!(row.delivery_status, "pending");
         assert!(row.delivered_at.is_none());
         assert_eq!(bot_messages::due_messages(&conn, now_ms()).unwrap().len(), 1);
+    }
+    #[tokio::test]
+    async fn a_due_routine_reminder_is_typed_into_the_bots_terminal_once() {
+        use crate::db::bot_routines::{create_routine, RoutineInput};
+        let mut f = fixture(Some(RunAgent::Claude), false).await;
+        // 2026-12-05 09:30 UTC; the routine is due at 09:00 UTC that day.
+        let now = 1_796_463_000_000_i64;
+        {
+            let conn = f.manager.db.get().unwrap();
+            let probe = crate::db::terminal_bots::find_bot_for_terminal(&conn, "u1", "t1").unwrap().unwrap();
+            let input = RoutineInput {
+                name: "Standup".into(),
+                kind: "remind".into(),
+                schedule_kind: "daily".into(),
+                at: Some("09:00".into()),
+                prompt: "stand up".into(),
+                ..Default::default()
+            };
+            let r = create_routine(&conn, "u1", &Actor::Owner, &probe.id, &input).unwrap();
+            conn.execute("UPDATE bot_routines SET armed_at = 0 WHERE id = ?1", [&r.id]).unwrap();
+        }
+        let report = f.manager.tick_bot_routines(now).await;
+        assert_eq!((report.done, report.queued_notices), (1, 1));
+        let (terminal, sent) = keys(f.rx.try_recv().expect("the reminder is typed at once"));
+        assert_eq!(terminal, "t1");
+        assert_eq!(sent, vec![AgentKey::Text("[Offdesk] 定时提醒「Standup」：stand up".into()), AgentKey::Enter]);
+        // The same slot never fires again.
+        assert_eq!(f.manager.tick_bot_routines(now + 30_000).await, Default::default());
+        assert!(f.rx.try_recv().is_err(), "typed exactly once");
     }
 }

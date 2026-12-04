@@ -21,7 +21,7 @@ use crate::db::terminal_bots::{self, Actor};
 use crate::AppState;
 
 /// Resolve `{id}`: `me` is the calling Bot.
-fn target(actor: &Actor, id: &str) -> Result<String, ApiErr> {
+pub(super) fn target(actor: &Actor, id: &str) -> Result<String, ApiErr> {
     if id == "me" {
         return match actor {
             Actor::Bot(bot_id) => Ok(bot_id.clone()),
@@ -32,7 +32,7 @@ fn target(actor: &Actor, id: &str) -> Result<String, ApiErr> {
 }
 
 /// DB handle, actor and resolved Bot id in one step.
-fn ctx(
+pub(super) fn ctx(
     state: &AppState,
     auth_user: &AuthUser,
     headers: &HeaderMap,
