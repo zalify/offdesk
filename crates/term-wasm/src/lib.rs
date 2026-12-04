@@ -306,7 +306,8 @@ impl TermInstance {
         let mut any_wrapped = false;
 
         for vis_row in 0..rows {
-            let row_wrapped = screen.row_wrapped(vis_row as u16);
+            let row_wrapped = screen.row_wrapped(vis_row as u16)
+                || wide_char_wrapped_to_next_row(screen, vis_row as u16, self.cols, self.rows);
             if row_wrapped {
                 any_wrapped = true;
             }
@@ -469,6 +470,30 @@ impl TermInstance {
             wrapped_rows: if any_wrapped { wrapped_rows } else { Vec::new() },
         }
     }
+}
+
+/// vt100 moves a double-width character that does not fit in the last column
+/// to the next row, but (by design) leaves that row's wrap bit unset and the
+/// last cell empty. xterm/alacritty mark it wrapped. Detect the same shape so
+/// selection/copy joins the two rows: the last cell is blank, the cell before
+/// it holds a glyph, and the next row starts with a wide character.
+fn wide_char_wrapped_to_next_row(screen: &vt100::Screen, row: u16, cols: u16, rows: u16) -> bool {
+    if cols < 2 || row + 1 >= rows {
+        return false;
+    }
+    let (Some(last), Some(before), Some(next)) = (
+        screen.cell(row, cols - 1),
+        screen.cell(row, cols - 2),
+        screen.cell(row + 1, 0),
+    ) else {
+        return false;
+    };
+    !last.has_contents()
+        && !last.is_wide_continuation()
+        && before.has_contents()
+        && before.contents() != " "
+        && !before.is_wide_continuation()
+        && next.is_wide()
 }
 
 fn display_width_cells(s: &str) -> usize {
@@ -713,5 +738,35 @@ mod tests {
         let close_res: serde_json::Value =
             serde_json::from_str(&dispatch(r#"{"cmd":"close","id":"t1"}"#)).unwrap();
         assert_eq!(close_res["ok"], true);
+    }
+
+    fn feed_and_snapshot(cols: u16, text: &str) -> (Vec<String>, NativeTermFrame) {
+        let mut t = TermInstance::new(cols, 20);
+        t.parser.process(text.as_bytes());
+        (t.plain_lines(), t.snapshot())
+    }
+
+    #[test]
+    fn wide_char_in_last_column_wraps_to_next_row() {
+        let (lines, frame) = feed_and_snapshot(10, "abcdefghi预x");
+        assert_eq!(lines[0], "abcdefghi");
+        assert_eq!(lines[1], "预x");
+        // Row 1 starts with the wide glyph (cell 0) followed by `x` at cell 2.
+        let row1 = &frame.spans[1];
+        assert_eq!(row1[0].c, 0);
+        assert_eq!(row1[0].t, "预x");
+        // vt100 does not set its own wrap bit for this case; the snapshot must
+        // still report row 0 as soft-wrapped so selection/copy joins the rows.
+        assert_eq!(frame.wrapped_rows.first().copied(), Some(true));
+    }
+
+    #[test]
+    fn wide_char_fitting_last_two_columns_does_not_wrap() {
+        let (lines, frame) = feed_and_snapshot(10, "abcdefgh预x");
+        assert_eq!(lines[0], "abcdefgh预");
+        assert_eq!(lines[1], "x");
+        // The row is genuinely full, so vt100's own wrap bit applies.
+        assert_eq!(frame.wrapped_rows.first().copied(), Some(true));
+        assert_eq!(frame.spans[0].last().unwrap().t, "abcdefgh预");
     }
 }
