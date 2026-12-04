@@ -26,6 +26,9 @@ import type {
 import { AppTitleBar } from "./AppTitleBar.web";
 import { ArtifactStage } from "./ArtifactStage.web";
 import { BotDialogHost } from "./BotDialogHost.web";
+import { toggleTeamList } from "@/lib/botsStore";
+import { requestTerminalViewMode } from "@/lib/terminalViewMode";
+import type { TerminalBot } from "@/lib/terminalBotsApi";
 import { DraftsDrawer } from "./DraftsDrawer.web";
 import { LedgerPanel } from "./LedgerPanel.web";
 import { TodoDrawer } from "./TodoDrawer.web";
@@ -37,7 +40,7 @@ import {
 import { emitTodoSyncEvent, isTodoSyncEvent } from "@/lib/todoEvents";
 import { emitBotSyncEvent, isBotSyncEvent } from "@/lib/botEvents";
 import type { TodoCounts } from "@offdesk/shared";
-import { BotChatWorkspace } from "./BotChatWorkspace.web";
+import { TeamList } from "./TeamList.web";
 import { SpaceModal } from "./SpaceModal.web";
 import { TabBar } from "./TabBar.web";
 import {
@@ -2100,7 +2103,6 @@ function TerminalCanvasInner() {
     open: 0,
     done_today: 0,
   });
-  const [chatOpen, setChatOpen] = useState(false);
   const [draftsCount, setDraftsCount] = useState(0);
   const [shelvedIds, setShelvedIds] = useState<Set<string>>(() => {
     try {
@@ -2713,7 +2715,54 @@ function TerminalCanvasInner() {
 
   const handleOpenAddMachine = useCallback(() => setAddMachineOpen(true), []);
   const handleOpenPhone = useCallback(() => setPhoneOpen(true), []);
-  const handleOpenChat = useCallback(() => setChatOpen(true), []);
+  const handleOpenChat = useCallback(() => toggleTeamList(), []);
+
+  // A Bot is a terminal: go to its tab, in chat view (a mounted pane is told through an event).
+  const handleOpenBotTerminal = useCallback(
+    (target: { id: string; machine_id: string }) => {
+      requestTerminalViewMode(target.id, "chat");
+      if (target.machine_id !== activeMachine?.id) setActiveMachineId(target.machine_id);
+      if (target.machine_id === activeMachine?.id && workspaceCommandsRef.current.selectTerminal?.(target.id)) {
+        return;
+      }
+      handleZoomTerminal(target.id);
+    },
+    [activeMachine?.id, handleZoomTerminal],
+  );
+  const handleOpenTeamBot = useCallback(
+    (bot: TerminalBot) =>
+      handleOpenBotTerminal({ id: bot.terminal_id, machine_id: bot.machine_id }),
+    [handleOpenBotTerminal],
+  );
+  // Create dialog: take the lease, then bring the freshly started terminal and its tab in.
+  const handleEnsureBotControl = useCallback(
+    async (machineId: string) => {
+      if (!isMachineController(machineId)) await handleRequestControl(machineId);
+    },
+    [isMachineController, handleRequestControl],
+  );
+  const handleBotTerminalStarted = useCallback(
+    async (terminal: TerminalInfo) => {
+      setBrowserState((prev) => ({
+        ...prev,
+        terminals: upsertTerminalInfo(prev.terminals, terminal),
+      }));
+      try {
+        const groups = await listWorkspaceGroups(terminal.machine_id);
+        setBrowserState((prev) => ({
+          ...prev,
+          workspaceGroups: replaceMachineWorkspaceGroups(
+            prev.workspaceGroups,
+            terminal.machine_id,
+            groups,
+          ),
+        }));
+      } catch {
+        /* the workspace_group_created event still fills the tab in */
+      }
+    },
+    [],
+  );
   const handleOpenSettings = useCallback(() => setShowSettings(true), []);
   const handleOpenDrafts = useCallback(() => setDraftsOpen(true), []);
   const handleOpenTodos = useCallback(() => {
@@ -2925,7 +2974,6 @@ function TerminalCanvasInner() {
               onOpenTodos={handleOpenTodos}
               todosTodayCount={todoCounts.today}
               onOpenDrafts={handleOpenDrafts}
-              onOpenChat={handleOpenChat}
               draftsCount={draftsCount}
               filesSurface={
                 filesState && filesMachine ? (
@@ -3382,7 +3430,7 @@ function TerminalCanvasInner() {
                 artifactOpen={artifactOpen}
                 artifactTitle={activeArtifact?.title ?? null}
                 onOpenDrafts={() => setDraftsOpen(true)}
-                onOpenChat={() => setChatOpen(true)}
+                onOpenChat={handleOpenChat}
                 draftsCount={draftsCount}
                 browserWaiting={(() => {
                   const browser = scopedAgentBrowsers.find(browserNeedsPerson);
@@ -3529,7 +3577,20 @@ function TerminalCanvasInner() {
           <CheatSheetOverlay onClose={() => setCheatSheetOpen(false)} />
         )}
 
-        <BotDialogHost spaces={spaces} />
+        <BotDialogHost
+          spaces={spaces}
+          create={{
+            activeSpaceId,
+            machines,
+            machineOnline,
+            activeMachineId: activeMachine?.id ?? null,
+            deviceId,
+            ensureControl: handleEnsureBotControl,
+            onTerminalStarted: handleBotTerminalStarted,
+            onOpenTerminal: handleOpenBotTerminal,
+          }}
+        />
+        <TeamList spaces={spaces} activeSpaceId={activeSpaceId} onOpenBot={handleOpenTeamBot} />
         <LedgerPanel spaces={spaces} activeSpaceId={activeSpaceId} />
 
         <DraftsDrawer
@@ -3624,16 +3685,6 @@ function TerminalCanvasInner() {
           onUpdate={handleUpdateSpace}
           onDelete={handleDeleteSpace}
           onClose={() => setSpaceModalState({ open: false, space: null })}
-        />
-
-        <BotChatWorkspace
-          open={chatOpen}
-          isCompact={isCompact}
-          machines={machines}
-          machineOnline={machineOnline}
-          activeMachineId={activeMachine?.id ?? null}
-          deviceId={deviceId}
-          onClose={() => setChatOpen(false)}
         />
 
         {hostRemoveTarget && (

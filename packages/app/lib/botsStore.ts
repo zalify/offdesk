@@ -11,6 +11,7 @@ const POLL_MS = 15_000;
 
 export type BotDialogRequest =
   | { kind: "adopt"; terminalId: string; defaultName: string; defaultSpaceId: string | null }
+  | { kind: "create"; isManager: boolean }
   | { kind: "edit"; bot: TerminalBot }
   | { kind: "archive"; bot: TerminalBot };
 
@@ -27,9 +28,10 @@ interface BotsState {
   loaded: boolean;
   dialog: BotDialogRequest | null;
   ledger: LedgerRequest | null;
+  teamListOpen: boolean;
 }
 
-let state: BotsState = { bots: [], loaded: false, dialog: null, ledger: null };
+let state: BotsState = { bots: [], loaded: false, dialog: null, ledger: null, teamListOpen: false };
 const listeners = new Set<() => void>();
 let nonce = 0;
 let timer: ReturnType<typeof setInterval> | null = null;
@@ -109,4 +111,20 @@ export function openLedger(opts: { botId?: string | null; itemId?: string | null
 
 export function closeLedger(): void {
   set({ ledger: null });
+}
+
+export function useTeamListOpen(): boolean {
+  return useSyncExternalStore(subscribe, () => state.teamListOpen, () => state.teamListOpen);
+}
+
+export function openTeamList(): void {
+  set({ teamListOpen: true });
+}
+
+export function closeTeamList(): void {
+  set({ teamListOpen: false });
+}
+
+export function toggleTeamList(): void {
+  set({ teamListOpen: !state.teamListOpen });
 }

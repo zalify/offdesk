@@ -1130,8 +1130,8 @@ function SessionsSidebarComponent({
                 <button
                   type="button"
                   data-testid="sessions-sidebar-bots"
-                  aria-label="Bots & Chat"
-                  title="Bots & Chat"
+                  aria-label="Bots"
+                  title="Bots"
                   onClick={panels.onOpenChat}
                   className="odk-sessions-rail-util"
                 >

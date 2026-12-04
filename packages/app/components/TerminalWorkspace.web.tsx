@@ -31,6 +31,7 @@ import {
 import {
   loadTerminalViewMode,
   saveTerminalViewMode,
+  VIEW_MODE_REQUEST_EVENT,
   type TerminalViewMode,
 } from "@/lib/terminalViewMode";
 import { colors, colorAlpha } from "@/lib/colors";
@@ -1910,6 +1911,15 @@ export const WorkspacePaneLeaf = memo(function WorkspacePaneLeaf({
   );
   useEffect(() => {
     setPaneViewMode(loadTerminalViewMode(terminalId));
+  }, [terminalId]);
+  // A Bot picked from the Team list asks for chat view on a pane that may already be mounted.
+  useEffect(() => {
+    const onRequest = (event: Event) => {
+      const detail = (event as CustomEvent<{ terminalId: string; mode: TerminalViewMode }>).detail;
+      if (detail?.terminalId === terminalId) setPaneViewMode(detail.mode);
+    };
+    window.addEventListener(VIEW_MODE_REQUEST_EVENT, onRequest);
+    return () => window.removeEventListener(VIEW_MODE_REQUEST_EVENT, onRequest);
   }, [terminalId]);
   const handleSelectPaneViewMode = useCallback(
     (nextMode: TerminalViewMode) => {

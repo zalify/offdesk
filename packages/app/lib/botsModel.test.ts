@@ -5,6 +5,8 @@ import {
   ageLabel,
   botAvatarColor,
   botInitial,
+  botStatus,
+  splitTeam,
   buildStatusPatch,
   deliveryStatusCopy,
   eventSummary,
@@ -183,5 +185,41 @@ describe("owner status changes", () => {
   it("never offers the current status", () => {
     expect(ownerStatusTargets("working")).not.toContain("working");
     expect(ownerStatusTargets("needs_you")).toContain("working");
+  });
+});
+
+describe("botStatus", () => {
+  it("is offline when unreachable, even with asks", () => {
+    expect(botStatus({ reachable: false, open_asks: 2 })?.key).toBe("offline");
+  });
+  it("is waiting for open asks or a waiting run", () => {
+    expect(botStatus({ reachable: true, open_asks: 1 })?.label).toBe("等你");
+    expect(botStatus({ run_status: "waiting" })?.key).toBe("waiting");
+  });
+  it("uses run status only when hooks are reporting", () => {
+    expect(botStatus({ run_reporting: true, run_status: "working" })?.label).toBe("在做");
+    expect(botStatus({ run_reporting: true, run_status: "starting" })?.key).toBe("working");
+    expect(botStatus({ run_reporting: true, run_status: "idle" })?.label).toBe("空闲");
+    expect(botStatus({ run_reporting: false, run_status: "working", agent_present: true })?.key).toBe("running");
+  });
+  it("says 启动中 for a launched agent not seen yet, never 无 agent", () => {
+    expect(botStatus({ run_status: "starting", agent_present: false })?.label).toBe("启动中");
+  });
+  it("falls back to agent presence", () => {
+    expect(botStatus({ agent_present: true })?.label).toBe("运行中");
+    expect(botStatus({ agent_present: false })?.label).toBe("无 agent");
+  });
+  it("shows no chip when the hub gave nothing", () => {
+    expect(botStatus({})).toBeNull();
+  });
+});
+
+describe("splitTeam", () => {
+  it("pins the manager and sorts members", () => {
+    const mk = (name: string, is_manager = false) => ({ name, is_manager }) as never;
+    const { manager, members } = splitTeam([mk("b"), mk("boss", true), mk("a")]);
+    expect((manager as { name: string }).name).toBe("boss");
+    expect(members.map((m) => m.name)).toEqual(["a", "b"]);
+    expect(splitTeam([mk("a")]).manager).toBeNull();
   });
 });
