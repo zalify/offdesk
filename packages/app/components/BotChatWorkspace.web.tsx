@@ -165,8 +165,12 @@ function buildTimeline(entries: BotEventEntry[]): TimelineItem[] {
       } else {
         grouped.push({ key: `act-${item.key}`, kind: "activity", steps: [item] });
       }
+    } else if (item.kind === "user") {
+      grouped.push({ key: item.key, kind: "user", text: item.text });
+    } else if (item.kind === "assistant") {
+      grouped.push({ key: item.key, kind: "assistant", text: item.text });
     } else {
-      grouped.push(item);
+      grouped.push({ key: item.key, kind: "error", text: item.text });
     }
   }
   return grouped;
