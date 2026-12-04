@@ -13,6 +13,7 @@ import {
   type OrchestrationDetail,
   type OrchestrationInfo,
 } from "@/lib/orchestrationApi";
+import { colors } from "@/lib/colors";
 
 export function GoalRoomPanel({
   initialOrchestrationId,
@@ -160,11 +161,13 @@ export function GoalRoomPanel({
         style={{
           width: "min(1080px, 94vw)",
           height: "min(720px, 86vh)",
-          background: "rgb(var(--color-surface, 20 20 24))",
-          border: "1px solid rgb(var(--color-border, 60 60 68))",
-          borderRadius: 10,
-          boxShadow: "0 20px 60px rgba(0, 0, 0, 0.55)",
-          color: "rgb(var(--color-fg, 235 235 240))",
+          background: colors.bg0,
+          border: `1px solid ${colors.border}`,
+          borderRadius: 12,
+          boxShadow: "0 20px 60px rgba(0, 0, 0, 0.25)",
+          color: colors.fg0,
+          fontFamily:
+            'system-ui, -apple-system, BlinkMacSystemFont, "PingFang SC", "Segoe UI", sans-serif',
           display: "flex",
           flexDirection: "column",
           overflow: "hidden",
@@ -178,7 +181,7 @@ export function GoalRoomPanel({
             justifyContent: "space-between",
             gap: 12,
             padding: "12px 16px",
-            borderBottom: "1px solid rgb(var(--color-border, 60 60 68))",
+            borderBottom: `1px solid ${colors.border}`,
           }}
         >
           <div style={{ display: "flex", alignItems: "center", gap: 10, minWidth: 0 }}>
@@ -194,7 +197,7 @@ export function GoalRoomPanel({
                   borderRadius: 4,
                   background: "rgba(0,0,0,0.25)",
                   color: "inherit",
-                  border: "1px solid rgb(var(--color-border, 60 60 68))",
+                  border: `1px solid ${colors.border}`,
                   maxWidth: 320,
                 }}
               >
@@ -255,8 +258,8 @@ export function GoalRoomPanel({
             style={{
               padding: "8px 16px",
               fontSize: 12,
-              color: "rgb(var(--color-err, 239 68 68))",
-              borderBottom: "1px solid rgb(var(--color-border, 60 60 68))",
+              color: colors.err,
+              borderBottom: `1px solid ${colors.border}`,
             }}
           >
             {error}
@@ -287,7 +290,7 @@ export function GoalRoomPanel({
                 display: "flex",
                 flexDirection: "column",
                 minHeight: 0,
-                borderRight: "1px solid rgb(var(--color-border, 60 60 68))",
+                borderRight: `1px solid ${colors.border}`,
               }}
             >
               {/* Child runs strip */}
@@ -295,7 +298,7 @@ export function GoalRoomPanel({
                 <div
                   style={{
                     padding: "8px 14px",
-                    borderBottom: "1px solid rgb(var(--color-border, 60 60 68))",
+                    borderBottom: `1px solid ${colors.border}`,
                     display: "flex",
                     flexWrap: "wrap",
                     gap: 6,
@@ -359,7 +362,7 @@ export function GoalRoomPanel({
                     <div
                       key={m.id}
                       style={{
-                        border: "1px solid rgb(var(--color-border, 60 60 68))",
+                        border: `1px solid ${colors.border}`,
                         borderRadius: 6,
                         padding: "8px 10px",
                         background:
@@ -398,7 +401,7 @@ export function GoalRoomPanel({
               <div
                 style={{
                   padding: "10px 14px",
-                  borderTop: "1px solid rgb(var(--color-border, 60 60 68))",
+                  borderTop: `1px solid ${colors.border}`,
                   display: "flex",
                   gap: 8,
                 }}
@@ -420,7 +423,7 @@ export function GoalRoomPanel({
                     fontSize: 12,
                     padding: "6px 10px",
                     borderRadius: 5,
-                    border: "1px solid rgb(var(--color-border, 60 60 68))",
+                    border: `1px solid ${colors.border}`,
                     background: "rgba(0,0,0,0.22)",
                     color: "inherit",
                   }}
@@ -512,7 +515,7 @@ export function GoalRoomPanel({
               <div
                 style={{
                   padding: "12px 16px",
-                  borderTop: "1px solid rgb(var(--color-border, 60 60 68))",
+                  borderTop: `1px solid ${colors.border}`,
                   display: "flex",
                   alignItems: "center",
                   justifyContent: "space-between",
@@ -536,10 +539,8 @@ export function GoalRoomPanel({
                     borderRadius: 5,
                     border: "1px solid transparent",
                     cursor: confirmable && !confirming ? "pointer" : "not-allowed",
-                    background: confirmable
-                      ? "rgb(var(--color-accent, 132 204 22))"
-                      : "rgba(255,255,255,0.08)",
-                    color: confirmable ? "#111" : "rgba(255,255,255,0.45)",
+                    background: confirmable ? colors.accent : colors.bg2,
+                    color: confirmable ? colors.bg0 : colors.fg3,
                   }}
                 >
                   {confirming ? "Confirming…" : "Confirm & Start"}
