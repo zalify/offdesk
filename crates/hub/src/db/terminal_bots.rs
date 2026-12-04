@@ -4,7 +4,7 @@
 //! enforced among non-archived rows: one Bot per terminal, one handle per user.
 //! Archiving a Bot never touches its terminal.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::Serialize;
@@ -692,6 +692,8 @@ pub struct LiveTerminal {
     pub title: String,
     pub cwd: String,
     pub reachable: bool,
+    /// The machine the terminal lives on.
+    pub machine_id: String,
 }
 
 /// A Bot plus the state the UI derives its status from. The hub does not compute a UI
@@ -709,6 +711,12 @@ pub struct TerminalBotView {
     pub cwd: Option<String>,
     /// The terminal is live and its machine is online.
     pub reachable: bool,
+    /// The Bot's machine is connected to the hub right now. `reachable == false` with this
+    /// true means the terminal itself is gone (离线); false means the machine dropped (断线).
+    pub machine_online: bool,
+    /// Why the Bot looks stuck: `"stale_item"` (an item in working/waiting has not been
+    /// touched for 24 h) or `"run_error"` (its latest agent run ended in error).
+    pub stuck_reason: Option<String>,
     /// A coding agent is in the terminal's foreground right now.
     pub agent_present: bool,
     /// Status of the terminal's latest agent run, if it ever had one.
@@ -722,6 +730,9 @@ pub struct TerminalBotView {
     pub enforced: bool,
 }
 
+/// An item in working/waiting with no update for this long marks its Bot as stuck.
+pub const STALE_ITEM_MS: i64 = 24 * 60 * 60 * 1000;
+
 fn count_by_bot(conn: &Connection, sql: &str, user_id: &str) -> rusqlite::Result<HashMap<String, i64>> {
     let mut stmt = conn.prepare(sql)?;
     let rows = stmt.query_map(params![user_id], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)))?;
@@ -730,12 +741,13 @@ fn count_by_bot(conn: &Connection, sql: &str, user_id: &str) -> rusqlite::Result
 
 /// Attach live state to Bots. `live` maps terminal id to the hub's in-memory terminal;
 /// a Bot whose terminal is missing from it is unreachable, and its title/cwd come from
-/// the stored terminal row.
+/// the stored terminal row. `online_machines` holds the ids of machines connected now.
 pub fn bot_views(
     conn: &Connection,
     user_id: &str,
     bots: Vec<TerminalBotRow>,
     live: &HashMap<String, LiveTerminal>,
+    online_machines: &HashSet<String>,
 ) -> rusqlite::Result<Vec<TerminalBotView>> {
     if bots.is_empty() {
         return Ok(Vec::new());
@@ -759,23 +771,41 @@ pub fn bot_views(
          GROUP BY requested_by_bot_id",
         user_id,
     )?;
+    let stale_cutoff = now_ms() - STALE_ITEM_MS;
+    let stale: HashSet<String> = {
+        let mut stmt = conn.prepare(
+            "SELECT DISTINCT bot_id FROM bot_work_items
+             WHERE user_id = ?1 AND status IN ('working', 'waiting') AND updated_at < ?2",
+        )?;
+        let rows = stmt.query_map(params![user_id, stale_cutoff], |r| r.get::<_, String>(0))?;
+        rows.collect::<rusqlite::Result<_>>()?
+    };
     let mut views = Vec::with_capacity(bots.len());
     for bot in bots {
-        let (title, cwd, reachable) = match live.get(&bot.terminal_id) {
-            Some(t) => (Some(t.title.clone()), Some(t.cwd.clone()), t.reachable),
+        let (title, cwd, reachable, machine_id) = match live.get(&bot.terminal_id) {
+            Some(t) => (Some(t.title.clone()), Some(t.cwd.clone()), t.reachable, t.machine_id.clone()),
             None => {
                 let row = super::terminal_sessions::find_by_id(conn, &bot.terminal_id)?;
                 (
                     row.as_ref().map(|r| r.custom_title.clone().unwrap_or_else(|| r.title.clone())),
                     row.as_ref().map(|r| r.cwd.clone()),
                     false,
+                    row.as_ref().map(|r| r.machine_id.clone()).unwrap_or_default(),
                 )
             }
         };
+        let machine_online = online_machines.contains(&machine_id);
         let run = agent_runs::latest_for_terminal(conn, &bot.terminal_id)?;
         let run_reporting = match &run {
             Some(run) => agent_runs::has_hook_signal(conn, &run.id)?,
             None => false,
+        };
+        let stuck_reason = if stale.contains(&bot.id) {
+            Some("stale_item".to_string())
+        } else if run.as_ref().is_some_and(|r| r.status == offdesk_protocol::AgentRunStatus::Error) {
+            Some("run_error".to_string())
+        } else {
+            None
         };
         views.push(TerminalBotView {
             open_items: items.get(&bot.id).copied().unwrap_or(0),
@@ -784,6 +814,8 @@ pub fn bot_views(
             terminal_title: title,
             cwd,
             reachable,
+            machine_online,
+            stuck_reason,
             agent_present: run.as_ref().is_some_and(agent_runs::agent_present),
             run_status: run.as_ref().map(|r| r.status.as_str().to_string()),
             run_reporting,
@@ -1310,9 +1342,10 @@ pub(crate) mod tests {
         assert!(!agent_runs::has_hook_signal(&conn, &run_b.id).unwrap(), "hub-synthesized events are not hook signals");
 
         let mut live = HashMap::new();
-        live.insert("t1".to_string(), LiveTerminal { title: "claude".into(), cwd: "/work".into(), reachable: true });
-        live.insert("t2".to_string(), LiveTerminal { title: "codex".into(), cwd: "/work2".into(), reachable: false });
-        let views = bot_views(&conn, "u1", list_bots(&conn, "u1", SpaceScope::All).unwrap(), &live).unwrap();
+        live.insert("t1".to_string(), LiveTerminal { title: "claude".into(), cwd: "/work".into(), reachable: true, machine_id: "m1".into() });
+        live.insert("t2".to_string(), LiveTerminal { title: "codex".into(), cwd: "/work2".into(), reachable: false, machine_id: "m1".into() });
+        let online: HashSet<String> = ["m1".to_string()].into();
+        let views = bot_views(&conn, "u1", list_bots(&conn, "u1", SpaceScope::All).unwrap(), &live, &online).unwrap();
         let by = |id: &str| views.iter().find(|v| v.bot.id == id).unwrap();
 
         let va = by(&a.id);
@@ -1332,7 +1365,7 @@ pub(crate) mod tests {
 
         // An ended run is not an agent present.
         agent_runs::set_status(&conn, &run.id, AgentRunStatus::Done).unwrap();
-        let again = bot_views(&conn, "u1", vec![get_bot(&conn, "u1", &a.id).unwrap().unwrap()], &live).unwrap();
+        let again = bot_views(&conn, "u1", vec![get_bot(&conn, "u1", &a.id).unwrap().unwrap()], &live, &online).unwrap();
         assert_eq!((again[0].agent_present, again[0].run_status.as_deref()), (false, Some("done")));
         // JSON carries the flattened Bot plus the state fields.
         let json = serde_json::to_value(&again[0]).unwrap();
@@ -1340,5 +1373,89 @@ pub(crate) mod tests {
         assert_eq!(json["is_manager"], false);
         assert_eq!(json["open_items"], 3);
         assert_eq!(json["open_reviews"], 0);
+    }
+
+    fn view_of(conn: &Connection, bot_id: &str, live: &HashMap<String, LiveTerminal>, online: &[&str]) -> TerminalBotView {
+        let online: HashSet<String> = online.iter().map(|m| m.to_string()).collect();
+        let bot = get_bot(conn, "u1", bot_id).unwrap().unwrap();
+        bot_views(conn, "u1", vec![bot], live, &online).unwrap().remove(0)
+    }
+
+    fn insert_item_at(conn: &Connection, bot_id: &str, n: i64, status: &str, updated_at: i64) {
+        conn.execute(
+            "INSERT INTO bot_work_items (id, number, user_id, space_id, bot_id, title, status, created_at, updated_at)
+             VALUES (?1, ?2, 'u1', NULL, ?3, 'x', ?4, 1, ?5)",
+            params![format!("si{n}"), n, bot_id, status, updated_at],
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn machine_online_separates_gone_terminal_from_dropped_machine() {
+        let conn = test_conn();
+        add_terminal(&conn, "t1", "m1");
+        let bot = adopt(&conn, "t1", "A").unwrap();
+        let mut live = HashMap::new();
+        // Live and reachable, machine connected.
+        live.insert("t1".to_string(), LiveTerminal { title: "x".into(), cwd: "/".into(), reachable: true, machine_id: "m1".into() });
+        let v = view_of(&conn, &bot.id, &live, &["m1"]);
+        assert!(v.reachable && v.machine_online);
+        // Machine dropped: the hub keeps the terminal as unreachable.
+        live.insert("t1".to_string(), LiveTerminal { title: "x".into(), cwd: "/".into(), reachable: false, machine_id: "m1".into() });
+        let v = view_of(&conn, &bot.id, &live, &[]);
+        assert!(!v.reachable && !v.machine_online);
+        // Terminal missing from the live list but its machine is online: 离线, not 断线.
+        let v = view_of(&conn, &bot.id, &HashMap::new(), &["m1"]);
+        assert!(!v.reachable && v.machine_online);
+        // Missing and the machine is down too.
+        let v = view_of(&conn, &bot.id, &HashMap::new(), &[]);
+        assert!(!v.reachable && !v.machine_online);
+        // JSON carries both new fields.
+        let json = serde_json::to_value(&v).unwrap();
+        assert_eq!(json["machine_online"], false);
+        assert!(json["stuck_reason"].is_null());
+    }
+
+    #[test]
+    fn stale_item_marks_the_bot_stuck_only_when_working_or_waiting_for_over_a_day() {
+        let conn = test_conn();
+        add_terminal(&conn, "t1", "m1");
+        add_terminal(&conn, "t2", "m1");
+        let a = adopt(&conn, "t1", "A").unwrap();
+        let b = adopt(&conn, "t2", "B").unwrap();
+        let live = HashMap::new();
+        let old = now_ms() - STALE_ITEM_MS - 60_000;
+        let fresh = now_ms() - 60_000;
+        // A: a working item that is 24 h+ old. B: a fresh working item plus stale planned/review/done items.
+        insert_item_at(&conn, &a.id, 1, "working", old);
+        insert_item_at(&conn, &b.id, 2, "working", fresh);
+        insert_item_at(&conn, &b.id, 3, "planned", old);
+        insert_item_at(&conn, &b.id, 4, "review", old);
+        insert_item_at(&conn, &b.id, 5, "done", old);
+        assert_eq!(view_of(&conn, &a.id, &live, &["m1"]).stuck_reason.as_deref(), Some("stale_item"));
+        assert_eq!(view_of(&conn, &b.id, &live, &["m1"]).stuck_reason, None);
+        // A stale waiting item counts too.
+        insert_item_at(&conn, &b.id, 6, "waiting", old);
+        assert_eq!(view_of(&conn, &b.id, &live, &["m1"]).stuck_reason.as_deref(), Some("stale_item"));
+    }
+
+    #[test]
+    fn errored_latest_run_marks_the_bot_stuck() {
+        use offdesk_protocol::{AgentRunStatus, RunAgent};
+        let conn = test_conn();
+        add_terminal(&conn, "t1", "m1");
+        let bot = adopt(&conn, "t1", "A").unwrap();
+        let live = HashMap::new();
+        let run = agent_runs::insert(&conn, "m1", "t1", RunAgent::Claude, "/tmp", AgentRunStatus::Working).unwrap();
+        assert_eq!(view_of(&conn, &bot.id, &live, &["m1"]).stuck_reason, None);
+        agent_runs::set_status(&conn, &run.id, AgentRunStatus::Error).unwrap();
+        assert_eq!(view_of(&conn, &bot.id, &live, &["m1"]).stuck_reason.as_deref(), Some("run_error"));
+        // Only the latest run counts: a newer healthy run clears it.
+        std::thread::sleep(std::time::Duration::from_millis(2));
+        agent_runs::insert(&conn, "m1", "t1", RunAgent::Claude, "/tmp", AgentRunStatus::Working).unwrap();
+        assert_eq!(view_of(&conn, &bot.id, &live, &["m1"]).stuck_reason, None);
+        // A stale item wins over a run error.
+        insert_item_at(&conn, &bot.id, 1, "working", 1);
+        assert_eq!(view_of(&conn, &bot.id, &live, &["m1"]).stuck_reason.as_deref(), Some("stale_item"));
     }
 }

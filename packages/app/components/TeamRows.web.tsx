@@ -19,6 +19,8 @@ const POLL_MS = 5_000;
 const TOUCH_MIN = 44;
 
 const STATUS_COLOR: Record<BotStatusKey, string> = {
+  disconnected: colors.danger,
+  stuck: colors.warn,
   offline: colors.fg3,
   waiting: colors.warn,
   working: colors.ok,
@@ -339,6 +341,7 @@ function TeamRow({
             <span
               data-testid="team-status"
               data-status={status.key}
+              title={status.detail}
               style={{
                 fontSize: rem(11),
                 color: STATUS_COLOR[status.key],

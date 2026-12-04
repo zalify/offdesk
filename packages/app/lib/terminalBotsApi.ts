@@ -43,6 +43,10 @@ export interface TerminalBot {
   cwd?: string | null;
   /** The terminal is live and its machine is online. */
   reachable?: boolean;
+  /** The Bot's machine is connected to the hub. false = 断线; with `reachable === false` and this true the terminal itself is gone (离线). Absent from older hubs. */
+  machine_online?: boolean;
+  /** Why the Bot looks stuck: an item working/waiting for 24 h+ (`stale_item`) or its latest run errored (`run_error`). */
+  stuck_reason?: "stale_item" | "run_error" | null;
   /** A coding agent is in the terminal's foreground right now. */
   agent_present?: boolean;
   /** Status of the terminal's latest agent run (starting, working, waiting, idle, done, error, gone), if any. */

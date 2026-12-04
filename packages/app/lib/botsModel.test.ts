@@ -215,6 +215,36 @@ describe("botStatus", () => {
   it("shows no chip when the hub gave nothing", () => {
     expect(botStatus({})).toBeNull();
   });
+  it("says 断线 when the machine is offline, ahead of everything", () => {
+    expect(
+      botStatus({ machine_online: false, reachable: false, open_asks: 1, stuck_reason: "run_error" })?.key,
+    ).toBe("disconnected");
+    expect(botStatus({ machine_online: false })?.label).toBe("断线");
+  });
+  it("says 离线 for a gone terminal on an online machine", () => {
+    expect(botStatus({ machine_online: true, reachable: false, open_asks: 1 })?.key).toBe("offline");
+  });
+  it("puts 等你 ahead of 卡住, and 卡住 ahead of 在做/空闲", () => {
+    expect(botStatus({ machine_online: true, reachable: true, open_asks: 1, stuck_reason: "stale_item" })?.key).toBe(
+      "waiting",
+    );
+    const stuck = botStatus({
+      machine_online: true,
+      reachable: true,
+      stuck_reason: "stale_item",
+      run_reporting: true,
+      run_status: "working",
+    });
+    expect(stuck).toEqual({ key: "stuck", label: "卡住", detail: "有事项超过 24 小时没有进展" });
+    expect(botStatus({ stuck_reason: "run_error", run_reporting: true, run_status: "idle" })).toEqual({
+      key: "stuck",
+      label: "卡住",
+      detail: "上次运行出错",
+    });
+  });
+  it("is not stuck when stuck_reason is null", () => {
+    expect(botStatus({ stuck_reason: null, run_reporting: true, run_status: "idle" })?.key).toBe("idle");
+  });
 });
 
 describe("splitTeam", () => {
