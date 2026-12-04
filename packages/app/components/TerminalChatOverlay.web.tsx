@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { TerminalInfo } from "@offdesk/shared";
 import {
   ArrowUp,
@@ -74,7 +74,9 @@ export function TerminalChatOverlay({
 
   const lastIdRef = useRef<string | undefined>(undefined);
   const scrollRef = useRef<HTMLDivElement | null>(null);
+  const contentRef = useRef<HTMLDivElement | null>(null);
   const stickToBottomRef = useRef(true);
+  const lastScrollTopRef = useRef(0);
   const composerRef = useRef<HTMLTextAreaElement | null>(null);
 
   // Reset state when switching to a different terminal
@@ -147,18 +149,46 @@ export function TerminalChatOverlay({
     };
   }, [terminal.id, terminal.machine_id, terminal.reachable, isActive, isVisible, pollTrigger]);
 
-  // Auto-scroll to bottom when new messages or optimistic sends arrive
-  useEffect(() => {
+  const pinToBottom = useCallback(() => {
     const el = scrollRef.current;
-    if (!el || !stickToBottomRef.current) return;
+    if (!el) return;
     el.scrollTop = el.scrollHeight;
-  }, [messages.length, pendingSends.length, terminal.attention]);
+    lastScrollTopRef.current = el.scrollTop;
+  }, []);
+
+  // Auto-scroll to bottom when new messages or optimistic sends arrive
+  useLayoutEffect(() => {
+    if (stickToBottomRef.current) pinToBottom();
+  }, [messages.length, pendingSends.length, terminal.attention, pinToBottom]);
+
+  // Content keeps growing after commit (markdown/code layout, tool rows, images, fonts) and the
+  // scroller can be resized or revealed later, none of which changes messages.length. Re-pin on
+  // any size change of the scroller or its content while the user has not scrolled up.
+  useEffect(() => {
+    const scroller = scrollRef.current;
+    const content = contentRef.current;
+    if (!scroller || typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(() => {
+      if (stickToBottomRef.current) pinToBottom();
+    });
+    observer.observe(scroller);
+    if (content) observer.observe(content);
+    return () => observer.disconnect();
+  }, [pinToBottom]);
 
   const handleScroll = useCallback(() => {
     const el = scrollRef.current;
     if (!el) return;
+    const scrolledUp = el.scrollTop < lastScrollTopRef.current;
+    lastScrollTopRef.current = el.scrollTop;
     const distanceFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
-    stickToBottomRef.current = distanceFromBottom < 64;
+    if (distanceFromBottom < 64) {
+      stickToBottomRef.current = true;
+    } else if (scrolledUp) {
+      // Only an upward scroll releases the pin; content growth under a programmatic
+      // scroll also leaves us far from the bottom but must not unpin.
+      stickToBottomRef.current = false;
+    }
   }, []);
 
   const sendToPty = useCallback(
@@ -294,6 +324,7 @@ export function TerminalChatOverlay({
         }}
       >
         <div
+          ref={contentRef}
           style={{
             width: "100%",
             maxWidth: 740,
