@@ -984,15 +984,12 @@ export function BotChatWorkspace({
   const spaceItems = sortBotItems(
     allItems.filter((i) => !activeSpace || !i.space_id || i.space_id === activeSpace.id),
   );
-  const activeBotRoleSummary = useMemo(() => extractRoleSummary(soulText), [soulText]);
-  const spaceBotsForMention = useMemo(() => {
-    const list: CoordinatorBotSessionInfo[] = [];
-    if (coordinator) list.push(coordinator);
-    for (const b of specialistBots) {
-      if (!list.some((x) => x.id === b.id)) list.push(b);
-    }
-    return list;
-  }, [coordinator, specialistBots]);
+  const activeBotRoleSummary = extractRoleSummary(soulText);
+  const spaceBotsForMention: CoordinatorBotSessionInfo[] = [];
+  if (coordinator) spaceBotsForMention.push(coordinator);
+  for (const b of specialistBots) {
+    if (!spaceBotsForMention.some((x) => x.id === b.id)) spaceBotsForMention.push(b);
+  }
   const desktopTitlebarOffset = isTauri() && !isTauriMobile() ? 36 : 0;
 
   return (
