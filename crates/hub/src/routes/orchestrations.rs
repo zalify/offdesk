@@ -131,6 +131,12 @@ struct ReplyNeedsYouRequest {
     ask_id: Option<String>,
     #[serde(default)]
     skip: bool,
+    /// `kind: bot_rule`: the proposed rule (its Bot is `bot_id`); `option_id` is
+    /// `confirm` or `reject`. `kind: bot_soul`: `bot_id` and `option_id` `accept` or `reject`.
+    #[serde(default)]
+    rule_id: Option<String>,
+    #[serde(default)]
+    bot_id: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -347,6 +353,49 @@ pub(crate) async fn collect_needs_you_scoped(
                 ..Default::default()
             });
         }
+        let decide = vec![
+            offdesk_protocol::AgentQuestionOption { id: "confirm".into(), label: "确认".into(), detail: None },
+            offdesk_protocol::AgentQuestionOption { id: "reject".into(), label: "不要".into(), detail: None },
+        ];
+        for rule in db::bot_dossier::list_proposed_rules(&conn, user_id, scope).map_err(db_err)? {
+            let Some(bot) = bot_of(&rule.bot_id) else { continue };
+            items.push(NeedsYouItem {
+                id: format!("bot_rule:{}", rule.id),
+                kind: NeedsYouKind::BotRule,
+                title: bot.name.clone(),
+                prompt: Some(rule.text.clone()),
+                options: decide.clone(),
+                machine_id: Some(bot.machine_id.clone()),
+                terminal_id: Some(bot.terminal_id.clone()),
+                waiting_since_ms: rule.created_at,
+                space_id: bot.space_id.clone(),
+                bot_id: Some(bot.id.clone()),
+                bot_name: Some(bot.name.clone()),
+                rule_id: Some(rule.id.clone()),
+                allow_free_text: Some(false),
+                ..Default::default()
+            });
+        }
+        for soul in db::bot_dossier::list_soul_proposals(&conn, user_id, scope).map_err(db_err)? {
+            let Some(bot) = bot_of(&soul.bot_id) else { continue };
+            let mut options = decide.clone();
+            options[0].id = "accept".into();
+            items.push(NeedsYouItem {
+                id: format!("bot_soul:{}", soul.bot_id),
+                kind: NeedsYouKind::BotSoul,
+                title: bot.name.clone(),
+                prompt: soul.proposed_text.clone(),
+                options,
+                machine_id: Some(bot.machine_id.clone()),
+                terminal_id: Some(bot.terminal_id.clone()),
+                waiting_since_ms: soul.proposed_at.unwrap_or(soul.updated_at),
+                space_id: bot.space_id.clone(),
+                bot_id: Some(bot.id.clone()),
+                bot_name: Some(bot.name.clone()),
+                allow_free_text: Some(false),
+                ..Default::default()
+            });
+        }
         let asked_items = bot_asks::open_ask_item_ids(&conn, user_id).map_err(db_err)?;
         let ledger = bot_work_items::list_items(
             &conn,
@@ -478,6 +527,50 @@ async fn reply_needs_you(
             )
             .await?;
             Ok(Json(serde_json::json!({ "ok": true, "ask": ask })))
+        }
+        NeedsYouKind::BotRule | NeedsYouKind::BotSoul => {
+            let is_rule = req.kind == NeedsYouKind::BotRule;
+            let bot_id = req.bot_id.as_deref().filter(|s| !s.is_empty());
+            let conn = state.db.get().map_err(db_err)?;
+            // Owner only: a request from a terminal is never the owner
+            let actor = crate::routes::terminal_bots::actor_from_headers(&conn, &auth_user.user_id, &headers)?;
+            let option = req.option_id.as_deref().unwrap_or("");
+            let yes = matches!(option, "confirm" | "accept");
+            if !yes && option != "reject" {
+                return Err(err(StatusCode::BAD_REQUEST, "option_id must be confirm/accept or reject"));
+            }
+            let user = &auth_user.user_id;
+            let bot_err = crate::routes::terminal_bots::bot_err;
+            if is_rule {
+                let rule_id = req
+                    .rule_id
+                    .as_deref()
+                    .filter(|s| !s.is_empty())
+                    .ok_or_else(|| err(StatusCode::BAD_REQUEST, "rule_id is required"))?;
+                // The rule names its Bot; `bot_id` is optional but must agree when given.
+                let rule_bot: String = conn
+                    .query_row("SELECT bot_id FROM bot_rules WHERE id = ?1 AND user_id = ?2", rusqlite::params![rule_id, user], |r| r.get(0))
+                    .map_err(|_| err(StatusCode::NOT_FOUND, "rule not found"))?;
+                if bot_id.is_some_and(|b| b != rule_bot) {
+                    return Err(err(StatusCode::BAD_REQUEST, "bot_id does not match the rule"));
+                }
+                let rule = if yes {
+                    db::bot_dossier::confirm_rule(&conn, user, &actor, &rule_bot, rule_id)
+                } else {
+                    db::bot_dossier::reject_rule(&conn, user, &actor, &rule_bot, rule_id)
+                }
+                .map_err(bot_err)?;
+                Ok(Json(serde_json::json!({ "ok": true, "rule": rule })))
+            } else {
+                let bot_id = bot_id.ok_or_else(|| err(StatusCode::BAD_REQUEST, "bot_id is required"))?;
+                let soul = if yes {
+                    db::bot_dossier::accept_soul(&conn, user, &actor, bot_id)
+                } else {
+                    db::bot_dossier::reject_soul(&conn, user, &actor, bot_id)
+                }
+                .map_err(bot_err)?;
+                Ok(Json(serde_json::json!({ "ok": true, "soul": soul })))
+            }
         }
         NeedsYouKind::BotItem => Err(err(
             StatusCode::BAD_REQUEST,
@@ -1653,5 +1746,74 @@ mod tests {
         let conn = state.db.get().unwrap();
         let session = db::agent_sessions::find_session(&conn, "legacy-bot").unwrap().unwrap();
         assert_eq!(session.status, "asked");
+    }
+
+    #[tokio::test]
+    async fn bot_rule_and_soul_proposals_are_cards_and_replies_apply_them() {
+        use crate::db::bot_dossier as dossier;
+        use crate::db::terminal_bots::{adopt_terminal, archive_bot, Actor, AdoptRequest};
+        let state = test_state();
+        let (a, gone) = {
+            let conn = state.db.get().unwrap();
+            let mut ids = Vec::new();
+            for (t, name) in [("t1", "Probe"), ("t2", "Gone")] {
+                db::terminal_sessions::insert(&conn, t, "m1", "t", "/tmp", 80, 24).unwrap();
+                ids.push(
+                    adopt_terminal(&conn, "u1", &AdoptRequest { terminal_id: t, name, role: None, handle: None, space_id: None, is_manager: false })
+                        .unwrap()
+                        .id,
+                );
+            }
+            for id in &ids {
+                dossier::propose_rule(&conn, "u1", &Actor::Bot(id.clone()), id, &format!("rule from {id}")).unwrap();
+                dossier::propose_soul(&conn, "u1", &Actor::Bot(id.clone()), id, "my soul").unwrap();
+            }
+            archive_bot(&conn, "u1", &ids[1]).unwrap();
+            (ids[0].clone(), ids[1].clone())
+        };
+        let items = collect_needs_you(&state, "u1").await.unwrap();
+        assert_eq!(items.len(), 2, "archived Bots are excluded: {items:?}");
+        let rule = items.iter().find(|i| i.kind == NeedsYouKind::BotRule).unwrap();
+        let soul = items.iter().find(|i| i.kind == NeedsYouKind::BotSoul).unwrap();
+        assert_eq!(rule.prompt.as_deref(), Some(format!("rule from {a}").as_str()));
+        assert_eq!(rule.options.iter().map(|o| o.label.as_str()).collect::<Vec<_>>(), ["确认", "不要"]);
+        assert_eq!(soul.prompt.as_deref(), Some("my soul"));
+        assert!(items.iter().all(|i| i.bot_id.as_deref() != Some(gone.as_str())));
+        // Space filtering: both Bots are in the Default Space.
+        let default_only = collect_needs_you_scoped(&state, "u1", SpaceScope::Unscoped, DEFAULT_STALE_DAYS).await.unwrap();
+        assert_eq!(default_only.len(), 2);
+        db::spaces::create_space(&state.db.get().unwrap(), "s1", "u1", "S", None, None, None, 0).unwrap();
+        assert!(collect_needs_you_scoped(&state, "u1", SpaceScope::Space("s1"), DEFAULT_STALE_DAYS).await.unwrap().is_empty());
+        // The unknown-kind fallback still deserializes.
+        assert_eq!(serde_json::from_str::<NeedsYouKind>("\"bot_v99\"").unwrap(), NeedsYouKind::Unknown);
+
+        let app = router().with_state(state.clone());
+        let tok = crate::auth::sign_jwt("u1", &state.jwt_secret);
+        let rule_id = rule.rule_id.clone().unwrap();
+        // A bad option and a missing id are refused.
+        let (st, _) = send_json(&app, "POST", "/api/needs-you/reply", &tok, Some(serde_json::json!({ "kind": "bot_rule", "rule_id": rule_id, "option_id": "maybe" }))).await;
+        assert_eq!(st, StatusCode::BAD_REQUEST);
+        let (st, _) = send_json(&app, "POST", "/api/needs-you/reply", &tok, Some(serde_json::json!({ "kind": "bot_rule", "option_id": "confirm" }))).await;
+        assert_eq!(st, StatusCode::BAD_REQUEST);
+        let (st, body) = send_json(&app, "POST", "/api/needs-you/reply", &tok, Some(serde_json::json!({ "kind": "bot_rule", "rule_id": rule_id, "option_id": "confirm" }))).await;
+        assert_eq!(st, StatusCode::OK, "{body}");
+        assert_eq!(body["rule"]["status"], "active");
+        let (st, body) = send_json(&app, "POST", "/api/needs-you/reply", &tok, Some(serde_json::json!({ "kind": "bot_soul", "bot_id": a, "option_id": "accept" }))).await;
+        assert_eq!(st, StatusCode::OK, "{body}");
+        assert_eq!(body["soul"]["text"], "my soul");
+        let conn = state.db.get().unwrap();
+        let bot = db::terminal_bots::get_bot(&conn, "u1", &a).unwrap().unwrap();
+        let text = dossier::build_dossier(&conn, &bot).unwrap().text;
+        assert!(text.contains(&format!("1. rule from {a}")) && text.contains("my soul"), "{text}");
+        drop(conn);
+        assert!(collect_needs_you(&state, "u1").await.unwrap().is_empty());
+        // Reject path on a fresh proposal.
+        {
+            let conn = state.db.get().unwrap();
+            dossier::propose_soul(&conn, "u1", &Actor::Bot(a.clone()), &a, "other soul").unwrap();
+        }
+        let (st, _) = send_json(&app, "POST", "/api/needs-you/reply", &tok, Some(serde_json::json!({ "kind": "bot_soul", "bot_id": a, "option_id": "reject" }))).await;
+        assert_eq!(st, StatusCode::OK);
+        assert!(collect_needs_you(&state, "u1").await.unwrap().is_empty());
     }
 }

@@ -14,6 +14,7 @@ use std::time::Duration;
 use offdesk_protocol::{AgentKey, HubToMachine, TerminalAttention, AGENT_KEYS_CAPABILITY};
 
 use crate::db::bot_asks::{self, BotAskRow};
+use crate::db::bot_dossier;
 use crate::db::{agent_runs, now_ms};
 use crate::machine_manager::MachineManager;
 use crate::prompt_queue::sanitize_prompt_body;
@@ -105,9 +106,10 @@ impl MachineManager {
         delivered
     }
 
-    /// Try to type one answered or skipped ask. True if it was sent.
-    pub async fn attempt_bot_ask_delivery(&self, ask: &BotAskRow) -> bool {
-        let terminal = self.find_user_terminal(&ask.user_id, &ask.terminal_id).await;
+    /// What the hub knows about a terminal right now: the machine to type to (if it can)
+    /// and the checks `decide_delivery` needs.
+    async fn delivery_context(&self, user_id: &str, terminal_id: &str) -> (DeliveryContext, Option<String>) {
+        let terminal = self.find_user_terminal(user_id, terminal_id).await;
         let machine_id = terminal.as_ref().map(|t| t.machine_id.clone());
         let can_type = match &machine_id {
             Some(machine_id) => self.machine_supports(machine_id, AGENT_KEYS_CAPABILITY).await,
@@ -115,16 +117,32 @@ impl MachineManager {
         };
         let ctx = DeliveryContext {
             reachable: terminal.as_ref().is_some_and(|t| t.reachable) && can_type,
-            agent_running: self
-                .db
-                .get()
-                .map(|conn| agent_running(&conn, &ask.terminal_id))
-                .unwrap_or(false),
-            human_typing: self.human_typing_recently(&ask.terminal_id),
+            agent_running: self.db.get().map(|conn| agent_running(&conn, terminal_id)).unwrap_or(false),
+            human_typing: self.human_typing_recently(terminal_id),
             confirmation_on_screen: terminal
                 .as_ref()
                 .is_some_and(|t| t.attention == Some(TerminalAttention::Confirmation)),
         };
+        (ctx, machine_id)
+    }
+
+    async fn type_line(&self, machine_id: &str, terminal_id: &str, line: String) -> bool {
+        !line.is_empty()
+            && self
+                .send_to_machine(
+                    machine_id,
+                    HubToMachine::SendAgentKeys {
+                        terminal_id: terminal_id.to_string(),
+                        keys: vec![AgentKey::Text(line), AgentKey::Enter],
+                    },
+                )
+                .await
+                .is_ok()
+    }
+
+    /// Try to type one answered or skipped ask. True if it was sent.
+    pub async fn attempt_bot_ask_delivery(&self, ask: &BotAskRow) -> bool {
+        let (ctx, machine_id) = self.delivery_context(&ask.user_id, &ask.terminal_id).await;
         let Ok(conn) = self.db.get() else { return false };
         match decide_delivery(&ctx) {
             DeliveryDecision::Hold(status) => {
@@ -137,19 +155,60 @@ impl MachineManager {
                 if !bot_asks::claim_delivery(&conn, &ask.id).unwrap_or(false) {
                     return false;
                 }
-                let line = delivery_line(ask);
-                let sent = !line.is_empty()
-                    && self
-                        .send_to_machine(
-                            &machine_id,
-                            HubToMachine::SendAgentKeys {
-                                terminal_id: ask.terminal_id.clone(),
-                                keys: vec![AgentKey::Text(line), AgentKey::Enter],
-                            },
-                        )
-                        .await
-                        .is_ok();
+                let sent = self.type_line(&machine_id, &ask.terminal_id, delivery_line(ask)).await;
                 let _ = bot_asks::finish_delivery(&conn, &ask.id, sent);
+                sent
+            }
+        }
+    }
+
+    /// One pass over the dossier notices that are due. Returns how many were typed.
+    pub async fn deliver_due_dossier_notices(&self) -> usize {
+        self.deliver_dossier_notices_matching(None).await
+    }
+
+    /// An agent just went idle (or finished) in this terminal: try its dossier notice now.
+    pub async fn deliver_dossier_notices_for_terminal(&self, terminal_id: &str) -> usize {
+        self.deliver_dossier_notices_matching(Some(terminal_id)).await
+    }
+
+    async fn deliver_dossier_notices_matching(&self, terminal_id: Option<&str>) -> usize {
+        let due = {
+            let Ok(conn) = self.db.get() else { return 0 };
+            match bot_dossier::due_notices(&conn, now_ms()) {
+                Ok(due) => due,
+                Err(error) => {
+                    tracing::warn!("dossier notices: {error}");
+                    return 0;
+                }
+            }
+        };
+        let mut delivered = 0;
+        for notice in due.into_iter().filter(|n| terminal_id.map_or(true, |t| t == n.terminal_id)) {
+            if self.attempt_dossier_notice_delivery(&notice).await {
+                delivered += 1;
+            }
+        }
+        delivered
+    }
+
+    /// Same guards as an ask answer (`decide_delivery`), same atomic claim.
+    pub async fn attempt_dossier_notice_delivery(&self, notice: &bot_dossier::NoticeRow) -> bool {
+        let (ctx, machine_id) = self.delivery_context(&notice.user_id, &notice.terminal_id).await;
+        let Ok(conn) = self.db.get() else { return false };
+        match decide_delivery(&ctx) {
+            DeliveryDecision::Hold(status) => {
+                let _ = bot_dossier::set_notice_status(&conn, &notice.id, status);
+                false
+            }
+            DeliveryDecision::Deliver => {
+                let Some(machine_id) = machine_id else { return false };
+                if !bot_dossier::claim_notice(&conn, &notice.id) {
+                    return false;
+                }
+                let line = sanitize_prompt_body(&bot_dossier::notice_text(&notice.bot_name, notice.version));
+                let sent = self.type_line(&machine_id, &notice.terminal_id, line).await;
+                let _ = bot_dossier::finish_notice(&conn, &notice.id, sent);
                 sent
             }
         }
@@ -164,6 +223,7 @@ impl MachineManager {
             loop {
                 interval.tick().await;
                 manager.deliver_due_bot_asks().await;
+                manager.deliver_due_dossier_notices().await;
             }
         });
     }
@@ -385,5 +445,89 @@ mod tests {
         let line = delivery_line(&done);
         assert!(!line.contains('\n') && !line.contains('\u{1b}') && !line.contains('\t'), "{line:?}");
         assert!(line.starts_with("[Offdesk] 主人回答了你的问题「which?」：line one line two"));
+    }
+
+    fn notice_state(f: &Fixture) -> Vec<(i64, String)> {
+        let conn = f.manager.db.get().unwrap();
+        let bot = crate::db::terminal_bots::find_bot_for_terminal(&conn, "u1", "t1").unwrap().unwrap();
+        bot_dossier::notice_status(&conn, &bot.id).unwrap()
+    }
+
+    #[tokio::test]
+    async fn dossier_notice_waits_for_an_agent_and_the_human_then_types_once() {
+        let mut f = fixture(None, false).await;
+        // Adoption queued the v1 notice; a bare shell never gets it.
+        assert_eq!(f.manager.deliver_due_dossier_notices().await, 0);
+        assert_eq!(notice_state(&f), vec![(1, "held_no_agent".to_string())]);
+        assert!(f.rx.try_recv().is_err(), "nothing typed without an agent");
+        // The agent starts, but a person is typing: held.
+        f.manager.handle_machine_message("m1", MachineToHub::TerminalAgent { terminal_id: "t1".into(), agent: Some(RunAgent::Claude) }).await;
+        f.manager.record_human_input("t1");
+        assert_eq!(f.manager.deliver_due_dossier_notices().await, 0);
+        assert_eq!(notice_state(&f), vec![(1, "held_typing".to_string())]);
+        assert!(f.rx.try_recv().is_err());
+        // A burst of changes while it waits coalesces into one notice at the newest version.
+        {
+            let conn = f.manager.db.get().unwrap();
+            let bot = crate::db::terminal_bots::find_bot_for_terminal(&conn, "u1", "t1").unwrap().unwrap();
+            for i in 0..3 {
+                crate::db::bot_dossier::add_memory(&conn, "u1", &Actor::Bot(bot.id.clone()), &bot.id, "t", &format!("m{i}")).unwrap();
+            }
+        }
+        assert_eq!(notice_state(&f).len(), 1);
+        // Guard passes: typed once, with the latest version; more ticks add nothing.
+        f.manager.clear_human_input("t1");
+        assert_eq!(f.manager.deliver_due_dossier_notices().await, 1);
+        assert_eq!(f.manager.deliver_due_dossier_notices().await, 0);
+        assert_eq!(f.manager.deliver_dossier_notices_for_terminal("t1").await, 0);
+        assert_eq!(notice_state(&f), vec![(4, "delivered".to_string())]);
+        let (terminal, sent) = keys(f.rx.try_recv().expect("one command"));
+        assert_eq!(terminal, "t1");
+        assert_eq!(
+            sent,
+            vec![AgentKey::Text("[Offdesk] 你是 Bot「Probe」。运行 offdesk dossier 读取你的档案（v4）".into()), AgentKey::Enter]
+        );
+        assert!(f.rx.try_recv().is_err(), "typed exactly once");
+        // Not re-queued for the same version.
+        {
+            let conn = f.manager.db.get().unwrap();
+            let bot = crate::db::terminal_bots::find_bot_for_terminal(&conn, "u1", "t1").unwrap().unwrap();
+            bot_dossier::ensure_notice(&conn, &bot).unwrap();
+        }
+        assert_eq!(notice_state(&f).len(), 1);
+    }
+
+    #[tokio::test]
+    async fn dossier_notice_respects_confirmation_opt_out_and_concurrency() {
+        let mut f = fixture(Some(RunAgent::Claude), false).await;
+        f.manager.handle_machine_message("m1", MachineToHub::TerminalAttention { terminal_id: "t1".into(), attention: Some(TerminalAttention::Confirmation) }).await;
+        assert_eq!(f.manager.deliver_due_dossier_notices().await, 0);
+        assert_eq!(notice_state(&f), vec![(1, "held_confirmation".to_string())]);
+        f.manager.handle_machine_message("m1", MachineToHub::TerminalAttention { terminal_id: "t1".into(), attention: None }).await;
+        let notice = {
+            let conn = f.manager.db.get().unwrap();
+            bot_dossier::due_notices(&conn, now_ms()).unwrap().remove(0)
+        };
+        let (a, b) = tokio::join!(
+            f.manager.attempt_dossier_notice_delivery(&notice),
+            f.manager.attempt_dossier_notice_delivery(&notice)
+        );
+        assert_eq!(a as u8 + b as u8, 1, "at most once");
+        assert!(f.rx.try_recv().is_ok());
+        assert!(f.rx.try_recv().is_err());
+
+        // Opted-out Bot: a new version is never typed.
+        {
+            let conn = f.manager.db.get().unwrap();
+            let bot = crate::db::terminal_bots::find_bot_for_terminal(&conn, "u1", "t1").unwrap().unwrap();
+            crate::db::terminal_bots::update_bot(
+                &conn, "u1", &bot.id,
+                &crate::db::terminal_bots::BotPatch { dossier_notices: Some(false), ..Default::default() },
+            )
+            .unwrap();
+            crate::db::bot_dossier::add_memory(&conn, "u1", &Actor::Owner, &bot.id, "t", "x").unwrap();
+        }
+        assert_eq!(f.manager.deliver_due_dossier_notices().await, 0);
+        assert!(f.rx.try_recv().is_err());
     }
 }

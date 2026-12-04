@@ -92,10 +92,15 @@ pub struct TerminalBotRow {
     pub archived_at: Option<i64>,
     /// The Space's manager Bot: at most one non-archived per Space (Default included).
     pub is_manager: bool,
+    /// Bumped on any change to this Bot's SOUL, rules, team rules or memory.
+    pub dossier_version: i64,
+    /// Whether the hub types a dossier notice into this Bot's terminal (adopted terminals
+    /// without hook injection). Offdesk-started Bots with hook injection turn it off.
+    pub dossier_notices: bool,
 }
 
 const BOT_COLUMNS: &str = "id, user_id, space_id, terminal_id, machine_id, name, handle, role, engine, \
-     agent_session_ref, created_at, updated_at, archived_at, is_manager";
+     agent_session_ref, created_at, updated_at, archived_at, is_manager, dossier_version, dossier_notices";
 
 fn bot_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<TerminalBotRow> {
     Ok(TerminalBotRow {
@@ -113,6 +118,8 @@ fn bot_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<TerminalBotRow> {
         updated_at: row.get(11)?,
         archived_at: row.get(12)?,
         is_manager: row.get::<_, i64>(13)? != 0,
+        dossier_version: row.get(14)?,
+        dossier_notices: row.get::<_, i64>(15)? != 0,
     })
 }
 
@@ -185,6 +192,12 @@ pub fn init_schema(conn: &Connection) -> rusqlite::Result<()> {
     // inserts fall back to the default 0).
     if !super::column_exists(conn, "terminal_bots", "is_manager")? {
         conn.execute("ALTER TABLE terminal_bots ADD COLUMN is_manager INTEGER NOT NULL DEFAULT 0", [])?;
+    }
+    if !super::column_exists(conn, "terminal_bots", "dossier_version")? {
+        conn.execute("ALTER TABLE terminal_bots ADD COLUMN dossier_version INTEGER NOT NULL DEFAULT 1", [])?;
+    }
+    if !super::column_exists(conn, "terminal_bots", "dossier_notices")? {
+        conn.execute("ALTER TABLE terminal_bots ADD COLUMN dossier_notices INTEGER NOT NULL DEFAULT 1", [])?;
     }
     conn.execute_batch(
         "CREATE UNIQUE INDEX IF NOT EXISTS idx_terminal_bots_manager
@@ -473,7 +486,10 @@ pub fn adopt_terminal(
         other => BotError::Db(other),
     })?;
     tx.commit()?;
-    get_bot(conn, user_id, &id)?.ok_or_else(|| BotError::NotFound("bot not found".into()))
+    let bot = get_bot(conn, user_id, &id)?.ok_or_else(|| BotError::NotFound("bot not found".into()))?;
+    // An adopted terminal gets no hook injection: queue the one-line dossier notice.
+    super::bot_dossier::ensure_notice(conn, &bot)?;
+    Ok(bot)
 }
 
 fn terminal_has_active_bot(conn: &Connection, terminal_id: &str) -> rusqlite::Result<bool> {
@@ -538,6 +554,8 @@ pub struct BotPatch<'a> {
     /// `None` leaves the flag alone. `Some(true)` makes this Bot its Space's manager (the
     /// old one loses the flag); `Some(false)` clears it.
     pub is_manager: Option<bool>,
+    /// `None` leaves the flag alone. Owner only (the route enforces it).
+    pub dossier_notices: Option<bool>,
 }
 
 /// Rename / re-role / move a Bot. Moving it re-stamps the Space on its items.
@@ -569,6 +587,7 @@ pub fn update_bot(
         None => bot.space_id.clone(),
     };
     let is_manager = patch.is_manager.unwrap_or(bot.is_manager);
+    let dossier_notices = patch.dossier_notices.unwrap_or(bot.dossier_notices);
     let now = now_ms();
     let tx = conn.unchecked_transaction()?;
     if is_manager {
@@ -583,9 +602,10 @@ pub fn update_bot(
         }
     }
     tx.execute(
-        "UPDATE terminal_bots SET name = ?1, role = ?2, space_id = ?3, is_manager = ?4, updated_at = ?5
+        "UPDATE terminal_bots SET name = ?1, role = ?2, space_id = ?3, is_manager = ?4, updated_at = ?5,
+                dossier_notices = ?8
          WHERE id = ?6 AND user_id = ?7",
-        params![name, role, space_id, is_manager, now, id, user_id],
+        params![name, role, space_id, is_manager, now, id, user_id, dossier_notices],
     )?;
     if space_id != bot.space_id {
         tx.execute(
@@ -596,9 +616,18 @@ pub fn update_bot(
             "UPDATE bot_asks SET space_id = ?1 WHERE bot_id = ?2 AND user_id = ?3",
             params![space_id, id, user_id],
         )?;
+        tx.execute(
+            "UPDATE bot_journal SET space_id = ?1 WHERE bot_id = ?2 AND user_id = ?3",
+            params![space_id, id, user_id],
+        )?;
     }
     tx.commit()?;
-    get_bot(conn, user_id, id)?.ok_or_else(|| BotError::NotFound("bot not found".into()))
+    let bot = get_bot(conn, user_id, id)?.ok_or_else(|| BotError::NotFound("bot not found".into()))?;
+    if patch.dossier_notices == Some(true) {
+        // Turned back on: the current version may not have been delivered yet.
+        super::bot_dossier::ensure_notice(conn, &bot)?;
+    }
+    Ok(bot)
 }
 
 /// Archive a Bot (sets `archived_at`; its terminal is never touched). Frees its handle
@@ -615,6 +644,7 @@ pub fn archive_bot(conn: &Connection, user_id: &str, id: &str) -> Result<Termina
     }
     // Nobody is left to answer to: close its asks (an undelivered answer is given up).
     super::bot_asks::close_for_bot(conn, id)?;
+    super::bot_dossier::close_notices_for_bot(conn, id)?;
     get_bot(conn, user_id, id)?.ok_or_else(|| BotError::NotFound("bot not found".into()))
 }
 
@@ -950,7 +980,7 @@ pub(crate) mod tests {
             &conn,
             "u1",
             &bot.id,
-            &BotPatch { name: Some("Renamed"), role: Some("does things"), space_id: Some(Some("s-b")), is_manager: None },
+            &BotPatch { name: Some("Renamed"), role: Some("does things"), space_id: Some(Some("s-b")), is_manager: None, dossier_notices: None },
         )
         .unwrap();
         assert_eq!(

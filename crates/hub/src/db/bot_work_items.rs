@@ -491,6 +491,21 @@ pub fn update_item(
         }
         append_event(&tx, &item.id, "status", actor, payload, now)?;
     }
+    if status_changes && !is_open_status(to) {
+        // Closing (done / canceled) writes its journal line in the same transaction.
+        super::bot_dossier::append_journal(
+            &tx,
+            user_id,
+            item.space_id.as_deref(),
+            &item.bot_id,
+            &item.id,
+            item.number,
+            &title,
+            to,
+            &note,
+            now,
+        )?;
+    }
     tx.commit()?;
     find_item(conn, user_id, &item.id)?.ok_or_else(|| BotError::NotFound("item not found".into()))
 }
