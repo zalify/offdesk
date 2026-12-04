@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
 import { ArrowDown, ArrowUp, Pause, Play, Trash2, X, Zap } from "lucide-react";
+import { requestControl } from "@/lib/api";
 import { colors } from "@/lib/colors";
 import { rem } from "@/lib/rem";
 import {
@@ -16,6 +17,7 @@ import {
 const QUEUE_POLL_MS = 2500;
 
 interface PromptQueueBarProps {
+  machineId: string;
   terminalId: string;
   deviceId: string;
   isActive: boolean;
@@ -26,6 +28,7 @@ interface PromptQueueBarProps {
 }
 
 export function PromptQueueBar({
+  machineId,
   terminalId,
   deviceId,
   isActive,
@@ -293,9 +296,12 @@ export function PromptQueueBar({
               title="Stop current turn (Ctrl+C) and run this prompt now"
               disabled={!canType || busyId !== null}
               onClick={() =>
-                void runAction(`jump-${item.id}`, () =>
-                  jumpQueuedTerminalPrompt(terminalId, item.id, deviceId),
-                )
+                void runAction(`jump-${item.id}`, async () => {
+                  if (deviceId) {
+                    await requestControl(machineId, deviceId).catch(() => {});
+                  }
+                  return jumpQueuedTerminalPrompt(terminalId, item.id, deviceId);
+                })
               }
               style={{
                 display: "inline-flex",

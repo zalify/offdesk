@@ -190,7 +190,7 @@ async fn put_coordinator(
         .filter(|s| !s.is_empty())
         .unwrap_or_else(|| DEFAULT_COORDINATOR_HANDLE.to_string());
 
-    let (auto_run, env_vars, dir_entries) = {
+    let (auto_run, env_vars, dir_entries, live_ctx) = {
         let conn = state.db.get().map_err(db_err)?;
         let machine = crate::db::machines::find_machine_by_id(&conn, &machine_id)
             .map_err(db_err)?
@@ -217,7 +217,13 @@ async fn put_coordinator(
         let dir_entries =
             space_coordinator::list_space_bot_directory(&conn, &auth_user.user_id, &space_id)
                 .map_err(db_err)?;
-        (auto_run, env_vars, dir_entries)
+        let live_ctx = space_coordinator::build_space_live_context_block(
+            &conn,
+            &auth_user.user_id,
+            &space_id,
+            &space.name,
+        );
+        (auto_run, env_vars, dir_entries, live_ctx)
     };
 
     let session_id = uuid::Uuid::new_v4().to_string();
@@ -228,10 +234,15 @@ async fn put_coordinator(
         &cwd,
         Some(&handle),
     );
-    let system_prompt_extra = Some(match base_prompt {
-        Some(base) => format!("{base}\n\n{dir_block}"),
-        None => dir_block,
-    });
+    let mut parts: Vec<String> = Vec::new();
+    if let Some(base) = base_prompt {
+        parts.push(base);
+    }
+    parts.push(dir_block);
+    if !live_ctx.is_empty() {
+        parts.push(live_ctx);
+    }
+    let system_prompt_extra = Some(parts.join("\n\n"));
 
     state
         .manager

@@ -75,6 +75,7 @@ import {
 } from "@/lib/api";
 import { colors, colorAlpha } from "@/lib/colors";
 import { isTauri, isTauriMobile } from "@/lib/platform";
+import { mergeBotEventEntry, subscribeBotSyncEvents } from "@/lib/botEvents";
 
 interface BotChatWorkspaceProps {
   open: boolean;
@@ -449,10 +450,45 @@ export function BotChatWorkspace({
   useEffect(() => {
     if (!open) return;
     void refreshActiveStream();
-    const intervalMs = activeBotWorking || pendingUserMsgs.length > 0 ? 800 : 2500;
+    // Real-time WebSocket push handles streaming with 0ms latency; polling stays as a light reconnect fallback.
+    const intervalMs = activeBotWorking || pendingUserMsgs.length > 0 ? 3000 : 6000;
     const id = setInterval(() => void refreshActiveStream(), intervalMs);
     return () => clearInterval(id);
   }, [open, refreshActiveStream, activeBotWorking, pendingUserMsgs.length]);
+
+  // Real-time WebSocket push for Bot session lifecycle & token-by-token events
+  useEffect(() => {
+    if (!open) return;
+    return subscribeBotSyncEvents((ev) => {
+      if (ev.type === "agent_session_created") {
+        setBots((prev) =>
+          prev.some((b) => b.id === ev.session.id)
+            ? prev
+            : [ev.session as CoordinatorBotSessionInfo, ...prev],
+        );
+      } else if (ev.type === "agent_session_updated") {
+        setBots((prev) =>
+          prev.map((b) =>
+            b.id === ev.session.id ? ({ ...b, ...ev.session } as CoordinatorBotSessionInfo) : b,
+          ),
+        );
+      } else if (ev.type === "agent_session_destroyed") {
+        setBots((prev) => prev.filter((b) => b.id !== ev.session_id));
+      } else if (ev.type === "agent_session_event" && ev.session_id === activeBotId) {
+        setBotEvents((prev) =>
+          mergeBotEventEntry(prev, {
+            seq: ev.seq,
+            created_at: Date.now(),
+            event: ev.event,
+          }),
+        );
+        if (ev.event?.type === "user_message" && typeof ev.event.text === "string") {
+          const incomingText = ev.event.text.trim();
+          setPendingUserMsgs((prev) => prev.filter((p) => p.text.trim() !== incomingText));
+        }
+      }
+    });
+  }, [open, activeBotId]);
 
   useEffect(() => {
     if (!open || !activeBotId) {
