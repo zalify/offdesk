@@ -347,7 +347,7 @@ impl HeadlessActor {
                          (`todo add \"text @today !1 #tag\"`, `todo today`, `todo inbox`, `todo done <id>`, `todo from-note <id>`); \
                          for quick flomo-style notes/memos use `offdesk memo \"text #topic/sub\"` (or `offdesk note add`); \
                          for titled long-form reports use `offdesk note write --title \"Title\"` (or `-f <file>`; `draft` is an alias); \
-                         you can also `note append`, `note ls`, `note search`, `note pin`, `note stats`. \
+                         you can also `note append`, `note ls`, `note search`, `note stats`. \
                          Notes support rich embeds: local images (`![alt](/abs/path.png)` or `file://<machine_id>/abs/path.png` via `offdesk fetch --plain`), \
                          Mermaid diagrams (```mermaid```), vector/chart artifacts (```svg``` / ```html```), and inline databases \
                          (`offdesk db create ... --in-note <note-id>` or a ```database\\n<id>\\n``` fence inside the Note). \

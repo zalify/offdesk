@@ -112,13 +112,12 @@ export function hubSupportsTags(drafts: Taggable[]): boolean {
   return drafts.some((d) => Array.isArray(d.tags));
 }
 
-export type DraftSmartView = "all" | "pinned" | "untagged" | "archived";
+export type DraftSmartView = "all" | "untagged" | "archived";
 
 export interface DraftLike extends Taggable {
   title: string;
   content: string;
   project_group: string;
-  pinned?: boolean;
   archived?: boolean;
   created_at?: number;
   updated_at?: number;
@@ -128,13 +127,12 @@ export interface DraftFilter {
   project: string | null;
   tag: string | null;
   query?: string;
-  pinnedOnly?: boolean;
   untaggedOnly?: boolean;
   /** Local YYYY-MM-DD matched against `created_at`. */
   date?: string | null;
 }
 
-/** Project AND tag AND pinned/untagged/date AND multi-token text/`#tag` query. */
+/** Project AND tag AND untagged/date AND multi-token text/`#tag` query. */
 export function filterDrafts<T extends DraftLike>(drafts: T[], filter: DraftFilter): T[] {
   const tokens = (filter.query ?? "")
     .trim()
@@ -143,7 +141,6 @@ export function filterDrafts<T extends DraftLike>(drafts: T[], filter: DraftFilt
   return drafts.filter((d) => {
     if (filter.project !== null && d.project_group !== filter.project) return false;
     if (filter.tag !== null && !matchesTag(d, filter.tag)) return false;
-    if (filter.pinnedOnly && !d.pinned) return false;
     if (filter.untaggedOnly && (d.tags ?? []).length > 0) return false;
     if (filter.date) {
       const ts = d.created_at ?? d.updated_at;

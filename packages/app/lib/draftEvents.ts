@@ -35,11 +35,7 @@ export function subscribeDraftSyncEvents(listener: Listener): () => void {
 }
 
 export function sortDraftsByDefault(drafts: DraftInfo[]): DraftInfo[] {
-  return [...drafts].sort((a, b) => {
-    const pinDiff = Number(Boolean(b.pinned)) - Number(Boolean(a.pinned));
-    if (pinDiff !== 0) return pinDiff;
-    return b.updated_at - a.updated_at;
-  });
+  return [...drafts].sort((a, b) => b.updated_at - a.updated_at);
 }
 
 export function matchesSpaceFilter(

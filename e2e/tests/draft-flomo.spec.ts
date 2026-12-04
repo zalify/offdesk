@@ -9,7 +9,6 @@ interface DraftRow {
   title: string;
   content: string;
   project_group: string;
-  pinned: boolean;
   archived: boolean;
   created_at: number;
   tags?: string[];

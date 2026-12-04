@@ -248,15 +248,14 @@ describe("multi-token search, smart filters & heatmap", () => {
   const day1 = new Date(2026, 4, 10, 10, 0, 0).getTime();
   const day2 = new Date(2026, 4, 12, 15, 30, 0).getTime();
   const memos = [
-    { title: "", content: "Coffee meeting notes #work/sync", project_group: "p1", tags: ["work/sync"], pinned: true, created_at: day1 },
-    { title: "Spec", content: "Design doc for api", project_group: "p1", tags: [], pinned: false, created_at: day2 },
-    { title: "", content: "Personal cafe list #cafe", project_group: "p2", tags: ["cafe"], pinned: false, created_at: day2 },
+    { title: "", content: "Coffee meeting notes #work/sync", project_group: "p1", tags: ["work/sync"], created_at: day1 },
+    { title: "Spec", content: "Design doc for api", project_group: "p1", tags: [], created_at: day2 },
+    { title: "", content: "Personal cafe list #cafe", project_group: "p2", tags: ["cafe"], created_at: day2 },
   ];
 
-  test("filterDrafts supports multi-token AND + #tag tokens + pinned/untagged/date", () => {
+  test("filterDrafts supports multi-token AND + #tag tokens + untagged/date", () => {
     expect(filterDrafts(memos, { project: null, tag: null, query: "#work coffee" })).toHaveLength(1);
     expect(filterDrafts(memos, { project: null, tag: null, query: "#work design" })).toHaveLength(0);
-    expect(filterDrafts(memos, { project: null, tag: null, pinnedOnly: true })).toHaveLength(1);
     expect(filterDrafts(memos, { project: null, tag: null, untaggedOnly: true }).map((d) => d.title)).toEqual(["Spec"]);
     expect(filterDrafts(memos, { project: null, tag: null, date: localDateKey(day2) })).toHaveLength(2);
   });

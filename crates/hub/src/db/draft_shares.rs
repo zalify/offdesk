@@ -352,10 +352,6 @@ pub fn create_share(
         if !draft_exists(&tx, user_id, &prepared.target_id)? {
             return Err(DdError::NotFound("draft not found".into()));
         }
-        tx.execute(
-            "UPDATE drafts SET pinned = 1 WHERE id = ?1 AND user_id = ?2",
-            params![prepared.target_id, user_id],
-        )?;
         if prepared.mode == "snapshot" {
             (Some(prepared.title.clone()), prepared.content.clone())
         } else {
@@ -756,7 +752,7 @@ pub fn get_asset(
 mod tests {
     use super::*;
     use crate::db::draft_databases::{create_database, patch_row, upsert_rows, ColumnInput, ConflictMode, DatabasePatch, Filter, RowInput};
-    use crate::db::drafts::{delete_draft, get_draft, update_draft, upsert_draft, DraftPatch};
+    use crate::db::drafts::{delete_draft, update_draft, upsert_draft, DraftPatch};
     use crate::db::init_db;
     use serde_json::json;
 
@@ -799,12 +795,12 @@ mod tests {
         // PATCH with identical title/content: nothing.
         update_draft(&conn, "u1", &d.id, patch(Some("T"), Some("v2"))).unwrap();
         assert_eq!(versions(&conn, &d.id).len(), 1);
-        // Pin-only change: nothing.
+        // Metadata-only change (archived): nothing.
         update_draft(
             &conn,
             "u1",
             &d.id,
-            DraftPatch { pinned: Some(true), ..Default::default() },
+            DraftPatch { archived: Some(true), ..Default::default() },
         )
         .unwrap();
         assert_eq!(versions(&conn, &d.id).len(), 1);
@@ -902,12 +898,11 @@ mod tests {
     }
 
     #[test]
-    fn draft_share_pins_snapshot_is_frozen_live_follows() {
+    fn draft_share_snapshot_is_frozen_live_follows() {
         let mut conn = test_conn();
         let d = upsert_draft(&conn, "u1", "T", "v1", "p", None, false, false).unwrap();
         let snap = make_share(&mut conn, "u1", &d.id, None);
         let live = make_share(&mut conn, "u1", &d.id, Some("live"));
-        assert!(get_draft(&conn, "u1", &d.id).unwrap().unwrap().pinned);
         update_draft(&conn, "u1", &d.id, patch(Some("T2"), Some("v2"))).unwrap();
         let s = resolve_token(&conn, &snap.row.token).unwrap().unwrap();
         assert_eq!(public_draft(&conn, &s).unwrap().unwrap().1, "v1");

@@ -477,9 +477,6 @@ struct DraftAddArgs {
     /// Space name, id, or unique prefix
     #[arg(short, long)]
     space: Option<String>,
-    /// Pin this memo
-    #[arg(long)]
-    pin: bool,
     /// Read content from a file (`-` for stdin)
     #[arg(short, long, conflicts_with = "text")]
     file: Option<String>,
@@ -528,9 +525,6 @@ enum DraftAction {
         /// Space name, id, or unique prefix
         #[arg(short, long)]
         space: Option<String>,
-        /// Pin this draft
-        #[arg(long)]
-        pin: bool,
         /// Always create a new draft even if one with the same title exists
         #[arg(long)]
         new: bool,
@@ -561,7 +555,7 @@ enum DraftAction {
         #[arg(long)]
         json: bool,
     },
-    /// Edit a draft's title, content, project, space, or pin (opens $EDITOR if no flags on TTY)
+    /// Edit a draft's title, content, project, or space (opens $EDITOR if no flags on TTY)
     #[command(visible_alias = "update")]
     Edit {
         /// Draft id or unique prefix
@@ -584,28 +578,6 @@ enum DraftAction {
         /// Remove from its current Space
         #[arg(long)]
         no_space: bool,
-        /// Pin this draft
-        #[arg(long, conflicts_with = "unpin")]
-        pin: bool,
-        /// Unpin this draft
-        #[arg(long)]
-        unpin: bool,
-        /// Machine-readable JSON on stdout
-        #[arg(long)]
-        json: bool,
-    },
-    /// Pin a draft to the top of the stream
-    Pin {
-        /// Draft id or unique prefix
-        draft: String,
-        /// Machine-readable JSON on stdout
-        #[arg(long)]
-        json: bool,
-    },
-    /// Unpin a draft
-    Unpin {
-        /// Draft id or unique prefix
-        draft: String,
         /// Machine-readable JSON on stdout
         #[arg(long)]
         json: bool,
@@ -628,9 +600,6 @@ enum DraftAction {
         /// Only drafts with no tags
         #[arg(long)]
         untagged: bool,
-        /// Only pinned drafts
-        #[arg(long)]
-        pinned: bool,
         /// Show only archived drafts
         #[arg(long, conflicts_with = "all")]
         archived: bool,
@@ -3156,7 +3125,6 @@ async fn run(cli: Cli) -> Result<(), CliError> {
                     tags: args.tags,
                     project: args.project,
                     space: args.space,
-                    pin: args.pin,
                     file: args.file,
                     json: args.json,
                 },
@@ -3267,7 +3235,6 @@ async fn run(cli: Cli) -> Result<(), CliError> {
                         tags: args.tags,
                         project: args.project,
                         space: args.space,
-                        pin: args.pin,
                         file: args.file,
                         json: args.json,
                     },
@@ -3281,7 +3248,6 @@ async fn run(cli: Cli) -> Result<(), CliError> {
                 file,
                 project,
                 space,
-                pin,
                 new,
                 tags,
                 json,
@@ -3294,7 +3260,6 @@ async fn run(cli: Cli) -> Result<(), CliError> {
                     file,
                     project,
                     space,
-                    pin,
                     new,
                     tags,
                     json,
@@ -3317,8 +3282,6 @@ async fn run(cli: Cli) -> Result<(), CliError> {
                 project,
                 space,
                 no_space,
-                pin,
-                unpin,
                 json,
             } => {
                 commands::draft::edit(
@@ -3331,18 +3294,10 @@ async fn run(cli: Cli) -> Result<(), CliError> {
                         project,
                         space,
                         no_space,
-                        pin,
-                        unpin,
                         json,
                     },
                 )
                 .await
-            }
-            DraftAction::Pin { draft, json } => {
-                commands::draft::pin(&hub_client, &draft, true, json).await
-            }
-            DraftAction::Unpin { draft, json } => {
-                commands::draft::pin(&hub_client, &draft, false, json).await
             }
             DraftAction::List {
                 project,
@@ -3350,7 +3305,6 @@ async fn run(cli: Cli) -> Result<(), CliError> {
                 query,
                 tags,
                 untagged,
-                pinned,
                 archived,
                 all,
                 since,
@@ -3369,7 +3323,6 @@ async fn run(cli: Cli) -> Result<(), CliError> {
                         query,
                         tags,
                         untagged,
-                        pinned,
                         archived,
                         all,
                         since,
@@ -3956,7 +3909,6 @@ mod tests {
             "idea,inbox",
             "-s",
             "Work",
-            "--pin",
             "--json",
         ])
         .unwrap();
@@ -3966,7 +3918,6 @@ mod tests {
                 if a.text == vec!["Quick", "idea", "#ux/flomo"]
                     && a.tags == vec!["idea", "inbox"]
                     && a.space.as_deref() == Some("Work")
-                    && a.pin
                     && a.json
                     && a.title.is_none()
         ));
@@ -3987,7 +3938,7 @@ mod tests {
 
     #[test]
     fn draft_write_supports_positional_and_title_flag() {
-        let cli = parse(&["draft", "write", "My Title", "Body", "--pin", "--tag", "a,b"]).unwrap();
+        let cli = parse(&["draft", "write", "My Title", "Body", "--tag", "a,b"]).unwrap();
         assert!(matches!(
             cli.command,
             Commands::Draft {
@@ -3995,7 +3946,6 @@ mod tests {
                     ref pos1,
                     ref pos2,
                     ref title_flag,
-                    pin: true,
                     ref tags,
                     ..
                 }
@@ -4040,7 +3990,7 @@ mod tests {
         ));
 
         for alias in ["edit", "update"] {
-            let cli = parse(&["draft", alias, "a1b2", "--title", "New", "--no-space", "--unpin", "--json"]).unwrap();
+            let cli = parse(&["draft", alias, "a1b2", "--title", "New", "--no-space", "--json"]).unwrap();
             assert!(matches!(
                 cli.command,
                 Commands::Draft {
@@ -4048,24 +3998,13 @@ mod tests {
                         ref draft,
                         ref title,
                         no_space: true,
-                        unpin: true,
                         json: true,
                         ..
                     }
                 } if draft == "a1b2" && title.as_deref() == Some("New")
             ));
         }
-        assert!(parse(&["draft", "edit", "a1b2", "--pin", "--unpin"]).is_err());
         assert!(parse(&["draft", "edit", "a1b2", "-s", "Work", "--no-space"]).is_err());
-
-        assert!(matches!(
-            parse(&["draft", "pin", "a1b2", "--json"]).unwrap().command,
-            Commands::Draft { action: DraftAction::Pin { ref draft, json: true } } if draft == "a1b2"
-        ));
-        assert!(matches!(
-            parse(&["draft", "unpin", "a1b2"]).unwrap().command,
-            Commands::Draft { action: DraftAction::Unpin { ref draft, json: false } } if draft == "a1b2"
-        ));
 
         for alias in ["list", "ls"] {
             let cli = parse(&[
@@ -4075,7 +4014,6 @@ mod tests {
                 "pool",
                 "--tag",
                 "dev,rust",
-                "--pinned",
                 "--since",
                 "7d",
                 "--until",
@@ -4097,7 +4035,6 @@ mod tests {
                     action: DraftAction::List {
                         ref query,
                         ref tags,
-                        pinned: true,
                         ref since,
                         ref until,
                         limit: 10,

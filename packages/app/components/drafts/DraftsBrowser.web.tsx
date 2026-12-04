@@ -39,10 +39,9 @@ interface DraftsBrowserProps {
   onTagChange: (tag: string | null) => void;
   onDateChange: (date: string | null) => void;
   copiedId: string | null;
-  onQuickCreate: (payload: { title: string; content: string; pinned: boolean }) => Promise<void>;
+  onQuickCreate: (payload: { title: string; content: string }) => Promise<void>;
   onOpen: (draft: DraftInfo) => void;
   onCopy: (draft: DraftInfo) => void;
-  onPin: (draft: DraftInfo) => void;
   onArchive: (draft: DraftInfo) => void;
   onDelete: (draft: DraftInfo) => Promise<void>;
   onInlineEdit: (draft: DraftInfo, patch: { title: string; content: string }) => Promise<void>;
@@ -75,7 +74,6 @@ export function DraftsBrowser({
   onQuickCreate,
   onOpen,
   onCopy,
-  onPin,
   onArchive,
   onDelete,
   onInlineEdit,
@@ -115,7 +113,6 @@ export function DraftsBrowser({
   const smartCounts = useMemo<SmartViewCounts>(
     () => ({
       all: activeDrafts.length,
-      pinned: activeDrafts.filter((d) => d.pinned).length,
       untagged: activeDrafts.filter((d) => (d.tags ?? []).length === 0).length,
       archived: archivedDrafts.length,
     }),
@@ -135,7 +132,6 @@ export function DraftsBrowser({
         project,
         tag,
         query,
-        pinnedOnly: smartView === "pinned",
         untaggedOnly: smartView === "untagged",
         date: selectedDate,
       }),
@@ -464,7 +460,6 @@ export function DraftsBrowser({
                   onOpen={() => onOpen(d)}
                   onSelectTag={(t) => onTagChange(t)}
                   onCopy={() => onCopy(d)}
-                  onPin={() => onPin(d)}
                   onArchive={() => onArchive(d)}
                   onDelete={() => onDelete(d)}
                   onInlineEdit={(patch) => onInlineEdit(d, patch)}

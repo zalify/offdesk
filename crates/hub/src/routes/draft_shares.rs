@@ -1072,12 +1072,6 @@ see [notes](file://dev/home/me/n.md) and [web](https://x.com/a.png)\n\
         assert_eq!(share["assets"][0]["source"], "file://nowhere/a.png");
         assert_eq!(share["assets"][0]["ok"], false);
         assert_eq!(share["assets"][0]["reason"], "machine not found");
-        // Sharing pinned the draft.
-        let pinned = {
-            let conn = state.db.get().unwrap();
-            crate::db::drafts::get_draft(&conn, "user-a", &did).unwrap().unwrap().pinned
-        };
-        assert!(pinned);
 
         let id = share["id"].as_str().unwrap().to_string();
         let (_, mine) = api(&state, "user-a", "GET", &format!("/api/draft-shares?target_id={did}"), Value::Null).await;

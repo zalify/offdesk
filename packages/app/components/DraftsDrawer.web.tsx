@@ -11,7 +11,6 @@ import {
   MoreHorizontal,
   PanelRight,
   Pencil,
-  Pin,
   Plus,
   RotateCcw,
   Send,
@@ -346,14 +345,12 @@ export function DraftsDrawer({
   const handleQuickCreate = async (payload: {
     title: string;
     content: string;
-    pinned: boolean;
   }) => {
     const created = await upsertDraft({
       title: payload.title,
       content: payload.content,
       project_group: projectFilter !== "all" ? projectFilter : defaultProjectGroup || "~",
       space_id: effectiveSpaceId,
-      pinned: payload.pinned,
       force_new: true,
     });
     upsertLocalDraft(created);
@@ -466,11 +463,6 @@ export function DraftsDrawer({
     } catch {
       /* ignore */
     }
-  };
-
-  const handleTogglePin = async (draft: DraftInfo) => {
-    const updated = await updateDraft(draft.id, { pinned: !draft.pinned });
-    upsertLocalDraft(updated);
   };
 
   const handleToggleArchive = async (draft: DraftInfo) => {
@@ -982,7 +974,6 @@ export function DraftsDrawer({
                 onQuickCreate={handleQuickCreate}
                 onOpen={openEditorFor}
                 onCopy={(d) => void handleCopy(d)}
-                onPin={(d) => void handleTogglePin(d)}
                 onArchive={(d) => void handleToggleArchive(d)}
                 onDelete={handleDelete}
                 onInlineEdit={handleInlineEdit}
@@ -1585,23 +1576,6 @@ export function DraftsDrawer({
                       </div>
                       <button
                         type="button"
-                        data-testid="draft-mobile-pin"
-                        onClick={() => {
-                          setMobileMoreOpen(false);
-                          void handleTogglePin(selected);
-                        }}
-                        style={{
-                          ...smallBtn({ compact: true, active: selected.pinned }),
-                          minHeight: 44,
-                          justifyContent: "flex-start",
-                          gap: 10,
-                        }}
-                      >
-                        <Pin size={15} />
-                        {selected.pinned ? "Unpin note" : "Pin note"}
-                      </button>
-                      <button
-                        type="button"
                         data-testid="draft-mobile-archive"
                         onClick={() => {
                           setMobileMoreOpen(false);
@@ -2089,26 +2063,6 @@ export function DraftsDrawer({
                 <div style={{ display: "flex", alignItems: "center", gap: 4 }}>
                   {selected && (
                     <>
-                      <button
-                        type="button"
-                        onClick={() => void handleTogglePin(selected)}
-                        style={{
-                          display: "inline-flex",
-                          alignItems: "center",
-                          gap: 4,
-                          height: 28,
-                          padding: "0 8px",
-                          borderRadius: 6,
-                          border: "none",
-                          background: selected.pinned ? colorAlpha.accentSoft : "transparent",
-                          color: selected.pinned ? colors.accent : colors.fg2,
-                          fontSize: rem(12),
-                          cursor: "pointer",
-                        }}
-                      >
-                        <Pin size={13} />
-                        {selected.pinned ? "Pinned" : "Pin"}
-                      </button>
                       <button
                         type="button"
                         onClick={() => void handleToggleArchive(selected)}

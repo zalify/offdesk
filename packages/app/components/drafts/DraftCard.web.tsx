@@ -8,7 +8,6 @@ import {
   MoreHorizontal,
   PanelRight,
   Pencil,
-  Pin,
   Plus,
   RotateCcw,
   Send,
@@ -46,7 +45,6 @@ interface DraftCardProps {
   onOpen: () => void;
   onSelectTag: (tag: string) => void;
   onCopy: () => void;
-  onPin: () => void;
   onArchive: () => void;
   onDelete: () => Promise<void>;
   onInlineEdit: (patch: { title: string; content: string }) => Promise<void>;
@@ -85,7 +83,6 @@ export function DraftCard({
   onOpen,
   onSelectTag,
   onCopy,
-  onPin,
   onArchive,
   onDelete,
   onInlineEdit,
@@ -219,7 +216,7 @@ export function DraftCard({
     }
   };
 
-  const showActions = hovered || editing || appending || confirmDelete || d.pinned;
+  const showActions = hovered || editing || appending || confirmDelete;
   const hasExplicitTitle = d.title.trim().length > 0;
 
   return (
@@ -242,7 +239,7 @@ export function DraftCard({
       style={{
         padding: "12px 14px",
         borderRadius: 10,
-        border: `1px solid ${d.pinned ? colorAlpha.accentLine : hovered ? colors.lineSoft : "rgb(var(--color-fg-0) / 0.05)"}`,
+        border: `1px solid ${hovered ? colors.lineSoft : "rgb(var(--color-fg-0) / 0.05)"}`,
         background: colors.bg2,
         boxShadow: hovered
           ? "0 3px 12px rgb(0 0 0 / 0.06), 0 1px 2px rgb(0 0 0 / 0.03)"
@@ -258,7 +255,6 @@ export function DraftCard({
     >
       {/* Top metadata + quick actions bar */}
       <div style={{ display: "flex", alignItems: "center", gap: 6, minWidth: 0 }}>
-        {d.pinned && <Pin size={11} color={colors.accent} style={{ flexShrink: 0 }} />}
         <span
           title={`Created ${formatFullTimestamp(d.created_at)} · Updated ${relativeTime(d.updated_at)}`}
           style={{ fontFamily: MONO, fontSize: rem(11), color: colors.fg2, flexShrink: 0 }}
@@ -359,16 +355,6 @@ export function DraftCard({
               flexShrink: 0,
             }}
           >
-            <button
-              type="button"
-              data-testid={`draft-card-pin-${d.id}`}
-              title={d.pinned ? "Unpin" : "Pin"}
-              aria-label={d.pinned ? "Unpin" : "Pin"}
-              onClick={onPin}
-              style={iconActionBtn(d.pinned)}
-            >
-              <Pin size={12} />
-            </button>
             <button
               type="button"
               data-testid={`draft-card-edit-${d.id}`}
@@ -776,17 +762,6 @@ export function DraftCard({
             onClick={(e) => e.stopPropagation()}
             style={{ display: "flex", flexDirection: "column", gap: 8 }}
           >
-            <button
-              type="button"
-              onClick={() => {
-                setMenuOpen(false);
-                onPin();
-              }}
-              style={{ ...smallBtn({ compact: true, active: d.pinned }), justifyContent: "flex-start" }}
-            >
-              <Pin size={14} />
-              {d.pinned ? "Unpin" : "Pin"}
-            </button>
             <button
               type="button"
               onClick={() => {

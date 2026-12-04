@@ -372,12 +372,11 @@ test.describe("mobile notes & todos sheet resize", () => {
     expect(codeRect).not.toBeNull();
     expect(codeRect!.x + codeRect!.width).toBeLessThanOrEqual(drawerBox.x + drawerBox.width + 1);
 
-    // (b) Opening ··· More sheet exposes Turn into Todo, Pin, Archive, Delete, Copy.
+    // (b) Opening ··· More sheet exposes Turn into Todo, Archive, Delete, Copy.
     await page.getByTestId("drafts-mobile-more").click();
     const moreSheet = page.getByTestId("drafts-mobile-more-sheet");
     await expect(moreSheet).toBeVisible();
     await expect(moreSheet.getByTestId("draft-detail-to-todo")).toBeVisible();
-    await expect(moreSheet.getByTestId("draft-mobile-pin")).toBeVisible();
     await expect(moreSheet.getByTestId("draft-mobile-archive")).toBeVisible();
     await expect(moreSheet.getByTestId("draft-detail-delete")).toBeVisible();
     await expect(moreSheet.getByTestId("draft-mobile-copy")).toBeVisible();

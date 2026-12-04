@@ -24,7 +24,6 @@ pub struct DraftInfo {
     pub source_terminal_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source_machine_id: Option<String>,
-    pub pinned: bool,
     pub archived: bool,
     pub created_at: i64,
     pub updated_at: i64,
@@ -47,7 +46,6 @@ pub struct UpsertDraftPayload<'a> {
     pub source_terminal_id: Option<&'a str>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub source_machine_id: Option<&'a str>,
-    pub pinned: bool,
     pub force_new: bool,
     /// Absent = keep the draft's existing tags.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -66,8 +64,6 @@ pub struct PatchDraftPayload<'a> {
     pub content: Option<&'a str>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub project_group: Option<&'a str>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub pinned: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub archived: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -96,7 +92,6 @@ pub struct ListDraftsQuery {
     pub q: Option<String>,
     pub tags: Vec<String>,
     pub untagged: bool,
-    pub pinned: Option<bool>,
     pub since: Option<i64>,
     pub until: Option<i64>,
     pub sort: Option<String>,
@@ -130,9 +125,6 @@ impl ListDraftsQuery {
         }
         if self.untagged {
             out.push(("untagged".into(), "true".into()));
-        }
-        if let Some(p) = self.pinned {
-            out.push(("pinned".into(), if p { "true" } else { "false" }.into()));
         }
         if let Some(since) = self.since {
             out.push(("since".into(), since.to_string()));
@@ -191,7 +183,6 @@ pub struct DraftStats {
     pub total: u64,
     pub active: u64,
     pub archived: u64,
-    pub pinned: u64,
     pub untagged: u64,
     pub tag_count: u64,
     pub active_days: u64,
@@ -221,7 +212,6 @@ pub struct AddOptions {
     pub tags: Vec<String>,
     pub project: Option<String>,
     pub space: Option<String>,
-    pub pin: bool,
     pub file: Option<String>,
     pub json: bool,
 }
@@ -233,7 +223,6 @@ pub struct ListOptions {
     pub query: Option<String>,
     pub tags: Vec<String>,
     pub untagged: bool,
-    pub pinned: bool,
     pub archived: bool,
     pub all: bool,
     pub since: Option<String>,
@@ -253,8 +242,6 @@ pub struct EditOptions {
     pub project: Option<String>,
     pub space: Option<String>,
     pub no_space: bool,
-    pub pin: bool,
-    pub unpin: bool,
     pub json: bool,
 }
 
@@ -767,7 +754,6 @@ fn relative_time(ms: i64, now_ms: i64) -> String {
 }
 
 pub fn format_list_compact(draft: &DraftInfo, space_name: Option<&str>, now_ms: i64) -> String {
-    let pin = if draft.pinned { "📌 " } else { "" };
     let arch = if draft.archived { " [archived]" } else { "" };
     let tags = match draft.tags.as_deref() {
         Some(t) if !t.is_empty() => format!("  {}", format_tags(t)),
@@ -777,10 +763,9 @@ pub fn format_list_compact(draft: &DraftInfo, space_name: Option<&str>, now_ms: 
     let when = relative_time(draft.updated_at, now_ms);
     let scope = scope_badge(&draft.project_group, space_name);
     format!(
-        "{}  {:>7}  {}{}{}  {}{}",
+        "{}  {:>7}  {}{}  {}{}",
         short_id(&draft.id),
         when,
-        pin,
         label,
         tags,
         scope,
@@ -791,7 +776,6 @@ pub fn format_list_compact(draft: &DraftInfo, space_name: Option<&str>, now_ms: 
 pub fn format_list_card(draft: &DraftInfo, space_name: Option<&str>, now_ms: i64) -> String {
     let mut lines = Vec::new();
     lines.push("────────────────────────────────────────".to_string());
-    let pin = if draft.pinned { "  📌" } else { "" };
     let arch = if draft.archived { "  [archived]" } else { "" };
     let tags = match draft.tags.as_deref() {
         Some(t) if !t.is_empty() => format!("  {}", format_tags(t)),
@@ -800,11 +784,10 @@ pub fn format_list_card(draft: &DraftInfo, space_name: Option<&str>, now_ms: i64
     let scope = scope_badge(&draft.project_group, space_name);
     let when = relative_time(draft.updated_at, now_ms);
     lines.push(format!(
-        "{} · {} · {}{}{}{}",
+        "{} · {} · {}{}{}",
         short_id(&draft.id),
         when,
         scope,
-        pin,
         arch,
         tags
     ));
@@ -867,15 +850,8 @@ pub fn format_meta_header(draft: &DraftInfo, space_name: Option<&str>, now_ms: i
             lines.push(format!("tags: {}", format_tags(tags)));
         }
     }
-    let mut flags = Vec::new();
-    if draft.pinned {
-        flags.push("pinned");
-    }
     if draft.archived {
-        flags.push("archived");
-    }
-    if !flags.is_empty() {
-        lines.push(format!("flags: {}", flags.join(", ")));
+        lines.push("flags: archived".to_string());
     }
     lines.push(format!("created: {}", relative_time(draft.created_at, now_ms)));
     lines.push(format!("updated: {}", relative_time(draft.updated_at, now_ms)));
@@ -945,8 +921,8 @@ pub fn render_stats(stats: &DraftStats, days: u32, today_days: i64) -> String {
     let labels = ["Mon", "   ", "Wed", "   ", "Fri", "   ", "Sun"];
     let mut out = Vec::new();
     out.push(format!(
-        "Memos: {} active ({} pinned, {} archived, {} untagged) · {} total",
-        stats.active, stats.pinned, stats.archived, stats.untagged, stats.total
+        "Memos: {} active ({} archived, {} untagged) · {} total",
+        stats.active, stats.archived, stats.untagged, stats.total
     ));
     out.push(format!(
         "Tags: {} · Active days: {} (last {} days)",
@@ -1172,7 +1148,6 @@ pub async fn add(client: &HubClient, opts: AddOptions) -> Result<(), CliError> {
             project_group: &project_group,
             source_terminal_id: source_terminal_id.as_deref(),
             source_machine_id: source_machine_id.as_deref(),
-            pinned: opts.pin,
             force_new: true,
             tags: if tags.is_empty() { None } else { Some(&tags) },
             space_id: space_id.as_deref(),
@@ -1212,7 +1187,6 @@ pub async fn write(
     file: Option<String>,
     project: Option<String>,
     space: Option<String>,
-    pin: bool,
     force_new: bool,
     tags: Vec<String>,
     json: bool,
@@ -1249,7 +1223,6 @@ pub async fn write(
             project_group: &project_group,
             source_terminal_id: source_terminal_id.as_deref(),
             source_machine_id: source_machine_id.as_deref(),
-            pinned: pin,
             force_new,
             tags: if tags.is_empty() { None } else { Some(&tags) },
             space_id: space_id.as_deref(),
@@ -1336,9 +1309,7 @@ pub async fn edit(
         || opts.file.is_some()
         || opts.project.is_some()
         || opts.space.is_some()
-        || opts.no_space
-        || opts.pin
-        || opts.unpin;
+        || opts.no_space;
 
     let content_from_input = if let Some(path) = &opts.file {
         Some(read_file_or_stdin(path)?)
@@ -1371,14 +1342,6 @@ pub async fn edit(
         None
     };
 
-    let pinned = if opts.pin {
-        Some(true)
-    } else if opts.unpin {
-        Some(false)
-    } else {
-        None
-    };
-
     let updated = client
         .patch_draft(
             &draft.id,
@@ -1386,7 +1349,6 @@ pub async fn edit(
                 title: opts.title.as_deref(),
                 content: content_from_input.as_deref(),
                 project_group: opts.project.as_deref(),
-                pinned,
                 archived: None,
                 tags: None,
                 space_id: space_patch.as_ref().map(|o| o.as_deref()),
@@ -1400,35 +1362,6 @@ pub async fn edit(
     } else {
         out_line(&format!(
             "updated draft {} \"{}\"",
-            short_id(&updated.id),
-            draft_display_title(&updated, 56)
-        ));
-    }
-    Ok(())
-}
-
-pub async fn pin(
-    client: &HubClient,
-    id_or_prefix: &str,
-    pinned: bool,
-    json: bool,
-) -> Result<(), CliError> {
-    let draft = resolve_draft(client, id_or_prefix).await?;
-    let updated = client
-        .patch_draft(
-            &draft.id,
-            &PatchDraftPayload {
-                pinned: Some(pinned),
-                ..Default::default()
-            },
-        )
-        .await?;
-    if json {
-        out_line(&json_pretty(&updated)?);
-    } else {
-        out_line(&format!(
-            "{} draft {} \"{}\"",
-            if pinned { "pinned" } else { "unpinned" },
             short_id(&updated.id),
             draft_display_title(&updated, 56)
         ));
@@ -1470,7 +1403,6 @@ pub async fn list(client: &HubClient, opts: ListOptions) -> Result<(), CliError>
         q: opts.query,
         tags: tags.clone(),
         untagged: opts.untagged,
-        pinned: if opts.pinned { Some(true) } else { None },
         since,
         until,
         sort: Some(opts.sort.as_str().to_string()),
@@ -2005,7 +1937,6 @@ mod tests {
             project_group: "webmux".into(),
             source_terminal_id: None,
             source_machine_id: None,
-            pinned: false,
             archived: false,
             created_at: 1_700_000_000_000,
             updated_at: 1_700_000_000_000,
@@ -2185,19 +2116,18 @@ mod tests {
     #[test]
     fn display_title_and_list_formatting_for_titleless_memos() {
         let now = 1_700_000_000_000 + 2 * HOUR_MS;
-        let mut memo = sample_draft("", "\n  - Quick thought about #flomo  \nsecond line", Some(&["flomo"]));
-        memo.pinned = true;
+        let memo = sample_draft("", "\n  - Quick thought about #flomo  \nsecond line", Some(&["flomo"]));
         assert_eq!(draft_display_title(&memo, 56), "Quick thought about #flomo");
 
         let compact = format_list_compact(&memo, Some("Work"), now);
         assert!(compact.contains("a1b2c3d4"));
         assert!(compact.contains("2h ago"));
-        assert!(compact.contains("📌 Quick thought about #flomo"));
+        assert!(compact.contains("Quick thought about #flomo"));
         assert!(compact.contains("#flomo"));
         assert!(compact.contains("[Work/webmux]"));
 
         let card = format_list_card(&memo, None, now);
-        assert!(card.contains("a1b2c3d4 · 2h ago · [webmux]  📌  #flomo"));
+        assert!(card.contains("a1b2c3d4 · 2h ago · [webmux]  #flomo"));
         assert!(card.contains("second line"));
 
         let hit = format_search_hit(&memo, "second #flomo", None, now);
@@ -2211,7 +2141,6 @@ mod tests {
             total: 15,
             active: 12,
             archived: 3,
-            pinned: 2,
             untagged: 1,
             tag_count: 5,
             active_days: 4,
@@ -2223,7 +2152,7 @@ mod tests {
             ],
         };
         let rendered = render_stats(&stats, 30, today);
-        assert!(rendered.contains("Memos: 12 active (2 pinned, 3 archived, 1 untagged) · 15 total"));
+        assert!(rendered.contains("Memos: 12 active (3 archived, 1 untagged) · 15 total"));
         assert!(rendered.contains("Tags: 5 · Active days: 4 (last 30 days)"));
         assert!(rendered.contains("Mon  "));
         assert!(rendered.contains("Less ░▒▓█ More"));

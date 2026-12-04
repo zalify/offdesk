@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { KeyboardEvent } from "react";
-import { Hash, Pin, SendHorizontal, Type } from "lucide-react";
+import { Hash, SendHorizontal, Type } from "lucide-react";
 
 import { MONO, fieldStyle } from "../draftdb/ui.web";
 import { ellipsis } from "./chipStyle";
@@ -15,7 +15,7 @@ interface QuickComposerProps {
   compact: boolean;
   /** Incrementing this counter focuses the composer textarea immediately. */
   focusNonce?: number;
-  onSubmit: (payload: { title: string; content: string; pinned: boolean }) => Promise<void>;
+  onSubmit: (payload: { title: string; content: string }) => Promise<void>;
 }
 
 export function QuickComposer({
@@ -28,7 +28,6 @@ export function QuickComposer({
   const [content, setContent] = useState("");
   const [title, setTitle] = useState("");
   const [showTitle, setShowTitle] = useState(false);
-  const [pinned, setPinned] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [caret, setCaret] = useState(0);
@@ -130,12 +129,10 @@ export function QuickComposer({
       await onSubmit({
         title: showTitle ? title.trim() : "",
         content: content.trim(),
-        pinned,
       });
       setContent("");
       setTitle("");
       setShowTitle(false);
-      setPinned(false);
       setCaret(0);
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
@@ -351,17 +348,6 @@ export function QuickComposer({
         >
           <Type size={13} />
           {!compact && <span>Title</span>}
-        </button>
-        <button
-          type="button"
-          data-testid="draft-quick-composer-pin"
-          title={pinned ? "Unpin memo" : "Pin memo"}
-          aria-label="Pin memo"
-          aria-pressed={pinned}
-          onClick={() => setPinned((p) => !p)}
-          style={toolBtn(pinned)}
-        >
-          <Pin size={13} />
         </button>
         {activeTag && !content.toLowerCase().includes(`#${activeTag.toLowerCase()}`) && (
           <button
