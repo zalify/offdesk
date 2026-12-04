@@ -43,7 +43,7 @@ pub fn resolve_direct_binary(
     find_binary(key)
 }
 
-fn find_binary(name: &str) -> Option<String> {
+pub(crate) fn find_binary(name: &str) -> Option<String> {
     if let Some(path) = std::env::var_os("PATH") {
         for dir in std::env::split_paths(&path) {
             let candidate = dir.join(name);

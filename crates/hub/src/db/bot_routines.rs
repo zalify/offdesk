@@ -18,10 +18,13 @@
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 
+use super::bot_dossier::build_dossier;
 use super::bot_messages;
+use super::bot_tidy;
 use super::bot_text::{check_len, clean_text};
 use super::now_ms;
-use super::terminal_bots::{get_bot, Actor, BotError};
+use super::terminal_bots::{get_bot, Actor, BotError, TerminalBotRow};
+use super::terminal_sessions;
 
 pub const KINDS: &[&str] = &["remind", "patrol", "tidy"];
 pub const MAX_NAME: usize = 60;
@@ -35,8 +38,11 @@ pub const ALL_WEEKDAYS: i64 = 0b111_1111;
 /// Runs listed for a routine.
 pub const RUN_HISTORY: i64 = 20;
 const MAX_UTC_OFFSET_MINUTES: i64 = 14 * 60;
-/// Result text of patrol and tidy until the node runner exists (B5-2 replaces it).
-pub const NOT_IMPLEMENTED_RESULT: &str = "patrol/tidy arrive in the next slice";
+/// A patrol or tidy run the node has not answered within this long (its own limit is 10
+/// minutes) is failed by the hub, so a node that never replies cannot leave a run `running`.
+pub const STALE_RUN_MS: i64 = 11 * 60 * 1000;
+/// `last_result` keeps only the start of a long patrol answer; the run row has all of it.
+const LAST_RESULT_CHARS: usize = 300;
 
 pub fn init_schema(conn: &Connection) -> rusqlite::Result<()> {
     conn.execute_batch(
@@ -561,6 +567,16 @@ pub fn delete_routine(conn: &Connection, user_id: &str, actor: &Actor, id: &str)
     Ok(())
 }
 
+/// One run by id (no actor check: the caller just created it).
+pub fn get_run(conn: &Connection, run_id: &str) -> rusqlite::Result<Option<RunRow>> {
+    conn.query_row(
+        "SELECT id, routine_id, slot, status, started_at, finished_at, result FROM bot_routine_runs WHERE id = ?1",
+        params![run_id],
+        run_row,
+    )
+    .optional()
+}
+
 /// The latest runs of a routine, newest slot first.
 pub fn list_runs(conn: &Connection, user_id: &str, actor: &Actor, id: &str) -> Result<Vec<RunRow>, BotError> {
     get_routine(conn, user_id, actor, id)?;
@@ -582,33 +598,92 @@ pub struct TickReport {
     pub missed: usize,
     /// Reminder lines queued for delivery (the caller may try to deliver them at once).
     pub queued_notices: usize,
+    /// Patrol and tidy runs that were claimed and still have to be sent to their node.
+    pub jobs: Vec<RoutineJob>,
 }
 
-/// Run one claimed slot. This is the seam B5-2 extends: `patrol` and `tidy` will send a
-/// `RunRoutine` message to the node and finish the run when `RoutineResult` comes back.
-/// Returns the run's final `(status, result)` and whether a reminder line was queued.
-fn execute(conn: &Connection, routine: &RoutineRow) -> rusqlite::Result<(&'static str, String, bool)> {
+/// A patrol or tidy run to send to the Bot's machine. The run row is already `running`; the
+/// caller sends this, and fails the run (`complete_run`) when it cannot.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RoutineJob {
+    pub run_id: String,
+    pub machine_id: String,
+    pub terminal_id: String,
+    pub cwd: String,
+    pub prompt: String,
+    pub tidy: bool,
+}
+
+/// What `execute` did with a claimed slot.
+enum Outcome {
+    /// Finished at once: `(status, result, whether a reminder line was queued)`.
+    Finished(&'static str, String, bool),
+    /// Waiting for the node's answer.
+    Dispatched(RoutineJob),
+}
+
+/// Run one claimed slot. `remind` queues a line and is done; `patrol` and `tidy` are handed to
+/// the node (`Outcome::Dispatched`) and finish in `complete_run` when its answer comes back.
+fn execute(conn: &Connection, routine: &RoutineRow, run_id: &str) -> rusqlite::Result<Outcome> {
     match routine.kind.as_str() {
         "remind" => {
             let line = format!("[Offdesk] 定时提醒「{}」：{}", routine.name, routine.prompt);
             if bot_messages::queue_line_notice(conn, &routine.user_id, &routine.bot_id, &line)? {
-                Ok(("done", "queued".into(), true))
+                Ok(Outcome::Finished("done", "queued".into(), true))
             } else {
-                Ok(("failed", "the Bot is archived or gone, nothing was queued".into(), false))
+                Ok(Outcome::Finished("failed", "the Bot is archived or gone, nothing was queued".into(), false))
             }
         }
-        _ => Ok(("failed", NOT_IMPLEMENTED_RESULT.into(), false)),
+        kind => {
+            let failed = |why: &str| Ok(Outcome::Finished("failed", why.to_string(), false));
+            let Some(bot) = get_bot(conn, &routine.user_id, &routine.bot_id)?.filter(|b| b.archived_at.is_none()) else {
+                return failed("the Bot is archived or gone, nothing was run");
+            };
+            let cwd = match terminal_sessions::find_by_id(conn, &bot.terminal_id)? {
+                Some(t) if t.destroyed_at.is_none() => t.cwd,
+                _ => return failed("the Bot's terminal is gone, so there is no directory to run in"),
+            };
+            let tidy = kind == "tidy";
+            let prompt = if tidy {
+                match bot_tidy::tidy_prompt(conn, &bot)? {
+                    Some(prompt) => prompt,
+                    None => return Ok(Outcome::Finished("done", "没有记忆，无需整理".into(), false)),
+                }
+            } else {
+                patrol_prompt(conn, &bot, routine)?
+            };
+            Ok(Outcome::Dispatched(RoutineJob {
+                run_id: run_id.to_string(),
+                machine_id: bot.machine_id,
+                terminal_id: bot.terminal_id,
+                cwd,
+                prompt,
+                tidy,
+            }))
+        }
     }
 }
 
+/// The patrol prompt: the Bot's dossier, then the routine's own instructions.
+fn patrol_prompt(conn: &Connection, bot: &TerminalBotRow, routine: &RoutineRow) -> rusqlite::Result<String> {
+    let dossier = build_dossier(conn, bot)?;
+    Ok(format!(
+        "{}\n\n定时巡查「{}」：\n{}\n\n这是一次无人值守的只读巡查：只读文件、不改任何东西。\
+         需要人决定的事用 `offdesk ask` 提问，值得登记的事项用 `offdesk item` 记录；\
+         最后的回答保持简短（几句话，说明查了什么、发现了什么）。",
+        dossier.text, routine.name, routine.prompt
+    ))
+}
+
 /// Claim `slot` for the routine (the INSERT is the lock) and run it, all in one transaction.
-/// `Ok(None)` when the slot already has a run.
+/// `Ok(None)` when the slot already has a run. A patrol or tidy stays `running` and comes
+/// back as a job to send to the node.
 fn claim_and_run(
     conn: &Connection,
     routine: &RoutineRow,
     slot: i64,
     now: i64,
-) -> rusqlite::Result<Option<(RunRow, bool)>> {
+) -> rusqlite::Result<Option<(RunRow, bool, Option<RoutineJob>)>> {
     let tx = conn.unchecked_transaction()?;
     let run_id = uuid::Uuid::new_v4().to_string();
     let claimed = tx.execute(
@@ -619,22 +694,136 @@ fn claim_and_run(
     if claimed == 0 {
         return Ok(None);
     }
-    let (status, result, queued) = execute(&tx, routine)?;
-    tx.execute(
-        "UPDATE bot_routine_runs SET status = ?2, finished_at = ?3, result = ?4 WHERE id = ?1",
-        params![run_id, status, now, result],
-    )?;
-    tx.execute(
-        "UPDATE bot_routines SET last_run_at = ?2, last_result = ?3 WHERE id = ?1",
-        params![routine.id, now, format!("{status}: {result}")],
-    )?;
+    let (queued, job) = match execute(&tx, routine, &run_id)? {
+        Outcome::Finished(status, result, queued) => {
+            finish_run_row(&tx, &run_id, &routine.id, status, &result, now)?;
+            (queued, None)
+        }
+        Outcome::Dispatched(job) => {
+            tx.execute("UPDATE bot_routines SET last_run_at = ?2, last_result = 'running' WHERE id = ?1", params![routine.id, now])?;
+            (false, Some(job))
+        }
+    };
     let run = tx.query_row(
         "SELECT id, routine_id, slot, status, started_at, finished_at, result FROM bot_routine_runs WHERE id = ?1",
         params![run_id],
         run_row,
     )?;
     tx.commit()?;
-    Ok(Some((run, queued)))
+    Ok(Some((run, queued, job)))
+}
+
+/// Store a run's final status and result, and mirror it on the routine.
+fn finish_run_row(
+    conn: &Connection,
+    run_id: &str,
+    routine_id: &str,
+    status: &str,
+    result: &str,
+    now: i64,
+) -> rusqlite::Result<()> {
+    conn.execute(
+        "UPDATE bot_routine_runs SET status = ?2, finished_at = ?3, result = ?4 WHERE id = ?1",
+        params![run_id, status, now, result],
+    )?;
+    let first_line = result.lines().next().unwrap_or("");
+    let short: String = if first_line.chars().count() > LAST_RESULT_CHARS {
+        format!("{}…", first_line.chars().take(LAST_RESULT_CHARS).collect::<String>())
+    } else {
+        first_line.to_string()
+    };
+    conn.execute(
+        "UPDATE bot_routines SET last_run_at = ?2, last_result = ?3 WHERE id = ?1",
+        params![routine_id, now, format!("{status}: {short}")],
+    )?;
+    Ok(())
+}
+
+/// The node's answer for a patrol or tidy run (or the hub giving up on sending it): patrol
+/// stores the output, tidy applies it to the Bot's memory. `Ok(None)` when the run is unknown
+/// or no longer `running` (a late answer after the hub timed it out, or a duplicate). When
+/// `from_machine` is set, the run's Bot must live on that machine.
+pub fn complete_run(
+    conn: &Connection,
+    run_id: &str,
+    from_machine: Option<&str>,
+    ok: bool,
+    output: &str,
+    now: i64,
+) -> rusqlite::Result<Option<RunRow>> {
+    let found: Option<(String, String)> = conn
+        .query_row(
+            "SELECT routine_id, status FROM bot_routine_runs WHERE id = ?1",
+            params![run_id],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()?;
+    let Some((routine_id, status)) = found else { return Ok(None) };
+    if status != "running" {
+        return Ok(None);
+    }
+    let routine: Option<RoutineRow> = conn
+        .query_row(&format!("SELECT {COLUMNS} FROM bot_routines WHERE id = ?1"), params![routine_id], routine_row)
+        .optional()?;
+    let Some(routine) = routine else { return Ok(None) };
+    let bot = get_bot(conn, &routine.user_id, &routine.bot_id)?;
+    if let (Some(machine), Some(bot)) = (from_machine, &bot) {
+        if bot.machine_id != machine {
+            return Ok(None);
+        }
+    }
+    let (status, result) = if !ok {
+        ("failed", output.trim().to_string())
+    } else if routine.kind == "tidy" {
+        match &bot {
+            Some(bot) => match bot_tidy::apply_answer(conn, bot, output) {
+                Ok(summary) => ("done", summary),
+                Err(error) => ("failed", error),
+            },
+            None => ("failed", "the Bot is gone, nothing was changed".to_string()),
+        }
+    } else if output.trim().is_empty() {
+        ("done", "(no output)".to_string())
+    } else {
+        ("done", output.trim().to_string())
+    };
+    let result = if result.is_empty() { "(no message)".to_string() } else { result };
+    let tx = conn.unchecked_transaction()?;
+    // The status check again, inside the transaction, so two answers never both apply.
+    let changed = tx.execute(
+        "UPDATE bot_routine_runs SET status = ?2, finished_at = ?3, result = ?4 WHERE id = ?1 AND status = 'running'",
+        params![run_id, status, now, result],
+    )?;
+    if changed == 0 {
+        return Ok(None);
+    }
+    finish_run_row(&tx, run_id, &routine.id, status, &result, now)?;
+    tx.commit()?;
+    conn.query_row(
+        "SELECT id, routine_id, slot, status, started_at, finished_at, result FROM bot_routine_runs WHERE id = ?1",
+        params![run_id],
+        run_row,
+    )
+    .optional()
+}
+
+/// Fail the patrol and tidy runs the node never answered. Returns how many.
+pub fn fail_stale_runs(conn: &Connection, now: i64) -> rusqlite::Result<usize> {
+    let stale: Vec<String> = {
+        let mut stmt = conn.prepare(
+            "SELECT id FROM bot_routine_runs WHERE status = 'running' AND started_at <= ?1",
+        )?;
+        let rows = stmt.query_map(params![now - STALE_RUN_MS], |r| r.get::<_, String>(0))?;
+        rows.collect::<Result<_, _>>()?
+    };
+    let mut failed = 0;
+    for id in stale {
+        let why = "no answer from the Bot's machine within 11 minutes (offline, or its node is too old for patrol/tidy)";
+        if complete_run(conn, &id, None, false, why, now)?.is_some() {
+            failed += 1;
+        }
+    }
+    Ok(failed)
 }
 
 /// Record a slot that was too old to run.
@@ -659,6 +848,7 @@ fn record_missed(conn: &Connection, routine: &RoutineRow, slot: i64, now: i64) -
 /// latest due slot if it has no run row yet. Never back-fills older slots.
 pub fn tick(conn: &Connection, now: i64) -> rusqlite::Result<TickReport> {
     let now_secs = now.div_euclid(1000);
+    let mut report = TickReport { failed: fail_stale_runs(conn, now)?, ..Default::default() };
     let routines = {
         let mut stmt = conn.prepare(&format!(
             "SELECT {} FROM bot_routines r
@@ -668,7 +858,6 @@ pub fn tick(conn: &Connection, now: i64) -> rusqlite::Result<TickReport> {
         let rows = stmt.query_map([], routine_row)?.collect::<Result<Vec<_>, _>>()?;
         rows
     };
-    let mut report = TickReport::default();
     for routine in routines {
         let Some(slot) = latest_due_slot(&routine.schedule(), now_secs) else { continue };
         let exists: bool = conn.query_row(
@@ -680,13 +869,14 @@ pub fn tick(conn: &Connection, now: i64) -> rusqlite::Result<TickReport> {
             continue;
         }
         if now_secs - slot <= routine.grace_minutes * 60 {
-            if let Some((run, queued)) = claim_and_run(conn, &routine, slot, now)? {
-                if run.status == "done" {
-                    report.done += 1;
-                } else {
-                    report.failed += 1;
+            if let Some((run, queued, job)) = claim_and_run(conn, &routine, slot, now)? {
+                match run.status.as_str() {
+                    "done" => report.done += 1,
+                    "failed" => report.failed += 1,
+                    _ => {}
                 }
                 report.queued_notices += queued as usize;
+                report.jobs.extend(job);
             }
         } else if record_missed(conn, &routine, slot, now)? {
             report.missed += 1;
@@ -696,14 +886,15 @@ pub fn tick(conn: &Connection, now: i64) -> rusqlite::Result<TickReport> {
 }
 
 /// "Run now": the same path as a scheduled run, with the current minute as the slot.
-/// Returns the run and whether a reminder line was queued.
+/// Returns the run, whether a reminder line was queued, and the job to send to the node for
+/// a patrol or tidy.
 pub fn run_now(
     conn: &Connection,
     user_id: &str,
     actor: &Actor,
     id: &str,
     now: i64,
-) -> Result<(RunRow, bool), BotError> {
+) -> Result<(RunRow, bool, Option<RoutineJob>), BotError> {
     require_owner(actor)?;
     let routine = require_routine(conn, user_id, id)?;
     let slot = now.div_euclid(60_000) * 60;
@@ -1091,19 +1282,160 @@ mod tests {
         assert!(queued_lines(&conn).is_empty());
     }
 
+    fn kind_routine(conn: &Connection, bot: &str, kind: &str, prompt: &str) -> RoutineRow {
+        let mut input = remind_input(&format!("{kind} routine"));
+        input.kind = kind.into();
+        input.prompt = prompt.into();
+        let r = create_routine(conn, "u1", &Actor::Owner, bot, &input).unwrap();
+        conn.execute("UPDATE bot_routines SET armed_at = 0 WHERE id = ?1", params![r.id]).unwrap();
+        r
+    }
+
+    fn only_job(report: &TickReport) -> RoutineJob {
+        assert_eq!(report.jobs.len(), 1, "{report:?}");
+        report.jobs[0].clone()
+    }
+
     #[test]
-    fn patrol_and_tidy_fail_with_the_not_yet_message() {
+    fn a_due_patrol_is_claimed_as_running_and_handed_out_once() {
         let conn = test_conn();
         let bot = adopt(&conn, "t1", "Probe");
-        let mut input = remind_input("Patrol");
-        input.kind = "patrol".into();
-        let r = create_routine(&conn, "u1", &Actor::Owner, &bot, &input).unwrap();
-        conn.execute("UPDATE bot_routines SET armed_at = 0 WHERE id = ?1", params![r.id]).unwrap();
+        let r = kind_routine(&conn, &bot, "patrol", "check the build");
         let report = tick(&conn, ms(utc(2026, 12, 5, 9, 0))).unwrap();
-        assert_eq!((report.done, report.failed, report.queued_notices), (0, 1, 0));
+        assert_eq!((report.done, report.failed, report.queued_notices), (0, 0, 0));
+        let job = only_job(&report);
+        assert!(!job.tidy);
+        assert_eq!((job.machine_id.as_str(), job.terminal_id.as_str(), job.cwd.as_str()), ("m1", "t1", "/tmp"));
+        assert!(job.prompt.contains("定时巡查「patrol routine」：\ncheck the build"), "{}", job.prompt);
+        assert!(job.prompt.contains("Probe"), "the dossier comes first: {}", job.prompt);
+        assert!(job.prompt.contains("offdesk ask") && job.prompt.contains("offdesk item"));
         let all = runs(&conn, &r.id);
-        assert_eq!((all[0].status.as_str(), all[0].result.as_deref()), ("failed", Some(NOT_IMPLEMENTED_RESULT)));
+        assert_eq!((all[0].status.as_str(), all[0].result.clone(), all[0].finished_at), ("running", None, None));
+        assert_eq!(find_routine(&conn, "u1", &r.id).unwrap().unwrap().last_result.as_deref(), Some("running"));
+        // The same slot never hands out a second job.
+        assert!(tick(&conn, ms(utc(2026, 12, 5, 9, 0) + 30)).unwrap().jobs.is_empty());
         assert!(queued_lines(&conn).is_empty());
+    }
+
+    #[test]
+    fn a_patrol_result_is_stored_as_the_run_result() {
+        let conn = test_conn();
+        let bot = adopt(&conn, "t1", "Probe");
+        let r = kind_routine(&conn, &bot, "patrol", "look");
+        let job = only_job(&tick(&conn, ms(utc(2026, 12, 5, 9, 0))).unwrap());
+        let now = ms(utc(2026, 12, 5, 9, 2));
+        // A result from another machine is ignored.
+        assert_eq!(complete_run(&conn, &job.run_id, Some("m2"), true, "spoofed", now).unwrap(), None);
+        let done = complete_run(&conn, &job.run_id, Some("m1"), true, "all quiet\nnothing to report\n", now).unwrap().unwrap();
+        assert_eq!((done.status.as_str(), done.result.as_deref(), done.finished_at), ("done", Some("all quiet\nnothing to report"), Some(now)));
+        let after = find_routine(&conn, "u1", &r.id).unwrap().unwrap();
+        assert_eq!((after.last_result.as_deref(), after.last_run_at), (Some("done: all quiet"), Some(now)));
+        // A duplicate or late answer changes nothing.
+        assert_eq!(complete_run(&conn, &job.run_id, Some("m1"), false, "late", now + 1).unwrap(), None);
+        assert_eq!(runs(&conn, &r.id)[0].status, "done");
+        // An unknown run is ignored.
+        assert_eq!(complete_run(&conn, "nope", None, true, "x", now).unwrap(), None);
+    }
+
+    #[test]
+    fn a_failed_or_empty_node_answer_is_recorded() {
+        let conn = test_conn();
+        let bot = adopt(&conn, "t1", "Probe");
+        let r = kind_routine(&conn, &bot, "patrol", "look");
+        let job = only_job(&tick(&conn, ms(utc(2026, 12, 5, 9, 0))).unwrap());
+        let failed = complete_run(&conn, &job.run_id, None, false, "claude is not installed on this machine", ms(1)).unwrap().unwrap();
+        assert_eq!((failed.status.as_str(), failed.result.as_deref()), ("failed", Some("claude is not installed on this machine")));
+        assert_eq!(find_routine(&conn, "u1", &r.id).unwrap().unwrap().last_result.as_deref(), Some("failed: claude is not installed on this machine"));
+        // A successful run with no output still says something.
+        let job = only_job(&tick(&conn, ms(utc(2026, 12, 6, 9, 0))).unwrap());
+        let quiet = complete_run(&conn, &job.run_id, None, true, "  \n", ms(2)).unwrap().unwrap();
+        assert_eq!((quiet.status.as_str(), quiet.result.as_deref()), ("done", Some("(no output)")));
+    }
+
+    #[test]
+    fn runs_the_node_never_answered_fail_after_eleven_minutes() {
+        let conn = test_conn();
+        let bot = adopt(&conn, "t1", "Probe");
+        let r = kind_routine(&conn, &bot, "patrol", "look");
+        let start = ms(utc(2026, 12, 5, 9, 0));
+        only_job(&tick(&conn, start).unwrap());
+        // Just under the limit it still runs.
+        assert_eq!(tick(&conn, start + STALE_RUN_MS - 1).unwrap(), TickReport::default());
+        assert_eq!(runs(&conn, &r.id)[0].status, "running");
+        // At the limit it fails and the routine says so.
+        let report = tick(&conn, start + STALE_RUN_MS).unwrap();
+        assert_eq!((report.failed, report.jobs.len()), (1, 0));
+        let run = &runs(&conn, &r.id)[0];
+        assert_eq!(run.status, "failed");
+        assert!(run.result.as_deref().unwrap().contains("no answer from the Bot's machine within 11 minutes"));
+        assert!(find_routine(&conn, "u1", &r.id).unwrap().unwrap().last_result.unwrap().starts_with("failed: no answer"));
+        // A late answer after that is ignored, and it is not failed twice.
+        assert_eq!(complete_run(&conn, &run.id, None, true, "too late", start + STALE_RUN_MS + 5).unwrap(), None);
+        assert_eq!(tick(&conn, start + STALE_RUN_MS + 30_000).unwrap(), TickReport::default());
+    }
+
+    #[test]
+    fn patrol_and_tidy_fail_when_the_bot_or_its_terminal_is_gone() {
+        let conn = test_conn();
+        let bot = adopt(&conn, "t1", "Probe");
+        let r = kind_routine(&conn, &bot, "patrol", "look");
+        conn.execute("UPDATE terminal_sessions SET destroyed_at = 1 WHERE id = 't1'", []).unwrap();
+        let report = tick(&conn, ms(utc(2026, 12, 5, 9, 0))).unwrap();
+        assert_eq!((report.failed, report.jobs.len()), (1, 0));
+        let run = &runs(&conn, &r.id)[0];
+        assert_eq!(run.status, "failed");
+        assert!(run.result.as_deref().unwrap().contains("terminal is gone"));
+        // Archived: run now still records a failed run and sends nothing.
+        archive_bot(&conn, "u1", &bot).unwrap();
+        let (run, _, job) = run_now(&conn, "u1", &Actor::Owner, &r.id, ms(utc(2026, 12, 5, 10, 0))).unwrap();
+        assert_eq!((run.status.as_str(), job), ("failed", None));
+    }
+
+    #[test]
+    fn a_tidy_without_memories_is_done_without_a_run() {
+        let conn = test_conn();
+        let bot = adopt(&conn, "t1", "Probe");
+        let r = kind_routine(&conn, &bot, "tidy", "");
+        let report = tick(&conn, ms(utc(2026, 12, 5, 9, 0))).unwrap();
+        assert_eq!((report.done, report.jobs.len()), (1, 0));
+        assert_eq!(runs(&conn, &r.id)[0].result.as_deref(), Some("没有记忆，无需整理"));
+    }
+
+    #[test]
+    fn a_tidy_result_is_applied_to_the_memory_and_summarised() {
+        use crate::db::bot_dossier::{add_memory, list_memories};
+        let conn = test_conn();
+        let bot = adopt(&conn, "t1", "Probe");
+        let a = add_memory(&conn, "u1", &Actor::Owner, &bot, "deploy", "use the NAS").unwrap().id;
+        let b = add_memory(&conn, "u1", &Actor::Owner, &bot, "deploy", "NAS host is nas").unwrap().id;
+        let r = kind_routine(&conn, &bot, "tidy", "");
+        let job = only_job(&tick(&conn, ms(utc(2026, 12, 5, 9, 0))).unwrap());
+        assert!(job.tidy);
+        assert!(job.prompt.contains(&a) && job.prompt.contains(&b), "{}", job.prompt);
+        let answer = format!("{{\"ops\":[{{\"op\":\"merge\",\"ids\":[\"{a}\",\"{b}\"],\"topic\":\"deploy\",\"text\":\"deploy to the NAS\"}},{{\"op\":\"forget\",\"id\":\"ghost\"}}]}}");
+        let run = complete_run(&conn, &job.run_id, Some("m1"), true, &answer, ms(9)).unwrap().unwrap();
+        assert_eq!(run.status, "done");
+        let result = run.result.unwrap();
+        assert!(result.contains("合并 1 · 改写 0 · 遗忘 0 · 拒绝 1") && result.contains("未知的记忆 id ghost"), "{result}");
+        let live = list_memories(&conn, "u1", &Actor::Owner, &bot, false, None).unwrap();
+        assert_eq!(live.len(), 1);
+        assert_eq!(live[0].text, "deploy to the NAS");
+        let last = find_routine(&conn, "u1", &r.id).unwrap().unwrap().last_result.unwrap();
+        assert!(last.starts_with("done: 整理完成"), "{last}");
+    }
+
+    #[test]
+    fn a_malformed_tidy_answer_fails_the_run_and_changes_nothing() {
+        use crate::db::bot_dossier::{add_memory, list_memories};
+        let conn = test_conn();
+        let bot = adopt(&conn, "t1", "Probe");
+        add_memory(&conn, "u1", &Actor::Owner, &bot, "deploy", "use the NAS").unwrap();
+        kind_routine(&conn, &bot, "tidy", "");
+        let job = only_job(&tick(&conn, ms(utc(2026, 12, 5, 9, 0))).unwrap());
+        let run = complete_run(&conn, &job.run_id, None, true, "I merged everything, trust me", ms(9)).unwrap().unwrap();
+        assert_eq!(run.status, "failed");
+        assert!(run.result.unwrap().contains("ops"));
+        assert_eq!(list_memories(&conn, "u1", &Actor::Owner, &bot, false, None).unwrap().len(), 1);
     }
 
     #[test]
@@ -1112,7 +1444,7 @@ mod tests {
         let bot = adopt(&conn, "t1", "Probe");
         let r = create_routine(&conn, "u1", &Actor::Owner, &bot, &remind_input("Standup")).unwrap();
         let now = ms(utc(2026, 12, 5, 14, 7)) + 12_345;
-        let (run, queued) = run_now(&conn, "u1", &Actor::Owner, &r.id, now).unwrap();
+        let (run, queued, _) = run_now(&conn, "u1", &Actor::Owner, &r.id, now).unwrap();
         assert!(queued);
         assert_eq!((run.status.as_str(), run.slot), ("done", utc(2026, 12, 5, 14, 7)));
         assert!(matches!(run_now(&conn, "u1", &Actor::Owner, &r.id, now + 1000), Err(BotError::Conflict(_))));
@@ -1131,7 +1463,7 @@ mod tests {
         let bot = adopt(&conn, "t1", "Probe");
         let r = create_routine(&conn, "u1", &Actor::Owner, &bot, &remind_input("Standup")).unwrap();
         archive_bot(&conn, "u1", &bot).unwrap();
-        let (run, queued) = run_now(&conn, "u1", &Actor::Owner, &r.id, ms(1_000_000)).unwrap();
+        let (run, queued, _) = run_now(&conn, "u1", &Actor::Owner, &r.id, ms(1_000_000)).unwrap();
         assert_eq!((run.status.as_str(), queued), ("failed", false));
         assert!(queued_lines(&conn).is_empty());
         assert!(matches!(

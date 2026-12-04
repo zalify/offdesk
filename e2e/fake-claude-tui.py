@@ -17,11 +17,20 @@ SETTINGS shows only `claudeMdExcludes`, the dossier hook commands and (a manager
 `--permission-mode`, and CONTEXT shows the first
 MAX_CONTEXT_LINES lines of each hook run (the dossier's identity and rules come first).
 
+Print mode (`claude -p ...`, how Bot routines run) is a separate, one-shot path: it reads the prompt
+from stdin (or the last argument), prints `FAKE-CLAUDE PRINT MODE`, then `FAKE-CLAUDE ARGS: <argv>`
+(the `--settings` file shown as `<settings>`) and `FAKE-CLAUDE TERMINAL: <$OFFDESK_TERMINAL_ID>`, and exits.
+- A patrol prompt (it holds `定时巡查「`) also gets `FAKE-CLAUDE PATROL: <the routine's text>`.
+- A tidy prompt (it holds `OFFDESK-TIDY-OPS`) is answered with the ops JSON a tidy expects:
+  `{"ops":[]}`, or, when the prompt holds `FAKE-TIDY-REWRITE` (or `$FAKE_CLAUDE_TIDY=rewrite`), a
+  rewrite of the first listed memory to `FAKE-TIDY-REWRITTEN`.
+
 It runs behind /usr/local/bin/claude (a bash wrapper doing `exec -a claude`), because
 tmux names a shebang script's pane command after the interpreter (`python3`), not the script.
 """
 
 import json
+import os
 import subprocess
 import sys
 
@@ -71,6 +80,46 @@ def run_hooks(settings, event, payload):
         if len(lines) > MAX_CONTEXT_LINES:
             print(f"FAKE-CLAUDE CONTEXT: ... {len(lines) - MAX_CONTEXT_LINES} more lines", flush=True)
 
+
+TIDY_MARKER = "OFFDESK-TIDY-OPS"
+
+
+def print_mode():
+    """One-shot `claude -p`: read the prompt, answer once, exit (no TUI, no hooks)."""
+    args = sys.argv[1:]
+    # The prompt is on stdin for routines; fall back to the last non-flag argument.
+    prompt = "" if sys.stdin.isatty() else sys.stdin.read()
+    if not prompt.strip() and args and not args[-1].startswith("-"):
+        prompt = args[-1]
+    shown = []
+    for index, arg in enumerate(args):
+        if index > 0 and args[index - 1] == "--settings":
+            arg = "<settings>"
+        shown.append(arg if arg else "''")
+    print("FAKE-CLAUDE PRINT MODE", flush=True)
+    print(f"FAKE-CLAUDE ARGS: {' '.join(shown)}", flush=True)
+    print(f"FAKE-CLAUDE TERMINAL: {os.environ.get('OFFDESK_TERMINAL_ID', '')}", flush=True)
+    if TIDY_MARKER in prompt:
+        ops = []
+        if "FAKE-TIDY-REWRITE" in prompt or os.environ.get("FAKE_CLAUDE_TIDY") == "rewrite":
+            memories = prompt.split("记忆：\n", 1)[-1]
+            for raw in memories.splitlines():
+                try:
+                    memory = json.loads(raw)
+                except ValueError:
+                    continue
+                if isinstance(memory, dict) and memory.get("id"):
+                    ops.append({"op": "rewrite", "id": memory["id"], "text": "FAKE-TIDY-REWRITTEN"})
+                    break
+        print(json.dumps({"ops": ops}, ensure_ascii=False), flush=True)
+    elif "定时巡查「" in prompt:
+        routine_text = prompt.split("定时巡查「", 1)[1].splitlines()
+        print(f"FAKE-CLAUDE PATROL: {' '.join(routine_text[:2])[:200]}", flush=True)
+
+
+if "-p" in sys.argv[1:] or "--print" in sys.argv[1:]:
+    print_mode()
+    sys.exit(0)
 
 settings = settings_from_argv()
 print("FAKE-CLAUDE ready", flush=True)

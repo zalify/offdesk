@@ -578,6 +578,20 @@ pub const AGENT_KEYS_CAPABILITY: &str = "agent-keys-v1";
 /// A node that types `AgentKey::Choose`: it reads the screen to move a menu's highlight.
 pub const AGENT_CHOOSE_CAPABILITY: &str = "agent-choose-v1";
 
+/// A node that runs a Bot routine headless (`HubToMachine::RunRoutine`, answered by
+/// `MachineToHub::RoutineResult`).
+pub const ROUTINE_RUN_CAPABILITY: &str = "routine-run-v1";
+
+/// What a headless routine run may do.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum RoutineMode {
+    /// Read the project and report through `offdesk ask` / `offdesk item`.
+    Patrol,
+    /// No tools: answer from the prompt alone.
+    Tidy,
+}
+
 /// The source of a run's request when the screen showed Claude Code's folder trust
 /// prompt: an approval whose yes is choosing `FOLDER_TRUST_YES`, whose no is Escape.
 pub const FOLDER_TRUST_SOURCE: &str = "screen:folder-trust";
@@ -2296,6 +2310,18 @@ pub enum HubToMachine {
         terminal_id: String,
         keys: Vec<AgentKey>,
     },
+    /// Run a Bot routine headless in `cwd` (nodes with ROUTINE_RUN_CAPABILITY). Answered by
+    /// `RoutineResult`; a node that doesn't know this message never answers, so the hub
+    /// gives up on its own timeout.
+    #[serde(rename = "run_routine")]
+    RunRoutine {
+        run_id: String,
+        /// The Bot's terminal: `offdesk` run by the routine acts as that Bot.
+        terminal_id: String,
+        cwd: String,
+        prompt: String,
+        mode: RoutineMode,
+    },
     #[serde(rename = "attach_resize")]
     AttachResize {
         attach_id: String,
@@ -2420,6 +2446,10 @@ pub enum MachineToHub {
     },
     #[serde(rename = "agent_transcript_error")]
     AgentTranscriptError { request_id: String, error: String },
+    /// The end of a `RunRoutine`: `output` is the final answer (at most 16 KB) or, when
+    /// `ok` is false, why it failed.
+    #[serde(rename = "routine_result")]
+    RoutineResult { run_id: String, ok: bool, output: String },
     #[serde(rename = "local_sessions_result")]
     LocalSessionsResult {
         request_id: String,
@@ -3519,6 +3549,29 @@ mod tests {
         assert_eq!(
             serde_json::to_value(&message).unwrap(),
             serde_json::json!({"type": "send_agent_keys", "terminal_id": "t", "keys": [{"key": "text", "value": "hi"}, {"key": "enter"}]})
+        );
+    }
+
+    #[test]
+    fn routine_messages_have_a_stable_wire_shape() {
+        use super::{HubToMachine, MachineToHub, RoutineMode};
+        let run = HubToMachine::RunRoutine {
+            run_id: "r".into(),
+            terminal_id: "t".into(),
+            cwd: "~/p".into(),
+            prompt: "go".into(),
+            mode: RoutineMode::Tidy,
+        };
+        assert_eq!(
+            serde_json::to_value(&run).unwrap(),
+            serde_json::json!({"type": "run_routine", "run_id": "r", "terminal_id": "t", "cwd": "~/p", "prompt": "go", "mode": "tidy"})
+        );
+        let back: HubToMachine = serde_json::from_value(serde_json::to_value(&run).unwrap()).unwrap();
+        assert!(matches!(back, HubToMachine::RunRoutine { mode: RoutineMode::Tidy, .. }));
+        let result = MachineToHub::RoutineResult { run_id: "r".into(), ok: true, output: "done".into() };
+        assert_eq!(
+            serde_json::to_value(&result).unwrap(),
+            serde_json::json!({"type": "routine_result", "run_id": "r", "ok": true, "output": "done"})
         );
     }
 

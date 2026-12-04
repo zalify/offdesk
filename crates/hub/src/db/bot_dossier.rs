@@ -223,7 +223,7 @@ fn self_or_owner(actor: &Actor, bot_id: &str) -> Result<(), BotError> {
 }
 
 /// Clean and validate one text field. `required` refuses an empty result.
-fn clean_field(field: &str, value: &str, multiline: bool, max: usize, required: bool) -> Result<String, BotError> {
+pub(crate) fn clean_field(field: &str, value: &str, multiline: bool, max: usize, required: bool) -> Result<String, BotError> {
     let cleaned = clean_text(value, multiline);
     if required && cleaned.is_empty() {
         return Err(BotError::Invalid(format!("{field} must not be empty")));
@@ -587,7 +587,7 @@ pub fn list_memories(
     memories_of(conn, bot_id, include_forgotten, topic).map_err(Into::into)
 }
 
-fn memories_of(conn: &Connection, bot_id: &str, include_forgotten: bool, topic: Option<&str>) -> rusqlite::Result<Vec<MemoryRow>> {
+pub(crate) fn memories_of(conn: &Connection, bot_id: &str, include_forgotten: bool, topic: Option<&str>) -> rusqlite::Result<Vec<MemoryRow>> {
     let mut stmt = conn.prepare(&format!(
         "SELECT {MEMORY_COLUMNS} FROM bot_memories
          WHERE bot_id = ?1 AND (?2 = 1 OR forgotten_at IS NULL) AND (?3 IS NULL OR topic = ?3)

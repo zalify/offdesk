@@ -16,6 +16,7 @@ pub mod bot_dossier;
 pub mod bot_text;
 pub mod bot_messages;
 pub mod bot_routines;
+pub mod bot_tidy;
 pub mod bot_work_items;
 pub mod draft_databases;
 pub mod draft_shares;

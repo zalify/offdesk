@@ -3568,6 +3568,9 @@ impl MachineManager {
                     let _ = tx.send(Ok(PendingResult::Composer(receipt)));
                 }
             }
+            MachineToHub::RoutineResult { run_id, ok, output } => {
+                self.finish_routine_run(&run_id, Some(machine_id), ok, &output).await;
+            }
             MachineToHub::Pong => {}
             MachineToHub::ResourceStats { stats } => {
                 let mut machines = self.machines.lock().await;

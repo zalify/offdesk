@@ -192,6 +192,7 @@ impl HubConnection {
                 offdesk_protocol::AGENT_TRANSCRIPT_CAPABILITY.to_string(),
                 offdesk_protocol::LOCAL_SESSIONS_CAPABILITY.to_string(),
                 offdesk_protocol::LIVE_TERMINAL_SIZES_CAPABILITY.to_string(),
+                offdesk_protocol::ROUTINE_RUN_CAPABILITY.to_string(),
             ],
             version: Some(env!("CARGO_PKG_VERSION").to_string()),
         };
@@ -930,6 +931,34 @@ async fn handle_hub_message(
                 if let Err(error) = pty.send_agent_keys(&terminal_id, &keys) {
                     tracing::warn!("answer for {terminal_id} not typed: {error}");
                 }
+            });
+        }
+        // A Bot routine (patrol / tidy): a headless claude in the Bot's directory. It can
+        // take minutes, so it runs on its own task and answers when it ends.
+        HubToMachine::RunRoutine {
+            run_id,
+            terminal_id,
+            cwd,
+            prompt,
+            mode,
+        } => {
+            let send_tx = send_tx.clone();
+            tokio::spawn(async move {
+                let binary = crate::headless_agent::find_binary("claude");
+                let home = dirs::home_dir();
+                let (ok, output) = crate::routine_run::run(crate::routine_run::Run {
+                    binary: binary.as_deref(),
+                    terminal_id: &terminal_id,
+                    cwd: &cwd,
+                    prompt: &prompt,
+                    mode,
+                    home: home.as_deref(),
+                    timeout: crate::routine_run::RUN_TIMEOUT,
+                })
+                .await;
+                let _ = send_tx
+                    .send(OutboundHubMessage::Json(MachineToHub::RoutineResult { run_id, ok, output }))
+                    .await;
             });
         }
         // The conversation of the agent in a terminal, from its session file

@@ -72,14 +72,23 @@ async fn run_routine(
     headers: HeaderMap,
     Path(id): Path<String>,
 ) -> Result<Json<RunRow>, ApiErr> {
-    let (run, queued) = {
+    let (run, queued, job) = {
         let conn = state.db.get().map_err(db_err)?;
         let actor = actor_from_headers(&conn, &auth_user.user_id, &headers)?;
         bot_routines::run_now(&conn, &auth_user.user_id, &actor, &id, now_ms()).map_err(bot_err)?
     };
-    // The connection is released before awaiting: try to type a queued reminder at once.
+    // The connection is released before awaiting: try to type a queued reminder at once,
+    // or send a patrol/tidy to the node. The run comes back as it was claimed (`running`
+    // for a patrol or tidy, or `failed` when it could not be sent); the list shows the end.
     if queued {
         state.manager.deliver_due_bot_messages().await;
+    }
+    if let Some(job) = job {
+        state.manager.dispatch_routine_job(&job).await;
+        let conn = state.db.get().map_err(db_err)?;
+        if let Some(current) = bot_routines::get_run(&conn, &run.id).map_err(|e| bot_err(e.into()))? {
+            return Ok(Json(current));
+        }
     }
     Ok(Json(run))
 }

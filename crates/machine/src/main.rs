@@ -20,6 +20,7 @@ mod codex_title;
 mod pty;
 mod pty_daemon;
 mod revive;
+mod routine_run;
 mod service;
 mod session_watcher;
 mod stats;
