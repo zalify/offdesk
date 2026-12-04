@@ -601,6 +601,19 @@ pub(crate) async fn start_as(
         }
         allowed_dirs = access.dirs.clone();
     }
+    // Checked before anything starts, so a bad Space never leaves a stray terminal
+    let space_id = start.space_id.as_deref().map(str::trim).filter(|s| !s.is_empty()).map(str::to_string);
+    if let Some(space_id) = &space_id {
+        let belongs = state
+            .db
+            .get()
+            .ok()
+            .and_then(|conn| crate::db::spaces::space_belongs_to_user(&conn, &user_id, space_id).ok())
+            .unwrap_or(false);
+        if !belongs {
+            return Err(refused(StatusCode::NOT_FOUND, "Space not found"));
+        }
+    }
     let controller = state.manager.get_controller(&user_id, &machine_id);
     if !crate::routes::terminals::control_action_allowed(
         controller.as_deref(),
@@ -629,11 +642,12 @@ pub(crate) async fn start_as(
     };
 
     // Like any new terminal, it gets its own tab
-    let group_id = crate::routes::terminals::auto_create_workspace_group(
+    let group_id = crate::routes::terminals::auto_create_workspace_group_in_space(
         state,
         &user_id,
         &machine_id,
         &terminal.cwd,
+        space_id.as_deref(),
     )
     .await?;
     let terminal = state
@@ -1513,5 +1527,92 @@ mod tests {
         let (status, _) =
             get_json(&state, "user-b", &format!("/api/agent-runs/{}", working.id)).await;
         assert_eq!(status, StatusCode::NOT_FOUND);
+    }
+
+    #[tokio::test]
+    async fn a_started_run_stamps_its_auto_group_with_the_given_space() {
+        let state = test_state();
+        {
+            let conn = state.db.get().unwrap();
+            crate::db::spaces::create_space(&conn, "s-a", "user-a", "A", None, None, None, 0).unwrap();
+            crate::db::spaces::create_space(&conn, "s-b", "user-b", "Theirs", None, None, None, 0).unwrap();
+        }
+        let machine = offdesk_protocol::MachineInfo {
+            id: "machine-a".into(),
+            name: "machine-a".into(),
+            os: "linux".into(),
+            home_dir: "/tmp".into(),
+            production: false,
+        };
+        let (_, mut commands) = state
+            .manager
+            .register_machine_with_capabilities(
+                machine,
+                Some("user-a".into()),
+                vec![offdesk_protocol::AGENT_START_CAPABILITY.into()],
+            )
+            .await;
+        state.manager.request_control("user-a", "machine-a", "phone");
+        let body = |space: Option<&str>| {
+            let mut b = serde_json::json!({ "machine_id": "machine-a", "agent": "claude", "cwd": "/tmp", "device_id": "phone" });
+            if let Some(space) = space {
+                b["space_id"] = space.into();
+            }
+            b
+        };
+
+        // A foreign or unknown Space is refused before anything reaches the machine.
+        for bad in ["s-b", "nope"] {
+            let (status, reason) = post_json(&state, "user-a", "/api/agent-runs", body(Some(bad))).await;
+            assert_eq!((status, reason.as_str()), (StatusCode::NOT_FOUND, "Space not found"));
+        }
+        assert!(commands.try_recv().is_err());
+
+        // Stand in for the node: answer CreateTerminal with a terminal.
+        let manager = state.manager.clone();
+        let node = tokio::spawn(async move {
+            let mut n = 0;
+            while let Some(command) = commands.recv().await {
+                if let offdesk_protocol::HubToMachine::CreateTerminal { request_id, cwd, .. } = command {
+                    n += 1;
+                    manager
+                        .handle_machine_message(
+                            "machine-a",
+                            offdesk_protocol::MachineToHub::TerminalCreated {
+                                request_id,
+                                terminal_id: format!("term-{n}"),
+                                title: "t".into(),
+                                cwd,
+                                cols: 120,
+                                rows: 36,
+                            },
+                        )
+                        .await;
+                }
+            }
+        });
+        let group_space = |terminal_id: &str| -> Option<String> {
+            let conn = state.db.get().unwrap();
+            conn.query_row(
+                "SELECT g.space_id FROM workspace_groups g
+                 JOIN terminal_sessions t ON t.workspace_group_id = g.id WHERE t.id = ?1",
+                rusqlite::params![terminal_id],
+                |r| r.get(0),
+            )
+            .unwrap()
+        };
+        let (status, text) = post_json(&state, "user-a", "/api/agent-runs", body(Some("s-a"))).await;
+        assert_eq!(status, StatusCode::CREATED, "{text}");
+        let started: Value = serde_json::from_str(&text).unwrap();
+        let terminal_id = started["terminal"]["id"].as_str().unwrap().to_string();
+        assert_eq!(group_space(&terminal_id).as_deref(), Some("s-a"));
+
+        // No Space: the group has none (the Default Space), and no Space row is created.
+        let (status, text) = post_json(&state, "user-a", "/api/agent-runs", body(None)).await;
+        assert_eq!(status, StatusCode::CREATED, "{text}");
+        let started: Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(group_space(started["terminal"]["id"].as_str().unwrap()), None);
+        assert_eq!(crate::db::spaces::list_spaces(&state.db.get().unwrap(), "user-a").unwrap().len(), 1);
+        node.abort();
     }
 }

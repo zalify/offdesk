@@ -14,6 +14,8 @@
 //! Scope: these routes are not listed in `auth::scoped_route`, so (like the legacy bot
 //! routes) they are reachable with full access only, never with a scoped API token.
 
+use std::collections::HashMap;
+
 use axum::{
     extract::{Path, Query, State},
     http::{HeaderMap, StatusCode},
@@ -28,7 +30,8 @@ use crate::db::bot_work_items::{
     self, ItemFilter, ItemPatch, NewItem, WorkItemEvent, WorkItemView, DEFAULT_STALE_DAYS,
 };
 use crate::db::terminal_bots::{
-    self, Actor, AdoptRequest, BotError, BotPatch, TerminalBotRow, SpaceScope, TERMINAL_ID_HEADER,
+    self, Actor, AdoptRequest, BotError, BotPatch, LiveTerminal, SpaceScope, TerminalBotRow,
+    TerminalBotView, TERMINAL_ID_HEADER,
 };
 use crate::db::now_ms;
 use crate::AppState;
@@ -78,13 +81,35 @@ struct AdoptBody {
     handle: Option<String>,
     #[serde(default)]
     space_id: Option<String>,
+    /// Make it the Space's manager. Owner only (no terminal-id header).
+    #[serde(default)]
+    is_manager: bool,
+}
+
+/// Live state of the user's terminals, keyed by id, for the Bot list.
+async fn live_terminals(state: &AppState, user_id: &str) -> HashMap<String, LiveTerminal> {
+    state
+        .manager
+        .list_terminals_for_user(user_id, None)
+        .await
+        .into_iter()
+        .map(|t| (t.id, LiveTerminal { title: t.title, cwd: t.cwd, reachable: t.reachable }))
+        .collect()
 }
 
 async fn adopt_bot(
     State(state): State<AppState>,
     auth_user: AuthUser,
+    headers: HeaderMap,
     Json(body): Json<AdoptBody>,
-) -> Result<(StatusCode, Json<TerminalBotRow>), ApiErr> {
+) -> Result<(StatusCode, Json<TerminalBotView>), ApiErr> {
+    if body.is_manager {
+        // Only the owner (UI, no terminal id) may appoint a manager; a Bot actor gets 403
+        // and any other terminal id is `not a bot terminal`.
+        let conn = state.db.get().map_err(db_err)?;
+        let actor = actor_from_headers(&conn, &auth_user.user_id, &headers)?;
+        terminal_bots::check_manager_actor(&actor).map_err(bot_err)?;
+    }
     let conn = state.db.get().map_err(db_err)?;
     let bot = terminal_bots::adopt_terminal(
         &conn,
@@ -95,10 +120,21 @@ async fn adopt_bot(
             role: body.role.as_deref(),
             handle: body.handle.as_deref(),
             space_id: body.space_id.as_deref(),
+            is_manager: body.is_manager,
         },
     )
     .map_err(bot_err)?;
-    Ok((StatusCode::CREATED, Json(bot)))
+    drop(conn);
+    let view = view_one(&state, &auth_user.user_id, bot).await?;
+    Ok((StatusCode::CREATED, Json(view)))
+}
+
+/// One Bot with its live state.
+async fn view_one(state: &AppState, user_id: &str, bot: TerminalBotRow) -> Result<TerminalBotView, ApiErr> {
+    let live = live_terminals(state, user_id).await;
+    let conn = state.db.get().map_err(db_err)?;
+    let mut views = terminal_bots::bot_views(&conn, user_id, vec![bot], &live).map_err(db_err)?;
+    views.pop().ok_or_else(|| err_resp(StatusCode::INTERNAL_SERVER_ERROR, "bot view missing"))
 }
 
 #[derive(Deserialize)]
@@ -120,11 +156,16 @@ async fn list_bots(
     State(state): State<AppState>,
     auth_user: AuthUser,
     Query(query): Query<SpaceQuery>,
-) -> Result<Json<Vec<TerminalBotRow>>, ApiErr> {
-    let conn = state.db.get().map_err(db_err)?;
+) -> Result<Json<Vec<TerminalBotView>>, ApiErr> {
     let scope = SpaceScope::from_query(query.space_id.as_deref(), query.unscoped).map_err(bot_err)?;
-    let bots = terminal_bots::list_bots(&conn, &auth_user.user_id, scope).map_err(bot_err)?;
-    Ok(Json(bots))
+    let bots = {
+        let conn = state.db.get().map_err(db_err)?;
+        terminal_bots::list_bots(&conn, &auth_user.user_id, scope).map_err(bot_err)?
+    };
+    let live = live_terminals(&state, &auth_user.user_id).await;
+    let conn = state.db.get().map_err(db_err)?;
+    let views = terminal_bots::bot_views(&conn, &auth_user.user_id, bots, &live).map_err(db_err)?;
+    Ok(Json(views))
 }
 
 #[derive(Deserialize)]
@@ -135,6 +176,9 @@ struct PatchBotBody {
     role: Option<String>,
     #[serde(default, deserialize_with = "double_option")]
     space_id: Option<Option<String>>,
+    /// Owner only: a Bot actor may not set or clear manager flags, even its own.
+    #[serde(default)]
+    is_manager: Option<bool>,
 }
 
 /// A Bot may manage only itself; the owner may manage any of their Bots.
@@ -154,10 +198,13 @@ async fn patch_bot(
     headers: HeaderMap,
     Path(id): Path<String>,
     Json(body): Json<PatchBotBody>,
-) -> Result<Json<TerminalBotRow>, ApiErr> {
+) -> Result<Json<TerminalBotView>, ApiErr> {
     let conn = state.db.get().map_err(db_err)?;
     let actor = actor_from_headers(&conn, &auth_user.user_id, &headers)?;
     require_self_or_owner(&actor, &id)?;
+    if body.is_manager.is_some() {
+        terminal_bots::check_manager_actor(&actor).map_err(bot_err)?;
+    }
     let bot = terminal_bots::update_bot(
         &conn,
         &auth_user.user_id,
@@ -166,10 +213,12 @@ async fn patch_bot(
             name: body.name.as_deref(),
             role: body.role.as_deref(),
             space_id: body.space_id.as_ref().map(|s| s.as_deref()),
+            is_manager: body.is_manager,
         },
     )
     .map_err(bot_err)?;
-    Ok(Json(bot))
+    drop(conn);
+    Ok(Json(view_one(&state, &auth_user.user_id, bot).await?))
 }
 
 /// Archive: sets `archived_at`. Never touches the terminal.
@@ -188,7 +237,7 @@ async fn archive_bot(
 
 #[derive(Serialize)]
 struct ByTerminalResponse {
-    bot: Option<TerminalBotRow>,
+    bot: Option<TerminalBotView>,
 }
 
 /// "Am I a bot?" for the CLI: the non-archived Bot on this terminal, or `{"bot": null}`.
@@ -200,6 +249,11 @@ async fn bot_by_terminal(
     let conn = state.db.get().map_err(db_err)?;
     let bot = terminal_bots::find_bot_for_terminal(&conn, &auth_user.user_id, &terminal_id)
         .map_err(db_err)?;
+    drop(conn);
+    let bot = match bot {
+        Some(bot) => Some(view_one(&state, &auth_user.user_id, bot).await?),
+        None => None,
+    };
     Ok(Json(ByTerminalResponse { bot }))
 }
 
@@ -666,5 +720,60 @@ mod tests {
         assert_eq!(status, StatusCode::NOT_FOUND);
         let (status, _) = call(&state, Method::GET, "/api/work-items/999", None, None).await;
         assert_eq!(status, StatusCode::NOT_FOUND);
+    }
+
+    #[tokio::test]
+    async fn manager_flag_is_owner_only_and_list_carries_state_fields() {
+        let state = test_state();
+        let (status, mgr) = call(
+            &state, Method::POST, "/api/terminal-bots", None,
+            Some(json!({"terminal_id": "t1", "name": "Boss", "is_manager": true})),
+        )
+        .await;
+        assert_eq!(status, StatusCode::CREATED, "{mgr}");
+        assert_eq!(mgr["is_manager"], true);
+        let (_, worker) = call(&state, Method::POST, "/api/terminal-bots", None, Some(json!({"terminal_id": "t2", "name": "Worker"}))).await;
+        assert_eq!(worker["is_manager"], false);
+        let worker_id = worker["id"].as_str().unwrap().to_string();
+        let mgr_id = mgr["id"].as_str().unwrap().to_string();
+
+        // A Bot actor cannot set or clear manager flags: not on itself, not on others, not on adopt.
+        let (status, body) = call(&state, Method::PATCH, &format!("/api/terminal-bots/{worker_id}"), Some("t2"), Some(json!({"is_manager": true}))).await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+        let (status, _) = call(&state, Method::PATCH, &format!("/api/terminal-bots/{mgr_id}"), Some("t1"), Some(json!({"is_manager": false}))).await;
+        assert_eq!(status, StatusCode::FORBIDDEN);
+        let (status, _) = call(&state, Method::POST, "/api/terminal-bots", Some("t1"), Some(json!({"terminal_id": "t-plain", "name": "X", "is_manager": true}))).await;
+        assert_eq!(status, StatusCode::FORBIDDEN);
+        // A Bot may still rename itself without touching the flag.
+        let (status, _) = call(&state, Method::PATCH, &format!("/api/terminal-bots/{worker_id}"), Some("t2"), Some(json!({"name": "Worker 2"}))).await;
+        assert_eq!(status, StatusCode::OK);
+        // The owner switches the manager; the old one loses the flag.
+        let (status, switched) = call(&state, Method::PATCH, &format!("/api/terminal-bots/{worker_id}"), None, Some(json!({"is_manager": true}))).await;
+        assert_eq!((status, switched["is_manager"].as_bool()), (StatusCode::OK, Some(true)));
+        let (_, list) = call(&state, Method::GET, "/api/terminal-bots", None, None).await;
+        let flags: Vec<_> = list.as_array().unwrap().iter().map(|b| (b["name"].as_str().unwrap(), b["is_manager"].as_bool().unwrap())).collect();
+        assert_eq!(flags, [("Boss", false), ("Worker 2", true)]);
+        // Moving a manager into a Space that has one is a 409 with a clear message.
+        {
+            let conn = state.db.get().unwrap();
+            crate::db::spaces::create_space(&conn, "s-a", "user-a", "A", None, None, None, 0).unwrap();
+        }
+        call(&state, Method::PATCH, &format!("/api/terminal-bots/{mgr_id}"), None, Some(json!({"space_id": "s-a", "is_manager": true}))).await;
+        let (status, body) = call(&state, Method::PATCH, &format!("/api/terminal-bots/{mgr_id}"), None, Some(json!({"space_id": null}))).await;
+        assert_eq!(status, StatusCode::CONFLICT, "{body}");
+        assert!(body["error"].as_str().unwrap().contains("already has a manager"));
+
+        // List and by-terminal rows carry the state fields; an offline machine is unreachable.
+        let (_, list) = call(&state, Method::GET, "/api/terminal-bots", None, None).await;
+        let row = &list.as_array().unwrap()[0];
+        for key in ["open_items", "open_asks", "reachable", "agent_present", "run_reporting", "terminal_title", "cwd", "run_status"] {
+            assert!(row.get(key).is_some(), "missing {key} in {row}");
+        }
+        assert_eq!((row["open_items"].as_i64(), row["reachable"].as_bool(), row["agent_present"].as_bool()), (Some(0), Some(false), Some(false)));
+        assert!(row["run_status"].is_null());
+        let (_, by) = call(&state, Method::GET, "/api/terminal-bots/by-terminal/t2", None, None).await;
+        assert_eq!(by["bot"]["open_asks"], 0);
+        assert_eq!(by["bot"]["terminal_title"], "t");
+        assert_eq!(by["bot"]["cwd"], "/tmp");
     }
 }

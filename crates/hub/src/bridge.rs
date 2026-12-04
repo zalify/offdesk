@@ -641,6 +641,7 @@ async fn command(state: &AppState, bridge: &Integration, message: ServerMessage)
                 permission_mode,
                 resume,
                 device_id: Some(device),
+                space_id: None,
             };
             match crate::routes::agent_runs::start_as(state, &caller, start).await {
                 Ok(started) => json!({ "ok": true, "run": started.run, "terminal_id": started.terminal.id }),

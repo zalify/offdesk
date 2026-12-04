@@ -4,6 +4,8 @@
 //! enforced among non-archived rows: one Bot per terminal, one handle per user.
 //! Archiving a Bot never touches its terminal.
 
+use std::collections::HashMap;
+
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::Serialize;
 
@@ -88,10 +90,12 @@ pub struct TerminalBotRow {
     pub created_at: i64,
     pub updated_at: i64,
     pub archived_at: Option<i64>,
+    /// The Space's manager Bot: at most one non-archived per Space (Default included).
+    pub is_manager: bool,
 }
 
 const BOT_COLUMNS: &str = "id, user_id, space_id, terminal_id, machine_id, name, handle, role, engine, \
-     agent_session_ref, created_at, updated_at, archived_at";
+     agent_session_ref, created_at, updated_at, archived_at, is_manager";
 
 fn bot_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<TerminalBotRow> {
     Ok(TerminalBotRow {
@@ -108,6 +112,7 @@ fn bot_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<TerminalBotRow> {
         created_at: row.get(10)?,
         updated_at: row.get(11)?,
         archived_at: row.get(12)?,
+        is_manager: row.get::<_, i64>(13)? != 0,
     })
 }
 
@@ -175,6 +180,16 @@ pub fn init_schema(conn: &Connection) -> rusqlite::Result<()> {
         CREATE UNIQUE INDEX IF NOT EXISTS idx_bot_work_item_events_seq
             ON bot_work_item_events(item_id, seq);
         ",
+    )?;
+    // Additive: a hub from before this column keeps working on the same database (its
+    // inserts fall back to the default 0).
+    if !super::column_exists(conn, "terminal_bots", "is_manager")? {
+        conn.execute("ALTER TABLE terminal_bots ADD COLUMN is_manager INTEGER NOT NULL DEFAULT 0", [])?;
+    }
+    conn.execute_batch(
+        "CREATE UNIQUE INDEX IF NOT EXISTS idx_terminal_bots_manager
+            ON terminal_bots(user_id, COALESCE(space_id, ''))
+            WHERE is_manager = 1 AND archived_at IS NULL;",
     )
 }
 
@@ -368,6 +383,39 @@ pub struct AdoptRequest<'a> {
     pub role: Option<&'a str>,
     pub handle: Option<&'a str>,
     pub space_id: Option<&'a str>,
+    /// Make it the Space's manager (clears the flag on the current one). Owner only; the
+    /// route refuses a Bot actor before this is reached.
+    pub is_manager: bool,
+}
+
+/// Manager flags are the owner's to set or clear: a Bot actor never may.
+pub fn check_manager_actor(actor: &Actor) -> Result<(), BotError> {
+    match actor {
+        Actor::Bot(_) => Err(BotError::Forbidden("a bot cannot set or clear manager flags".into())),
+        _ => Ok(()),
+    }
+}
+
+/// Clear the manager flag on the Space's current manager (other than `except`).
+fn clear_manager(conn: &Connection, user_id: &str, space_id: Option<&str>, except: &str) -> rusqlite::Result<()> {
+    conn.execute(
+        "UPDATE terminal_bots SET is_manager = 0, updated_at = ?1
+         WHERE user_id = ?2 AND is_manager = 1 AND archived_at IS NULL
+           AND COALESCE(space_id, '') = COALESCE(?3, '') AND id != ?4",
+        params![now_ms(), user_id, space_id, except],
+    )?;
+    Ok(())
+}
+
+fn space_has_manager(conn: &Connection, user_id: &str, space_id: Option<&str>, except: &str) -> rusqlite::Result<bool> {
+    let n: i64 = conn.query_row(
+        "SELECT COUNT(*) FROM terminal_bots
+         WHERE user_id = ?1 AND is_manager = 1 AND archived_at IS NULL
+           AND COALESCE(space_id, '') = COALESCE(?2, '') AND id != ?3",
+        params![user_id, space_id, except],
+        |r| r.get(0),
+    )?;
+    Ok(n > 0)
 }
 
 /// Adopt a terminal as a Bot. The terminal must belong to the user and not be destroyed.
@@ -407,12 +455,16 @@ pub fn adopt_terminal(
     let engine = agent_runs::latest_for_terminal(conn, terminal_id)?.map(|r| r.agent.as_str().to_string());
     let id = uuid::Uuid::new_v4().to_string();
     let now = now_ms();
-    conn.execute(
+    let tx = conn.unchecked_transaction()?;
+    if req.is_manager {
+        clear_manager(&tx, user_id, space_id.as_deref(), &id)?;
+    }
+    tx.execute(
         "INSERT INTO terminal_bots
             (id, user_id, space_id, terminal_id, machine_id, name, handle, role, engine,
-             created_at, updated_at)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?10)",
-        params![id, user_id, space_id, terminal_id, machine_id, name, handle, role, engine, now],
+             created_at, updated_at, is_manager)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?10, ?11)",
+        params![id, user_id, space_id, terminal_id, machine_id, name, handle, role, engine, now, req.is_manager],
     )
     .map_err(|e| match e {
         rusqlite::Error::SqliteFailure(f, _) if f.code == rusqlite::ErrorCode::ConstraintViolation => {
@@ -420,6 +472,7 @@ pub fn adopt_terminal(
         }
         other => BotError::Db(other),
     })?;
+    tx.commit()?;
     get_bot(conn, user_id, &id)?.ok_or_else(|| BotError::NotFound("bot not found".into()))
 }
 
@@ -482,6 +535,9 @@ pub struct BotPatch<'a> {
     /// `None` leaves the Space alone; `Some(None)` moves the Bot to the Default Space;
     /// `Some(Some(id))` moves it to that Space (which must be the user's).
     pub space_id: Option<Option<&'a str>>,
+    /// `None` leaves the flag alone. `Some(true)` makes this Bot its Space's manager (the
+    /// old one loses the flag); `Some(false)` clears it.
+    pub is_manager: Option<bool>,
 }
 
 /// Rename / re-role / move a Bot. Moving it re-stamps the Space on its items.
@@ -512,22 +568,36 @@ pub fn update_bot(
         },
         None => bot.space_id.clone(),
     };
+    let is_manager = patch.is_manager.unwrap_or(bot.is_manager);
     let now = now_ms();
-    conn.execute(
-        "UPDATE terminal_bots SET name = ?1, role = ?2, space_id = ?3, updated_at = ?4
-         WHERE id = ?5 AND user_id = ?6",
-        params![name, role, space_id, now, id, user_id],
+    let tx = conn.unchecked_transaction()?;
+    if is_manager {
+        if patch.is_manager == Some(true) {
+            // Explicitly the manager: whoever held the flag in that Space loses it.
+            clear_manager(&tx, user_id, space_id.as_deref(), id)?;
+        } else if space_id != bot.space_id && space_has_manager(&tx, user_id, space_id.as_deref(), id)? {
+            // A manager that only moves keeps the flag only into a Space without one.
+            return Err(BotError::Conflict(
+                "that Space already has a manager; make this Bot a regular Bot or change the manager first".into(),
+            ));
+        }
+    }
+    tx.execute(
+        "UPDATE terminal_bots SET name = ?1, role = ?2, space_id = ?3, is_manager = ?4, updated_at = ?5
+         WHERE id = ?6 AND user_id = ?7",
+        params![name, role, space_id, is_manager, now, id, user_id],
     )?;
     if space_id != bot.space_id {
-        conn.execute(
+        tx.execute(
             "UPDATE bot_work_items SET space_id = ?1 WHERE bot_id = ?2 AND user_id = ?3",
             params![space_id, id, user_id],
         )?;
-        conn.execute(
+        tx.execute(
             "UPDATE bot_asks SET space_id = ?1 WHERE bot_id = ?2 AND user_id = ?3",
             params![space_id, id, user_id],
         )?;
     }
+    tx.commit()?;
     get_bot(conn, user_id, id)?.ok_or_else(|| BotError::NotFound("bot not found".into()))
 }
 
@@ -546,6 +616,101 @@ pub fn archive_bot(conn: &Connection, user_id: &str, id: &str) -> Result<Termina
     // Nobody is left to answer to: close its asks (an undelivered answer is given up).
     super::bot_asks::close_for_bot(conn, id)?;
     get_bot(conn, user_id, id)?.ok_or_else(|| BotError::NotFound("bot not found".into()))
+}
+
+// --- list state --------------------------------------------------------------------------
+
+/// What the hub's live terminal list says about a Bot's terminal.
+#[derive(Debug, Clone, Default)]
+pub struct LiveTerminal {
+    pub title: String,
+    pub cwd: String,
+    pub reachable: bool,
+}
+
+/// A Bot plus the state the UI derives its status from. The hub does not compute a UI
+/// status string; it only reports the facts.
+#[derive(Debug, Clone, Serialize, PartialEq)]
+pub struct TerminalBotView {
+    #[serde(flatten)]
+    pub bot: TerminalBotRow,
+    /// Items in planned / working / waiting / needs_you / review.
+    pub open_items: i64,
+    pub open_asks: i64,
+    pub terminal_title: Option<String>,
+    pub cwd: Option<String>,
+    /// The terminal is live and its machine is online.
+    pub reachable: bool,
+    /// A coding agent is in the terminal's foreground right now.
+    pub agent_present: bool,
+    /// Status of the terminal's latest agent run, if it ever had one.
+    pub run_status: Option<String>,
+    /// That run has received hook signals, so its status can be trusted (see
+    /// `agent_runs::has_hook_signal`).
+    pub run_reporting: bool,
+}
+
+fn count_by_bot(conn: &Connection, sql: &str, user_id: &str) -> rusqlite::Result<HashMap<String, i64>> {
+    let mut stmt = conn.prepare(sql)?;
+    let rows = stmt.query_map(params![user_id], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)))?;
+    rows.collect()
+}
+
+/// Attach live state to Bots. `live` maps terminal id to the hub's in-memory terminal;
+/// a Bot whose terminal is missing from it is unreachable, and its title/cwd come from
+/// the stored terminal row.
+pub fn bot_views(
+    conn: &Connection,
+    user_id: &str,
+    bots: Vec<TerminalBotRow>,
+    live: &HashMap<String, LiveTerminal>,
+) -> rusqlite::Result<Vec<TerminalBotView>> {
+    if bots.is_empty() {
+        return Ok(Vec::new());
+    }
+    let items = count_by_bot(
+        conn,
+        "SELECT bot_id, COUNT(*) FROM bot_work_items
+         WHERE user_id = ?1 AND status IN ('planned', 'working', 'waiting', 'needs_you', 'review')
+         GROUP BY bot_id",
+        user_id,
+    )?;
+    let asks = count_by_bot(
+        conn,
+        "SELECT bot_id, COUNT(*) FROM bot_asks WHERE user_id = ?1 AND status = 'open' GROUP BY bot_id",
+        user_id,
+    )?;
+    let mut views = Vec::with_capacity(bots.len());
+    for bot in bots {
+        let (title, cwd, reachable) = match live.get(&bot.terminal_id) {
+            Some(t) => (Some(t.title.clone()), Some(t.cwd.clone()), t.reachable),
+            None => {
+                let row = super::terminal_sessions::find_by_id(conn, &bot.terminal_id)?;
+                (
+                    row.as_ref().map(|r| r.custom_title.clone().unwrap_or_else(|| r.title.clone())),
+                    row.as_ref().map(|r| r.cwd.clone()),
+                    false,
+                )
+            }
+        };
+        let run = agent_runs::latest_for_terminal(conn, &bot.terminal_id)?;
+        let run_reporting = match &run {
+            Some(run) => agent_runs::has_hook_signal(conn, &run.id)?,
+            None => false,
+        };
+        views.push(TerminalBotView {
+            open_items: items.get(&bot.id).copied().unwrap_or(0),
+            open_asks: asks.get(&bot.id).copied().unwrap_or(0),
+            terminal_title: title,
+            cwd,
+            reachable,
+            agent_present: run.as_ref().is_some_and(agent_runs::agent_present),
+            run_status: run.as_ref().map(|r| r.status.as_str().to_string()),
+            run_reporting,
+            bot,
+        });
+    }
+    Ok(views)
 }
 
 // --- actor ------------------------------------------------------------------------------
@@ -593,7 +758,7 @@ pub(crate) mod tests {
         adopt_terminal(
             conn,
             "u1",
-            &AdoptRequest { terminal_id: term, name, role: None, handle: None, space_id: None },
+            &AdoptRequest { terminal_id: term, name, role: None, handle: None, space_id: None, is_manager: false },
         )
     }
 
@@ -666,7 +831,7 @@ pub(crate) mod tests {
         let err = adopt_terminal(
             &conn,
             "u1",
-            &AdoptRequest { terminal_id: "t3", name: "X", role: None, handle: Some("Probe"), space_id: None },
+            &AdoptRequest { terminal_id: "t3", name: "X", role: None, handle: Some("Probe"), space_id: None, is_manager: false },
         );
         assert!(matches!(err, Err(BotError::Conflict(_))));
         // Archiving frees the handle.
@@ -674,7 +839,7 @@ pub(crate) mod tests {
         let c = adopt_terminal(
             &conn,
             "u1",
-            &AdoptRequest { terminal_id: "t3", name: "X", role: None, handle: Some("probe"), space_id: None },
+            &AdoptRequest { terminal_id: "t3", name: "X", role: None, handle: Some("probe"), space_id: None, is_manager: false },
         )
         .unwrap();
         assert_eq!(c.handle, "probe");
@@ -683,7 +848,7 @@ pub(crate) mod tests {
         let u2 = adopt_terminal(
             &conn,
             "u2",
-            &AdoptRequest { terminal_id: "t-u2", name: "Probe", role: None, handle: Some("probe"), space_id: None },
+            &AdoptRequest { terminal_id: "t-u2", name: "Probe", role: None, handle: Some("probe"), space_id: None, is_manager: false },
         )
         .unwrap();
         assert_eq!(u2.handle, "probe");
@@ -699,7 +864,7 @@ pub(crate) mod tests {
         let r = adopt_terminal(
             &conn,
             "u1",
-            &AdoptRequest { terminal_id: "t1", name: "A", role: Some(&role), handle: None, space_id: None },
+            &AdoptRequest { terminal_id: "t1", name: "A", role: Some(&role), handle: None, space_id: None, is_manager: false },
         );
         assert!(matches!(r, Err(BotError::Invalid(m)) if m.contains("role is too long")));
     }
@@ -757,7 +922,7 @@ pub(crate) mod tests {
         let in_a = adopt_terminal(
             &conn,
             "u1",
-            &AdoptRequest { terminal_id: "t1", name: "InA", role: None, handle: None, space_id: Some("s-a") },
+            &AdoptRequest { terminal_id: "t1", name: "InA", role: None, handle: None, space_id: Some("s-a"), is_manager: false },
         )
         .unwrap();
         let default = adopt(&conn, "t2", "Dflt").unwrap();
@@ -785,7 +950,7 @@ pub(crate) mod tests {
             &conn,
             "u1",
             &bot.id,
-            &BotPatch { name: Some("Renamed"), role: Some("does things"), space_id: Some(Some("s-b")) },
+            &BotPatch { name: Some("Renamed"), role: Some("does things"), space_id: Some(Some("s-b")), is_manager: None },
         )
         .unwrap();
         assert_eq!(
@@ -836,5 +1001,229 @@ pub(crate) mod tests {
         assert!(matches!(resolve_actor(&conn, "u2", Some("t1")), Err(BotError::Invalid(_))));
         archive_bot(&conn, "u1", &bot.id).unwrap();
         assert!(matches!(resolve_actor(&conn, "u1", Some("t1")), Err(BotError::Invalid(_))));
+    }
+
+    fn adopt_in(conn: &Connection, term: &str, name: &str, space: Option<&str>, manager: bool) -> Result<TerminalBotRow, BotError> {
+        adopt_terminal(
+            conn,
+            "u1",
+            &AdoptRequest { terminal_id: term, name, role: None, handle: None, space_id: space, is_manager: manager },
+        )
+    }
+
+    fn managers(conn: &Connection, scope: SpaceScope<'_>) -> Vec<String> {
+        list_bots(conn, "u1", scope).unwrap().into_iter().filter(|b| b.is_manager).map(|b| b.name).collect()
+    }
+
+    #[test]
+    fn one_manager_per_space_including_default_and_adopting_a_new_one_switches() {
+        let conn = test_conn();
+        spaces::create_space(&conn, "s-a", "u1", "A", None, None, None, 0).unwrap();
+        for t in ["t1", "t2", "t3", "t4"] {
+            add_terminal(&conn, t, "m1");
+        }
+        // Default Space (NULL) has its own manager, independent of Space A's.
+        let d1 = adopt_in(&conn, "t1", "D1", None, true).unwrap();
+        let a1 = adopt_in(&conn, "t2", "A1", Some("s-a"), true).unwrap();
+        assert!(d1.is_manager && a1.is_manager);
+        assert_eq!(managers(&conn, SpaceScope::Unscoped), ["D1"]);
+        assert_eq!(managers(&conn, SpaceScope::Space("s-a")), ["A1"]);
+        // A non-manager Bot is the default.
+        let d2 = adopt_in(&conn, "t3", "D2", None, false).unwrap();
+        assert!(!d2.is_manager);
+        // Adopting a new manager in Default clears the old one (same transaction).
+        adopt_in(&conn, "t4", "D3", None, true).unwrap();
+        assert_eq!(managers(&conn, SpaceScope::Unscoped), ["D3"]);
+        assert_eq!(managers(&conn, SpaceScope::Space("s-a")), ["A1"]);
+        // PATCH is_manager=true switches too; false clears.
+        let patched = update_bot(&conn, "u1", &d2.id, &BotPatch { is_manager: Some(true), ..Default::default() }).unwrap();
+        assert!(patched.is_manager);
+        assert_eq!(managers(&conn, SpaceScope::Unscoped), ["D2"]);
+        update_bot(&conn, "u1", &d2.id, &BotPatch { is_manager: Some(false), ..Default::default() }).unwrap();
+        assert!(managers(&conn, SpaceScope::Unscoped).is_empty());
+        // Omitted leaves the flag alone.
+        update_bot(&conn, "u1", &a1.id, &BotPatch { name: Some("A1b"), ..Default::default() }).unwrap();
+        assert_eq!(managers(&conn, SpaceScope::Space("s-a")), ["A1b"]);
+        // The partial unique index backs the rule up.
+        let dup = conn.execute("UPDATE terminal_bots SET is_manager = 1 WHERE name = 'D1'", []);
+        assert!(dup.is_ok(), "D1 was cleared, so flagging it is allowed once");
+        let dup = conn.execute("UPDATE terminal_bots SET is_manager = 1 WHERE name = 'D3'", []);
+        assert!(dup.is_err(), "two managers in the Default Space violate the index");
+    }
+
+    #[test]
+    fn moving_a_manager_keeps_the_flag_only_into_a_space_without_one() {
+        let conn = test_conn();
+        spaces::create_space(&conn, "s-a", "u1", "A", None, None, None, 0).unwrap();
+        spaces::create_space(&conn, "s-b", "u1", "B", None, None, None, 1).unwrap();
+        for t in ["t1", "t2"] {
+            add_terminal(&conn, t, "m1");
+        }
+        let a = adopt_in(&conn, "t1", "A", Some("s-a"), true).unwrap();
+        let b = adopt_in(&conn, "t2", "B", Some("s-b"), true).unwrap();
+        // Into a Space that already has a manager: refused, nothing changes.
+        let err = update_bot(&conn, "u1", &a.id, &BotPatch { space_id: Some(Some("s-b")), ..Default::default() });
+        assert!(matches!(err, Err(BotError::Conflict(m)) if m.contains("already has a manager")));
+        let still = get_bot(&conn, "u1", &a.id).unwrap().unwrap();
+        assert_eq!((still.space_id.as_deref(), still.is_manager), (Some("s-a"), true));
+        // Same for Default (NULL) once it has one.
+        add_terminal(&conn, "t3", "m1");
+        adopt_in(&conn, "t3", "D", None, true).unwrap();
+        let err = update_bot(&conn, "u1", &a.id, &BotPatch { space_id: Some(None), ..Default::default() });
+        assert!(matches!(err, Err(BotError::Conflict(_))));
+        // Into a Space without a manager: the flag moves along.
+        spaces::create_space(&conn, "s-c", "u1", "C", None, None, None, 2).unwrap();
+        let moved = update_bot(&conn, "u1", &a.id, &BotPatch { space_id: Some(Some("s-c")), ..Default::default() }).unwrap();
+        assert_eq!((moved.space_id.as_deref(), moved.is_manager), (Some("s-c"), true));
+        // A regular Bot moves freely, even into a Space with a manager.
+        let reg = update_bot(&conn, "u1", &b.id, &BotPatch { is_manager: Some(false), ..Default::default() }).unwrap();
+        assert!(!reg.is_manager);
+        let moved = update_bot(&conn, "u1", &b.id, &BotPatch { space_id: Some(Some("s-c")), ..Default::default() }).unwrap();
+        assert_eq!((moved.space_id.as_deref(), moved.is_manager), (Some("s-c"), false));
+        // Moving and asking to be manager at once takes over the target Space.
+        let took = update_bot(
+            &conn,
+            "u1",
+            &b.id,
+            &BotPatch { space_id: Some(Some("s-c")), is_manager: Some(true), ..Default::default() },
+        )
+        .unwrap();
+        assert!(took.is_manager);
+        assert_eq!(managers(&conn, SpaceScope::Space("s-c")), ["B"]);
+    }
+
+    #[test]
+    fn an_archived_manager_does_not_block_a_new_one() {
+        let conn = test_conn();
+        for t in ["t1", "t2", "t3"] {
+            add_terminal(&conn, t, "m1");
+        }
+        let old = adopt_in(&conn, "t1", "Old", None, true).unwrap();
+        archive_bot(&conn, "u1", &old.id).unwrap();
+        // Archiving clears nothing: the row keeps its flag, but the index ignores it.
+        assert!(get_bot(&conn, "u1", &old.id).unwrap().unwrap().is_manager);
+        let new = adopt_in(&conn, "t2", "New", None, true).unwrap();
+        assert!(new.is_manager);
+        assert_eq!(managers(&conn, SpaceScope::Unscoped), ["New"]);
+        // Another user's manager in the same (NULL) Space is independent.
+        add_terminal(&conn, "t-u2", "m2");
+        let theirs = adopt_terminal(
+            &conn,
+            "u2",
+            &AdoptRequest { terminal_id: "t-u2", name: "Theirs", role: None, handle: None, space_id: None, is_manager: true },
+        )
+        .unwrap();
+        assert!(theirs.is_manager);
+        assert!(get_bot(&conn, "u1", &new.id).unwrap().unwrap().is_manager);
+    }
+
+    #[test]
+    fn only_the_owner_may_set_manager_flags() {
+        assert!(check_manager_actor(&Actor::Owner).is_ok());
+        assert!(check_manager_actor(&Actor::System).is_ok());
+        assert!(matches!(check_manager_actor(&Actor::Bot("b".into())), Err(BotError::Forbidden(_))));
+    }
+
+    #[test]
+    fn migration_is_additive_on_an_existing_database() {
+        // A database from before the column: terminal_bots without is_manager.
+        let conn = Connection::open_in_memory().unwrap();
+        init_db(&conn).unwrap();
+        conn.execute_batch(
+            "DROP INDEX idx_terminal_bots_manager;
+             ALTER TABLE terminal_bots DROP COLUMN is_manager;",
+        )
+        .unwrap();
+        users::create_user(&conn, "u1", "local", "u1", "U1", None, "admin").unwrap();
+        machines::ensure_machine_for_user(&conn, "m1", "u1", "M1", Some("linux"), Some("/tmp")).unwrap();
+        add_terminal(&conn, "t1", "m1");
+        conn.execute(
+            "INSERT INTO terminal_bots (id, user_id, space_id, terminal_id, machine_id, name, handle, created_at, updated_at)
+             VALUES ('old', 'u1', NULL, 't1', 'm1', 'Old', 'old', 1, 1)",
+            [],
+        )
+        .unwrap();
+        init_db(&conn).unwrap();
+        let bot = get_bot(&conn, "u1", "old").unwrap().unwrap();
+        assert!(!bot.is_manager, "existing Bots are not managers");
+        // An old hub's insert (no is_manager column named) still works on the new schema.
+        add_terminal(&conn, "t2", "m1");
+        conn.execute(
+            "INSERT INTO terminal_bots (id, user_id, space_id, terminal_id, machine_id, name, handle, created_at, updated_at)
+             VALUES ('old2', 'u1', NULL, 't2', 'm1', 'Old2', 'old2', 1, 1)",
+            [],
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn list_state_counts_items_and_asks_and_reads_run_signals() {
+        use offdesk_protocol::{AgentRunStatus, RunAgent};
+        let conn = test_conn();
+        for t in ["t1", "t2", "t-gone"] {
+            add_terminal(&conn, t, "m1");
+        }
+        let a = adopt_in(&conn, "t1", "A", None, false).unwrap();
+        let b = adopt_in(&conn, "t2", "B", None, false).unwrap();
+        let c = adopt_in(&conn, "t-gone", "C", None, false).unwrap();
+        // Items: two open, one closed for A; none for B.
+        for (n, status) in [(1, "planned"), (2, "review"), (3, "done")] {
+            conn.execute(
+                "INSERT INTO bot_work_items (id, number, user_id, space_id, bot_id, title, status, created_at, updated_at)
+                 VALUES (?1, ?2, 'u1', NULL, ?3, 'x', ?4, 1, 1)",
+                params![format!("i{n}"), n, a.id, status],
+            )
+            .unwrap();
+        }
+        // Asks: one open and one answered for A.
+        for (id, status) in [("k1", "open"), ("k2", "answered")] {
+            conn.execute(
+                "INSERT INTO bot_asks (id, user_id, space_id, bot_id, terminal_id, question, status, created_at)
+                 VALUES (?1, 'u1', NULL, ?2, 't1', 'q?', ?3, 1)",
+                params![id, a.id, status],
+            )
+            .unwrap();
+        }
+        // A: a run that started via /api/agent-runs and has since been driven by hooks.
+        let run = agent_runs::insert(&conn, "m1", "t1", RunAgent::Claude, "/tmp", AgentRunStatus::Working).unwrap();
+        // B: a run seen only by process detection (no hook events).
+        let run_b = agent_runs::insert(&conn, "m1", "t2", RunAgent::Codex, "/tmp", AgentRunStatus::Idle).unwrap();
+        agent_runs::insert_event(&conn, &run_b.id, "status", &serde_json::json!({ "status": "idle", "source": "answer" })).unwrap();
+        agent_runs::insert_event(&conn, &run.id, "start", &serde_json::json!({})).unwrap();
+        assert!(!agent_runs::has_hook_signal(&conn, &run.id).unwrap(), "a start event is not a hook signal");
+        agent_runs::insert_event(&conn, &run.id, "status", &serde_json::json!({ "status": "working", "source": "hooks" })).unwrap();
+        assert!(agent_runs::has_hook_signal(&conn, &run.id).unwrap());
+        assert!(!agent_runs::has_hook_signal(&conn, &run_b.id).unwrap(), "hub-synthesized events are not hook signals");
+
+        let mut live = HashMap::new();
+        live.insert("t1".to_string(), LiveTerminal { title: "claude".into(), cwd: "/work".into(), reachable: true });
+        live.insert("t2".to_string(), LiveTerminal { title: "codex".into(), cwd: "/work2".into(), reachable: false });
+        let views = bot_views(&conn, "u1", list_bots(&conn, "u1", SpaceScope::All).unwrap(), &live).unwrap();
+        let by = |id: &str| views.iter().find(|v| v.bot.id == id).unwrap();
+
+        let va = by(&a.id);
+        assert_eq!((va.open_items, va.open_asks), (2, 1));
+        assert_eq!((va.terminal_title.as_deref(), va.cwd.as_deref(), va.reachable), (Some("claude"), Some("/work"), true));
+        assert_eq!((va.agent_present, va.run_status.as_deref(), va.run_reporting), (true, Some("working"), true));
+
+        let vb = by(&b.id);
+        assert_eq!((vb.open_items, vb.open_asks), (0, 0));
+        assert!(!vb.reachable);
+        assert_eq!((vb.agent_present, vb.run_status.as_deref(), vb.run_reporting), (true, Some("idle"), false));
+
+        // No run and no live terminal: stored title/cwd, unreachable, nothing present.
+        let vc = by(&c.id);
+        assert_eq!((vc.agent_present, vc.run_status.as_deref(), vc.run_reporting, vc.reachable), (false, None, false, false));
+        assert_eq!((vc.terminal_title.as_deref(), vc.cwd.as_deref()), (Some("t"), Some("/tmp")));
+
+        // An ended run is not an agent present.
+        agent_runs::set_status(&conn, &run.id, AgentRunStatus::Done).unwrap();
+        let again = bot_views(&conn, "u1", vec![get_bot(&conn, "u1", &a.id).unwrap().unwrap()], &live).unwrap();
+        assert_eq!((again[0].agent_present, again[0].run_status.as_deref()), (false, Some("done")));
+        // JSON carries the flattened Bot plus the state fields.
+        let json = serde_json::to_value(&again[0]).unwrap();
+        assert_eq!(json["id"], a.id);
+        assert_eq!(json["is_manager"], false);
+        assert_eq!(json["open_items"], 2);
     }
 }

@@ -38,6 +38,9 @@ pub enum BotAction {
         /// Space name, id or prefix (`default` = the Default Space)
         #[arg(long)]
         space: Option<String>,
+        /// Make it the Space's manager (the current manager becomes a regular Bot)
+        #[arg(long)]
+        manager: bool,
         /// Machine-readable JSON on stdout
         #[arg(long)]
         json: bool,
@@ -335,8 +338,8 @@ async fn list_sessions(client: &HubClient) -> Result<Vec<AgentSessionInfo>, CliE
 
 pub async fn run(client: &HubClient, action: BotAction) -> Result<(), CliError> {
     match action {
-        BotAction::Adopt { terminal, name, role, handle, space, json } => {
-            super::terminal_bots::adopt(client, terminal, name, role, handle, space, json).await
+        BotAction::Adopt { terminal, name, role, handle, space, manager, json } => {
+            super::terminal_bots::adopt(client, terminal, name, role, handle, space, manager, json).await
         }
         BotAction::Whoami { json } => super::terminal_bots::whoami(client, json).await,
         BotAction::Archive { bot } => super::terminal_bots::archive(client, bot).await,

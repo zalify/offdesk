@@ -591,7 +591,7 @@ mod tests {
 
     fn bot(conn: &Connection, term: &str, name: &str) -> String {
         add_terminal(conn, term, "m1");
-        adopt_terminal(conn, "u1", &AdoptRequest { terminal_id: term, name, role: None, handle: None, space_id: None })
+        adopt_terminal(conn, "u1", &AdoptRequest { terminal_id: term, name, role: None, handle: None, space_id: None, is_manager: false })
             .unwrap()
             .id
     }
@@ -875,7 +875,7 @@ mod tests {
         add_terminal(&conn, "t1", "m1");
         let adopted = adopt_terminal(
             &conn, "u1",
-            &AdoptRequest { terminal_id: "t1", name: "InA", role: None, handle: None, space_id: Some("s-a") },
+            &AdoptRequest { terminal_id: "t1", name: "InA", role: None, handle: None, space_id: Some("s-a"), is_manager: false },
         )
         .unwrap();
         let dflt = bot(&conn, "t2", "Dflt");

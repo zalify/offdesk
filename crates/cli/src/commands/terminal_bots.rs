@@ -158,6 +158,9 @@ pub struct TerminalBot {
     pub handle: String,
     #[serde(default)]
     pub role: String,
+    /// Absent from older hubs.
+    #[serde(default)]
+    pub is_manager: bool,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -422,11 +425,12 @@ pub async fn list_bots_raw(client: &HubClient, space: Option<&str>) -> Result<Ve
 fn bot_line(bot: &TerminalBot, spaces: &[SpaceInfo]) -> String {
     let role = if bot.role.is_empty() { "-" } else { bot.role.as_str() };
     format!(
-        "{:<10} {:<16} {:<18} {:<14} {}",
+        "{:<10} {:<16} {:<18} {:<14} {:<4} {}",
         short_id(&bot.id),
         format!("@{}", bot.handle),
         bot.name,
         space_label(&bot.space_id, spaces),
+        if bot.is_manager { "★" } else { "" },
         role
     )
 }
@@ -436,8 +440,8 @@ pub async fn print_terminal_bots(client: &HubClient, bots: &[Value]) {
     let spaces = client.spaces().await.unwrap_or_default();
     super::out_line("Terminal Bots");
     super::out_line(&format!(
-        "{:<10} {:<16} {:<18} {:<14} {}",
-        "ID", "HANDLE", "NAME", "SPACE", "ROLE"
+        "{:<10} {:<16} {:<18} {:<14} {:<4} {}",
+        "ID", "HANDLE", "NAME", "SPACE", "MGR", "ROLE"
     ));
     for value in bots {
         if let Ok(bot) = serde_json::from_value::<TerminalBot>(value.clone()) {
@@ -453,6 +457,7 @@ pub async fn adopt(
     role: Option<String>,
     handle: Option<String>,
     space: Option<String>,
+    manager: bool,
     json: bool,
 ) -> Result<(), CliError> {
     let terminal_id = match terminal {
@@ -460,6 +465,9 @@ pub async fn adopt(
         None => need_terminal("`offdesk bot adopt` without --terminal")?,
     };
     let mut body = json!({ "terminal_id": terminal_id, "name": name });
+    if manager {
+        body["is_manager"] = json!(true);
+    }
     if let Some(role) = role {
         body["role"] = json!(role);
     }
@@ -479,8 +487,9 @@ pub async fn adopt(
     let bot: TerminalBot = from_value(raw)?;
     let spaces = client.spaces().await.unwrap_or_default();
     super::out_line(&format!(
-        "Adopted terminal {} as Bot {} (@{}) in {}.",
+        "Adopted terminal {} as {} {} (@{}) in {}.",
         short_id(&bot.terminal_id),
+        if bot.is_manager { "manager Bot" } else { "Bot" },
         bot.name,
         bot.handle,
         space_label(&bot.space_id, &spaces)
@@ -836,7 +845,19 @@ mod tests {
             name: handle.into(),
             handle: handle.into(),
             role: String::new(),
+            is_manager: false,
         }
+    }
+
+    #[test]
+    fn ls_marks_the_manager_and_tolerates_older_hubs() {
+        let mut manager = bot("abcdef123456", "boss");
+        manager.is_manager = true;
+        assert!(bot_line(&manager, &[]).contains('★'));
+        assert!(!bot_line(&bot("abcdef123457", "worker"), &[]).contains('★'));
+        // An older hub's JSON has no is_manager.
+        let parsed: TerminalBot = serde_json::from_value(json!({ "id": "x", "name": "n" })).unwrap();
+        assert!(!parsed.is_manager);
     }
 
     #[test]
