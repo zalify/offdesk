@@ -159,7 +159,7 @@ function currentBearerToken(): string | null {
   }
 }
 
-async function orchRequest<T>(
+export async function orchRequest<T>(
   method: string,
   path: string,
   body?: unknown,
@@ -350,6 +350,8 @@ export function buildReplyPayload(
     optionId?: string;
     approve?: boolean;
     deviceId?: string | null;
+    /** kind "bot_ask": skip the question instead of answering it. */
+    skip?: boolean;
   },
 ): ReplyNeedsYouPayload {
   const payload: ReplyNeedsYouPayload = {
@@ -366,5 +368,6 @@ export function buildReplyPayload(
   if (opts.optionId) payload.option_id = opts.optionId;
   if (opts.text !== undefined) payload.text = opts.text;
   if (opts.deviceId) payload.device_id = opts.deviceId;
+  if (opts.skip) payload.skip = true;
   return payload;
 }

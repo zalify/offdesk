@@ -40,8 +40,11 @@ import { colors } from "@/lib/colors";
 import { displayTerminalTitle } from "@/lib/displayTerminalTitle";
 import { terminalOpenerDescription } from "@/lib/terminalOpener";
 import { collectPaneTerminalIds, type WorkspaceGroup } from "@/lib/terminalWorkspaceLayout";
+import { botForTerminal, openBotDialog, openLedger, useTerminalBots } from "@/lib/botsStore";
+import { BotAvatar } from "./BotAvatar.web";
 import { HostSwitcher } from "./HostSwitcher.web";
 import { LoadGlyph, loadLabel } from "./MachineLoad.web";
+import type { TerminalBot } from "@/lib/terminalBotsApi";
 import { useLongPress } from "@/lib/longPress";
 import { SessionsSidebar } from "./SessionsSidebar.web";
 import { TextButton } from "./Primitives.web";
@@ -106,6 +109,52 @@ if (typeof window !== "undefined") {
     },
     { capture: true, passive: true },
   );
+}
+
+/** The Bot living in one of the tab's terminals, if any. */
+function groupBot(group: WorkspaceGroup, bots: TerminalBot[]): TerminalBot | null {
+  if (bots.length === 0) return null;
+  for (const id of collectPaneTerminalIds(group.root)) {
+    const bot = botForTerminal(bots, id);
+    if (bot) return bot;
+  }
+  return null;
+}
+
+/** Adopt / edit / cancel entries for the tab's current terminal. */
+function botMenuEntries(
+  group: WorkspaceGroup,
+  activeTerminalId: string | null,
+  terminalsById: Map<string, TerminalInfo>,
+  bots: TerminalBot[],
+): ContextMenuEntry[] {
+  const ids = collectPaneTerminalIds(group.root);
+  const bot = groupBot(group, bots);
+  if (bot) {
+    return [
+      { type: "separator" },
+      { label: "编辑 Bot…", onClick: () => openBotDialog({ kind: "edit", bot }) },
+      { label: "取消 Bot", onClick: () => openBotDialog({ kind: "archive", bot }) },
+    ];
+  }
+  const terminalId = activeTerminalId && ids.includes(activeTerminalId) ? activeTerminalId : ids[0];
+  const terminal = terminalId ? terminalsById.get(terminalId) : undefined;
+  return [
+    { type: "separator" },
+    {
+      label: "设为 Bot…",
+      disabled: !terminal,
+      onClick: () => {
+        if (!terminal) return;
+        openBotDialog({
+          kind: "adopt",
+          terminalId: terminal.id,
+          defaultName: displayTerminalTitle(terminal),
+          defaultSpaceId: group.spaceId ?? null,
+        });
+      },
+    },
+  ];
 }
 
 function TabBarComponent({
@@ -305,6 +354,7 @@ function TabBarComponent({
   // every second with fresh stats, and an unstable subtree makes the menu
   // jitter (Playwright "element is not stable" flakes on slow runners).
   const closeTabMenu = useCallback(() => setTabMenu(null), []);
+  const { bots } = useTerminalBots();
   const tabMenuItems = useMemo<ContextMenuEntry[]>(
     () =>
       tabMenu
@@ -321,6 +371,7 @@ function TabBarComponent({
               disabled: !tabMenu.group.persistent || !isController,
               onClick: () => onRenameGroup(tabMenu.group),
             },
+            ...botMenuEntries(tabMenu.group, activeTerminalId, terminalsById, bots),
             { type: "separator" },
             {
               label: `close tab "${tabMenu.group.label}"…`,
@@ -331,7 +382,7 @@ function TabBarComponent({
             },
           ]
         : [],
-    [tabMenu, isController, onNewGroup, onRenameGroup, onDeleteGroup],
+    [tabMenu, isController, onNewGroup, onRenameGroup, onDeleteGroup, activeTerminalId, terminalsById, bots],
   );
 
   const pendingLongPressGroupRef = useRef<WorkspaceGroup | null>(null);
@@ -399,6 +450,7 @@ function TabBarComponent({
           const annotation = groupAnnotation(group, terminalsById);
           const opener = groupOpenerDescription(group, terminalsById);
           const waiting = groupWaiting(group, terminalsById);
+          const bot = groupBot(group, bots);
           return (
             <div
               key={group.id}
@@ -479,7 +531,19 @@ function TabBarComponent({
                 title={group.label}
                 style={tabButtonStyle}
               >
-                <span style={truncateStyle}>{group.label}</span>
+                {bot && (
+                  <BotAvatar
+                    name={bot.name}
+                    size={16}
+                    testId="tab-bot-badge"
+                    title={`Bot：${bot.name}${bot.role ? ` · ${bot.role}` : ""}（点击看账本）`}
+                    onClick={() => openLedger({ botId: bot.id })}
+                    style={{ marginRight: 5 }}
+                  />
+                )}
+                <span style={truncateStyle} data-testid={bot ? "tab-bot-name" : undefined}>
+                  {bot ? bot.name : group.label}
+                </span>
                 {annotation && (
                   <span style={{ color: colors.fg3, ...truncateStyle }}>{annotation}</span>
                 )}

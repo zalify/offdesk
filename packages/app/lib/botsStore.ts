@@ -1,0 +1,112 @@
+// Shared client state for terminal Bots: the Bot list (one fetch, light polling, refresh
+// on adopt/archive) and the requests that open the adopt/edit/archive dialogs and the
+// ledger. A tiny external store so the tab bar, the sessions sidebar, the status line
+// and the dialog host stay decoupled.
+
+import { useEffect, useSyncExternalStore } from "react";
+
+import { listTerminalBots, type TerminalBot } from "./terminalBotsApi";
+
+const POLL_MS = 15_000;
+
+export type BotDialogRequest =
+  | { kind: "adopt"; terminalId: string; defaultName: string; defaultSpaceId: string | null }
+  | { kind: "edit"; bot: TerminalBot }
+  | { kind: "archive"; bot: TerminalBot };
+
+export interface LedgerRequest {
+  botId?: string | null;
+  /** Open this item's detail (id). */
+  itemId?: string | null;
+  /** Bumped so repeated requests re-apply. */
+  nonce: number;
+}
+
+interface BotsState {
+  bots: TerminalBot[];
+  loaded: boolean;
+  dialog: BotDialogRequest | null;
+  ledger: LedgerRequest | null;
+}
+
+let state: BotsState = { bots: [], loaded: false, dialog: null, ledger: null };
+const listeners = new Set<() => void>();
+let nonce = 0;
+let timer: ReturnType<typeof setInterval> | null = null;
+let inflight: Promise<void> | null = null;
+
+function set(next: Partial<BotsState>): void {
+  state = { ...state, ...next };
+  for (const l of listeners) l();
+}
+
+function subscribe(listener: () => void): () => void {
+  listeners.add(listener);
+  return () => {
+    listeners.delete(listener);
+    if (listeners.size === 0 && timer) {
+      clearInterval(timer);
+      timer = null;
+    }
+  };
+}
+
+/** Fetch the active Bots now (all Spaces). Errors keep the previous list. */
+export function refreshBots(): Promise<void> {
+  if (inflight) return inflight;
+  inflight = listTerminalBots({ kind: "all" })
+    .then((bots) => {
+      const active = (bots ?? []).filter((b) => !b.archived_at);
+      set({ bots: active, loaded: true });
+    })
+    .catch(() => {
+      // Older hubs without /api/terminal-bots, or a transient error: keep what we have.
+      if (!state.loaded) set({ loaded: true });
+    })
+    .finally(() => {
+      inflight = null;
+    });
+  return inflight;
+}
+
+/** Subscribe to the Bot list; the first subscriber starts the 15s poll. */
+export function useTerminalBots(): { bots: TerminalBot[]; loaded: boolean } {
+  const snapshot = useSyncExternalStore(subscribe, () => state, () => state);
+  useEffect(() => {
+    void refreshBots();
+    if (!timer) {
+      timer = setInterval(() => void refreshBots(), POLL_MS);
+    }
+  }, []);
+  return { bots: snapshot.bots, loaded: snapshot.loaded };
+}
+
+/** Bot by terminal id. */
+export function botForTerminal(bots: TerminalBot[], terminalId: string): TerminalBot | null {
+  return bots.find((b) => b.terminal_id === terminalId) ?? null;
+}
+
+export function useBotDialogRequest(): BotDialogRequest | null {
+  return useSyncExternalStore(subscribe, () => state.dialog, () => state.dialog);
+}
+
+export function openBotDialog(request: BotDialogRequest): void {
+  set({ dialog: request });
+}
+
+export function closeBotDialog(): void {
+  set({ dialog: null });
+}
+
+export function useLedgerRequest(): LedgerRequest | null {
+  return useSyncExternalStore(subscribe, () => state.ledger, () => state.ledger);
+}
+
+export function openLedger(opts: { botId?: string | null; itemId?: string | null } = {}): void {
+  nonce += 1;
+  set({ ledger: { botId: opts.botId ?? null, itemId: opts.itemId ?? null, nonce } });
+}
+
+export function closeLedger(): void {
+  set({ ledger: null });
+}

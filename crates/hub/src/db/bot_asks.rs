@@ -190,6 +190,7 @@ pub fn list_stuck_deliveries(
         "SELECT {COLUMNS} FROM bot_asks a
          WHERE a.user_id = ?1 AND (?2 IS NULL OR a.space_id = ?2) AND (?3 = 0 OR a.space_id IS NULL)
            AND a.delivery_status IN ('held_no_agent', 'failed')
+           AND NOT EXISTS (SELECT 1 FROM terminal_bots b WHERE b.id = a.bot_id AND b.archived_at IS NOT NULL)
          ORDER BY a.answered_at ASC"
     ))?;
     let rows = stmt.query_map(params![user_id, space_id, unscoped], ask_row)?;
@@ -843,6 +844,28 @@ mod tests {
         archive_bot(&conn, "u1", &a).unwrap();
         assert_eq!(find_ask(&conn, "u1", &open.id).unwrap().unwrap().status, "superseded");
         assert_eq!(find_ask(&conn, "u1", &answered.id).unwrap().unwrap().delivery_status.as_deref(), Some("failed"));
+    }
+
+    #[test]
+    fn archived_bots_leave_stuck_deliveries_and_default_item_lists() {
+        use crate::db::bot_work_items::{list_items, ItemFilter};
+        let conn = test_conn();
+        let a = bot(&conn, "t1", "A");
+        let _it = item(&conn, &a, "mine");
+        let q = ask(&conn, &a, None).unwrap();
+        answer_ask(&conn, "u1", &Actor::Owner, &q.id, &AnswerInput { option_id: Some("1"), text: None }, None).unwrap();
+        conn.execute("UPDATE bot_asks SET delivery_status = 'held_no_agent' WHERE id = ?1", params![q.id]).unwrap();
+        let stuck = |c: &Connection| list_stuck_deliveries(c, "u1", SpaceScope::All).unwrap().len();
+        let items = |c: &Connection, bot_id: Option<&str>| {
+            list_items(c, "u1", &ItemFilter { bot_id, ..Default::default() }, now_ms(), 3).unwrap().len()
+        };
+        assert_eq!((stuck(&conn), items(&conn, None)), (1, 1));
+        archive_bot(&conn, "u1", &a).unwrap();
+        assert_eq!(stuck(&conn), 0);
+        assert_eq!(items(&conn, None), 0);
+        // An explicit bot filter and lookup by number still reach the archived Bot's items.
+        assert_eq!(items(&conn, Some(&a)), 1);
+        assert!(find_item(&conn, "u1", "1").unwrap().is_some());
     }
 
     #[test]

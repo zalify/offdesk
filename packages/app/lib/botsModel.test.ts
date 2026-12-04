@@ -1,0 +1,187 @@
+import { describe, expect, it } from "vitest";
+
+import {
+  actorLabel,
+  ageLabel,
+  botAvatarColor,
+  botInitial,
+  buildStatusPatch,
+  deliveryStatusCopy,
+  eventSummary,
+  groupLedgerItems,
+  isUndelivered,
+  needsYouSpaceArg,
+  ownerStatusTargets,
+  requiredInputFor,
+  scopeFor,
+  spaceScopeQuery,
+  staleLabel,
+} from "./botsModel";
+import type { WorkItem } from "./terminalBotsApi";
+
+function item(over: Partial<WorkItem> & { number: number }): WorkItem {
+  return {
+    id: `id-${over.number}`,
+    space_id: null,
+    bot_id: "b1",
+    title: `item ${over.number}`,
+    body: "",
+    done_means: "",
+    status: "working",
+    waiting_on: "",
+    close_note: "",
+    canceled_by_owner: false,
+    created_at: 1000,
+    updated_at: 1000,
+    closed_at: null,
+    stale: false,
+    waited_days: 0,
+    ...over,
+  };
+}
+
+describe("space scope", () => {
+  it("picks the scope from the current Space and the all toggle", () => {
+    expect(scopeFor("s1", false)).toEqual({ kind: "space", id: "s1" });
+    expect(scopeFor(null, false)).toEqual({ kind: "default" });
+    expect(scopeFor("s1", true)).toEqual({ kind: "all" });
+  });
+
+  it("builds list query strings", () => {
+    expect(spaceScopeQuery({ kind: "all" })).toBe("");
+    expect(spaceScopeQuery({ kind: "default" })).toBe("?unscoped=true");
+    expect(spaceScopeQuery({ kind: "space", id: "a b" })).toBe("?space_id=a%20b");
+    expect(
+      spaceScopeQuery({ kind: "space", id: "s1" }, { bot_id: "b1", include_closed: "true", x: undefined }),
+    ).toBe("?space_id=s1&bot_id=b1&include_closed=true");
+    expect(spaceScopeQuery({ kind: "all" }, { bot_id: "b1" })).toBe("?bot_id=b1");
+  });
+
+  it("maps to the Needs-you argument", () => {
+    expect(needsYouSpaceArg({ kind: "all" })).toBeUndefined();
+    expect(needsYouSpaceArg({ kind: "default" })).toBe("default");
+    expect(needsYouSpaceArg({ kind: "space", id: "s1" })).toBe("s1");
+  });
+});
+
+describe("avatars", () => {
+  it("derives a stable color per name, ignoring case and padding", () => {
+    expect(botAvatarColor("Ada")).toBe(botAvatarColor("  ada "));
+    expect(botAvatarColor("Ada")).toMatch(/^#[0-9a-f]{6}$/);
+  });
+
+  it("uses the first character as the initial", () => {
+    expect(botInitial("ada")).toBe("A");
+    expect(botInitial("  后端")).toBe("后");
+    expect(botInitial("")).toBe("?");
+  });
+});
+
+describe("delivery status copy", () => {
+  it("explains held and failed deliveries", () => {
+    expect(deliveryStatusCopy("held_typing")).toBe("已回答，等终端空闲后送达");
+    expect(deliveryStatusCopy("pending")).toBe("已回答，等终端空闲后送达");
+    expect(deliveryStatusCopy("held_no_agent")).toBe("终端里没有 agent，暂未送达");
+    expect(deliveryStatusCopy("held_confirmation")).toContain("确认");
+    expect(deliveryStatusCopy("failed")).toContain("送达失败");
+  });
+
+  it("says nothing once delivered or before an answer", () => {
+    expect(deliveryStatusCopy("delivered")).toBeNull();
+    expect(deliveryStatusCopy(null)).toBeNull();
+    expect(isUndelivered("held_no_agent")).toBe(true);
+    expect(isUndelivered("delivered")).toBe(false);
+    expect(isUndelivered(undefined)).toBe(false);
+  });
+});
+
+describe("groupLedgerItems", () => {
+  it("orders sections and puts stale, then longest-quiet items first", () => {
+    const groups = groupLedgerItems([
+      item({ number: 1, status: "working", updated_at: 300 }),
+      item({ number: 2, status: "working", updated_at: 100 }),
+      item({ number: 3, status: "working", updated_at: 500, stale: true }),
+      item({ number: 4, status: "needs_you" }),
+      item({ number: 5, status: "waiting", waiting_on: "CI" }),
+      item({ number: 6, status: "review" }),
+      item({ number: 7, status: "planned" }),
+    ]);
+    expect(groups.map((g) => g.label)).toEqual([
+      "需要你",
+      "在做",
+      "等外部",
+      "待验收",
+      "计划中",
+      "最近完成",
+    ]);
+    expect(groups[1].items.map((i) => i.number)).toEqual([3, 2, 1]);
+    expect(groups[0].items.map((i) => i.number)).toEqual([4]);
+    expect(groups[5].items).toEqual([]);
+  });
+
+  it("lists closed items newest first and caps them", () => {
+    const closed = Array.from({ length: 25 }, (_, n) =>
+      item({ number: n + 1, status: n % 2 ? "done" : "canceled", closed_at: 1000 + n }),
+    );
+    const last = groupLedgerItems(closed)[5].items;
+    expect(last).toHaveLength(20);
+    expect(last[0].number).toBe(25);
+  });
+});
+
+describe("labels", () => {
+  it("formats stale and age", () => {
+    expect(staleLabel(4)).toBe("等了 4 天");
+    expect(staleLabel(0)).toBe("等了 1 天");
+    const now = 10_000_000_000;
+    expect(ageLabel(now - 5_000, now)).toBe("刚刚");
+    expect(ageLabel(now - 5 * 60_000, now)).toBe("5 分钟");
+    expect(ageLabel(now - 3 * 3_600_000, now)).toBe("3 小时");
+    expect(ageLabel(now - 2 * 86_400_000, now)).toBe("2 天");
+  });
+
+  it("names actors", () => {
+    const bots = new Map([["b1", { name: "Ada" }]]);
+    expect(actorLabel({ actor_kind: "owner", actor_ref: null }, bots)).toBe("主人");
+    expect(actorLabel({ actor_kind: "system", actor_ref: null }, bots)).toBe("系统");
+    expect(actorLabel({ actor_kind: "bot", actor_ref: "b1" }, bots)).toBe("Ada");
+    expect(actorLabel({ actor_kind: "bot", actor_ref: "gone" }, bots)).toBe("Bot");
+  });
+
+  it("summarizes event payloads", () => {
+    expect(eventSummary({ kind: "made", payload: { title: "T", status: "working" } })).toBe("创建：T");
+    expect(
+      eventSummary({ kind: "status", payload: { from: "waiting", to: "working" } }),
+    ).toBe("等外部 → 在做");
+    expect(
+      eventSummary({ kind: "status", payload: { from: "working", to: "waiting", waiting_on: "CI" } }),
+    ).toBe("在做 → 等外部（等：CI）");
+    expect(eventSummary({ kind: "answered", payload: { question: "Q?", answer: "A" } })).toBe(
+      "回答「Q?」：A",
+    );
+    expect(eventSummary({ kind: "commented", payload: { text: "hi" } })).toBe("hi");
+    expect(eventSummary({ kind: "mystery", payload: null })).toBe("mystery");
+  });
+});
+
+describe("owner status changes", () => {
+  it("requires an input for waiting, done and canceled", () => {
+    expect(requiredInputFor("waiting")).toBe("waiting_on");
+    expect(requiredInputFor("done")).toBe("note");
+    expect(requiredInputFor("canceled")).toBe("reason");
+    expect(requiredInputFor("working")).toBeNull();
+  });
+
+  it("builds the patch only when the required input is present", () => {
+    expect(buildStatusPatch("waiting", " ")).toBeNull();
+    expect(buildStatusPatch("waiting", " CI ")).toEqual({ status: "waiting", waiting_on: "CI" });
+    expect(buildStatusPatch("done", "shipped")).toEqual({ status: "done", note: "shipped" });
+    expect(buildStatusPatch("canceled", "")).toBeNull();
+    expect(buildStatusPatch("working", "")).toEqual({ status: "working" });
+  });
+
+  it("never offers the current status", () => {
+    expect(ownerStatusTargets("working")).not.toContain("working");
+    expect(ownerStatusTargets("needs_you")).toContain("working");
+  });
+});
