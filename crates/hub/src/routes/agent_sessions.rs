@@ -452,9 +452,20 @@ async fn resume_agent_session(
                         &space_name,
                         &entries,
                     );
+                    let live_ctx = crate::db::space_coordinator::build_space_live_context_block(
+                        &conn,
+                        &auth_user.user_id,
+                        sid,
+                        &space_name,
+                    );
+                    let mut combined = dir_block;
+                    if !live_ctx.is_empty() {
+                        combined.push_str("\n\n");
+                        combined.push_str(&live_ctx);
+                    }
                     system_prompt_extra = Some(match system_prompt_extra {
-                        Some(existing) => format!("{existing}\n\n{dir_block}"),
-                        None => dir_block,
+                        Some(existing) => format!("{existing}\n\n{combined}"),
+                        None => combined,
                     });
                 }
             }
