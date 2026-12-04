@@ -1,10 +1,11 @@
 import { test, expect } from "@playwright/test";
 import { getAuthHeaders, openApp } from "./helpers";
 
-// Verifies that the built-in browser UI has been completely removed from both
-// Desktop and Mobile workspaces and that clicking external links (e.g. inside
-// Notes/Drafts) opens in the user's real external browser (window.open on web,
-// Tauri plugin:opener|open_url on Tauri) instead of any built-in browser.
+// Verifies that clicking external links (e.g. inside Notes/Drafts) opens in the
+// user's real external browser (window.open on web, Tauri
+// plugin:opener|open_url on Tauri) and never opens the agent browser overlay or
+// surface. The agent browser's own entry points (Globe buttons) are covered by
+// agent-browser.spec.ts and agent-browser-mobile.spec.ts.
 
 const createdDrafts: string[] = [];
 
@@ -17,10 +18,10 @@ test.afterEach(async ({ page }) => {
   }
 });
 
-test.describe("built-in browser removed & external links open externally", () => {
+test.describe("external links open externally, never in the agent browser", () => {
   test.use({ viewport: { width: 1400, height: 900 } });
 
-  test("desktop has no built-in browser buttons and clicking a Note link calls window.open externally", async ({
+  test("desktop: clicking a Note link calls window.open externally", async ({
     page,
   }) => {
     await page.context().addInitScript(() => {
@@ -38,9 +39,7 @@ test.describe("built-in browser removed & external links open externally", () =>
     await openApp(page);
     await expect(page.getByTestId("status-drafts")).toBeVisible({ timeout: 15_000 });
 
-    // No built-in browser buttons or overlays anywhere in desktop chrome.
-    await expect(page.getByTestId("tab-bar-browser")).toHaveCount(0);
-    await expect(page.getByTestId("sessions-sidebar-browser")).toHaveCount(0);
+    // Nothing has opened the agent browser overlay yet.
     await expect(page.getByTestId("agent-browser-overlay")).toHaveCount(0);
 
     // Create a Note containing an external HTTPS link and click it.
@@ -152,14 +151,13 @@ test.describe("built-in browser removed & external links open externally", () =>
   });
 });
 
-test.describe("mobile has no built-in browser button", () => {
+test.describe("mobile external links never open the agent browser", () => {
   test.use({ viewport: { width: 390, height: 844 } });
 
-  test("mobile title bar omits built-in browser Globe button", async ({ page }) => {
+  test("mobile starts with the agent browser surface closed", async ({ page }) => {
     await openApp(page);
     await expect(page.getByTestId("mobile-workbench")).toBeVisible({ timeout: 15_000 });
     await expect(page.getByTestId("mobile-title-bar")).toBeVisible();
-    await expect(page.getByTestId("mobile-title-bar-browser")).toHaveCount(0);
     await expect(page.getByTestId("mobile-agent-browser-surface")).toHaveCount(0);
   });
 });
