@@ -690,6 +690,18 @@ pub fn init_db(conn: &Connection) -> rusqlite::Result<()> {
             ON todos(user_id, completed_at DESC) WHERE status = 'done';
         CREATE INDEX IF NOT EXISTS idx_todos_draft
             ON todos(user_id, draft_id) WHERE draft_id IS NOT NULL;
+        CREATE TABLE IF NOT EXISTS todo_attachments (
+            id TEXT PRIMARY KEY,
+            todo_id TEXT NOT NULL REFERENCES todos(id) ON DELETE CASCADE,
+            user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+            filename TEXT NOT NULL,
+            mime TEXT NOT NULL,
+            size_bytes INTEGER NOT NULL,
+            bytes BLOB NOT NULL,
+            created_at INTEGER NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_todo_attachments_todo
+            ON todo_attachments(todo_id, created_at ASC);
         ",
     )?;
 

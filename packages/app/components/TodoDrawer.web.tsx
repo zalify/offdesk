@@ -11,7 +11,7 @@ import {
   Tag,
   X,
 } from "lucide-react";
-import type { SpaceInfo, TodoCounts, TodoInfo, TodoPriority } from "@offdesk/shared";
+import type { SpaceInfo, TodoCounts, TodoPriority } from "@offdesk/shared";
 
 import { MONO, Popover, Sheet, smallBtn } from "./draftdb/ui.web";
 import { DrawerResizeHandle, useDrawerWidth } from "./DrawerResizeHandle.web";
@@ -33,12 +33,15 @@ import {
   completeTodo,
   createTodo,
   deleteTodo,
+  deleteTodoAttachment,
   getTodoCounts,
   listDrafts,
   listTodos,
   patchTodo,
   reopenTodo,
+  type TodoInfo,
 } from "@/lib/api";
+import { evictTodoAttachmentObjectUrl, uploadTodoImageFile } from "@/lib/todoImagePaste";
 import { showNotice } from "@/lib/workspaceToast";
 import { useMobileSheetHeight } from "@/lib/useMobileSheetHeight";
 import { colors, colorAlpha } from "@/lib/colors";
@@ -283,6 +286,7 @@ export function TodoDrawer({
     due_date: string | null;
     priority: TodoPriority;
     tags: string[];
+    images?: { file: File; filename: string }[];
   }) => {
     const mergedTags =
       selectedTag && !payload.tags.some((t) => t.toLowerCase() === selectedTag.toLowerCase())
@@ -297,7 +301,60 @@ export function TodoDrawer({
       space_id: effectiveSpaceId,
     });
     upsertLocal(created);
+
+    if (payload.images && payload.images.length > 0) {
+      const uploaded = [...(created.attachments ?? [])];
+      let failed = 0;
+      for (const img of payload.images) {
+        try {
+          const att = await uploadTodoImageFile(created.id, img.file, img.filename);
+          uploaded.push(att);
+        } catch {
+          failed += 1;
+        }
+      }
+      if (uploaded.length > (created.attachments?.length ?? 0)) {
+        upsertLocal({ ...created, attachments: uploaded });
+      }
+      if (failed > 0) {
+        showNotice(
+          failed === payload.images.length
+            ? "Todo created, but image upload failed."
+            : `Todo created, but ${failed} image${failed === 1 ? "" : "s"} failed to upload.`,
+        );
+      }
+    }
   };
+
+  const handleUploadAttachment = useCallback(
+    async (todo: TodoInfo, file: File, filename: string) => {
+      const saved = await uploadTodoImageFile(todo.id, file, filename);
+      setTodos((prev) =>
+        prev.map((item) => {
+          if (item.id !== todo.id) return item;
+          const existing = item.attachments ?? [];
+          if (existing.some((a) => a.id === saved.id)) return item;
+          return { ...item, attachments: [...existing, saved] };
+        }),
+      );
+    },
+    [],
+  );
+
+  const handleDeleteAttachment = useCallback(
+    async (todo: TodoInfo, attachmentId: string) => {
+      await deleteTodoAttachment(todo.id, attachmentId);
+      evictTodoAttachmentObjectUrl(attachmentId);
+      setTodos((prev) =>
+        prev.map((item) =>
+          item.id === todo.id
+            ? { ...item, attachments: (item.attachments ?? []).filter((a) => a.id !== attachmentId) }
+            : item,
+        ),
+      );
+    },
+    [],
+  );
 
   const handleToggleComplete = useCallback(
     async (todo: TodoInfo) => {
@@ -1030,6 +1087,8 @@ export function TodoDrawer({
                   onLinkNote={(noteId) => void handleLinkNote(t, noteId)}
                   onSelectTag={(tag) => setSelectedTag((cur) => (cur === tag ? null : tag))}
                   onDelete={() => handleDelete(t)}
+                  onUploadAttachment={(file, filename) => handleUploadAttachment(t, file, filename)}
+                  onDeleteAttachment={(attachmentId) => handleDeleteAttachment(t, attachmentId)}
                   onOpenDraft={onOpenDraft}
                   onSendToTerminal={
                     onSendToTerminal

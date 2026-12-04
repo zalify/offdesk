@@ -1,12 +1,13 @@
 use axum::{
-    extract::{Path, Query, State},
+    extract::{DefaultBodyLimit, Path, Query, State},
     http::StatusCode,
     response::Json,
     routing::{get, post},
     Router,
 };
-use offdesk_protocol::TodoInfo;
-use serde::Deserialize;
+use base64::Engine as _;
+use offdesk_protocol::{TodoAttachmentInfo, TodoInfo};
+use serde::{Deserialize, Serialize};
 
 use crate::auth::AuthUser;
 use crate::db;
@@ -332,6 +333,137 @@ async fn delete_todo(
     Ok(StatusCode::NO_CONTENT)
 }
 
+const MAX_ATTACHMENT_BYTES: usize = 10 * 1024 * 1024;
+const MAX_ATTACHMENT_BODY_BYTES: usize = 16 * 1024 * 1024;
+
+#[derive(Deserialize)]
+struct UploadTodoAttachmentRequest {
+    #[serde(default)]
+    filename: String,
+    #[serde(default)]
+    #[allow(dead_code)]
+    mime: Option<String>,
+    data_base64: String,
+}
+
+#[derive(Serialize)]
+struct TodoAttachmentDataResponse {
+    id: String,
+    todo_id: String,
+    filename: String,
+    mime: String,
+    size_bytes: i64,
+    created_at: i64,
+    data_base64: String,
+}
+
+fn sniff_raster_image(bytes: &[u8]) -> Option<&'static str> {
+    if bytes.starts_with(&[0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A]) {
+        Some("image/png")
+    } else if bytes.starts_with(&[0xFF, 0xD8, 0xFF]) {
+        Some("image/jpeg")
+    } else if bytes.starts_with(b"GIF87a") || bytes.starts_with(b"GIF89a") {
+        Some("image/gif")
+    } else if bytes.len() >= 12 && &bytes[0..4] == b"RIFF" && &bytes[8..12] == b"WEBP" {
+        Some("image/webp")
+    } else {
+        None
+    }
+}
+
+async fn upload_todo_attachment(
+    State(state): State<AppState>,
+    auth_user: AuthUser,
+    Path(todo_id): Path<String>,
+    Json(req): Json<UploadTodoAttachmentRequest>,
+) -> Result<(StatusCode, Json<TodoAttachmentInfo>), ApiErr> {
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(req.data_base64.trim().as_bytes())
+        .map_err(|_| bad_req("invalid base64 image payload"))?;
+    if bytes.is_empty() {
+        return Err(bad_req("image payload must not be empty"));
+    }
+    if bytes.len() > MAX_ATTACHMENT_BYTES {
+        return Err((
+            StatusCode::PAYLOAD_TOO_LARGE,
+            Json(serde_json::json!({
+                "error": format!("image exceeds maximum size of {} bytes", MAX_ATTACHMENT_BYTES)
+            })),
+        ));
+    }
+    let Some(mime) = sniff_raster_image(&bytes) else {
+        return Err(bad_req(
+            "unsupported image format (expected PNG, JPEG, GIF, or WebP)",
+        ));
+    };
+
+    let conn = state.db.get().map_err(db_err)?;
+    let Some((attachment, updated_todo)) = db::todos::create_todo_attachment(
+        &conn,
+        &auth_user.user_id,
+        &todo_id,
+        &req.filename,
+        mime,
+        &bytes,
+    )
+    .map_err(db_err)?
+    else {
+        return Err(not_found());
+    };
+    state
+        .manager
+        .publish_todo_updated(&auth_user.user_id, updated_todo);
+    Ok((StatusCode::CREATED, Json(attachment)))
+}
+
+async fn get_todo_attachment(
+    State(state): State<AppState>,
+    auth_user: AuthUser,
+    Path((todo_id, attachment_id)): Path<(String, String)>,
+) -> Result<Json<TodoAttachmentDataResponse>, ApiErr> {
+    let conn = state.db.get().map_err(db_err)?;
+    let Some((info, bytes)) =
+        db::todos::get_todo_attachment(&conn, &auth_user.user_id, &todo_id, &attachment_id)
+            .map_err(db_err)?
+    else {
+        return Err((
+            StatusCode::NOT_FOUND,
+            Json(serde_json::json!({"error": "attachment not found"})),
+        ));
+    };
+    let data_base64 = base64::engine::general_purpose::STANDARD.encode(bytes);
+    Ok(Json(TodoAttachmentDataResponse {
+        id: info.id,
+        todo_id: info.todo_id,
+        filename: info.filename,
+        mime: info.mime,
+        size_bytes: info.size_bytes,
+        created_at: info.created_at,
+        data_base64,
+    }))
+}
+
+async fn delete_todo_attachment(
+    State(state): State<AppState>,
+    auth_user: AuthUser,
+    Path((todo_id, attachment_id)): Path<(String, String)>,
+) -> Result<StatusCode, ApiErr> {
+    let conn = state.db.get().map_err(db_err)?;
+    let Some(updated_todo) =
+        db::todos::delete_todo_attachment(&conn, &auth_user.user_id, &todo_id, &attachment_id)
+            .map_err(db_err)?
+    else {
+        return Err((
+            StatusCode::NOT_FOUND,
+            Json(serde_json::json!({"error": "attachment not found"})),
+        ));
+    };
+    state
+        .manager
+        .publish_todo_updated(&auth_user.user_id, updated_todo);
+    Ok(StatusCode::NO_CONTENT)
+}
+
 pub fn router() -> Router<AppState> {
     Router::new()
         .route("/api/todos", get(list_todos).post(create_todo))
@@ -342,6 +474,14 @@ pub fn router() -> Router<AppState> {
         )
         .route("/api/todos/{todo_id}/complete", post(complete_todo))
         .route("/api/todos/{todo_id}/reopen", post(reopen_todo))
+        .route(
+            "/api/todos/{todo_id}/attachments",
+            post(upload_todo_attachment).layer(DefaultBodyLimit::max(MAX_ATTACHMENT_BODY_BYTES)),
+        )
+        .route(
+            "/api/todos/{todo_id}/attachments/{attachment_id}",
+            get(get_todo_attachment).delete(delete_todo_attachment),
+        )
 }
 
 #[cfg(test)]
@@ -570,5 +710,120 @@ mod tests {
         // Invalid view / today -> 400.
         assert_eq!(call(&state, "u1", "GET", "/api/todos?view=bogus", None).await.0, StatusCode::BAD_REQUEST);
         assert_eq!(call(&state, "u1", "GET", "/api/todos?today=nope", None).await.0, StatusCode::BAD_REQUEST);
+    }
+
+    #[tokio::test]
+    async fn todo_attachments_upload_fetch_list_delete_and_isolation() {
+        use base64::Engine as _;
+        let state = test_state();
+        let (st, created) = call(
+            &state,
+            "u1",
+            "POST",
+            "/api/todos",
+            Some(json!({ "title": "Inspect screenshot" })),
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK);
+        let todo_id = created["id"].as_str().unwrap().to_string();
+
+        // Valid PNG magic header + tiny payload.
+        let png_bytes: Vec<u8> = vec![0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A, 1, 2, 3, 4];
+        let png_b64 = base64::engine::general_purpose::STANDARD.encode(&png_bytes);
+
+        // Non-image rejected with 400.
+        let text_b64 = base64::engine::general_purpose::STANDARD.encode(b"not an image");
+        let (st, _) = call(
+            &state,
+            "u1",
+            "POST",
+            &format!("/api/todos/{todo_id}/attachments"),
+            Some(json!({ "filename": "note.txt", "data_base64": text_b64 })),
+        )
+        .await;
+        assert_eq!(st, StatusCode::BAD_REQUEST);
+
+        // Upload valid PNG.
+        let (st, att) = call(
+            &state,
+            "u1",
+            "POST",
+            &format!("/api/todos/{todo_id}/attachments"),
+            Some(json!({
+                "filename": "pasted-image.png",
+                "mime": "image/png",
+                "data_base64": png_b64
+            })),
+        )
+        .await;
+        assert_eq!(st, StatusCode::CREATED);
+        let att_id = att["id"].as_str().unwrap().to_string();
+        assert_eq!(att["todo_id"], todo_id);
+        assert_eq!(att["filename"], "pasted-image.png");
+        assert_eq!(att["mime"], "image/png");
+        assert_eq!(att["size_bytes"], png_bytes.len() as i64);
+
+        // Todo list and get_todo include the attachment metadata.
+        let (st, fetched) = call(&state, "u1", "GET", &format!("/api/todos/{todo_id}"), None).await;
+        assert_eq!(st, StatusCode::OK);
+        assert_eq!(fetched["attachments"].as_array().unwrap().len(), 1);
+        assert_eq!(fetched["attachments"][0]["id"], att_id);
+
+        let (st, list) = call(&state, "u1", "GET", "/api/todos?view=all", None).await;
+        assert_eq!(st, StatusCode::OK);
+        assert_eq!(list[0]["attachments"].as_array().unwrap().len(), 1);
+
+        // Fetch attachment bytes as base64.
+        let (st, data) = call(
+            &state,
+            "u1",
+            "GET",
+            &format!("/api/todos/{todo_id}/attachments/{att_id}"),
+            None,
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK);
+        assert_eq!(data["data_base64"], png_b64);
+        assert_eq!(data["mime"], "image/png");
+
+        // Cross-user isolation: u2 cannot upload, fetch, or delete u1's attachment.
+        assert_eq!(
+            call(
+                &state,
+                "u2",
+                "GET",
+                &format!("/api/todos/{todo_id}/attachments/{att_id}"),
+                None
+            )
+            .await
+            .0,
+            StatusCode::NOT_FOUND
+        );
+        assert_eq!(
+            call(
+                &state,
+                "u2",
+                "DELETE",
+                &format!("/api/todos/{todo_id}/attachments/{att_id}"),
+                None
+            )
+            .await
+            .0,
+            StatusCode::NOT_FOUND
+        );
+
+        // Delete attachment.
+        let (st, _) = call(
+            &state,
+            "u1",
+            "DELETE",
+            &format!("/api/todos/{todo_id}/attachments/{att_id}"),
+            None,
+        )
+        .await;
+        assert_eq!(st, StatusCode::NO_CONTENT);
+
+        let (_, fetched_after) = call(&state, "u1", "GET", &format!("/api/todos/{todo_id}"), None).await;
+        assert!(fetched_after["attachments"].as_array().unwrap().is_empty());
     }
 }

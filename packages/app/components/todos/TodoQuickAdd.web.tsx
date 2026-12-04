@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import type { KeyboardEvent } from "react";
-import { Calendar, CornerDownLeft, Flag, Plus } from "lucide-react";
+import type { ClipboardEvent, DragEvent, KeyboardEvent } from "react";
+import { Calendar, CornerDownLeft, Flag, ImagePlus, Plus, X } from "lucide-react";
 import type { TodoPriority } from "@offdesk/shared";
 
 import { MONO, fieldStyle } from "../draftdb/ui.web";
@@ -12,6 +12,14 @@ import {
   parseQuickTodoInput,
   priorityLabel,
 } from "@/lib/todoHelpers";
+import {
+  TODO_IMAGE_ACCEPT,
+  extractClipboardImageFiles,
+  resolveQuickTodoTitle,
+  revokeStagedImageUrls,
+  stageTodoImages,
+  type StagedTodoImage,
+} from "@/lib/todoImagePaste";
 import { colors, colorAlpha } from "@/lib/colors";
 import { rem } from "@/lib/rem";
 
@@ -27,6 +35,7 @@ interface TodoQuickAddProps {
     due_date: string | null;
     priority: TodoPriority;
     tags: string[];
+    images?: { file: File; filename: string }[];
   }) => Promise<void>;
 }
 
@@ -47,7 +56,18 @@ export function TodoQuickAdd({
   const [activeIdx, setActiveIdx] = useState(0);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [stagedImages, setStagedImages] = useState<StagedTodoImage[]>([]);
+  const [dragging, setDragging] = useState(false);
   const inputRef = useRef<HTMLInputElement>(null);
+  const fileInputRef = useRef<HTMLInputElement>(null);
+  const stagedRef = useRef<StagedTodoImage[]>([]);
+  stagedRef.current = stagedImages;
+
+  useEffect(() => {
+    return () => {
+      revokeStagedImageUrls(stagedRef.current);
+    };
+  }, []);
 
   useEffect(() => {
     if (!dueTouched) {
@@ -96,20 +116,79 @@ export function TodoQuickAdd({
   const today = localTodayKey();
   const tomorrow = offsetLocalDateKey(1);
   const hasText = text.trim().length > 0;
+  const hasImages = stagedImages.length > 0;
+  const canSubmit = hasText || hasImages;
+
+  const addImageFiles = (files: File[]) => {
+    if (files.length === 0) return;
+    const { next, added, errors } = stageTodoImages(stagedRef.current, files);
+    if (added.length > 0) {
+      setStagedImages(next);
+    }
+    if (errors.length > 0) {
+      setError(errors[0]);
+    } else if (added.length > 0) {
+      setError(null);
+    }
+  };
+
+  const removeStagedImage = (id: string) => {
+    setStagedImages((prev) => {
+      const target = prev.find((img) => img.id === id);
+      if (target) revokeStagedImageUrls([target]);
+      return prev.filter((img) => img.id !== id);
+    });
+  };
+
+  const handlePaste = (e: ClipboardEvent<HTMLInputElement>) => {
+    const files = extractClipboardImageFiles(e.clipboardData);
+    if (files.length === 0) return;
+    e.preventDefault();
+    addImageFiles(files);
+  };
+
+  const handleDragOver = (e: DragEvent<HTMLDivElement>) => {
+    if (Array.from(e.dataTransfer.types).includes("Files")) {
+      e.preventDefault();
+      e.dataTransfer.dropEffect = "copy";
+      if (!dragging) setDragging(true);
+    }
+  };
+
+  const handleDragLeave = (e: DragEvent<HTMLDivElement>) => {
+    if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
+      setDragging(false);
+    }
+  };
+
+  const handleDrop = (e: DragEvent<HTMLDivElement>) => {
+    setDragging(false);
+    const files = extractClipboardImageFiles(e.dataTransfer);
+    if (files.length === 0) return;
+    e.preventDefault();
+    addImageFiles(files);
+    inputRef.current?.focus();
+  };
 
   const handleSubmit = async () => {
-    if (busy || !hasText) return;
+    if (busy || !canSubmit) return;
     const parsed = parseQuickTodoInput(text);
-    if (!parsed.title.trim()) return;
+    const title = resolveQuickTodoTitle(parsed.title, stagedImages.length);
+    if (!title) return;
+    const imagesToUpload = stagedImages.map((img) => ({ file: img.file, filename: img.filename }));
+    const toRevoke = stagedImages;
     setBusy(true);
     setError(null);
     try {
       await onAdd({
-        title: parsed.title,
+        title,
         due_date: parsed.due_date ?? dueDate,
         priority: parsed.priority ?? priority,
         tags: parsed.tags,
+        images: imagesToUpload.length > 0 ? imagesToUpload : undefined,
       });
+      revokeStagedImageUrls(toRevoke);
+      setStagedImages([]);
       setText("");
       setCaret(0);
       setPriority(0);
@@ -150,14 +229,19 @@ export function TodoQuickAdd({
     if (e.key === "Enter" && !e.nativeEvent.isComposing) {
       e.preventDefault();
       void handleSubmit();
-    } else if (e.key === "Escape" && text) {
+    } else if (e.key === "Escape" && (text || hasImages)) {
       e.preventDefault();
       e.stopPropagation();
-      setText("");
+      if (text) {
+        setText("");
+      } else if (hasImages) {
+        revokeStagedImageUrls(stagedImages);
+        setStagedImages([]);
+      }
     }
   };
 
-  const showChips = focused || hasText || priority !== 0 || dueTouched;
+  const showChips = focused || hasText || hasImages || priority !== 0 || dueTouched;
 
   const chipBtn = (active: boolean, activeColor?: string) => ({
     display: "inline-flex",
@@ -187,6 +271,9 @@ export function TodoQuickAdd({
   return (
     <div
       data-testid="todo-quick-add"
+      onDragOver={handleDragOver}
+      onDragLeave={handleDragLeave}
+      onDrop={handleDrop}
       style={{
         position: "relative",
         padding: placement === "bottom" ? "8px 14px 12px" : "10px 14px 6px",
@@ -198,6 +285,21 @@ export function TodoQuickAdd({
         flexShrink: 0,
       }}
     >
+      <input
+        ref={fileInputRef}
+        type="file"
+        accept={TODO_IMAGE_ACCEPT}
+        multiple
+        style={{ display: "none" }}
+        onChange={(e) => {
+          const files = e.target.files ? Array.from(e.target.files) : [];
+          e.target.value = "";
+          if (files.length > 0) {
+            addImageFiles(files);
+            inputRef.current?.focus();
+          }
+        }}
+      />
       {suggestions.length > 0 && hashTrigger && (
         <div
           role="listbox"
@@ -250,7 +352,7 @@ export function TodoQuickAdd({
         </div>
       )}
 
-      {/* Single calm, lightweight input pill — inline compact ↵ appears only when typing */}
+      {/* Single calm, lightweight input pill — inline compact ↵ appears only when typing or staging images */}
       <div
         style={{
           display: "flex",
@@ -259,25 +361,30 @@ export function TodoQuickAdd({
           padding: "0 8px 0 11px",
           height: compact ? 40 : 36,
           borderRadius: 9,
-          border: `1px solid ${focused ? colorAlpha.accentLine : "transparent"}`,
-          background: focused ? colors.bg2 : "rgb(var(--color-fg-0) / 0.045)",
+          border: `1px solid ${dragging || focused ? colorAlpha.accentLine : "transparent"}`,
+          background: dragging
+            ? colorAlpha.accentSoft
+            : focused
+              ? colors.bg2
+              : "rgb(var(--color-fg-0) / 0.045)",
           boxShadow: focused ? "0 2px 10px rgb(0 0 0 / 0.06)" : "none",
           transition: "background 120ms ease, border-color 120ms ease, box-shadow 120ms ease",
           minWidth: 0,
         }}
       >
-        <Plus size={15} color={focused ? colors.accent : colors.fg2} style={{ flexShrink: 0 }} />
+        <Plus size={15} color={focused || dragging ? colors.accent : colors.fg2} style={{ flexShrink: 0 }} />
         <input
           ref={inputRef}
           data-testid="todo-quick-add-input"
           value={text}
-          placeholder="New todo…"
+          placeholder={hasImages ? "Add a title (optional)…" : "New todo…"}
           aria-label="Add a todo"
           onChange={(e) => {
             setText(e.target.value);
             setCaret(e.target.selectionStart ?? e.target.value.length);
             if (error) setError(null);
           }}
+          onPaste={handlePaste}
           onClick={(e) => setCaret(e.currentTarget.selectionStart ?? text.length)}
           onKeyUp={(e) => setCaret(e.currentTarget.selectionStart ?? text.length)}
           onKeyDown={onKeyDown}
@@ -294,7 +401,35 @@ export function TodoQuickAdd({
             fontSize: compact ? "16px" : rem(13.5),
           }}
         />
-        {hasText && (
+        {(focused || canSubmit) && (
+          <button
+            type="button"
+            data-testid="todo-quick-add-attach-image"
+            title="Attach image (or paste with Ctrl/Cmd+V)"
+            aria-label="Attach image"
+            disabled={busy}
+            onMouseDown={(e) => e.preventDefault()}
+            onClick={() => fileInputRef.current?.click()}
+            style={{
+              display: "inline-flex",
+              alignItems: "center",
+              justifyContent: "center",
+              width: 24,
+              height: 24,
+              padding: 0,
+              borderRadius: 6,
+              border: "none",
+              background: "transparent",
+              color: hasImages ? colors.accent : colors.fg2,
+              cursor: busy ? "default" : "pointer",
+              opacity: busy ? 0.5 : 1,
+              flexShrink: 0,
+            }}
+          >
+            <ImagePlus size={14} />
+          </button>
+        )}
+        {canSubmit && (
           <button
             type="button"
             data-testid="todo-quick-add-submit"
@@ -323,6 +458,76 @@ export function TodoQuickAdd({
           </button>
         )}
       </div>
+
+      {/* Staged pasted/attached image preview chips */}
+      {hasImages && (
+        <div
+          data-testid="todo-quick-add-images"
+          onMouseDown={(e) => e.preventDefault()}
+          style={{
+            display: "flex",
+            alignItems: "center",
+            gap: 6,
+            flexWrap: "wrap",
+            padding: "2px 2px 0",
+          }}
+        >
+          {stagedImages.map((img) => (
+            <div
+              key={img.id}
+              data-testid={`todo-quick-add-image-${img.id}`}
+              title={img.filename}
+              style={{
+                position: "relative",
+                width: 48,
+                height: 48,
+                borderRadius: 7,
+                border: `1px solid ${colors.lineSoft}`,
+                background: colors.bg2,
+                overflow: "hidden",
+                flexShrink: 0,
+              }}
+            >
+              <img
+                src={img.previewUrl}
+                alt={img.filename}
+                style={{
+                  width: "100%",
+                  height: "100%",
+                  objectFit: "cover",
+                  display: "block",
+                }}
+              />
+              <button
+                type="button"
+                data-testid={`todo-quick-add-image-remove-${img.id}`}
+                aria-label={`Remove ${img.filename}`}
+                title="Remove image"
+                disabled={busy}
+                onClick={() => removeStagedImage(img.id)}
+                style={{
+                  position: "absolute",
+                  top: 2,
+                  right: 2,
+                  width: 16,
+                  height: 16,
+                  borderRadius: "50%",
+                  border: "none",
+                  background: "rgb(0 0 0 / 0.65)",
+                  color: "#fff",
+                  display: "inline-flex",
+                  alignItems: "center",
+                  justifyContent: "center",
+                  padding: 0,
+                  cursor: busy ? "default" : "pointer",
+                }}
+              >
+                <X size={10} strokeWidth={2.5} />
+              </button>
+            </div>
+          ))}
+        </div>
+      )}
 
       {/* Subtle scheduling chips & syntax hint revealed ONLY while focused */}
       {showChips && (

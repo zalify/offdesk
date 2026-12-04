@@ -360,6 +360,16 @@ pub struct DraftInfo {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct TodoAttachmentInfo {
+    pub id: String,
+    pub todo_id: String,
+    pub filename: String,
+    pub mime: String,
+    pub size_bytes: i64,
+    pub created_at: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct TodoInfo {
     pub id: String,
     pub user_id: String,
@@ -379,6 +389,8 @@ pub struct TodoInfo {
     pub draft_id: Option<String>,
     #[serde(default)]
     pub source_terminal_id: Option<String>,
+    #[serde(default)]
+    pub attachments: Vec<TodoAttachmentInfo>,
     #[serde(default)]
     pub completed_at: Option<i64>,
     pub created_at: i64,
@@ -3655,6 +3667,7 @@ mod tests {
             space_id: Some("sp1".into()),
             draft_id: Some("d1".into()),
             source_terminal_id: Some("t1".into()),
+            attachments: vec![],
             completed_at: None,
             created_at: 100,
             updated_at: 200,

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import type { FocusEvent, KeyboardEvent } from "react";
+import type { ClipboardEvent, FocusEvent, KeyboardEvent } from "react";
 import {
   Calendar,
   CalendarPlus,
@@ -7,6 +7,8 @@ import {
   FileText,
   Flag,
   Hash,
+  Image as ImageIcon,
+  ImagePlus,
   MoreHorizontal,
   Search,
   Send,
@@ -14,10 +16,11 @@ import {
   Trash2,
   X,
 } from "lucide-react";
-import type { TodoInfo, TodoPriority } from "@offdesk/shared";
+import type { TodoInfo, TodoPriority } from "@/lib/api";
 
 import { MONO, Popover, Sheet, fieldStyle, smallBtn } from "../draftdb/ui.web";
 import { ellipsis } from "../drafts/chipStyle";
+import { TodoAttachmentStrip } from "./TodoAttachmentStrip.web";
 import { addExplicitTag, explicitTags, suggestTags, tagTestId } from "@/lib/draftTags";
 import { useReloadBlocker } from "@/lib/reloadGuard";
 import {
@@ -26,6 +29,12 @@ import {
   offsetLocalDateKey,
   priorityLabel,
 } from "@/lib/todoHelpers";
+import {
+  TODO_IMAGE_ACCEPT,
+  extractClipboardImageFiles,
+  normalizePastedImageFilename,
+  validateTodoImageFile,
+} from "@/lib/todoImagePaste";
 import { colors, colorAlpha } from "@/lib/colors";
 import { rem } from "@/lib/rem";
 
@@ -53,6 +62,8 @@ interface TodoRowProps {
   onLinkNote?: (noteId: string | null) => void;
   onSelectTag: (tag: string) => void;
   onDelete: () => Promise<void>;
+  onUploadAttachment?: (file: File, filename: string) => Promise<void>;
+  onDeleteAttachment?: (attachmentId: string) => Promise<void>;
   onSendToTerminal?: () => void;
   onOpenDraft?: (draftId: string) => void;
 }
@@ -148,6 +159,8 @@ export function TodoRow({
   onLinkNote,
   onSelectTag,
   onDelete,
+  onUploadAttachment,
+  onDeleteAttachment,
   onSendToTerminal,
   onOpenDraft,
 }: TodoRowProps) {
@@ -160,6 +173,8 @@ export function TodoRow({
   const [editNotes, setEditNotes] = useState(t.notes);
   const [saveErr, setSaveErr] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
+  const [uploadingCount, setUploadingCount] = useState(0);
+  const attachmentInputRef = useRef<HTMLInputElement>(null);
 
   // Lightweight on-demand popovers inside expanded card.
   const [dateOpen, setDateOpen] = useState(false);
@@ -427,6 +442,53 @@ export function TodoRow({
     }
   };
 
+  const handleUploadImageFiles = useCallback(
+    async (files: File[]) => {
+      if (!onUploadAttachment || files.length === 0) return;
+      const valid: { file: File; filename: string }[] = [];
+      let firstErr: string | null = null;
+      const baseCount = t.attachments?.length ?? 0;
+      for (const file of files) {
+        const err = validateTodoImageFile(file);
+        if (err) {
+          if (!firstErr) firstErr = err;
+        } else {
+          valid.push({
+            file,
+            filename: normalizePastedImageFilename(file, baseCount + valid.length + 1),
+          });
+        }
+      }
+      if (firstErr) setSaveErr(firstErr);
+      if (valid.length === 0) return;
+      if (!firstErr) setSaveErr(null);
+
+      setUploadingCount((c) => c + valid.length);
+      try {
+        for (const item of valid) {
+          try {
+            await onUploadAttachment(item.file, item.filename);
+          } catch (err) {
+            setSaveErr(err instanceof Error ? err.message : String(err));
+          } finally {
+            setUploadingCount((c) => Math.max(0, c - 1));
+          }
+        }
+      } finally {
+        // Count decremented per item above.
+      }
+    },
+    [onUploadAttachment, t.attachments?.length],
+  );
+
+  const handleEditPaste = (e: ClipboardEvent<HTMLElement>) => {
+    if (!onUploadAttachment) return;
+    const files = extractClipboardImageFiles(e.clipboardData);
+    if (files.length === 0) return;
+    e.preventDefault();
+    void handleUploadImageFiles(files);
+  };
+
   const onEditKeyDown = (e: KeyboardEvent<HTMLElement>) => {
     if ((e.metaKey || e.ctrlKey) && e.key === "Enter") {
       e.preventDefault();
@@ -691,6 +753,7 @@ export function TodoRow({
                 setEditTitle(e.target.value);
                 if (saveErr) setSaveErr(null);
               }}
+              onPaste={handleEditPaste}
               onKeyDown={(e) => {
                 if (e.key === "Enter" && !e.metaKey && !e.ctrlKey && !e.nativeEvent.isComposing) {
                   e.preventDefault();
@@ -724,8 +787,9 @@ export function TodoRow({
               data-testid={`todo-edit-notes-${t.id}`}
               value={editNotes}
               onChange={(e) => setEditNotes(e.target.value)}
+              onPaste={handleEditPaste}
               onKeyDown={onEditKeyDown}
-              placeholder="Notes"
+              placeholder="Notes (paste images with Ctrl/Cmd+V)"
               rows={1}
               style={{
                 width: "100%",
@@ -742,6 +806,12 @@ export function TodoRow({
                 lineHeight: 1.5,
                 boxSizing: "border-box",
               }}
+            />
+            <TodoAttachmentStrip
+              todoId={t.id}
+              attachments={t.attachments ?? []}
+              uploadingCount={uploadingCount}
+              onDelete={onDeleteAttachment}
             />
           </div>
 
@@ -1070,6 +1140,33 @@ export function TodoRow({
               )
             )}
 
+            {onUploadAttachment && (
+              <>
+                <input
+                  ref={attachmentInputRef}
+                  type="file"
+                  accept={TODO_IMAGE_ACCEPT}
+                  multiple
+                  style={{ display: "none" }}
+                  onChange={(e) => {
+                    const files = e.target.files ? Array.from(e.target.files) : [];
+                    e.target.value = "";
+                    if (files.length > 0) void handleUploadImageFiles(files);
+                  }}
+                />
+                <button
+                  type="button"
+                  data-testid={`todo-attach-image-${t.id}`}
+                  title="Attach image"
+                  aria-label="Attach image"
+                  onClick={() => attachmentInputRef.current?.click()}
+                  style={ghostIconBtn((t.attachments?.length ?? 0) > 0)}
+                >
+                  <ImagePlus size={14} />
+                </button>
+              </>
+            )}
+
             <div style={{ flex: 1, minWidth: 8 }} />
 
             {/* Right cluster: quiet ghost icons + subtle Done collapse */}
@@ -1268,6 +1365,25 @@ export function TodoRow({
           )}
           {t.notes.trim().length > 0 && (
             <FileText size={11} color={colors.fg3} aria-label="Has notes" style={{ flexShrink: 0 }} />
+          )}
+          {(t.attachments?.length ?? 0) > 0 && (
+            <span
+              data-testid={`todo-row-images-${t.id}`}
+              title={`${t.attachments!.length} attached ${t.attachments!.length === 1 ? "image" : "images"}`}
+              aria-label={`Has ${t.attachments!.length} ${t.attachments!.length === 1 ? "image" : "images"}`}
+              style={{
+                display: "inline-flex",
+                alignItems: "center",
+                gap: 2,
+                color: colors.fg3,
+                fontFamily: MONO,
+                fontSize: rem(10),
+                flexShrink: 0,
+              }}
+            >
+              <ImageIcon size={11} />
+              {t.attachments!.length > 1 && <span>{t.attachments!.length}</span>}
+            </span>
           )}
           {t.tags.slice(0, 3).map((tag) => (
             <button
