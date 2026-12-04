@@ -12,6 +12,9 @@ import {
   eventSummary,
   groupLedgerItems,
   isUndelivered,
+  latestReviewEvidence,
+  requestedByLabel,
+  reviewDecisionNote,
   needsYouSpaceArg,
   ownerStatusTargets,
   requiredInputFor,
@@ -221,5 +224,45 @@ describe("splitTeam", () => {
     expect((manager as { name: string }).name).toBe("boss");
     expect(members.map((m) => m.name)).toEqual(["a", "b"]);
     expect(splitTeam([mk("a")]).manager).toBeNull();
+  });
+});
+
+describe("delegation review", () => {
+  it("reads the latest review evidence from the event log", () => {
+    expect(latestReviewEvidence([{ kind: "made", seq: 1, payload: {} }])).toBeNull();
+    const events = [
+      { kind: "review", seq: 3, payload: { pr: "https://example.com/pr/2", note: "again" } },
+      { kind: "review", seq: 1, payload: { diff: "+old" } },
+      { kind: "status", seq: 2, payload: {} },
+    ];
+    expect(latestReviewEvidence(events)).toEqual({ pr: "https://example.com/pr/2", diff: "", note: "again" });
+    expect(latestReviewEvidence([{ kind: "review", seq: 1, payload: { diff: "+x" } }])).toEqual({
+      pr: "",
+      diff: "+x",
+      note: "",
+    });
+  });
+
+  it("summarizes a review event", () => {
+    expect(eventSummary({ kind: "review", payload: { pr: "https://e.com/1", note: "ok" } })).toBe(
+      "交回验收：PR https://e.com/1（ok）",
+    );
+    expect(eventSummary({ kind: "review", payload: { diff: "+x" } })).toBe("交回验收：附了 diff");
+    expect(eventSummary({ kind: "review", payload: { note: "done" } })).toBe("交回验收（done）");
+  });
+
+  it("labels the requester Bot", () => {
+    expect(requestedByLabel({ requested_by_bot_id: null })).toBeNull();
+    expect(requestedByLabel({})).toBeNull();
+    expect(requestedByLabel({ requested_by_bot_id: "b2", requested_by_name: "经理" })).toBe("@经理 交办");
+    expect(requestedByLabel({ requested_by_bot_id: "b2", requested_by_handle: "boss" })).toBe("@boss 交办");
+    expect(requestedByLabel({ requested_by_bot_id: "b2" })).toBe("其他 Bot 交办");
+  });
+
+  it("needs a note to reject but defaults one for accept", () => {
+    expect(reviewDecisionNote("accept", "  ")).toBe("验收通过");
+    expect(reviewDecisionNote("accept", " ok ")).toBe("ok");
+    expect(reviewDecisionNote("reject", " ")).toBeNull();
+    expect(reviewDecisionNote("reject", "add a test")).toBe("add a test");
   });
 });

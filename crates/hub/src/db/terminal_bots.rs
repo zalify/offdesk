@@ -703,6 +703,8 @@ pub struct TerminalBotView {
     /// Items in planned / working / waiting / needs_you / review.
     pub open_items: i64,
     pub open_asks: i64,
+    /// Items this Bot handed to others that are back in `review`, waiting for it to accept or reject.
+    pub open_reviews: i64,
     pub terminal_title: Option<String>,
     pub cwd: Option<String>,
     /// The terminal is live and its machine is online.
@@ -750,6 +752,13 @@ pub fn bot_views(
         "SELECT bot_id, COUNT(*) FROM bot_asks WHERE user_id = ?1 AND status = 'open' GROUP BY bot_id",
         user_id,
     )?;
+    let reviews = count_by_bot(
+        conn,
+        "SELECT requested_by_bot_id, COUNT(*) FROM bot_work_items
+         WHERE user_id = ?1 AND status = 'review' AND requested_by_bot_id IS NOT NULL
+         GROUP BY requested_by_bot_id",
+        user_id,
+    )?;
     let mut views = Vec::with_capacity(bots.len());
     for bot in bots {
         let (title, cwd, reachable) = match live.get(&bot.terminal_id) {
@@ -771,6 +780,7 @@ pub fn bot_views(
         views.push(TerminalBotView {
             open_items: items.get(&bot.id).copied().unwrap_or(0),
             open_asks: asks.get(&bot.id).copied().unwrap_or(0),
+            open_reviews: reviews.get(&bot.id).copied().unwrap_or(0),
             terminal_title: title,
             cwd,
             reachable,
@@ -1270,6 +1280,15 @@ pub(crate) mod tests {
             )
             .unwrap();
         }
+        // B handed A two items: one back in review, one done. Only the review counts, for B.
+        for (n, status) in [(4, "review"), (5, "done")] {
+            conn.execute(
+                "INSERT INTO bot_work_items (id, number, user_id, space_id, bot_id, title, status, created_at, updated_at, requested_by_bot_id)
+                 VALUES (?1, ?2, 'u1', NULL, ?3, 'x', ?4, 1, 1, ?5)",
+                params![format!("i{n}"), n, a.id, status, b.id],
+            )
+            .unwrap();
+        }
         // Asks: one open and one answered for A.
         for (id, status) in [("k1", "open"), ("k2", "answered")] {
             conn.execute(
@@ -1297,12 +1316,12 @@ pub(crate) mod tests {
         let by = |id: &str| views.iter().find(|v| v.bot.id == id).unwrap();
 
         let va = by(&a.id);
-        assert_eq!((va.open_items, va.open_asks), (2, 1));
+        assert_eq!((va.open_items, va.open_asks, va.open_reviews), (3, 1, 0));
         assert_eq!((va.terminal_title.as_deref(), va.cwd.as_deref(), va.reachable), (Some("claude"), Some("/work"), true));
         assert_eq!((va.agent_present, va.run_status.as_deref(), va.run_reporting), (true, Some("working"), true));
 
         let vb = by(&b.id);
-        assert_eq!((vb.open_items, vb.open_asks), (0, 0));
+        assert_eq!((vb.open_items, vb.open_asks, vb.open_reviews), (0, 0, 1));
         assert!(!vb.reachable);
         assert_eq!((vb.agent_present, vb.run_status.as_deref(), vb.run_reporting), (true, Some("idle"), false));
 
@@ -1319,6 +1338,7 @@ pub(crate) mod tests {
         let json = serde_json::to_value(&again[0]).unwrap();
         assert_eq!(json["id"], a.id);
         assert_eq!(json["is_manager"], false);
-        assert_eq!(json["open_items"], 2);
+        assert_eq!(json["open_items"], 3);
+        assert_eq!(json["open_reviews"], 0);
     }
 }

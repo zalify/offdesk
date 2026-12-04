@@ -873,7 +873,7 @@ mod tests {
         // List and by-terminal rows carry the state fields; an offline machine is unreachable.
         let (_, list) = call(&state, Method::GET, "/api/terminal-bots", None, None).await;
         let row = &list.as_array().unwrap()[0];
-        for key in ["open_items", "open_asks", "reachable", "agent_present", "run_reporting", "terminal_title", "cwd", "run_status"] {
+        for key in ["open_items", "open_asks", "open_reviews", "reachable", "agent_present", "run_reporting", "terminal_title", "cwd", "run_status"] {
             assert!(row.get(key).is_some(), "missing {key} in {row}");
         }
         assert_eq!((row["open_items"].as_i64(), row["reachable"].as_bool(), row["agent_present"].as_bool()), (Some(0), Some(false), Some(false)));
