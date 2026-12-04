@@ -807,7 +807,26 @@ impl MachineManager {
                     self.persisted_terminals
                         .lock()
                         .await
-                        .insert(machine_id, unreachable);
+                        .insert(machine_id.clone(), unreachable);
+                }
+            }
+        }
+
+        // Every fresh machine WS connection starts with an empty AcpManager
+        // (including after a Hub restart where `unregister_machine` never ran).
+        // Reconcile any stale live agent_sessions in SQLite to Disconnected so
+        // prompts transparently resume instead of being dropped on the node.
+        if let Ok(db_conn) = self.db.get() {
+            if let Ok(rows) =
+                crate::db::agent_sessions::mark_machine_sessions_disconnected(&db_conn, &machine_id)
+            {
+                for row in rows {
+                    self.send_event(
+                        Some(row.user_id.clone()),
+                        BrowserEvent::AgentSessionUpdated {
+                            session: crate::db::agent_sessions::row_to_info(&row),
+                        },
+                    );
                 }
             }
         }
