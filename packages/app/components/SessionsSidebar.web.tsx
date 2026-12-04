@@ -18,6 +18,8 @@ import type { MachineInfo, ResourceStats, SpaceInfo, TerminalInfo } from "@offde
 import { MAX_PANES_PER_TAB } from "@offdesk/shared";
 
 import { displayTerminalTitle } from "@/lib/displayTerminalTitle";
+import { botForTerminal, openBotDialog, openLedger, useTerminalBots } from "@/lib/botsStore";
+import { BotAvatar } from "./BotAvatar.web";
 import { useLiveMachineStats, useLiveRttMs } from "@/lib/liveMetricsStore";
 import { useSidebarHoverPreferences } from "@/lib/sidebarHoverPreferences";
 import { terminalOpenerDescription } from "@/lib/terminalOpener";
@@ -358,9 +360,29 @@ function SessionsSidebarComponent({
     },
   ];
 
+  const { bots } = useTerminalBots();
   const rowMenuItems = (terminal: TerminalInfo, group: WorkspaceGroup): ContextMenuEntry[] => {
     const targets = moveTargets(group.id);
+    const bot = botForTerminal(bots, terminal.id);
     return [
+      ...(bot
+        ? [
+            { label: "编辑 Bot…", onClick: () => openBotDialog({ kind: "edit", bot }) },
+            { label: "取消 Bot", onClick: () => openBotDialog({ kind: "archive", bot }) },
+          ]
+        : [
+            {
+              label: "设为 Bot…",
+              onClick: () =>
+                openBotDialog({
+                  kind: "adopt",
+                  terminalId: terminal.id,
+                  defaultName: displayTerminalTitle(terminal),
+                  defaultSpaceId: group.spaceId ?? null,
+                }),
+            },
+          ]),
+      { type: "separator" as const },
       ...(onRenameTerminal
         ? [
             {
@@ -565,6 +587,7 @@ function SessionsSidebarComponent({
     const age = activityAge(terminal.last_activity_ms, now);
     const current = terminal.id === activeTerminalId;
     const unread = !current && unreadIds.has(terminal.id);
+    const rowBot = botForTerminal(bots, terminal.id);
     return (
       <div
         key={terminal.id}
@@ -675,7 +698,17 @@ function SessionsSidebarComponent({
                 <Bot size={12} strokeWidth={2} aria-hidden style={{ display: "block" }} />
               </span>
             )}
-            <span className="odk-sessions-title-text">{title}</span>
+            {rowBot && (
+              <BotAvatar
+                name={rowBot.name}
+                size={14}
+                testId="tab-bot-badge"
+                title={`Bot：${rowBot.name}${rowBot.role ? ` · ${rowBot.role}` : ""}（点击看账本）`}
+                onClick={() => openLedger({ botId: rowBot.id })}
+                style={{ marginRight: 4 }}
+              />
+            )}
+            <span className="odk-sessions-title-text">{rowBot ? rowBot.name : title}</span>
             {showTab && <span className="odk-sessions-tab">{group.label}</span>}
           </span>
           <SessionRowEnd state={state} age={age} />

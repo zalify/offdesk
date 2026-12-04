@@ -27,6 +27,7 @@ import {
   getUiUpdateState,
   subscribeUiUpdates,
 } from "@/lib/uiUpdates";
+import { openLedger } from "@/lib/botsStore";
 import { NeedsYouQueue } from "./NeedsYouQueue.web";
 import { StatusBadge, StatusEnd, StatusLine } from "./Primitives.web";
 
@@ -60,6 +61,7 @@ export function WorkspaceStatusLine({
   browserWaiting = null,
   rttShownElsewhere = false,
   floatNotices = false,
+  activeSpaceId = null,
 }: {
   terminals: TerminalInfo[];
   machines: MachineInfo[];
@@ -94,6 +96,8 @@ export function WorkspaceStatusLine({
   rttShownElsewhere?: boolean;
   /** Float notices above modal overlays (e.g. Drafts/Todo drawers) so Undo/Open remain clickable. */
   floatNotices?: boolean;
+  /** The current Space (null = Default): scopes Needs-you. */
+  activeSpaceId?: string | null;
 }) {
   const message = useWorkspaceMessage();
   const update = useDesktopUpdate();
@@ -247,8 +251,19 @@ export function WorkspaceStatusLine({
       <NeedsYouQueue
         terminals={terminals}
         deviceId={deviceId}
+        activeSpaceId={activeSpaceId}
         onOpenTerminal={onOpenTerminal}
       />
+      <button
+        type="button"
+        className="odk-status-btn odk-status-btn--quiet"
+        data-testid="ledger-open"
+        onClick={() => openLedger()}
+        title="账本：Bot 们在做的事"
+        aria-label="打开账本"
+      >
+        账本
+      </button>
       {onOpenChat ? (
         <button
           type="button"

@@ -25,7 +25,9 @@ import type {
 } from "@offdesk/shared";
 import { AppTitleBar } from "./AppTitleBar.web";
 import { ArtifactStage } from "./ArtifactStage.web";
+import { BotDialogHost } from "./BotDialogHost.web";
 import { DraftsDrawer } from "./DraftsDrawer.web";
+import { LedgerPanel } from "./LedgerPanel.web";
 import { TodoDrawer } from "./TodoDrawer.web";
 import {
   emitDraftSyncEvent,
@@ -3390,6 +3392,7 @@ function TerminalCanvasInner() {
                 })()}
                 rttShownElsewhere={Boolean(sessionsSidebar?.shown)}
                 floatNotices={draftsOpen || (todosOpen && !todosDocked)}
+                activeSpaceId={activeSpaceId}
               />
               </main>
               <TodoDrawer
@@ -3525,6 +3528,9 @@ function TerminalCanvasInner() {
         {cheatSheetOpen && (
           <CheatSheetOverlay onClose={() => setCheatSheetOpen(false)} />
         )}
+
+        <BotDialogHost spaces={spaces} />
+        <LedgerPanel spaces={spaces} activeSpaceId={activeSpaceId} />
 
         <DraftsDrawer
           open={draftsOpen}
