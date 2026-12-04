@@ -12,6 +12,7 @@ import {
 } from "react";
 import type { ComponentProps, CSSProperties } from "react";
 import type {
+  AgentBrowserInfo,
   CreateSpaceRequest,
   DraftInfo,
   SpaceInfo,
@@ -103,7 +104,20 @@ import { useAuth } from "@/lib/auth";
 import { showWorkspaceToast } from "@/lib/workspaceToast";
 import { WorkspaceStatusLine } from "./WorkspaceStatusLine.web";
 import { Button, TextButton } from "./Primitives.web";
+import { reclaimNoticeText } from "@/lib/useAgentBrowserReclaimNotice";
+import {
+  browserLabel,
+  browserNeedsPerson,
+  browserOverlayModeForFiles,
+  type BrowserOverlayMode,
+  findNewHandoffs,
+  handoffToastText,
+  browserOwnerLabel,
+  findNewReclaims,
+  pickBrowserToOpen,
+} from "@/lib/agentBrowserOverlay";
 import { isExternalNavigableUrl, openExternalUrl } from "@/lib/openExternalUrl";
+import { AgentBrowserOverlay, MINI_BOTTOM, MINI_TOTAL_HEIGHT } from "./AgentBrowserOverlay.web";
 import { FileBrowserOverlay } from "./FileBrowserOverlay.web";
 import { FileBrowserMobileSurface } from "./FileBrowserMobileSurface.web";
 import { OpenDirectoryContext } from "./OpenDirectoryContext";
@@ -193,6 +207,7 @@ interface DestroyTerminalOptions {
 
 type DestroyTerminalRequestResult = "accepted" | "pending";
 
+const NO_AGENT_BROWSERS: AgentBrowserInfo[] = [];
 const EMPTY_PALETTE_ROWS: PaletteRow[] = [];
 const LAST_FOCUS_PUT_KEY = "offdesk:last-focus-put";
 const SAME_SESSION_FOCUS_WINDOW_MS = 2 * 60_000;
@@ -892,6 +907,17 @@ function TerminalCanvasInner() {
     return terminals.filter((t) => t.machine_id === activeMachine.id);
   }, [terminals, activeMachine]);
 
+  // Agent browsers of the active machine. They are machine-global, not part of
+  // the terminal tabs: desktop shows them in the top-bar overlay, the phone in
+  // a full-screen surface opened from the title bar.
+  const scopedAgentBrowsers = useMemo<AgentBrowserInfo[]>(() => {
+    if (!activeMachine) return NO_AGENT_BROWSERS;
+    const own = browserState.agentBrowsers.filter(
+      (browser) => browser.machine_id === activeMachine.id,
+    );
+    return own.length > 0 ? own : NO_AGENT_BROWSERS;
+  }, [browserState.agentBrowsers, activeMachine]);
+
   const activeMachineWorkspaceGroups = useMemo<WorkspaceGroupInfo[]>(() => {
     if (!activeMachine) return [];
     return workspaceGroups.filter((group) => group.machine_id === activeMachine.id);
@@ -1252,12 +1278,95 @@ function TerminalCanvasInner() {
     [handleZoomTerminal],
   );
 
+  // The agent browser overlay (desktop) / full-screen surface (phone), opened
+  // from the top bar or title bar. Browsers are machine-global, so the last
+  // picked tab is remembered per machine (memory only) and it shows the active
+  // machine's.
+  // Three states: hidden, a small read-only picture-in-picture window (desktop
+  // only), or the full dialog. `browserOverlayOpen` means the full dialog (and
+  // the phone surface); the mini counts as not open for banners and buttons.
+  const [browserOverlayMode, setBrowserOverlayMode] =
+    useState<BrowserOverlayMode>("closed");
+  const browserOverlayOpen = browserOverlayMode === "expanded";
+  const browserMini = browserOverlayMode === "mini" && !isCompact;
+  // Touch layouts keep a taller strip at the bottom edge.
+  const browserMiniBottom = isTouch ? MINI_BOTTOM + 46 : MINI_BOTTOM;
+  const setBrowserOverlayOpen = useCallback(
+    (open: boolean) => setBrowserOverlayMode(open ? "expanded" : "closed"),
+    [],
+  );
+  const [rememberedBrowserIds, setRememberedBrowserIds] = useState<
+    Record<string, string>
+  >({});
   const overlayMachineId = activeMachine?.id ?? null;
+  const browserNeedsYou = useMemo(
+    () => scopedAgentBrowsers.some(browserNeedsPerson),
+    [scopedAgentBrowsers],
+  );
+  const handleSelectOverlayBrowser = useCallback(
+    (browserId: string) => {
+      if (!overlayMachineId) return;
+      setRememberedBrowserIds((prev) => ({ ...prev, [overlayMachineId]: browserId }));
+    },
+    [overlayMachineId],
+  );
+  const handleToggleBrowserOverlay = useCallback(() => {
+    if (browserOverlayMode === "expanded") {
+      setBrowserOverlayMode("closed");
+      return;
+    }
+    if (overlayMachineId) {
+      // A tab the agent needs you in comes first.
+      const pick = pickBrowserToOpen(
+        scopedAgentBrowsers,
+        rememberedBrowserIds[overlayMachineId],
+        // Expanding the mini keeps the tab it shows; only a fresh open
+        // goes to the focused terminal's tab.
+        browserOverlayMode === "mini" ? null : (workspaceTerminal?.id ?? null),
+      );
+      if (pick) handleSelectOverlayBrowser(pick);
+    }
+    setFilesState(null);
+    setBrowserOverlayOpen(true);
+  }, [
+    overlayMachineId,
+    browserOverlayMode,
+    handleSelectOverlayBrowser,
+    rememberedBrowserIds,
+    scopedAgentBrowsers,
+    workspaceTerminal?.id,
+  ]);
+  // A mini window with no tab left to show goes away (the agent closed its
+  // browser); the full dialog stays for its empty state and address field.
+  useEffect(() => {
+    if (scopedAgentBrowsers.length > 0) return;
+    setBrowserOverlayMode((mode) => (mode === "mini" ? "closed" : mode));
+  }, [scopedAgentBrowsers]);
+  // The overlay is for the machine it was opened on.
+  useEffect(() => {
+    setBrowserOverlayOpen(false);
+  }, [overlayMachineId]);
+  // The desktop overlay and the phone surface are different views of the
+  // same state; resizing across the breakpoint starts closed.
+  useEffect(() => {
+    setBrowserOverlayOpen(false);
+  }, [isCompact]);
+  // A tab asked for from outside (the phone's attention bar): open on it.
+  const handleOpenBrowserTab = useCallback(
+    (browserId: string) => {
+      const active = document.activeElement;
+      // Drop the terminal's soft keyboard; the browser view opens its own.
+      if (active instanceof HTMLElement) active.blur();
+      handleSelectOverlayBrowser(browserId);
+      setFilesState(null);
+      setBrowserOverlayOpen(true);
+    },
+    [handleSelectOverlayBrowser],
+  );
 
   // Safety net inside Tauri Desktop/Mobile WebViews: intercept any unhandled
   // external <a href="http(s)://...|mailto:..."> click so it always opens in
-  // the user's real external system browser instead of navigating the WebView
-  // or opening an in-app browser window.
+  // the user's real external system browser (never the agent browser).
   useEffect(() => {
     if (!isTauri()) return;
     const onDocumentClick = (event: MouseEvent) => {
@@ -1295,6 +1404,7 @@ function TerminalCanvasInner() {
       // returns to the terminal when the overlay closes.
       const active = document.activeElement;
       if (isCompact && active instanceof HTMLElement) active.blur();
+      setBrowserOverlayMode(browserOverlayModeForFiles);
       setFilesState({
         machineId,
         startPath: resolveStartPath({
@@ -1346,6 +1456,64 @@ function TerminalCanvasInner() {
     () => (activeMachineOnline ? { open: filesOpen } : undefined),
     [activeMachineOnline, filesOpen],
   );
+  const browserButtonProps = useMemo(
+    () =>
+      activeMachineOnline
+        ? {
+            count: scopedAgentBrowsers.length,
+            needsPerson: browserNeedsYou,
+            open: browserOverlayOpen,
+          }
+        : undefined,
+    [
+      activeMachineOnline,
+      scopedAgentBrowsers.length,
+      browserNeedsYou,
+      browserOverlayOpen,
+    ],
+  );
+
+  // A browser that starts asking for help while the overlay is closed is easy
+  // to miss: say so (the top-bar button also shows a dot).
+  const previousScopedBrowsersRef = useRef<{
+    machineId: string | null;
+    browsers: AgentBrowserInfo[];
+  }>({ machineId: null, browsers: NO_AGENT_BROWSERS });
+  useEffect(() => {
+    const previous = previousScopedBrowsersRef.current;
+    previousScopedBrowsersRef.current = {
+      machineId: overlayMachineId,
+      browsers: scopedAgentBrowsers,
+    };
+    if (browserOverlayOpen) return;
+    if (previous.machineId !== overlayMachineId) return;
+    const fresh = findNewHandoffs(previous.browsers, scopedAgentBrowsers);
+    if (fresh.length > 0) {
+      const first = fresh[0];
+      showWorkspaceToast(handoffToastText(first, terminals), 6000);
+      // The mini follows whoever needs the person now.
+      if (browserMini) handleSelectOverlayBrowser(first.id);
+    }
+    // The agent took control from this device while its view is closed. The
+    // phone surface shares `browserOverlayOpen`, so this covers it too.
+    const lost = findNewReclaims(previous.browsers, scopedAgentBrowsers).find(
+      (browser) => deviceId !== null && browser.reclaimed?.device_id === deviceId,
+    );
+    if (lost?.reclaimed) {
+      showWorkspaceToast(
+        reclaimNoticeText(lost.reclaimed.reason, true, browserOwnerLabel(lost, terminals)),
+        6000,
+      );
+    }
+  }, [
+    overlayMachineId,
+    browserOverlayOpen,
+    browserMini,
+    handleSelectOverlayBrowser,
+    scopedAgentBrowsers,
+    deviceId,
+    terminals,
+  ]);
 
   // Create a tab named after the cwd directory when available (falling back
   // to the first free "tab N" slot) and select it. The group also arrives via
@@ -2593,6 +2761,10 @@ function TerminalCanvasInner() {
     setDraftsOpen(true);
     setTodosOpen((open) => (todosDocked ? open : false));
   }, [todosDocked]);
+  const handleCloseBrowserSurface = useCallback(
+    () => setBrowserOverlayOpen(false),
+    [setBrowserOverlayOpen],
+  );
   const handleSelectGroupFromChrome = useCallback(
     (groupId: string) => workspaceCommandsRef.current.selectGroup?.(groupId),
     [],
@@ -2634,6 +2806,8 @@ function TerminalCanvasInner() {
     () => ({
       filesButton: filesButtonProps,
       onToggleFiles: handleToggleFiles,
+      browserButton: browserButtonProps,
+      onToggleBrowser: handleToggleBrowserOverlay,
       onOpenPhone: handleOpenPhone,
       onOpenChat: handleOpenChat,
       onOpenTodos: handleOpenTodos,
@@ -2644,6 +2818,8 @@ function TerminalCanvasInner() {
     [
       filesButtonProps,
       handleToggleFiles,
+      browserButtonProps,
+      handleToggleBrowserOverlay,
       handleOpenPhone,
       handleOpenChat,
       handleOpenTodos,
@@ -2729,7 +2905,19 @@ function TerminalCanvasInner() {
               terminals={terminals}
               groups={tabGroups}
               activeTerminalId={workspaceTerminal?.id ?? null}
+              browsers={scopedAgentBrowsers}
               agentRuns={browserState.agentRuns}
+              browserButton={browserButtonProps}
+              browserSurfaceOpen={browserOverlayOpen}
+              selectedBrowserId={
+                activeMachine
+                  ? (rememberedBrowserIds[activeMachine.id] ?? null)
+                  : null
+              }
+              onToggleBrowser={handleToggleBrowserOverlay}
+              onOpenBrowser={handleOpenBrowserTab}
+              onSelectBrowser={handleSelectOverlayBrowser}
+              onCloseBrowserSurface={handleCloseBrowserSurface}
               filesButton={filesButtonProps}
               onToggleFiles={handleToggleFiles}
               onOpenTodos={handleOpenTodos}
@@ -2901,6 +3089,8 @@ function TerminalCanvasInner() {
                 onAddMachine={handleOpenAddMachine}
                 onOpenPhone={handleOpenPhone}
                 onOpenSettings={handleOpenSettings}
+                browserButton={browserButtonProps}
+                onToggleBrowser={handleToggleBrowserOverlay}
                 filesButton={filesButtonProps}
                 onToggleFiles={handleToggleFiles}
                 onRemoveHost={handleRemoveHost}
@@ -3192,6 +3382,12 @@ function TerminalCanvasInner() {
                 onOpenDrafts={() => setDraftsOpen(true)}
                 onOpenChat={() => setChatOpen(true)}
                 draftsCount={draftsCount}
+                browserWaiting={(() => {
+                  const browser = scopedAgentBrowsers.find(browserNeedsPerson);
+                  return browser && !browserOverlayOpen
+                    ? { label: browserLabel(browser), reason: browser.handoff?.reason ?? "", open: () => handleOpenBrowserTab(browser.id) }
+                    : null;
+                })()}
                 rttShownElsewhere={Boolean(sessionsSidebar?.shown)}
                 floatNotices={draftsOpen || (todosOpen && !todosDocked)}
               />
@@ -3240,9 +3436,9 @@ function TerminalCanvasInner() {
               </div>
             </KeyBarSlotProvider>
           )}
-          {/* The resume notice is about terminals; settings and files cover
-              them, so it waits for the terminals. */}
-          {showHandoffBanner && !isCompact && !showSettings && !filesState && (
+          {/* The resume notice is about terminals; settings, files and the
+              agent browser cover them, so it waits for the terminals. */}
+          {showHandoffBanner && !isCompact && !showSettings && !filesState && !browserOverlayOpen && (
             <HandoffBanner
               isMobile={false}
               onDone={hideHandoffBanner}
@@ -3256,7 +3452,12 @@ function TerminalCanvasInner() {
           <div style={{
               position: "fixed",
               right: 16,
-              bottom: isTouch ? 96 : 50,
+              // Sits above the mini browser window while that is shown.
+              bottom: browserMini
+                ? browserMiniBottom + MINI_TOTAL_HEIGHT + 8
+                : isTouch
+                  ? 96
+                  : 50,
               zIndex: 55,
             }}>
             <UpdateNotification />
@@ -3268,6 +3469,24 @@ function TerminalCanvasInner() {
         )}
 
         {phoneOpen && <MobileAppDialog onClose={() => setPhoneOpen(false)} />}
+
+        {!isCompact && browserOverlayMode !== "closed" && activeMachine && (
+          <AgentBrowserOverlay
+            machineId={activeMachine.id}
+            machineName={activeMachine.name}
+            browsers={scopedAgentBrowsers}
+            selectedId={rememberedBrowserIds[activeMachine.id] ?? null}
+            deviceId={deviceId}
+            terminals={terminals}
+            activeTerminalId={workspaceTerminal?.id ?? null}
+            onSelect={handleSelectOverlayBrowser}
+            onClose={() => setBrowserOverlayMode("closed")}
+            mini={browserMini}
+            miniBottom={browserMiniBottom}
+            onMinimize={() => setBrowserOverlayMode("mini")}
+            onExpand={() => setBrowserOverlayMode("expanded")}
+          />
+        )}
 
         {!isCompact && filesState && filesMachine && (
           <FileBrowserOverlay

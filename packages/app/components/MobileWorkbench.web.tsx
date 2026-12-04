@@ -4,6 +4,7 @@ import { isSecureConnection } from "../lib/secureTransport";
 import { isTauriMobile } from "../lib/platform";
 import { useMobileHubSwitch } from "../lib/useMobileHubSwitch";
 import { MobileTerminalAttention, MobileWaitingCard } from "./MobileTerminalAttention.web";
+import { AgentBrowserMobileSurface } from "./AgentBrowserMobileSurface.web";
 // Mobile workbench shell (P1). Rendered when the viewport is below 768px.
 // Permanent chrome is exactly two elements: the session title bar on top and
 // the extended key bar at the bottom (the key bar renders inside
@@ -25,6 +26,7 @@ import {
 } from "react";
 import type {
   AgentRunInfo,
+  AgentBrowserInfo,
   MachineInfo,
   ResourceStats,
   SpaceInfo,
@@ -39,6 +41,7 @@ import {
   FileText,
   FolderTree,
   FolderOpen,
+  Globe,
   ChevronsUpDown,
   Keyboard as KeyboardIcon,
   Lock,
@@ -57,6 +60,7 @@ import {
 } from "lucide-react";
 import { MAX_PANES_PER_TAB } from "@offdesk/shared";
 import { colors, colorAlpha } from "@/lib/colors";
+import { pickSelectedBrowserId } from "@/lib/agentBrowserOverlay";
 import { displayTerminalTitle } from "@/lib/displayTerminalTitle";
 import { terminalOpenerDescription } from "@/lib/terminalOpener";
 import {
@@ -104,8 +108,19 @@ interface MobileWorkbenchProps {
   onOpenSpaceModal?: (space?: SpaceInfo | null) => void;
   onMoveGroupToSpace?: (group: WorkspaceGroup, spaceId: string | null) => void;
   activeTerminalId: string | null;
+  // The active machine's agent browsers. They are machine-wide, not sessions:
+  // the title bar's Globe button opens a full-screen surface for them.
+  browsers: AgentBrowserInfo[];
   /** Agent runs; those waiting on a person show in the attention strip, answerable there. */
   agentRuns?: AgentRunInfo[];
+  browserButton?: { count: number; needsPerson: boolean; open: boolean };
+  browserSurfaceOpen: boolean;
+  /** The tab the person last picked on the active machine; may be gone. */
+  selectedBrowserId: string | null;
+  onToggleBrowser: () => void;
+  onOpenBrowser: (id: string) => void;
+  onSelectBrowser: (id: string) => void;
+  onCloseBrowserSurface: () => void;
   /** The file browser: a title-bar button and a full-screen surface. */
   filesButton?: { open: boolean };
   onToggleFiles?: () => void;
@@ -181,7 +196,15 @@ function MobileWorkbenchComponent(props: MobileWorkbenchProps) {
     onOpenSpaceModal,
     onMoveGroupToSpace,
     activeTerminalId,
+    browsers,
     agentRuns,
+    browserButton,
+    browserSurfaceOpen,
+    selectedBrowserId,
+    onToggleBrowser,
+    onOpenBrowser,
+    onSelectBrowser,
+    onCloseBrowserSurface,
     filesButton,
     onToggleFiles,
     filesSurface,
@@ -800,6 +823,49 @@ function MobileWorkbenchComponent(props: MobileWorkbenchProps) {
           </span>
         )}
 
+        {browserButton && (
+          <span
+            onClick={(event) => event.stopPropagation()}
+            onTouchStart={(event) => event.stopPropagation()}
+            onTouchMove={(event) => event.stopPropagation()}
+            onTouchEnd={(event) => event.stopPropagation()}
+            style={{ display: "flex", flexShrink: 0 }}
+          >
+            <button
+              type="button"
+              className="odk-text-btn odk-text-btn--square"
+              data-testid="mobile-title-bar-browser"
+              data-open={browserButton.open ? "true" : "false"}
+              aria-label="Browser"
+              aria-pressed={browserButton.open}
+              title={browserButton.needsPerson ? "The agent needs you" : "Browser"}
+              onClick={onToggleBrowser}
+              style={{ ...titleBarButton, position: "relative" }}
+            >
+              <Globe size={17} aria-hidden />
+              {browserButton.count > 0 && (
+                <span
+                  data-testid="mobile-title-bar-browser-count"
+                  aria-hidden="true"
+                  style={{ fontSize: rem(9.5), color: colors.fg2, marginLeft: 2 }}
+                >
+                  {browserButton.count}
+                </span>
+              )}
+              {browserButton.needsPerson && (
+                <span
+                  role="img"
+                  aria-label="The agent needs you"
+                  data-testid="mobile-title-bar-browser-attention"
+                  style={{ color: colors.err, fontWeight: 700, marginLeft: 1 }}
+                >
+                  !
+                </span>
+              )}
+            </button>
+          </span>
+        )}
+
         <button
           type="button"
           aria-label="Open Machines and Hub menu"
@@ -821,7 +887,14 @@ function MobileWorkbenchComponent(props: MobileWorkbenchProps) {
       <MobileTerminalAttention terminals={terminals} machines={machines}
         deviceId={deviceId} canSend={canSendAttention}
         activeTerminalId={activeTerminalId}
+        browsers={browsers}
         runs={agentRuns}
+        activeBrowserId={
+          browserSurfaceOpen
+            ? pickSelectedBrowserId(browsers, selectedBrowserId, null, activeTerminalId)
+            : null
+        }
+        onPickBrowser={onOpenBrowser}
         groupLabels={groupLabels}
         onPick={(id) => {
           const terminal = terminals.find(t => t.id === id);
@@ -1043,7 +1116,7 @@ function MobileWorkbenchComponent(props: MobileWorkbenchProps) {
           </div>
         ) : children}
         {activeChip && activeMachine && activeChip.terminal.reachable && activeChip.terminal.attention === "confirmation"
-          && !(filesButton?.open) && (
+          && !browserSurfaceOpen && !(filesButton?.open) && (
           <MobileWaitingCard
             terminal={activeChip.terminal}
             deviceId={deviceId}
@@ -1053,6 +1126,20 @@ function MobileWorkbenchComponent(props: MobileWorkbenchProps) {
           />
         )}
         {filesSurface}
+        {browserSurfaceOpen && activeMachine && (
+          // Over the terminal workspace, which stays mounted underneath so
+          // its terminals keep their connections and size.
+          <AgentBrowserMobileSurface
+            machineId={activeMachine.id}
+            browsers={browsers}
+            selectedId={selectedBrowserId}
+            deviceId={deviceId}
+            terminals={terminals}
+            activeTerminalId={activeTerminalId}
+            onSelect={onSelectBrowser}
+            onClose={onCloseBrowserSurface}
+          />
+        )}
         </div>
       </div>
 

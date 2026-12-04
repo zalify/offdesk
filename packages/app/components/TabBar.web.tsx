@@ -29,7 +29,7 @@ import {
   useState,
 } from "react";
 import type { CSSProperties, MouseEvent as ReactMouseEvent } from "react";
-import { Bot, Folder, PanelLeft, Settings as SettingsIcon, Smartphone } from "lucide-react";
+import { Bot, Folder, Globe, PanelLeft, Settings as SettingsIcon, Smartphone } from "lucide-react";
 import type {
   MachineInfo,
   ResourceStats,
@@ -84,6 +84,9 @@ interface TabBarProps {
   onAddMachine: () => void;
   onOpenPhone?: () => void;
   onOpenSettings: () => void;
+  /** The active machine's agent browser tabs; the button shows when set. */
+  browserButton?: { count: number; needsPerson: boolean; open: boolean };
+  onToggleBrowser?: () => void;
   /** The file browser button; shows when set. */
   filesButton?: { open: boolean };
   onToggleFiles?: () => void;
@@ -132,6 +135,8 @@ function TabBarComponent({
   onAddMachine,
   onOpenPhone,
   onOpenSettings,
+  browserButton,
+  onToggleBrowser,
   filesButton,
   onToggleFiles,
   onRemoveHost,
@@ -587,6 +592,31 @@ function TabBarComponent({
             <Folder size={15} aria-hidden />
           </TextButton>
         )}
+        {browserButton && onToggleBrowser && (
+          <TextButton
+              testId="tab-bar-browser"
+              label="Browser"
+              title={browserButton.needsPerson ? "The agent needs you" : "Browser"}
+              pressed={browserButton.open}
+              open={browserButton.open}
+              onClick={onToggleBrowser}
+              style={panelButtonStyle(browserButton.open)}
+              alert={
+                browserButton.needsPerson
+                  ? { label: "The agent needs you", testId: "tab-bar-browser-attention" }
+                  : undefined
+              }
+            >
+              <span style={{ display: "inline-flex", alignItems: "flex-start", gap: 1 }}>
+                <Globe size={15} aria-hidden />
+                {browserButton.count > 0 && (
+                  <span data-testid="tab-bar-browser-count" style={browserCountStyle}>
+                    {browserButton.count > 99 ? "99+" : browserButton.count}
+                  </span>
+                )}
+              </span>
+            </TextButton>
+        )}
         {onOpenPhone && (
           <TextButton
             testId="tab-bar-phone"
@@ -692,6 +722,13 @@ function panelButtonStyle(open: boolean): CSSProperties {
     ...(open ? { background: colors.bg3, color: colors.fg0 } : null),
   };
 }
+
+const browserCountStyle: CSSProperties = {
+  fontSize: rem(9.5),
+  lineHeight: 1,
+  marginTop: -2,
+  color: colors.fg1,
+};
 
 const tabButtonStyle: CSSProperties = {
   minWidth: 0,

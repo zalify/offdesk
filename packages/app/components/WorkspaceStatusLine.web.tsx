@@ -57,6 +57,7 @@ export function WorkspaceStatusLine({
   draftsCount = 0,
   artifactOpen = false,
   artifactTitle = null,
+  browserWaiting = null,
   rttShownElsewhere = false,
   floatNotices = false,
 }: {
@@ -87,6 +88,8 @@ export function WorkspaceStatusLine({
   draftsCount?: number;
   artifactOpen?: boolean;
   artifactTitle?: string | null;
+  /** An agent browser tab that handed off to a person. */
+  browserWaiting?: { label: string; reason: string; open: () => void } | null;
   /** The sessions sidebar's machine row shows the round trip. */
   rttShownElsewhere?: boolean;
   /** Float notices above modal overlays (e.g. Drafts/Todo drawers) so Undo/Open remain clickable. */
@@ -180,6 +183,16 @@ export function WorkspaceStatusLine({
               {enter.error}
             </span>
           ) : null}
+        </>
+      ) : browserWaiting ? (
+        <>
+          <StatusBadge>waiting</StatusBadge>
+          <span className="odk-status-text" data-testid="status-waiting-browser">
+            browser · {browserWaiting.label}{browserWaiting.reason ? ` · ${browserWaiting.reason}` : ""}
+          </span>
+          <button type="button" className="odk-status-btn odk-status-btn--quiet" onClick={browserWaiting.open}>
+            open ↵
+          </button>
         </>
       ) : sizeNotice ? (
         <>
