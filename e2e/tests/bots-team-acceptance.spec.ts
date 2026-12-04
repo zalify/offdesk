@@ -73,9 +73,10 @@ async function openBots(page: Page, mobile: boolean) {
 }
 
 async function closeBots(page: Page, mobile: boolean): Promise<void> {
-  if (mobile) await page.getByTestId("mobile-team-back").click();
-  else await page.keyboard.press("Escape");
-  await expect(page.getByTestId(mobile ? "mobile-team-panel" : "team-list")).toBeHidden();
+  // The desktop Team section lives in the sidebar and stays put; only the phone sheet closes.
+  if (!mobile) return;
+  await page.getByTestId("mobile-team-back").click();
+  await expect(page.getByTestId("mobile-team-panel")).toBeHidden();
 }
 
 for (const profile of PROFILES) {
@@ -110,7 +111,8 @@ for (const profile of PROFILES) {
 
       // a. Bots -> empty state -> new manager.
       const list = await openBots(page, mobile);
-      await expect(list.getByTestId("team-list-title")).toHaveText("团队验收 · Bots");
+      if (mobile) await expect(list.getByTestId("team-list-title")).toHaveText("团队验收 · Bots");
+      else await expect(list.getByTestId("team-space-select").locator("option:checked")).toHaveText("团队验收");
       await expect(list.getByTestId("team-empty")).toBeVisible();
       await list.getByTestId("team-new-manager").click();
       const dialog = page.getByTestId("bot-create-dialog");
@@ -181,7 +183,7 @@ for (const profile of PROFILES) {
 
       const again = await openBots(page, mobile);
       await again.getByTestId("team-manager").getByTestId("team-row-经理").click();
-      await expect(page.getByTestId(mobile ? "mobile-team-panel" : "team-list")).toBeHidden();
+      if (mobile) await expect(page.getByTestId("mobile-team-panel")).toBeHidden();
       await expect(
         page.locator('[data-testid="terminal-view-toggle-chat"]:visible[aria-selected="true"]'),
       ).toHaveCount(1, { timeout: 15_000 });

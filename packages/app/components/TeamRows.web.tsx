@@ -46,12 +46,15 @@ export function spaceTitle(spaces: SpaceInfo[], activeSpaceId: string | null): s
 export function TeamRows({
   activeSpaceId,
   touch = false,
+  compactEmpty = false,
   onOpenBot,
   onNewBot,
 }: {
   activeSpaceId: string | null;
   /** 44px touch targets (the phone sheet). */
   touch?: boolean;
+  /** One-line empty state (the sidebar section) instead of the longer explanation. */
+  compactEmpty?: boolean;
   /** A Bot row was chosen; the host closes itself and goes to the terminal. */
   onOpenBot: (bot: TerminalBot) => void;
   /** 新建经理 / 新建 Bot was chosen; the host decides what to close first. */
@@ -124,7 +127,9 @@ export function TeamRows({
       ) : empty ? (
         <div data-testid="team-empty" style={{ padding: 16, display: "flex", flexDirection: "column", gap: 10 }}>
           <div style={{ fontSize: rem(touch ? 13 : 12), color: colors.fg2 }}>
-            这个 Space 里还没有 Bot。先建一个经理：一个常驻的终端，由它统筹其他 Bot。
+            {compactEmpty
+              ? "这个 Space 还没有 Bot"
+              : "这个 Space 里还没有 Bot。先建一个经理：一个常驻的终端，由它统筹其他 Bot。"}
           </div>
           <div>
             <button

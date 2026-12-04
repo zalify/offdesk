@@ -26,7 +26,7 @@ import type {
 import { AppTitleBar } from "./AppTitleBar.web";
 import { ArtifactStage } from "./ArtifactStage.web";
 import { BotDialogHost } from "./BotDialogHost.web";
-import { toggleTeamList } from "@/lib/botsStore";
+import { closeTeamList, requestTeamReveal, toggleTeamList } from "@/lib/botsStore";
 import { requestTerminalViewMode } from "@/lib/terminalViewMode";
 import type { TerminalBot } from "@/lib/terminalBotsApi";
 import { DraftsDrawer } from "./DraftsDrawer.web";
@@ -966,6 +966,13 @@ function TerminalCanvasInner() {
     sidebarInLayoutRef.current = sidebarInLayout;
     workspaceCommandsRef.current.fitVisiblePanes?.();
   }, [sidebarInLayout]);
+  // The docked ledger column resizes the panes too: re-fit through the same path.
+  const ledgerDockShownRef = useRef(false);
+  const handleLedgerDockedChange = useCallback((shown: boolean) => {
+    if (ledgerDockShownRef.current === shown) return;
+    ledgerDockShownRef.current = shown;
+    workspaceCommandsRef.current.fitVisiblePanes?.();
+  }, []);
   const activeSpaceIdRef = useRef(activeSpaceId);
   useEffect(() => {
     if (activeSpaceIdRef.current === activeSpaceId) return;
@@ -2715,7 +2722,21 @@ function TerminalCanvasInner() {
 
   const handleOpenAddMachine = useCallback(() => setAddMachineOpen(true), []);
   const handleOpenPhone = useCallback(() => setPhoneOpen(true), []);
-  const handleOpenChat = useCallback(() => toggleTeamList(), []);
+  // 「Bots」 reveals the sidebar Team section (opening the sidebar if hidden); the popover is
+  // only the fallback where the sidebar can't be shown.
+  const sidebarFitsRef = useRef(sidebarFits);
+  sidebarFitsRef.current = sidebarFits;
+  const sidebarShownRef = useRef(sidebarShown);
+  sidebarShownRef.current = sidebarShown;
+  const handleOpenChat = useCallback(() => {
+    if (!sidebarFitsRef.current) {
+      toggleTeamList();
+      return;
+    }
+    closeTeamList();
+    if (!sidebarShownRef.current) toggleSidebar();
+    requestTeamReveal();
+  }, [toggleSidebar]);
 
   // A Bot is a terminal: go to its tab, in chat view (a mounted pane is told through an event).
   const handleOpenBotTerminal = useCallback(
@@ -3097,6 +3118,7 @@ function TerminalCanvasInner() {
                   onSelectSpace={setActiveSpaceId}
                   onOpenSpaceModal={handleOpenSpaceModal}
                   onMoveGroupToSpace={handleMoveGroupToSpace}
+                  onOpenTeamBot={handleOpenTeamBot}
                 />
               )}
               <main
@@ -3466,6 +3488,12 @@ function TerminalCanvasInner() {
                     : undefined
                 }
                 onCountsChange={setTodoCounts}
+              />
+              <LedgerPanel
+                placement="dock"
+                spaces={spaces}
+                activeSpaceId={activeSpaceId}
+                onDockedChange={handleLedgerDockedChange}
               />
               <ArtifactStage
                 open={artifactOpen}
