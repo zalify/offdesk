@@ -32,6 +32,7 @@ import {
   subscribeDraftSyncEvents,
 } from "@/lib/draftEvents";
 import { emitTodoSyncEvent, isTodoSyncEvent } from "@/lib/todoEvents";
+import { emitBotSyncEvent, isBotSyncEvent } from "@/lib/botEvents";
 import type { TodoCounts } from "@offdesk/shared";
 import { BotChatWorkspace } from "./BotChatWorkspace.web";
 import { SpaceModal } from "./SpaceModal.web";
@@ -786,6 +787,9 @@ function TerminalCanvasInner() {
         }
         if (isTodoSyncEvent(envelope.event)) {
           emitTodoSyncEvent(envelope.event);
+        }
+        if (isBotSyncEvent(envelope.event)) {
+          emitBotSyncEvent(envelope.event);
         }
         setBrowserState((prev) =>
           applyBrowserEventEnvelope(prev, envelope, { skipGapCheck: true }),

@@ -246,6 +246,92 @@ pub fn format_space_directory_block(
     lines.join("\n")
 }
 
+/// Build a compact `[Space Live Context (<space_name>)]` block summarizing the
+/// Space's workspace groups, recent open todos, and recent pinned/updated notes
+/// so a Space Coordinator Bot immediately understands what the Space is working
+/// on without running dozens of blind discovery commands.
+///
+/// Tolerates minimal test schemas where `workspace_groups`, `todos`, or `drafts`
+/// may not have been initialized.
+pub fn build_space_live_context_block(
+    conn: &Connection,
+    user_id: &str,
+    space_id: &str,
+    space_name: &str,
+) -> String {
+    let mut sections: Vec<String> = Vec::new();
+
+    if let Ok(mut stmt) = conn.prepare(
+        "SELECT name FROM workspace_groups
+         WHERE user_id = ?1 AND space_id = ?2
+         ORDER BY updated_at DESC LIMIT 12",
+    ) {
+        if let Ok(rows) = stmt.query_map(params![user_id, space_id], |r| r.get::<_, String>(0)) {
+            let names: Vec<String> = rows.flatten().filter(|n| !n.trim().is_empty()).collect();
+            if !names.is_empty() {
+                sections.push(format!("Workspace tabs/groups: {}", names.join(", ")));
+            }
+        }
+    }
+
+    if let Ok(mut stmt) = conn.prepare(
+        "SELECT title FROM todos
+         WHERE user_id = ?1 AND space_id = ?2 AND done = 0
+         ORDER BY priority ASC, created_at DESC LIMIT 10",
+    ) {
+        if let Ok(rows) = stmt.query_map(params![user_id, space_id], |r| r.get::<_, String>(0)) {
+            let todos: Vec<String> = rows
+                .flatten()
+                .map(|t| t.trim().to_string())
+                .filter(|t| !t.is_empty())
+                .collect();
+            if !todos.is_empty() {
+                let list = todos
+                    .iter()
+                    .map(|t| format!("  - {t}"))
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                sections.push(format!("Open todos ({}):\n{list}", todos.len()));
+            }
+        }
+    }
+
+    if let Ok(mut stmt) = conn.prepare(
+        "SELECT title, pinned FROM drafts
+         WHERE user_id = ?1 AND space_id = ?2 AND archived = 0
+         ORDER BY pinned DESC, updated_at DESC LIMIT 8",
+    ) {
+        if let Ok(rows) = stmt.query_map(params![user_id, space_id], |r| {
+            Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)? != 0))
+        }) {
+            let notes: Vec<String> = rows
+                .flatten()
+                .filter_map(|(title, pinned)| {
+                    let t = title.trim();
+                    if t.is_empty() {
+                        None
+                    } else if pinned {
+                        Some(format!("  - [pinned] {t}"))
+                    } else {
+                        Some(format!("  - {t}"))
+                    }
+                })
+                .collect();
+            if !notes.is_empty() {
+                sections.push(format!("Recent notes ({}):\n{}", notes.len(), notes.join("\n")));
+            }
+        }
+    }
+
+    if sections.is_empty() {
+        return String::new();
+    }
+    format!(
+        "[Space Live Context ({space_name})]:\n{}",
+        sections.join("\n")
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

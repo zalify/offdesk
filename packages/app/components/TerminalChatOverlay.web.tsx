@@ -10,6 +10,7 @@ import {
   Wrench,
   X,
 } from "lucide-react";
+import { requestControl } from "@/lib/api";
 import { colors } from "@/lib/colors";
 import { rem } from "@/lib/rem";
 import { enqueueTerminalPrompt, steerTerminalPrompt } from "@/lib/promptQueueApi";
@@ -208,6 +209,9 @@ export function TerminalChatOverlay({
     if (!trimmed || !canType) return;
     try {
       const now = Date.now();
+      if (deviceId) {
+        await requestControl(terminal.machine_id, deviceId).catch(() => {});
+      }
       await steerTerminalPrompt(terminal.id, trimmed, deviceId);
       setPendingSends((prev) => [
         ...prev,
@@ -590,6 +594,7 @@ export function TerminalChatOverlay({
 
       {/* Per-terminal prompt queue bar (mounted inside Chat view so raw terminal layout is untouched) */}
       <PromptQueueBar
+        machineId={terminal.machine_id}
         terminalId={terminal.id}
         deviceId={deviceId}
         isActive={isActive}
