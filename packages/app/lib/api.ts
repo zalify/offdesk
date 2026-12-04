@@ -116,7 +116,6 @@ export interface ListDraftsOptions {
   q?: string;
   tag?: string | string[];
   untagged?: boolean;
-  pinned?: boolean;
   since?: number;
   until?: number;
   sort?: "updated" | "created";
@@ -140,7 +139,6 @@ export const listDrafts = (options?: ListDraftsOptions) => {
     if (tagVal) qs.set("tag", tagVal);
   }
   if (options?.untagged !== undefined) qs.set("untagged", String(options.untagged));
-  if (options?.pinned !== undefined) qs.set("pinned", String(options.pinned));
   if (options?.since !== undefined) qs.set("since", String(options.since));
   if (options?.until !== undefined) qs.set("until", String(options.until));
   if (options?.sort) qs.set("sort", options.sort);
@@ -157,7 +155,6 @@ export const upsertDraft = (payload: {
   source_terminal_id?: string | null;
   source_machine_id?: string | null;
   space_id?: string | null;
-  pinned?: boolean;
   force_new?: boolean;
   tags?: string[];
   /** When true, Hub broadcasts present: true so connected clients auto-open Artifact Stage. */
@@ -175,7 +172,6 @@ export const updateDraft = (
     content?: string;
     project_group?: string;
     space_id?: string | null;
-    pinned?: boolean;
     archived?: boolean;
     /** Replaces the EXPLICIT tag set; omit to leave tags unchanged. */
     tags?: string[];

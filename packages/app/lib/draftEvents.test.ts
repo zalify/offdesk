@@ -36,16 +36,16 @@ describe("draftEvents", () => {
     // Out-of-scope draft is ignored.
     list = applyDraftSyncEvent(list, { type: "draft_created", draft: otherSpace }, scope);
 
-    // Pinned first, then updated_at DESC.
-    expect(list.map((d) => d.id)).toEqual(["d3", "d2", "d1"]);
+    // Sorted purely by updated_at DESC (legacy pinned flag ignored).
+    expect(list.map((d) => d.id)).toEqual(["d2", "d1", "d3"]);
 
     // Strict space scope drops unscoped draft.
     const strict = applyDraftSyncEvent(list, { type: "draft_updated", draft: { ...d2, content: "edited" } }, { spaceId: "s1", includeUnscoped: false });
-    expect(strict.map((d) => d.id)).toEqual(["d3", "d1"]);
+    expect(strict.map((d) => d.id)).toEqual(["d1", "d3"]);
 
     // Delete removes by id.
     const afterDel = applyDraftSyncEvent(list, { type: "draft_deleted", draft_id: "d2" }, scope);
-    expect(afterDel.map((d) => d.id)).toEqual(["d3", "d1"]);
+    expect(afterDel.map((d) => d.id)).toEqual(["d1", "d3"]);
   });
 
   test("subscribeDraftSyncEvents delivers emitted events and unsubscribes cleanly", () => {

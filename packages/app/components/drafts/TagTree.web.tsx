@@ -1,5 +1,5 @@
 import { useCallback, useState } from "react";
-import { Archive, ChevronDown, ChevronRight, Hash, Inbox, Pin, Table2, X } from "lucide-react";
+import { Archive, ChevronDown, ChevronRight, Hash, Inbox, Table2, X } from "lucide-react";
 
 import { MONO } from "../draftdb/ui.web";
 import { ActivityHeatmap } from "./ActivityHeatmap.web";
@@ -29,7 +29,6 @@ function saveCollapsed(set: Set<string>): void {
 
 export interface SmartViewCounts {
   all: number;
-  pinned: number;
   untagged: number;
   archived: number;
 }
@@ -252,15 +251,6 @@ export function TagTree({
         selected={smartView === "all" && project === null && tag === null && selectedDate === null}
         testId="drafts-tag-all"
         onSelect={onClear}
-      />
-      <Row
-        label="Pinned"
-        count={smartCounts.pinned}
-        compact={compact}
-        icon={<Pin size={12} />}
-        selected={smartView === "pinned"}
-        testId="drafts-view-pinned"
-        onSelect={() => onSelectSmartView(smartView === "pinned" ? "all" : "pinned")}
       />
       {tagsSupported && (
         <Row

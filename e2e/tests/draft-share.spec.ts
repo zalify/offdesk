@@ -11,7 +11,6 @@ interface DraftRow {
   id: string;
   title: string;
   content: string;
-  pinned?: boolean;
 }
 
 const createdDrafts: string[] = [];
@@ -115,10 +114,6 @@ test.describe("draft sharing", () => {
     } finally {
       await context.close();
     }
-
-    // Sharing pins the draft on the hub so the 7-day auto-archive never hides it.
-    await expect.poll(async () => (await getDraft(page, draft.id)).pinned).toBe(true);
-    await expect(page.getByRole("button", { name: "Pinned" })).toBeVisible();
   });
 
   test("live share reflects edits after reload", async ({ page, browser, baseURL }) => {

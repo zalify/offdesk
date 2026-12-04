@@ -18,6 +18,7 @@ pub struct DraftRow {
     pub source_terminal_id: Option<String>,
     #[serde(default)]
     pub source_machine_id: Option<String>,
+    #[serde(default)]
     pub pinned: bool,
     pub archived: bool,
     pub created_at: i64,
@@ -76,7 +77,6 @@ pub struct DraftListFilter<'a> {
     pub q: Option<&'a str>,
     pub tags: Vec<String>,
     pub untagged: bool,
-    pub pinned: Option<bool>,
     pub since: Option<i64>,
     pub until: Option<i64>,
     pub sort: Option<DraftSort>,
@@ -95,6 +95,7 @@ pub struct DraftStats {
     pub total: usize,
     pub active: usize,
     pub archived: usize,
+    #[serde(default)]
     pub pinned: usize,
     pub untagged: usize,
     pub tag_count: usize,
@@ -115,7 +116,6 @@ impl From<rusqlite::Error> for DraftWriteError {
 }
 
 fn map_draft_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<DraftRow> {
-    let pinned_i: i64 = row.get(6)?;
     let archived_i: i64 = row.get(7)?;
     let updated_at: i64 = row.get(9)?;
     let database_id: Option<String> = row.get(10)?;
@@ -136,7 +136,7 @@ fn map_draft_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<DraftRow> {
         project_group: row.get(4)?,
         source_terminal_id: row.get(5)?,
         source_machine_id,
-        pinned: pinned_i != 0,
+        pinned: false,
         archived: archived_i != 0,
         created_at: row.get(8)?,
         updated_at,
@@ -210,8 +210,8 @@ pub fn list_drafts_filtered(
     let space = filter.space_id.map(str::trim).filter(|s| !s.is_empty());
     let sort = filter.sort.unwrap_or(DraftSort::Updated);
     let order_clause = match sort {
-        DraftSort::Updated => "ORDER BY pinned DESC, updated_at DESC, rowid DESC",
-        DraftSort::Created => "ORDER BY pinned DESC, created_at DESC, rowid DESC",
+        DraftSort::Updated => "ORDER BY updated_at DESC, rowid DESC",
+        DraftSort::Created => "ORDER BY created_at DESC, rowid DESC",
     };
     let space_clause = if filter.include_unscoped {
         "(?3 IS NULL OR space_id = ?3 OR space_id IS NULL)"
@@ -244,10 +244,6 @@ pub fn list_drafts_filtered(
         ArchivedFilter::Active => rows.retain(|d| !d.archived),
         ArchivedFilter::Archived => rows.retain(|d| d.archived),
         ArchivedFilter::All => {}
-    }
-
-    if let Some(pinned) = filter.pinned {
-        rows.retain(|d| d.pinned == pinned);
     }
 
     if filter.untagged {
@@ -322,7 +318,6 @@ pub fn draft_stats(
     let total = rows.len();
     let mut active = 0usize;
     let mut archived = 0usize;
-    let mut pinned = 0usize;
     let mut untagged = 0usize;
     let mut unique_tags: HashSet<String> = HashSet::new();
     let mut all_days = HashSet::new();
@@ -336,9 +331,6 @@ pub fn draft_stats(
             archived += 1;
         } else {
             active += 1;
-            if d.pinned {
-                pinned += 1;
-            }
             if d.tags.is_empty() && d.inline_tags.is_empty() {
                 untagged += 1;
             }
@@ -366,7 +358,7 @@ pub fn draft_stats(
         total,
         active,
         archived,
-        pinned,
+        pinned: 0,
         untagged,
         tag_count: unique_tags.len(),
         active_days: all_days.len(),
@@ -536,7 +528,7 @@ pub fn upsert_draft_with_tags_space_and_machine_ex(
     project_group: &str,
     source_terminal_id: Option<&str>,
     source_machine_id: Option<&str>,
-    pinned: bool,
+    _pinned: bool,
     force_new: bool,
     tags: Option<&[String]>,
     space_id: Option<&str>,
@@ -594,17 +586,15 @@ pub fn upsert_draft_with_tags_space_and_machine_ex(
                 "UPDATE drafts
                  SET content = ?1,
                      source_terminal_id = COALESCE(?2, source_terminal_id),
-                     pinned = CASE WHEN ?3 != 0 THEN 1 ELSE pinned END,
                      archived = 0,
-                     updated_at = ?4,
-                     tags = COALESCE(?7, tags),
-                     space_id = COALESCE(?8, space_id),
-                     source_machine_id = COALESCE(?9, source_machine_id)
-                 WHERE id = ?5 AND user_id = ?6",
+                     updated_at = ?3,
+                     tags = COALESCE(?6, tags),
+                     space_id = COALESCE(?7, space_id),
+                     source_machine_id = COALESCE(?8, source_machine_id)
+                 WHERE id = ?4 AND user_id = ?5",
                 params![
                     content,
                     source_terminal_id,
-                    i64::from(pinned),
                     now,
                     id,
                     user_id,
@@ -625,7 +615,7 @@ pub fn upsert_draft_with_tags_space_and_machine_ex(
         "INSERT INTO drafts (
             id, user_id, title, content, project_group, source_terminal_id,
             source_machine_id, pinned, archived, created_at, updated_at, tags, space_id
-         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, 0, ?9, ?10, ?11, ?12)",
+         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 0, 0, ?8, ?9, ?10, ?11)",
         params![
             id,
             user_id,
@@ -634,7 +624,6 @@ pub fn upsert_draft_with_tags_space_and_machine_ex(
             project_group,
             source_terminal_id,
             resolved_machine_id,
-            i64::from(pinned),
             now,
             now,
             draft_tags::to_stored(tags.unwrap_or(&[])),
@@ -651,7 +640,6 @@ pub struct DraftPatch<'a> {
     pub title: Option<&'a str>,
     pub content: Option<&'a str>,
     pub project_group: Option<&'a str>,
-    pub pinned: Option<bool>,
     pub archived: Option<bool>,
     /// Already-normalised explicit tags. `None` leaves them unchanged; `Some`
     /// replaces the set. Ignored for draft-database rows.
@@ -702,7 +690,6 @@ pub fn update_draft_checked(
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .unwrap_or(&existing.project_group);
-    let next_pinned = patch.pinned.unwrap_or(existing.pinned);
     let next_archived = patch.archived.unwrap_or(existing.archived);
     let next_space_id: Option<String> = match patch.space_id {
         Some(v) => v.map(str::trim).filter(|s| !s.is_empty()).map(str::to_string),
@@ -734,15 +721,14 @@ pub fn update_draft_checked(
     conn.execute(
         "UPDATE drafts
          SET title = ?1, content = ?2, project_group = ?3,
-             pinned = ?4, archived = ?5, updated_at = ?6,
-             tags = COALESCE(?9, tags),
-             space_id = ?10
-         WHERE id = ?7 AND user_id = ?8",
+             archived = ?4, updated_at = ?5,
+             tags = COALESCE(?8, tags),
+             space_id = ?9
+         WHERE id = ?6 AND user_id = ?7",
         params![
             next_title,
             next_content,
             next_group,
-            i64::from(next_pinned),
             i64::from(next_archived),
             now,
             draft_id,
@@ -869,7 +855,7 @@ mod tests {
     }
 
     #[test]
-    fn upsert_updates_same_title_and_supports_pin_archive_filter() {
+    fn upsert_updates_same_title_and_sorts_by_updated_at_desc() {
         let conn = test_conn();
         let d1 = upsert_draft(&conn, "u1", "客户回复", "v1", "jiashun", Some("t1"), false, false).unwrap();
         let d2 = upsert_draft(&conn, "u1", "客户回复", "v2", "jiashun", Some("t1"), false, false).unwrap();
@@ -878,11 +864,24 @@ mod tests {
 
         let d3 = upsert_draft(&conn, "u1", "SQL排查", "SELECT 1", "webmux", None, true, false).unwrap();
         assert_ne!(d3.id, d1.id);
+        assert!(!d3.pinned);
+
+        // Even if a legacy row has pinned = 1 in SQLite, list_drafts sorts strictly by updated_at DESC.
+        conn.execute(
+            "UPDATE drafts SET pinned = 1, updated_at = 1000 WHERE id = ?1",
+            params![d3.id],
+        )
+        .unwrap();
+        conn.execute(
+            "UPDATE drafts SET updated_at = 2000 WHERE id = ?1",
+            params![d1.id],
+        )
+        .unwrap();
 
         let all = list_drafts(&conn, "u1", None, false).unwrap();
         assert_eq!(all.len(), 2);
-        // Pinned draft sorts first.
-        assert_eq!(all[0].id, d3.id);
+        assert_eq!(all[0].id, d1.id);
+        assert_eq!(all[1].id, d3.id);
 
         let only_jiashun = list_drafts(&conn, "u1", Some("jiashun"), false).unwrap();
         assert_eq!(only_jiashun.len(), 1);

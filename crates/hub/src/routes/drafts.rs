@@ -34,7 +34,6 @@ struct ListDraftsQuery {
     q: Option<String>,
     tag: Option<String>,
     untagged: Option<bool>,
-    pinned: Option<bool>,
     since: Option<i64>,
     until: Option<i64>,
     sort: Option<String>,
@@ -64,8 +63,6 @@ struct UpsertDraftRequest {
     #[serde(default)]
     source_machine_id: Option<String>,
     #[serde(default)]
-    pinned: bool,
-    #[serde(default)]
     force_new: bool,
     #[serde(default)]
     tags: Option<Vec<String>>,
@@ -80,7 +77,6 @@ struct UpdateDraftRequest {
     title: Option<String>,
     content: Option<String>,
     project_group: Option<String>,
-    pinned: Option<bool>,
     archived: Option<bool>,
     #[serde(default)]
     tags: Option<Vec<String>>,
@@ -183,7 +179,6 @@ async fn list_drafts(
             q: query.q.as_deref(),
             tags,
             untagged: query.untagged.unwrap_or(false),
-            pinned: query.pinned,
             since: query.since,
             until: query.until,
             sort: Some(sort),
@@ -232,7 +227,7 @@ async fn create_or_upsert_draft(
         req.project_group.as_deref().unwrap_or("~"),
         req.source_terminal_id.as_deref(),
         req.source_machine_id.as_deref(),
-        req.pinned,
+        false,
         req.force_new,
         tags.as_deref(),
         req.space_id.as_deref(),
@@ -280,7 +275,6 @@ async fn update_draft(
     let has_mutations = req.title.is_some()
         || req.content.is_some()
         || req.project_group.is_some()
-        || req.pinned.is_some()
         || req.archived.is_some()
         || req.tags.is_some()
         || req.space_id.is_some();
@@ -320,7 +314,6 @@ async fn update_draft(
             title: req.title.as_deref(),
             content: req.content.as_deref(),
             project_group: req.project_group.as_deref(),
-            pinned: req.pinned,
             archived: req.archived,
             tags: tags.as_deref(),
             space_id: req.space_id.as_ref().map(|v| v.as_deref()),
@@ -597,15 +590,10 @@ mod tests {
         assert_eq!(by_work_rust.as_array().unwrap().len(), 1);
         assert_eq!(by_work_rust[0]["id"], d1["id"]);
 
-        // untagged & pinned filters.
+        // untagged filter.
         let (_, untagged) = call(&state, "u1", "GET", "/api/drafts?untagged=true", None).await;
         assert_eq!(untagged.as_array().unwrap().len(), 1);
         assert_eq!(untagged[0]["id"], d3["id"]);
-        let (_, pinned_only) = call(&state, "u1", "GET", "/api/drafts?pinned=true", None).await;
-        assert_eq!(pinned_only.as_array().unwrap().len(), 1);
-        assert_eq!(pinned_only[0]["id"], d1["id"]);
-        let (_, unpinned_only) = call(&state, "u1", "GET", "/api/drafts?pinned=false", None).await;
-        assert_eq!(unpinned_only.as_array().unwrap().len(), 2);
 
         // q multi-token AND + #tag descendant token.
         let (_, q_res) = call(&state, "u1", "GET", "/api/drafts?q=webmux%20%23work", None).await;
@@ -630,7 +618,7 @@ mod tests {
         assert_eq!(stats["total"], 4);
         assert_eq!(stats["active"], 3);
         assert_eq!(stats["archived"], 1);
-        assert_eq!(stats["pinned"], 1);
+        assert_eq!(stats["pinned"], 0);
         assert_eq!(stats["untagged"], 1);
         assert_eq!(stats["tag_count"], 3); // work/api, rust, work/ops
         assert_eq!(stats["active_days"], 1);

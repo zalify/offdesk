@@ -346,6 +346,7 @@ pub struct DraftInfo {
     pub source_terminal_id: Option<String>,
     #[serde(default)]
     pub source_machine_id: Option<String>,
+    #[serde(default)]
     pub pinned: bool,
     pub archived: bool,
     pub created_at: i64,
