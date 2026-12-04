@@ -19,12 +19,15 @@ export function MobileTeamPanel({
   onOpenBot,
   onNewBot,
   onClose,
+  home = false,
 }: {
   spaces: SpaceInfo[];
   activeSpaceId: string | null;
   onOpenBot: (bot: TerminalBot) => void;
   onNewBot: (isManager: boolean) => void;
   onClose: () => void;
+  /** Home view: fills the terminal area (title bar stays) instead of covering the screen. */
+  home?: boolean;
 }) {
   useTeamPolling();
 
@@ -39,10 +42,11 @@ export function MobileTeamPanel({
   return (
     <div
       data-testid="mobile-team-panel"
+      data-home={home ? "true" : undefined}
       style={{
-        position: "fixed",
+        position: home ? "absolute" : "fixed",
         inset: 0,
-        zIndex: 60,
+        zIndex: home ? 40 : 60,
         display: "flex",
         flexDirection: "column",
         background: colors.bg1,

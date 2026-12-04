@@ -169,6 +169,9 @@ interface MobileWorkbenchProps {
 
 const TITLE_BAR_FILES_MIN_WIDTH = 360;
 
+// Spaces whose Team home the owner already left this app session (see teamHomeVisible).
+const teamHomeSeenSpaces = new Set<string>();
+
 function getGroupSpaceId(group: WorkspaceGroup): string | null {
   return group.spaceId ?? null;
 }
@@ -420,6 +423,30 @@ function MobileWorkbenchComponent(props: MobileWorkbenchProps) {
   const activeChip =
     allChips.find((chip) => chip.terminal.id === activeTerminalId) ?? null;
   const activeGroup = activeChip?.group ?? null;
+
+  // Phone Team home: a Space with Bots opens on its Team list until the owner goes to a terminal
+  // (once per app session per Space), and whenever no terminal is focused. The host sheet's
+  // 「Bots」 row reopens it on demand.
+  const homeSpaceKey = activeSpaceId ?? "default";
+  const spaceHasBots = terminalBots.some(
+    (b) => (b.space_id ?? null) === (activeSpaceId ?? null) && !b.archived_at,
+  );
+  const [, bumpHomeSeen] = useState(0);
+  const dismissTeamHome = useCallback(() => {
+    teamHomeSeenSpaces.add(homeSpaceKey);
+    setTeamOpen(false);
+    bumpHomeSeen((n) => n + 1);
+  }, [homeSpaceKey]);
+  const teamHomeVisible =
+    teamOpen || (spaceHasBots && (!activeChip || !teamHomeSeenSpaces.has(homeSpaceKey)));
+  // Picking another terminal (switcher, title-bar swipe) leaves the home. The first auto-pick
+  // (null -> id on load) is not the owner's choice.
+  const prevActiveTerminalRef = useRef<string | null>(activeTerminalId);
+  useEffect(() => {
+    const prev = prevActiveTerminalRef.current;
+    prevActiveTerminalRef.current = activeTerminalId;
+    if (prev && activeTerminalId && prev !== activeTerminalId) dismissTeamHome();
+  }, [activeTerminalId, dismissTeamHome]);
   const activePosition = activeChip
     ? allChips.findIndex((chip) => chip.terminal.id === activeChip.terminal.id) + 1
     : 0;
@@ -1208,11 +1235,12 @@ function MobileWorkbenchComponent(props: MobileWorkbenchProps) {
             }}
           />
         )}
-        {teamOpen && (
+        {teamHomeVisible && (
           <MobileTeamPanel
+            home
             spaces={spaces}
             activeSpaceId={activeSpaceId}
-            onClose={() => setTeamOpen(false)}
+            onClose={dismissTeamHome}
             onNewBot={(isManager) => openBotDialog({ kind: "create", isManager })}
             onOpenBot={(bot) => {
               // A Bot is a terminal: its card, in chat view (a mounted card is told by event).
