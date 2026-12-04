@@ -4,6 +4,7 @@ import {
   canConfirmPhase,
   formatWaitingDuration,
   goalSpecSections,
+  KNOWN_NEEDS_YOU_KINDS,
   needsYouKindLabel,
   orchestrationPhaseLabel,
   sortNeedsYouOldestFirst,
@@ -114,5 +115,24 @@ describe("orchestrationApi helpers", () => {
       items: ["Dual pane", "Confirm gate"],
     });
     expect(sections[5].items).toEqual([]);
+  });
+
+  it("builds reply payloads for proposed Bot rules and SOULs", () => {
+    const base = { title: "经理", waiting_since_ms: 1, bot_id: "bot-1", terminal_id: "t1", machine_id: "m1" };
+    const rule: NeedsYouItem = { ...base, id: "bot_rule:r1", kind: "bot_rule", rule_id: "r1" };
+    expect(buildReplyPayload(rule, { optionId: "confirm" })).toEqual({
+      kind: "bot_rule",
+      terminal_id: "t1",
+      machine_id: "m1",
+      rule_id: "r1",
+      bot_id: "bot-1",
+      option_id: "confirm",
+    });
+    const soul: NeedsYouItem = { ...base, id: "bot_soul:bot-1", kind: "bot_soul" };
+    const payload = buildReplyPayload(soul, { optionId: "accept" });
+    expect(payload).toMatchObject({ kind: "bot_soul", bot_id: "bot-1", option_id: "accept" });
+    expect(payload.rule_id).toBeUndefined();
+    expect(KNOWN_NEEDS_YOU_KINDS).toContain("bot_rule");
+    expect(KNOWN_NEEDS_YOU_KINDS).toContain("bot_soul");
   });
 });

@@ -149,6 +149,7 @@ export function BotCreateDialog({
         label: trimmedName,
         permission_mode: "auto",
         device_id: ctx.deviceId,
+        bot: true,
       });
       terminal = result.terminal;
       await ctx.onTerminalStarted(terminal);

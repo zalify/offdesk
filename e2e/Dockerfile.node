@@ -1,11 +1,11 @@
 # Rust binaries: compiled here by default (`pnpm e2e:test`), or taken from
 # e2e/.prebuilt/ with E2E_RUST_BINARIES=prebuilt. CI compiles both once per
 # change to crates/ (the rust-build stage with
-# E2E_CARGO_BINS="--bin offdesk-hub --bin offdesk-node") and hands them to
+# E2E_CARGO_BINS="--bin offdesk-hub --bin offdesk-node --bin offdesk") and hands them to
 # every E2E shard; see .github/workflows/ci.yml.
 ARG E2E_RUST_BINARIES=build
 FROM rust:bookworm AS rust-build
-ARG E2E_CARGO_BINS="--bin offdesk-node"
+ARG E2E_CARGO_BINS="--bin offdesk-node --bin offdesk"
 WORKDIR /app
 COPY Cargo.toml Cargo.lock ./
 COPY crates crates
@@ -33,6 +33,9 @@ RUN echo "deb http://deb.debian.org/debian bookworm-backports main" > /etc/apt/s
     && apt-get install -y -t bookworm-backports tmux \
     && rm -rf /var/lib/apt/lists/*
 COPY --from=rust /out/offdesk-node /usr/local/bin/
+# The CLI: the node looks for `offdesk` on PATH to build the hook commands it gives a
+# Bot's Claude (`--settings`), and the hooks run it inside the terminal.
+COPY --from=rust /out/offdesk /usr/local/bin/
 # Fake ACP agent for agent-session tests; machine.json points every agent
 # kind at it (its machine_id must match the compose `--id e2e-node`).
 COPY e2e/fake-acp-agent.py /opt/offdesk/fake-acp-agent.py

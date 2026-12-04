@@ -7,7 +7,9 @@ export type NeedsYouKind =
   | "bot_question"
   | "orchestration_question"
   | "bot_ask"
-  | "bot_item";
+  | "bot_item"
+  | "bot_rule"
+  | "bot_soul";
 
 /** Kinds this build can render; items of any other kind (a newer hub) are dropped. */
 export const KNOWN_NEEDS_YOU_KINDS: readonly NeedsYouKind[] = [
@@ -17,6 +19,8 @@ export const KNOWN_NEEDS_YOU_KINDS: readonly NeedsYouKind[] = [
   "orchestration_question",
   "bot_ask",
   "bot_item",
+  "bot_rule",
+  "bot_soul",
 ];
 
 export interface NeedsYouOption {
@@ -50,6 +54,8 @@ export interface NeedsYouItem {
   item_id?: string | null;
   item_number?: number | null;
   ask_id?: string | null;
+  /** kind "bot_rule": the proposed rule. */
+  rule_id?: string | null;
   allow_free_text?: boolean | null;
   stale?: boolean;
   waited_days?: number | null;
@@ -147,6 +153,9 @@ export interface ReplyNeedsYouPayload {
   /** kind "bot_ask": which ask, and skip instead of answering. */
   ask_id?: string;
   skip?: boolean;
+  /** kind "bot_rule": the proposed rule; "bot_soul": the Bot. option_id is confirm|accept or reject. */
+  rule_id?: string;
+  bot_id?: string;
 }
 
 function currentBearerToken(): string | null {
@@ -331,6 +340,10 @@ export function needsYouKindLabel(kind: NeedsYouKind): string {
       return "ask";
     case "bot_item":
       return "item";
+    case "bot_rule":
+      return "rule";
+    case "bot_soul":
+      return "soul";
   }
 }
 
@@ -364,6 +377,10 @@ export function buildReplyPayload(
   if (item.bot_session_id) payload.bot_session_id = item.bot_session_id;
   if (item.mail_id) payload.mail_id = item.mail_id;
   if (item.ask_id) payload.ask_id = item.ask_id;
+  if (item.kind === "bot_rule" || item.kind === "bot_soul") {
+    if (item.rule_id) payload.rule_id = item.rule_id;
+    if (item.bot_id) payload.bot_id = item.bot_id;
+  }
   if (opts.approve !== undefined) payload.approve = opts.approve;
   if (opts.optionId) payload.option_id = opts.optionId;
   if (opts.text !== undefined) payload.text = opts.text;

@@ -58,6 +58,14 @@ describe("startAgentRun", () => {
     });
   });
 
+  it("sends bot only when true", async () => {
+    const base = { machine_id: "m1", agent: "claude" as const, cwd: "/work", device_id: "dev" };
+    await startAgentRun({ ...base, bot: true });
+    expect(request).toHaveBeenLastCalledWith("POST", "/api/agent-runs", { ...base, bot: true });
+    await startAgentRun({ ...base, bot: false });
+    expect(request).toHaveBeenLastCalledWith("POST", "/api/agent-runs", base);
+  });
+
   it("keeps space_id, label and permission_mode when given", async () => {
     await startAgentRun({
       machine_id: "m1",

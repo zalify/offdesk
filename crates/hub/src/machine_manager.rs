@@ -393,6 +393,9 @@ pub struct MachineManager {
     bot_routing_guard: Arc<std::sync::Mutex<crate::bot_routing::RoutingCycleGuard>>,
     /// When an interactive human client last typed keyboard/paste input into a terminal.
     terminal_human_input_at: Arc<std::sync::Mutex<HashMap<String, Instant>>>,
+    /// When the hub last typed a delivery (an ask answer, a dossier notice) into a
+    /// terminal, so two deliveries never land on top of each other.
+    terminal_delivered_at: Arc<std::sync::Mutex<HashMap<String, Instant>>>,
     /// When a terminal last polled `offdesk msg wait` (by `waiter_terminal_id`).
     terminal_msg_wait_at: Arc<std::sync::Mutex<HashMap<String, Instant>>>,
     /// When a thread was last polled by `offdesk msg wait` (protects older CLI waiters too).
@@ -470,6 +473,7 @@ impl MachineManager {
                 crate::bot_routing::RoutingCycleGuard::default(),
             )),
             terminal_human_input_at: Arc::new(std::sync::Mutex::new(HashMap::new())),
+            terminal_delivered_at: Arc::new(std::sync::Mutex::new(HashMap::new())),
             terminal_msg_wait_at: Arc::new(std::sync::Mutex::new(HashMap::new())),
             thread_msg_wait_at: Arc::new(std::sync::Mutex::new(HashMap::new())),
         }
@@ -487,6 +491,20 @@ impl MachineManager {
     }
 
     /// Whether a person typed into `terminal_id` within the typing guard.
+    /// Reserve a terminal for one hub delivery: false if another was typed there in the
+    /// last few seconds (the agent hasn't taken the previous line yet), so the caller
+    /// leaves its item pending for the next pass.
+    pub(crate) fn reserve_delivery_slot(&self, terminal_id: &str) -> bool {
+        const GAP: std::time::Duration = std::time::Duration::from_secs(4);
+        let mut map = self.terminal_delivered_at.lock().unwrap();
+        let now = Instant::now();
+        if map.get(terminal_id).is_some_and(|at| now.duration_since(*at) < GAP) {
+            return false;
+        }
+        map.insert(terminal_id.to_string(), now);
+        true
+    }
+
     pub fn human_typing_recently(&self, terminal_id: &str) -> bool {
         let map = self.terminal_human_input_at.lock().unwrap();
         map.get(terminal_id)
@@ -5864,6 +5882,7 @@ mod tests {
             resume: None,
             device_id: None,
             space_id: None,
+            bot: false,
         };
         let status = |id: &str| crate::db::agent_runs::find(&pool.get().unwrap(), id).unwrap().unwrap().status;
 

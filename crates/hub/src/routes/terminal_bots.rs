@@ -179,6 +179,9 @@ struct PatchBotBody {
     /// Owner only: a Bot actor may not set or clear manager flags, even its own.
     #[serde(default)]
     is_manager: Option<bool>,
+    /// Owner only: whether the hub types a dossier notice into the Bot's terminal.
+    #[serde(default)]
+    dossier_notices: Option<bool>,
 }
 
 /// A Bot may manage only itself; the owner may manage any of their Bots.
@@ -205,6 +208,9 @@ async fn patch_bot(
     if body.is_manager.is_some() {
         terminal_bots::check_manager_actor(&actor).map_err(bot_err)?;
     }
+    if body.dossier_notices.is_some() && matches!(actor, Actor::Bot(_)) {
+        return Err(err_resp(StatusCode::FORBIDDEN, "a bot cannot change its dossier notice setting"));
+    }
     let bot = terminal_bots::update_bot(
         &conn,
         &auth_user.user_id,
@@ -214,6 +220,7 @@ async fn patch_bot(
             role: body.role.as_deref(),
             space_id: body.space_id.as_ref().map(|s| s.as_deref()),
             is_manager: body.is_manager,
+            dossier_notices: body.dossier_notices,
         },
     )
     .map_err(bot_err)?;

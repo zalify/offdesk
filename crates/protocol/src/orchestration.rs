@@ -265,6 +265,10 @@ pub enum NeedsYouKind {
     /// A terminal Bot's ledger item that needs the owner (no open question), or that
     /// has been open too long (`stale`).
     BotItem,
+    /// A rule a terminal Bot proposed (`offdesk rule propose`); confirm or reject it.
+    BotRule,
+    /// A SOUL a terminal Bot proposed (`offdesk soul propose`); accept or reject it.
+    BotSoul,
     /// A kind from a newer or older peer that this build doesn't know; keeps
     /// deserialization from failing across versions. Never produced by the hub.
     #[default]
@@ -281,6 +285,8 @@ impl NeedsYouKind {
             Self::OrchestrationQuestion => "orchestration_question",
             Self::BotAsk => "bot_ask",
             Self::BotItem => "bot_item",
+            Self::BotRule => "bot_rule",
+            Self::BotSoul => "bot_soul",
             Self::Unknown => "unknown",
         }
     }
@@ -339,6 +345,9 @@ pub struct NeedsYouItem {
     /// A Bot ask's id (answer it with `kind: bot_ask`, `ask_id`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ask_id: Option<String>,
+    /// A proposed Bot rule's id (decide it with `kind: bot_rule`, `rule_id`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rule_id: Option<String>,
     /// Whether a free-text answer is accepted (Bot asks).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub allow_free_text: Option<bool>,
@@ -367,6 +376,9 @@ mod tests {
         assert_eq!(kind.as_str(), "unknown");
         let ask: NeedsYouKind = serde_json::from_str("\"bot_ask\"").unwrap();
         assert_eq!(ask, NeedsYouKind::BotAsk);
+        let rule: NeedsYouKind = serde_json::from_str("\"bot_rule\"").unwrap();
+        assert_eq!(rule, NeedsYouKind::BotRule);
+        assert_eq!(serde_json::to_string(&NeedsYouKind::BotSoul).unwrap(), "\"bot_soul\"");
         let known: NeedsYouKind = serde_json::from_str("\"run_request\"").unwrap();
         assert_eq!(known, NeedsYouKind::RunRequest);
     }

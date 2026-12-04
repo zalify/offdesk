@@ -13,7 +13,8 @@ export type BotDialogRequest =
   | { kind: "adopt"; terminalId: string; defaultName: string; defaultSpaceId: string | null }
   | { kind: "create"; isManager: boolean }
   | { kind: "edit"; bot: TerminalBot }
-  | { kind: "archive"; bot: TerminalBot };
+  | { kind: "archive"; bot: TerminalBot }
+  | { kind: "dossier"; bot: TerminalBot };
 
 export interface LedgerRequest {
   botId?: string | null;

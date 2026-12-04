@@ -12,6 +12,7 @@ import {
 import { adoptTerminalBot, archiveTerminalBot, patchTerminalBot } from "@/lib/terminalBotsApi";
 import { rem } from "@/lib/rem";
 import { ConfirmDialog } from "./ConfirmDialog";
+import { BotDossierDialog } from "./BotDossierDialog.web";
 import { BotCreateDialog, type BotCreateContext } from "./BotCreateDialog.web";
 import "./Primitives.css";
 
@@ -29,6 +30,7 @@ export function BotDialogHost({
   if (request.kind === "create") {
     return <BotCreateDialog key="create" isManager={request.isManager} ctx={{ ...create, spaces }} />;
   }
+  if (request.kind === "dossier") return <BotDossierDialog key={`dossier-${request.bot.id}`} bot={request.bot} />;
   if (request.kind === "archive") return <ArchiveBotConfirm request={request} />;
   return <BotFormDialog key={request.kind === "edit" ? request.bot.id : request.terminalId} request={request} spaces={spaces} />;
 }

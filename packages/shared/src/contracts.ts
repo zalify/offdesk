@@ -376,6 +376,8 @@ export interface StartAgentRun {
   device_id?: string
   /** Put the new terminal's tab in this Space (must be yours). Omitted: the Default Space. */
   space_id?: string
+  /** The terminal is adopted as a Bot right after: Claude gets its dossier through hooks. */
+  bot?: boolean
 }
 
 export interface StartedAgentRun {

@@ -81,6 +81,11 @@ export function TeamRows({
     }
   };
 
+  const openDossier = (bot: TerminalBot) => {
+    setMenuFor(null);
+    openBotDialog({ kind: "dossier", bot });
+  };
+
   const cancelBot = (bot: TerminalBot) => {
     setMenuFor(null);
     openBotDialog({ kind: "archive", bot });
@@ -96,6 +101,7 @@ export function TeamRows({
       onToggleMenu={() => setMenuFor((cur) => (cur === bot.id ? null : bot.id))}
       onOpen={() => onOpenBot(bot)}
       onMakeManager={() => void makeManager(bot)}
+      onDossier={() => openDossier(bot)}
       onCancel={() => cancelBot(bot)}
     />
   );
@@ -214,6 +220,7 @@ function TeamRow({
   onToggleMenu,
   onOpen,
   onMakeManager,
+  onDossier,
   onCancel,
 }: {
   bot: TerminalBot;
@@ -223,6 +230,7 @@ function TeamRow({
   onToggleMenu: () => void;
   onOpen: () => void;
   onMakeManager: () => void;
+  onDossier: () => void;
   onCancel: () => void;
 }) {
   const status = botStatus(bot);
@@ -350,6 +358,15 @@ function TeamRow({
               设为经理
             </button>
           ) : null}
+          <button
+            type="button"
+            data-testid="team-row-dossier"
+            className="odk-btn odk-btn--secondary odk-btn--sm"
+            style={actionBtn}
+            onClick={onDossier}
+          >
+            档案
+          </button>
           <button
             type="button"
             data-testid="team-cancel-bot"

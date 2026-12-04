@@ -2,6 +2,7 @@
 // full-screen panel (MobileNeedsYouPanel). One card renderer per kind, so both surfaces
 // answer the same way. `touch` bumps hit areas and input size for phones.
 
+import { useState } from "react";
 import type { TerminalInfo } from "@offdesk/shared";
 
 import { deliveryStatusCopy, staleLabel } from "@/lib/botsModel";
@@ -65,6 +66,17 @@ export function NeedsYouCardList({
               onDraft={(text) => onDraft(item.id, text)}
               onReply={(opts) => onReply(item, opts)}
               onOpenItem={() => onOpenLedgerItem(item)}
+            />
+          );
+        }
+        if (item.kind === "bot_rule" || item.kind === "bot_soul") {
+          return (
+            <BotProposalCard
+              key={item.id}
+              item={item}
+              busy={busy}
+              touch={touch}
+              onReply={(opts) => onReply(item, opts)}
             />
           );
         }
@@ -460,6 +472,76 @@ function BotItemCard({ item, touch, onOpen }: { item: NeedsYouItem; touch: boole
           在账本中打开
         </button>
       </div>
+    </div>
+  );
+}
+
+const LONG_PROPOSAL_CHARS = 200;
+
+/** A Bot's proposed rule (确认 / 不要) or drafted SOUL (采纳 / 不要); the text is the card's prompt. */
+function BotProposalCard({
+  item,
+  busy,
+  touch,
+  onReply,
+}: {
+  item: NeedsYouItem;
+  busy: boolean;
+  touch: boolean;
+  onReply: (opts: NeedsYouReplyOptions) => void;
+}) {
+  const isRule = item.kind === "bot_rule";
+  const name = item.bot_name ?? item.title;
+  const text = item.prompt ?? "";
+  const long = text.length > LONG_PROPOSAL_CHARS || text.split("\n").length > 6;
+  const [expanded, setExpanded] = useState(false);
+  const fontSize = touch ? 14 : 12;
+  const collapsed = long && !expanded;
+  return (
+    <div data-testid={isRule ? "needs-you-bot-rule" : "needs-you-bot-soul"} style={cardStyle}>
+      <BotHeader item={item} right={formatWaitingDuration(item.waiting_since_ms)} />
+      <div data-testid="needs-you-proposal-title" style={{ fontSize, fontWeight: 600 }}>
+        {isRule ? `${name} 想加一条规矩` : `${name} 起草了自己的身份（SOUL）`}
+      </div>
+      <div
+        data-testid="needs-you-proposal-text"
+        style={{
+          fontSize,
+          opacity: 0.92,
+          whiteSpace: "pre-wrap",
+          overflowWrap: "anywhere",
+          ...(collapsed
+            ? { maxHeight: "6.5em", overflow: "hidden", WebkitMaskImage: "linear-gradient(#000 60%, transparent)" }
+            : null),
+        }}
+      >
+        {text}
+      </div>
+      {long ? (
+        <button
+          type="button"
+          className="odk-status-btn odk-status-btn--quiet"
+          data-testid="needs-you-proposal-toggle"
+          onClick={() => setExpanded((v) => !v)}
+          style={{ alignSelf: "flex-start", textTransform: "none", ...buttonStyle(touch) }}
+        >
+          {expanded ? "收起" : "展开全文"}
+        </button>
+      ) : null}
+      {item.options && item.options.length > 0 ? (
+        <div style={{ display: "flex", flexWrap: "wrap", gap: 6 }}>
+          {item.options.map((opt) => (
+            <OptionButton
+              key={opt.id}
+              option={opt}
+              recommended={false}
+              disabled={busy}
+              touch={touch}
+              onClick={() => onReply({ optionId: opt.id })}
+            />
+          ))}
+        </div>
+      ) : null}
     </div>
   );
 }

@@ -216,7 +216,9 @@ struct ItemDetail {
 
 /// The terminal this CLI runs in (`$OFFDESK_TERMINAL_ID`), if any.
 pub fn terminal_id_from_env() -> Option<String> {
+    // The tmux backend exports only OFFDESK_SESSION (the same id); the pty daemon sets both.
     std::env::var(TERMINAL_ENV)
+        .or_else(|_| std::env::var("OFFDESK_SESSION"))
         .ok()
         .map(|id| id.trim().to_string())
         .filter(|id| !id.is_empty())
@@ -306,7 +308,7 @@ fn query_string(pairs: &[(&str, String)]) -> String {
     format!("?{}", encoded.join("&"))
 }
 
-fn urlencode(raw: &str) -> String {
+pub(crate) fn urlencode(raw: &str) -> String {
     let mut out = String::with_capacity(raw.len());
     for byte in raw.bytes() {
         match byte {
