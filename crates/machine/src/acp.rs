@@ -397,15 +397,30 @@ impl AcpManager {
         let handle = self.sessions.lock().unwrap().get(session_id).map(|h| {
             (h.cmd_tx.clone(), h.ended.clone())
         });
-        match handle {
+        let delivered = match handle {
             Some((cmd_tx, ended)) if !ended.load(Ordering::Acquire) => {
                 if cmd_tx.send(cmd).await.is_err() {
                     tracing::warn!(session_id = %session_id, "agent session actor is gone");
+                    false
+                } else {
+                    true
                 }
             }
             _ => {
                 tracing::warn!(session_id = %session_id, "command for unknown agent session");
+                false
             }
+        };
+        if !delivered {
+            // Reconcile hub state immediately instead of silently dropping the
+            // prompt and leaving the browser stuck on "Thinking...".
+            let _ = self
+                .outbound
+                .send(MachineToHub::AgentSessionExited {
+                    session_id: session_id.to_string(),
+                    reason: "session not found on machine".to_string(),
+                })
+                .await;
         }
     }
 

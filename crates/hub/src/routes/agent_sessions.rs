@@ -280,6 +280,94 @@ async fn create_agent_session(
     Ok(Json(info))
 }
 
+async fn dispatch_session_resume(
+    state: &AppState,
+    user_id: &str,
+    machine_id: &str,
+    row: &AgentSessionRow,
+) -> Result<(), (StatusCode, String)> {
+    let env_vars = {
+        let conn = state.db.get().map_err(db_error)?;
+        let vault_key = crate::db::vault::derive_vault_key(&state.jwt_secret);
+        let project_group = title_from_cwd(&row.cwd);
+        crate::db::vault::resolve_env_for_project(&conn, &vault_key, user_id, &project_group)
+    };
+
+    let handle = crate::bot_routing::effective_bot_handle(row);
+    let mut system_prompt_extra = crate::db::bot_items::build_bot_system_prompt_extra(
+        row.soul_md.as_deref(),
+        row.memory_md.as_deref(),
+        &row.cwd,
+        if row.handle.is_some() || row.persistent {
+            Some(handle.as_str())
+        } else {
+            None
+        },
+    );
+    if row.is_coordinator {
+        if let Some(ref sid) = row.space_id {
+            if let Ok(conn) = state.db.get() {
+                if let Ok(entries) =
+                    crate::db::space_coordinator::list_space_bot_directory(&conn, user_id, sid)
+                {
+                    let space_name = crate::db::spaces::get_space(&conn, user_id, sid)
+                        .ok()
+                        .flatten()
+                        .map(|s| s.name)
+                        .unwrap_or_else(|| sid.clone());
+                    let dir_block = crate::db::space_coordinator::format_space_directory_block(
+                        &space_name,
+                        &entries,
+                    );
+                    let live_ctx = crate::db::space_coordinator::build_space_live_context_block(
+                        &conn,
+                        user_id,
+                        sid,
+                        &space_name,
+                    );
+                    let mut combined = dir_block;
+                    if !live_ctx.is_empty() {
+                        combined.push_str("\n\n");
+                        combined.push_str(&live_ctx);
+                    }
+                    system_prompt_extra = Some(match system_prompt_extra {
+                        Some(existing) => format!("{existing}\n\n{combined}"),
+                        None => combined,
+                    });
+                }
+            }
+        }
+    }
+
+    state
+        .manager
+        .send_to_machine(
+            machine_id,
+            HubToMachine::AgentSessionStart {
+                session_id: row.id.clone(),
+                agent_kind: agent_sessions::kind_from_name(&row.agent_kind),
+                cwd: row.cwd.clone(),
+                auto_run: row.auto_run,
+                resume_acp_session_id: row.acp_session_id.clone(),
+                model_id: None,
+                initial_seq: Some(row.last_event_seq.max(0) as u64),
+                env_vars,
+                system_prompt_extra,
+            },
+        )
+        .await
+        .map_err(|e| (StatusCode::CONFLICT, e))?;
+
+    let conn = state.db.get().map_err(db_error)?;
+    agent_sessions::set_status(&conn, &row.id, AgentSessionStatus::Starting).map_err(db_error)?;
+    if let Ok(Some(updated)) = agent_sessions::find_session(&conn, &row.id) {
+        state
+            .manager
+            .publish_agent_session_updated(user_id, row_to_info(&updated));
+    }
+    Ok(())
+}
+
 async fn prompt_agent_session(
     State(state): State<AppState>,
     auth_user: AuthUser,
@@ -294,7 +382,7 @@ async fn prompt_agent_session(
         req.device_id.as_deref(),
     )?;
     if matches!(row.status.as_str(), "disconnected" | "error") {
-        return Err(not_live_error());
+        dispatch_session_resume(&state, &auth_user.user_id, &machine_id, &row).await?;
     }
     state
         .manager
@@ -419,83 +507,8 @@ async fn resume_agent_session(
         ));
     }
 
-    let env_vars = {
-        let conn = state.db.get().map_err(db_error)?;
-        let vault_key = crate::db::vault::derive_vault_key(&state.jwt_secret);
-        let project_group = title_from_cwd(&row.cwd);
-        crate::db::vault::resolve_env_for_project(&conn, &vault_key, &auth_user.user_id, &project_group)
-    };
+    dispatch_session_resume(&state, &auth_user.user_id, &machine_id, &row).await?;
 
-    let handle = crate::bot_routing::effective_bot_handle(&row);
-    let mut system_prompt_extra = crate::db::bot_items::build_bot_system_prompt_extra(
-        row.soul_md.as_deref(),
-        row.memory_md.as_deref(),
-        &row.cwd,
-        if row.handle.is_some() || row.persistent {
-            Some(handle.as_str())
-        } else {
-            None
-        },
-    );
-    if row.is_coordinator {
-        if let Some(ref sid) = row.space_id {
-            if let Ok(conn) = state.db.get() {
-                if let Ok(entries) =
-                    crate::db::space_coordinator::list_space_bot_directory(&conn, &auth_user.user_id, sid)
-                {
-                    let space_name = crate::db::spaces::get_space(&conn, &auth_user.user_id, sid)
-                        .ok()
-                        .flatten()
-                        .map(|s| s.name)
-                        .unwrap_or_else(|| sid.clone());
-                    let dir_block = crate::db::space_coordinator::format_space_directory_block(
-                        &space_name,
-                        &entries,
-                    );
-                    let live_ctx = crate::db::space_coordinator::build_space_live_context_block(
-                        &conn,
-                        &auth_user.user_id,
-                        sid,
-                        &space_name,
-                    );
-                    let mut combined = dir_block;
-                    if !live_ctx.is_empty() {
-                        combined.push_str("\n\n");
-                        combined.push_str(&live_ctx);
-                    }
-                    system_prompt_extra = Some(match system_prompt_extra {
-                        Some(existing) => format!("{existing}\n\n{combined}"),
-                        None => combined,
-                    });
-                }
-            }
-        }
-    }
-
-    state
-        .manager
-        .send_to_machine(
-            &machine_id,
-            HubToMachine::AgentSessionStart {
-                session_id: session_id.clone(),
-                agent_kind: agent_sessions::kind_from_name(&row.agent_kind),
-                cwd: row.cwd.clone(),
-                auto_run: row.auto_run,
-                resume_acp_session_id: row.acp_session_id.clone(),
-                model_id: None,
-                initial_seq: Some(row.last_event_seq.max(0) as u64),
-                env_vars,
-                system_prompt_extra,
-            },
-        )
-        .await
-        .map_err(|e| (StatusCode::CONFLICT, e))?;
-
-    {
-        let conn = state.db.get().map_err(db_error)?;
-        agent_sessions::set_status(&conn, &session_id, AgentSessionStatus::Starting)
-            .map_err(db_error)?;
-    }
     let conn = state.db.get().map_err(db_error)?;
     let row = agent_sessions::find_session(&conn, &session_id)
         .map_err(db_error)?

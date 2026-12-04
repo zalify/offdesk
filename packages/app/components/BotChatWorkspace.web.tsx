@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   ArrowUp,
+  AtSign,
   Bot,
   BookOpen,
   Brain,
@@ -9,13 +10,18 @@ import {
   ChevronDown,
   ChevronRight,
   ClipboardList,
+  Copy,
   Crown,
+  FileText,
   Hash,
   ImagePlus,
   KeyRound,
+  ListTodo,
+  Loader2,
   Play,
   Plus,
   RefreshCw,
+  RotateCcw,
   Save,
   Sparkles,
   Square,
@@ -54,7 +60,9 @@ import {
 import {
   cancelBotSession,
   createBotSession,
+  createTodo,
   createVaultSecret,
+  upsertDraft,
   deleteBotSession,
   deleteVaultSecret,
   getBotSessionEvents,
@@ -228,6 +236,25 @@ function formatAge(ms: number): string {
   return `${Math.floor(hr / 24)}d`;
 }
 
+function formatElapsed(sec: number): string {
+  if (sec < 60) return `${sec}s`;
+  const m = Math.floor(sec / 60);
+  const s = sec % 60;
+  return `${m}m ${s}s`;
+}
+
+function extractRoleSummary(soulMd: string): string {
+  for (const rawLine of soulMd.split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (!line || line.startsWith("#") || line.startsWith("---") || line.startsWith("```")) continue;
+    const cleaned = line.replace(/^[-*]\s+/, "").replace(/\*\*/g, "").trim();
+    if (cleaned.length >= 6) {
+      return cleaned.length > 96 ? `${cleaned.slice(0, 95)}…` : cleaned;
+    }
+  }
+  return "";
+}
+
 const STARTER_PROMPTS = [
   "看一下这个 Space 目前在推进什么",
   "梳理当前未完成的待办和风险项",
@@ -269,13 +296,20 @@ export function BotChatWorkspace({
 
   // Composer & actions
   const [composerText, setComposerText] = useState("");
+  const [composerFocused, setComposerFocused] = useState(false);
+  const [dragActive, setDragActive] = useState(false);
+  const [showMentionPicker, setShowMentionPicker] = useState(false);
   const [stagedImages, setStagedImages] = useState<
     Array<{ id: string; file: File; previewUrl: string }>
   >([]);
   const [sending, setSending] = useState(false);
   const [coordBusy, setCoordBusy] = useState(false);
   const [errorBanner, setErrorBanner] = useState<string | null>(null);
+  const [turnStartedAt, setTurnStartedAt] = useState<number | null>(null);
+  const [elapsedSec, setElapsedSec] = useState(0);
+  const [actionToast, setActionToast] = useState<Record<string, string>>({});
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const textareaRef = useRef<HTMLTextAreaElement | null>(null);
 
   // Quick work-item creation
   const [newItemTitle, setNewItemTitle] = useState("");
@@ -364,8 +398,35 @@ export function BotChatWorkspace({
   // Clear optimistic sends when switching selection
   useEffect(() => {
     setPendingUserMsgs([]);
+    setTurnStartedAt(null);
+    setElapsedSec(0);
+    setShowMentionPicker(false);
     stickToBottomRef.current = true;
   }, [selection]);
+
+  // Track elapsed seconds while a Bot turn is active or awaiting wakeup
+  const isTurnActive = selection.kind === "bot" && (activeBotWorking || pendingUserMsgs.length > 0);
+  useEffect(() => {
+    if (!isTurnActive) {
+      setTurnStartedAt(null);
+      setElapsedSec(0);
+      return;
+    }
+    const started = turnStartedAt ?? Date.now();
+    if (!turnStartedAt) setTurnStartedAt(started);
+    const tick = () => setElapsedSec(Math.max(0, Math.floor((Date.now() - started) / 1000)));
+    tick();
+    const id = setInterval(tick, 1000);
+    return () => clearInterval(id);
+  }, [isTurnActive, turnStartedAt]);
+
+  // Auto-resize composer textarea smoothly up to 180px
+  useEffect(() => {
+    const el = textareaRef.current;
+    if (!el) return;
+    el.style.height = "auto";
+    el.style.height = `${Math.min(180, Math.max(40, el.scrollHeight))}px`;
+  }, [composerText]);
 
   const refreshWorkspace = useCallback(async () => {
     try {
@@ -644,13 +705,113 @@ export function BotChatWorkspace({
     });
   };
 
-  const handleSend = async () => {
-    const rawText = composerText.trim();
-    if ((!rawText && stagedImages.length === 0) || sending) return;
+  const flashActionToast = (key: string, label: string) => {
+    setActionToast((prev) => ({ ...prev, [key]: label }));
+    setTimeout(() => {
+      setActionToast((prev) => {
+        if (prev[key] !== label) return prev;
+        const next = { ...prev };
+        delete next[key];
+        return next;
+      });
+    }, 1800);
+  };
+
+  const handleCopyMsg = async (key: string, text: string) => {
+    try {
+      await navigator.clipboard.writeText(text);
+      flashActionToast(key, "已复制");
+    } catch {
+      flashActionToast(key, "复制失败");
+    }
+  };
+
+  const handleSaveMsgToNote = async (key: string, text: string) => {
+    try {
+      const firstLine =
+        text
+          .split(/\r?\n/)
+          .map((l) => l.replace(/^#+\s*/, "").replace(/\*\*/g, "").trim())
+          .find((l) => l.length > 0) ?? "Bot Note";
+      const title = firstLine.length > 60 ? `${firstLine.slice(0, 59)}…` : firstLine;
+      await upsertDraft({
+        title,
+        content: text,
+        space_id: activeSpace?.id ?? null,
+        force_new: true,
+      });
+      flashActionToast(key, "已存为 Note");
+    } catch (err) {
+      setErrorBanner(err instanceof Error ? err.message : "Failed to save Note");
+    }
+  };
+
+  const handleCreateTodoFromMsg = async (key: string, text: string) => {
+    try {
+      const firstLine =
+        text
+          .split(/\r?\n/)
+          .map((l) => l.replace(/^#+\s*/, "").replace(/^[-*]\s+/, "").replace(/\*\*/g, "").trim())
+          .find((l) => l.length > 0) ?? "Follow up";
+      const title = firstLine.length > 80 ? `${firstLine.slice(0, 79)}…` : firstLine;
+      await createTodo({
+        title,
+        notes: text.slice(0, 1200),
+        space_id: activeSpace?.id ?? null,
+      });
+      flashActionToast(key, "已加入 Todo");
+    } catch (err) {
+      setErrorBanner(err instanceof Error ? err.message : "Failed to add Todo");
+    }
+  };
+
+  const handleCancelTurn = async () => {
+    if (!activeBot) return;
+    setErrorBanner(null);
+    try {
+      if (deviceId) {
+        await requestControl(activeBot.machine_id, deviceId).catch(() => {});
+      }
+      await cancelBotSession(activeBot.machine_id, activeBot.id);
+      setPendingUserMsgs([]);
+      await Promise.all([refreshWorkspace(), refreshActiveStream()]);
+    } catch (err) {
+      setErrorBanner(err instanceof Error ? err.message : "Failed to stop turn");
+    }
+  };
+
+  const handleRetryPending = async () => {
+    const lastPending = pendingUserMsgs[pendingUserMsgs.length - 1];
+    if (!lastPending || !activeBot || sending) return;
     setSending(true);
     setErrorBanner(null);
+    setTurnStartedAt(Date.now());
+    setElapsedSec(0);
+    try {
+      if (deviceId) {
+        await requestControl(activeBot.machine_id, deviceId).catch(() => {});
+      }
+      await resumeBotSession(activeBot.machine_id, activeBot.id, deviceId ?? undefined).catch(() => {});
+      await promptBotSession(activeBot.machine_id, activeBot.id, {
+        text: lastPending.text,
+        device_id: deviceId ?? undefined,
+      });
+      await Promise.all([refreshActiveStream(), refreshWorkspace()]);
+    } catch (err) {
+      setErrorBanner(err instanceof Error ? err.message : "Retry failed");
+    } finally {
+      setSending(false);
+    }
+  };
 
-    const imagesToUpload = stagedImages;
+  const handleSend = async (overrideText?: string) => {
+    const rawText = (overrideText ?? composerText).trim();
+    const imagesToUpload = overrideText !== undefined ? [] : stagedImages;
+    if ((!rawText && imagesToUpload.length === 0) || sending) return;
+    setSending(true);
+    setErrorBanner(null);
+    setShowMentionPicker(false);
+
     let finalText = rawText;
 
     try {
@@ -689,9 +850,13 @@ export function BotChatWorkspace({
 
       const optimisticKey = `opt-${Date.now()}`;
       setPendingUserMsgs((prev) => [...prev, { key: optimisticKey, text: finalText, at: Date.now() }]);
-      setComposerText("");
-      for (const item of imagesToUpload) URL.revokeObjectURL(item.previewUrl);
-      setStagedImages([]);
+      setTurnStartedAt(Date.now());
+      setElapsedSec(0);
+      if (overrideText === undefined) {
+        setComposerText("");
+        for (const item of imagesToUpload) URL.revokeObjectURL(item.previewUrl);
+        setStagedImages([]);
+      }
       stickToBottomRef.current = true;
 
       if (selection.kind === "channel") {
@@ -701,7 +866,7 @@ export function BotChatWorkspace({
           await requestControl(activeBot.machine_id, deviceId).catch(() => {});
         }
         if (activeBot.status === "disconnected" || activeBot.status === "error") {
-          await resumeBotSession(activeBot.machine_id, activeBot.id, deviceId ?? undefined);
+          await resumeBotSession(activeBot.machine_id, activeBot.id, deviceId ?? undefined).catch(() => {});
         }
         try {
           await promptBotSession(activeBot.machine_id, activeBot.id, {
@@ -826,6 +991,15 @@ export function BotChatWorkspace({
   const spaceItems = sortBotItems(
     allItems.filter((i) => !activeSpace || !i.space_id || i.space_id === activeSpace.id),
   );
+  const activeBotRoleSummary = useMemo(() => extractRoleSummary(soulText), [soulText]);
+  const spaceBotsForMention = useMemo(() => {
+    const list: CoordinatorBotSessionInfo[] = [];
+    if (coordinator) list.push(coordinator);
+    for (const b of specialistBots) {
+      if (!list.some((x) => x.id === b.id)) list.push(b);
+    }
+    return list;
+  }, [coordinator, specialistBots]);
   const desktopTitlebarOffset = isTauri() && !isTauriMobile() ? 36 : 0;
 
   return (
@@ -846,6 +1020,21 @@ export function BotChatWorkspace({
         overflow: "hidden",
       }}
     >
+      <style>{`
+        @keyframes offdeskBotPulse {
+          0%, 100% { opacity: 1; transform: scale(1); }
+          50% { opacity: 0.4; transform: scale(0.82); }
+        }
+        @keyframes offdeskBotSpin {
+          from { transform: rotate(0deg); }
+          to { transform: rotate(360deg); }
+        }
+        .offdesk-bot-pulse { animation: offdeskBotPulse 1.4s ease-in-out infinite; }
+        .offdesk-bot-spin { animation: offdeskBotSpin 1s linear infinite; }
+        .offdesk-bot-msg-actions { opacity: 0.45; transition: opacity 0.15s ease; }
+        .offdesk-bot-msg-wrap:hover .offdesk-bot-msg-actions { opacity: 1; }
+        .offdesk-starter-card:hover { background: ${colors.bg2} !important; border-color: ${colors.line} !important; }
+      `}</style>
       {/* LEFT RAIL */}
       {(!isCompact || sidebarOpenMobile) && (
         <aside
@@ -1191,11 +1380,59 @@ export function BotChatWorkspace({
 
       {/* CENTER STAGE */}
       {(!isCompact || !sidebarOpenMobile) && (
-        <main style={{ flex: 1, minWidth: 0, display: "flex", flexDirection: "column", background: colors.bg0 }}>
+        <main
+          onDragOver={(e) => {
+            if (Array.from(e.dataTransfer.types).includes("Files")) {
+              e.preventDefault();
+              if (!dragActive) setDragActive(true);
+            }
+          }}
+          onDragLeave={(e) => {
+            if (e.currentTarget === e.target) setDragActive(false);
+          }}
+          onDrop={(e) => {
+            e.preventDefault();
+            setDragActive(false);
+            const imgs = Array.from(e.dataTransfer.files ?? []).filter((f) =>
+              f.type.startsWith("image/"),
+            );
+            if (imgs.length > 0) stageComposerImages(imgs);
+          }}
+          style={{
+            flex: 1,
+            minWidth: 0,
+            display: "flex",
+            flexDirection: "column",
+            background: colors.bg0,
+            position: "relative",
+          }}
+        >
+          {dragActive && (
+            <div
+              onDragLeave={() => setDragActive(false)}
+              style={{
+                position: "absolute",
+                inset: 12,
+                zIndex: 40,
+                borderRadius: 14,
+                border: `2px dashed ${colors.accent}`,
+                background: colorAlpha.accentSoft,
+                display: "flex",
+                alignItems: "center",
+                justifyContent: "center",
+                color: colors.fg0,
+                fontSize: 15,
+                fontWeight: 600,
+                pointerEvents: "none",
+              }}
+            >
+              松开以上传截图到对话
+            </div>
+          )}
           {/* Clean Minimal Header */}
           <header
             style={{
-              height: 48,
+              height: 52,
               flexShrink: 0,
               padding: "0 18px",
               borderBottom: `1px solid ${colors.border}`,
@@ -1206,7 +1443,7 @@ export function BotChatWorkspace({
               gap: 12,
             }}
           >
-            <div style={{ display: "flex", alignItems: "center", gap: 9, minWidth: 0 }}>
+            <div style={{ display: "flex", alignItems: "center", gap: 10, minWidth: 0 }}>
               {isCompact && (
                 <button
                   type="button"
@@ -1217,23 +1454,60 @@ export function BotChatWorkspace({
                 </button>
               )}
               {selection.kind === "bot" && activeBot && (
-                <>
-                  <span
-                    style={{
-                      width: 8,
-                      height: 8,
-                      borderRadius: 99,
-                      background: statusDotColor(activeBot.status),
-                      flexShrink: 0,
-                    }}
-                  />
-                  <span style={{ fontWeight: 600, fontSize: 14, color: colors.fg0 }}>
-                    {formatBotHandle(activeBot.handle, activeBot.title)}
-                  </span>
-                  <span style={{ fontSize: 12, color: colors.fg3 }}>
-                    {activeBot.agent_kind} · {activeBot.status === "working" ? "working…" : activeBot.status}
-                  </span>
-                </>
+                <div style={{ display: "flex", flexDirection: "column", minWidth: 0, gap: 1 }}>
+                  <div style={{ display: "flex", alignItems: "center", gap: 8, minWidth: 0 }}>
+                    <span
+                      className={activeBotWorking ? "offdesk-bot-pulse" : undefined}
+                      style={{
+                        width: 8,
+                        height: 8,
+                        borderRadius: 99,
+                        background: statusDotColor(activeBot.status),
+                        flexShrink: 0,
+                      }}
+                    />
+                    <span style={{ fontWeight: 600, fontSize: 14, color: colors.fg0 }}>
+                      {formatBotHandle(activeBot.handle, activeBot.title)}
+                    </span>
+                    <span
+                      style={{
+                        fontSize: 11,
+                        padding: "1px 7px",
+                        borderRadius: 999,
+                        background: activeBotWorking ? colorAlpha.accentSoft : colors.bg1,
+                        border: `1px solid ${colors.border}`,
+                        color: activeBotWorking ? colors.accent : colors.fg2,
+                        fontWeight: 500,
+                        whiteSpace: "nowrap",
+                      }}
+                    >
+                      {activeBotWorking
+                        ? `Working · ${formatElapsed(elapsedSec)}`
+                        : activeBot.status === "disconnected"
+                          ? "Sleeping"
+                          : activeBot.status === "idle"
+                            ? "Ready"
+                            : activeBot.status}
+                    </span>
+                    <span style={{ fontSize: 11.5, color: colors.fg3, whiteSpace: "nowrap" }}>
+                      {activeBot.agent_kind}
+                    </span>
+                  </div>
+                  {activeBotRoleSummary && !isCompact && (
+                    <div
+                      style={{
+                        fontSize: 11.5,
+                        color: colors.fg3,
+                        paddingLeft: 16,
+                        overflow: "hidden",
+                        textOverflow: "ellipsis",
+                        whiteSpace: "nowrap",
+                      }}
+                    >
+                      {activeBotRoleSummary}
+                    </div>
+                  )}
+                </div>
               )}
               {selection.kind === "channel" && (
                 <>
@@ -1497,7 +1771,7 @@ export function BotChatWorkspace({
                             ? `直接说出你的需求，${formatBotHandle(coordinator.handle, coordinator.title)} 会自动协调处理，也可以 @ 指定专职助手。`
                             : "在左侧启用 Offdesk Bot 即可自动协调，或直接 @ 任意专职助手。"
                         }
-                        onPick={(p) => setComposerText(p)}
+                        onPick={(p) => void handleSend(p)}
                       />
                     )}
 
@@ -1514,8 +1788,9 @@ export function BotChatWorkspace({
                           </div>
                         );
                       }
+                      const msgKey = `ch-${msg.id}`;
                       return (
-                        <div key={msg.id} style={{ alignSelf: "flex-start", width: "100%" }}>
+                        <div key={msg.id} className="offdesk-bot-msg-wrap" style={{ alignSelf: "flex-start", width: "100%" }}>
                           <div style={{ display: "flex", alignItems: "center", gap: 7, marginBottom: 6, fontSize: 12, color: colors.fg2 }}>
                             <Bot size={13} color={colors.accent} />
                             <span style={{ fontWeight: 600, color: colors.fg0 }}>{msg.from_label || "Bot"}</span>
@@ -1523,6 +1798,37 @@ export function BotChatWorkspace({
                           </div>
                           <div style={assistantProseStyle}>
                             <DraftArtifactPreview content={msg.body} compact />
+                          </div>
+                          <div
+                            className="offdesk-bot-msg-actions"
+                            style={{ display: "flex", alignItems: "center", gap: 4, marginTop: 6 }}
+                          >
+                            <button
+                              type="button"
+                              onClick={() => void handleCopyMsg(msgKey, msg.body)}
+                              style={msgActionBtnStyle}
+                            >
+                              <Copy size={12} /> 复制
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => void handleSaveMsgToNote(msgKey, msg.body)}
+                              style={msgActionBtnStyle}
+                            >
+                              <FileText size={12} /> 存为 Note
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => void handleCreateTodoFromMsg(msgKey, msg.body)}
+                              style={msgActionBtnStyle}
+                            >
+                              <ListTodo size={12} /> 建 Todo
+                            </button>
+                            {actionToast[msgKey] && (
+                              <span style={{ fontSize: 11.5, color: colors.ok, marginLeft: 4 }}>
+                                {actionToast[msgKey]}
+                              </span>
+                            )}
                           </div>
                         </div>
                       );
@@ -1534,13 +1840,17 @@ export function BotChatWorkspace({
                     pendingUserMsgs.length === 0 && (
                       <EmptyStarter
                         title={formatBotHandle(activeBot.handle, activeBot.title)}
-                        subtitle="直接下达任务或提问。它的角色设定（SOUL.md）、长期记忆（MEMORY.md）与工单都可在右上角随时查看编辑。"
-                        onPick={(p) => setComposerText(p)}
+                        subtitle={
+                          activeBotRoleSummary ||
+                          "直接下达任务或提问。它的角色设定（SOUL.md）、长期记忆（MEMORY.md）与工单都可在右上角随时查看编辑。"
+                        }
+                        onPick={(p) => void handleSend(p)}
                       />
                     )}
 
                   {selection.kind === "bot" &&
-                    timeline.map((item) => {
+                    timeline.map((item, idx) => {
+                      const isLastItem = idx === timeline.length - 1;
                       if (item.kind === "user") {
                         return (
                           <div key={item.key} style={{ alignSelf: "flex-end", maxWidth: "78%" }}>
@@ -1549,7 +1859,17 @@ export function BotChatWorkspace({
                         );
                       }
                       if (item.kind === "activity") {
-                        return <ActivityAccordion key={item.key} steps={item.steps} />;
+                        const isLiveActivity =
+                          isLastItem && (activeBotWorking || pendingUserMsgs.length > 0);
+                        return (
+                          <ActivityAccordion
+                            key={item.key}
+                            steps={item.steps}
+                            isLive={isLiveActivity}
+                            elapsedSec={isLiveActivity ? elapsedSec : undefined}
+                            onStop={isLiveActivity && activeBotWorking ? () => void handleCancelTurn() : undefined}
+                          />
+                        );
                       }
                       if (item.kind === "error") {
                         return (
@@ -1571,164 +1891,287 @@ export function BotChatWorkspace({
                         );
                       }
                       return (
-                        <div key={item.key} style={{ alignSelf: "flex-start", width: "100%" }}>
+                        <div key={item.key} className="offdesk-bot-msg-wrap" style={{ alignSelf: "flex-start", width: "100%" }}>
                           <div style={assistantProseStyle}>
                             <DraftArtifactPreview content={item.text} compact />
                           </div>
+                          {(!isLastItem || !activeBotWorking) && (
+                            <div
+                              className="offdesk-bot-msg-actions"
+                              style={{ display: "flex", alignItems: "center", gap: 4, marginTop: 6 }}
+                            >
+                              <button
+                                type="button"
+                                onClick={() => void handleCopyMsg(item.key, item.text)}
+                                style={msgActionBtnStyle}
+                              >
+                                <Copy size={12} /> 复制
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => void handleSaveMsgToNote(item.key, item.text)}
+                                style={msgActionBtnStyle}
+                              >
+                                <FileText size={12} /> 存为 Note
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => void handleCreateTodoFromMsg(item.key, item.text)}
+                                style={msgActionBtnStyle}
+                              >
+                                <ListTodo size={12} /> 建 Todo
+                              </button>
+                              {actionToast[item.key] && (
+                                <span style={{ fontSize: 11.5, color: colors.ok, marginLeft: 4 }}>
+                                  {actionToast[item.key]}
+                                </span>
+                              )}
+                            </div>
+                          )}
                         </div>
                       );
                     })}
 
                   {/* Optimistic user messages */}
                   {pendingUserMsgs.map((p) => (
-                    <div key={p.key} style={{ alignSelf: "flex-end", maxWidth: "78%", opacity: 0.85 }}>
+                    <div key={p.key} style={{ alignSelf: "flex-end", maxWidth: "78%", opacity: 0.9 }}>
                       <div style={userBubbleStyle}>{p.text}</div>
                     </div>
                   ))}
 
-                  {/* Live working status indicator */}
-                  {(activeBotWorking || pendingUserMsgs.length > 0) && selection.kind === "bot" && (
-                    <div
-                      style={{
-                        display: "inline-flex",
-                        alignItems: "center",
-                        gap: 8,
-                        padding: "6px 12px",
-                        borderRadius: 999,
-                        background: colors.bg1,
-                        border: `1px solid ${colors.border}`,
-                        color: colors.fg2,
-                        fontSize: 12.5,
-                        alignSelf: "flex-start",
-                      }}
-                    >
-                      <span
-                        style={{
-                          width: 7,
-                          height: 7,
-                          borderRadius: 99,
-                          background: colors.accent,
-                          display: "inline-block",
-                        }}
-                      />
-                      <span>
-                        {(() => {
-                          const last = timeline[timeline.length - 1];
-                          if (last?.kind === "activity") {
-                            const latestStep = last.steps[last.steps.length - 1];
-                            if (latestStep) {
-                              return `Working · ${latestStep.title} (${last.steps.length} steps)`;
-                            }
-                          }
-                          return "Thinking…";
-                        })()}
-                      </span>
-                    </div>
-                  )}
+                  {/* Live execution / wakeup / stuck-recovery card */}
+                  {selection.kind === "bot" &&
+                    activeBot &&
+                    (activeBotWorking || pendingUserMsgs.length > 0) &&
+                    timeline[timeline.length - 1]?.kind !== "activity" && (() => {
+                      const seemsStuck = pendingUserMsgs.length > 0 && !activeBotWorking && elapsedSec >= 12;
+                      return (
+                        <div
+                          style={{
+                            alignSelf: "flex-start",
+                            width: "100%",
+                            maxWidth: 520,
+                            padding: "11px 14px",
+                            borderRadius: 12,
+                            background: colors.bg1,
+                            border: `1px solid ${seemsStuck ? colors.warn : colors.border}`,
+                            display: "flex",
+                            alignItems: "center",
+                            justifyContent: "space-between",
+                            gap: 12,
+                          }}
+                        >
+                          <div style={{ display: "flex", alignItems: "center", gap: 10, minWidth: 0 }}>
+                            {seemsStuck ? (
+                              <span
+                                style={{
+                                  width: 8,
+                                  height: 8,
+                                  borderRadius: 99,
+                                  background: colors.warn,
+                                  flexShrink: 0,
+                                }}
+                              />
+                            ) : (
+                              <Loader2 size={14} color={colors.accent} className="offdesk-bot-spin" />
+                            )}
+                            <div style={{ display: "flex", flexDirection: "column", gap: 2, minWidth: 0 }}>
+                              <span style={{ fontSize: 13, fontWeight: 500, color: colors.fg0 }}>
+                                {seemsStuck
+                                  ? `${formatBotHandle(activeBot.handle, activeBot.title)} 暂未收到响应`
+                                  : activeBot.status === "starting" || pendingUserMsgs.length > 0 && !activeBotWorking
+                                    ? `正在唤醒 ${formatBotHandle(activeBot.handle, activeBot.title)}…`
+                                    : `${formatBotHandle(activeBot.handle, activeBot.title)} 正在思考与分析…`}
+                              </span>
+                              <span style={{ fontSize: 11.5, color: colors.fg3 }}>
+                                {seemsStuck
+                                  ? `已等待 ${formatElapsed(elapsedSec)}，可能刚经历服务重启，点击右侧重试唤醒`
+                                  : `已耗时 ${formatElapsed(elapsedSec)} · 实时流式输出中`}
+                              </span>
+                            </div>
+                          </div>
+                          <div style={{ display: "flex", alignItems: "center", gap: 6, flexShrink: 0 }}>
+                            {seemsStuck ? (
+                              <>
+                                <button
+                                  type="button"
+                                  disabled={sending}
+                                  onClick={() => void handleRetryPending()}
+                                  style={{ ...tinyItemBtnStyle, color: colors.fg0, fontWeight: 500 }}
+                                >
+                                  <RotateCcw size={11} /> 重试唤醒
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => setPendingUserMsgs([])}
+                                  style={{ ...tinyItemBtnStyle, color: colors.fg3 }}
+                                >
+                                  取消
+                                </button>
+                              </>
+                            ) : activeBotWorking ? (
+                              <button
+                                type="button"
+                                onClick={() => void handleCancelTurn()}
+                                style={{ ...tinyItemBtnStyle, color: colors.fg2 }}
+                              >
+                                <Square size={10} /> 停止
+                              </button>
+                            ) : null}
+                          </div>
+                        </div>
+                      );
+                    })()}
                 </div>
               </div>
 
-              {/* UNIFIED MODERN COMPOSER (with Cmd+V image paste & attach) */}
+              {/* UNIFIED MODERN COMPOSER (Claude/ChatGPT-grade elevated card) */}
               <div style={{ padding: "8px 20px 18px", background: colors.bg0 }}>
                 <div
                   style={{
                     maxWidth: 740,
                     width: "100%",
                     margin: "0 auto",
-                    background: colors.bg1,
-                    border: `1px solid ${colors.border}`,
-                    borderRadius: 14,
-                    padding: "10px 12px",
-                    display: "flex",
-                    flexDirection: "column",
-                    gap: 8,
+                    position: "relative",
                   }}
                 >
-                  {stagedImages.length > 0 && (
-                    <div style={{ display: "flex", flexWrap: "wrap", gap: 8 }}>
-                      {stagedImages.map((img) => (
-                        <div
-                          key={img.id}
-                          style={{
-                            position: "relative",
-                            width: 56,
-                            height: 56,
-                            borderRadius: 8,
-                            overflow: "hidden",
-                            border: `1px solid ${colors.border}`,
-                            background: colors.bg0,
-                          }}
-                        >
-                          <img
-                            src={img.previewUrl}
-                            alt={img.file.name || "Pasted image"}
-                            style={{ width: "100%", height: "100%", objectFit: "cover", display: "block" }}
-                          />
-                          <button
-                            type="button"
-                            onClick={() => removeStagedImage(img.id)}
-                            title="Remove image"
-                            style={{
-                              position: "absolute",
-                              top: 2,
-                              right: 2,
-                              width: 18,
-                              height: 18,
-                              borderRadius: 99,
-                              border: "none",
-                              background: "rgba(0,0,0,0.65)",
-                              color: "#fff",
-                              cursor: "pointer",
-                              display: "inline-flex",
-                              alignItems: "center",
-                              justifyContent: "center",
-                              padding: 0,
-                            }}
-                          >
-                            <X size={11} />
-                          </button>
-                        </div>
-                      ))}
-                    </div>
-                  )}
-                  <div style={{ display: "flex", alignItems: "flex-end", gap: 8 }}>
-                    <input
-                      ref={fileInputRef}
-                      type="file"
-                      accept="image/*"
-                      multiple
-                      style={{ display: "none" }}
-                      onChange={(e) => {
-                        const files = Array.from(e.target.files ?? []).filter((f) =>
-                          f.type.startsWith("image/"),
-                        );
-                        stageComposerImages(files);
-                        e.target.value = "";
-                      }}
-                    />
-                    <button
-                      type="button"
-                      onClick={() => fileInputRef.current?.click()}
-                      title="Attach image (or paste with ⌘V / Ctrl+V)"
+                  {showMentionPicker && spaceBotsForMention.length > 0 && (
+                    <div
                       style={{
-                        width: 32,
-                        height: 32,
-                        borderRadius: 9,
-                        border: "none",
-                        background: "transparent",
-                        color: colors.fg2,
-                        cursor: "pointer",
-                        display: "inline-flex",
-                        alignItems: "center",
-                        justifyContent: "center",
-                        flexShrink: 0,
+                        position: "absolute",
+                        bottom: "calc(100% + 8px)",
+                        left: 0,
+                        minWidth: 220,
+                        maxWidth: 320,
+                        background: colors.bg1,
+                        border: `1px solid ${colors.border}`,
+                        borderRadius: 10,
+                        padding: 6,
+                        boxShadow: "0 8px 24px rgba(0,0,0,0.18)",
+                        display: "flex",
+                        flexDirection: "column",
+                        gap: 2,
+                        zIndex: 25,
                       }}
                     >
-                      <ImagePlus size={16} />
-                    </button>
+                      <div style={{ fontSize: 10.5, fontWeight: 600, color: colors.fg3, padding: "4px 8px" }}>
+                        @ 提及 Space 助手
+                      </div>
+                      {spaceBotsForMention.map((b) => {
+                        const handle = formatBotHandle(b.handle, b.title);
+                        return (
+                          <button
+                            key={b.id}
+                            type="button"
+                            onClick={() => {
+                              setComposerText((prev) =>
+                                prev && !prev.endsWith(" ") ? `${prev} ${handle} ` : `${prev}${handle} `,
+                              );
+                              setShowMentionPicker(false);
+                              textareaRef.current?.focus();
+                            }}
+                            style={{
+                              width: "100%",
+                              border: "none",
+                              background: "transparent",
+                              color: colors.fg0,
+                              borderRadius: 7,
+                              padding: "6px 8px",
+                              fontSize: 12.5,
+                              cursor: "pointer",
+                              display: "flex",
+                              alignItems: "center",
+                              justifyContent: "space-between",
+                              textAlign: "left",
+                            }}
+                          >
+                            <span style={{ display: "inline-flex", alignItems: "center", gap: 6, fontWeight: 500 }}>
+                              <span
+                                style={{
+                                  width: 6,
+                                  height: 6,
+                                  borderRadius: 99,
+                                  background: statusDotColor(b.status),
+                                }}
+                              />
+                              {handle}
+                            </span>
+                            <span style={{ fontSize: 11, color: colors.fg3 }}>{b.agent_kind}</span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  )}
+
+                  <div
+                    style={{
+                      background: colors.bg1,
+                      border: `1px solid ${composerFocused ? colors.line : colors.border}`,
+                      borderRadius: 16,
+                      padding: "10px 12px 8px",
+                      boxShadow: composerFocused
+                        ? "0 4px 20px rgba(0, 0, 0, 0.08)"
+                        : "0 2px 10px rgba(0, 0, 0, 0.04)",
+                      transition: "border-color 0.15s ease, box-shadow 0.15s ease",
+                      display: "flex",
+                      flexDirection: "column",
+                      gap: 8,
+                    }}
+                  >
+                    {stagedImages.length > 0 && (
+                      <div style={{ display: "flex", flexWrap: "wrap", gap: 8 }}>
+                        {stagedImages.map((img) => (
+                          <div
+                            key={img.id}
+                            style={{
+                              position: "relative",
+                              width: 60,
+                              height: 60,
+                              borderRadius: 9,
+                              overflow: "hidden",
+                              border: `1px solid ${colors.border}`,
+                              background: colors.bg0,
+                            }}
+                          >
+                            <img
+                              src={img.previewUrl}
+                              alt={img.file.name || "Pasted image"}
+                              style={{ width: "100%", height: "100%", objectFit: "cover", display: "block" }}
+                            />
+                            <button
+                              type="button"
+                              onClick={() => removeStagedImage(img.id)}
+                              title="Remove image"
+                              style={{
+                                position: "absolute",
+                                top: 2,
+                                right: 2,
+                                width: 18,
+                                height: 18,
+                                borderRadius: 99,
+                                border: "none",
+                                background: "rgba(0,0,0,0.68)",
+                                color: "#fff",
+                                cursor: "pointer",
+                                display: "inline-flex",
+                                alignItems: "center",
+                                justifyContent: "center",
+                                padding: 0,
+                              }}
+                            >
+                              <X size={11} />
+                            </button>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+
                     <textarea
+                      ref={textareaRef}
                       rows={1}
                       value={composerText}
+                      onFocus={() => setComposerFocused(true)}
+                      onBlur={() => setComposerFocused(false)}
                       onChange={(e) => setComposerText(e.target.value)}
                       onPaste={(e) => {
                         const imgs = extractClipboardImageFiles(e.clipboardData);
@@ -1746,57 +2189,151 @@ export function BotChatWorkspace({
                       placeholder={
                         selection.kind === "channel"
                           ? coordinator
-                            ? `给 #${selection.channel.replace(/^#/, "")} 发消息或粘贴图片（自动由 ${formatBotHandle(coordinator.handle, coordinator.title)} 协调）…`
-                            : `给 #${selection.channel.replace(/^#/, "")} 发消息或粘贴图片…`
+                            ? `给 #${selection.channel.replace(/^#/, "")} 发消息、拖入或 ⌘V 粘贴截图（由 ${formatBotHandle(coordinator.handle, coordinator.title)} 自动协调）…`
+                            : `给 #${selection.channel.replace(/^#/, "")} 发消息、拖入或 ⌘V 粘贴截图…`
                           : activeBot
-                            ? `给 ${formatBotHandle(activeBot.handle, activeBot.title)} 发消息或 ⌘V 粘贴截图…`
+                            ? `给 ${formatBotHandle(activeBot.handle, activeBot.title)} 下达任务，拖入或 ⌘V 粘贴截图…`
                             : "选择一个助手或房间…"
                       }
                       style={{
-                        flex: 1,
+                        width: "100%",
                         resize: "none",
                         background: "transparent",
                         color: colors.fg0,
                         border: "none",
                         outline: "none",
-                        padding: "4px 2px",
+                        padding: "2px 4px",
                         fontSize: 14,
-                        lineHeight: 1.5,
-                        minHeight: 28,
-                        maxHeight: 140,
+                        lineHeight: 1.55,
+                        minHeight: 40,
+                        maxHeight: 180,
+                        boxSizing: "border-box",
                         fontFamily: PROSE_FONT,
                       }}
                     />
-                    <button
-                      type="button"
-                      disabled={sending || (!composerText.trim() && stagedImages.length === 0)}
-                      onClick={() => void handleSend()}
-                      title="Send (Enter)"
+
+                    {/* Composer bottom toolbar */}
+                    <div
                       style={{
-                        width: 32,
-                        height: 32,
-                        borderRadius: 9,
-                        border: "none",
-                        background:
-                          composerText.trim() || stagedImages.length > 0
-                            ? colors.accent
-                            : colors.bg2,
-                        color:
-                          composerText.trim() || stagedImages.length > 0
-                            ? colors.bg0
-                            : colors.fg3,
-                        cursor:
-                          sending || (!composerText.trim() && stagedImages.length === 0)
-                            ? "not-allowed"
-                            : "pointer",
-                        display: "inline-flex",
+                        display: "flex",
                         alignItems: "center",
-                        justifyContent: "center",
-                        flexShrink: 0,
+                        justifyContent: "space-between",
+                        gap: 8,
+                        paddingTop: 2,
                       }}
                     >
-                      <ArrowUp size={16} />
-                    </button>
+                      <div style={{ display: "flex", alignItems: "center", gap: 4 }}>
+                        <input
+                          ref={fileInputRef}
+                          type="file"
+                          accept="image/*"
+                          multiple
+                          style={{ display: "none" }}
+                          onChange={(e) => {
+                            const files = Array.from(e.target.files ?? []).filter((f) =>
+                              f.type.startsWith("image/"),
+                            );
+                            stageComposerImages(files);
+                            e.target.value = "";
+                          }}
+                        />
+                        <button
+                          type="button"
+                          onClick={() => fileInputRef.current?.click()}
+                          title="上传图片（或直接 ⌘V 粘贴 / 拖拽）"
+                          style={composerToolBtnStyle}
+                        >
+                          <ImagePlus size={15} />
+                        </button>
+                        {spaceBotsForMention.length > 0 && (
+                          <button
+                            type="button"
+                            onClick={() => setShowMentionPicker((v) => !v)}
+                            title="@ 提及 Space 助手"
+                            style={{
+                              ...composerToolBtnStyle,
+                              background: showMentionPicker ? colors.bg2 : "transparent",
+                              color: showMentionPicker ? colors.fg0 : colors.fg2,
+                            }}
+                          >
+                            <AtSign size={15} />
+                          </button>
+                        )}
+                        {!isCompact && (
+                          <span style={{ fontSize: 11, color: colors.fg3, marginLeft: 4 }}>
+                            Enter 发送 · Shift+Enter 换行 · ⌘V 贴图
+                          </span>
+                        )}
+                      </div>
+
+                      <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+                        {selection.kind === "bot" && activeBot && !isCompact && (
+                          <span style={{ fontSize: 11, color: colors.fg3 }}>
+                            {activeBot.agent_kind}
+                          </span>
+                        )}
+                        {selection.kind === "bot" &&
+                        activeBotWorking &&
+                        !composerText.trim() &&
+                        stagedImages.length === 0 ? (
+                          <button
+                            type="button"
+                            onClick={() => void handleCancelTurn()}
+                            title="停止当前执行"
+                            style={{
+                              width: 32,
+                              height: 32,
+                              borderRadius: 10,
+                              border: "none",
+                              background: colors.fg0,
+                              color: colors.bg0,
+                              cursor: "pointer",
+                              display: "inline-flex",
+                              alignItems: "center",
+                              justifyContent: "center",
+                              flexShrink: 0,
+                            }}
+                          >
+                            <Square size={12} fill="currentColor" />
+                          </button>
+                        ) : (
+                          <button
+                            type="button"
+                            disabled={sending || (!composerText.trim() && stagedImages.length === 0)}
+                            onClick={() => void handleSend()}
+                            title="发送 (Enter)"
+                            style={{
+                              width: 32,
+                              height: 32,
+                              borderRadius: 10,
+                              border: "none",
+                              background:
+                                composerText.trim() || stagedImages.length > 0
+                                  ? colors.accent
+                                  : colors.bg2,
+                              color:
+                                composerText.trim() || stagedImages.length > 0
+                                  ? colors.bg0
+                                  : colors.fg3,
+                              cursor:
+                                sending || (!composerText.trim() && stagedImages.length === 0)
+                                  ? "not-allowed"
+                                  : "pointer",
+                              display: "inline-flex",
+                              alignItems: "center",
+                              justifyContent: "center",
+                              flexShrink: 0,
+                            }}
+                          >
+                            {sending ? (
+                              <Loader2 size={15} className="offdesk-bot-spin" />
+                            ) : (
+                              <ArrowUp size={16} />
+                            )}
+                          </button>
+                        )}
+                      </div>
+                    </div>
                   </div>
                 </div>
               </div>
@@ -2296,44 +2833,95 @@ export function BotChatWorkspace({
   );
 }
 
-function ActivityAccordion({ steps }: { steps: ActivityStep[] }) {
-  const [expanded, setExpanded] = useState(false);
+function ActivityAccordion({
+  steps,
+  isLive = false,
+  elapsedSec,
+  onStop,
+}: {
+  steps: ActivityStep[];
+  isLive?: boolean;
+  elapsedSec?: number;
+  onStop?: () => void;
+}) {
+  const [userExpanded, setUserExpanded] = useState<boolean | null>(null);
+  const expanded = userExpanded !== null ? userExpanded : isLive;
+
   const runningStep = steps.find((s) => s.status === "running");
   const latest = runningStep ?? steps[steps.length - 1];
-  const label = runningStep
-    ? `Working · ${latest.title}`
-    : `${steps.length} ${steps.length === 1 ? "step" : "steps"} · ${latest?.title ?? "completed"}`;
+  const toolCount = steps.filter((s) => s.kind === "tool").length;
+  const thoughtCount = steps.filter((s) => s.kind === "thought").length;
+
+  const summaryLabel = isLive
+    ? `${latest?.kind === "thought" ? "思考中" : latest?.title ?? "执行中"}${
+        elapsedSec !== undefined ? ` · ${formatElapsed(elapsedSec)}` : ""
+      }`
+    : `${
+        toolCount > 0
+          ? `已完成 ${toolCount} 步工具调用`
+          : thoughtCount > 0
+            ? "已完成思考"
+            : `已完成 ${steps.length} 步`
+      }${latest?.title && latest.kind === "tool" ? ` · ${latest.title}` : ""}`;
 
   return (
-    <div style={{ alignSelf: "flex-start", width: "100%" }}>
-      <button
-        type="button"
-        onClick={() => setExpanded((v) => !v)}
-        style={{
-          border: "none",
-          background: "transparent",
-          padding: "4px 2px",
-          color: colors.fg3,
-          fontSize: 12.5,
-          cursor: "pointer",
-          display: "inline-flex",
-          alignItems: "center",
-          gap: 6,
-          maxWidth: "100%",
-          fontFamily: PROSE_FONT,
-        }}
-      >
-        {expanded ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
-        <Wrench size={12} color={runningStep ? colors.accent : colors.fg3} />
-        <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
-          {label}
-        </span>
-      </button>
+    <div
+      style={{
+        alignSelf: "flex-start",
+        width: "100%",
+        borderRadius: isLive || expanded ? 12 : 8,
+        border: isLive || expanded ? `1px solid ${colors.border}` : "1px solid transparent",
+        background: isLive || expanded ? colors.bg1 : "transparent",
+        padding: isLive || expanded ? "8px 12px" : "2px 0",
+        transition: "background 0.15s ease, border-color 0.15s ease",
+      }}
+    >
+      <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
+        <button
+          type="button"
+          onClick={() => setUserExpanded(!expanded)}
+          style={{
+            border: "none",
+            background: "transparent",
+            padding: "2px 2px",
+            color: isLive ? colors.fg0 : colors.fg2,
+            fontSize: 12.5,
+            fontWeight: isLive ? 500 : 400,
+            cursor: "pointer",
+            display: "inline-flex",
+            alignItems: "center",
+            gap: 7,
+            minWidth: 0,
+            flex: 1,
+            textAlign: "left",
+            fontFamily: PROSE_FONT,
+          }}
+        >
+          {expanded ? <ChevronDown size={13} color={colors.fg3} /> : <ChevronRight size={13} color={colors.fg3} />}
+          {isLive ? (
+            <Loader2 size={13} color={colors.accent} className="offdesk-bot-spin" />
+          ) : (
+            <Wrench size={12} color={colors.fg3} />
+          )}
+          <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+            {summaryLabel}
+          </span>
+        </button>
+        {isLive && onStop && (
+          <button
+            type="button"
+            onClick={onStop}
+            style={{ ...tinyItemBtnStyle, color: colors.fg2, flexShrink: 0 }}
+          >
+            <Square size={10} /> 停止
+          </button>
+        )}
+      </div>
       {expanded && (
         <div
           style={{
-            marginTop: 6,
-            marginLeft: 8,
+            marginTop: 8,
+            marginLeft: 6,
             paddingLeft: 12,
             borderLeft: `1px solid ${colors.border}`,
             display: "flex",
@@ -2341,42 +2929,56 @@ function ActivityAccordion({ steps }: { steps: ActivityStep[] }) {
             gap: 8,
           }}
         >
-          {steps.map((s) => (
-            <div key={s.key} style={{ fontSize: 12, color: colors.fg2 }}>
-              <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
-                <span
-                  style={{
-                    width: 6,
-                    height: 6,
-                    borderRadius: 99,
-                    background: s.status === "running" ? colors.accent : colors.fg3,
-                    flexShrink: 0,
-                  }}
-                />
-                <span style={{ fontFamily: "monospace", fontSize: 11.5, color: colors.fg1 }}>
-                  {s.title}
-                </span>
+          {steps.map((s) => {
+            const isRunning = s.status === "running";
+            const isErr = s.status === "error" || s.status === "failed";
+            return (
+              <div key={s.key} style={{ fontSize: 12, color: colors.fg2 }}>
+                <div style={{ display: "flex", alignItems: "center", gap: 7 }}>
+                  {isRunning ? (
+                    <Loader2 size={11} color={colors.accent} className="offdesk-bot-spin" />
+                  ) : isErr ? (
+                    <span style={{ width: 6, height: 6, borderRadius: 99, background: colors.err, flexShrink: 0 }} />
+                  ) : s.kind === "thought" ? (
+                    <Brain size={11} color={colors.fg3} />
+                  ) : (
+                    <Check size={11} color={colors.ok} />
+                  )}
+                  <span
+                    style={{
+                      fontFamily: s.kind === "tool" ? "monospace" : PROSE_FONT,
+                      fontSize: s.kind === "tool" ? 11.5 : 12,
+                      color: isRunning ? colors.fg0 : colors.fg1,
+                      fontWeight: isRunning ? 500 : 400,
+                    }}
+                  >
+                    {s.kind === "thought" ? "思考过程" : s.title}
+                  </span>
+                </div>
+                {s.text && (
+                  <pre
+                    style={{
+                      margin: "4px 0 0 18px",
+                      padding: "6px 9px",
+                      borderRadius: 7,
+                      background: colors.bg0,
+                      border: `1px solid ${colors.border}`,
+                      color: colors.fg2,
+                      fontSize: 11.5,
+                      fontFamily: s.kind === "thought" ? PROSE_FONT : "monospace",
+                      lineHeight: 1.5,
+                      maxHeight: 160,
+                      overflow: "auto",
+                      whiteSpace: "pre-wrap",
+                      wordBreak: "break-word",
+                    }}
+                  >
+                    {s.text}
+                  </pre>
+                )}
               </div>
-              {s.text && (
-                <pre
-                  style={{
-                    margin: "4px 0 0 12px",
-                    padding: "6px 8px",
-                    borderRadius: 6,
-                    background: colors.bg1,
-                    color: colors.fg3,
-                    fontSize: 11,
-                    maxHeight: 160,
-                    overflow: "auto",
-                    whiteSpace: "pre-wrap",
-                    wordBreak: "break-word",
-                  }}
-                >
-                  {s.text}
-                </pre>
-              )}
-            </div>
-          ))}
+            );
+          })}
         </div>
       )}
     </div>
@@ -2395,42 +2997,103 @@ function EmptyStarter({
   return (
     <div
       style={{
-        margin: "56px auto 24px",
-        maxWidth: 520,
+        margin: "48px auto 20px",
+        maxWidth: 560,
+        width: "100%",
         textAlign: "center",
-        padding: "0 16px",
+        padding: "0 12px",
         display: "flex",
         flexDirection: "column",
         alignItems: "center",
         gap: 10,
       }}
     >
-      <div style={{ fontWeight: 600, fontSize: 18, color: colors.fg0 }}>{title}</div>
-      <div style={{ fontSize: 13.5, color: colors.fg2, lineHeight: 1.6 }}>{subtitle}</div>
-      <div style={{ display: "flex", flexWrap: "wrap", justifyContent: "center", gap: 8, marginTop: 10 }}>
+      <div
+        style={{
+          width: 40,
+          height: 40,
+          borderRadius: 12,
+          background: colors.bg1,
+          border: `1px solid ${colors.border}`,
+          display: "flex",
+          alignItems: "center",
+          justifyContent: "center",
+          marginBottom: 4,
+        }}
+      >
+        <Sparkles size={18} color={colors.accent} />
+      </div>
+      <div style={{ fontWeight: 600, fontSize: 19, color: colors.fg0 }}>{title}</div>
+      <div style={{ fontSize: 13.5, color: colors.fg2, lineHeight: 1.6, maxWidth: 460 }}>{subtitle}</div>
+      <div
+        style={{
+          display: "grid",
+          gridTemplateColumns: "repeat(auto-fit, minmax(220px, 1fr))",
+          gap: 8,
+          width: "100%",
+          marginTop: 14,
+        }}
+      >
         {STARTER_PROMPTS.map((p) => (
           <button
             key={p}
             type="button"
+            className="offdesk-starter-card"
             onClick={() => onPick(p)}
             style={{
               border: `1px solid ${colors.border}`,
               background: colors.bg1,
               color: colors.fg1,
-              borderRadius: 999,
-              padding: "7px 14px",
+              borderRadius: 11,
+              padding: "11px 13px",
               fontSize: 12.5,
+              lineHeight: 1.45,
               cursor: "pointer",
+              textAlign: "left",
+              display: "flex",
+              alignItems: "center",
+              justifyContent: "space-between",
+              gap: 8,
+              transition: "background 0.15s ease, border-color 0.15s ease",
               fontFamily: PROSE_FONT,
             }}
           >
-            {p}
+            <span>{p}</span>
+            <ArrowUp size={13} color={colors.fg3} style={{ flexShrink: 0 }} />
           </button>
         ))}
       </div>
     </div>
   );
 }
+
+const msgActionBtnStyle: React.CSSProperties = {
+  border: "none",
+  background: "transparent",
+  color: colors.fg3,
+  borderRadius: 6,
+  padding: "3px 7px",
+  fontSize: 11.5,
+  cursor: "pointer",
+  display: "inline-flex",
+  alignItems: "center",
+  gap: 4,
+  fontFamily: PROSE_FONT,
+};
+
+const composerToolBtnStyle: React.CSSProperties = {
+  width: 30,
+  height: 30,
+  borderRadius: 8,
+  border: "none",
+  background: "transparent",
+  color: colors.fg2,
+  cursor: "pointer",
+  display: "inline-flex",
+  alignItems: "center",
+  justifyContent: "center",
+  flexShrink: 0,
+};
 
 const userBubbleStyle: React.CSSProperties = {
   background: colors.bg2,
