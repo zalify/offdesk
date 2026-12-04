@@ -11,6 +11,7 @@ import {
   ClipboardList,
   Crown,
   Hash,
+  ImagePlus,
   KeyRound,
   Play,
   Plus,
@@ -67,6 +68,10 @@ import {
   resumeBotSession,
   revealVaultSecret,
   sendChannelMessage,
+  uploadAbort,
+  uploadBegin,
+  uploadChunk,
+  uploadEnd,
   type AgentMessageInfo,
   type BotAgentKind,
   type BotEventEntry,
@@ -76,6 +81,8 @@ import {
 import { colors, colorAlpha } from "@/lib/colors";
 import { isTauri, isTauriMobile } from "@/lib/platform";
 import { mergeBotEventEntry, subscribeBotSyncEvents } from "@/lib/botEvents";
+import { uploadToDirectory } from "@/lib/fileManager";
+import { extractClipboardImageFiles } from "@/lib/todoImagePaste";
 
 interface BotChatWorkspaceProps {
   open: boolean;
@@ -262,9 +269,13 @@ export function BotChatWorkspace({
 
   // Composer & actions
   const [composerText, setComposerText] = useState("");
+  const [stagedImages, setStagedImages] = useState<
+    Array<{ id: string; file: File; previewUrl: string }>
+  >([]);
   const [sending, setSending] = useState(false);
   const [coordBusy, setCoordBusy] = useState(false);
   const [errorBanner, setErrorBanner] = useState<string | null>(null);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   // Quick work-item creation
   const [newItemTitle, setNewItemTitle] = useState("");
@@ -615,18 +626,76 @@ export function BotChatWorkspace({
     }
   };
 
+  const stageComposerImages = (files: File[]) => {
+    if (files.length === 0) return;
+    const next = files.map((file, idx) => ({
+      id: `img-${Date.now()}-${idx}-${Math.random().toString(36).slice(2, 6)}`,
+      file,
+      previewUrl: URL.createObjectURL(file),
+    }));
+    setStagedImages((prev) => [...prev, ...next]);
+  };
+
+  const removeStagedImage = (id: string) => {
+    setStagedImages((prev) => {
+      const target = prev.find((i) => i.id === id);
+      if (target) URL.revokeObjectURL(target.previewUrl);
+      return prev.filter((i) => i.id !== id);
+    });
+  };
+
   const handleSend = async () => {
-    const text = composerText.trim();
-    if (!text || sending) return;
+    const rawText = composerText.trim();
+    if ((!rawText && stagedImages.length === 0) || sending) return;
     setSending(true);
     setErrorBanner(null);
-    const optimisticKey = `opt-${Date.now()}`;
-    setPendingUserMsgs((prev) => [...prev, { key: optimisticKey, text, at: Date.now() }]);
-    setComposerText("");
-    stickToBottomRef.current = true;
+
+    const imagesToUpload = stagedImages;
+    let finalText = rawText;
+
     try {
+      if (imagesToUpload.length > 0) {
+        const targetMachineId =
+          (selection.kind === "bot" ? activeBot?.machine_id : undefined) ??
+          onlineMachine?.id ??
+          null;
+        if (!targetMachineId) {
+          throw new Error("No online machine available to upload pasted image");
+        }
+        const uploadedPaths: string[] = [];
+        for (const item of imagesToUpload) {
+          const ext = item.file.type.split("/")[1]?.replace(/[^a-z0-9]/gi, "") || "png";
+          const safeName =
+            item.file.name && item.file.name !== "image.png"
+              ? item.file.name
+              : `bot-paste-${Date.now()}.${ext}`;
+          const namedFile = new File([item.file], safeName, { type: item.file.type || "image/png" });
+          const res = await uploadToDirectory({
+            machineId: targetMachineId,
+            destDir: "/tmp",
+            file: namedFile,
+            onConflict: "rename",
+            api: { uploadBegin, uploadChunk, uploadEnd, uploadAbort },
+          });
+          uploadedPaths.push(res.path);
+        }
+        const attachLines = uploadedPaths
+          .map((p) => `[Attached image: ${p}]`)
+          .join("\n");
+        finalText = finalText
+          ? `${finalText}\n\n${attachLines}`
+          : `Please inspect the attached image(s):\n${attachLines}`;
+      }
+
+      const optimisticKey = `opt-${Date.now()}`;
+      setPendingUserMsgs((prev) => [...prev, { key: optimisticKey, text: finalText, at: Date.now() }]);
+      setComposerText("");
+      for (const item of imagesToUpload) URL.revokeObjectURL(item.previewUrl);
+      setStagedImages([]);
+      stickToBottomRef.current = true;
+
       if (selection.kind === "channel") {
-        await sendChannelMessage(selection.channel, { body: text });
+        await sendChannelMessage(selection.channel, { body: finalText });
       } else if (selection.kind === "bot" && activeBot) {
         if (deviceId) {
           await requestControl(activeBot.machine_id, deviceId).catch(() => {});
@@ -636,7 +705,7 @@ export function BotChatWorkspace({
         }
         try {
           await promptBotSession(activeBot.machine_id, activeBot.id, {
-            text,
+            text: finalText,
             device_id: deviceId ?? undefined,
           });
         } catch (firstErr) {
@@ -644,7 +713,7 @@ export function BotChatWorkspace({
           if (msg.includes("409") || msg.toLowerCase().includes("not running")) {
             await resumeBotSession(activeBot.machine_id, activeBot.id, deviceId ?? undefined);
             await promptBotSession(activeBot.machine_id, activeBot.id, {
-              text,
+              text: finalText,
               device_id: deviceId ?? undefined,
             });
           } else {
@@ -654,8 +723,6 @@ export function BotChatWorkspace({
       }
       await Promise.all([refreshActiveStream(), refreshWorkspace()]);
     } catch (err) {
-      setPendingUserMsgs((prev) => prev.filter((p) => p.key !== optimisticKey));
-      setComposerText(text);
       setErrorBanner(err instanceof Error ? err.message : "Failed to send message");
     } finally {
       setSending(false);
@@ -750,8 +817,12 @@ export function BotChatWorkspace({
   const activeChannelSpace =
     selection.kind === "channel" ? findSpaceForChannel(spaces, selection.channel) : activeSpace;
 
-  const coordinator = spaceCoord?.coordinator ?? bots.find((b) => b.is_coordinator) ?? null;
-  const specialistBots = bots.filter((b) => !coordinator || b.id !== coordinator.id);
+  const coordinator = spaceCoord?.coordinator ?? null;
+  const specialistBots = bots.filter(
+    (b) =>
+      (!coordinator || b.id !== coordinator.id) &&
+      (!activeSpace || !b.space_id || b.space_id === activeSpace.id),
+  );
   const spaceItems = sortBotItems(
     allItems.filter((i) => !activeSpace || !i.space_id || i.space_id === activeSpace.id),
   );
@@ -1557,7 +1628,7 @@ export function BotChatWorkspace({
                 </div>
               </div>
 
-              {/* UNIFIED MODERN COMPOSER */}
+              {/* UNIFIED MODERN COMPOSER (with Cmd+V image paste & attach) */}
               <div style={{ padding: "8px 20px 18px", background: colors.bg0 }}>
                 <div
                   style={{
@@ -1569,65 +1640,164 @@ export function BotChatWorkspace({
                     borderRadius: 14,
                     padding: "10px 12px",
                     display: "flex",
-                    alignItems: "flex-end",
-                    gap: 10,
+                    flexDirection: "column",
+                    gap: 8,
                   }}
                 >
-                  <textarea
-                    rows={1}
-                    value={composerText}
-                    onChange={(e) => setComposerText(e.target.value)}
-                    onKeyDown={(e) => {
-                      if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
-                        e.preventDefault();
-                        void handleSend();
+                  {stagedImages.length > 0 && (
+                    <div style={{ display: "flex", flexWrap: "wrap", gap: 8 }}>
+                      {stagedImages.map((img) => (
+                        <div
+                          key={img.id}
+                          style={{
+                            position: "relative",
+                            width: 56,
+                            height: 56,
+                            borderRadius: 8,
+                            overflow: "hidden",
+                            border: `1px solid ${colors.border}`,
+                            background: colors.bg0,
+                          }}
+                        >
+                          <img
+                            src={img.previewUrl}
+                            alt={img.file.name || "Pasted image"}
+                            style={{ width: "100%", height: "100%", objectFit: "cover", display: "block" }}
+                          />
+                          <button
+                            type="button"
+                            onClick={() => removeStagedImage(img.id)}
+                            title="Remove image"
+                            style={{
+                              position: "absolute",
+                              top: 2,
+                              right: 2,
+                              width: 18,
+                              height: 18,
+                              borderRadius: 99,
+                              border: "none",
+                              background: "rgba(0,0,0,0.65)",
+                              color: "#fff",
+                              cursor: "pointer",
+                              display: "inline-flex",
+                              alignItems: "center",
+                              justifyContent: "center",
+                              padding: 0,
+                            }}
+                          >
+                            <X size={11} />
+                          </button>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                  <div style={{ display: "flex", alignItems: "flex-end", gap: 8 }}>
+                    <input
+                      ref={fileInputRef}
+                      type="file"
+                      accept="image/*"
+                      multiple
+                      style={{ display: "none" }}
+                      onChange={(e) => {
+                        const files = Array.from(e.target.files ?? []).filter((f) =>
+                          f.type.startsWith("image/"),
+                        );
+                        stageComposerImages(files);
+                        e.target.value = "";
+                      }}
+                    />
+                    <button
+                      type="button"
+                      onClick={() => fileInputRef.current?.click()}
+                      title="Attach image (or paste with ⌘V / Ctrl+V)"
+                      style={{
+                        width: 32,
+                        height: 32,
+                        borderRadius: 9,
+                        border: "none",
+                        background: "transparent",
+                        color: colors.fg2,
+                        cursor: "pointer",
+                        display: "inline-flex",
+                        alignItems: "center",
+                        justifyContent: "center",
+                        flexShrink: 0,
+                      }}
+                    >
+                      <ImagePlus size={16} />
+                    </button>
+                    <textarea
+                      rows={1}
+                      value={composerText}
+                      onChange={(e) => setComposerText(e.target.value)}
+                      onPaste={(e) => {
+                        const imgs = extractClipboardImageFiles(e.clipboardData);
+                        if (imgs.length > 0) {
+                          e.preventDefault();
+                          stageComposerImages(imgs);
+                        }
+                      }}
+                      onKeyDown={(e) => {
+                        if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
+                          e.preventDefault();
+                          void handleSend();
+                        }
+                      }}
+                      placeholder={
+                        selection.kind === "channel"
+                          ? coordinator
+                            ? `给 #${selection.channel.replace(/^#/, "")} 发消息或粘贴图片（自动由 ${formatBotHandle(coordinator.handle, coordinator.title)} 协调）…`
+                            : `给 #${selection.channel.replace(/^#/, "")} 发消息或粘贴图片…`
+                          : activeBot
+                            ? `给 ${formatBotHandle(activeBot.handle, activeBot.title)} 发消息或 ⌘V 粘贴截图…`
+                            : "选择一个助手或房间…"
                       }
-                    }}
-                    placeholder={
-                      selection.kind === "channel"
-                        ? coordinator
-                          ? `给 #${selection.channel.replace(/^#/, "")} 发消息（自动由 ${formatBotHandle(coordinator.handle, coordinator.title)} 协调）…`
-                          : `给 #${selection.channel.replace(/^#/, "")} 发消息（使用 @ 提及助手）…`
-                        : activeBot
-                          ? `给 ${formatBotHandle(activeBot.handle, activeBot.title)} 发消息…`
-                          : "选择一个助手或房间…"
-                    }
-                    style={{
-                      flex: 1,
-                      resize: "none",
-                      background: "transparent",
-                      color: colors.fg0,
-                      border: "none",
-                      outline: "none",
-                      padding: "4px 2px",
-                      fontSize: 14,
-                      lineHeight: 1.5,
-                      minHeight: 28,
-                      maxHeight: 140,
-                      fontFamily: PROSE_FONT,
-                    }}
-                  />
-                  <button
-                    type="button"
-                    disabled={sending || !composerText.trim()}
-                    onClick={() => void handleSend()}
-                    title="Send (Enter)"
-                    style={{
-                      width: 32,
-                      height: 32,
-                      borderRadius: 9,
-                      border: "none",
-                      background: composerText.trim() ? colors.accent : colors.bg2,
-                      color: composerText.trim() ? colors.bg0 : colors.fg3,
-                      cursor: sending || !composerText.trim() ? "not-allowed" : "pointer",
-                      display: "inline-flex",
-                      alignItems: "center",
-                      justifyContent: "center",
-                      flexShrink: 0,
-                    }}
-                  >
-                    <ArrowUp size={16} />
-                  </button>
+                      style={{
+                        flex: 1,
+                        resize: "none",
+                        background: "transparent",
+                        color: colors.fg0,
+                        border: "none",
+                        outline: "none",
+                        padding: "4px 2px",
+                        fontSize: 14,
+                        lineHeight: 1.5,
+                        minHeight: 28,
+                        maxHeight: 140,
+                        fontFamily: PROSE_FONT,
+                      }}
+                    />
+                    <button
+                      type="button"
+                      disabled={sending || (!composerText.trim() && stagedImages.length === 0)}
+                      onClick={() => void handleSend()}
+                      title="Send (Enter)"
+                      style={{
+                        width: 32,
+                        height: 32,
+                        borderRadius: 9,
+                        border: "none",
+                        background:
+                          composerText.trim() || stagedImages.length > 0
+                            ? colors.accent
+                            : colors.bg2,
+                        color:
+                          composerText.trim() || stagedImages.length > 0
+                            ? colors.bg0
+                            : colors.fg3,
+                        cursor:
+                          sending || (!composerText.trim() && stagedImages.length === 0)
+                            ? "not-allowed"
+                            : "pointer",
+                        display: "inline-flex",
+                        alignItems: "center",
+                        justifyContent: "center",
+                        flexShrink: 0,
+                      }}
+                    >
+                      <ArrowUp size={16} />
+                    </button>
+                  </div>
                 </div>
               </div>
             </>
