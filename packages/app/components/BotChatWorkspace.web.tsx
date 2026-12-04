@@ -32,6 +32,7 @@ import {
 import type { MachineInfo, SpaceInfo } from "@offdesk/shared";
 import { DraftArtifactPreview } from "./DraftArtifactPreview.web";
 import { AgentActivityFeed, type ActivityStep } from "./AgentActivityFeed.web";
+import { BotsManagerSetup, type ManagerSetupInput } from "./BotsManagerSetup.web";
 import {
   createBotItem,
   deleteBotItem,
@@ -61,6 +62,7 @@ import {
 import {
   cancelBotSession,
   createBotSession,
+  createSpace,
   createTodo,
   createVaultSecret,
   upsertDraft,
@@ -77,6 +79,7 @@ import {
   resumeBotSession,
   revealVaultSecret,
   sendChannelMessage,
+  updateSpace,
   uploadAbort,
   uploadBegin,
   uploadChunk,
@@ -92,6 +95,8 @@ import { isTauri, isTauriMobile } from "@/lib/platform";
 import { mergeBotEventEntry, subscribeBotSyncEvents } from "@/lib/botEvents";
 import { uploadToDirectory } from "@/lib/fileManager";
 import { extractClipboardImageFiles } from "@/lib/todoImagePaste";
+import { BOTS_LEGACY_FEATURES_ENABLED } from "@/lib/botsFeatureFlags";
+import { describeBotError } from "@/lib/botErrors";
 
 interface BotChatWorkspaceProps {
   open: boolean;
@@ -99,7 +104,6 @@ interface BotChatWorkspaceProps {
   machines: MachineInfo[];
   machineOnline: Record<string, boolean>;
   activeMachineId: string | null;
-  defaultCwd?: string;
   deviceId: string | null;
   onClose: () => void;
 }
@@ -248,6 +252,24 @@ function extractRoleSummary(soulMd: string): string {
   return "";
 }
 
+const MANAGER_SELECTION: Selection = { kind: "bot", sessionId: "" };
+
+const ENGINE_LABELS: Record<string, string> = {
+  claude: "Claude Code",
+  codex: "Codex CLI",
+  antigravity: "Antigravity",
+  grok: "Grok",
+  kimi: "Kimi",
+};
+
+/** Short role line for the header: SOUL's first meaningful paragraph, never a raw system prompt. */
+function botRoleLine(bot: CoordinatorBotSessionInfo, soulMd: string): string {
+  const summary = extractRoleSummary(soulMd);
+  const looksLikePrompt = /^(you are|you're|你是)\b/i.test(summary) || /coordinator/i.test(summary);
+  if (summary && !looksLikePrompt) return summary;
+  return bot.is_coordinator ? "Space 经理" : "团队成员";
+}
+
 const STARTER_PROMPTS = [
   "看一下这个 Space 目前在推进什么",
   "梳理当前未完成的待办和风险项",
@@ -260,7 +282,6 @@ export function BotChatWorkspace({
   machines,
   machineOnline,
   activeMachineId,
-  defaultCwd,
   deviceId,
   onClose,
 }: BotChatWorkspaceProps) {
@@ -270,7 +291,10 @@ export function BotChatWorkspace({
   const [channels, setChannels] = useState<string[]>(["#general"]);
   const [allItems, setAllItems] = useState<BotItemInfo[]>([]);
   const [spaceCoord, setSpaceCoord] = useState<SpaceCoordinatorResponse | null>(null);
-  const [selection, setSelection] = useState<Selection>({ kind: "channel", channel: "#general" });
+  // Default view is the active Space's manager (empty sessionId = "the manager").
+  const [selection, setSelection] = useState<Selection>(MANAGER_SELECTION);
+  const [workspaceLoaded, setWorkspaceLoaded] = useState(false);
+  const [coordError, setCoordError] = useState(false);
   const [inspectorOpen, setInspectorOpen] = useState(false);
   const [inspectorTab, setInspectorTab] = useState<InspectorTab>("items");
   const [sidebarOpenMobile, setSidebarOpenMobile] = useState(false);
@@ -297,7 +321,7 @@ export function BotChatWorkspace({
   >([]);
   const [sending, setSending] = useState(false);
   const [coordBusy, setCoordBusy] = useState(false);
-  const [errorBanner, setErrorBanner] = useState<string | null>(null);
+  const [errorBanner, setErrorBanner] = useState<{ message: string; retry?: () => void } | null>(null);
   const [turnStartedAt, setTurnStartedAt] = useState<number | null>(null);
   const [elapsedSec, setElapsedSec] = useState(0);
   const [actionToast, setActionToast] = useState<Record<string, string>>({});
@@ -311,10 +335,10 @@ export function BotChatWorkspace({
   // New Bot modal
   const [showNewBotModal, setShowNewBotModal] = useState(false);
   const [newBotMachineId, setNewBotMachineId] = useState<string>(activeMachineId ?? "");
-  const [newBotEngine, setNewBotEngine] = useState<BotAgentKind>("antigravity");
-  const [coordEngine, setCoordEngine] = useState<BotAgentKind>("antigravity");
+  const [newBotEngine, setNewBotEngine] = useState<BotAgentKind>("claude");
   const [newBotHandle, setNewBotHandle] = useState("");
-  const [newBotCwd, setNewBotCwd] = useState(defaultCwd ?? "");
+  // Only used when the active Space has no default directory yet.
+  const [newBotCwd, setNewBotCwd] = useState("");
   const [newBotRole, setNewBotRole] = useState("");
   const [newBotAutoRun, setNewBotAutoRun] = useState(true);
   const [creatingBot, setCreatingBot] = useState(false);
@@ -338,13 +362,21 @@ export function BotChatWorkspace({
     [spaces, selectedSpaceId],
   );
 
-  const activeBot = useMemo(
-    () =>
-      selection.kind === "bot"
-        ? bots.find((b) => b.id === selection.sessionId) ?? null
-        : null,
-    [bots, selection],
-  );
+  // Ignore a coordinator response that belongs to a previously selected Space.
+  const coordinator =
+    spaceCoord && activeSpace && spaceCoord.space_id === activeSpace.id
+      ? spaceCoord.coordinator
+      : null;
+
+  const activeBot = useMemo(() => {
+    if (selection.kind !== "bot") return null;
+    if (selection.sessionId) {
+      const picked = bots.find((b) => b.id === selection.sessionId);
+      if (picked) return picked;
+    }
+    if (!coordinator) return null;
+    return bots.find((b) => b.id === coordinator.id) ?? coordinator;
+  }, [bots, selection, coordinator]);
   const activeBotId = activeBot?.id ?? null;
   const activeBotMachineId = activeBot?.machine_id ?? null;
   const activeBotWorking = activeBot?.status === "working" || activeBot?.status === "starting";
@@ -372,10 +404,6 @@ export function BotChatWorkspace({
   useEffect(() => {
     if (!newBotMachineId && onlineMachine) setNewBotMachineId(onlineMachine.id);
   }, [newBotMachineId, onlineMachine]);
-
-  useEffect(() => {
-    if (!newBotCwd && defaultCwd) setNewBotCwd(defaultCwd);
-  }, [newBotCwd, defaultCwd]);
 
   useEffect(() => {
     if (!open) return;
@@ -426,13 +454,16 @@ export function BotChatWorkspace({
       const [sessionsRes, spacesRes, channelsRes, itemsRes] = await Promise.all([
         listBotSessions().catch(() => [] as CoordinatorBotSessionInfo[]),
         listSpaces().catch(() => [] as SpaceInfo[]),
-        listChatChannels().catch(() => [] as string[]),
+        BOTS_LEGACY_FEATURES_ENABLED
+          ? listChatChannels().catch(() => [] as string[])
+          : Promise.resolve([] as string[]),
         listAllBotItems().catch(() => [] as BotItemInfo[]),
       ]);
       setBots(sessionsRes as CoordinatorBotSessionInfo[]);
       setSpaces(spacesRes);
       setAllItems(itemsRes);
       setSelectedSpaceId((prev) => prev || spacesRes[0]?.id || "");
+      setWorkspaceLoaded(true);
       const mergedChannels = new Set<string>(["#general"]);
       for (const s of spacesRes) {
         const slug = channelSlug(s.name);
@@ -457,13 +488,16 @@ export function BotChatWorkspace({
   const refreshCoordinator = useCallback(async () => {
     if (!activeSpace) {
       setSpaceCoord(null);
+      setCoordError(false);
       return;
     }
     try {
       const res = await getSpaceCoordinator(activeSpace.id);
       setSpaceCoord(res);
+      setCoordError(false);
     } catch {
-      setSpaceCoord(null);
+      // Keep the last known value: an API failure must not look like "no manager".
+      setCoordError(true);
     }
   }, [activeSpace?.id]);
 
@@ -598,29 +632,64 @@ export function BotChatWorkspace({
     }
   };
 
-  const handleProvisionCoordinator = async () => {
-    if (!activeSpace || !onlineMachine) return;
+  const showError = (err: unknown, fallback: string, retry?: () => void) => {
+    const info = describeBotError(err, fallback);
+    setErrorBanner({ message: info.message, retry: info.retryable ? retry : undefined });
+  };
+
+  /**
+   * Make sure the Space has a default directory, saving the entered one if it
+   * does not. The directory always comes from the Space, never from a focused
+   * terminal or $HOME.
+   */
+  const ensureSpaceCwd = async (space: SpaceInfo, entered: string): Promise<SpaceInfo> => {
+    if (space.default_cwd?.trim()) return space;
+    const cwd = entered.trim();
+    if (!cwd) throw new Error("请先填写工作目录");
+    const updated = await updateSpace(space.id, { default_cwd: cwd });
+    setSpaces((prev) => prev.map((s) => (s.id === updated.id ? updated : s)));
+    return updated;
+  };
+
+  // `knownSpace` lets a retry reuse a Space that was created before a later step failed.
+  const handleSetupManager = async (input: ManagerSetupInput, knownSpace?: SpaceInfo) => {
+    if (!onlineMachine) return;
+    let space: SpaceInfo | null = knownSpace ?? activeSpace;
     setCoordBusy(true);
     setErrorBanner(null);
     try {
+      if (!space) {
+        const created = await createSpace({
+          name: input.spaceName ?? "",
+          default_cwd: input.cwd,
+        });
+        space = created;
+        setSpaces((prev) => (prev.some((s) => s.id === created.id) ? prev : [...prev, created]));
+        setSelectedSpaceId(created.id);
+      }
+      space = await ensureSpaceCwd(space, input.cwd);
+      const cwd = space.default_cwd?.trim();
+      if (!cwd) throw new Error("请先填写工作目录");
       if (deviceId) {
         await requestControl(onlineMachine.id, deviceId).catch(() => {});
       }
-      const res = await provisionSpaceCoordinator(activeSpace.id, {
+      const res = await provisionSpaceCoordinator(space.id, {
         machine_id: onlineMachine.id,
-        agent_kind: coordEngine,
-        cwd: defaultCwd || onlineMachine.home_dir || ".",
+        agent_kind: input.engine,
+        cwd,
         title: "Offdesk Bot",
         handle: "offdesk-bot",
         device_id: deviceId ?? undefined,
       });
       setSpaceCoord(res);
+      setCoordError(false);
       await refreshWorkspace();
       if (res.coordinator) {
         setSelection({ kind: "bot", sessionId: res.coordinator.id });
       }
     } catch (err) {
-      setErrorBanner(err instanceof Error ? err.message : "Failed to enable Offdesk Bot");
+      const reuse = space ?? undefined;
+      showError(err, "启用经理失败", () => void handleSetupManager(input, reuse));
     } finally {
       setCoordBusy(false);
     }
@@ -637,31 +706,34 @@ export function BotChatWorkspace({
       setSpaceCoord(res);
       await refreshWorkspace();
     } catch (err) {
-      setErrorBanner(err instanceof Error ? err.message : "Failed to update Space Coordinator");
+      showError(err, "更新 Space 经理失败");
     } finally {
       setCoordBusy(false);
     }
   };
 
   const handleCreateBot = async () => {
-    if (!newBotMachineId) return;
+    if (!newBotMachineId || !activeSpace) return;
     const handleClean = formatBotHandle(newBotHandle || newBotEngine).replace(/^@/, "");
     setCreatingBot(true);
     setErrorBanner(null);
     try {
+      const space = await ensureSpaceCwd(activeSpace, newBotCwd);
+      const cwd = space.default_cwd?.trim();
+      if (!cwd) throw new Error("请先填写工作目录");
       if (deviceId) {
         await requestControl(newBotMachineId, deviceId).catch(() => {});
       }
       const created = await createBotSession(newBotMachineId, {
         agent_kind: newBotEngine,
-        cwd: newBotCwd.trim() || defaultCwd || ".",
+        cwd,
         title: handleClean,
         auto_run: newBotAutoRun,
         device_id: deviceId ?? undefined,
       });
       await patchBotProfile(created.id, {
         handle: handleClean,
-        space_id: activeSpace?.id ?? null,
+        space_id: space.id,
         persistent: true,
       }).catch(() => {});
       if (newBotRole.trim()) {
@@ -674,7 +746,7 @@ export function BotChatWorkspace({
       await refreshCoordinator();
       setSelection({ kind: "bot", sessionId: created.id });
     } catch (err) {
-      setErrorBanner(err instanceof Error ? err.message : "Failed to create Bot");
+      showError(err, "创建 Bot 失败", () => void handleCreateBot());
     } finally {
       setCreatingBot(false);
     }
@@ -735,7 +807,7 @@ export function BotChatWorkspace({
       });
       flashActionToast(key, "已存为 Note");
     } catch (err) {
-      setErrorBanner(err instanceof Error ? err.message : "Failed to save Note");
+      showError(err, "保存 Note 失败");
     }
   };
 
@@ -754,7 +826,7 @@ export function BotChatWorkspace({
       });
       flashActionToast(key, "已加入 Todo");
     } catch (err) {
-      setErrorBanner(err instanceof Error ? err.message : "Failed to add Todo");
+      showError(err, "加入 Todo 失败");
     }
   };
 
@@ -769,7 +841,7 @@ export function BotChatWorkspace({
       setPendingUserMsgs([]);
       await Promise.all([refreshWorkspace(), refreshActiveStream()]);
     } catch (err) {
-      setErrorBanner(err instanceof Error ? err.message : "Failed to stop turn");
+      showError(err, "停止执行失败");
     }
   };
 
@@ -791,7 +863,7 @@ export function BotChatWorkspace({
       });
       await Promise.all([refreshActiveStream(), refreshWorkspace()]);
     } catch (err) {
-      setErrorBanner(err instanceof Error ? err.message : "Retry failed");
+      showError(err, "重试失败", () => void handleRetryPending());
     } finally {
       setSending(false);
     }
@@ -801,6 +873,8 @@ export function BotChatWorkspace({
     const rawText = (overrideText ?? composerText).trim();
     const imagesToUpload = overrideText !== undefined ? [] : stagedImages;
     if ((!rawText && imagesToUpload.length === 0) || sending) return;
+    // Never send into the void: without a manager (or another Bot) nobody would receive it.
+    if (selection.kind === "bot" && !activeBot) return;
     setSending(true);
     setErrorBanner(null);
     setShowMentionPicker(false);
@@ -881,7 +955,7 @@ export function BotChatWorkspace({
       }
       await Promise.all([refreshActiveStream(), refreshWorkspace()]);
     } catch (err) {
-      setErrorBanner(err instanceof Error ? err.message : "Failed to send message");
+      showError(err, "发送失败", () => void handleRetryPending());
     } finally {
       setSending(false);
     }
@@ -901,7 +975,7 @@ export function BotChatWorkspace({
       setNewItemTitle("");
       await Promise.all([refreshWorkspace(), refreshActiveStream()]);
     } catch (err) {
-      setErrorBanner(err instanceof Error ? err.message : "Failed to create work item");
+      showError(err, "创建工单失败");
     } finally {
       setCreatingItem(false);
     }
@@ -912,7 +986,7 @@ export function BotChatWorkspace({
       await updateBotItem(item.id, { status });
       await Promise.all([refreshWorkspace(), refreshActiveStream()]);
     } catch (err) {
-      setErrorBanner(err instanceof Error ? err.message : "Failed to update item");
+      showError(err, "更新工单失败");
     }
   };
 
@@ -921,7 +995,7 @@ export function BotChatWorkspace({
       await deleteBotItem(itemId);
       await Promise.all([refreshWorkspace(), refreshActiveStream()]);
     } catch (err) {
-      setErrorBanner(err instanceof Error ? err.message : "Failed to delete item");
+      showError(err, "删除工单失败");
     }
   };
 
@@ -935,7 +1009,7 @@ export function BotChatWorkspace({
       setTimeout(() => setDocSavedNotice(null), 2000);
       await refreshCoordinator();
     } catch (err) {
-      setErrorBanner(err instanceof Error ? err.message : "Failed to save SOUL.md");
+      showError(err, "保存 SOUL.md 失败");
     } finally {
       setSavingDoc(false);
     }
@@ -950,7 +1024,7 @@ export function BotChatWorkspace({
       setDocSavedNotice("MEMORY.md saved");
       setTimeout(() => setDocSavedNotice(null), 2000);
     } catch (err) {
-      setErrorBanner(err instanceof Error ? err.message : "Failed to save MEMORY.md");
+      showError(err, "保存 MEMORY.md 失败");
     } finally {
       setSavingDoc(false);
     }
@@ -968,14 +1042,13 @@ export function BotChatWorkspace({
       setVaultValue("");
       await refreshActiveStream();
     } catch (err) {
-      setErrorBanner(err instanceof Error ? err.message : "Failed to save secret");
+      showError(err, "保存密钥失败");
     }
   };
 
   const activeChannelSpace =
     selection.kind === "channel" ? findSpaceForChannel(spaces, selection.channel) : activeSpace;
 
-  const coordinator = spaceCoord?.coordinator ?? null;
   const specialistBots = bots.filter(
     (b) =>
       (!coordinator || b.id !== coordinator.id) &&
@@ -984,11 +1057,18 @@ export function BotChatWorkspace({
   const spaceItems = sortBotItems(
     allItems.filter((i) => !activeSpace || !i.space_id || i.space_id === activeSpace.id),
   );
-  const activeBotRoleSummary = extractRoleSummary(soulText);
+  const activeBotRoleSummary = activeBot ? botRoleLine(activeBot, soulText) : "";
+  const composerLocked = selection.kind === "bot" && !activeBot;
+  const showManagerSetup = selection.kind === "bot" && !activeBot;
+  const setupLoading =
+    !workspaceLoaded || (Boolean(activeSpace) && !coordinator && !coordError && !spaceCoord);
+  // @mention routing is part of the hidden multi-Bot room surface.
   const spaceBotsForMention: CoordinatorBotSessionInfo[] = [];
-  if (coordinator) spaceBotsForMention.push(coordinator);
-  for (const b of specialistBots) {
-    if (!spaceBotsForMention.some((x) => x.id === b.id)) spaceBotsForMention.push(b);
+  if (BOTS_LEGACY_FEATURES_ENABLED) {
+    if (coordinator) spaceBotsForMention.push(coordinator);
+    for (const b of specialistBots) {
+      if (!spaceBotsForMention.some((x) => x.id === b.id)) spaceBotsForMention.push(b);
+    }
   }
   const desktopTitlebarOffset = isTauri() && !isTauriMobile() ? 36 : 0;
 
@@ -1059,7 +1139,7 @@ export function BotChatWorkspace({
             <button
               type="button"
               onClick={onClose}
-              title="Close (Esc)"
+              title="关闭 (Esc)"
               style={iconBtnStyle}
             >
               <X size={15} />
@@ -1071,8 +1151,13 @@ export function BotChatWorkspace({
             <div style={{ padding: "10px 12px 6px" }}>
               <select
                 aria-label="Space"
+                data-testid="bots-space-select"
                 value={activeSpace?.id ?? ""}
-                onChange={(e) => setSelectedSpaceId(e.target.value)}
+                onChange={(e) => {
+                  setSelectedSpaceId(e.target.value);
+                  setSpaceCoord(null);
+                  setSelection(MANAGER_SELECTION);
+                }}
                 style={{
                   width: "100%",
                   background: colors.bg0,
@@ -1099,11 +1184,12 @@ export function BotChatWorkspace({
             {/* Coordinator */}
             <div>
               <div style={sectionHeaderStyle}>
-                <span>COORDINATOR</span>
+                <span>经理</span>
               </div>
               {coordinator ? (
                 <button
                   type="button"
+                  data-testid="bots-manager-entry"
                   onClick={() => {
                     setSelection({ kind: "bot", sessionId: coordinator.id });
                     setSidebarOpenMobile(false);
@@ -1114,14 +1200,9 @@ export function BotChatWorkspace({
                     padding: "9px 10px",
                     borderRadius: 9,
                     border: `1px solid ${
-                      selection.kind === "bot" && selection.sessionId === coordinator.id
-                        ? colors.line
-                        : "transparent"
+                      activeBot?.id === coordinator.id ? colors.line : "transparent"
                     }`,
-                    background:
-                      selection.kind === "bot" && selection.sessionId === coordinator.id
-                        ? colors.bg2
-                        : "transparent",
+                    background: activeBot?.id === coordinator.id ? colors.bg2 : "transparent",
                     color: colors.fg0,
                     cursor: "pointer",
                     display: "flex",
@@ -1145,53 +1226,14 @@ export function BotChatWorkspace({
                     <Crown size={12} color={colors.accent} />
                   </div>
                   <div style={{ fontSize: 11.5, color: colors.fg3, paddingLeft: 14 }}>
-                    {coordinator.status === "working" ? "Working…" : coordinator.agent_kind}
+                    {coordinator.status === "working"
+                      ? "工作中…"
+                      : (ENGINE_LABELS[coordinator.agent_kind] ?? coordinator.agent_kind)}
                   </div>
                 </button>
               ) : (
-                <div style={{ display: "flex", flexDirection: "column", gap: 6, padding: "2px 2px" }}>
-                  <select
-                    aria-label="Coordinator engine"
-                    value={coordEngine}
-                    onChange={(e) => setCoordEngine(e.target.value as BotAgentKind)}
-                    style={{
-                      width: "100%",
-                      background: colors.bg0,
-                      color: colors.fg2,
-                      border: `1px solid ${colors.border}`,
-                      borderRadius: 7,
-                      padding: "5px 8px",
-                      fontSize: 12,
-                      fontFamily: PROSE_FONT,
-                    }}
-                  >
-                    <option value="antigravity">Antigravity (agy)</option>
-                    <option value="claude">Claude Code</option>
-                    <option value="codex">Codex CLI</option>
-                  </select>
-                  <button
-                    type="button"
-                    disabled={coordBusy || !activeSpace || !onlineMachine}
-                    onClick={() => void handleProvisionCoordinator()}
-                    style={{
-                      width: "100%",
-                      padding: "8px 10px",
-                      borderRadius: 8,
-                      border: `1px solid ${colors.border}`,
-                      background: colors.bg2,
-                      color: colors.fg0,
-                      cursor: coordBusy || !onlineMachine ? "not-allowed" : "pointer",
-                      fontSize: 12.5,
-                      fontWeight: 500,
-                      display: "flex",
-                      alignItems: "center",
-                      justifyContent: "center",
-                      gap: 6,
-                    }}
-                  >
-                    <Sparkles size={13} color={colors.accent} />
-                    {coordBusy ? "Starting…" : "Enable Offdesk Bot"}
-                  </button>
+                <div style={{ fontSize: 12, color: colors.fg3, padding: "4px 8px", lineHeight: 1.5 }}>
+                  尚未启用，请在右侧完成设置。
                 </div>
               )}
             </div>
@@ -1199,19 +1241,22 @@ export function BotChatWorkspace({
             {/* Team Bots */}
             <div>
               <div style={sectionHeaderStyle}>
-                <span>ASSISTANTS</span>
-                <button
-                  type="button"
-                  onClick={() => setShowNewBotModal(true)}
-                  style={tinyTextBtnStyle}
-                  title="New Assistant Bot"
-                >
-                  <Plus size={12} /> New
-                </button>
+                <span>团队</span>
+                {activeSpace && (
+                  <button
+                    type="button"
+                    data-testid="bots-new-bot"
+                    onClick={() => setShowNewBotModal(true)}
+                    style={tinyTextBtnStyle}
+                    title="新建团队成员"
+                  >
+                    <Plus size={12} /> 新建
+                  </button>
+                )}
               </div>
               {specialistBots.length === 0 ? (
                 <div style={{ fontSize: 12, color: colors.fg3, padding: "4px 8px", lineHeight: 1.5 }}>
-                  No specialist assistants yet.
+                  还没有团队成员。
                 </div>
               ) : (
                 <div style={{ display: "flex", flexDirection: "column", gap: 2 }}>
@@ -1286,7 +1331,7 @@ export function BotChatWorkspace({
               )}
             </div>
 
-            {/* Rooms */}
+            {BOTS_LEGACY_FEATURES_ENABLED && (
             <div>
               <div style={sectionHeaderStyle}>
                 <span>ROOMS</span>
@@ -1335,6 +1380,7 @@ export function BotChatWorkspace({
                 })}
               </div>
             </div>
+            )}
           </div>
 
           {/* Slim Vault Footer */}
@@ -1362,7 +1408,7 @@ export function BotChatWorkspace({
               }}
             >
               <KeyRound size={13} />
-              <span>Secrets Vault</span>
+              <span>密钥库</span>
             </button>
           </div>
         </aside>
@@ -1472,15 +1518,17 @@ export function BotChatWorkspace({
                       }}
                     >
                       {activeBotWorking
-                        ? `Working · ${formatElapsed(elapsedSec)}`
+                        ? `工作中 · ${formatElapsed(elapsedSec)}`
                         : activeBot.status === "disconnected"
-                          ? "Sleeping"
+                          ? "休眠"
                           : activeBot.status === "idle"
-                            ? "Ready"
-                            : activeBot.status}
+                            ? "空闲"
+                            : activeBot.status === "error"
+                              ? "出错"
+                              : activeBot.status}
                     </span>
                     <span style={{ fontSize: 11.5, color: colors.fg3, whiteSpace: "nowrap" }}>
-                      {activeBot.agent_kind}
+                      {ENGINE_LABELS[activeBot.agent_kind] ?? activeBot.agent_kind}
                     </span>
                   </div>
                   {activeBotRoleSummary && !isCompact && (
@@ -1499,7 +1547,12 @@ export function BotChatWorkspace({
                   )}
                 </div>
               )}
-              {selection.kind === "channel" && (
+              {showManagerSetup && (
+                <span data-testid="bots-header-title" style={{ fontWeight: 600, fontSize: 14, color: colors.fg0 }}>
+                  {activeSpace ? `${activeSpace.name} · 经理` : "开始使用"}
+                </span>
+              )}
+              {BOTS_LEGACY_FEATURES_ENABLED && selection.kind === "channel" && (
                 <>
                   <Hash size={15} color={colors.fg2} />
                   <span style={{ fontWeight: 600, fontSize: 14 }}>
@@ -1515,7 +1568,7 @@ export function BotChatWorkspace({
               {selection.kind === "vault" && (
                 <>
                   <KeyRound size={15} color={colors.fg2} />
-                  <span style={{ fontWeight: 600, fontSize: 14 }}>Secrets &amp; API Keys Vault</span>
+                  <span style={{ fontWeight: 600, fontSize: 14 }}>密钥与 API Key 库</span>
                 </>
               )}
             </div>
@@ -1528,21 +1581,21 @@ export function BotChatWorkspace({
                     onClick={() => openInspectorAt("items")}
                     style={inspectorOpen && inspectorTab === "items" ? activeTabBtnStyle : ghostBtnStyle}
                   >
-                    <ClipboardList size={12} /> Items{activeBotItems.length > 0 ? ` (${activeBotItems.length})` : ""}
+                    <ClipboardList size={12} /> 工单{activeBotItems.length > 0 ? ` (${activeBotItems.length})` : ""}
                   </button>
                   <button
                     type="button"
                     onClick={() => openInspectorAt("soul")}
                     style={inspectorOpen && inspectorTab === "soul" ? activeTabBtnStyle : ghostBtnStyle}
                   >
-                    <BookOpen size={12} /> Soul
+                    <BookOpen size={12} /> 角色
                   </button>
                   <button
                     type="button"
                     onClick={() => openInspectorAt("memory")}
                     style={inspectorOpen && inspectorTab === "memory" ? activeTabBtnStyle : ghostBtnStyle}
                   >
-                    <Brain size={12} /> Memory
+                    <Brain size={12} /> 记忆
                   </button>
                   {activeSpace && !activeBot.is_coordinator && (
                     <button
@@ -1550,7 +1603,7 @@ export function BotChatWorkspace({
                       disabled={coordBusy}
                       onClick={() => void handleToggleBotCoordinator(activeBot)}
                       style={ghostBtnStyle}
-                      title="Make Space Coordinator"
+                      title="设为 Space 经理"
                     >
                       <Crown size={12} />
                     </button>
@@ -1562,9 +1615,9 @@ export function BotChatWorkspace({
                         void cancelBotSession(activeBot.machine_id, activeBot.id).then(refreshWorkspace)
                       }
                       style={ghostBtnStyle}
-                      title="Stop current turn"
+                      title="停止当前执行"
                     >
-                      <Square size={11} /> Stop
+                      <Square size={11} /> 停止
                     </button>
                   )}
                   {(activeBot.status === "disconnected" || activeBot.status === "error") && (
@@ -1575,27 +1628,29 @@ export function BotChatWorkspace({
                       }
                       style={ghostBtnStyle}
                     >
-                      <Play size={11} /> Resume
+                      <Play size={11} /> 恢复
                     </button>
                   )}
                   <button
                     type="button"
                     onClick={() => {
-                      if (!window.confirm(`Delete ${formatBotHandle(activeBot.handle, activeBot.title)}?`)) return;
-                      void deleteBotSession(activeBot.machine_id, activeBot.id).then(async () => {
-                        setSelection({ kind: "channel", channel: "#general" });
-                        await refreshWorkspace();
-                        await refreshCoordinator();
-                      });
+                      if (!window.confirm(`确定删除 ${formatBotHandle(activeBot.handle, activeBot.title)}？`)) return;
+                      void deleteBotSession(activeBot.machine_id, activeBot.id)
+                        .then(async () => {
+                          setSelection(MANAGER_SELECTION);
+                          await refreshWorkspace();
+                          await refreshCoordinator();
+                        })
+                        .catch((err) => showError(err, "删除 Bot 失败"));
                     }}
                     style={iconBtnStyle}
-                    title="Delete Bot"
+                    title="删除 Bot"
                   >
                     <Trash2 size={13} />
                   </button>
                 </>
               )}
-              {selection.kind === "channel" && (
+              {BOTS_LEGACY_FEATURES_ENABLED && selection.kind === "channel" && (
                 <button
                   type="button"
                   onClick={() => setInspectorOpen((v) => !v)}
@@ -1620,14 +1675,38 @@ export function BotChatWorkspace({
                 borderBottom: `1px solid ${colors.border}`,
               }}
             >
-              <span>{errorBanner}</span>
-              <button
-                type="button"
-                onClick={() => setErrorBanner(null)}
-                style={{ border: "none", background: "transparent", color: colors.err, cursor: "pointer" }}
-              >
-                <X size={13} />
-              </button>
+              <span data-testid="bots-error-banner">{errorBanner.message}</span>
+              <span style={{ display: "inline-flex", alignItems: "center", gap: 8 }}>
+                {errorBanner.retry && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const retry = errorBanner.retry;
+                      setErrorBanner(null);
+                      retry?.();
+                    }}
+                    style={{
+                      border: `1px solid ${colors.err}`,
+                      background: "transparent",
+                      color: colors.err,
+                      borderRadius: 6,
+                      padding: "2px 8px",
+                      fontSize: 12,
+                      cursor: "pointer",
+                    }}
+                  >
+                    重试
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => setErrorBanner(null)}
+                  aria-label="关闭提示"
+                  style={{ border: "none", background: "transparent", color: colors.err, cursor: "pointer" }}
+                >
+                  <X size={13} />
+                </button>
+              </span>
             </div>
           )}
 
@@ -1751,7 +1830,54 @@ export function BotChatWorkspace({
                     gap: 18,
                   }}
                 >
-                  {selection.kind === "channel" &&
+                  {showManagerSetup &&
+                    (setupLoading ? (
+                      <div
+                        data-testid="bots-setup-loading"
+                        style={{ margin: "64px auto 0", fontSize: 13, color: colors.fg3 }}
+                      >
+                        正在加载…
+                      </div>
+                    ) : coordError && activeSpace && !coordinator ? (
+                      <div
+                        data-testid="bots-coord-error"
+                        style={{
+                          margin: "64px auto 0",
+                          display: "flex",
+                          flexDirection: "column",
+                          alignItems: "center",
+                          gap: 10,
+                          fontSize: 13,
+                          color: colors.fg2,
+                        }}
+                      >
+                        <span>暂时无法读取「{activeSpace.name}」的经理状态。</span>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setCoordError(false);
+                            void refreshCoordinator();
+                          }}
+                          style={primaryBtnStyle}
+                        >
+                          重试
+                        </button>
+                      </div>
+                    ) : (
+                      <BotsManagerSetup
+                        key={activeSpace?.id ?? "no-space"}
+                        space={activeSpace}
+                        machineName={onlineMachine?.name ?? null}
+                        directoryHint={
+                          onlineMachine?.home_dir ? `${onlineMachine.home_dir}/projects/app` : undefined
+                        }
+                        busy={coordBusy}
+                        onSubmit={(input) => void handleSetupManager(input)}
+                      />
+                    ))}
+
+                  {BOTS_LEGACY_FEATURES_ENABLED &&
+                    selection.kind === "channel" &&
                     channelMessages.length === 0 &&
                     pendingUserMsgs.length === 0 && (
                       <EmptyStarter
@@ -1765,7 +1891,8 @@ export function BotChatWorkspace({
                       />
                     )}
 
-                  {selection.kind === "channel" &&
+                  {BOTS_LEGACY_FEATURES_ENABLED &&
+                    selection.kind === "channel" &&
                     channelMessages.map((msg) => {
                       const isHuman = !msg.from_terminal_id;
                       if (isHuman) {
@@ -1831,8 +1958,10 @@ export function BotChatWorkspace({
                       <EmptyStarter
                         title={formatBotHandle(activeBot.handle, activeBot.title)}
                         subtitle={
-                          activeBotRoleSummary ||
-                          "直接下达任务或提问。它的角色设定（SOUL.md）、长期记忆（MEMORY.md）与工单都可在右上角随时查看编辑。"
+                          activeBot.is_coordinator
+                            ? "直接说出你的需求，经理会负责拆分和跟进。"
+                            : activeBotRoleSummary ||
+                              "直接下达任务或提问。它的角色设定（SOUL.md）、长期记忆（MEMORY.md）与工单都可在右上角随时查看编辑。"
                         }
                         onPick={(p) => void handleSend(p)}
                       />
@@ -2017,6 +2146,19 @@ export function BotChatWorkspace({
 
               {/* UNIFIED MODERN COMPOSER (Claude/ChatGPT-grade elevated card) */}
               <div style={{ padding: "8px 20px 18px", background: colors.bg0 }}>
+                {composerLocked && (
+                  <div
+                    data-testid="composer-disabled-note"
+                    style={{
+                      maxWidth: 740,
+                      margin: "0 auto 8px",
+                      fontSize: 12,
+                      color: colors.fg3,
+                    }}
+                  >
+                    还没有经理，暂时不能发送消息。完成上面的设置后即可在这里下达任务。
+                  </div>
+                )}
                 <div
                   style={{
                     maxWidth: 740,
@@ -2159,6 +2301,8 @@ export function BotChatWorkspace({
                     <textarea
                       ref={textareaRef}
                       rows={1}
+                      data-testid="bots-composer"
+                      disabled={composerLocked}
                       value={composerText}
                       onFocus={() => setComposerFocused(true)}
                       onBlur={() => setComposerFocused(false)}
@@ -2177,13 +2321,11 @@ export function BotChatWorkspace({
                         }
                       }}
                       placeholder={
-                        selection.kind === "channel"
-                          ? coordinator
-                            ? `给 #${selection.channel.replace(/^#/, "")} 发消息、拖入或 ⌘V 粘贴截图（由 ${formatBotHandle(coordinator.handle, coordinator.title)} 自动协调）…`
-                            : `给 #${selection.channel.replace(/^#/, "")} 发消息、拖入或 ⌘V 粘贴截图…`
+                        BOTS_LEGACY_FEATURES_ENABLED && selection.kind === "channel"
+                          ? `给 ${selection.channel} 发消息、拖入或 ⌘V 粘贴截图…`
                           : activeBot
                             ? `给 ${formatBotHandle(activeBot.handle, activeBot.title)} 下达任务，拖入或 ⌘V 粘贴截图…`
-                            : "选择一个助手或房间…"
+                            : "启用 Space 经理后即可发送消息"
                       }
                       style={{
                         width: "100%",
@@ -2229,6 +2371,7 @@ export function BotChatWorkspace({
                         />
                         <button
                           type="button"
+                          disabled={composerLocked}
                           onClick={() => fileInputRef.current?.click()}
                           title="上传图片（或直接 ⌘V 粘贴 / 拖拽）"
                           style={composerToolBtnStyle}
@@ -2259,7 +2402,7 @@ export function BotChatWorkspace({
                       <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
                         {selection.kind === "bot" && activeBot && !isCompact && (
                           <span style={{ fontSize: 11, color: colors.fg3 }}>
-                            {activeBot.agent_kind}
+                            {ENGINE_LABELS[activeBot.agent_kind] ?? activeBot.agent_kind}
                           </span>
                         )}
                         {selection.kind === "bot" &&
@@ -2289,7 +2432,12 @@ export function BotChatWorkspace({
                         ) : (
                           <button
                             type="button"
-                            disabled={sending || (!composerText.trim() && stagedImages.length === 0)}
+                            disabled={
+                              composerLocked ||
+                              sending ||
+                              (!composerText.trim() && stagedImages.length === 0)
+                            }
+                            data-testid="bots-send"
                             onClick={() => void handleSend()}
                             title="发送 (Enter)"
                             style={{
@@ -2306,7 +2454,9 @@ export function BotChatWorkspace({
                                   ? colors.bg0
                                   : colors.fg3,
                               cursor:
-                                sending || (!composerText.trim() && stagedImages.length === 0)
+                                composerLocked ||
+                                sending ||
+                                (!composerText.trim() && stagedImages.length === 0)
                                   ? "not-allowed"
                                   : "pointer",
                               display: "inline-flex",
@@ -2360,7 +2510,7 @@ export function BotChatWorkspace({
                 <div style={{ display: "flex", gap: 4 }}>
                   {(
                     [
-                      { id: "items", label: "Items" },
+                      { id: "items", label: "工单" },
                       { id: "soul", label: "SOUL.md" },
                       { id: "memory", label: "MEMORY.md" },
                     ] as const
@@ -2384,7 +2534,7 @@ export function BotChatWorkspace({
                 <div style={{ flex: 1, display: "flex", flexDirection: "column", minHeight: 0 }}>
                   <div style={{ padding: 12, borderBottom: `1px solid ${colors.border}`, display: "flex", gap: 6 }}>
                     <input
-                      placeholder="Add work item…"
+                      placeholder="添加工单…"
                       value={newItemTitle}
                       onChange={(e) => setNewItemTitle(e.target.value)}
                       onKeyDown={(e) => {
@@ -2407,7 +2557,7 @@ export function BotChatWorkspace({
                   <div style={{ flex: 1, overflowY: "auto", padding: 12, display: "flex", flexDirection: "column", gap: 8 }}>
                     {activeBotItems.length === 0 ? (
                       <div style={{ fontSize: 12.5, color: colors.fg3, padding: 6 }}>
-                        No work items yet.
+                        还没有工单。
                       </div>
                     ) : (
                       activeBotItems.map((item) => {
@@ -2673,20 +2823,20 @@ export function BotChatWorkspace({
       )}
 
       {/* NEW BOT MODAL */}
-      {showNewBotModal && (
+      {showNewBotModal && activeSpace && (
         <div style={modalBackdropStyle}>
-          <div style={modalCardStyle}>
+          <div style={modalCardStyle} data-testid="bots-new-bot-modal">
             <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
-              <span style={{ fontWeight: 600, fontSize: 15 }}>New Assistant Bot</span>
+              <span style={{ fontWeight: 600, fontSize: 15 }}>新建团队成员</span>
               <button type="button" onClick={() => setShowNewBotModal(false)} style={iconBtnStyle}>
                 <X size={16} />
               </button>
             </div>
 
             <label style={labelStyle}>
-              Handle
+              名称
               <input
-                placeholder="e.g. reviewer, ops, analyst"
+                placeholder="例如 reviewer、ops、analyst"
                 value={newBotHandle}
                 onChange={(e) => setNewBotHandle(e.target.value)}
                 style={inputStyle}
@@ -2694,10 +2844,10 @@ export function BotChatWorkspace({
             </label>
 
             <label style={labelStyle}>
-              What does it do? (saved to SOUL.md)
+              它负责什么？（保存到 SOUL.md）
               <textarea
                 rows={3}
-                placeholder="One sentence is enough, e.g. 'Monitor customer quotes and draft replies.'"
+                placeholder="一句话就够，例如：盯客户报价并起草回复。"
                 value={newBotRole}
                 onChange={(e) => setNewBotRole(e.target.value)}
                 style={{ ...inputStyle, resize: "vertical", fontFamily: PROSE_FONT }}
@@ -2706,7 +2856,7 @@ export function BotChatWorkspace({
 
             <div style={{ display: "flex", gap: 8 }}>
               <label style={{ ...labelStyle, flex: 1 }}>
-                Machine
+                机器
                 <select
                   value={newBotMachineId}
                   onChange={(e) => setNewBotMachineId(e.target.value)}
@@ -2714,34 +2864,44 @@ export function BotChatWorkspace({
                 >
                   {machines.map((m) => (
                     <option key={m.id} value={m.id}>
-                      {m.name} {machineOnline[m.id] ? "(online)" : "(offline)"}
+                      {m.name} {machineOnline[m.id] ? "（在线）" : "（离线）"}
                     </option>
                   ))}
                 </select>
               </label>
               <label style={{ ...labelStyle, flex: 1 }}>
-                Engine
+                引擎
                 <select
                   value={newBotEngine}
                   onChange={(e) => setNewBotEngine(e.target.value as BotAgentKind)}
                   style={inputStyle}
                 >
-                  <option value="antigravity">Antigravity (agy)</option>
                   <option value="claude">Claude Code</option>
                   <option value="codex">Codex CLI</option>
+                  <option value="antigravity">Antigravity (agy)</option>
                 </select>
               </label>
             </div>
 
-            <label style={labelStyle}>
-              Working Directory
-              <input
-                placeholder="/home/user/projects/app"
-                value={newBotCwd}
-                onChange={(e) => setNewBotCwd(e.target.value)}
-                style={inputStyle}
-              />
-            </label>
+            {activeSpace.default_cwd?.trim() ? (
+              <div style={labelStyle}>
+                工作目录（来自 Space「{activeSpace.name}」）
+                <code style={{ ...inputStyle, fontFamily: "monospace", color: colors.fg1 }}>
+                  {activeSpace.default_cwd}
+                </code>
+              </div>
+            ) : (
+              <label style={labelStyle}>
+                工作目录（将保存为 Space「{activeSpace.name}」的默认目录）
+                <input
+                  data-testid="bots-new-bot-cwd"
+                  placeholder="/home/user/projects/app"
+                  value={newBotCwd}
+                  onChange={(e) => setNewBotCwd(e.target.value)}
+                  style={inputStyle}
+                />
+              </label>
+            )}
 
             <label style={{ display: "flex", alignItems: "center", gap: 8, fontSize: 12.5, color: colors.fg2 }}>
               <input
@@ -2749,20 +2909,24 @@ export function BotChatWorkspace({
                 checked={newBotAutoRun}
                 onChange={(e) => setNewBotAutoRun(e.target.checked)}
               />
-              Auto-run tools without approval prompts
+              自动执行工具，不弹出审批提示
             </label>
 
             <div style={{ display: "flex", justifyContent: "flex-end", gap: 8, marginTop: 4 }}>
               <button type="button" onClick={() => setShowNewBotModal(false)} style={ghostBtnStyle}>
-                Cancel
+                取消
               </button>
               <button
                 type="button"
-                disabled={creatingBot || !newBotMachineId}
+                disabled={
+                  creatingBot ||
+                  !newBotMachineId ||
+                  (!activeSpace.default_cwd?.trim() && !newBotCwd.trim())
+                }
                 onClick={() => void handleCreateBot()}
                 style={primaryBtnStyle}
               >
-                {creatingBot ? "Creating…" : "Create"}
+                {creatingBot ? "创建中…" : "创建"}
               </button>
             </div>
           </div>
@@ -2770,7 +2934,7 @@ export function BotChatWorkspace({
       )}
 
       {/* NEW ROOM MODAL */}
-      {showNewRoomModal && (
+      {BOTS_LEGACY_FEATURES_ENABLED && showNewRoomModal && (
         <div style={modalBackdropStyle}>
           <div style={{ ...modalCardStyle, maxWidth: 360 }}>
             <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>

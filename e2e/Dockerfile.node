@@ -36,6 +36,10 @@ COPY --from=rust /out/offdesk-node /usr/local/bin/
 # Fake ACP agent for agent-session tests; machine.json points every agent
 # kind at it (its machine_id must match the compose `--id e2e-node`).
 COPY e2e/fake-acp-agent.py /opt/offdesk/fake-acp-agent.py
+# Fake `agy` CLI on PATH: the machine's headless runner picks it up (machine.json has no
+# agy override), so Bots specs run the real headless pipeline without a real model.
+COPY e2e/fake-agy.py /usr/local/bin/agy
+RUN chmod +x /usr/local/bin/agy
 COPY e2e/machine.json /root/.config/offdesk/machine.json
 COPY e2e/preview-fixture /opt/offdesk/preview-fixture
 RUN cd /opt/offdesk/preview-fixture && npm ci --no-audit --no-fund

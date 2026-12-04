@@ -3626,7 +3626,6 @@ function TerminalCanvasInner() {
           machines={machines}
           machineOnline={machineOnline}
           activeMachineId={activeMachine?.id ?? null}
-          defaultCwd={workspaceTerminal?.cwd ?? activeMachine?.home_dir}
           deviceId={deviceId}
           onClose={() => setChatOpen(false)}
         />
