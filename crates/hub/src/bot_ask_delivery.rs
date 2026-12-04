@@ -151,6 +151,10 @@ impl MachineManager {
             }
             DeliveryDecision::Deliver => {
                 let Some(machine_id) = machine_id else { return false };
+                // One delivery at a time per terminal; this one waits for the next pass.
+                if !self.reserve_delivery_slot(&ask.terminal_id) {
+                    return false;
+                }
                 // Whoever claims it types it; a concurrent attempt loses here.
                 if !bot_asks::claim_delivery(&conn, &ask.id).unwrap_or(false) {
                     return false;
@@ -203,6 +207,9 @@ impl MachineManager {
             }
             DeliveryDecision::Deliver => {
                 let Some(machine_id) = machine_id else { return false };
+                if !self.reserve_delivery_slot(&notice.terminal_id) {
+                    return false;
+                }
                 if !bot_dossier::claim_notice(&conn, &notice.id) {
                     return false;
                 }
@@ -451,6 +458,18 @@ mod tests {
         let conn = f.manager.db.get().unwrap();
         let bot = crate::db::terminal_bots::find_bot_for_terminal(&conn, "u1", "t1").unwrap().unwrap();
         bot_dossier::notice_status(&conn, &bot.id).unwrap()
+    }
+
+    #[tokio::test]
+    async fn two_deliveries_never_land_on_the_same_terminal_at_once() {
+        let mut f = fixture(Some(RunAgent::Claude), false).await;
+        // A due notice (from adoption) and nothing else typed yet: the notice goes.
+        assert_eq!(f.manager.deliver_due_dossier_notices().await, 1);
+        assert!(f.rx.try_recv().is_ok());
+        // Right after, another delivery to the same terminal waits for a later pass.
+        assert!(!f.manager.reserve_delivery_slot("t1"));
+        // Another terminal is unaffected.
+        assert!(f.manager.reserve_delivery_slot("t2"));
     }
 
     #[tokio::test]

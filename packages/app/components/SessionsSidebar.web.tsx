@@ -368,6 +368,7 @@ function SessionsSidebarComponent({
       ...(bot
         ? [
             { label: "编辑 Bot…", onClick: () => openBotDialog({ kind: "edit", bot }) },
+            { label: "档案", onClick: () => openBotDialog({ kind: "dossier", bot }) },
             { label: "取消 Bot", onClick: () => openBotDialog({ kind: "archive", bot }) },
           ]
         : [

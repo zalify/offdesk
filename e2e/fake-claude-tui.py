@@ -12,6 +12,10 @@ It also emulates Claude's hook injection for a Bot started by Offdesk: when its 
 SessionStart hook commands once at start and its UserPromptSubmit hook commands before each
 line it reads, and prints their stdout as `FAKE-CLAUDE CONTEXT: <line>`.
 
+The terminal a spec reads is a viewport (tmux keeps the scrollback), so the output is kept short:
+SETTINGS shows only `claudeMdExcludes` and the dossier hook commands, and CONTEXT shows the first
+MAX_CONTEXT_LINES lines of each hook run (the dossier's identity and rules come first).
+
 It runs behind /usr/local/bin/claude (a bash wrapper doing `exec -a claude`), because
 tmux names a shebang script's pane command after the interpreter (`python3`), not the script.
 """
@@ -19,6 +23,8 @@ tmux names a shebang script's pane command after the interpreter (`python3`), no
 import json
 import subprocess
 import sys
+
+MAX_CONTEXT_LINES = 14
 
 
 def settings_from_argv():
@@ -58,14 +64,24 @@ def run_hooks(settings, event, payload):
             )
         except (OSError, subprocess.SubprocessError):
             continue
-        for out_line in result.stdout.splitlines():
+        lines = result.stdout.splitlines()
+        for out_line in lines[:MAX_CONTEXT_LINES]:
             print(f"FAKE-CLAUDE CONTEXT: {out_line}", flush=True)
+        if len(lines) > MAX_CONTEXT_LINES:
+            print(f"FAKE-CLAUDE CONTEXT: ... {len(lines) - MAX_CONTEXT_LINES} more lines", flush=True)
 
 
 settings = settings_from_argv()
 print("FAKE-CLAUDE ready", flush=True)
 if settings is not None:
-    print(f"FAKE-CLAUDE SETTINGS: {json.dumps(settings, separators=(',', ':'), ensure_ascii=False)}", flush=True)
+    shown = {
+        "claudeMdExcludes": settings.get("claudeMdExcludes"),
+        "hooks": {
+            event: [c for c in hook_commands(settings, event) if "dossier" in c]
+            for event in ("SessionStart", "UserPromptSubmit")
+        },
+    }
+    print(f"FAKE-CLAUDE SETTINGS: {json.dumps(shown, separators=(',', ':'), ensure_ascii=False)}", flush=True)
     run_hooks(settings, "SessionStart", {"hook_event_name": "SessionStart", "source": "startup"})
 while True:
     line = sys.stdin.readline()

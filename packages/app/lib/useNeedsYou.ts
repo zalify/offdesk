@@ -77,7 +77,7 @@ export function useNeedsYou({
     async (item: NeedsYouItem, opts: NeedsYouReplyOpts) => {
       setBusyId(item.id);
       setError(null);
-      const isAsk = item.kind === "bot_ask";
+      const isAsk = item.kind === "bot_ask" || item.kind === "bot_rule" || item.kind === "bot_soul";
       // A Bot's question leaves the list the moment it is answered; the refresh below puts
       // it back (with a delivery status) only if the answer has not reached the terminal.
       if (isAsk) setItems((prev) => prev.filter((i) => i.id !== item.id));

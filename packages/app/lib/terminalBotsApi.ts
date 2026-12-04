@@ -30,6 +30,10 @@ export interface TerminalBot {
   is_manager?: boolean;
   // Live state, computed by the hub on list / by-terminal responses. All optional so an
   // older hub still parses. The UI derives its status from these; the hub never does.
+  /** Bumped on any change to the Bot's SOUL, rules, team rules or memory. */
+  dossier_version?: number;
+  /** true: the hub types a one-line dossier notice (no hook injection); false: hooks inject it. */
+  dossier_notices?: boolean;
   /** Items in planned / working / waiting / needs_you / review. */
   open_items?: number;
   open_asks?: number;
