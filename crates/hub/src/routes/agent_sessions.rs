@@ -168,6 +168,8 @@ async fn create_agent_session(
     Path(machine_id): Path<String>,
     Json(req): Json<CreateAgentSessionRequest>,
 ) -> Result<Json<AgentSessionInfo>, (StatusCode, String)> {
+    // A machine can be connected before any terminal created its DB row.
+    crate::routes::terminals::ensure_machine_row(&state, &auth_user.user_id, &machine_id).await?;
     let conn = state.db.get().map_err(db_error)?;
     let machine = crate::db::machines::find_machine_by_id(&conn, &machine_id)
         .map_err(db_error)?

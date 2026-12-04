@@ -11,6 +11,7 @@ import {
 } from "@/lib/orchestrationApi";
 import { colors } from "@/lib/colors";
 import { GoalRoomPanel } from "./GoalRoomPanel.web";
+import { BOTS_LEGACY_FEATURES_ENABLED } from "@/lib/botsFeatureFlags";
 
 export function NeedsYouQueue({
   terminals,
@@ -153,17 +154,19 @@ export function NeedsYouQueue({
           >
             <span>Needs you ({count})</span>
             <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
-              <button
-                type="button"
-                className="odk-status-btn odk-status-btn--quiet"
-                data-testid="needs-you-open-goal-room"
-                onClick={() => {
-                  setOpen(false);
-                  setGoalRoomOrchId(null);
-                }}
-              >
-                goal room
-              </button>
+              {BOTS_LEGACY_FEATURES_ENABLED && (
+                <button
+                  type="button"
+                  className="odk-status-btn odk-status-btn--quiet"
+                  data-testid="needs-you-open-goal-room"
+                  onClick={() => {
+                    setOpen(false);
+                    setGoalRoomOrchId(null);
+                  }}
+                >
+                  goal room
+                </button>
+              )}
               <button
                 type="button"
                 className="odk-status-btn odk-status-btn--quiet"
@@ -319,7 +322,7 @@ export function NeedsYouQueue({
                             ? "enter"
                             : "reply"}
                       </button>
-                      {item.orchestration_id ? (
+                      {BOTS_LEGACY_FEATURES_ENABLED && item.orchestration_id ? (
                         <button
                           type="button"
                           className="odk-status-btn odk-status-btn--quiet"

@@ -190,6 +190,12 @@ async fn put_coordinator(
         .filter(|s| !s.is_empty())
         .unwrap_or_else(|| DEFAULT_COORDINATOR_HANDLE.to_string());
 
+    // A machine can be connected before any terminal created its DB row, which would
+    // otherwise surface as "Machine not found" for a brand-new user.
+    crate::routes::terminals::ensure_machine_row(&state, &auth_user.user_id, &machine_id)
+        .await
+        .map_err(|(status, msg)| err_resp(status, msg))?;
+
     let (auto_run, env_vars, dir_entries, live_ctx) = {
         let conn = state.db.get().map_err(db_err)?;
         let machine = crate::db::machines::find_machine_by_id(&conn, &machine_id)
