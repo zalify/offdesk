@@ -673,8 +673,33 @@ pub(crate) async fn start_as(
 async fn start_run(
     State(state): State<AppState>,
     auth_user: AuthUser,
-    Json(start): Json<StartAgentRun>,
+    headers: axum::http::HeaderMap,
+    Json(mut start): Json<StartAgentRun>,
 ) -> Result<(StatusCode, Json<StartedAgentRun>), Response> {
+    // A request from inside a Bot's terminal (the CLI sends its terminal id) may start a
+    // worker only as the manager of its Space: into that Space, as a Bot, never a manager.
+    if let Some(terminal_id) = headers
+        .get(crate::db::terminal_bots::TERMINAL_ID_HEADER)
+        .and_then(|v| v.to_str().ok())
+        .map(str::trim)
+        .filter(|t| !t.is_empty())
+    {
+        let space = (|| -> Result<Option<String>, Response> {
+            let conn = state.db.get().map_err(|e| failed(format!("DB error: {e}")).into_response())?;
+            let actor = crate::db::terminal_bots::resolve_actor(&conn, &auth_user.user_id, Some(terminal_id))
+                .map_err(|e| refused(StatusCode::BAD_REQUEST, e.to_string()).into_response())?;
+            let crate::db::terminal_bots::Actor::Bot(bot_id) = actor else {
+                return Err(refused(StatusCode::FORBIDDEN, "Only a Bot terminal can start agents this way").into_response());
+            };
+            crate::db::terminal_bots::check_spawn_actor(&conn, &auth_user.user_id, &bot_id, start.space_id.as_deref())
+                .map_err(|e| refused(StatusCode::FORBIDDEN, e.to_string()).into_response())
+        })()?;
+        if start.manager {
+            return Err(refused(StatusCode::FORBIDDEN, "A Bot can't start a manager").into_response());
+        }
+        start.bot = true;
+        start.space_id = space;
+    }
     start_as(&state, &auth_user, start)
         .await
         .map(|started| (StatusCode::CREATED, Json(started)))

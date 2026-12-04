@@ -93,9 +93,45 @@ pub enum ItemAction {
         #[arg(long)]
         body_file: Option<String>,
     },
+    /// Hand a finished item back for review with a PR or a diff; the Bot that handed it to you is told
+    Review {
+        /// Item number (`12` or `#12`)
+        number: String,
+        /// Pull request URL
+        #[arg(long, conflicts_with_all = ["diff_file", "diff"])]
+        pr: Option<String>,
+        /// Read the diff from this file
+        #[arg(long, conflicts_with = "diff")]
+        diff_file: Option<String>,
+        /// `-` reads the diff from stdin (e.g. `git diff | offdesk item review 12 --diff -`)
+        #[arg(long)]
+        diff: Option<String>,
+        /// What to look at
+        #[arg(long)]
+        note: Option<String>,
+    },
+    /// Accept an item you handed off (or as the owner): it becomes done
+    Accept {
+        /// Item number (`12` or `#12`)
+        number: String,
+        /// Why it is accepted
+        #[arg(long)]
+        note: String,
+    },
+    /// Send an item back to its Bot to rework: it becomes working again
+    Reject {
+        /// Item number (`12` or `#12`)
+        number: String,
+        /// What is missing
+        #[arg(long)]
+        note: String,
+    },
     /// List items (default: this Bot's open items; elsewhere all open items)
     #[command(visible_alias = "ls")]
     List {
+        /// Items you requested from other Bots (your handoffs)
+        #[arg(long, conflicts_with = "bot")]
+        requested: bool,
         /// Include closed items (done, canceled)
         #[arg(long)]
         all: bool,
@@ -153,6 +189,8 @@ pub struct TerminalBot {
     pub space_id: Option<String>,
     #[serde(default)]
     pub terminal_id: String,
+    #[serde(default)]
+    pub machine_id: String,
     pub name: String,
     #[serde(default)]
     pub handle: String,
@@ -188,6 +226,8 @@ struct WorkItem {
     stale: bool,
     #[serde(default)]
     waited_days: i64,
+    #[serde(default)]
+    requested_by_handle: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -396,6 +436,9 @@ fn item_line(item: &WorkItem, bots: &HashMap<String, String>, now: i64) -> Strin
     if !item.waiting_on.is_empty() {
         line.push_str(&format!("  (waiting on: {})", item.waiting_on));
     }
+    if let Some(from) = &item.requested_by_handle {
+        line.push_str(&format!("  (from @{from})"));
+    }
     if item.stale {
         line.push_str("  [stale]");
     }
@@ -405,7 +448,7 @@ fn item_line(item: &WorkItem, bots: &HashMap<String, String>, now: i64) -> Strin
 // --- Bot management ---------------------------------------------------------------------
 
 /// The Bot living in `terminal_id`, if any.
-async fn bot_for_terminal(client: &HubClient, terminal_id: &str) -> Result<Option<TerminalBot>, CliError> {
+pub(crate) async fn bot_for_terminal(client: &HubClient, terminal_id: &str) -> Result<Option<TerminalBot>, CliError> {
     let path = format!("/terminal-bots/by-terminal/{}", urlencode(terminal_id));
     let resp: ByTerminal = client.call_bot(Method::GET, &path, None, None).await?;
     Ok(resp.bot)
@@ -677,7 +720,7 @@ pub async fn run_item(client: &HubClient, action: ItemAction) -> Result<(), CliE
             super::out_line(&format!("Commented on #{n}"));
             Ok(())
         }
-        ItemAction::List { all, status, space, bot, json } => {
+        ItemAction::List { requested, all, status, space, bot, json } => {
             let mut pairs: Vec<(&str, String)> = Vec::new();
             if all {
                 pairs.push(("include_closed", "true".into()));
@@ -692,7 +735,10 @@ pub async fn run_item(client: &HubClient, action: ItemAction) -> Result<(), CliE
                 }
             }
             // Default scope: inside a Bot terminal, this Bot's own items
-            if let Some(query) = bot {
+            if requested {
+                need_terminal("`offdesk item list --requested`")?;
+                pairs.push(("requested_by", "me".into()));
+            } else if let Some(query) = bot {
                 let target = target_bot(client, Some(&query)).await?;
                 pairs.push(("bot_id", target.id));
             } else if let Some(id) = terminal {
@@ -701,7 +747,8 @@ pub async fn run_item(client: &HubClient, action: ItemAction) -> Result<(), CliE
                 }
             }
             let path = format!("/work-items{}", query_string(&pairs));
-            let raw: Vec<Value> = client.call_bot(Method::GET, &path, None, None).await?;
+            // `requested_by=me` is answered for the Bot behind the terminal header
+            let raw: Vec<Value> = client.call_bot(Method::GET, &path, None, requested.then_some(terminal).flatten()).await?;
             if json {
                 super::out_line(&super::json_pretty(&raw)?);
                 return Ok(());
@@ -717,6 +764,16 @@ pub async fn run_item(client: &HubClient, action: ItemAction) -> Result<(), CliE
                 super::out_line(&item_line(&item, &names, now));
             }
             Ok(())
+        }
+        ItemAction::Review { number, pr, diff_file, diff, note } => {
+            let payload = review_payload(pr, diff_file, diff, note)?;
+            review_action(client, &number, "review", payload, terminal).await
+        }
+        ItemAction::Accept { number, note } => {
+            review_action(client, &number, "accept", json!({ "note": note }), terminal).await
+        }
+        ItemAction::Reject { number, note } => {
+            review_action(client, &number, "reject", json!({ "note": note }), terminal).await
         }
         ItemAction::Show { number, json } => {
             let n = parse_item_number(&number)?;
@@ -769,6 +826,49 @@ pub async fn run_item(client: &HubClient, action: ItemAction) -> Result<(), CliE
             Ok(())
         }
     }
+}
+
+/// The body of `item review`: exactly one of a PR link or a diff (file, or stdin for `-`).
+pub fn review_payload(
+    pr: Option<String>,
+    diff_file: Option<String>,
+    diff: Option<String>,
+    note: Option<String>,
+) -> Result<Value, CliError> {
+    let mut payload = json!({});
+    match (pr, diff_file, diff) {
+        (Some(pr), None, None) => payload["pr"] = json!(pr),
+        (None, Some(path), None) => payload["diff"] = json!(read_text_file(&path)?),
+        (None, None, Some(source)) if source == "-" => payload["diff"] = json!(read_stdin()?),
+        (None, None, Some(_)) => {
+            return Err(CliError::Usage("--diff takes `-` (stdin); use --diff-file for a file".into()))
+        }
+        _ => return Err(CliError::Usage("give one of --pr <url>, --diff-file <file> or --diff -".into())),
+    }
+    if let Some(note) = note {
+        payload["note"] = json!(note);
+    }
+    Ok(payload)
+}
+
+fn read_text_file(path: &str) -> Result<String, CliError> {
+    std::fs::read_to_string(path).map_err(|e| CliError::Usage(format!("can't read {path}: {e}")))
+}
+
+/// POST `/work-items/{n}/{review|accept|reject}` and print the item's new state.
+async fn review_action(
+    client: &HubClient,
+    number: &str,
+    action: &str,
+    payload: Value,
+    terminal: Option<&str>,
+) -> Result<(), CliError> {
+    let n = parse_item_number(number)?;
+    let item: WorkItem = client
+        .call_bot(Method::POST, &format!("/work-items/{n}/{action}"), Some(&payload), terminal)
+        .await?;
+    super::out_line(&format!("#{} {} -> {}", item.number, item.title, item.status));
+    Ok(())
 }
 
 async fn patch_item(
@@ -844,6 +944,7 @@ mod tests {
             id: id.into(),
             space_id: None,
             terminal_id: "t".into(),
+            machine_id: String::new(),
             name: handle.into(),
             handle: handle.into(),
             role: String::new(),

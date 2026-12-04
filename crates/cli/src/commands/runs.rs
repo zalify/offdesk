@@ -132,14 +132,34 @@ pub async fn answer(
 pub async fn start_run(
     client: &HubClient,
     machine_query: &str,
+    start: offdesk_protocol::StartAgentRun,
+) -> Result<(offdesk_protocol::StartedAgentRun, MachineInfo), CliError> {
+    start_run_acting_as(client, machine_query, start, None).await
+}
+
+/// `bot spawn`: starts the agent as the Bot living in `terminal` (None: as the owner) and
+/// returns what it started.
+pub async fn start_run_as(
+    client: &HubClient,
+    machine_query: &str,
+    start: offdesk_protocol::StartAgentRun,
+    terminal: Option<&str>,
+) -> Result<offdesk_protocol::StartedAgentRun, CliError> {
+    start_run_acting_as(client, machine_query, start, terminal).await.map(|(started, _)| started)
+}
+
+async fn start_run_acting_as(
+    client: &HubClient,
+    machine_query: &str,
     mut start: offdesk_protocol::StartAgentRun,
+    terminal: Option<&str>,
 ) -> Result<(offdesk_protocol::StartedAgentRun, MachineInfo), CliError> {
     let machines = client.machines().await?;
     let machine = resolve_machine(machine_query, &machines)?.clone();
     start.machine_id = machine.id.clone();
     start.device_id = Some(client.device_id().to_string());
     client.claim_control(&machine.id).await?;
-    let Some(started) = client.start_agent_run(&start).await? else {
+    let Some(started) = client.start_agent_run_as(&start, terminal).await? else {
         return Err(CliError::Protocol(
             "this hub can't start agents yet; update the hub".to_string(),
         ));

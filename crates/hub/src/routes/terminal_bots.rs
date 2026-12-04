@@ -103,14 +103,19 @@ async fn adopt_bot(
     headers: HeaderMap,
     Json(body): Json<AdoptBody>,
 ) -> Result<(StatusCode, Json<TerminalBotView>), ApiErr> {
+    let conn = state.db.get().map_err(db_err)?;
+    // Only the owner (UI, no terminal id) may appoint a manager; a Bot actor gets 403
+    // and any other terminal id is `not a bot terminal`.
+    let actor = actor_from_headers(&conn, &auth_user.user_id, &headers)?;
     if body.is_manager {
-        // Only the owner (UI, no terminal id) may appoint a manager; a Bot actor gets 403
-        // and any other terminal id is `not a bot terminal`.
-        let conn = state.db.get().map_err(db_err)?;
-        let actor = actor_from_headers(&conn, &auth_user.user_id, &headers)?;
         terminal_bots::check_manager_actor(&actor).map_err(bot_err)?;
     }
-    let conn = state.db.get().map_err(db_err)?;
+    // A Bot adopts only as its Space's manager (it just started a worker), into that Space.
+    let space_id = match &actor {
+        Actor::Bot(id) => terminal_bots::check_spawn_actor(&conn, &auth_user.user_id, id, body.space_id.as_deref())
+            .map_err(bot_err)?,
+        _ => body.space_id.clone(),
+    };
     let bot = terminal_bots::adopt_terminal(
         &conn,
         &auth_user.user_id,
@@ -119,7 +124,7 @@ async fn adopt_bot(
             name: &body.name,
             role: body.role.as_deref(),
             handle: body.handle.as_deref(),
-            space_id: body.space_id.as_deref(),
+            space_id: space_id.as_deref(),
             is_manager: body.is_manager,
         },
     )
@@ -877,6 +882,73 @@ mod tests {
         assert_eq!(by["bot"]["open_asks"], 0);
         assert_eq!(by["bot"]["terminal_title"], "t");
         assert_eq!(by["bot"]["cwd"], "/tmp");
+    }
+
+    #[tokio::test]
+    async fn only_a_space_manager_bot_may_adopt_into_its_own_space_and_enforced_follows_the_run() {
+        use offdesk_protocol::{AgentRunStatus, RunAgent};
+        let state = test_state();
+        {
+            let conn = state.db.get().unwrap();
+            for id in ["s-a", "s-c"] {
+                crate::db::spaces::create_space(&conn, id, "user-a", id, None, None, None, 0).unwrap();
+            }
+        }
+        let (status, _) = call(&state, Method::POST, "/api/terminal-bots", None, Some(json!({"terminal_id": "t1", "name": "Boss", "space_id": "s-a", "is_manager": true}))).await;
+        assert_eq!(status, StatusCode::CREATED);
+        let (status, _) = call(&state, Method::POST, "/api/terminal-bots", None, Some(json!({"terminal_id": "t2", "name": "Worker", "space_id": "s-a"}))).await;
+        assert_eq!(status, StatusCode::CREATED);
+
+        // A plain worker may not start Bots
+        let adopt = |space: Option<&str>, manager: bool| {
+            let mut body = json!({"terminal_id": "t-plain", "name": "New", "is_manager": manager});
+            if let Some(space) = space {
+                body["space_id"] = json!(space);
+            }
+            body
+        };
+        let (status, body) = call(&state, Method::POST, "/api/terminal-bots", Some("t2"), Some(adopt(None, false))).await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+        // The manager: never a manager, never into another Space
+        let (status, _) = call(&state, Method::POST, "/api/terminal-bots", Some("t1"), Some(adopt(None, true))).await;
+        assert_eq!(status, StatusCode::FORBIDDEN);
+        let (status, body) = call(&state, Method::POST, "/api/terminal-bots", Some("t1"), Some(adopt(Some("s-c"), false))).await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+        // A terminal that isn't a Bot's is refused too
+        let (status, _) = call(&state, Method::POST, "/api/terminal-bots", Some("t-plain"), Some(adopt(None, false))).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        // Into its own Space (named or implied) it works
+        let (status, bot) = call(&state, Method::POST, "/api/terminal-bots", Some("t1"), Some(adopt(None, false))).await;
+        assert_eq!(status, StatusCode::CREATED, "{bot}");
+        assert_eq!((bot["space_id"].as_str(), bot["is_manager"].as_bool()), (Some("s-a"), Some(false)));
+        assert_eq!(bot["enforced"], false, "no Offdesk-started manager run");
+
+        // `enforced`: the latest run was started as a manager with an agent the node can hold back
+        let enforced = |state: &AppState, terminal: &str| {
+            let conn = state.db.get().unwrap();
+            let bots = crate::db::terminal_bots::list_bots(&conn, "user-a", crate::db::terminal_bots::SpaceScope::All).unwrap();
+            let bot = bots.into_iter().find(|b| b.terminal_id == terminal).unwrap();
+            crate::db::terminal_bots::bot_views(&conn, "user-a", vec![bot], &Default::default()).unwrap()[0].enforced
+        };
+        let run = |agent: RunAgent, manager: bool| {
+            let conn = state.db.get().unwrap();
+            let row = crate::db::agent_runs::insert(&conn, "m-a", "t1", agent, "/tmp", AgentRunStatus::Working).unwrap();
+            if manager {
+                crate::db::agent_runs::mark_manager(&conn, &row.id).unwrap();
+            }
+            conn.execute("UPDATE agent_runs SET started_at = started_at + (SELECT COUNT(*) FROM agent_runs) WHERE id = ?1", [&row.id]).unwrap();
+        };
+        assert!(!enforced(&state, "t1"));
+        run(RunAgent::Claude, true);
+        assert!(enforced(&state, "t1"));
+        run(RunAgent::Antigravity, true);
+        assert!(!enforced(&state, "t1"), "agy can't be held back");
+        run(RunAgent::Codex, true);
+        assert!(!enforced(&state, "t1"), "a Codex manager isn't held back (no approvals)");
+        run(RunAgent::Claude, true);
+        assert!(enforced(&state, "t1"));
+        run(RunAgent::Claude, false);
+        assert!(!enforced(&state, "t1"), "the latest run wasn't started as a manager");
     }
 
     /// Like `call`, but through the merged router so the message routes are reachable.

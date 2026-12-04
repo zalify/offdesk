@@ -5883,6 +5883,8 @@ mod tests {
             device_id: None,
             space_id: None,
             bot: false,
+            worktree: false,
+            manager: false,
         };
         let status = |id: &str| crate::db::agent_runs::find(&pool.get().unwrap(), id).unwrap().unwrap().status;
 

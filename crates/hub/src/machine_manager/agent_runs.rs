@@ -770,8 +770,17 @@ impl MachineManager {
                 .filter(|id| !id.is_empty())
                 .map(str::to_string),
             bot: start.bot,
+            worktree: start.worktree,
+            manager: start.manager,
+            label: label.clone(),
         };
         agent_start.validate().map_err(bad)?;
+        if start.manager && !start.bot {
+            return Err(bad("A manager has to be started as a Bot"));
+        }
+        if agent_start.worktree && agent_start.resume.is_some() {
+            return Err(bad("A continued session can't start in a new worktree"));
+        }
         if agent_start.resume.is_some()
             && !self
                 .machine_supports(&start.machine_id, LOCAL_SESSIONS_CAPABILITY)
@@ -852,6 +861,9 @@ impl MachineManager {
         if start.bot {
             // So adopting this terminal later knows Claude already has its dossier hooks
             agent_runs::mark_bot(&db, &row.id)?;
+        }
+        if start.manager {
+            agent_runs::mark_manager(&db, &row.id)?;
         }
         agent_runs::insert_event(&db, &row.id, "start", &summary)?;
         let info = agent_runs::to_info(&db, &row)?;

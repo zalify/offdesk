@@ -378,6 +378,10 @@ export interface StartAgentRun {
   space_id?: string
   /** The terminal is adopted as a Bot right after: Claude gets its dossier through hooks. */
   bot?: boolean
+  /** Start in a fresh git worktree beside the repo (`<repo>-bot-<slug>`, branch `bot/<slug>`); the folder must be in a git repo. */
+  worktree?: boolean
+  /** The Bot is a manager: Claude and Codex are held back from editing files and running commands other than `offdesk`. */
+  manager?: boolean
 }
 
 export interface StartedAgentRun {

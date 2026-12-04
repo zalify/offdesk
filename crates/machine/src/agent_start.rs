@@ -241,36 +241,55 @@ fn startup_command_in(
         }
         words.push(session.clone());
     }
-    if let Some(mode) = start.permission_mode {
+    // A manager Bot only plans, delegates and reviews: what holds it back replaces the
+    // person's chosen permission mode (a manager is never started in `auto`)
+    let enforced_manager = start.manager && start.bot;
+    let mode_args: Option<Vec<&str>> = match (enforced_manager, start.agent) {
+        (true, RunAgent::Claude) => Some(vec!["--permission-mode", "dontAsk"]),
+        // Codex and agy aren't held back. Codex's read-only sandbox would make every
+        // `offdesk` call (which reaches the hub) ask the owner, and the owner decided on no
+        // approvals; agy has no tool rules at all. A manager there only has its dossier's
+        // instruction (the app shows 未强制).
+        _ => match start.permission_mode {
+            Some(mode) => Some(mode.args(start.agent)?.to_vec()),
+            None => None,
+        },
+    };
+    if let Some(args) = mode_args {
         // Quoted: Antigravity's Ask is a JSON setting
-        for arg in mode.args(start.agent)? {
+        for arg in args {
             words.push(quote(arg)?);
         }
     }
-    if let Some(cli) = hooks.cli.map(|cli| cli.to_string_lossy().into_owned()) {
-        match start.agent {
-            RunAgent::Claude => {
-                let has_state_hooks = claude_has_hooks(hooks.claude_settings.as_deref());
-                if !has_state_hooks || start.bot {
-                    let settings = claude_settings(&cli, start.bot, has_state_hooks, hooks.home.as_deref());
-                    let path = dir.join(format!("{terminal_id}.settings.json"));
-                    write_private_file(&path, settings.to_string().as_bytes())
-                        .map_err(|e| format!("Could not save the agent's files: {e}"))?;
-                    words.push("--settings".into());
-                    words.push(quote(&path.to_string_lossy())?);
-                }
-            }
-            RunAgent::Codex => {
-                if let Some(notify) = codex_notify(&cli, hooks.codex_config.as_deref()) {
-                    // From a file too: the person's own program may have any characters
-                    words.push("-c".into());
-                    words.push(file_word(
-                        format!("{terminal_id}.notify"),
-                        &format!("notify={notify}"),
-                    )?);
-                }
-            }
-            _ => {}
+    let manager_claude = enforced_manager && start.agent == RunAgent::Claude;
+    if start.agent == RunAgent::Claude
+        && (manager_claude || hooks.cli.is_some())
+    {
+        let cli = hooks.cli.map(|cli| cli.to_string_lossy().into_owned());
+        let has_state_hooks = claude_has_hooks(hooks.claude_settings.as_deref());
+        if manager_claude || !has_state_hooks || start.bot {
+            let settings = claude_settings(
+                cli.as_deref(),
+                start.bot,
+                manager_claude,
+                has_state_hooks,
+                hooks.home.as_deref(),
+            );
+            let path = dir.join(format!("{terminal_id}.settings.json"));
+            write_private_file(&path, settings.to_string().as_bytes())
+                .map_err(|e| format!("Could not save the agent's files: {e}"))?;
+            words.push("--settings".into());
+            words.push(quote(&path.to_string_lossy())?);
+        }
+    }
+    if let (Some(cli), RunAgent::Codex) = (hooks.cli.map(|cli| cli.to_string_lossy().into_owned()), start.agent) {
+        if let Some(notify) = codex_notify(&cli, hooks.codex_config.as_deref()) {
+            // From a file too: the person's own program may have any characters
+            words.push("-c".into());
+            words.push(file_word(
+                format!("{terminal_id}.notify"),
+                &format!("notify={notify}"),
+            )?);
         }
     }
     if let Some(prompt) = &start.prompt {
@@ -280,6 +299,84 @@ fn startup_command_in(
         words.push(file_word(format!("{terminal_id}.prompt"), prompt)?);
     }
     Ok(words.join(" "))
+}
+
+// ── Worktrees ───────────────────────────────────────────────────────
+
+/// `git` in `dir`, its stdout trimmed when it exits 0, else its stderr as the error.
+fn git(dir: &Path, args: &[&str]) -> Result<String, String> {
+    let out = std::process::Command::new("git")
+        .arg("-C")
+        .arg(dir)
+        .args(args)
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .stdin(std::process::Stdio::null())
+        .output()
+        .map_err(|e| format!("Could not run git: {e}"))?;
+    if out.status.success() {
+        Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
+    } else {
+        let error = String::from_utf8_lossy(&out.stderr);
+        Err(error.trim().lines().last().unwrap_or("git failed").to_string())
+    }
+}
+
+/// `[a-z0-9-]` only, runs of other characters becoming one dash, at most 30 characters.
+fn worktree_slug(label: Option<&str>) -> String {
+    let mut slug = String::new();
+    for c in label.unwrap_or("").to_lowercase().chars() {
+        if c.is_ascii_alphanumeric() {
+            slug.push(c);
+        } else if !slug.ends_with('-') {
+            slug.push('-');
+        }
+    }
+    let slug: String = slug.trim_matches('-').chars().take(30).collect();
+    let slug = slug.trim_matches('-');
+    if slug.is_empty() { "worker".to_string() } else { slug.to_string() }
+}
+
+/// Makes a git worktree for a Bot beside the repo `cwd` is inside
+/// (`<parent>/<repo>-bot-<slug>` on a new branch `bot/<slug>`, a short suffix added when
+/// either exists) and returns the folder the agent should start in: the same place in the
+/// worktree as `cwd` is in the repo. Refuses a `cwd` that isn't in a git repo.
+pub fn create_worktree(cwd: &str, label: Option<&str>, run_id: &str) -> Result<PathBuf, String> {
+    let start = std::fs::canonicalize(crate::pty::resolve_cwd(cwd))
+        .map_err(|_| format!("There's no folder {cwd} on this machine"))?;
+    let root = git(&start, &["rev-parse", "--show-toplevel"]).map_err(|_| {
+        format!("{cwd} isn't inside a git repository, so it can't have its own worktree")
+    })?;
+    let root = PathBuf::from(root);
+    let name = root
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .ok_or("The repository has no folder name")?;
+    let parent = root.parent().ok_or("The repository has no parent folder")?;
+    let slug = worktree_slug(label);
+    let id: String = run_id.chars().filter(char::is_ascii_alphanumeric).collect();
+    let mut candidates = vec![slug.clone()];
+    candidates.push(format!("{slug}-{}", id.get(..4).unwrap_or("0")));
+    candidates.push(format!("{slug}-{}", id.get(..8).unwrap_or("0")));
+    candidates.extend((2..10).map(|n| format!("{slug}-{n}")));
+    for candidate in candidates {
+        let path = parent.join(format!("{name}-bot-{candidate}"));
+        let branch = format!("bot/{candidate}");
+        let branch_exists = git(
+            &root,
+            &["show-ref", "--verify", "--quiet", &format!("refs/heads/{branch}")],
+        )
+        .is_ok();
+        if path.exists() || branch_exists {
+            continue;
+        }
+        let path_arg = path.to_string_lossy();
+        git(&root, &["worktree", "add", &path_arg, "-b", &branch])
+            .map_err(|e| format!("git worktree add failed: {e}"))?;
+        let inside = start.strip_prefix(&root).unwrap_or(Path::new(""));
+        let target = path.join(inside);
+        return Ok(if target.is_dir() { target } else { path });
+    }
+    Err("Could not find a free worktree name".to_string())
 }
 
 /// Whether `cwd` is inside one of `allowed`, comparing real paths (`~` expanded,
@@ -317,26 +414,33 @@ fn codex_config_path() -> Option<PathBuf> {
 /// on resume and compact, so compaction re-injects it; `UserPromptSubmit` prints only
 /// when the dossier changed) and the person's global instruction files left out, since
 /// the dossier carries the owner's rules.
-fn claude_settings(cli: &str, bot: bool, has_state_hooks: bool, home: Option<&Path>) -> serde_json::Value {
-    let mut events: serde_json::Map<String, serde_json::Value> = if has_state_hooks {
-        Default::default()
-    } else {
-        offdesk_protocol::claude_hook_groups(cli)
+fn claude_settings(
+    cli: Option<&str>,
+    bot: bool,
+    manager: bool,
+    has_state_hooks: bool,
+    home: Option<&Path>,
+) -> serde_json::Value {
+    let mut events: serde_json::Map<String, serde_json::Value> = match cli {
+        Some(cli) if !has_state_hooks => offdesk_protocol::claude_hook_groups(cli)
             .into_iter()
             .map(|(event, group)| (event.to_string(), serde_json::json!([group])))
-            .collect()
+            .collect(),
+        _ => Default::default(),
     };
     let mut settings = serde_json::Map::new();
     if bot {
-        let cli = offdesk_protocol::shell_word(cli);
-        for (event, flags) in [("SessionStart", "--hook"), ("UserPromptSubmit", "--hook --changed")] {
-            let group = serde_json::json!({
-                "hooks": [{ "type": "command", "command": format!("{cli} dossier {flags}"), "timeout": 10 }]
-            });
-            // Claude runs every group of an event, so this sits beside the state hook's
-            match events.entry(event.to_string()).or_insert_with(|| serde_json::json!([])) {
-                serde_json::Value::Array(groups) => groups.push(group),
-                other => *other = serde_json::json!([group]),
+        if let Some(cli) = cli {
+            let cli = offdesk_protocol::shell_word(cli);
+            for (event, flags) in [("SessionStart", "--hook"), ("UserPromptSubmit", "--hook --changed")] {
+                let group = serde_json::json!({
+                    "hooks": [{ "type": "command", "command": format!("{cli} dossier {flags}"), "timeout": 10 }]
+                });
+                // Claude runs every group of an event, so this sits beside the state hook's
+                match events.entry(event.to_string()).or_insert_with(|| serde_json::json!([])) {
+                    serde_json::Value::Array(groups) => groups.push(group),
+                    other => *other = serde_json::json!([group]),
+                }
             }
         }
         if let Some(home) = home {
@@ -349,8 +453,35 @@ fn claude_settings(cli: &str, bot: bool, has_state_hooks: bool, home: Option<&Pa
             );
         }
     }
-    settings.insert("hooks".into(), events.into());
+    if manager {
+        settings.insert("permissions".into(), manager_permissions());
+    }
+    if !events.is_empty() {
+        settings.insert("hooks".into(), events.into());
+    }
     settings.into()
+}
+
+/// What keeps a Claude manager from editing files or running commands, with `--permission-mode
+/// dontAsk` (see `startup_command_in`).
+///
+/// Decision, from https://code.claude.com/docs/en/permissions: rules are checked deny, then
+/// ask, then allow, and "an allow rule can't carve an exception out of a deny rule". So a
+/// blanket `Bash` deny would block `offdesk` too. Instead `dontAsk` mode "auto-denies every
+/// call that would otherwise prompt" and still runs tools pre-approved by
+/// `permissions.allow`: only the `offdesk` CLI (`Bash(offdesk:*)`, the same as
+/// `Bash(offdesk *)`) is allowed, and every other command is denied, not prompted. A compound
+/// command (`offdesk ... && rm`) needs every part allowed, so it's denied. The file tools are
+/// also denied outright (a scoped deny keeps working whatever the person's own allow rules
+/// say). Claude's built-in read-only commands (`ls`, `cat`, ...) still run; they change nothing.
+/// Limit: the person's own settings are merged in, so an allow rule of theirs such as
+/// `Bash(*)` would let commands through; deny rules can't be added for that without also
+/// blocking `offdesk`.
+pub(crate) fn manager_permissions() -> serde_json::Value {
+    serde_json::json!({
+        "deny": ["Edit", "Write", "NotebookEdit"],
+        "allow": ["Bash(offdesk:*)", "Read", "Grep", "Glob"],
+    })
 }
 
 /// Whether the person installed Offdesk's hooks in Claude's settings already (then a
@@ -467,6 +598,9 @@ mod tests {
             allowed_dirs: None,
             resume: None,
             bot: false,
+            worktree: false,
+            manager: false,
+            label: None,
         }
     }
 
@@ -830,5 +964,136 @@ mod tests {
                 ("agy".to_string(), PathBuf::from("/Users/a/.local/bin/agy")),
             ]
         );
+    }
+
+    #[test]
+    fn a_claude_manager_runs_dont_ask_with_only_offdesk_allowed() {
+        let dir = temp_dir("manager-claude");
+        let cli = PathBuf::from("/bin/offdesk");
+        let mut claude = start(RunAgent::Claude, None);
+        claude.bot = true;
+        claude.manager = true;
+        claude.permission_mode = Some(AgentPermissionMode::Auto);
+        let command =
+            startup_command_in(&dir, TERMINAL, &claude, &bot_hooks(&cli, Some(dir.join("none.json")))).unwrap();
+        assert!(command.contains("--permission-mode dontAsk"), "{command}");
+        assert!(!command.contains("auto"), "a manager is never started in auto: {command}");
+        let written = read_settings(&dir);
+        assert_eq!(
+            written["permissions"],
+            serde_json::json!({
+                "deny": ["Edit", "Write", "NotebookEdit"],
+                "allow": ["Bash(offdesk:*)", "Read", "Grep", "Glob"],
+            })
+        );
+        // Bash isn't denied outright (a deny would beat the offdesk allow)
+        assert!(!written["permissions"]["deny"].as_array().unwrap().contains(&"Bash".into()));
+        // The Bot parts are still there
+        assert!(written["hooks"]["SessionStart"].as_array().unwrap().len() >= 2);
+
+        // Without the CLI found the permissions still apply
+        let dir = temp_dir("manager-claude-nocli");
+        let command = startup_command_in(&dir, TERMINAL, &claude, &no_hooks()).unwrap();
+        assert!(command.contains("--settings"), "{command}");
+        assert!(read_settings(&dir)["permissions"]["allow"].is_array());
+    }
+
+    #[test]
+    fn a_worker_or_plain_claude_has_no_permissions_rules() {
+        let dir = temp_dir("worker-claude");
+        let cli = PathBuf::from("/bin/offdesk");
+        let mut claude = start(RunAgent::Claude, None);
+        claude.bot = true;
+        claude.permission_mode = Some(AgentPermissionMode::Auto);
+        let command =
+            startup_command_in(&dir, TERMINAL, &claude, &bot_hooks(&cli, Some(dir.join("none.json")))).unwrap();
+        assert!(command.contains("--permission-mode auto"), "{command}");
+        assert!(read_settings(&dir).get("permissions").is_none());
+        // `manager` without `bot` (a plain run) changes nothing either
+        let dir = temp_dir("plain-manager-flag");
+        let mut plain = start(RunAgent::Claude, None);
+        plain.manager = true;
+        let command = startup_command_in(&dir, TERMINAL, &plain, &bot_hooks(&cli, Some(dir.join("none.json")))).unwrap();
+        assert!(!command.contains("dontAsk"), "{command}");
+        assert!(read_settings(&dir).get("permissions").is_none());
+    }
+
+    #[test]
+    fn codex_and_agy_managers_are_not_enforced() {
+        let dir = temp_dir("manager-codex");
+        let mut codex = start(RunAgent::Codex, None);
+        codex.bot = true;
+        codex.manager = true;
+        codex.permission_mode = Some(AgentPermissionMode::Auto);
+        let command = startup_command_in(&dir, TERMINAL, &codex, &no_hooks()).unwrap();
+        // No approvals: the read-only sandbox would make every `offdesk` call ask the owner
+        assert!(!command.contains("read-only"), "{command}");
+        assert!(command.contains("--yolo"), "{command}");
+
+        let mut agy = start(RunAgent::Antigravity, None);
+        agy.bot = true;
+        agy.manager = true;
+        agy.permission_mode = Some(AgentPermissionMode::Auto);
+        let command = startup_command_in(&dir, TERMINAL, &agy, &no_hooks()).unwrap();
+        assert!(command.contains("--mode auto"), "{command}");
+    }
+
+    fn git_ok(dir: &Path, args: &[&str]) {
+        let status = std::process::Command::new("git")
+            .arg("-C")
+            .arg(dir)
+            .args(["-c", "user.name=t", "-c", "user.email=t@example.com"])
+            .args(args)
+            .status()
+            .unwrap();
+        assert!(status.success(), "git {args:?}");
+    }
+
+    fn temp_repo(name: &str) -> PathBuf {
+        let parent = std::fs::canonicalize(temp_dir("wt-parent")).unwrap();
+        let repo = parent.join(name);
+        std::fs::create_dir_all(repo.join("sub")).unwrap();
+        git_ok(&repo, &["init", "-q"]);
+        std::fs::write(repo.join("sub/a.txt"), "a").unwrap();
+        git_ok(&repo, &["add", "."]);
+        git_ok(&repo, &["commit", "-q", "-m", "init"]);
+        repo
+    }
+
+    #[test]
+    fn a_worktree_is_made_beside_the_repo_and_names_do_not_collide() {
+        let repo = temp_repo("proj");
+        let parent = repo.parent().unwrap().to_path_buf();
+        let first = create_worktree(&repo.to_string_lossy(), Some("Review Bot! #1"), RUN).unwrap();
+        assert_eq!(first, parent.join("proj-bot-review-bot-1"));
+        assert!(first.join(".git").exists());
+        let branches = git(&repo, &["branch", "--list", "bot/review-bot-1"]).unwrap();
+        assert!(branches.contains("bot/review-bot-1"), "{branches}");
+
+        // Same label again: path and branch exist, so a suffix from the run id
+        let second = create_worktree(&repo.to_string_lossy(), Some("Review Bot! #1"), RUN).unwrap();
+        assert_eq!(second, parent.join("proj-bot-review-bot-1-4444"));
+        assert!(second.is_dir());
+
+        // From a subfolder: the same place in the new worktree
+        let third = create_worktree(&repo.join("sub").to_string_lossy(), None, RUN).unwrap();
+        assert_eq!(third, parent.join("proj-bot-worker").join("sub"));
+    }
+
+    #[test]
+    fn a_worktree_needs_a_git_repo() {
+        let dir = temp_dir("not-a-repo");
+        let error = create_worktree(&dir.to_string_lossy(), Some("x"), RUN).unwrap_err();
+        assert!(error.contains("isn't inside a git repository"), "{error}");
+        let error = create_worktree("/no/such/folder/here", Some("x"), RUN).unwrap_err();
+        assert!(error.contains("no folder"), "{error}");
+    }
+
+    #[test]
+    fn worktree_slugs_are_plain() {
+        assert_eq!(worktree_slug(Some("  Fix: tax/rounding  ")), "fix-tax-rounding");
+        assert_eq!(worktree_slug(Some("中文")), "worker");
+        assert_eq!(worktree_slug(None), "worker");
+        assert!(worktree_slug(Some(&"a".repeat(80))).len() <= 30);
     }
 }

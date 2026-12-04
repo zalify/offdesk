@@ -47,6 +47,8 @@ export interface TerminalBot {
   run_status?: string | null;
   /** That run has received hook signals, so `run_status` can be trusted. */
   run_reporting?: boolean;
+  /** Offdesk started this Bot's agent as a manager and holds it back from editing and running commands (Claude, Codex). false on a manager: only its dossier says so (「未强制」). */
+  enforced?: boolean;
 }
 
 export interface WorkItem {
@@ -194,6 +196,8 @@ export function startAgentRun(input: StartAgentRunInput): Promise<StartedAgentRu
   if (!body.label?.trim()) delete body.label;
   if (!body.permission_mode) delete body.permission_mode;
   if (!body.bot) delete body.bot;
+  if (!body.worktree) delete body.worktree;
+  if (!body.manager) delete body.manager;
   return orchRequest<StartedAgentRun>("POST", "/api/agent-runs", body);
 }
 

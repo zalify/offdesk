@@ -805,6 +805,39 @@ async fn handle_hub_message(
             ..
         } => {
             let terminal_id = uuid::Uuid::new_v4().to_string();
+            // A worker in its own git worktree: the agent (and the terminal, so the apps
+            // show it) start there instead of in the person's checkout
+            let mut cwd = cwd;
+            let wants_worktree = agent_start.as_ref().is_some_and(|start| start.worktree);
+            if wants_worktree {
+                let start = agent_start.as_ref().expect("checked above");
+                let refusal = if start.allowed_dirs.is_some() {
+                    Some("A worktree is made beside the repo, outside the folders this token may start in".to_string())
+                } else {
+                    let (from, label, run_id) = (cwd.clone(), start.label.clone(), start.run_id.clone());
+                    match tokio::task::spawn_blocking(move || {
+                        crate::agent_start::create_worktree(&from, label.as_deref(), &run_id)
+                    })
+                    .await
+                    {
+                        Ok(Ok(path)) => {
+                            cwd = path.to_string_lossy().into_owned();
+                            None
+                        }
+                        Ok(Err(error)) => Some(error),
+                        Err(error) => Some(error.to_string()),
+                    }
+                };
+                if let Some(error) = refusal {
+                    let _ = send_tx
+                        .send(OutboundHubMessage::Json(MachineToHub::TerminalCreateError {
+                            request_id,
+                            error,
+                        }))
+                        .await;
+                    return;
+                }
+            }
             // An agent to start: the node builds its command (the prompt stays out of
             // the shell's parsing)
             let startup_command = match agent_start {

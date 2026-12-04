@@ -45,6 +45,36 @@ pub enum BotAction {
         #[arg(long)]
         json: bool,
     },
+    /// Start an agent as a new Bot in this Space (owner, or the Space's manager)
+    Spawn {
+        /// Bot name
+        #[arg(long)]
+        name: String,
+        /// What this Bot is for, one line
+        #[arg(long)]
+        role: Option<String>,
+        /// Folder to start in (default: the Space's default folder)
+        #[arg(long)]
+        dir: Option<String>,
+        /// Work in its own git worktree beside the repo (for code)
+        #[arg(long)]
+        worktree: bool,
+        /// Agent to start
+        #[arg(long, default_value = "claude", value_parser = ["claude", "codex", "antigravity", "agy"])]
+        engine: String,
+        /// Start it as the Space's manager (owner only)
+        #[arg(long)]
+        manager: bool,
+        /// Space name, id or prefix (owner only; a manager uses its own)
+        #[arg(long)]
+        space: Option<String>,
+        /// Machine name or id (owner only; default: the first online machine)
+        #[arg(long)]
+        machine: Option<String>,
+        /// Machine-readable JSON on stdout
+        #[arg(long)]
+        json: bool,
+    },
     /// Show which Bot this terminal is (exit 1 if it is not a Bot)
     Whoami {
         /// Machine-readable JSON on stdout
@@ -340,6 +370,13 @@ pub async fn run(client: &HubClient, action: BotAction) -> Result<(), CliError> 
     match action {
         BotAction::Adopt { terminal, name, role, handle, space, manager, json } => {
             super::terminal_bots::adopt(client, terminal, name, role, handle, space, manager, json).await
+        }
+        BotAction::Spawn { name, role, dir, worktree, engine, manager, space, machine, json } => {
+            super::delegation::spawn(
+                client,
+                super::delegation::SpawnArgs { name, role, dir, worktree, engine, manager, space, machine, json },
+            )
+            .await
         }
         BotAction::Whoami { json } => super::terminal_bots::whoami(client, json).await,
         BotAction::Archive { bot } => super::terminal_bots::archive(client, bot).await,

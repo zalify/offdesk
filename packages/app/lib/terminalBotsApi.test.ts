@@ -66,6 +66,14 @@ describe("startAgentRun", () => {
     expect(request).toHaveBeenLastCalledWith("POST", "/api/agent-runs", base);
   });
 
+  it("sends worktree and manager only when true", async () => {
+    const base = { machine_id: "m1", agent: "claude" as const, cwd: "/work", device_id: "dev", bot: true };
+    await startAgentRun({ ...base, worktree: true, manager: false });
+    expect(request).toHaveBeenLastCalledWith("POST", "/api/agent-runs", { ...base, worktree: true });
+    await startAgentRun({ ...base, worktree: false, manager: true });
+    expect(request).toHaveBeenLastCalledWith("POST", "/api/agent-runs", { ...base, manager: true });
+  });
+
   it("keeps space_id, label and permission_mode when given", async () => {
     await startAgentRun({
       machine_id: "m1",

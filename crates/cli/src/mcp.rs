@@ -1019,6 +1019,8 @@ impl Server {
                         device_id: None,
                         space_id: None,
                         bot: false,
+                        worktree: false,
+                        manager: false,
                     };
                     let (started, _) = crate::commands::runs::start_run(&client, &a.machine, start).await?;
                     ToolResult::ok_json(&started)

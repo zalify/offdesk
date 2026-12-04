@@ -419,6 +419,26 @@ pub fn check_manager_actor(actor: &Actor) -> Result<(), BotError> {
     }
 }
 
+/// A Bot may start and adopt workers only as the manager of its Space, into that Space.
+/// `requested_space` None means its own. Returns the Space the new Bot goes into (None:
+/// the Default Space).
+pub fn check_spawn_actor(
+    conn: &Connection,
+    user_id: &str,
+    bot_id: &str,
+    requested_space: Option<&str>,
+) -> Result<Option<String>, BotError> {
+    let bot = get_bot(conn, user_id, bot_id)?.ok_or_else(|| BotError::NotFound("bot not found".into()))?;
+    if !bot.is_manager {
+        return Err(BotError::Forbidden("only the Space's manager Bot can start other Bots".into()));
+    }
+    let requested = requested_space.map(str::trim).filter(|s| !s.is_empty());
+    if requested.is_some_and(|space| Some(space) != bot.space_id.as_deref()) {
+        return Err(BotError::Forbidden("a manager Bot can only start Bots in its own Space".into()));
+    }
+    Ok(bot.space_id)
+}
+
 /// Clear the manager flag on the Space's current manager (other than `except`).
 fn clear_manager(conn: &Connection, user_id: &str, space_id: Option<&str>, except: &str) -> rusqlite::Result<()> {
     conn.execute(
@@ -694,6 +714,10 @@ pub struct TerminalBotView {
     /// That run has received hook signals, so its status can be trusted (see
     /// `agent_runs::has_hook_signal`).
     pub run_reporting: bool,
+    /// Offdesk started the terminal's latest agent as a manager and holds it back from
+    /// editing files and running commands (Claude, Codex). A manager without it only has
+    /// the instruction in its dossier: the apps show 「未强制」.
+    pub enforced: bool,
 }
 
 fn count_by_bot(conn: &Connection, sql: &str, user_id: &str) -> rusqlite::Result<HashMap<String, i64>> {
@@ -753,6 +777,7 @@ pub fn bot_views(
             agent_present: run.as_ref().is_some_and(agent_runs::agent_present),
             run_status: run.as_ref().map(|r| r.status.as_str().to_string()),
             run_reporting,
+            enforced: agent_runs::latest_is_enforced_manager(conn, &bot.terminal_id)?,
             bot,
         });
     }

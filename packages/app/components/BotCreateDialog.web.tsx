@@ -62,6 +62,7 @@ export function BotCreateDialog({
   const [machineId, setMachineId] = useState(defaultMachine);
   const [cwd, setCwd] = useState(space?.default_cwd ?? "");
   const [engine, setEngine] = useState<Engine>("claude");
+  const [worktree, setWorktree] = useState(false);
   const [installed, setInstalled] = useState<InstalledAgent[] | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -150,6 +151,8 @@ export function BotCreateDialog({
         permission_mode: "auto",
         device_id: ctx.deviceId,
         bot: true,
+        worktree,
+        manager: isManager,
       });
       terminal = result.terminal;
       await ctx.onTerminalStarted(terminal);
@@ -315,6 +318,17 @@ export function BotCreateDialog({
               </option>
             ))}
           </select>
+        </label>
+        <label style={{ display: "flex", alignItems: "flex-start", gap: 8, fontSize: rem(12), color: colors.fg1 }}>
+          <input
+            type="checkbox"
+            data-testid="bot-create-worktree"
+            checked={worktree}
+            disabled={disabledForm}
+            onChange={(e) => setWorktree(e.target.checked)}
+            style={{ marginTop: 2 }}
+          />
+          <span>独立 worktree（适合写代码）</span>
         </label>
         {error ? (
           <div role="alert" data-testid="bot-create-error" style={{ fontSize: rem(12), color: colors.err }}>
