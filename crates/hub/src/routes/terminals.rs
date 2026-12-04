@@ -368,6 +368,17 @@ pub(crate) async fn auto_create_workspace_group(
     machine_id: &str,
     cwd: &str,
 ) -> Result<String, (StatusCode, String)> {
+    auto_create_workspace_group_in_space(state, user_id, machine_id, cwd, None).await
+}
+
+/// Same, with the group's tab in a Space (the caller has checked it is the user's).
+pub(crate) async fn auto_create_workspace_group_in_space(
+    state: &AppState,
+    user_id: &str,
+    machine_id: &str,
+    cwd: &str,
+    space_id: Option<&str>,
+) -> Result<String, (StatusCode, String)> {
     let group = {
         let conn = state.db.get().map_err(|e| {
             (
@@ -382,13 +393,14 @@ pub(crate) async fn auto_create_workspace_group(
                 format!("DB error: {}", e),
             )
         })?;
-        let row = crate::db::workspace_groups::create_auto_workspace_group(
+        let row = crate::db::workspace_groups::create_auto_workspace_group_in_space(
             &conn,
             &uuid::Uuid::new_v4().to_string(),
             user_id,
             machine_id,
             &crate::db::workspace_groups::workspace_group_name_from_cwd(cwd),
             sort_order,
+            space_id,
         )
         .map_err(|e| {
             (

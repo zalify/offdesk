@@ -531,7 +531,7 @@ mod tests {
         adopt_terminal(
             conn,
             "u1",
-            &AdoptRequest { terminal_id: term, name, role: None, handle: None, space_id: None },
+            &AdoptRequest { terminal_id: term, name, role: None, handle: None, space_id: None, is_manager: false },
         )
         .unwrap()
         .id
@@ -631,7 +631,7 @@ mod tests {
         let b2 = adopt_terminal(
             &conn,
             "u2",
-            &AdoptRequest { terminal_id: "t-u2", name: "Other", role: None, handle: None, space_id: None },
+            &AdoptRequest { terminal_id: "t-u2", name: "Other", role: None, handle: None, space_id: None, is_manager: false },
         )
         .unwrap();
         let theirs = create_item(&conn, "u2", &Actor::Bot(b2.id), None, &new_item("x")).unwrap();
@@ -936,7 +936,7 @@ mod tests {
         let b = adopt_terminal(
             &conn,
             "u1",
-            &AdoptRequest { terminal_id: "t2", name: "B", role: None, handle: None, space_id: Some("s-b") },
+            &AdoptRequest { terminal_id: "t2", name: "B", role: None, handle: None, space_id: Some("s-b"), is_manager: false },
         )
         .unwrap()
         .id;

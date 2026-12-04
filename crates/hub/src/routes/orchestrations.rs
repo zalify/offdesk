@@ -21,7 +21,7 @@ use axum::{
     Router,
 };
 use offdesk_protocol::{
-    AgentAnswer, AgentKey, AgentSessionStatus, GoalSpec, HubToMachine, NeedsYouItem,
+    AgentAnswer, AgentKey, GoalSpec, HubToMachine, NeedsYouItem,
     NeedsYouKind, OrchestrationDetail, OrchestrationInfo, OrchestrationMailInfo,
     OrchestrationMailKind, OrchestrationPhase, OrchestrationStatus, SpawnChildRunRequest,
     StartAgentRun, StartedAgentRun, TerminalAttention, WorktreeMode,
@@ -160,9 +160,9 @@ pub(crate) async fn collect_needs_you(
 
 /// Same, narrowed to a Space. Space of each source: Bot asks and ledger items carry their
 /// Bot's Space; terminal-derived kinds (run requests, terminal confirmations, mail from a
-/// run) use their terminal's workspace-group Space; headless Bot sessions and
-/// orchestration mail without a terminal use their own Space; whatever has none is in the
-/// Default Space (`unscoped=true`). `All` (no filter) shows everything.
+/// run) use their terminal's workspace-group Space; orchestration mail without a terminal
+/// uses its own Space; whatever has none is in the Default Space (`unscoped=true`). `All`
+/// (no filter) shows everything. Questions from legacy headless Bot sessions are not listed.
 pub(crate) async fn collect_needs_you_scoped(
     state: &AppState,
     user_id: &str,
@@ -172,7 +172,7 @@ pub(crate) async fn collect_needs_you_scoped(
     let mut items: Vec<NeedsYouItem> = Vec::new();
     let mut covered_terminal_ids: HashSet<String> = HashSet::new();
 
-    // 1. Open agent_run_requests + 3. Asked bot sessions + 4. Unresolved human orchestration mail
+    // 1. Open agent_run_requests + 4. Unresolved human orchestration mail
     //    + 5. Bot asks and ledger items
     {
         let conn = state.db.get().map_err(db_err)?;
@@ -235,37 +235,10 @@ pub(crate) async fn collect_needs_you_scoped(
             }
         }
 
-        let sessions =
-            db::agent_sessions::find_sessions_by_user(&conn, user_id).unwrap_or_default();
-        for s in sessions {
-            if db::agent_sessions::status_from_name(&s.status) == AgentSessionStatus::Asked
-                && in_scope(scope, s.space_id.as_deref())
-            {
-                items.push(NeedsYouItem {
-                    id: format!("bot_question:{}", s.id),
-                    kind: NeedsYouKind::BotQuestion,
-                    title: if s.title.trim().is_empty() {
-                        format!("{} bot", s.agent_kind)
-                    } else {
-                        s.title.clone()
-                    },
-                    prompt: Some("Waiting for your reply".to_string()),
-                    options: Vec::new(),
-                    machine_id: Some(s.machine_id),
-                    terminal_id: None,
-                    run_id: None,
-                    request_id: None,
-                    bot_session_id: Some(s.id),
-                    orchestration_id: None,
-                    mail_id: None,
-                    agent: Some(s.agent_kind),
-                    cwd: Some(s.cwd),
-                    waiting_since_ms: s.created_at,
-                    space_id: s.space_id,
-                    ..Default::default()
-                });
-            }
-        }
+        // Legacy headless ACP Bots (agent_sessions) that asked a question are not listed:
+        // the Bots panel runs on terminal Bots now and has no entry point for them, so a
+        // card here would lead nowhere. Their data is kept; the reply handler for
+        // `bot_question:` ids stays for older clients.
 
         let open_mail =
             db::orchestrations::list_unresolved_human_mail(&conn, user_id).map_err(db_err)?;
@@ -873,6 +846,7 @@ async fn spawn_child_run(
         permission_mode: req.permission_mode,
         resume: None,
         device_id: req.device_id,
+        space_id: None,
     };
 
     let mut started = crate::routes::agent_runs::start_as(&state, &auth_user, start)
@@ -1639,5 +1613,45 @@ mod tests {
         )
         .await;
         assert_eq!(st, StatusCode::CONFLICT);
+    }
+
+    #[tokio::test]
+    async fn needs_you_no_longer_lists_legacy_headless_bot_questions_but_keeps_their_data() {
+        let state = test_state();
+        {
+            let conn = state.db.get().unwrap();
+            db::agent_sessions::insert_session(
+                &conn,
+                "legacy-bot",
+                "u1",
+                "m1",
+                offdesk_protocol::AgentKind::Claude,
+                "/repo",
+                "Legacy bot",
+                offdesk_protocol::AgentSessionStatus::Asked,
+                false,
+                None,
+                None,
+            )
+            .unwrap();
+            let run = db::agent_runs::insert(&conn, "m1", "t1", RunAgent::Claude, "/repo", AgentRunStatus::Waiting).unwrap();
+            db::agent_runs::insert_request(
+                &conn,
+                &run.id,
+                AgentRequestKind::Question,
+                Some("Which branch?"),
+                &[],
+                "hooks",
+            )
+            .unwrap();
+        }
+        let items = collect_needs_you(&state, "u1").await.unwrap();
+        assert_eq!(items.len(), 1, "{items:?}");
+        assert_eq!(items[0].kind, NeedsYouKind::RunRequest);
+        assert!(items.iter().all(|i| i.kind != NeedsYouKind::BotQuestion));
+        // The legacy session itself is untouched.
+        let conn = state.db.get().unwrap();
+        let session = db::agent_sessions::find_session(&conn, "legacy-bot").unwrap().unwrap();
+        assert_eq!(session.status, "asked");
     }
 }

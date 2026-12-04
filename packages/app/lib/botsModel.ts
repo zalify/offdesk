@@ -64,6 +64,52 @@ export function botInitial(name: string): string {
   return first ? first.toUpperCase() : "?";
 }
 
+// --- team status -------------------------------------------------------------------------
+
+export type BotStatusKey = "offline" | "waiting" | "working" | "idle" | "starting" | "running" | "no_agent";
+
+export interface BotStatus {
+  key: BotStatusKey;
+  label: string;
+}
+
+/**
+ * The status chip for a Bot row. Never invented: `working` / `idle` only from a run whose
+ * hooks are reporting; otherwise agent presence. Returns null when the hub gave no live
+ * fields at all (an older hub), so the row shows no chip rather than a wrong one.
+ */
+export function botStatus(
+  bot: Pick<
+    TerminalBot,
+    "reachable" | "open_asks" | "run_status" | "run_reporting" | "agent_present"
+  >,
+): BotStatus | null {
+  if (bot.reachable === false) return { key: "offline", label: "离线" };
+  if ((bot.open_asks ?? 0) > 0 || bot.run_status === "waiting") {
+    return { key: "waiting", label: "等你" };
+  }
+  if (bot.run_reporting) {
+    if (bot.run_status === "working" || bot.run_status === "starting") {
+      return { key: "working", label: "在做" };
+    }
+    if (bot.run_status === "idle") return { key: "idle", label: "空闲" };
+  }
+  // Launched and not seen yet (the node polls the foreground every few seconds)
+  if (bot.run_status === "starting") return { key: "starting", label: "启动中" };
+  if (bot.agent_present === true) return { key: "running", label: "运行中" };
+  if (bot.agent_present === false) return { key: "no_agent", label: "无 agent" };
+  return null;
+}
+
+/** Manager first, then the rest by name; `manager` is null when the Space has none. */
+export function splitTeam(bots: TerminalBot[]): { manager: TerminalBot | null; members: TerminalBot[] } {
+  const manager = bots.find((b) => b.is_manager) ?? null;
+  const members = bots
+    .filter((b) => b !== manager)
+    .sort((a, b) => a.name.localeCompare(b.name, "zh"));
+  return { manager, members };
+}
+
 // --- delivery of answered asks -----------------------------------------------------------
 
 /** Answer states where the text has not reached the Bot's terminal yet. */

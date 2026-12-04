@@ -1,5 +1,6 @@
 // Client for terminal Bots and the work-item ledger (hub routes in terminal_bots.rs).
 
+import type { AgentPermissionMode, InstalledAgent, StartAgentRun, StartedAgentRun } from "@offdesk/shared";
 import { orchRequest } from "./orchestrationApi";
 import { spaceScopeQuery, type SpaceScope } from "./botsModel";
 
@@ -25,6 +26,23 @@ export interface TerminalBot {
   created_at: number;
   updated_at: number;
   archived_at?: number | null;
+  /** The Space's manager Bot (at most one per Space). Absent from older hubs. */
+  is_manager?: boolean;
+  // Live state, computed by the hub on list / by-terminal responses. All optional so an
+  // older hub still parses. The UI derives its status from these; the hub never does.
+  /** Items in planned / working / waiting / needs_you / review. */
+  open_items?: number;
+  open_asks?: number;
+  terminal_title?: string | null;
+  cwd?: string | null;
+  /** The terminal is live and its machine is online. */
+  reachable?: boolean;
+  /** A coding agent is in the terminal's foreground right now. */
+  agent_present?: boolean;
+  /** Status of the terminal's latest agent run (starting, working, waiting, idle, done, error, gone), if any. */
+  run_status?: string | null;
+  /** That run has received hook signals, so `run_status` can be trusted. */
+  run_reporting?: boolean;
 }
 
 export interface WorkItem {
@@ -68,6 +86,8 @@ export interface AdoptBotInput {
   role?: string;
   /** Omit for the Default Space. */
   space_id?: string | null;
+  /** Make it the Space's manager; the current manager becomes a regular Bot. */
+  is_manager?: boolean;
 }
 
 export interface PatchBotInput {
@@ -75,6 +95,8 @@ export interface PatchBotInput {
   role?: string;
   /** null moves the Bot to the Default Space; omit to keep it. */
   space_id?: string | null;
+  /** true makes it the Space's manager (the old one loses the flag); false clears it. A manager cannot move into a Space that already has one (409). */
+  is_manager?: boolean;
 }
 
 export function listTerminalBots(
@@ -93,6 +115,7 @@ export function adoptTerminalBot(input: AdoptBotInput): Promise<TerminalBot> {
   const body: AdoptBotInput = { ...input };
   if (!body.space_id) delete body.space_id;
   if (!body.role?.trim()) delete body.role;
+  if (!body.is_manager) delete body.is_manager;
   return orchRequest<TerminalBot>("POST", "/api/terminal-bots", body);
 }
 
@@ -150,4 +173,35 @@ export function commentWorkItem(id: string, text: string): Promise<WorkItemEvent
     `/api/work-items/${encodeURIComponent(id)}/comments`,
     { text },
   );
+}
+
+// --- starting agents (POST /api/agent-runs, GET /api/machines/{id}/agents) -----------------
+
+export type StartAgentRunInput = Omit<StartAgentRun, "prompt" | "external_ref" | "permission_mode"> & {
+  /** Required by the hub: the calling device must hold the machine's control lease. */
+  device_id: string;
+  permission_mode?: AgentPermissionMode;
+};
+
+/** Start a coding agent in a new terminal; its tab goes in `space_id` when given. */
+export function startAgentRun(input: StartAgentRunInput): Promise<StartedAgentRun> {
+  const body: StartAgentRunInput = { ...input };
+  if (!body.space_id) delete body.space_id;
+  if (!body.label?.trim()) delete body.label;
+  if (!body.permission_mode) delete body.permission_mode;
+  return orchRequest<StartedAgentRun>("POST", "/api/agent-runs", body);
+}
+
+/** The coding agent CLIs a machine found installed; empty while its node hasn't reported. */
+export async function listMachineAgents(
+  machineId: string,
+  signal?: AbortSignal,
+): Promise<InstalledAgent[]> {
+  const agents = await orchRequest<InstalledAgent[]>(
+    "GET",
+    `/api/machines/${encodeURIComponent(machineId)}/agents`,
+    undefined,
+    signal,
+  );
+  return agents ?? [];
 }

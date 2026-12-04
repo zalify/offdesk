@@ -727,6 +727,10 @@ pub struct StartAgentRun {
     /// The calling device, which must hold the machine's control lease.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub device_id: Option<String>,
+    /// Put the new terminal's tab in this Space (must be the caller's). None: no Space,
+    /// which the apps show in the Default Space.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub space_id: Option<String>,
 }
 
 /// A started run and the terminal it runs in (`POST /api/agent-runs`).

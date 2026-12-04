@@ -374,6 +374,8 @@ export interface StartAgentRun {
   permission_mode?: AgentPermissionMode
   /** Must hold the machine's control lease. */
   device_id?: string
+  /** Put the new terminal's tab in this Space (must be yours). Omitted: the Default Space. */
+  space_id?: string
 }
 
 export interface StartedAgentRun {

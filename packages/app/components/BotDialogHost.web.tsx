@@ -12,12 +12,23 @@ import {
 import { adoptTerminalBot, archiveTerminalBot, patchTerminalBot } from "@/lib/terminalBotsApi";
 import { rem } from "@/lib/rem";
 import { ConfirmDialog } from "./ConfirmDialog";
+import { BotCreateDialog, type BotCreateContext } from "./BotCreateDialog.web";
 import "./Primitives.css";
 
 /** Mounts once; shows the adopt / edit / archive dialog requested through botsStore. */
-export function BotDialogHost({ spaces }: { spaces: SpaceInfo[] }) {
+export function BotDialogHost({
+  spaces,
+  create,
+}: {
+  spaces: SpaceInfo[];
+  /** What the create dialog needs from the workbench (machines, control lease, tabs). */
+  create: Omit<BotCreateContext, "spaces">;
+}) {
   const request = useBotDialogRequest();
   if (!request) return null;
+  if (request.kind === "create") {
+    return <BotCreateDialog key="create" isManager={request.isManager} ctx={{ ...create, spaces }} />;
+  }
   if (request.kind === "archive") return <ArchiveBotConfirm request={request} />;
   return <BotFormDialog key={request.kind === "edit" ? request.bot.id : request.terminalId} request={request} spaces={spaces} />;
 }
@@ -60,6 +71,7 @@ function BotFormDialog({
   const [spaceId, setSpaceId] = useState<string>(
     (editing ? request.bot.space_id : request.defaultSpaceId) ?? "",
   );
+  const [isManager, setIsManager] = useState(editing ? Boolean(request.bot.is_manager) : false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const nameRef = useRef<HTMLInputElement>(null);
@@ -90,6 +102,7 @@ function BotFormDialog({
           name: trimmed,
           role: role.trim(),
           space_id: spaceId || null,
+          ...(isManager !== Boolean(request.bot.is_manager) ? { is_manager: isManager } : {}),
         });
       } else {
         await adoptTerminalBot({
@@ -97,6 +110,7 @@ function BotFormDialog({
           name: trimmed,
           role: role.trim(),
           space_id: spaceId || null,
+          is_manager: isManager,
         });
       }
       await refreshBots();
@@ -197,6 +211,15 @@ function BotFormDialog({
               </option>
             ))}
           </select>
+        </label>
+        <label style={{ display: "flex", alignItems: "center", gap: 8, fontSize: rem(13), color: colors.fg1 }}>
+          <input
+            type="checkbox"
+            data-testid="bot-adopt-manager"
+            checked={isManager}
+            onChange={(e) => setIsManager(e.target.checked)}
+          />
+          设为经理（这个 Space 里只有一个，原来的经理会变成普通 Bot）
         </label>
         {error ? (
           <div role="alert" data-testid="bot-adopt-error" style={{ fontSize: rem(12), color: colors.err }}>

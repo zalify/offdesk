@@ -97,6 +97,19 @@ pub fn create_auto_workspace_group(
     insert_workspace_group(conn, id, user_id, machine_id, name, sort_order, true, None)
 }
 
+/// An auto-created group stamped with a Space (the caller has checked it is the user's).
+pub fn create_auto_workspace_group_in_space(
+    conn: &Connection,
+    id: &str,
+    user_id: &str,
+    machine_id: &str,
+    name: &str,
+    sort_order: i64,
+    space_id: Option<&str>,
+) -> rusqlite::Result<WorkspaceGroupRow> {
+    insert_workspace_group(conn, id, user_id, machine_id, name, sort_order, true, space_id)
+}
+
 #[allow(clippy::too_many_arguments)]
 fn insert_workspace_group(
     conn: &Connection,

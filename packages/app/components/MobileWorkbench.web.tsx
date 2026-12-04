@@ -6,8 +6,10 @@ import { useMobileHubSwitch } from "../lib/useMobileHubSwitch";
 import { MobileTerminalAttention, MobileWaitingCard } from "./MobileTerminalAttention.web";
 import { AgentBrowserMobileSurface } from "./AgentBrowserMobileSurface.web";
 import { MobileNeedsYouPanel } from "./MobileNeedsYouPanel.web";
+import { MobileTeamPanel } from "./MobileTeamPanel.web";
 import { BotAvatar } from "./BotAvatar.web";
-import { botForTerminal, useTerminalBots } from "@/lib/botsStore";
+import { botForTerminal, openBotDialog, useTerminalBots } from "@/lib/botsStore";
+import { requestTerminalViewMode } from "@/lib/terminalViewMode";
 import { useNeedsYou } from "@/lib/useNeedsYou";
 // Mobile workbench shell (P1). Rendered when the viewport is below 768px.
 // Permanent chrome is exactly two elements: the session title bar on top and
@@ -133,7 +135,6 @@ interface MobileWorkbenchProps {
   onOpenTodos?: () => void;
   todosTodayCount?: number;
   onOpenDrafts?: () => void;
-  onOpenChat?: () => void;
   draftsCount?: number;
   canCreateTerminal: boolean;
   canSendAttention: (machineId: string) => boolean;
@@ -216,7 +217,6 @@ function MobileWorkbenchComponent(props: MobileWorkbenchProps) {
     onOpenTodos,
     todosTodayCount = 0,
     onOpenDrafts,
-    onOpenChat,
     draftsCount = 0,
     canCreateTerminal,
     canSendAttention,
@@ -244,6 +244,7 @@ function MobileWorkbenchComponent(props: MobileWorkbenchProps) {
 
   const [hostSheetOpen, setHostSheetOpen] = useState(false);
   const [needsYouOpen, setNeedsYouOpen] = useState(false);
+  const [teamOpen, setTeamOpen] = useState(false);
   // Needs-you badge: everything waiting on the owner in the current Space. The panel runs its
   // own instance (it has a Space toggle); this one only counts.
   const { items: needsYouItems } = useNeedsYou({ terminals, deviceId, activeSpaceId });
@@ -1207,6 +1208,20 @@ function MobileWorkbenchComponent(props: MobileWorkbenchProps) {
             }}
           />
         )}
+        {teamOpen && (
+          <MobileTeamPanel
+            spaces={spaces}
+            activeSpaceId={activeSpaceId}
+            onClose={() => setTeamOpen(false)}
+            onNewBot={(isManager) => openBotDialog({ kind: "create", isManager })}
+            onOpenBot={(bot) => {
+              // A Bot is a terminal: its card, in chat view (a mounted card is told by event).
+              requestTerminalViewMode(bot.terminal_id, "chat");
+              onSelectMachine(bot.machine_id);
+              onPickTerminal(bot.terminal_id);
+            }}
+          />
+        )}
         {browserSurfaceOpen && activeMachine && (
           // Over the terminal workspace, which stays mounted underneath so
           // its terminals keep their connections and size.
@@ -1642,17 +1657,15 @@ function MobileWorkbenchComponent(props: MobileWorkbenchProps) {
               </Button>
             </div>
           )}
-          {onOpenChat && (
-            <MenuRow
-              icon={<Bot size={17} />}
-              label="Bots & Chat (Beta)"
-              testid="mobile-menu-bot-chat"
-              onClick={() => {
-                setHostSheetOpen(false);
-                onOpenChat();
-              }}
-            />
-          )}
+          <MenuRow
+            icon={<Bot size={17} />}
+            label="Bots"
+            testid="mobile-menu-bot-chat"
+            onClick={() => {
+              setHostSheetOpen(false);
+              setTeamOpen(true);
+            }}
+          />
           {onOpenTodos && (
             <MenuRow
               icon={<CheckSquare size={17} />}

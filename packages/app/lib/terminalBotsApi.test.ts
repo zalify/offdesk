@@ -1,0 +1,90 @@
+import { beforeEach, describe, expect, it, vi } from "vitest";
+
+vi.mock("./orchestrationApi", () => ({ orchRequest: vi.fn() }));
+
+import { orchRequest } from "./orchestrationApi";
+import {
+  adoptTerminalBot,
+  listMachineAgents,
+  patchTerminalBot,
+  startAgentRun,
+} from "./terminalBotsApi";
+
+const request = vi.mocked(orchRequest);
+
+beforeEach(() => {
+  request.mockReset();
+  request.mockResolvedValue(undefined);
+});
+
+describe("adoptTerminalBot", () => {
+  it("sends is_manager only when true and drops empty optional fields", async () => {
+    await adoptTerminalBot({ terminal_id: "t1", name: "Boss", role: " ", space_id: null, is_manager: true });
+    expect(request).toHaveBeenLastCalledWith("POST", "/api/terminal-bots", {
+      terminal_id: "t1",
+      name: "Boss",
+      is_manager: true,
+    });
+    await adoptTerminalBot({ terminal_id: "t2", name: "Worker", is_manager: false });
+    expect(request).toHaveBeenLastCalledWith("POST", "/api/terminal-bots", {
+      terminal_id: "t2",
+      name: "Worker",
+    });
+  });
+});
+
+describe("patchTerminalBot", () => {
+  it("passes is_manager through, including false (clear)", async () => {
+    await patchTerminalBot("b 1", { is_manager: false });
+    expect(request).toHaveBeenLastCalledWith("PATCH", "/api/terminal-bots/b%201", { is_manager: false });
+  });
+});
+
+describe("startAgentRun", () => {
+  it("posts to /api/agent-runs and omits blank optional fields", async () => {
+    await startAgentRun({
+      machine_id: "m1",
+      agent: "claude",
+      cwd: "/work",
+      space_id: "",
+      label: "  ",
+      device_id: "dev",
+    });
+    expect(request).toHaveBeenLastCalledWith("POST", "/api/agent-runs", {
+      machine_id: "m1",
+      agent: "claude",
+      cwd: "/work",
+      device_id: "dev",
+    });
+  });
+
+  it("keeps space_id, label and permission_mode when given", async () => {
+    await startAgentRun({
+      machine_id: "m1",
+      agent: "codex",
+      cwd: "~/proj",
+      space_id: "s1",
+      label: "Boss",
+      permission_mode: "auto",
+      device_id: "dev",
+    });
+    expect(request).toHaveBeenLastCalledWith("POST", "/api/agent-runs", {
+      machine_id: "m1",
+      agent: "codex",
+      cwd: "~/proj",
+      space_id: "s1",
+      label: "Boss",
+      permission_mode: "auto",
+      device_id: "dev",
+    });
+  });
+});
+
+describe("listMachineAgents", () => {
+  it("encodes the machine id and returns an empty list for an empty body", async () => {
+    expect(await listMachineAgents("m/1")).toEqual([]);
+    expect(request).toHaveBeenLastCalledWith("GET", "/api/machines/m%2F1/agents", undefined, undefined);
+    request.mockResolvedValueOnce([{ agent: "claude", version: "2.0" }]);
+    expect(await listMachineAgents("m1")).toEqual([{ agent: "claude", version: "2.0" }]);
+  });
+});

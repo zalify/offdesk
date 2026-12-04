@@ -270,10 +270,11 @@ export function WorkspaceStatusLine({
           className="odk-status-btn odk-status-btn--quiet"
           data-testid="status-bot-chat"
           onClick={onOpenChat}
-          title="Headless Bots, Group Chat & Secrets Vault (Beta)"
-          aria-label="Open Bots and Chat"
+          title="Bots：这个 Space 的团队"
+          aria-label="打开 Bots"
+          style={{ textTransform: "none" }}
         >
-          bots
+          Bots
         </button>
       ) : null}
       {onOpenTodos ? (

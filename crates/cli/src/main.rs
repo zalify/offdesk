@@ -2798,6 +2798,7 @@ async fn run(cli: Cli) -> Result<(), CliError> {
                 }),
                 resume: None,
                 device_id: None,
+                space_id: None,
             };
             commands::runs::start(&hub_client, &machine, start, json).await
         }
@@ -3789,10 +3790,14 @@ mod tests {
         let cli = parse(&["bot", "adopt", "--name", "Atlas", "--role", "infra", "--space", "default"]).unwrap();
         assert!(matches!(
             cli.command,
-            Commands::Bot { action: BotAction::Adopt { terminal: None, ref name, ref role, handle: None, ref space, json: false } }
+            Commands::Bot { action: BotAction::Adopt { terminal: None, ref name, ref role, handle: None, ref space, manager: false, json: false } }
                 if name == "Atlas" && role.as_deref() == Some("infra") && space.as_deref() == Some("default")
         ));
         assert!(parse(&["bot", "adopt"]).is_err(), "--name is required");
+        assert!(matches!(
+            parse(&["bot", "adopt", "--name", "Boss", "--manager"]).unwrap().command,
+            Commands::Bot { action: BotAction::Adopt { manager: true, .. } }
+        ));
         assert!(matches!(
             parse(&["bot", "whoami", "--json"]).unwrap().command,
             Commands::Bot { action: BotAction::Whoami { json: true } }

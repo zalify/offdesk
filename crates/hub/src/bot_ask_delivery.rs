@@ -11,7 +11,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use offdesk_protocol::{AgentKey, HubToMachine, RunAgent, TerminalAttention, AGENT_KEYS_CAPABILITY};
+use offdesk_protocol::{AgentKey, HubToMachine, TerminalAttention, AGENT_KEYS_CAPABILITY};
 
 use crate::db::bot_asks::{self, BotAskRow};
 use crate::db::{agent_runs, now_ms};
@@ -67,9 +67,7 @@ pub fn delivery_line(ask: &BotAskRow) -> String {
 fn agent_running(conn: &rusqlite::Connection, terminal_id: &str) -> bool {
     matches!(
         agent_runs::latest_for_terminal(conn, terminal_id),
-        Ok(Some(run)) if run.ended_at.is_none()
-            && run.status != offdesk_protocol::AgentRunStatus::Starting
-            && run.agent != RunAgent::Other
+        Ok(Some(run)) if agent_runs::agent_present(&run)
     )
 }
 
@@ -176,7 +174,7 @@ mod tests {
     use super::*;
     use crate::db::bot_asks::{answer_ask, create_ask, find_ask, skip_ask, AnswerInput, NewAsk};
     use crate::db::terminal_bots::{adopt_terminal, Actor, AdoptRequest};
-    use offdesk_protocol::{MachineInfo, MachineToHub, TerminalInfo};
+    use offdesk_protocol::{MachineInfo, MachineToHub, RunAgent, TerminalInfo};
 
     fn ctx() -> DeliveryContext {
         DeliveryContext { reachable: true, agent_running: true, human_typing: false, confirmation_on_screen: false }
@@ -262,7 +260,7 @@ mod tests {
             let conn = pool.get().unwrap();
             let bot = adopt_terminal(
                 &conn, "u1",
-                &AdoptRequest { terminal_id: "t1", name: "Probe", role: None, handle: None, space_id: None },
+                &AdoptRequest { terminal_id: "t1", name: "Probe", role: None, handle: None, space_id: None, is_manager: false },
             )
             .unwrap();
             let ask = create_ask(
@@ -377,7 +375,7 @@ mod tests {
     fn the_typed_line_is_one_sanitized_line() {
         let conn = crate::db::terminal_bots::tests::test_conn();
         crate::db::terminal_bots::tests::add_terminal(&conn, "t1", "m1");
-        let bot = adopt_terminal(&conn, "u1", &AdoptRequest { terminal_id: "t1", name: "A", role: None, handle: None, space_id: None }).unwrap();
+        let bot = adopt_terminal(&conn, "u1", &AdoptRequest { terminal_id: "t1", name: "A", role: None, handle: None, space_id: None, is_manager: false }).unwrap();
         let q = create_ask(
             &conn, "u1", &Actor::Bot(bot.id),
             &NewAsk { question: "which?", options: &["a".to_string()], recommended: None, allow_free_text: true, item: None },

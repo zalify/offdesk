@@ -311,6 +311,28 @@ pub fn has_event(conn: &Connection, run_id: &str, kind: &str) -> rusqlite::Resul
     )
 }
 
+/// A coding agent is in the terminal's foreground: the run is open, past Starting, and
+/// its agent is known.
+pub fn agent_present(run: &AgentRunRow) -> bool {
+    run.ended_at.is_none() && run.status != AgentRunStatus::Starting && run.agent != RunAgent::Other
+}
+
+/// Whether the agent's hooks have reported on this run. Hook and self-report signals are
+/// recorded as `status` / `request` events with `source` "hooks" or "report" (the only
+/// sources a node accepts); the hub's own events use "start", "answer" or "screen". A
+/// run without one has a status only the process detection or the hub guessed, so the
+/// UI must not present it as working or idle.
+pub fn has_hook_signal(conn: &Connection, run_id: &str) -> rusqlite::Result<bool> {
+    conn.query_row(
+        "SELECT EXISTS (
+             SELECT 1 FROM agent_run_events
+             WHERE run_id = ?1 AND kind IN ('status', 'request')
+               AND json_extract(event_json, '$.source') IN ('hooks', 'report'))",
+        params![run_id],
+        |row| row.get(0),
+    )
+}
+
 pub fn list_events(
     conn: &Connection,
     run_id: &str,

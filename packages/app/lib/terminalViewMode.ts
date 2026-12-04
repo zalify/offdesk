@@ -69,6 +69,17 @@ export function saveTerminalViewMode(
   }
 }
 
+export const VIEW_MODE_REQUEST_EVENT = "offdesk:terminal-view-mode";
+
+/** Save a terminal's view mode and tell any already-mounted pane for it to switch now. */
+export function requestTerminalViewMode(terminalId: string, mode: TerminalViewMode): void {
+  saveTerminalViewMode(terminalId, mode);
+  if (typeof window === "undefined") return;
+  window.dispatchEvent(
+    new CustomEvent(VIEW_MODE_REQUEST_EVENT, { detail: { terminalId, mode } }),
+  );
+}
+
 export function toggleTerminalViewMode(mode: TerminalViewMode): TerminalViewMode {
   return mode === "chat" ? "terminal" : "chat";
 }
