@@ -5,6 +5,10 @@ import { isTauriMobile } from "../lib/platform";
 import { useMobileHubSwitch } from "../lib/useMobileHubSwitch";
 import { MobileTerminalAttention, MobileWaitingCard } from "./MobileTerminalAttention.web";
 import { AgentBrowserMobileSurface } from "./AgentBrowserMobileSurface.web";
+import { MobileNeedsYouPanel } from "./MobileNeedsYouPanel.web";
+import { BotAvatar } from "./BotAvatar.web";
+import { botForTerminal, useTerminalBots } from "@/lib/botsStore";
+import { useNeedsYou } from "@/lib/useNeedsYou";
 // Mobile workbench shell (P1). Rendered when the viewport is below 768px.
 // Permanent chrome is exactly two elements: the session title bar on top and
 // the extended key bar at the bottom (the key bar renders inside
@@ -55,6 +59,7 @@ import {
   Terminal as TerminalIcon,
   X,
   Bot,
+  Inbox,
   Ellipsis,
   History,
 } from "lucide-react";
@@ -238,6 +243,11 @@ function MobileWorkbenchComponent(props: MobileWorkbenchProps) {
   } = props;
 
   const [hostSheetOpen, setHostSheetOpen] = useState(false);
+  const [needsYouOpen, setNeedsYouOpen] = useState(false);
+  // Needs-you badge: everything waiting on the owner in the current Space. The panel runs its
+  // own instance (it has a Space toggle); this one only counts.
+  const { items: needsYouItems } = useNeedsYou({ terminals, deviceId, activeSpaceId });
+  const { bots: terminalBots } = useTerminalBots();
   const [appearanceOpen, setAppearanceOpen] = useState(false);
   // P03: node and hub versions, asked when the sheet opens. Null on hubs from
   // before 0.23, and then the sheet looks as it always did.
@@ -676,9 +686,20 @@ function MobileWorkbenchComponent(props: MobileWorkbenchProps) {
           <span style={{ flex: 1, minWidth: 0, display: "flex", flexDirection: "column", justifyContent: "center", gap: 1, overflow: "hidden" }}>
           {activeChip ? (
             <>
-              <span style={{ overflow: "hidden", textOverflow: "ellipsis", minWidth: 0, fontSize: rem(14), fontWeight: 600, lineHeight: 1.1 }}>
-                {displayTerminalTitle(activeChip.terminal)}
-              </span>
+              {(() => {
+                const bot = botForTerminal(terminalBots, activeChip.terminal.id);
+                return (
+                  <span
+                    data-testid={bot ? "mobile-title-bar-bot" : undefined}
+                    style={{ display: "flex", alignItems: "center", gap: 6, minWidth: 0, fontSize: rem(14), fontWeight: 600, lineHeight: 1.1 }}
+                  >
+                    {bot ? <BotAvatar name={bot.name} size={16} /> : null}
+                    <span style={{ overflow: "hidden", textOverflow: "ellipsis", minWidth: 0 }}>
+                      {bot ? bot.name : displayTerminalTitle(activeChip.terminal)}
+                    </span>
+                  </span>
+                );
+              })()}
               <span
                 style={{
                   display: "flex",
@@ -865,6 +886,53 @@ function MobileWorkbenchComponent(props: MobileWorkbenchProps) {
             </button>
           </span>
         )}
+
+        <span
+          onClick={(event) => event.stopPropagation()}
+          onTouchStart={(event) => event.stopPropagation()}
+          onTouchMove={(event) => event.stopPropagation()}
+          onTouchEnd={(event) => event.stopPropagation()}
+          data-title-bar-swipe="ignore"
+          style={{ display: "flex", flexShrink: 0, position: "relative" }}
+        >
+          <button
+            type="button"
+            className="odk-text-btn odk-text-btn--square"
+            data-testid="mobile-needs-you-open"
+            aria-label={needsYouItems.length > 0 ? `Needs you (${needsYouItems.length})` : "Needs you"}
+            aria-expanded={needsYouOpen}
+            title="Needs you"
+            onClick={() => setNeedsYouOpen(true)}
+            style={titleBarButton}
+          >
+            <Inbox size={17} aria-hidden />
+          </button>
+          {needsYouItems.length > 0 && (
+            <span
+              data-testid="mobile-needs-you-badge"
+              aria-hidden="true"
+              style={{
+                position: "absolute",
+                top: 2,
+                right: 0,
+                minWidth: 16,
+                height: 16,
+                padding: "0 4px",
+                boxSizing: "border-box",
+                borderRadius: 999,
+                background: colors.warn,
+                color: colors.bg0,
+                fontSize: rem(10),
+                fontWeight: 700,
+                lineHeight: "16px",
+                textAlign: "center",
+                pointerEvents: "none",
+              }}
+            >
+              {needsYouItems.length > 99 ? "99+" : needsYouItems.length}
+            </span>
+          )}
+        </span>
 
         <button
           type="button"
@@ -1126,6 +1194,19 @@ function MobileWorkbenchComponent(props: MobileWorkbenchProps) {
           />
         )}
         {filesSurface}
+        {needsYouOpen && (
+          <MobileNeedsYouPanel
+            terminals={terminals}
+            deviceId={deviceId}
+            spaces={spaces}
+            activeSpaceId={activeSpaceId}
+            onClose={() => setNeedsYouOpen(false)}
+            onOpenTerminal={(terminal) => {
+              onSelectMachine(terminal.machine_id);
+              onPickTerminal(terminal.id);
+            }}
+          />
+        )}
         {browserSurfaceOpen && activeMachine && (
           // Over the terminal workspace, which stays mounted underneath so
           // its terminals keep their connections and size.

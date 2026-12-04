@@ -34,6 +34,26 @@ import { BotAvatar } from "./BotAvatar.web";
 import "./Primitives.css";
 
 const POLL_MS = 10_000;
+const NARROW_QUERY = "(max-width: 767px)";
+
+/** Touch sizes for the phone layout: 44px hit areas, 16px inputs (no iOS zoom on focus). */
+const touchButton = { height: 44, minWidth: 44 } as const;
+const touchInput = { height: 44, fontSize: 16 } as const;
+
+/** The phone layout (below 768px): the ledger fills the screen instead of a side drawer. */
+function useNarrow(): boolean {
+  const [narrow, setNarrow] = useState(
+    () => typeof window !== "undefined" && window.matchMedia(NARROW_QUERY).matches,
+  );
+  useEffect(() => {
+    const query = window.matchMedia(NARROW_QUERY);
+    const onChange = () => setNarrow(query.matches);
+    onChange();
+    query.addEventListener("change", onChange);
+    return () => query.removeEventListener("change", onChange);
+  }, []);
+  return narrow;
+}
 
 const REQUIRED_PLACEHOLDER = {
   waiting_on: "在等什么？（必填）",
@@ -73,6 +93,7 @@ function LedgerPanelBody({
   initialItemId: string | null;
 }) {
   const { bots } = useTerminalBots();
+  const narrow = useNarrow();
   // Opened for one Bot or one item: that may live in another Space, so start wide.
   const [allSpaces, setAllSpaces] = useState(initialBotId !== null || initialItemId !== null);
   const [botFilter, setBotFilter] = useState<string | null>(initialBotId);
@@ -123,7 +144,8 @@ function LedgerPanelBody({
   return (
     <div
       data-testid="ledger-backdrop"
-      onClick={closeLedger}
+      data-narrow={narrow ? "true" : undefined}
+      onClick={narrow ? undefined : closeLedger}
       style={{
         position: "fixed",
         inset: 0,
@@ -137,10 +159,12 @@ function LedgerPanelBody({
         data-testid="ledger-panel"
         onClick={(e) => e.stopPropagation()}
         style={{
-          width: "min(540px, 94vw)",
+          width: narrow ? "100%" : "min(540px, 94vw)",
           height: "100%",
           background: colors.bg1,
-          borderLeft: `1px solid ${colors.line}`,
+          borderLeft: narrow ? "none" : `1px solid ${colors.line}`,
+          paddingTop: narrow ? "env(safe-area-inset-top)" : undefined,
+          paddingBottom: narrow ? "env(safe-area-inset-bottom)" : undefined,
           display: "flex",
           flexDirection: "column",
           overflow: "hidden",
@@ -166,6 +190,8 @@ function LedgerPanelBody({
             className="odk-btn odk-btn--secondary odk-btn--sm"
             aria-pressed={allSpaces}
             onClick={() => setAllSpaces((v) => !v)}
+            // .odk-btn lower-cases its label; a Space name must keep its case.
+            style={{ textTransform: "none", ...(narrow ? touchButton : null) }}
           >
             {allSpaces ? "全部 Space" : `当前 Space：${spaceName(activeSpaceId)}`}
           </button>
@@ -175,8 +201,9 @@ function LedgerPanelBody({
             data-testid="ledger-close"
             onClick={closeLedger}
             className="odk-btn odk-btn--secondary odk-btn--sm"
+            style={narrow ? touchButton : undefined}
           >
-            <X size={14} aria-hidden />
+            <X size={narrow ? 18 : 14} aria-hidden />
           </button>
         </div>
 
@@ -198,7 +225,7 @@ function LedgerPanelBody({
               type="button"
               className="odk-btn odk-btn--secondary odk-btn--sm"
               onClick={() => setBotFilter(null)}
-              style={{ marginLeft: "auto" }}
+              style={{ marginLeft: "auto", ...(narrow ? touchButton : null) }}
             >
               看全部 Bot
             </button>
@@ -217,6 +244,7 @@ function LedgerPanelBody({
               itemId={selectedId}
               botsById={botsById}
               spaceName={spaceName}
+              narrow={narrow}
               onBack={() => setSelectedId(null)}
               onChanged={() => void refresh()}
             />
@@ -264,6 +292,7 @@ function LedgerPanelBody({
                           botName={botsById.get(item.bot_id)?.name ?? "Bot"}
                           showSpace={allSpaces}
                           spaceName={spaceName(item.space_id)}
+                          narrow={narrow}
                           onOpen={() => setSelectedId(item.id)}
                         />
                       ))
@@ -283,12 +312,14 @@ function LedgerRow({
   botName,
   showSpace,
   spaceName,
+  narrow,
   onOpen,
 }: {
   item: WorkItem;
   botName: string;
   showSpace: boolean;
   spaceName: string;
+  narrow: boolean;
   onOpen: () => void;
 }) {
   return (
@@ -302,7 +333,8 @@ function LedgerRow({
         flexDirection: "column",
         gap: 3,
         width: "100%",
-        padding: "8px 14px",
+        padding: narrow ? "12px 14px" : "8px 14px",
+        minHeight: narrow ? 56 : undefined,
         background: "transparent",
         border: "none",
         borderTop: `1px solid ${colors.lineSoft}`,
@@ -361,12 +393,14 @@ function LedgerDetail({
   itemId,
   botsById,
   spaceName,
+  narrow,
   onBack,
   onChanged,
 }: {
   itemId: string;
   botsById: ReadonlyMap<string, { name: string }>;
   spaceName: (id: string | null) => string;
+  narrow: boolean;
   onBack: () => void;
   onChanged: () => void;
 }) {
@@ -425,7 +459,7 @@ function LedgerDetail({
         data-testid="ledger-detail-back"
         onClick={onBack}
         className="odk-btn odk-btn--secondary odk-btn--sm"
-        style={{ alignSelf: "flex-start" }}
+        style={{ alignSelf: "flex-start", ...(narrow ? touchButton : null) }}
       >
         ← 返回列表
       </button>
@@ -499,7 +533,7 @@ function LedgerDetail({
                   setInput("");
                 }}
                 className="odk-input"
-                style={{ flex: "0 0 auto", width: "auto" }}
+                style={{ flex: "0 0 auto", width: "auto", ...(narrow ? touchInput : null) }}
               >
                 <option value="">改状态…</option>
                 {ownerStatusTargets(detail.status).map((s) => (
@@ -517,7 +551,7 @@ function LedgerDetail({
                   placeholder={REQUIRED_PLACEHOLDER[need]}
                   onChange={(e) => setInput(e.target.value)}
                   className="odk-input"
-                  style={{ flex: 1, minWidth: 0 }}
+                  style={{ flex: 1, minWidth: 0, ...(narrow ? touchInput : null) }}
                 />
               ) : (
                 <span style={{ flex: 1 }} />
@@ -536,6 +570,7 @@ function LedgerDetail({
                   });
                 }}
                 className="odk-btn odk-btn--primary odk-btn--sm"
+                style={narrow ? touchButton : undefined}
               >
                 更新
               </button>
@@ -557,7 +592,7 @@ function LedgerDetail({
                   }
                 }}
                 className="odk-input"
-                style={{ flex: 1, minWidth: 0 }}
+                style={{ flex: 1, minWidth: 0, ...(narrow ? touchInput : null) }}
               />
               <button
                 type="button"
@@ -569,6 +604,7 @@ function LedgerDetail({
                   })
                 }
                 className="odk-btn odk-btn--secondary odk-btn--sm"
+                style={narrow ? touchButton : undefined}
               >
                 留言
               </button>
