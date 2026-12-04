@@ -928,18 +928,52 @@ fn parse_antigravity_event(value: &Value, state: &mut TurnParseState) -> ParsedL
                     "user_input" | "error_message" | "" => {}
                     other => {
                         let call_id = format!("agy-step-{step_index}");
+                        let tool_info = step.get("tool_info");
+                        let tool_name = step
+                            .get("tool_name")
+                            .and_then(Value::as_str)
+                            .or_else(|| {
+                                tool_info
+                                    .and_then(|ti| ti.get("name"))
+                                    .and_then(Value::as_str)
+                            })
+                            .unwrap_or(other);
+                        let params = tool_info.and_then(|ti| ti.get("parameters"));
+                        let summary = params.and_then(|p| {
+                            p.get("toolSummary")
+                                .or_else(|| p.get("CommandLine"))
+                                .or_else(|| p.get("Path"))
+                                .or_else(|| p.get("AbsolutePath"))
+                                .or_else(|| p.get("query"))
+                                .or_else(|| p.get("Query"))
+                                .or_else(|| p.get("Url"))
+                                .and_then(Value::as_str)
+                        });
+                        let title = match summary {
+                            Some(s) if !s.trim().is_empty() => {
+                                let clean = s.lines().next().unwrap_or(s).trim();
+                                let clipped = truncate_cap(clean, 120);
+                                format!("{tool_name}: {clipped}")
+                            }
+                            _ => tool_name.to_string(),
+                        };
+                        let output_text = tool_info
+                            .and_then(|ti| ti.get("output"))
+                            .and_then(Value::as_str)
+                            .filter(|s| !s.is_empty())
+                            .or_else(|| (!text_delta.is_empty()).then_some(text_delta));
                         if step_state == "DONE" {
                             out.events.push(AgentEvent::ToolCallUpdate {
                                 tool_call_id: call_id,
                                 status: Some("completed".to_string()),
-                                content: (!text_delta.is_empty())
-                                    .then(|| truncate_cap(text_delta, TOOL_CONTENT_CAP)),
+                                content: output_text
+                                    .map(|s| truncate_cap(s, TOOL_CONTENT_CAP)),
                             });
                         } else if step_state == "ACTIVE" || step_state == "PENDING" {
                             out.events.push(AgentEvent::ToolCall {
                                 tool_call_id: call_id,
-                                title: other.to_string(),
-                                kind: Some(other.to_string()),
+                                title,
+                                kind: Some(tool_name.to_string()),
                                 status: "running".to_string(),
                             });
                         }

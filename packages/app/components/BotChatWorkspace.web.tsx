@@ -1,20 +1,21 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
+  ArrowUp,
   Bot,
   BookOpen,
   Brain,
   Check,
   CheckCircle2,
+  ChevronDown,
+  ChevronRight,
   ClipboardList,
   Crown,
   Hash,
   KeyRound,
-  PanelRight,
   Play,
   Plus,
   RefreshCw,
   Save,
-  Send,
   Sparkles,
   Square,
   Trash2,
@@ -93,61 +94,97 @@ type Selection =
 
 type InspectorTab = "items" | "soul" | "memory";
 
-interface DisplayEvent {
+interface ActivityStep {
   key: string;
-  kind: "user" | "assistant" | "thought" | "tool" | "error";
-  text: string;
-  title?: string;
+  kind: "thought" | "tool";
+  title: string;
   status?: string;
+  text: string;
 }
 
-function coalesceEvents(entries: BotEventEntry[]): DisplayEvent[] {
-  const out: DisplayEvent[] = [];
+type TimelineItem =
+  | { key: string; kind: "user"; text: string; pending?: boolean }
+  | { key: string; kind: "assistant"; text: string }
+  | { key: string; kind: "error"; text: string }
+  | { key: string; kind: "activity"; steps: ActivityStep[] };
+
+const PROSE_FONT =
+  'system-ui, -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Segoe UI", sans-serif';
+
+function buildTimeline(entries: BotEventEntry[]): TimelineItem[] {
+  const flat: Array<
+    | { key: string; kind: "user" | "assistant" | "error"; text: string }
+    | ActivityStep
+  > = [];
   const toolIndex = new Map<string, number>();
+
   for (const entry of entries) {
     const ev = entry.event;
     const type = typeof ev.type === "string" ? ev.type : "";
     if (type === "user_message" && typeof ev.text === "string") {
-      out.push({ key: `u-${entry.seq}`, kind: "user", text: ev.text });
+      flat.push({ key: `u-${entry.seq}`, kind: "user", text: ev.text });
     } else if (type === "agent_message_chunk" && typeof ev.text === "string") {
-      const prev = out[out.length - 1];
+      const prev = flat[flat.length - 1];
       if (prev && prev.kind === "assistant") prev.text += ev.text;
-      else out.push({ key: `a-${entry.seq}`, kind: "assistant", text: ev.text });
+      else flat.push({ key: `a-${entry.seq}`, kind: "assistant", text: ev.text });
     } else if (type === "thought_chunk" && typeof ev.text === "string") {
-      const prev = out[out.length - 1];
+      const prev = flat[flat.length - 1];
       if (prev && prev.kind === "thought") prev.text += ev.text;
-      else out.push({ key: `th-${entry.seq}`, kind: "thought", text: ev.text });
+      else flat.push({ key: `th-${entry.seq}`, kind: "thought", title: "Thinking", text: ev.text });
     } else if (type === "tool_call") {
       const id = String(ev.tool_call_id ?? entry.seq);
-      toolIndex.set(id, out.length);
-      out.push({
+      toolIndex.set(id, flat.length);
+      flat.push({
         key: `tc-${entry.seq}`,
         kind: "tool",
-        title: String(ev.title ?? "Tool"),
+        title: String(ev.title ?? "Running step"),
         status: String(ev.status ?? "running"),
         text: "",
       });
     } else if (type === "tool_call_update") {
       const idx = toolIndex.get(String(ev.tool_call_id ?? ""));
-      if (idx !== undefined && out[idx]) {
-        if (typeof ev.status === "string") out[idx].status = ev.status;
-        if (typeof ev.content === "string") out[idx].text = ev.content;
+      if (idx !== undefined) {
+        const target = flat[idx];
+        if (target && target.kind === "tool") {
+          if (typeof ev.status === "string") target.status = ev.status;
+          if (typeof ev.content === "string") target.text = ev.content;
+        }
       }
     } else if (type === "error" && typeof ev.message === "string") {
-      out.push({ key: `e-${entry.seq}`, kind: "error", text: ev.message });
+      flat.push({ key: `e-${entry.seq}`, kind: "error", text: ev.message });
     }
   }
-  return out;
+
+  // Group consecutive thought + tool steps into a single collapsible Activity block
+  const grouped: TimelineItem[] = [];
+  for (const item of flat) {
+    if (item.kind === "thought" || item.kind === "tool") {
+      const prev = grouped[grouped.length - 1];
+      if (prev && prev.kind === "activity") {
+        prev.steps.push(item);
+      } else {
+        grouped.push({ key: `act-${item.key}`, kind: "activity", steps: [item] });
+      }
+    } else if (item.kind === "user") {
+      grouped.push({ key: item.key, kind: "user", text: item.text });
+    } else if (item.kind === "assistant") {
+      grouped.push({ key: item.key, kind: "assistant", text: item.text });
+    } else {
+      grouped.push({ key: item.key, kind: "error", text: item.text });
+    }
+  }
+  return grouped;
 }
 
 function statusDotColor(status: string): string {
   switch (status) {
-    case "running":
+    case "starting":
     case "working":
       return colors.accent;
     case "idle":
     case "done":
       return colors.ok;
+    case "asked":
     case "needs_you":
       return colors.warn;
     case "error":
@@ -161,15 +198,15 @@ function statusDotColor(status: string): string {
 function itemStatusTone(status: BotItemStatus): { bg: string; fg: string; label: string } {
   switch (status) {
     case "needs_you":
-      return { bg: "rgba(245, 158, 11, 0.16)", fg: colors.warn, label: "needs you" };
+      return { bg: "rgba(245, 158, 11, 0.14)", fg: colors.warn, label: "Needs you" };
     case "working":
-      return { bg: colorAlpha.accentSoft, fg: colors.accent, label: "working" };
+      return { bg: colorAlpha.accentSoft, fg: colors.accent, label: "Working" };
     case "done":
-      return { bg: "rgba(34, 197, 94, 0.15)", fg: colors.ok, label: "done" };
+      return { bg: "rgba(34, 197, 94, 0.14)", fg: colors.ok, label: "Done" };
     case "failed":
-      return { bg: "rgba(239, 68, 68, 0.16)", fg: colors.err, label: "failed" };
+      return { bg: "rgba(239, 68, 68, 0.14)", fg: colors.err, label: "Failed" };
     default:
-      return { bg: colors.bg0, fg: colors.fg2, label: "open" };
+      return { bg: colors.bg2, fg: colors.fg2, label: "Open" };
   }
 }
 
@@ -184,9 +221,9 @@ function formatAge(ms: number): string {
 }
 
 const STARTER_PROMPTS = [
-  "Inspect this repository and summarize open priorities",
-  "Review my latest changes and flag any risks",
-  "Create a work item to audit tests and run the suite",
+  "看一下这个 Space 目前在推进什么",
+  "梳理当前未完成的待办和风险项",
+  "建一条工单，追踪接下来的重点任务",
 ];
 
 export function BotChatWorkspace({
@@ -206,13 +243,14 @@ export function BotChatWorkspace({
   const [allItems, setAllItems] = useState<BotItemInfo[]>([]);
   const [spaceCoord, setSpaceCoord] = useState<SpaceCoordinatorResponse | null>(null);
   const [selection, setSelection] = useState<Selection>({ kind: "channel", channel: "#general" });
-  const [inspectorOpen, setInspectorOpen] = useState(!isCompact);
+  const [inspectorOpen, setInspectorOpen] = useState(false);
   const [inspectorTab, setInspectorTab] = useState<InspectorTab>("items");
   const [sidebarOpenMobile, setSidebarOpenMobile] = useState(false);
 
   // Active conversation data
   const [channelMessages, setChannelMessages] = useState<AgentMessageInfo[]>([]);
   const [botEvents, setBotEvents] = useState<BotEventEntry[]>([]);
+  const [pendingUserMsgs, setPendingUserMsgs] = useState<Array<{ key: string; text: string; at: number }>>([]);
   const [activeBotItems, setActiveBotItems] = useState<BotItemInfo[]>([]);
   const [soulText, setSoulText] = useState("");
   const [soulDirty, setSoulDirty] = useState(false);
@@ -254,6 +292,7 @@ export function BotChatWorkspace({
   const [revealedSecret, setRevealedSecret] = useState<{ id: string; value: string } | null>(null);
 
   const scrollRef = useRef<HTMLDivElement | null>(null);
+  const stickToBottomRef = useRef(true);
 
   const activeSpace = useMemo(
     () => spaces.find((s) => s.id === selectedSpaceId) ?? spaces[0] ?? null,
@@ -267,6 +306,9 @@ export function BotChatWorkspace({
         : null,
     [bots, selection],
   );
+  const activeBotId = activeBot?.id ?? null;
+  const activeBotMachineId = activeBot?.machine_id ?? null;
+  const activeBotWorking = activeBot?.status === "working" || activeBot?.status === "starting";
 
   const onlineMachine = useMemo(
     () =>
@@ -288,7 +330,6 @@ export function BotChatWorkspace({
     return map;
   }, [allItems]);
 
-  // Sync defaults for New Bot modal
   useEffect(() => {
     if (!newBotMachineId && onlineMachine) setNewBotMachineId(onlineMachine.id);
   }, [newBotMachineId, onlineMachine]);
@@ -297,7 +338,6 @@ export function BotChatWorkspace({
     if (!newBotCwd && defaultCwd) setNewBotCwd(defaultCwd);
   }, [newBotCwd, defaultCwd]);
 
-  // Close on Escape
   useEffect(() => {
     if (!open) return;
     const onKey = (e: KeyboardEvent) => {
@@ -308,6 +348,12 @@ export function BotChatWorkspace({
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   }, [open, onClose, showNewBotModal, showNewRoomModal]);
+
+  // Clear optimistic sends when switching selection
+  useEffect(() => {
+    setPendingUserMsgs([]);
+    stickToBottomRef.current = true;
+  }, [selection]);
 
   const refreshWorkspace = useCallback(async () => {
     try {
@@ -338,11 +384,10 @@ export function BotChatWorkspace({
   useEffect(() => {
     if (!open) return;
     void refreshWorkspace();
-    const id = setInterval(() => void refreshWorkspace(), 5000);
+    const id = setInterval(() => void refreshWorkspace(), 4000);
     return () => clearInterval(id);
   }, [open, refreshWorkspace]);
 
-  // Load Space Coordinator for activeSpace
   const refreshCoordinator = useCallback(async () => {
     if (!activeSpace) {
       setSpaceCoord(null);
@@ -354,46 +399,63 @@ export function BotChatWorkspace({
     } catch {
       setSpaceCoord(null);
     }
-  }, [activeSpace]);
+  }, [activeSpace?.id]);
 
   useEffect(() => {
     if (!open) return;
     void refreshCoordinator();
   }, [open, refreshCoordinator]);
 
-  // Poll active conversation (channel messages or bot events)
+  const selectionKind = selection.kind;
+  const selectionChannel = selection.kind === "channel" ? selection.channel : "";
+
+  // Stable stream poller — never resets on unrelated bots-list refreshes, speeds up to 800ms while working
   const refreshActiveStream = useCallback(async () => {
     if (!open) return;
     try {
-      if (selection.kind === "channel") {
-        const msgs = await listChannelMessages(selection.channel, 100);
+      if (selectionKind === "channel") {
+        const msgs = await listChannelMessages(selectionChannel, 100);
         setChannelMessages(msgs);
-      } else if (selection.kind === "bot" && activeBot) {
+        setPendingUserMsgs((prev) =>
+          prev.filter((p) => !msgs.some((m) => m.body.trim() === p.text.trim()) && Date.now() - p.at < 60_000),
+        );
+      } else if (selectionKind === "bot" && activeBotId && activeBotMachineId) {
         const [evPage, items] = await Promise.all([
-          getBotSessionEvents(activeBot.machine_id, activeBot.id),
-          listBotItems(activeBot.id).catch(() => [] as BotItemInfo[]),
+          getBotSessionEvents(activeBotMachineId, activeBotId),
+          listBotItems(activeBotId).catch(() => [] as BotItemInfo[]),
         ]);
         setBotEvents(evPage.events);
         setActiveBotItems(sortBotItems(items));
-      } else if (selection.kind === "vault") {
+        setPendingUserMsgs((prev) =>
+          prev.filter(
+            (p) =>
+              !evPage.events.some(
+                (e) =>
+                  e.event?.type === "user_message" &&
+                  typeof e.event.text === "string" &&
+                  e.event.text.trim() === p.text.trim(),
+              ) && Date.now() - p.at < 60_000,
+          ),
+        );
+      } else if (selectionKind === "vault") {
         const secrets = await listVaultSecrets();
         setVaultSecrets(secrets);
       }
     } catch {
       // ignore transient poll failures
     }
-  }, [open, selection, activeBot]);
+  }, [open, selectionKind, selectionChannel, activeBotId, activeBotMachineId]);
 
   useEffect(() => {
     if (!open) return;
     void refreshActiveStream();
-    const id = setInterval(() => void refreshActiveStream(), 2500);
+    const intervalMs = activeBotWorking || pendingUserMsgs.length > 0 ? 800 : 2500;
+    const id = setInterval(() => void refreshActiveStream(), intervalMs);
     return () => clearInterval(id);
-  }, [open, refreshActiveStream]);
+  }, [open, refreshActiveStream, activeBotWorking, pendingUserMsgs.length]);
 
-  // Load SOUL.md & MEMORY.md when switching activeBot
   useEffect(() => {
-    if (!open || !activeBot) {
+    if (!open || !activeBotId) {
       setSoulText("");
       setMemoryText("");
       setSoulDirty(false);
@@ -404,8 +466,8 @@ export function BotChatWorkspace({
     setSoulDirty(false);
     setMemoryDirty(false);
     void Promise.all([
-      getBotSoul(activeBot.id).catch(() => ({ content: "" })),
-      getBotMemory(activeBot.id).catch(() => ({ content: "" })),
+      getBotSoul(activeBotId).catch(() => ({ content: "" })),
+      getBotMemory(activeBotId).catch(() => ({ content: "" })),
     ]).then(([s, m]) => {
       if (cancelled) return;
       setSoulText(s.content ?? "");
@@ -414,16 +476,27 @@ export function BotChatWorkspace({
     return () => {
       cancelled = true;
     };
-  }, [open, activeBot?.id]);
+  }, [open, activeBotId]);
 
-  // Auto-scroll conversation on new messages
-  const displayEvents = useMemo(() => coalesceEvents(botEvents), [botEvents]);
+  const timeline = useMemo(() => buildTimeline(botEvents), [botEvents]);
+
   useEffect(() => {
     const el = scrollRef.current;
-    if (el) el.scrollTop = el.scrollHeight;
-  }, [channelMessages.length, displayEvents.length, selection]);
+    if (el && stickToBottomRef.current) {
+      el.scrollTop = el.scrollHeight;
+    }
+  }, [channelMessages.length, timeline.length, pendingUserMsgs.length, activeBotWorking, selection]);
 
   if (!open) return null;
+
+  const openInspectorAt = (tab: InspectorTab) => {
+    if (inspectorOpen && inspectorTab === tab) {
+      setInspectorOpen(false);
+    } else {
+      setInspectorTab(tab);
+      setInspectorOpen(true);
+    }
+  };
 
   const handleProvisionCoordinator = async () => {
     if (!activeSpace || !onlineMachine) return;
@@ -512,20 +585,23 @@ export function BotChatWorkspace({
     if (!text || sending) return;
     setSending(true);
     setErrorBanner(null);
+    const optimisticKey = `opt-${Date.now()}`;
+    setPendingUserMsgs((prev) => [...prev, { key: optimisticKey, text, at: Date.now() }]);
+    setComposerText("");
+    stickToBottomRef.current = true;
     try {
       if (selection.kind === "channel") {
         await sendChannelMessage(selection.channel, { body: text });
-        setComposerText("");
-        await refreshActiveStream();
       } else if (selection.kind === "bot" && activeBot) {
         await promptBotSession(activeBot.machine_id, activeBot.id, {
           text,
           device_id: deviceId ?? undefined,
         });
-        setComposerText("");
-        await refreshActiveStream();
       }
+      await Promise.all([refreshActiveStream(), refreshWorkspace()]);
     } catch (err) {
+      setPendingUserMsgs((prev) => prev.filter((p) => p.key !== optimisticKey));
+      setComposerText(text);
       setErrorBanner(err instanceof Error ? err.message : "Failed to send message");
     } finally {
       setSending(false);
@@ -625,7 +701,6 @@ export function BotChatWorkspace({
   const spaceItems = sortBotItems(
     allItems.filter((i) => !activeSpace || !i.space_id || i.space_id === activeSpace.id),
   );
-
   const desktopTitlebarOffset = isTauri() && !isTauriMobile() ? 36 : 0;
 
   return (
@@ -640,16 +715,17 @@ export function BotChatWorkspace({
         zIndex: 60,
         background: colors.bg0,
         color: colors.fg0,
+        fontFamily: PROSE_FONT,
         display: "flex",
         flexDirection: "row",
         overflow: "hidden",
       }}
     >
-      {/* LEFT RAIL: Space + Coordinator + Team Bots + Rooms */}
+      {/* LEFT RAIL */}
       {(!isCompact || sidebarOpenMobile) && (
         <aside
           style={{
-            width: isCompact ? "100%" : 256,
+            width: isCompact ? "100%" : 244,
             flexShrink: 0,
             borderRight: `1px solid ${colors.border}`,
             background: colors.bg1,
@@ -671,52 +747,38 @@ export function BotChatWorkspace({
             }}
           >
             <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
-              <Bot size={16} color={colors.accent} />
-              <span style={{ fontWeight: 700, fontSize: 14, letterSpacing: "0.01em" }}>
-                Bots Workbench
+              <Bot size={15} color={colors.fg1} />
+              <span style={{ fontWeight: 600, fontSize: 13.5, color: colors.fg0 }}>
+                Bots
               </span>
             </div>
             <button
               type="button"
               onClick={onClose}
-              title="Close Bots Workbench (Esc)"
-              style={{
-                border: "none",
-                background: "transparent",
-                color: colors.fg2,
-                cursor: "pointer",
-                padding: 4,
-                borderRadius: 6,
-                display: "inline-flex",
-              }}
+              title="Close (Esc)"
+              style={iconBtnStyle}
             >
-              <X size={16} />
+              <X size={15} />
             </button>
           </div>
 
-          {/* Space Switcher */}
+          {/* Space Selector */}
           {spaces.length > 0 && (
-            <div
-              style={{
-                padding: "10px 12px 8px",
-                borderBottom: `1px solid ${colors.border}`,
-                display: "flex",
-                alignItems: "center",
-                gap: 6,
-              }}
-            >
-              <span style={{ fontSize: 11, color: colors.fg3, fontWeight: 600 }}>SPACE</span>
+            <div style={{ padding: "10px 12px 6px" }}>
               <select
+                aria-label="Space"
                 value={activeSpace?.id ?? ""}
                 onChange={(e) => setSelectedSpaceId(e.target.value)}
                 style={{
-                  flex: 1,
+                  width: "100%",
                   background: colors.bg0,
                   color: colors.fg0,
                   border: `1px solid ${colors.border}`,
-                  borderRadius: 6,
-                  padding: "4px 8px",
-                  fontSize: 12,
+                  borderRadius: 8,
+                  padding: "6px 10px",
+                  fontSize: 12.5,
+                  fontWeight: 500,
+                  fontFamily: PROSE_FONT,
                 }}
               >
                 {spaces.map((s) => (
@@ -729,13 +791,11 @@ export function BotChatWorkspace({
           )}
 
           {/* Scrollable Roster */}
-          <div style={{ flex: 1, overflowY: "auto", padding: "12px 10px", display: "flex", flexDirection: "column", gap: 16 }}>
-            {/* Pinned Space Coordinator Card */}
+          <div style={{ flex: 1, overflowY: "auto", padding: "10px 10px 14px", display: "flex", flexDirection: "column", gap: 18 }}>
+            {/* Coordinator */}
             <div>
               <div style={sectionHeaderStyle}>
-                <span style={{ display: "inline-flex", alignItems: "center", gap: 4 }}>
-                  <Crown size={11} color={colors.accent} /> SPACE COORDINATOR
-                </span>
+                <span>COORDINATOR</span>
               </div>
               {coordinator ? (
                 <button
@@ -747,26 +807,26 @@ export function BotChatWorkspace({
                   style={{
                     width: "100%",
                     textAlign: "left",
-                    padding: "10px 10px",
+                    padding: "9px 10px",
                     borderRadius: 9,
                     border: `1px solid ${
                       selection.kind === "bot" && selection.sessionId === coordinator.id
-                        ? colors.accent
-                        : colors.border
+                        ? colors.line
+                        : "transparent"
                     }`,
                     background:
                       selection.kind === "bot" && selection.sessionId === coordinator.id
-                        ? colorAlpha.accentSoft
-                        : colors.bg0,
+                        ? colors.bg2
+                        : "transparent",
                     color: colors.fg0,
                     cursor: "pointer",
                     display: "flex",
                     flexDirection: "column",
-                    gap: 4,
+                    gap: 3,
                   }}
                 >
                   <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 6 }}>
-                    <span style={{ fontWeight: 600, fontSize: 13, display: "inline-flex", alignItems: "center", gap: 6 }}>
+                    <span style={{ fontWeight: 600, fontSize: 13, display: "inline-flex", alignItems: "center", gap: 7 }}>
                       <span
                         style={{
                           width: 7,
@@ -778,25 +838,14 @@ export function BotChatWorkspace({
                       />
                       {formatBotHandle(coordinator.handle, coordinator.title)}
                     </span>
-                    <span
-                      style={{
-                        fontSize: 10,
-                        fontWeight: 700,
-                        padding: "1px 6px",
-                        borderRadius: 999,
-                        background: colorAlpha.accentSoft,
-                        color: colors.accent,
-                      }}
-                    >
-                      Coordinator
-                    </span>
+                    <Crown size={12} color={colors.accent} />
                   </div>
-                  <div style={{ fontSize: 11, color: colors.fg3 }}>
-                    Auto-routes Space requests · {coordinator.agent_kind}
+                  <div style={{ fontSize: 11.5, color: colors.fg3, paddingLeft: 14 }}>
+                    {coordinator.status === "working" ? "Working…" : coordinator.agent_kind}
                   </div>
                 </button>
               ) : (
-                <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
+                <div style={{ display: "flex", flexDirection: "column", gap: 6, padding: "2px 2px" }}>
                   <select
                     aria-label="Coordinator engine"
                     value={coordEngine}
@@ -804,11 +853,12 @@ export function BotChatWorkspace({
                     style={{
                       width: "100%",
                       background: colors.bg0,
-                      color: colors.fg1,
+                      color: colors.fg2,
                       border: `1px solid ${colors.border}`,
                       borderRadius: 7,
                       padding: "5px 8px",
                       fontSize: 12,
+                      fontFamily: PROSE_FONT,
                     }}
                   >
                     <option value="antigravity">Antigravity (agy)</option>
@@ -821,46 +871,46 @@ export function BotChatWorkspace({
                     onClick={() => void handleProvisionCoordinator()}
                     style={{
                       width: "100%",
-                      padding: "9px 10px",
-                      borderRadius: 9,
-                      border: `1px dashed ${colors.accent}`,
-                      background: colorAlpha.accentSoft,
-                      color: colors.accent,
+                      padding: "8px 10px",
+                      borderRadius: 8,
+                      border: `1px solid ${colors.border}`,
+                      background: colors.bg2,
+                      color: colors.fg0,
                       cursor: coordBusy || !onlineMachine ? "not-allowed" : "pointer",
-                      fontSize: 12,
-                      fontWeight: 600,
+                      fontSize: 12.5,
+                      fontWeight: 500,
                       display: "flex",
                       alignItems: "center",
                       justifyContent: "center",
                       gap: 6,
                     }}
                   >
-                    <Sparkles size={13} />
-                    {coordBusy ? "Enabling Offdesk Bot…" : "Enable Offdesk Bot"}
+                    <Sparkles size={13} color={colors.accent} />
+                    {coordBusy ? "Starting…" : "Enable Offdesk Bot"}
                   </button>
                 </div>
               )}
             </div>
 
-            {/* Team Bots Roster */}
+            {/* Team Bots */}
             <div>
               <div style={sectionHeaderStyle}>
-                <span>TEAM BOTS ({specialistBots.length})</span>
+                <span>ASSISTANTS</span>
                 <button
                   type="button"
                   onClick={() => setShowNewBotModal(true)}
-                  style={tinyActionBtnStyle}
-                  title="Create a new persistent Bot"
+                  style={tinyTextBtnStyle}
+                  title="New Assistant Bot"
                 >
                   <Plus size={12} /> New
                 </button>
               </div>
               {specialistBots.length === 0 ? (
-                <div style={{ fontSize: 12, color: colors.fg3, padding: "6px 8px" }}>
-                  No specialist bots yet. Click <strong>+ New</strong> to create one.
+                <div style={{ fontSize: 12, color: colors.fg3, padding: "4px 8px", lineHeight: 1.5 }}>
+                  No specialist assistants yet.
                 </div>
               ) : (
-                <div style={{ display: "flex", flexDirection: "column", gap: 3 }}>
+                <div style={{ display: "flex", flexDirection: "column", gap: 2 }}>
                   {specialistBots.map((bot) => {
                     const selected = selection.kind === "bot" && selection.sessionId === bot.id;
                     const counts = itemsByBot.get(bot.id);
@@ -878,16 +928,16 @@ export function BotChatWorkspace({
                           alignItems: "center",
                           justifyContent: "space-between",
                           gap: 8,
-                          padding: "8px 9px",
-                          borderRadius: 7,
+                          padding: "7px 10px",
+                          borderRadius: 8,
                           border: "none",
-                          background: selected ? colorAlpha.accentSoft : "transparent",
+                          background: selected ? colors.bg2 : "transparent",
                           color: selected ? colors.fg0 : colors.fg1,
                           cursor: "pointer",
                           textAlign: "left",
                         }}
                       >
-                        <div style={{ display: "flex", alignItems: "center", gap: 7, minWidth: 0 }}>
+                        <div style={{ display: "flex", alignItems: "center", gap: 8, minWidth: 0 }}>
                           <span
                             style={{
                               width: 7,
@@ -900,7 +950,7 @@ export function BotChatWorkspace({
                           <span
                             style={{
                               fontSize: 13,
-                              fontWeight: selected ? 600 : 500,
+                              fontWeight: selected ? 600 : 400,
                               overflow: "hidden",
                               textOverflow: "ellipsis",
                               whiteSpace: "nowrap",
@@ -909,35 +959,22 @@ export function BotChatWorkspace({
                             {formatBotHandle(bot.handle, bot.title)}
                           </span>
                         </div>
-                        <div style={{ display: "inline-flex", alignItems: "center", gap: 4, flexShrink: 0 }}>
-                          {counts && counts.needsYou > 0 && (
-                            <span
-                              style={{
-                                fontSize: 10,
-                                fontWeight: 700,
-                                padding: "1px 5px",
-                                borderRadius: 999,
-                                background: "rgba(245, 158, 11, 0.2)",
-                                color: colors.warn,
-                              }}
-                            >
-                              {counts.needsYou}
-                            </span>
-                          )}
-                          {counts && counts.open > 0 && counts.needsYou === 0 && (
-                            <span
-                              style={{
-                                fontSize: 10,
-                                padding: "1px 5px",
-                                borderRadius: 999,
-                                background: colors.bg0,
-                                color: colors.fg2,
-                              }}
-                            >
-                              {counts.open}
-                            </span>
-                          )}
-                        </div>
+                        {counts && counts.needsYou > 0 ? (
+                          <span
+                            style={{
+                              fontSize: 10.5,
+                              fontWeight: 600,
+                              padding: "1px 6px",
+                              borderRadius: 999,
+                              background: "rgba(245, 158, 11, 0.16)",
+                              color: colors.warn,
+                            }}
+                          >
+                            {counts.needsYou}
+                          </span>
+                        ) : counts && counts.open > 0 ? (
+                          <span style={{ fontSize: 11, color: colors.fg3 }}>{counts.open}</span>
+                        ) : null}
                       </button>
                     );
                   })}
@@ -945,17 +982,17 @@ export function BotChatWorkspace({
               )}
             </div>
 
-            {/* Space Rooms / Channels */}
+            {/* Rooms */}
             <div>
               <div style={sectionHeaderStyle}>
                 <span>ROOMS</span>
                 <button
                   type="button"
                   onClick={() => setShowNewRoomModal(true)}
-                  style={tinyActionBtnStyle}
-                  title="New multi-bot room"
+                  style={tinyTextBtnStyle}
+                  title="New room"
                 >
-                  <Plus size={12} /> Room
+                  <Plus size={12} />
                 </button>
               </div>
               <div style={{ display: "flex", flexDirection: "column", gap: 2 }}>
@@ -974,10 +1011,10 @@ export function BotChatWorkspace({
                         display: "flex",
                         alignItems: "center",
                         gap: 7,
-                        padding: "7px 9px",
-                        borderRadius: 7,
+                        padding: "7px 10px",
+                        borderRadius: 8,
                         border: "none",
-                        background: selected ? colorAlpha.accentSoft : "transparent",
+                        background: selected ? colors.bg2 : "transparent",
                         color: selected ? colors.fg0 : colors.fg2,
                         fontSize: 13,
                         fontWeight: selected ? 600 : 400,
@@ -985,7 +1022,7 @@ export function BotChatWorkspace({
                         textAlign: "left",
                       }}
                     >
-                      <Hash size={13} color={selected ? colors.accent : colors.fg3} />
+                      <Hash size={13} color={selected ? colors.fg1 : colors.fg3} />
                       <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
                         {ch.replace(/^#/, "")}
                       </span>
@@ -1010,41 +1047,41 @@ export function BotChatWorkspace({
                 display: "flex",
                 alignItems: "center",
                 gap: 8,
-                padding: "7px 9px",
-                borderRadius: 7,
+                padding: "7px 10px",
+                borderRadius: 8,
                 border: "none",
-                background: selection.kind === "vault" ? colorAlpha.accentSoft : "transparent",
-                color: selection.kind === "vault" ? colors.fg0 : colors.fg2,
+                background: selection.kind === "vault" ? colors.bg2 : "transparent",
+                color: selection.kind === "vault" ? colors.fg0 : colors.fg3,
                 fontSize: 12.5,
                 cursor: "pointer",
                 textAlign: "left",
               }}
             >
-              <KeyRound size={13} color={selection.kind === "vault" ? colors.accent : colors.fg3} />
+              <KeyRound size={13} />
               <span>Secrets Vault</span>
             </button>
           </div>
         </aside>
       )}
 
-      {/* CENTER PANE: Live Stream & Composer */}
+      {/* CENTER STAGE */}
       {(!isCompact || !sidebarOpenMobile) && (
         <main style={{ flex: 1, minWidth: 0, display: "flex", flexDirection: "column", background: colors.bg0 }}>
-          {/* Center Header */}
+          {/* Clean Minimal Header */}
           <header
             style={{
               height: 48,
               flexShrink: 0,
-              padding: "0 16px",
+              padding: "0 18px",
               borderBottom: `1px solid ${colors.border}`,
-              background: colors.bg1,
+              background: colors.bg0,
               display: "flex",
               alignItems: "center",
               justifyContent: "space-between",
-              gap: 10,
+              gap: 12,
             }}
           >
-            <div style={{ display: "flex", alignItems: "center", gap: 8, minWidth: 0 }}>
+            <div style={{ display: "flex", alignItems: "center", gap: 9, minWidth: 0 }}>
               {isCompact && (
                 <button
                   type="button"
@@ -1065,42 +1102,31 @@ export function BotChatWorkspace({
                       flexShrink: 0,
                     }}
                   />
-                  <span style={{ fontWeight: 700, fontSize: 14 }}>
+                  <span style={{ fontWeight: 600, fontSize: 14, color: colors.fg0 }}>
                     {formatBotHandle(activeBot.handle, activeBot.title)}
                   </span>
-                  <span style={pillStyle}>
-                    {activeBot.agent_kind} · {activeBot.status}
-                  </span>
-                  <span
-                    style={{
-                      fontSize: 11.5,
-                      color: colors.fg3,
-                      overflow: "hidden",
-                      textOverflow: "ellipsis",
-                      whiteSpace: "nowrap",
-                    }}
-                  >
-                    {activeBot.cwd}
+                  <span style={{ fontSize: 12, color: colors.fg3 }}>
+                    {activeBot.agent_kind} · {activeBot.status === "working" ? "working…" : activeBot.status}
                   </span>
                 </>
               )}
               {selection.kind === "channel" && (
                 <>
-                  <Hash size={15} color={colors.accent} />
-                  <span style={{ fontWeight: 700, fontSize: 14 }}>
+                  <Hash size={15} color={colors.fg2} />
+                  <span style={{ fontWeight: 600, fontSize: 14 }}>
                     {selection.channel.replace(/^#/, "")}
                   </span>
-                  <span style={{ fontSize: 12, color: colors.fg3 }}>
-                    {coordinator
-                      ? `Auto-routes to ${formatBotHandle(coordinator.handle, coordinator.title)} · @mention any bot`
-                      : "Multi-Bot Room · @mention any bot"}
-                  </span>
+                  {coordinator && (
+                    <span style={{ fontSize: 12, color: colors.fg3 }}>
+                      Coordinator: {formatBotHandle(coordinator.handle, coordinator.title)}
+                    </span>
+                  )}
                 </>
               )}
               {selection.kind === "vault" && (
                 <>
-                  <KeyRound size={15} color={colors.accent} />
-                  <span style={{ fontWeight: 700, fontSize: 14 }}>Secrets &amp; API Keys Vault</span>
+                  <KeyRound size={15} color={colors.fg2} />
+                  <span style={{ fontWeight: 600, fontSize: 14 }}>Secrets &amp; API Keys Vault</span>
                 </>
               )}
             </div>
@@ -1108,29 +1134,46 @@ export function BotChatWorkspace({
             <div style={{ display: "flex", alignItems: "center", gap: 6, flexShrink: 0 }}>
               {selection.kind === "bot" && activeBot && (
                 <>
-                  {activeSpace && (
+                  <button
+                    type="button"
+                    onClick={() => openInspectorAt("items")}
+                    style={inspectorOpen && inspectorTab === "items" ? activeTabBtnStyle : ghostBtnStyle}
+                  >
+                    <ClipboardList size={12} /> Items{activeBotItems.length > 0 ? ` (${activeBotItems.length})` : ""}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => openInspectorAt("soul")}
+                    style={inspectorOpen && inspectorTab === "soul" ? activeTabBtnStyle : ghostBtnStyle}
+                  >
+                    <BookOpen size={12} /> Soul
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => openInspectorAt("memory")}
+                    style={inspectorOpen && inspectorTab === "memory" ? activeTabBtnStyle : ghostBtnStyle}
+                  >
+                    <Brain size={12} /> Memory
+                  </button>
+                  {activeSpace && !activeBot.is_coordinator && (
                     <button
                       type="button"
                       disabled={coordBusy}
                       onClick={() => void handleToggleBotCoordinator(activeBot)}
                       style={ghostBtnStyle}
-                      title={
-                        activeBot.is_coordinator
-                          ? "Unset as Space Coordinator"
-                          : "Promote to Space Coordinator"
-                      }
+                      title="Make Space Coordinator"
                     >
-                      <Crown size={12} color={activeBot.is_coordinator ? colors.accent : colors.fg2} />
-                      {activeBot.is_coordinator ? "Coordinator" : "Make Coordinator"}
+                      <Crown size={12} />
                     </button>
                   )}
-                  {(activeBot.status === "working" || activeBot.status === "starting") && (
+                  {activeBotWorking && (
                     <button
                       type="button"
                       onClick={() =>
                         void cancelBotSession(activeBot.machine_id, activeBot.id).then(refreshWorkspace)
                       }
                       style={ghostBtnStyle}
+                      title="Stop current turn"
                     >
                       <Square size={11} /> Stop
                     </button>
@@ -1149,34 +1192,27 @@ export function BotChatWorkspace({
                   <button
                     type="button"
                     onClick={() => {
-                      if (!window.confirm(`Delete bot ${formatBotHandle(activeBot.handle, activeBot.title)}?`)) {
-                        return;
-                      }
+                      if (!window.confirm(`Delete ${formatBotHandle(activeBot.handle, activeBot.title)}?`)) return;
                       void deleteBotSession(activeBot.machine_id, activeBot.id).then(async () => {
                         setSelection({ kind: "channel", channel: "#general" });
                         await refreshWorkspace();
                         await refreshCoordinator();
                       });
                     }}
-                    style={{ ...ghostBtnStyle, color: colors.err }}
+                    style={iconBtnStyle}
                     title="Delete Bot"
                   >
-                    <Trash2 size={12} />
+                    <Trash2 size={13} />
                   </button>
                 </>
               )}
-              {selection.kind !== "vault" && (
+              {selection.kind === "channel" && (
                 <button
                   type="button"
                   onClick={() => setInspectorOpen((v) => !v)}
-                  style={{
-                    ...ghostBtnStyle,
-                    borderColor: inspectorOpen ? colors.accent : colors.border,
-                    color: inspectorOpen ? colors.accent : colors.fg2,
-                  }}
-                  title="Toggle Work Items & Soul/Memory panel"
+                  style={inspectorOpen ? activeTabBtnStyle : ghostBtnStyle}
                 >
-                  <PanelRight size={13} />
+                  <ClipboardList size={12} /> Work Items{spaceItems.length > 0 ? ` (${spaceItems.length})` : ""}
                 </button>
               )}
             </div>
@@ -1185,8 +1221,8 @@ export function BotChatWorkspace({
           {errorBanner && (
             <div
               style={{
-                padding: "8px 16px",
-                background: "rgba(239, 68, 68, 0.12)",
+                padding: "8px 18px",
+                background: "rgba(239, 68, 68, 0.1)",
                 color: colors.err,
                 fontSize: 12.5,
                 display: "flex",
@@ -1208,12 +1244,12 @@ export function BotChatWorkspace({
 
           {/* VAULT VIEW */}
           {selection.kind === "vault" ? (
-            <div style={{ flex: 1, overflowY: "auto", padding: 20, maxWidth: 720, width: "100%", margin: "0 auto" }}>
+            <div style={{ flex: 1, overflowY: "auto", padding: 24, maxWidth: 720, width: "100%", margin: "0 auto" }}>
               <div
                 style={{
                   background: colors.bg1,
                   border: `1px solid ${colors.border}`,
-                  borderRadius: 10,
+                  borderRadius: 12,
                   padding: 16,
                   display: "flex",
                   flexDirection: "column",
@@ -1260,7 +1296,7 @@ export function BotChatWorkspace({
                     key={s.id}
                     style={{
                       padding: "10px 14px",
-                      borderRadius: 8,
+                      borderRadius: 10,
                       border: `1px solid ${colors.border}`,
                       background: colors.bg1,
                       display: "flex",
@@ -1302,213 +1338,254 @@ export function BotChatWorkspace({
             </div>
           ) : (
             <>
-              {/* CONVERSATION STREAM */}
+              {/* CENTERED EDITORIAL CONVERSATION STREAM */}
               <div
                 ref={scrollRef}
+                onScroll={() => {
+                  const el = scrollRef.current;
+                  if (!el) return;
+                  stickToBottomRef.current = el.scrollHeight - el.scrollTop - el.clientHeight < 80;
+                }}
                 style={{
                   flex: 1,
                   overflowY: "auto",
-                  padding: "18px 20px",
-                  display: "flex",
-                  flexDirection: "column",
-                  gap: 12,
+                  padding: "24px 20px 28px",
                 }}
               >
-                {selection.kind === "channel" && channelMessages.length === 0 && (
-                  <EmptyStarter
-                    title={`Welcome to ${selection.channel}`}
-                    subtitle={
-                      coordinator
-                        ? `Say what you need — ${formatBotHandle(coordinator.handle, coordinator.title)} will route it to the right specialist Bot, or @mention any Bot directly.`
-                        : "Enable Offdesk Bot on the left for automatic routing, or @mention any specialist Bot."
-                    }
-                    onPick={(p) => setComposerText(p)}
-                  />
-                )}
+                <div
+                  style={{
+                    maxWidth: 740,
+                    width: "100%",
+                    margin: "0 auto",
+                    display: "flex",
+                    flexDirection: "column",
+                    gap: 18,
+                  }}
+                >
+                  {selection.kind === "channel" &&
+                    channelMessages.length === 0 &&
+                    pendingUserMsgs.length === 0 && (
+                      <EmptyStarter
+                        title={`#${selection.channel.replace(/^#/, "")}`}
+                        subtitle={
+                          coordinator
+                            ? `直接说出你的需求，${formatBotHandle(coordinator.handle, coordinator.title)} 会自动协调处理，也可以 @ 指定专职助手。`
+                            : "在左侧启用 Offdesk Bot 即可自动协调，或直接 @ 任意专职助手。"
+                        }
+                        onPick={(p) => setComposerText(p)}
+                      />
+                    )}
 
-                {selection.kind === "channel" &&
-                  channelMessages.map((msg) => {
-                    const isHuman = !msg.from_terminal_id;
-                    return (
-                      <div
-                        key={msg.id}
-                        style={{
-                          alignSelf: isHuman ? "flex-end" : "flex-start",
-                          maxWidth: "82%",
-                          background: isHuman ? colorAlpha.accentSoft : colors.bg1,
-                          border: `1px solid ${isHuman ? colors.accent : colors.border}`,
-                          borderRadius: 11,
-                          padding: "10px 13px",
-                        }}
-                      >
-                        <div
-                          style={{
-                            display: "flex",
-                            alignItems: "center",
-                            justifyContent: "space-between",
-                            gap: 10,
-                            marginBottom: 4,
-                            fontSize: 11,
-                            color: colors.fg3,
-                          }}
-                        >
-                          <span style={{ fontWeight: 600, color: isHuman ? colors.accent : colors.fg1 }}>
-                            {msg.from_label || (isHuman ? "You" : "Bot")}
-                          </span>
-                          <span>{formatAge(msg.created_at)}</span>
-                        </div>
-                        <div style={{ fontSize: 13.5, lineHeight: 1.55, whiteSpace: "pre-wrap", wordBreak: "break-word" }}>
-                          <DraftArtifactPreview content={msg.body} compact />
-                        </div>
-                      </div>
-                    );
-                  })}
-
-                {selection.kind === "bot" && activeBot && displayEvents.length === 0 && (
-                  <EmptyStarter
-                    title={`Chat with ${formatBotHandle(activeBot.handle, activeBot.title)}`}
-                    subtitle="Direct messages stay in this Bot's persistent context. Edit its SOUL.md, MEMORY.md, and Work Items in the right panel."
-                    onPick={(p) => setComposerText(p)}
-                  />
-                )}
-
-                {selection.kind === "bot" &&
-                  displayEvents.map((ev) => {
-                    if (ev.kind === "thought") {
+                  {selection.kind === "channel" &&
+                    channelMessages.map((msg) => {
+                      const isHuman = !msg.from_terminal_id;
+                      if (isHuman) {
+                        return (
+                          <div key={msg.id} style={{ alignSelf: "flex-end", maxWidth: "78%" }}>
+                            <div style={userBubbleStyle}>{msg.body}</div>
+                            <div style={{ fontSize: 11, color: colors.fg3, textAlign: "right", marginTop: 4 }}>
+                              {formatAge(msg.created_at)}
+                            </div>
+                          </div>
+                        );
+                      }
                       return (
-                        <details
-                          key={ev.key}
-                          style={{
-                            fontSize: 12,
-                            color: colors.fg3,
-                            background: colors.bg1,
-                            border: `1px solid ${colors.border}`,
-                            borderRadius: 8,
-                            padding: "6px 10px",
-                          }}
-                        >
-                          <summary style={{ cursor: "pointer", fontWeight: 500 }}>Thinking</summary>
-                          <div style={{ marginTop: 6, whiteSpace: "pre-wrap" }}>{ev.text}</div>
-                        </details>
-                      );
-                    }
-                    if (ev.kind === "tool") {
-                      return (
-                        <div
-                          key={ev.key}
-                          style={{
-                            fontSize: 12,
-                            color: colors.fg2,
-                            background: colors.bg1,
-                            border: `1px solid ${colors.border}`,
-                            borderRadius: 8,
-                            padding: "7px 10px",
-                            display: "flex",
-                            alignItems: "center",
-                            gap: 8,
-                          }}
-                        >
-                          <Wrench size={12} color={colors.accent} />
-                          <span style={{ fontWeight: 600 }}>{ev.title}</span>
-                          {ev.status && <span style={pillStyle}>{ev.status}</span>}
+                        <div key={msg.id} style={{ alignSelf: "flex-start", width: "100%" }}>
+                          <div style={{ display: "flex", alignItems: "center", gap: 7, marginBottom: 6, fontSize: 12, color: colors.fg2 }}>
+                            <Bot size={13} color={colors.accent} />
+                            <span style={{ fontWeight: 600, color: colors.fg0 }}>{msg.from_label || "Bot"}</span>
+                            <span style={{ color: colors.fg3 }}>{formatAge(msg.created_at)}</span>
+                          </div>
+                          <div style={assistantProseStyle}>
+                            <DraftArtifactPreview content={msg.body} compact />
+                          </div>
                         </div>
                       );
-                    }
-                    const isUser = ev.kind === "user";
-                    return (
-                      <div
-                        key={ev.key}
+                    })}
+
+                  {selection.kind === "bot" &&
+                    activeBot &&
+                    timeline.length === 0 &&
+                    pendingUserMsgs.length === 0 && (
+                      <EmptyStarter
+                        title={formatBotHandle(activeBot.handle, activeBot.title)}
+                        subtitle="直接下达任务或提问。它的角色设定（SOUL.md）、长期记忆（MEMORY.md）与工单都可在右上角随时查看编辑。"
+                        onPick={(p) => setComposerText(p)}
+                      />
+                    )}
+
+                  {selection.kind === "bot" &&
+                    timeline.map((item) => {
+                      if (item.kind === "user") {
+                        return (
+                          <div key={item.key} style={{ alignSelf: "flex-end", maxWidth: "78%" }}>
+                            <div style={userBubbleStyle}>{item.text}</div>
+                          </div>
+                        );
+                      }
+                      if (item.kind === "activity") {
+                        return <ActivityAccordion key={item.key} steps={item.steps} />;
+                      }
+                      if (item.kind === "error") {
+                        return (
+                          <div
+                            key={item.key}
+                            style={{
+                              padding: "10px 14px",
+                              borderRadius: 10,
+                              background: "rgba(239, 68, 68, 0.1)",
+                              border: `1px solid rgba(239, 68, 68, 0.25)`,
+                              color: colors.err,
+                              fontSize: 13,
+                              lineHeight: 1.5,
+                              whiteSpace: "pre-wrap",
+                            }}
+                          >
+                            {item.text}
+                          </div>
+                        );
+                      }
+                      return (
+                        <div key={item.key} style={{ alignSelf: "flex-start", width: "100%" }}>
+                          <div style={assistantProseStyle}>
+                            <DraftArtifactPreview content={item.text} compact />
+                          </div>
+                        </div>
+                      );
+                    })}
+
+                  {/* Optimistic user messages */}
+                  {pendingUserMsgs.map((p) => (
+                    <div key={p.key} style={{ alignSelf: "flex-end", maxWidth: "78%", opacity: 0.85 }}>
+                      <div style={userBubbleStyle}>{p.text}</div>
+                    </div>
+                  ))}
+
+                  {/* Live working status indicator */}
+                  {(activeBotWorking || pendingUserMsgs.length > 0) && selection.kind === "bot" && (
+                    <div
+                      style={{
+                        display: "inline-flex",
+                        alignItems: "center",
+                        gap: 8,
+                        padding: "6px 12px",
+                        borderRadius: 999,
+                        background: colors.bg1,
+                        border: `1px solid ${colors.border}`,
+                        color: colors.fg2,
+                        fontSize: 12.5,
+                        alignSelf: "flex-start",
+                      }}
+                    >
+                      <span
                         style={{
-                          alignSelf: isUser ? "flex-end" : "flex-start",
-                          maxWidth: "85%",
-                          background:
-                            ev.kind === "error"
-                              ? "rgba(239, 68, 68, 0.14)"
-                              : isUser
-                                ? colorAlpha.accentSoft
-                                : colors.bg1,
-                          border: `1px solid ${
-                            ev.kind === "error"
-                              ? colors.err
-                              : isUser
-                                ? colors.accent
-                                : colors.border
-                          }`,
-                          borderRadius: 11,
-                          padding: "10px 13px",
-                          fontSize: 13.5,
-                          lineHeight: 1.55,
-                          whiteSpace: "pre-wrap",
-                          wordBreak: "break-word",
+                          width: 7,
+                          height: 7,
+                          borderRadius: 99,
+                          background: colors.accent,
+                          display: "inline-block",
                         }}
-                      >
-                        {ev.text}
-                      </div>
-                    );
-                  })}
+                      />
+                      <span>
+                        {(() => {
+                          const last = timeline[timeline.length - 1];
+                          if (last?.kind === "activity") {
+                            const latestStep = last.steps[last.steps.length - 1];
+                            if (latestStep) {
+                              return `Working · ${latestStep.title} (${last.steps.length} steps)`;
+                            }
+                          }
+                          return "Thinking…";
+                        })()}
+                      </span>
+                    </div>
+                  )}
+                </div>
               </div>
 
-              {/* COMPOSER */}
-              <div
-                style={{
-                  padding: "12px 16px",
-                  borderTop: `1px solid ${colors.border}`,
-                  background: colors.bg1,
-                  display: "flex",
-                  gap: 8,
-                  alignItems: "flex-end",
-                }}
-              >
-                <textarea
-                  rows={2}
-                  value={composerText}
-                  onChange={(e) => setComposerText(e.target.value)}
-                  onKeyDown={(e) => {
-                    if (e.key === "Enter" && !e.shiftKey) {
-                      e.preventDefault();
-                      void handleSend();
-                    }
-                  }}
-                  placeholder={
-                    selection.kind === "channel"
-                      ? coordinator
-                        ? `Ask ${selection.channel} (auto-routes to ${formatBotHandle(coordinator.handle, coordinator.title)} or @mention a bot)…`
-                        : `Message ${selection.channel} (@mention a bot, Enter to send)…`
-                      : activeBot
-                        ? `Message ${formatBotHandle(activeBot.handle, activeBot.title)} (Enter to send, Shift+Enter for newline)…`
-                        : "Select a Bot or Room…"
-                  }
+              {/* UNIFIED MODERN COMPOSER */}
+              <div style={{ padding: "8px 20px 18px", background: colors.bg0 }}>
+                <div
                   style={{
-                    flex: 1,
-                    resize: "none",
-                    background: colors.bg0,
-                    color: colors.fg0,
+                    maxWidth: 740,
+                    width: "100%",
+                    margin: "0 auto",
+                    background: colors.bg1,
                     border: `1px solid ${colors.border}`,
-                    borderRadius: 10,
-                    padding: "9px 12px",
-                    fontSize: 13.5,
-                    fontFamily: "inherit",
+                    borderRadius: 14,
+                    padding: "10px 12px",
+                    display: "flex",
+                    alignItems: "flex-end",
+                    gap: 10,
                   }}
-                />
-                <button
-                  type="button"
-                  disabled={sending || !composerText.trim()}
-                  onClick={() => void handleSend()}
-                  style={{ ...primaryBtnStyle, height: 42, padding: "0 16px" }}
                 >
-                  <Send size={14} /> Send
-                </button>
+                  <textarea
+                    rows={1}
+                    value={composerText}
+                    onChange={(e) => setComposerText(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
+                        e.preventDefault();
+                        void handleSend();
+                      }
+                    }}
+                    placeholder={
+                      selection.kind === "channel"
+                        ? coordinator
+                          ? `给 #${selection.channel.replace(/^#/, "")} 发消息（自动由 ${formatBotHandle(coordinator.handle, coordinator.title)} 协调）…`
+                          : `给 #${selection.channel.replace(/^#/, "")} 发消息（使用 @ 提及助手）…`
+                        : activeBot
+                          ? `给 ${formatBotHandle(activeBot.handle, activeBot.title)} 发消息…`
+                          : "选择一个助手或房间…"
+                    }
+                    style={{
+                      flex: 1,
+                      resize: "none",
+                      background: "transparent",
+                      color: colors.fg0,
+                      border: "none",
+                      outline: "none",
+                      padding: "4px 2px",
+                      fontSize: 14,
+                      lineHeight: 1.5,
+                      minHeight: 28,
+                      maxHeight: 140,
+                      fontFamily: PROSE_FONT,
+                    }}
+                  />
+                  <button
+                    type="button"
+                    disabled={sending || !composerText.trim()}
+                    onClick={() => void handleSend()}
+                    title="Send (Enter)"
+                    style={{
+                      width: 32,
+                      height: 32,
+                      borderRadius: 9,
+                      border: "none",
+                      background: composerText.trim() ? colors.accent : colors.bg2,
+                      color: composerText.trim() ? colors.bg0 : colors.fg3,
+                      cursor: sending || !composerText.trim() ? "not-allowed" : "pointer",
+                      display: "inline-flex",
+                      alignItems: "center",
+                      justifyContent: "center",
+                      flexShrink: 0,
+                    }}
+                  >
+                    <ArrowUp size={16} />
+                  </button>
+                </div>
               </div>
             </>
           )}
         </main>
       )}
 
-      {/* RIGHT INSPECTOR PANE: Work Items + SOUL.md + MEMORY.md (always visible on desktop) */}
+      {/* COLLAPSIBLE RIGHT INSPECTOR */}
       {inspectorOpen && selection.kind !== "vault" && (!isCompact || !sidebarOpenMobile) && (
         <aside
           style={{
-            width: isCompact ? "100%" : 336,
+            width: isCompact ? "100%" : 320,
             flexShrink: 0,
             borderLeft: `1px solid ${colors.border}`,
             background: colors.bg1,
@@ -1519,7 +1596,6 @@ export function BotChatWorkspace({
         >
           {selection.kind === "bot" && activeBot ? (
             <>
-              {/* Inspector Tabs */}
               <div
                 style={{
                   height: 48,
@@ -1527,56 +1603,37 @@ export function BotChatWorkspace({
                   borderBottom: `1px solid ${colors.border}`,
                   display: "flex",
                   alignItems: "center",
-                  gap: 4,
+                  justifyContent: "space-between",
                 }}
               >
-                {(
-                  [
-                    { id: "items", label: `Items (${activeBotItems.length})`, icon: ClipboardList },
-                    { id: "soul", label: "SOUL.md", icon: BookOpen },
-                    { id: "memory", label: "MEMORY.md", icon: Brain },
-                  ] as const
-                ).map((tab) => {
-                  const Icon = tab.icon;
-                  const active = inspectorTab === tab.id;
-                  return (
+                <div style={{ display: "flex", gap: 4 }}>
+                  {(
+                    [
+                      { id: "items", label: "Items" },
+                      { id: "soul", label: "SOUL.md" },
+                      { id: "memory", label: "MEMORY.md" },
+                    ] as const
+                  ).map((t) => (
                     <button
-                      key={tab.id}
+                      key={t.id}
                       type="button"
-                      onClick={() => setInspectorTab(tab.id)}
-                      style={{
-                        border: "none",
-                        background: active ? colorAlpha.accentSoft : "transparent",
-                        color: active ? colors.accent : colors.fg2,
-                        borderRadius: 7,
-                        padding: "6px 10px",
-                        fontSize: 12,
-                        fontWeight: active ? 600 : 500,
-                        cursor: "pointer",
-                        display: "inline-flex",
-                        alignItems: "center",
-                        gap: 5,
-                      }}
+                      onClick={() => setInspectorTab(t.id)}
+                      style={inspectorTab === t.id ? activeTabBtnStyle : ghostBtnStyle}
                     >
-                      <Icon size={12} /> {tab.label}
+                      {t.label}
                     </button>
-                  );
-                })}
+                  ))}
+                </div>
+                <button type="button" onClick={() => setInspectorOpen(false)} style={iconBtnStyle}>
+                  <X size={14} />
+                </button>
               </div>
 
               {inspectorTab === "items" && (
                 <div style={{ flex: 1, display: "flex", flexDirection: "column", minHeight: 0 }}>
-                  {/* Quick add item */}
-                  <div
-                    style={{
-                      padding: 12,
-                      borderBottom: `1px solid ${colors.border}`,
-                      display: "flex",
-                      gap: 6,
-                    }}
-                  >
+                  <div style={{ padding: 12, borderBottom: `1px solid ${colors.border}`, display: "flex", gap: 6 }}>
                     <input
-                      placeholder="New work item title…"
+                      placeholder="Add work item…"
                       value={newItemTitle}
                       onChange={(e) => setNewItemTitle(e.target.value)}
                       onKeyDown={(e) => {
@@ -1591,18 +1648,15 @@ export function BotChatWorkspace({
                       type="button"
                       disabled={creatingItem || !newItemTitle.trim()}
                       onClick={() => void handleCreateWorkItem(activeBot.id)}
-                      style={{ ...primaryBtnStyle, padding: "6px 10px", fontSize: 12 }}
+                      style={{ ...ghostBtnStyle, padding: "6px 9px" }}
                     >
                       <Plus size={13} />
                     </button>
                   </div>
-
-                  {/* Items list */}
                   <div style={{ flex: 1, overflowY: "auto", padding: 12, display: "flex", flexDirection: "column", gap: 8 }}>
                     {activeBotItems.length === 0 ? (
-                      <div style={{ fontSize: 12.5, color: colors.fg3, padding: 8 }}>
-                        No work items for this Bot yet. Add one above or via{" "}
-                        <code>offdesk bot items add</code>.
+                      <div style={{ fontSize: 12.5, color: colors.fg3, padding: 6 }}>
+                        No work items yet.
                       </div>
                     ) : (
                       activeBotItems.map((item) => {
@@ -1621,14 +1675,12 @@ export function BotChatWorkspace({
                             }}
                           >
                             <div style={{ display: "flex", justifyContent: "space-between", gap: 6, alignItems: "flex-start" }}>
-                              <span style={{ fontSize: 13, fontWeight: 600, lineHeight: 1.35 }}>
-                                {item.title}
-                              </span>
+                              <span style={{ fontSize: 13, fontWeight: 500, lineHeight: 1.4 }}>{item.title}</span>
                               <span
                                 style={{
-                                  fontSize: 10,
-                                  fontWeight: 700,
-                                  padding: "2px 6px",
+                                  fontSize: 10.5,
+                                  fontWeight: 600,
+                                  padding: "1px 6px",
                                   borderRadius: 999,
                                   background: tone.bg,
                                   color: tone.fg,
@@ -1639,11 +1691,9 @@ export function BotChatWorkspace({
                               </span>
                             </div>
                             {item.body && (
-                              <div style={{ fontSize: 12, color: colors.fg2, whiteSpace: "pre-wrap" }}>
-                                {item.body}
-                              </div>
+                              <div style={{ fontSize: 12, color: colors.fg2, whiteSpace: "pre-wrap" }}>{item.body}</div>
                             )}
-                            <div style={{ display: "flex", gap: 5, flexWrap: "wrap", marginTop: 2 }}>
+                            <div style={{ display: "flex", gap: 5, marginTop: 2 }}>
                               {item.status !== "working" && item.status !== "done" && (
                                 <button
                                   type="button"
@@ -1681,7 +1731,7 @@ export function BotChatWorkspace({
               {inspectorTab === "soul" && (
                 <div style={{ flex: 1, display: "flex", flexDirection: "column", padding: 12, gap: 10 }}>
                   <div style={{ fontSize: 12, color: colors.fg3 }}>
-                    Defines this Bot&apos;s identity, scope, and permanent operating rules (injected on start &amp; auto-resume).
+                    Persistent role &amp; operating rules for this Bot.
                   </div>
                   <textarea
                     value={soulText}
@@ -1689,19 +1739,7 @@ export function BotChatWorkspace({
                       setSoulText(e.target.value);
                       setSoulDirty(true);
                     }}
-                    placeholder="# Role & Rules&#10;Only touch packages/app/ and run pnpm test before finishing."
-                    style={{
-                      flex: 1,
-                      resize: "none",
-                      background: colors.bg0,
-                      color: colors.fg0,
-                      border: `1px solid ${colors.border}`,
-                      borderRadius: 8,
-                      padding: 10,
-                      fontSize: 12.5,
-                      fontFamily: "monospace",
-                      lineHeight: 1.5,
-                    }}
+                    style={docEditorStyle}
                   />
                   <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
                     <span style={{ fontSize: 11.5, color: colors.ok }}>
@@ -1713,7 +1751,7 @@ export function BotChatWorkspace({
                       onClick={() => void handleSaveSoul()}
                       style={primaryBtnStyle}
                     >
-                      <Save size={13} /> Save SOUL.md
+                      <Save size={13} /> Save
                     </button>
                   </div>
                 </div>
@@ -1722,7 +1760,7 @@ export function BotChatWorkspace({
               {inspectorTab === "memory" && (
                 <div style={{ flex: 1, display: "flex", flexDirection: "column", padding: 12, gap: 10 }}>
                   <div style={{ fontSize: 12, color: colors.fg3 }}>
-                    Persistent scratchpad &amp; learned context carried across restarts.
+                    Long-term memory carried across sessions.
                   </div>
                   <textarea
                     value={memoryText}
@@ -1730,19 +1768,7 @@ export function BotChatWorkspace({
                       setMemoryText(e.target.value);
                       setMemoryDirty(true);
                     }}
-                    placeholder="Key decisions, repo conventions, and recurring context…"
-                    style={{
-                      flex: 1,
-                      resize: "none",
-                      background: colors.bg0,
-                      color: colors.fg0,
-                      border: `1px solid ${colors.border}`,
-                      borderRadius: 8,
-                      padding: 10,
-                      fontSize: 12.5,
-                      fontFamily: "monospace",
-                      lineHeight: 1.5,
-                    }}
+                    style={docEditorStyle}
                   />
                   <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
                     <span style={{ fontSize: 11.5, color: colors.ok }}>
@@ -1754,14 +1780,13 @@ export function BotChatWorkspace({
                       onClick={() => void handleSaveMemory()}
                       style={primaryBtnStyle}
                     >
-                      <Save size={13} /> Save MEMORY.md
+                      <Save size={13} /> Save
                     </button>
                   </div>
                 </div>
               )}
             </>
           ) : (
-            /* ROOM / SPACE OVERVIEW INSPECTOR */
             <div style={{ flex: 1, display: "flex", flexDirection: "column", minHeight: 0 }}>
               <div
                 style={{
@@ -1773,25 +1798,26 @@ export function BotChatWorkspace({
                   justifyContent: "space-between",
                 }}
               >
-                <span style={{ fontWeight: 700, fontSize: 13 }}>
-                  {activeChannelSpace ? `${activeChannelSpace.name} · Work Items` : "All Work Items"}
+                <span style={{ fontWeight: 600, fontSize: 13 }}>
+                  {activeChannelSpace ? `${activeChannelSpace.name} · Work Items` : "Work Items"}
                 </span>
-                <button
-                  type="button"
-                  onClick={() => void Promise.all([refreshWorkspace(), refreshCoordinator()])}
-                  style={tinyActionBtnStyle}
-                  title="Refresh"
-                >
-                  <RefreshCw size={12} />
-                </button>
+                <div style={{ display: "flex", gap: 4 }}>
+                  <button
+                    type="button"
+                    onClick={() => void Promise.all([refreshWorkspace(), refreshCoordinator()])}
+                    style={iconBtnStyle}
+                  >
+                    <RefreshCw size={12} />
+                  </button>
+                  <button type="button" onClick={() => setInspectorOpen(false)} style={iconBtnStyle}>
+                    <X size={14} />
+                  </button>
+                </div>
               </div>
               <div style={{ flex: 1, overflowY: "auto", padding: 12, display: "flex", flexDirection: "column", gap: 14 }}>
-                {/* Space Bot Directory */}
                 {spaceCoord && spaceCoord.directory.length > 0 && (
                   <div>
-                    <div style={{ ...sectionHeaderStyle, marginBottom: 6 }}>
-                      <span>BOT DIRECTORY ({spaceCoord.directory.length})</span>
-                    </div>
+                    <div style={{ ...sectionHeaderStyle, marginBottom: 6 }}>ASSISTANTS</div>
                     <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
                       {spaceCoord.directory.map((entry) => (
                         <button
@@ -1813,24 +1839,12 @@ export function BotChatWorkspace({
                             <span style={{ fontWeight: 600, fontSize: 12.5 }}>
                               {formatBotHandle(entry.handle, entry.title)}
                             </span>
-                            <span style={{ fontSize: 10.5, color: colors.fg3 }}>
+                            <span style={{ fontSize: 11, color: colors.fg3 }}>
                               {entry.active_items_count} open
-                              {entry.needs_you_count > 0 ? ` · ${entry.needs_you_count} needs you` : ""}
                             </span>
                           </div>
                           {entry.soul_excerpt && (
-                            <div
-                              style={{
-                                fontSize: 11.5,
-                                color: colors.fg3,
-                                marginTop: 3,
-                                overflow: "hidden",
-                                textOverflow: "ellipsis",
-                                display: "-webkit-box",
-                                WebkitLineClamp: 2,
-                                WebkitBoxOrient: "vertical",
-                              }}
-                            >
+                            <div style={{ fontSize: 11.5, color: colors.fg3, marginTop: 3 }}>
                               {entry.soul_excerpt}
                             </div>
                           )}
@@ -1840,16 +1854,10 @@ export function BotChatWorkspace({
                   </div>
                 )}
 
-                {/* Space-wide Work Items */}
                 <div>
-                  <div style={{ ...sectionHeaderStyle, marginBottom: 6 }}>
-                    <span>WORK ITEMS ({spaceItems.length})</span>
-                  </div>
+                  <div style={{ ...sectionHeaderStyle, marginBottom: 6 }}>WORK ITEMS ({spaceItems.length})</div>
                   {spaceItems.length === 0 ? (
-                    <div style={{ fontSize: 12.5, color: colors.fg3, padding: 6 }}>
-                      No work items yet. Select a Bot to dispatch items or ask{" "}
-                      {coordinator ? formatBotHandle(coordinator.handle, coordinator.title) : "a Bot"} in the room.
-                    </div>
+                    <div style={{ fontSize: 12.5, color: colors.fg3, padding: 6 }}>No work items yet.</div>
                   ) : (
                     <div style={{ display: "flex", flexDirection: "column", gap: 7 }}>
                       {spaceItems.map((item) => {
@@ -1869,11 +1877,11 @@ export function BotChatWorkspace({
                             }}
                           >
                             <div style={{ display: "flex", justifyContent: "space-between", gap: 6 }}>
-                              <span style={{ fontSize: 12.5, fontWeight: 600 }}>{item.title}</span>
+                              <span style={{ fontSize: 12.5, fontWeight: 500 }}>{item.title}</span>
                               <span
                                 style={{
-                                  fontSize: 10,
-                                  fontWeight: 700,
+                                  fontSize: 10.5,
+                                  fontWeight: 600,
                                   padding: "1px 6px",
                                   borderRadius: 999,
                                   background: tone.bg,
@@ -1893,7 +1901,7 @@ export function BotChatWorkspace({
                                   border: "none",
                                   background: "transparent",
                                   padding: 0,
-                                  color: colors.accent,
+                                  color: colors.fg2,
                                   fontSize: 11.5,
                                   cursor: "pointer",
                                 }}
@@ -1918,20 +1926,16 @@ export function BotChatWorkspace({
         <div style={modalBackdropStyle}>
           <div style={modalCardStyle}>
             <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
-              <span style={{ fontWeight: 700, fontSize: 15 }}>New Persistent Bot</span>
-              <button
-                type="button"
-                onClick={() => setShowNewBotModal(false)}
-                style={{ border: "none", background: "transparent", color: colors.fg2, cursor: "pointer" }}
-              >
+              <span style={{ fontWeight: 600, fontSize: 15 }}>New Assistant Bot</span>
+              <button type="button" onClick={() => setShowNewBotModal(false)} style={iconBtnStyle}>
                 <X size={16} />
               </button>
             </div>
 
             <label style={labelStyle}>
-              Bot @Handle
+              Handle
               <input
-                placeholder="e.g. architect, reviewer, ops"
+                placeholder="e.g. reviewer, ops, analyst"
                 value={newBotHandle}
                 onChange={(e) => setNewBotHandle(e.target.value)}
                 style={inputStyle}
@@ -1939,13 +1943,13 @@ export function BotChatWorkspace({
             </label>
 
             <label style={labelStyle}>
-              What does this Bot own? (saved to SOUL.md)
+              What does it do? (saved to SOUL.md)
               <textarea
                 rows={3}
-                placeholder="One sentence is enough, e.g. 'Review PRs under packages/app and run pnpm test before replying.'"
+                placeholder="One sentence is enough, e.g. 'Monitor customer quotes and draft replies.'"
                 value={newBotRole}
                 onChange={(e) => setNewBotRole(e.target.value)}
-                style={{ ...inputStyle, resize: "vertical", fontFamily: "inherit" }}
+                style={{ ...inputStyle, resize: "vertical", fontFamily: PROSE_FONT }}
               />
             </label>
 
@@ -1994,7 +1998,7 @@ export function BotChatWorkspace({
                 checked={newBotAutoRun}
                 onChange={(e) => setNewBotAutoRun(e.target.checked)}
               />
-              Auto-run tools without interactive approval prompts
+              Auto-run tools without approval prompts
             </label>
 
             <div style={{ display: "flex", justifyContent: "flex-end", gap: 8, marginTop: 4 }}>
@@ -2007,7 +2011,7 @@ export function BotChatWorkspace({
                 onClick={() => void handleCreateBot()}
                 style={primaryBtnStyle}
               >
-                {creatingBot ? "Creating…" : "Create Bot"}
+                {creatingBot ? "Creating…" : "Create"}
               </button>
             </div>
           </div>
@@ -2019,19 +2023,15 @@ export function BotChatWorkspace({
         <div style={modalBackdropStyle}>
           <div style={{ ...modalCardStyle, maxWidth: 360 }}>
             <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
-              <span style={{ fontWeight: 700, fontSize: 15 }}>New Multi-Bot Room</span>
-              <button
-                type="button"
-                onClick={() => setShowNewRoomModal(false)}
-                style={{ border: "none", background: "transparent", color: colors.fg2, cursor: "pointer" }}
-              >
+              <span style={{ fontWeight: 600, fontSize: 15 }}>New Room</span>
+              <button type="button" onClick={() => setShowNewRoomModal(false)} style={iconBtnStyle}>
                 <X size={16} />
               </button>
             </div>
             <label style={labelStyle}>
               Room Name
               <input
-                placeholder="e.g. release, frontend, ops"
+                placeholder="e.g. release, ops"
                 value={newRoomName}
                 onChange={(e) => setNewRoomName(e.target.value)}
                 onKeyDown={(e) => {
@@ -2062,10 +2062,97 @@ export function BotChatWorkspace({
                 }}
                 style={primaryBtnStyle}
               >
-                Create Room
+                Create
               </button>
             </div>
           </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
+function ActivityAccordion({ steps }: { steps: ActivityStep[] }) {
+  const [expanded, setExpanded] = useState(false);
+  const runningStep = steps.find((s) => s.status === "running");
+  const latest = runningStep ?? steps[steps.length - 1];
+  const label = runningStep
+    ? `Working · ${latest.title}`
+    : `${steps.length} ${steps.length === 1 ? "step" : "steps"} · ${latest?.title ?? "completed"}`;
+
+  return (
+    <div style={{ alignSelf: "flex-start", width: "100%" }}>
+      <button
+        type="button"
+        onClick={() => setExpanded((v) => !v)}
+        style={{
+          border: "none",
+          background: "transparent",
+          padding: "4px 2px",
+          color: colors.fg3,
+          fontSize: 12.5,
+          cursor: "pointer",
+          display: "inline-flex",
+          alignItems: "center",
+          gap: 6,
+          maxWidth: "100%",
+          fontFamily: PROSE_FONT,
+        }}
+      >
+        {expanded ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
+        <Wrench size={12} color={runningStep ? colors.accent : colors.fg3} />
+        <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+          {label}
+        </span>
+      </button>
+      {expanded && (
+        <div
+          style={{
+            marginTop: 6,
+            marginLeft: 8,
+            paddingLeft: 12,
+            borderLeft: `1px solid ${colors.border}`,
+            display: "flex",
+            flexDirection: "column",
+            gap: 8,
+          }}
+        >
+          {steps.map((s) => (
+            <div key={s.key} style={{ fontSize: 12, color: colors.fg2 }}>
+              <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
+                <span
+                  style={{
+                    width: 6,
+                    height: 6,
+                    borderRadius: 99,
+                    background: s.status === "running" ? colors.accent : colors.fg3,
+                    flexShrink: 0,
+                  }}
+                />
+                <span style={{ fontFamily: "monospace", fontSize: 11.5, color: colors.fg1 }}>
+                  {s.title}
+                </span>
+              </div>
+              {s.text && (
+                <pre
+                  style={{
+                    margin: "4px 0 0 12px",
+                    padding: "6px 8px",
+                    borderRadius: 6,
+                    background: colors.bg1,
+                    color: colors.fg3,
+                    fontSize: 11,
+                    maxHeight: 160,
+                    overflow: "auto",
+                    whiteSpace: "pre-wrap",
+                    wordBreak: "break-word",
+                  }}
+                >
+                  {s.text}
+                </pre>
+              )}
+            </div>
+          ))}
         </div>
       )}
     </div>
@@ -2084,33 +2171,19 @@ function EmptyStarter({
   return (
     <div
       style={{
-        margin: "auto",
+        margin: "56px auto 24px",
         maxWidth: 520,
         textAlign: "center",
-        padding: "24px 16px",
+        padding: "0 16px",
         display: "flex",
         flexDirection: "column",
         alignItems: "center",
-        gap: 12,
+        gap: 10,
       }}
     >
-      <div
-        style={{
-          width: 44,
-          height: 44,
-          borderRadius: 12,
-          background: colorAlpha.accentSoft,
-          color: colors.accent,
-          display: "flex",
-          alignItems: "center",
-          justifyContent: "center",
-        }}
-      >
-        <Sparkles size={20} />
-      </div>
-      <div style={{ fontWeight: 700, fontSize: 16 }}>{title}</div>
-      <div style={{ fontSize: 13, color: colors.fg2, lineHeight: 1.5 }}>{subtitle}</div>
-      <div style={{ display: "flex", flexWrap: "wrap", justifyContent: "center", gap: 8, marginTop: 6 }}>
+      <div style={{ fontWeight: 600, fontSize: 18, color: colors.fg0 }}>{title}</div>
+      <div style={{ fontSize: 13.5, color: colors.fg2, lineHeight: 1.6 }}>{subtitle}</div>
+      <div style={{ display: "flex", flexWrap: "wrap", justifyContent: "center", gap: 8, marginTop: 10 }}>
         {STARTER_PROMPTS.map((p) => (
           <button
             key={p}
@@ -2121,9 +2194,10 @@ function EmptyStarter({
               background: colors.bg1,
               color: colors.fg1,
               borderRadius: 999,
-              padding: "6px 12px",
-              fontSize: 12,
+              padding: "7px 14px",
+              fontSize: 12.5,
               cursor: "pointer",
+              fontFamily: PROSE_FONT,
             }}
           >
             {p}
@@ -2134,28 +2208,59 @@ function EmptyStarter({
   );
 }
 
+const userBubbleStyle: React.CSSProperties = {
+  background: colors.bg2,
+  color: colors.fg0,
+  borderRadius: 16,
+  padding: "10px 15px",
+  fontSize: 14,
+  lineHeight: 1.55,
+  whiteSpace: "pre-wrap",
+  wordBreak: "break-word",
+};
+
+const assistantProseStyle: React.CSSProperties = {
+  fontSize: 14.5,
+  lineHeight: 1.7,
+  color: colors.fg0,
+  fontFamily: PROSE_FONT,
+};
+
 const sectionHeaderStyle: React.CSSProperties = {
   display: "flex",
   alignItems: "center",
   justifyContent: "space-between",
   fontSize: 10.5,
-  fontWeight: 700,
+  fontWeight: 600,
   letterSpacing: "0.06em",
   color: colors.fg3,
-  padding: "0 4px 6px",
+  padding: "0 6px 6px",
 };
 
-const tinyActionBtnStyle: React.CSSProperties = {
-  border: `1px solid ${colors.border}`,
+const tinyTextBtnStyle: React.CSSProperties = {
+  border: "none",
   background: "transparent",
   color: colors.fg2,
-  borderRadius: 6,
-  padding: "2px 7px",
-  fontSize: 11,
+  borderRadius: 5,
+  padding: "2px 5px",
+  fontSize: 11.5,
   cursor: "pointer",
   display: "inline-flex",
   alignItems: "center",
   gap: 3,
+  fontFamily: PROSE_FONT,
+};
+
+const iconBtnStyle: React.CSSProperties = {
+  border: "none",
+  background: "transparent",
+  color: colors.fg3,
+  cursor: "pointer",
+  padding: 5,
+  borderRadius: 6,
+  display: "inline-flex",
+  alignItems: "center",
+  justifyContent: "center",
 };
 
 const tinyItemBtnStyle: React.CSSProperties = {
@@ -2171,15 +2276,29 @@ const tinyItemBtnStyle: React.CSSProperties = {
   gap: 4,
 };
 
+const docEditorStyle: React.CSSProperties = {
+  flex: 1,
+  resize: "none",
+  background: colors.bg0,
+  color: colors.fg0,
+  border: `1px solid ${colors.border}`,
+  borderRadius: 8,
+  padding: 10,
+  fontSize: 12.5,
+  fontFamily: "monospace",
+  lineHeight: 1.55,
+};
+
 const inputStyle: React.CSSProperties = {
   width: "100%",
   background: colors.bg0,
   color: colors.fg0,
   border: `1px solid ${colors.border}`,
-  borderRadius: 7,
+  borderRadius: 8,
   padding: "8px 10px",
   fontSize: 13,
   boxSizing: "border-box",
+  fontFamily: PROSE_FONT,
 };
 
 const labelStyle: React.CSSProperties = {
@@ -2203,35 +2322,43 @@ const primaryBtnStyle: React.CSSProperties = {
   alignItems: "center",
   justifyContent: "center",
   gap: 6,
+  fontFamily: PROSE_FONT,
 };
 
 const ghostBtnStyle: React.CSSProperties = {
-  border: `1px solid ${colors.border}`,
+  border: "none",
   background: "transparent",
-  color: colors.fg1,
+  color: colors.fg2,
   borderRadius: 7,
   padding: "5px 9px",
-  fontSize: 12,
+  fontSize: 12.5,
   cursor: "pointer",
   display: "inline-flex",
   alignItems: "center",
-  gap: 4,
+  gap: 5,
+  fontFamily: PROSE_FONT,
 };
 
-const pillStyle: React.CSSProperties = {
-  fontSize: 11,
-  padding: "2px 7px",
-  borderRadius: 999,
-  background: colors.bg0,
-  border: `1px solid ${colors.border}`,
-  color: colors.fg2,
+const activeTabBtnStyle: React.CSSProperties = {
+  border: "none",
+  background: colors.bg2,
+  color: colors.fg0,
+  borderRadius: 7,
+  padding: "5px 9px",
+  fontSize: 12.5,
+  fontWeight: 500,
+  cursor: "pointer",
+  display: "inline-flex",
+  alignItems: "center",
+  gap: 5,
+  fontFamily: PROSE_FONT,
 };
 
 const modalBackdropStyle: React.CSSProperties = {
   position: "fixed",
   inset: 0,
   zIndex: 70,
-  background: "rgba(0, 0, 0, 0.58)",
+  background: "rgba(0, 0, 0, 0.55)",
   display: "flex",
   alignItems: "center",
   justifyContent: "center",
@@ -2240,7 +2367,7 @@ const modalBackdropStyle: React.CSSProperties = {
 
 const modalCardStyle: React.CSSProperties = {
   width: "100%",
-  maxWidth: 460,
+  maxWidth: 440,
   borderRadius: 12,
   border: `1px solid ${colors.border}`,
   background: colors.bg1,
