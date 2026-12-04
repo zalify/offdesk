@@ -31,6 +31,7 @@ import {
 } from "lucide-react";
 import type { MachineInfo, SpaceInfo } from "@offdesk/shared";
 import { DraftArtifactPreview } from "./DraftArtifactPreview.web";
+import { AgentActivityFeed, type ActivityStep } from "./AgentActivityFeed.web";
 import {
   createBotItem,
   deleteBotItem,
@@ -109,14 +110,6 @@ type Selection =
   | { kind: "vault" };
 
 type InspectorTab = "items" | "soul" | "memory";
-
-interface ActivityStep {
-  key: string;
-  kind: "thought" | "tool";
-  title: string;
-  status?: string;
-  text: string;
-}
 
 type TimelineItem =
   | { key: string; kind: "user"; text: string; pending?: boolean }
@@ -1862,7 +1855,7 @@ export function BotChatWorkspace({
                         const isLiveActivity =
                           isLastItem && (activeBotWorking || pendingUserMsgs.length > 0);
                         return (
-                          <ActivityAccordion
+                          <AgentActivityFeed
                             key={item.key}
                             steps={item.steps}
                             isLive={isLiveActivity}
@@ -2827,158 +2820,6 @@ export function BotChatWorkspace({
               </button>
             </div>
           </div>
-        </div>
-      )}
-    </div>
-  );
-}
-
-function ActivityAccordion({
-  steps,
-  isLive = false,
-  elapsedSec,
-  onStop,
-}: {
-  steps: ActivityStep[];
-  isLive?: boolean;
-  elapsedSec?: number;
-  onStop?: () => void;
-}) {
-  const [userExpanded, setUserExpanded] = useState<boolean | null>(null);
-  const expanded = userExpanded !== null ? userExpanded : isLive;
-
-  const runningStep = steps.find((s) => s.status === "running");
-  const latest = runningStep ?? steps[steps.length - 1];
-  const toolCount = steps.filter((s) => s.kind === "tool").length;
-  const thoughtCount = steps.filter((s) => s.kind === "thought").length;
-
-  const summaryLabel = isLive
-    ? `${latest?.kind === "thought" ? "思考中" : latest?.title ?? "执行中"}${
-        elapsedSec !== undefined ? ` · ${formatElapsed(elapsedSec)}` : ""
-      }`
-    : `${
-        toolCount > 0
-          ? `已完成 ${toolCount} 步工具调用`
-          : thoughtCount > 0
-            ? "已完成思考"
-            : `已完成 ${steps.length} 步`
-      }${latest?.title && latest.kind === "tool" ? ` · ${latest.title}` : ""}`;
-
-  return (
-    <div
-      style={{
-        alignSelf: "flex-start",
-        width: "100%",
-        borderRadius: isLive || expanded ? 12 : 8,
-        border: isLive || expanded ? `1px solid ${colors.border}` : "1px solid transparent",
-        background: isLive || expanded ? colors.bg1 : "transparent",
-        padding: isLive || expanded ? "8px 12px" : "2px 0",
-        transition: "background 0.15s ease, border-color 0.15s ease",
-      }}
-    >
-      <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
-        <button
-          type="button"
-          onClick={() => setUserExpanded(!expanded)}
-          style={{
-            border: "none",
-            background: "transparent",
-            padding: "2px 2px",
-            color: isLive ? colors.fg0 : colors.fg2,
-            fontSize: 12.5,
-            fontWeight: isLive ? 500 : 400,
-            cursor: "pointer",
-            display: "inline-flex",
-            alignItems: "center",
-            gap: 7,
-            minWidth: 0,
-            flex: 1,
-            textAlign: "left",
-            fontFamily: PROSE_FONT,
-          }}
-        >
-          {expanded ? <ChevronDown size={13} color={colors.fg3} /> : <ChevronRight size={13} color={colors.fg3} />}
-          {isLive ? (
-            <Loader2 size={13} color={colors.accent} className="offdesk-bot-spin" />
-          ) : (
-            <Wrench size={12} color={colors.fg3} />
-          )}
-          <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
-            {summaryLabel}
-          </span>
-        </button>
-        {isLive && onStop && (
-          <button
-            type="button"
-            onClick={onStop}
-            style={{ ...tinyItemBtnStyle, color: colors.fg2, flexShrink: 0 }}
-          >
-            <Square size={10} /> 停止
-          </button>
-        )}
-      </div>
-      {expanded && (
-        <div
-          style={{
-            marginTop: 8,
-            marginLeft: 6,
-            paddingLeft: 12,
-            borderLeft: `1px solid ${colors.border}`,
-            display: "flex",
-            flexDirection: "column",
-            gap: 8,
-          }}
-        >
-          {steps.map((s) => {
-            const isRunning = s.status === "running";
-            const isErr = s.status === "error" || s.status === "failed";
-            return (
-              <div key={s.key} style={{ fontSize: 12, color: colors.fg2 }}>
-                <div style={{ display: "flex", alignItems: "center", gap: 7 }}>
-                  {isRunning ? (
-                    <Loader2 size={11} color={colors.accent} className="offdesk-bot-spin" />
-                  ) : isErr ? (
-                    <span style={{ width: 6, height: 6, borderRadius: 99, background: colors.err, flexShrink: 0 }} />
-                  ) : s.kind === "thought" ? (
-                    <Brain size={11} color={colors.fg3} />
-                  ) : (
-                    <Check size={11} color={colors.ok} />
-                  )}
-                  <span
-                    style={{
-                      fontFamily: s.kind === "tool" ? "monospace" : PROSE_FONT,
-                      fontSize: s.kind === "tool" ? 11.5 : 12,
-                      color: isRunning ? colors.fg0 : colors.fg1,
-                      fontWeight: isRunning ? 500 : 400,
-                    }}
-                  >
-                    {s.kind === "thought" ? "思考过程" : s.title}
-                  </span>
-                </div>
-                {s.text && (
-                  <pre
-                    style={{
-                      margin: "4px 0 0 18px",
-                      padding: "6px 9px",
-                      borderRadius: 7,
-                      background: colors.bg0,
-                      border: `1px solid ${colors.border}`,
-                      color: colors.fg2,
-                      fontSize: 11.5,
-                      fontFamily: s.kind === "thought" ? PROSE_FONT : "monospace",
-                      lineHeight: 1.5,
-                      maxHeight: 160,
-                      overflow: "auto",
-                      whiteSpace: "pre-wrap",
-                      wordBreak: "break-word",
-                    }}
-                  >
-                    {s.text}
-                  </pre>
-                )}
-              </div>
-            );
-          })}
         </div>
       )}
     </div>

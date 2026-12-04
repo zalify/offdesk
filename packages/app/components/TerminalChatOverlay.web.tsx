@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { TerminalInfo } from "@offdesk/shared";
 import {
   ArrowUp,
@@ -7,13 +7,13 @@ import {
   MessageSquare,
   Navigation,
   Terminal as TerminalIcon,
-  Wrench,
   X,
 } from "lucide-react";
 import { requestControl } from "@/lib/api";
 import { colors } from "@/lib/colors";
 import { rem } from "@/lib/rem";
 import { enqueueTerminalPrompt, steerTerminalPrompt } from "@/lib/promptQueueApi";
+import { AgentActivityFeed, type ActivityStep } from "./AgentActivityFeed.web";
 import { DraftArtifactPreview } from "./DraftArtifactPreview.web";
 import { PromptQueueBar } from "./PromptQueueBar.web";
 import {
@@ -236,6 +236,34 @@ export function TerminalChatOverlay({
     [canType, sendToPty],
   );
 
+  const groupedItems = useMemo(() => {
+    const out: Array<
+      | { kind: "message"; msg: TerminalTranscriptMessage }
+      | { kind: "tools"; key: string; steps: ActivityStep[] }
+    > = [];
+    for (const msg of messages) {
+      const isPlainTool = msg.role === "tool" && (!msg.questions || msg.questions.length === 0);
+      if (isPlainTool) {
+        const step: ActivityStep = {
+          key: msg.id,
+          kind: "tool",
+          title: msg.text,
+          status: "completed",
+          text: "",
+        };
+        const prev = out[out.length - 1];
+        if (prev && prev.kind === "tools") {
+          prev.steps.push(step);
+        } else {
+          out.push({ kind: "tools", key: `tools-${msg.id}`, steps: [step] });
+        }
+      } else {
+        out.push({ kind: "message", msg });
+      }
+    }
+    return out;
+  }, [messages]);
+
   return (
     <div
       data-testid="terminal-chat-overlay"
@@ -246,6 +274,8 @@ export function TerminalChatOverlay({
         flexDirection: "column",
         background: colors.bg0,
         color: colors.fg0,
+        fontFamily:
+          'system-ui, -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Segoe UI", sans-serif',
         zIndex: 5,
         overflow: "hidden",
       }}
@@ -257,12 +287,21 @@ export function TerminalChatOverlay({
         style={{
           flex: 1,
           overflowY: "auto",
-          padding: "14px 16px 16px 16px",
+          padding: "20px 18px 20px 18px",
           display: "flex",
           flexDirection: "column",
-          gap: 10,
+          alignItems: "center",
         }}
       >
+        <div
+          style={{
+            width: "100%",
+            maxWidth: 740,
+            display: "flex",
+            flexDirection: "column",
+            gap: 14,
+          }}
+        >
         {error && (
           <div
             data-testid="terminal-chat-error"
@@ -329,7 +368,16 @@ export function TerminalChatOverlay({
           </div>
         )}
 
-        {messages.map((msg) => {
+        {groupedItems.map((entry) => {
+          if (entry.kind === "tools") {
+            return (
+              <div key={entry.key} data-testid="chat-item-tool" style={{ width: "100%" }}>
+                <AgentActivityFeed steps={entry.steps} />
+              </div>
+            );
+          }
+
+          const msg = entry.msg;
           const time = formatTime(msg.at_ms);
 
           if (msg.role === "user") {
@@ -339,14 +387,13 @@ export function TerminalChatOverlay({
                 data-testid="chat-item-user"
                 style={{
                   alignSelf: "flex-end",
-                  maxWidth: "82%",
-                  padding: "8px 12px",
-                  borderRadius: 10,
+                  maxWidth: "78%",
+                  padding: "10px 15px",
+                  borderRadius: 16,
                   background: colors.bg2,
-                  border: `1px solid ${colors.line}`,
                   color: colors.fg0,
-                  fontSize: rem(13),
-                  lineHeight: 1.5,
+                  fontSize: rem(14),
+                  lineHeight: 1.55,
                   whiteSpace: "pre-wrap",
                   overflowWrap: "anywhere",
                 }}
@@ -356,8 +403,8 @@ export function TerminalChatOverlay({
                   <div
                     style={{
                       marginTop: 4,
-                      fontSize: rem(10),
-                      color: colors.fg2,
+                      fontSize: rem(11),
+                      color: colors.fg3,
                       textAlign: "right",
                     }}
                   >
@@ -368,56 +415,29 @@ export function TerminalChatOverlay({
             );
           }
 
-          if (msg.role === "tool") {
-            if (msg.questions && msg.questions.length > 0) {
-              return (
-                <div
-                  key={msg.id}
-                  data-testid="chat-item-question"
-                  style={{
-                    alignSelf: "flex-start",
-                    width: "100%",
-                    maxWidth: 680,
-                    display: "flex",
-                    flexDirection: "column",
-                    gap: 8,
-                  }}
-                >
-                  {msg.questions.map((q, idx) => (
-                    <QuestionCard
-                      key={`${msg.id}:q:${idx}`}
-                      question={q}
-                      selectedAnswer={answeredQuestionIds[`${msg.id}:${idx}`]}
-                      canType={canType}
-                      onSelect={(label) => handleAnswerQuestion(msg.id, idx, label)}
-                    />
-                  ))}
-                </div>
-              );
-            }
-
+          if (msg.role === "tool" && msg.questions && msg.questions.length > 0) {
             return (
               <div
                 key={msg.id}
-                data-testid="chat-item-tool"
+                data-testid="chat-item-question"
                 style={{
                   alignSelf: "flex-start",
-                  maxWidth: "92%",
-                  display: "inline-flex",
-                  alignItems: "center",
-                  gap: 6,
-                  padding: "4px 10px",
-                  borderRadius: 6,
-                  background: colors.bg1,
-                  border: `1px solid ${colors.border}`,
-                  color: colors.fg1,
-                  fontFamily: "var(--font-mono, monospace)",
-                  fontSize: rem(11.5),
-                  overflowWrap: "anywhere",
+                  width: "100%",
+                  maxWidth: 680,
+                  display: "flex",
+                  flexDirection: "column",
+                  gap: 8,
                 }}
               >
-                <Wrench size={12} style={{ color: colors.accent, flexShrink: 0 }} />
-                <span>{msg.text}</span>
+                {msg.questions.map((q, idx) => (
+                  <QuestionCard
+                    key={`${msg.id}:q:${idx}`}
+                    question={q}
+                    selectedAnswer={answeredQuestionIds[`${msg.id}:${idx}`]}
+                    canType={canType}
+                    onSelect={(label) => handleAnswerQuestion(msg.id, idx, label)}
+                  />
+                ))}
               </div>
             );
           }
@@ -428,20 +448,16 @@ export function TerminalChatOverlay({
               data-testid="chat-item-agent"
               style={{
                 alignSelf: "flex-start",
-                maxWidth: "92%",
-                padding: "10px 13px",
-                borderRadius: 10,
-                background: colors.surface,
-                border: `1px solid ${colors.border}`,
+                width: "100%",
                 color: colors.fg0,
-                fontSize: rem(13),
-                lineHeight: 1.55,
+                fontSize: rem(14),
+                lineHeight: 1.65,
                 overflowWrap: "anywhere",
               }}
             >
               <DraftArtifactPreview content={msg.text} compact />
               {time && (
-                <div style={{ marginTop: 4, fontSize: rem(10), color: colors.fg2 }}>{time}</div>
+                <div style={{ marginTop: 4, fontSize: rem(11), color: colors.fg3 }}>{time}</div>
               )}
             </div>
           );
@@ -508,6 +524,7 @@ export function TerminalChatOverlay({
             Agent is responding…
           </div>
         )}
+        </div>
       </div>
 
       {/* Confirmation quick-action bar when terminal needs interactive approval */}

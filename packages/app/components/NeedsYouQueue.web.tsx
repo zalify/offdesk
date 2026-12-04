@@ -9,6 +9,7 @@ import {
   replyNeedsYou,
   type NeedsYouItem,
 } from "@/lib/orchestrationApi";
+import { colors } from "@/lib/colors";
 import { GoalRoomPanel } from "./GoalRoomPanel.web";
 
 export function NeedsYouQueue({
@@ -105,7 +106,7 @@ export function NeedsYouQueue({
         data-testid="status-needs-you"
         style={
           count > 0
-            ? { color: "rgb(var(--color-warn, var(--color-accent)))", fontWeight: 600 }
+            ? { color: colors.warn, fontWeight: 600 }
             : undefined
         }
         onClick={() => {
@@ -129,13 +130,15 @@ export function NeedsYouQueue({
             maxWidth: "90vw",
             maxHeight: 420,
             overflowY: "auto",
-            background: "rgb(var(--color-surface, 20 20 24))",
-            border: "1px solid rgb(var(--color-border, 60 60 68))",
-            borderRadius: 8,
-            boxShadow: "0 12px 32px rgba(0, 0, 0, 0.45)",
+            background: colors.bg1,
+            border: `1px solid ${colors.border}`,
+            borderRadius: 12,
+            boxShadow: "0 12px 32px rgba(0, 0, 0, 0.18)",
             padding: 12,
             zIndex: 80,
-            color: "rgb(var(--color-fg, 235 235 240))",
+            color: colors.fg0,
+            fontFamily:
+              'system-ui, -apple-system, BlinkMacSystemFont, "PingFang SC", "Segoe UI", sans-serif',
           }}
         >
           <div
@@ -176,7 +179,7 @@ export function NeedsYouQueue({
               role="alert"
               style={{
                 fontSize: 11,
-                color: "rgb(var(--color-err, 239 68 68))",
+                color: colors.err,
                 marginBottom: 8,
               }}
             >
@@ -201,7 +204,7 @@ export function NeedsYouQueue({
                     key={item.id}
                     data-testid={`needs-you-item-${item.kind}`}
                     style={{
-                      border: "1px solid rgb(var(--color-border, 60 60 68))",
+                      border: `1px solid ${colors.border}`,
                       borderRadius: 6,
                       padding: 10,
                       display: "flex",
@@ -295,7 +298,7 @@ export function NeedsYouQueue({
                           fontSize: 12,
                           padding: "4px 8px",
                           borderRadius: 4,
-                          border: "1px solid rgb(var(--color-border, 60 60 68))",
+                          border: `1px solid ${colors.border}`,
                           background: "rgba(0,0,0,0.2)",
                           color: "inherit",
                         }}

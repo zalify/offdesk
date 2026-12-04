@@ -1,0 +1,59 @@
+# Offdesk UI Style Guide
+
+Canonical UI and UX rules for Offdesk (`packages/app/`), adapted from mature monochrome workbench design systems (Orca / Linear / Claude Desktop).
+
+## Core Identity: Monochrome and Quiet
+
+Offdesk hosts rich content (terminals, Markdown Notes, Artifacts, Agent transcripts, Databases). Its own chrome must **recede and frame**, never compete with content.
+
+- Reach for **neutral surfaces, hairlines, and typography weight** before color.
+- Reserve accent and semantic colors strictly for **state and the single primary action** (`colors.accent`, `colors.ok`, `colors.warn`, `colors.err`). Never use colored borders as decoration.
+- Never nest cards inside cards. Prefer unframed layouts with subtle hairlines (`colors.border`) and generous breathing room.
+- Always use `colors.*` and `colorAlpha.*` tokens from `packages/app/lib/colors.ts` — never hardcode hex colors in components so all light/dark themes stay consistent.
+
+## Strict Type Scale
+
+Use these 5 type steps across all web/desktop surfaces. Avoid arbitrary intermediate sizes (`12.5px`, `13.5px`, `14.5px`).
+
+| Role | Size | Line-height | Use for |
+| --- | --- | --- | --- |
+| Body / Composer | `14px` | `1.55` | Primary prose, message bodies, composer input, default buttons |
+| Dense UI / Rows | `13px` | `1.45` | Sidebar items, list rows, tool activity lines, panel headers |
+| Sub-text / Code | `12px` | `1.45` | Timestamps, secondary metadata, inline code, tool output, paths |
+| Category Labels | `11px` | `1.2` | Uppercase section headings (`fontWeight: 600`, `letterSpacing: "0.05em"`) |
+| Badges / Pills | `10px` | `1.2` | Compact status pills, unread counts, mono tags |
+
+- **Prose & UI chrome**: sans-serif (`system-ui, -apple-system, BlinkMacSystemFont, "PingFang SC", "Segoe UI", sans-serif`).
+- **Paths, commands, diffs, IDs, terminal chrome**: monospace (`var(--font-mono), ui-monospace, monospace`).
+
+## Surface & Row Hierarchy
+
+- **Canvas**: `colors.bg0` (main reading & conversation surface).
+- **Lifted panels / sidebars / composer**: `colors.bg1` separated by `1px solid ${colors.border}`.
+- **Interactive hover / active row**: idle `transparent`, hover subtle `colors.bg2`, selected `colors.bg2` with `colors.fg0` + `fontWeight: 600` (no loud colored borders).
+- **Primary action**: solid `colors.accent` with `colors.bg0` text — only ONE per flow.
+- **Quiet back-out path**: Cancel, Close, Dismiss, and Stop are ghost/neutral controls — never red/destructive and never competing with the primary action.
+- **Destructive**: Delete/Remove only; always confirm irreversible actions.
+
+## Agent & Bot Transcript Craft
+
+Both `BotChatWorkspace.web.tsx` and `TerminalChatOverlay.web.tsx` are **siblings** and MUST share `AgentActivityFeed.web.tsx`:
+
+1. **Semantic Tool Lines**: never show raw programmer strings (`run_command`, `read_file`, `tool`). Parse tool calls into a concise human verb + target with a fixed-slot Lucide icon (`Eye` Read, `SquareTerminal` Ran, `Pencil` Edited, `Search` Searched, `Globe` Web, `Bot` Agent, `Brain` Thought).
+2. **Grouped Tool Run Summaries**: summarize settled runs semantically (e.g. `Read 3 files · Ran 2 commands` with separate `1 failed` count if any), not generic `5 steps`.
+3. **Progressive Disclosure**: keep each tool line to 1 calm row; click any step to inspect its command/output detail. Never dump raw `<pre>` output inline by default.
+4. **Quiet Live Activity Row**: while working, show a clean `Loader2` spinner + live current action + elapsed timer (`12s`) + expandable live thought/steps. Auto-collapse smoothly once the final Markdown reply arrives.
+5. **Duration-Matched Feedback**:
+   - `<100ms`: no spinner.
+   - `100ms–1s`: disabled control only.
+   - `1–3s`: spinner or label swap.
+   - `3s+`: live stage label + elapsed timer + Stop control; if no backend ack within `12s`, surface a direct Retry/Wake recovery action instead of an infinite spinner.
+
+## Screen UX Review Checklist
+
+Before merging any UI PR, verify:
+1. **Progressive disclosure**: high-frequency actions visible; low-frequency actions tucked into menus or collapsible drawers.
+2. **1–2 click workflows**: starter prompts send immediately; common actions require no unnecessary modal/confirmation.
+3. **Copy quality**: concise, direct verbs and concrete nouns; never overclaim actions not backed by real state.
+4. **Alignment & breathing room**: consistent left grid, right-aligned counts/timestamps, no jammed toolbars.
+5. **Cross-platform**: respect macOS traffic-light gutter (`top: 36px` on desktop Tauri), `⌘` on Mac vs `Ctrl+` elsewhere, and clean mobile/compact responsiveness.
