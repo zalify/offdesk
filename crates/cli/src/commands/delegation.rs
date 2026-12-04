@@ -1,0 +1,445 @@
+//! Delegation between Bots: handoffs, questions, replies, the inbox, and starting workers.
+//!
+//! Every request sends the caller terminal's id (`terminal_id_from_env`), so the hub knows
+//! which Bot is acting. The hub scopes messages to one Space and decides who may do what.
+
+use clap::Args;
+use offdesk_protocol::{AgentPermissionMode, RunAgent, SpaceInfo, StartAgentRun};
+use reqwest::Method;
+use serde::Deserialize;
+use serde_json::{json, Value};
+
+use super::terminal_bots::{terminal_id_from_env, TerminalBot};
+use crate::client::HubClient;
+use crate::resolve::{resolve_machine, short_id};
+use crate::CliError;
+
+// --- clap definitions -------------------------------------------------------------------
+
+/// `offdesk handoff @bot "<goal>" --done-means "…"`: responsibility moves to that Bot.
+#[derive(Args, Debug)]
+pub struct HandoffArgs {
+    /// The Bot to hand it to (@handle or id)
+    pub bot: String,
+    /// The goal, in your words
+    pub goal: String,
+    /// What "done" means: how you will accept it
+    #[arg(long)]
+    pub done_means: String,
+    /// Short title for the item (default: the goal's first line)
+    #[arg(long)]
+    pub title: Option<String>,
+    /// Hand over an item you already have (`12` or `#12`) instead of a new one
+    #[arg(long)]
+    pub item: Option<String>,
+    /// Code work: it can only be handed back for review with a PR or a diff
+    #[arg(long)]
+    pub code: bool,
+    /// Machine-readable JSON on stdout
+    #[arg(long)]
+    pub json: bool,
+}
+
+/// `offdesk question @bot "<text>"`: you keep the responsibility; they answer with `reply`.
+#[derive(Args, Debug)]
+pub struct QuestionArgs {
+    /// The Bot to ask (@handle or id)
+    pub bot: String,
+    /// The question
+    pub text: String,
+    /// Machine-readable JSON on stdout
+    #[arg(long)]
+    pub json: bool,
+}
+
+/// `offdesk reply <message-id> "<text>"`
+#[derive(Args, Debug)]
+pub struct ReplyArgs {
+    /// The question's message id (from `offdesk inbox`)
+    pub message: String,
+    /// Your answer
+    pub text: String,
+    /// Machine-readable JSON on stdout
+    #[arg(long)]
+    pub json: bool,
+}
+
+/// `offdesk inbox`
+#[derive(Args, Debug)]
+pub struct InboxArgs {
+    /// How many messages to show
+    #[arg(long, default_value_t = 20)]
+    pub limit: i64,
+    /// Machine-readable JSON on stdout
+    #[arg(long)]
+    pub json: bool,
+}
+
+// --- hub shapes -------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Deserialize)]
+struct Message {
+    id: String,
+    #[serde(default)]
+    short_id: String,
+    #[serde(default)]
+    from_handle: Option<String>,
+    #[serde(default)]
+    to_handle: String,
+    kind: String,
+    #[serde(default)]
+    item_number: Option<i64>,
+    #[serde(default)]
+    text: String,
+    #[serde(default)]
+    delivery_status: String,
+}
+
+// --- payloads ---------------------------------------------------------------------------
+
+pub fn handoff_payload(args: &HandoffArgs) -> Result<Value, CliError> {
+    if args.done_means.trim().is_empty() {
+        return Err(CliError::Usage("--done-means can't be empty".into()));
+    }
+    let mut payload = json!({
+        "kind": "handoff",
+        "to": normalize_handle(&args.bot),
+        "text": args.goal,
+        "done_means": args.done_means,
+        "work_kind": if args.code { "code" } else { "general" },
+    });
+    if let Some(title) = &args.title {
+        payload["title"] = json!(title);
+    }
+    if let Some(item) = &args.item {
+        payload["item"] = json!(super::terminal_bots::parse_item_number(item)?.to_string());
+    }
+    Ok(payload)
+}
+
+fn normalize_handle(bot: &str) -> String {
+    let bot = bot.trim();
+    if bot.starts_with('@') { bot.to_string() } else { format!("@{bot}") }
+}
+
+fn need_terminal(what: &str) -> Result<String, CliError> {
+    terminal_id_from_env().ok_or_else(|| {
+        CliError::Usage(format!("{what} must run inside an Offdesk terminal (a Bot's)"))
+    })
+}
+
+async fn send(client: &HubClient, payload: Value, terminal: &str) -> Result<Value, CliError> {
+    client.call_bot(Method::POST, "/bot-messages", Some(&payload), Some(terminal)).await
+}
+
+fn print_sent(raw: &Value, json_out: bool, what: &str) -> Result<(), CliError> {
+    if json_out {
+        super::out_line(&super::json_pretty(raw)?);
+        return Ok(());
+    }
+    let to = raw.get("to_handle").and_then(Value::as_str).unwrap_or("?");
+    let id = raw.get("short_id").and_then(Value::as_str).unwrap_or("");
+    let status = raw.get("delivery_status").and_then(Value::as_str).unwrap_or("");
+    let item = raw
+        .get("item_number")
+        .and_then(Value::as_i64)
+        .map(|n| format!(" (item #{n})"))
+        .unwrap_or_default();
+    super::out_line(&format!("{what} to @{to}{item}: message {id}, {status}"));
+    Ok(())
+}
+
+// --- commands ---------------------------------------------------------------------------
+
+pub async fn handoff(client: &HubClient, args: HandoffArgs) -> Result<(), CliError> {
+    let terminal = need_terminal("`offdesk handoff`")?;
+    let payload = handoff_payload(&args)?;
+    let raw = send(client, payload, &terminal).await?;
+    print_sent(&raw, args.json, "Handed off")
+}
+
+pub async fn question(client: &HubClient, args: QuestionArgs) -> Result<(), CliError> {
+    let terminal = need_terminal("`offdesk question`")?;
+    let payload = json!({ "kind": "question", "to": normalize_handle(&args.bot), "text": args.text });
+    let raw = send(client, payload, &terminal).await?;
+    print_sent(&raw, args.json, "Asked")
+}
+
+pub async fn reply(client: &HubClient, args: ReplyArgs) -> Result<(), CliError> {
+    let terminal = need_terminal("`offdesk reply`")?;
+    let payload = json!({ "kind": "reply", "reply_to": args.message, "text": args.text });
+    let raw = send(client, payload, &terminal).await?;
+    print_sent(&raw, args.json, "Replied")
+}
+
+pub async fn inbox(client: &HubClient, args: InboxArgs) -> Result<(), CliError> {
+    let terminal = terminal_id_from_env();
+    let path = format!("/bot-messages?limit={}", args.limit.clamp(1, 200));
+    let mut raw: Vec<Value> = client.call_bot(Method::GET, &path, None, terminal.as_deref()).await?;
+    raw.sort_by_key(|m| std::cmp::Reverse(m.get("created_at").and_then(Value::as_i64).unwrap_or(0)));
+    if args.json {
+        super::out_line(&super::json_pretty(&raw)?);
+        return Ok(());
+    }
+    if raw.is_empty() {
+        super::out_line("(no messages)");
+        return Ok(());
+    }
+    let me = match terminal.as_deref() {
+        Some(id) => super::terminal_bots::bot_for_terminal(client, id).await?,
+        None => None,
+    };
+    for value in raw {
+        let msg: Message = serde_json::from_value(value)
+            .map_err(|e| CliError::Protocol(format!("unexpected hub response: {e}")))?;
+        super::out_line(&message_line(&msg, me.as_ref().map(|b| b.handle.as_str())));
+    }
+    Ok(())
+}
+
+fn message_line(msg: &Message, me: Option<&str>) -> String {
+    let from = msg.from_handle.as_deref().unwrap_or("owner");
+    let sent_by_me = me == Some(from);
+    let peer = if sent_by_me { format!("-> @{}", msg.to_handle) } else { format!("<- @{from}") };
+    let id = if msg.short_id.is_empty() { short_id(&msg.id) } else { msg.short_id.as_str() };
+    let item = msg.item_number.map(|n| format!(" #{n}")).unwrap_or_default();
+    let text: String = msg.text.split_whitespace().collect::<Vec<_>>().join(" ");
+    let text = if text.chars().count() > 100 {
+        format!("{}…", text.chars().take(100).collect::<String>())
+    } else {
+        text
+    };
+    format!("{id:<9} {peer:<18} {:<9}{item} [{}] {text}", msg.kind, msg.delivery_status)
+}
+
+// --- bot spawn --------------------------------------------------------------------------
+
+pub struct SpawnArgs {
+    pub name: String,
+    pub role: Option<String>,
+    pub dir: Option<String>,
+    pub worktree: bool,
+    pub engine: String,
+    pub manager: bool,
+    pub space: Option<String>,
+    pub machine: Option<String>,
+    pub json: bool,
+}
+
+pub fn spawn_engine(engine: &str) -> Result<RunAgent, CliError> {
+    match engine.trim().to_ascii_lowercase().as_str() {
+        "claude" => Ok(RunAgent::Claude),
+        "codex" => Ok(RunAgent::Codex),
+        "antigravity" | "agy" => Ok(RunAgent::Antigravity),
+        other => Err(CliError::Usage(format!("unknown engine '{other}' (claude, codex or antigravity)"))),
+    }
+}
+
+/// The folder a new Bot starts in: `--dir`, else the Space's default folder.
+pub fn spawn_dir(dir: Option<&str>, space: Option<&SpaceInfo>) -> Result<String, CliError> {
+    dir.map(str::trim)
+        .filter(|d| !d.is_empty())
+        .map(str::to_string)
+        .or_else(|| space.and_then(|s| s.default_cwd.clone()).filter(|d| !d.trim().is_empty()))
+        .ok_or_else(|| {
+            CliError::Usage("give --dir: this Space has no default folder to start in".into())
+        })
+}
+
+/// What `bot spawn` sends to start the agent. A manager's permission mode is replaced by
+/// the node, which holds it back from editing and running commands.
+pub fn spawn_request(
+    args: &SpawnArgs,
+    agent: RunAgent,
+    cwd: String,
+    machine_id: String,
+    space_id: Option<String>,
+) -> StartAgentRun {
+    StartAgentRun {
+        machine_id,
+        agent,
+        cwd,
+        prompt: None,
+        label: Some(args.name.clone()),
+        external_ref: None,
+        permission_mode: Some(AgentPermissionMode::Auto),
+        resume: None,
+        device_id: None,
+        space_id,
+        bot: true,
+        worktree: args.worktree,
+        manager: args.manager,
+    }
+}
+
+/// Starts an agent as a new Bot, then adopts its terminal. Owners and the Space's manager
+/// Bot may; the hub refuses any other Bot, and a Bot asking for a manager.
+pub async fn spawn(client: &HubClient, args: SpawnArgs) -> Result<(), CliError> {
+    let terminal = terminal_id_from_env();
+    let me: Option<TerminalBot> = match terminal.as_deref() {
+        Some(id) => super::terminal_bots::bot_for_terminal(client, id).await?,
+        None => None,
+    };
+    let spaces = client.spaces().await.unwrap_or_default();
+    let agent = spawn_engine(&args.engine)?;
+    let (space_id, machine_query, actor_terminal) = match &me {
+        Some(bot) => {
+            if !bot.is_manager {
+                return Err(CliError::Usage("only the Space's manager can start Bots".into()));
+            }
+            if args.manager {
+                return Err(CliError::Usage("only the owner can appoint a manager".into()));
+            }
+            if args.space.is_some() {
+                return Err(CliError::Usage("a manager starts Bots in its own Space; drop --space".into()));
+            }
+            // The worker goes on the machine this manager's terminal runs on
+            let terminals = client.terminals().await?;
+            let machine = terminals
+                .iter()
+                .find(|t| Some(&t.id) == terminal.as_ref())
+                .map(|t| t.machine_id.clone())
+                .or_else(|| (!bot.machine_id.is_empty()).then(|| bot.machine_id.clone()))
+                .ok_or_else(|| CliError::Usage("can't tell which machine this terminal is on".into()))?;
+            (bot.space_id.clone(), machine, terminal.clone())
+        }
+        None => {
+            let space_id = match &args.space {
+                Some(arg) => super::terminal_bots::resolve_space_choice(arg, &spaces)?,
+                None => None,
+            };
+            let machines = client.machines().await?;
+            let machine = match &args.machine {
+                Some(query) => resolve_machine(query, &machines)?.id.clone(),
+                None => machines
+                    .first()
+                    .map(|m| m.id.clone())
+                    .ok_or_else(|| CliError::Usage("no machine is registered".into()))?,
+            };
+            (space_id, machine, None)
+        }
+    };
+    let space = space_id.as_ref().and_then(|id| spaces.iter().find(|s| &s.id == id));
+    let cwd = spawn_dir(args.dir.as_deref(), space)?;
+    let start = spawn_request(&args, agent, cwd, String::new(), space_id.clone());
+    let started = super::runs::start_run_as(client, &machine_query, start, actor_terminal.as_deref()).await?;
+
+    let mut body = json!({
+        "terminal_id": started.terminal.id,
+        "name": args.name,
+    });
+    if let Some(role) = &args.role {
+        body["role"] = json!(role);
+    }
+    if let Some(space) = &space_id {
+        body["space_id"] = json!(space);
+    }
+    if args.manager {
+        body["is_manager"] = json!(true);
+    }
+    let raw: Value = client
+        .call_bot(Method::POST, "/terminal-bots", Some(&body), actor_terminal.as_deref())
+        .await?;
+    if args.json {
+        super::out_line(&super::json_pretty(&raw)?);
+        return Ok(());
+    }
+    let bot: TerminalBot = serde_json::from_value(raw)
+        .map_err(|e| CliError::Protocol(format!("unexpected hub response: {e}")))?;
+    super::out_line(&format!(
+        "Started {} as {} {} (@{}) in {}. Hand it work with `offdesk handoff @{} \"<goal>\" --done-means \"...\"`.",
+        started.run.agent.as_str(),
+        if bot.is_manager { "manager Bot" } else { "Bot" },
+        bot.name,
+        bot.handle,
+        started.terminal.cwd,
+        bot.handle,
+    ));
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn space(cwd: Option<&str>) -> SpaceInfo {
+        SpaceInfo {
+            id: "s1".into(),
+            name: "S".into(),
+            icon: None,
+            color: None,
+            default_cwd: cwd.map(str::to_string),
+            sort_order: 0,
+            created_at: 0,
+            updated_at: 0,
+        }
+    }
+
+    #[test]
+    fn handoff_payload_carries_goal_done_means_and_kind() {
+        let args = HandoffArgs {
+            bot: "dev".into(),
+            goal: "Fix the tax rounding".into(),
+            done_means: "tests pass".into(),
+            title: Some("Tax".into()),
+            item: Some("#7".into()),
+            code: true,
+            json: false,
+        };
+        let payload = handoff_payload(&args).unwrap();
+        assert_eq!(payload["kind"], "handoff");
+        assert_eq!(payload["to"], "@dev");
+        assert_eq!(payload["done_means"], "tests pass");
+        assert_eq!(payload["work_kind"], "code");
+        assert_eq!(payload["title"], "Tax");
+        assert_eq!(payload["item"], "7");
+        let plain = HandoffArgs { bot: "@dev".into(), code: false, title: None, item: None, ..args };
+        let payload = handoff_payload(&plain).unwrap();
+        assert_eq!((payload["to"].as_str(), payload["work_kind"].as_str()), (Some("@dev"), Some("general")));
+        assert!(payload.get("title").is_none() && payload.get("item").is_none());
+        let empty = HandoffArgs { done_means: "  ".into(), ..plain };
+        assert!(handoff_payload(&empty).is_err());
+    }
+
+    #[test]
+    fn spawn_uses_the_space_folder_and_names_the_engine() {
+        assert_eq!(spawn_dir(Some("/work"), Some(&space(Some("/other")))).unwrap(), "/work");
+        assert_eq!(spawn_dir(None, Some(&space(Some("/other")))).unwrap(), "/other");
+        assert!(spawn_dir(None, Some(&space(None))).is_err());
+        assert!(spawn_dir(Some(" "), None).is_err());
+        assert_eq!(spawn_engine("agy").unwrap(), RunAgent::Antigravity);
+        assert!(spawn_engine("gpt").is_err());
+        let args = SpawnArgs {
+            name: "Dev".into(),
+            role: None,
+            dir: None,
+            worktree: true,
+            engine: "claude".into(),
+            manager: false,
+            space: None,
+            machine: None,
+            json: false,
+        };
+        let start = spawn_request(&args, RunAgent::Claude, "/w".into(), "m1".into(), Some("s1".into()));
+        assert!(start.bot && start.worktree && !start.manager);
+        assert_eq!(start.permission_mode, Some(AgentPermissionMode::Auto));
+        assert_eq!(start.space_id.as_deref(), Some("s1"));
+    }
+
+    #[test]
+    fn inbox_lines_show_direction() {
+        let msg = Message {
+            id: "abcdef123456".into(),
+            short_id: "abcdef".into(),
+            from_handle: Some("boss".into()),
+            to_handle: "dev".into(),
+            kind: "handoff".into(),
+            item_number: Some(4),
+            text: "Fix\nit".into(),
+            delivery_status: "delivered".into(),
+        };
+        assert!(message_line(&msg, Some("dev")).contains("<- @boss"));
+        assert!(message_line(&msg, Some("boss")).contains("-> @dev"));
+        assert!(message_line(&msg, Some("dev")).contains("#4 [delivered] Fix it"));
+    }
+}

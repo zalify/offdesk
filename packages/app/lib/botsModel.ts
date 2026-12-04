@@ -270,6 +270,11 @@ export function eventSummary(event: Pick<WorkItemEvent, "kind" | "payload">): st
       return `跳过了「${str(p.question)}」`;
     case "linked":
       return "已关联";
+    case "review": {
+      const what = str(p.pr) ? `PR ${str(p.pr)}` : str(p.diff) ? "附了 diff" : "";
+      const note = str(p.note);
+      return `交回验收${what ? `：${what}` : ""}${note ? `（${note}）` : ""}`;
+    }
     default:
       return event.kind;
   }
@@ -308,4 +313,46 @@ export function buildStatusPatch(
   if (need === "waiting_on") return { status: to, waiting_on: text };
   if (need) return { status: to, note: text };
   return { status: to };
+}
+
+// --- delegation review -----------------------------------------------------------------
+
+/** The evidence a worker attached when it handed an item back (the latest `review` event). */
+export interface ReviewEvidence {
+  pr: string;
+  diff: string;
+  note: string;
+}
+
+export function latestReviewEvidence(
+  events: ReadonlyArray<Pick<WorkItemEvent, "kind" | "payload" | "seq">>,
+): ReviewEvidence | null {
+  let latest: Pick<WorkItemEvent, "kind" | "payload" | "seq"> | null = null;
+  for (const event of events) {
+    if (event.kind === "review" && (!latest || event.seq > latest.seq)) latest = event;
+  }
+  if (!latest) return null;
+  const p = (latest.payload ?? {}) as Record<string, unknown>;
+  return { pr: str(p.pr), diff: str(p.diff), note: str(p.note) };
+}
+
+/** 「@经理 交办」 for an item another Bot handed over; null otherwise. */
+export function requestedByLabel(
+  item: Pick<WorkItem, "requested_by_bot_id" | "requested_by_name" | "requested_by_handle">,
+): string | null {
+  if (!item.requested_by_bot_id) return null;
+  const who = item.requested_by_name || item.requested_by_handle;
+  return who ? `@${who} 交办` : "其他 Bot 交办";
+}
+
+export const DEFAULT_ACCEPT_NOTE = "验收通过";
+
+/**
+ * The note for an owner accept / reject. The hub requires one; accepting falls back to a
+ * default, rejecting needs real words (the worker reads them). null while one is missing.
+ */
+export function reviewDecisionNote(action: "accept" | "reject", input: string): string | null {
+  const text = input.trim();
+  if (text) return text;
+  return action === "accept" ? DEFAULT_ACCEPT_NOTE : null;
 }

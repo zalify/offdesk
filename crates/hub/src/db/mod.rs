@@ -14,6 +14,7 @@ pub mod bot_items;
 pub mod bot_asks;
 pub mod bot_dossier;
 pub mod bot_text;
+pub mod bot_messages;
 pub mod bot_work_items;
 pub mod draft_databases;
 pub mod draft_shares;
@@ -369,6 +370,10 @@ pub fn init_db(conn: &Connection) -> rusqlite::Result<()> {
     if !column_exists(conn, "agent_runs", "bot")? {
         conn.execute("ALTER TABLE agent_runs ADD COLUMN bot INTEGER NOT NULL DEFAULT 0", [])?;
     }
+    // ... and as a manager: the node held it back from editing and running commands
+    if !column_exists(conn, "agent_runs", "manager")? {
+        conn.execute("ALTER TABLE agent_runs ADD COLUMN manager INTEGER NOT NULL DEFAULT 0", [])?;
+    }
 
     // API tokens: what each may do (B1); NULL is full access, as every older token
     if !column_exists(conn, "api_tokens", "access")? {
@@ -723,6 +728,7 @@ pub fn init_db(conn: &Connection) -> rusqlite::Result<()> {
     terminal_bots::init_schema(conn)?;
     bot_asks::init_schema(conn)?;
     bot_dossier::init_schema(conn)?;
+    bot_messages::init_schema(conn)?;
     prompt_queue::init_schema(conn)?;
     space_coordinator::init_schema(conn)?;
 

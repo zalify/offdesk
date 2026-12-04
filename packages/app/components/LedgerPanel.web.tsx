@@ -13,18 +13,23 @@ import {
   buildStatusPatch,
   eventSummary,
   groupLedgerItems,
+  latestReviewEvidence,
   ownerStatusTargets,
+  requestedByLabel,
   requiredInputFor,
+  reviewDecisionNote,
   scopeFor,
   staleLabel,
   statusLabel,
 } from "@/lib/botsModel";
 import { closeLedger, useLedgerRequest, useTerminalBots } from "@/lib/botsStore";
 import {
+  acceptWorkItem,
   commentWorkItem,
   getWorkItem,
   listWorkItems,
   patchWorkItem,
+  rejectWorkItem,
   type WorkItem,
   type WorkItemDetail,
   type WorkItemStatus,
@@ -358,6 +363,21 @@ function LedgerRow({
         >
           {item.title}
         </span>
+        {item.status === "review" ? (
+          <span
+            data-testid="ledger-review-badge"
+            style={{
+              fontSize: rem(10.5),
+              color: colors.accent,
+              border: `1px solid ${colors.accent}`,
+              borderRadius: 4,
+              padding: "0 4px",
+              flexShrink: 0,
+            }}
+          >
+            待验收
+          </span>
+        ) : null}
         {item.stale ? (
           <span
             data-testid="ledger-stale-badge"
@@ -378,6 +398,9 @@ function LedgerRow({
         <BotAvatar name={botName} size={14} />
         <span>{botName}</span>
         {showSpace ? <span>· {spaceName}</span> : null}
+        {requestedByLabel(item) ? (
+          <span data-testid="ledger-requested-by">· {requestedByLabel(item)}</span>
+        ) : null}
         <span>· {ageLabel(item.updated_at)}</span>
         {item.status === "waiting" && item.waiting_on ? (
           <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
@@ -410,6 +433,7 @@ function LedgerDetail({
   const [input, setInput] = useState("");
   const [comment, setComment] = useState("");
   const [busy, setBusy] = useState(false);
+  const [reviewNote, setReviewNote] = useState("");
 
   const load = useCallback(async () => {
     try {
@@ -439,6 +463,16 @@ function LedgerDetail({
     } finally {
       setBusy(false);
     }
+  };
+
+  const decide = (action: "accept" | "reject") => {
+    if (!detail) return;
+    const note = reviewDecisionNote(action, reviewNote);
+    if (note === null) return;
+    const call = action === "accept" ? acceptWorkItem : rejectWorkItem;
+    void run(() => call(detail.id, note), action === "accept" ? "验收失败" : "退回失败").then((ok) => {
+      if (ok) setReviewNote("");
+    });
   };
 
   const need = target ? requiredInputFor(target) : null;
@@ -482,6 +516,9 @@ function LedgerDetail({
               <span>{botsById.get(detail.bot_id)?.name ?? "Bot"}</span>
               <span>· {spaceName(detail.space_id)}</span>
               <span data-testid="ledger-detail-status">· {statusLabel(detail.status)}</span>
+              {requestedByLabel(detail) ? (
+                <span data-testid="ledger-detail-requested-by">· {requestedByLabel(detail)}</span>
+              ) : null}
               {detail.stale ? (
                 <span style={{ color: colors.warn }}>· {staleLabel(detail.waited_days)}</span>
               ) : null}
@@ -491,6 +528,16 @@ function LedgerDetail({
           {section("说明", detail.body)}
           {detail.status === "waiting" ? section("在等", detail.waiting_on) : null}
           {section(detail.canceled_by_owner ? "取消原因" : "完成说明", detail.close_note)}
+          {detail.status === "review" ? (
+            <ReviewBlock
+              evidence={latestReviewEvidence(detail.events)}
+              note={reviewNote}
+              busy={busy}
+              narrow={narrow}
+              onNote={setReviewNote}
+              onDecide={decide}
+            />
+          ) : null}
 
           <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
             <span style={{ fontSize: rem(11), color: colors.fg3 }}>记录</span>
@@ -612,6 +659,108 @@ function LedgerDetail({
           </div>
         </>
       )}
+    </div>
+  );
+}
+
+/** What the worker handed back (PR link or diff) and the owner's 通过 / 退回. */
+function ReviewBlock({
+  evidence,
+  note,
+  busy,
+  narrow,
+  onNote,
+  onDecide,
+}: {
+  evidence: ReturnType<typeof latestReviewEvidence>;
+  note: string;
+  busy: boolean;
+  narrow: boolean;
+  onNote: (value: string) => void;
+  onDecide: (action: "accept" | "reject") => void;
+}) {
+  const canReject = reviewDecisionNote("reject", note) !== null;
+  return (
+    <div
+      data-testid="ledger-review"
+      style={{
+        display: "flex",
+        flexDirection: "column",
+        gap: 8,
+        border: `1px solid ${colors.accent}`,
+        borderRadius: 8,
+        padding: 10,
+      }}
+    >
+      <span style={{ fontSize: rem(12), fontWeight: 600 }}>待验收</span>
+      {evidence?.pr ? (
+        <a
+          data-testid="ledger-review-pr"
+          href={evidence.pr}
+          target="_blank"
+          rel="noreferrer noopener"
+          style={{ fontSize: rem(13), color: colors.accent, wordBreak: "break-all" }}
+        >
+          {evidence.pr}
+        </a>
+      ) : null}
+      {evidence?.diff ? (
+        <pre
+          data-testid="ledger-review-diff"
+          style={{
+            margin: 0,
+            maxHeight: 220,
+            overflow: "auto",
+            fontSize: rem(11.5),
+            fontFamily: "var(--font-mono)",
+            background: colors.bg0,
+            padding: 8,
+            borderRadius: 6,
+            whiteSpace: "pre-wrap",
+            wordBreak: "break-all",
+          }}
+        >
+          {evidence.diff}
+        </pre>
+      ) : null}
+      {evidence?.note ? (
+        <span data-testid="ledger-review-note" style={{ fontSize: rem(12), whiteSpace: "pre-wrap", wordBreak: "break-word" }}>
+          {evidence.note}
+        </span>
+      ) : null}
+      {!evidence ? <span style={{ fontSize: rem(12), color: colors.fg3 }}>没有附件</span> : null}
+      <input
+        type="text"
+        data-testid="ledger-review-note-input"
+        value={note}
+        disabled={busy}
+        placeholder="备注（退回时必填，工人会看到）"
+        onChange={(e) => onNote(e.target.value)}
+        className="odk-input"
+        style={narrow ? touchInput : undefined}
+      />
+      <div style={{ display: "flex", gap: 8 }}>
+        <button
+          type="button"
+          data-testid="ledger-review-accept"
+          disabled={busy}
+          onClick={() => onDecide("accept")}
+          className="odk-btn odk-btn--primary odk-btn--sm"
+          style={{ flex: 1, ...(narrow ? touchButton : null) }}
+        >
+          通过
+        </button>
+        <button
+          type="button"
+          data-testid="ledger-review-reject"
+          disabled={busy || !canReject}
+          onClick={() => onDecide("reject")}
+          className="odk-btn odk-btn--secondary odk-btn--sm"
+          style={{ flex: 1, ...(narrow ? touchButton : null) }}
+        >
+          退回
+        </button>
+      </div>
     </div>
   );
 }

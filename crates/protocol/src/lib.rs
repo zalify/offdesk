@@ -735,6 +735,14 @@ pub struct StartAgentRun {
     /// Claude then gets the Bot's dossier through its own hooks.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub bot: bool,
+    /// Start in a fresh git worktree (`<repo>-bot-<slug>`, branch `bot/<slug>`) made from
+    /// the git repo `cwd` is inside, so a worker's edits stay off the person's checkout.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub worktree: bool,
+    /// The Bot is a manager: the node holds the agent back from editing files and running
+    /// commands other than the `offdesk` CLI (Claude and Codex; Antigravity can't).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub manager: bool,
 }
 
 /// A started run and the terminal it runs in (`POST /api/agent-runs`).
@@ -770,6 +778,15 @@ pub struct AgentStart {
     /// global CLAUDE.md / AGENTS.md. Other agents ignore it.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub bot: bool,
+    /// See `StartAgentRun::worktree`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub worktree: bool,
+    /// See `StartAgentRun::manager`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub manager: bool,
+    /// The run's label, which names the worktree and its branch.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
 }
 
 /// A node that checks `AgentStart::allowed_dirs` against real paths.
@@ -4201,6 +4218,9 @@ mod tests {
             allowed_dirs: None,
             resume: None,
             bot: false,
+            worktree: false,
+            manager: false,
+            label: None,
         };
         assert_eq!(start.validate(), Ok(()));
         start.prompt = Some(" Fix it".into());

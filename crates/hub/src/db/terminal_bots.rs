@@ -199,8 +199,18 @@ pub fn init_schema(conn: &Connection) -> rusqlite::Result<()> {
     if !super::column_exists(conn, "terminal_bots", "dossier_notices")? {
         conn.execute("ALTER TABLE terminal_bots ADD COLUMN dossier_notices INTEGER NOT NULL DEFAULT 1", [])?;
     }
+    // Batch 4 (delegation): who handed an item over (NULL = owner/self) and what kind of
+    // work it is (`general` | `code`; code items need a PR or diff to enter review).
+    if !super::column_exists(conn, "bot_work_items", "requested_by_bot_id")? {
+        conn.execute("ALTER TABLE bot_work_items ADD COLUMN requested_by_bot_id TEXT", [])?;
+    }
+    if !super::column_exists(conn, "bot_work_items", "kind")? {
+        conn.execute("ALTER TABLE bot_work_items ADD COLUMN kind TEXT NOT NULL DEFAULT 'general'", [])?;
+    }
     conn.execute_batch(
-        "CREATE UNIQUE INDEX IF NOT EXISTS idx_terminal_bots_manager
+        "CREATE INDEX IF NOT EXISTS idx_bot_work_items_requester
+            ON bot_work_items(requested_by_bot_id) WHERE requested_by_bot_id IS NOT NULL;
+         CREATE UNIQUE INDEX IF NOT EXISTS idx_terminal_bots_manager
             ON terminal_bots(user_id, COALESCE(space_id, ''))
             WHERE is_manager = 1 AND archived_at IS NULL;",
     )
@@ -407,6 +417,26 @@ pub fn check_manager_actor(actor: &Actor) -> Result<(), BotError> {
         Actor::Bot(_) => Err(BotError::Forbidden("a bot cannot set or clear manager flags".into())),
         _ => Ok(()),
     }
+}
+
+/// A Bot may start and adopt workers only as the manager of its Space, into that Space.
+/// `requested_space` None means its own. Returns the Space the new Bot goes into (None:
+/// the Default Space).
+pub fn check_spawn_actor(
+    conn: &Connection,
+    user_id: &str,
+    bot_id: &str,
+    requested_space: Option<&str>,
+) -> Result<Option<String>, BotError> {
+    let bot = get_bot(conn, user_id, bot_id)?.ok_or_else(|| BotError::NotFound("bot not found".into()))?;
+    if !bot.is_manager {
+        return Err(BotError::Forbidden("only the Space's manager Bot can start other Bots".into()));
+    }
+    let requested = requested_space.map(str::trim).filter(|s| !s.is_empty());
+    if requested.is_some_and(|space| Some(space) != bot.space_id.as_deref()) {
+        return Err(BotError::Forbidden("a manager Bot can only start Bots in its own Space".into()));
+    }
+    Ok(bot.space_id)
 }
 
 /// Clear the manager flag on the Space's current manager (other than `except`).
@@ -650,6 +680,7 @@ pub fn archive_bot(conn: &Connection, user_id: &str, id: &str) -> Result<Termina
     // Nobody is left to answer to: close its asks (an undelivered answer is given up).
     super::bot_asks::close_for_bot(conn, id)?;
     super::bot_dossier::close_notices_for_bot(conn, id)?;
+    super::bot_messages::close_for_bot(conn, id)?;
     get_bot(conn, user_id, id)?.ok_or_else(|| BotError::NotFound("bot not found".into()))
 }
 
@@ -672,6 +703,8 @@ pub struct TerminalBotView {
     /// Items in planned / working / waiting / needs_you / review.
     pub open_items: i64,
     pub open_asks: i64,
+    /// Items this Bot handed to others that are back in `review`, waiting for it to accept or reject.
+    pub open_reviews: i64,
     pub terminal_title: Option<String>,
     pub cwd: Option<String>,
     /// The terminal is live and its machine is online.
@@ -683,6 +716,10 @@ pub struct TerminalBotView {
     /// That run has received hook signals, so its status can be trusted (see
     /// `agent_runs::has_hook_signal`).
     pub run_reporting: bool,
+    /// Offdesk started the terminal's latest agent as a manager and holds it back from
+    /// editing files and running commands (Claude, Codex). A manager without it only has
+    /// the instruction in its dossier: the apps show 「未强制」.
+    pub enforced: bool,
 }
 
 fn count_by_bot(conn: &Connection, sql: &str, user_id: &str) -> rusqlite::Result<HashMap<String, i64>> {
@@ -715,6 +752,13 @@ pub fn bot_views(
         "SELECT bot_id, COUNT(*) FROM bot_asks WHERE user_id = ?1 AND status = 'open' GROUP BY bot_id",
         user_id,
     )?;
+    let reviews = count_by_bot(
+        conn,
+        "SELECT requested_by_bot_id, COUNT(*) FROM bot_work_items
+         WHERE user_id = ?1 AND status = 'review' AND requested_by_bot_id IS NOT NULL
+         GROUP BY requested_by_bot_id",
+        user_id,
+    )?;
     let mut views = Vec::with_capacity(bots.len());
     for bot in bots {
         let (title, cwd, reachable) = match live.get(&bot.terminal_id) {
@@ -736,12 +780,14 @@ pub fn bot_views(
         views.push(TerminalBotView {
             open_items: items.get(&bot.id).copied().unwrap_or(0),
             open_asks: asks.get(&bot.id).copied().unwrap_or(0),
+            open_reviews: reviews.get(&bot.id).copied().unwrap_or(0),
             terminal_title: title,
             cwd,
             reachable,
             agent_present: run.as_ref().is_some_and(agent_runs::agent_present),
             run_status: run.as_ref().map(|r| r.status.as_str().to_string()),
             run_reporting,
+            enforced: agent_runs::latest_is_enforced_manager(conn, &bot.terminal_id)?,
             bot,
         });
     }
@@ -1234,6 +1280,15 @@ pub(crate) mod tests {
             )
             .unwrap();
         }
+        // B handed A two items: one back in review, one done. Only the review counts, for B.
+        for (n, status) in [(4, "review"), (5, "done")] {
+            conn.execute(
+                "INSERT INTO bot_work_items (id, number, user_id, space_id, bot_id, title, status, created_at, updated_at, requested_by_bot_id)
+                 VALUES (?1, ?2, 'u1', NULL, ?3, 'x', ?4, 1, 1, ?5)",
+                params![format!("i{n}"), n, a.id, status, b.id],
+            )
+            .unwrap();
+        }
         // Asks: one open and one answered for A.
         for (id, status) in [("k1", "open"), ("k2", "answered")] {
             conn.execute(
@@ -1261,12 +1316,12 @@ pub(crate) mod tests {
         let by = |id: &str| views.iter().find(|v| v.bot.id == id).unwrap();
 
         let va = by(&a.id);
-        assert_eq!((va.open_items, va.open_asks), (2, 1));
+        assert_eq!((va.open_items, va.open_asks, va.open_reviews), (3, 1, 0));
         assert_eq!((va.terminal_title.as_deref(), va.cwd.as_deref(), va.reachable), (Some("claude"), Some("/work"), true));
         assert_eq!((va.agent_present, va.run_status.as_deref(), va.run_reporting), (true, Some("working"), true));
 
         let vb = by(&b.id);
-        assert_eq!((vb.open_items, vb.open_asks), (0, 0));
+        assert_eq!((vb.open_items, vb.open_asks, vb.open_reviews), (0, 0, 1));
         assert!(!vb.reachable);
         assert_eq!((vb.agent_present, vb.run_status.as_deref(), vb.run_reporting), (true, Some("idle"), false));
 
@@ -1283,6 +1338,7 @@ pub(crate) mod tests {
         let json = serde_json::to_value(&again[0]).unwrap();
         assert_eq!(json["id"], a.id);
         assert_eq!(json["is_manager"], false);
-        assert_eq!(json["open_items"], 2);
+        assert_eq!(json["open_items"], 3);
+        assert_eq!(json["open_reviews"], 0);
     }
 }

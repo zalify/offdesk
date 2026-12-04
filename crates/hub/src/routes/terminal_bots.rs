@@ -27,7 +27,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::auth::AuthUser;
 use crate::db::bot_work_items::{
-    self, ItemFilter, ItemPatch, NewItem, WorkItemEvent, WorkItemView, DEFAULT_STALE_DAYS,
+    self, ItemExtra, ItemFilter, ItemPatch, NewItem, ReviewInput, WorkItemEvent, WorkItemView, DEFAULT_STALE_DAYS,
 };
 use crate::db::terminal_bots::{
     self, Actor, AdoptRequest, BotError, BotPatch, LiveTerminal, SpaceScope, TerminalBotRow,
@@ -103,14 +103,19 @@ async fn adopt_bot(
     headers: HeaderMap,
     Json(body): Json<AdoptBody>,
 ) -> Result<(StatusCode, Json<TerminalBotView>), ApiErr> {
+    let conn = state.db.get().map_err(db_err)?;
+    // Only the owner (UI, no terminal id) may appoint a manager; a Bot actor gets 403
+    // and any other terminal id is `not a bot terminal`.
+    let actor = actor_from_headers(&conn, &auth_user.user_id, &headers)?;
     if body.is_manager {
-        // Only the owner (UI, no terminal id) may appoint a manager; a Bot actor gets 403
-        // and any other terminal id is `not a bot terminal`.
-        let conn = state.db.get().map_err(db_err)?;
-        let actor = actor_from_headers(&conn, &auth_user.user_id, &headers)?;
         terminal_bots::check_manager_actor(&actor).map_err(bot_err)?;
     }
-    let conn = state.db.get().map_err(db_err)?;
+    // A Bot adopts only as its Space's manager (it just started a worker), into that Space.
+    let space_id = match &actor {
+        Actor::Bot(id) => terminal_bots::check_spawn_actor(&conn, &auth_user.user_id, id, body.space_id.as_deref())
+            .map_err(bot_err)?,
+        _ => body.space_id.clone(),
+    };
     let bot = terminal_bots::adopt_terminal(
         &conn,
         &auth_user.user_id,
@@ -119,7 +124,7 @@ async fn adopt_bot(
             name: &body.name,
             role: body.role.as_deref(),
             handle: body.handle.as_deref(),
-            space_id: body.space_id.as_deref(),
+            space_id: space_id.as_deref(),
             is_manager: body.is_manager,
         },
     )
@@ -278,6 +283,9 @@ struct CreateItemBody {
     /// Required when the owner creates an item; a Bot always creates for itself.
     #[serde(default)]
     bot_id: Option<String>,
+    /// `general` (default) or `code`.
+    #[serde(default)]
+    kind: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -290,6 +298,8 @@ struct ListItemsQuery {
     #[serde(default)]
     include_closed: bool,
     stale_days: Option<i64>,
+    /// A Bot id, or `me` (a Bot terminal): the items that Bot handed over to others.
+    requested_by: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -337,7 +347,7 @@ async fn create_item(
 ) -> Result<(StatusCode, Json<WorkItemView>), ApiErr> {
     let conn = state.db.get().map_err(db_err)?;
     let actor = actor_from_headers(&conn, &auth_user.user_id, &headers)?;
-    let item = bot_work_items::create_item(
+    let item = bot_work_items::create_item_with(
         &conn,
         &auth_user.user_id,
         &actor,
@@ -348,6 +358,7 @@ async fn create_item(
             done_means: &body.done_means,
             status: body.status.as_deref(),
         },
+        &ItemExtra { kind: body.kind.as_deref(), requested_by: None },
     )
     .map_err(bot_err)?;
     let view = bot_work_items::view_item(&conn, item, now_ms(), DEFAULT_STALE_DAYS).map_err(db_err)?;
@@ -357,9 +368,18 @@ async fn create_item(
 async fn list_items(
     State(state): State<AppState>,
     auth_user: AuthUser,
+    headers: HeaderMap,
     Query(query): Query<ListItemsQuery>,
 ) -> Result<Json<Vec<WorkItemView>>, ApiErr> {
     let conn = state.db.get().map_err(db_err)?;
+    let requested_by = match query.requested_by.as_deref().map(str::trim).filter(|v| !v.is_empty()) {
+        Some("me") => match actor_from_headers(&conn, &auth_user.user_id, &headers)? {
+            Actor::Bot(id) => Some(id),
+            _ => return Err(err_resp(StatusCode::BAD_REQUEST, "`me` is only available from a bot terminal")),
+        },
+        Some(id) => Some(id.to_string()),
+        None => None,
+    };
     let non_empty = |s: &Option<String>| s.as_deref().map(str::trim).filter(|v| !v.is_empty()).map(str::to_string);
     let (bot_id, status) = (non_empty(&query.bot_id), non_empty(&query.status));
     let scope = SpaceScope::from_query(query.space_id.as_deref(), query.unscoped).map_err(bot_err)?;
@@ -371,6 +391,7 @@ async fn list_items(
             bot_id: bot_id.as_deref(),
             status: status.as_deref(),
             include_closed: query.include_closed,
+            requested_by: requested_by.as_deref(),
         },
         now_ms(),
         stale_days(query.stale_days),
@@ -436,6 +457,82 @@ async fn comment_item(
     Ok((StatusCode::CREATED, Json(event)))
 }
 
+#[derive(Deserialize)]
+struct ReviewBody {
+    #[serde(default)]
+    pr: Option<String>,
+    #[serde(default)]
+    diff: Option<String>,
+    #[serde(default)]
+    note: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct NoteBody {
+    #[serde(default)]
+    note: String,
+}
+
+async fn review_item(
+    State(state): State<AppState>,
+    auth_user: AuthUser,
+    headers: HeaderMap,
+    Path(key): Path<String>,
+    Json(body): Json<ReviewBody>,
+) -> Result<Json<WorkItemView>, ApiErr> {
+    let item = {
+        let conn = state.db.get().map_err(db_err)?;
+        let actor = actor_from_headers(&conn, &auth_user.user_id, &headers)?;
+        bot_work_items::review_item(
+            &conn,
+            &auth_user.user_id,
+            &actor,
+            &key,
+            &ReviewInput { pr: body.pr.as_deref(), diff: body.diff.as_deref(), note: body.note.as_deref() },
+        )
+        .map_err(bot_err)?
+    };
+    if let Some(requester) = item.requested_by_bot_id.as_deref() {
+        super::bot_messages::kick_delivery(&state, &auth_user.user_id, requester).await;
+    }
+    let conn = state.db.get().map_err(db_err)?;
+    Ok(Json(bot_work_items::view_item(&conn, item, now_ms(), DEFAULT_STALE_DAYS).map_err(db_err)?))
+}
+
+async fn accept_item(
+    State(state): State<AppState>,
+    auth_user: AuthUser,
+    headers: HeaderMap,
+    Path(key): Path<String>,
+    Json(body): Json<NoteBody>,
+) -> Result<Json<WorkItemView>, ApiErr> {
+    let item = {
+        let conn = state.db.get().map_err(db_err)?;
+        let actor = actor_from_headers(&conn, &auth_user.user_id, &headers)?;
+        bot_work_items::accept_item(&conn, &auth_user.user_id, &actor, &key, &body.note).map_err(bot_err)?
+    };
+    super::bot_messages::kick_delivery(&state, &auth_user.user_id, &item.bot_id).await;
+    let conn = state.db.get().map_err(db_err)?;
+    Ok(Json(bot_work_items::view_item(&conn, item, now_ms(), DEFAULT_STALE_DAYS).map_err(db_err)?))
+}
+
+async fn reject_item(
+    State(state): State<AppState>,
+    auth_user: AuthUser,
+    headers: HeaderMap,
+    Path(key): Path<String>,
+    Json(body): Json<NoteBody>,
+) -> Result<Json<WorkItemView>, ApiErr> {
+    let item = {
+        let conn = state.db.get().map_err(db_err)?;
+        let actor = actor_from_headers(&conn, &auth_user.user_id, &headers)?;
+        bot_work_items::reject_item(&conn, &auth_user.user_id, &actor, &key, &body.note).map_err(bot_err)?
+    };
+    super::bot_messages::kick_delivery(&state, &auth_user.user_id, &item.bot_id).await;
+    let conn = state.db.get().map_err(db_err)?;
+    Ok(Json(bot_work_items::view_item(&conn, item, now_ms(), DEFAULT_STALE_DAYS).map_err(db_err)?))
+}
+
 pub fn router() -> Router<AppState> {
     Router::new()
         .route("/api/terminal-bots", post(adopt_bot).get(list_bots))
@@ -444,6 +541,9 @@ pub fn router() -> Router<AppState> {
         .route("/api/work-items", post(create_item).get(list_items))
         .route("/api/work-items/{id}", get(get_item).patch(patch_item))
         .route("/api/work-items/{id}/comments", post(comment_item))
+        .route("/api/work-items/{id}/review", post(review_item))
+        .route("/api/work-items/{id}/accept", post(accept_item))
+        .route("/api/work-items/{id}/reject", post(reject_item))
 }
 
 #[cfg(test)]
@@ -773,7 +873,7 @@ mod tests {
         // List and by-terminal rows carry the state fields; an offline machine is unreachable.
         let (_, list) = call(&state, Method::GET, "/api/terminal-bots", None, None).await;
         let row = &list.as_array().unwrap()[0];
-        for key in ["open_items", "open_asks", "reachable", "agent_present", "run_reporting", "terminal_title", "cwd", "run_status"] {
+        for key in ["open_items", "open_asks", "open_reviews", "reachable", "agent_present", "run_reporting", "terminal_title", "cwd", "run_status"] {
             assert!(row.get(key).is_some(), "missing {key} in {row}");
         }
         assert_eq!((row["open_items"].as_i64(), row["reachable"].as_bool(), row["agent_present"].as_bool()), (Some(0), Some(false), Some(false)));
@@ -782,5 +882,173 @@ mod tests {
         assert_eq!(by["bot"]["open_asks"], 0);
         assert_eq!(by["bot"]["terminal_title"], "t");
         assert_eq!(by["bot"]["cwd"], "/tmp");
+    }
+
+    #[tokio::test]
+    async fn only_a_space_manager_bot_may_adopt_into_its_own_space_and_enforced_follows_the_run() {
+        use offdesk_protocol::{AgentRunStatus, RunAgent};
+        let state = test_state();
+        {
+            let conn = state.db.get().unwrap();
+            for id in ["s-a", "s-c"] {
+                crate::db::spaces::create_space(&conn, id, "user-a", id, None, None, None, 0).unwrap();
+            }
+        }
+        let (status, _) = call(&state, Method::POST, "/api/terminal-bots", None, Some(json!({"terminal_id": "t1", "name": "Boss", "space_id": "s-a", "is_manager": true}))).await;
+        assert_eq!(status, StatusCode::CREATED);
+        let (status, _) = call(&state, Method::POST, "/api/terminal-bots", None, Some(json!({"terminal_id": "t2", "name": "Worker", "space_id": "s-a"}))).await;
+        assert_eq!(status, StatusCode::CREATED);
+
+        // A plain worker may not start Bots
+        let adopt = |space: Option<&str>, manager: bool| {
+            let mut body = json!({"terminal_id": "t-plain", "name": "New", "is_manager": manager});
+            if let Some(space) = space {
+                body["space_id"] = json!(space);
+            }
+            body
+        };
+        let (status, body) = call(&state, Method::POST, "/api/terminal-bots", Some("t2"), Some(adopt(None, false))).await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+        // The manager: never a manager, never into another Space
+        let (status, _) = call(&state, Method::POST, "/api/terminal-bots", Some("t1"), Some(adopt(None, true))).await;
+        assert_eq!(status, StatusCode::FORBIDDEN);
+        let (status, body) = call(&state, Method::POST, "/api/terminal-bots", Some("t1"), Some(adopt(Some("s-c"), false))).await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+        // A terminal that isn't a Bot's is refused too
+        let (status, _) = call(&state, Method::POST, "/api/terminal-bots", Some("t-plain"), Some(adopt(None, false))).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        // Into its own Space (named or implied) it works
+        let (status, bot) = call(&state, Method::POST, "/api/terminal-bots", Some("t1"), Some(adopt(None, false))).await;
+        assert_eq!(status, StatusCode::CREATED, "{bot}");
+        assert_eq!((bot["space_id"].as_str(), bot["is_manager"].as_bool()), (Some("s-a"), Some(false)));
+        assert_eq!(bot["enforced"], false, "no Offdesk-started manager run");
+
+        // `enforced`: the latest run was started as a manager with an agent the node can hold back
+        let enforced = |state: &AppState, terminal: &str| {
+            let conn = state.db.get().unwrap();
+            let bots = crate::db::terminal_bots::list_bots(&conn, "user-a", crate::db::terminal_bots::SpaceScope::All).unwrap();
+            let bot = bots.into_iter().find(|b| b.terminal_id == terminal).unwrap();
+            crate::db::terminal_bots::bot_views(&conn, "user-a", vec![bot], &Default::default()).unwrap()[0].enforced
+        };
+        let run = |agent: RunAgent, manager: bool| {
+            let conn = state.db.get().unwrap();
+            let row = crate::db::agent_runs::insert(&conn, "m-a", "t1", agent, "/tmp", AgentRunStatus::Working).unwrap();
+            if manager {
+                crate::db::agent_runs::mark_manager(&conn, &row.id).unwrap();
+            }
+            conn.execute("UPDATE agent_runs SET started_at = started_at + (SELECT COUNT(*) FROM agent_runs) WHERE id = ?1", [&row.id]).unwrap();
+        };
+        assert!(!enforced(&state, "t1"));
+        run(RunAgent::Claude, true);
+        assert!(enforced(&state, "t1"));
+        run(RunAgent::Antigravity, true);
+        assert!(!enforced(&state, "t1"), "agy can't be held back");
+        run(RunAgent::Codex, true);
+        assert!(!enforced(&state, "t1"), "a Codex manager isn't held back (no approvals)");
+        run(RunAgent::Claude, true);
+        assert!(enforced(&state, "t1"));
+        run(RunAgent::Claude, false);
+        assert!(!enforced(&state, "t1"), "the latest run wasn't started as a manager");
+    }
+
+    /// Like `call`, but through the merged router so the message routes are reachable.
+    async fn call_all(
+        state: &AppState,
+        method: Method,
+        uri: &str,
+        terminal: Option<&str>,
+        body: Option<Value>,
+    ) -> (StatusCode, Value) {
+        let token = sign_jwt("user-a", &state.jwt_secret);
+        let mut req = Request::builder()
+            .method(method)
+            .uri(uri)
+            .header(header::AUTHORIZATION, format!("Bearer {token}"))
+            .header(header::CONTENT_TYPE, "application/json");
+        if let Some(t) = terminal {
+            req = req.header(TERMINAL_ID_HEADER, t);
+        }
+        let response = super::router()
+            .merge(crate::routes::bot_messages::router())
+            .with_state(state.clone())
+            .oneshot(req.body(Body::from(body.map(|b| b.to_string()).unwrap_or_default())).unwrap())
+            .await
+            .unwrap();
+        let status = response.status();
+        let bytes = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+        (status, serde_json::from_slice(&bytes).unwrap_or(Value::Null))
+    }
+
+    #[tokio::test]
+    async fn delegation_flow_over_http_handoff_review_accept_and_reject() {
+        let state = test_state();
+        call(&state, Method::POST, "/api/terminal-bots", None, Some(json!({"terminal_id": "t1", "name": "Boss"}))).await;
+        call(&state, Method::POST, "/api/terminal-bots", None, Some(json!({"terminal_id": "t2", "name": "Worker"}))).await;
+
+        // Not a Bot terminal, no kind, no target: refused. No machine is connected, so the
+        // message stays pending.
+        let (status, _) = call_all(&state, Method::POST, "/api/bot-messages", Some("t-plain"), Some(json!({"kind": "question", "to": "@worker", "text": "x"}))).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        let (status, _) = call_all(&state, Method::POST, "/api/bot-messages", Some("t1"), Some(json!({"kind": "shout", "to": "@worker", "text": "x"}))).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        let (status, body) = call_all(&state, Method::POST, "/api/bot-messages", Some("t1"), Some(json!({"kind": "handoff", "to": "@worker", "text": "Fix it"}))).await;
+        assert_eq!((status, body["error"].as_str().map(|e| e.contains("done_means"))), (StatusCode::BAD_REQUEST, Some(true)), "{body}");
+        let (status, body) = call_all(&state, Method::POST, "/api/bot-messages", Some("t1"), Some(json!({"kind": "question", "to": "@boss", "text": "me?"}))).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+
+        let (status, msg) = call_all(
+            &state, Method::POST, "/api/bot-messages", Some("t1"),
+            Some(json!({"kind": "handoff", "to": "@worker", "text": "Fix the redirect", "done_means": "test green", "work_kind": "code"})),
+        )
+        .await;
+        assert_eq!(status, StatusCode::CREATED, "{msg}");
+        assert_eq!((msg["kind"].as_str(), msg["delivery_status"].as_str(), msg["item_number"].as_i64()), (Some("handoff"), Some("pending"), Some(1)));
+        assert_eq!((msg["from_handle"].as_str(), msg["to_handle"].as_str()), (Some("boss"), Some("worker")));
+
+        // The requester reads what it handed over; the worker has no such items.
+        let (_, mine) = call_all(&state, Method::GET, "/api/work-items?requested_by=me", Some("t1"), None).await;
+        assert_eq!(mine.as_array().unwrap().len(), 1);
+        assert_eq!((mine[0]["requested_by_handle"].as_str(), mine[0]["kind"].as_str()), (Some("boss"), Some("code")));
+        let (_, theirs) = call_all(&state, Method::GET, "/api/work-items?requested_by=me", Some("t2"), None).await;
+        assert!(theirs.as_array().unwrap().is_empty());
+        let (status, _) = call_all(&state, Method::GET, "/api/work-items?requested_by=me", None, None).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "`me` needs a bot terminal");
+
+        // The worker cannot close it or fake the hand-back; a code item needs a PR or diff.
+        let (status, _) = call_all(&state, Method::PATCH, "/api/work-items/1", Some("t2"), Some(json!({"status": "done", "note": "x"}))).await;
+        assert_eq!(status, StatusCode::FORBIDDEN);
+        let (status, body) = call_all(&state, Method::POST, "/api/work-items/1/review", Some("t2"), Some(json!({"note": "done"}))).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+        let (status, item) = call_all(&state, Method::POST, "/api/work-items/1/review", Some("t2"), Some(json!({"pr": "https://example.com/pr/9", "note": "ready"}))).await;
+        assert_eq!((status, item["status"].as_str()), (StatusCode::OK, Some("review")), "{item}");
+        // Only the requester or the owner judge it: the worker and the owner-less bystander cannot.
+        let (status, _) = call_all(&state, Method::POST, "/api/work-items/1/accept", Some("t2"), Some(json!({"note": "mine is fine"}))).await;
+        assert_eq!(status, StatusCode::FORBIDDEN);
+        let (status, _) = call_all(&state, Method::POST, "/api/work-items/1/accept", Some("t1"), Some(json!({}))).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "a note is required");
+        let (status, back) = call_all(&state, Method::POST, "/api/work-items/1/reject", Some("t1"), Some(json!({"note": "needs a test"}))).await;
+        assert_eq!((status, back["status"].as_str()), (StatusCode::OK, Some("working")), "{back}");
+        call_all(&state, Method::POST, "/api/work-items/1/review", Some("t2"), Some(json!({"diff": "+x", "note": "added"}))).await;
+        let (status, done) = call_all(&state, Method::POST, "/api/work-items/1/accept", Some("t1"), Some(json!({"note": "verified"}))).await;
+        assert_eq!((status, done["status"].as_str(), done["close_note"].as_str()), (StatusCode::OK, Some("done"), Some("verified")), "{done}");
+
+        // The owner sees the undelivered traffic (nothing is connected), narrowed by status.
+        let (_, held) = call_all(&state, Method::GET, "/api/bot-messages?status=undelivered", None, None).await;
+        let kinds: Vec<_> = held.as_array().unwrap().iter().map(|m| m["kind"].as_str().unwrap()).collect();
+        assert!(kinds.contains(&"handoff") && kinds.contains(&"notice"), "{kinds:?}");
+        let (status, _) = call_all(&state, Method::GET, "/api/bot-messages?status=bogus", None, None).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        // A Bot sees only its own traffic.
+        let (_, boss_view) = call_all(&state, Method::GET, "/api/bot-messages", Some("t1"), None).await;
+        let (_, worker_view) = call_all(&state, Method::GET, "/api/bot-messages?kind=notice", Some("t2"), None).await;
+        assert!(boss_view.as_array().unwrap().len() >= 2);
+        assert!(worker_view.as_array().unwrap().iter().all(|m| m["to_handle"] == "worker" || m["from_handle"] == "worker"));
+        // The owner can hand off and accept without a header.
+        let (status, owner_msg) = call_all(&state, Method::POST, "/api/bot-messages", None, Some(json!({"kind": "handoff", "to": "@worker", "text": "Owner task", "done_means": "ok"}))).await;
+        assert_eq!(status, StatusCode::CREATED, "{owner_msg}");
+        let n = owner_msg["item_number"].as_i64().unwrap();
+        call_all(&state, Method::POST, &format!("/api/work-items/{n}/review"), Some("t2"), Some(json!({"note": "done"}))).await;
+        let (status, _) = call_all(&state, Method::POST, &format!("/api/work-items/{n}/accept"), None, Some(json!({"note": "thanks"}))).await;
+        assert_eq!(status, StatusCode::OK);
     }
 }

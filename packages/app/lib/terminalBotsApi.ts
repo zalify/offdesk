@@ -37,6 +37,8 @@ export interface TerminalBot {
   /** Items in planned / working / waiting / needs_you / review. */
   open_items?: number;
   open_asks?: number;
+  /** Items this Bot handed to others that are back in `review`, waiting for it to accept or reject. */
+  open_reviews?: number;
   terminal_title?: string | null;
   cwd?: string | null;
   /** The terminal is live and its machine is online. */
@@ -47,6 +49,8 @@ export interface TerminalBot {
   run_status?: string | null;
   /** That run has received hook signals, so `run_status` can be trusted. */
   run_reporting?: boolean;
+  /** Offdesk started this Bot's agent as a manager and holds it back from editing and running commands (Claude, Codex). false on a manager: only its dossier says so (「未强制」). */
+  enforced?: boolean;
 }
 
 export interface WorkItem {
@@ -67,6 +71,12 @@ export interface WorkItem {
   closed_at?: number | null;
   stale: boolean;
   waited_days: number;
+  /** `code` items need a PR or diff to enter review. Absent from older hubs (= general). */
+  kind?: "general" | "code";
+  /** The Bot that handed this item over; null/absent: the owner or the Bot itself. */
+  requested_by_bot_id?: string | null;
+  requested_by_name?: string | null;
+  requested_by_handle?: string | null;
 }
 
 export interface WorkItemEvent {
@@ -179,6 +189,16 @@ export function commentWorkItem(id: string, text: string): Promise<WorkItemEvent
   );
 }
 
+/** Owner accepts an item in review (-> done). The hub requires a note. */
+export function acceptWorkItem(id: string, note: string): Promise<WorkItem> {
+  return orchRequest<WorkItem>("POST", `/api/work-items/${encodeURIComponent(id)}/accept`, { note });
+}
+
+/** Owner sends an item in review back to the worker (-> working). The hub requires a note. */
+export function rejectWorkItem(id: string, note: string): Promise<WorkItem> {
+  return orchRequest<WorkItem>("POST", `/api/work-items/${encodeURIComponent(id)}/reject`, { note });
+}
+
 // --- starting agents (POST /api/agent-runs, GET /api/machines/{id}/agents) -----------------
 
 export type StartAgentRunInput = Omit<StartAgentRun, "prompt" | "external_ref" | "permission_mode"> & {
@@ -194,6 +214,8 @@ export function startAgentRun(input: StartAgentRunInput): Promise<StartedAgentRu
   if (!body.label?.trim()) delete body.label;
   if (!body.permission_mode) delete body.permission_mode;
   if (!body.bot) delete body.bot;
+  if (!body.worktree) delete body.worktree;
+  if (!body.manager) delete body.manager;
   return orchRequest<StartedAgentRun>("POST", "/api/agent-runs", body);
 }
 

@@ -236,6 +236,7 @@ function TeamRow({
   const status = botStatus(bot);
   const asks = bot.open_asks ?? 0;
   const items = bot.open_items ?? 0;
+  const reviews = bot.open_reviews ?? 0;
   const menuBtn: CSSProperties = touch
     ? { minHeight: TOUCH_MIN, minWidth: TOUCH_MIN, padding: 0 }
     : { padding: "0 6px" };
@@ -274,6 +275,15 @@ function TeamRow({
               }}
             >
               {bot.name}
+              {isManager && bot.enforced === false ? (
+                <span
+                  data-testid="team-manager-unenforced"
+                  title="这个经理没有由 Offdesk 限制：只靠档案里的分工说明，不能保证它不改文件、不跑命令"
+                  style={{ marginLeft: 6, fontSize: rem(10), fontWeight: 400, color: colors.fg3 }}
+                >
+                  未强制
+                </span>
+              ) : null}
             </span>
             {bot.role ? (
               <span
@@ -292,6 +302,15 @@ function TeamRow({
           {items > 0 ? (
             <span data-testid="team-open-items" title={`${items} 件进行中`} style={{ fontSize: rem(11), color: colors.fg3 }}>
               {items}
+            </span>
+          ) : null}
+          {reviews > 0 ? (
+            <span
+              data-testid="team-review-badge"
+              title={`${reviews} 件交出去的活等它验收`}
+              style={{ fontSize: rem(11), color: colors.accent, whiteSpace: "nowrap" }}
+            >
+              {reviews} 待验收
             </span>
           ) : null}
           {asks > 0 ? (

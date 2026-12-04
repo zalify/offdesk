@@ -1456,6 +1456,14 @@ enum Commands {
     },
     /// Ask the owner a question with options and return immediately; the answer is typed into this terminal
     Ask(commands::terminal_bots::AskArgs),
+    /// Hand work to another Bot in your Space: it takes the responsibility and hands it back with `item review`
+    Handoff(commands::delegation::HandoffArgs),
+    /// Ask another Bot a question and keep the responsibility; it answers with `offdesk reply`
+    Question(commands::delegation::QuestionArgs),
+    /// Answer a question another Bot asked you
+    Reply(commands::delegation::ReplyArgs),
+    /// Messages you sent and received as a Bot, latest first
+    Inbox(commands::delegation::InboxArgs),
     /// Print your dossier as a Bot: who you are, the owner's rules, teammates, your notes, open items
     Dossier {
         /// For agent hooks: print nothing and exit 0 on any problem or outside a Bot terminal
@@ -2700,6 +2708,10 @@ async fn run(cli: Cli) -> Result<(), CliError> {
         Commands::Bot { action } => commands::bots::run(&hub_client, action).await,
         Commands::Item { action } => commands::terminal_bots::run_item(&hub_client, action).await,
         Commands::Ask(args) => commands::terminal_bots::ask(&hub_client, args).await,
+        Commands::Handoff(args) => commands::delegation::handoff(&hub_client, args).await,
+        Commands::Question(args) => commands::delegation::question(&hub_client, args).await,
+        Commands::Reply(args) => commands::delegation::reply(&hub_client, args).await,
+        Commands::Inbox(args) => commands::delegation::inbox(&hub_client, args).await,
         Commands::Dossier { hook, changed } => commands::dossier::dossier(Some(&hub_client), hook, changed).await,
         Commands::Memory { action } => commands::dossier::run_memory(&hub_client, action).await,
         Commands::Rule { action } => commands::dossier::run_rule(&hub_client, action).await,
@@ -2849,6 +2861,8 @@ async fn run(cli: Cli) -> Result<(), CliError> {
                 device_id: None,
                 space_id: None,
                 bot: false,
+                worktree: false,
+                manager: false,
             };
             commands::runs::start(&hub_client, &machine, start, json).await
         }
@@ -3867,6 +3881,59 @@ mod tests {
         ));
         // the legacy `bot item` group still parses
         assert!(parse(&["bot", "item", "ls"]).is_ok());
+    }
+
+    #[test]
+    fn delegation_commands_parse() {
+        use commands::terminal_bots::ItemAction;
+        assert!(matches!(
+            parse(&["handoff", "@dev", "Fix tax", "--done-means", "tests pass", "--title", "Tax", "--item", "#3", "--code"]).unwrap().command,
+            Commands::Handoff(ref a) if a.bot == "@dev" && a.goal == "Fix tax" && a.done_means == "tests pass"
+                && a.title.as_deref() == Some("Tax") && a.item.as_deref() == Some("#3") && a.code
+        ));
+        assert!(parse(&["handoff", "@dev", "Fix tax"]).is_err(), "--done-means is required");
+        assert!(matches!(
+            parse(&["question", "@dev", "which db?"]).unwrap().command,
+            Commands::Question(ref a) if a.bot == "@dev" && a.text == "which db?"
+        ));
+        assert!(matches!(
+            parse(&["reply", "ab12cd", "postgres"]).unwrap().command,
+            Commands::Reply(ref a) if a.message == "ab12cd" && a.text == "postgres"
+        ));
+        assert!(matches!(parse(&["inbox"]).unwrap().command, Commands::Inbox(ref a) if a.limit == 20));
+        assert!(matches!(
+            parse(&["item", "review", "5", "--pr", "https://github.com/a/b/pull/1", "--note", "look at db"]).unwrap().command,
+            Commands::Item { action: ItemAction::Review { ref pr, .. } } if pr.is_some()
+        ));
+        assert!(matches!(
+            parse(&["item", "review", "5", "--diff", "-"]).unwrap().command,
+            Commands::Item { action: ItemAction::Review { diff: Some(ref d), .. } } if d == "-"
+        ));
+        assert!(matches!(
+            parse(&["item", "review", "5", "--diff-file", "/tmp/x.diff"]).unwrap().command,
+            Commands::Item { action: ItemAction::Review { diff_file: Some(_), .. } }
+        ));
+        assert!(parse(&["item", "review", "5", "--pr", "u", "--diff", "-"]).is_err(), "one kind of evidence");
+        assert!(matches!(
+            parse(&["item", "accept", "5", "--note", "good"]).unwrap().command,
+            Commands::Item { action: ItemAction::Accept { .. } }
+        ));
+        assert!(parse(&["item", "reject", "5"]).is_err(), "--note is required");
+        assert!(matches!(
+            parse(&["item", "list", "--requested"]).unwrap().command,
+            Commands::Item { action: ItemAction::List { requested: true, .. } }
+        ));
+        assert!(matches!(
+            parse(&["bot", "spawn", "--name", "Dev", "--role", "worker", "--worktree", "--engine", "codex"]).unwrap().command,
+            Commands::Bot { action: commands::bots::BotAction::Spawn { ref name, worktree: true, ref engine, manager: false, .. } }
+                if name == "Dev" && engine == "codex"
+        ));
+        assert!(matches!(
+            parse(&["bot", "spawn", "--name", "Boss", "--manager", "--dir", "/w"]).unwrap().command,
+            Commands::Bot { action: commands::bots::BotAction::Spawn { manager: true, engine: ref e, .. } } if e == "claude"
+        ));
+        assert!(parse(&["bot", "spawn", "--name", "X", "--engine", "gpt"]).is_err());
+        assert!(parse(&["bot", "spawn"]).is_err(), "--name is required");
     }
 
     #[test]

@@ -1103,14 +1103,16 @@ impl HubClient {
     }
 
     /// Start an agent in a new terminal; None when the hub is too old to.
-    pub async fn start_agent_run(
+    /// `start_agent_run` as the Bot living in `terminal` (None: as the owner).
+    pub async fn start_agent_run_as(
         &self,
         start: &offdesk_protocol::StartAgentRun,
+        terminal: Option<&str>,
     ) -> Result<Option<offdesk_protocol::StartedAgentRun>, CliError> {
+        let body = serde_json::to_value(start)
+            .map_err(|error| CliError::Protocol(format!("can't encode the request: {error}")))?;
         let response = self
-            .http
-            .post(self.url("/agent-runs"))
-            .json(start)
+            .bot_request(reqwest::Method::POST, "/agent-runs", Some(&body), terminal)
             .send()
             .await
             .map_err(network_error)?;
