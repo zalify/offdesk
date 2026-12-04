@@ -1,0 +1,942 @@
+//! Terminal Bots, the work-item ledger and asking the owner.
+//!
+//! A terminal Bot is an existing terminal the owner adopted as a long-lived worker. The
+//! agent inside it keeps its commitments as ledger items (`offdesk item ...`) and asks
+//! the owner for decisions with `offdesk ask`. Every request sends `X-Offdesk-Terminal-Id`
+//! from `$OFFDESK_TERMINAL_ID`, which is how the hub tells that Bot apart from the owner.
+
+use std::collections::HashMap;
+use std::io::Read;
+
+use clap::{Args, Subcommand};
+use offdesk_protocol::SpaceInfo;
+use reqwest::Method;
+use serde::Deserialize;
+use serde_json::{json, Value};
+
+use crate::client::HubClient;
+use crate::commands::spaces::resolve_space;
+use crate::resolve::short_id;
+use crate::CliError;
+
+const TERMINAL_ENV: &str = "OFFDESK_TERMINAL_ID";
+const ITEM_STATUSES: &[&str] = &[
+    "planned",
+    "working",
+    "waiting",
+    "needs_you",
+    "review",
+    "done",
+    "canceled",
+];
+
+// --- clap definitions -------------------------------------------------------------------
+
+/// `offdesk item ...`: the ledger of this Bot's commitments.
+#[derive(Subcommand)]
+pub enum ItemAction {
+    /// Add a commitment to your ledger and print `#<number> <title>`
+    Add {
+        /// Short title
+        title: String,
+        /// Details
+        #[arg(long)]
+        body: Option<String>,
+        /// What "done" means (one line)
+        #[arg(long)]
+        done_means: Option<String>,
+        /// Initial status
+        #[arg(long, default_value = "planned", value_parser = ["planned", "working"])]
+        status: String,
+        /// Machine-readable JSON on stdout
+        #[arg(long)]
+        json: bool,
+    },
+    /// Change an item's status (`waiting` needs --waiting-on)
+    Set {
+        /// Item number (`12` or `#12`)
+        number: String,
+        /// New status
+        #[arg(long, value_parser = ITEM_STATUSES.to_vec())]
+        status: String,
+        /// What you are waiting for (required for `--status waiting`)
+        #[arg(long)]
+        waiting_on: Option<String>,
+        /// Short note recorded with the change
+        #[arg(long)]
+        note: Option<String>,
+    },
+    /// Close an item as done; the note says what was delivered (attach PR/diff links)
+    Done {
+        /// Item number (`12` or `#12`)
+        number: String,
+        /// What was delivered
+        #[arg(long)]
+        note: String,
+    },
+    /// Cancel an item
+    Cancel {
+        /// Item number (`12` or `#12`)
+        number: String,
+        /// Why it was canceled
+        #[arg(long)]
+        reason: String,
+    },
+    /// Add a comment to an item's event log
+    Comment {
+        /// Item number (`12` or `#12`)
+        number: String,
+        /// Comment text (`-` reads stdin)
+        #[arg(long)]
+        text: Option<String>,
+        /// Read the comment from a file (`-` reads stdin)
+        #[arg(long)]
+        body_file: Option<String>,
+    },
+    /// List items (default: this Bot's open items; elsewhere all open items)
+    #[command(visible_alias = "ls")]
+    List {
+        /// Include closed items (done, canceled)
+        #[arg(long)]
+        all: bool,
+        /// Only this status
+        #[arg(long, value_parser = ITEM_STATUSES.to_vec())]
+        status: Option<String>,
+        /// Space name, id or prefix (`default` = the Default Space)
+        #[arg(long)]
+        space: Option<String>,
+        /// Only this Bot's items (handle or id)
+        #[arg(long)]
+        bot: Option<String>,
+        /// Machine-readable JSON on stdout
+        #[arg(long)]
+        json: bool,
+    },
+    /// Show one item with its event log (actor, stale and waited days)
+    Show {
+        /// Item number (`12` or `#12`)
+        number: String,
+        /// Machine-readable JSON on stdout
+        #[arg(long)]
+        json: bool,
+    },
+}
+
+/// `offdesk ask "<question>" --option A --option B`
+#[derive(Args)]
+pub struct AskArgs {
+    /// The question for the owner
+    pub question: String,
+    /// An answer the owner can pick (repeat for several, at least one)
+    #[arg(long = "option", required = true)]
+    pub options: Vec<String>,
+    /// The option you recommend (must be one of the options)
+    #[arg(long)]
+    pub recommended: Option<String>,
+    /// Ledger item this question blocks (`12` or `#12`); it becomes needs_you
+    #[arg(long)]
+    pub item: Option<String>,
+    /// Do not let the owner type a free-text answer
+    #[arg(long)]
+    pub no_free_text: bool,
+    /// Machine-readable JSON on stdout
+    #[arg(long)]
+    pub json: bool,
+}
+
+// --- hub shapes -------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct TerminalBot {
+    pub id: String,
+    #[serde(default)]
+    pub space_id: Option<String>,
+    #[serde(default)]
+    pub terminal_id: String,
+    pub name: String,
+    #[serde(default)]
+    pub handle: String,
+    #[serde(default)]
+    pub role: String,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+struct ByTerminal {
+    bot: Option<TerminalBot>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+struct WorkItem {
+    number: i64,
+    bot_id: String,
+    title: String,
+    #[serde(default)]
+    body: String,
+    #[serde(default)]
+    done_means: String,
+    status: String,
+    #[serde(default)]
+    waiting_on: String,
+    #[serde(default)]
+    close_note: String,
+    #[serde(default)]
+    updated_at: i64,
+    #[serde(default)]
+    stale: bool,
+    #[serde(default)]
+    waited_days: i64,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+struct ItemEvent {
+    seq: i64,
+    kind: String,
+    #[serde(default)]
+    actor_kind: String,
+    #[serde(default)]
+    actor_ref: Option<String>,
+    #[serde(default)]
+    payload: Value,
+    #[serde(default)]
+    at: i64,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+struct ItemDetail {
+    #[serde(flatten)]
+    item: WorkItem,
+    #[serde(default)]
+    events: Vec<ItemEvent>,
+}
+
+// --- small pure helpers -----------------------------------------------------------------
+
+/// The terminal this CLI runs in (`$OFFDESK_TERMINAL_ID`), if any.
+pub fn terminal_id_from_env() -> Option<String> {
+    std::env::var(TERMINAL_ENV)
+        .ok()
+        .map(|id| id.trim().to_string())
+        .filter(|id| !id.is_empty())
+}
+
+fn need_terminal(what: &str) -> Result<String, CliError> {
+    terminal_id_from_env().ok_or_else(|| {
+        CliError::Usage(format!(
+            "{what} must run inside an Offdesk terminal (${TERMINAL_ENV} is not set)"
+        ))
+    })
+}
+
+/// `12` or `#12` to the number the hub expects.
+pub fn parse_item_number(raw: &str) -> Result<i64, CliError> {
+    raw.trim()
+        .trim_start_matches('#')
+        .parse::<i64>()
+        .ok()
+        .filter(|n| *n > 0)
+        .ok_or_else(|| CliError::Usage(format!("'{raw}' is not an item number (use e.g. 12 or #12)")))
+}
+
+/// What a `--space` argument means: `default` is the Default Space (no Space row, `None`);
+/// anything else must match a Space by id, unique prefix, or name.
+pub fn resolve_space_choice(arg: &str, spaces: &[SpaceInfo]) -> Result<Option<String>, CliError> {
+    let arg = arg.trim();
+    if arg.eq_ignore_ascii_case("default") {
+        return Ok(None);
+    }
+    resolve_space(arg, spaces).map(|space| Some(space.id.clone()))
+}
+
+async fn resolve_space_arg(client: &HubClient, arg: &str) -> Result<Option<String>, CliError> {
+    if arg.trim().eq_ignore_ascii_case("default") {
+        return Ok(None);
+    }
+    let spaces = client.spaces().await?;
+    resolve_space_choice(arg, &spaces)
+}
+
+/// A Bot by exact id, `@handle` / handle, or unique id prefix.
+pub fn resolve_terminal_bot<'a>(
+    query: &str,
+    bots: &'a [TerminalBot],
+) -> Result<&'a TerminalBot, CliError> {
+    let q = query.trim().trim_start_matches('@');
+    if let Some(bot) = bots.iter().find(|b| b.id == q) {
+        return Ok(bot);
+    }
+    if let Some(bot) = bots.iter().find(|b| b.handle.eq_ignore_ascii_case(q)) {
+        return Ok(bot);
+    }
+    let matches: Vec<&TerminalBot> = bots.iter().filter(|b| !q.is_empty() && b.id.starts_with(q)).collect();
+    match matches.len() {
+        1 => Ok(matches[0]),
+        0 => Err(CliError::Usage(format!("no Bot matching '{query}' (use its @handle or id)"))),
+        _ => Err(CliError::Usage(format!("'{query}' is ambiguous — use the @handle or a longer id"))),
+    }
+}
+
+fn ago(now_ms: i64, at_ms: i64) -> String {
+    let secs = ((now_ms - at_ms) / 1000).max(0);
+    match secs {
+        0..=59 => "now".to_string(),
+        60..=3599 => format!("{}m", secs / 60),
+        3600..=86_399 => format!("{}h", secs / 3600),
+        _ => format!("{}d", secs / 86_400),
+    }
+}
+
+fn now_ms() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0)
+}
+
+fn query_string(pairs: &[(&str, String)]) -> String {
+    if pairs.is_empty() {
+        return String::new();
+    }
+    let encoded: Vec<String> = pairs
+        .iter()
+        .map(|(k, v)| format!("{k}={}", urlencode(v)))
+        .collect();
+    format!("?{}", encoded.join("&"))
+}
+
+fn urlencode(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    for byte in raw.bytes() {
+        match byte {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => out.push(byte as char),
+            _ => out.push_str(&format!("%{byte:02X}")),
+        }
+    }
+    out
+}
+
+fn read_stdin() -> Result<String, CliError> {
+    let mut buf = String::new();
+    std::io::stdin()
+        .read_to_string(&mut buf)
+        .map_err(|e| CliError::Usage(format!("failed to read stdin: {e}")))?;
+    Ok(buf)
+}
+
+/// Text from `--text` or `--body-file`; `-` means stdin for either.
+fn text_input(text: Option<String>, file: Option<String>) -> Result<String, CliError> {
+    let value = match (text, file) {
+        (Some(_), Some(_)) => {
+            return Err(CliError::Usage("use either --text or --body-file, not both".into()))
+        }
+        (Some(t), None) if t == "-" => read_stdin()?,
+        (Some(t), None) => t,
+        (None, Some(f)) if f == "-" => read_stdin()?,
+        (None, Some(f)) => std::fs::read_to_string(&f)
+            .map_err(|e| CliError::Usage(format!("failed to read '{f}': {e}")))?,
+        (None, None) => {
+            return Err(CliError::Usage("give the comment with --text or --body-file".into()))
+        }
+    };
+    let value = value.trim().to_string();
+    if value.is_empty() {
+        return Err(CliError::Usage("the comment is empty".into()));
+    }
+    Ok(value)
+}
+
+fn space_label(space_id: &Option<String>, spaces: &[SpaceInfo]) -> String {
+    match space_id {
+        None => "Default".to_string(),
+        Some(id) => spaces
+            .iter()
+            .find(|s| &s.id == id)
+            .map(|s| s.name.clone())
+            .unwrap_or_else(|| short_id(id).to_string()),
+    }
+}
+
+fn payload_summary(payload: &Value) -> String {
+    match payload {
+        Value::Null => String::new(),
+        Value::Object(map) => map
+            .iter()
+            .filter_map(|(k, v)| {
+                let text = match v {
+                    Value::String(s) if s.is_empty() => return None,
+                    Value::String(s) => s.clone(),
+                    Value::Null => return None,
+                    other => other.to_string(),
+                };
+                Some(format!("{k}={text}"))
+            })
+            .collect::<Vec<_>>()
+            .join(" "),
+        other => other.to_string(),
+    }
+}
+
+fn item_line(item: &WorkItem, bots: &HashMap<String, String>, now: i64) -> String {
+    let bot = bots
+        .get(&item.bot_id)
+        .map(|h| format!("@{h}"))
+        .unwrap_or_else(|| short_id(&item.bot_id).to_string());
+    let mut line = format!(
+        "#{:<4} {:<9} {:<14} {:>4}  {}",
+        item.number,
+        item.status,
+        bot,
+        ago(now, item.updated_at),
+        item.title
+    );
+    if !item.waiting_on.is_empty() {
+        line.push_str(&format!("  (waiting on: {})", item.waiting_on));
+    }
+    if item.stale {
+        line.push_str("  [stale]");
+    }
+    line
+}
+
+// --- Bot management ---------------------------------------------------------------------
+
+/// The Bot living in `terminal_id`, if any.
+async fn bot_for_terminal(client: &HubClient, terminal_id: &str) -> Result<Option<TerminalBot>, CliError> {
+    let path = format!("/terminal-bots/by-terminal/{}", urlencode(terminal_id));
+    let resp: ByTerminal = client.call_bot(Method::GET, &path, None, None).await?;
+    Ok(resp.bot)
+}
+
+pub async fn list_bots_raw(client: &HubClient, space: Option<&str>) -> Result<Vec<Value>, CliError> {
+    let query = match space {
+        None => String::new(),
+        Some(arg) => match resolve_space_arg(client, arg).await? {
+            None => query_string(&[("unscoped", "true".to_string())]),
+            Some(id) => query_string(&[("space_id", id)]),
+        },
+    };
+    client
+        .call_bot(Method::GET, &format!("/terminal-bots{query}"), None, None)
+        .await
+}
+
+fn bot_line(bot: &TerminalBot, spaces: &[SpaceInfo]) -> String {
+    let role = if bot.role.is_empty() { "-" } else { bot.role.as_str() };
+    format!(
+        "{:<10} {:<16} {:<18} {:<14} {}",
+        short_id(&bot.id),
+        format!("@{}", bot.handle),
+        bot.name,
+        space_label(&bot.space_id, spaces),
+        role
+    )
+}
+
+/// Print the Terminal Bots table (header + rows).
+pub async fn print_terminal_bots(client: &HubClient, bots: &[Value]) {
+    let spaces = client.spaces().await.unwrap_or_default();
+    super::out_line("Terminal Bots");
+    super::out_line(&format!(
+        "{:<10} {:<16} {:<18} {:<14} {}",
+        "ID", "HANDLE", "NAME", "SPACE", "ROLE"
+    ));
+    for value in bots {
+        if let Ok(bot) = serde_json::from_value::<TerminalBot>(value.clone()) {
+            super::out_line(&bot_line(&bot, &spaces));
+        }
+    }
+}
+
+pub async fn adopt(
+    client: &HubClient,
+    terminal: Option<String>,
+    name: String,
+    role: Option<String>,
+    handle: Option<String>,
+    space: Option<String>,
+    json: bool,
+) -> Result<(), CliError> {
+    let terminal_id = match terminal {
+        Some(t) => resolve_terminal_arg(client, &t).await?,
+        None => need_terminal("`offdesk bot adopt` without --terminal")?,
+    };
+    let mut body = json!({ "terminal_id": terminal_id, "name": name });
+    if let Some(role) = role {
+        body["role"] = json!(role);
+    }
+    if let Some(handle) = handle {
+        body["handle"] = json!(handle.trim().trim_start_matches('@'));
+    }
+    if let Some(space) = space {
+        if let Some(id) = resolve_space_arg(client, &space).await? {
+            body["space_id"] = json!(id);
+        }
+    }
+    let raw: Value = client.call_bot(Method::POST, "/terminal-bots", Some(&body), None).await?;
+    if json {
+        super::out_line(&super::json_pretty(&raw)?);
+        return Ok(());
+    }
+    let bot: TerminalBot = from_value(raw)?;
+    let spaces = client.spaces().await.unwrap_or_default();
+    super::out_line(&format!(
+        "Adopted terminal {} as Bot {} (@{}) in {}.",
+        short_id(&bot.terminal_id),
+        bot.name,
+        bot.handle,
+        space_label(&bot.space_id, &spaces)
+    ));
+    Ok(())
+}
+
+async fn resolve_terminal_arg(client: &HubClient, query: &str) -> Result<String, CliError> {
+    // A prefix is resolved against the live terminal list; anything else goes to the hub
+    // as given, which answers "terminal not found" for an unknown id.
+    match super::resolve_terminal(client, query).await {
+        Ok(terminal) => Ok(terminal.id),
+        Err(CliError::Usage(message)) if message.contains("ambiguous") => Err(CliError::Usage(message)),
+        Err(CliError::Usage(_)) => Ok(query.trim().to_string()),
+        Err(other) => Err(other),
+    }
+}
+
+fn from_value<T: for<'de> Deserialize<'de>>(value: Value) -> Result<T, CliError> {
+    serde_json::from_value(value)
+        .map_err(|e| CliError::Protocol(format!("unexpected hub response: {e}")))
+}
+
+pub async fn whoami(client: &HubClient, json: bool) -> Result<(), CliError> {
+    let bot = match terminal_id_from_env() {
+        Some(id) => bot_for_terminal(client, &id).await?,
+        None => None,
+    };
+    let Some(bot) = bot else {
+        if json {
+            super::out_line(&super::json_pretty(&json!({ "bot": null }))?);
+        } else {
+            super::out_line("this terminal is not a Bot");
+        }
+        std::process::exit(1);
+    };
+    if json {
+        super::out_line(&super::json_pretty(&json!({
+            "bot": {
+                "id": bot.id, "name": bot.name, "handle": bot.handle, "role": bot.role,
+                "space_id": bot.space_id, "terminal_id": bot.terminal_id,
+            }
+        }))?);
+        return Ok(());
+    }
+    let spaces = client.spaces().await.unwrap_or_default();
+    super::out_line(&format!(
+        "You are Bot {} (@{}) in Space {}",
+        bot.name,
+        bot.handle,
+        space_label(&bot.space_id, &spaces)
+    ));
+    if !bot.role.is_empty() {
+        super::out_line(&format!("Role: {}", bot.role));
+    }
+    Ok(())
+}
+
+/// The Bot a command targets: the named one, else this terminal's.
+async fn target_bot(client: &HubClient, query: Option<&str>) -> Result<TerminalBot, CliError> {
+    match query {
+        Some(q) => {
+            let raw: Vec<Value> = list_bots_raw(client, None).await?;
+            let bots: Vec<TerminalBot> = raw.into_iter().filter_map(|v| from_value(v).ok()).collect();
+            resolve_terminal_bot(q, &bots).cloned()
+        }
+        None => {
+            let terminal_id = need_terminal("this command without a <bot> argument")?;
+            bot_for_terminal(client, &terminal_id)
+                .await?
+                .ok_or_else(|| CliError::Usage("not a bot terminal — run `offdesk bot adopt` first".into()))
+        }
+    }
+}
+
+pub async fn archive(client: &HubClient, bot: Option<String>) -> Result<(), CliError> {
+    let target = target_bot(client, bot.as_deref()).await?;
+    let path = format!("/terminal-bots/{}", target.id);
+    let _: Value = client
+        .call_bot(Method::DELETE, &path, None, terminal_id_from_env().as_deref())
+        .await?;
+    super::out_line(&format!(
+        "Archived Bot {} (@{}). The terminal itself is untouched.",
+        target.name, target.handle
+    ));
+    Ok(())
+}
+
+pub async fn set(
+    client: &HubClient,
+    bot: Option<String>,
+    name: Option<String>,
+    role: Option<String>,
+    space: Option<String>,
+) -> Result<(), CliError> {
+    if name.is_none() && role.is_none() && space.is_none() {
+        return Err(CliError::Usage("nothing to change — pass --name, --role or --space".into()));
+    }
+    let target = target_bot(client, bot.as_deref()).await?;
+    let mut body = serde_json::Map::new();
+    if let Some(name) = name {
+        body.insert("name".into(), json!(name));
+    }
+    if let Some(role) = role {
+        body.insert("role".into(), json!(role));
+    }
+    if let Some(space) = space {
+        // `default` sends an explicit null (move to the Default Space)
+        body.insert("space_id".into(), json!(resolve_space_arg(client, &space).await?));
+    }
+    let path = format!("/terminal-bots/{}", target.id);
+    let updated: TerminalBot = client
+        .call_bot(Method::PATCH, &path, Some(&Value::Object(body)), terminal_id_from_env().as_deref())
+        .await?;
+    let spaces = client.spaces().await.unwrap_or_default();
+    super::out_line(&format!(
+        "Updated Bot {} (@{}) in {}.",
+        updated.name,
+        updated.handle,
+        space_label(&updated.space_id, &spaces)
+    ));
+    Ok(())
+}
+
+// --- ledger -----------------------------------------------------------------------------
+
+async fn bot_names(client: &HubClient) -> HashMap<String, String> {
+    match list_bots_raw(client, None).await {
+        Ok(raw) => raw
+            .into_iter()
+            .filter_map(|v| from_value::<TerminalBot>(v).ok())
+            .map(|b| (b.id, b.handle))
+            .collect(),
+        Err(_) => HashMap::new(),
+    }
+}
+
+pub async fn run_item(client: &HubClient, action: ItemAction) -> Result<(), CliError> {
+    let terminal = terminal_id_from_env();
+    let terminal = terminal.as_deref();
+    match action {
+        ItemAction::Add { title, body, done_means, status, json } => {
+            need_terminal("`offdesk item add`")?;
+            let mut payload = json!({ "title": title, "status": status });
+            if let Some(body) = body {
+                payload["body"] = json!(body);
+            }
+            if let Some(done_means) = done_means {
+                payload["done_means"] = json!(done_means);
+            }
+            let raw: Value = client.call_bot(Method::POST, "/work-items", Some(&payload), terminal).await?;
+            if json {
+                super::out_line(&super::json_pretty(&raw)?);
+            } else {
+                let item: WorkItem = from_value(raw)?;
+                super::out_line(&format!("#{} {}", item.number, item.title));
+            }
+            Ok(())
+        }
+        ItemAction::Set { number, status, waiting_on, note } => {
+            let mut payload = json!({ "status": status });
+            if let Some(w) = waiting_on {
+                payload["waiting_on"] = json!(w);
+            }
+            if let Some(n) = note {
+                payload["note"] = json!(n);
+            }
+            patch_item(client, &number, payload, terminal).await
+        }
+        ItemAction::Done { number, note } => {
+            patch_item(client, &number, json!({ "status": "done", "note": note }), terminal).await
+        }
+        ItemAction::Cancel { number, reason } => {
+            patch_item(client, &number, json!({ "status": "canceled", "note": reason }), terminal).await
+        }
+        ItemAction::Comment { number, text, body_file } => {
+            let n = parse_item_number(&number)?;
+            let text = text_input(text, body_file)?;
+            let path = format!("/work-items/{n}/comments");
+            let _: Value = client
+                .call_bot(Method::POST, &path, Some(&json!({ "text": text })), terminal)
+                .await?;
+            super::out_line(&format!("Commented on #{n}"));
+            Ok(())
+        }
+        ItemAction::List { all, status, space, bot, json } => {
+            let mut pairs: Vec<(&str, String)> = Vec::new();
+            if all {
+                pairs.push(("include_closed", "true".into()));
+            }
+            if let Some(status) = status {
+                pairs.push(("status", status));
+            }
+            if let Some(space) = space {
+                match resolve_space_arg(client, &space).await? {
+                    None => pairs.push(("unscoped", "true".into())),
+                    Some(id) => pairs.push(("space_id", id)),
+                }
+            }
+            // Default scope: inside a Bot terminal, this Bot's own items
+            if let Some(query) = bot {
+                let target = target_bot(client, Some(&query)).await?;
+                pairs.push(("bot_id", target.id));
+            } else if let Some(id) = terminal {
+                if let Some(me) = bot_for_terminal(client, id).await? {
+                    pairs.push(("bot_id", me.id));
+                }
+            }
+            let path = format!("/work-items{}", query_string(&pairs));
+            let raw: Vec<Value> = client.call_bot(Method::GET, &path, None, None).await?;
+            if json {
+                super::out_line(&super::json_pretty(&raw)?);
+                return Ok(());
+            }
+            if raw.is_empty() {
+                super::out_line("(no items)");
+                return Ok(());
+            }
+            let names = bot_names(client).await;
+            let now = now_ms();
+            for value in raw {
+                let item: WorkItem = from_value(value)?;
+                super::out_line(&item_line(&item, &names, now));
+            }
+            Ok(())
+        }
+        ItemAction::Show { number, json } => {
+            let n = parse_item_number(&number)?;
+            let raw: Value = client
+                .call_bot(Method::GET, &format!("/work-items/{n}"), None, None)
+                .await?;
+            if json {
+                super::out_line(&super::json_pretty(&raw)?);
+                return Ok(());
+            }
+            let detail: ItemDetail = from_value(raw)?;
+            let names = bot_names(client).await;
+            let now = now_ms();
+            let item = &detail.item;
+            super::out_line(&item_line(item, &names, now));
+            if item.stale || item.waited_days > 0 {
+                super::out_line(&format!(
+                    "Waited {}d{}",
+                    item.waited_days,
+                    if item.stale { " (stale)" } else { "" }
+                ));
+            }
+            for (label, value) in [
+                ("Done means", &item.done_means),
+                ("Body", &item.body),
+                ("Close note", &item.close_note),
+            ] {
+                if !value.is_empty() {
+                    super::out_line(&format!("{label}: {value}"));
+                }
+            }
+            super::out_line("Events:");
+            for event in &detail.events {
+                let actor = match (event.actor_kind.as_str(), event.actor_ref.as_deref()) {
+                    ("bot", Some(id)) => names
+                        .get(id)
+                        .map(|h| format!("@{h}"))
+                        .unwrap_or_else(|| short_id(id).to_string()),
+                    (kind, _) => kind.to_string(),
+                };
+                super::out_line(&format!(
+                    "  {:>3}  {:>4}  {:<12} {:<10} {}",
+                    event.seq,
+                    ago(now, event.at),
+                    event.kind,
+                    actor,
+                    payload_summary(&event.payload)
+                ));
+            }
+            Ok(())
+        }
+    }
+}
+
+async fn patch_item(
+    client: &HubClient,
+    number: &str,
+    payload: Value,
+    terminal: Option<&str>,
+) -> Result<(), CliError> {
+    let n = parse_item_number(number)?;
+    let item: WorkItem = client
+        .call_bot(Method::PATCH, &format!("/work-items/{n}"), Some(&payload), terminal)
+        .await?;
+    let mut line = format!("#{} {} -> {}", item.number, item.title, item.status);
+    if !item.waiting_on.is_empty() {
+        line.push_str(&format!(" (waiting on: {})", item.waiting_on));
+    }
+    super::out_line(&line);
+    Ok(())
+}
+
+// --- ask --------------------------------------------------------------------------------
+
+pub fn ask_payload(args: &AskArgs) -> Result<Value, CliError> {
+    let mut payload = json!({
+        "question": args.question,
+        "options": args.options,
+        "allow_free_text": !args.no_free_text,
+    });
+    if let Some(rec) = &args.recommended {
+        payload["recommended"] = json!(rec);
+    }
+    if let Some(item) = &args.item {
+        payload["item"] = json!(parse_item_number(item)?.to_string());
+    }
+    Ok(payload)
+}
+
+pub async fn ask(client: &HubClient, args: AskArgs) -> Result<(), CliError> {
+    let terminal = need_terminal("`offdesk ask`")?;
+    let payload = ask_payload(&args)?;
+    let raw: Value = client
+        .call_bot(Method::POST, "/bot-asks", Some(&payload), Some(&terminal))
+        .await?;
+    if args.json {
+        super::out_line(&super::json_pretty(&raw)?);
+        return Ok(());
+    }
+    let id = raw.get("id").and_then(Value::as_str).unwrap_or("?");
+    super::out_line(&format!(
+        "Asked the owner (ask {}). The answer will be typed into this terminal as \"[Offdesk] 主人回答了你的问题…\"; keep working on other things meanwhile.",
+        short_id(id)
+    ));
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::client::{bot_status_error, TERMINAL_ID_HEADER};
+    use crate::config::ResolvedConfig;
+    use reqwest::StatusCode;
+
+    fn space(id: &str, name: &str) -> SpaceInfo {
+        serde_json::from_value(json!({
+            "id": id, "name": name, "icon": null, "color": null, "default_cwd": null,
+            "sort_order": 0, "created_at": 0, "updated_at": 0
+        }))
+        .unwrap()
+    }
+
+    fn bot(id: &str, handle: &str) -> TerminalBot {
+        TerminalBot {
+            id: id.into(),
+            space_id: None,
+            terminal_id: "t".into(),
+            name: handle.into(),
+            handle: handle.into(),
+            role: String::new(),
+        }
+    }
+
+    #[test]
+    fn item_numbers_accept_hash_prefix() {
+        assert_eq!(parse_item_number("12").unwrap(), 12);
+        assert_eq!(parse_item_number("#7").unwrap(), 7);
+        assert!(parse_item_number("0").is_err());
+        assert!(parse_item_number("abc").is_err());
+    }
+
+    #[test]
+    fn space_default_means_no_space_and_names_resolve() {
+        let spaces = vec![space("sp-aaaa1111", "Work"), space("sp-bbbb2222", "Home")];
+        assert_eq!(resolve_space_choice("default", &spaces).unwrap(), None);
+        assert_eq!(resolve_space_choice("Default", &spaces).unwrap(), None);
+        assert_eq!(resolve_space_choice("work", &spaces).unwrap().as_deref(), Some("sp-aaaa1111"));
+        assert_eq!(resolve_space_choice("sp-bbbb", &spaces).unwrap().as_deref(), Some("sp-bbbb2222"));
+        assert!(resolve_space_choice("nope", &spaces).is_err());
+    }
+
+    #[test]
+    fn bots_resolve_by_handle_id_and_prefix() {
+        let bots = vec![bot("abc12345", "atlas"), bot("abd99999", "probe")];
+        assert_eq!(resolve_terminal_bot("@atlas", &bots).unwrap().id, "abc12345");
+        assert_eq!(resolve_terminal_bot("PROBE", &bots).unwrap().id, "abd99999");
+        assert_eq!(resolve_terminal_bot("abc1", &bots).unwrap().id, "abc12345");
+        assert!(resolve_terminal_bot("ab", &bots).is_err(), "ambiguous prefix");
+        assert!(resolve_terminal_bot("zzz", &bots).is_err());
+    }
+
+    #[test]
+    fn text_input_rules() {
+        assert_eq!(text_input(Some(" hi ".into()), None).unwrap(), "hi");
+        assert!(text_input(None, None).is_err());
+        assert!(text_input(Some("a".into()), Some("b".into())).is_err());
+        assert!(text_input(Some("   ".into()), None).is_err());
+    }
+
+    #[test]
+    fn ask_payload_maps_flags() {
+        let args = AskArgs {
+            question: "Ship?".into(),
+            options: vec!["A".into(), "B".into()],
+            recommended: Some("A".into()),
+            item: Some("#3".into()),
+            no_free_text: true,
+            json: false,
+        };
+        let p = ask_payload(&args).unwrap();
+        assert_eq!(p["options"], json!(["A", "B"]));
+        assert_eq!(p["recommended"], "A");
+        assert_eq!(p["item"], "3");
+        assert_eq!(p["allow_free_text"], false);
+    }
+
+    #[test]
+    fn hub_errors_map_to_actionable_one_liners() {
+        let msg = |status: u16, error: &str| {
+            bot_status_error(StatusCode::from_u16(status).unwrap(), &json!({ "error": error }).to_string())
+                .to_string()
+        };
+        assert_eq!(
+            msg(400, "not a bot terminal"),
+            "not a bot terminal — run `offdesk bot adopt` first"
+        );
+        assert!(msg(400, "waiting requires waiting_on (what are you waiting for?)").contains("--waiting-on"));
+        assert!(msg(400, "marking an item done requires a close note").contains("--note"));
+        assert!(msg(400, "canceling requires a reason").contains("--reason"));
+        assert_eq!(
+            msg(403, "only the bot that owns this item or the owner can change it"),
+            "only the owning Bot or the owner can change this item"
+        );
+        assert!(msg(403, "only a bot can ask; use a Bot terminal").contains("offdesk bot adopt"));
+        assert_eq!(msg(404, "item not found"), "item not found");
+        assert_eq!(msg(400, "an ask needs 1 to 6 options"), "an ask needs 1 to 6 options");
+        assert!(msg(500, "DB error: x").contains("500"));
+    }
+
+    #[test]
+    fn terminal_id_header_is_sent_only_when_known() {
+        let client = HubClient::new(&ResolvedConfig {
+            url: "http://127.0.0.1:1".into(),
+            token: "tok".into(),
+        })
+        .unwrap();
+        let with = client
+            .bot_request(Method::GET, "/work-items", None, Some(" term-1 "))
+            .build()
+            .unwrap();
+        assert_eq!(with.headers().get(TERMINAL_ID_HEADER).unwrap(), "term-1");
+        let without = client.bot_request(Method::GET, "/work-items", None, None).build().unwrap();
+        assert!(without.headers().get(TERMINAL_ID_HEADER).is_none());
+        let blank = client.bot_request(Method::GET, "/work-items", None, Some("  ")).build().unwrap();
+        assert!(blank.headers().get(TERMINAL_ID_HEADER).is_none());
+    }
+
+    #[test]
+    fn age_formatting() {
+        assert_eq!(ago(100_000, 100_000), "now");
+        assert_eq!(ago(10_000_000, 10_000_000 - 120_000), "2m");
+        assert_eq!(ago(10_000_000_000, 10_000_000_000 - 3 * 86_400_000), "3d");
+    }
+}

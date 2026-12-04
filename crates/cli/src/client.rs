@@ -13,6 +13,9 @@ use crate::CliError;
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 
+/// Tells the hub which terminal (and so which Bot) a request comes from.
+pub const TERMINAL_ID_HEADER: &str = "X-Offdesk-Terminal-Id";
+
 /// Request body for POST /api/machines/{id}/terminals.
 #[derive(Serialize)]
 pub struct CreateTerminalRequest<'a> {
@@ -1398,6 +1401,50 @@ impl HubClient {
         parse_json(request.send().await.map_err(network_error)?).await
     }
 
+    /// Build a JSON request to `/api{path}` that acts as the Bot living in `terminal_id`
+    /// (the hub reads `X-Offdesk-Terminal-Id` to tell a Bot from the owner).
+    pub(crate) fn bot_request(
+        &self,
+        method: reqwest::Method,
+        path: &str,
+        body: Option<&serde_json::Value>,
+        terminal_id: Option<&str>,
+    ) -> reqwest::RequestBuilder {
+        let mut request = self.http.request(method, self.url(path));
+        if let Some(terminal_id) = terminal_id.map(str::trim).filter(|id| !id.is_empty()) {
+            if let Ok(value) = HeaderValue::from_str(terminal_id) {
+                request = request.header(TERMINAL_ID_HEADER, value);
+            }
+        }
+        if let Some(body) = body {
+            request = request.json(body);
+        }
+        request
+    }
+
+    /// `call` for the terminal-Bot, ledger and ask routes: sends the terminal id header
+    /// when given and maps hub errors to one-line, actionable messages.
+    pub async fn call_bot<T: DeserializeOwned>(
+        &self,
+        method: reqwest::Method,
+        path: &str,
+        body: Option<&serde_json::Value>,
+        terminal_id: Option<&str>,
+    ) -> Result<T, CliError> {
+        let response = self
+            .bot_request(method, path, body, terminal_id)
+            .send()
+            .await
+            .map_err(network_error)?;
+        let status = response.status();
+        let text = response.text().await.map_err(network_error)?;
+        if !status.is_success() {
+            return Err(bot_status_error(status, &text));
+        }
+        serde_json::from_str(&text)
+            .map_err(|error| CliError::Protocol(format!("unexpected hub response: {error}")))
+    }
+
     /// `call` for routes that answer with no body (204, 202).
     pub async fn call_empty(
         &self,
@@ -1503,6 +1550,37 @@ fn error_message(body: &str) -> Option<String> {
 async fn status_error(status: StatusCode, response: Response) -> CliError {
     let body = response.text().await.unwrap_or_default();
     plain_status_error(status, &body)
+}
+
+/// Turn a hub error from the Bot/ledger/ask routes into a one-line message that says what
+/// to do next (in CLI terms, not API field names).
+pub(crate) fn bot_status_error(status: StatusCode, body: &str) -> CliError {
+    let message = error_message(body).unwrap_or_else(|| body.trim().to_string());
+    let lower = message.to_ascii_lowercase();
+    let text = match status.as_u16() {
+        401 => return plain_status_error(status, body),
+        400 if lower == "not a bot terminal" => {
+            "not a bot terminal — run `offdesk bot adopt` first".to_string()
+        }
+        400 if lower.starts_with("waiting requires") => {
+            "waiting needs --waiting-on \"what you are waiting for\"".to_string()
+        }
+        400 if lower.contains("requires a close note") => {
+            "done needs --note \"what was delivered (PR/diff link)\"".to_string()
+        }
+        400 if lower.starts_with("canceling requires") => {
+            "cancel needs --reason \"why\"".to_string()
+        }
+        403 if lower.starts_with("only a bot can ask") => {
+            "only a Bot can ask — run `offdesk bot adopt` first, inside a Bot terminal".to_string()
+        }
+        403 if lower.starts_with("only the bot that owns this item") => {
+            "only the owning Bot or the owner can change this item".to_string()
+        }
+        400 | 403 | 404 | 409 if !message.is_empty() => message,
+        _ => return plain_status_error(status, body),
+    };
+    CliError::Usage(text)
 }
 
 fn plain_status_error(status: StatusCode, body: &str) -> CliError {

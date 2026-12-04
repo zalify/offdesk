@@ -9,14 +9,63 @@ use crate::CliError;
 
 #[derive(Subcommand)]
 pub enum BotAction {
-    /// List persistent and active Bots
+    /// List Terminal Bots (adopted terminals) and the legacy persistent/active Bots
     Ls {
         /// Filter by space id
+        #[arg(long)]
+        space: Option<String>,
+        /// List only Terminal Bots (Space by name, id or prefix; `default` = Default Space)
+        #[arg(long)]
+        terminal: bool,
+        /// Machine-readable JSON on stdout
+        #[arg(long)]
+        json: bool,
+    },
+    /// Make a terminal a Bot: a named worker with a role and a ledger
+    Adopt {
+        /// Terminal id or prefix (default: this terminal, `$OFFDESK_TERMINAL_ID`)
+        #[arg(long)]
+        terminal: Option<String>,
+        /// Bot name
+        #[arg(long)]
+        name: String,
+        /// What this Bot is for, one line
+        #[arg(long)]
+        role: Option<String>,
+        /// Unique @handle (default: derived from the name)
+        #[arg(long)]
+        handle: Option<String>,
+        /// Space name, id or prefix (`default` = the Default Space)
         #[arg(long)]
         space: Option<String>,
         /// Machine-readable JSON on stdout
         #[arg(long)]
         json: bool,
+    },
+    /// Show which Bot this terminal is (exit 1 if it is not a Bot)
+    Whoami {
+        /// Machine-readable JSON on stdout
+        #[arg(long)]
+        json: bool,
+    },
+    /// Archive a Terminal Bot (the terminal is untouched); default: this terminal's Bot
+    Archive {
+        /// Bot @handle or id
+        bot: Option<String>,
+    },
+    /// Rename a Terminal Bot or change its role or Space; default: this terminal's Bot
+    Set {
+        /// Bot @handle or id
+        bot: Option<String>,
+        /// New name
+        #[arg(long)]
+        name: Option<String>,
+        /// New role (one line)
+        #[arg(long)]
+        role: Option<String>,
+        /// Space name, id or prefix (`default` = the Default Space)
+        #[arg(long)]
+        space: Option<String>,
     },
     /// Read or update a Bot's SOUL.md
     Soul {
@@ -286,7 +335,26 @@ async fn list_sessions(client: &HubClient) -> Result<Vec<AgentSessionInfo>, CliE
 
 pub async fn run(client: &HubClient, action: BotAction) -> Result<(), CliError> {
     match action {
-        BotAction::Ls { space, json } => {
+        BotAction::Adopt { terminal, name, role, handle, space, json } => {
+            super::terminal_bots::adopt(client, terminal, name, role, handle, space, json).await
+        }
+        BotAction::Whoami { json } => super::terminal_bots::whoami(client, json).await,
+        BotAction::Archive { bot } => super::terminal_bots::archive(client, bot).await,
+        BotAction::Set { bot, name, role, space } => {
+            super::terminal_bots::set(client, bot, name, role, space).await
+        }
+        BotAction::Ls { space, terminal: true, json } => {
+            let bots = super::terminal_bots::list_bots_raw(client, space.as_deref()).await?;
+            if json {
+                super::out_line(&super::json_pretty(&bots)?);
+            } else if bots.is_empty() {
+                super::out_line("(no terminal bots)");
+            } else {
+                super::terminal_bots::print_terminal_bots(client, &bots).await;
+            }
+            Ok(())
+        }
+        BotAction::Ls { space, terminal: false, json } => {
             let mut sessions = list_sessions(client).await?;
             if let Some(ref sp) = space {
                 sessions.retain(|s| s.space_id.as_deref() == Some(sp.as_str()));
@@ -295,8 +363,21 @@ pub async fn run(client: &HubClient, action: BotAction) -> Result<(), CliError> 
                 super::out_line(&super::json_pretty(&sessions)?);
                 return Ok(());
             }
+            // Terminal Bots first; best effort so an older hub never breaks the legacy list
+            let terminal_bots = super::terminal_bots::list_bots_raw(client, None)
+                .await
+                .unwrap_or_default();
+            if !terminal_bots.is_empty() {
+                super::terminal_bots::print_terminal_bots(client, &terminal_bots).await;
+                if !sessions.is_empty() {
+                    super::out_line("");
+                    super::out_line("Legacy Bots");
+                }
+            }
             if sessions.is_empty() {
-                super::out_line("(no bots)");
+                if terminal_bots.is_empty() {
+                    super::out_line("(no bots)");
+                }
                 return Ok(());
             }
             super::out_line(&format!(

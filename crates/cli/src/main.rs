@@ -1444,11 +1444,18 @@ enum Commands {
         #[command(subcommand)]
         action: SpacesAction,
     },
-    /// Manage persistent Bots (SOUL.md, MEMORY.md, profiles, work items)
+    /// Manage Bots: adopt a terminal as a Bot (`adopt`, `whoami`, `set`, `archive`) and legacy SOUL.md/MEMORY.md Bots
     Bot {
         #[command(subcommand)]
         action: commands::bots::BotAction,
     },
+    /// Your ledger as a Bot: track commitments (`add`, `set`, `done`, `cancel`, `comment`, `list`, `show`)
+    Item {
+        #[command(subcommand)]
+        action: commands::terminal_bots::ItemAction,
+    },
+    /// Ask the owner a question with options and return immediately; the answer is typed into this terminal
+    Ask(commands::terminal_bots::AskArgs),
     /// Agent-to-agent communication bus (direct messages, project channels, threads)
     Msg {
         #[command(subcommand)]
@@ -2647,6 +2654,8 @@ async fn run(cli: Cli) -> Result<(), CliError> {
             }
         },
         Commands::Bot { action } => commands::bots::run(&hub_client, action).await,
+        Commands::Item { action } => commands::terminal_bots::run_item(&hub_client, action).await,
+        Commands::Ask(args) => commands::terminal_bots::ask(&hub_client, args).await,
         Commands::Spaces { action } => match action {
             SpacesAction::Ls { json } => commands::spaces::ls(&hub_client, json).await,
             SpacesAction::Create {
@@ -3775,12 +3784,94 @@ mod tests {
     }
 
     #[test]
+    fn terminal_bot_subcommands_parse() {
+        use commands::bots::BotAction;
+        let cli = parse(&["bot", "adopt", "--name", "Atlas", "--role", "infra", "--space", "default"]).unwrap();
+        assert!(matches!(
+            cli.command,
+            Commands::Bot { action: BotAction::Adopt { terminal: None, ref name, ref role, handle: None, ref space, json: false } }
+                if name == "Atlas" && role.as_deref() == Some("infra") && space.as_deref() == Some("default")
+        ));
+        assert!(parse(&["bot", "adopt"]).is_err(), "--name is required");
+        assert!(matches!(
+            parse(&["bot", "whoami", "--json"]).unwrap().command,
+            Commands::Bot { action: BotAction::Whoami { json: true } }
+        ));
+        assert!(matches!(
+            parse(&["bot", "archive"]).unwrap().command,
+            Commands::Bot { action: BotAction::Archive { bot: None } }
+        ));
+        assert!(matches!(
+            parse(&["bot", "set", "@atlas", "--name", "Atlas 2"]).unwrap().command,
+            Commands::Bot { action: BotAction::Set { ref bot, ref name, role: None, space: None } }
+                if bot.as_deref() == Some("@atlas") && name.as_deref() == Some("Atlas 2")
+        ));
+        assert!(matches!(
+            parse(&["bot", "ls", "--terminal"]).unwrap().command,
+            Commands::Bot { action: BotAction::Ls { terminal: true, .. } }
+        ));
+        // the legacy `bot item` group still parses
+        assert!(parse(&["bot", "item", "ls"]).is_ok());
+    }
+
+    #[test]
+    fn ledger_and_ask_commands_parse() {
+        use commands::terminal_bots::ItemAction;
+        assert!(matches!(
+            parse(&["item", "add", "Fix login", "--done-means", "tests green", "--status", "working"]).unwrap().command,
+            Commands::Item { action: ItemAction::Add { ref title, ref status, .. } } if title == "Fix login" && status == "working"
+        ));
+        assert!(parse(&["item", "add", "x", "--status", "done"]).is_err(), "new items start planned or working");
+        assert!(matches!(
+            parse(&["item", "set", "3", "--status", "waiting", "--waiting-on", "CI"]).unwrap().command,
+            Commands::Item { action: ItemAction::Set { ref number, ref waiting_on, .. } }
+                if number == "3" && waiting_on.as_deref() == Some("CI")
+        ));
+        assert!(parse(&["item", "set", "3"]).is_err(), "--status is required");
+        assert!(parse(&["item", "done", "3"]).is_err(), "--note is required");
+        assert!(parse(&["item", "cancel", "3"]).is_err(), "--reason is required");
+        assert!(matches!(
+            parse(&["item", "done", "#3", "--note", "PR #9"]).unwrap().command,
+            Commands::Item { action: ItemAction::Done { .. } }
+        ));
+        assert!(matches!(
+            parse(&["item", "comment", "3", "--body-file", "-"]).unwrap().command,
+            Commands::Item { action: ItemAction::Comment { text: None, body_file: Some(_), .. } }
+        ));
+        assert!(matches!(
+            parse(&["item", "list", "--all", "--space", "Work"]).unwrap().command,
+            Commands::Item { action: ItemAction::List { all: true, .. } }
+        ));
+        assert!(matches!(
+            parse(&["item", "ls"]).unwrap().command,
+            Commands::Item { action: ItemAction::List { all: false, .. } }
+        ));
+        assert!(matches!(
+            parse(&["item", "show", "3", "--json"]).unwrap().command,
+            Commands::Item { action: ItemAction::Show { json: true, .. } }
+        ));
+        match parse(&["ask", "Ship it?", "--option", "A", "--option", "B", "--recommended", "A", "--item", "4", "--no-free-text"])
+            .unwrap()
+            .command
+        {
+            Commands::Ask(args) => {
+                assert_eq!(args.options, vec!["A", "B"]);
+                assert_eq!(args.recommended.as_deref(), Some("A"));
+                assert_eq!(args.item.as_deref(), Some("4"));
+                assert!(args.no_free_text);
+            }
+            _ => panic!("expected ask"),
+        }
+        assert!(parse(&["ask", "Ship it?"]).is_err(), "at least one --option");
+    }
+
+    #[test]
     fn bot_subcommands_parse() {
         let cli = parse(&["bot", "ls", "--json"]).unwrap();
         assert!(matches!(
             cli.command,
             Commands::Bot {
-                action: commands::bots::BotAction::Ls { space: None, json: true }
+                action: commands::bots::BotAction::Ls { space: None, terminal: false, json: true }
             }
         ));
         let cli = parse(&["bot", "soul", "@atlas", "--set", "Be concise"]).unwrap();
