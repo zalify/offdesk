@@ -1,5 +1,7 @@
+use std::collections::HashMap;
+
 use chrono::{DateTime, NaiveDate, Utc};
-use offdesk_protocol::TodoInfo;
+use offdesk_protocol::{TodoAttachmentInfo, TodoInfo};
 use rusqlite::{params, Connection, OptionalExtension, Transaction, TransactionBehavior};
 use serde::{Deserialize, Serialize};
 
@@ -114,10 +116,65 @@ fn map_todo_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<TodoInfo> {
         space_id: row.get(9)?,
         draft_id: row.get(10)?,
         source_terminal_id: row.get(11)?,
+        attachments: Vec::new(),
         completed_at: row.get(12)?,
         created_at: row.get(13)?,
         updated_at: row.get(14)?,
     })
+}
+
+fn map_attachment_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<TodoAttachmentInfo> {
+    Ok(TodoAttachmentInfo {
+        id: row.get(0)?,
+        todo_id: row.get(1)?,
+        filename: row.get(2)?,
+        mime: row.get(3)?,
+        size_bytes: row.get(4)?,
+        created_at: row.get(5)?,
+    })
+}
+
+fn list_attachments_for_todo(
+    conn: &Connection,
+    user_id: &str,
+    todo_id: &str,
+) -> rusqlite::Result<Vec<TodoAttachmentInfo>> {
+    let mut stmt = conn.prepare(
+        "SELECT id, todo_id, filename, mime, size_bytes, created_at
+         FROM todo_attachments
+         WHERE todo_id = ?1 AND user_id = ?2
+         ORDER BY created_at ASC, id ASC",
+    )?;
+    let iter = stmt.query_map(params![todo_id, user_id], map_attachment_row)?;
+    iter.collect()
+}
+
+fn attach_todo_attachments(
+    conn: &Connection,
+    user_id: &str,
+    todos: &mut [TodoInfo],
+) -> rusqlite::Result<()> {
+    if todos.is_empty() {
+        return Ok(());
+    }
+    let mut stmt = conn.prepare(
+        "SELECT id, todo_id, filename, mime, size_bytes, created_at
+         FROM todo_attachments
+         WHERE user_id = ?1
+         ORDER BY created_at ASC, id ASC",
+    )?;
+    let mut by_todo: HashMap<String, Vec<TodoAttachmentInfo>> = HashMap::new();
+    let iter = stmt.query_map(params![user_id], map_attachment_row)?;
+    for row in iter {
+        let att = row?;
+        by_todo.entry(att.todo_id.clone()).or_default().push(att);
+    }
+    for todo in todos.iter_mut() {
+        if let Some(atts) = by_todo.remove(&todo.id) {
+            todo.attachments = atts;
+        }
+    }
+    Ok(())
 }
 
 const TODO_SELECT: &str = "id, user_id, title, notes, status, priority, due_date, tags,
@@ -128,12 +185,18 @@ pub fn get_todo(
     user_id: &str,
     todo_id: &str,
 ) -> rusqlite::Result<Option<TodoInfo>> {
-    conn.query_row(
-        &format!("SELECT {TODO_SELECT} FROM todos WHERE id = ?1 AND user_id = ?2"),
-        params![todo_id, user_id],
-        map_todo_row,
-    )
-    .optional()
+    let Some(mut todo) = conn
+        .query_row(
+            &format!("SELECT {TODO_SELECT} FROM todos WHERE id = ?1 AND user_id = ?2"),
+            params![todo_id, user_id],
+            map_todo_row,
+        )
+        .optional()?
+    else {
+        return Ok(None);
+    };
+    todo.attachments = list_attachments_for_todo(conn, user_id, &todo.id)?;
+    Ok(Some(todo))
 }
 
 pub struct NewTodo<'a> {
@@ -377,11 +440,118 @@ pub fn delete_todo(
     user_id: &str,
     todo_id: &str,
 ) -> rusqlite::Result<bool> {
+    let tx = Transaction::new_unchecked(conn, TransactionBehavior::Immediate)?;
+    let conn: &Connection = &tx;
+    conn.execute(
+        "DELETE FROM todo_attachments WHERE todo_id = ?1 AND user_id = ?2",
+        params![todo_id, user_id],
+    )?;
     let affected = conn.execute(
         "DELETE FROM todos WHERE id = ?1 AND user_id = ?2",
         params![todo_id, user_id],
     )?;
+    tx.commit()?;
     Ok(affected > 0)
+}
+
+pub fn create_todo_attachment(
+    conn: &Connection,
+    user_id: &str,
+    todo_id: &str,
+    filename: &str,
+    mime: &str,
+    bytes: &[u8],
+) -> rusqlite::Result<Option<(TodoAttachmentInfo, TodoInfo)>> {
+    let tx = Transaction::new_unchecked(conn, TransactionBehavior::Immediate)?;
+    let conn: &Connection = &tx;
+    let exists: Option<String> = conn
+        .query_row(
+            "SELECT id FROM todos WHERE id = ?1 AND user_id = ?2",
+            params![todo_id, user_id],
+            |r| r.get(0),
+        )
+        .optional()?;
+    if exists.is_none() {
+        return Ok(None);
+    }
+
+    let id = uuid::Uuid::new_v4().to_string();
+    let now = now_ms();
+    let clean_name = filename.trim();
+    let safe_name = if clean_name.is_empty() {
+        "pasted-image"
+    } else {
+        clean_name
+    };
+    let size_bytes = bytes.len() as i64;
+    conn.execute(
+        "INSERT INTO todo_attachments (
+            id, todo_id, user_id, filename, mime, size_bytes, bytes, created_at
+         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+        params![id, todo_id, user_id, safe_name, mime, size_bytes, bytes, now],
+    )?;
+    conn.execute(
+        "UPDATE todos SET updated_at = ?1 WHERE id = ?2 AND user_id = ?3",
+        params![now, todo_id, user_id],
+    )?;
+    let attachment = TodoAttachmentInfo {
+        id,
+        todo_id: todo_id.to_string(),
+        filename: safe_name.to_string(),
+        mime: mime.to_string(),
+        size_bytes,
+        created_at: now,
+    };
+    let Some(todo) = get_todo(conn, user_id, todo_id)? else {
+        return Ok(None);
+    };
+    tx.commit()?;
+    Ok(Some((attachment, todo)))
+}
+
+pub fn get_todo_attachment(
+    conn: &Connection,
+    user_id: &str,
+    todo_id: &str,
+    attachment_id: &str,
+) -> rusqlite::Result<Option<(TodoAttachmentInfo, Vec<u8>)>> {
+    conn.query_row(
+        "SELECT id, todo_id, filename, mime, size_bytes, created_at, bytes
+         FROM todo_attachments
+         WHERE id = ?1 AND todo_id = ?2 AND user_id = ?3",
+        params![attachment_id, todo_id, user_id],
+        |row| {
+            let info = map_attachment_row(row)?;
+            let bytes: Vec<u8> = row.get(6)?;
+            Ok((info, bytes))
+        },
+    )
+    .optional()
+}
+
+pub fn delete_todo_attachment(
+    conn: &Connection,
+    user_id: &str,
+    todo_id: &str,
+    attachment_id: &str,
+) -> rusqlite::Result<Option<TodoInfo>> {
+    let tx = Transaction::new_unchecked(conn, TransactionBehavior::Immediate)?;
+    let conn: &Connection = &tx;
+    let affected = conn.execute(
+        "DELETE FROM todo_attachments WHERE id = ?1 AND todo_id = ?2 AND user_id = ?3",
+        params![attachment_id, todo_id, user_id],
+    )?;
+    if affected == 0 {
+        return Ok(None);
+    }
+    let now = now_ms();
+    conn.execute(
+        "UPDATE todos SET updated_at = ?1 WHERE id = ?2 AND user_id = ?3",
+        params![now, todo_id, user_id],
+    )?;
+    let out = get_todo(conn, user_id, todo_id)?;
+    tx.commit()?;
+    Ok(out)
 }
 
 fn matches_query_token(todo: &TodoInfo, token: &str) -> bool {
@@ -551,6 +721,7 @@ pub fn list_todos(
         rows.truncate(limit);
     }
 
+    attach_todo_attachments(conn, user_id, &mut rows)?;
     Ok(rows)
 }
 

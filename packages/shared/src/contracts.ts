@@ -93,6 +93,19 @@ export interface DraftStats {
 export type TodoStatus = 'open' | 'done'
 export type TodoPriority = 0 | 1 | 2 | 3
 
+export interface TodoAttachmentInfo {
+  id: string
+  todo_id: string
+  filename: string
+  mime: string
+  size_bytes: number
+  created_at: number
+}
+
+export interface TodoAttachmentData extends TodoAttachmentInfo {
+  data_base64: string
+}
+
 export interface TodoInfo {
   id: string
   user_id: string
@@ -107,6 +120,7 @@ export interface TodoInfo {
   space_id: string | null
   draft_id: string | null
   source_terminal_id: string | null
+  attachments?: TodoAttachmentInfo[]
   completed_at: number | null
   created_at: number
   updated_at: number

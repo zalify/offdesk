@@ -225,6 +225,19 @@ export type TodoStatus = "open" | "done";
 export type TodoPriority = 0 | 1 | 2 | 3;
 export type TodoView = "inbox" | "today" | "upcoming" | "open" | "done" | "all";
 
+export interface TodoAttachmentInfo {
+  id: string;
+  todo_id: string;
+  filename: string;
+  mime: string;
+  size_bytes: number;
+  created_at: number;
+}
+
+export interface TodoAttachmentData extends TodoAttachmentInfo {
+  data_base64: string;
+}
+
 export interface TodoInfo {
   id: string;
   user_id: string;
@@ -239,6 +252,7 @@ export interface TodoInfo {
   space_id: string | null;
   draft_id: string | null;
   source_terminal_id: string | null;
+  attachments?: TodoAttachmentInfo[];
   completed_at: number | null;
   created_at: number;
   updated_at: number;
@@ -346,6 +360,30 @@ export const reopenTodo = (todoId: string) =>
 
 export const deleteTodo = (todoId: string) =>
   request<void>("DELETE", `/api/todos/${encodeURIComponent(todoId)}`);
+
+export const uploadTodoAttachment = (
+  todoId: string,
+  payload: { filename: string; mime?: string; data_base64: string },
+) =>
+  request<TodoAttachmentInfo>(
+    "POST",
+    `/api/todos/${encodeURIComponent(todoId)}/attachments`,
+    payload,
+  );
+
+export const getTodoAttachment = (todoId: string, attachmentId: string, signal?: AbortSignal) =>
+  request<TodoAttachmentData>(
+    "GET",
+    `/api/todos/${encodeURIComponent(todoId)}/attachments/${encodeURIComponent(attachmentId)}`,
+    undefined,
+    signal,
+  );
+
+export const deleteTodoAttachment = (todoId: string, attachmentId: string) =>
+  request<void>(
+    "DELETE",
+    `/api/todos/${encodeURIComponent(todoId)}/attachments/${encodeURIComponent(attachmentId)}`,
+  );
 
 // Draft public sharing + version history
 export interface DraftShareAsset {
