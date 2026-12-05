@@ -75,6 +75,22 @@ pub struct InboxArgs {
     pub json: bool,
 }
 
+/// `offdesk tell "<text>" [--space X]`: the owner talks to the Space's dispatcher.
+#[derive(Args, Debug)]
+pub struct TellArgs {
+    /// What to tell the dispatcher (`-` reads it from stdin)
+    pub text: String,
+    /// The Space (name or id); default: the Default Space
+    #[arg(long)]
+    pub space: Option<String>,
+    /// Where to start the dispatcher if the Space has none and several machines are online
+    #[arg(long)]
+    pub machine: Option<String>,
+    /// Machine-readable JSON on stdout
+    #[arg(long)]
+    pub json: bool,
+}
+
 // --- hub shapes -------------------------------------------------------------------------
 
 #[derive(Debug, Clone, Deserialize)]
@@ -441,5 +457,83 @@ mod tests {
         assert!(message_line(&msg, Some("dev")).contains("<- @boss"));
         assert!(message_line(&msg, Some("boss")).contains("-> @dev"));
         assert!(message_line(&msg, Some("dev")).contains("#4 [delivered] Fix it"));
+    }
+}
+
+// --- tell (the owner to the dispatcher) -------------------------------------------------
+
+/// The body for `POST /api/spaces/{space}/dispatcher/messages`.
+pub fn tell_payload(text: &str, machine_id: Option<&str>, device_id: &str) -> Result<Value, CliError> {
+    let text = text.trim();
+    if text.is_empty() {
+        return Err(CliError::Usage("nothing to tell the dispatcher: the text is empty".into()));
+    }
+    let mut payload = json!({ "text": text, "device_id": device_id });
+    if let Some(machine) = machine_id.map(str::trim).filter(|m| !m.is_empty()) {
+        payload["machine_id"] = json!(machine);
+    }
+    Ok(payload)
+}
+
+/// One line saying what happened, from the hub's `{bot, created, delivery}`.
+pub fn tell_summary(raw: &Value) -> String {
+    let bot = raw.get("bot");
+    let name = bot.and_then(|b| b.get("name")).and_then(Value::as_str).unwrap_or("调度");
+    let handle = bot.and_then(|b| b.get("handle")).and_then(Value::as_str).unwrap_or("");
+    let who = if handle.is_empty() { name.to_string() } else { format!("{name} (@{handle})") };
+    if raw.get("created").and_then(Value::as_bool).unwrap_or(false) {
+        format!("Started the dispatcher {who} with your message")
+    } else {
+        format!("Queued your message for the dispatcher {who}; it is typed in when its terminal is idle")
+    }
+}
+
+pub async fn tell(client: &HubClient, args: TellArgs) -> Result<(), CliError> {
+    // A Bot never speaks as the owner: refuse before anything is sent
+    if let Some(id) = terminal_id_from_env() {
+        if super::terminal_bots::bot_for_terminal(client, &id).await?.is_some() {
+            return Err(CliError::Usage(
+                "`offdesk tell` is for the owner; a Bot can't talk to the dispatcher this way (use `offdesk question` or `offdesk handoff`)".into(),
+            ));
+        }
+    }
+    let text = if args.text == "-" {
+        super::draft::read_stdin_string()?
+    } else {
+        args.text.clone()
+    };
+    let payload = tell_payload(&text, args.machine.as_deref(), client.device_id())?;
+    let space = match args.space.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        Some(query) => {
+            let spaces = client.spaces().await?;
+            super::spaces::resolve_space(query, &spaces)?.id.clone()
+        }
+        None => "default".to_string(),
+    };
+    // No terminal header: this is the owner speaking
+    let path = format!("/spaces/{space}/dispatcher/messages");
+    let raw: Value = client.call_bot(Method::POST, &path, Some(&payload), None).await?;
+    if args.json {
+        super::out_line(&super::json_pretty(&raw)?);
+    } else {
+        super::out_line(&tell_summary(&raw));
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tell_tests {
+    use super::*;
+
+    #[test]
+    fn payload_and_summary() {
+        assert!(tell_payload("  ", None, "cli-x").is_err());
+        let p = tell_payload(" plan the week ", Some(" m1 "), "cli-x").unwrap();
+        assert_eq!(p, json!({ "text": "plan the week", "device_id": "cli-x", "machine_id": "m1" }));
+        assert!(tell_payload("hi", None, "cli-x").unwrap().get("machine_id").is_none());
+        let started = json!({ "bot": { "name": "调度", "handle": "bot-ab12" }, "created": true, "delivery": "started" });
+        assert!(tell_summary(&started).starts_with("Started the dispatcher 调度 (@bot-ab12)"));
+        let queued = json!({ "bot": { "name": "调度", "handle": "d" }, "created": false, "delivery": "queued" });
+        assert!(tell_summary(&queued).starts_with("Queued your message"));
     }
 }

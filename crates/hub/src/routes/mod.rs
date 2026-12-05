@@ -6,6 +6,7 @@ mod auth;
 mod bookmarks;
 mod bootstrap;
 mod bots;
+mod dispatcher;
 mod draft_databases;
 mod draft_shares;
 mod drafts;
@@ -49,6 +50,7 @@ pub fn router() -> Router<AppState> {
         .merge(bootstrap::router())
         .merge(bots::router())
         .merge(terminal_bots::router())
+        .merge(dispatcher::router())
         .merge(bot_asks::router())
         .merge(bot_dossier::router())
         .merge(bot_messages::router())

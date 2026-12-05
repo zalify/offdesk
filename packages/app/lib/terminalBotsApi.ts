@@ -236,3 +236,51 @@ export async function listMachineAgents(
   );
   return agents ?? [];
 }
+
+// --- the Space's dispatcher (hub routes in dispatcher.rs) ------------------------------
+
+/** What the hub did with a message to the dispatcher. */
+export interface DispatcherSendResult {
+  bot: TerminalBot;
+  /** This message started the dispatcher. */
+  created: boolean;
+  /** "started": the first prompt of a new dispatcher; "queued": waits for its terminal. */
+  delivery: "started" | "queued";
+}
+
+/** `default` is how the hub names the Default Space (a null space id). */
+export function dispatcherPath(spaceId: string | null | undefined): string {
+  const space = spaceId ? encodeURIComponent(spaceId) : "default";
+  return `/api/spaces/${space}/dispatcher`;
+}
+
+/** The Space's dispatcher (its manager Bot), or null while it has none. */
+export async function getDispatcher(
+  spaceId: string | null,
+  signal?: AbortSignal,
+): Promise<TerminalBot | null> {
+  const res = await orchRequest<{ bot: TerminalBot | null }>(
+    "GET",
+    dispatcherPath(spaceId),
+    undefined,
+    signal,
+  );
+  return res?.bot ?? null;
+}
+
+/**
+ * Tell the dispatcher something. The first message starts it; `machineId` only matters
+ * then, when several machines are online and none holds the Space's Bots. Starting needs
+ * the calling device's control lease, so pass `deviceId` from the app context.
+ */
+export function sendToDispatcher(
+  spaceId: string | null,
+  text: string,
+  machineId?: string,
+  deviceId?: string,
+): Promise<DispatcherSendResult> {
+  const body: { text: string; machine_id?: string; device_id?: string } = { text: text.trim() };
+  if (machineId?.trim()) body.machine_id = machineId.trim();
+  if (deviceId) body.device_id = deviceId;
+  return orchRequest<DispatcherSendResult>("POST", `${dispatcherPath(spaceId)}/messages`, body);
+}

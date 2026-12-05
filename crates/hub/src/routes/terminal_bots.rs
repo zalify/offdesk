@@ -140,7 +140,7 @@ async fn adopt_bot(
 }
 
 /// One Bot with its live state.
-async fn view_one(state: &AppState, user_id: &str, bot: TerminalBotRow) -> Result<TerminalBotView, ApiErr> {
+pub(super) async fn view_one(state: &AppState, user_id: &str, bot: TerminalBotRow) -> Result<TerminalBotView, ApiErr> {
     let live = live_terminals(state, user_id).await;
     let online = online_machines(state, user_id).await;
     let conn = state.db.get().map_err(db_err)?;

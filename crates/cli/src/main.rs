@@ -1462,6 +1462,8 @@ enum Commands {
     Question(commands::delegation::QuestionArgs),
     /// Answer a question another Bot asked you
     Reply(commands::delegation::ReplyArgs),
+    /// Tell the Space's dispatcher something (owner only); the first message starts it
+    Tell(commands::delegation::TellArgs),
     /// Messages you sent and received as a Bot, latest first
     Inbox(commands::delegation::InboxArgs),
     /// Print your dossier as a Bot: who you are, the owner's rules, teammates, your notes, open items
@@ -2717,6 +2719,7 @@ async fn run(cli: Cli) -> Result<(), CliError> {
         Commands::Question(args) => commands::delegation::question(&hub_client, args).await,
         Commands::Reply(args) => commands::delegation::reply(&hub_client, args).await,
         Commands::Inbox(args) => commands::delegation::inbox(&hub_client, args).await,
+        Commands::Tell(args) => commands::delegation::tell(&hub_client, args).await,
         Commands::Dossier { hook, changed } => commands::dossier::dossier(Some(&hub_client), hook, changed).await,
         Commands::Routine { action } => commands::routine::run(&hub_client, action).await,
         Commands::Memory { action } => commands::dossier::run_memory(&hub_client, action).await,
@@ -3913,6 +3916,20 @@ mod tests {
         assert!(matches!(parse(&["routine", "rm", "ab12"]).unwrap().command, Commands::Routine { action: RoutineAction::Rm { ref id } } if id == "ab12"));
         assert!(matches!(parse(&["routine", "run", "ab12"]).unwrap().command, Commands::Routine { action: RoutineAction::Run { .. } }));
         assert!(matches!(parse(&["routine", "runs", "ab12", "--json"]).unwrap().command, Commands::Routine { action: RoutineAction::Runs { json: true, .. } }));
+    }
+
+    #[test]
+    fn tell_command_parses() {
+        assert!(matches!(
+            parse(&["tell", "plan the week"]).unwrap().command,
+            Commands::Tell(ref a) if a.text == "plan the week" && a.space.is_none() && !a.json
+        ));
+        assert!(matches!(
+            parse(&["tell", "-", "--space", "Work", "--machine", "m1", "--json"]).unwrap().command,
+            Commands::Tell(ref a) if a.text == "-" && a.space.as_deref() == Some("Work")
+                && a.machine.as_deref() == Some("m1") && a.json
+        ));
+        assert!(parse(&["tell"]).is_err());
     }
 
     #[test]
