@@ -29,7 +29,7 @@ import {
   useState,
 } from "react";
 import type { CSSProperties, MouseEvent as ReactMouseEvent } from "react";
-import { Bot, Folder, Globe, MessageCircle, PanelLeft, Settings as SettingsIcon, Smartphone } from "lucide-react";
+import { Bot, Folder, Globe, PanelLeft, Settings as SettingsIcon, Smartphone } from "lucide-react";
 import type {
   MachineInfo,
   ResourceStats,
@@ -97,8 +97,6 @@ interface TabBarProps {
   /** Set when the window fits the pinned sessions sidebar: ≡ then shows or
    *  hides it instead of opening the list as a drawer. */
   sessionsSidebar?: { shown: boolean; onToggle: () => void };
-  /** Desktop with the sidebar hidden has no rail, so 助理 gets its own small entry here (with the unread count). */
-  onOpenAssistant?: () => void;
 }
 
 // The pointer's last position on the page (see pointerAtMountRef).
@@ -193,7 +191,6 @@ function TabBarComponent({
   onToggleFiles,
   onRemoveHost,
   sessionsSidebar,
-  onOpenAssistant,
 }: TabBarProps) {
   const [workspaceManagerOpen, setWorkspaceManagerOpen] = useState(false);
   const closeWorkspaceManager = useCallback(() => setWorkspaceManagerOpen(false), []);
@@ -359,7 +356,6 @@ function TabBarComponent({
   // jitter (Playwright "element is not stable" flakes on slow runners).
   const closeTabMenu = useCallback(() => setTabMenu(null), []);
   const { bots } = useTerminalBots();
-  const assistantUnread = useMemo(() => bots.filter((b) => b.unread && !b.archived_at).length, [bots]);
   const tabMenuItems = useMemo<ContextMenuEntry[]>(
     () =>
       tabMenu
@@ -426,40 +422,6 @@ function TabBarComponent({
       >
         <PanelLeft size={15} aria-hidden />
       </TextButton>
-      {onOpenAssistant && (
-        <TextButton
-          testId="tab-bar-assistant"
-          label="助理"
-          onClick={onOpenAssistant}
-          style={{ alignSelf: "center", minWidth: 28, position: "relative" }}
-        >
-          <MessageCircle size={15} aria-hidden />
-          {assistantUnread > 0 && (
-            <span
-              aria-label={`${assistantUnread} 个未读`}
-              data-testid="tab-bar-assistant-unread"
-              style={{
-                position: "absolute",
-                top: 2,
-                right: 0,
-                minWidth: 14,
-                height: 14,
-                padding: "0 3px",
-                boxSizing: "border-box",
-                borderRadius: 7,
-                background: colors.accent,
-                color: colors.onAccent,
-                fontFamily: "var(--font-mono)",
-                fontSize: 10,
-                lineHeight: "14px",
-                textAlign: "center",
-              }}
-            >
-              {assistantUnread > 9 ? "9+" : assistantUnread}
-            </span>
-          )}
-        </TextButton>
-      )}
       <div
         ref={stripRef}
         data-testid="group-tab-strip"

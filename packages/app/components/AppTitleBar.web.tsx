@@ -1,19 +1,170 @@
-import { memo } from "react";
+import { memo, useMemo, type KeyboardEvent } from "react";
+import { Code2, Columns2, FileText, GitBranch, LayoutTemplate, MessageCircle, Shapes, SquareTerminal, X } from "lucide-react";
 import { colors } from "@/lib/colors";
+import { useTerminalBots } from "@/lib/botsStore";
 import { isTauri, isTauriMobile, detectOS } from "@/lib/platform";
+import type { StageArtifactKind } from "@/lib/artifactStage";
+import type { PageId } from "@/lib/titleTabs";
 import { WindowControls } from "./WindowControls";
 import "./Primitives.css";
+import "./AppTitleBar.css";
 
-function AppTitleBarComponent({ isMobile, onOpenSettings }: { isMobile: boolean; onOpenSettings?: () => void }) {
-  // The bar only hosts desktop window chrome (drag region + min/max/close).
-  // The Android/iOS shells have no window to manage, so render nothing there.
-  if (!isTauri() || isTauriMobile()) return null;
-  const isMac = detectOS() === "macos";
+export interface TitleTabArtifact {
+  id: string;
+  title: string;
+  kind: StageArtifactKind;
+  /** Docked beside the workbench: the tab stays, marked, and re-opens it as a page. */
+  docked: boolean;
+}
+
+export interface TitleTabsProps {
+  page: PageId;
+  artifacts: TitleTabArtifact[];
+  onSelectPage: (page: "assistant" | "workbench") => void;
+  onSelectArtifact: (id: string) => void;
+  onCloseArtifact: (id: string) => void;
+}
+
+function ArtifactKindIcon({ kind }: { kind: StageArtifactKind }) {
+  const props = { size: 14, "aria-hidden": true, className: "odk-titletab-icon" } as const;
+  if (kind === "html") return <LayoutTemplate {...props} />;
+  if (kind === "svg") return <Shapes {...props} />;
+  if (kind === "mermaid") return <GitBranch {...props} />;
+  if (kind === "markdown") return <FileText {...props} />;
+  return <Code2 {...props} />;
+}
+
+function TitleTabs({ tabs }: { tabs: TitleTabsProps }) {
+  const { bots } = useTerminalBots();
+  const unread = useMemo(() => bots.filter((b) => b.unread && !b.archived_at).length, [bots]);
+  const { page } = tabs;
+  const artifactId = typeof page === "object" ? page.artifact : null;
+
+  // Arrow keys move between tabs (the tabs are one tab stop each, so the strip stays quick to cross).
+  const onKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
+    if (event.key === "Delete" || event.key === "Backspace") {
+      const id = (document.activeElement as HTMLElement | null)?.dataset.artifactId;
+      if (id) {
+        event.preventDefault();
+        tabs.onCloseArtifact(id);
+      }
+      return;
+    }
+    if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
+    const buttons = Array.from(event.currentTarget.querySelectorAll<HTMLButtonElement>('[role="tab"]'));
+    const at = buttons.indexOf(document.activeElement as HTMLButtonElement);
+    if (at < 0) return;
+    event.preventDefault();
+    const next = buttons[(at + (event.key === "ArrowRight" ? 1 : buttons.length - 1)) % buttons.length];
+    next?.focus();
+  };
+
+  return (
+    <div className="odk-titletabs" role="tablist" aria-label="Pages" data-testid="title-tabs" onKeyDown={onKeyDown}>
+      <button
+        type="button"
+        role="tab"
+        aria-selected={page === "assistant"}
+        data-testid="title-tab-assistant"
+        className="odk-titletab"
+        style={{ WebkitAppRegion: "no-drag" } as React.CSSProperties}
+        onClick={() => tabs.onSelectPage("assistant")}
+      >
+        <MessageCircle size={14} aria-hidden className="odk-titletab-icon" />
+        <span className="odk-titletab-label">助理</span>
+        {unread > 0 && page !== "assistant" && (
+          <span aria-label={`${unread} 个未读`} data-testid="title-tab-assistant-unread" className="odk-titletab-count">
+            {unread > 9 ? "9+" : unread}
+          </span>
+        )}
+      </button>
+      <button
+        type="button"
+        role="tab"
+        aria-selected={page === "workbench"}
+        data-testid="title-tab-workbench"
+        className="odk-titletab"
+        style={{ WebkitAppRegion: "no-drag" } as React.CSSProperties}
+        onClick={() => tabs.onSelectPage("workbench")}
+      >
+        <SquareTerminal size={14} aria-hidden className="odk-titletab-icon" />
+        <span className="odk-titletab-label">终端</span>
+      </button>
+      {tabs.artifacts.map((art) => {
+        const active = artifactId === art.id;
+        return (
+          <span
+            key={art.id}
+            className="odk-titletab-wrap"
+            data-active={active ? "true" : undefined}
+            style={{ WebkitAppRegion: "no-drag" } as React.CSSProperties}
+            onAuxClick={(event) => {
+              if (event.button === 1) {
+                event.preventDefault();
+                tabs.onCloseArtifact(art.id);
+              }
+            }}
+            onMouseDown={(event) => {
+              // Middle-click would start autoscroll before auxclick fires.
+              if (event.button === 1) event.preventDefault();
+            }}
+          >
+            <button
+              type="button"
+              role="tab"
+              aria-selected={active}
+              data-testid={`title-tab-artifact-${art.id}`}
+              data-artifact-id={art.id}
+              data-docked={art.docked ? "true" : undefined}
+              title={art.title}
+              className="odk-titletab odk-titletab--artifact"
+              onClick={() => tabs.onSelectArtifact(art.id)}
+            >
+              <ArtifactKindIcon kind={art.kind} />
+              <span className="odk-titletab-label">{art.title}</span>
+              {art.docked && <Columns2 size={12} aria-label="并排中" className="odk-titletab-icon" />}
+            </button>
+            <button
+              type="button"
+              tabIndex={-1}
+              aria-label={`关闭 ${art.title}`}
+              title="关闭"
+              data-testid={`title-tab-artifact-close-${art.id}`}
+              className="odk-titletab-close"
+              style={{ position: "absolute", right: 4, top: 4, color: active ? colors.fg1 : colors.fg2 }}
+              onClick={() => tabs.onCloseArtifact(art.id)}
+            >
+              <X size={12} aria-hidden />
+            </button>
+          </span>
+        );
+      })}
+    </div>
+  );
+}
+
+function AppTitleBarComponent({
+  isMobile,
+  onOpenSettings,
+  tabs,
+}: {
+  isMobile: boolean;
+  onOpenSettings?: () => void;
+  /** Desktop only: the page tab strip. Absent while there is no workbench to switch pages on. */
+  tabs?: TitleTabsProps;
+}) {
+  // Tauri mobile (Android/iOS) has no window to manage and no tab strip.
+  if (isTauriMobile()) return null;
+  const tauriDesktop = isTauri();
+  const showTabs = Boolean(tabs) && !isMobile;
+  // Desktop web has no window chrome, so the bar exists only to host the tabs.
+  if (!tauriDesktop && !showTabs) return null;
+  const isMac = tauriDesktop && detectOS() === "macos";
 
   return (
     <div
       data-testid="app-title-bar"
-      data-tauri-drag-region
+      data-tauri-drag-region={tauriDesktop ? true : undefined}
       style={{
         display: "flex",
         alignItems: "stretch",
@@ -22,21 +173,26 @@ function AppTitleBarComponent({ isMobile, onOpenSettings }: { isMobile: boolean;
         flexShrink: 0,
         minHeight: isMobile ? 44 : 36,
         userSelect: "none",
-        WebkitAppRegion: "drag",
+        ...(tauriDesktop ? { WebkitAppRegion: "drag" } : null),
       } as React.CSSProperties}
     >
       {isMac && (
         // Native macOS traffic lights overlay this gutter (titleBarStyle: Overlay).
         <div data-tauri-drag-region style={{ width: 78, flexShrink: 0 }} />
       )}
-      <div data-tauri-drag-region style={{ flex: 1 }} />
-      {onOpenSettings && (
+      {showTabs && tabs && (
+        <div style={{ display: "flex", alignItems: "center", minWidth: 0, flex: "0 1 auto", paddingLeft: isMac ? 0 : 8 }}>
+          <TitleTabs tabs={tabs} />
+        </div>
+      )}
+      <div data-tauri-drag-region={tauriDesktop ? true : undefined} style={{ flex: 1 }} />
+      {tauriDesktop && onOpenSettings && (
         <button type="button" aria-label="Settings" title="Settings" onClick={onOpenSettings}
           className="odk-text-btn" style={{ alignSelf: "center", marginRight: 8, WebkitAppRegion: "no-drag" } as React.CSSProperties}>
           settings
         </button>
       )}
-      <WindowControls position="right" />
+      {tauriDesktop && <WindowControls position="right" />}
     </div>
   );
 }

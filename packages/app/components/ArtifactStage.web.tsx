@@ -1,7 +1,7 @@
 // Live Artifact Stage (Claude-style Artifacts & Wireframes).
-// Renders live HTML wireframes, SVGs, Mermaid diagrams, and Markdown notes in a
-// clean side-by-side right-rail stage on desktop (beside the live terminal) or
-// a resizable bottom sheet on mobile, with viewport presets, version switching,
+// Renders live HTML wireframes, SVGs, Mermaid diagrams, and Markdown notes as its own
+// title-bar tab page on desktop (the workbench keeps its size underneath), optionally docked as
+// a right rail beside the live terminal, or a resizable bottom sheet on mobile, with viewport presets, version switching,
 // Preview|Code toggle, runtime error capture, and two-way terminal feedback.
 
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
@@ -9,6 +9,7 @@ import {
   AlertTriangle,
   Check,
   Code2,
+  Columns2,
   Copy,
   Download,
   Eye,
@@ -76,6 +77,25 @@ function ghostIconBtn(active = false, accentColor?: string) {
     color: accentColor ?? (active ? colors.accent : colors.fg2),
     cursor: "pointer",
     flexShrink: 0,
+  } as const;
+}
+
+function labelBtn() {
+  return {
+    display: "inline-flex",
+    alignItems: "center",
+    gap: 4,
+    height: 28,
+    padding: "0 8px",
+    borderRadius: 6,
+    border: "none",
+    background: "transparent",
+    color: colors.fg1,
+    fontFamily: "var(--font-sans)",
+    fontSize: rem(12),
+    cursor: "pointer",
+    flexShrink: 0,
+    whiteSpace: "nowrap",
   } as const;
 }
 
@@ -177,7 +197,19 @@ function StageMermaidCanvas({ code }: { code: string }) {
   );
 }
 
+/**
+ * How the stage is presented. "page" fills its parent (a title-bar tab's page: no resize handle,
+ * no expand toggle, no close button: the tab closes it); "docked" is the desktop right rail beside
+ * the workbench; "sheet" is the compact bottom sheet. Omitted: the layout follows `isCompact`.
+ */
+export type ArtifactStagePresentation = "page" | "docked" | "sheet";
+
 export interface ArtifactStageProps {
+  presentation?: ArtifactStagePresentation;
+  /** Page mode: dock this Artifact beside the workbench (「并排」). */
+  onDock?: () => void;
+  /** Docked mode: return this Artifact to its own tab (「单独打开」). */
+  onUndock?: () => void;
   open: boolean;
   draft: DraftInfo | null;
   isCompact: boolean;
@@ -190,6 +222,9 @@ export interface ArtifactStageProps {
 }
 
 export function ArtifactStage({
+  presentation,
+  onDock,
+  onUndock,
   open,
   draft,
   isCompact,
@@ -247,7 +282,8 @@ export function ArtifactStage({
   const isBottomSheet = isCompact && winWidth < 680;
   // Desktop >= 1024px docks side-by-side next to the live terminal unless Expanded.
   const canDock = !isCompact && winWidth >= 1024;
-  const effectiveDocked = canDock && !expanded;
+  const isPage = presentation === "page";
+  const effectiveDocked = !isPage && canDock && !expanded;
 
   const sheet = useMobileSheetHeight({
     storageKey: "offdesk:artifact-sheet-snap",
@@ -334,7 +370,8 @@ export function ArtifactStage({
 
   // Escape closes overlay/expanded/mobile stage (without hijacking Escape from a docked live terminal).
   useEffect(() => {
-    if (!open) return;
+    // A tab page is closed by its tab, never by Escape (the workbench under it takes no keys).
+    if (!open || isPage) return;
     const onKey = (e: KeyboardEvent) => {
       if (e.key !== "Escape") return;
       if (versionMenuOpen) {
@@ -354,7 +391,7 @@ export function ArtifactStage({
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [open, effectiveDocked, expanded, versionMenuOpen, onClose]);
+  }, [open, isPage, effectiveDocked, expanded, versionMenuOpen, onClose]);
 
   // Deliver prompt/feedback to active terminal (or copy cleanly if no writable terminal is active).
   const sendToTerminal = useCallback(
@@ -621,6 +658,7 @@ export function ArtifactStage({
       ref={panelRef}
       data-testid="artifact-stage"
       data-docked={effectiveDocked ? "true" : "false"}
+      data-presentation={isPage ? "page" : effectiveDocked ? "docked" : isBottomSheet ? "sheet" : "overlay"}
       data-expanded={expanded ? "true" : "false"}
       data-viewport={viewport}
       data-kind={artifact.kind}
@@ -628,7 +666,9 @@ export function ArtifactStage({
       onClick={(e) => e.stopPropagation()}
       style={{
         position: "relative",
-        width: effectiveDocked
+        width: isPage
+          ? "100%"
+          : effectiveDocked
           ? customWidth !== null
             ? `min(${customWidth}px, calc(100vw - ${MIN_TERMINAL_CLEARANCE}px))`
             : `min(50vw, ${DEFAULT_MAX_DOCKED_WIDTH}px)`
@@ -639,7 +679,7 @@ export function ArtifactStage({
               : customWidth !== null
                 ? `min(${customWidth}px, 96vw)`
                 : "min(680px, 92vw)",
-        height: effectiveDocked
+        height: isPage || effectiveDocked
           ? "100%"
           : isBottomSheet
             ? `${sheet.heightPct}dvh`
@@ -649,13 +689,13 @@ export function ArtifactStage({
         maxHeight: isBottomSheet ? "100dvh" : undefined,
         flexShrink: 0,
         transition:
-          resizing || sheet.dragging
+          isPage || resizing || sheet.dragging
             ? "none"
             : isBottomSheet
               ? "height 180ms cubic-bezier(0.2, 0.8, 0.2, 1), border-radius 180ms ease"
               : "width 160ms ease",
         background: colors.bg1,
-        borderLeft: isBottomSheet || expanded ? undefined : `1px solid ${colors.line}`,
+        borderLeft: isPage || isBottomSheet || expanded ? undefined : `1px solid ${colors.line}`,
         border: expanded && !isCompact ? `1px solid ${colors.line}` : undefined,
         borderTop: isBottomSheet && !sheet.isFull ? `1px solid ${colors.line}` : undefined,
         borderRadius: isBottomSheet
@@ -666,7 +706,7 @@ export function ArtifactStage({
             ? 12
             : 0,
         boxShadow:
-          !effectiveDocked && !isBottomSheet
+          !isPage && !effectiveDocked && !isBottomSheet
             ? "0 20px 60px rgb(0 0 0 / 0.35)"
             : undefined,
         paddingTop: isBottomSheet && sheet.isFull ? "env(safe-area-inset-top, 0px)" : undefined,
@@ -721,7 +761,7 @@ export function ArtifactStage({
       )}
 
       {/* Left-edge touch + mouse drag resize handle (docked desktop & foldable/tablet split overlay) */}
-      {(effectiveDocked || (!isBottomSheet && !expanded)) && (
+      {!isPage && (effectiveDocked || (!isBottomSheet && !expanded)) && (
         <DrawerResizeHandle
           testId="artifact-stage-resize-handle"
           ariaLabel="Resize artifact stage"
@@ -976,7 +1016,34 @@ export function ArtifactStage({
           >
             <FileText size={13} />
           </button>
-          {canDock && (
+          {isPage && onDock && canDock && (
+            <button
+              type="button"
+              data-testid="artifact-dock-btn"
+              title="Dock beside the terminal"
+              aria-label="并排"
+              onClick={onDock}
+              style={labelBtn()}
+            >
+              <Columns2 size={13} aria-hidden />
+              并排
+            </button>
+          )}
+          {presentation === "docked" && onUndock && (
+            <button
+              type="button"
+              data-testid="artifact-undock-btn"
+              title="Open in its own tab"
+              aria-label="单独打开"
+              onClick={onUndock}
+              style={labelBtn()}
+            >
+              <Maximize2 size={13} aria-hidden />
+              单独打开
+            </button>
+          )}
+          {/* A docked tab returns to its page via 单独打开, so it needs no expand toggle. */}
+          {canDock && !isPage && !(presentation === "docked" && onUndock) && (
             <button
               type="button"
               data-testid="artifact-expand-btn"
@@ -1000,16 +1067,18 @@ export function ArtifactStage({
               {sheet.isFull ? <Minimize2 size={13} /> : <Maximize2 size={13} />}
             </button>
           )}
-          <button
-            type="button"
-            data-testid="artifact-close-btn"
-            title="Close Artifact Stage"
-            aria-label="Close Artifact Stage"
-            onClick={onClose}
-            style={ghostIconBtn()}
-          >
-            <X size={15} />
-          </button>
+          {!isPage && (
+            <button
+              type="button"
+              data-testid="artifact-close-btn"
+              title="Close Artifact Stage"
+              aria-label="Close Artifact Stage"
+              onClick={onClose}
+              style={ghostIconBtn()}
+            >
+              <X size={15} />
+            </button>
+          )}
         </div>
       </div>
 
@@ -1476,7 +1545,7 @@ export function ArtifactStage({
   );
 
   // Desktop docked mode: sits side-by-side right beside <main>, NO backdrop blocking live terminal!
-  if (effectiveDocked) {
+  if (effectiveDocked || isPage) {
     return stagePanel;
   }
 
