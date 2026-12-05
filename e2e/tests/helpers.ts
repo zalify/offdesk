@@ -713,3 +713,50 @@ export async function swipeTitleBar(
     direction,
   );
 }
+
+export interface DispatcherBot {
+  id: string;
+  name: string;
+  space_id?: string | null;
+  is_manager?: boolean;
+  agent_present?: boolean;
+  terminal_id: string;
+  machine_id: string;
+}
+
+/**
+ * Starts the Space's dispatcher (调度) the way a person does: types `text` into the dispatcher
+ * card of `surface` (the sidebar Team section, or the phone's Team home) and sends. Waits until
+ * the manager Bot exists with its agent up. The Space needs a default directory.
+ */
+export async function startDispatcherViaCard(
+  page: Page,
+  surface: Locator,
+  text = "hello dispatcher",
+): Promise<DispatcherBot> {
+  const card = surface.getByTestId("team-dispatcher");
+  await card.getByTestId("dispatcher-input").fill(text);
+  await card.getByTestId("dispatcher-send").click();
+  const headers = await getAuthHeaders(page);
+  let found: DispatcherBot | undefined;
+  await expect
+    .poll(
+      async () => {
+        const res = await page.request.get("/api/terminal-bots", { headers });
+        found = ((await res.json()) as DispatcherBot[]).find((b) => b.is_manager);
+        return found?.agent_present ?? false;
+      },
+      { timeout: 60_000, message: "the dispatcher starts with an agent in its terminal" },
+    )
+    .toBe(true);
+  return found!;
+}
+
+/** Team surface 「…」 menu -> 新建 Bot: opens the create dialog. */
+export async function openNewBotDialog(surface: Locator, page: Page): Promise<Locator> {
+  await surface.getByTestId("team-header-menu").click();
+  await surface.getByTestId("team-new-bot").click();
+  const dialog = page.getByTestId("bot-create-dialog");
+  await expect(dialog).toBeVisible();
+  return dialog;
+}

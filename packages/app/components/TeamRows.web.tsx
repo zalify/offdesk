@@ -1,5 +1,6 @@
-// The body of the Team list, shared by the desktop popover (TeamList) and the phone sheet
-// (MobileTeamPanel): manager pinned, members below, status chip, open-asks badge, row menu.
+// The body of the Team list, shared by the sidebar section (TeamSection), the desktop popover
+// (TeamList) and the phone Team home (MobileTeamPanel): the dispatcher card on top (its row =
+// the Space's manager, status chip, open-asks badge, row menu), members below.
 // Only the chrome around it and the touch target size differ.
 
 import { useEffect, useMemo, useState, type CSSProperties } from "react";
@@ -13,6 +14,7 @@ import { openBotDialog, refreshBots, useTerminalBots } from "@/lib/botsStore";
 import { patchTerminalBot, type TerminalBot } from "@/lib/terminalBotsApi";
 import { rem } from "@/lib/rem";
 import { BotAvatar } from "./BotAvatar.web";
+import { DispatcherCard } from "./DispatcherCard.web";
 import "./Primitives.css";
 
 const POLL_MS = 5_000;
@@ -46,19 +48,13 @@ export function spaceTitle(spaces: SpaceInfo[], activeSpaceId: string | null): s
 export function TeamRows({
   activeSpaceId,
   touch = false,
-  compactEmpty = false,
   onOpenBot,
-  onNewBot,
 }: {
   activeSpaceId: string | null;
   /** 44px touch targets (the phone sheet). */
   touch?: boolean;
-  /** One-line empty state (the sidebar section) instead of the longer explanation. */
-  compactEmpty?: boolean;
   /** A Bot row was chosen; the host closes itself and goes to the terminal. */
   onOpenBot: (bot: TerminalBot) => void;
-  /** 新建经理 / 新建 Bot was chosen; the host decides what to close first. */
-  onNewBot: (isManager: boolean) => void;
 }) {
   const { bots, loaded } = useTerminalBots();
   const [menuFor, setMenuFor] = useState<string | null>(null);
@@ -82,7 +78,7 @@ export function TeamRows({
       await refreshBots();
       setError(null);
     } catch (err) {
-      setError(describeBotError(err, "设为经理失败").message);
+      setError(describeBotError(err, "设为调度失败").message);
     }
   };
 
@@ -111,7 +107,6 @@ export function TeamRows({
     />
   );
 
-  const empty = loaded && scoped.length === 0;
   const padX = touch ? 16 : 14;
 
   return (
@@ -124,59 +119,17 @@ export function TeamRows({
 
       {!loaded ? (
         <div style={{ padding: 16, fontSize: rem(12), color: colors.fg3 }}>加载中…</div>
-      ) : empty ? (
-        <div data-testid="team-empty" style={{ padding: 16, display: "flex", flexDirection: "column", gap: 10 }}>
-          <div style={{ fontSize: rem(touch ? 13 : 12), color: colors.fg2 }}>
-            {compactEmpty
-              ? "这个 Space 还没有 Bot"
-              : "这个 Space 里还没有 Bot。先建一个经理：一个常驻的终端，由它统筹其他 Bot。"}
-          </div>
-          <div>
-            <button
-              type="button"
-              data-testid="team-new-manager"
-              className="odk-btn odk-btn--primary odk-btn--sm"
-              style={{ textTransform: "none", ...(touch ? { minHeight: TOUCH_MIN } : null) }}
-              onClick={() => onNewBot(true)}
-            >
-              新建经理
-            </button>
-          </div>
-        </div>
       ) : (
         <>
-          {!manager ? (
-            <div
-              data-testid="team-no-manager"
-              style={{
-                margin: `10px ${padX}px 0`,
-                padding: "8px 10px",
-                borderRadius: 8,
-                background: colors.bg2,
-                fontSize: rem(touch ? 13 : 12),
-                color: colors.fg2,
-                display: "flex",
-                alignItems: "center",
-                gap: 8,
-              }}
-            >
-              <span style={{ flex: 1 }}>这个 Space 还没有经理。</span>
-              <button
-                type="button"
-                data-testid="team-new-manager"
-                className="odk-btn odk-btn--secondary odk-btn--sm"
-                style={{ textTransform: "none", ...(touch ? { minHeight: TOUCH_MIN } : null) }}
-                onClick={() => onNewBot(true)}
-              >
-                新建经理
-              </button>
-            </div>
-          ) : (
-            <section data-testid="team-manager">
-              <SectionLabel padX={padX}>经理</SectionLabel>
-              {row(manager, true)}
-            </section>
-          )}
+          <DispatcherCard
+            activeSpaceId={activeSpaceId}
+            touch={touch}
+            hasDispatcher={Boolean(manager)}
+          >
+            {manager ? (
+              <section data-testid="team-manager">{row(manager, true)}</section>
+            ) : null}
+          </DispatcherCard>
           {members.length > 0 ? (
             <section data-testid="team-members">
               <SectionLabel padX={padX}>团队</SectionLabel>
@@ -189,18 +142,76 @@ export function TeamRows({
   );
 }
 
-/** The 「新建 Bot」 button the host puts in its footer. */
-export function TeamNewBotButton({ touch = false, onClick }: { touch?: boolean; onClick: () => void }) {
+/**
+ * The 「…」 menu in the Team header: 新建 Bot (manual Bots; the dispatcher is never created by
+ * hand). Opens a small panel under the button; a click anywhere else closes it.
+ */
+export function TeamHeaderMenu({ touch = false, onNewBot }: { touch?: boolean; onNewBot: () => void }) {
+  const [open, setOpen] = useState(false);
+  useEffect(() => {
+    if (!open) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setOpen(false);
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [open]);
   return (
-    <button
-      type="button"
-      data-testid="team-new-bot"
-      className="odk-btn odk-btn--secondary odk-btn--sm"
-      style={{ textTransform: "none", ...(touch ? { minHeight: TOUCH_MIN } : null) }}
-      onClick={onClick}
-    >
-      新建 Bot
-    </button>
+    <span style={{ position: "relative", display: "inline-flex" }}>
+      <button
+        type="button"
+        data-testid="team-header-menu"
+        aria-label="Team 的更多操作"
+        aria-haspopup="menu"
+        aria-expanded={open}
+        onClick={() => setOpen((v) => !v)}
+        className="odk-btn odk-btn--secondary odk-btn--sm"
+        style={touch ? { minHeight: TOUCH_MIN, minWidth: TOUCH_MIN, padding: 0 } : { padding: "0 6px" }}
+      >
+        <MoreHorizontal size={14} aria-hidden />
+      </button>
+      {open ? (
+        <>
+          <button
+            type="button"
+            aria-label="关闭菜单"
+            onClick={() => setOpen(false)}
+            style={{ all: "unset", position: "fixed", inset: 0, zIndex: 70 }}
+          />
+          <div
+            role="menu"
+            data-testid="team-header-menu-panel"
+            style={{
+              position: "absolute",
+              top: "100%",
+              right: 0,
+              marginTop: 4,
+              zIndex: 71,
+              minWidth: 140,
+              padding: 4,
+              background: colors.bg1,
+              border: `1px solid ${colors.line}`,
+              borderRadius: 8,
+              boxShadow: "0 8px 24px rgba(0, 0, 0, 0.18)",
+            }}
+          >
+            <button
+              type="button"
+              role="menuitem"
+              data-testid="team-new-bot"
+              className="odk-btn odk-btn--secondary odk-btn--sm"
+              style={{ width: "100%", justifyContent: "flex-start", textTransform: "none", ...(touch ? { minHeight: TOUCH_MIN } : null) }}
+              onClick={() => {
+                setOpen(false);
+                onNewBot();
+              }}
+            >
+              新建 Bot
+            </button>
+          </div>
+        </>
+      ) : null}
+    </span>
   );
 }
 
@@ -285,7 +296,7 @@ function TeamRow({
               {isManager && bot.enforced === false ? (
                 <span
                   data-testid="team-manager-unenforced"
-                  title="这个经理没有由 Offdesk 限制：只靠档案里的分工说明，不能保证它不改文件、不跑命令"
+                  title="这个调度没有由 Offdesk 限制：只靠档案里的分工说明，不能保证它不改文件、不跑命令"
                   style={{ marginLeft: 6, fontSize: rem(10), fontWeight: 400, color: colors.fg3 }}
                 >
                   未强制
@@ -382,7 +393,7 @@ function TeamRow({
               style={actionBtn}
               onClick={onMakeManager}
             >
-              设为经理
+              设为调度
             </button>
           ) : null}
           <button

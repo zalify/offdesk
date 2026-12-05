@@ -4,14 +4,16 @@ import {
   expandTerminalById,
   getAuthHeaders,
   openApp,
+  openNewBotDialog,
   requestMachineControl,
   resetMachineState,
+  startDispatcherViaCard,
 } from "./helpers";
 
 // Bots unify (docs/plans/2026-12-04-bots-unify-panel-plan.md), desktop: there is one kind of Bot, a
-// long-lived terminal with a name. The status-line 「Bots」 button opens the Team list for the
-// workbench's Space; an empty Space offers 「新建经理」; the create dialog starts a real agent
-// terminal (the fake interactive `claude`, e2e/fake-claude-tui.py) and adopts it; clicking a row
+// long-lived terminal with a name. The sidebar Team section lists the workbench's Space; an empty
+// Space shows the dispatcher card (the status line has no 「Bots」 entry); the 「…」 menu's create
+// dialog and the dispatcher's first message each start a real agent terminal (the fake interactive `claude`, e2e/fake-claude-tui.py) and adopts it; clicking a row
 // focuses that terminal's tab in chat view; an `offdesk ask` from that terminal shows as a red badge.
 
 const SHOTS = "e2e/artifacts/bots-foundation";
@@ -66,26 +68,26 @@ test.describe("bots unify: team list and create dialog", () => {
     expect(made.ok(), await made.text()).toBeTruthy();
     const space = (await made.json()) as { id: string };
     await page.evaluate(([key, id]) => localStorage.setItem(key, id), [ACTIVE_SPACE_KEY, space.id]);
+    // The e2e helpers hide the desktop sidebar by default; the Team section lives there.
+    await page.evaluate(() => localStorage.setItem("offdesk:sessions-sidebar", "shown"));
     await page.reload();
-    await page.getByTestId("status-bot-chat").waitFor({ state: "visible", timeout: 20_000 });
-    await expect(page.getByTestId("status-bot-chat")).toHaveText("Bots");
-
-    // The legacy headless panel is gone: the button opens the Team list, scoped to this Space.
-    await page.getByTestId("status-bot-chat").click();
     const list = page.getByTestId("team-list");
-    await expect(list).toBeVisible();
+    await list.waitFor({ state: "visible", timeout: 20_000 });
+    await expect(page.getByTestId("status-bot-chat")).toHaveCount(0);
+
+    // The legacy headless panel is gone: the sidebar Team section is scoped to this Space and
+    // shows the dispatcher card with its hint (no 新建经理 button).
     await expect(page.getByTestId("bot-chat-workspace")).toHaveCount(0);
     await expect(list.getByTestId("team-space-select").locator("option:checked")).toHaveText(SPACE_NAME);
-    await expect(list.getByTestId("team-empty")).toBeVisible();
-    await expect(list.getByTestId("team-new-bot")).toBeVisible();
+    await expect(list.getByTestId("team-dispatcher-hint")).toContainText("还没有调度");
+    await expect(list.getByTestId("team-new-manager")).toHaveCount(0);
 
-    // New manager: the name defaults to 「经理」, the engine is a real installed agent.
-    await list.getByTestId("team-new-manager").click();
-    const dialog = page.getByTestId("bot-create-dialog");
-    await expect(dialog).toBeVisible();
-    await expect(dialog.getByTestId("bot-create-name")).toHaveValue("经理");
+    // A worker through the 「…」 menu's dialog: the engine is a real installed agent.
+    const dialog = await openNewBotDialog(list, page);
+    await expect(dialog.getByTestId("bot-create-name")).toHaveValue("");
+    await dialog.getByTestId("bot-create-name").fill("Worker");
     await expect(dialog.getByTestId("bot-create-submit")).toBeDisabled(); // directory is required
-    await dialog.getByTestId("bot-create-role").fill("统筹这个项目");
+    await dialog.getByTestId("bot-create-role").fill("写代码");
     await dialog.getByTestId("bot-create-cwd").fill(BOT_DIR);
     await dialog.getByTestId("bot-create-engine").selectOption("claude");
     await page.screenshot({ path: `${SHOTS}/create-dialog.png` });
@@ -97,8 +99,8 @@ test.describe("bots unify: team list and create dialog", () => {
       .poll(
         async () => {
           const res = await page.request.get("/api/terminal-bots", { headers });
-          const bots = (await res.json()) as Array<{ is_manager?: boolean; agent_present?: boolean }>;
-          return bots.find((b) => b.is_manager)?.agent_present ?? false;
+          const bots = (await res.json()) as Array<{ name: string; agent_present?: boolean }>;
+          return bots.find((b) => b.name === "Worker")?.agent_present ?? false;
         },
         { timeout: 30_000 },
       )
@@ -111,21 +113,13 @@ test.describe("bots unify: team list and create dialog", () => {
     );
     expect(saved?.default_cwd).toBe(BOT_DIR);
 
-    // A second Bot through the same dialog (the directory is now prefilled).
-    await page.getByTestId("status-bot-chat").click();
-    await page.getByTestId("team-new-bot").click();
-    await page.getByTestId("bot-create-name").fill("Worker");
-    await page.getByTestId("bot-create-role").fill("写代码");
-    await expect(page.getByTestId("bot-create-cwd")).toHaveValue(BOT_DIR);
-    await page.getByTestId("bot-create-submit").click();
-    await expect(page.getByTestId("bot-create-dialog")).toBeHidden({ timeout: 30_000 });
+    // The dispatcher starts from the card's first message (in the Space's directory).
+    await startDispatcherViaCard(page, list);
 
-    // The manager is pinned under 「经理」, the member under 「团队」, each with a status chip.
-    await page.getByTestId("status-bot-chat").click();
-    await expect(list).toBeVisible();
+    // The dispatcher sits in its card, the member under 「团队」, each with a status chip.
     const manager = list.getByTestId("team-manager");
-    await expect(manager).toContainText("经理");
-    await expect(manager).toContainText("统筹这个项目");
+    await expect(manager).toContainText("调度");
+    await expect(manager).toContainText("规划和安排");
     await expect(manager.getByTestId("team-status")).toBeVisible({ timeout: 20_000 });
     const member = list.getByTestId("team-member");
     await expect(member).toHaveCount(1);
@@ -141,14 +135,13 @@ test.describe("bots unify: team list and create dialog", () => {
       terminal_id: string;
       is_manager?: boolean;
     }>;
-    const managerBot = botList.find((b) => b.name === "经理");
+    const managerBot = botList.find((b) => b.is_manager);
     expect(managerBot?.is_manager).toBe(true);
     const otherId = await createTerminalViaApi(page, { cwd: "/tmp" });
     await expandTerminalById(page, otherId);
     await expect(page.locator('[data-testid="terminal-view-toggle-chat"]:visible[aria-selected="true"]')).toHaveCount(0);
 
-    await page.getByTestId("status-bot-chat").click();
-    await page.getByTestId("team-manager").getByRole("button", { name: /经理/ }).first().click();
+    await page.getByTestId("team-manager").getByRole("button", { name: /调度/ }).first().click();
     await expect(
       page.locator('[data-testid="terminal-view-toggle-chat"]:visible[aria-selected="true"]'),
     ).toHaveCount(1, { timeout: 15_000 });
@@ -168,7 +161,6 @@ test.describe("bots unify: team list and create dialog", () => {
     });
     expect(asked.ok(), await asked.text()).toBeTruthy();
 
-    await page.getByTestId("status-bot-chat").click();
     await expect(page.getByTestId("team-manager").getByTestId("team-ask-badge")).toHaveText("1", {
       timeout: 20_000,
     });

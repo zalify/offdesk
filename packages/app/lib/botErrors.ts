@@ -54,7 +54,7 @@ const KNOWN_MESSAGES: Array<{ match: RegExp; info: BotErrorInfo }> = [
     info: { message: "这台机器当前不在线，请确认它已开机并联网后重试。", retryable: true },
   },
   {
-    match: /no online machine/i,
+    match: /no online machine|没有在线的机器/i,
     info: { message: "没有在线的机器可用，请先让一台机器上线。", retryable: true },
   },
 ];

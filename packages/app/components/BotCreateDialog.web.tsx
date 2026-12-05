@@ -1,4 +1,4 @@
-// 「新建经理 / 新建 Bot」: starts a coding agent in a new terminal (agent-runs) and then turns
+// 「新建 Bot」 (and, internally, the dispatcher variant): starts a coding agent in a new terminal (agent-runs) and then turns
 // that terminal into a Bot. Two steps on purpose: if adopting fails after the run started the
 // terminal is kept (never killed) and the person can retry just the adopt step.
 
@@ -57,7 +57,7 @@ export function BotCreateDialog({
   const defaultMachine =
     onlineMachines.find((m) => m.id === activeMachineId)?.id ?? onlineMachines[0]?.id ?? "";
 
-  const [name, setName] = useState(isManager ? "经理" : "");
+  const [name, setName] = useState(isManager ? "调度" : "");
   const [role, setRole] = useState("");
   const [machineId, setMachineId] = useState(defaultMachine);
   const [cwd, setCwd] = useState(space?.default_cwd ?? "");
@@ -228,11 +228,11 @@ export function BotCreateDialog({
           id="bot-create-title"
           style={{ fontSize: rem(17), fontWeight: 600, letterSpacing: "-0.02em", color: colors.fg0 }}
         >
-          {isManager ? "新建经理" : "新建 Bot"}
+          {isManager ? "新建调度" : "新建 Bot"}
         </div>
         <div style={{ fontSize: rem(12), color: colors.fg2 }}>
           {isManager
-            ? "经理是这个 Space 里常驻的终端，负责统筹其他 Bot。"
+            ? "调度是这个 Space 里常驻的终端，负责统筹其他 Bot。"
             : "Bot 是一个常驻的终端：有名字、有职责，能用 offdesk 向你提问。"}
         </div>
         <label style={field}>

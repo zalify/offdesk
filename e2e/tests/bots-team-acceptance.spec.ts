@@ -2,14 +2,16 @@ import { test, expect, devices, type Page } from "@playwright/test";
 import {
   getAuthHeaders,
   mobileOpenHostSheet,
+  openNewBotDialog,
   openApp,
   readTerminalBuffer,
   requestMachineControl,
   resetMachineState,
+  startDispatcherViaCard,
 } from "./helpers";
 
 // Team list acceptance (docs/plans/2026-12-04-bots-unify-panel-plan.md), at desktop width and at a
-// 390px phone. In a fresh Space: Bots -> empty state -> 新建经理 (the fake interactive `claude`,
+// 390px phone. In a fresh Space: Team -> dispatcher card -> first message (the fake interactive `claude`,
 // e2e/fake-claude-tui.py) -> the manager row is pinned and leaves 「无 agent」 once the node sees the
 // agent -> tapping the row focuses that terminal in chat view -> the raw terminal takes typed
 // input and the agent echoes it -> an `offdesk ask` from the manager shows as badge 1 / 「等你」.
@@ -57,16 +59,18 @@ async function terminalText(page: Page, terminalId: string): Promise<string> {
   return (await readTerminalBuffer(page, terminalId)).replace(/\s+/g, "");
 }
 
-/** Open the Team list: the status-line button on desktop, the host sheet's row on the phone. */
+/** Open the Team list: the sidebar Team section on desktop, the host sheet's row on the phone. */
 async function openBots(page: Page, mobile: boolean) {
   if (mobile) {
-    await mobileOpenHostSheet(page);
-    await page.getByTestId("mobile-menu-bot-chat").click();
     const panel = page.getByTestId("mobile-team-panel");
+    // The Team home may still be up (starting the dispatcher from its card keeps it open).
+    if (!(await panel.isVisible())) {
+      await mobileOpenHostSheet(page);
+      await page.getByTestId("mobile-menu-bot-chat").click();
+    }
     await expect(panel).toBeVisible();
     return panel;
   }
-  await page.getByTestId("status-bot-chat").click();
   const list = page.getByTestId("team-list");
   await expect(list).toBeVisible();
   return list;
@@ -100,27 +104,24 @@ for (const profile of PROFILES) {
       const headers = await getAuthHeaders(page);
 
       // Its own Space, made the workbench's active one.
-      const made = await page.request.post("/api/spaces", { headers, data: { name: "团队验收" } });
+      const made = await page.request.post("/api/spaces", { headers, data: { name: "团队验收", default_cwd: BOT_DIR } });
       expect(made.ok(), await made.text()).toBeTruthy();
       const space = (await made.json()) as { id: string };
       await page.evaluate(([key, id]) => localStorage.setItem(key, id), [ACTIVE_SPACE_KEY, space.id]);
+      // The e2e helpers hide the desktop sidebar by default; the Team section lives there.
+      await page.evaluate(() => localStorage.setItem("offdesk:sessions-sidebar", "shown"));
       await page.reload();
       await page
-        .locator(mobile ? '[data-testid="mobile-workbench"]' : '[data-testid="status-bot-chat"]')
+        .locator(mobile ? '[data-testid="mobile-workbench"]' : '[data-testid="team-list"]')
         .waitFor({ state: "visible", timeout: 20_000 });
 
-      // a. Bots -> empty state -> new manager.
+      // a. Team -> dispatcher card with its hint; the 「…」 menu's 新建 Bot dialog is usable.
       const list = await openBots(page, mobile);
       if (mobile) await expect(list.getByTestId("team-list-title")).toHaveText("团队验收 · Bots");
       else await expect(list.getByTestId("team-space-select").locator("option:checked")).toHaveText("团队验收");
-      await expect(list.getByTestId("team-empty")).toBeVisible();
-      await list.getByTestId("team-new-manager").click();
-      const dialog = page.getByTestId("bot-create-dialog");
-      await expect(dialog).toBeVisible();
-      await expect(dialog.getByTestId("bot-create-name")).toHaveValue("经理");
-      await dialog.getByTestId("bot-create-role").fill("统筹这个项目");
-      await dialog.getByTestId("bot-create-cwd").fill(BOT_DIR);
-      await dialog.getByTestId("bot-create-engine").selectOption("claude");
+      await expect(list.getByTestId("team-dispatcher-hint")).toContainText("还没有调度");
+      const dialog = await openNewBotDialog(list, page);
+      await expect(dialog.getByTestId("bot-create-name")).toHaveValue("");
       if (mobile) {
         // Usable at 390px: inside the viewport, inputs at 16px (no iOS zoom), reachable submit.
         const box = await dialog.locator("> div").boundingBox();
@@ -133,8 +134,12 @@ for (const profile of PROFILES) {
         await dialog.getByTestId("bot-create-submit").scrollIntoViewIfNeeded();
       }
       await shot("create-dialog");
-      await dialog.getByTestId("bot-create-submit").click();
-      await expect(dialog).toBeHidden({ timeout: 30_000 });
+      await page.keyboard.press("Escape");
+      await expect(dialog).toBeHidden();
+
+      // The first message to the dispatcher starts it.
+      const listAgain = await openBots(page, mobile);
+      await startDispatcherViaCard(page, listAgain);
 
       // b. The node sees the agent in the terminal's foreground; the chip is no longer 「无 agent」.
       let managerTerminal = "";
@@ -157,13 +162,13 @@ for (const profile of PROFILES) {
 
       const teamPanel = await openBots(page, mobile);
       const manager = teamPanel.getByTestId("team-manager");
-      await expect(manager).toContainText("经理");
-      await expect(manager).toContainText("统筹这个项目");
+      await expect(manager).toContainText("调度");
+      await expect(manager).toContainText("规划和安排");
       await expect(manager.getByTestId("team-status")).not.toHaveText("无 agent", { timeout: 20_000 });
       await expect(manager.getByTestId("team-ask-badge")).toHaveCount(0);
       if (mobile) {
         // Touch targets.
-        const row = await manager.getByTestId("team-row-经理").boundingBox();
+        const row = await manager.getByTestId("team-row-调度").boundingBox();
         expect(row!.height).toBeGreaterThanOrEqual(44);
         const menu = await manager.getByTestId("team-row-menu").boundingBox();
         expect(menu!.height).toBeGreaterThanOrEqual(44);
@@ -171,23 +176,14 @@ for (const profile of PROFILES) {
       }
       await closeBots(page, mobile);
 
-      // c. Creating the manager left its terminal up in chat view; put it on the raw terminal, so
-      // the tap below is what has to bring chat back.
-      await expect(
-        page.locator('[data-testid="terminal-view-toggle-chat"]:visible[aria-selected="true"]'),
-      ).toHaveCount(1, { timeout: 15_000 });
-      await page.locator('[data-testid="terminal-view-toggle-terminal"]:visible').first().click();
-      await expect(
-        page.locator('[data-testid="terminal-view-toggle-chat"]:visible[aria-selected="true"]'),
-      ).toHaveCount(0);
-
+      // c. Tapping the dispatcher opens its terminal in chat view.
       const again = await openBots(page, mobile);
-      await again.getByTestId("team-manager").getByTestId("team-row-经理").click();
+      await again.getByTestId("team-manager").getByTestId("team-row-调度").click();
       if (mobile) await expect(page.getByTestId("mobile-team-panel")).toBeHidden();
       await expect(
         page.locator('[data-testid="terminal-view-toggle-chat"]:visible[aria-selected="true"]'),
       ).toHaveCount(1, { timeout: 15_000 });
-      if (mobile) await expect(page.getByTestId("mobile-title-bar-bot")).toContainText("经理");
+      if (mobile) await expect(page.getByTestId("mobile-title-bar-bot")).toContainText("调度");
 
       // The raw terminal takes typed input; the agent echoes the line.
       await page.locator('[data-testid="terminal-view-toggle-terminal"]:visible').first().click();

@@ -52,7 +52,6 @@ export function WorkspaceStatusLine({
   onOpenTodos,
   onOpenDrafts,
   onOpenArtifact,
-  onOpenChat,
   todosTodayCount = 0,
   todosOverdueCount = 0,
   draftsCount = 0,
@@ -84,7 +83,6 @@ export function WorkspaceStatusLine({
   onOpenTodos?: () => void;
   onOpenDrafts?: () => void;
   onOpenArtifact?: () => void;
-  onOpenChat?: () => void;
   todosTodayCount?: number;
   todosOverdueCount?: number;
   draftsCount?: number;
@@ -264,19 +262,6 @@ export function WorkspaceStatusLine({
       >
         账本
       </button>
-      {onOpenChat ? (
-        <button
-          type="button"
-          className="odk-status-btn odk-status-btn--quiet"
-          data-testid="status-bot-chat"
-          onClick={onOpenChat}
-          title="Bots：这个 Space 的团队"
-          aria-label="打开 Bots"
-          style={{ textTransform: "none" }}
-        >
-          Bots
-        </button>
-      ) : null}
       {onOpenTodos ? (
         <button
           type="button"

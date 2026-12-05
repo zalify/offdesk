@@ -1241,7 +1241,7 @@ function MobileWorkbenchComponent(props: MobileWorkbenchProps) {
             spaces={spaces}
             activeSpaceId={activeSpaceId}
             onClose={dismissTeamHome}
-            onNewBot={(isManager) => openBotDialog({ kind: "create", isManager })}
+            onNewBot={() => openBotDialog({ kind: "create", isManager: false })}
             onOpenBot={(bot) => {
               // A Bot is a terminal: its card, in chat view (a mounted card is told by event).
               requestTerminalViewMode(bot.terminal_id, "chat");
