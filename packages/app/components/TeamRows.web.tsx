@@ -293,15 +293,6 @@ function TeamRow({
               }}
             >
               {bot.name}
-              {isManager && bot.enforced === false ? (
-                <span
-                  data-testid="team-manager-unenforced"
-                  title="这个调度没有由 Offdesk 限制：只靠档案里的分工说明，不能保证它不改文件、不跑命令"
-                  style={{ marginLeft: 6, fontSize: rem(10), fontWeight: 400, color: colors.fg3 }}
-                >
-                  未强制
-                </span>
-              ) : null}
             </span>
             {bot.role ? (
               <span

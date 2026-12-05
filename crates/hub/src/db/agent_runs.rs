@@ -127,21 +127,6 @@ pub fn mark_manager(conn: &Connection, run_id: &str) -> rusqlite::Result<()> {
     Ok(())
 }
 
-/// Whether the terminal's latest run was started by Offdesk as a manager, with an agent
-/// the node can hold back. Only Claude (through permission rules): Codex's sandbox would
-/// make the manager's `offdesk` calls ask the owner, so Codex managers aren't held back.
-pub fn latest_is_enforced_manager(conn: &Connection, terminal_id: &str) -> rusqlite::Result<bool> {
-    let enforced: Option<bool> = conn
-        .query_row(
-            "SELECT manager != 0 AND agent = 'claude' FROM agent_runs
-             WHERE terminal_id = ?1 ORDER BY started_at DESC, rowid DESC LIMIT 1",
-            params![terminal_id],
-            |r| r.get(0),
-        )
-        .optional()?;
-    Ok(enforced.unwrap_or(false))
-}
-
 /// Whether the terminal's latest run is a Claude run started with `bot: true`: its node
 /// gave it the dossier hooks, so it needs no typed notice.
 pub fn latest_is_hooked_claude_bot(conn: &Connection, terminal_id: &str) -> rusqlite::Result<bool> {

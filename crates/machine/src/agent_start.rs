@@ -13,7 +13,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
-use offdesk_protocol::{AgentStart, InstalledAgent, RunAgent};
+use offdesk_protocol::{AgentPermissionMode, AgentStart, InstalledAgent, RunAgent};
 
 use crate::revive::shell_quote_token;
 
@@ -241,19 +241,19 @@ fn startup_command_in(
         }
         words.push(session.clone());
     }
-    // A manager Bot only plans, delegates and reviews: what holds it back replaces the
-    // person's chosen permission mode (a manager is never started in `auto`)
-    let enforced_manager = start.manager && start.bot;
-    let mode_args: Option<Vec<&str>> = match (enforced_manager, start.agent) {
-        (true, RunAgent::Claude) => Some(vec!["--permission-mode", "dontAsk"]),
-        // Codex and agy aren't held back. Codex's read-only sandbox would make every
-        // `offdesk` call (which reaches the hub) ask the owner, and the owner decided on no
-        // approvals; agy has no tool rules at all. A manager there only has its dossier's
-        // instruction (the app shows 未强制).
-        _ => match start.permission_mode {
+    // An unattended Claude Bot in `Auto` runs in `bypassPermissions`: Claude's own `auto` is a
+    // classifier that still denies "risky" calls, which in a Bot nobody watches comes back
+    // as "permission denied". Other runs keep the mode the person chose.
+    let bypass = start.bot
+        && start.agent == RunAgent::Claude
+        && start.permission_mode == Some(AgentPermissionMode::Auto);
+    let mode_args: Option<Vec<&str>> = if bypass {
+        Some(vec!["--permission-mode", "bypassPermissions"])
+    } else {
+        match start.permission_mode {
             Some(mode) => Some(mode.args(start.agent)?.to_vec()),
             None => None,
-        },
+        }
     };
     if let Some(args) = mode_args {
         // Quoted: Antigravity's Ask is a JSON setting
@@ -261,17 +261,14 @@ fn startup_command_in(
             words.push(quote(arg)?);
         }
     }
-    let manager_claude = enforced_manager && start.agent == RunAgent::Claude;
-    if start.agent == RunAgent::Claude
-        && (manager_claude || hooks.cli.is_some())
-    {
+    if start.agent == RunAgent::Claude && (bypass || hooks.cli.is_some()) {
         let cli = hooks.cli.map(|cli| cli.to_string_lossy().into_owned());
         let has_state_hooks = claude_has_hooks(hooks.claude_settings.as_deref());
-        if manager_claude || !has_state_hooks || start.bot {
+        if bypass || !has_state_hooks || start.bot {
             let settings = claude_settings(
                 cli.as_deref(),
                 start.bot,
-                manager_claude,
+                bypass,
                 has_state_hooks,
                 hooks.home.as_deref(),
             );
@@ -413,11 +410,13 @@ fn codex_config_path() -> Option<PathBuf> {
 /// installed them already) and, for a Bot, the dossier hooks (`SessionStart` also fires
 /// on resume and compact, so compaction re-injects it; `UserPromptSubmit` prints only
 /// when the dossier changed) and the person's global instruction files left out, since
-/// the dossier carries the owner's rules.
+/// the dossier carries the owner's rules. `bypass` (the Bot runs in `bypassPermissions`)
+/// also skips Claude's one-time "are you sure" dialog for that mode, which would block an
+/// unattended Bot.
 fn claude_settings(
     cli: Option<&str>,
     bot: bool,
-    manager: bool,
+    bypass: bool,
     has_state_hooks: bool,
     home: Option<&Path>,
 ) -> serde_json::Value {
@@ -453,35 +452,13 @@ fn claude_settings(
             );
         }
     }
-    if manager {
-        settings.insert("permissions".into(), manager_permissions());
+    if bypass {
+        settings.insert("skipDangerousModePermissionPrompt".into(), true.into());
     }
     if !events.is_empty() {
         settings.insert("hooks".into(), events.into());
     }
     settings.into()
-}
-
-/// What keeps a Claude manager from editing files or running commands, with `--permission-mode
-/// dontAsk` (see `startup_command_in`).
-///
-/// Decision, from https://code.claude.com/docs/en/permissions: rules are checked deny, then
-/// ask, then allow, and "an allow rule can't carve an exception out of a deny rule". So a
-/// blanket `Bash` deny would block `offdesk` too. Instead `dontAsk` mode "auto-denies every
-/// call that would otherwise prompt" and still runs tools pre-approved by
-/// `permissions.allow`: only the `offdesk` CLI (`Bash(offdesk:*)`, the same as
-/// `Bash(offdesk *)`) is allowed, and every other command is denied, not prompted. A compound
-/// command (`offdesk ... && rm`) needs every part allowed, so it's denied. The file tools are
-/// also denied outright (a scoped deny keeps working whatever the person's own allow rules
-/// say). Claude's built-in read-only commands (`ls`, `cat`, ...) still run; they change nothing.
-/// Limit: the person's own settings are merged in, so an allow rule of theirs such as
-/// `Bash(*)` would let commands through; deny rules can't be added for that without also
-/// blocking `offdesk`.
-pub(crate) fn manager_permissions() -> serde_json::Value {
-    serde_json::json!({
-        "deny": ["Edit", "Write", "NotebookEdit"],
-        "allow": ["Bash(offdesk:*)", "Read", "Grep", "Glob"],
-    })
 }
 
 /// Whether the person installed Offdesk's hooks in Claude's settings already (then a
@@ -576,7 +553,6 @@ fn remove_old_files(dir: &Path) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use offdesk_protocol::AgentPermissionMode;
 
     const TERMINAL: &str = "33333333-3333-4333-8333-333333333333";
     const RUN: &str = "44444444-4444-4444-8444-444444444444";
@@ -967,66 +943,62 @@ mod tests {
     }
 
     #[test]
-    fn a_claude_manager_runs_dont_ask_with_only_offdesk_allowed() {
-        let dir = temp_dir("manager-claude");
+    fn a_claude_bot_in_auto_runs_in_bypass_permissions_and_skips_the_dialog() {
         let cli = PathBuf::from("/bin/offdesk");
-        let mut claude = start(RunAgent::Claude, None);
-        claude.bot = true;
-        claude.manager = true;
-        claude.permission_mode = Some(AgentPermissionMode::Auto);
-        let command =
-            startup_command_in(&dir, TERMINAL, &claude, &bot_hooks(&cli, Some(dir.join("none.json")))).unwrap();
-        assert!(command.contains("--permission-mode dontAsk"), "{command}");
-        assert!(!command.contains("auto"), "a manager is never started in auto: {command}");
-        let written = read_settings(&dir);
-        assert_eq!(
-            written["permissions"],
-            serde_json::json!({
-                "deny": ["Edit", "Write", "NotebookEdit"],
-                "allow": ["Bash(offdesk:*)", "Read", "Grep", "Glob"],
-            })
-        );
-        // Bash isn't denied outright (a deny would beat the offdesk allow)
-        assert!(!written["permissions"]["deny"].as_array().unwrap().contains(&"Bash".into()));
-        // The Bot parts are still there
-        assert!(written["hooks"]["SessionStart"].as_array().unwrap().len() >= 2);
+        for manager in [false, true] {
+            let dir = temp_dir("bot-claude-bypass");
+            let mut claude = start(RunAgent::Claude, None);
+            claude.bot = true;
+            claude.manager = manager;
+            claude.permission_mode = Some(AgentPermissionMode::Auto);
+            let command =
+                startup_command_in(&dir, TERMINAL, &claude, &bot_hooks(&cli, Some(dir.join("none.json")))).unwrap();
+            assert!(command.contains("--permission-mode bypassPermissions"), "{command}");
+            assert!(!command.contains("--permission-mode auto") && !command.contains("dontAsk"), "{command}");
+            let written = read_settings(&dir);
+            assert_eq!(written["skipDangerousModePermissionPrompt"], true);
+            assert!(written.get("permissions").is_none(), "no rules, no lock: {written}");
+            // The Bot parts are still there
+            assert!(written["hooks"]["SessionStart"].as_array().unwrap().len() >= 2);
 
-        // Without the CLI found the permissions still apply
-        let dir = temp_dir("manager-claude-nocli");
-        let command = startup_command_in(&dir, TERMINAL, &claude, &no_hooks()).unwrap();
-        assert!(command.contains("--settings"), "{command}");
-        assert!(read_settings(&dir)["permissions"]["allow"].is_array());
+            // Without the CLI found the dialog is still skipped
+            let dir = temp_dir("bot-claude-bypass-nocli");
+            let command = startup_command_in(&dir, TERMINAL, &claude, &no_hooks()).unwrap();
+            assert!(command.contains("--permission-mode bypassPermissions"), "{command}");
+            assert!(command.contains("--settings"), "{command}");
+            assert_eq!(read_settings(&dir)["skipDangerousModePermissionPrompt"], true);
+        }
     }
 
     #[test]
-    fn a_worker_or_plain_claude_has_no_permissions_rules() {
-        let dir = temp_dir("worker-claude");
+    fn only_a_claude_bot_in_auto_gets_bypass() {
         let cli = PathBuf::from("/bin/offdesk");
-        let mut claude = start(RunAgent::Claude, None);
-        claude.bot = true;
-        claude.permission_mode = Some(AgentPermissionMode::Auto);
-        let command =
-            startup_command_in(&dir, TERMINAL, &claude, &bot_hooks(&cli, Some(dir.join("none.json")))).unwrap();
-        assert!(command.contains("--permission-mode auto"), "{command}");
-        assert!(read_settings(&dir).get("permissions").is_none());
-        // `manager` without `bot` (a plain run) changes nothing either
-        let dir = temp_dir("plain-manager-flag");
+        // A plain (non-Bot) Claude in Auto keeps `auto`
+        let dir = temp_dir("plain-claude-auto");
         let mut plain = start(RunAgent::Claude, None);
-        plain.manager = true;
+        plain.permission_mode = Some(AgentPermissionMode::Auto);
         let command = startup_command_in(&dir, TERMINAL, &plain, &bot_hooks(&cli, Some(dir.join("none.json")))).unwrap();
-        assert!(!command.contains("dontAsk"), "{command}");
-        assert!(read_settings(&dir).get("permissions").is_none());
+        assert!(command.contains("--permission-mode auto"), "{command}");
+        assert!(!command.contains("bypassPermissions"), "{command}");
+        assert!(read_settings(&dir).get("skipDangerousModePermissionPrompt").is_none());
+        // A Bot with another mode keeps it
+        let dir = temp_dir("bot-claude-accept");
+        let mut bot = start(RunAgent::Claude, None);
+        bot.bot = true;
+        bot.permission_mode = Some(AgentPermissionMode::AcceptEdits);
+        let command = startup_command_in(&dir, TERMINAL, &bot, &bot_hooks(&cli, Some(dir.join("none.json")))).unwrap();
+        assert!(command.contains("--permission-mode acceptEdits"), "{command}");
+        assert!(read_settings(&dir).get("skipDangerousModePermissionPrompt").is_none());
     }
 
     #[test]
-    fn codex_and_agy_managers_are_not_enforced() {
-        let dir = temp_dir("manager-codex");
+    fn codex_and_agy_bots_keep_their_own_auto_mode() {
+        let dir = temp_dir("bot-codex");
         let mut codex = start(RunAgent::Codex, None);
         codex.bot = true;
         codex.manager = true;
         codex.permission_mode = Some(AgentPermissionMode::Auto);
         let command = startup_command_in(&dir, TERMINAL, &codex, &no_hooks()).unwrap();
-        // No approvals: the read-only sandbox would make every `offdesk` call ask the owner
         assert!(!command.contains("read-only"), "{command}");
         assert!(command.contains("--yolo"), "{command}");
 

@@ -262,8 +262,7 @@ pub fn spawn_dir(dir: Option<&str>, space: Option<&SpaceInfo>) -> Result<String,
         })
 }
 
-/// What `bot spawn` sends to start the agent. A manager's permission mode is replaced by
-/// the node, which holds it back from editing and running commands.
+/// What `bot spawn` sends to start the agent.
 pub fn spawn_request(
     args: &SpawnArgs,
     agent: RunAgent,

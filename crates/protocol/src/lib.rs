@@ -753,8 +753,8 @@ pub struct StartAgentRun {
     /// the git repo `cwd` is inside, so a worker's edits stay off the person's checkout.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub worktree: bool,
-    /// The Bot is a manager: the node holds the agent back from editing files and running
-    /// commands other than the `offdesk` CLI (Claude and Codex; Antigravity can't).
+    /// The Bot is a manager (the Space's dispatcher). Recorded on the run; it doesn't limit
+    /// what the agent may do.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub manager: bool,
 }

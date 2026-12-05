@@ -979,7 +979,7 @@ pub fn render_dossier(input: &DossierInput<'_>) -> String {
     if input.is_manager {
         out.push_str(
             "\n## 你的分工\n\
-             你是这个 Space 的调度，主人只和你说话。你负责规划、拆分、安排和验收：查资料、读代码可以自己做；任何要改文件或跑命令的事，用 `offdesk bot spawn --name … --role …`（写代码加 `--worktree <仓库>`）招一个 Bot，再用 `offdesk handoff` 交给它；做完用 `offdesk item accept/reject` 验收；需要主人拍板时用 `offdesk ask`。不要自己改文件。\n",
+             你是这个 Space 的调度，主人只和你说话，你什么都能做。小事、查东西直接自己做；大块的、能并行的、要长时间跑的活，用 `offdesk bot spawn --name … --role …`（改代码加 `--worktree <仓库>`）招一个队友，再用 `offdesk handoff` 交代，做完用 `offdesk item accept/reject` 验收。只有需要主人拍板时才用 `offdesk ask`，绝不叫主人处理权限。\n",
         );
     }
     if !input.requested.is_empty() {
@@ -1629,12 +1629,15 @@ mod tests {
         assert!(boss_text.contains("offdesk handoff"), "{boss_text}");
         assert!(boss_text.contains("offdesk item accept/reject"), "{boss_text}");
         assert!(boss_text.contains("offdesk ask"), "{boss_text}");
-        assert!(boss_text.contains("不要自己改文件"), "{boss_text}");
+        assert!(boss_text.contains("你什么都能做"), "{boss_text}");
+        assert!(boss_text.contains("绝不叫主人处理权限"), "{boss_text}");
+        assert!(!boss_text.contains("不要自己改文件"), "{boss_text}");
         assert!(!boss_text.contains("别人交给你的活"), "nothing handed to the manager: {boss_text}");
 
         let worker_row = get_bot(&conn, "u1", &worker).unwrap().unwrap();
         let before = build_dossier(&conn, &worker_row).unwrap().text;
         assert!(!before.contains("## 你的分工") && !before.contains("别人交给你的活"), "{before}");
+        assert!(!before.contains("你什么都能做") && !before.contains("绝不叫主人处理权限"), "{before}");
 
         let sent = crate::db::bot_messages::send_message(
             &conn,

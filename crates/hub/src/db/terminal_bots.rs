@@ -766,10 +766,6 @@ pub struct TerminalBotView {
     /// That run has received hook signals, so its status can be trusted (see
     /// `agent_runs::has_hook_signal`).
     pub run_reporting: bool,
-    /// Offdesk started the terminal's latest agent as a manager and holds it back from
-    /// editing files and running commands (Claude, Codex). A manager without it only has
-    /// the instruction in its dossier: the apps show 「未强制」.
-    pub enforced: bool,
     /// Latest assistant-or-user message of the Bot's conversation (hub cache, may lag a
     /// few seconds; empty/None until the first refresh).
     pub last_text: Option<String>,
@@ -875,7 +871,6 @@ pub fn bot_views(
             agent_present: run.as_ref().is_some_and(agent_runs::agent_present),
             run_status: run.as_ref().map(|r| r.status.as_str().to_string()),
             run_reporting,
-            enforced: agent_runs::latest_is_enforced_manager(conn, &bot.terminal_id)?,
             last_text: preview.map(|p| p.text.clone()),
             last_role: preview.map(|p| p.role.clone()),
             last_at: preview.and_then(|p| p.at_ms),
