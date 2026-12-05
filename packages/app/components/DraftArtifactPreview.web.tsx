@@ -236,9 +236,11 @@ const MarkdownSegmentView = memo(function MarkdownSegmentView({
   fallbackMachineId = null,
   onZoomImage,
   onSelectTag,
+  noTags = false,
 }: {
   text: string;
   compact?: boolean;
+  noTags?: boolean;
   fallbackMachineId?: string | null;
   onZoomImage?: (src: string, alt: string) => void;
   onSelectTag?: (tag: string) => void;
@@ -259,13 +261,13 @@ const MarkdownSegmentView = memo(function MarkdownSegmentView({
       const wrapped = raw
         .replace(/<table/g, '<div class="odk-table-wrap"><table')
         .replace(/<\/table>/g, "</table></div>");
-      const tagged = linkifyInlineTagsInHtml(wrapped);
+      const tagged = noTags ? wrapped : linkifyInlineTagsInHtml(wrapped);
       if (!cancelled) setHtml(tagged);
     })();
     return () => {
       cancelled = true;
     };
-  }, [text]);
+  }, [text, noTags]);
 
   // Hydrate local/remote machine <img> tags (`file://`, `file:///`, `/abs`, `~/`)
   // AND auto-preview image links inline, plus set no-referrer on external images.
@@ -985,8 +987,11 @@ export function DraftArtifactPreview({
   onOpenDatabase,
   onOpenStage,
   onSelectTag,
+  noTags = false,
 }: {
   content: string;
+  /** Leave `#12` and `#tag` as plain text (chat prose, where `#3` is a ledger number). */
+  noTags?: boolean;
   /** The note's project group: database names resolve here first. */
   projectGroup?: string;
   /** Originating machine id of the note (used for `file:///path` & `/abs/path` images). */
@@ -1035,6 +1040,7 @@ export function DraftArtifactPreview({
                 fallbackMachineId={fallbackMachineId}
                 onZoomImage={handleZoomImage}
                 onSelectTag={onSelectTag}
+                noTags={noTags}
               />
             );
           case "mermaid":

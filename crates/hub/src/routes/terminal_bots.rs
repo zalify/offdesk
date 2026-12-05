@@ -941,8 +941,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn only_a_space_manager_bot_may_adopt_into_its_own_space_and_enforced_follows_the_run() {
-        use offdesk_protocol::{AgentRunStatus, RunAgent};
+    async fn only_a_space_manager_bot_may_adopt_into_its_own_space() {
         let state = test_state();
         {
             let conn = state.db.get().unwrap();
@@ -977,34 +976,6 @@ mod tests {
         let (status, bot) = call(&state, Method::POST, "/api/terminal-bots", Some("t1"), Some(adopt(None, false))).await;
         assert_eq!(status, StatusCode::CREATED, "{bot}");
         assert_eq!((bot["space_id"].as_str(), bot["is_manager"].as_bool()), (Some("s-a"), Some(false)));
-        assert_eq!(bot["enforced"], false, "no Offdesk-started manager run");
-
-        // `enforced`: the latest run was started as a manager with an agent the node can hold back
-        let enforced = |state: &AppState, terminal: &str| {
-            let conn = state.db.get().unwrap();
-            let bots = crate::db::terminal_bots::list_bots(&conn, "user-a", crate::db::terminal_bots::SpaceScope::All).unwrap();
-            let bot = bots.into_iter().find(|b| b.terminal_id == terminal).unwrap();
-            crate::db::terminal_bots::bot_views(&conn, "user-a", vec![bot], &Default::default(), &Default::default()).unwrap()[0].enforced
-        };
-        let run = |agent: RunAgent, manager: bool| {
-            let conn = state.db.get().unwrap();
-            let row = crate::db::agent_runs::insert(&conn, "m-a", "t1", agent, "/tmp", AgentRunStatus::Working).unwrap();
-            if manager {
-                crate::db::agent_runs::mark_manager(&conn, &row.id).unwrap();
-            }
-            conn.execute("UPDATE agent_runs SET started_at = started_at + (SELECT COUNT(*) FROM agent_runs) WHERE id = ?1", [&row.id]).unwrap();
-        };
-        assert!(!enforced(&state, "t1"));
-        run(RunAgent::Claude, true);
-        assert!(enforced(&state, "t1"));
-        run(RunAgent::Antigravity, true);
-        assert!(!enforced(&state, "t1"), "agy can't be held back");
-        run(RunAgent::Codex, true);
-        assert!(!enforced(&state, "t1"), "a Codex manager isn't held back (no approvals)");
-        run(RunAgent::Claude, true);
-        assert!(enforced(&state, "t1"));
-        run(RunAgent::Claude, false);
-        assert!(!enforced(&state, "t1"), "the latest run wasn't started as a manager");
     }
 
     /// Like `call`, but through the merged router so the message routes are reachable.

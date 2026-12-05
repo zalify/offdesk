@@ -6,6 +6,8 @@ export interface ActivityStep {
   title: string;
   status?: string;
   text: string;
+  /** An in-between line the agent wrote while working: drawn as a plain row, not as a tool. */
+  note?: string;
 }
 
 export type ToolCategory =

@@ -73,6 +73,11 @@
 @media(hover:hover){.odk-as-fold-btn:hover{color:rgb(var(--color-fg-1))}}
 .odk-as-system{align-self:center;display:inline-flex;align-items:center;gap:6px;max-width:100%;margin-top:14px;font-size:12px;line-height:1.4;color:rgb(var(--color-fg-3));text-align:center}
 .odk-as-system svg{flex:none}
+.odk-as-system span{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.odk-as-system--click{cursor:pointer}
+.odk-as-system[data-open=true]{align-items:flex-start;text-align:left}
+.odk-as-system[data-open=true] span{white-space:normal;overflow-wrap:anywhere}
+.odk-as-progress{margin-top:6px;font-size:13px;line-height:1.5;color:rgb(var(--color-fg-3));overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .odk-as-time{align-self:center;margin-top:20px;font-family:var(--font-mono);font-size:11px;color:rgb(var(--color-fg-3))}
 .odk-as-empty{align-self:center;margin:0 auto;max-width:360px;display:flex;flex-direction:column;align-items:center;gap:12px;text-align:center;color:rgb(var(--color-fg-2));font-size:14px;line-height:1.6;padding:48px 0}
 .odk-as-empty strong{color:rgb(var(--color-fg-0));font-size:17px;font-weight:600}
@@ -93,9 +98,10 @@
 
 /* Composer */
 .odk-as-composer{flex:none;box-sizing:border-box;width:100%;max-width:768px;margin:0 auto;padding:8px 24px 20px}
-.odk-as-field{position:relative;display:flex;align-items:flex-end;min-height:48px;border:1px solid rgb(var(--color-line));border-radius:12px;background:rgb(var(--color-bg-1));transition:border-color 120ms ease}
+.odk-as-field{position:relative;display:flex;flex-direction:column;min-height:48px;border:1px solid rgb(var(--color-line));border-radius:12px;background:rgb(var(--color-bg-1));transition:border-color 120ms ease}
 .odk-as-field:focus-within{border-color:rgb(var(--color-fg-3))}
-.odk-as-field textarea{flex:1 1 auto;min-width:0;box-sizing:border-box;min-height:46px;max-height:168px;padding:13px 56px 13px 16px;border:0;outline:0;resize:none;background:transparent;color:rgb(var(--color-fg-0));font:inherit;font-size:14px;line-height:1.5}
+.odk-as-input-row{position:relative;display:flex;align-items:flex-end;min-height:46px}
+.odk-as-field textarea{flex:1 1 auto;min-width:0;box-sizing:border-box;min-height:46px;max-height:168px;padding:13px 56px 13px 2px;border:0;outline:0;resize:none;background:transparent;color:rgb(var(--color-fg-0));font:inherit;font-size:14px;line-height:1.5}
 .odk-as-field textarea::placeholder{color:rgb(var(--color-fg-3))}
 .odk-as-field textarea:disabled{cursor:not-allowed}
 .odk-as-send{position:absolute;right:8px;bottom:7px;width:32px;height:32px;display:inline-flex;align-items:center;justify-content:center;border:0;border-radius:50%;background:rgb(var(--color-primary));color:rgb(var(--color-on-primary));cursor:pointer}
@@ -199,7 +205,8 @@
 .odk-as[data-phone=true] .odk-as-link{min-height:44px;padding:0 8px}
 .odk-as[data-phone=true] .odk-as-composer{padding:8px 12px max(12px,env(safe-area-inset-bottom))}
 .odk-as[data-phone=true] .odk-as-field{min-height:52px;border-radius:14px}
-.odk-as[data-phone=true] .odk-as-field textarea{min-height:50px;padding:13px 60px 13px 16px;font-size:16px}
+.odk-as[data-phone=true] .odk-as-input-row{min-height:50px}
+.odk-as[data-phone=true] .odk-as-field textarea{min-height:50px;padding:13px 60px 13px 2px;font-size:16px}
 .odk-as[data-phone=true] .odk-as-send{width:44px;height:44px;right:4px;bottom:3px}
 .odk-as[data-phone=true] .odk-as-card{max-width:none}
 .odk-as[data-phone=true] .odk-as-rail-scrim{display:block;position:absolute;z-index:14;inset:0;background:rgb(0 0 0 / .4)}
@@ -208,3 +215,27 @@
 .odk-as[data-phone=true] .odk-as-rail-row{min-height:44px}
 .odk-as[data-phone=true] .odk-as-rail-more{min-height:44px;padding:0 4px 0 12px}
 .odk-as[data-phone=true] .odk-as-rail-suggest{min-height:44px}
+
+/* image attachments */
+.odk-as-attach{flex:none;align-self:flex-end;width:32px;height:32px;margin:7px 0 0 8px;display:inline-flex;align-items:center;justify-content:center;border:0;border-radius:6px;background:transparent;color:rgb(var(--color-fg-2));cursor:pointer}
+.odk-as-attach:disabled{color:rgb(var(--color-fg-3));cursor:default}
+@media(hover:hover){.odk-as-attach:not(:disabled):hover{background:rgb(var(--color-bg-3));color:rgb(var(--color-fg-0))}}
+.odk-as[data-phone=true] .odk-as-attach{width:44px;height:44px;margin:3px 0 0 4px}
+.odk-as-composer[data-dragging=true] .odk-as-field{border-color:rgb(var(--color-primary))}
+.odk-as-chips{display:flex;flex-wrap:wrap;gap:8px;padding:10px 12px 0}
+.odk-as-chip{position:relative;flex:none;width:48px;height:48px;border-radius:6px;border:1px solid rgb(var(--color-line))}
+.odk-as-chip img{display:block;width:100%;height:100%;border-radius:5px;object-fit:cover}
+.odk-as-chip[data-state=error]{border-color:rgb(var(--color-err))}
+.odk-as-chip-over{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;border:0;border-radius:5px;background:rgb(var(--color-bg-0)/.6);color:rgb(var(--color-fg-0))}
+.odk-as-chip-err{cursor:pointer;color:rgb(var(--color-err))}
+.odk-as-chip-x{position:absolute;top:-6px;right:-6px;width:18px;height:18px;display:inline-flex;align-items:center;justify-content:center;padding:0;border:1px solid rgb(var(--color-line));border-radius:50%;background:rgb(var(--color-bg-1));color:rgb(var(--color-fg-1));cursor:pointer}
+.odk-as-chip-x[data-phone=true]::after{content:"";position:absolute;inset:-13px}
+.odk-as-thumbs{display:flex;flex-wrap:wrap;justify-content:flex-end;gap:6px}
+.odk-as-thumbs[data-has-text=true]{margin-top:8px}
+.odk-as-thumb{display:inline-flex;align-items:center;justify-content:center;min-width:96px;min-height:96px;border-radius:8px;overflow:hidden;background:rgb(var(--color-bg-2));color:rgb(var(--color-fg-3))}
+.odk-as-thumb[data-loaded=true]{min-width:0;min-height:0;background:transparent}
+.odk-as-thumb img{display:block;width:auto;height:auto;max-width:min(320px,100%);max-height:240px;object-fit:contain;border-radius:8px}
+.odk-as[data-phone=true] .odk-as-thumb img{max-width:min(240px,100%);max-height:200px}
+.odk-as-filechip{display:inline-flex;align-items:center;gap:6px;max-width:220px;padding:4px 8px;border-radius:6px;background:rgb(var(--color-bg-2));color:rgb(var(--color-fg-2));font-size:12px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+@media(prefers-reduced-motion:no-preference){.odk-as-spin{animation:odkAsSpin .9s linear infinite}}
+@keyframes odkAsSpin{to{transform:rotate(360deg)}}

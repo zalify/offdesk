@@ -153,6 +153,20 @@ mod tests {
     // Claude Code 2.1's folder trust prompt, as captured by tmux in a new folder
     const TRUST: &str = " Accessing workspace:\n /private/tmp/work\n Quick safety check: Is this a project you created or one you trust? (Like your own code, a well-known open source\n project, or work from your team). If not, take a moment to review what's in this folder first.\n Claude Code'll be able to read, edit, and execute files here.\n Security guide\n ❯ No, exit\n   Yes, I trust this folder\n Enter to confirm · Esc to cancel\n";
 
+    // Claude Code 2.1.337 started with `--permission-mode bypassPermissions` in a fresh git dir
+    // (tmux `capture-pane -p -J`), whose joined line is wider than the pane
+    const TRUST_2_1_337: &str = "\n────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────\n Accessing workspace:\n\n /tmp/claude-1000/trustcheck/fresh\n\n Quick safety check: Is this a project you created or one you trust? (Like your own code, a well-known open source project, or work from your team). If not, take a moment to\n review what's in this folder first.\n\n Claude Code'll be able to read, edit, and execute files here.\n\n Security guide\n\n ❯ No, exit\n   Yes, I trust this folder\n\n Enter to confirm · Esc to cancel\n";
+
+    #[test]
+    fn recognizes_the_folder_trust_prompt_of_a_bypass_permissions_start_and_moves_to_its_yes() {
+        assert_eq!(detect(Some("claude"), TRUST_2_1_337), Some(TerminalAttention::FolderTrust));
+        // The highlight starts on "No, exit": one line down reaches the yes the hub picks
+        assert_eq!(choose_moves(TRUST_2_1_337, offdesk_protocol::FOLDER_TRUST_YES), Some(1));
+        // Once Claude shows its input prompt it's gone
+        let prompt = "Claude Code v2.1.337\n❯ \n⏵⏵ bypass permissions on (shift+tab to cycle)\n";
+        assert_eq!(detect(Some("claude"), prompt), None);
+    }
+
     #[test]
     fn recognizes_claude_folder_trust_apart_from_confirmations() {
         assert_eq!(detect(Some("claude.exe"), TRUST), Some(TerminalAttention::FolderTrust));

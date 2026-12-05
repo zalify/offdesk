@@ -53,8 +53,6 @@ export interface TerminalBot {
   run_status?: string | null;
   /** That run has received hook signals, so `run_status` can be trusted. */
   run_reporting?: boolean;
-  /** Offdesk started this Bot's agent as a manager and holds it back from editing and running commands (Claude, Codex). false on a manager: only its dossier says so (「未强制」). */
-  enforced?: boolean;
   /** Latest assistant-or-user message of the Bot's conversation: a hub cache that may lag a few seconds. Null/absent until the hub first reads it, and on older hubs. */
   last_text?: string | null;
   /** Who said it: the Bot ("assistant") or the owner ("user"). */

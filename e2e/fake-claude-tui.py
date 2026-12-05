@@ -139,13 +139,6 @@ if settings is not None:
             for event in ("SessionStart", "UserPromptSubmit")
         },
     }
-    # A manager's settings carry permission rules and it runs in dontAsk mode: show both
-    # (only then, so every other Bot's line stays as it was)
-    if settings.get("permissions"):
-        shown["permissions"] = settings["permissions"]
-        args = sys.argv[1:]
-        if "--permission-mode" in args and args.index("--permission-mode") + 1 < len(args):
-            shown["mode"] = args[args.index("--permission-mode") + 1]
     print(f"FAKE-CLAUDE SETTINGS: {json.dumps(shown, separators=(',', ':'), ensure_ascii=False)}", flush=True)
     run_hooks(settings, "SessionStart", {"hook_event_name": "SessionStart", "source": "startup"})
 while True:

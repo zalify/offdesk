@@ -10,6 +10,8 @@ import {
   useMemo,
   useRef,
   useState,
+  type ClipboardEvent,
+  type DragEvent,
   type KeyboardEvent,
 } from "react";
 import type { SpaceInfo, TerminalInfo } from "@offdesk/shared";
@@ -21,6 +23,7 @@ import {
   ChevronRight,
   Info,
   PanelRight,
+  Paperclip,
   Plus,
   Settings as SettingsIcon,
   SquareTerminal,
@@ -31,11 +34,16 @@ import {
   DISPATCHER_ROLE_LINE,
   buildAssistantRows,
   buildThreadItems,
-  deliveredOwnerTexts,
+  matchDeliveredSends,
   listPreview,
+  liveRowActivity,
+  mergeArtifactRefs,
+  replaceHandles,
   listTimeLabel,
   rowMark,
   stepVerbZh,
+  stripOwnerPrefix,
+  systemLineText,
   threadArtifacts,
   threadTimeLabel,
   activityAt,
@@ -43,6 +51,13 @@ import {
   type ThreadItem,
 } from "@/lib/assistantModel";
 import { describeBotError } from "@/lib/botErrors";
+import {
+  ASSISTANT_IMAGE_ACCEPT,
+  attachMessageFits,
+  buildAttachMessage,
+  extractClipboardImageFiles,
+} from "@/lib/assistantAttach";
+import { lastMentionCards } from "@/lib/assistantDrafts";
 import { botStatus } from "@/lib/botsModel";
 import { refreshBots, useTerminalBots } from "@/lib/botsStore";
 import type { NeedsYouItem } from "@/lib/orchestrationApi";
@@ -59,7 +74,13 @@ import {
 } from "@/lib/terminalTranscriptApi";
 import { useNeedsYou } from "@/lib/useNeedsYou";
 import { ActivityStepList } from "./AgentActivityFeed.web";
-import { ArtifactCard, ArtifactPreviewModal } from "./AssistantArtifacts.web";
+import { ArtifactCard, ArtifactPreviewModal, DraftMentionCards, useMentionedDrafts } from "./AssistantArtifacts.web";
+import {
+  AttachmentStrip,
+  OwnerBubble,
+  useAttachments,
+  type SentImage,
+} from "./AssistantAttachments.web";
 import { AssistantAvatar } from "./AssistantAvatar.web";
 import { AssistantRail } from "./AssistantRail.web";
 import { DraftArtifactPreview } from "./DraftArtifactPreview.web";
@@ -124,6 +145,8 @@ interface PendingSend {
   atMs: number;
   /** Last transcript message when it was sent: only later ones can deliver it. */
   afterId?: string;
+  /** Images sent with it, for the optimistic bubble. */
+  images?: SentImage[];
 }
 
 interface AnsweredAsk {
@@ -217,7 +240,48 @@ export function AssistantPage({
 
   // On the phone's list nothing is open: no transcript to poll and nothing to mark seen.
   const transcript = useBotTranscript(view === "thread" ? bot : null);
-  const library = useMemo(() => threadArtifacts(transcript.messages), [transcript.messages]);
+  // Drafts the thread names by id (not by a CLI line) join the 资料库 once the drafts API knows them.
+  const draftTexts = useMemo(
+    () => transcript.messages
+        .filter((m) => m.role === "agent" || (m.role === "user" && !stripOwnerPrefix(m.text) && systemLineText(m.text) !== null))
+        .map((m) => m.text),
+    [transcript.messages],
+  );
+  const mentionedDrafts = useMentionedDrafts(draftTexts);
+  const library = useMemo(
+    () => mergeArtifactRefs(threadArtifacts(transcript.messages), mentionedDrafts),
+    [transcript.messages, mentionedDrafts],
+  );
+
+  // The hub's list preview refreshes on a timer; the open thread often knows better. Use its newest
+  // agent text for that row's preview and time, and ask the hub once.
+  const live = useMemo(
+    () => (bot ? liveRowActivity(bot, transcript.messages) : null),
+    [bot, transcript.messages],
+  );
+  const refreshedLive = useRef("");
+  useEffect(() => {
+    if (!bot || !live) return;
+    const stamp = `${bot.id}:${live.id}`;
+    if (refreshedLive.current === stamp) return;
+    refreshedLive.current = stamp;
+    void refreshBots();
+  }, [bot, live]);
+  const listRows = useMemo(
+    () =>
+      buildAssistantRows(
+        bots.map((b) => {
+          const shown =
+            bot && live && b.id === bot.id
+              ? { ...b, last_text: live.text, last_role: "assistant" as const, last_at: live.atMs }
+              : b;
+          // A hand-off line names the dispatcher by its auto-generated handle; show its name.
+          return shown.last_text ? { ...shown, last_text: replaceHandles(shown.last_text, bots) } : shown;
+        }),
+        activeSpaceId,
+      ),
+    [bots, bot, live, activeSpaceId],
+  );
   const [pending, setPending] = useState<PendingSend[]>([]);
   const [composerError, setComposerError] = useState<string | null>(null);
   const [focusNonce, setFocusNonce] = useState(0);
@@ -270,15 +334,23 @@ export function AssistantPage({
   const block = composerBlock(bot, hasMachine);
 
   const send = useCallback(
-    async (text: string): Promise<boolean> => {
-      const trimmed = text.trim();
+    async (text: string, uploaded: { path: string; image: SentImage }[] = []): Promise<boolean> => {
+      const trimmed = buildAttachMessage(
+        text,
+        uploaded.map((u) => u.path),
+      );
       if (!trimmed) return false;
+      if (uploaded.length > 0 && !attachMessageFits(text, uploaded.map((u) => u.path))) {
+        setComposerError("这条消息太长了，图片说明请写短一点，或少附几张。");
+        return false;
+      }
       const entry: PendingSend = {
         id: `pending-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
         key: threadKey,
         text: trimmed,
         atMs: Date.now(),
         afterId: transcript.lastId(),
+        images: uploaded.length > 0 ? uploaded.map((u) => u.image) : undefined,
       };
       setComposerError(null);
       setPending((prev) => [...prev, entry]);
@@ -334,8 +406,8 @@ export function AssistantPage({
         spaces={spaces}
         activeSpaceId={activeSpaceId}
         onSelectSpace={onSelectSpace}
-        dispatcher={rows.dispatcher}
-        members={rows.members}
+        dispatcher={listRows.dispatcher}
+        members={listRows.members}
         selected={phone ? "" : isDispatcher ? DISPATCHER : selected}
         phone={phone}
         onSelect={openRow}
@@ -356,6 +428,8 @@ export function AssistantPage({
           bot={bot}
           isDispatcher={isDispatcher}
           threadKey={threadKey}
+          machineId={bot?.machine_id ?? machineIds[0] ?? ""}
+          bots={bots}
           messages={transcript.messages}
           found={transcript.found}
           error={transcript.error}
@@ -379,6 +453,8 @@ export function AssistantPage({
           error={composerError}
           focusNonce={focusNonce}
           onSubmit={send}
+          machineId={bot?.machine_id ?? machineIds[0] ?? ""}
+          phone={phone}
           onOpenTerminal={bot ? () => onOpenTerminal(bot) : undefined}
         />
       </section>
@@ -764,6 +840,8 @@ function ThreadBody({
   bot,
   isDispatcher,
   threadKey,
+  machineId,
+  bots,
   messages,
   found,
   error,
@@ -783,6 +861,10 @@ function ThreadBody({
   bot: TerminalBot | null;
   isDispatcher: boolean;
   threadKey: string;
+  /** Where this thread's attached images live. */
+  machineId: string;
+  /** The Bots list: system lines show a Bot's name where the line has its handle. */
+  bots: TerminalBot[];
   messages: TerminalTranscriptMessage[];
   found: boolean | null;
   error: string | null;
@@ -799,38 +881,40 @@ function ThreadBody({
   onOpenTerminal?: () => void;
   onOpenArtifact: (artifact: ArtifactRef) => void;
 }) {
-  const items = useMemo(() => buildThreadItems(messages), [messages]);
+  const status = bot ? botStatus(bot) : null;
+  const botWorking = status?.key === "working" || status?.key === "starting";
+  const items = useMemo(() => buildThreadItems(messages, { working: botWorking }), [messages, botWorking]);
+
+  // A draft named by id gets one card per thread, at its last mention.
+  const mentionTexts = useMemo(
+    () =>
+      items.flatMap((item) =>
+        item.kind === "assistant" || item.kind === "system" ? [item.text] : [],
+      ),
+    [items],
+  );
+  const resolvedDrafts = useMentionedDrafts(mentionTexts);
+  const mentionCards = useMemo(
+    () =>
+      lastMentionCards(
+        items.map((item) => ({
+          key: item.key,
+          text: item.kind === "assistant" || item.kind === "system" ? item.text : "",
+          explicit: item.kind === "assistant" || item.kind === "fold" ? item.artifacts : [],
+        })),
+        resolvedDrafts,
+      ),
+    [items, resolvedDrafts],
+  );
 
   // Which of this thread's sends the transcript already shows.
   const mine = useMemo(() => pending.filter((p) => p.key === threadKey), [pending, threadKey]);
-  const { queued, delivered } = useMemo(() => {
-    const used = new Set<number>();
-    const delivered: string[] = [];
-    const queued: PendingSend[] = [];
-    const texts = deliveredOwnerTexts(messages);
-    for (const p of mine) {
-      const after = p.afterId ? messages.findIndex((m) => m.id === p.afterId) : -1;
-      const hit = messages.findIndex((m, i) => {
-        if (used.has(i) || m.role !== "user" || texts[i]?.trim() !== p.text) return false;
-        if (p.afterId && after >= 0) return i > after;
-        return (m.at_ms ?? Number.POSITIVE_INFINITY) >= p.atMs - 10_000;
-      });
-      if (hit >= 0) {
-        used.add(hit);
-        delivered.push(p.id);
-      } else {
-        queued.push(p);
-      }
-    }
-    return { queued, delivered };
-  }, [messages, mine]);
+  const { queued, delivered } = useMemo(() => matchDeliveredSends(messages, mine), [messages, mine]);
   useEffect(() => {
     if (delivered.length > 0) onPendingDelivered(delivered);
   }, [delivered, onPendingDelivered]);
 
-  const status = bot ? botStatus(bot) : null;
-  const working =
-    status?.key === "working" || status?.key === "starting" || (!bot && queued.length > 0);
+  const working = botWorking || (!bot && queued.length > 0);
 
   // The scroller is a column-reverse box: the bottom is where it rests, new messages and late
   // markdown stay anchored there, and scrolling up simply leaves it (no JS pinning to fight with).
@@ -874,7 +958,14 @@ function ThreadBody({
         )}
 
         {items.map((item) => (
-          <ThreadRow key={item.key} item={item} onOpenArtifact={onOpenArtifact} />
+          <ThreadRow
+            key={item.key}
+            item={item}
+            machineId={machineId}
+            bots={bots}
+            drafts={mentionCards.get(item.key) ?? []}
+            onOpenArtifact={onOpenArtifact}
+          />
         ))}
 
         {undeliveredAnswers.map((ask) => (
@@ -890,7 +981,7 @@ function ThreadBody({
 
         {queued.map((p) => (
           <div key={p.id} className="odk-as-item odk-as-item--owner" data-testid="assistant-owner-message" data-queued="true">
-            <div className="odk-as-bubble">{p.text}</div>
+            <OwnerBubble text={p.text} machineId={machineId} sent={p.images} />
             <span className="odk-as-queued" data-testid="assistant-queued">排队中</span>
           </div>
         ))}
@@ -922,12 +1013,45 @@ function ThreadBody({
   );
 }
 
-function SystemLine({ icon, children }: { icon: "handoff" | "info"; children: React.ReactNode }) {
+/** One dim line; a click opens the full text (hand-offs carry paragraphs meant for the Bot). */
+function SystemLine({
+  icon,
+  lead,
+  full,
+  children,
+}: {
+  icon: "handoff" | "info";
+  lead?: string;
+  full?: string;
+  children?: React.ReactNode;
+}) {
   const Glyph = icon === "handoff" ? ArrowRightLeft : Info;
+  const [open, setOpen] = useState(false);
+  const expandable = full !== undefined && lead !== undefined && full.trim() !== lead.trim();
+  const text = children ?? (open ? full : lead);
   return (
-    <div className="odk-as-system" data-testid="assistant-system-line">
+    <div
+      className={`odk-as-system${expandable ? " odk-as-system--click" : ""}`}
+      data-testid="assistant-system-line"
+      data-open={open ? "true" : undefined}
+      role={expandable ? "button" : undefined}
+      tabIndex={expandable ? 0 : undefined}
+      aria-expanded={expandable ? open : undefined}
+      title={expandable && !open ? full : undefined}
+      onClick={expandable ? () => setOpen((v) => !v) : undefined}
+      onKeyDown={
+        expandable
+          ? (e) => {
+              if (e.key === "Enter" || e.key === " ") {
+                e.preventDefault();
+                setOpen((v) => !v);
+              }
+            }
+          : undefined
+      }
+    >
       <Glyph size={13} aria-hidden />
-      <span>{children}</span>
+      <span>{text}</span>
     </div>
   );
 }
@@ -943,7 +1067,19 @@ function ArtifactCards({ artifacts, onOpen }: { artifacts: ArtifactRef[]; onOpen
   );
 }
 
-function ThreadRow({ item, onOpenArtifact }: { item: ThreadItem; onOpenArtifact: (artifact: ArtifactRef) => void }) {
+function ThreadRow({
+  item,
+  machineId,
+  bots,
+  drafts,
+  onOpenArtifact,
+}: {
+  item: ThreadItem;
+  machineId: string;
+  bots: TerminalBot[];
+  drafts: ArtifactRef[];
+  onOpenArtifact: (artifact: ArtifactRef) => void;
+}) {
   switch (item.kind) {
     case "time":
       return (
@@ -954,7 +1090,7 @@ function ThreadRow({ item, onOpenArtifact }: { item: ThreadItem; onOpenArtifact:
     case "owner":
       return (
         <div className="odk-as-item odk-as-item--owner" data-testid="assistant-owner-message">
-          <div className="odk-as-bubble">{item.text}</div>
+          <OwnerBubble text={item.text} machineId={machineId} />
         </div>
       );
     case "assistant":
@@ -962,14 +1098,32 @@ function ThreadRow({ item, onOpenArtifact }: { item: ThreadItem; onOpenArtifact:
         <div className="odk-as-item" data-testid="assistant-message">
           {item.text.trim() && (
             <div className="odk-as-prose">
-              <DraftArtifactPreview content={item.text} compact />
+              <DraftArtifactPreview content={item.text} compact noTags />
             </div>
           )}
           <ArtifactCards artifacts={item.artifacts} onOpen={onOpenArtifact} />
+          <DraftMentionCards drafts={drafts} onOpen={onOpenArtifact} />
+        </div>
+      );
+    case "progress":
+      return (
+        <div className="odk-as-progress" data-testid="assistant-progress" title={item.text}>
+          正在… {item.text}
         </div>
       );
     case "system":
-      return <SystemLine icon={item.icon}>{item.text}</SystemLine>;
+      return (
+        <>
+          <SystemLine
+            icon={item.icon}
+            lead={replaceHandles(item.lead, bots)}
+            full={replaceHandles(item.text, bots)}
+          />
+          <div className="odk-as-item">
+            <DraftMentionCards drafts={drafts} onOpen={onOpenArtifact} />
+          </div>
+        </>
+      );
     case "fold":
       return (
         <>
@@ -1084,17 +1238,27 @@ function AssistantComposer({
   focusNonce,
   onSubmit,
   onOpenTerminal,
+  machineId,
+  phone,
 }: {
   name: string;
   block: string | null;
   error: string | null;
   focusNonce: number;
-  onSubmit: (text: string) => Promise<boolean>;
+  onSubmit: (text: string, uploaded?: { path: string; image: SentImage }[]) => Promise<boolean>;
   onOpenTerminal?: () => void;
+  /** Where attached images are uploaded: the Bot's machine, or the one a new dispatcher will start on. */
+  machineId: string;
+  phone: boolean;
 }) {
   const [draft, setDraft] = useState("");
+  const [dragging, setDragging] = useState(false);
   const ref = useRef<HTMLTextAreaElement | null>(null);
+  const fileRef = useRef<HTMLInputElement | null>(null);
+  const attach = useAttachments(machineId);
   const disabled = block !== null;
+  const canAttach = !disabled && machineId !== "";
+  const hasImages = attach.items.length > 0;
 
   useLayoutEffect(() => {
     const el = ref.current;
@@ -1106,13 +1270,25 @@ function AssistantComposer({
     if (focusNonce > 0) ref.current?.focus();
   }, [focusNonce]);
 
+  const canSend =
+    !disabled && (draft.trim() !== "" || hasImages) && !attach.uploading && !attach.failed;
+
   const submit = useCallback(async () => {
     const text = draft.trim();
-    if (!text || disabled) return;
+    if (!canSend) return;
+    const taken = attach.take();
     setDraft("");
-    const ok = await onSubmit(text);
-    if (!ok) setDraft((current) => current || text);
-  }, [disabled, draft, onSubmit]);
+    const ok = await onSubmit(
+      text,
+      taken.flatMap((it) =>
+        it.path ? [{ path: it.path, image: { name: it.name, previewUrl: it.previewUrl } }] : [],
+      ),
+    );
+    if (!ok) {
+      setDraft((current) => current || text);
+      attach.restore(taken);
+    }
+  }, [attach, canSend, draft, onSubmit]);
 
   const onKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
     if (event.key !== "Enter" || event.shiftKey || event.nativeEvent.isComposing) return;
@@ -1120,8 +1296,39 @@ function AssistantComposer({
     void submit();
   };
 
+  const onPaste = (event: ClipboardEvent<HTMLDivElement>) => {
+    if (!canAttach) return;
+    const files = extractClipboardImageFiles(event.clipboardData);
+    if (files.length === 0) return;
+    event.preventDefault();
+    attach.add(files);
+  };
+  const onDrop = (event: DragEvent<HTMLDivElement>) => {
+    setDragging(false);
+    if (!canAttach) return;
+    const files = extractClipboardImageFiles(event.dataTransfer);
+    if (files.length === 0) return;
+    event.preventDefault();
+    attach.add(files);
+  };
+  const onDragOver = (event: DragEvent<HTMLDivElement>) => {
+    if (!canAttach || !Array.from(event.dataTransfer.types).includes("Files")) return;
+    event.preventDefault();
+    setDragging(true);
+  };
+
+  const shownError = error ?? attach.notice;
+
   return (
-    <div className="odk-as-composer" data-testid="assistant-composer">
+    <div
+      className="odk-as-composer"
+      data-testid="assistant-composer"
+      data-dragging={dragging ? "true" : undefined}
+      onPaste={onPaste}
+      onDrop={onDrop}
+      onDragOver={onDragOver}
+      onDragLeave={() => setDragging(false)}
+    >
       {block && (
         <div className="odk-as-reason" data-testid="assistant-composer-reason">
           <span>{block}</span>
@@ -1132,33 +1339,59 @@ function AssistantComposer({
           )}
         </div>
       )}
-      {error && (
+      {shownError && (
         <div className="odk-as-error" role="alert" data-testid="assistant-composer-error">
-          {error}
+          {shownError}
         </div>
       )}
       <div className="odk-as-field">
-        <textarea
-          ref={ref}
-          rows={1}
-          data-testid="assistant-input"
-          aria-label={`跟 ${name} 说`}
-          placeholder={`跟 ${name} 说…`}
-          value={draft}
-          disabled={disabled}
-          onChange={(e) => setDraft(e.target.value)}
-          onKeyDown={onKeyDown}
-        />
-        <button
-          type="button"
-          className="odk-as-send"
-          data-testid="assistant-send"
-          aria-label="发送"
-          disabled={disabled || !draft.trim()}
-          onClick={() => void submit()}
-        >
-          <ArrowUp size={18} aria-hidden />
-        </button>
+        <AttachmentStrip items={attach.items} phone={phone} onRemove={attach.remove} onRetry={(id) => void attach.retry(id)} />
+        <div className="odk-as-input-row">
+          <button
+            type="button"
+            className="odk-as-attach"
+            data-testid="assistant-attach"
+            aria-label="添加图片"
+            title="添加图片（也可以直接粘贴或拖进来）"
+            disabled={!canAttach}
+            onClick={() => fileRef.current?.click()}
+          >
+            <Paperclip size={phone ? 22 : 18} aria-hidden />
+          </button>
+          <input
+            ref={fileRef}
+            type="file"
+            hidden
+            multiple
+            accept={ASSISTANT_IMAGE_ACCEPT}
+            data-testid="assistant-attach-input"
+            onChange={(e) => {
+              attach.add(Array.from(e.target.files ?? []));
+              e.target.value = "";
+            }}
+          />
+          <textarea
+            ref={ref}
+            rows={1}
+            data-testid="assistant-input"
+            aria-label={`跟 ${name} 说`}
+            placeholder={`跟 ${name} 说…`}
+            value={draft}
+            disabled={disabled}
+            onChange={(e) => setDraft(e.target.value)}
+            onKeyDown={onKeyDown}
+          />
+          <button
+            type="button"
+            className="odk-as-send"
+            data-testid="assistant-send"
+            aria-label="发送"
+            disabled={!canSend}
+            onClick={() => void submit()}
+          >
+            <ArrowUp size={18} aria-hidden />
+          </button>
+        </div>
       </div>
     </div>
   );

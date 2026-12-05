@@ -214,22 +214,30 @@ fn send(report: &LocalAgentReport, socket: &Path) -> std::io::Result<()> {
 }
 
 fn report(agent: Option<RunAgent>, source: &str, signal: AgentSignal) -> std::io::Result<()> {
-    let (pane, socket) = tmux_pane().ok_or_else(|| {
-        std::io::Error::new(
+    let (pane, socket) = tmux_pane().unzip();
+    let terminal_id = terminal_id_env();
+    if pane.is_none() && terminal_id.is_none() {
+        return Err(std::io::Error::new(
             std::io::ErrorKind::NotFound,
             "not inside an Offdesk terminal",
-        )
-    })?;
+        ));
+    }
     send(
         &LocalAgentReport {
-            tmux_pane: pane,
-            tmux_socket: Some(socket),
+            terminal_id,
+            tmux_pane: pane.unwrap_or_default(),
+            tmux_socket: socket,
             agent,
             source: source.to_string(),
             signal,
         },
         &offdesk_protocol::agent_socket_path(),
     )
+}
+
+/// `$OFFDESK_TERMINAL_ID`: set in every terminal the node opens, tmux or not.
+fn terminal_id_env() -> Option<String> {
+    std::env::var("OFFDESK_TERMINAL_ID").ok().filter(|id| !id.trim().is_empty())
 }
 
 /// `offdesk hook <agent> <event> [args]`: never fails, never prints. For Codex's
@@ -857,6 +865,46 @@ pub fn skill_uninstall(force: bool) -> Result<(), CliError> {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    /// Regression: Offdesk's native terminals have no tmux, so a hook that needed `$TMUX_PANE`
+    /// reported nothing there (every Bot's `run_reporting` stayed false). It names its
+    /// terminal from `$OFFDESK_TERMINAL_ID` instead.
+    #[test]
+    fn a_hook_in_a_terminal_without_tmux_reports_its_terminal_id() {
+        use std::io::Read;
+        let dir = std::env::temp_dir().join(format!("offdesk-hook-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let saved: Vec<_> = ["OFFDESK_CONFIG_DIR", "OFFDESK_TERMINAL_ID", "TMUX", "TMUX_PANE"]
+            .into_iter()
+            .map(|key| (key, std::env::var_os(key)))
+            .collect();
+        std::env::set_var("OFFDESK_CONFIG_DIR", &dir);
+        std::env::set_var("OFFDESK_TERMINAL_ID", "term-native");
+        std::env::remove_var("TMUX");
+        std::env::remove_var("TMUX_PANE");
+        let socket = offdesk_protocol::agent_socket_path();
+        let listener = std::os::unix::net::UnixListener::bind(&socket).unwrap();
+        let sent = report(Some(RunAgent::Claude), "hooks", AgentSignal::Idle);
+        let mut line = String::new();
+        let received = listener.accept().map(|(mut stream, _)| stream.read_to_string(&mut line));
+        // Outside any Offdesk terminal there is still nothing to report
+        std::env::remove_var("OFFDESK_TERMINAL_ID");
+        let outside = report(None, "report", AgentSignal::Idle);
+        for (key, value) in saved {
+            match value {
+                Some(value) => std::env::set_var(key, value),
+                None => std::env::remove_var(key),
+            }
+        }
+        std::fs::remove_dir_all(&dir).ok();
+        sent.unwrap();
+        received.unwrap().unwrap();
+        let report: LocalAgentReport = serde_json::from_str(line.trim()).unwrap();
+        assert_eq!(report.terminal_id.as_deref(), Some("term-native"));
+        assert_eq!(report.tmux_pane, "");
+        assert_eq!(report.signal, AgentSignal::Idle);
+        assert!(outside.is_err());
+    }
 
     #[test]
     fn claude_hook_events_become_signals() {
