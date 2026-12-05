@@ -3452,7 +3452,6 @@ function TerminalCanvasInner() {
                 artifactOpen={artifactOpen}
                 artifactTitle={activeArtifact?.title ?? null}
                 onOpenDrafts={() => setDraftsOpen(true)}
-                onOpenChat={handleOpenChat}
                 draftsCount={draftsCount}
                 browserWaiting={(() => {
                   const browser = scopedAgentBrowsers.find(browserNeedsPerson);

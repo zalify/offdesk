@@ -4,6 +4,7 @@ import {
   destroyTerminalViaApi,
   getAuthHeaders,
   mobileOpenHostSheet,
+  openNewBotDialog,
   openApp,
   readTerminalBuffer,
   requestMachineControl,
@@ -85,7 +86,7 @@ async function configureNodeCli(page: Page): Promise<void> {
   await destroyTerminalViaApi(page, terminalId).catch(() => {});
 }
 
-/** Open the Team list: the status-line button on desktop, the host sheet's row on the phone. */
+/** Open the Team list: the sidebar Team section on desktop, the host sheet's row on the phone. */
 async function openBots(page: Page, mobile: boolean): Promise<Locator> {
   if (mobile) {
     await mobileOpenHostSheet(page);
@@ -94,7 +95,6 @@ async function openBots(page: Page, mobile: boolean): Promise<Locator> {
     await expect(panel).toBeVisible();
     return panel;
   }
-  await page.getByTestId("status-bot-chat").click();
   const list = page.getByTestId("team-list");
   await expect(list).toBeVisible();
   return list;
@@ -160,9 +160,7 @@ async function createBot(
   opts: { manager: boolean; name: string; role: string },
 ): Promise<ApiBot> {
   const list = await openBots(page, mobile);
-  await list.getByTestId(opts.manager ? "team-new-manager" : "team-new-bot").click();
-  const create = page.getByTestId("bot-create-dialog");
-  await expect(create).toBeVisible();
+  const create = await openNewBotDialog(list, page);
   await create.getByTestId("bot-create-name").fill(opts.name);
   await create.getByTestId("bot-create-role").fill(opts.role);
   await create.getByTestId("bot-create-cwd").fill(BOT_DIR);
@@ -217,7 +215,7 @@ for (const profile of PROFILES) {
       await page.evaluate(() => localStorage.setItem("offdesk:sessions-sidebar", "shown"));
       await page.reload();
       await page
-        .locator(mobile ? '[data-testid="mobile-workbench"]' : '[data-testid="status-bot-chat"]')
+        .locator(mobile ? '[data-testid="mobile-workbench"]' : '[data-testid="team-list"]')
         .waitFor({ state: "visible", timeout: 20_000 });
 
       // a. Two worker Bots.

@@ -6,6 +6,7 @@ import { describeBotError } from "@/lib/botErrors";
 import {
   closeBotDialog,
   refreshBots,
+  setDispatchContext,
   useBotDialogRequest,
   type BotDialogRequest,
 } from "@/lib/botsStore";
@@ -26,6 +27,41 @@ export function BotDialogHost({
   create: Omit<BotCreateContext, "spaces">;
 }) {
   const request = useBotDialogRequest();
+  // Publish the workbench context for the dispatcher card (it sends the first message).
+  const {
+    activeSpaceId,
+    machines,
+    machineOnline,
+    activeMachineId,
+    deviceId,
+    ensureControl,
+    onTerminalStarted,
+    onOpenTerminal,
+  } = create;
+  useEffect(() => {
+    setDispatchContext({
+      spaces,
+      activeSpaceId,
+      machines,
+      machineOnline,
+      activeMachineId,
+      deviceId,
+      ensureControl,
+      onTerminalStarted,
+      onOpenTerminal,
+    });
+  }, [
+    spaces,
+    activeSpaceId,
+    machines,
+    machineOnline,
+    activeMachineId,
+    deviceId,
+    ensureControl,
+    onTerminalStarted,
+    onOpenTerminal,
+  ]);
+  useEffect(() => () => setDispatchContext(null), []);
   if (!request) return null;
   if (request.kind === "create") {
     return <BotCreateDialog key="create" isManager={request.isManager} ctx={{ ...create, spaces }} />;
@@ -221,7 +257,7 @@ function BotFormDialog({
             checked={isManager}
             onChange={(e) => setIsManager(e.target.checked)}
           />
-          设为经理（这个 Space 里只有一个，原来的经理会变成普通 Bot）
+          设为调度（这个 Space 里只有一个，原来的调度会变成普通 Bot）
         </label>
         {error ? (
           <div role="alert" data-testid="bot-adopt-error" style={{ fontSize: rem(12), color: colors.err }}>

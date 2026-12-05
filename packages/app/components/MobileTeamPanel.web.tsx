@@ -1,5 +1,5 @@
-// The phone's Team list: a full-screen sheet with the same rows as the desktop popover
-// (TeamRows). Tapping a Bot closes it and goes to that terminal in chat view.
+// The phone's Team home / list: the dispatcher card and the same rows as the desktop (TeamRows),
+// with a 「…」 menu for 新建 Bot. Tapping a Bot closes it and goes to that terminal in chat view.
 
 import { useEffect } from "react";
 import type { SpaceInfo } from "@offdesk/shared";
@@ -8,7 +8,7 @@ import { ArrowLeft } from "lucide-react";
 import { colors } from "@/lib/colors";
 import type { TerminalBot } from "@/lib/terminalBotsApi";
 import { rem } from "@/lib/rem";
-import { TeamNewBotButton, TeamRows, spaceTitle, useTeamPolling } from "./TeamRows.web";
+import { TeamHeaderMenu, TeamRows, spaceTitle, useTeamPolling } from "./TeamRows.web";
 import "./Primitives.css";
 
 const TOUCH = { minHeight: 44, minWidth: 44 } as const;
@@ -24,7 +24,7 @@ export function MobileTeamPanel({
   spaces: SpaceInfo[];
   activeSpaceId: string | null;
   onOpenBot: (bot: TerminalBot) => void;
-  onNewBot: (isManager: boolean) => void;
+  onNewBot: () => void;
   onClose: () => void;
   /** Home view: fills the terminal area (title bar stays) instead of covering the screen. */
   home?: boolean;
@@ -91,6 +91,13 @@ export function MobileTeamPanel({
         >
           {spaceTitle(spaces, activeSpaceId)} · Bots
         </span>
+        <TeamHeaderMenu
+          touch
+          onNewBot={() => {
+            onClose();
+            onNewBot();
+          }}
+        />
       </div>
 
       <div style={{ flex: 1, minHeight: 0, overflowY: "auto", WebkitOverflowScrolling: "touch" }}>
@@ -100,28 +107,6 @@ export function MobileTeamPanel({
           onOpenBot={(bot) => {
             onClose();
             onOpenBot(bot);
-          }}
-          onNewBot={(isManager) => {
-            onClose();
-            onNewBot(isManager);
-          }}
-        />
-      </div>
-
-      <div
-        style={{
-          padding: "10px 16px",
-          borderTop: `1px solid ${colors.lineSoft}`,
-          display: "flex",
-          justifyContent: "flex-end",
-          flexShrink: 0,
-        }}
-      >
-        <TeamNewBotButton
-          touch
-          onClick={() => {
-            onClose();
-            onNewBot(false);
           }}
         />
       </div>

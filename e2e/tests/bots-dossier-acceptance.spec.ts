@@ -8,6 +8,7 @@ import {
   readTerminalBuffer,
   requestMachineControl,
   resetMachineState,
+  startDispatcherViaCard,
 } from "./helpers";
 
 // Bot dossier acceptance (docs/plans/2026-12-05-bots-batches-3-6-plan.md, Batch 3), at desktop width
@@ -89,7 +90,7 @@ async function configureNodeCli(page: Page): Promise<void> {
   await destroyTerminalViaApi(page, terminalId).catch(() => {});
 }
 
-/** Open the Team list: the status-line button on desktop, the host sheet's row on the phone. */
+/** Open the Team list: the sidebar Team section on desktop, the host sheet's row on the phone. */
 async function openBots(page: Page, mobile: boolean): Promise<Locator> {
   if (mobile) {
     await mobileOpenHostSheet(page);
@@ -98,7 +99,6 @@ async function openBots(page: Page, mobile: boolean): Promise<Locator> {
     await expect(panel).toBeVisible();
     return panel;
   }
-  await page.getByTestId("status-bot-chat").click();
   const list = page.getByTestId("team-list");
   await expect(list).toBeVisible();
   return list;
@@ -172,25 +172,21 @@ for (const profile of PROFILES) {
       const headers = await getAuthHeaders(page);
       await configureNodeCli(page);
 
-      const made = await page.request.post("/api/spaces", { headers, data: { name: "档案验收" } });
+      const made = await page.request.post("/api/spaces", { headers, data: { name: "档案验收", default_cwd: BOT_DIR } });
       expect(made.ok(), await made.text()).toBeTruthy();
       const space = (await made.json()) as { id: string };
       await page.evaluate(([key, id]) => localStorage.setItem(key, id), [ACTIVE_SPACE_KEY, space.id]);
+      // The e2e helpers hide the desktop sidebar by default; the Team section lives there.
+      await page.evaluate(() => localStorage.setItem("offdesk:sessions-sidebar", "shown"));
       await page.reload();
       await page
-        .locator(mobile ? '[data-testid="mobile-workbench"]' : '[data-testid="status-bot-chat"]')
+        .locator(mobile ? '[data-testid="mobile-workbench"]' : '[data-testid="team-list"]')
         .waitFor({ state: "visible", timeout: 20_000 });
 
-      // a. New manager through the Team list; its terminal starts the fake claude with --settings.
+      // a. The dispatcher starts from the card's first message; its terminal runs the fake claude
+      // with --settings.
       const list = await openBots(page, mobile);
-      await list.getByTestId("team-new-manager").click();
-      const create = page.getByTestId("bot-create-dialog");
-      await expect(create).toBeVisible();
-      await create.getByTestId("bot-create-role").fill("统筹这个项目");
-      await create.getByTestId("bot-create-cwd").fill(BOT_DIR);
-      await create.getByTestId("bot-create-engine").selectOption("claude");
-      await create.getByTestId("bot-create-submit").click();
-      await expect(create).toBeHidden({ timeout: 30_000 });
+      await startDispatcherViaCard(page, list);
 
       let managerTerminal = "";
       let managerId = "";
@@ -227,7 +223,7 @@ for (const profile of PROFILES) {
       // SessionStart injection (the hook retries a 404 while the adopt lands).
       await expect
         .poll(() => terminalText(page, managerTerminal), { timeout: 30_000 })
-        .toContain(squash("FAKE-CLAUDE CONTEXT: # ") + "你是Bot「经理」");
+        .toContain(squash("FAKE-CLAUDE CONTEXT: # ") + "你是Bot「调度」");
 
       // b. The owner adds a rule in the dossier dialog; it is active at once.
       // Short enough not to wrap at phone width: a wide character that lands on the last
@@ -282,7 +278,7 @@ for (const profile of PROFILES) {
       let surface = await openNeedsYou(page, mobile);
       const ruleCard = surface.getByTestId("needs-you-bot-rule");
       await expect(ruleCard).toBeVisible({ timeout: 20_000 });
-      await expect(ruleCard.getByTestId("needs-you-proposal-title")).toHaveText("经理 想加一条规矩");
+      await expect(ruleCard.getByTestId("needs-you-proposal-title")).toHaveText("调度 想加一条规矩");
       await expect(ruleCard.getByTestId("needs-you-proposal-text")).toHaveText(proposedRule);
       await expect(ruleCard.getByTestId("needs-you-option-confirm")).toHaveText("确认");
       await expect(ruleCard.getByTestId("needs-you-option-reject")).toHaveText("不要");
@@ -304,7 +300,7 @@ for (const profile of PROFILES) {
       expect(afterConfirm).toContain(ruleText);
 
       // e. The Bot drafts its SOUL -> a card -> 采纳 -> the SOUL tab shows it.
-      const soulText = "我是经理，负责统筹这个项目，先问清楚再动手。";
+      const soulText = "我是调度，负责统筹这个项目，先问清楚再动手。";
       const soulProposal = await page.request.post("/api/terminal-bots/me/soul/propose", {
         headers: asBot,
         data: { text: soulText },
@@ -313,7 +309,7 @@ for (const profile of PROFILES) {
       surface = page.getByTestId(mobile ? "mobile-needs-you-panel" : "needs-you-popover");
       const soulCard = surface.getByTestId("needs-you-bot-soul");
       await expect(soulCard).toBeVisible({ timeout: 20_000 });
-      await expect(soulCard.getByTestId("needs-you-proposal-title")).toHaveText("经理 起草了自己的身份（SOUL）");
+      await expect(soulCard.getByTestId("needs-you-proposal-title")).toHaveText("调度 起草了自己的身份（SOUL）");
       await expect(soulCard.getByTestId("needs-you-proposal-text")).toHaveText(soulText);
       await soulCard.getByTestId("needs-you-option-accept").click();
       await expect(surface.getByTestId("needs-you-bot-soul")).toHaveCount(0, { timeout: 15_000 });

@@ -5,6 +5,7 @@
 
 import { useEffect, useSyncExternalStore } from "react";
 
+import type { BotCreateContext } from "@/components/BotCreateDialog.web";
 import { listTerminalBots, type TerminalBot } from "./terminalBotsApi";
 import { readLedgerDocked, writeLedgerDocked } from "./teamHome";
 
@@ -175,4 +176,26 @@ export function closeTeamList(): void {
 
 export function toggleTeamList(): void {
   set({ teamListOpen: !state.teamListOpen });
+}
+
+// What the dispatcher card needs from the workbench (machines, control lease, device id). The
+// workbench's BotDialogHost publishes it, so the sidebar and the phone Team home don't need it
+// threaded through their props.
+let dispatchContext: BotCreateContext | null = null;
+const dispatchListeners = new Set<() => void>();
+
+export function setDispatchContext(next: BotCreateContext | null): void {
+  dispatchContext = next;
+  for (const l of dispatchListeners) l();
+}
+
+export function useDispatchContext(): BotCreateContext | null {
+  return useSyncExternalStore(
+    (l) => {
+      dispatchListeners.add(l);
+      return () => dispatchListeners.delete(l);
+    },
+    () => dispatchContext,
+    () => null,
+  );
 }

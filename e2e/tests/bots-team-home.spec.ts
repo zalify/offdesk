@@ -2,7 +2,7 @@ import { test, expect, type Page } from "@playwright/test";
 import { getAuthHeaders, openApp, requestMachineControl, resetMachineState } from "./helpers";
 
 // Bots batch 6, desktop Team home (docs/plans/2026-12-05-bots-batches-3-6-plan.md): the sidebar
-// carries a Team section above the 「终端」 tree; the status-line 「Bots」 reveals it; the ledger
+// carries a Team section above the 「终端」 tree; the status line no longer has a 「Bots」 entry; the ledger
 // can dock as a right-hand column and the terminal area shrinks to make room.
 
 const SHOTS = "e2e/artifacts/bots-team-home";
@@ -49,36 +49,33 @@ test.describe("bots team home: desktop", () => {
     await requestMachineControl(page);
     const headers = await getAuthHeaders(page);
 
-    const made = await page.request.post("/api/spaces", { headers, data: { name: "团队首页" } });
+    const made = await page.request.post("/api/spaces", { headers, data: { name: "团队首页", default_cwd: BOT_DIR } });
     expect(made.ok(), await made.text()).toBeTruthy();
     const space = (await made.json()) as { id: string };
     await page.evaluate(([key, id]) => localStorage.setItem(key, id), [ACTIVE_SPACE_KEY, space.id]);
     // The e2e helpers hide the sidebar by default; this spec is about it.
     await page.evaluate(() => localStorage.setItem("offdesk:sessions-sidebar", "shown"));
     await page.reload();
-    await page.getByTestId("status-bot-chat").waitFor({ state: "visible", timeout: 20_000 });
+    await page.getByTestId("team-list").waitFor({ state: "visible", timeout: 20_000 });
 
-    // An empty Space starts collapsed; the header still offers 新建 Bot. 「Bots」 expands it.
+    // The status line has no 「Bots」 entry; the section opens expanded (the dispatcher card is in
+    // it) even in an empty Space, and the header 「…」 menu offers 新建 Bot.
     const team = page.getByTestId("team-list");
-    await expect(team).toHaveAttribute("data-collapsed", "true");
-    await expect(team.getByTestId("team-new-bot")).toBeVisible();
-    await expect(page.getByTestId("sessions-terminals-toggle")).toBeVisible();
-    await page.getByTestId("status-bot-chat").click();
+    await expect(page.getByTestId("status-bot-chat")).toHaveCount(0);
     await expect(team).toHaveAttribute("data-collapsed", "false");
-    await expect(team.getByTestId("team-empty")).toContainText("这个 Space 还没有 Bot");
+    await expect(team.getByTestId("team-dispatcher-hint")).toContainText("还没有调度");
+    await team.getByTestId("team-header-menu").click();
+    await expect(team.getByTestId("team-new-bot")).toBeVisible();
+    await page.keyboard.press("Escape");
+    await expect(team.getByTestId("team-new-bot")).toBeHidden();
+    await expect(page.getByTestId("sessions-terminals-toggle")).toBeVisible();
     await expect(team.getByTestId("team-space-select").locator("option:checked")).toHaveText("团队首页");
 
-    // New manager through the section.
-    await team.getByTestId("team-new-manager").click();
-    const create = page.getByTestId("bot-create-dialog");
-    await expect(create).toBeVisible();
-    await create.getByTestId("bot-create-role").fill("统筹");
-    await create.getByTestId("bot-create-cwd").fill(BOT_DIR);
-    await create.getByTestId("bot-create-engine").selectOption("claude");
-    await create.getByTestId("bot-create-submit").click();
-    await expect(create).toBeHidden({ timeout: 30_000 });
+    // The first message to the dispatcher starts it (no 新建经理 button any more).
+    await team.getByTestId("dispatcher-input").fill("hello dispatcher");
+    await team.getByTestId("dispatcher-send").click();
     const manager = team.getByTestId("team-manager");
-    await expect(manager).toContainText("经理");
+    await expect(manager).toContainText("调度", { timeout: 60_000 });
     await expect(manager.getByTestId("team-status")).toBeVisible({ timeout: 20_000 });
     await page.screenshot({ path: `${SHOTS}/sidebar-team.png` });
 
@@ -87,14 +84,13 @@ test.describe("bots team home: desktop", () => {
     await expect(team).toHaveAttribute("data-collapsed", "true");
     await page.reload();
     await expect(page.getByTestId("team-list")).toHaveAttribute("data-collapsed", "true");
-    // 「Bots」 expands it again.
-    await page.getByTestId("status-bot-chat").click();
+    await page.getByTestId("team-section-toggle").click();
     await expect(page.getByTestId("team-list")).toHaveAttribute("data-collapsed", "false");
 
-    // Hidden sidebar: 「Bots」 brings it back with the Team section open.
+    // Hidden sidebar: the sidebar toggle brings it back, the Team section still open.
     await page.getByTestId("sessions-sidebar-hide").click();
     await expect(page.getByTestId("team-list")).toHaveCount(0);
-    await page.getByTestId("status-bot-chat").click();
+    await page.getByTestId("desktop-workspace-manager-button").click();
     await expect(page.getByTestId("team-list")).toBeVisible();
     await expect(page.getByTestId("team-list")).toHaveAttribute("data-collapsed", "false");
     await expect(page.getByTestId("team-manager")).toBeVisible();

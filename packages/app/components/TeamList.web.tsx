@@ -10,11 +10,11 @@ import { colors } from "@/lib/colors";
 import { closeTeamList, openBotDialog, useTeamListOpen } from "@/lib/botsStore";
 import type { TerminalBot } from "@/lib/terminalBotsApi";
 import { rem } from "@/lib/rem";
-import { TeamNewBotButton, TeamRows, spaceTitle, useTeamPolling } from "./TeamRows.web";
+import { TeamHeaderMenu, TeamRows, spaceTitle, useTeamPolling } from "./TeamRows.web";
 import "./Primitives.css";
 
 /** Buttons that toggle the list; a mousedown on them must not count as an outside click. */
-const TOGGLE_SELECTOR = '[data-testid="status-bot-chat"], [data-testid="sessions-sidebar-bots"]';
+const TOGGLE_SELECTOR = '[data-testid="sessions-sidebar-bots"]';
 
 export function TeamList({
   spaces,
@@ -62,9 +62,9 @@ function TeamListPanel({
     };
   }, []);
 
-  const newBot = (isManager: boolean) => {
+  const newBot = () => {
     closeTeamList();
-    openBotDialog({ kind: "create", isManager });
+    openBotDialog({ kind: "create", isManager: false });
   };
 
   return (
@@ -87,19 +87,25 @@ function TeamListPanel({
         zIndex: 80,
         color: colors.fg0,
         fontFamily: "var(--font-sans)",
-        overflow: "hidden",
+        overflow: "visible",
       }}
     >
       <div
         style={{
-          padding: "12px 14px",
+          padding: "8px 8px 8px 14px",
           borderBottom: `1px solid ${colors.lineSoft}`,
           fontWeight: 600,
           fontSize: rem(13),
           flexShrink: 0,
+          display: "flex",
+          alignItems: "center",
+          gap: 8,
         }}
       >
-        <span data-testid="team-list-title">{spaceTitle(spaces, activeSpaceId)} · Bots</span>
+        <span data-testid="team-list-title" style={{ flex: 1, minWidth: 0 }}>
+          {spaceTitle(spaces, activeSpaceId)} · Bots
+        </span>
+        <TeamHeaderMenu onNewBot={newBot} />
       </div>
 
       <div style={{ overflowY: "auto", flex: 1, minHeight: 0 }}>
@@ -109,20 +115,7 @@ function TeamListPanel({
             closeTeamList();
             onOpenBot(bot);
           }}
-          onNewBot={newBot}
         />
-      </div>
-
-      <div
-        style={{
-          padding: "10px 14px",
-          borderTop: `1px solid ${colors.lineSoft}`,
-          display: "flex",
-          justifyContent: "flex-end",
-          flexShrink: 0,
-        }}
-      >
-        <TeamNewBotButton onClick={() => newBot(false)} />
       </div>
     </div>
   );

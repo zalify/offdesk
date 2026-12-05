@@ -4,17 +4,19 @@ import {
   destroyTerminalViaApi,
   getAuthHeaders,
   mobileOpenHostSheet,
+  openNewBotDialog,
   openApp,
   readTerminalBuffer,
   requestMachineControl,
   resetMachineState,
+  startDispatcherViaCard,
 } from "./helpers";
 
 // Manager delegation acceptance (docs/plans/2026-12-05-bots-batches-3-6-plan.md, Batch 4), at desktop
 // width and at a 390px phone. In a fresh Space a manager Bot and a worker Bot (the fake interactive
 // `claude`, e2e/fake-claude-tui.py) -> the manager runs `offdesk handoff @dev ... --code` -> the worker's
 // terminal receives the 移交给你 delivery -> the worker hands the item back with `offdesk item review N
-// --diff-file` -> the ledger shows 待验收 with the diff and 「@boss 交办」, the Team list counts it on the
+// --diff-file` -> the ledger shows 待验收 with the diff and 「@调度 交办」, the Team list counts it on the
 // manager -> the owner 退回 (note required) -> the worker is told and reviews again -> the owner 通过 ->
 // the item is done and the worker's journal has the line.
 //
@@ -86,7 +88,7 @@ async function configureNodeCli(page: Page): Promise<void> {
   await destroyTerminalViaApi(page, terminalId).catch(() => {});
 }
 
-/** Open the Team list: the status-line button on desktop, the host sheet's row on the phone. */
+/** Open the Team list: the sidebar Team section on desktop, the host sheet's row on the phone. */
 async function openBots(page: Page, mobile: boolean): Promise<Locator> {
   if (mobile) {
     await mobileOpenHostSheet(page);
@@ -95,7 +97,6 @@ async function openBots(page: Page, mobile: boolean): Promise<Locator> {
     await expect(panel).toBeVisible();
     return panel;
   }
-  await page.getByTestId("status-bot-chat").click();
   const list = page.getByTestId("team-list");
   await expect(list).toBeVisible();
   return list;
@@ -154,16 +155,22 @@ async function runAsBot(page: Page, botTerminal: string, args: string, before = 
   setTimeout(() => void destroyTerminalViaApi(page, terminalId).catch(() => {}), 20_000);
 }
 
-/** Creates a Bot through the Team list and waits until its agent is up. */
+/**
+ * Creates a Bot and waits until its agent is up: a worker through the Team header's 「…」 menu,
+ * the Space's dispatcher (manager) through the dispatcher card's first message.
+ */
 async function createBot(
   page: Page,
   mobile: boolean,
   opts: { manager: boolean; name: string; role: string },
 ): Promise<ApiBot> {
   const list = await openBots(page, mobile);
-  await list.getByTestId(opts.manager ? "team-new-manager" : "team-new-bot").click();
-  const create = page.getByTestId("bot-create-dialog");
-  await expect(create).toBeVisible();
+  if (opts.manager) {
+    const started = await startDispatcherViaCard(page, list);
+    await closeBots(page, mobile);
+    return started as ApiBot;
+  }
+  const create = await openNewBotDialog(list, page);
   await create.getByTestId("bot-create-name").fill(opts.name);
   await create.getByTestId("bot-create-role").fill(opts.role);
   await create.getByTestId("bot-create-cwd").fill(BOT_DIR);
@@ -247,17 +254,19 @@ for (const profile of PROFILES) {
       const headers = await getAuthHeaders(page);
       await configureNodeCli(page);
 
-      const made = await page.request.post("/api/spaces", { headers, data: { name: "委派验收" } });
+      const made = await page.request.post("/api/spaces", { headers, data: { name: "委派验收", default_cwd: BOT_DIR } });
       expect(made.ok(), await made.text()).toBeTruthy();
       const space = (await made.json()) as { id: string };
       await page.evaluate(([key, id]) => localStorage.setItem(key, id), [ACTIVE_SPACE_KEY, space.id]);
+      // The e2e helpers hide the desktop sidebar by default; the Team section lives there.
+      await page.evaluate(() => localStorage.setItem("offdesk:sessions-sidebar", "shown"));
       await page.reload();
       await page
-        .locator(mobile ? '[data-testid="mobile-workbench"]' : '[data-testid="status-bot-chat"]')
+        .locator(mobile ? '[data-testid="mobile-workbench"]' : '[data-testid="team-list"]')
         .waitFor({ state: "visible", timeout: 20_000 });
 
       // a. A manager and a worker, both the fake claude.
-      const manager = await createBot(page, mobile, { manager: true, name: "boss", role: "lead" });
+      const manager = await createBot(page, mobile, { manager: true, name: "调度", role: "" });
       const worker = await createBot(page, mobile, { manager: false, name: "dev", role: "builder" });
       expect(manager.is_manager).toBe(true);
 
@@ -270,7 +279,7 @@ for (const profile of PROFILES) {
             item = (await listItems(page)).find((i) => i.title.includes("add hello"))!;
             return item ? `${item.status}/${item.bot_id === worker.id}/${item.requested_by_bot_id === manager.id}` : "none";
           },
-          { timeout: 40_000, message: "the handoff item should exist, owned by dev, requested by boss" },
+          { timeout: 40_000, message: "the handoff item should exist, owned by dev, requested by 调度" },
         )
         .toBe("planned/true/true");
       const n = item.number;
@@ -311,11 +320,11 @@ for (const profile of PROFILES) {
       const row = section.getByTestId(`ledger-item-${n}`);
       await expect(row).toBeVisible({ timeout: 20_000 });
       await expect(row.getByTestId("ledger-review-badge")).toHaveText("待验收");
-      await expect(row.getByTestId("ledger-requested-by")).toContainText("@boss 交办");
+      await expect(row.getByTestId("ledger-requested-by")).toContainText("@调度 交办");
       await row.click();
       const detail = ledger.getByTestId("ledger-detail");
       await expect(detail.getByTestId("ledger-detail-status")).toContainText("待验收");
-      await expect(detail.getByTestId("ledger-detail-requested-by")).toHaveText("· @boss 交办");
+      await expect(detail.getByTestId("ledger-detail-requested-by")).toHaveText("· @调度 交办");
       await expect(detail.getByTestId("ledger-review-diff")).toContainText("+hello x.diff");
       await expect(detail.getByTestId("ledger-review-note")).toHaveText("first try");
       await expect(detail.getByTestId("ledger-event-review")).toBeVisible();

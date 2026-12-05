@@ -8,6 +8,7 @@ import {
   readTerminalBuffer,
   requestMachineControl,
   resetMachineState,
+  startDispatcherViaCard,
 } from "./helpers";
 
 // Bot routines acceptance (docs/plans/2026-12-05-bots-batches-3-6-plan.md, Batch 5), at desktop width
@@ -86,7 +87,7 @@ async function configureNodeCli(page: Page): Promise<void> {
   await destroyTerminalViaApi(page, terminalId).catch(() => {});
 }
 
-/** Open the Team list: the status-line button on desktop, the host sheet's row on the phone. */
+/** Open the Team list: the sidebar Team section on desktop, the host sheet's row on the phone. */
 async function openBots(page: Page, mobile: boolean): Promise<Locator> {
   if (mobile) {
     await mobileOpenHostSheet(page);
@@ -95,7 +96,6 @@ async function openBots(page: Page, mobile: boolean): Promise<Locator> {
     await expect(panel).toBeVisible();
     return panel;
   }
-  await page.getByTestId("status-bot-chat").click();
   const list = page.getByTestId("team-list");
   await expect(list).toBeVisible();
   return list;
@@ -170,30 +170,12 @@ async function remindersTo(page: Page, botId: string, marker: string): Promise<s
   return rows.filter((m) => m.text.includes(marker)).map((m) => m.delivery_status);
 }
 
-/** Creates a Bot through the Team list and waits until its agent is up. */
-async function createBot(page: Page, mobile: boolean, name: string): Promise<ApiBot> {
+/** Starts the Space's dispatcher (a manager Bot) through the card and waits until its agent is up. */
+async function createBot(page: Page, mobile: boolean): Promise<ApiBot> {
   const list = await openBots(page, mobile);
-  await list.getByTestId("team-new-manager").click();
-  const create = page.getByTestId("bot-create-dialog");
-  await expect(create).toBeVisible();
-  await create.getByTestId("bot-create-name").fill(name);
-  await create.getByTestId("bot-create-role").fill("lead");
-  await create.getByTestId("bot-create-cwd").fill(BOT_DIR);
-  await create.getByTestId("bot-create-engine").selectOption("claude");
-  await create.getByTestId("bot-create-submit").click();
-  await expect(create).toBeHidden({ timeout: 30_000 });
-  let bot: ApiBot | undefined;
-  await expect
-    .poll(
-      async () => {
-        bot = (await listBots(page)).find((b) => b.name === name);
-        return bot?.agent_present ?? false;
-      },
-      { timeout: 30_000 },
-    )
-    .toBe(true);
+  const bot = await startDispatcherViaCard(page, list);
   await closeBots(page, mobile);
-  return bot!;
+  return bot as ApiBot;
 }
 
 /** Local HH:MM for the next minute, or the one after when under ~20 s of this minute remain. */
@@ -234,16 +216,18 @@ for (const profile of PROFILES) {
       const headers = await getAuthHeaders(page);
       await configureNodeCli(page);
 
-      const made = await page.request.post("/api/spaces", { headers, data: { name: "定时验收" } });
+      const made = await page.request.post("/api/spaces", { headers, data: { name: "定时验收", default_cwd: BOT_DIR } });
       expect(made.ok(), await made.text()).toBeTruthy();
       const space = (await made.json()) as { id: string };
       await page.evaluate(([key, id]) => localStorage.setItem(key, id), [ACTIVE_SPACE_KEY, space.id]);
+      // The e2e helpers hide the desktop sidebar by default; the Team section lives there.
+      await page.evaluate(() => localStorage.setItem("offdesk:sessions-sidebar", "shown"));
       await page.reload();
       await page
-        .locator(mobile ? '[data-testid="mobile-workbench"]' : '[data-testid="status-bot-chat"]')
+        .locator(mobile ? '[data-testid="mobile-workbench"]' : '[data-testid="team-list"]')
         .waitFor({ state: "visible", timeout: 20_000 });
 
-      const bot = await createBot(page, mobile, "watcher");
+      const bot = await createBot(page, mobile);
 
       // a. Empty tab, then a 提醒 for the next minute through the form.
       let dialog = await openRoutines(page, mobile);

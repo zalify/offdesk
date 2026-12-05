@@ -17,6 +17,9 @@ SETTINGS shows only `claudeMdExcludes`, the dossier hook commands and (a manager
 `--permission-mode`, and CONTEXT shows the first
 MAX_CONTEXT_LINES lines of each hook run (the dossier's identity and rules come first).
 
+A start prompt (the last positional argument, as `agent-runs` passes it) is printed once as
+`FAKE-CLAUDE PROMPT: <prompt>` right after the banner.
+
 Print mode (`claude -p ...`, how Bot routines run) is a separate, one-shot path: it reads the prompt
 from stdin (or the last argument), prints `FAKE-CLAUDE PRINT MODE`, then `FAKE-CLAUDE ARGS: <argv>`
 (the `--settings` file shown as `<settings>`) and `FAKE-CLAUDE TERMINAL: <$OFFDESK_TERMINAL_ID>`, and exits.
@@ -35,6 +38,7 @@ import subprocess
 import sys
 
 MAX_CONTEXT_LINES = 14
+VALUE_FLAGS = {"--settings", "--permission-mode", "--model", "--append-system-prompt"}
 
 
 def settings_from_argv():
@@ -123,6 +127,10 @@ if "-p" in sys.argv[1:] or "--print" in sys.argv[1:]:
 
 settings = settings_from_argv()
 print("FAKE-CLAUDE ready", flush=True)
+# A start prompt is the last positional argument (not the value of a flag).
+_argv = sys.argv[1:]
+if _argv and not _argv[-1].startswith("-") and (len(_argv) == 1 or _argv[-2] not in VALUE_FLAGS):
+    print(f"FAKE-CLAUDE PROMPT: {' '.join(_argv[-1].split())[:200]}", flush=True)
 if settings is not None:
     shown = {
         "claudeMdExcludes": settings.get("claudeMdExcludes"),

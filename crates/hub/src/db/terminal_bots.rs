@@ -563,6 +563,48 @@ pub fn find_bot_for_terminal(
     .optional()
 }
 
+/// The Space's non-archived manager (`None` space: the Default Space), if it has one.
+pub fn find_manager(
+    conn: &Connection,
+    user_id: &str,
+    space_id: Option<&str>,
+) -> rusqlite::Result<Option<TerminalBotRow>> {
+    conn.query_row(
+        &format!(
+            "SELECT {BOT_COLUMNS} FROM terminal_bots
+             WHERE user_id = ?1 AND is_manager = 1 AND archived_at IS NULL
+               AND COALESCE(space_id, '') = COALESCE(?2, '')
+             ORDER BY created_at ASC, rowid ASC LIMIT 1"
+        ),
+        params![user_id, space_id],
+        bot_row,
+    )
+    .optional()
+}
+
+/// Machines holding the terminals of the Space's non-archived Bots, oldest Bot first.
+pub fn space_bot_machines(
+    conn: &Connection,
+    user_id: &str,
+    space_id: Option<&str>,
+) -> rusqlite::Result<Vec<String>> {
+    let mut stmt = conn.prepare(
+        "SELECT machine_id FROM terminal_bots
+         WHERE user_id = ?1 AND archived_at IS NULL
+           AND COALESCE(space_id, '') = COALESCE(?2, '')
+         ORDER BY created_at ASC, rowid ASC",
+    )?;
+    let rows = stmt.query_map(params![user_id, space_id], |r| r.get::<_, String>(0))?;
+    let mut machines = Vec::new();
+    for machine in rows {
+        let machine = machine?;
+        if !machines.contains(&machine) {
+            machines.push(machine);
+        }
+    }
+    Ok(machines)
+}
+
 pub fn list_bots(
     conn: &Connection,
     user_id: &str,

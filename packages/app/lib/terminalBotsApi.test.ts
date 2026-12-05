@@ -5,6 +5,9 @@ vi.mock("./orchestrationApi", () => ({ orchRequest: vi.fn() }));
 import { orchRequest } from "./orchestrationApi";
 import {
   adoptTerminalBot,
+  dispatcherPath,
+  getDispatcher,
+  sendToDispatcher,
   listMachineAgents,
   patchTerminalBot,
   startAgentRun,
@@ -102,5 +105,30 @@ describe("listMachineAgents", () => {
     expect(request).toHaveBeenLastCalledWith("GET", "/api/machines/m%2F1/agents", undefined, undefined);
     request.mockResolvedValueOnce([{ agent: "claude", version: "2.0" }]);
     expect(await listMachineAgents("m1")).toEqual([{ agent: "claude", version: "2.0" }]);
+  });
+});
+
+describe("dispatcher helpers", () => {
+  it("maps a null space to `default` and encodes ids", () => {
+    expect(dispatcherPath(null)).toBe("/api/spaces/default/dispatcher");
+    expect(dispatcherPath("s/1")).toBe("/api/spaces/s%2F1/dispatcher");
+  });
+
+  it("sends trimmed text with optional machine and device", async () => {
+    await sendToDispatcher("s1", "  plan the week ", " m1 ", "dev");
+    expect(request).toHaveBeenLastCalledWith("POST", "/api/spaces/s1/dispatcher/messages", {
+      text: "plan the week",
+      machine_id: "m1",
+      device_id: "dev",
+    });
+    await sendToDispatcher(null, "hi");
+    expect(request).toHaveBeenLastCalledWith("POST", "/api/spaces/default/dispatcher/messages", { text: "hi" });
+  });
+
+  it("reads the dispatcher bot or null", async () => {
+    expect(await getDispatcher(null)).toBeNull();
+    request.mockResolvedValueOnce({ bot: { id: "b1" } });
+    expect(await getDispatcher("s1")).toEqual({ id: "b1" });
+    expect(request).toHaveBeenLastCalledWith("GET", "/api/spaces/s1/dispatcher", undefined, undefined);
   });
 });
