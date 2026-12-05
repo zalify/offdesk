@@ -66,7 +66,7 @@ export function BotDialogHost({
   if (request.kind === "create") {
     return <BotCreateDialog key="create" isManager={request.isManager} ctx={{ ...create, spaces }} />;
   }
-  if (request.kind === "dossier") return <BotDossierDialog key={`dossier-${request.bot.id}`} bot={request.bot} />;
+  if (request.kind === "dossier") return <BotDossierDialog key={`dossier-${request.bot.id}-${request.tab ?? ""}`} bot={request.bot} initialTab={request.tab} />;
   if (request.kind === "archive") return <ArchiveBotConfirm request={request} />;
   return <BotFormDialog key={request.kind === "edit" ? request.bot.id : request.terminalId} request={request} spaces={spaces} />;
 }

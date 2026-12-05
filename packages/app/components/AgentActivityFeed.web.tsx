@@ -20,6 +20,7 @@ import {
   parseSemanticTool,
   summarizeToolRun,
   type ActivityStep,
+  type SemanticToolDisplay,
   type ToolCategory,
 } from "./agentActivityModel";
 
@@ -196,7 +197,16 @@ export function AgentActivityFeed({
  * The calm indented step rows, one line each; click a step to inspect its detail.
  * Shared by the feed above and the 助理 page's 「做了 N 步」 fold.
  */
-export function ActivityStepList({ steps, isLive = false }: { steps: ActivityStep[]; isLive?: boolean }) {
+export function ActivityStepList({
+  steps,
+  isLive = false,
+  verbFor,
+}: {
+  steps: ActivityStep[];
+  isLive?: boolean;
+  /** Another word for a step's verb (the 助理 page reads 「读了」 where the workbench reads "Read"). */
+  verbFor?: (step: ActivityStep, sem: SemanticToolDisplay) => string;
+}) {
   const [openSteps, setOpenSteps] = useState<Record<string, boolean>>({});
   const toggleStep = (key: string) => {
     setOpenSteps((prev) => ({ ...prev, [key]: !prev[key] }));
@@ -262,7 +272,7 @@ export function ActivityStepList({ steps, isLive = false }: { steps: ActivitySte
                 )}
               </span>
               <span style={{ fontWeight: isRunning ? 500 : 400, color: isRunning ? colors.fg0 : colors.fg2, flexShrink: 0 }}>
-                {sem.verb}
+                {verbFor ? verbFor(step, sem) : sem.verb}
               </span>
               {sem.target && (
                 <span

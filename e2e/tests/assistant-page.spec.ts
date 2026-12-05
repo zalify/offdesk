@@ -7,7 +7,8 @@ import {
   resetMachineState,
 } from "./helpers";
 
-// The 助理 page, desktop (slice A2 of docs/plans/2026-12-05-assistant-page-spec.md). One worker Bot (the
+// The 助理 page, desktop (slices A2 and A3 of docs/plans/2026-12-05-assistant-page-spec.md). A3 adds the detail rail,
+// artifact cards and the 助理 entry that stays reachable when the workbench sidebar is hidden (second test). One worker Bot (the
 // fake interactive `claude`) in its own Space. Opened from the rail, the Bot has a row; the thread takes
 // the owner's line as an optimistic bubble 「排队中」 and the fake claude's terminal receives it
 // (`FAKE-CLAUDE GOT:`). The dispatcher row shows its not-started state and starts on the first message.
@@ -51,7 +52,7 @@ async function listBots(page: Page): Promise<ApiBot[]> {
 const squash = (s: string) => s.replace(/\s+/g, "");
 
 /** A synthetic day: owner request, tool groups, edits, a long Chinese report, a hand-off line, a later reply. */
-function syntheticTranscript(now: number) {
+function syntheticTranscript(now: number, extra: Array<Record<string, unknown>> = []) {
   const at = (minutesAgo: number) => now - minutesAgo * 60_000;
   const report = [
     "## 本周发布检查：结论",
@@ -84,11 +85,17 @@ function syntheticTranscript(now: number) {
     { id: "1100:0", role: "tool", text: "Edit: /srv/app/src/export/encode.ts", at_ms: at(181) },
     { id: "1200:0", role: "user", text: "[Offdesk] 主人：设置页文案我确认过了，按英文原稿走", at_ms: at(40) },
     { id: "1300:0", role: "agent", text: "收到，我这就改。改完告诉你。", at_ms: at(39) },
+    ...extra.map((m, i) => ({ at_ms: at(30 - i), ...m })),
   ];
 }
 
-async function mockTranscriptAndAsk(page: Page, bot: ApiBot, spaceId: string): Promise<void> {
-  const messages = syntheticTranscript(Date.now());
+async function mockTranscriptAndAsk(
+  page: Page,
+  bot: ApiBot,
+  spaceId: string,
+  extra: Array<Record<string, unknown>> = [],
+): Promise<void> {
+  const messages = syntheticTranscript(Date.now(), extra);
   await page.route("**/api/machines/*/terminals/*/transcript*", async (route) => {
     const url = new URL(route.request().url());
     const body = url.searchParams.get("after") ? { messages: [], found: true } : { messages, found: true };
@@ -150,13 +157,11 @@ test.describe("assistant page: desktop", () => {
       [ACTIVE_SPACE_KEY, space.id],
     );
     await page.reload();
-    await page.getByTestId("status-bot-chat").waitFor({ state: "visible", timeout: 20_000 });
+    await page.getByTestId("team-header-menu").waitFor({ state: "visible", timeout: 20_000 });
 
     // a. A worker Bot, created the way the Team list does it.
-    await page.getByTestId("status-bot-chat").click();
-    const list = page.getByTestId("team-list");
-    await expect(list).toBeVisible();
-    await list.getByTestId("team-new-bot").click();
+    await page.getByTestId("team-header-menu").click();
+    await page.getByTestId("team-new-bot").click();
     const create = page.getByTestId("bot-create-dialog");
     await expect(create).toBeVisible();
     await create.getByTestId("bot-create-name").fill("ann");
@@ -236,7 +241,7 @@ test.describe("assistant page: desktop", () => {
     // e. Rail: 终端 goes back to the workbench, the Space stays; 助理 returns to the same page.
     await surface.getByTestId("rail-page-workbench").click();
     await expect(surface).toHaveCount(0);
-    await expect(page.getByTestId("status-bot-chat")).toBeVisible();
+    await expect(page.getByTestId("team-header-menu")).toBeVisible();
     await page.getByTestId("rail-page-assistant").click();
     await expect(page.getByTestId("assistant-page")).toBeVisible();
 
@@ -271,6 +276,244 @@ test.describe("assistant page: desktop", () => {
     await expect(page.getByText("useSession.ts").first()).toBeVisible();
     await page.getByTestId("assistant-rail-toggle").click();
     await expect(page.getByTestId("assistant-rail")).toBeVisible();
+    // Fold rows read in Chinese here (the workbench chat keeps its English wording).
+    await expect(page.getByTestId("assistant-messages").getByText("读了", { exact: true }).first()).toBeVisible();
+    await expect(page.getByTestId("assistant-messages").getByText("Read", { exact: true })).toHaveCount(0);
     await page.screenshot({ path: `${SHOTS}/thread-graphite-fold-rail-1280x800.png` });
+  });
+
+  test("detail rail, artifact cards, 查看终端, entry with the sidebar hidden", async ({ page }) => {
+    test.setTimeout(300_000);
+    await openApp(page);
+    await cleanup(page);
+    await resetMachineState(page);
+    await requestMachineControl(page);
+    const headers = await getAuthHeaders(page);
+
+    const made = await page.request.post("/api/spaces", { headers, data: { name: "发布准备" } });
+    expect(made.ok(), await made.text()).toBeTruthy();
+    const space = (await made.json()) as { id: string };
+    await page.evaluate(
+      ([key, id]) => {
+        localStorage.setItem(key, id);
+        localStorage.setItem("offdesk:sessions-sidebar", "shown");
+        localStorage.setItem("offdesk:page", "workbench");
+        localStorage.setItem("offdesk:theme", "paper");
+        localStorage.setItem("offdesk:assistant-rail", "open");
+      },
+      [ACTIVE_SPACE_KEY, space.id],
+    );
+    await page.reload();
+    await page.getByTestId("team-header-menu").waitFor({ state: "visible", timeout: 20_000 });
+
+    // a. A worker Bot, as in the first test.
+    await page.getByTestId("team-header-menu").click();
+    await page.getByTestId("team-new-bot").click();
+    const create = page.getByTestId("bot-create-dialog");
+    await expect(create).toBeVisible();
+    await create.getByTestId("bot-create-name").fill("ann");
+    await create.getByTestId("bot-create-role").fill("写发布说明和检查清单");
+    await create.getByTestId("bot-create-cwd").fill(BOT_DIR);
+    await create.getByTestId("bot-create-engine").selectOption("claude");
+    await create.getByTestId("bot-create-submit").click();
+    await expect(create).toBeHidden({ timeout: 30_000 });
+    let ann: ApiBot | undefined;
+    await expect
+      .poll(
+        async () => {
+          ann = (await listBots(page)).find((b) => b.name === "ann");
+          return ann?.agent_present ?? false;
+        },
+        { timeout: 30_000 },
+      )
+      .toBe(true);
+    const asAnn = { ...headers, "X-Offdesk-Terminal-Id": ann!.terminal_id };
+
+    // b. Seed what the rail shows: an open item, a finished one (a journal line), a routine, a draft.
+    const open = await page.request.post("/api/work-items", {
+      headers: asAnn,
+      data: { title: "写发布说明", done_means: "产品确认", status: "working" },
+    });
+    expect(open.ok(), await open.text()).toBeTruthy();
+    const openItem = (await open.json()) as { id: string; number: number };
+    const finished = await page.request.post("/api/work-items", {
+      headers: asAnn,
+      data: { title: "整理检查清单", done_means: "清单归档", status: "working" },
+    });
+    expect(finished.ok(), await finished.text()).toBeTruthy();
+    const finishedItem = (await finished.json()) as { id: string };
+    const closed = await page.request.patch(`/api/work-items/${encodeURIComponent(finishedItem.id)}`, {
+      headers: asAnn,
+      data: { status: "done", note: "清单已经归档" },
+    });
+    expect(closed.ok(), await closed.text()).toBeTruthy();
+    const routine = await page.request.post(`/api/terminal-bots/${encodeURIComponent(ann!.id)}/routines`, {
+      headers,
+      data: {
+        name: "每日发布检查",
+        kind: "remind",
+        schedule_kind: "daily",
+        at: "09:00",
+        weekdays: [0, 1, 2, 3, 4],
+        prompt: "看一眼发布检查清单",
+        utc_offset_minutes: 480,
+      },
+    });
+    expect(routine.ok(), await routine.text()).toBeTruthy();
+    const routineRow = (await routine.json()) as { id: string };
+    const draftRes = await page.request.post("/api/drafts", {
+      headers,
+      data: {
+        title: "发布检查报告",
+        project_group: "release",
+        content: "# 发布检查报告\n\n结论：**可以发布**。\n\n- 三项阻塞问题已处理\n- 两项文案待确认\n",
+      },
+    });
+    expect(draftRes.ok(), await draftRes.text()).toBeTruthy();
+    const draft = (await draftRes.json()) as { id: string };
+    const shortId = draft.id.slice(0, 8);
+
+    // c. The thread mentions the draft (as `offdesk draft write` prints it) and a fetched file.
+    await mockTranscriptAndAsk(page, ann!, space.id, [
+      { id: "1400:0", role: "tool", text: 'Bash: offdesk draft write --title "发布检查报告" < report.md' },
+      {
+        id: "1500:0",
+        role: "agent",
+        text: `发布检查报告写好了，结论：可以发布。\n\nsaved draft ${shortId} [release] "发布检查报告"`,
+      },
+      {
+        id: "1600:0",
+        role: "agent",
+        text: "导出的文件在这里：\n\n⬇ report.pdf (2.1 MB)  /opt/offdesk/report.pdf",
+      },
+    ]);
+    await page.evaluate(() => localStorage.setItem("offdesk:page", "assistant"));
+    await page.reload();
+    await expect(page.getByTestId("assistant-page")).toBeVisible({ timeout: 20_000 });
+    await page.getByTestId("assistant-row-ann").click();
+    await expect(page.getByTestId("assistant-thread-name")).toHaveText("ann");
+
+    // d. Cards in the thread: the draft (文档) and the file (文件 · 2.1 MB), 64px each.
+    const cards = page.getByTestId("assistant-artifact-card");
+    await expect(cards).toHaveCount(2);
+    const draftCard = cards.filter({ hasText: "发布检查报告" });
+    await expect(draftCard).toContainText("文档");
+    expect((await draftCard.boundingBox())?.height).toBe(64);
+    const fileCard = cards.filter({ hasText: "report.pdf" });
+    await expect(fileCard).toContainText("文件 · 2.1 MB");
+    // The card replaces the raw CLI line; the words around it stay.
+    const messages = page.getByTestId("assistant-messages");
+    await expect(messages.getByText("saved draft")).toHaveCount(0);
+    await expect(messages.getByText("⬇")).toHaveCount(0);
+    await expect(messages.getByText("发布检查报告写好了，结论：可以发布。")).toBeVisible();
+    await expect(messages.getByText("导出的文件在这里：")).toBeVisible();
+
+    // e. Rail sections, in order, each filled from the hub.
+    const rail = page.getByTestId("assistant-rail");
+    await expect(rail).toBeVisible();
+    await expect(rail.getByTestId("assistant-rail-head")).toContainText("ann");
+    await expect(rail.getByTestId("assistant-rail-head")).toContainText("写发布说明和检查清单");
+    const sectionOrder = await rail
+      .locator('section[data-testid^="assistant-rail-"]')
+      .evaluateAll((els) => els.map((el) => el.getAttribute("data-testid")));
+    expect(sectionOrder).toEqual([
+      "assistant-rail-head",
+      "assistant-rail-items",
+      "assistant-rail-library",
+      "assistant-rail-routines",
+      "assistant-rail-computer",
+    ]);
+    const items = rail.getByTestId("assistant-rail-items");
+    await expect(items.getByTestId("assistant-rail-item")).toHaveCount(1);
+    await expect(items.getByTestId("assistant-rail-item")).toContainText(`#${openItem.number}`);
+    await expect(items.getByTestId("assistant-rail-item")).toContainText("写发布说明");
+    await expect(items.getByTestId("assistant-rail-item")).toContainText("在做");
+    await expect(items.getByTestId("assistant-rail-journal")).toContainText("整理检查清单");
+    const library = rail.getByTestId("assistant-rail-library");
+    await expect(library.getByTestId("assistant-rail-artifact")).toHaveCount(2);
+    await expect(library.getByTestId("assistant-rail-artifact").first()).toContainText("report.pdf");
+    const routines = rail.getByTestId("assistant-rail-routines");
+    await expect(routines.getByTestId("assistant-rail-routine")).toContainText("每日发布检查");
+    await expect(routines.getByTestId("assistant-rail-routine")).toContainText("每天 09:00（周一至周五）");
+    const computer = rail.getByTestId("assistant-rail-computer");
+    await expect(computer.getByTestId("assistant-rail-machine-state")).toHaveText("在线");
+    await expect(computer.getByTestId("assistant-rail-machine-meta")).toContainText(BOT_DIR);
+    await expect(computer.getByTestId("assistant-rail-machine-meta")).toContainText("claude");
+    // Paths and the engine live only in this section.
+    await expect(page.getByTestId("assistant-thread-header")).not.toContainText(BOT_DIR);
+
+    // f. The routine toggles off from the rail and the hub agrees.
+    const toggle = routines.getByTestId("assistant-rail-routine-toggle");
+    await expect(toggle).toHaveAttribute("aria-checked", "true");
+    await toggle.click();
+    await expect(toggle).toHaveAttribute("aria-checked", "false");
+    await expect
+      .poll(
+        async () => {
+          const res = await page.request.get(`/api/terminal-bots/${encodeURIComponent(ann!.id)}/routines`, { headers });
+          return ((await res.json()) as Array<{ id: string; enabled: boolean }>).find((r) => r.id === routineRow.id)?.enabled;
+        },
+        { timeout: 15_000 },
+      )
+      .toBe(false);
+    await toggle.click();
+    await expect(toggle).toHaveAttribute("aria-checked", "true");
+
+    // g. Screenshots at 1280x800 with the rail open, Paper and Graphite.
+    for (const theme of ["paper", "graphite"] as const) {
+      await page.evaluate((id) => localStorage.setItem("offdesk:theme", id), theme);
+      await page.reload();
+      await expect(page.getByTestId("assistant-page")).toBeVisible({ timeout: 20_000 });
+      await page.getByTestId("assistant-row-ann").click();
+      await expect(page.getByTestId("assistant-rail-routine")).toContainText("每日发布检查");
+      await expect(page.getByTestId("assistant-rail-item")).toBeVisible();
+      await expect(page.getByTestId("assistant-artifact-card")).toHaveCount(2);
+      await page.mouse.move(640, 760);
+      await page.screenshot({ path: `${SHOTS}/rail-${theme}-1280x800.png` });
+    }
+
+    // h. A card opens the existing draft preview; so does the rail's 资料库 row.
+    await draftCard.click();
+    const modal = page.getByTestId("assistant-artifact-modal");
+    await expect(modal).toBeVisible();
+    await expect(modal.getByTestId("assistant-artifact-draft")).toContainText("可以发布");
+    await expect(modal.getByTestId("assistant-artifact-draft")).toContainText("三项阻塞问题已处理");
+    await page.keyboard.press("Escape");
+    await expect(modal).toHaveCount(0);
+    await rail.getByTestId("assistant-rail-artifact").filter({ hasText: "发布检查报告" }).click();
+    await expect(modal.getByTestId("assistant-artifact-draft")).toContainText("可以发布");
+    await modal.getByTestId("assistant-artifact-close").click();
+    await expect(modal).toHaveCount(0);
+
+    // i. 档案 and 手上的事 「全部」 open the dossier and the ledger above the page; the empty routine row
+    //    opens the dossier on its 定时任务 tab (checked below with a fresh Bot-less state is not needed:
+    //    the Bot has a routine, so use 档案 -> the tab bar shows the SOUL tab first).
+    await rail.getByTestId("assistant-rail-dossier").click();
+    await expect(page.getByTestId("dossier-tab-routines")).toBeVisible();
+    await page.keyboard.press("Escape");
+    await expect(page.getByTestId("dossier-tab-routines")).toHaveCount(0);
+    await rail.getByTestId("assistant-rail-ledger").click();
+    await expect(page.getByTestId("ledger-backdrop")).toBeVisible();
+    await page.keyboard.press("Escape");
+    await expect(page.getByTestId("ledger-backdrop")).toHaveCount(0);
+
+    // j. 查看终端: the workbench, on this Bot's terminal.
+    await rail.getByTestId("assistant-rail-terminal").click();
+    await expect(page.getByTestId("assistant-surface")).toHaveCount(0);
+    await expect(page.evaluate(() => localStorage.getItem("offdesk:page"))).resolves.toBe("workbench");
+    await expect(page.getByTestId(`sessions-row-${ann!.terminal_id}`)).toHaveAttribute("data-current", "true");
+
+    // k. With the sidebar hidden there is no rail: the tab bar's 助理 entry gets back.
+    await page.evaluate(() => localStorage.setItem("offdesk:sessions-sidebar", "hidden"));
+    await page.reload();
+    await expect(page.getByTestId("tab-bar")).toBeVisible({ timeout: 20_000 });
+    await expect(page.getByTestId("sessions-sidebar")).toHaveCount(0);
+    const entry = page.getByTestId("tab-bar-assistant");
+    await expect(entry).toBeVisible();
+    await entry.click();
+    await expect(page.getByTestId("assistant-page")).toBeVisible();
+    await page.getByTestId("assistant-to-workbench").click();
+    await expect(page.getByTestId("assistant-surface")).toHaveCount(0);
+    await expect(page.getByTestId("tab-bar-assistant")).toBeVisible();
   });
 });

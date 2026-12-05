@@ -3228,6 +3228,7 @@ function TerminalCanvasInner() {
                 onToggleFiles={handleToggleFiles}
                 onRemoveHost={handleRemoveHost}
                 sessionsSidebar={sessionsSidebar}
+                onOpenAssistant={() => selectPage("assistant")}
               />
               )}
               {!phoneHintDismissed && machines.length > 0 && (
@@ -3554,6 +3555,7 @@ function TerminalCanvasInner() {
                 spaces={spaces}
                 activeSpaceId={activeSpaceId}
                 onDockedChange={handleLedgerDockedChange}
+                forceOverlay={page === "assistant"}
               />
               <ArtifactStage
                 open={artifactOpen}
@@ -3618,6 +3620,7 @@ function TerminalCanvasInner() {
                       ...machines.filter((m) => m.id === activeMachine?.id && machineOnline[m.id]),
                       ...machines.filter((m) => m.id !== activeMachine?.id && machineOnline[m.id]),
                     ].map((m) => m.id)}
+                    machineNames={Object.fromEntries(machines.map((m) => [m.id, m.name]))}
                     ensureControl={handleEnsureBotControl}
                     onOpenTerminal={handleOpenBotTerminalRaw}
                     onOpenWorkbench={() => selectPage("workbench")}
@@ -3732,7 +3735,7 @@ function TerminalCanvasInner() {
           }}
         />
         <TeamList spaces={spaces} activeSpaceId={activeSpaceId} onOpenBot={handleOpenTeamBot} />
-        <LedgerPanel spaces={spaces} activeSpaceId={activeSpaceId} />
+        <LedgerPanel spaces={spaces} activeSpaceId={activeSpaceId} forceOverlay={page === "assistant"} />
 
         <DraftsDrawer
           open={draftsOpen}

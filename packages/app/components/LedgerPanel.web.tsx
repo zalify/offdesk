@@ -86,16 +86,19 @@ export function LedgerPanel({
   activeSpaceId,
   placement = "overlay",
   onDockedChange,
+  forceOverlay = false,
 }: {
   spaces: SpaceInfo[];
   activeSpaceId: string | null;
   placement?: "overlay" | "dock";
   onDockedChange?: (shown: boolean) => void;
+  /** The dock sits in the workbench; while another page covers it the ledger opens as an overlay instead. */
+  forceOverlay?: boolean;
 }) {
   const request = useLedgerRequest();
   const docked = useLedgerDocked();
   const narrow = useNarrow();
-  const asDock = docked && !narrow;
+  const asDock = docked && !narrow && !forceOverlay;
   const visible = Boolean(request) && (placement === "dock" ? asDock : !asDock);
 
   useEffect(() => {

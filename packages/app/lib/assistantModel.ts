@@ -1,8 +1,13 @@
 // Pure helpers behind the 助理 page: transcript -> render items, list order and previews,
 // time labels and the avatar palette. No React, no network, so every rule is unit-tested.
 
-import { parseSemanticTool, type ActivityStep } from "@/components/agentActivityModel";
-import type { TerminalBot } from "./terminalBotsApi";
+import {
+  parseSemanticTool,
+  type ActivityStep,
+  type SemanticToolDisplay,
+} from "@/components/agentActivityModel";
+import { parseRemoteFileHref } from "./artifactSegments";
+import type { TerminalBot, WorkItem } from "./terminalBotsApi";
 import type { TerminalTranscriptMessage, TerminalTranscriptQuestion } from "./terminalTranscriptApi";
 import { THEMES, type ThemeScheme } from "./themes";
 
@@ -19,8 +24,8 @@ export type SystemIcon = "handoff" | "info";
 export type ThreadItem =
   | { kind: "time"; key: string; atMs: number }
   | { kind: "owner"; key: string; text: string; atMs?: number }
-  | { kind: "assistant"; key: string; text: string; atMs?: number }
-  | { kind: "fold"; key: string; steps: ActivityStep[]; summary: string }
+  | { kind: "assistant"; key: string; text: string; atMs?: number; artifacts: ArtifactRef[] }
+  | { kind: "fold"; key: string; steps: ActivityStep[]; summary: string; artifacts: ArtifactRef[] }
   | { kind: "system"; key: string; text: string; icon: SystemIcon; atMs?: number }
   | { kind: "question"; key: string; questions: TerminalTranscriptQuestion[] };
 
@@ -78,12 +83,20 @@ export function buildThreadItems(messages: TerminalTranscriptMessage[]): ThreadI
         status: "completed",
         text: "",
       };
+      const found = extractArtifactRefs(msg.text).filter((r) => !r.embedded);
       const prev = out[out.length - 1];
       if (prev && prev.kind === "fold") {
         prev.steps.push(step);
         prev.summary = foldSummary(prev.steps);
+        prev.artifacts = mergeArtifactRefs(prev.artifacts, found);
       } else {
-        out.push({ kind: "fold", key: `fold-${msg.id}`, steps: [step], summary: foldSummary([step]) });
+        out.push({
+          kind: "fold",
+          key: `fold-${msg.id}`,
+          steps: [step],
+          summary: foldSummary([step]),
+          artifacts: found,
+        });
       }
       continue;
     }
@@ -116,7 +129,13 @@ export function buildThreadItems(messages: TerminalTranscriptMessage[]): ThreadI
     // agent
     if (!msg.text.trim()) continue;
     stamp(msg.at_ms, msg.id);
-    out.push({ kind: "assistant", key: msg.id, text: msg.text, atMs: msg.at_ms });
+    out.push({
+      kind: "assistant",
+      key: msg.id,
+      text: stripArtifactLines(msg.text),
+      atMs: msg.at_ms,
+      artifacts: extractArtifactRefs(msg.text).filter((r) => !r.embedded),
+    });
   }
   return out;
 }
@@ -308,4 +327,213 @@ export function writeStoredPage(page: AppPage): void {
   } catch {
     // Storage blocked: the choice lasts this session only.
   }
+}
+
+
+// --- Chinese step verbs (the 助理 page's fold rows) -----------------------------------------------
+
+/** 「读了 / 搜索 / 运行 / 改了 / 写了 / 查看网页 / 委派 / 思考」 for a step; the target text stays as it is. */
+export function stepVerbZh(step: Pick<ActivityStep, "kind" | "title">, sem: SemanticToolDisplay): string {
+  switch (sem.category) {
+    case "read":
+      return "读了";
+    case "command":
+      return "运行";
+    case "edit": {
+      const name = step.title.trim().split(":")[0]?.trim().toLowerCase() ?? "";
+      return name.includes("write") ? "写了" : "改了";
+    }
+    case "search":
+      return "搜索";
+    case "web":
+      return "查看网页";
+    case "agent":
+      return "委派";
+    case "thought":
+      return "思考";
+    default:
+      return sem.verb;
+  }
+}
+
+// --- artifact references in a thread ---------------------------------------------------------------
+
+export type ArtifactKind = "draft" | "database" | "file";
+
+export interface ArtifactRef {
+  kind: ArtifactKind;
+  /** Dedup key: the same document, table or path is one artifact however often it is mentioned. */
+  key: string;
+  /** Draft or table: an id (8-character prefix or full) or a table name. File: the absolute path. */
+  ref: string;
+  title: string;
+  /** File only: the machine named in `file://<host>/…`; null when the link has none. */
+  host?: string | null;
+  /** File only, when the CLI printed it: "2.1 MB". */
+  sizeLabel?: string;
+  /** A table written as `![[db:…]]` or a ```database fence: the message already shows it inline. */
+  embedded?: boolean;
+}
+
+const ID_RE = "[0-9a-f]{8}(?:-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})?";
+// `offdesk draft write`: saved draft 1a2b3c4d [group] "Title"
+const DRAFT_SAVED_RE = new RegExp(`\\bsaved draft\\s+(${ID_RE})\\s+(?:\\[[^\\]\\n]*\\]\\s+)?"([^"\\n]+)"`, "gi");
+// `offdesk artifact push`: artifact 1a2b3c4d "Title" (saved|presented)
+const ARTIFACT_PUSH_RE = new RegExp(`\\bartifact\\s+(${ID_RE})\\s+"([^"\\n]+)"\\s+\\((?:saved|presented)\\)`, "gi");
+// `offdesk db create`: database 1a2b3c4d [group] "Name" (3 columns)
+const DB_CREATED_RE = new RegExp(`\\bdatabase\\s+(${ID_RE})\\s+\\[[^\\]\\n]*\\]\\s+"([^"\\n]+)"`, "gi");
+const DB_EMBED_RE = /!\[\[db:([^\]|\n]+?)(?:\|[^\]\n]+?)?\]\]/g;
+const DB_FENCE_RE = /```database[ \t]*\r?\n[ \t]*([^\r\n`]+?)[ \t]*\r?\n```/g;
+// `offdesk fetch`: ⬇ report.pdf (1.2 MB)  /abs/path/report.pdf
+const FETCH_LINE_RE = /⬇\s+(.+?)\s+\((\d+(?:\.\d+)?\s(?:B|KB|MB|GB|TB))\)\s+(\/[^\r\n]+)/g;
+// A link ends at whitespace, a closing bracket or quote, or Chinese punctuation (「…见 file://x。」).
+const FILE_URL_RE = /file:\/\/[^\s)\]>"'`\u001b\u0007。，、；：！？）】》」』]+/g;
+const IS_ID = /^[0-9a-f]{8}(?:-[0-9a-f-]{4,})?$/i;
+
+const baseNameOf = (path: string) => path.replace(/\/+$/, "").split("/").pop() || path;
+
+function idKey(kind: "draft" | "database", ref: string): string {
+  return IS_ID.test(ref) ? `${kind}:${ref.slice(0, 8).toLowerCase()}` : `${kind}:${ref.trim().toLowerCase()}`;
+}
+
+/**
+ * The Offdesk drafts, tables and fetched files a piece of text points at: the CLI's own output lines
+ * (`saved draft …`, `artifact … (saved)`, `database … [group] "…"`, `⬇ name (size)  /path`), table
+ * embeds, and `file://host/path` links. Order of appearance, deduplicated.
+ */
+export function extractArtifactRefs(raw: string): ArtifactRef[] {
+  if (!raw) return [];
+  // The terminal's own escapes (OSC 8 hyperlinks, colours) are not part of the words.
+  const text = raw.replace(/\u001b\][^\u0007\u001b]*(?:\u0007|\u001b\\)/g, "").replace(/\u001b\[[0-9;]*m/g, "");
+  const found: ArtifactRef[] = [];
+  const add = (ref: ArtifactRef) => found.push(ref);
+
+  for (const re of [DRAFT_SAVED_RE, ARTIFACT_PUSH_RE]) {
+    for (const m of text.matchAll(re)) {
+      add({ kind: "draft", key: idKey("draft", m[1]), ref: m[1], title: m[2].trim() });
+    }
+  }
+  for (const m of text.matchAll(DB_CREATED_RE)) {
+    add({ kind: "database", key: idKey("database", m[1]), ref: m[1], title: m[2].trim() });
+  }
+  for (const m of text.matchAll(DB_EMBED_RE)) {
+    const name = m[1].trim();
+    add({ kind: "database", key: idKey("database", name), ref: name, title: name, embedded: true });
+  }
+  for (const m of text.matchAll(DB_FENCE_RE)) {
+    const ref = m[1].trim();
+    add({ kind: "database", key: idKey("database", ref), ref, title: ref, embedded: true });
+  }
+  for (const m of text.matchAll(FETCH_LINE_RE)) {
+    const path = m[3].trim();
+    add({
+      kind: "file",
+      key: `file:${path}`,
+      ref: path,
+      host: null,
+      title: m[1].trim() || baseNameOf(path),
+      sizeLabel: m[2].replace(/\s+/, " "),
+    });
+  }
+  for (const line of raw.split(/\r?\n/)) {
+    // A fetched folder (📁) has nothing to preview.
+    if (line.includes("📁")) continue;
+    for (const m of line.matchAll(FILE_URL_RE)) {
+      const parsed = parseRemoteFileHref(m[0].replace(/[.,;:!?]+$/, ""));
+      if (!parsed || parsed.path.endsWith("/")) continue;
+      add({
+        kind: "file",
+        key: `file:${parsed.path}`,
+        ref: parsed.path,
+        host: parsed.host,
+        title: baseNameOf(parsed.path),
+      });
+    }
+  }
+  return mergeArtifactRefs([], found);
+}
+
+const CLI_LINE_RES = [
+  new RegExp(`^\\s*saved draft\\s+${ID_RE}\\s+(?:\\[[^\\]\\n]*\\]\\s+)?"[^"\\n]+"\\s*$`, "i"),
+  new RegExp(`^\\s*artifact\\s+${ID_RE}\\s+"[^"\\n]+"\\s+\\((?:saved|presented)\\)\\s*$`, "i"),
+  new RegExp(`^\\s*database\\s+${ID_RE}\\s+\\[[^\\]\\n]*\\]\\s+"[^"\\n]+".*$`, "i"),
+  /^\s*⬇\s+.+?\s+\(\d+(?:\.\d+)?\s(?:B|KB|MB|GB|TB)\)\s+\/.+$/,
+];
+
+/**
+ * The text without the raw CLI output lines that became cards (`saved draft …`, `database … [group] "…"`,
+ * `⬇ name (size)  /path`): the card replaces the line, the surrounding words stay.
+ */
+export function stripArtifactLines(raw: string): string {
+  const clean = raw.replace(/\u001b\][^\u0007\u001b]*(?:\u0007|\u001b\\)/g, "").replace(/\u001b\[[0-9;]*m/g, "");
+  const kept = clean.split(/\r?\n/).filter((line) => !CLI_LINE_RES.some((re) => re.test(line)));
+  return kept.join("\n").replace(/\n{3,}/g, "\n\n").trim();
+}
+
+/** Same artifact once; the first mention wins but fills in what it lacks (host, size, a real title). */
+export function mergeArtifactRefs(a: ArtifactRef[], b: ArtifactRef[]): ArtifactRef[] {
+  const out: ArtifactRef[] = [];
+  const index = new Map<string, number>();
+  for (const ref of [...a, ...b]) {
+    const at = index.get(ref.key);
+    if (at === undefined) {
+      index.set(ref.key, out.length);
+      out.push({ ...ref });
+      continue;
+    }
+    const cur = out[at];
+    if (!cur.sizeLabel && ref.sizeLabel) cur.sizeLabel = ref.sizeLabel;
+    if (cur.host == null && ref.host != null) cur.host = ref.host;
+    if (cur.title === cur.ref && ref.title !== ref.ref) cur.title = ref.title;
+    if (cur.embedded && !ref.embedded) cur.embedded = false;
+  }
+  return out;
+}
+
+/** The sub-line of a card: 「文档」「表格」「文件 · 2.1 MB」. */
+export function artifactSubline(ref: ArtifactRef): string {
+  if (ref.kind === "draft") return "文档";
+  if (ref.kind === "database") return "表格";
+  return ref.sizeLabel ? `文件 · ${ref.sizeLabel}` : "文件";
+}
+
+/** The rail's 资料库: every artifact the thread mentions, newest mention first, deduplicated. */
+export function threadArtifacts(messages: TerminalTranscriptMessage[]): ArtifactRef[] {
+  let all: ArtifactRef[] = [];
+  for (let i = messages.length - 1; i >= 0; i--) {
+    const msg = messages[i];
+    if (msg.role === "user") continue;
+    all = mergeArtifactRefs(all, extractArtifactRefs(msg.text));
+  }
+  return all;
+}
+
+// --- detail rail ---------------------------------------------------------------------------------------
+
+const OPEN_ITEM_STATES: ReadonlySet<string> = new Set(["planned", "working", "waiting", "needs_you", "review"]);
+
+/** 「在做 / 等你 / 待验收」 (and 「待开始」 for a planned one). */
+export function itemStateWord(status: WorkItem["status"]): string {
+  switch (status) {
+    case "working":
+      return "在做";
+    case "waiting":
+    case "needs_you":
+      return "等你";
+    case "review":
+      return "待验收";
+    case "planned":
+      return "待开始";
+    case "done":
+      return "完成";
+    default:
+      return "已取消";
+  }
+}
+
+/** A Bot's open items, newest change first (the rail shows the first few). */
+export function openItemsOf(items: WorkItem[], botId: string): WorkItem[] {
+  return items
+    .filter((i) => i.bot_id === botId && OPEN_ITEM_STATES.has(i.status))
+    .sort((a, b) => b.updated_at - a.updated_at);
 }

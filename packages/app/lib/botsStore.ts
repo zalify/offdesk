@@ -16,7 +16,9 @@ export type BotDialogRequest =
   | { kind: "create"; isManager: boolean }
   | { kind: "edit"; bot: TerminalBot }
   | { kind: "archive"; bot: TerminalBot }
-  | { kind: "dossier"; bot: TerminalBot };
+  | { kind: "dossier"; bot: TerminalBot; tab?: DossierTabId };
+
+export type DossierTabId = "soul" | "rules" | "memory" | "journal" | "routines" | "team";
 
 export interface LedgerRequest {
   botId?: string | null;

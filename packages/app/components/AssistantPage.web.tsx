@@ -34,13 +34,16 @@ import {
   listPreview,
   listTimeLabel,
   rowMark,
+  stepVerbZh,
+  threadArtifacts,
   threadTimeLabel,
   activityAt,
+  type ArtifactRef,
   type ThreadItem,
 } from "@/lib/assistantModel";
 import { describeBotError } from "@/lib/botErrors";
 import { botStatus } from "@/lib/botsModel";
-import { openBotDialog, refreshBots, useTerminalBots } from "@/lib/botsStore";
+import { refreshBots, useTerminalBots } from "@/lib/botsStore";
 import type { NeedsYouItem } from "@/lib/orchestrationApi";
 import {
   markBotSeen,
@@ -55,7 +58,9 @@ import {
 } from "@/lib/terminalTranscriptApi";
 import { useNeedsYou } from "@/lib/useNeedsYou";
 import { ActivityStepList } from "./AgentActivityFeed.web";
+import { ArtifactCard, ArtifactPreviewModal } from "./AssistantArtifacts.web";
 import { AssistantAvatar } from "./AssistantAvatar.web";
+import { AssistantRail } from "./AssistantRail.web";
 import { DraftArtifactPreview } from "./DraftArtifactPreview.web";
 import { spaceTitle, useTeamPolling } from "./TeamRows.web";
 import "./AssistantPage.css";
@@ -64,6 +69,8 @@ const POLL_MS = 1500;
 const INITIAL_LIMIT = 120;
 const DISPATCHER = "dispatcher";
 const RAIL_KEY = "offdesk:assistant-rail";
+/** Below this width the detail rail is a sheet opened from the thread header. */
+const RAIL_WIDE_QUERY = "(min-width: 1100px)";
 
 export interface AssistantPageProps {
   spaces: SpaceInfo[];
@@ -75,6 +82,8 @@ export interface AssistantPageProps {
   machineIds: string[];
   /** Take the machine's control lease if this device does not hold it. */
   ensureControl: (machineId: string) => Promise<void>;
+  /** Machine id to name, for the rail's 电脑 section. */
+  machineNames: Record<string, string>;
   /** 查看终端: the workbench, on this Bot's terminal, in raw terminal mode. */
   onOpenTerminal: (bot: TerminalBot) => void;
   onOpenWorkbench: () => void;
@@ -83,6 +92,18 @@ export interface AssistantPageProps {
 
 // What was last open per Space, kept while the page is away (it unmounts, the workbench does not).
 const lastSelected = new Map<string, string>();
+
+function useRailWide(): boolean {
+  const [wide, setWide] = useState(() => typeof window === "undefined" || window.matchMedia(RAIL_WIDE_QUERY).matches);
+  useEffect(() => {
+    const query = window.matchMedia(RAIL_WIDE_QUERY);
+    const on = () => setWide(query.matches);
+    on();
+    query.addEventListener("change", on);
+    return () => query.removeEventListener("change", on);
+  }, []);
+  return wide;
+}
 
 function readRailOpen(): boolean {
   try {
@@ -115,6 +136,7 @@ export function AssistantPage({
   terminals,
   deviceId,
   machineIds,
+  machineNames,
   ensureControl,
   onOpenTerminal,
   onOpenWorkbench,
@@ -152,9 +174,17 @@ export function AssistantPage({
     }
   }, [selected, rows]);
 
-  const [railOpen, setRailOpen] = useState(readRailOpen);
+  // Wide: the rail sits beside the thread and the device remembers it. Narrow: a sheet, closed until asked.
+  const wide = useRailWide();
+  const [railPinned, setRailPinned] = useState(readRailOpen);
+  const [sheetOpen, setSheetOpen] = useState(false);
+  const railOpen = wide ? railPinned : sheetOpen;
   const toggleRail = useCallback(() => {
-    setRailOpen((open) => {
+    if (!wide) {
+      setSheetOpen((open) => !open);
+      return;
+    }
+    setRailPinned((open) => {
       try {
         window.localStorage.setItem(RAIL_KEY, open ? "closed" : "open");
       } catch {
@@ -162,9 +192,22 @@ export function AssistantPage({
       }
       return !open;
     });
-  }, []);
+  }, [wide]);
+  useEffect(() => {
+    if (wide || !sheetOpen) return;
+    const onKey = (event: globalThis.KeyboardEvent) => {
+      if (event.key === "Escape") setSheetOpen(false);
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [wide, sheetOpen]);
+  // Another thread: the sheet closes.
+  useEffect(() => setSheetOpen(false), [selected]);
+
+  const [previewing, setPreviewing] = useState<ArtifactRef | null>(null);
 
   const transcript = useBotTranscript(bot);
+  const library = useMemo(() => threadArtifacts(transcript.messages), [transcript.messages]);
   const [pending, setPending] = useState<PendingSend[]>([]);
   const [composerError, setComposerError] = useState<string | null>(null);
   const [focusNonce, setFocusNonce] = useState(0);
@@ -300,6 +343,7 @@ export function AssistantPage({
           onAskDraft={needs.setDraft}
           onAskReply={answerAsk}
           onOpenTerminal={bot ? () => onOpenTerminal(bot) : undefined}
+          onOpenArtifact={setPreviewing}
         />
         <AssistantComposer
           key={threadKey}
@@ -311,36 +355,28 @@ export function AssistantPage({
           onOpenTerminal={bot ? () => onOpenTerminal(bot) : undefined}
         />
       </section>
+      {railOpen && !wide && (
+        <div className="odk-as-rail-scrim" data-testid="assistant-rail-scrim" onClick={() => setSheetOpen(false)} />
+      )}
       {railOpen && (
         <aside className="odk-as-rail" data-testid="assistant-rail" aria-label="详情">
-          {bot ? (
-            <section className="odk-as-rail-head">
-              <AssistantAvatar id={bot.id} name={bot.name} size={64} />
-              <div>
-                <div className="odk-as-rail-name">{bot.name}</div>
-                <div className="odk-as-rail-role">
-                  {isDispatcher ? DISPATCHER_ROLE_LINE : bot.role || "还没有写角色"}
-                </div>
-              </div>
-              <button
-                type="button"
-                className="odk-as-opt"
-                data-testid="assistant-rail-dossier"
-                onClick={() => openBotDialog({ kind: "dossier", bot })}
-              >
-                档案
-              </button>
-            </section>
-          ) : (
-            <section className="odk-as-rail-head">
-              <AssistantAvatar id={threadKey} name="调度" size={64} />
-              <div>
-                <div className="odk-as-rail-name">调度</div>
-                <div className="odk-as-rail-role">{DISPATCHER_ROLE_LINE}</div>
-              </div>
-            </section>
-          )}
+          <AssistantRail
+            bot={bot}
+            isDispatcher={isDispatcher}
+            fallbackId={threadKey}
+            library={library}
+            machineName={bot ? (machineNames[bot.machine_id] ?? null) : null}
+            onOpenArtifact={setPreviewing}
+            onOpenTerminal={onOpenTerminal}
+          />
         </aside>
+      )}
+      {previewing && (
+        <ArtifactPreviewModal
+          artifact={previewing}
+          machineId={bot?.machine_id ?? machineIds[0] ?? ""}
+          onClose={() => setPreviewing(null)}
+        />
       )}
     </div>
   );
@@ -693,6 +729,7 @@ function ThreadBody({
   onAskDraft,
   onAskReply,
   onOpenTerminal,
+  onOpenArtifact,
 }: {
   bot: TerminalBot | null;
   isDispatcher: boolean;
@@ -711,6 +748,7 @@ function ThreadBody({
   onAskDraft: (itemId: string, text: string) => void;
   onAskReply: (item: NeedsYouItem, opts: { optionId?: string; text?: string; skip?: boolean }) => void | Promise<void>;
   onOpenTerminal?: () => void;
+  onOpenArtifact: (artifact: ArtifactRef) => void;
 }) {
   const items = useMemo(() => buildThreadItems(messages), [messages]);
 
@@ -787,7 +825,7 @@ function ThreadBody({
         )}
 
         {items.map((item) => (
-          <ThreadRow key={item.key} item={item} />
+          <ThreadRow key={item.key} item={item} onOpenArtifact={onOpenArtifact} />
         ))}
 
         {undeliveredAnswers.map((ask) => (
@@ -845,7 +883,18 @@ function SystemLine({ icon, children }: { icon: "handoff" | "info"; children: Re
   );
 }
 
-function ThreadRow({ item }: { item: ThreadItem }) {
+function ArtifactCards({ artifacts, onOpen }: { artifacts: ArtifactRef[]; onOpen: (artifact: ArtifactRef) => void }) {
+  if (artifacts.length === 0) return null;
+  return (
+    <div className="odk-as-cards" data-testid="assistant-artifact-cards">
+      {artifacts.map((artifact) => (
+        <ArtifactCard key={artifact.key} artifact={artifact} onOpen={onOpen} />
+      ))}
+    </div>
+  );
+}
+
+function ThreadRow({ item, onOpenArtifact }: { item: ThreadItem; onOpenArtifact: (artifact: ArtifactRef) => void }) {
   switch (item.kind) {
     case "time":
       return (
@@ -861,14 +910,28 @@ function ThreadRow({ item }: { item: ThreadItem }) {
       );
     case "assistant":
       return (
-        <div className="odk-as-item odk-as-prose" data-testid="assistant-message">
-          <DraftArtifactPreview content={item.text} compact />
+        <div className="odk-as-item" data-testid="assistant-message">
+          {item.text.trim() && (
+            <div className="odk-as-prose">
+              <DraftArtifactPreview content={item.text} compact />
+            </div>
+          )}
+          <ArtifactCards artifacts={item.artifacts} onOpen={onOpenArtifact} />
         </div>
       );
     case "system":
       return <SystemLine icon={item.icon}>{item.text}</SystemLine>;
     case "fold":
-      return <Fold steps={item.steps} summary={item.summary} />;
+      return (
+        <>
+          <Fold steps={item.steps} summary={item.summary} />
+          {item.artifacts.length > 0 && (
+            <div className="odk-as-item">
+              <ArtifactCards artifacts={item.artifacts} onOpen={onOpenArtifact} />
+            </div>
+          )}
+        </>
+      );
     case "question":
       return (
         <div className="odk-as-item odk-as-prose" data-testid="assistant-question">
@@ -895,9 +958,9 @@ function Fold({ steps, summary }: { steps: Array<React.ComponentProps<typeof Act
         onClick={() => setOpen((v) => !v)}
       >
         {summary}
-        <ChevronRight size={14} aria-hidden />
+        {open ? <ChevronDown size={14} aria-hidden /> : <ChevronRight size={14} aria-hidden />}
       </button>
-      {open && <ActivityStepList steps={steps} />}
+      {open && <ActivityStepList steps={steps} verbFor={stepVerbZh} />}
     </div>
   );
 }

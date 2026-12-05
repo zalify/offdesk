@@ -26,6 +26,25 @@ export const REPORT_MARKDOWN = `## 本周发布检查：结论
 
 详细的测试输出我放在了文档里，需要时可以展开看。`;
 
+export const DRAFT_ID = "1a2b3c4d-1111-4222-8333-444455556666";
+export const DB_ID = "9f8e7d6c-aaaa-4bbb-8ccc-ddddeeeeffff";
+
+/** What an agent pastes after `offdesk draft write` and `offdesk db create` (ids shortened to 8). */
+export const ARTIFACT_MESSAGE = `发布检查报告已经写好了，结论：可以发布。
+
+saved draft ${DRAFT_ID.slice(0, 8)} [release] "发布检查报告"
+
+测试矩阵单独放进了一张表：
+
+database ${DB_ID.slice(0, 8)} [release] "测试矩阵" (4 columns)`;
+
+/** What `offdesk fetch` prints, plus a bare file link. */
+export const LINK_MESSAGE = `导出的文件在这里：
+
+⬇ report.pdf (2.1 MB)  /srv/app/out/report.pdf
+
+汇总表是 file://ann-box/srv/app/out/summary.csv。`;
+
 export const FIXTURE_MESSAGES: TerminalTranscriptMessage[] = [
   {
     id: "100:0",
@@ -51,4 +70,8 @@ export const FIXTURE_MESSAGES: TerminalTranscriptMessage[] = [
   // Two hours later.
   { id: "1200:0", role: "user", text: "[Offdesk] 主人：设置页文案我确认过了，按英文原稿走", at_ms: AT(12, 40) },
   { id: "1300:0", role: "agent", text: "收到，我这就改。", at_ms: AT(12, 40, 30) },
+  // Hand-offs of work products: a draft, a table and a fetched file, as the CLI prints them.
+  { id: "1400:0", role: "tool", text: 'Bash: offdesk draft write --title "发布检查报告" < report.md', at_ms: AT(12, 44) },
+  { id: "1500:0", role: "agent", text: ARTIFACT_MESSAGE, at_ms: AT(12, 45) },
+  { id: "1600:0", role: "agent", text: LINK_MESSAGE, at_ms: AT(12, 46) },
 ];
