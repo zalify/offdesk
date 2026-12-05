@@ -170,3 +170,41 @@
   .odk-as-rail-scrim{display:block;position:absolute;z-index:14;inset:0;background:rgb(0 0 0 / .32)}
   .odk-as-rail{position:absolute;z-index:15;top:0;right:0;bottom:0;max-width:calc(100% - 48px);box-shadow:0 24px 64px rgb(0 0 0 / .45)}
 }
+
+/* Phone (390x844): one pane at a time, list then thread with a back arrow; the detail rail is a bottom sheet.
+   Targets are 44px and fields 16px (no iOS zoom on focus). */
+.odk-as[data-phone=true]{box-sizing:border-box;padding-top:env(safe-area-inset-top)}
+.odk-as[data-phone=true] .odk-as-list{width:100%;border-right:0;background:rgb(var(--color-bg-0))}
+.odk-as[data-phone=true][data-view=thread] .odk-as-list,.odk-as[data-phone=true][data-view=list] .odk-as-thread{display:none}
+.odk-as[data-phone=true] .odk-as-list-head{padding:0 8px 0 16px}
+.odk-as[data-phone=true] .odk-as-space{min-height:44px;font-size:18px;padding:0 10px;margin-left:-10px}
+.odk-as[data-phone=true] .odk-as-icon{width:44px;height:44px}
+.odk-as[data-phone=true] .odk-as-menu{top:52px;left:8px;right:8px;max-width:none}
+.odk-as[data-phone=true] .odk-as-menu button{min-height:44px;font-size:16px}
+.odk-as[data-phone=true] .odk-as-rows{padding:0}
+.odk-as[data-phone=true] .odk-as-row{height:72px;width:100%;margin:0;padding:0 16px;gap:14px;border-radius:0}
+.odk-as[data-phone=true] .odk-as-row-name{font-size:16px}
+.odk-as[data-phone=true] .odk-as-row-preview{font-size:14px}
+.odk-as[data-phone=true] .odk-as-row-time{font-size:11px}
+.odk-as[data-phone=true] .odk-as-list-foot{min-height:52px;padding:4px 8px calc(4px + env(safe-area-inset-bottom))}
+.odk-as[data-phone=true] .odk-as-foot-link{min-height:44px;padding:0 12px;font-size:14px}
+.odk-as[data-phone=true] .odk-as-thread-head{padding:0 8px 0 4px;gap:8px}
+.odk-as[data-phone=true] .odk-as-back{margin-right:-2px;color:rgb(var(--color-fg-0))}
+.odk-as[data-phone=true] .odk-as-scroll{padding:16px 16px 8px}
+.odk-as[data-phone=true] .odk-as-item--owner{max-width:82%}
+.odk-as[data-phone=true] .odk-as-bubble{font-size:15px}
+.odk-as[data-phone=true] .odk-as-fold-btn{min-height:44px;font-size:14px}
+.odk-as[data-phone=true] .odk-as-opt{min-height:44px;padding:0 16px;font-size:15px}
+.odk-as[data-phone=true] .odk-as-ask-reply input{height:44px;font-size:16px}
+.odk-as[data-phone=true] .odk-as-link{min-height:44px;padding:0 8px}
+.odk-as[data-phone=true] .odk-as-composer{padding:8px 12px max(12px,env(safe-area-inset-bottom))}
+.odk-as[data-phone=true] .odk-as-field{min-height:52px;border-radius:14px}
+.odk-as[data-phone=true] .odk-as-field textarea{min-height:50px;padding:13px 60px 13px 16px;font-size:16px}
+.odk-as[data-phone=true] .odk-as-send{width:44px;height:44px;right:4px;bottom:3px}
+.odk-as[data-phone=true] .odk-as-card{max-width:none}
+.odk-as[data-phone=true] .odk-as-rail-scrim{display:block;position:absolute;z-index:14;inset:0;background:rgb(0 0 0 / .4)}
+.odk-as[data-phone=true] .odk-as-rail{width:auto;max-width:none;left:0;right:0;top:auto;bottom:0;max-height:82%;padding:8px 20px calc(24px + env(safe-area-inset-bottom));border-left:0;border-top:1px solid rgb(var(--color-line));border-radius:14px 14px 0 0;position:absolute;z-index:15;box-shadow:0 -16px 48px rgb(0 0 0 / .4)}
+.odk-as-sheet-grip{flex:none;align-self:center;width:36px;height:4px;margin:2px 0 14px;border-radius:2px;background:rgb(var(--color-line))}
+.odk-as[data-phone=true] .odk-as-rail-row{min-height:44px}
+.odk-as[data-phone=true] .odk-as-rail-more{min-height:44px;padding:0 4px 0 12px}
+.odk-as[data-phone=true] .odk-as-rail-suggest{min-height:44px}

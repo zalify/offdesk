@@ -15,9 +15,8 @@ import {
 // and at a 390px phone. Two Bots in one Space (the fake interactive `claude`) work in parallel:
 // ann runs `offdesk ask` (-> 等你 with a red badge), bob adds an item and closes it with
 // `offdesk item done` (-> not waiting, plus a journal line). Statuses are checked in the desktop
-// sidebar Team section and on the phone's Team home, which is also what a phone opens to when no
-// terminal is focused. Tapping ann opens her terminal in chat view; the host sheet's 「Bots」 row
-// brings the Team home back.
+// sidebar Team section, on the phone's 助理 home (what a phone opens to once the device chose it) and in the
+// Team list (host sheet 「Bots」 row). Tapping ann opens her terminal in chat view; the 「Bots」 row brings the list back.
 //
 // The fake claude only echoes stdin, so the real `offdesk` runs in a throwaway shell terminal whose
 // startup command sets OFFDESK_TERMINAL_ID to the Bot's terminal (the same actor path as inside the
@@ -277,18 +276,31 @@ for (const profile of PROFILES) {
         return;
       }
 
-      // e. Phone: a reload opens on the Team home (Space with Bots, nothing chosen yet).
+      // e. Phone: the home is 助理 now (a device that chose it, a Space with Bots); the statuses show on
+      //    its rows: ann 等你, bob not waiting. 终端 leaves for the workbench.
+      await page.evaluate(() => localStorage.setItem("offdesk:page", "assistant"));
       await page.reload();
-      const home = page.getByTestId("mobile-team-panel");
-      await expect(home).toBeVisible({ timeout: 20_000 });
-      await expect(home).toHaveAttribute("data-home", "true");
-      await expect(home.getByTestId("team-list-title")).toHaveText("团队首页验收 · Bots");
+      const assistant = page.getByTestId("assistant-page");
+      await expect(assistant).toBeVisible({ timeout: 20_000 });
+      await expect(assistant).toHaveAttribute("data-view", "list");
+      await expect(page.getByTestId("assistant-space-switcher")).toContainText("团队首页验收");
+      const annAssistantRow = page.getByTestId("assistant-row-ann");
+      await expect(annAssistantRow).toHaveAttribute("data-mark", "waiting", { timeout: 30_000 });
+      await expect(annAssistantRow.getByTestId("assistant-waiting-mark")).toHaveText("等你");
+      await expect(page.getByTestId("assistant-row-bob")).not.toHaveAttribute("data-mark", "waiting");
+      await shot("assistant-home");
+      await page.screenshot({ path: `${SHOTS}/assistant-home-390.png` });
+      await page.getByTestId("assistant-to-workbench").click();
+      await expect(assistant).toHaveCount(0);
       await expect(page.getByTestId("mobile-title-bar")).toBeVisible();
+
+      // f. The Team list (host sheet 「Bots」 row) has the same statuses; tapping ann opens her terminal
+      //    in chat view and the list is gone.
+      const home = await openBots(page, true);
+      await expect(home.getByTestId("team-list-title")).toHaveText("团队首页验收 · Bots");
       await checkTeam(home);
       await shot("team-home");
       await page.screenshot({ path: `${SHOTS}/team-home-390.png` });
-
-      // f. Tapping ann opens her terminal in chat view; the home is gone.
       await memberRow(home, page, "ann").getByTestId("team-row-ann").click();
       await expect(home).toBeHidden();
       await expect(page.getByTestId("mobile-title-bar-bot")).toContainText("ann");
@@ -297,7 +309,7 @@ for (const profile of PROFILES) {
       ).toHaveCount(1, { timeout: 15_000 });
       await shot("ann-chat");
 
-      // g. Back to the Team home through the host sheet's 「Bots」 row; the statuses are still right.
+      // g. Back to the Team list through the host sheet's 「Bots」 row; the statuses are still right.
       await mobileOpenHostSheet(page);
       await page.getByTestId("mobile-menu-bot-chat").click();
       await expect(home).toBeVisible();

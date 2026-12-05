@@ -14,6 +14,7 @@ import {
 } from "react";
 import type { SpaceInfo, TerminalInfo } from "@offdesk/shared";
 import {
+  ArrowLeft,
   ArrowRightLeft,
   ArrowUp,
   ChevronDown,
@@ -88,6 +89,8 @@ export interface AssistantPageProps {
   onOpenTerminal: (bot: TerminalBot) => void;
   onOpenWorkbench: () => void;
   onOpenSettings: () => void;
+  /** Phone: one pane at a time (list, then thread with ← back), the detail rail as a bottom sheet. */
+  phone?: boolean;
 }
 
 // What was last open per Space, kept while the page is away (it unmounts, the workbench does not).
@@ -141,6 +144,7 @@ export function AssistantPage({
   onOpenTerminal,
   onOpenWorkbench,
   onOpenSettings,
+  phone = false,
 }: AssistantPageProps) {
   useTeamPolling();
   const { bots } = useTerminalBots();
@@ -155,12 +159,16 @@ export function AssistantPage({
     },
     [spaceKey],
   );
+  // Phone: which pane shows. Desktop shows both, so this stays "thread" there.
+  const [phoneView, setPhoneView] = useState<"list" | "thread">("list");
+  const view: "list" | "thread" = phone ? phoneView : "thread";
   // Another Space: its own last choice, else its dispatcher.
   const spaceRef = useRef(spaceKey);
   useEffect(() => {
     if (spaceRef.current === spaceKey) return;
     spaceRef.current = spaceKey;
     setSelectedState(lastSelected.get(spaceKey) ?? DISPATCHER);
+    setPhoneView("list");
   }, [spaceKey]);
 
   const bot: TerminalBot | null =
@@ -175,7 +183,8 @@ export function AssistantPage({
   }, [selected, rows]);
 
   // Wide: the rail sits beside the thread and the device remembers it. Narrow: a sheet, closed until asked.
-  const wide = useRailWide();
+  const wideScreen = useRailWide();
+  const wide = wideScreen && !phone;
   const [railPinned, setRailPinned] = useState(readRailOpen);
   const [sheetOpen, setSheetOpen] = useState(false);
   const railOpen = wide ? railPinned : sheetOpen;
@@ -206,7 +215,8 @@ export function AssistantPage({
 
   const [previewing, setPreviewing] = useState<ArtifactRef | null>(null);
 
-  const transcript = useBotTranscript(bot);
+  // On the phone's list nothing is open: no transcript to poll and nothing to mark seen.
+  const transcript = useBotTranscript(view === "thread" ? bot : null);
   const library = useMemo(() => threadArtifacts(transcript.messages), [transcript.messages]);
   const [pending, setPending] = useState<PendingSend[]>([]);
   const [composerError, setComposerError] = useState<string | null>(null);
@@ -215,14 +225,14 @@ export function AssistantPage({
   // Opening a thread marks it seen; so does a new message arriving while it is open.
   const seenRef = useRef("");
   useEffect(() => {
-    if (!bot) return;
+    if (!bot || view !== "thread") return;
     const stamp = `${bot.id}:${bot.unread ? bot.last_at ?? 0 : "read"}`;
     if (seenRef.current === stamp) return;
     seenRef.current = stamp;
     void markBotSeen(bot.id)
       .then(() => refreshBots())
       .catch(() => undefined);
-  }, [bot?.id, bot?.unread, bot?.last_at]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [bot?.id, bot?.unread, bot?.last_at, view]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // Asks: this Bot's open `offdesk ask` cards, plus a line for each one answered here.
   const needs = useNeedsYou({ terminals, deviceId, activeSpaceId });
@@ -301,19 +311,34 @@ export function AssistantPage({
 
   const newConversation = useCallback(() => {
     setSelected(DISPATCHER);
+    setPhoneView("thread");
     setFocusNonce((n) => n + 1);
   }, [setSelected]);
+  const openRow = useCallback(
+    (id: string) => {
+      setSelected(id);
+      setPhoneView("thread");
+    },
+    [setSelected],
+  );
 
   return (
-    <div className="odk-as" data-testid="assistant-page" data-space={spaceKey}>
+    <div
+      className="odk-as"
+      data-testid="assistant-page"
+      data-space={spaceKey}
+      data-phone={phone ? "true" : undefined}
+      data-view={phone ? view : undefined}
+    >
       <AssistantList
         spaces={spaces}
         activeSpaceId={activeSpaceId}
         onSelectSpace={onSelectSpace}
         dispatcher={rows.dispatcher}
         members={rows.members}
-        selected={isDispatcher ? DISPATCHER : selected}
-        onSelect={(id) => setSelected(id)}
+        selected={phone ? "" : isDispatcher ? DISPATCHER : selected}
+        phone={phone}
+        onSelect={openRow}
         onNew={newConversation}
         onOpenWorkbench={onOpenWorkbench}
         onOpenSettings={onOpenSettings}
@@ -324,6 +349,8 @@ export function AssistantPage({
           isDispatcher={isDispatcher}
           railOpen={railOpen}
           onToggleRail={toggleRail}
+          phone={phone}
+          onBack={() => setPhoneView("list")}
         />
         <ThreadBody
           bot={bot}
@@ -360,6 +387,7 @@ export function AssistantPage({
       )}
       {railOpen && (
         <aside className="odk-as-rail" data-testid="assistant-rail" aria-label="详情">
+          {phone && <div className="odk-as-sheet-grip" aria-hidden />}
           <AssistantRail
             bot={bot}
             isDispatcher={isDispatcher}
@@ -482,7 +510,9 @@ function AssistantList({
   onNew,
   onOpenWorkbench,
   onOpenSettings,
+  phone,
 }: {
+  phone: boolean;
   spaces: SpaceInfo[];
   activeSpaceId: string | null;
   onSelectSpace: (spaceId: string | null) => void;
@@ -535,7 +565,7 @@ function AssistantList({
           title="新对话"
           onClick={onNew}
         >
-          <Plus size={18} aria-hidden />
+          <Plus size={phone ? 22 : 18} aria-hidden />
         </button>
         {menuOpen && (
           <div className="odk-as-menu" role="menu" data-testid="assistant-space-menu">
@@ -566,6 +596,7 @@ function AssistantList({
           name={dispatcher?.name ?? "调度"}
           bot={dispatcher}
           isDispatcher
+          phone={phone}
           selected={selected === DISPATCHER}
           onClick={() => onSelect(DISPATCHER)}
         />
@@ -577,6 +608,7 @@ function AssistantList({
             name={member.name}
             bot={member}
             isDispatcher={false}
+            phone={phone}
             selected={selected === member.id}
             onClick={() => onSelect(member.id)}
           />
@@ -611,8 +643,10 @@ function ListRow({
   bot,
   isDispatcher,
   selected,
+  phone,
   onClick,
 }: {
+  phone: boolean;
   testId: string;
   id: string;
   name: string;
@@ -637,7 +671,7 @@ function ListRow({
       aria-current={selected ? "true" : undefined}
       onClick={onClick}
     >
-      <AssistantAvatar id={id} name={name} size={36} />
+      <AssistantAvatar id={id} name={name} size={phone ? 44 : 36} />
       <span className="odk-as-row-main">
         <span className="odk-as-row-line">
           <span className="odk-as-row-name">{name}</span>
@@ -680,16 +714,31 @@ function ThreadHeader({
   isDispatcher,
   railOpen,
   onToggleRail,
+  phone,
+  onBack,
 }: {
   bot: TerminalBot | null;
   isDispatcher: boolean;
   railOpen: boolean;
   onToggleRail: () => void;
+  phone: boolean;
+  onBack: () => void;
 }) {
   const status = bot ? botStatus(bot) : null;
   const name = bot?.name ?? "调度";
   return (
     <header className="odk-as-thread-head" data-testid="assistant-thread-header">
+      {phone && (
+        <button
+          type="button"
+          className="odk-as-icon odk-as-back"
+          data-testid="assistant-back"
+          aria-label="返回"
+          onClick={onBack}
+        >
+          <ArrowLeft size={22} aria-hidden />
+        </button>
+      )}
       <AssistantAvatar id={bot?.id ?? "dispatcher"} name={name} size={28} />
       <span className="odk-as-thread-name" data-testid="assistant-thread-name">{name}</span>
       <span className="odk-as-thread-status" data-testid="assistant-thread-status" data-key={status?.key}>
@@ -705,7 +754,7 @@ function ThreadHeader({
         aria-pressed={railOpen}
         onClick={onToggleRail}
       >
-        <PanelRight size={18} aria-hidden />
+        {phone ? <Info size={22} aria-hidden /> : <PanelRight size={18} aria-hidden />}
       </button>
     </header>
   );
