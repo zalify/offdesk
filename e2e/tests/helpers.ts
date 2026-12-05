@@ -18,6 +18,10 @@ async function authenticate(page: Page): Promise<void> {
     if (localStorage.getItem("offdesk:sessions-sidebar") === null) {
       localStorage.setItem("offdesk:sessions-sidebar", "hidden");
     }
+    // A device that never chose opens 助理 when its Space has Bots; specs drive the workbench.
+    if (localStorage.getItem("offdesk:page") === null) {
+      localStorage.setItem("offdesk:page", "workbench");
+    }
   }, token);
 }
 

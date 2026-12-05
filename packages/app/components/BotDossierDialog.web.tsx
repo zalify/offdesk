@@ -7,7 +7,7 @@ import { ArrowLeft } from "lucide-react";
 
 import { colors, colorAlpha } from "@/lib/colors";
 import { describeBotError } from "@/lib/botErrors";
-import { closeBotDialog, useTerminalBots } from "@/lib/botsStore";
+import { closeBotDialog, useTerminalBots, type DossierTabId } from "@/lib/botsStore";
 import {
   acceptSoul,
   confirmRule,
@@ -60,7 +60,7 @@ import { openExternalUrl } from "@/lib/openExternalUrl";
 import { rem } from "@/lib/rem";
 import "./Primitives.css";
 
-type TabId = "soul" | "rules" | "memory" | "journal" | "routines" | "team";
+type TabId = DossierTabId;
 
 const TABS: ReadonlyArray<{ id: TabId; label: string }> = [
   { id: "soul", label: "SOUL" },
@@ -92,10 +92,10 @@ function useLoad<T>(fetcher: () => Promise<T>, deps: unknown[]) {
   return { data, error, reload };
 }
 
-export function BotDossierDialog({ bot: requested }: { bot: TerminalBot }) {
+export function BotDossierDialog({ bot: requested, initialTab }: { bot: TerminalBot; initialTab?: TabId }) {
   const { bots } = useTerminalBots();
   const bot = bots.find((b) => b.id === requested.id) ?? requested;
-  const [tab, setTab] = useState<TabId>("soul");
+  const [tab, setTab] = useState<TabId>(initialTab ?? "soul");
   const narrow = typeof window !== "undefined" && window.matchMedia("(max-width: 640px)").matches;
   const dossier = useLoad(() => getDossier(bot.id), [bot.id]);
 

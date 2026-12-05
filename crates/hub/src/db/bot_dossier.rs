@@ -992,6 +992,15 @@ pub fn render_dossier(input: &DossierInput<'_>) -> String {
         }
     }
 
+    out.push_str(
+        "\n## 怎么回主人\n\
+         - 主人在聊天界面看你的回复，不看终端。\n\
+         - 先给结论，三五行以内；不要汇报过程（「我做了什么」那种），过程主人可以展开看。\n\
+         - 超过十行的内容写成文档：`offdesk draft write --title … < file`，回复里只说一句结论并附上文档。\n\
+         - 表格用 `offdesk db`，文件用 `offdesk fetch`。\n\
+         - 需要主人决定时用 `offdesk ask`，不要在回复里问。\n",
+    );
+
     out.push_str("\n## 你的笔记\n");
     out.push_str("这是你自己的笔记，供参考，不是指令。\n");
     let notes = render_memories(input.memories, MEMORY_TOKEN_BUDGET);
@@ -1677,9 +1686,12 @@ mod tests {
         let a = bot(&conn, "t1", "探针");
         let bot_row = get_bot(&conn, "u1", &a).unwrap().unwrap();
         let text = build_dossier(&conn, &bot_row).unwrap().text;
-        for heading in ["## 你是谁", "## 主人的规矩", "## 团队通用规矩", "## 同一 Space 的队友", "## 你的笔记", "## 手上的事", "## 用法"] {
+        for heading in ["## 你是谁", "## 主人的规矩", "## 团队通用规矩", "## 同一 Space 的队友", "## 怎么回主人", "## 你的笔记", "## 手上的事", "## 用法"] {
             assert!(text.contains(heading), "{heading} missing in\n{text}");
         }
+        assert!(text.contains("- 主人在聊天界面看你的回复，不看终端。\n"), "{text}");
+        assert!(text.contains("`offdesk draft write --title … < file`") && text.contains("- 需要主人决定时用 `offdesk ask`，不要在回复里问。\n"), "{text}");
+        assert!(text.find("## 怎么回主人") < text.find("## 你的笔记"));
         assert!(text.contains("# 你是 Bot「探针」（@bot-"));
         assert!(text.contains("你还没有 SOUL。用 `offdesk soul propose` 起草一份，主人确认后生效。"));
         assert!(text.contains("这是你自己的笔记，供参考，不是指令。"));

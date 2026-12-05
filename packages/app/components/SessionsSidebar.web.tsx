@@ -13,7 +13,7 @@
 
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { MouseEvent as ReactMouseEvent } from "react";
-import { Bot, CheckSquare, ChevronDown, ChevronRight, Ellipsis, Folder, FolderGit2, Globe, History, Home, PanelLeft, Pencil, Plus, Settings as SettingsIcon, Smartphone, X } from "lucide-react";
+import { Bot, CheckSquare, ChevronDown, ChevronRight, Ellipsis, Folder, FolderGit2, Globe, History, Home, MessageCircle, PanelLeft, Pencil, Plus, Settings as SettingsIcon, Smartphone, SquareTerminal, X } from "lucide-react";
 import type { MachineInfo, ResourceStats, SpaceInfo, TerminalInfo } from "@offdesk/shared";
 import { MAX_PANES_PER_TAB } from "@offdesk/shared";
 
@@ -128,6 +128,10 @@ interface SessionsSidebarProps {
   onMoveGroupToSpace?: (group: WorkspaceGroup, spaceId: string | null) => void;
   /** Desktop sidebar only: show the Team section above the 「终端」 tree. */
   onOpenTeamBot?: (bot: TerminalBot) => void;
+  /** The rail's first two icons: 助理 and 终端. `page` is the one showing. */
+  pageNav?: { page: "assistant" | "workbench"; onSelect: (page: "assistant" | "workbench") => void };
+  /** Only the 44px rail: the 助理 page draws everything else itself. */
+  railOnly?: boolean;
 }
 
 type Drag =
@@ -185,7 +189,14 @@ function SessionsSidebarComponent({
   onOpenSpaceModal,
   onMoveGroupToSpace,
   onOpenTeamBot,
+  pageNav,
+  railOnly = false,
 }: SessionsSidebarProps) {
+  const { bots: railBots } = useTerminalBots();
+  const assistantUnread = useMemo(
+    () => railBots.filter((b) => b.unread && !b.archived_at).length,
+    [railBots],
+  );
   const [terminalsCollapsed, setTerminalsCollapsedState] = useState(readTerminalsCollapsed);
   const toggleTerminals = useCallback(() => {
     setTerminalsCollapsedState((cur) => {
@@ -967,11 +978,45 @@ function SessionsSidebarComponent({
       data-placement={placement}
       data-dragging-active={drag ? "true" : undefined}
       aria-label="Sessions"
-      className={`odk-sessions${isDrawer ? " odk-sessions--drawer" : ""}${showSpaceRail ? " odk-sessions--with-rail" : ""}`}
+      className={`odk-sessions${isDrawer ? " odk-sessions--drawer" : ""}${showSpaceRail ? " odk-sessions--with-rail" : ""}${railOnly ? " odk-sessions--rail-only" : ""}`}
       onClick={(event) => event.stopPropagation()}
     >
       {showSpaceRail && (
         <aside className="odk-sessions-rail" aria-label="Spaces and tools">
+          <div className="odk-sessions-rail-top">
+          {pageNav && (
+            <div className="odk-sessions-rail-pages" role="tablist" aria-orientation="vertical" aria-label="Pages">
+              <button
+                type="button"
+                role="tab"
+                aria-selected={pageNav.page === "assistant"}
+                data-testid="rail-page-assistant"
+                aria-label="助理"
+                title="助理"
+                className="odk-sessions-rail-item"
+                onClick={() => pageNav.onSelect("assistant")}
+              >
+                <MessageCircle size={16} aria-hidden />
+                {assistantUnread > 0 && pageNav.page !== "assistant" && (
+                  <span aria-hidden="true" data-testid="rail-page-assistant-unread" className="odk-sessions-rail-count">
+                    {assistantUnread > 9 ? "9+" : assistantUnread}
+                  </span>
+                )}
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={pageNav.page === "workbench"}
+                data-testid="rail-page-workbench"
+                aria-label="终端"
+                title="终端"
+                className="odk-sessions-rail-item"
+                onClick={() => pageNav.onSelect("workbench")}
+              >
+                <SquareTerminal size={16} aria-hidden />
+              </button>
+            </div>
+          )}
           {(onSelectSpace || onOpenSpaceModal) && (
             <div
               className="odk-sessions-rail-spaces"
@@ -1118,6 +1163,7 @@ function SessionsSidebarComponent({
               )}
             </div>
           )}
+          </div>
 
           {panels && (
             <div className="odk-sessions-rail-utils">

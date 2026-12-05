@@ -1,10 +1,14 @@
 /* The desktop sessions sidebar (SessionsSidebar.web.tsx, wireframes R01/R02). */
 .odk-sessions{box-sizing:border-box;width:248px;flex-shrink:0;display:flex;flex-direction:row;min-height:0;background:rgb(var(--color-bg-1));border-right:1px solid rgb(var(--color-line-soft));font-family:var(--font-display);color:rgb(var(--color-fg-1));user-select:none}
 .odk-sessions--with-rail{width:276px}
+.odk-sessions--rail-only{width:45px}
+.odk-sessions--rail-only .odk-sessions-main{display:none}
 .odk-sessions-scrim{position:absolute;inset:0;z-index:45;display:flex;background:rgb(var(--color-background) / .45);animation:offdeskFadeIn 120ms ease-out}
 .odk-sessions--drawer{box-shadow:20px 0 60px rgb(0 0 0 / .35)}
 
 .odk-sessions-rail{box-sizing:border-box;width:44px;flex-shrink:0;display:flex;flex-direction:column;align-items:center;justify-content:space-between;padding:8px 0;background:rgb(var(--color-bg-0));border-right:1px solid rgb(var(--color-line-soft))}
+.odk-sessions-rail-top{display:flex;flex-direction:column;align-items:center;gap:6px;width:100%;flex:1 1 auto;min-height:0}
+.odk-sessions-rail-pages{display:flex;flex-direction:column;align-items:center;gap:6px;width:100%;padding:0 4px 8px;border-bottom:1px solid rgb(var(--color-line-soft))}
 .odk-sessions-rail-spaces{display:flex;flex-direction:column;align-items:center;gap:6px;width:100%;overflow-y:auto;scrollbar-width:none;padding:0 4px}
 .odk-sessions-rail-spaces::-webkit-scrollbar{display:none}
 .odk-sessions-rail-item{position:relative;box-sizing:border-box;width:32px;height:32px;flex-shrink:0;display:inline-flex;align-items:center;justify-content:center;border:1px solid transparent;border-radius:8px;background:transparent;color:rgb(var(--color-fg-2));font:inherit;cursor:pointer;transition:background 120ms ease,border-color 120ms ease}

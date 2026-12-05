@@ -20,6 +20,7 @@ import {
   parseSemanticTool,
   summarizeToolRun,
   type ActivityStep,
+  type SemanticToolDisplay,
   type ToolCategory,
 } from "./agentActivityModel";
 
@@ -80,14 +81,9 @@ export function AgentActivityFeed({
   onStop?: () => void;
 }) {
   const [userExpanded, setUserExpanded] = useState<boolean | null>(null);
-  const [openSteps, setOpenSteps] = useState<Record<string, boolean>>({});
   const expanded = userExpanded !== null ? userExpanded : isLive;
 
   const summary = summarizeToolRun(steps, isLive);
-
-  const toggleStep = (key: string) => {
-    setOpenSteps((prev) => ({ ...prev, [key]: !prev[key] }));
-  };
 
   return (
     <div style={{ alignSelf: "flex-start", width: "100%" }}>
@@ -192,125 +188,145 @@ export function AgentActivityFeed({
         )}
       </div>
 
-      {/* Calm indented step list: each row is 1 line; click any step to inspect its detail */}
-      {expanded && (
-        <div
-          style={{
-            marginTop: 4,
-            marginLeft: 9,
-            paddingLeft: 12,
-            borderLeft: `1px solid ${colors.border}`,
-            display: "flex",
-            flexDirection: "column",
-            gap: 3,
-          }}
-        >
-          {steps.map((step) => {
-            const sem = parseSemanticTool(step);
-            const isRunning = step.status === "running";
-            const isErr = step.status === "error" || step.status === "failed";
-            const hasDetail = Boolean(step.text && step.text.trim().length > 0);
-            const isDetailOpen = Boolean(openSteps[step.key]) || (isLive && step.kind === "thought" && hasDetail);
+      {expanded && <ActivityStepList steps={steps} isLive={isLive} />}
+    </div>
+  );
+}
 
-            return (
-              <div key={step.key} style={{ display: "flex", flexDirection: "column" }}>
-                <button
-                  type="button"
-                  disabled={!hasDetail}
-                  onClick={() => hasDetail && toggleStep(step.key)}
+/**
+ * The calm indented step rows, one line each; click a step to inspect its detail.
+ * Shared by the feed above and the 助理 page's 「做了 N 步」 fold.
+ */
+export function ActivityStepList({
+  steps,
+  isLive = false,
+  verbFor,
+}: {
+  steps: ActivityStep[];
+  isLive?: boolean;
+  /** Another word for a step's verb (the 助理 page reads 「读了」 where the workbench reads "Read"). */
+  verbFor?: (step: ActivityStep, sem: SemanticToolDisplay) => string;
+}) {
+  const [openSteps, setOpenSteps] = useState<Record<string, boolean>>({});
+  const toggleStep = (key: string) => {
+    setOpenSteps((prev) => ({ ...prev, [key]: !prev[key] }));
+  };
+  return (
+    <div
+      style={{
+        marginTop: 4,
+        marginLeft: 9,
+        paddingLeft: 12,
+        borderLeft: `1px solid ${colors.border}`,
+        display: "flex",
+        flexDirection: "column",
+        gap: 3,
+      }}
+    >
+      {steps.map((step) => {
+        const sem = parseSemanticTool(step);
+        const isRunning = step.status === "running";
+        const isErr = step.status === "error" || step.status === "failed";
+        const hasDetail = Boolean(step.text && step.text.trim().length > 0);
+        const isDetailOpen = Boolean(openSteps[step.key]) || (isLive && step.kind === "thought" && hasDetail);
+
+        return (
+          <div key={step.key} style={{ display: "flex", flexDirection: "column" }}>
+            <button
+              type="button"
+              disabled={!hasDetail}
+              onClick={() => hasDetail && toggleStep(step.key)}
+              style={{
+                border: "none",
+                background: "transparent",
+                padding: "3px 4px",
+                borderRadius: 6,
+                display: "flex",
+                alignItems: "center",
+                gap: 7,
+                minHeight: 24,
+                width: "100%",
+                textAlign: "left",
+                cursor: hasDetail ? "pointer" : "default",
+                color: isRunning ? colors.fg0 : colors.fg2,
+                fontSize: 13,
+                fontFamily: PROSE_FONT,
+              }}
+            >
+              <span
+                style={{
+                  width: 15,
+                  height: 15,
+                  display: "inline-flex",
+                  alignItems: "center",
+                  justifyContent: "center",
+                  flexShrink: 0,
+                }}
+              >
+                {isRunning ? (
+                  <Loader2 size={12} color={colors.accent} className="offdesk-bot-spin" />
+                ) : isErr ? (
+                  <X size={12} color={colors.err} />
+                ) : (
+                  <ToolCategoryGlyph category={sem.category} color={colors.fg3} />
+                )}
+              </span>
+              <span style={{ fontWeight: isRunning ? 500 : 400, color: isRunning ? colors.fg0 : colors.fg2, flexShrink: 0 }}>
+                {verbFor ? verbFor(step, sem) : sem.verb}
+              </span>
+              {sem.target && (
+                <span
                   style={{
-                    border: "none",
-                    background: "transparent",
-                    padding: "3px 4px",
-                    borderRadius: 6,
-                    display: "flex",
-                    alignItems: "center",
-                    gap: 7,
-                    minHeight: 24,
-                    width: "100%",
-                    textAlign: "left",
-                    cursor: hasDetail ? "pointer" : "default",
-                    color: isRunning ? colors.fg0 : colors.fg2,
-                    fontSize: 13,
-                    fontFamily: PROSE_FONT,
+                    color: colors.fg1,
+                    fontFamily: sem.isCommand ? "var(--font-mono), ui-monospace, monospace" : PROSE_FONT,
+                    fontSize: sem.isCommand ? 12 : 13,
+                    overflow: "hidden",
+                    textOverflow: "ellipsis",
+                    whiteSpace: "nowrap",
+                    minWidth: 0,
+                    flex: 1,
                   }}
                 >
-                  <span
-                    style={{
-                      width: 15,
-                      height: 15,
-                      display: "inline-flex",
-                      alignItems: "center",
-                      justifyContent: "center",
-                      flexShrink: 0,
-                    }}
-                  >
-                    {isRunning ? (
-                      <Loader2 size={12} color={colors.accent} className="offdesk-bot-spin" />
-                    ) : isErr ? (
-                      <X size={12} color={colors.err} />
-                    ) : (
-                      <ToolCategoryGlyph category={sem.category} color={colors.fg3} />
-                    )}
-                  </span>
-                  <span style={{ fontWeight: isRunning ? 500 : 400, color: isRunning ? colors.fg0 : colors.fg2, flexShrink: 0 }}>
-                    {sem.verb}
-                  </span>
-                  {sem.target && (
-                    <span
-                      style={{
-                        color: colors.fg1,
-                        fontFamily: sem.isCommand ? "var(--font-mono), ui-monospace, monospace" : PROSE_FONT,
-                        fontSize: sem.isCommand ? 12 : 13,
-                        overflow: "hidden",
-                        textOverflow: "ellipsis",
-                        whiteSpace: "nowrap",
-                        minWidth: 0,
-                        flex: 1,
-                      }}
-                    >
-                      {sem.target}
-                    </span>
-                  )}
-                  {!isRunning && !isErr && step.kind === "tool" && (
-                    <Check size={11} color={colors.fg3} style={{ flexShrink: 0, opacity: 0.7 }} />
-                  )}
-                  {hasDetail && (
-                    <span style={{ color: colors.fg3, display: "inline-flex", flexShrink: 0 }}>
-                      {isDetailOpen ? <ChevronDown size={12} /> : <ChevronRight size={12} />}
-                    </span>
-                  )}
-                </button>
+                  {sem.target}
+                </span>
+              )}
+              {!isRunning && !isErr && step.kind === "tool" && (
+                <Check size={11} color={colors.fg3} style={{ flexShrink: 0, opacity: 0.7 }} />
+              )}
+              {hasDetail && (
+                <span style={{ color: colors.fg3, display: "inline-flex", flexShrink: 0 }}>
+                  {isDetailOpen ? <ChevronDown size={12} /> : <ChevronRight size={12} />}
+                </span>
+              )}
+            </button>
 
-                {hasDetail && isDetailOpen && (
-                  <pre
-                    style={{
-                      margin: "2px 0 6px 22px",
-                      padding: "7px 10px",
-                      borderRadius: 8,
-                      background: colors.bg1,
-                      border: `1px solid ${colors.border}`,
-                      color: colors.fg2,
-                      fontSize: 12,
-                      fontFamily:
-                        step.kind === "thought"
-                          ? PROSE_FONT
-                          : "var(--font-mono), ui-monospace, monospace",
-                      lineHeight: 1.5,
-                      maxHeight: 180,
-                      overflow: "auto",
-                      whiteSpace: "pre-wrap",
-                      wordBreak: "break-word",
-                    }}
-                  >
-                    {step.text}
-                  </pre>
-                )}
-              </div>
-            );
-          })}
-        </div>
-      )}
+            {hasDetail && isDetailOpen && (
+              <pre
+                style={{
+                  margin: "2px 0 6px 22px",
+                  padding: "7px 10px",
+                  borderRadius: 8,
+                  background: colors.bg1,
+                  border: `1px solid ${colors.border}`,
+                  color: colors.fg2,
+                  fontSize: 12,
+                  fontFamily:
+                    step.kind === "thought"
+                      ? PROSE_FONT
+                      : "var(--font-mono), ui-monospace, monospace",
+                  lineHeight: 1.5,
+                  maxHeight: 180,
+                  overflow: "auto",
+                  whiteSpace: "pre-wrap",
+                  wordBreak: "break-word",
+                }}
+              >
+                {step.text}
+              </pre>
+            )}
+          </div>
+        );
+      })}
     </div>
   );
 }

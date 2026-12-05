@@ -55,6 +55,14 @@ export interface TerminalBot {
   run_reporting?: boolean;
   /** Offdesk started this Bot's agent as a manager and holds it back from editing and running commands (Claude, Codex). false on a manager: only its dossier says so (「未强制」). */
   enforced?: boolean;
+  /** Latest assistant-or-user message of the Bot's conversation: a hub cache that may lag a few seconds. Null/absent until the hub first reads it, and on older hubs. */
+  last_text?: string | null;
+  /** Who said it: the Bot ("assistant") or the owner ("user"). */
+  last_role?: "assistant" | "user" | null;
+  /** When it was said (epoch ms). */
+  last_at?: number | null;
+  /** The Bot spoke last, after this user last looked (`markBotSeen`, synced across devices). Absent from older hubs. */
+  unread?: boolean;
 }
 
 export interface WorkItem {
@@ -283,4 +291,28 @@ export function sendToDispatcher(
   if (machineId?.trim()) body.machine_id = machineId.trim();
   if (deviceId) body.device_id = deviceId;
   return orchRequest<DispatcherSendResult>("POST", `${dispatcherPath(spaceId)}/messages`, body);
+}
+
+// --- talking to any Bot (hub routes in terminal_bots.rs) --------------------------------
+
+/** What the hub did with the owner's message to a Bot. */
+export interface BotSendResult {
+  queued: boolean;
+  message_id: string;
+}
+
+/**
+ * Say something to a Bot as the owner. The hub types it into the Bot's terminal as
+ * 「[Offdesk] 主人：…」 once an agent is there and nobody is typing, so `queued` does not
+ * mean it has arrived. Rejects an empty text without calling the hub.
+ */
+export function sendToBot(botId: string, text: string): Promise<BotSendResult> {
+  const body = { text: text.trim() };
+  if (!body.text) return Promise.reject(new Error("消息不能为空"));
+  return orchRequest<BotSendResult>("POST", `/api/terminal-bots/${encodeURIComponent(botId)}/messages`, body);
+}
+
+/** The owner has looked at the Bot's conversation: clears its unread mark on every device. */
+export function markBotSeen(botId: string): Promise<{ seen_at: number }> {
+  return orchRequest<{ seen_at: number }>("PUT", `/api/terminal-bots/${encodeURIComponent(botId)}/seen`);
 }
