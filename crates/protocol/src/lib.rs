@@ -1263,10 +1263,16 @@ pub fn agent_socket_path_in(config: &std::path::Path, temp: &std::path::Path) ->
 }
 
 /// One line a hook or report writes to the node's agent socket. The node finds the
-/// terminal from the tmux pane the agent runs in, so agents need no token or id.
+/// terminal from `$OFFDESK_TERMINAL_ID` (native terminals, which have no tmux) or from the
+/// tmux pane the agent runs in, so agents need no token.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct LocalAgentReport {
-    /// `$TMUX_PANE` of the agent's process, e.g. "%12".
+    /// `$OFFDESK_TERMINAL_ID` of the agent's process: the id of the node's terminal it runs
+    /// in. Native-backend terminals have no tmux pane, so this is all they can say.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub terminal_id: Option<String>,
+    /// `$TMUX_PANE` of the agent's process, e.g. "%12" (empty outside tmux).
+    #[serde(default)]
     pub tmux_pane: String,
     /// The tmux socket from `$TMUX`, so a pane of another tmux server (with the same
     /// pane number) is never taken for one of the node's.
@@ -3611,7 +3617,10 @@ mod tests {
         .unwrap();
         assert!(matches!(message, MachineToHub::AgentSignal { agent: None, signal: AgentSignal::Working, .. }));
         let local: LocalAgentReport = serde_json::from_str(r#"{"tmux_pane":"%3","source":"report","signal":{"signal":"idle"}}"#).unwrap();
-        assert_eq!((local.tmux_socket, local.agent), (None, None));
+        assert_eq!((local.tmux_socket, local.agent, local.terminal_id), (None, None, None));
+        // A native terminal's report names its terminal and has no pane
+        let native: LocalAgentReport = serde_json::from_str(r#"{"terminal_id":"t1","source":"hooks","signal":{"signal":"idle"}}"#).unwrap();
+        assert_eq!((native.terminal_id.as_deref(), native.tmux_pane.as_str()), (Some("t1"), ""));
     }
 
     #[test]

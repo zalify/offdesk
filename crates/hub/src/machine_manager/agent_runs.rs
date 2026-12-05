@@ -121,6 +121,8 @@ pub fn keys_for(
     }
 }
 
+/// How long after a Bot run starts the hub still answers its folder trust prompt itself.
+const FOLDER_TRUST_WINDOW_MS: i64 = 120 * 1000;
 /// How soon a new run in a terminal is the same work as the one that just ended.
 const SAME_WORK_MS: i64 = 60 * 1000;
 /// An event on a handed-over run: the turn that handed it over has stopped.
@@ -161,6 +163,8 @@ impl MachineManager {
                 (Some(run), Some(agent))
                     if run.agent == agent && run.status == AgentRunStatus::Starting =>
                 {
+                    // A Bot's folder trust prompt is answered by the hub, not shown to the owner
+                    let attention = self.bot_trust_filter(&db, &run, attention);
                     changed.extend(begin(&db, &run.id, attention)?);
                 }
                 // Still starting: the shell runs before the agent does (a start that
@@ -204,6 +208,72 @@ impl MachineManager {
             Ok(changed)
         })();
         self.announce_runs(user_id, &db, result, terminal_id);
+        drop(db);
+        if attention == Some(TerminalAttention::FolderTrust) {
+            self.auto_trust_bot_folder(machine_id, terminal_id).await;
+        }
+    }
+
+    /// An unattended Bot's run sees Claude's folder trust prompt: whether the hub answers it
+    /// itself (see `auto_trust_bot_folder`) instead of asking the owner.
+    fn auto_trusts(&self, db: &rusqlite::Connection, run: &AgentRunRow) -> bool {
+        run.agent == RunAgent::Claude
+            && run.ended_at.is_none()
+            && now_ms() - run.started_at < FOLDER_TRUST_WINDOW_MS
+            && !self.folder_trust_auto.lock().unwrap().contains(&run.id)
+            && agent_runs::is_bot_run(db, &run.id).unwrap_or(false)
+    }
+
+    /// `attention` as the run should see it: the folder trust prompt of a run the hub answers
+    /// itself isn't a request for a person.
+    fn bot_trust_filter(
+        &self,
+        db: &rusqlite::Connection,
+        run: &AgentRunRow,
+        attention: Option<TerminalAttention>,
+    ) -> Option<TerminalAttention> {
+        match attention {
+            Some(TerminalAttention::FolderTrust) if self.auto_trusts(db, run) => None,
+            other => other,
+        }
+    }
+
+    /// The owner said "give it all permissions", so a Bot started by Offdesk never waits on
+    /// Claude's "Is this a project you trust?" prompt (it appears in any folder whose exact
+    /// path isn't trusted yet, such as a new Space folder or a `--worktree`): within a minute
+    /// of the run starting, the hub picks "Yes, I trust this folder" (the node moves the
+    /// highlight there first, then presses Enter). Once per run: if the prompt is still
+    /// there afterwards it becomes an ordinary approval for the owner.
+    pub(super) async fn auto_trust_bot_folder(&self, machine_id: &str, terminal_id: &str) {
+        let run = {
+            let Ok(db) = self.db.get() else { return };
+            let Ok(Some(run)) = agent_runs::latest_for_terminal(&db, terminal_id) else { return };
+            if !self.auto_trusts(&db, &run) {
+                return;
+            }
+            run
+        };
+        if !(self.machine_supports(machine_id, AGENT_KEYS_CAPABILITY).await
+            && self.machine_supports(machine_id, AGENT_CHOOSE_CAPABILITY).await)
+        {
+            return;
+        }
+        if !self.folder_trust_auto.lock().unwrap().insert(run.id.clone()) {
+            return;
+        }
+        let sent = self
+            .send_to_machine(
+                machine_id,
+                HubToMachine::SendAgentKeys {
+                    terminal_id: terminal_id.to_string(),
+                    keys: vec![AgentKey::Choose(FOLDER_TRUST_YES.to_string())],
+                },
+            )
+            .await;
+        match sent {
+            Ok(()) => tracing::info!(run_id = %run.id, terminal_id, "trusted the folder for a Bot run"),
+            Err(error) => tracing::warn!(run_id = %run.id, terminal_id, "could not trust the folder for a Bot run: {error}"),
+        }
     }
 
     /// The agent in a terminal said something about its run, through its hooks or its own
@@ -920,6 +990,7 @@ impl MachineManager {
             else {
                 return Ok(Vec::new());
             };
+            let attention = self.bot_trust_filter(&db, &run, attention);
             match (attention, run.status) {
                 (Some(_), status) if status != AgentRunStatus::Waiting => {
                     Ok(begin(&db, &run.id, attention)?.into_iter().collect())

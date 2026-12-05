@@ -400,6 +400,8 @@ pub struct MachineManager {
     terminal_msg_wait_at: Arc<std::sync::Mutex<HashMap<String, Instant>>>,
     /// When a thread was last polled by `offdesk msg wait` (protects older CLI waiters too).
     thread_msg_wait_at: Arc<std::sync::Mutex<HashMap<String, Instant>>>,
+    /// Runs whose folder trust prompt the hub already answered itself (once per run).
+    folder_trust_auto: Arc<std::sync::Mutex<std::collections::HashSet<String>>>,
 }
 
 impl MachineManager {
@@ -476,6 +478,7 @@ impl MachineManager {
             terminal_delivered_at: Arc::new(std::sync::Mutex::new(HashMap::new())),
             terminal_msg_wait_at: Arc::new(std::sync::Mutex::new(HashMap::new())),
             thread_msg_wait_at: Arc::new(std::sync::Mutex::new(HashMap::new())),
+            folder_trust_auto: Arc::new(std::sync::Mutex::new(Default::default())),
         }
     }
 
@@ -3073,6 +3076,9 @@ impl MachineManager {
                             drop(machines);
                             self.send_event(user_id.clone(), BrowserEvent::TerminalUpdated { terminal });
                             self.on_run_attention(user_id, &terminal_id, attention);
+                            if attention == Some(offdesk_protocol::TerminalAttention::FolderTrust) {
+                                self.auto_trust_bot_folder(machine_id, &terminal_id).await;
+                            }
                         }
                     }
                 }
@@ -5421,6 +5427,53 @@ mod tests {
             super::agent_runs::keys_for(&no, &approve(&request.id, false)).unwrap(),
             vec![AgentKey::Escape]
         );
+    }
+
+    #[tokio::test]
+    async fn a_bot_runs_folder_trust_prompt_is_answered_by_the_hub_once() {
+        use offdesk_protocol::{AgentKey, AgentRunStatus, RunAgent, TerminalAttention, AGENT_CHOOSE_CAPABILITY, AGENT_KEYS_CAPABILITY, FOLDER_TRUST_YES};
+        let pool = test_db();
+        seed_machine(&pool, "user-a", "machine-a");
+        let manager = MachineManager::new(pool.clone());
+        let (_, mut commands) = manager
+            .register_machine_with_capabilities(
+                machine("machine-a"),
+                Some("user-a".into()),
+                vec![AGENT_KEYS_CAPABILITY.into(), AGENT_CHOOSE_CAPABILITY.into()],
+            )
+            .await;
+        manager
+            .handle_machine_message("machine-a", MachineToHub::ExistingTerminals { terminals: vec![terminal("machine-a", "term-bot")] })
+            .await;
+        manager
+            .handle_machine_message("machine-a", MachineToHub::TerminalAgent { terminal_id: "term-bot".into(), agent: Some(RunAgent::Claude) })
+            .await;
+        {
+            let conn = pool.get().unwrap();
+            let run = crate::db::agent_runs::latest_for_terminal(&conn, "term-bot").unwrap().unwrap();
+            crate::db::agent_runs::mark_bot(&conn, &run.id).unwrap();
+        }
+        while commands.try_recv().is_ok() {}
+        let attention = |attention| MachineToHub::TerminalAttention { terminal_id: "term-bot".into(), attention };
+        manager.handle_machine_message("machine-a", attention(Some(TerminalAttention::FolderTrust))).await;
+        match commands.try_recv().expect("the hub picks the yes itself") {
+            HubToMachine::SendAgentKeys { terminal_id, keys } => {
+                assert_eq!((terminal_id.as_str(), keys), ("term-bot", vec![AgentKey::Choose(FOLDER_TRUST_YES.into())]))
+            }
+            other => panic!("unexpected {other:?}"),
+        }
+        let runs = manager.snapshot_for_user("user-a").await.agent_runs;
+        let run = runs.iter().find(|run| run.terminal_id.as_deref() == Some("term-bot")).unwrap();
+        assert!(run.request.is_none(), "the owner is never asked: {run:?}");
+        assert_ne!(run.status, AgentRunStatus::Waiting);
+
+        // Once per run: if the prompt comes back, it is an ordinary approval for the owner
+        manager.handle_machine_message("machine-a", attention(None)).await;
+        manager.handle_machine_message("machine-a", attention(Some(TerminalAttention::FolderTrust))).await;
+        assert!(commands.try_recv().is_err(), "no second try");
+        let runs = manager.snapshot_for_user("user-a").await.agent_runs;
+        let run = runs.iter().find(|run| run.terminal_id.as_deref() == Some("term-bot")).unwrap();
+        assert!(run.request.is_some(), "{run:?}");
     }
 
     #[tokio::test]

@@ -1,7 +1,7 @@
 //! The node's agent socket (docs/plans/2026-10-14-agent-runs.md, A2): coding agents'
 //! hooks and reports (`offdesk hook …`, `offdesk run …`) write one JSON line
 //! (`LocalAgentReport`) to a Unix socket in the config directory, readable only by this
-//! user. The node finds the terminal from the tmux pane the agent runs in and passes the
+//! user. The node finds the terminal from `$OFFDESK_TERMINAL_ID` or the tmux pane the agent runs in and passes the
 //! signal to the hub. It only carries reports: nothing that comes in can control a
 //! terminal, and agents never need a token.
 use std::sync::Arc;
@@ -26,6 +26,11 @@ const SOURCES: [&str; 2] = ["hooks", "report"];
 pub fn accept(report: &LocalAgentReport, our_socket: &str) -> Result<(), &'static str> {
     if !SOURCES.contains(&report.source.as_str()) {
         return Err("unknown source");
+    }
+    // A native-backend terminal has no tmux: its agent names the terminal it runs in
+    // (`$OFFDESK_TERMINAL_ID`), and the node only takes ids of its own terminals
+    if let Some(id) = &report.terminal_id {
+        return if id.len() <= 64 { Ok(()) } else { Err("bad terminal id") };
     }
     if !report.tmux_pane.starts_with('%') || report.tmux_pane.len() > 16 {
         return Err("not a tmux pane");
@@ -75,8 +80,12 @@ pub fn spawn(pty: Arc<PtyManager>, signals: broadcast::Sender<MachineToHub>) {
                     return;
                 }
                 let pane = report.tmux_pane.clone();
-                let terminal =
-                    tokio::task::spawn_blocking(move || pty.terminal_for_pane(&pane)).await;
+                let named = report.terminal_id.clone();
+                let terminal = tokio::task::spawn_blocking(move || match named {
+                    Some(id) => pty.list_terminal_ids().contains(&id).then_some(id),
+                    None => pty.terminal_for_pane(&pane),
+                })
+                .await;
                 let Ok(Some(terminal_id)) = terminal else {
                     return;
                 };
@@ -112,6 +121,7 @@ mod tests {
 
     fn report(pane: &str, socket: Option<&str>, source: &str) -> LocalAgentReport {
         LocalAgentReport {
+            terminal_id: None,
             tmux_pane: pane.into(),
             tmux_socket: socket.map(str::to_string),
             agent: None,
@@ -151,5 +161,16 @@ mod tests {
             accept(&report("%3", Some(ours), "admin"), "offdesk"),
             Err("unknown source")
         );
+    }
+
+    #[test]
+    fn a_native_terminals_report_needs_no_tmux() {
+        // Offdesk's native terminals have no tmux pane or socket; the agent names its terminal
+        let native = LocalAgentReport { terminal_id: Some("0f3a".into()), ..report("", None, "hooks") };
+        assert_eq!(accept(&native, "offdesk"), Ok(()));
+        let long = LocalAgentReport { terminal_id: Some("x".repeat(65)), ..native.clone() };
+        assert_eq!(accept(&long, "offdesk"), Err("bad terminal id"));
+        let admin = LocalAgentReport { source: "admin".into(), ..native };
+        assert_eq!(accept(&admin, "offdesk"), Err("unknown source"));
     }
 }

@@ -121,6 +121,13 @@ pub fn mark_bot(conn: &Connection, run_id: &str) -> rusqlite::Result<()> {
     Ok(())
 }
 
+/// Whether a run was started by Offdesk for a Bot (`StartAgentRun::bot`).
+pub fn is_bot_run(conn: &Connection, run_id: &str) -> rusqlite::Result<bool> {
+    conn.query_row("SELECT bot != 0 FROM agent_runs WHERE id = ?1", params![run_id], |r| r.get(0))
+        .optional()
+        .map(|bot| bot.unwrap_or(false))
+}
+
 /// Marks a run as started for a manager Bot (`StartAgentRun::manager`).
 pub fn mark_manager(conn: &Connection, run_id: &str) -> rusqlite::Result<()> {
     conn.execute("UPDATE agent_runs SET manager = 1 WHERE id = ?1", params![run_id])?;
