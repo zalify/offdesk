@@ -57,6 +57,37 @@ export async function resolveDraftCandidates(candidates: string[]): Promise<Arti
   return out;
 }
 
+/** The resolved drafts one text names (by the same candidate rule), in order. */
+export function draftsNamedIn(text: string, resolved: ArtifactRef[]): ArtifactRef[] {
+  const out: ArtifactRef[] = [];
+  for (const id of extractDraftCandidates(text)) {
+    const hit = resolved.find((r) => r.key === `draft:${id.slice(0, 8)}`);
+    if (hit && !out.includes(hit)) out.push(hit);
+  }
+  return out;
+}
+
+/**
+ * Which thread item carries each mentioned draft's card: the item of its LAST mention, once per thread.
+ * A draft an item already shows as its own card (`explicit`, from a CLI line) gets no second one.
+ */
+export function lastMentionCards(
+  items: Array<{ key: string; text: string; explicit?: ArtifactRef[] }>,
+  resolved: ArtifactRef[],
+): Map<string, ArtifactRef[]> {
+  const shown = new Set(items.flatMap((i) => (i.explicit ?? []).map((r) => r.key)));
+  const owner = new Map<string, string>();
+  for (const item of items) {
+    for (const ref of draftsNamedIn(item.text, resolved)) if (!shown.has(ref.key)) owner.set(ref.key, item.key);
+  }
+  const out = new Map<string, ArtifactRef[]>();
+  for (const ref of resolved) {
+    const at = owner.get(ref.key);
+    if (at) out.set(at, [...(out.get(at) ?? []), ref]);
+  }
+  return out;
+}
+
 /** For tests: forget the short-lived cache. */
 export function resetDraftCache(): void {
   cache = null;

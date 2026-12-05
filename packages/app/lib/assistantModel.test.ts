@@ -9,6 +9,7 @@ import {
   buildThreadItems,
   deliveredOwnerTexts,
   liveRowActivity,
+  replaceHandles,
   stripCliHint,
   systemLead,
   matchDeliveredSends,
@@ -478,6 +479,27 @@ describe("system lines", () => {
     expect(listPreview(row, false)).toBe("#1 被退回，需要修改");
     expect(listPreview({ last_text: "[Offdesk] 主人：好", last_role: "user" } as TerminalBot, false)).toBe("你：好");
     expect(listPreview({ last_text: "好", last_role: "user" } as TerminalBot, false)).toBe("你：好");
+  });
+});
+
+describe("replaceHandles", () => {
+  const bots = [
+    { handle: "bot-a1c1", name: "调度" },
+    { handle: "e2e", name: "E2E 调研" },
+    { handle: "bot-a1c1x", name: "别人" },
+  ];
+  it("shows a Bot's name where a line has its handle", () => {
+    expect(replaceHandles("@bot-a1c1 移交给你 #1", bots)).toBe("@调度 移交给你 #1");
+    expect(replaceHandles("@e2e 交回 #1 待验收，抄送 @bot-a1c1", bots)).toBe("@E2E 调研 交回 #1 待验收，抄送 @调度");
+    expect(replaceHandles("@BOT-A1C1 好", bots)).toBe("@调度 好");
+  });
+  it("prefers the longer handle and leaves unknown handles, emails and longer words alone", () => {
+    expect(replaceHandles("@bot-a1c1x 你好", bots)).toBe("@别人 你好");
+    expect(replaceHandles("@bot-zzzz 你好", bots)).toBe("@bot-zzzz 你好");
+    expect(replaceHandles("发给 me@e2e.com", bots)).toBe("发给 me@e2e.com");
+    expect(replaceHandles("@e2eX 你好", bots)).toBe("@e2eX 你好");
+    expect(replaceHandles("没有 at", bots)).toBe("没有 at");
+    expect(replaceHandles("@bot-a1c1 hi", [])).toBe("@bot-a1c1 hi");
   });
 });
 

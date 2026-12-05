@@ -60,6 +60,20 @@ export function stripCliHint(text: string): string {
     .trim();
 }
 
+/**
+ * `@bot-a1c1` -> `@调度`: a Bot's auto-generated handle becomes its name. Handles the Bots list does
+ * not know are left alone.
+ */
+export function replaceHandles(text: string, bots: Array<Pick<TerminalBot, "handle" | "name">>): string {
+  if (!text || !text.includes("@")) return text;
+  const names = new Map<string, string>();
+  for (const b of bots) if (b.handle && b.name) names.set(b.handle.toLowerCase(), b.name);
+  if (names.size === 0) return text;
+  const alt = [...names.keys()].sort((a, b) => b.length - a.length).map((h) => h.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"));
+  const re = new RegExp(`(?<![\\w@])@(${alt.join("|")})(?![\\w-])`, "gi");
+  return text.replace(re, (_m, h: string) => `@${names.get(h.toLowerCase())}`);
+}
+
 /** The one-line lead of a system line: up to the first 「：」 or the first sentence end, CLI hints removed. */
 export function systemLead(text: string): string {
   const clean = stripCliHint(text.replace(/\s+/g, " ").trim());

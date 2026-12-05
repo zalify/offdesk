@@ -4,7 +4,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { File as FileIcon, FileText, Table2, X } from "lucide-react";
 import { extractDraftCandidates, resolveDraftCandidates } from "@/lib/assistantDrafts";
-import { artifactSubline, mergeArtifactRefs, type ArtifactRef } from "@/lib/assistantModel";
+import { artifactSubline, type ArtifactRef } from "@/lib/assistantModel";
 import { getDraftDatabase, listDraftDatabases, listDrafts, listMachines, type DraftInfo } from "@/lib/api";
 import { DatabaseEmbed } from "./draftdb/DatabaseEmbed.web";
 import { DraftArtifactPreview } from "./DraftArtifactPreview.web";
@@ -206,21 +206,16 @@ export function useMentionedDrafts(texts: string[]): ArtifactRef[] {
 
 /** Cards for the drafts a message names by id, except those it already shows. */
 export function DraftMentionCards({
-  text,
-  shown,
+  drafts,
   onOpen,
 }: {
-  text: string;
-  shown: ArtifactRef[];
+  drafts: ArtifactRef[];
   onOpen: (artifact: ArtifactRef) => void;
 }) {
-  const texts = useMemo(() => [text], [text]);
-  const mentioned = useMentionedDrafts(texts);
-  const fresh = mergeArtifactRefs(shown, mentioned).slice(shown.length);
-  if (fresh.length === 0) return null;
+  if (drafts.length === 0) return null;
   return (
     <div className="odk-as-cards" data-testid="assistant-artifact-cards">
-      {fresh.map((artifact) => (
+      {drafts.map((artifact) => (
         <ArtifactCard key={artifact.key} artifact={artifact} onOpen={onOpen} />
       ))}
     </div>

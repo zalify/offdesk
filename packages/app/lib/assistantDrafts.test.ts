@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { extractDraftCandidates } from "./assistantDrafts";
+import { draftArtifactRef, extractDraftCandidates, lastMentionCards } from "./assistantDrafts";
 
 describe("extractDraftCandidates", () => {
   it("finds ids written after 草稿 / draft / 文档 / id", () => {
@@ -25,5 +25,46 @@ describe("extractDraftCandidates", () => {
     expect(extractDraftCandidates("草稿 47b008caff")).toEqual([]);
     expect(extractDraftCandidates("草稿 abc")).toEqual([]);
     expect(extractDraftCandidates("")).toEqual([]);
+  });
+});
+
+describe("lastMentionCards", () => {
+  const doc = draftArtifactRef("2166e2ae-1111-2222-3333-444455556666", "e2e 测试现状");
+  const other = draftArtifactRef("47b008ca-1111-2222-3333-444455556666", "别的文档");
+
+  it("shows a draft's card once per thread, at its last mention", () => {
+    const cards = lastMentionCards(
+      [
+        { key: "sys", text: "@e2e 交回 #1：已更新草稿《e2e 测试现状》(2166e2ae)" },
+        { key: "mid", text: "我先看看" },
+        { key: "final", text: "《e2e 测试现状》整理好了，是草稿 2166e2ae。" },
+      ],
+      [doc],
+    );
+    expect([...cards.keys()]).toEqual(["final"]);
+    expect(cards.get("final")).toEqual([doc]);
+  });
+
+  it("keeps different drafts on their own last mentions", () => {
+    const cards = lastMentionCards(
+      [
+        { key: "a", text: "草稿 2166e2ae 和草稿 47b008ca" },
+        { key: "b", text: "再说一次草稿 47b008ca" },
+      ],
+      [doc, other],
+    );
+    expect(cards.get("a")).toEqual([doc]);
+    expect(cards.get("b")).toEqual([other]);
+  });
+
+  it("adds nothing for a draft an item already shows as its own card, or an id the API did not resolve", () => {
+    const cards = lastMentionCards(
+      [
+        { key: "cli", text: "", explicit: [doc] },
+        { key: "say", text: "草稿 2166e2ae，另有草稿 deadbeef" },
+      ],
+      [doc],
+    );
+    expect(cards.size).toBe(0);
   });
 });

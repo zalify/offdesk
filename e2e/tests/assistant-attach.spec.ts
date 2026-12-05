@@ -177,7 +177,7 @@ async function startSession(page: Page, profile: (typeof PROFILES)[number]) {
     const bots = (await res.json()) as Array<Record<string, unknown>>;
     await route.fulfill({
       response: res,
-      json: bots.map((b) => ({ ...b, run_reporting: true, run_status: run.status, stuck_reason: null })),
+      json: bots.map((b) => ({ ...b, run_reporting: true, run_status: run.status, stuck_reason: null, handle: "bot-a1c1" })),
     });
   });
 
@@ -348,8 +348,9 @@ for (const profile of PROFILES) {
       );
       transcript.deliver(
         "user",
-        '[Offdesk] @e2e 交回 #1 待验收：附了 diff 已原地更新草稿《e2e 测试现状》，spec 文件数 68→72。对照验收标准检查后用 offdesk item accept 1 --note "…" 或 offdesk item reject 1 --note "…"',
+        `[Offdesk] @e2e 交回 #1 待验收：附了 diff 已原地更新草稿《e2e 测试现状》(${short})，spec 文件数 68→72。对照验收标准检查后用 offdesk item accept 1 --note "…" 或 offdesk item reject 1 --note "…"`,
       );
+      transcript.deliver("user", "[Offdesk] @bot-a1c1 移交给你 #2：补一份对照表");
 
       await page.getByTestId("assistant-row-ann").click();
       await expect(page.getByTestId("assistant-thread-name")).toHaveText("ann");
@@ -366,8 +367,10 @@ for (const profile of PROFILES) {
       await page.getByTestId("assistant-fold-toggle").click();
 
       // The draft named by id gets one card (the random hex gets none); it opens the draft.
-      const cards = page.getByTestId("assistant-message").getByTestId("assistant-artifact-card");
+      // Named in the final reply AND in the hand-off line: one card for the thread, at the last mention.
+      const cards = page.getByTestId("assistant-messages").getByTestId("assistant-artifact-card");
       await expect(cards).toHaveCount(1, { timeout: 20_000 });
+      await expect(page.getByTestId("assistant-message").getByTestId("assistant-artifact-card")).toHaveCount(0);
       await expect(cards.first()).toContainText("e2e 测试现状");
       await expect(cards.first()).toContainText("文档");
 
@@ -376,6 +379,8 @@ for (const profile of PROFILES) {
       await expect(page.getByTestId("assistant-messages").locator(".odk-inline-tag")).toHaveCount(0);
 
       // The hand-off is one dim line, no CLI hint; a click opens all of it.
+      // A hand-off line shows the Bot's name, not its generated handle.
+      await expect(page.getByTestId("assistant-system-line").filter({ hasText: "移交给你 #2" })).toHaveText("@ann 移交给你 #2");
       const system = page.getByTestId("assistant-system-line").first();
       await expect(system).toHaveText("@e2e 交回 #1 待验收");
       expect((await system.boundingBox())!.height).toBeLessThan(26);

@@ -38,6 +38,7 @@ import {
   listPreview,
   liveRowActivity,
   mergeArtifactRefs,
+  replaceHandles,
   listTimeLabel,
   rowMark,
   stepVerbZh,
@@ -56,6 +57,7 @@ import {
   buildAttachMessage,
   extractClipboardImageFiles,
 } from "@/lib/assistantAttach";
+import { lastMentionCards } from "@/lib/assistantDrafts";
 import { botStatus } from "@/lib/botsModel";
 import { refreshBots, useTerminalBots } from "@/lib/botsStore";
 import type { NeedsYouItem } from "@/lib/orchestrationApi";
@@ -265,15 +267,21 @@ export function AssistantPage({
     refreshedLive.current = stamp;
     void refreshBots();
   }, [bot, live]);
-  const listRows = useMemo(() => {
-    if (!bot || !live) return rows;
-    return buildAssistantRows(
-      bots.map((b) =>
-        b.id === bot.id ? { ...b, last_text: live.text, last_role: "assistant" as const, last_at: live.atMs } : b,
+  const listRows = useMemo(
+    () =>
+      buildAssistantRows(
+        bots.map((b) => {
+          const shown =
+            bot && live && b.id === bot.id
+              ? { ...b, last_text: live.text, last_role: "assistant" as const, last_at: live.atMs }
+              : b;
+          // A hand-off line names the dispatcher by its auto-generated handle; show its name.
+          return shown.last_text ? { ...shown, last_text: replaceHandles(shown.last_text, bots) } : shown;
+        }),
+        activeSpaceId,
       ),
-      activeSpaceId,
-    );
-  }, [rows, bots, bot, live, activeSpaceId]);
+    [bots, bot, live, activeSpaceId],
+  );
   const [pending, setPending] = useState<PendingSend[]>([]);
   const [composerError, setComposerError] = useState<string | null>(null);
   const [focusNonce, setFocusNonce] = useState(0);
@@ -421,6 +429,7 @@ export function AssistantPage({
           isDispatcher={isDispatcher}
           threadKey={threadKey}
           machineId={bot?.machine_id ?? machineIds[0] ?? ""}
+          bots={bots}
           messages={transcript.messages}
           found={transcript.found}
           error={transcript.error}
@@ -832,6 +841,7 @@ function ThreadBody({
   isDispatcher,
   threadKey,
   machineId,
+  bots,
   messages,
   found,
   error,
@@ -853,6 +863,8 @@ function ThreadBody({
   threadKey: string;
   /** Where this thread's attached images live. */
   machineId: string;
+  /** The Bots list: system lines show a Bot's name where the line has its handle. */
+  bots: TerminalBot[];
   messages: TerminalTranscriptMessage[];
   found: boolean | null;
   error: string | null;
@@ -872,6 +884,28 @@ function ThreadBody({
   const status = bot ? botStatus(bot) : null;
   const botWorking = status?.key === "working" || status?.key === "starting";
   const items = useMemo(() => buildThreadItems(messages, { working: botWorking }), [messages, botWorking]);
+
+  // A draft named by id gets one card per thread, at its last mention.
+  const mentionTexts = useMemo(
+    () =>
+      items.flatMap((item) =>
+        item.kind === "assistant" || item.kind === "system" ? [item.text] : [],
+      ),
+    [items],
+  );
+  const resolvedDrafts = useMentionedDrafts(mentionTexts);
+  const mentionCards = useMemo(
+    () =>
+      lastMentionCards(
+        items.map((item) => ({
+          key: item.key,
+          text: item.kind === "assistant" || item.kind === "system" ? item.text : "",
+          explicit: item.kind === "assistant" || item.kind === "fold" ? item.artifacts : [],
+        })),
+        resolvedDrafts,
+      ),
+    [items, resolvedDrafts],
+  );
 
   // Which of this thread's sends the transcript already shows.
   const mine = useMemo(() => pending.filter((p) => p.key === threadKey), [pending, threadKey]);
@@ -924,7 +958,14 @@ function ThreadBody({
         )}
 
         {items.map((item) => (
-          <ThreadRow key={item.key} item={item} machineId={machineId} onOpenArtifact={onOpenArtifact} />
+          <ThreadRow
+            key={item.key}
+            item={item}
+            machineId={machineId}
+            bots={bots}
+            drafts={mentionCards.get(item.key) ?? []}
+            onOpenArtifact={onOpenArtifact}
+          />
         ))}
 
         {undeliveredAnswers.map((ask) => (
@@ -1029,10 +1070,14 @@ function ArtifactCards({ artifacts, onOpen }: { artifacts: ArtifactRef[]; onOpen
 function ThreadRow({
   item,
   machineId,
+  bots,
+  drafts,
   onOpenArtifact,
 }: {
   item: ThreadItem;
   machineId: string;
+  bots: TerminalBot[];
+  drafts: ArtifactRef[];
   onOpenArtifact: (artifact: ArtifactRef) => void;
 }) {
   switch (item.kind) {
@@ -1057,7 +1102,7 @@ function ThreadRow({
             </div>
           )}
           <ArtifactCards artifacts={item.artifacts} onOpen={onOpenArtifact} />
-          <DraftMentionCards text={item.text} shown={item.artifacts} onOpen={onOpenArtifact} />
+          <DraftMentionCards drafts={drafts} onOpen={onOpenArtifact} />
         </div>
       );
     case "progress":
@@ -1069,9 +1114,13 @@ function ThreadRow({
     case "system":
       return (
         <>
-          <SystemLine icon={item.icon} lead={item.lead} full={item.text} />
+          <SystemLine
+            icon={item.icon}
+            lead={replaceHandles(item.lead, bots)}
+            full={replaceHandles(item.text, bots)}
+          />
           <div className="odk-as-item">
-            <DraftMentionCards text={item.text} shown={[]} onOpen={onOpenArtifact} />
+            <DraftMentionCards drafts={drafts} onOpen={onOpenArtifact} />
           </div>
         </>
       );
