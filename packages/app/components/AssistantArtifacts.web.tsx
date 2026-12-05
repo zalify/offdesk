@@ -1,9 +1,10 @@
 // Work products in the 助理 page: the 64px card a thread shows for a draft, a table or a fetched file,
 // and the preview it opens (the existing DraftArtifactPreview, table embed and file preview).
 
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { File as FileIcon, FileText, Table2, X } from "lucide-react";
-import { artifactSubline, type ArtifactRef } from "@/lib/assistantModel";
+import { extractDraftCandidates, resolveDraftCandidates } from "@/lib/assistantDrafts";
+import { artifactSubline, mergeArtifactRefs, type ArtifactRef } from "@/lib/assistantModel";
 import { getDraftDatabase, listDraftDatabases, listDrafts, listMachines, type DraftInfo } from "@/lib/api";
 import { DatabaseEmbed } from "./draftdb/DatabaseEmbed.web";
 import { DraftArtifactPreview } from "./DraftArtifactPreview.web";
@@ -172,6 +173,56 @@ function FileBody({
   return (
     <div className="odk-as-modal-file" data-testid="assistant-artifact-file">
       <FilePreview machineId={machineId} path={artifact.ref} name={artifact.title} touch={false} onBack={onClose} />
+    </div>
+  );
+}
+
+/** Drafts named by id in `texts`, once the drafts API confirms them (a stray hex string gives nothing). */
+export function useMentionedDrafts(texts: string[]): ArtifactRef[] {
+  const ids = useMemo(() => {
+    const all: string[] = [];
+    for (const text of texts) for (const id of extractDraftCandidates(text)) if (!all.includes(id)) all.push(id);
+    return all;
+  }, [texts]);
+  const key = ids.join(",");
+  const [found, setFound] = useState<ArtifactRef[]>([]);
+  useEffect(() => {
+    if (ids.length === 0) {
+      setFound((prev) => (prev.length === 0 ? prev : []));
+      return;
+    }
+    let live = true;
+    resolveDraftCandidates(ids).then(
+      (refs) => live && setFound(refs),
+      () => live && setFound([]),
+    );
+    return () => {
+      live = false;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [key]);
+  return found;
+}
+
+/** Cards for the drafts a message names by id, except those it already shows. */
+export function DraftMentionCards({
+  text,
+  shown,
+  onOpen,
+}: {
+  text: string;
+  shown: ArtifactRef[];
+  onOpen: (artifact: ArtifactRef) => void;
+}) {
+  const texts = useMemo(() => [text], [text]);
+  const mentioned = useMentionedDrafts(texts);
+  const fresh = mergeArtifactRefs(shown, mentioned).slice(shown.length);
+  if (fresh.length === 0) return null;
+  return (
+    <div className="odk-as-cards" data-testid="assistant-artifact-cards">
+      {fresh.map((artifact) => (
+        <ArtifactCard key={artifact.key} artifact={artifact} onOpen={onOpen} />
+      ))}
     </div>
   );
 }

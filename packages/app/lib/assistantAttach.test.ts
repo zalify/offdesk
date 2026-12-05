@@ -4,6 +4,7 @@ import {
   attachFilename,
   attachMessageFits,
   buildAttachMessage,
+  defaultImageText,
   imageMimeFromPath,
   splitAttachMessage,
   validateAssistantImage,
@@ -16,6 +17,17 @@ describe("assistant attachments", () => {
     );
     expect(buildAttachMessage("  hi ", [])).toBe("hi");
     expect(buildAttachMessage("", ["/tmp/a.png"])).toContain("[Attached image: /tmp/a.png]");
+  });
+
+  it("words an image-only send by the image count", () => {
+    expect(defaultImageText(1)).toBe("请看这张图片：");
+    expect(defaultImageText(3)).toBe("请看这 3 张图片：");
+    expect(buildAttachMessage("", ["/tmp/a.png"])).toBe("请看这张图片： [Attached image: /tmp/a.png]");
+    expect(buildAttachMessage("", ["/tmp/a.png", "/tmp/b.png"])).toMatch(/^请看这 2 张图片： /);
+    expect(splitAttachMessage(buildAttachMessage("", ["/tmp/a.png", "/tmp/b.png"]))).toEqual({
+      text: "",
+      paths: ["/tmp/a.png", "/tmp/b.png"],
+    });
   });
 
   it("survives the hub's one-line sanitizer and splits back", () => {

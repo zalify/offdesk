@@ -111,7 +111,7 @@ async function mockGrowingTranscript(page: Page) {
     });
   });
   return {
-    deliver(role: "user" | "agent", text: string, at = Date.now()) {
+    deliver(role: "user" | "agent" | "tool", text: string, at = Date.now()) {
       seq += 100;
       messages.push({ id: `${seq}:0`, role, text, at_ms: at });
     },
@@ -119,25 +119,76 @@ async function mockGrowingTranscript(page: Page) {
 }
 
 /** Pastes `count` generated PNGs into the composer the way a browser does (ClipboardEvent + DataTransfer). */
-async function pasteImages(page: Page, colors: string[]): Promise<void> {
+async function pasteImages(page: Page, colors: string[], size: [number, number] = [160, 100]): Promise<void> {
   await page.getByTestId("assistant-input").focus();
-  await page.evaluate(async (list) => {
+  await page.evaluate(async ([list, [w, h]]) => {
     const target = document.querySelector('[data-testid="assistant-input"]') as HTMLElement;
     const dt = new DataTransfer();
-    for (const [i, color] of list.entries()) {
+    for (const [i, color] of (list as string[]).entries()) {
       const canvas = document.createElement("canvas");
-      canvas.width = 160;
-      canvas.height = 100;
+      canvas.width = w as number;
+      canvas.height = h as number;
       const ctx = canvas.getContext("2d")!;
       ctx.fillStyle = color;
-      ctx.fillRect(0, 0, 160, 100);
+      ctx.fillRect(0, 0, w as number, h as number);
       ctx.fillStyle = "#ffffff";
       ctx.fillRect(16, 16 + i * 8, 80, 12);
       const blob: Blob = await new Promise((res) => canvas.toBlob((b) => res(b!), "image/png"));
       dt.items.add(new File([blob], "image.png", { type: "image/png" }));
     }
     target.dispatchEvent(new ClipboardEvent("paste", { clipboardData: dt, bubbles: true, cancelable: true }));
-  }, colors);
+  }, [colors, size] as [string[], [number, number]]);
+}
+
+async function startSession(page: Page, profile: (typeof PROFILES)[number]) {
+  const mobile = profile.mobile;
+  await openApp(page);
+  await cleanup(page);
+  await resetMachineState(page);
+  await requestMachineControl(page);
+  const headers = await getAuthHeaders(page);
+
+  const made = await page.request.post("/api/spaces", { headers, data: { name: "助理附件", default_cwd: BOT_DIR } });
+  expect(made.ok(), await made.text()).toBeTruthy();
+  const space = (await made.json()) as { id: string };
+  await page.evaluate(
+    ([key, id, theme]) => {
+      localStorage.setItem(key, id);
+      localStorage.setItem("offdesk:sessions-sidebar", "shown");
+      localStorage.setItem("offdesk:page", "workbench");
+      localStorage.setItem("offdesk:theme", theme);
+    },
+    [ACTIVE_SPACE_KEY, space.id, profile.theme],
+  );
+  await page.reload();
+  await page
+    .locator(mobile ? '[data-testid="mobile-workbench"]' : '[data-testid="team-list"]')
+    .waitFor({ state: "visible", timeout: 20_000 });
+  const ann = await createAnn(page, mobile);
+  const transcript = await mockGrowingTranscript(page);
+  // The fake claude never reports a finished turn, so the hub would call it 「在做」 for good. A real
+  // Bot's hooks say idle between turns; the test decides what they say.
+  const run = { status: "idle" as "idle" | "working" };
+  await page.route("**/api/terminal-bots*", async (route) => {
+    if (route.request().method() !== "GET" || new URL(route.request().url()).pathname !== "/api/terminal-bots") {
+      return route.fallback();
+    }
+    const res = await route.fetch();
+    const bots = (await res.json()) as Array<Record<string, unknown>>;
+    await route.fulfill({
+      response: res,
+      json: bots.map((b) => ({ ...b, run_reporting: true, run_status: run.status, stuck_reason: null })),
+    });
+  });
+
+  if (mobile) {
+    await mobileOpenHostSheet(page);
+    await page.getByTestId("mobile-menu-assistant").click();
+  } else {
+    await page.getByTestId("title-tab-assistant").click();
+  }
+  await expect(page.getByTestId("assistant-page")).toBeVisible();
+  return { mobile, headers, space, ann, transcript, run };
 }
 
 for (const profile of PROFILES) {
@@ -151,39 +202,7 @@ for (const profile of PROFILES) {
 
     test("no stuck 排队中 behind an agent message; pasted images upload, send and render", async ({ page }) => {
       test.setTimeout(360_000);
-      const mobile = profile.mobile;
-      await openApp(page);
-      await cleanup(page);
-      await resetMachineState(page);
-      await requestMachineControl(page);
-      const headers = await getAuthHeaders(page);
-
-      const made = await page.request.post("/api/spaces", { headers, data: { name: "助理附件", default_cwd: BOT_DIR } });
-      expect(made.ok(), await made.text()).toBeTruthy();
-      const space = (await made.json()) as { id: string };
-      await page.evaluate(
-        ([key, id, theme]) => {
-          localStorage.setItem(key, id);
-          localStorage.setItem("offdesk:sessions-sidebar", "shown");
-          localStorage.setItem("offdesk:page", "workbench");
-          localStorage.setItem("offdesk:theme", theme);
-        },
-        [ACTIVE_SPACE_KEY, space.id, profile.theme],
-      );
-      await page.reload();
-      await page
-        .locator(mobile ? '[data-testid="mobile-workbench"]' : '[data-testid="team-list"]')
-        .waitFor({ state: "visible", timeout: 20_000 });
-      const ann = await createAnn(page, mobile);
-      const transcript = await mockGrowingTranscript(page);
-
-      if (mobile) {
-        await mobileOpenHostSheet(page);
-        await page.getByTestId("mobile-menu-assistant").click();
-      } else {
-        await page.getByTestId("title-tab-assistant").click();
-      }
-      await expect(page.getByTestId("assistant-page")).toBeVisible();
+      const { mobile, headers, ann, transcript } = await startSession(page, profile);
 
       // a. Dispatcher not started: an image can already be attached; it uploads to the machine the send will use.
       await page.getByTestId("assistant-row-dispatcher").click();
@@ -302,6 +321,134 @@ for (const profile of PROFILES) {
       });
       await expect(page.getByTestId("assistant-composer-error")).toContainText("只支持");
       await expect(page.getByTestId("assistant-attachment")).toHaveCount(0);
+    });
+
+    test("thread reads calmly: turn folds, draft cards by id, one-line hand-offs, no #tags, honest image text", async ({ page }) => {
+      test.setTimeout(360_000);
+      const { mobile, headers, ann, transcript, run } = await startSession(page, profile);
+      const shot = (name: string) => page.screenshot({ path: `${SHOTS}/${profile.name}-${profile.theme}-${name}.png` });
+
+      // A real draft the worker "wrote"; its id appears only in prose.
+      const made = await page.request.post("/api/drafts", {
+        headers,
+        data: { title: "e2e 测试现状", content: "# e2e 测试现状\n\n共有 72 个 spec 文件。" },
+      });
+      expect(made.ok(), await made.text()).toBeTruthy();
+      const short = ((await made.json()) as { id: string }).id.slice(0, 8);
+
+      transcript.deliver("user", "[Offdesk] 主人：验收一下那份文档");
+      transcript.deliver("agent", "Before accepting, I'll spot-check the key claims.");
+      transcript.deliver("tool", "Read: /srv/doc.md");
+      transcript.deliver("agent", "I count 72 spec files, but the draft says 68. Checking where the difference comes from.");
+      transcript.deliver("tool", "Bash: grep -c spec e2e/tests");
+      transcript.deliver("tool", "Bash: ls e2e/tests");
+      transcript.deliver(
+        "agent",
+        `《e2e 测试现状》整理好了，是草稿 ${short}。另外 deadbeef 只是一串随机字符。\n\n#1 已验收，见 #8 一节。`,
+      );
+      transcript.deliver(
+        "user",
+        '[Offdesk] @e2e 交回 #1 待验收：附了 diff 已原地更新草稿《e2e 测试现状》，spec 文件数 68→72。对照验收标准检查后用 offdesk item accept 1 --note "…" 或 offdesk item reject 1 --note "…"',
+      );
+
+      await page.getByTestId("assistant-row-ann").click();
+      await expect(page.getByTestId("assistant-thread-name")).toHaveText("ann");
+
+      // One fold for the whole turn; the interim lines are inside it, not paragraphs.
+      await expect(page.getByTestId("assistant-message").filter({ hasText: "整理好了" })).toBeVisible({ timeout: 20_000 });
+      await expect(page.getByTestId("assistant-fold")).toHaveCount(1);
+      await expect(page.getByTestId("assistant-fold-toggle")).toHaveText("做了 3 步");
+      await expect(page.getByTestId("assistant-message").filter({ hasText: "spot-check" })).toHaveCount(0);
+      await expect(page.getByTestId("assistant-message")).toHaveCount(1);
+      await page.getByTestId("assistant-fold-toggle").click();
+      await expect(page.getByTestId("assistant-step-note")).toHaveCount(2);
+      await expect(page.getByTestId("assistant-step-note").first()).toContainText("spot-check");
+      await page.getByTestId("assistant-fold-toggle").click();
+
+      // The draft named by id gets one card (the random hex gets none); it opens the draft.
+      const cards = page.getByTestId("assistant-message").getByTestId("assistant-artifact-card");
+      await expect(cards).toHaveCount(1, { timeout: 20_000 });
+      await expect(cards.first()).toContainText("e2e 测试现状");
+      await expect(cards.first()).toContainText("文档");
+
+      // `#1` and `#8` are plain text, not tag pills.
+      await expect(page.getByTestId("assistant-message").filter({ hasText: "已验收" })).toContainText("#1");
+      await expect(page.getByTestId("assistant-messages").locator(".odk-inline-tag")).toHaveCount(0);
+
+      // The hand-off is one dim line, no CLI hint; a click opens all of it.
+      const system = page.getByTestId("assistant-system-line").first();
+      await expect(system).toHaveText("@e2e 交回 #1 待验收");
+      expect((await system.boundingBox())!.height).toBeLessThan(26);
+      await system.click();
+      await expect(system).toContainText("已原地更新草稿");
+      await expect(system).not.toContainText("offdesk");
+      await system.click();
+      await expect(system).toHaveText("@e2e 交回 #1 待验收");
+      await page.mouse.move(2, 2);
+      await shot("thread-folded-draft-card");
+
+      await cards.first().click();
+      await expect(page.getByTestId("assistant-artifact-modal")).toContainText("72 个 spec", { timeout: 20_000 });
+      await page.getByTestId("assistant-artifact-close").click();
+
+      // The detail rail's 资料库 lists the draft too.
+      await page.getByTestId("assistant-rail-toggle").click();
+      await expect(page.getByTestId("assistant-rail-library")).toContainText("e2e 测试现状", { timeout: 20_000 });
+      // The phone's sheet covers the toggle; Escape closes it (desktop: toggle again).
+      if (mobile) await page.keyboard.press("Escape");
+      else await page.getByTestId("assistant-rail-toggle").click();
+      await expect(page.getByTestId("assistant-rail-library")).toHaveCount(0);
+
+      // The list row follows the open thread at once (the hub's own preview lags).
+      if (mobile) await page.getByTestId("assistant-back").click();
+      await expect(page.getByTestId("assistant-row-ann").getByTestId("assistant-row-preview")).toContainText("整理好了", {
+        timeout: 20_000,
+      });
+      await page.getByTestId("assistant-row-ann").click();
+
+      // An image-only send: the wording counts the images; the bubble shows a wide image uncropped.
+      await pasteImages(page, ["#3b6ea8"], [360, 120]);
+      await expect(page.getByTestId("assistant-attachment")).toHaveAttribute("data-state", "done", { timeout: 30_000 });
+      await page.getByTestId("assistant-send").click();
+      let hubText = "";
+      await expect
+        .poll(
+          async () => {
+            const res = await page.request.get(`/api/bot-messages?bot_id=${encodeURIComponent(ann.id)}&limit=50`, { headers });
+            const rows = (await res.json()) as Array<{ text: string; delivery_status: string }>;
+            const row = rows.find((m) => m.text.includes("Attached image"));
+            hubText = row?.text ?? "";
+            return row?.delivery_status ?? "none";
+          },
+          { timeout: 90_000 },
+        )
+        .toBe("delivered");
+      expect(hubText).toContain("请看这张图片：");
+      expect(hubText).not.toContain("这些图片");
+      transcript.deliver("user", `[Offdesk] 主人：${hubText.replace(/^\[Offdesk\] 主人[:：]\s*/, "")}`);
+      await expect(page.getByTestId("assistant-queued")).toHaveCount(0, { timeout: 20_000 });
+      const img = page.getByTestId("assistant-message-image").locator("img");
+      await expect(img).toBeVisible({ timeout: 20_000 });
+      const box = (await img.boundingBox())!;
+      expect(box.width / box.height).toBeGreaterThan(2.8);
+      expect(box.width / box.height).toBeLessThan(3.2);
+      await page.mouse.move(2, 2);
+      await shot("thread-wide-image");
+
+      // While the Bot is working, its latest in-between line is one dim line under the fold, not a paragraph.
+      run.status = "working";
+      transcript.deliver("user", "[Offdesk] 主人：再核对一遍第二节");
+      transcript.deliver("agent", "先把第二节的数字重新数一遍。");
+      transcript.deliver("tool", "Bash: grep -c test e2e/tests");
+      await expect(page.getByTestId("assistant-progress")).toContainText("先把第二节的数字重新数一遍", { timeout: 30_000 });
+      await expect(page.getByTestId("assistant-message").filter({ hasText: "第二节的数字" })).toHaveCount(0);
+      await page.mouse.move(2, 2);
+      await shot("thread-working-progress");
+      // Turn over: the same line is the answer again.
+      run.status = "idle";
+      transcript.deliver("agent", "第二节没有问题。");
+      await expect(page.getByTestId("assistant-message").filter({ hasText: "第二节没有问题" })).toBeVisible({ timeout: 30_000 });
+      await expect(page.getByTestId("assistant-progress")).toHaveCount(0);
     });
   });
 }

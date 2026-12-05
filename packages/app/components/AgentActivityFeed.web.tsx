@@ -224,6 +224,25 @@ export function ActivityStepList({
       }}
     >
       {steps.map((step) => {
+        if (step.note) {
+          return (
+            <div
+              key={step.key}
+              data-testid="assistant-step-note"
+              style={{
+                padding: "3px 4px 3px 26px",
+                color: colors.fg2,
+                fontSize: 13,
+                lineHeight: 1.5,
+                fontFamily: PROSE_FONT,
+                whiteSpace: "pre-wrap",
+                overflowWrap: "anywhere",
+              }}
+            >
+              {step.note}
+            </div>
+          );
+        }
         const sem = parseSemanticTool(step);
         const isRunning = step.status === "running";
         const isErr = step.status === "error" || step.status === "failed";

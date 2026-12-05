@@ -36,9 +36,13 @@ import {
   buildThreadItems,
   matchDeliveredSends,
   listPreview,
+  liveRowActivity,
+  mergeArtifactRefs,
   listTimeLabel,
   rowMark,
   stepVerbZh,
+  stripOwnerPrefix,
+  systemLineText,
   threadArtifacts,
   threadTimeLabel,
   activityAt,
@@ -68,7 +72,7 @@ import {
 } from "@/lib/terminalTranscriptApi";
 import { useNeedsYou } from "@/lib/useNeedsYou";
 import { ActivityStepList } from "./AgentActivityFeed.web";
-import { ArtifactCard, ArtifactPreviewModal } from "./AssistantArtifacts.web";
+import { ArtifactCard, ArtifactPreviewModal, DraftMentionCards, useMentionedDrafts } from "./AssistantArtifacts.web";
 import {
   AttachmentStrip,
   OwnerBubble,
@@ -234,7 +238,42 @@ export function AssistantPage({
 
   // On the phone's list nothing is open: no transcript to poll and nothing to mark seen.
   const transcript = useBotTranscript(view === "thread" ? bot : null);
-  const library = useMemo(() => threadArtifacts(transcript.messages), [transcript.messages]);
+  // Drafts the thread names by id (not by a CLI line) join the 资料库 once the drafts API knows them.
+  const draftTexts = useMemo(
+    () => transcript.messages
+        .filter((m) => m.role === "agent" || (m.role === "user" && !stripOwnerPrefix(m.text) && systemLineText(m.text) !== null))
+        .map((m) => m.text),
+    [transcript.messages],
+  );
+  const mentionedDrafts = useMentionedDrafts(draftTexts);
+  const library = useMemo(
+    () => mergeArtifactRefs(threadArtifacts(transcript.messages), mentionedDrafts),
+    [transcript.messages, mentionedDrafts],
+  );
+
+  // The hub's list preview refreshes on a timer; the open thread often knows better. Use its newest
+  // agent text for that row's preview and time, and ask the hub once.
+  const live = useMemo(
+    () => (bot ? liveRowActivity(bot, transcript.messages) : null),
+    [bot, transcript.messages],
+  );
+  const refreshedLive = useRef("");
+  useEffect(() => {
+    if (!bot || !live) return;
+    const stamp = `${bot.id}:${live.id}`;
+    if (refreshedLive.current === stamp) return;
+    refreshedLive.current = stamp;
+    void refreshBots();
+  }, [bot, live]);
+  const listRows = useMemo(() => {
+    if (!bot || !live) return rows;
+    return buildAssistantRows(
+      bots.map((b) =>
+        b.id === bot.id ? { ...b, last_text: live.text, last_role: "assistant" as const, last_at: live.atMs } : b,
+      ),
+      activeSpaceId,
+    );
+  }, [rows, bots, bot, live, activeSpaceId]);
   const [pending, setPending] = useState<PendingSend[]>([]);
   const [composerError, setComposerError] = useState<string | null>(null);
   const [focusNonce, setFocusNonce] = useState(0);
@@ -359,8 +398,8 @@ export function AssistantPage({
         spaces={spaces}
         activeSpaceId={activeSpaceId}
         onSelectSpace={onSelectSpace}
-        dispatcher={rows.dispatcher}
-        members={rows.members}
+        dispatcher={listRows.dispatcher}
+        members={listRows.members}
         selected={phone ? "" : isDispatcher ? DISPATCHER : selected}
         phone={phone}
         onSelect={openRow}
@@ -830,7 +869,9 @@ function ThreadBody({
   onOpenTerminal?: () => void;
   onOpenArtifact: (artifact: ArtifactRef) => void;
 }) {
-  const items = useMemo(() => buildThreadItems(messages), [messages]);
+  const status = bot ? botStatus(bot) : null;
+  const botWorking = status?.key === "working" || status?.key === "starting";
+  const items = useMemo(() => buildThreadItems(messages, { working: botWorking }), [messages, botWorking]);
 
   // Which of this thread's sends the transcript already shows.
   const mine = useMemo(() => pending.filter((p) => p.key === threadKey), [pending, threadKey]);
@@ -839,9 +880,7 @@ function ThreadBody({
     if (delivered.length > 0) onPendingDelivered(delivered);
   }, [delivered, onPendingDelivered]);
 
-  const status = bot ? botStatus(bot) : null;
-  const working =
-    status?.key === "working" || status?.key === "starting" || (!bot && queued.length > 0);
+  const working = botWorking || (!bot && queued.length > 0);
 
   // The scroller is a column-reverse box: the bottom is where it rests, new messages and late
   // markdown stay anchored there, and scrolling up simply leaves it (no JS pinning to fight with).
@@ -933,12 +972,45 @@ function ThreadBody({
   );
 }
 
-function SystemLine({ icon, children }: { icon: "handoff" | "info"; children: React.ReactNode }) {
+/** One dim line; a click opens the full text (hand-offs carry paragraphs meant for the Bot). */
+function SystemLine({
+  icon,
+  lead,
+  full,
+  children,
+}: {
+  icon: "handoff" | "info";
+  lead?: string;
+  full?: string;
+  children?: React.ReactNode;
+}) {
   const Glyph = icon === "handoff" ? ArrowRightLeft : Info;
+  const [open, setOpen] = useState(false);
+  const expandable = full !== undefined && lead !== undefined && full.trim() !== lead.trim();
+  const text = children ?? (open ? full : lead);
   return (
-    <div className="odk-as-system" data-testid="assistant-system-line">
+    <div
+      className={`odk-as-system${expandable ? " odk-as-system--click" : ""}`}
+      data-testid="assistant-system-line"
+      data-open={open ? "true" : undefined}
+      role={expandable ? "button" : undefined}
+      tabIndex={expandable ? 0 : undefined}
+      aria-expanded={expandable ? open : undefined}
+      title={expandable && !open ? full : undefined}
+      onClick={expandable ? () => setOpen((v) => !v) : undefined}
+      onKeyDown={
+        expandable
+          ? (e) => {
+              if (e.key === "Enter" || e.key === " ") {
+                e.preventDefault();
+                setOpen((v) => !v);
+              }
+            }
+          : undefined
+      }
+    >
       <Glyph size={13} aria-hidden />
-      <span>{children}</span>
+      <span>{text}</span>
     </div>
   );
 }
@@ -981,14 +1053,28 @@ function ThreadRow({
         <div className="odk-as-item" data-testid="assistant-message">
           {item.text.trim() && (
             <div className="odk-as-prose">
-              <DraftArtifactPreview content={item.text} compact />
+              <DraftArtifactPreview content={item.text} compact noTags />
             </div>
           )}
           <ArtifactCards artifacts={item.artifacts} onOpen={onOpenArtifact} />
+          <DraftMentionCards text={item.text} shown={item.artifacts} onOpen={onOpenArtifact} />
+        </div>
+      );
+    case "progress":
+      return (
+        <div className="odk-as-progress" data-testid="assistant-progress" title={item.text}>
+          正在… {item.text}
         </div>
       );
     case "system":
-      return <SystemLine icon={item.icon}>{item.text}</SystemLine>;
+      return (
+        <>
+          <SystemLine icon={item.icon} lead={item.lead} full={item.text} />
+          <div className="odk-as-item">
+            <DraftMentionCards text={item.text} shown={[]} onOpen={onOpenArtifact} />
+          </div>
+        </>
+      );
     case "fold":
       return (
         <>

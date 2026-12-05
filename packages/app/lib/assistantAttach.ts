@@ -35,12 +35,17 @@ export function attachFilename(file: { name?: string; type?: string }, seq: numb
   return `assistant-${Date.now().toString(36)}-${stem}${ext}`;
 }
 
+/** What an image-only send says: 「请看这张图片：」 for one, 「请看这 3 张图片：」 for more. */
+export function defaultImageText(count: number): string {
+  return count === 1 ? "请看这张图片：" : `请看这 ${count} 张图片：`;
+}
+
 /** Text first, then one `[Attached image: path]` per image, joined by spaces (the hub flattens lines anyway). */
 export function buildAttachMessage(text: string, paths: string[]): string {
   const lines = paths.map((p) => `[Attached image: ${p}]`);
   const body = text.trim();
   if (lines.length === 0) return body;
-  return [body || "请看这些图片：", ...lines].join(" ");
+  return [body || defaultImageText(paths.length), ...lines].join(" ");
 }
 
 /** Whether `buildAttachMessage` would survive the hub's cap whole. */
@@ -58,7 +63,8 @@ export function splitAttachMessage(text: string): { text: string; paths: string[
     return "";
   });
   const cleaned = rest.replace(/[ \t]+/g, " ").trim();
-  return { text: cleaned === "请看这些图片：" && paths.length > 0 ? "" : cleaned, paths };
+  const isDefault = /^请看(?:这张|这 \d+ 张|这些)图片：$/.test(cleaned);
+  return { text: isDefault && paths.length > 0 ? "" : cleaned, paths };
 }
 
 export function pathBasename(path: string): string {

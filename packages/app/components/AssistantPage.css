@@ -73,6 +73,11 @@
 @media(hover:hover){.odk-as-fold-btn:hover{color:rgb(var(--color-fg-1))}}
 .odk-as-system{align-self:center;display:inline-flex;align-items:center;gap:6px;max-width:100%;margin-top:14px;font-size:12px;line-height:1.4;color:rgb(var(--color-fg-3));text-align:center}
 .odk-as-system svg{flex:none}
+.odk-as-system span{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.odk-as-system--click{cursor:pointer}
+.odk-as-system[data-open=true]{align-items:flex-start;text-align:left}
+.odk-as-system[data-open=true] span{white-space:normal;overflow-wrap:anywhere}
+.odk-as-progress{margin-top:6px;font-size:13px;line-height:1.5;color:rgb(var(--color-fg-3));overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .odk-as-time{align-self:center;margin-top:20px;font-family:var(--font-mono);font-size:11px;color:rgb(var(--color-fg-3))}
 .odk-as-empty{align-self:center;margin:0 auto;max-width:360px;display:flex;flex-direction:column;align-items:center;gap:12px;text-align:center;color:rgb(var(--color-fg-2));font-size:14px;line-height:1.6;padding:48px 0}
 .odk-as-empty strong{color:rgb(var(--color-fg-0));font-size:17px;font-weight:600}
@@ -227,9 +232,10 @@
 .odk-as-chip-x[data-phone=true]::after{content:"";position:absolute;inset:-13px}
 .odk-as-thumbs{display:flex;flex-wrap:wrap;justify-content:flex-end;gap:6px}
 .odk-as-thumbs[data-has-text=true]{margin-top:8px}
-.odk-as-thumb{display:inline-flex;align-items:center;justify-content:center;width:96px;height:96px;border-radius:8px;overflow:hidden;background:rgb(var(--color-bg-2));color:rgb(var(--color-fg-3))}
-.odk-as-thumb img{width:100%;height:100%;object-fit:cover;display:block}
-.odk-as[data-phone=true] .odk-as-thumb{width:84px;height:84px}
+.odk-as-thumb{display:inline-flex;align-items:center;justify-content:center;min-width:96px;min-height:96px;border-radius:8px;overflow:hidden;background:rgb(var(--color-bg-2));color:rgb(var(--color-fg-3))}
+.odk-as-thumb[data-loaded=true]{min-width:0;min-height:0;background:transparent}
+.odk-as-thumb img{display:block;width:auto;height:auto;max-width:min(320px,100%);max-height:240px;object-fit:contain;border-radius:8px}
+.odk-as[data-phone=true] .odk-as-thumb img{max-width:min(240px,100%);max-height:200px}
 .odk-as-filechip{display:inline-flex;align-items:center;gap:6px;max-width:220px;padding:4px 8px;border-radius:6px;background:rgb(var(--color-bg-2));color:rgb(var(--color-fg-2));font-size:12px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 @media(prefers-reduced-motion:no-preference){.odk-as-spin{animation:odkAsSpin .9s linear infinite}}
 @keyframes odkAsSpin{to{transform:rotate(360deg)}}

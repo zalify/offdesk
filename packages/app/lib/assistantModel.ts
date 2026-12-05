@@ -26,7 +26,8 @@ export type ThreadItem =
   | { kind: "owner"; key: string; text: string; atMs?: number }
   | { kind: "assistant"; key: string; text: string; atMs?: number; artifacts: ArtifactRef[] }
   | { kind: "fold"; key: string; steps: ActivityStep[]; summary: string; artifacts: ArtifactRef[] }
-  | { kind: "system"; key: string; text: string; icon: SystemIcon; atMs?: number }
+  | { kind: "system"; key: string; text: string; /** One line: the clause before the first 「：」. */ lead: string; icon: SystemIcon; atMs?: number }
+  | { kind: "progress"; key: string; text: string }
   | { kind: "question"; key: string; questions: TerminalTranscriptQuestion[] };
 
 /** The text of an owner line typed by Offdesk ("[Offdesk] 主人：…"), or null when it is not one. */
@@ -40,27 +41,58 @@ export function systemLineText(text: string): string | null {
   return text.replace(OFFDESK_PREFIX, "").trim();
 }
 
-/** How a fold reads: 「做了 5 步」, or 「改了 2 个文件」 when every step is an edit. */
+/** How a fold reads: 「做了 5 步」, or 「改了 2 个文件」 when every step is an edit. Interim notes are not steps. */
 export function foldSummary(steps: ActivityStep[]): string {
-  const semantic = steps.map((step) => parseSemanticTool(step));
+  const real = steps.filter((step) => !step.note);
+  const semantic = real.map((step) => parseSemanticTool(step));
   if (semantic.length > 0 && semantic.every((s) => s.category === "edit")) {
     const files = new Set(semantic.map((s) => s.target).filter(Boolean));
     return `改了 ${Math.max(1, files.size || semantic.length)} 个文件`;
   }
-  return `做了 ${steps.length} 步`;
+  return `做了 ${real.length} 步`;
 }
+
+/** Machine-facing tails (「…用 offdesk item accept 1 --note …」) are for the Bot, not for the owner. */
+export function stripCliHint(text: string): string {
+  return text
+    .replace(/\s*(?:(?:然后|再|并|或)?用\s*)?`?offdesk\s[\s\S]*$/i, "")
+    .replace(/[\s，,、；;：:]+$/, "")
+    .trim();
+}
+
+/** The one-line lead of a system line: up to the first 「：」 or the first sentence end, CLI hints removed. */
+export function systemLead(text: string): string {
+  const clean = stripCliHint(text.replace(/\s+/g, " ").trim());
+  const colon = clean.search(/[：:]/);
+  let lead = colon > 0 ? clean.slice(0, colon) : clean;
+  const end = lead.search(/[。！？!?]|\.(?:\s|$)/);
+  if (end > 0) lead = lead.slice(0, end);
+  return lead.trim() || clean;
+}
+
+export interface BuildThreadOptions {
+  /** The Bot is working right now: the turn's last text is progress, not an answer yet. */
+  working?: boolean;
+}
+
+type TurnEntry =
+  | { type: "tool"; msg: TerminalTranscriptMessage; step: ActivityStep }
+  | { type: "text"; msg: TerminalTranscriptMessage };
 
 /**
  * Turns the raw transcript into what the thread draws. Rules, in order:
  * - a user line starting 「[Offdesk] 主人：」 is the owner; other 「[Offdesk] …」 lines are
  *   system lines (never shown as the owner's); a plain user line is the owner typing in the terminal;
- * - consecutive tool calls fold into one 「做了 N 步」 item;
- * - an agent message is assistant prose (empty ones are dropped);
+ * - a turn runs from one such line to the next. Its tool calls and every agent text that is followed by
+ *   more tool calls fold into ONE 「做了 N 步」 item (the texts as plain note rows); the agent texts at the
+ *   end of the turn are the answer and stay prose;
+ * - while the Bot is still working, the turn's last text is dim progress, not prose;
  * - a gap of 10 minutes or more between two timed messages inserts a time separator.
  */
-export function buildThreadItems(messages: TerminalTranscriptMessage[]): ThreadItem[] {
+export function buildThreadItems(messages: TerminalTranscriptMessage[], opts: BuildThreadOptions = {}): ThreadItem[] {
   const out: ThreadItem[] = [];
   let lastAt: number | undefined;
+  let turn: TurnEntry[] = [];
 
   const stamp = (atMs: number | undefined, key: string) => {
     if (typeof atMs !== "number") return;
@@ -70,64 +102,7 @@ export function buildThreadItems(messages: TerminalTranscriptMessage[]): ThreadI
     lastAt = atMs;
   };
 
-  for (const msg of messages) {
-    if (msg.role === "tool") {
-      if (msg.questions && msg.questions.length > 0) {
-        out.push({ kind: "question", key: msg.id, questions: msg.questions });
-        continue;
-      }
-      const step: ActivityStep = {
-        key: msg.id,
-        kind: "tool",
-        title: msg.text,
-        status: "completed",
-        text: "",
-      };
-      const found = extractArtifactRefs(msg.text).filter((r) => !r.embedded);
-      const prev = out[out.length - 1];
-      if (prev && prev.kind === "fold") {
-        prev.steps.push(step);
-        prev.summary = foldSummary(prev.steps);
-        prev.artifacts = mergeArtifactRefs(prev.artifacts, found);
-      } else {
-        out.push({
-          kind: "fold",
-          key: `fold-${msg.id}`,
-          steps: [step],
-          summary: foldSummary([step]),
-          artifacts: found,
-        });
-      }
-      continue;
-    }
-
-    if (msg.role === "user") {
-      const owner = stripOwnerPrefix(msg.text);
-      if (owner !== null) {
-        stamp(msg.at_ms, msg.id);
-        out.push({ kind: "owner", key: msg.id, text: owner, atMs: msg.at_ms });
-        continue;
-      }
-      const system = systemLineText(msg.text);
-      if (system !== null) {
-        stamp(msg.at_ms, msg.id);
-        out.push({
-          kind: "system",
-          key: msg.id,
-          text: system,
-          icon: /移交|交给|handoff/i.test(system) ? "handoff" : "info",
-          atMs: msg.at_ms,
-        });
-        continue;
-      }
-      if (!msg.text.trim()) continue;
-      stamp(msg.at_ms, msg.id);
-      out.push({ kind: "owner", key: msg.id, text: msg.text.trim(), atMs: msg.at_ms });
-      continue;
-    }
-
-    // agent
-    if (!msg.text.trim()) continue;
+  const pushProse = (msg: TerminalTranscriptMessage) => {
     stamp(msg.at_ms, msg.id);
     out.push({
       kind: "assistant",
@@ -136,8 +111,113 @@ export function buildThreadItems(messages: TerminalTranscriptMessage[]): ThreadI
       atMs: msg.at_ms,
       artifacts: extractArtifactRefs(msg.text).filter((r) => !r.embedded),
     });
+  };
+
+  const flush = (isLast: boolean) => {
+    const entries = turn;
+    turn = [];
+    if (entries.length === 0) return;
+    let lastTool = -1;
+    entries.forEach((e, i) => {
+      if (e.type === "tool") lastTool = i;
+    });
+    const working = isLast && opts.working === true;
+    let tail = entries.slice(lastTool + 1) as Array<Extract<TurnEntry, { type: "text" }>>;
+    let folded = entries.slice(0, lastTool + 1);
+    let progress: string | null = null;
+    if (working && tail.length > 0) {
+      // The last text of a live turn may still be growing into the answer: show it as progress.
+      folded = [...folded, ...tail.slice(0, -1)];
+      progress = oneLine(stripArtifactLines(tail[tail.length - 1].msg.text));
+      tail = [];
+    }
+    if (folded.length > 0) {
+      const steps: ActivityStep[] = folded.map((e) =>
+        e.type === "tool"
+          ? e.step
+          : {
+              key: e.msg.id,
+              kind: "tool",
+              title: "",
+              status: "completed",
+              text: "",
+              note: stripArtifactLines(e.msg.text),
+            },
+      );
+      let artifacts: ArtifactRef[] = [];
+      for (const e of folded) {
+        artifacts = mergeArtifactRefs(
+          artifacts,
+          extractArtifactRefs(e.msg.text).filter((r) => !r.embedded),
+        );
+      }
+      if (working && progress === null) {
+        const notes = steps.filter((st) => st.note);
+        if (notes.length > 0) progress = oneLine(notes[notes.length - 1].note!);
+      }
+      out.push({
+        kind: "fold",
+        key: `fold-${folded[0].msg.id}`,
+        steps,
+        summary: foldSummary(steps),
+        artifacts,
+      });
+    }
+    for (const e of tail) pushProse(e.msg);
+    if (working && progress) {
+      out.push({ kind: "progress", key: `progress-${entries[entries.length - 1].msg.id}`, text: progress });
+    }
+  };
+
+  for (const msg of messages) {
+    if (msg.role === "tool") {
+      if (msg.questions && msg.questions.length > 0) {
+        flush(false);
+        out.push({ kind: "question", key: msg.id, questions: msg.questions });
+        continue;
+      }
+      turn.push({
+        type: "tool",
+        msg,
+        step: { key: msg.id, kind: "tool", title: msg.text, status: "completed", text: "" },
+      });
+      continue;
+    }
+
+    if (msg.role === "user") {
+      const owner = stripOwnerPrefix(msg.text);
+      const system = owner === null ? systemLineText(msg.text) : null;
+      if (owner === null && system === null && !msg.text.trim()) continue;
+      flush(false);
+      stamp(msg.at_ms, msg.id);
+      if (owner !== null) {
+        out.push({ kind: "owner", key: msg.id, text: owner, atMs: msg.at_ms });
+      } else if (system !== null) {
+        const full = stripCliHint(system);
+        out.push({
+          kind: "system",
+          key: msg.id,
+          text: full || system,
+          lead: systemLead(system),
+          icon: /移交|交给|handoff/i.test(system) ? "handoff" : "info",
+          atMs: msg.at_ms,
+        });
+      } else {
+        out.push({ kind: "owner", key: msg.id, text: msg.text.trim(), atMs: msg.at_ms });
+      }
+      continue;
+    }
+
+    // agent
+    if (!msg.text.trim()) continue;
+    turn.push({ type: "text", msg });
   }
+  flush(true);
   return out;
+}
+
+function oneLine(text: string): string {
+  return text.replace(/\s+/g, " ").trim();
 }
 
 /**
@@ -245,11 +325,38 @@ export function plainPreview(text: string): string {
     .trim();
 }
 
-/** The second line of a list row. The owner's last word is prefixed 「你：」. */
+/**
+ * The second line of a list row. The owner's last word is prefixed 「你：」; a machine line
+ * (「[Offdesk] #1 被退回…」) is shown without its tag and without 「你：」.
+ */
 export function listPreview(bot: TerminalBot, isDispatcher: boolean): string {
-  const text = bot.last_text ? plainPreview(bot.last_text) : "";
+  let text = bot.last_text ? plainPreview(bot.last_text) : "";
   if (!text) return isDispatcher ? DISPATCHER_EMPTY_PREVIEW : "还没有消息";
-  return bot.last_role === "user" ? `你：${text}` : text;
+  if (bot.last_role !== "user") return text;
+  const owner = stripOwnerPrefix(text);
+  if (owner !== null) return `你：${owner}`;
+  const system = systemLineText(text);
+  if (system !== null) {
+    text = systemLead(system);
+    return text;
+  }
+  return `你：${text}`;
+}
+
+/**
+ * A row's last activity as the open thread already knows it: the thread's newest agent text, when it is
+ * newer than what the hub's (timer-driven) preview says. Null when the hub is up to date.
+ */
+export function liveRowActivity(
+  bot: Pick<TerminalBot, "last_at">,
+  messages: TerminalTranscriptMessage[],
+): { id: string; text: string; atMs: number } | null {
+  for (let i = messages.length - 1; i >= 0; i--) {
+    const msg = messages[i];
+    if (msg.role !== "agent" || !msg.text.trim() || typeof msg.at_ms !== "number") continue;
+    return msg.at_ms > (bot.last_at ?? 0) ? { id: msg.id, text: msg.text, atMs: msg.at_ms } : null;
+  }
+  return null;
 }
 
 export type RowMark = "waiting" | "working" | "unread" | "none";

@@ -8,6 +8,9 @@ import {
   buildAssistantRows,
   buildThreadItems,
   deliveredOwnerTexts,
+  liveRowActivity,
+  stripCliHint,
+  systemLead,
   matchDeliveredSends,
   foldSummary,
   listPreview,
@@ -69,18 +72,64 @@ describe("buildThreadItems", () => {
     expect(items[0]).toMatchObject({ kind: "owner", text: "go on" });
   });
 
-  it("folds consecutive tool calls into one item and splits at assistant text", () => {
+  it("folds a whole turn into one item: interim texts join the steps, the closing text is the answer", () => {
     const items = buildThreadItems([
-      { id: "1:0", role: "agent", text: "on it" },
+      { id: "0:0", role: "user", text: "[Offdesk] 主人：验收一下" },
+      { id: "1:0", role: "agent", text: "Before accepting, I'll spot-check the key claims." },
       { id: "2:0", role: "tool", text: "Read: /a/b.ts" },
-      { id: "3:0", role: "tool", text: "Bash: ls" },
-      { id: "4:0", role: "agent", text: "done" },
+      { id: "3:0", role: "agent", text: "I count 72 spec files, but the draft says 68…" },
+      { id: "4:0", role: "tool", text: "Bash: ls" },
       { id: "5:0", role: "tool", text: "Bash: pwd" },
+      { id: "6:0", role: "agent", text: "整理好了，已经验收。" },
     ]);
-    expect(items.map((i) => i.kind)).toEqual(["assistant", "fold", "assistant", "fold"]);
-    const first = items[1];
-    expect(first.kind === "fold" && first.summary).toBe("做了 2 步");
-    expect(first.kind === "fold" && first.steps).toHaveLength(2);
+    expect(items.map((i) => i.kind)).toEqual(["owner", "fold", "assistant"]);
+    const fold = items[1];
+    expect(fold.kind === "fold" && fold.summary).toBe("做了 3 步");
+    expect(fold.kind === "fold" && fold.steps.map((st) => st.note ?? st.title)).toEqual([
+      "Before accepting, I'll spot-check the key claims.",
+      "Read: /a/b.ts",
+      "I count 72 spec files, but the draft says 68…",
+      "Bash: ls",
+      "Bash: pwd",
+    ]);
+    expect(items[2]).toMatchObject({ kind: "assistant", text: "整理好了，已经验收。" });
+  });
+
+  it("each turn folds on its own; consecutive closing texts all stay prose", () => {
+    const items = buildThreadItems([
+      { id: "1:0", role: "user", text: "[Offdesk] 主人：一" },
+      { id: "2:0", role: "tool", text: "Bash: a" },
+      { id: "3:0", role: "agent", text: "答一" },
+      { id: "4:0", role: "agent", text: "补充" },
+      { id: "5:0", role: "user", text: "[Offdesk] 主人：二" },
+      { id: "6:0", role: "tool", text: "Bash: b" },
+      { id: "7:0", role: "agent", text: "答二" },
+    ]);
+    expect(items.map((i) => i.kind)).toEqual(["owner", "fold", "assistant", "assistant", "owner", "fold", "assistant"]);
+  });
+
+  it("while the Bot works, the turn's last text is dim progress, never a paragraph", () => {
+    const base = [
+      { id: "1:0", role: "user" as const, text: "[Offdesk] 主人：验收" },
+      { id: "2:0", role: "agent" as const, text: "先抽查几条结论。" },
+      { id: "3:0", role: "tool" as const, text: "Bash: ls" },
+    ];
+    // Last item is a step: the latest interim text shows under the fold.
+    const midStep = buildThreadItems(base, { working: true });
+    expect(midStep.map((i) => i.kind)).toEqual(["owner", "fold", "progress"]);
+    expect(midStep[2]).toMatchObject({ kind: "progress", text: "先抽查几条结论。" });
+    // Last item is a text: it is progress too, the fold keeps the steps.
+    const midText = buildThreadItems([...base, { id: "4:0", role: "agent", text: "数字核对完了，\n接受。" }], { working: true });
+    expect(midText.map((i) => i.kind)).toEqual(["owner", "fold", "progress"]);
+    expect(midText[2]).toMatchObject({ text: "数字核对完了， 接受。" });
+    // Not working: the same text is the answer.
+    expect(buildThreadItems([...base, { id: "4:0", role: "agent", text: "接受。" }]).map((i) => i.kind)).toEqual([
+      "owner",
+      "fold",
+      "assistant",
+    ]);
+    // A turn with no steps yet has no fold to fall back on; a working text is still progress.
+    expect(buildThreadItems([base[0], base[1]], { working: true }).map((i) => i.kind)).toEqual(["owner", "progress"]);
   });
 
   it("summarises edit-only folds by file count", () => {
@@ -117,28 +166,26 @@ describe("buildThreadItems", () => {
     const items = buildThreadItems(FIXTURE_MESSAGES);
     expect(items.map((i) => i.kind)).toEqual([
       "owner",
-      "assistant",
       "fold",
       "assistant",
       "system",
       "fold",
       "time",
       "owner",
-      "assistant",
       "fold",
       "assistant",
       "assistant",
     ]);
-    const fold = items[2];
-    expect(fold.kind === "fold" && fold.steps).toHaveLength(5);
+    const fold = items[1];
+    expect(fold.kind === "fold" && fold.steps).toHaveLength(6);
     expect(fold.kind === "fold" && fold.summary).toBe("做了 5 步");
-    const report = items[3];
+    const report = items[2];
     expect(report.kind === "assistant" && report.text).toContain("## 本周发布检查：结论");
-    const system = items[4];
+    const system = items[3];
     expect(system).toMatchObject({ kind: "system", icon: "handoff" });
-    const edits = items[5];
+    const edits = items[4];
     expect(edits.kind === "fold" && edits.summary).toBe("改了 1 个文件");
-    const owner = items[7];
+    const owner = items[6];
     expect(owner).toMatchObject({ kind: "owner", text: "设置页文案我确认过了，按英文原稿走" });
   });
 
@@ -408,6 +455,44 @@ describe("detail rail helpers", () => {
   });
 });
 
+
+describe("system lines", () => {
+  const LONG =
+    '[Offdesk] @e2e 交回 #1 待验收：附了 diff 已原地更新草稿《e2e 测试现状》(47b008ca)：spec 文件数 68→72。对照验收标准检查后用 offdesk item accept 1 --note "…" 或 offdesk item reject 1 --note "…"';
+
+  it("keeps one lead clause and drops the CLI hint from the full text", () => {
+    const [item] = buildThreadItems([{ id: "1:0", role: "user", text: LONG }]);
+    expect(item).toMatchObject({ kind: "system", lead: "@e2e 交回 #1 待验收" });
+    expect(item.kind === "system" && item.text).not.toContain("offdesk");
+    expect(item.kind === "system" && item.text).toContain("47b008ca");
+  });
+
+  it("ends the lead at the first sentence end when there is no colon", () => {
+    expect(systemLead("提醒该跑巡查了。别忘了 offdesk run")).toBe("提醒该跑巡查了");
+    expect(systemLead("@调度 移交给你 #3：写文档")).toBe("@调度 移交给你 #3");
+    expect(stripCliHint("检查后用 offdesk item accept 1")).toBe("检查后");
+  });
+
+  it("shows a system line as a preview without the tag or the 「你：」", () => {
+    const row = { last_text: "[Offdesk] #1 被退回，需要修改：数字不对", last_role: "user" } as TerminalBot;
+    expect(listPreview(row, false)).toBe("#1 被退回，需要修改");
+    expect(listPreview({ last_text: "[Offdesk] 主人：好", last_role: "user" } as TerminalBot, false)).toBe("你：好");
+    expect(listPreview({ last_text: "好", last_role: "user" } as TerminalBot, false)).toBe("你：好");
+  });
+});
+
+describe("liveRowActivity", () => {
+  const msgs = [
+    { id: "1:0", role: "user" as const, text: "你好", at_ms: 1000 },
+    { id: "2:0", role: "agent" as const, text: "你好！我是调度", at_ms: 2000 },
+  ];
+  it("returns the thread's newest agent text only when it beats the hub's last_at", () => {
+    expect(liveRowActivity({ last_at: 1000 }, msgs)).toEqual({ id: "2:0", text: "你好！我是调度", atMs: 2000 });
+    expect(liveRowActivity({ last_at: null }, msgs)?.atMs).toBe(2000);
+    expect(liveRowActivity({ last_at: 2000 }, msgs)).toBeNull();
+    expect(liveRowActivity({ last_at: 0 }, [msgs[0]])).toBeNull();
+  });
+});
 
 describe("matchDeliveredSends", () => {
   const m = (id: string, role: "user" | "agent", text: string, at: number) => ({ id, role, text, at_ms: at });
