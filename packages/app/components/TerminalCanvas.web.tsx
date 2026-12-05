@@ -23,12 +23,25 @@ import type {
   WorkspaceLayoutInfo,
   WorkspaceLayoutNode,
 } from "@offdesk/shared";
-import { AppTitleBar } from "./AppTitleBar.web";
+import { AppTitleBar, type TitleTabsProps } from "./AppTitleBar.web";
 import { ArtifactStage } from "./ArtifactStage.web";
 import { BotDialogHost } from "./BotDialogHost.web";
 import { closeTeamList, requestTeamReveal, toggleTeamList, useTerminalBots } from "@/lib/botsStore";
 import { AssistantPage } from "./AssistantPage.web";
 import { readStoredPage, writeStoredPage, type AppPage } from "@/lib/assistantModel";
+import { extractStageArtifact } from "@/lib/artifactStage";
+import { draftDisplayTitle } from "@/lib/draftTags";
+import {
+  EMPTY_ARTIFACT_TABS,
+  MAX_ARTIFACT_TABS,
+  activateArtifactTab,
+  closeArtifactTab,
+  openArtifactTab,
+  showBasePage,
+  updateArtifactTabDraft,
+  type ArtifactTabsState,
+  type PageId,
+} from "@/lib/titleTabs";
 import { requestTerminalViewMode } from "@/lib/terminalViewMode";
 import type { TerminalBot } from "@/lib/terminalBotsApi";
 import { DraftsDrawer } from "./DraftsDrawer.web";
@@ -363,8 +376,18 @@ function TerminalCanvasInner() {
   // Space has a dispatcher or Bots (decided once, see AssistantFirstLaunch).
   const [storedPage, setStoredPage] = useState<AppPage | null>(readStoredPage);
   const [autoPage, setAutoPage] = useState<AppPage | null>(null);
-  const page: AppPage = isCompact ? "workbench" : (storedPage ?? autoPage ?? "workbench");
+  const basePage: AppPage = isCompact ? "workbench" : (storedPage ?? autoPage ?? "workbench");
+  // An Artifact's own tab is a third kind of page on top of the base page. The stored page keeps
+  // what it was while one shows, so closing the tab goes back to the page it was opened from.
+  const [artifactTabs, setArtifactTabs] = useState<ArtifactTabsState>(EMPTY_ARTIFACT_TABS);
+  // The Artifact docked as a right rail beside the workbench (「并排」), if any.
+  const [dock, setDock] = useState<{ id: string; open: boolean } | null>(null);
+  const dockRef = useRef(dock);
+  dockRef.current = dock;
+  const page: PageId =
+    !isCompact && artifactTabs.activeId ? { artifact: artifactTabs.activeId } : basePage;
   const selectPage = useCallback((next: AppPage) => {
+    setArtifactTabs(showBasePage);
     setStoredPage(next);
     writeStoredPage(next);
   }, []);
@@ -2111,6 +2134,9 @@ function TerminalCanvasInner() {
 
   // Live Artifact Stage sync: auto-open on `present: true` events and hot-reload
   // any currently displayed artifact in-place when its draft updates.
+  const isCompactRef = useRef(isCompact);
+  isCompactRef.current = isCompact;
+  const openDesktopArtifactRef = useRef<(draft: DraftInfo) => void>(() => undefined);
   useEffect(() => {
     return subscribeDraftSyncEvents((ev) => {
       if (ev.type === "draft_deleted") {
@@ -2121,19 +2147,132 @@ function TerminalCanvasInner() {
           }
           return cur;
         });
+        setArtifactTabs((cur) => closeArtifactTab(cur, ev.draft_id));
+        setDock((cur) => (cur?.id === ev.draft_id ? null : cur));
         return;
       }
       if (ev.present) {
-        setActiveArtifact(ev.draft);
-        setArtifactOpen(true);
-        setDraftsOpen(false);
-        if (todosDockedRef.current) {
-          setTodosOpen(false);
+        if (isCompactRef.current) {
+          setActiveArtifact(ev.draft);
+          setArtifactOpen(true);
+          setDraftsOpen(false);
+          if (todosDockedRef.current) {
+            setTodosOpen(false);
+          }
+        } else {
+          openDesktopArtifactRef.current(ev.draft);
         }
         return;
       }
       setActiveArtifact((cur) => (cur?.id === ev.draft.id ? ev.draft : cur));
+      setArtifactTabs((cur) => updateArtifactTabDraft(cur, ev.draft));
     });
+  }, []);
+  // Desktop: every Artifact opens as its own title-bar tab (re-opening one activates its tab).
+  const openDesktopArtifact = useCallback((draft: DraftInfo) => {
+    setArtifactTabs((cur) =>
+      openArtifactTab(cur, draft, MAX_ARTIFACT_TABS, dockRef.current ? [dockRef.current.id] : []),
+    );
+    // A docked Artifact opened again returns to its tab.
+    setDock((cur) => (cur?.id === draft.id ? null : cur));
+    setDraftsOpen(false);
+  }, []);
+  openDesktopArtifactRef.current = openDesktopArtifact;
+  const handleOpenArtifactStage = useCallback(
+    (draft: DraftInfo) => {
+      if (!isCompact) {
+        openDesktopArtifact(draft);
+        return;
+      }
+      setActiveArtifact(draft);
+      setArtifactOpen(true);
+      setDraftsOpen(false);
+      if (todosDockedRef.current) {
+        setTodosOpen(false);
+      }
+    },
+    [isCompact, openDesktopArtifact],
+  );
+  const handleSelectArtifactTab = useCallback((id: string) => {
+    setDock((cur) => (cur?.id === id ? null : cur));
+    setArtifactTabs((cur) => activateArtifactTab(cur, id));
+  }, []);
+  const handleCloseArtifactTab = useCallback((id: string) => {
+    setArtifactTabs((cur) => closeArtifactTab(cur, id));
+    setDock((cur) => (cur?.id === id ? null : cur));
+  }, []);
+  // 并排: the Artifact docks beside the workbench, on the 终端 tab.
+  const handleDockArtifact = useCallback(
+    (id: string) => {
+      setDock({ id, open: true });
+      if (todosDockedRef.current) setTodosOpen(false);
+      selectPage("workbench");
+    },
+    [selectPage],
+  );
+  // 单独打开: back to its own tab.
+  const handleUndockArtifact = useCallback((id: string) => {
+    setDock((cur) => (cur?.id === id ? null : cur));
+    setArtifactTabs((cur) => activateArtifactTab(cur, id));
+  }, []);
+  const recentArtifact = useMemo(
+    () => artifactTabs.tabs.find((t) => t.id === artifactTabs.recentId) ?? null,
+    [artifactTabs.tabs, artifactTabs.recentId],
+  );
+  const titleTabs = useMemo<TitleTabsProps>(
+    () => ({
+      page: !isCompact && artifactTabs.activeId ? { artifact: artifactTabs.activeId } : basePage,
+      artifacts: artifactTabs.tabs.map((draft) => ({
+        id: draft.id,
+        title: draftDisplayTitle(draft),
+        kind: extractStageArtifact(draft.content).kind,
+        docked: dock?.id === draft.id,
+      })),
+      onSelectPage: selectPage,
+      onSelectArtifact: handleSelectArtifactTab,
+      onCloseArtifact: handleCloseArtifactTab,
+    }),
+    [isCompact, artifactTabs, basePage, dock?.id, selectPage, handleSelectArtifactTab, handleCloseArtifactTab],
+  );
+  const dockedArtifact = useMemo(
+    () => (dock ? (artifactTabs.tabs.find((t) => t.id === dock.id) ?? null) : null),
+    [dock, artifactTabs.tabs],
+  );
+  // Tabs shown as their own page (a docked one lives in the rail instead).
+  const artifactPages = useMemo(
+    () => artifactTabs.tabs.filter((t) => t.id !== dock?.id),
+    [artifactTabs.tabs, dock?.id],
+  );
+  // Status line / palette entry: the most recent Artifact's tab (or its docked rail, toggled).
+  const handleToggleArtifactStage = useCallback(() => {
+    if (!isCompact) {
+      const id = artifactTabs.recentId;
+      if (!id) return;
+      if (dockRef.current?.id === id) {
+        const opening = !dockRef.current.open;
+        setDock({ id, open: opening });
+        if (opening) {
+          setArtifactTabs(showBasePage);
+          if (todosDockedRef.current) setTodosOpen(false);
+        }
+        return;
+      }
+      setArtifactTabs((cur) => activateArtifactTab(cur, id));
+      setDraftsOpen(false);
+      return;
+    }
+    setArtifactOpen((open) => {
+      const next = !open;
+      if (next) {
+        setDraftsOpen(false);
+        if (todosDockedRef.current) setTodosOpen(false);
+      }
+      return next;
+    });
+  }, [isCompact, artifactTabs.recentId]);
+  const handleArtifactDraftUpdated = useCallback((updated: DraftInfo) => {
+    setActiveArtifact((cur) => (cur?.id === updated.id ? updated : cur));
+    setArtifactTabs((cur) => updateArtifactTabDraft(cur, updated));
   }, []);
   const [todosFocusAddNonce, setTodosFocusAddNonce] = useState(0);
   const [todoCounts, setTodoCounts] = useState<TodoCounts>({
@@ -2665,24 +2804,19 @@ function TerminalCanvasInner() {
         meta: draftsCount > 0 ? `${draftsCount}` : undefined,
         action: () => setDraftsOpen(true),
       },
-      ...(activeArtifact
+      ...((isCompact ? activeArtifact : recentArtifact)
         ? [
             {
               id: "open-artifact-stage",
               section: "actions" as const,
-              label: artifactOpen ? "close artifact stage" : "open artifact stage",
+              label: isCompact
+                ? artifactOpen
+                  ? "close artifact stage"
+                  : "open artifact stage"
+                : "open artifact tab",
               keywords: "artifact stage wireframe preview html svg mermaid",
-              meta: activeArtifact.title || undefined,
-              action: () => {
-                setArtifactOpen((open) => {
-                  const next = !open;
-                  if (next) {
-                    setDraftsOpen(false);
-                    if (todosDockedRef.current) setTodosOpen(false);
-                  }
-                  return next;
-                });
-              },
+              meta: (isCompact ? activeArtifact : recentArtifact)?.title || undefined,
+              action: handleToggleArtifactStage,
             },
           ]
         : []),
@@ -2748,7 +2882,10 @@ function TerminalCanvasInner() {
     workspaceTerminal?.id,
     draftsCount,
     activeArtifact,
+    recentArtifact,
     artifactOpen,
+    handleToggleArtifactStage,
+    isCompact,
     todoCounts.today,
     machineOnline,
     logout,
@@ -2840,25 +2977,8 @@ function TerminalCanvasInner() {
     setTodosOpen(true);
     if (todosDockedRef.current) {
       setArtifactOpen(false);
+      setDock((cur) => (cur ? { ...cur, open: false } : cur));
     }
-  }, []);
-  const handleOpenArtifactStage = useCallback((draft: DraftInfo) => {
-    setActiveArtifact(draft);
-    setArtifactOpen(true);
-    setDraftsOpen(false);
-    if (todosDockedRef.current) {
-      setTodosOpen(false);
-    }
-  }, []);
-  const handleToggleArtifactStage = useCallback(() => {
-    setArtifactOpen((open) => {
-      const next = !open;
-      if (next) {
-        setDraftsOpen(false);
-        if (todosDockedRef.current) setTodosOpen(false);
-      }
-      return next;
-    });
   }, []);
   const handleOpenArtifactInNotes = useCallback((draftId: string) => {
     setOpenDraftRequest({ id: draftId, nonce: Date.now() });
@@ -2869,6 +2989,7 @@ function TerminalCanvasInner() {
       const next = !cur;
       if (next) {
         setArtifactOpen(false);
+        setDock((d) => (d ? { ...d, open: false } : d));
       }
       try {
         window.localStorage.setItem("offdesk:todos-docked", String(next));
@@ -2902,6 +3023,14 @@ function TerminalCanvasInner() {
       }
     },
     [handleUnshelfTerminal, handleSelectSessionTerminal],
+  );
+  // The Artifact page's rail: picking a terminal there goes to the workbench on it.
+  const handleSelectArtifactRailTerminal = useCallback(
+    (id: string) => {
+      handleSelectSidebarTerminal(id);
+      selectPage("workbench");
+    },
+    [handleSelectSidebarTerminal, selectPage],
   );
   const sidebarMachineProps = useMemo(
     () => ({
@@ -2996,7 +3125,11 @@ function TerminalCanvasInner() {
         background: colors.bg0,
       }}
     >
-      <AppTitleBar isMobile={isCompact} onOpenSettings={machines.length === 0 ? () => setShowSettings(true) : undefined} />
+      <AppTitleBar
+        isMobile={isCompact}
+        onOpenSettings={machines.length === 0 ? () => setShowSettings(true) : undefined}
+        tabs={!isCompact && !showSettings && firstBootstrapSettled && machines.length > 0 ? titleTabs : undefined}
+      />
 
       <TerminalPreviewMuxProvider deviceId={deviceId}>
         <div
@@ -3145,9 +3278,9 @@ function TerminalCanvasInner() {
                 activeSpaceId={activeSpaceId}
                 onOpenAssistant={() => setAutoPage("assistant")}
               />
-              {/* While 助理 is up the workbench keeps its size underneath but takes no focus or keys. */}
+              {/* While 助理 or an Artifact page is up the workbench keeps its size underneath but takes no focus or keys. */}
               <div
-                inert={page === "assistant" ? true : undefined}
+                inert={page !== "workbench" ? true : undefined}
                 style={{ display: "contents" }}
               >
               {sessionsSidebar?.shown && (
@@ -3179,7 +3312,6 @@ function TerminalCanvasInner() {
                   onOpenSpaceModal={handleOpenSpaceModal}
                   onMoveGroupToSpace={handleMoveGroupToSpace}
                   onOpenTeamBot={handleOpenTeamBot}
-                  pageNav={{ page: "workbench", onSelect: selectPage }}
                 />
               )}
               <main
@@ -3228,7 +3360,6 @@ function TerminalCanvasInner() {
                 onToggleFiles={handleToggleFiles}
                 onRemoveHost={handleRemoveHost}
                 sessionsSidebar={sessionsSidebar}
-                onOpenAssistant={() => selectPage("assistant")}
               />
               )}
               {!phoneHintDismissed && machines.length > 0 && (
@@ -3510,9 +3641,15 @@ function TerminalCanvasInner() {
                 onOpenTodos={handleOpenTodos}
                 todosTodayCount={todoCounts.today}
                 todosOverdueCount={todoCounts.overdue}
-                onOpenArtifact={activeArtifact ? handleToggleArtifactStage : undefined}
-                artifactOpen={artifactOpen}
-                artifactTitle={activeArtifact?.title ?? null}
+                onOpenArtifact={recentArtifact ? handleToggleArtifactStage : undefined}
+                artifactOpen={
+                  recentArtifact
+                    ? dock?.id === recentArtifact.id
+                      ? dock.open
+                      : artifactTabs.activeId === recentArtifact.id
+                    : false
+                }
+                artifactTitle={recentArtifact ? draftDisplayTitle(recentArtifact) : null}
                 onOpenDrafts={() => setDraftsOpen(true)}
                 draftsCount={draftsCount}
                 browserWaiting={(() => {
@@ -3555,26 +3692,106 @@ function TerminalCanvasInner() {
                 spaces={spaces}
                 activeSpaceId={activeSpaceId}
                 onDockedChange={handleLedgerDockedChange}
-                forceOverlay={page === "assistant"}
+                forceOverlay={page !== "workbench"}
               />
-              <ArtifactStage
-                open={artifactOpen}
-                draft={activeArtifact}
-                isCompact={false}
-                activeMachineId={activeMachine?.id ?? null}
-                activeTerminalLabel={
-                  workspaceTerminal ? displayTerminalTitle(workspaceTerminal) : null
-                }
-                onClose={() => setArtifactOpen(false)}
-                onOpenInNotes={handleOpenArtifactInNotes}
-                onSendToTerminal={
-                  workspaceTerminal && canTypeOnMachine(workspaceTerminal.machine_id)
-                    ? handleSendDraftToTerminal
-                    : undefined
-                }
-                onDraftUpdated={(updated) => setActiveArtifact(updated)}
-              />
+              {dockedArtifact && (
+                <ArtifactStage
+                  presentation="docked"
+                  open={dock?.open ?? false}
+                  draft={dockedArtifact}
+                  isCompact={false}
+                  activeMachineId={activeMachine?.id ?? null}
+                  activeTerminalLabel={
+                    workspaceTerminal ? displayTerminalTitle(workspaceTerminal) : null
+                  }
+                  onClose={() => setDock((cur) => (cur ? { ...cur, open: false } : cur))}
+                  onUndock={() => handleUndockArtifact(dockedArtifact.id)}
+                  onOpenInNotes={handleOpenArtifactInNotes}
+                  onSendToTerminal={
+                    workspaceTerminal && canTypeOnMachine(workspaceTerminal.machine_id)
+                      ? handleSendDraftToTerminal
+                      : undefined
+                  }
+                  onDraftUpdated={handleArtifactDraftUpdated}
+                />
+              )}
               </div>
+              {/* Artifact pages: one overlay over the content area, like 助理. Every open Artifact
+                  stays mounted (hidden when not current) so its preview keeps its state. */}
+              {artifactPages.length > 0 && (
+                <div
+                  data-testid="artifact-surface"
+                  data-active={artifactTabs.activeId && !isCompact ? "true" : "false"}
+                  style={{
+                    position: "absolute",
+                    inset: 0,
+                    zIndex: 20,
+                    display: artifactTabs.activeId && !isCompact ? "flex" : "none",
+                    background: colors.bg0,
+                  }}
+                >
+                  {artifactTabs.activeId && (
+                    <SessionsSidebar
+                      placement="sidebar"
+                      railOnly
+                      machineName={activeMachine?.name ?? ""}
+                      groups={tabGroups}
+                      terminalsById={scopedTerminalsById}
+                      activeTerminalId={workspaceTerminal?.id ?? null}
+                      canManage={isActiveController}
+                      panels={sidebarPanelsProps}
+                      onHide={toggleSidebar}
+                      onSelectTerminal={handleSelectArtifactRailTerminal}
+                      onNewGroup={handleNewGroupClick}
+                      onNewTerminal={handleMobileNewTerminal}
+                      onRenameGroup={handleRenameGroup}
+                      onDeleteGroup={handleDeleteGroup}
+                      onReorderGroups={handleRequestWorkspaceGroupReorder}
+                      onMoveTerminal={handleMoveTerminalToWorkspace}
+                      onCloseTerminal={handleMobileCloseTerminal}
+                      spaces={spaces}
+                      activeSpaceId={activeSpaceId}
+                      onSelectSpace={setActiveSpaceId}
+                      onOpenSpaceModal={handleOpenSpaceModal}
+                    />
+                  )}
+                  <div style={{ position: "relative", flex: 1, minWidth: 0, minHeight: 0 }}>
+                    {artifactPages.map((draft) => (
+                      <div
+                        key={draft.id}
+                        data-testid={`artifact-page-${draft.id}`}
+                        data-current={artifactTabs.activeId === draft.id ? "true" : "false"}
+                        style={{
+                          position: "absolute",
+                          inset: 0,
+                          display: artifactTabs.activeId === draft.id ? "flex" : "none",
+                          flexDirection: "column",
+                        }}
+                      >
+                        <ArtifactStage
+                          presentation="page"
+                          open
+                          draft={draft}
+                          isCompact={false}
+                          activeMachineId={activeMachine?.id ?? null}
+                          activeTerminalLabel={
+                            workspaceTerminal ? displayTerminalTitle(workspaceTerminal) : null
+                          }
+                          onClose={() => handleCloseArtifactTab(draft.id)}
+                          onDock={() => handleDockArtifact(draft.id)}
+                          onOpenInNotes={handleOpenArtifactInNotes}
+                          onSendToTerminal={
+                            workspaceTerminal && canTypeOnMachine(workspaceTerminal.machine_id)
+                              ? handleSendDraftToTerminal
+                              : undefined
+                          }
+                          onDraftUpdated={handleArtifactDraftUpdated}
+                        />
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
               {page === "assistant" && (
                 <div
                   data-testid="assistant-surface"
@@ -3608,7 +3825,6 @@ function TerminalCanvasInner() {
                     activeSpaceId={activeSpaceId}
                     onSelectSpace={setActiveSpaceId}
                     onOpenSpaceModal={handleOpenSpaceModal}
-                    pageNav={{ page: "assistant", onSelect: selectPage }}
                   />
                   <AssistantPage
                     spaces={spaces}
@@ -3735,7 +3951,7 @@ function TerminalCanvasInner() {
           }}
         />
         <TeamList spaces={spaces} activeSpaceId={activeSpaceId} onOpenBot={handleOpenTeamBot} />
-        <LedgerPanel spaces={spaces} activeSpaceId={activeSpaceId} forceOverlay={page === "assistant"} />
+        <LedgerPanel spaces={spaces} activeSpaceId={activeSpaceId} forceOverlay={page !== "workbench"} />
 
         <DraftsDrawer
           open={draftsOpen}
@@ -3761,6 +3977,7 @@ function TerminalCanvasInner() {
             setTodosOpen(true);
             if (todosDockedRef.current) {
               setArtifactOpen(false);
+              setDock((d) => (d ? { ...d, open: false } : d));
             }
           }}
           onOpenStage={handleOpenArtifactStage}

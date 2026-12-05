@@ -2,9 +2,10 @@ import { test, expect } from "@playwright/test";
 import { getAuthHeaders, openApp } from "./helpers";
 
 // Verifies Offdesk's live Artifact Stage (Claude-style Artifacts & Wireframes):
-// 1. POST /api/drafts with present: true auto-opens docked Artifact Stage beside the live terminal.
+// 1. POST /api/drafts with present: true auto-opens the Artifact as its own title-bar tab (page overlay).
 // 2. PATCH /api/drafts/{id} with present: true hot-reloads in-place and populates Version Switcher (v1 / Current).
-// 3. Viewport presets (Desktop -> Mobile 390px -> Tablet 768px) resize the stage container cleanly.
+// 3. Viewport presets (Desktop -> Mobile 390px -> Tablet 768px) resize the stage container cleanly;
+//    「并排」 docks the stage beside the terminal (old right rail, expandable), 「单独打开」 returns it to its tab.
 // 4. Two-way bridge: window.offdesk.sendPrompt(...) delivers prompt + notice; JS errors surface
 //    artifact-error-banner with "Send Error to Terminal".
 // 5. Preview | Code toggle displays raw source cleanly.
@@ -60,14 +61,14 @@ const WIREFRAME_V2 = `<!doctype html>
 test.describe("artifact stage desktop", () => {
   test.use({ viewport: { width: 1440, height: 900 } });
 
-  test("auto-opens docked stage, hot-reloads with version switcher, resizes viewports, bridges prompts & errors, and toggles code view", async ({
+  test("auto-opens as a tab page, hot-reloads with version switcher, resizes viewports, bridges prompts & errors, and toggles code view", async ({
     page,
   }) => {
     await openApp(page);
     await expect(page.getByTestId("status-drafts")).toBeVisible({ timeout: 15_000 });
     const headers = await getAuthHeaders(page);
 
-    // 1. POST /api/drafts with present: true auto-opens docked Artifact Stage beside the live terminal.
+    // 1. POST /api/drafts with present: true auto-opens the Artifact as its own title-bar tab (page overlay).
     const createResp = await page.request.post("/api/drafts", {
       headers,
       data: {
@@ -84,8 +85,10 @@ test.describe("artifact stage desktop", () => {
 
     const stage = page.getByTestId("artifact-stage");
     await expect(stage).toBeVisible({ timeout: 10_000 });
-    await expect(stage).toHaveAttribute("data-docked", "true");
-    // Docked mode MUST NOT mount a modal backdrop blocking the live terminal.
+    await expect(stage).toHaveAttribute("data-presentation", "page");
+    await expect(stage).toHaveAttribute("data-docked", "false");
+    await expect(page.getByTestId(`title-tab-artifact-${created.id}`)).toHaveAttribute("aria-selected", "true");
+    // A tab page never mounts a modal backdrop.
     await expect(page.getByTestId("artifact-stage-backdrop")).toHaveCount(0);
 
     const iframe = stage.frameLocator('[data-testid="artifact-stage-iframe"]');
@@ -132,9 +135,7 @@ test.describe("artifact stage desktop", () => {
       .poll(async () => Math.round((await viewportFrame.boundingBox())?.width ?? 0))
       .toBeGreaterThanOrEqual(386);
 
-    // Expand stage to test Tablet (768px) cleanly with full room, then dock back.
-    await page.getByTestId("artifact-expand-btn").click();
-    await expect(stage).toHaveAttribute("data-expanded", "true");
+    // The tab page has the whole content area: Tablet (768px) fits without expanding.
     await page.getByTestId("artifact-viewport-tablet").click();
     await expect(stage).toHaveAttribute("data-viewport", "tablet");
     await expect
@@ -144,10 +145,13 @@ test.describe("artifact stage desktop", () => {
       .poll(async () => Math.round((await viewportFrame.boundingBox())?.width ?? 0))
       .toBeGreaterThanOrEqual(764);
 
-    // Return to Desktop viewport and docked mode.
+    // Return to Desktop viewport, then 并排: the docked rail works; 单独打开 replaces its expand toggle.
     await page.getByTestId("artifact-viewport-desktop").click();
-    await page.getByTestId("artifact-expand-btn").click();
+    await page.getByTestId("artifact-dock-btn").click();
     await expect(stage).toHaveAttribute("data-docked", "true");
+    await expect(page.getByTestId("artifact-stage-backdrop")).toHaveCount(0);
+    await expect(page.getByTestId("artifact-expand-btn")).toHaveCount(0);
+    await expect(page.getByTestId("artifact-undock-btn")).toBeVisible();
 
     // 4. Two-way bridge: sendPrompt() triggers notice; uncaught JS error surfaces error banner.
     await iframe.locator("#prompt-btn").click();

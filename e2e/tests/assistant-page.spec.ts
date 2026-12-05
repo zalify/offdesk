@@ -181,8 +181,8 @@ test.describe("assistant page: desktop", () => {
       )
       .toBe(true);
 
-    // b. 助理 from the rail; the workbench stays mounted underneath.
-    await page.getByTestId("rail-page-assistant").click();
+    // b. 助理 from the title bar's page tabs; the workbench stays mounted underneath.
+    await page.getByTestId("title-tab-assistant").click();
     const surface = page.getByTestId("assistant-surface");
     await expect(surface).toBeVisible();
     await expect(page.getByTestId("assistant-page")).toBeVisible();
@@ -238,11 +238,11 @@ test.describe("assistant page: desktop", () => {
     // The dispatcher row now belongs to the real Bot; the Bot rows stay below it.
     await expect(page.getByTestId("assistant-row-dispatcher")).toBeVisible();
 
-    // e. Rail: 终端 goes back to the workbench, the Space stays; 助理 returns to the same page.
-    await surface.getByTestId("rail-page-workbench").click();
+    // e. Title bar: 终端 goes back to the workbench, the Space stays; 助理 returns to the same page.
+    await page.getByTestId("title-tab-workbench").click();
     await expect(surface).toHaveCount(0);
     await expect(page.getByTestId("team-header-menu")).toBeVisible();
-    await page.getByTestId("rail-page-assistant").click();
+    await page.getByTestId("title-tab-assistant").click();
     await expect(page.getByTestId("assistant-page")).toBeVisible();
 
     // f. Screenshots at 1280x800 with a realistic synthetic thread, Paper and Graphite.
@@ -503,17 +503,17 @@ test.describe("assistant page: desktop", () => {
     await expect(page.evaluate(() => localStorage.getItem("offdesk:page"))).resolves.toBe("workbench");
     await expect(page.getByTestId(`sessions-row-${ann!.terminal_id}`)).toHaveAttribute("data-current", "true");
 
-    // k. With the sidebar hidden there is no rail: the tab bar's 助理 entry gets back.
+    // k. With the sidebar hidden there is no rail: the title bar's 助理 tab still gets there and back.
     await page.evaluate(() => localStorage.setItem("offdesk:sessions-sidebar", "hidden"));
     await page.reload();
     await expect(page.getByTestId("tab-bar")).toBeVisible({ timeout: 20_000 });
     await expect(page.getByTestId("sessions-sidebar")).toHaveCount(0);
-    const entry = page.getByTestId("tab-bar-assistant");
+    const entry = page.getByTestId("title-tab-assistant");
     await expect(entry).toBeVisible();
     await entry.click();
     await expect(page.getByTestId("assistant-page")).toBeVisible();
     await page.getByTestId("assistant-to-workbench").click();
     await expect(page.getByTestId("assistant-surface")).toHaveCount(0);
-    await expect(page.getByTestId("tab-bar-assistant")).toBeVisible();
+    await expect(page.getByTestId("title-tab-assistant")).toBeVisible();
   });
 });

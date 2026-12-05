@@ -277,7 +277,8 @@ test.describe("agent browser", () => {
 
     await page.getByTestId("agent-browser-url-input").fill(animatedPage("Typed page"));
     await page.getByTestId("agent-browser-url-input").press("Enter");
-    const tab = page.getByRole("tab");
+    // Scoped to the overlay's own tab list: the title bar has its own 助理/终端 tabs.
+    const tab = page.locator('[role="tablist"] [role="tab"][data-testid^="agent-browser-tab-"]');
     await expect(tab).toHaveCount(1);
     await expect(tab.first()).toContainText("Typed page");
     await expect(tab.first()).toHaveAttribute("data-selected", "true");
