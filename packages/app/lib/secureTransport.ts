@@ -60,7 +60,7 @@ export async function switchConnectionRoute(url: string): Promise<void> {
   if (!enabled || status?.device_id !== updated.device_id || status?.endpoint.public_key !== updated.endpoint.public_key) throw new Error("The paired Hub changed. Check connections again.");
   status = updated;
   initialization = Promise.resolve(updated);
-  lastError = null;
+  lastError = restoreError = null;
   if (routeReport) routeReport = { ...routeReport, status: updated };
   notifyRoutes();
 }
@@ -71,11 +71,14 @@ let enabled = false;
 let status: SecureStatus | null = null;
 let initialization: Promise<SecureStatus | null> | null = null;
 let lastError: string | null = null;
+// Why the saved identity could not be opened. Kept apart from lastError, which
+// any later failed call (e.g. the route check) overwrites.
+let restoreError: string | null = null;
 const detail = (error: unknown) => error instanceof Error ? error.message : String(error);
 export const isSecureConnection = () => enabled;
 export const secureConnectionStatus = () => status;
 export const useSecureConnectionStatus = () => useSyncExternalStore(subscribeConnectionRoutes, secureConnectionStatus, () => null);
-export const secureConnectionError = () => lastError;
+export const secureConnectionError = () => restoreError ?? lastError;
 export const isPairingUri = (uri: string) => /^offdesk:\/\/pair(?:\?|\/)/i.test(uri.trim());
 
 async function invoke<T>(command: string, args?: Record<string, unknown>): Promise<T> {
@@ -94,6 +97,7 @@ export function restoreSecureConnection(): Promise<SecureStatus | null> {
     // A damaged marker or locked credential store must never select ordinary
     // fetch/WebSocket as a fallback. Recovery stays on the bundled screen.
     enabled = true;
+    restoreError = lastError;
     throw error;
   });
 }
@@ -108,7 +112,7 @@ export async function pairSecureConnection(uri: string): Promise<SecureStatus> {
   status = paired;
   socketOrigin = paired.endpoint.hub_url;
   routeReport = null;
-  lastError = null;
+  lastError = restoreError = null;
   initialization = Promise.resolve(paired);
   return paired;
 }
@@ -121,7 +125,7 @@ export async function forgetSecureConnection(): Promise<void> {
   socketOrigin = null;
   routeReport = null;
   notifyRoutes();
-  lastError = null;
+  lastError = restoreError = null;
   initialization = Promise.resolve(null);
 }
 export interface SavedHub { name: string; status: SecureStatus }

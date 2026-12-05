@@ -759,9 +759,9 @@ function MobileWorkbenchComponent(props: MobileWorkbenchProps) {
               </span>
             </>
           ) : (
-            <span style={{ display: "flex", flexDirection: "column", gap: 2 }}>
-              <span style={{ color: colors.fg2, fontSize: rem(14), fontWeight: 600, textTransform: "lowercase" }}>No terminal</span>
-              <span style={{ color: colors.fg3, fontSize: rem(10.5) }}>
+            <span style={{ display: "flex", flexDirection: "column", gap: 1 }}>
+              <span style={{ color: colors.fg2, fontSize: rem(14), fontWeight: 600, lineHeight: 1.1, textTransform: "lowercase" }}>No terminal</span>
+              <span style={{ color: colors.fg3, fontSize: rem(10.5), lineHeight: 1.15 }}>
                 <span
                   data-testid="mobile-title-bar-dot"
                   role="img"
