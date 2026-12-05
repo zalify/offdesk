@@ -1,0 +1,1053 @@
+// The 助理 page: a conversation list (dispatcher pinned, Bots by latest activity), the thread of
+// the chosen one and a composer. It is its own page next to the workbench and never takes over the
+// workbench's <main>. Messages come from the Bot's terminal transcript, the same source as the
+// terminal chat view; asks come from the Needs-you API. See docs/plans/2026-12-05-assistant-page-spec.md.
+
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type KeyboardEvent,
+} from "react";
+import type { SpaceInfo, TerminalInfo } from "@offdesk/shared";
+import {
+  ArrowRightLeft,
+  ArrowUp,
+  ChevronDown,
+  ChevronRight,
+  Info,
+  PanelRight,
+  Plus,
+  Settings as SettingsIcon,
+  SquareTerminal,
+} from "lucide-react";
+
+import {
+  DISPATCHER_EMPTY_PREVIEW,
+  DISPATCHER_ROLE_LINE,
+  buildAssistantRows,
+  buildThreadItems,
+  deliveredOwnerTexts,
+  listPreview,
+  listTimeLabel,
+  rowMark,
+  threadTimeLabel,
+  activityAt,
+  type ThreadItem,
+} from "@/lib/assistantModel";
+import { describeBotError } from "@/lib/botErrors";
+import { botStatus } from "@/lib/botsModel";
+import { openBotDialog, refreshBots, useTerminalBots } from "@/lib/botsStore";
+import type { NeedsYouItem } from "@/lib/orchestrationApi";
+import {
+  markBotSeen,
+  sendToBot,
+  sendToDispatcher,
+  type TerminalBot,
+} from "@/lib/terminalBotsApi";
+import {
+  getTerminalTranscript,
+  mergeTranscriptMessages,
+  type TerminalTranscriptMessage,
+} from "@/lib/terminalTranscriptApi";
+import { useNeedsYou } from "@/lib/useNeedsYou";
+import { ActivityStepList } from "./AgentActivityFeed.web";
+import { AssistantAvatar } from "./AssistantAvatar.web";
+import { DraftArtifactPreview } from "./DraftArtifactPreview.web";
+import { spaceTitle, useTeamPolling } from "./TeamRows.web";
+import "./AssistantPage.css";
+
+const POLL_MS = 1500;
+const INITIAL_LIMIT = 120;
+const DISPATCHER = "dispatcher";
+const RAIL_KEY = "offdesk:assistant-rail";
+
+export interface AssistantPageProps {
+  spaces: SpaceInfo[];
+  activeSpaceId: string | null;
+  onSelectSpace: (spaceId: string | null) => void;
+  terminals: TerminalInfo[];
+  deviceId: string | null;
+  /** Online machines, the preferred one first: where a new dispatcher starts. */
+  machineIds: string[];
+  /** Take the machine's control lease if this device does not hold it. */
+  ensureControl: (machineId: string) => Promise<void>;
+  /** 查看终端: the workbench, on this Bot's terminal, in raw terminal mode. */
+  onOpenTerminal: (bot: TerminalBot) => void;
+  onOpenWorkbench: () => void;
+  onOpenSettings: () => void;
+}
+
+// What was last open per Space, kept while the page is away (it unmounts, the workbench does not).
+const lastSelected = new Map<string, string>();
+
+function readRailOpen(): boolean {
+  try {
+    return window.localStorage.getItem(RAIL_KEY) === "open";
+  } catch {
+    return false;
+  }
+}
+
+interface PendingSend {
+  id: string;
+  /** A Bot id, or `dispatcher:<space>` before the dispatcher exists. */
+  key: string;
+  text: string;
+  atMs: number;
+  /** Last transcript message when it was sent: only later ones can deliver it. */
+  afterId?: string;
+}
+
+interface AnsweredAsk {
+  key: string;
+  botId: string;
+  text: string;
+}
+
+export function AssistantPage({
+  spaces,
+  activeSpaceId,
+  onSelectSpace,
+  terminals,
+  deviceId,
+  machineIds,
+  ensureControl,
+  onOpenTerminal,
+  onOpenWorkbench,
+  onOpenSettings,
+}: AssistantPageProps) {
+  useTeamPolling();
+  const { bots } = useTerminalBots();
+  const spaceKey = activeSpaceId ?? "default";
+  const rows = useMemo(() => buildAssistantRows(bots, activeSpaceId), [bots, activeSpaceId]);
+
+  const [selected, setSelectedState] = useState<string>(() => lastSelected.get(spaceKey) ?? DISPATCHER);
+  const setSelected = useCallback(
+    (id: string) => {
+      lastSelected.set(spaceKey, id);
+      setSelectedState(id);
+    },
+    [spaceKey],
+  );
+  // Another Space: its own last choice, else its dispatcher.
+  const spaceRef = useRef(spaceKey);
+  useEffect(() => {
+    if (spaceRef.current === spaceKey) return;
+    spaceRef.current = spaceKey;
+    setSelectedState(lastSelected.get(spaceKey) ?? DISPATCHER);
+  }, [spaceKey]);
+
+  const bot: TerminalBot | null =
+    selected === DISPATCHER ? rows.dispatcher : (rows.members.find((b) => b.id === selected) ?? null);
+  const isDispatcher = selected === DISPATCHER || (selected === rows.dispatcher?.id);
+  const threadKey = bot?.id ?? `${DISPATCHER}:${spaceKey}`;
+  // A Bot that left (archived, moved) falls back to the dispatcher row.
+  useEffect(() => {
+    if (selected !== DISPATCHER && !rows.members.some((b) => b.id === selected) && selected !== rows.dispatcher?.id) {
+      setSelectedState(DISPATCHER);
+    }
+  }, [selected, rows]);
+
+  const [railOpen, setRailOpen] = useState(readRailOpen);
+  const toggleRail = useCallback(() => {
+    setRailOpen((open) => {
+      try {
+        window.localStorage.setItem(RAIL_KEY, open ? "closed" : "open");
+      } catch {
+        /* the choice lasts this session */
+      }
+      return !open;
+    });
+  }, []);
+
+  const transcript = useBotTranscript(bot);
+  const [pending, setPending] = useState<PendingSend[]>([]);
+  const [composerError, setComposerError] = useState<string | null>(null);
+  const [focusNonce, setFocusNonce] = useState(0);
+
+  // Opening a thread marks it seen; so does a new message arriving while it is open.
+  const seenRef = useRef("");
+  useEffect(() => {
+    if (!bot) return;
+    const stamp = `${bot.id}:${bot.unread ? bot.last_at ?? 0 : "read"}`;
+    if (seenRef.current === stamp) return;
+    seenRef.current = stamp;
+    void markBotSeen(bot.id)
+      .then(() => refreshBots())
+      .catch(() => undefined);
+  }, [bot?.id, bot?.unread, bot?.last_at]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // Asks: this Bot's open `offdesk ask` cards, plus a line for each one answered here.
+  const needs = useNeedsYou({ terminals, deviceId, activeSpaceId });
+  const [answered, setAnswered] = useState<AnsweredAsk[]>([]);
+  const openAsks = useMemo(
+    () =>
+      bot
+        ? needs.items.filter((i) => i.kind === "bot_ask" && i.bot_id === bot.id && i.delivery_status == null)
+        : [],
+    [needs.items, bot],
+  );
+  const undeliveredAnswers = useMemo(
+    () =>
+      bot
+        ? needs.items.filter((i) => i.kind === "bot_ask" && i.bot_id === bot.id && i.delivery_status != null)
+        : [],
+    [needs.items, bot],
+  );
+  const answerAsk = useCallback(
+    async (item: NeedsYouItem, opts: { optionId?: string; text?: string; skip?: boolean }) => {
+      const label = opts.skip
+        ? "跳过"
+        : opts.optionId
+          ? (item.options?.find((o) => o.id === opts.optionId)?.label ?? opts.optionId)
+          : (opts.text ?? "");
+      await needs.sendReply(item, opts);
+      if (item.bot_id) {
+        setAnswered((prev) => [...prev, { key: item.id, botId: item.bot_id!, text: label }]);
+      }
+    },
+    [needs],
+  );
+
+  const hasMachine = machineIds.length > 0;
+  const block = composerBlock(bot, hasMachine);
+
+  const send = useCallback(
+    async (text: string): Promise<boolean> => {
+      const trimmed = text.trim();
+      if (!trimmed) return false;
+      const entry: PendingSend = {
+        id: `pending-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+        key: threadKey,
+        text: trimmed,
+        atMs: Date.now(),
+        afterId: transcript.lastId(),
+      };
+      setComposerError(null);
+      setPending((prev) => [...prev, entry]);
+      try {
+        if (isDispatcher) {
+          let machineId: string | undefined;
+          if (!rows.dispatcher) {
+            machineId = machineIds[0];
+            if (!machineId) throw new Error("没有在线的电脑，暂时没法启动调度。");
+            await ensureControl(machineId);
+          }
+          const result = await sendToDispatcher(activeSpaceId, trimmed, machineId, deviceId ?? undefined);
+          if (result.created) {
+            setPending((prev) => prev.map((p) => (p.id === entry.id ? { ...p, key: result.bot.id } : p)));
+          }
+        } else if (bot) {
+          await sendToBot(bot.id, trimmed);
+        }
+        void refreshBots();
+        transcript.pollSoon();
+        return true;
+      } catch (err) {
+        setPending((prev) => prev.filter((p) => p.id !== entry.id));
+        setComposerError(describeBotError(err, "没发出去").message);
+        return false;
+      }
+    },
+    [activeSpaceId, bot, deviceId, ensureControl, isDispatcher, machineIds, rows.dispatcher, threadKey, transcript],
+  );
+
+  const newConversation = useCallback(() => {
+    setSelected(DISPATCHER);
+    setFocusNonce((n) => n + 1);
+  }, [setSelected]);
+
+  return (
+    <div className="odk-as" data-testid="assistant-page" data-space={spaceKey}>
+      <AssistantList
+        spaces={spaces}
+        activeSpaceId={activeSpaceId}
+        onSelectSpace={onSelectSpace}
+        dispatcher={rows.dispatcher}
+        members={rows.members}
+        selected={isDispatcher ? DISPATCHER : selected}
+        onSelect={(id) => setSelected(id)}
+        onNew={newConversation}
+        onOpenWorkbench={onOpenWorkbench}
+        onOpenSettings={onOpenSettings}
+      />
+      <section className="odk-as-thread" data-testid="assistant-thread" data-thread={threadKey}>
+        <ThreadHeader
+          bot={bot}
+          isDispatcher={isDispatcher}
+          railOpen={railOpen}
+          onToggleRail={toggleRail}
+        />
+        <ThreadBody
+          bot={bot}
+          isDispatcher={isDispatcher}
+          threadKey={threadKey}
+          messages={transcript.messages}
+          found={transcript.found}
+          error={transcript.error}
+          pending={pending}
+          onPendingDelivered={(ids) => setPending((prev) => prev.filter((p) => !ids.includes(p.id)))}
+          openAsks={openAsks}
+          answered={answered.filter((a) => bot && a.botId === bot.id)}
+          undeliveredAnswers={undeliveredAnswers}
+          askDrafts={needs.drafts}
+          askBusyId={needs.busyId}
+          askError={needs.error}
+          onAskDraft={needs.setDraft}
+          onAskReply={answerAsk}
+          onOpenTerminal={bot ? () => onOpenTerminal(bot) : undefined}
+        />
+        <AssistantComposer
+          key={threadKey}
+          name={bot?.name ?? "调度"}
+          block={block}
+          error={composerError}
+          focusNonce={focusNonce}
+          onSubmit={send}
+          onOpenTerminal={bot ? () => onOpenTerminal(bot) : undefined}
+        />
+      </section>
+      {railOpen && (
+        <aside className="odk-as-rail" data-testid="assistant-rail" aria-label="详情">
+          {bot ? (
+            <section className="odk-as-rail-head">
+              <AssistantAvatar id={bot.id} name={bot.name} size={64} />
+              <div>
+                <div className="odk-as-rail-name">{bot.name}</div>
+                <div className="odk-as-rail-role">
+                  {isDispatcher ? DISPATCHER_ROLE_LINE : bot.role || "还没有写角色"}
+                </div>
+              </div>
+              <button
+                type="button"
+                className="odk-as-opt"
+                data-testid="assistant-rail-dossier"
+                onClick={() => openBotDialog({ kind: "dossier", bot })}
+              >
+                档案
+              </button>
+            </section>
+          ) : (
+            <section className="odk-as-rail-head">
+              <AssistantAvatar id={threadKey} name="调度" size={64} />
+              <div>
+                <div className="odk-as-rail-name">调度</div>
+                <div className="odk-as-rail-role">{DISPATCHER_ROLE_LINE}</div>
+              </div>
+            </section>
+          )}
+        </aside>
+      )}
+    </div>
+  );
+}
+
+// --- composer rules ------------------------------------------------------------------------
+
+function composerBlock(bot: TerminalBot | null, hasMachine: boolean): string | null {
+  if (!bot) return hasMachine ? null : "没有在线的电脑，暂时没法启动调度。";
+  if (bot.machine_online === false) return "这台电脑断线了，消息暂时发不出去。";
+  if (bot.reachable === false) return "它的终端已经离线，消息发不出去。";
+  return null;
+}
+
+// --- transcript polling (the terminal chat view's data layer) --------------------------------
+
+function useBotTranscript(bot: TerminalBot | null) {
+  const [messages, setMessages] = useState<TerminalTranscriptMessage[]>([]);
+  const [found, setFound] = useState<boolean | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [tick, setTick] = useState(0);
+  const lastIdRef = useRef<string | undefined>(undefined);
+  const messagesRef = useRef(messages);
+  messagesRef.current = messages;
+
+  const terminalId = bot?.terminal_id ?? null;
+  const machineId = bot?.machine_id ?? null;
+  const reachable = bot ? bot.reachable !== false && bot.machine_online !== false : false;
+
+  useEffect(() => {
+    setMessages([]);
+    setFound(null);
+    setError(null);
+    lastIdRef.current = undefined;
+  }, [terminalId, machineId]);
+
+  useEffect(() => {
+    if (!terminalId || !machineId || !reachable) return;
+    let cancelled = false;
+    let inFlight = false;
+    let controller: AbortController | null = null;
+    const poll = async () => {
+      if (cancelled || inFlight || document.hidden) return;
+      inFlight = true;
+      controller = new AbortController();
+      try {
+        const res = await getTerminalTranscript(machineId, terminalId, {
+          after: lastIdRef.current,
+          limit: INITIAL_LIMIT,
+          signal: controller.signal,
+        });
+        if (cancelled) return;
+        setFound(res.found);
+        setError(null);
+        if (res.messages.length > 0) {
+          setMessages((prev) => {
+            const next = mergeTranscriptMessages(prev, res.messages);
+            if (next.length > 0) lastIdRef.current = next[next.length - 1].id;
+            return next;
+          });
+        }
+      } catch (err) {
+        if (cancelled || (err instanceof DOMException && err.name === "AbortError")) return;
+        setError(err instanceof Error ? err.message : "读不到对话");
+      } finally {
+        inFlight = false;
+      }
+    };
+    void poll();
+    const interval = window.setInterval(poll, POLL_MS);
+    return () => {
+      cancelled = true;
+      window.clearInterval(interval);
+      controller?.abort();
+    };
+  }, [terminalId, machineId, reachable, tick]);
+
+  const pollSoon = useCallback(() => {
+    window.setTimeout(() => setTick((t) => t + 1), 350);
+    window.setTimeout(() => setTick((t) => t + 1), 1200);
+  }, []);
+  const lastId = useCallback(() => {
+    const list = messagesRef.current;
+    return list.length > 0 ? list[list.length - 1].id : undefined;
+  }, []);
+
+  return useMemo(
+    () => ({ messages, found, error, pollSoon, lastId }),
+    [messages, found, error, pollSoon, lastId],
+  );
+}
+
+// --- list column -----------------------------------------------------------------------------
+
+function AssistantList({
+  spaces,
+  activeSpaceId,
+  onSelectSpace,
+  dispatcher,
+  members,
+  selected,
+  onSelect,
+  onNew,
+  onOpenWorkbench,
+  onOpenSettings,
+}: {
+  spaces: SpaceInfo[];
+  activeSpaceId: string | null;
+  onSelectSpace: (spaceId: string | null) => void;
+  dispatcher: TerminalBot | null;
+  members: TerminalBot[];
+  selected: string;
+  onSelect: (id: string) => void;
+  onNew: () => void;
+  onOpenWorkbench: () => void;
+  onOpenSettings: () => void;
+}) {
+  const [menuOpen, setMenuOpen] = useState(false);
+  const headRef = useRef<HTMLDivElement | null>(null);
+  useEffect(() => {
+    if (!menuOpen) return;
+    const close = (event: MouseEvent) => {
+      if (!headRef.current?.contains(event.target as Node)) setMenuOpen(false);
+    };
+    const esc = (event: globalThis.KeyboardEvent) => {
+      if (event.key === "Escape") setMenuOpen(false);
+    };
+    document.addEventListener("mousedown", close);
+    document.addEventListener("keydown", esc);
+    return () => {
+      document.removeEventListener("mousedown", close);
+      document.removeEventListener("keydown", esc);
+    };
+  }, [menuOpen]);
+
+  return (
+    <nav className="odk-as-list" data-testid="assistant-list" aria-label="助理">
+      <div className="odk-as-list-head" ref={headRef}>
+        <button
+          type="button"
+          className="odk-as-space"
+          data-testid="assistant-space-switcher"
+          aria-haspopup="menu"
+          aria-expanded={menuOpen}
+          onClick={() => setMenuOpen((open) => !open)}
+        >
+          <span>{spaceTitle(spaces, activeSpaceId)}</span>
+          <ChevronDown size={14} aria-hidden />
+        </button>
+        <span style={{ flex: 1 }} />
+        <button
+          type="button"
+          className="odk-as-icon"
+          data-testid="assistant-new"
+          aria-label="新对话"
+          title="新对话"
+          onClick={onNew}
+        >
+          <Plus size={18} aria-hidden />
+        </button>
+        {menuOpen && (
+          <div className="odk-as-menu" role="menu" data-testid="assistant-space-menu">
+            {[{ id: null as string | null, name: "Default" }, ...spaces.map((s) => ({ id: s.id as string | null, name: s.name }))].map(
+              (space) => (
+                <button
+                  key={space.id ?? "default"}
+                  type="button"
+                  role="menuitemradio"
+                  aria-checked={space.id === activeSpaceId}
+                  onClick={() => {
+                    setMenuOpen(false);
+                    onSelectSpace(space.id);
+                  }}
+                >
+                  {space.name}
+                </button>
+              ),
+            )}
+          </div>
+        )}
+      </div>
+
+      <div className="odk-as-rows">
+        <ListRow
+          testId="assistant-row-dispatcher"
+          id={dispatcher?.id ?? "dispatcher"}
+          name={dispatcher?.name ?? "调度"}
+          bot={dispatcher}
+          isDispatcher
+          selected={selected === DISPATCHER}
+          onClick={() => onSelect(DISPATCHER)}
+        />
+        {members.map((member) => (
+          <ListRow
+            key={member.id}
+            testId={`assistant-row-${member.name}`}
+            id={member.id}
+            name={member.name}
+            bot={member}
+            isDispatcher={false}
+            selected={selected === member.id}
+            onClick={() => onSelect(member.id)}
+          />
+        ))}
+      </div>
+
+      <div className="odk-as-list-foot">
+        <button type="button" className="odk-as-foot-link" data-testid="assistant-to-workbench" onClick={onOpenWorkbench}>
+          <SquareTerminal size={15} aria-hidden />
+          终端
+        </button>
+        <span style={{ flex: 1 }} />
+        <button
+          type="button"
+          className="odk-as-icon"
+          data-testid="assistant-settings"
+          aria-label="设置"
+          title="设置"
+          onClick={onOpenSettings}
+        >
+          <SettingsIcon size={16} aria-hidden />
+        </button>
+      </div>
+    </nav>
+  );
+}
+
+function ListRow({
+  testId,
+  id,
+  name,
+  bot,
+  isDispatcher,
+  selected,
+  onClick,
+}: {
+  testId: string;
+  id: string;
+  name: string;
+  bot: TerminalBot | null;
+  isDispatcher: boolean;
+  selected: boolean;
+  onClick: () => void;
+}) {
+  const status = bot ? botStatus(bot) : null;
+  const unread = Boolean(bot?.unread) && !selected;
+  const mark = rowMark(status?.key, unread);
+  const preview = bot ? listPreview(bot, isDispatcher) : DISPATCHER_EMPTY_PREVIEW;
+  const time = bot && bot.last_at ? listTimeLabel(activityAt(bot)) : "";
+  return (
+    <button
+      type="button"
+      className="odk-as-row"
+      data-testid={testId}
+      data-selected={selected ? "true" : undefined}
+      data-unread={unread ? "true" : undefined}
+      data-mark={mark}
+      aria-current={selected ? "true" : undefined}
+      onClick={onClick}
+    >
+      <AssistantAvatar id={id} name={name} size={36} />
+      <span className="odk-as-row-main">
+        <span className="odk-as-row-line">
+          <span className="odk-as-row-name">{name}</span>
+          <span className="odk-as-row-time">{time}</span>
+        </span>
+        <span className="odk-as-row-line">
+          <span className="odk-as-row-preview" data-testid="assistant-row-preview">{preview}</span>
+          {mark === "unread" && <span className="odk-as-row-mark"><span className="odk-as-dot" data-testid="assistant-unread-dot" /></span>}
+          {mark === "waiting" && (
+            <span className="odk-as-row-mark" data-testid="assistant-waiting-mark">
+              <span className="odk-as-dot odk-as-dot--err" />
+              等你
+            </span>
+          )}
+          {mark === "working" && (
+            <span className="odk-as-row-mark" data-testid="assistant-working-mark" aria-label="在做">
+              <WorkingDots />
+            </span>
+          )}
+        </span>
+      </span>
+    </button>
+  );
+}
+
+function WorkingDots() {
+  return (
+    <span className="odk-as-working" aria-hidden="true">
+      <i />
+      <i />
+      <i />
+    </span>
+  );
+}
+
+// --- thread ----------------------------------------------------------------------------------
+
+function ThreadHeader({
+  bot,
+  isDispatcher,
+  railOpen,
+  onToggleRail,
+}: {
+  bot: TerminalBot | null;
+  isDispatcher: boolean;
+  railOpen: boolean;
+  onToggleRail: () => void;
+}) {
+  const status = bot ? botStatus(bot) : null;
+  const name = bot?.name ?? "调度";
+  return (
+    <header className="odk-as-thread-head" data-testid="assistant-thread-header">
+      <AssistantAvatar id={bot?.id ?? "dispatcher"} name={name} size={28} />
+      <span className="odk-as-thread-name" data-testid="assistant-thread-name">{name}</span>
+      <span className="odk-as-thread-status" data-testid="assistant-thread-status" data-key={status?.key}>
+        {bot ? status?.label ?? "" : isDispatcher ? "还没开始" : ""}
+      </span>
+      <span style={{ flex: 1 }} />
+      <button
+        type="button"
+        className="odk-as-icon"
+        data-testid="assistant-rail-toggle"
+        aria-label="详情"
+        title="详情"
+        aria-pressed={railOpen}
+        onClick={onToggleRail}
+      >
+        <PanelRight size={18} aria-hidden />
+      </button>
+    </header>
+  );
+}
+
+function ThreadBody({
+  bot,
+  isDispatcher,
+  threadKey,
+  messages,
+  found,
+  error,
+  pending,
+  onPendingDelivered,
+  openAsks,
+  answered,
+  undeliveredAnswers,
+  askDrafts,
+  askBusyId,
+  askError,
+  onAskDraft,
+  onAskReply,
+  onOpenTerminal,
+}: {
+  bot: TerminalBot | null;
+  isDispatcher: boolean;
+  threadKey: string;
+  messages: TerminalTranscriptMessage[];
+  found: boolean | null;
+  error: string | null;
+  pending: PendingSend[];
+  onPendingDelivered: (ids: string[]) => void;
+  openAsks: NeedsYouItem[];
+  answered: AnsweredAsk[];
+  undeliveredAnswers: NeedsYouItem[];
+  askDrafts: Record<string, string>;
+  askBusyId: string | null;
+  askError: string | null;
+  onAskDraft: (itemId: string, text: string) => void;
+  onAskReply: (item: NeedsYouItem, opts: { optionId?: string; text?: string; skip?: boolean }) => void | Promise<void>;
+  onOpenTerminal?: () => void;
+}) {
+  const items = useMemo(() => buildThreadItems(messages), [messages]);
+
+  // Which of this thread's sends the transcript already shows.
+  const mine = useMemo(() => pending.filter((p) => p.key === threadKey), [pending, threadKey]);
+  const { queued, delivered } = useMemo(() => {
+    const used = new Set<number>();
+    const delivered: string[] = [];
+    const queued: PendingSend[] = [];
+    const texts = deliveredOwnerTexts(messages);
+    for (const p of mine) {
+      const after = p.afterId ? messages.findIndex((m) => m.id === p.afterId) : -1;
+      const hit = messages.findIndex((m, i) => {
+        if (used.has(i) || m.role !== "user" || texts[i]?.trim() !== p.text) return false;
+        if (p.afterId && after >= 0) return i > after;
+        return (m.at_ms ?? Number.POSITIVE_INFINITY) >= p.atMs - 10_000;
+      });
+      if (hit >= 0) {
+        used.add(hit);
+        delivered.push(p.id);
+      } else {
+        queued.push(p);
+      }
+    }
+    return { queued, delivered };
+  }, [messages, mine]);
+  useEffect(() => {
+    if (delivered.length > 0) onPendingDelivered(delivered);
+  }, [delivered, onPendingDelivered]);
+
+  const status = bot ? botStatus(bot) : null;
+  const working =
+    status?.key === "working" || status?.key === "starting" || (!bot && queued.length > 0);
+
+  // The scroller is a column-reverse box: the bottom is where it rests, new messages and late
+  // markdown stay anchored there, and scrolling up simply leaves it (no JS pinning to fight with).
+  const scrollRef = useRef<HTMLDivElement | null>(null);
+  useLayoutEffect(() => {
+    if (scrollRef.current) scrollRef.current.scrollTop = 0;
+  }, [threadKey]);
+
+  const empty = items.length === 0 && queued.length === 0 && openAsks.length === 0;
+
+  return (
+    <div
+      className={`odk-as-scroll${empty ? " odk-as-scroll--empty" : ""}`}
+      ref={scrollRef}
+      data-testid="assistant-messages"
+    >
+      <div className="odk-as-col">
+        {empty && (
+          <div className="odk-as-empty" data-testid="assistant-empty">
+            <AssistantAvatar id={bot?.id ?? "dispatcher"} name={bot?.name ?? "调度"} size={56} />
+            {isDispatcher ? (
+              <>
+                <strong>{bot?.name ?? "调度"}</strong>
+                <span>{DISPATCHER_ROLE_LINE}。跟我说第一件事，我来安排。</span>
+              </>
+            ) : error ? (
+              <span>读不到对话：{error}</span>
+            ) : found === false ? (
+              <>
+                <span>这里还没有看到 agent 的对话。</span>
+                {onOpenTerminal && (
+                  <button type="button" className="odk-as-link" onClick={onOpenTerminal}>
+                    去终端看看
+                  </button>
+                )}
+              </>
+            ) : (
+              <span>{found === null && bot?.reachable !== false ? "正在读取对话…" : "还没有消息。"}</span>
+            )}
+          </div>
+        )}
+
+        {items.map((item) => (
+          <ThreadRow key={item.key} item={item} />
+        ))}
+
+        {undeliveredAnswers.map((ask) => (
+          <SystemLine key={`undelivered-${ask.id}`} icon="info">
+            你回答：{ask.answer_text ?? ""}（还没送达）
+          </SystemLine>
+        ))}
+        {answered.map((a) => (
+          <SystemLine key={`answered-${a.key}`} icon="info">
+            你选了：{a.text}
+          </SystemLine>
+        ))}
+
+        {queued.map((p) => (
+          <div key={p.id} className="odk-as-item odk-as-item--owner" data-testid="assistant-owner-message" data-queued="true">
+            <div className="odk-as-bubble">{p.text}</div>
+            <span className="odk-as-queued" data-testid="assistant-queued">排队中</span>
+          </div>
+        ))}
+
+        {openAsks.map((ask) => (
+          <AskCard
+            key={ask.id}
+            item={ask}
+            busy={askBusyId === ask.id}
+            draft={askDrafts[ask.id] ?? ""}
+            onDraft={(text) => onAskDraft(ask.id, text)}
+            onReply={(opts) => void onAskReply(ask, opts)}
+          />
+        ))}
+        {askError && (
+          <div className="odk-as-error" role="alert" style={{ marginTop: 8 }}>
+            {askError}
+          </div>
+        )}
+
+        {working && (
+          <div className="odk-as-item" data-testid="assistant-working" aria-label="在做">
+            <WorkingDots />
+          </div>
+        )}
+        <div style={{ height: 16, flex: "none" }} />
+      </div>
+    </div>
+  );
+}
+
+function SystemLine({ icon, children }: { icon: "handoff" | "info"; children: React.ReactNode }) {
+  const Glyph = icon === "handoff" ? ArrowRightLeft : Info;
+  return (
+    <div className="odk-as-system" data-testid="assistant-system-line">
+      <Glyph size={13} aria-hidden />
+      <span>{children}</span>
+    </div>
+  );
+}
+
+function ThreadRow({ item }: { item: ThreadItem }) {
+  switch (item.kind) {
+    case "time":
+      return (
+        <div className="odk-as-time" data-testid="assistant-time">
+          {threadTimeLabel(item.atMs)}
+        </div>
+      );
+    case "owner":
+      return (
+        <div className="odk-as-item odk-as-item--owner" data-testid="assistant-owner-message">
+          <div className="odk-as-bubble">{item.text}</div>
+        </div>
+      );
+    case "assistant":
+      return (
+        <div className="odk-as-item odk-as-prose" data-testid="assistant-message">
+          <DraftArtifactPreview content={item.text} compact />
+        </div>
+      );
+    case "system":
+      return <SystemLine icon={item.icon}>{item.text}</SystemLine>;
+    case "fold":
+      return <Fold steps={item.steps} summary={item.summary} />;
+    case "question":
+      return (
+        <div className="odk-as-item odk-as-prose" data-testid="assistant-question">
+          {item.questions.map((q, i) => (
+            <div key={i}>
+              <strong style={{ color: "rgb(var(--color-fg-0))", fontWeight: 600 }}>{q.question}</strong>
+              {q.options.length > 0 && <div style={{ color: "rgb(var(--color-fg-2))" }}>{q.options.map((o) => o.label).join(" · ")}</div>}
+            </div>
+          ))}
+        </div>
+      );
+  }
+}
+
+function Fold({ steps, summary }: { steps: Array<React.ComponentProps<typeof ActivityStepList>["steps"][number]>; summary: string }) {
+  const [open, setOpen] = useState(false);
+  return (
+    <div className="odk-as-fold" data-testid="assistant-fold">
+      <button
+        type="button"
+        className="odk-as-fold-btn"
+        aria-expanded={open}
+        data-testid="assistant-fold-toggle"
+        onClick={() => setOpen((v) => !v)}
+      >
+        {summary}
+        <ChevronRight size={14} aria-hidden />
+      </button>
+      {open && <ActivityStepList steps={steps} />}
+    </div>
+  );
+}
+
+// --- ask card ----------------------------------------------------------------------------------
+
+function AskCard({
+  item,
+  busy,
+  draft,
+  onDraft,
+  onReply,
+}: {
+  item: NeedsYouItem;
+  busy: boolean;
+  draft: string;
+  onDraft: (text: string) => void;
+  onReply: (opts: { optionId?: string; text?: string; skip?: boolean }) => void;
+}) {
+  return (
+    <div className="odk-as-ask" data-testid="assistant-ask">
+      <div className="odk-as-ask-q">{item.prompt || item.title}</div>
+      {item.options && item.options.length > 0 && (
+        <div className="odk-as-ask-opts">
+          {item.options.map((opt) => (
+            <button
+              key={opt.id}
+              type="button"
+              className="odk-as-opt"
+              data-testid="assistant-ask-option"
+              disabled={busy}
+              title={opt.detail ?? undefined}
+              onClick={() => onReply({ optionId: opt.id })}
+            >
+              {opt.label}
+              {item.recommended === opt.id && <small>推荐</small>}
+            </button>
+          ))}
+        </div>
+      )}
+      <div className="odk-as-ask-reply">
+        {item.allow_free_text !== false && (
+          <input
+            type="text"
+            data-testid="assistant-ask-free-text"
+            value={draft}
+            disabled={busy}
+            placeholder="或者直接写回答…"
+            onChange={(e) => onDraft(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
+                e.preventDefault();
+                if (draft.trim()) onReply({ text: draft.trim() });
+              }
+            }}
+          />
+        )}
+        <button type="button" className="odk-as-link" data-testid="assistant-ask-skip" disabled={busy} onClick={() => onReply({ skip: true })}>
+          跳过
+        </button>
+      </div>
+    </div>
+  );
+}
+
+// --- composer ----------------------------------------------------------------------------------
+
+function AssistantComposer({
+  name,
+  block,
+  error,
+  focusNonce,
+  onSubmit,
+  onOpenTerminal,
+}: {
+  name: string;
+  block: string | null;
+  error: string | null;
+  focusNonce: number;
+  onSubmit: (text: string) => Promise<boolean>;
+  onOpenTerminal?: () => void;
+}) {
+  const [draft, setDraft] = useState("");
+  const ref = useRef<HTMLTextAreaElement | null>(null);
+  const disabled = block !== null;
+
+  useLayoutEffect(() => {
+    const el = ref.current;
+    if (!el) return;
+    el.style.height = "auto";
+    el.style.height = `${Math.min(el.scrollHeight, 168)}px`;
+  }, [draft]);
+  useEffect(() => {
+    if (focusNonce > 0) ref.current?.focus();
+  }, [focusNonce]);
+
+  const submit = useCallback(async () => {
+    const text = draft.trim();
+    if (!text || disabled) return;
+    setDraft("");
+    const ok = await onSubmit(text);
+    if (!ok) setDraft((current) => current || text);
+  }, [disabled, draft, onSubmit]);
+
+  const onKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
+    if (event.key !== "Enter" || event.shiftKey || event.nativeEvent.isComposing) return;
+    event.preventDefault();
+    void submit();
+  };
+
+  return (
+    <div className="odk-as-composer" data-testid="assistant-composer">
+      {block && (
+        <div className="odk-as-reason" data-testid="assistant-composer-reason">
+          <span>{block}</span>
+          {onOpenTerminal && (
+            <button type="button" className="odk-as-link" data-testid="assistant-composer-terminal" onClick={onOpenTerminal}>
+              查看终端
+            </button>
+          )}
+        </div>
+      )}
+      {error && (
+        <div className="odk-as-error" role="alert" data-testid="assistant-composer-error">
+          {error}
+        </div>
+      )}
+      <div className="odk-as-field">
+        <textarea
+          ref={ref}
+          rows={1}
+          data-testid="assistant-input"
+          aria-label={`跟 ${name} 说`}
+          placeholder={`跟 ${name} 说…`}
+          value={draft}
+          disabled={disabled}
+          onChange={(e) => setDraft(e.target.value)}
+          onKeyDown={onKeyDown}
+        />
+        <button
+          type="button"
+          className="odk-as-send"
+          data-testid="assistant-send"
+          aria-label="发送"
+          disabled={disabled || !draft.trim()}
+          onClick={() => void submit()}
+        >
+          <ArrowUp size={18} aria-hidden />
+        </button>
+      </div>
+    </div>
+  );
+}

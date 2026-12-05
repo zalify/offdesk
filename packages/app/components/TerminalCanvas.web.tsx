@@ -26,7 +26,9 @@ import type {
 import { AppTitleBar } from "./AppTitleBar.web";
 import { ArtifactStage } from "./ArtifactStage.web";
 import { BotDialogHost } from "./BotDialogHost.web";
-import { closeTeamList, requestTeamReveal, toggleTeamList } from "@/lib/botsStore";
+import { closeTeamList, requestTeamReveal, toggleTeamList, useTerminalBots } from "@/lib/botsStore";
+import { AssistantPage } from "./AssistantPage.web";
+import { readStoredPage, writeStoredPage, type AppPage } from "@/lib/assistantModel";
 import { requestTerminalViewMode } from "@/lib/terminalViewMode";
 import type { TerminalBot } from "@/lib/terminalBotsApi";
 import { DraftsDrawer } from "./DraftsDrawer.web";
@@ -312,6 +314,28 @@ export function TerminalCanvas() {
   );
 }
 
+/** Renders nothing: once the Bots have loaded, a device with no saved page opens 助理 when the Space has any. */
+function AssistantFirstLaunch({
+  enabled,
+  activeSpaceId,
+  onOpenAssistant,
+}: {
+  enabled: boolean;
+  activeSpaceId: string | null;
+  onOpenAssistant: () => void;
+}) {
+  const { bots, loaded } = useTerminalBots();
+  const has = bots.some((b) => !b.archived_at && (b.space_id ?? null) === activeSpaceId);
+  const decided = useRef(false);
+  useEffect(() => {
+    // Once: a Bot created later, while the owner works in the workbench, must not pull them away.
+    if (!enabled || !loaded || decided.current) return;
+    decided.current = true;
+    if (has) onOpenAssistant();
+  }, [enabled, loaded, has, onOpenAssistant]);
+  return null;
+}
+
 function TerminalCanvasInner() {
   const [browserState, setBrowserState] = useState(EMPTY_BROWSER_SESSION_STATE);
   const [layout, dispatchLayout] = useReducer(
@@ -334,6 +358,16 @@ function TerminalCanvasInner() {
     () => (sidebarFits ? { shown: sidebarShown, onToggle: toggleSidebar } : undefined),
     [sidebarFits, sidebarShown, toggleSidebar],
   );
+  // 助理 is its own page beside the workbench: the workbench stays mounted (and keeps its size)
+  // underneath. A device remembers its last page; one that never chose opens 助理 when the active
+  // Space has a dispatcher or Bots (decided once, see AssistantFirstLaunch).
+  const [storedPage, setStoredPage] = useState<AppPage | null>(readStoredPage);
+  const [autoPage, setAutoPage] = useState<AppPage | null>(null);
+  const page: AppPage = isCompact ? "workbench" : (storedPage ?? autoPage ?? "workbench");
+  const selectPage = useCallback((next: AppPage) => {
+    setStoredPage(next);
+    writeStoredPage(next);
+  }, []);
   const viewport = useVisualViewport();
   const viewportHeight = viewport?.height ?? null;
   const rootHeight: string =
@@ -2755,6 +2789,22 @@ function TerminalCanvasInner() {
       handleOpenBotTerminal({ id: bot.terminal_id, machine_id: bot.machine_id }),
     [handleOpenBotTerminal],
   );
+  // 助理 › 查看终端: the workbench on this Bot's terminal, in raw terminal mode.
+  const handleOpenBotTerminalRaw = useCallback(
+    (bot: TerminalBot) => {
+      selectPage("workbench");
+      requestTerminalViewMode(bot.terminal_id, "terminal");
+      if (bot.machine_id !== activeMachine?.id) setActiveMachineId(bot.machine_id);
+      if (
+        bot.machine_id === activeMachine?.id &&
+        workspaceCommandsRef.current.selectTerminal?.(bot.terminal_id)
+      ) {
+        return;
+      }
+      handleZoomTerminal(bot.terminal_id);
+    },
+    [activeMachine?.id, handleZoomTerminal, selectPage],
+  );
   // Create dialog: take the lease, then bring the freshly started terminal and its tab in.
   const handleEnsureBotControl = useCallback(
     async (machineId: string) => {
@@ -3089,7 +3139,17 @@ function TerminalCanvasInner() {
             </LiveMobileWorkbench>
           ) : (
             <KeyBarSlotProvider>
-              <div style={{ flex: 1, display: "flex", minWidth: 0, minHeight: 0 }}>
+              <div style={{ flex: 1, display: "flex", minWidth: 0, minHeight: 0, position: "relative" }}>
+              <AssistantFirstLaunch
+                enabled={storedPage === null && autoPage === null && !isCompact}
+                activeSpaceId={activeSpaceId}
+                onOpenAssistant={() => setAutoPage("assistant")}
+              />
+              {/* While 助理 is up the workbench keeps its size underneath but takes no focus or keys. */}
+              <div
+                inert={page === "assistant" ? true : undefined}
+                style={{ display: "contents" }}
+              >
               {sessionsSidebar?.shown && (
                 <SessionsSidebar
                   placement="sidebar"
@@ -3119,6 +3179,7 @@ function TerminalCanvasInner() {
                   onOpenSpaceModal={handleOpenSpaceModal}
                   onMoveGroupToSpace={handleMoveGroupToSpace}
                   onOpenTeamBot={handleOpenTeamBot}
+                  pageNav={{ page: "workbench", onSelect: selectPage }}
                 />
               )}
               <main
@@ -3511,6 +3572,59 @@ function TerminalCanvasInner() {
                 }
                 onDraftUpdated={(updated) => setActiveArtifact(updated)}
               />
+              </div>
+              {page === "assistant" && (
+                <div
+                  data-testid="assistant-surface"
+                  style={{
+                    position: "absolute",
+                    inset: 0,
+                    zIndex: 20,
+                    display: "flex",
+                    background: colors.bg0,
+                  }}
+                >
+                  <SessionsSidebar
+                    placement="sidebar"
+                    railOnly
+                    machineName={activeMachine?.name ?? ""}
+                    groups={tabGroups}
+                    terminalsById={scopedTerminalsById}
+                    activeTerminalId={workspaceTerminal?.id ?? null}
+                    canManage={isActiveController}
+                    panels={sidebarPanelsProps}
+                    onHide={toggleSidebar}
+                    onSelectTerminal={handleSelectSidebarTerminal}
+                    onNewGroup={handleNewGroupClick}
+                    onNewTerminal={handleMobileNewTerminal}
+                    onRenameGroup={handleRenameGroup}
+                    onDeleteGroup={handleDeleteGroup}
+                    onReorderGroups={handleRequestWorkspaceGroupReorder}
+                    onMoveTerminal={handleMoveTerminalToWorkspace}
+                    onCloseTerminal={handleMobileCloseTerminal}
+                    spaces={spaces}
+                    activeSpaceId={activeSpaceId}
+                    onSelectSpace={setActiveSpaceId}
+                    onOpenSpaceModal={handleOpenSpaceModal}
+                    pageNav={{ page: "assistant", onSelect: selectPage }}
+                  />
+                  <AssistantPage
+                    spaces={spaces}
+                    activeSpaceId={activeSpaceId}
+                    onSelectSpace={setActiveSpaceId}
+                    terminals={terminals}
+                    deviceId={deviceId}
+                    machineIds={[
+                      ...machines.filter((m) => m.id === activeMachine?.id && machineOnline[m.id]),
+                      ...machines.filter((m) => m.id !== activeMachine?.id && machineOnline[m.id]),
+                    ].map((m) => m.id)}
+                    ensureControl={handleEnsureBotControl}
+                    onOpenTerminal={handleOpenBotTerminalRaw}
+                    onOpenWorkbench={() => selectPage("workbench")}
+                    onOpenSettings={handleOpenSettings}
+                  />
+                </div>
+              )}
               </div>
             </KeyBarSlotProvider>
           )}
