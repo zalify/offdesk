@@ -8,6 +8,7 @@ import {
   buildAssistantRows,
   buildThreadItems,
   deliveredOwnerTexts,
+  matchDeliveredSends,
   foldSummary,
   listPreview,
   listTimeLabel,
@@ -404,5 +405,61 @@ describe("detail rail helpers", () => {
       "待验收",
       "待开始",
     ]);
+  });
+});
+
+
+describe("matchDeliveredSends", () => {
+  const m = (id: string, role: "user" | "agent", text: string, at: number) => ({ id, role, text, at_ms: at });
+  const send = (id: string, text: string, atMs: number, afterId?: string) => ({ id, text, atMs, afterId });
+
+  it("retires a send behind an assistant message (index drift regression)", () => {
+    const messages = [
+      m("a", "user", "[Offdesk] 主人：你好", 1000),
+      m("b", "agent", "你好，我是调度", 2000),
+      m("c", "user", "[Offdesk] 主人：看一下当前项目是什么情况了", 3000),
+    ];
+    const r = matchDeliveredSends(messages, [send("p1", "看一下当前项目是什么情况了", 2900, "b")]);
+    expect(r).toEqual({ queued: [], delivered: ["p1"] });
+  });
+
+  it("matches plain lines and the owner prefix alike", () => {
+    const messages = [m("a", "user", "hi", 1000), m("b", "user", "[Offdesk] 主人: ho", 2000)];
+    const r = matchDeliveredSends(messages, [send("p1", "hi", 900), send("p2", "ho", 1900)]);
+    expect(r.delivered).toEqual(["p1", "p2"]);
+  });
+
+  it("two identical sends retire one line each", () => {
+    const messages = [m("a", "user", "继续", 1000), m("b", "agent", "好", 1500)];
+    const pending = [send("p1", "继续", 900), send("p2", "继续", 1600, "b")];
+    const r = matchDeliveredSends(messages, pending);
+    expect(r.delivered).toEqual(["p1"]);
+    expect(r.queued.map((p) => p.id)).toEqual(["p2"]);
+    const both = matchDeliveredSends([...messages, m("c", "user", "继续", 2000)], pending);
+    expect(both).toMatchObject({ delivered: ["p1", "p2"], queued: [] });
+  });
+
+  it("falls back to time when afterId is not in the window", () => {
+    const messages = [m("x", "user", "旧的", 1000), m("y", "user", "新的", 50_000)];
+    const r = matchDeliveredSends(messages, [send("p1", "旧的", 40_000, "gone"), send("p2", "新的", 49_000, "gone")]);
+    expect(r.delivered).toEqual(["p2"]);
+    expect(r.queued.map((p) => p.id)).toEqual(["p1"]);
+  });
+
+  it("keeps a send queued until its line exists", () => {
+    const r = matchDeliveredSends([m("a", "agent", "你好", 1000)], [send("p1", "你好", 900)]);
+    expect(r).toEqual({ queued: [expect.objectContaining({ id: "p1" })], delivered: [] });
+  });
+
+  it("retires a send that waited minutes once its exact line is there after afterId", () => {
+    const messages = [m("a", "agent", "忙着", 1000), m("b", "user", "[Offdesk] 主人：帮我看下", 400_000)];
+    const r = matchDeliveredSends(messages, [send("p1", "帮我看下", 1500, "a")]);
+    expect(r.delivered).toEqual(["p1"]);
+  });
+
+  it("compares in the hub's flattened one-line shape", () => {
+    const messages = [m("a", "user", "[Offdesk] 主人：第一行 第二行", 1000)];
+    const r = matchDeliveredSends(messages, [send("p1", "第一行\n第二行", 900)]);
+    expect(r.delivered).toEqual(["p1"]);
   });
 });

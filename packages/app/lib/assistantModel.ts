@@ -140,14 +140,66 @@ export function buildThreadItems(messages: TerminalTranscriptMessage[]): ThreadI
   return out;
 }
 
+/**
+ * The owner's words of each message, index-aligned with `messages`: `null` for anything that is not
+ * an owner line. (Aligned on purpose: a filtered list drifts off the message index as soon as an
+ * assistant message sits in between.)
+ */
+export function ownerTextByMessage(messages: TerminalTranscriptMessage[]): Array<string | null> {
+  return messages.map((msg) =>
+    msg.role === "user" ? normalizeOwnerText(stripOwnerPrefix(msg.text) ?? msg.text) : null,
+  );
+}
+
 /** The owner's own words that the transcript already shows (to retire optimistic bubbles). */
 export function deliveredOwnerTexts(messages: TerminalTranscriptMessage[]): string[] {
-  const out: string[] = [];
-  for (const msg of messages) {
-    if (msg.role !== "user") continue;
-    out.push((stripOwnerPrefix(msg.text) ?? msg.text).trim());
+  return ownerTextByMessage(messages).filter((t): t is string => t !== null);
+}
+
+/** The hub types one sanitized line (control chars to spaces, 2000 chars): compare in that shape. */
+export function normalizeOwnerText(text: string): string {
+  return text.replace(/\s+/g, " ").trim().slice(0, 2000);
+}
+
+export interface PendingSendLike {
+  id: string;
+  text: string;
+  atMs: number;
+  /** Last transcript message when it was sent: only later ones can deliver it. */
+  afterId?: string;
+}
+
+/**
+ * Split the optimistic sends into those the transcript already shows (`delivered`, to retire) and
+ * those still on their way (`queued`). Each delivered owner line retires at most one send, so two
+ * identical sends need two lines. A send whose `afterId` is in the window matches only lines after
+ * it; otherwise it falls back to the clock (a line stamped up to 10s before the send still counts).
+ * This also covers a send that sat queued for minutes: its line is there, so it retires.
+ */
+export function matchDeliveredSends<T extends PendingSendLike>(
+  messages: TerminalTranscriptMessage[],
+  pending: T[],
+): { queued: T[]; delivered: string[] } {
+  const texts = ownerTextByMessage(messages);
+  const used = new Set<number>();
+  const delivered: string[] = [];
+  const queued: T[] = [];
+  for (const p of pending) {
+    const want = normalizeOwnerText(p.text);
+    const after = p.afterId ? messages.findIndex((m) => m.id === p.afterId) : -1;
+    const hit = messages.findIndex((m, i) => {
+      if (used.has(i) || texts[i] === null || texts[i] !== want) return false;
+      if (p.afterId && after >= 0) return i > after;
+      return (m.at_ms ?? Number.POSITIVE_INFINITY) >= p.atMs - 10_000;
+    });
+    if (hit >= 0) {
+      used.add(hit);
+      delivered.push(p.id);
+    } else {
+      queued.push(p);
+    }
   }
-  return out;
+  return { queued, delivered };
 }
 
 // --- list ------------------------------------------------------------------------------------
