@@ -106,12 +106,32 @@ pub fn pick_machine(online: &[String], space_machines: &[String], requested: Opt
         .map(str::to_string)
 }
 
-fn owner_only(state: &AppState, auth_user: &AuthUser, headers: &HeaderMap) -> Result<(), ApiErr> {
+/// Only the owner (the UI, no terminal id) passes; a Bot's terminal gets 403 with `denied`.
+pub(super) fn require_owner(state: &AppState, auth_user: &AuthUser, headers: &HeaderMap, denied: &str) -> Result<(), ApiErr> {
     let conn = state.db.get().map_err(db_err)?;
     match actor_from_headers(&conn, &auth_user.user_id, headers)? {
-        Actor::Bot(_) => Err(err_resp(StatusCode::FORBIDDEN, "只有主人能对调度说话")),
+        Actor::Bot(_) => Err(err_resp(StatusCode::FORBIDDEN, denied)),
         _ => Ok(()),
     }
+}
+
+fn owner_only(state: &AppState, auth_user: &AuthUser, headers: &HeaderMap) -> Result<(), ApiErr> {
+    require_owner(state, auth_user, headers, "只有主人能对调度说话")
+}
+
+/// Queue the owner's (already cleaned) text as a guarded line for a Bot's terminal, typed
+/// in once an agent is there and nobody is typing. Returns the queued message's id, or
+/// `None` when the Bot is archived or gone.
+pub(super) async fn queue_owner_line(state: &AppState, user_id: &str, bot_id: &str, text: &str) -> Result<Option<String>, ApiErr> {
+    let id = {
+        let conn = state.db.get().map_err(db_err)?;
+        bot_messages::queue_line_notice_id(&conn, user_id, bot_id, &format!("{}{text}", crate::db::bot_previews::OWNER_PREFIX))
+            .map_err(db_err)?
+    };
+    if id.is_some() {
+        super::bot_messages::kick_delivery(state, user_id, bot_id).await;
+    }
+    Ok(id)
 }
 
 async fn get_dispatcher(
@@ -153,12 +173,7 @@ async fn send_message(
         terminal_bots::find_manager(&conn, &user_id, space_id.as_deref()).map_err(db_err)?
     };
     if let Some(manager) = existing {
-        {
-            let conn = state.db.get().map_err(db_err)?;
-            bot_messages::queue_line_notice(&conn, &user_id, &manager.id, &format!("[Offdesk] 主人：{text}"))
-                .map_err(db_err)?;
-        }
-        super::bot_messages::kick_delivery(&state, &user_id, &manager.id).await;
+        queue_owner_line(&state, &user_id, &manager.id, &text).await?;
         let bot = view_one(&state, &user_id, manager).await?;
         return Ok(Json(SendResponse { bot, created: false, delivery: "queued" }));
     }

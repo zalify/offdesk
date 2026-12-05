@@ -20,7 +20,7 @@ use axum::{
     extract::{Path, Query, State},
     http::{HeaderMap, StatusCode},
     response::Json,
-    routing::{get, patch, post},
+    routing::{get, patch, post, put},
     Router,
 };
 use serde::{Deserialize, Serialize};
@@ -173,11 +173,58 @@ async fn list_bots(
         let conn = state.db.get().map_err(db_err)?;
         terminal_bots::list_bots(&conn, &auth_user.user_id, scope).map_err(bot_err)?
     };
+    // Bots without a recent preview are read in the background; the list never waits
+    crate::bot_previews::refresh_stale_in_background(&state.manager);
     let live = live_terminals(&state, &auth_user.user_id).await;
     let online = online_machines(&state, &auth_user.user_id).await;
     let conn = state.db.get().map_err(db_err)?;
     let views = terminal_bots::bot_views(&conn, &auth_user.user_id, bots, &live, &online).map_err(db_err)?;
     Ok(Json(views))
+}
+
+#[derive(Deserialize)]
+struct SayBody {
+    text: String,
+}
+
+#[derive(Serialize)]
+struct SayResponse {
+    queued: bool,
+    message_id: String,
+}
+
+/// The owner talks to any of their Bots: the same guarded line as the dispatcher's
+/// (`[Offdesk] 主人：…`), the only way the apps put words into a Bot's terminal.
+async fn say_to_bot(
+    State(state): State<AppState>,
+    auth_user: AuthUser,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    Json(body): Json<SayBody>,
+) -> Result<Json<SayResponse>, ApiErr> {
+    super::dispatcher::require_owner(&state, &auth_user, &headers, "只有主人能对 Bot 说话")?;
+    let text = super::dispatcher::clean_message(&body.text).map_err(|m| err_resp(StatusCode::BAD_REQUEST, m))?;
+    match super::dispatcher::queue_owner_line(&state, &auth_user.user_id, &id, &text).await? {
+        Some(message_id) => Ok(Json(SayResponse { queued: true, message_id })),
+        None => Err(err_resp(StatusCode::NOT_FOUND, "Bot not found")),
+    }
+}
+
+/// The owner has looked at a Bot's conversation: clears its unread mark on every device.
+async fn mark_bot_seen(
+    State(state): State<AppState>,
+    auth_user: AuthUser,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+) -> Result<Json<serde_json::Value>, ApiErr> {
+    super::dispatcher::require_owner(&state, &auth_user, &headers, "只有主人能标记已读")?;
+    let conn = state.db.get().map_err(db_err)?;
+    terminal_bots::get_bot(&conn, &auth_user.user_id, &id)
+        .map_err(db_err)?
+        .filter(|b| b.archived_at.is_none())
+        .ok_or_else(|| err_resp(StatusCode::NOT_FOUND, "Bot not found"))?;
+    let seen_at = crate::db::bot_previews::mark_seen(&conn, &auth_user.user_id, &id, now_ms()).map_err(db_err)?;
+    Ok(Json(serde_json::json!({ "seen_at": seen_at })))
 }
 
 #[derive(Deserialize)]
@@ -545,6 +592,8 @@ pub fn router() -> Router<AppState> {
         .route("/api/terminal-bots", post(adopt_bot).get(list_bots))
         .route("/api/terminal-bots/{id}", patch(patch_bot).delete(archive_bot))
         .route("/api/terminal-bots/by-terminal/{terminal_id}", get(bot_by_terminal))
+        .route("/api/terminal-bots/{id}/messages", post(say_to_bot))
+        .route("/api/terminal-bots/{id}/seen", put(mark_bot_seen))
         .route("/api/work-items", post(create_item).get(list_items))
         .route("/api/work-items/{id}", get(get_item).patch(patch_item))
         .route("/api/work-items/{id}/comments", post(comment_item))
@@ -1057,5 +1106,101 @@ mod tests {
         call_all(&state, Method::POST, &format!("/api/work-items/{n}/review"), Some("t2"), Some(json!({"note": "done"}))).await;
         let (status, _) = call_all(&state, Method::POST, &format!("/api/work-items/{n}/accept"), None, Some(json!({"note": "thanks"}))).await;
         assert_eq!(status, StatusCode::OK);
+    }
+    fn queued_lines(state: &AppState) -> Vec<String> {
+        let conn = state.db.get().unwrap();
+        let mut stmt = conn.prepare("SELECT text FROM bot_messages WHERE delivery_status = 'pending' ORDER BY created_at").unwrap();
+        stmt.query_map([], |r| r.get::<_, String>(0)).unwrap().map(Result::unwrap).collect()
+    }
+
+    async fn adopt(state: &AppState, terminal: &str, name: &str) -> String {
+        let (status, bot) = call(state, Method::POST, "/api/terminal-bots", None, Some(json!({"terminal_id": terminal, "name": name}))).await;
+        assert_eq!(status, StatusCode::CREATED, "{bot}");
+        bot["id"].as_str().unwrap().to_string()
+    }
+
+    #[tokio::test]
+    async fn the_owner_can_message_any_bot_through_the_guarded_queue() {
+        let state = test_state();
+        let a = adopt(&state, "t1", "A").await;
+        let b = adopt(&state, "t2", "B").await;
+        let (status, sent) = call(&state, Method::POST, &format!("/api/terminal-bots/{a}/messages"), None, Some(json!({"text": "  查一下\n日志 "}))).await;
+        assert_eq!(status, StatusCode::OK, "{sent}");
+        assert_eq!(sent["queued"], true);
+        let message_id = sent["message_id"].as_str().unwrap().to_string();
+        assert!(!message_id.is_empty());
+        assert_eq!(queued_lines(&state), vec!["[Offdesk] 主人：查一下 日志".to_string()]);
+        let to_bot: String = state.db.get().unwrap()
+            .query_row("SELECT to_bot_id FROM bot_messages WHERE id = ?1", [&message_id], |r| r.get(0)).unwrap();
+        assert_eq!(to_bot, a);
+
+        // A Bot's terminal can never speak as the owner
+        for (terminal, target) in [("t1", &b), ("t2", &b), ("t1", &a)] {
+            let (status, _) = call(&state, Method::POST, &format!("/api/terminal-bots/{target}/messages"), Some(terminal), Some(json!({"text": "hi"}))).await;
+            assert_eq!(status, StatusCode::FORBIDDEN, "{terminal}->{target}");
+        }
+        // Bad text, unknown and foreign Bots
+        let uri = format!("/api/terminal-bots/{a}/messages");
+        assert_eq!(call(&state, Method::POST, &uri, None, Some(json!({"text": "   "}))).await.0, StatusCode::BAD_REQUEST);
+        assert_eq!(call(&state, Method::POST, "/api/terminal-bots/nope/messages", None, Some(json!({"text": "hi"}))).await.0, StatusCode::NOT_FOUND);
+        {
+            let conn = state.db.get().unwrap();
+            let other = crate::db::terminal_bots::adopt_terminal(
+                &conn, "user-b",
+                &crate::db::terminal_bots::AdoptRequest { terminal_id: "t-b", name: "Z", role: None, handle: None, space_id: None, is_manager: false },
+            ).unwrap();
+            drop(conn);
+            let (status, _) = call(&state, Method::POST, &format!("/api/terminal-bots/{}/messages", other.id), None, Some(json!({"text": "hi"}))).await;
+            assert_eq!(status, StatusCode::NOT_FOUND, "another user's Bot");
+        }
+        // Archived Bots get nothing
+        let (status, _) = call(&state, Method::DELETE, &format!("/api/terminal-bots/{b}"), None, None).await;
+        assert_eq!(status, StatusCode::OK);
+        let (status, _) = call(&state, Method::POST, &format!("/api/terminal-bots/{b}/messages"), None, Some(json!({"text": "hi"}))).await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+        assert_eq!(queued_lines(&state).len(), 1, "only the first line was queued");
+    }
+
+    #[tokio::test]
+    async fn unread_follows_who_spoke_last_and_seen_syncs_by_user() {
+        let state = test_state();
+        let a = adopt(&state, "t1", "A").await;
+        let _b = adopt(&state, "t2", "B").await;
+        let view = |list: &Value, id: &str| list.as_array().unwrap().iter().find(|b| b["id"] == id).unwrap().clone();
+        let (_, list) = call(&state, Method::GET, "/api/terminal-bots", None, None).await;
+        let v = view(&list, &a);
+        assert_eq!((v["last_text"].clone(), v["last_role"].clone(), v["unread"].clone()), (Value::Null, Value::Null, json!(false)));
+
+        let say = |role: &'static str, text: &str, at: i64| {
+            let conn = state.db.get().unwrap();
+            let p = crate::db::bot_previews::Preview { text: text.into(), role, at_ms: Some(at) };
+            crate::db::bot_previews::save_preview(&conn, &a, &p, at).unwrap();
+        };
+        let now = crate::db::now_ms();
+        say("assistant", "做完了", now - 1_000);
+        let (_, list) = call(&state, Method::GET, "/api/terminal-bots", None, None).await;
+        let v = view(&list, &a);
+        assert_eq!((v["last_text"].as_str(), v["last_role"].as_str(), v["unread"].clone()), (Some("做完了"), Some("assistant"), json!(true)));
+        assert_eq!(v["last_at"], json!(now - 1_000));
+
+        // A Bot's terminal can't mark it seen; an archived or unknown Bot is 404
+        assert_eq!(call(&state, Method::PUT, &format!("/api/terminal-bots/{a}/seen"), Some("t2"), None).await.0, StatusCode::FORBIDDEN);
+        assert_eq!(call(&state, Method::PUT, "/api/terminal-bots/nope/seen", None, None).await.0, StatusCode::NOT_FOUND);
+        let (status, seen) = call(&state, Method::PUT, &format!("/api/terminal-bots/{a}/seen"), None, None).await;
+        assert_eq!(status, StatusCode::OK, "{seen}");
+        let (_, list) = call(&state, Method::GET, "/api/terminal-bots", None, None).await;
+        assert_eq!(view(&list, &a)["unread"], json!(false));
+
+        // The owner speaking is not unread; a later Bot message is
+        say("user", "好的", now + 5_000_000);
+        let (_, list) = call(&state, Method::GET, "/api/terminal-bots", None, None).await;
+        assert_eq!(view(&list, &a)["unread"], json!(false));
+        say("assistant", "还有一件事", now + 6_000_000);
+        let (_, list) = call(&state, Method::GET, "/api/terminal-bots", None, None).await;
+        assert_eq!(view(&list, &a)["unread"], json!(true));
+        // Marking seen again never moves it back
+        let first = seen["seen_at"].as_i64().unwrap();
+        let (_, again) = call(&state, Method::PUT, &format!("/api/terminal-bots/{a}/seen"), None, None).await;
+        assert!(again["seen_at"].as_i64().unwrap() >= first);
     }
 }

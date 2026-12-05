@@ -9,6 +9,8 @@ import {
   getDispatcher,
   sendToDispatcher,
   listMachineAgents,
+  markBotSeen,
+  sendToBot,
   patchTerminalBot,
   startAgentRun,
 } from "./terminalBotsApi";
@@ -130,5 +132,26 @@ describe("dispatcher helpers", () => {
     request.mockResolvedValueOnce({ bot: { id: "b1" } });
     expect(await getDispatcher("s1")).toEqual({ id: "b1" });
     expect(request).toHaveBeenLastCalledWith("GET", "/api/spaces/s1/dispatcher", undefined, undefined);
+  });
+});
+
+describe("sendToBot", () => {
+  it("posts the trimmed text to the Bot's messages route", async () => {
+    request.mockResolvedValue({ queued: true, message_id: "m1" });
+    await expect(sendToBot("b/1", "  查一下日志 \n")).resolves.toEqual({ queued: true, message_id: "m1" });
+    expect(request).toHaveBeenLastCalledWith("POST", "/api/terminal-bots/b%2F1/messages", { text: "查一下日志" });
+  });
+
+  it("refuses an empty text without calling the hub", async () => {
+    await expect(sendToBot("b1", "  \n ")).rejects.toThrow("消息不能为空");
+    expect(request).not.toHaveBeenCalled();
+  });
+});
+
+describe("markBotSeen", () => {
+  it("puts to the Bot's seen route", async () => {
+    request.mockResolvedValue({ seen_at: 5 });
+    await expect(markBotSeen("b1")).resolves.toEqual({ seen_at: 5 });
+    expect(request).toHaveBeenLastCalledWith("PUT", "/api/terminal-bots/b1/seen");
   });
 });

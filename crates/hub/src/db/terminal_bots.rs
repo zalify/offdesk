@@ -770,6 +770,14 @@ pub struct TerminalBotView {
     /// editing files and running commands (Claude, Codex). A manager without it only has
     /// the instruction in its dossier: the apps show 「未强制」.
     pub enforced: bool,
+    /// Latest assistant-or-user message of the Bot's conversation (hub cache, may lag a
+    /// few seconds; empty/None until the first refresh).
+    pub last_text: Option<String>,
+    /// `"assistant"` or `"user"`.
+    pub last_role: Option<String>,
+    pub last_at: Option<i64>,
+    /// The Bot spoke last, after this user last looked (`bot_seen`).
+    pub unread: bool,
 }
 
 /// An item in working/waiting with no update for this long marks its Bot as stuck.
@@ -822,8 +830,14 @@ pub fn bot_views(
         let rows = stmt.query_map(params![user_id, stale_cutoff], |r| r.get::<_, String>(0))?;
         rows.collect::<rusqlite::Result<_>>()?
     };
+    let previews = super::bot_previews::previews_for_user(conn, user_id)?;
+    let seen = super::bot_previews::seen_for_user(conn, user_id)?;
     let mut views = Vec::with_capacity(bots.len());
     for bot in bots {
+        let preview = previews.get(&bot.id).filter(|p| !p.role.is_empty());
+        let unread = preview
+            .map(|p| super::bot_previews::is_unread(&p.role, p.at_ms, seen.get(&bot.id).copied()))
+            .unwrap_or(false);
         let (title, cwd, reachable, machine_id) = match live.get(&bot.terminal_id) {
             Some(t) => (Some(t.title.clone()), Some(t.cwd.clone()), t.reachable, t.machine_id.clone()),
             None => {
@@ -862,6 +876,10 @@ pub fn bot_views(
             run_status: run.as_ref().map(|r| r.status.as_str().to_string()),
             run_reporting,
             enforced: agent_runs::latest_is_enforced_manager(conn, &bot.terminal_id)?,
+            last_text: preview.map(|p| p.text.clone()),
+            last_role: preview.map(|p| p.role.clone()),
+            last_at: preview.and_then(|p| p.at_ms),
+            unread,
             bot,
         });
     }
