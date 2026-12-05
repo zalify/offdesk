@@ -376,7 +376,8 @@ function TerminalCanvasInner() {
   // Space has a dispatcher or Bots (decided once, see AssistantFirstLaunch).
   const [storedPage, setStoredPage] = useState<AppPage | null>(readStoredPage);
   const [autoPage, setAutoPage] = useState<AppPage | null>(null);
-  const basePage: AppPage = isCompact ? "workbench" : (storedPage ?? autoPage ?? "workbench");
+  // On the phone 助理 is the home: list, thread, back. It covers the whole workbench (title bar too).
+  const basePage: AppPage = storedPage ?? autoPage ?? "workbench";
   // An Artifact's own tab is a third kind of page on top of the base page. The stored page keeps
   // what it was while one shows, so closing the tab goes back to the page it was opened from.
   const [artifactTabs, setArtifactTabs] = useState<ArtifactTabsState>(EMPTY_ARTIFACT_TABS);
@@ -3151,7 +3152,14 @@ function TerminalCanvasInner() {
               <EmptyMachinesView onOpenSettings={() => setShowSettings(true)} />
             </Suspense>
           ) : isCompact ? (
+            <>
+            <AssistantFirstLaunch
+              enabled={storedPage === null && autoPage === null}
+              activeSpaceId={activeSpaceId}
+              onOpenAssistant={() => setAutoPage("assistant")}
+            />
             <LiveMobileWorkbench
+              onOpenAssistant={() => selectPage("assistant")}
               resumeNotice={showHandoffBanner ? <HandoffBanner isMobile inline onDone={hideHandoffBanner} /> : null}
               machines={machines}
               activeMachineId={activeMachineId}
@@ -3270,6 +3278,31 @@ function TerminalCanvasInner() {
                 />
               ) : null}
             </LiveMobileWorkbench>
+            {page === "assistant" && (
+              <div
+                data-testid="assistant-surface"
+                style={{ position: "absolute", inset: 0, zIndex: 45, display: "flex", background: colors.bg0 }}
+              >
+                <AssistantPage
+                  phone
+                  spaces={spaces}
+                  activeSpaceId={activeSpaceId}
+                  onSelectSpace={setActiveSpaceId}
+                  terminals={terminals}
+                  deviceId={deviceId}
+                  machineIds={[
+                    ...machines.filter((m) => m.id === activeMachine?.id && machineOnline[m.id]),
+                    ...machines.filter((m) => m.id !== activeMachine?.id && machineOnline[m.id]),
+                  ].map((m) => m.id)}
+                  machineNames={Object.fromEntries(machines.map((m) => [m.id, m.name]))}
+                  ensureControl={handleEnsureBotControl}
+                  onOpenTerminal={handleOpenBotTerminalRaw}
+                  onOpenWorkbench={() => selectPage("workbench")}
+                  onOpenSettings={handleOpenSettings}
+                />
+              </div>
+            )}
+            </>
           ) : (
             <KeyBarSlotProvider>
               <div style={{ flex: 1, display: "flex", minWidth: 0, minHeight: 0, position: "relative" }}>

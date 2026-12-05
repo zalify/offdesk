@@ -64,6 +64,7 @@ import {
   Inbox,
   Ellipsis,
   History,
+  MessageCircle,
 } from "lucide-react";
 import { MAX_PANES_PER_TAB } from "@offdesk/shared";
 import { colors, colorAlpha } from "@/lib/colors";
@@ -132,6 +133,8 @@ interface MobileWorkbenchProps {
   filesButton?: { open: boolean };
   onToggleFiles?: () => void;
   filesSurface?: React.ReactNode;
+  /** Back to the 助理 home (the list of the dispatcher and Bots). */
+  onOpenAssistant?: () => void;
   onOpenTodos?: () => void;
   todosTodayCount?: number;
   onOpenDrafts?: () => void;
@@ -168,9 +171,6 @@ interface MobileWorkbenchProps {
 }
 
 const TITLE_BAR_FILES_MIN_WIDTH = 360;
-
-// Spaces whose Team home the owner already left this app session (see teamHomeVisible).
-const teamHomeSeenSpaces = new Set<string>();
 
 function getGroupSpaceId(group: WorkspaceGroup): string | null {
   return group.spaceId ?? null;
@@ -242,6 +242,7 @@ function MobileWorkbenchComponent(props: MobileWorkbenchProps) {
     onEngageViewOnly,
     onDisengageViewOnly,
     onOpenSettings,
+    onOpenAssistant,
     children,
   } = props;
 
@@ -424,23 +425,11 @@ function MobileWorkbenchComponent(props: MobileWorkbenchProps) {
     allChips.find((chip) => chip.terminal.id === activeTerminalId) ?? null;
   const activeGroup = activeChip?.group ?? null;
 
-  // Phone Team home: a Space with Bots opens on its Team list until the owner goes to a terminal
-  // (once per app session per Space), and whenever no terminal is focused. The host sheet's
-  // 「Bots」 row reopens it on demand.
-  const homeSpaceKey = activeSpaceId ?? "default";
-  const spaceHasBots = terminalBots.some(
-    (b) => (b.space_id ?? null) === (activeSpaceId ?? null) && !b.archived_at,
-  );
-  const [, bumpHomeSeen] = useState(0);
-  const dismissTeamHome = useCallback(() => {
-    teamHomeSeenSpaces.add(homeSpaceKey);
-    setTeamOpen(false);
-    bumpHomeSeen((n) => n + 1);
-  }, [homeSpaceKey]);
-  const teamHomeVisible =
-    teamOpen || (spaceHasBots && (!activeChip || !teamHomeSeenSpaces.has(homeSpaceKey)));
-  // Picking another terminal (switcher, title-bar swipe) leaves the home. The first auto-pick
-  // (null -> id on load) is not the owner's choice.
+  // The Team list is now an on-demand view (the host sheet's 「Bots」 row). The phone's home is 助理
+  // (TerminalCanvas), which replaced the old auto-opening Team home.
+  const dismissTeamHome = useCallback(() => setTeamOpen(false), []);
+  const teamHomeVisible = teamOpen;
+  // Picking another terminal (switcher, title-bar swipe) leaves the Team list.
   const prevActiveTerminalRef = useRef<string | null>(activeTerminalId);
   useEffect(() => {
     const prev = prevActiveTerminalRef.current;
@@ -1684,6 +1673,17 @@ function MobileWorkbenchComponent(props: MobileWorkbenchProps) {
                 {updateCopy === "copied" ? "copied" : "copy update command"}
               </Button>
             </div>
+          )}
+          {onOpenAssistant && (
+            <MenuRow
+              icon={<MessageCircle size={17} />}
+              label="助理"
+              testid="mobile-menu-assistant"
+              onClick={() => {
+                setHostSheetOpen(false);
+                onOpenAssistant();
+              }}
+            />
           )}
           <MenuRow
             icon={<Bot size={17} />}

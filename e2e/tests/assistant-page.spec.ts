@@ -1,6 +1,7 @@
-import { test, expect, type Page } from "@playwright/test";
+import { test, expect, devices, type Page } from "@playwright/test";
 import {
   getAuthHeaders,
+  mobileOpenHostSheet,
   openApp,
   readTerminalBuffer,
   requestMachineControl,
@@ -515,5 +516,144 @@ test.describe("assistant page: desktop", () => {
     await page.getByTestId("assistant-to-workbench").click();
     await expect(page.getByTestId("assistant-surface")).toHaveCount(0);
     await expect(page.getByTestId("title-tab-assistant")).toBeVisible();
+  });
+});
+
+const { defaultBrowserType: _ignoredBrowser, ...iphone } = devices["iPhone 14"];
+
+test.describe("assistant page: phone", () => {
+  test.use({ ...iphone, viewport: { width: 390, height: 844 } });
+
+  test.afterEach(async ({ page }) => {
+    await cleanup(page).catch(() => {});
+    await resetMachineState(page).catch(() => {});
+  });
+
+  test("list, thread, detail sheet, back; Paper and Graphite screenshots", async ({ page }) => {
+    test.setTimeout(300_000);
+    await openApp(page);
+    await cleanup(page);
+    await resetMachineState(page);
+    await requestMachineControl(page);
+    const headers = await getAuthHeaders(page);
+
+    const made = await page.request.post("/api/spaces", { headers, data: { name: "发布准备" } });
+    expect(made.ok(), await made.text()).toBeTruthy();
+    const space = (await made.json()) as { id: string };
+    await page.evaluate(
+      ([key, id]) => {
+        localStorage.setItem(key, id);
+        localStorage.setItem("offdesk:page", "workbench");
+        localStorage.setItem("offdesk:theme", "paper");
+      },
+      [ACTIVE_SPACE_KEY, space.id],
+    );
+    await page.reload();
+    await page.getByTestId("mobile-workbench").waitFor({ state: "visible", timeout: 20_000 });
+
+    // a. A worker Bot through the host sheet's 「Bots」 list.
+    await mobileOpenHostSheet(page);
+    await page.getByTestId("mobile-menu-bot-chat").click();
+    const team = page.getByTestId("mobile-team-panel");
+    await expect(team).toBeVisible();
+    await team.getByTestId("team-header-menu").click();
+    await team.getByTestId("team-new-bot").click();
+    const create = page.getByTestId("bot-create-dialog");
+    await expect(create).toBeVisible();
+    await create.getByTestId("bot-create-name").fill("ann");
+    await create.getByTestId("bot-create-role").fill("写发布说明和检查清单");
+    await create.getByTestId("bot-create-cwd").fill(BOT_DIR);
+    await create.getByTestId("bot-create-engine").selectOption("claude");
+    await create.getByTestId("bot-create-submit").click();
+    await expect(create).toBeHidden({ timeout: 30_000 });
+    let ann: ApiBot | undefined;
+    await expect
+      .poll(
+        async () => {
+          ann = (await listBots(page)).find((b) => b.name === "ann");
+          return ann?.agent_present ?? false;
+        },
+        { timeout: 30_000 },
+      )
+      .toBe(true);
+    const asAnn = { ...headers, "X-Offdesk-Terminal-Id": ann!.terminal_id };
+    const open = await page.request.post("/api/work-items", {
+      headers: asAnn,
+      data: { title: "写发布说明", done_means: "产品确认", status: "working" },
+    });
+    expect(open.ok(), await open.text()).toBeTruthy();
+    // A real open ask, so the hub marks ann 等你 (the mocked needs-you below only restyles its text).
+    const asked = await page.request.post("/api/bot-asks", {
+      headers: asAnn,
+      data: { question: "要现在合并吗？", options: ["现在合并", "等文案确认"], item: String((await open.json()).number) },
+    });
+    expect(asked.ok(), await asked.text()).toBeTruthy();
+    const routine = await page.request.post(`/api/terminal-bots/${encodeURIComponent(ann!.id)}/routines`, {
+      headers,
+      data: {
+        name: "每日发布检查",
+        kind: "remind",
+        schedule_kind: "daily",
+        at: "09:00",
+        weekdays: [0, 1, 2, 3, 4],
+        prompt: "看一眼发布检查清单",
+        utc_offset_minutes: 480,
+      },
+    });
+    expect(routine.ok(), await routine.text()).toBeTruthy();
+    await mockTranscriptAndAsk(page, ann!, space.id, [
+      {
+        id: "1600:0",
+        role: "agent",
+        text: "导出的文件在这里：\n\n⬇ report.pdf (2.1 MB)  /opt/offdesk/report.pdf",
+      },
+    ]);
+
+    // b. 助理 is the home of a device that chose it; the Space has Bots, so a reload lands on the list.
+    await page.evaluate(() => localStorage.setItem("offdesk:page", "assistant"));
+    await page.reload();
+    const root = page.getByTestId("assistant-page");
+    await expect(root).toBeVisible({ timeout: 20_000 });
+    await expect(root).toHaveAttribute("data-view", "list");
+    await expect(page.getByTestId("assistant-space-switcher")).toContainText("发布准备");
+    const annRow = page.getByTestId("assistant-row-ann");
+    await expect(annRow).toBeVisible();
+    expect((await annRow.boundingBox())?.height).toBe(72);
+    await expect(page.getByTestId("assistant-row-dispatcher")).toBeVisible();
+    await expect(annRow).toHaveAttribute("data-mark", "waiting", { timeout: 20_000 });
+    expect(await root.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true);
+
+    // c. Screenshots, both themes: the list, the thread, the detail sheet.
+    for (const theme of ["paper", "graphite"] as const) {
+      await page.evaluate((id) => localStorage.setItem("offdesk:theme", id), theme);
+      await page.reload();
+      await expect(root).toHaveAttribute("data-view", "list", { timeout: 20_000 });
+      await expect(page.getByTestId("assistant-row-ann")).toHaveAttribute("data-mark", "waiting", { timeout: 20_000 });
+      await page.screenshot({ path: `${SHOTS}/phone-list-${theme}-390x844.png` });
+
+      await page.getByTestId("assistant-row-ann").click();
+      await expect(root).toHaveAttribute("data-view", "thread");
+      await expect(page.getByTestId("assistant-thread-name")).toHaveText("ann");
+      await expect(page.getByTestId("assistant-message").filter({ hasText: "可以发布" })).toBeVisible();
+      await expect(page.getByTestId("assistant-ask")).toBeVisible();
+      for (const option of await page.getByTestId("assistant-ask-option").all()) {
+        expect((await option.boundingBox())!.height).toBeGreaterThanOrEqual(44);
+      }
+      expect(await page.getByTestId("assistant-input").evaluate((el) => getComputedStyle(el).fontSize)).toBe("16px");
+      expect((await page.getByTestId("assistant-send").boundingBox())!.height).toBeGreaterThanOrEqual(44);
+      expect(await root.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true);
+      await page.screenshot({ path: `${SHOTS}/phone-thread-${theme}-390x844.png` });
+
+      await page.getByTestId("assistant-rail-toggle").click();
+      const rail = page.getByTestId("assistant-rail");
+      await expect(rail).toBeVisible();
+      await expect(rail.getByTestId("assistant-rail-routine")).toContainText("每日发布检查");
+      await page.screenshot({ path: `${SHOTS}/phone-sheet-${theme}-390x844.png` });
+      // The scrim closes the sheet; back returns to the list.
+      await page.getByTestId("assistant-rail-scrim").click({ position: { x: 195, y: 40 } });
+      await expect(rail).toHaveCount(0);
+      await page.getByTestId("assistant-back").click();
+      await expect(root).toHaveAttribute("data-view", "list");
+    }
   });
 });
