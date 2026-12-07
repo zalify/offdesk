@@ -3185,6 +3185,7 @@ function TerminalCanvasInner() {
               onToggleFiles={handleToggleFiles}
               onOpenTodos={handleOpenTodos}
               todosTodayCount={todoCounts.today}
+              todosOverdueCount={todoCounts.overdue}
               onOpenDrafts={handleOpenDrafts}
               draftsCount={draftsCount}
               filesSurface={
@@ -3285,6 +3286,9 @@ function TerminalCanvasInner() {
               >
                 <AssistantPage
                   phone
+                  onOpenTodos={handleOpenTodos}
+                  todosCount={todoCounts.today}
+                  todosOverdue={todoCounts.overdue > 0}
                   spaces={spaces}
                   activeSpaceId={activeSpaceId}
                   onSelectSpace={setActiveSpaceId}

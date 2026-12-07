@@ -1,4 +1,4 @@
-import { test, expect, type Page } from "@playwright/test";
+import { test, expect, devices, type Page } from "@playwright/test";
 import { getAuthHeaders, openApp } from "./helpers";
 
 // Offdesk Todo v1 (Less Is More): Quick Add (@today #tag !1), smart views
@@ -242,5 +242,67 @@ test.describe("offdesk todos v1", () => {
     await draftBadge.click();
     await expect(page.getByTestId("drafts-drawer")).toBeVisible();
     await expect(page.getByTestId("draft-artifact-preview")).toContainText("Move token refresh into middleware");
+  });
+});
+
+const { defaultBrowserType: _ignoredBrowser, ...iphone } = devices["iPhone 14"];
+
+test.describe("offdesk todos on the phone: a first-level entry", () => {
+  test.use({ ...iphone, viewport: { width: 390, height: 844 } });
+
+  /** A todo due today, and how many open todos the badge should then count. */
+  async function createDueToday(page: Page): Promise<{ id: string; marker: string; due: number }> {
+    const today = await page.evaluate(() => {
+      const d = new Date();
+      return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+    });
+    const tag = uniqueTag();
+    const marker = `phone-todo-${Date.now()}`;
+    const resp = await page.request.post("/api/todos", {
+      headers: await getAuthHeaders(page),
+      data: { title: `${marker} #${tag}`, due_date: today, tags: [tag] },
+    });
+    expect(resp.ok(), await resp.text()).toBeTruthy();
+    const { id } = (await resp.json()) as { id: string };
+    createdTodos.push(id);
+    const rows = await listTodosApi(page);
+    const due = rows.filter((t) => t.status === "open" && t.due_date !== null && t.due_date <= today).length;
+    return { id, marker, due };
+  }
+
+  test("workbench title bar: one tap opens Todos, badge counts today's, kept at 360px", async ({ page }) => {
+    await openApp(page);
+    await page.evaluate(() => localStorage.setItem("offdesk:page", "workbench"));
+    await page.reload();
+    const button = page.getByTestId("mobile-title-bar-todos");
+    await expect(button).toBeVisible({ timeout: 20_000 });
+    const todo = await createDueToday(page);
+    await expect(page.getByTestId("mobile-title-bar-todos-badge")).toHaveText(String(todo.due));
+
+    await button.tap();
+    await expect(page.getByTestId("todos-drawer")).toBeVisible();
+    // The row shows the tag as a chip only, not in the title as well.
+    const row = page.getByTestId(`todo-row-${todo.id}`);
+    await expect(row.getByText(todo.marker, { exact: true })).toBeVisible();
+
+    await page.setViewportSize({ width: 360, height: 740 });
+    await page.reload();
+    await expect(page.getByTestId("mobile-title-bar-todos")).toBeVisible({ timeout: 20_000 });
+    await expect(page.getByTestId("mobile-title-bar-files")).toHaveCount(0);
+  });
+
+  test("助理 list: the head button opens Todos over the page", async ({ page }) => {
+    await openApp(page);
+    await page.evaluate(() => localStorage.setItem("offdesk:page", "assistant"));
+    await page.reload();
+    await expect(page.getByTestId("assistant-list")).toBeVisible({ timeout: 20_000 });
+    const todo = await createDueToday(page);
+    await expect(page.getByTestId("assistant-todos-badge")).toHaveText(String(todo.due));
+
+    await page.getByTestId("assistant-todos").tap();
+    await expect(page.getByTestId("todos-drawer")).toBeVisible();
+    // A tap inside the sheet lands on it, so nothing of the 助理 page covers it.
+    await page.getByTestId(`todo-row-${todo.id}`).getByText(todo.marker, { exact: true }).tap();
+    await expect(page.getByTestId(`todo-row-expanded-${todo.id}`)).toBeVisible();
   });
 });

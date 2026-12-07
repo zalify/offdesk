@@ -2,6 +2,7 @@ import { test, expect, devices, type Page } from "@playwright/test";
 import {
   createTerminalViaApi,
   getAuthHeaders,
+  mobileOpenHostSheet,
   mobileTakeControl,
   openApp,
   readTerminalBuffer,
@@ -45,7 +46,9 @@ async function openPhoneBrowserIn(page: Page, dir: string, setup: string) {
     startupCommand: `rm -rf ${dir}; mkdir -p ${dir}; cd ${dir}; ${setup}; printf 'FMM_READY\\n'; sleep 600`,
   });
   await expect.poll(() => readTerminalBuffer(page, id)).toContain("FMM_READY");
-  await page.getByTestId("mobile-title-bar-files").click();
+  // At 390px Files is in the Machines sheet, not on the title bar.
+  await mobileOpenHostSheet(page);
+  await page.getByTestId("mobile-menu-files").tap();
   await expect(page.getByTestId("mobile-file-browser-surface")).toBeVisible();
   // The browser may restore its last folder: climb to /tmp, then tap in.
   await expect(async () => {

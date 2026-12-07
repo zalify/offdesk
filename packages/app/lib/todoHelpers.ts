@@ -172,6 +172,24 @@ export function parseQuickTodoInput(raw: string, now: number = Date.now()): Pars
   return { title, due_date: dueDate, priority, tags };
 }
 
+/**
+ * The title as a row shows it: inline `#tag` tokens that the todo also carries
+ * as tags are dropped (the chips already show them). Display only.
+ */
+export function displayTodoTitle(todo: Pick<TodoInfo, "title" | "tags">): string {
+  const tags = new Set(todo.tags.map((tag) => tag.toLowerCase()));
+  const parts = todo.title.split(/\s+/).filter(Boolean);
+  const kept = parts.filter((token) => {
+    if (!token.startsWith("#")) return true;
+    const cleaned = token.slice(1).replace(/\/+$/, "");
+    if (!cleaned || isHexColorToken(cleaned)) return true;
+    const parsed = normalizeTag(cleaned);
+    return !parsed.ok || !tags.has(parsed.tag.toLowerCase());
+  });
+  if (kept.length === parts.length || kept.length === 0) return todo.title;
+  return kept.join(" ");
+}
+
 export function sortTodos(
   todos: TodoInfo[],
   view: TodoSmartView,

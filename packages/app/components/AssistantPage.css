@@ -11,6 +11,7 @@
 .odk-as-space{display:inline-flex;align-items:center;gap:4px;min-width:0;max-width:100%;padding:6px 8px;margin-left:-8px;border:0;border-radius:6px;background:transparent;color:rgb(var(--color-fg-0));font-size:15px;font-weight:600;cursor:pointer}
 .odk-as-space span{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .odk-as-icon{flex:none;width:32px;height:32px;display:inline-flex;align-items:center;justify-content:center;border:0;border-radius:6px;background:transparent;color:rgb(var(--color-fg-2));cursor:pointer}
+.odk-as-todos{position:relative}
 .odk-as-icon[aria-pressed=true]{background:rgb(var(--color-bg-3));color:rgb(var(--color-fg-0))}
 @media(hover:hover){.odk-as-space:hover,.odk-as-icon:hover{background:rgb(var(--color-bg-3));color:rgb(var(--color-fg-0))}}
 .odk-as-menu{position:absolute;z-index:20;top:48px;left:12px;min-width:200px;max-width:256px;padding:4px;border-radius:6px;background:rgb(var(--color-bg-2));border:1px solid rgb(var(--color-line));box-shadow:0 24px 64px rgb(0 0 0 / .45)}
