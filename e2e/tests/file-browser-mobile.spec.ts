@@ -8,7 +8,8 @@ import {
 } from "./helpers";
 import { readDownload } from "./fetch-files.helpers";
 
-test.use({ ...devices["iPhone 14"], browserName: "chromium" });
+// 412px wide: the title bar shows its Files button from 400px up.
+test.use({ ...devices["iPhone 14"], browserName: "chromium", viewport: { width: 412, height: 664 } });
 
 const SETUP =
   "rm -rf /tmp/e2e-fbm; mkdir -p /tmp/e2e-fbm/sub; " +

@@ -19,6 +19,7 @@ import {
   ArrowLeft,
   ArrowRightLeft,
   ArrowUp,
+  CheckSquare,
   ChevronDown,
   ChevronRight,
   Info,
@@ -85,6 +86,7 @@ import { AssistantAvatar } from "./AssistantAvatar.web";
 import { AssistantRail } from "./AssistantRail.web";
 import { DraftArtifactPreview } from "./DraftArtifactPreview.web";
 import { spaceTitle, useTeamPolling } from "./TeamRows.web";
+import { TodoCountBadge } from "./todos/TodoCountBadge.web";
 import "./AssistantPage.css";
 
 const POLL_MS = 1500;
@@ -110,6 +112,11 @@ export interface AssistantPageProps {
   onOpenTerminal: (bot: TerminalBot) => void;
   onOpenWorkbench: () => void;
   onOpenSettings: () => void;
+  /** Opens the Todos sheet; the list head has a button for it when given. */
+  onOpenTodos?: () => void;
+  /** Open todos due today, overdue included. */
+  todosCount?: number;
+  todosOverdue?: boolean;
   /** Phone: one pane at a time (list, then thread with ← back), the detail rail as a bottom sheet. */
   phone?: boolean;
 }
@@ -167,6 +174,9 @@ export function AssistantPage({
   onOpenTerminal,
   onOpenWorkbench,
   onOpenSettings,
+  onOpenTodos,
+  todosCount = 0,
+  todosOverdue = false,
   phone = false,
 }: AssistantPageProps) {
   useTeamPolling();
@@ -414,6 +424,9 @@ export function AssistantPage({
         onNew={newConversation}
         onOpenWorkbench={onOpenWorkbench}
         onOpenSettings={onOpenSettings}
+        onOpenTodos={onOpenTodos}
+        todosCount={todosCount}
+        todosOverdue={todosOverdue}
       />
       <section className="odk-as-thread" data-testid="assistant-thread" data-thread={threadKey}>
         <ThreadHeader
@@ -586,8 +599,14 @@ function AssistantList({
   onNew,
   onOpenWorkbench,
   onOpenSettings,
+  onOpenTodos,
+  todosCount,
+  todosOverdue,
   phone,
 }: {
+  onOpenTodos?: () => void;
+  todosCount: number;
+  todosOverdue: boolean;
   phone: boolean;
   spaces: SpaceInfo[];
   activeSpaceId: string | null;
@@ -633,6 +652,19 @@ function AssistantList({
           <ChevronDown size={14} aria-hidden />
         </button>
         <span style={{ flex: 1 }} />
+        {onOpenTodos && (
+          <button
+            type="button"
+            className="odk-as-icon odk-as-todos"
+            data-testid="assistant-todos"
+            aria-label="待办"
+            title="待办"
+            onClick={onOpenTodos}
+          >
+            <CheckSquare size={phone ? 22 : 18} aria-hidden />
+            <TodoCountBadge testId="assistant-todos-badge" count={todosCount} overdue={todosOverdue} />
+          </button>
+        )}
         <button
           type="button"
           className="odk-as-icon"

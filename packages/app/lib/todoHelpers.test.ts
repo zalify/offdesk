@@ -3,6 +3,7 @@ import type { TodoInfo } from "@offdesk/shared";
 
 import {
   computeLocalTodoCounts,
+  displayTodoTitle,
   filterTodos,
   formatDueLabel,
   formatTodoForTerminal,
@@ -162,5 +163,29 @@ describe("filterTodos, sortTodos, computeLocalTodoCounts", () => {
       makeTodo({ title: "Fix CI", notes: "Check shard 2", priority: 3, due_date: today, tags: ["ci"] }),
     );
     expect(out).toBe(`Fix CI\n\nCheck shard 2\n\nP1 due:${today} #ci`);
+  });
+});
+
+describe("displayTodoTitle", () => {
+  const shown = (title: string, tags: string[]) => displayTodoTitle(makeTodo({ title, tags }));
+
+  test("drops an inline tag at the end or in the middle that the todo also carries", () => {
+    expect(shown("回复 Redmond 的 3 个 Tech Pack 链接 #嘉顺", ["嘉顺"])).toBe("回复 Redmond 的 3 个 Tech Pack 链接");
+    expect(shown("Reply to #Acme about samples", ["acme"])).toBe("Reply to about samples");
+  });
+
+  test("matches subtags as a whole path", () => {
+    expect(shown("Ship #work/release today", ["Work/Release"])).toBe("Ship today");
+    expect(shown("Ship #work/release today", ["work"])).toBe("Ship #work/release today");
+  });
+
+  test("keeps tags the todo does not carry, and hex colors", () => {
+    expect(shown("Check #later  notes", ["other"])).toBe("Check #later  notes");
+    // A color stays: #fff is not one of the tags, and #09f never counts as a tag.
+    expect(shown("Paint it #fff #09f #ui", ["09f", "ui"])).toBe("Paint it #fff #09f");
+  });
+
+  test("falls back to the stored title when only tags are left", () => {
+    expect(shown("#嘉顺", ["嘉顺"])).toBe("#嘉顺");
   });
 });

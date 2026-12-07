@@ -88,6 +88,7 @@ import {
 import { diskTooltip, loadReadout } from "@/lib/resourceStats";
 import type { WorkspaceGroup } from "@/lib/terminalWorkspaceLayout";
 import { SessionRowEnd } from "./SessionsSidebar.web";
+import { TodoCountBadge } from "./todos/TodoCountBadge.web";
 import { LoadGlyph, loadLabel } from "./MachineLoad.web";
 import { anyNodeBehind, copyNodeUpdateCommand, nodeUpdateChip, nodeVersionLabel, NODE_UPDATE_COMMAND, useSheetVersions } from "@/lib/machineVersions";
 import { Button, Chip, TextButton, fontDisplay, fontProse } from "./Primitives.web";
@@ -137,6 +138,7 @@ interface MobileWorkbenchProps {
   onOpenAssistant?: () => void;
   onOpenTodos?: () => void;
   todosTodayCount?: number;
+  todosOverdueCount?: number;
   onOpenDrafts?: () => void;
   draftsCount?: number;
   canCreateTerminal: boolean;
@@ -170,7 +172,8 @@ interface MobileWorkbenchProps {
   children: React.ReactNode;
 }
 
-const TITLE_BAR_FILES_MIN_WIDTH = 360;
+const TITLE_BAR_NOTES_MIN_WIDTH = 360;
+const TITLE_BAR_FILES_BUTTON_MIN_WIDTH = 400;
 
 function getGroupSpaceId(group: WorkspaceGroup): string | null {
   return group.spaceId ?? null;
@@ -219,6 +222,7 @@ function MobileWorkbenchComponent(props: MobileWorkbenchProps) {
     filesSurface,
     onOpenTodos,
     todosTodayCount = 0,
+    todosOverdueCount = 0,
     onOpenDrafts,
     draftsCount = 0,
     canCreateTerminal,
@@ -259,9 +263,10 @@ function MobileWorkbenchComponent(props: MobileWorkbenchProps) {
   const { versions: sheetVersions, hubName } = useSheetVersions(hostSheetOpen);
   const [updateCopy, setUpdateCopy] = useState<"copied" | "failed" | null>(null);
   useEffect(() => { if (!hostSheetOpen) setUpdateCopy(null); }, [hostSheetOpen]);
-  // Below 360px the title bar has no room for the Files button; the Machines
-  // sheet always offers it instead.
-  const wideTitleBar = useMinViewportWidth(TITLE_BAR_FILES_MIN_WIDTH);
+  // Todos is on the title bar at every width. Notes needs 360px and Files 400px,
+  // so the terminal label keeps some room; the Machines sheet offers Files always.
+  const showTitleBarNotes = useMinViewportWidth(TITLE_BAR_NOTES_MIN_WIDTH);
+  const showTitleBarFiles = useMinViewportWidth(TITLE_BAR_FILES_BUTTON_MIN_WIDTH);
   const isFoldableWide = () => {
     if (typeof window === "undefined") return false;
     if (window.innerWidth < 680) return false;
@@ -804,7 +809,35 @@ function MobileWorkbenchComponent(props: MobileWorkbenchProps) {
           </button>
         )}
 
-        {onOpenDrafts && wideTitleBar && (
+        {onOpenTodos && (
+          <span
+            onClick={(event) => event.stopPropagation()}
+            onTouchStart={(event) => event.stopPropagation()}
+            onTouchMove={(event) => event.stopPropagation()}
+            onTouchEnd={(event) => event.stopPropagation()}
+            data-title-bar-swipe="ignore"
+            style={{ display: "flex", flexShrink: 0, position: "relative" }}
+          >
+            <button
+              type="button"
+              className="odk-text-btn odk-text-btn--square"
+              data-testid="mobile-title-bar-todos"
+              aria-label={todosTodayCount > 0 ? `待办（${todosTodayCount}）` : "待办"}
+              title="待办"
+              onClick={onOpenTodos}
+              style={titleBarButton}
+            >
+              <CheckSquare size={17} aria-hidden />
+            </button>
+            <TodoCountBadge
+              testId="mobile-title-bar-todos-badge"
+              count={todosTodayCount}
+              overdue={todosOverdueCount > 0}
+            />
+          </span>
+        )}
+
+        {onOpenDrafts && showTitleBarNotes && (
           <span
             onClick={(event) => event.stopPropagation()}
             onTouchStart={(event) => event.stopPropagation()}
@@ -839,7 +872,7 @@ function MobileWorkbenchComponent(props: MobileWorkbenchProps) {
           </span>
         )}
 
-        {filesButton && onToggleFiles && wideTitleBar && (
+        {filesButton && onToggleFiles && showTitleBarFiles && (
           <span
             onClick={(event) => event.stopPropagation()}
             onTouchStart={(event) => event.stopPropagation()}

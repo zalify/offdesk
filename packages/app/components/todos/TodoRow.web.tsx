@@ -24,6 +24,7 @@ import { TodoAttachmentStrip } from "./TodoAttachmentStrip.web";
 import { addExplicitTag, explicitTags, suggestTags, tagTestId } from "@/lib/draftTags";
 import { useReloadBlocker } from "@/lib/reloadGuard";
 import {
+  displayTodoTitle,
   formatDueLabel,
   localTodayKey,
   offsetLocalDateKey,
@@ -1343,7 +1344,7 @@ export function TodoRow({
               overflowWrap: "anywhere",
             }}
           >
-            {t.title}
+            {displayTodoTitle(t)}
           </span>
           {priLabel && !done && (
             <span
