@@ -97,7 +97,8 @@ export function TodoDrawer({
   const [query, setQuery] = useState("");
   const [searchOpen, setSearchOpen] = useState(false);
   const searchInputRef = useRef<HTMLInputElement>(null);
-  const [viewAllSpaces, setViewAllSpaces] = useState(false);
+  // The owner wants every todo on open; the sidebar can still narrow to the active Space.
+  const [viewAllSpaces, setViewAllSpaces] = useState(true);
   const [includeUnscoped, setIncludeUnscoped] = useState(true);
   const [expandedId, setExpandedId] = useState<string | null>(null);
   const [focusedId, setFocusedId] = useState<string | null>(null);
@@ -158,8 +159,8 @@ export function TodoDrawer({
   }, [showDesktopSidebar]);
 
   useEffect(() => {
-    setViewAllSpaces(false);
-  }, [activeSpaceId]);
+    if (open) setViewAllSpaces(true);
+  }, [open]);
 
   const activeSpace = useMemo(
     () => (activeSpaceId ? spaces.find((s) => s.id === activeSpaceId) ?? null : null),
@@ -215,29 +216,22 @@ export function TodoDrawer({
         setExpandedId((cur) => (cur === ev.todo_id ? null : cur));
       }
       if (!openRef.current) {
-        void getTodoCounts({
-          today: todayRef.current,
-          spaceId: activeSpaceId ?? null,
-          includeUnscoped: activeSpaceId ? true : undefined,
-        })
+        // Badge counts cover every todo, like the list opens with.
+        void getTodoCounts({ today: todayRef.current, spaceId: null })
           .then((c) => {
             if (c) onCountsChange?.(c);
           })
           .catch(() => undefined);
       }
     });
-  }, [onCountsChange, activeSpaceId]);
+  }, [onCountsChange]);
 
   // Background poll for Today badge count when closed (safety net).
   useEffect(() => {
     let active = true;
     const poll = async () => {
       try {
-        const c = await getTodoCounts({
-          today: localTodayKey(),
-          spaceId: activeSpaceId ?? null,
-          includeUnscoped: activeSpaceId ? includeUnscoped : undefined,
-        });
+        const c = await getTodoCounts({ today: localTodayKey(), spaceId: null });
         if (active && c) onCountsChange?.(c);
       } catch {
         // ignore
@@ -249,7 +243,7 @@ export function TodoDrawer({
       active = false;
       window.clearInterval(timer);
     };
-  }, [onCountsChange, activeSpaceId, includeUnscoped]);
+  }, [onCountsChange]);
 
   // Focusing Quick Add switches out of Done view so the Quick Add bar is visible.
   useEffect(() => {
