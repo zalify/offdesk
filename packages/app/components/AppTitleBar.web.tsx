@@ -1,4 +1,4 @@
-import { memo, useCallback, useEffect, useMemo, useState, type KeyboardEvent } from "react";
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
 import type { TerminalInfo } from "@offdesk/shared";
 import { Code2, Columns2, FileText, GitBranch, LayoutTemplate, MessageCircle, Pin, Shapes, SquareTerminal, X } from "lucide-react";
 import { colors } from "@/lib/colors";
@@ -6,6 +6,11 @@ import { botForTerminal, useTerminalBots } from "@/lib/botsStore";
 import { displayTerminalTitle } from "@/lib/displayTerminalTitle";
 import type { PinnedTerminal } from "@/lib/pinnedTerminals";
 import { sessionState } from "@/lib/sessionList";
+import {
+  HOVER_SWITCH_DELAY_MS,
+  isFineMousePointer,
+  useSidebarHoverPreferences,
+} from "@/lib/sidebarHoverPreferences";
 import { isTauri, isTauriMobile, detectOS } from "@/lib/platform";
 import type { StageArtifactKind } from "@/lib/artifactStage";
 import type { PageId } from "@/lib/titleTabs";
@@ -64,11 +69,69 @@ function TitlePins({ pins, showingWorkbench }: { pins: TitlePinsProps; showingWo
     return () => window.clearInterval(timer);
   }, []);
   const now = Date.now();
-  const closeMenu = useCallback(() => setMenu(null), []);
+
+  // Hover switches like a sidebar row. A pending dwell reads the latest props when it fires, so
+  // re-renders never have to cancel or restart it.
+  const { hoverSwitchTerminal } = useSidebarHoverPreferences();
+  const pinsRef = useRef(pins);
+  pinsRef.current = pins;
+  const groupRef = useRef<HTMLDivElement>(null);
+  const hoverTimerRef = useRef<number | null>(null);
+  // Set when something disappears from under a still mouse (a pin, the menu): the mouseenter that
+  // follows is not the user's. Cleared once the pointer leaves the pin group.
+  const hoverHeldRef = useRef(false);
+  const clearHover = useCallback(() => {
+    if (hoverTimerRef.current !== null) window.clearTimeout(hoverTimerRef.current);
+    hoverTimerRef.current = null;
+  }, []);
+  const holdHover = useCallback(() => {
+    clearHover();
+    hoverHeldRef.current = true;
+  }, [clearHover]);
+  const scheduleHover = (id: string) => {
+    clearHover();
+    if (!isFineMousePointer()) return;
+    hoverTimerRef.current = window.setTimeout(() => {
+      hoverTimerRef.current = null;
+      const latest = pinsRef.current;
+      if (latest.items.some((item) => item.pin.id === id && item.terminal)) latest.onJump(id);
+    }, HOVER_SWITCH_DELAY_MS);
+  };
+  useEffect(() => clearHover, [clearHover]);
+  // The group's own mouseleave is not enough: the group can vanish, or the pointer never entered it.
+  useEffect(() => {
+    const release = (event: PointerEvent) => {
+      if (!groupRef.current?.contains(event.target as Node)) hoverHeldRef.current = false;
+    };
+    window.addEventListener("pointermove", release, true);
+    return () => window.removeEventListener("pointermove", release, true);
+  }, []);
+  // Every way of removing a pin (×, middle-click, menu, keyboard) ends here, before the browser
+  // reports the neighbour that slid under the mouse.
+  const previousItemsRef = useRef(pins.items);
+  useLayoutEffect(() => {
+    const removed = previousItemsRef.current.some(
+      ({ pin }) => !pins.items.some((item) => item.pin.id === pin.id),
+    );
+    previousItemsRef.current = pins.items;
+    if (removed) holdHover();
+  }, [pins.items, holdHover]);
+  const closeMenu = useCallback(() => {
+    holdHover();
+    setMenu(null);
+  }, [holdHover]);
 
   if (pins.items.length === 0) return null;
   return (
-    <div className="odk-titlepins" role="group" aria-label="固定的终端">
+    <div
+      ref={groupRef}
+      className="odk-titlepins"
+      role="group"
+      aria-label="固定的终端"
+      onMouseLeave={() => {
+        hoverHeldRef.current = false;
+      }}
+    >
       {pins.items.map(({ pin, terminal }) => {
         const bot = botForTerminal(bots, pin.id);
         const botName = bot && !bot.archived_at ? bot.name : null;
@@ -83,8 +146,16 @@ function TitlePins({ pins, showingWorkbench }: { pins: TitlePinsProps; showingWo
             key={pin.id}
             className="odk-titletab-wrap"
             style={NO_DRAG}
+            onMouseEnter={(event) => {
+              if (!hoverSwitchTerminal || current || !terminal || menu !== null) return;
+              // A held button is a drag (e.g. a text selection) passing over the bar.
+              if (event.buttons !== 0 || hoverHeldRef.current) return;
+              scheduleHover(pin.id);
+            }}
+            onMouseLeave={clearHover}
             onContextMenu={(event) => {
               event.preventDefault();
+              clearHover();
               setMenu({ id: pin.id, x: event.clientX, y: event.clientY });
             }}
             onAuxClick={(event) => {
@@ -94,6 +165,7 @@ function TitlePins({ pins, showingWorkbench }: { pins: TitlePinsProps; showingWo
               }
             }}
             onMouseDown={(event) => {
+              clearHover();
               if (event.button === 1) event.preventDefault();
             }}
           >

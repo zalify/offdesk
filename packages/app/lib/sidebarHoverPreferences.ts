@@ -5,6 +5,17 @@ export const SIDEBAR_HOVER_TERMINAL_KEY = "offdesk:sidebar-hover-switch-terminal
 export const SIDEBAR_HOVER_PREFERENCES_CHANGED =
   "offdesk:sidebar-hover-preferences-changed";
 
+// Short dwell before hover-switching Space or Terminal so accidental pointer
+// sweeps don't thrash the active selection.
+export const HOVER_SWITCH_DELAY_MS = 90;
+
+export function isFineMousePointer(): boolean {
+  if (typeof window === "undefined" || typeof window.matchMedia !== "function") {
+    return true;
+  }
+  return !window.matchMedia("(pointer: coarse)").matches;
+}
+
 export interface SidebarHoverPreferences {
   hoverSwitchSpace: boolean;
   hoverSwitchTerminal: boolean;

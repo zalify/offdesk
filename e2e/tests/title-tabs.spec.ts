@@ -235,6 +235,99 @@ test.describe("title bar page tabs (desktop)", () => {
     expect((await listTerminals(page)).map((t) => t.id)).toContain(terminalId);
   });
 
+  // Two pinned terminals (they may share a tab or not), pins seeded straight into storage.
+  async function setupTwoPins(page: Page) {
+    const { terminalId: firstId } = await setup(page);
+    const secondId = await createTerminalViaApi(page, { cwd: "/tmp", startupCommand: "printf 'tabs\\n'; sleep 600" });
+    const terminals = await listTerminals(page);
+    const pins = [firstId, secondId].map((id) => ({
+      id,
+      machineId: terminals.find((t) => t.id === id)!.machine_id,
+      title: "shell",
+    }));
+    await page.evaluate((value) => localStorage.setItem("offdesk:pinned-terminals", value), JSON.stringify(pins));
+    await page.reload();
+    const first = page.getByTestId(`title-pin-${firstId}`);
+    const second = page.getByTestId(`title-pin-${secondId}`);
+    await expect(first).toHaveAttribute("data-state", /^(?!offline)/, { timeout: 20_000 });
+    await expect(second).toHaveAttribute("data-state", /^(?!offline)/, { timeout: 20_000 });
+    return { firstId, secondId, first, second };
+  }
+
+  /** Move there in steps, so the browser reports what is crossed. */
+  async function mouseTo(page: Page, target: Locator): Promise<void> {
+    const b = await box(target);
+    await page.mouse.move(b.x + b.width / 2, b.y + b.height / 2, { steps: 5 });
+  }
+
+  const mouseAway = (page: Page) => page.mouse.move(640, 500, { steps: 5 });
+
+  test("hovering a pin switches to its terminal, from the workbench and from 助理", async ({ page }) => {
+    test.setTimeout(240_000);
+    const { firstId, secondId, first, second } = await setupTwoPins(page);
+    await first.click();
+    await expect(first).toHaveAttribute("aria-current", "true");
+    await mouseAway(page);
+
+    await mouseTo(page, second);
+    await expect(second).toHaveAttribute("aria-current", "true");
+    await expect(page.getByTestId(`workspace-pane-${secondId}`)).toBeVisible();
+    await mouseAway(page);
+
+    await page.getByTestId("title-tab-assistant").click();
+    await expect(page.getByTestId("assistant-surface")).toBeVisible();
+    await mouseAway(page);
+    await mouseTo(page, first);
+    await expect(page.getByTestId("title-tab-workbench")).toHaveAttribute("aria-selected", "true");
+    await expect(first).toHaveAttribute("aria-current", "true");
+    await expect(page.getByTestId(`workspace-pane-${firstId}`)).toBeVisible();
+  });
+
+  test("with hover switching off, a pin switches on click only", async ({ page }) => {
+    test.setTimeout(240_000);
+    const { first, second } = await setupTwoPins(page);
+    await page.evaluate(() => localStorage.setItem("offdesk:sidebar-hover-switch-terminal", "0"));
+    await page.reload();
+    await expect(second).toHaveAttribute("data-state", /^(?!offline)/, { timeout: 20_000 });
+    await first.click();
+    await expect(first).toHaveAttribute("aria-current", "true");
+    await mouseAway(page);
+
+    await mouseTo(page, second);
+    await page.waitForTimeout(400);
+    await expect(second).not.toHaveAttribute("aria-current", "true");
+    await expect(first).toHaveAttribute("aria-current", "true");
+    await second.click();
+    await expect(second).toHaveAttribute("aria-current", "true");
+  });
+
+  test("unpinning does not switch to the neighbour that slides under the mouse", async ({ page }) => {
+    test.setTimeout(240_000);
+    const { firstId, first, second } = await setupTwoPins(page);
+    await first.click();
+    await expect(first).toHaveAttribute("aria-current", "true");
+    await mouseAway(page);
+
+    await mouseTo(page, first);
+    const close = await box(page.getByTestId(`title-pin-close-${firstId}`));
+    const point = { x: close.x + close.width / 2, y: close.y + close.height / 2 };
+    await page.mouse.move(point.x, point.y, { steps: 5 });
+    await page.mouse.down();
+    await page.mouse.up();
+    await expect(first).toHaveCount(0);
+    // The neighbour really is under the pointer now.
+    const slid = await box(second);
+    expect(point.x).toBeGreaterThanOrEqual(slid.x);
+    expect(point.x).toBeLessThanOrEqual(slid.x + slid.width);
+    await page.waitForTimeout(400);
+    await expect(second).not.toHaveAttribute("aria-current", "true");
+
+    // Leaving the pins ends the hold.
+    await mouseAway(page);
+    await mouseTo(page, second);
+    await expect(second).toHaveAttribute("aria-current", "true");
+  });
+
   test("a pin jumps to a terminal whose tab lives in another Space", async ({ page }) => {
     test.setTimeout(240_000);
     const { terminalId, pane } = await setup(page);
