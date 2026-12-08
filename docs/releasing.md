@@ -81,6 +81,11 @@ to external testers is a separate step: dispatch `TestFlight Release
 Distribution` with `release_tag` `vX.Y.Z` and the build number from the iOS
 job.
 
+## Deploying a Hub you run
+
+To put a new Hub image on your own docker host with a backup, a rehearsal and
+automatic rollback, see [Deploying the Hub with rollback](hub-deploy.md).
+
 ## When a build fails
 
 Nothing is published while any build fails. The release stays a draft, and
