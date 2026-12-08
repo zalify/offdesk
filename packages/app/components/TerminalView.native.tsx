@@ -56,6 +56,12 @@ import {
 } from "@/lib/imagePasteDedupe";
 import { usePrefixKey } from "@/lib/prefixKeyContext";
 import { createWheelDirectionGate } from "@/lib/terminalWheelGate";
+import {
+  extendReplayHold,
+  replayHoldDelay,
+  scanOutputMarkers,
+  type ReplayHold,
+} from "@/lib/syncOutputScanner";
 import { openExternalUrl } from "@/lib/openExternalUrl";
 import { findUrlsAcrossRows, type TerminalLinkRow } from "@/lib/terminalLinks";
 import type { SelectionSnapshot, TerminalViewProps, TerminalViewRef } from "./TerminalView.types";
@@ -362,43 +368,6 @@ function keyEventToBytes(
       }
       return null;
   }
-}
-
-// DEC Mode 2026 Synchronized Output markers:
-// BSU: ESC [ ? 2 0 2 6 h   |   ESU: ESC [ ? 2 0 2 6 l
-const SYNC_MARKER_PREFIX = [0x1b, 0x5b, 0x3f, 0x32, 0x30, 0x32, 0x36] as const;
-
-function scanSyncUpdateMarkers(
-  tail: Uint8Array,
-  chunk: Uint8Array,
-  inSync: boolean,
-): { inSync: boolean; nextTail: Uint8Array } {
-  const combined = tail.length > 0 ? concatChunks([tail, chunk]) : chunk;
-  let state = inSync;
-  const limit = combined.length - 8;
-  for (let i = 0; i <= limit; i++) {
-    if (
-      combined[i] === SYNC_MARKER_PREFIX[0] &&
-      combined[i + 1] === SYNC_MARKER_PREFIX[1] &&
-      combined[i + 2] === SYNC_MARKER_PREFIX[2] &&
-      combined[i + 3] === SYNC_MARKER_PREFIX[3] &&
-      combined[i + 4] === SYNC_MARKER_PREFIX[4] &&
-      combined[i + 5] === SYNC_MARKER_PREFIX[5] &&
-      combined[i + 6] === SYNC_MARKER_PREFIX[6]
-    ) {
-      const code = combined[i + 7];
-      if (code === 0x68 /* 'h' */) {
-        state = true;
-        i += 7;
-      } else if (code === 0x6c /* 'l' */) {
-        state = false;
-        i += 7;
-      }
-    }
-  }
-  const keep = Math.min(7, combined.length);
-  const nextTail = keep > 0 ? combined.slice(combined.length - keep) : new Uint8Array(0);
-  return { inSync: state, nextTail };
 }
 
 // Keep the last non-empty frame per terminal in memory so remounting a pane
@@ -1816,6 +1785,17 @@ export const TerminalView = forwardRef<TerminalViewRef, TerminalViewProps>(
       let syncTail: Uint8Array = new Uint8Array(0);
       let syncGuardTimer: number | null = null;
       let syncStartAt = 0;
+      // Non-null while a clear-and-reprint replay is being held back.
+      let replayHold: ReplayHold | null = null;
+      let replayTimer: number | null = null;
+      const isPaintHeld = () => inSyncUpdate || replayHold !== null;
+
+      const clearReplayTimer = () => {
+        if (replayTimer !== null) {
+          window.clearTimeout(replayTimer);
+          replayTimer = null;
+        }
+      };
 
       const clearSyncGuard = () => {
         if (syncGuardTimer !== null) {
@@ -1835,7 +1815,7 @@ export const TerminalView = forwardRef<TerminalViewRef, TerminalViewProps>(
         rafId = null;
         clearHiddenFlushTimer();
         if (disposed || inFlight || pendingChunks.length === 0) return;
-        if (inSyncUpdate) return;
+        if (isPaintHeld()) return;
         const batch = concatChunks(pendingChunks);
         pendingChunks = [];
         pendingBytes = 0;
@@ -1856,7 +1836,7 @@ export const TerminalView = forwardRef<TerminalViewRef, TerminalViewProps>(
           .catch(() => {})
           .finally(() => {
             inFlight = false;
-            if (!disposed && !inSyncUpdate && pendingChunks.length > 0) {
+            if (!disposed && !isPaintHeld() && pendingChunks.length > 0) {
               if (!isActiveRef.current) {
                 if (hiddenFlushTimer === null) {
                   hiddenFlushTimer = window.setTimeout(flushToRust, 250);
@@ -1868,7 +1848,27 @@ export const TerminalView = forwardRef<TerminalViewRef, TerminalViewProps>(
           });
       };
       flushHiddenRef.current = () => {
-        if (!disposed && !inSyncUpdate && !inFlight && pendingChunks.length > 0) {
+        if (!disposed && !isPaintHeld() && !inFlight && pendingChunks.length > 0) {
+          flushToRust();
+        }
+      };
+
+      const flushPending = () => {
+        // Throttle hidden keep-alive panes to 250ms batches (unless buffer hits 128 KiB)
+        // so background streaming agents never burn Tauri IPC / CPU while offscreen.
+        if (!isActiveRef.current && pendingBytes < 128 * 1024) {
+          if (hiddenFlushTimer === null && !inFlight) {
+            hiddenFlushTimer = window.setTimeout(flushToRust, 250);
+          }
+          return;
+        }
+        // Flush immediately when idle so interactive echo & sparse output have 0-rAF
+        // local latency; bursts arriving while inFlight coalesce into 1 rAF in finally().
+        if (!inFlight) {
+          if (rafId !== null) {
+            cancelAnimationFrame(rafId);
+            rafId = null;
+          }
           flushToRust();
         }
       };
@@ -1880,9 +1880,24 @@ export const TerminalView = forwardRef<TerminalViewRef, TerminalViewProps>(
         }
         pendingChunks.push(bytes);
         pendingBytes += bytes.length;
-        const scanned = scanSyncUpdateMarkers(syncTail, bytes, inSyncUpdate);
+        const scanned = scanOutputMarkers(syncTail, bytes, {
+          inSync: inSyncUpdate,
+          inReplay: replayHold !== null,
+        });
         syncTail = scanned.nextTail;
         inSyncUpdate = scanned.inSync;
+        clearReplayTimer();
+        if (scanned.inReplay) {
+          const now = performance.now();
+          replayHold = extendReplayHold(replayHold, now, scanned.replayBytes, bytes.length);
+          replayTimer = window.setTimeout(() => {
+            replayTimer = null;
+            replayHold = null;
+            if (!disposed && !inSyncUpdate && pendingChunks.length > 0) flushPending();
+          }, replayHoldDelay(replayHold, now));
+        } else {
+          replayHold = null;
+        }
         if (inSyncUpdate) {
           // Hold partial TUI redraw frames until ESU (\x1b[?2026l) arrives.
           // Extend on mid-sync chunks (120ms idle, 400ms max) so slow multi-frame
@@ -1908,23 +1923,7 @@ export const TerminalView = forwardRef<TerminalViewRef, TerminalViewProps>(
         }
         clearSyncGuard();
         syncStartAt = 0;
-        // Throttle hidden keep-alive panes to 250ms batches (unless buffer hits 128 KiB)
-        // so background streaming agents never burn Tauri IPC / CPU while offscreen.
-        if (!isActiveRef.current && pendingBytes < 128 * 1024) {
-          if (hiddenFlushTimer === null && !inFlight) {
-            hiddenFlushTimer = window.setTimeout(flushToRust, 250);
-          }
-          return;
-        }
-        // Flush immediately when idle so interactive echo & sparse output have 0-rAF
-        // local latency; bursts arriving while inFlight coalesce into 1 rAF in finally().
-        if (!inFlight) {
-          if (rafId !== null) {
-            cancelAnimationFrame(rafId);
-            rafId = null;
-          }
-          flushToRust();
-        }
+        if (replayHold === null) flushPending();
       };
 
       const reconnect = createTerminalReconnectController<number>({
@@ -2022,6 +2021,7 @@ export const TerminalView = forwardRef<TerminalViewRef, TerminalViewProps>(
         disposed = true;
         flushHiddenRef.current = null;
         clearSyncGuard();
+        clearReplayTimer();
         clearHiddenFlushTimer();
         if (rafId !== null) cancelAnimationFrame(rafId);
         reconnect.cancelReconnect();
