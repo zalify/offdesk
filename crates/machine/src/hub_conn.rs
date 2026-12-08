@@ -25,6 +25,72 @@ const HUB_OUTBOUND_CAPACITY: usize = 256;
 /// Max messages drained per send batch. 64 × 16KiB PTY reads caps a merged
 /// frame at 1MiB — far under tungstenite's frame limits.
 const SEND_BATCH_LIMIT: usize = 64;
+/// Covers the whole WebSocket handshake (TCP, TLS, HTTP upgrade), and the
+/// register message. A hub being replaced can accept and then never answer.
+const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// How one connection attempt ended up, for picking the reconnect delay.
+#[derive(Debug, Clone, Copy)]
+enum Attempt {
+    Failed,
+    Rejected,
+    /// Authenticated, and then stayed up this long.
+    Dropped(Duration),
+}
+
+/// Reconnect delays: 500ms, 1s, 2s, then 3s. Only a connection that stayed
+/// up for a while starts the sequence over, so one that authenticates and
+/// drops at once backs off like a failure.
+struct ReconnectBackoff {
+    next: Duration,
+}
+
+impl ReconnectBackoff {
+    const MIN: Duration = Duration::from_millis(500);
+    const MAX: Duration = Duration::from_secs(3);
+    const STABLE: Duration = Duration::from_secs(10);
+
+    fn new() -> Self {
+        Self { next: Self::MIN }
+    }
+
+    fn delay(&mut self, attempt: Attempt) -> Duration {
+        match attempt {
+            Attempt::Rejected => {
+                self.next = Self::MAX;
+                Self::MAX
+            }
+            Attempt::Dropped(uptime) if uptime >= Self::STABLE => {
+                // The first retry that fails waits MIN too: a hub being
+                // redeployed is back within about a second.
+                self.next = Self::MIN;
+                Self::MIN
+            }
+            Attempt::Dropped(_) | Attempt::Failed => {
+                let delay = self.next;
+                self.next = (delay * 2).min(Self::MAX);
+                delay
+            }
+        }
+    }
+}
+
+type HubSocket =
+    tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;
+
+async fn open_hub_socket(url: &str, timeout: Duration) -> Result<HubSocket, String> {
+    let config = WebSocketConfig::default()
+        .max_message_size(Some(32 * 1024 * 1024))
+        .max_frame_size(Some(32 * 1024 * 1024));
+    let (ws_stream, _) = tokio::time::timeout(
+        timeout,
+        connect_async_with_config(url, Some(config), true),
+    )
+    .await
+    .map_err(|_| format!("WebSocket connect timed out after {timeout:?}"))?
+    .map_err(|e| format!("WebSocket connect failed: {}", e))?;
+    Ok(ws_stream)
+}
 
 enum OutboundHubMessage {
     Json(MachineToHub),
@@ -135,24 +201,32 @@ pub struct HubConnection {
 impl HubConnection {
     /// Connect to the Hub and handle messages. Reconnects on failure.
     pub async fn run(&self) {
+        let mut backoff = ReconnectBackoff::new();
         loop {
             tracing::info!("Connecting to Hub at {}", self.hub_url);
-            match self.connect_once().await {
+            let mut authenticated_at = None;
+            let mut rejected = false;
+            match self.connect_once(&mut authenticated_at, &mut rejected).await {
                 Ok(()) => tracing::info!("Hub connection closed"),
                 Err(e) => tracing::error!("Hub connection error: {}", e),
             }
-            tracing::info!("Reconnecting in 3 seconds...");
-            tokio::time::sleep(std::time::Duration::from_secs(3)).await;
+            let attempt = match authenticated_at {
+                Some(at) => Attempt::Dropped(at.elapsed()),
+                None if rejected => Attempt::Rejected,
+                None => Attempt::Failed,
+            };
+            let delay = backoff.delay(attempt);
+            tracing::info!("Reconnecting in {:?}...", delay);
+            tokio::time::sleep(delay).await;
         }
     }
 
-    async fn connect_once(&self) -> Result<(), String> {
-        let config = WebSocketConfig::default()
-            .max_message_size(Some(32 * 1024 * 1024))
-            .max_frame_size(Some(32 * 1024 * 1024));
-        let (ws_stream, _) = connect_async_with_config(&self.hub_url, Some(config), true)
-            .await
-            .map_err(|e| format!("WebSocket connect failed: {}", e))?;
+    async fn connect_once(
+        &self,
+        authenticated_at: &mut Option<std::time::Instant>,
+        rejected: &mut bool,
+    ) -> Result<(), String> {
+        let ws_stream = open_hub_socket(&self.hub_url, HANDSHAKE_TIMEOUT).await?;
 
         // Terminal output is a stream of small, latency-sensitive frames.
         // Without TCP_NODELAY, Nagle holds them back while ACKs are in
@@ -197,9 +271,9 @@ impl HubConnection {
             version: Some(env!("CARGO_PKG_VERSION").to_string()),
         };
         let msg = serde_json::to_string(&register).unwrap();
-        ws_tx
-            .send(Message::Text(msg.into()))
+        tokio::time::timeout(HANDSHAKE_TIMEOUT, ws_tx.send(Message::Text(msg.into())))
             .await
+            .map_err(|_| "Timed out sending registration to hub".to_string())?
             .map_err(|e| format!("Send failed: {}", e))?;
 
         // Wait for AuthResult before proceeding
@@ -218,9 +292,11 @@ impl HubConnection {
 
         match auth_result {
             Ok(Some(HubToMachine::AuthResult { ok: true, .. })) => {
+                *authenticated_at = Some(std::time::Instant::now());
                 tracing::info!("Machine authenticated successfully");
             }
             Ok(Some(HubToMachine::AuthResult { ok: false, message })) => {
+                *rejected = true;
                 return Err(format!(
                     "Authentication failed: {}",
                     message.unwrap_or_else(|| "unknown reason".to_string())
@@ -2130,6 +2206,53 @@ fn dirs_home() -> String {
 
 #[cfg(test)]
 mod tests {
+    #[tokio::test]
+    async fn a_hub_that_never_answers_the_handshake_times_out() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("ws://{}/ws/machine", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move {
+            let (_held_open, _) = listener.accept().await.unwrap();
+            std::future::pending::<()>().await;
+        });
+
+        let result = tokio::time::timeout(
+            std::time::Duration::from_secs(5),
+            super::open_hub_socket(&url, std::time::Duration::from_millis(200)),
+        )
+        .await
+        .expect("the handshake timeout should fire");
+
+        assert!(result.unwrap_err().contains("timed out"));
+        server.abort();
+    }
+
+    #[test]
+    fn reconnect_backs_off_and_only_a_stable_connection_resets_it() {
+        use super::{Attempt, ReconnectBackoff};
+        use std::time::Duration;
+        let ms = Duration::from_millis;
+        let mut backoff = ReconnectBackoff::new();
+        for expected in [500, 1000, 2000, 3000, 3000] {
+            assert_eq!(backoff.delay(Attempt::Failed), ms(expected));
+        }
+        let stable = Attempt::Dropped(Duration::from_secs(60));
+        assert_eq!(backoff.delay(stable), ms(500));
+        for expected in [500, 1000, 2000] {
+            assert_eq!(backoff.delay(Attempt::Failed), ms(expected));
+        }
+
+        // Authenticating and dropping at once, over and over, does not hot-loop.
+        backoff.delay(stable);
+        let flap = Attempt::Dropped(ms(10));
+        for expected in [500, 1000, 2000, 3000, 3000] {
+            assert_eq!(backoff.delay(flap), ms(expected));
+        }
+
+        let mut backoff = ReconnectBackoff::new();
+        assert_eq!(backoff.delay(Attempt::Rejected), ms(3000));
+        assert_eq!(backoff.delay(Attempt::Rejected), ms(3000));
+    }
+
     use super::*;
 
     #[test]

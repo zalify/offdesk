@@ -10,12 +10,15 @@ mod cloud_relay;
 mod composer;
 mod attach_router;
 mod auth;
+mod backup;
 mod bot_ask_delivery;
 mod bot_previews;
 mod bot_routing;
 mod bridge;
 mod first_run;
+mod healthz;
 mod setup_check;
+mod shutdown;
 pub mod db;
 mod machine_manager;
 mod prompt_queue;
@@ -84,6 +87,11 @@ struct Args {
 enum Command {
     /// Report local first-run readiness as JSON, without changing services
     SetupCheck,
+    /// Copy the database to a new file, safe while the hub is running
+    Backup {
+        /// Where to write the copy; must not exist yet
+        path: std::path::PathBuf,
+    },
     /// Invitation-only official encrypted remote connection
     Cloud {
         #[command(subcommand)]
@@ -375,17 +383,36 @@ fn env_opt(key: &str) -> Option<String> {
     std::env::var(key).ok().filter(|s| !s.is_empty())
 }
 
-#[tokio::main]
-async fn main() {
+fn main() {
     tracing_subscriber::fmt::init();
 
     promote_legacy_env();
     let args = Args::parse();
 
+    let runtime = tokio::runtime::Runtime::new().expect("Failed to start the async runtime");
+    if let Some(stopped) = runtime.block_on(run(args)) {
+        stopped.finish(runtime);
+    }
+}
+
+/// Runs a subcommand, or the hub until it is told to stop.
+async fn run(args: Args) -> Option<shutdown::Stopped> {
+    if let Some(Command::Backup { path }) = &args.command {
+        let database = first_run::database_path(args.database.as_deref());
+        match backup::backup(Path::new(&database), path) {
+            Ok(size) => println!("{} ({size} bytes)", path.display()),
+            Err(error) => {
+                eprintln!("error: {error}");
+                std::process::exit(1);
+            }
+        }
+        return None;
+    }
+
     if matches!(args.command, Some(Command::SetupCheck)) {
         let database = first_run::database_path(args.database.as_deref());
         println!("{}", serde_json::to_string(&setup_check::check(&database, &args.listen).await).unwrap());
-        return;
+        return None;
     }
 
     if let Some(Command::Cloud { action }) = &args.command {
@@ -394,12 +421,12 @@ async fn main() {
             eprintln!("{error}");
             std::process::exit(1);
         }
-        return;
+        return None;
     }
 
     if let Some(Command::Service { action }) = &args.command {
         run_service(*action, &args);
-        return;
+        return None;
     }
     if let Some(Command::TunnelCheck { url, json, require_encrypted_only }) = &args.command {
         let database = first_run::database_path(args.database.as_deref());
@@ -416,7 +443,7 @@ async fn main() {
         let report = tunnel_check::check(&endpoint).await;
         tunnel_check::print_report(&report, *json);
         if !report.passed(*require_encrypted_only) { std::process::exit(1); }
-        return;
+        return None;
     }
     if let Some(Command::Pair { json, user_id, check }) = &args.command {
         if let Err(error) = run_pair(&args, *json, user_id.as_deref(), *check).await {
@@ -424,7 +451,7 @@ async fn main() {
             eprintln!("{error}");
             std::process::exit(1);
         }
-        return;
+        return None;
     }
     if let Some(Command::Link { json }) = &args.command {
         if *json {
@@ -432,7 +459,7 @@ async fn main() {
         } else {
             run_link(&args);
         }
-        return;
+        return None;
     }
 
     // Held for the life of main: the machine does not idle-sleep while the
@@ -510,6 +537,8 @@ async fn main() {
     let encrypted = secure::router(state.clone(), inner.clone(), &database)
         .expect("Could not initialize encrypted connections");
     let app = inner.merge(encrypted.clone())
+        // Outside `inner`, so the encrypted transport can never reach it.
+        .merge(healthz::router(state.db.clone()))
         .route("/api", any(api_not_found))
         .route("/api/{*path}", any(api_not_found))
         .layer(CorsLayer::permissive())
@@ -519,6 +548,10 @@ async fn main() {
         .merge(routes::share_public::router(state.clone()))
         .fallback_service(ui_service(args.static_dir.as_deref()))
         .layer(tower_http::compression::CompressionLayer::new());
+
+    // Installed before listening, so anyone who can reach the hub can also
+    // stop it cleanly. As PID 1 an unhandled SIGTERM is simply ignored.
+    let stop = shutdown::signal();
 
     let listener = match tokio::net::TcpListener::bind(&args.listen).await {
         Ok(listener) => listener,
@@ -594,6 +627,7 @@ async fn main() {
     } else {
         None
     };
+    // Returning drops the serve futures, so nothing new is accepted.
     if let Some(secure_listener) = secure_listener {
         let secure_listener = axum::serve::ListenerExt::tap_io(secure_listener, |io| { let _ = io.set_nodelay(true); });
         tracing::info!("Encrypted-only transport listening on {}", secure_address.unwrap());
@@ -602,8 +636,15 @@ async fn main() {
         tokio::select! {
             result = axum::serve(listener, app).into_future() => result.unwrap(),
             result = axum::serve(secure_listener, encrypted).into_future() => result.unwrap(),
+            () = stop => return Some(shutdown::Stopped::new(state.manager, database)),
         }
-    } else { axum::serve(listener, app).await.unwrap(); }
+    } else {
+        tokio::select! {
+            result = axum::serve(listener, app).into_future() => result.unwrap(),
+            () = stop => return Some(shutdown::Stopped::new(state.manager, database)),
+        }
+    }
+    None
 }
 
 fn cache_control_for_static<B>(res: &http::Response<B>) -> Option<HeaderValue> {
