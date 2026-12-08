@@ -1829,7 +1829,7 @@ function SidebarHoverSettingRows() {
       </SettingRow>
       <SettingRow
         label="Hover to switch Terminal"
-        description="Switch terminals in the sidebar by hovering over a terminal row instead of clicking."
+        description="Switch terminals by hovering over a sidebar terminal row or a title-bar pin instead of clicking."
       >
         <SidebarHoverToggle
           checked={hoverSwitchTerminal}

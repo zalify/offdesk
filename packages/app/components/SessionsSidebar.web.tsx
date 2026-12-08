@@ -27,7 +27,11 @@ import { TeamSection } from "./TeamSection.web";
 import { readTerminalsCollapsed, writeTerminalsCollapsed } from "@/lib/teamHome";
 import type { TerminalBot } from "@/lib/terminalBotsApi";
 import { useLiveMachineStats, useLiveRttMs } from "@/lib/liveMetricsStore";
-import { useSidebarHoverPreferences } from "@/lib/sidebarHoverPreferences";
+import {
+  HOVER_SWITCH_DELAY_MS,
+  isFineMousePointer,
+  useSidebarHoverPreferences,
+} from "@/lib/sidebarHoverPreferences";
 import { terminalOpenerDescription } from "@/lib/terminalOpener";
 import { collectPaneTerminalIds, type WorkspaceGroup } from "@/lib/terminalWorkspaceLayout";
 import { countWaitingBySpace, DEFAULT_SPACE_COLOR, filterGroupsBySpace } from "@/lib/spaces";
@@ -51,16 +55,6 @@ export type SessionsDropPlacement = "before" | "after";
 
 // Distance (px) a press must travel before it becomes a drag.
 const DRAG_THRESHOLD_PX = 4;
-// Short dwell before hover-switching Space or Terminal so accidental pointer
-// sweeps across the sidebar don't thrash the active selection.
-const HOVER_SWITCH_DELAY_MS = 90;
-
-function isFineMousePointer(): boolean {
-  if (typeof window === "undefined" || typeof window.matchMedia !== "function") {
-    return true;
-  }
-  return !window.matchMedia("(pointer: coarse)").matches;
-}
 
 /** The machine row: the switcher, its load and the round trip. */
 export interface SessionsSidebarMachine {
