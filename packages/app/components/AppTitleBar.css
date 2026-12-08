@@ -1,4 +1,4 @@
-/* The desktop title bar's page tab strip (AppTitleBar.web.tsx): 助理 · 终端 · one tab per open Artifact. */
+/* The desktop title bar's page tab strip (AppTitleBar.web.tsx): 助理 · 终端 · pinned terminals · one tab per open Artifact. */
 .odk-titletabs{display:flex;align-items:center;gap:2px;min-width:0;flex:0 1 auto;padding:0 4px;overflow:hidden}
 .odk-titletab{position:relative;box-sizing:border-box;height:26px;flex:0 1 auto;min-width:0;display:inline-flex;align-items:center;gap:6px;padding:0 8px;border:0;border-radius:6px;background:transparent;color:rgb(var(--color-fg-2));font-family:var(--font-sans);font-size:.8125rem;line-height:1;cursor:pointer;white-space:nowrap}
 .odk-titletab[aria-selected=true]{background:rgb(var(--color-bg-3));color:rgb(var(--color-fg-0))}
@@ -14,3 +14,17 @@
 .odk-titletab-close:hover{background:rgb(var(--color-fg-0) / .1)}
 .odk-titletab-close:focus-visible{outline:2px solid rgb(var(--color-focus));outline-offset:0;opacity:1}
 .odk-titletab-count{min-width:14px;height:14px;padding:0 4px;box-sizing:border-box;border-radius:999px;background:rgb(var(--color-accent));color:rgb(var(--color-bg-0));font-size:.625rem;font-weight:700;display:inline-flex;align-items:center;justify-content:center;line-height:1}
+.odk-titletab--page{flex-shrink:0}
+.odk-titlepins{display:flex;align-items:center;gap:2px;min-width:0;flex:0 1 auto;overflow:hidden}
+.odk-titletab--pin{overflow:hidden}
+/* The × covers the pin's end on hover instead of reserving room, so full strips keep their titles. */
+.odk-titletab--pin+.odk-titletab-close{background:rgb(var(--color-bg-3))}
+.odk-titletab--pin+.odk-titletab-close:hover{background:rgb(var(--color-line))}
+@media(hover:none){.odk-titletab--pin+.odk-titletab-close{display:none}}
+.odk-titletab--pin .odk-titletab-label{max-width:140px}
+.odk-titletab--pin:focus-visible{outline-offset:-2px}
+.odk-titletab--pin[aria-current=true]{background:rgb(var(--color-bg-3));color:rgb(var(--color-fg-0));box-shadow:inset 0 -2px 0 rgb(var(--color-accent))}
+.odk-titletab--pin[data-state=offline]{opacity:.5}
+.odk-titlepin-waiting{flex-shrink:0;display:inline-flex;align-items:center;gap:4px;color:rgb(var(--color-warn));font-size:.6875rem;font-weight:600}
+.odk-titlepin-waiting::before{content:"";width:6px;height:6px;border-radius:50%;background:currentColor}
+.odk-titlepin-working{width:6px;height:6px;flex-shrink:0;border-radius:50%;background:rgb(var(--color-fg-3))}

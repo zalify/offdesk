@@ -19,7 +19,7 @@ import type {
   WorkspaceLayoutInfo,
   WorkspaceLayoutNode,
 } from "@offdesk/shared";
-import { Columns2, Maximize2, Minimize2, Plus, X } from "lucide-react";
+import { Columns2, Maximize2, Minimize2, Pin, Plus, X } from "lucide-react";
 import { ContextMenu, type ContextMenuEntry } from "./ContextMenu";
 import { AgentMarker, Button } from "./Primitives.web";
 import { displayTerminalTitle, shortenCwd } from "@/lib/displayTerminalTitle";
@@ -65,6 +65,8 @@ import { formatPrefixBinding, type PrefixActionId } from "@/lib/prefixKey";
 import { usePrefixKey } from "@/lib/prefixKeyContext";
 import { useLongPress } from "@/lib/longPress";
 import { showWorkspaceToast } from "@/lib/workspaceToast";
+import { pinAction, usePinnedTerminals } from "@/lib/pinnedTerminals";
+import { isTauriMobile } from "@/lib/platform";
 import { rem } from "@/lib/rem";
 
 interface TerminalWorkspaceProps {
@@ -148,6 +150,8 @@ export interface WorkspaceCommandChannel {
   /** Focus a terminal as a click on its pane or tab would, refitting the
    *  panes it brings into view. False when the workspace doesn't hold it. */
   selectTerminal?: (terminalId: string) => boolean;
+  /** Make a pane the focused one (if it is not already) and give it the keyboard. */
+  focusTerminal?: (terminalId: string) => void;
   /** The workspace area changed size (the sidebar shown or hidden). */
   fitVisiblePanes?: () => void;
 }
@@ -278,6 +282,7 @@ function TerminalWorkspaceComponent({
     x: number;
     y: number;
   } | null>(null);
+  const pins = usePinnedTerminals();
   const terminalsById = useMemo(() => {
     const map = new Map<string, TerminalInfo>();
     for (const sibling of siblings) map.set(sibling.id, sibling);
@@ -1215,6 +1220,25 @@ function TerminalWorkspaceComponent({
         activateTerminal(terminalId);
         return true;
       },
+      focusTerminal: (terminalId) => {
+        if (
+          !workspaceRef.current.groups.some((group) =>
+            containsTerminal(group.root, terminalId),
+          )
+        ) {
+          return;
+        }
+        if (workspaceRef.current.activeTerminalId !== terminalId) {
+          activateTerminal(terminalId);
+        }
+        if (!canType || isTouch) return;
+        // Next frame: the pane may only now be mounted or no longer inert.
+        requestAnimationFrame(() => {
+          if (workspaceRef.current.activeTerminalId === terminalId) {
+            activeCardRef.current?.focus();
+          }
+        });
+      },
       fitVisiblePanes,
       reorderGroups: (sourceGroupId, targetGroupId, placement) =>
         void handleReorderGroups(sourceGroupId, targetGroupId, placement),
@@ -1447,6 +1471,9 @@ function TerminalWorkspaceComponent({
     : null;
   const paneMenuItems: ContextMenuEntry[] = paneMenuTerminal
     ? [
+        ...(isTauriMobile()
+          ? []
+          : [pinAction(pins, paneMenuTerminal), { type: "separator" as const }]),
         {
           label: "split right",
           shortcut: formatPrefixBinding("splitRight"),
@@ -2149,6 +2176,9 @@ const PaneHeader = memo(function PaneHeader({
 }) {
   const opener = terminal.opened_by;
   const title = displayTerminalTitle(terminal);
+  // Pinning is a preference of this device, so it needs no machine control.
+  const pin = pinAction(usePinnedTerminals(), terminal);
+  const canPin = !isTouch && !isTauriMobile();
   const shortCwd = shortenCwd(terminal.cwd);
   return (
     <div
@@ -2191,9 +2221,27 @@ const PaneHeader = memo(function PaneHeader({
             testId={`pane-opener-${terminal.id}`}
           />
         )}
-        {!isTouch && isController && (
+        {!isTouch && (isController || canPin) && (
           <span className="odk-pane-actions">
-            {canMaximize && onToggleMaximize && (
+            {canPin && (
+              <button
+                type="button"
+                className="odk-pane-action-btn"
+                data-testid={`pane-action-pin-${terminal.id}`}
+                aria-label={pin.label}
+                aria-pressed={pin.pinned}
+                title={pin.disabled ? "标题栏固定已满" : pin.label}
+                disabled={pin.disabled}
+                onMouseDown={(e) => e.stopPropagation()}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  pin.onClick();
+                }}
+              >
+                <Pin size={12} fill={pin.pinned ? "currentColor" : "none"} aria-hidden />
+              </button>
+            )}
+            {isController && canMaximize && onToggleMaximize && (
               <button
                 type="button"
                 className="odk-pane-action-btn"
@@ -2209,7 +2257,7 @@ const PaneHeader = memo(function PaneHeader({
                 {isMaximized ? <Minimize2 size={12} aria-hidden /> : <Maximize2 size={12} aria-hidden />}
               </button>
             )}
-            {onSplitRight && (
+            {isController && onSplitRight && (
               <button
                 type="button"
                 className="odk-pane-action-btn"
@@ -2225,20 +2273,22 @@ const PaneHeader = memo(function PaneHeader({
                 <Columns2 size={12} aria-hidden />
               </button>
             )}
-            <button
-              type="button"
-              className="odk-pane-action-btn"
-              data-testid={`pane-action-close-${terminal.id}`}
-              aria-label="Close pane"
-              title="Close pane"
-              onMouseDown={(e) => e.stopPropagation()}
-              onClick={(e) => {
-                e.stopPropagation();
-                onClose();
-              }}
-            >
-              <X size={12} aria-hidden />
-            </button>
+            {isController && (
+              <button
+                type="button"
+                className="odk-pane-action-btn"
+                data-testid={`pane-action-close-${terminal.id}`}
+                aria-label="Close pane"
+                title="Close pane"
+                onMouseDown={(e) => e.stopPropagation()}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onClose();
+                }}
+              >
+                <X size={12} aria-hidden />
+              </button>
+            )}
           </span>
         )}
       </span>

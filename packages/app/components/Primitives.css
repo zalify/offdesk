@@ -152,3 +152,4 @@ button.odk-status-end--active.odk-status-btn--end{border-left:0;background:rgb(v
 .odk-pane-header:hover .odk-pane-actions,.odk-pane-header:focus-within .odk-pane-actions{opacity:1}
 .odk-pane-action-btn{box-sizing:border-box;display:inline-flex;align-items:center;justify-content:center;width:22px;height:22px;padding:0;border:0;border-radius:3px;background:transparent;color:rgb(var(--color-fg-3));cursor:pointer}
 @media(hover:hover){.odk-pane-action-btn:hover{background:rgb(var(--color-bg-3));color:rgb(var(--color-fg-0))}}
+.odk-pane-action-btn:disabled{opacity:.4;cursor:default}
