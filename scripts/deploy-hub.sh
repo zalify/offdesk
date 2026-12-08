@@ -109,6 +109,17 @@ is_stopped() {
   [[ $state == exited || $state == created || $state == dead || $state == absent ]]
 }
 
+# For use after `docker stop`: Docker 24 can return from it a moment before it
+# lists the container as stopped.
+wait_stopped() {
+  local i
+  for ((i = 0; i < 50; i++)); do
+    is_stopped "$1" && return 0
+    sleep 0.1
+  done
+  return 1
+}
+
 inspect() { dk 30 inspect --type container -f "$2" "$1"; }
 
 # Every running (also paused or restarting) container that mounts the volume.
@@ -492,7 +503,7 @@ switch_to() { # new old new_mode
   log "stopping $OLD"
   started_at=$(now_ms)
   dkq 90 stop -t 10 "$OLD" || die "could not stop $OLD"
-  is_stopped "$OLD" || die "$OLD is still running after stop"
+  wait_stopped "$OLD" || die "$OLD is still running after stop"
   # So that a reboot can't bring it back next to the new one.
   dkq 60 update --restart no "$OLD" || die "could not disable restart of $OLD"
   users="$(volume_users)" || die "cannot list containers"
@@ -520,7 +531,7 @@ recover() {
     dkq 60 update --restart no "$NEW" || true
     dkq 90 stop -t 10 "$NEW" || true
   fi
-  if ! is_stopped "$NEW"; then
+  if ! wait_stopped "$NEW"; then
     log "CANNOT CONFIRM that $NEW is stopped, so $OLD was NOT started."
     log "Stop $NEW by hand, then: docker update --restart unless-stopped $OLD && docker start $OLD"
     return 1

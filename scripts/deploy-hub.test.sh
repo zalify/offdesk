@@ -186,6 +186,27 @@ EOF
 DEPLOY_CMD=(${DEPLOY_SHELL:+"$DEPLOY_SHELL"} "$DEPLOY" --config "$WORK/hub.conf")
 deploy() { "${DEPLOY_CMD[@]}" "$@"; }
 
+# A docker that, like Docker 24, still lists a container as running for a moment
+# after `docker stop` has returned. Used with PATH="$WORK/lag:$PATH".
+mkdir "$WORK/lag"
+printf '#!/bin/bash\nreal=%q\nmark=%q\n' "$(command -v docker)" "$WORK/lag/stopped" >"$WORK/lag/docker"
+cat >>"$WORK/lag/docker" <<'EOF'
+if [[ $1 == stop ]]; then
+  "$real" "$@" && echo "$(($(date +%s%3N) + 400)) ${*: -1}" >"$mark"
+  exit
+fi
+if [[ $1 == ps && -f $mark ]]; then
+  read -r until name <"$mark"
+  if (($(date +%s%3N) < until)); then
+    "$real" "$@" | sed "s/^$name exited\$/$name running/"
+    [[ " $* " != *' --filter '* ]] || echo "$name"
+    exit
+  fi
+fi
+exec "$real" "$@"
+EOF
+chmod 755 "$WORK/lag/docker"
+
 OUT=$WORK/out
 run() { # command args...: shows the output and keeps the exit code in RC
   deploy "$@" >"$OUT" 2>&1
@@ -394,8 +415,9 @@ done
 run deploy bgtest-hub:no-such-image
 check "a failing pull is refused" rc_is 1
 
-say "an image that fails once live is rolled back"
-run deploy --no-pull bgtest-hub:bad-live
+say "an image that fails once live is rolled back, with docker's state lagging"
+PATH="$WORK/lag:$PATH" run deploy --no-pull bgtest-hub:bad-live
+check "the lag was not the failure" test -z "$(grep -F 'still running after stop' "$OUT")"
 check "deploy fails" rc_is 1
 check "rolled back" said "rolled back: $BLUE is running and healthy again"
 check "data intact" has_todos round-4
@@ -489,14 +511,14 @@ run deploy --allow-stopped --no-pull "$GOOD"
 check "deploys with the flag" rc_is 0
 only "$GREEN"
 
-say "pruning removes only old automatic backups"
+say "pruning removes only old automatic backups; docker's state lagging"
 in_volume 'd=/app/data/backups-auto
   echo keep >$d/notes.txt; echo keep >$d/manual.db; echo keep >$d/hub-manual.db
   echo keep >/app/data/keep.db; echo keep >/app/data/hub-20000101T000000Z-1.db
   mkdir -p $d/sub; echo keep >$d/sub/hub-20000101T000000Z-1.db
   echo old >$d/hub-20000101T000000Z-1.db
   ln -s /app/data/keep.db $d/hub-20000101T000001Z-2.db'
-run deploy --no-pull "$GOOD"
+PATH="$WORK/lag:$PATH" run deploy --no-pull "$GOOD"
 check "deploy succeeds" rc_is 0
 check "keeps 3 automatic backups (plus the symlink it ignores)" test "$(backup_count)" = 4
 check "the old one is gone" in_volume '! test -e /app/data/backups-auto/hub-20000101T000000Z-1.db'
