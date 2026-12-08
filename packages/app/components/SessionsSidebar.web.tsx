@@ -18,6 +18,9 @@ import type { MachineInfo, ResourceStats, SpaceInfo, TerminalInfo } from "@offde
 import { MAX_PANES_PER_TAB } from "@offdesk/shared";
 
 import { displayTerminalTitle } from "@/lib/displayTerminalTitle";
+import { useDisplayMode } from "@/lib/hooks";
+import { pinAction, usePinnedTerminals } from "@/lib/pinnedTerminals";
+import { isTauriMobile } from "@/lib/platform";
 import { botForTerminal, openBotDialog, openLedger, useTerminalBots } from "@/lib/botsStore";
 import { BotAvatar } from "./BotAvatar.web";
 import { TeamSection } from "./TeamSection.web";
@@ -377,6 +380,8 @@ function SessionsSidebarComponent({
   ];
 
   const { bots } = useTerminalBots();
+  const pins = usePinnedTerminals();
+  const canPin = !useDisplayMode().isCompact && !isTauriMobile();
   const rowMenuItems = (terminal: TerminalInfo, group: WorkspaceGroup): ContextMenuEntry[] => {
     const targets = moveTargets(group.id);
     const bot = botForTerminal(bots, terminal.id);
@@ -400,6 +405,7 @@ function SessionsSidebarComponent({
             },
           ]),
       { type: "separator" as const },
+      ...(canPin ? [pinAction(pins, terminal)] : []),
       ...(onRenameTerminal
         ? [
             {

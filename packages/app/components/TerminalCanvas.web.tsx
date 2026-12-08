@@ -182,6 +182,13 @@ import {
   useLiveMachineStatsPresence,
   useLiveRttMs,
 } from "@/lib/liveMetricsStore";
+import {
+  closedPinIds,
+  readPinnedTerminals,
+  refreshPinnedTerminals,
+  unpinTerminals,
+  usePinnedTerminals,
+} from "@/lib/pinnedTerminals";
 import { SessionsSidebar } from "./SessionsSidebar.web";
 
 const EmptyMachinesView = lazy(() =>
@@ -713,11 +720,14 @@ function TerminalCanvasInner() {
     let retryTimer: ReturnType<typeof setTimeout> | null = null;
     setBootstrapReady(false);
 
+    // Only pins that predate the request can be judged by its answer.
+    const pinsBeforeRequest = readPinnedTerminals();
     getBootstrap(deviceId)
       .then((snapshot) => {
         if (cancelled) return;
         lastSeqRef.current = snapshot.snapshot_seq;
         const applied = applyBootstrapSnapshot(snapshot);
+        unpinTerminals(closedPinIds(pinsBeforeRequest, applied.terminals));
         setLiveMachineStatsSnapshot(applied.machineStats);
         setBrowserState(applied);
         setBootstrapReady(true);
@@ -873,6 +883,7 @@ function TerminalCanvasInner() {
           applyBrowserEventEnvelope(prev, envelope, { skipGapCheck: true }),
         );
         if (envelope.event?.type === "terminal_destroyed") {
+          unpinTerminals([envelope.event.terminal_id]);
           const keepWorkspaceOpen =
             keepWorkspaceOpenDestroyedTerminalIdsRef.current.delete(
               envelope.event.terminal_id,
@@ -2220,8 +2231,31 @@ function TerminalCanvasInner() {
     () => artifactTabs.tabs.find((t) => t.id === artifactTabs.recentId) ?? null,
     [artifactTabs.tabs, artifactTabs.recentId],
   );
+  const pinned = usePinnedTerminals();
+  // Keyed on terminals alone: reacting to the pins too would let two windows with different
+  // views of a title rewrite each other forever.
+  useEffect(() => {
+    refreshPinnedTerminals(terminals);
+  }, [terminals]);
+  // The jump is defined further down, with the shelf and workspace handlers it needs.
+  const jumpToPinnedRef = useRef<(terminalId: string) => void>(() => undefined);
+  const handleJumpToPinned = useCallback((id: string) => jumpToPinnedRef.current(id), []);
+  const handleUnpin = useCallback((id: string) => unpinTerminals([id]), []);
+  // The terminal the workbench has focused (declared above as workspaceTerminal).
+  const focusedPinId =
+    workspaceTerminal && workspaceTerminal.machine_id === activeMachine?.id ? workspaceTerminal.id : null;
+  const titlePins = useMemo(
+    () => ({
+      items: pinned.map((pin) => ({ pin, terminal: terminals.find((t) => t.id === pin.id) ?? null })),
+      focusedId: focusedPinId,
+      onJump: handleJumpToPinned,
+      onUnpin: handleUnpin,
+    }),
+    [pinned, terminals, focusedPinId, handleJumpToPinned, handleUnpin],
+  );
   const titleTabs = useMemo<TitleTabsProps>(
     () => ({
+      pins: titlePins,
       page: !isCompact && artifactTabs.activeId ? { artifact: artifactTabs.activeId } : basePage,
       artifacts: artifactTabs.tabs.map((draft) => ({
         id: draft.id,
@@ -2233,7 +2267,7 @@ function TerminalCanvasInner() {
       onSelectArtifact: handleSelectArtifactTab,
       onCloseArtifact: handleCloseArtifactTab,
     }),
-    [isCompact, artifactTabs, basePage, dock?.id, selectPage, handleSelectArtifactTab, handleCloseArtifactTab],
+    [titlePins, isCompact, artifactTabs, basePage, dock?.id, selectPage, handleSelectArtifactTab, handleCloseArtifactTab],
   );
   const dockedArtifact = useMemo(
     () => (dock ? (artifactTabs.tabs.find((t) => t.id === dock.id) ?? null) : null),
@@ -3025,6 +3059,32 @@ function TerminalCanvasInner() {
     },
     [handleUnshelfTerminal, handleSelectSessionTerminal],
   );
+  // A pinned title-bar terminal: workbench page, its machine, its tab's Space, then the pane.
+  const [pinJump, setPinJump] = useState<{ terminalId: string } | null>(null);
+  jumpToPinnedRef.current = (id) => {
+    const target = terminals.find((t) => t.id === id);
+    // Its machine is not loaded: the pin is shown dimmed and there is nowhere to go yet.
+    if (!target) return;
+    selectPage("workbench");
+    // Same rule as the tab strip: a tab's Space, or Default for a terminal without a tab.
+    // TerminalWorkspace holds every tab of the machine, so the Space never limits the select.
+    const spaceId =
+      workspaceGroups.find(
+        (g) => g.id === target.workspace_group_id && g.machine_id === target.machine_id,
+      )?.space_id ?? null;
+    if (spaceId !== activeSpaceId) setActiveSpaceId(spaceId);
+    const otherMachine = target.machine_id !== activeMachine?.id;
+    if (otherMachine) setActiveMachineId(target.machine_id);
+    if (shelvedIdsRef.current.has(id)) handleUnshelfTerminal(id);
+    else if (otherMachine) handleZoomTerminal(id);
+    else if (workspaceTerminal?.id !== id) handleSelectSessionTerminal(id);
+    setPinJump({ terminalId: id });
+  };
+  // Runs after the commit that switched page / machine, when the target machine's workspace owns
+  // the command channel (child effects run first).
+  useEffect(() => {
+    if (pinJump) workspaceCommandsRef.current.focusTerminal?.(pinJump.terminalId);
+  }, [pinJump]);
   // The Artifact page's rail: picking a terminal there goes to the workbench on it.
   const handleSelectArtifactRailTerminal = useCallback(
     (id: string) => {

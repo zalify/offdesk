@@ -1,7 +1,9 @@
 import { test, expect, type Locator, type Page } from "@playwright/test";
 import {
   createTerminalViaApi,
+  createWorkspaceGroupViaApi,
   getAuthHeaders,
+  listTerminals,
   openApp,
   requestMachineControl,
   resetMachineState,
@@ -14,6 +16,7 @@ import {
 
 const SHOTS = "e2e/artifacts/title-tabs";
 const createdDrafts: string[] = [];
+const createdSpaces: string[] = [];
 
 const COUNTER = `<!doctype html>
 <html>
@@ -54,6 +57,9 @@ test.describe("title bar page tabs (desktop)", () => {
     if (headers) {
       for (const id of ids) {
         await page.request.delete(`/api/drafts/${id}`, { headers }).catch(() => undefined);
+      }
+      for (const id of createdSpaces.splice(0)) {
+        await page.request.delete(`/api/spaces/${encodeURIComponent(id)}`, { headers }).catch(() => undefined);
       }
     }
     await resetMachineState(page).catch(() => {});
@@ -189,6 +195,90 @@ test.describe("title bar page tabs (desktop)", () => {
     await page.getByTestId(`title-tab-artifact-${ids[6]}`).click({ button: "middle" });
     await expect(page.getByTestId(`title-tab-artifact-${ids[6]}`)).toHaveCount(0);
     await expect(page.getByTestId("title-tab-workbench")).toHaveAttribute("aria-selected", "true");
+  });
+
+  test("a pinned terminal jumps from any page, survives reload and unpins without closing", async ({ page }) => {
+    test.setTimeout(240_000);
+    const { terminalId, pane } = await setup(page);
+    // setup() leaves this device in control; pinning itself needs none.
+    const pin = page.getByTestId(`title-pin-${terminalId}`);
+    await expect(pin).toHaveCount(0);
+    await page.getByTestId(`pane-header-${terminalId}`).hover();
+    await page.getByTestId(`pane-action-pin-${terminalId}`).click();
+    await expect(pin).toBeVisible();
+    await expect(pin).toHaveAttribute("aria-current", "true");
+    const before = await box(pane);
+
+    await page.getByTestId("title-tab-assistant").click();
+    await expect(page.getByTestId("assistant-surface")).toBeVisible();
+    await expect(pin).not.toHaveAttribute("aria-current", "true");
+    await pin.click();
+    await expect(page.getByTestId("assistant-surface")).toHaveCount(0);
+    await expect(page.getByTestId("title-tab-workbench")).toHaveAttribute("aria-selected", "true");
+    await expect(pin).toHaveAttribute("aria-current", "true");
+    await expect(pane).toBeVisible();
+    await expect.poll(() => box(pane)).toEqual(before);
+    // Clicking the pin of the focused terminal changes nothing.
+    await pin.click();
+    await expect.poll(() => box(pane)).toEqual(before);
+
+    await page.mouse.move(640, 760);
+    await page.screenshot({ path: `${SHOTS}/pinned-1280x800.png` });
+
+    await page.reload();
+    await expect(pin).toBeVisible({ timeout: 20_000 });
+
+    await pin.hover();
+    await page.getByTestId(`title-pin-close-${terminalId}`).click();
+    await expect(pin).toHaveCount(0);
+    await expect(pane).toBeVisible();
+    expect((await listTerminals(page)).map((t) => t.id)).toContain(terminalId);
+  });
+
+  test("a pin jumps to a terminal whose tab lives in another Space", async ({ page }) => {
+    test.setTimeout(240_000);
+    const { terminalId, pane } = await setup(page);
+    const headers = await getAuthHeaders(page);
+    const made = await page.request.post("/api/spaces", { headers, data: { name: "e2e pins" } });
+    expect(made.ok(), await made.text()).toBeTruthy();
+    const spaceId = ((await made.json()) as { id: string }).id;
+    createdSpaces.push(spaceId);
+    const group = await createWorkspaceGroupViaApi(page, "pinned-elsewhere");
+    const moved = await page.request.patch(`/api/machines/${group.machine_id}/workspace-groups/${group.id}`, {
+      headers,
+      data: { space_id: spaceId },
+    });
+    expect(moved.ok(), await moved.text()).toBeTruthy();
+    // setup() took control, which creating a terminal needs.
+    const otherId = await createTerminalViaApi(page, {
+      cwd: "/tmp",
+      startupCommand: "printf 'elsewhere\\n'; sleep 600",
+      workspaceGroupId: group.id,
+    });
+
+    // Tests start with the sidebar hidden; the Spaces are on it.
+    await page.evaluate(() => localStorage.setItem("offdesk:sessions-sidebar", "shown"));
+    await page.reload();
+    await expect(page.getByTestId("sessions-sidebar")).toBeVisible({ timeout: 20_000 });
+    const spaceTab = page.getByTestId(`sessions-space-${spaceId}`);
+    const defaultTab = page.getByTestId("sessions-space-all");
+    await spaceTab.click();
+    await page.getByTestId(`sessions-row-${otherId}`).click({ button: "right" });
+    await page.getByRole("menuitem", { name: "固定到标题栏" }).click();
+    const pin = page.getByTestId(`title-pin-${otherId}`);
+    await expect(pin).toBeVisible();
+
+    // Back to Default and its terminal.
+    await defaultTab.click();
+    await page.getByTestId(`sessions-row-${terminalId}`).click();
+    await expect(pane).toBeVisible();
+    await expect(defaultTab).toHaveAttribute("aria-selected", "true");
+
+    await pin.click();
+    await expect(spaceTab).toHaveAttribute("aria-selected", "true");
+    await expect(page.getByTestId(`workspace-pane-${otherId}`)).toBeVisible();
+    await expect(pin).toHaveAttribute("aria-current", "true");
+    await expect(page.getByTestId(`sessions-row-${otherId}`)).toBeVisible();
   });
 
   test("screenshots: strip, Artifact tab and 并排 in Paper and Graphite", async ({ page }) => {
