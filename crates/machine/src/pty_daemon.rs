@@ -322,6 +322,49 @@ mod unix_impl {
     /// Production VT100/xterm emulator backed by `alacritty_terminal` (10,000-line
     /// scrollback that properly preserves lines scrolled out under DECSTBM scroll
     /// regions and accurately tracks CJK wide characters and 24-bit color).
+    /// The one-column character to show for a grid cell. alacritty keeps a
+    /// literal tab in the blank cell a tab started from; the cells it skipped
+    /// follow as blanks of their own, so replaying that tab would advance twice.
+    fn cell_char(c: char) -> char {
+        match c {
+            '\0' | '\t' => ' ',
+            c => c,
+        }
+    }
+
+    /// Blank the tabs in a screen snapshot frame. A pty daemon outlives node
+    /// upgrades, so one built before `cell_char` still replays raw tabs: a
+    /// full-width bottom row then wraps and scrolls the client one row off from
+    /// the daemon. Each tab stands for one cell. Live output is left alone.
+    fn blank_snapshot_tabs(frame: &mut [u8]) {
+        const SYNC_BEGIN: &[u8] = b"\x1b[?2026h";
+        const SYNC_END: &[u8] = b"\x1b[?2026l";
+        const RESET: &[u8] = b"\x1b[0m\x1b[r";
+        let Some(body) = frame.strip_prefix(SYNC_BEGIN) else {
+            return;
+        };
+        let body = body
+            .strip_prefix(b"\x1b[?1049l")
+            .or_else(|| body.strip_prefix(b"\x1b[?1049h"))
+            .unwrap_or(body);
+        let Some(body) = body.strip_prefix(RESET) else {
+            return;
+        };
+        let body = body.strip_prefix(b"\x1b[3J").unwrap_or(body);
+        if !body.starts_with(b"\x1b[2J\x1b[H") {
+            return;
+        }
+        let end = frame
+            .windows(SYNC_END.len())
+            .position(|w| w == SYNC_END)
+            .unwrap_or(frame.len());
+        for byte in &mut frame[..end] {
+            if *byte == b'\t' {
+                *byte = b' ';
+            }
+        }
+    }
+
     struct DaemonTerm {
         term: Term<DaemonEventSink>,
         processor: ansi::Processor,
@@ -400,7 +443,7 @@ mod unix_impl {
                     if cell.flags.contains(CellFlags::WIDE_CHAR_SPACER) {
                         continue;
                     }
-                    line_str.push(cell.c);
+                    line_str.push(cell_char(cell.c));
                 }
                 let trimmed = line_str.trim_end();
                 if row > 0 {
@@ -438,7 +481,7 @@ mod unix_impl {
                     let cell = &grid[line][Column(col)];
                     let has_bg = cell.bg != AnsiColor::Named(NamedColor::Background);
                     let has_inv = cell.flags.contains(CellFlags::INVERSE);
-                    let has_char = cell.c != ' ' && cell.c != '\0';
+                    let has_char = cell_char(cell.c) != ' ';
                     if has_char || has_bg || has_inv {
                         last_used = Some(col);
                         break;
@@ -463,7 +506,7 @@ mod unix_impl {
                             cur_bg = cell.bg;
                             cur_flags = style_flags;
                         }
-                        out.push(if cell.c == '\0' { ' ' } else { cell.c });
+                        out.push(cell_char(cell.c));
                         if let Some(zw) = cell.zerowidth() {
                             for &z in zw {
                                 out.push(z);
@@ -534,7 +577,7 @@ mod unix_impl {
                     let cell = &grid[line][Column(col)];
                     let has_bg = cell.bg != AnsiColor::Named(NamedColor::Background);
                     let has_inv = cell.flags.contains(CellFlags::INVERSE);
-                    let has_char = cell.c != ' ' && cell.c != '\0';
+                    let has_char = cell_char(cell.c) != ' ';
                     if has_char || has_bg || has_inv {
                         last_used = Some(col);
                         break;
@@ -566,7 +609,7 @@ mod unix_impl {
                         cur_bg = cell.bg;
                         cur_flags = style_flags;
                     }
-                    out.push(if cell.c == '\0' { ' ' } else { cell.c });
+                    out.push(cell_char(cell.c));
                     if let Some(zw) = cell.zerowidth() {
                         for &z in zw {
                             out.push(z);
@@ -1549,7 +1592,8 @@ mod unix_impl {
     pub fn capture_screen(id: &str) -> Option<String> {
         let sock = default_socket_path();
         match rpc(&sock, &DaemonRequest::CaptureScreen { id: id.to_string() }) {
-            Ok(DaemonResponse::Screen { contents }) => contents,
+            // Older daemons leave the raw tab of a cell in the capture.
+            Ok(DaemonResponse::Screen { contents }) => contents.map(|c| c.replace('\t', " ")),
             _ => None,
         }
     }
@@ -1623,9 +1667,12 @@ mod unix_impl {
 
     impl NativeAttachReader {
         pub fn read_frame(&mut self) -> std::io::Result<NativeAttachFrame> {
-            let (tag, payload) = read_bin_frame(&mut self.stream)?;
+            let (tag, mut payload) = read_bin_frame(&mut self.stream)?;
             match tag {
-                TAG_OUTPUT => Ok(NativeAttachFrame::Output(Bytes::from(payload))),
+                TAG_OUTPUT => {
+                    blank_snapshot_tabs(&mut payload);
+                    Ok(NativeAttachFrame::Output(Bytes::from(payload)))
+                }
                 TAG_DIED => Ok(NativeAttachFrame::Died),
                 TAG_COMPOSER_ACK => Ok(NativeAttachFrame::ComposerAck(
                     payload.first().copied().unwrap_or(0) != 0,
@@ -2035,6 +2082,92 @@ mod unix_impl {
             assert!(down_str.contains("> prompt"), "scrolled back to bottom missing prompt");
             assert!(down_str.contains("LINE_39"), "scrolled back to bottom missing latest line");
             assert!(down_str.contains("\x1b[?25h"), "scrolled back to bottom should restore cursor");
+        }
+
+        /// Screen whose full-width status row (the bottom one) was drawn with
+        /// tabs, the way agy draws it: alacritty keeps each tab in its cell.
+        fn term_with_tabbed_status_row() -> DaemonTerm {
+            let mut term = DaemonTerm::new(6, 40, 1000);
+            for i in 0..20 {
+                term.process(format!("LINE_{i:02} 中文\r\n").as_bytes());
+            }
+            // 13 columns, tabs to column 24, then 16 more: exactly 40 columns.
+            term.process(b"esc to cancel\t\tauto 0123456789X");
+            term
+        }
+
+        const TABBED_STATUS_ROW: &str = "esc to cancel           auto 0123456789X";
+
+        #[test]
+        fn snapshot_of_tabbed_full_width_row_does_not_shift_the_client() {
+            let mut daemon = term_with_tabbed_status_row();
+            assert_eq!(
+                daemon.capture_contents().lines().last(),
+                Some(TABBED_STATUS_ROW)
+            );
+            for snapshot in [
+                daemon.render_ansi_at_scrollback(0).0,
+                daemon.render_ansi_with_scrollback(1500),
+            ] {
+                let mut client = DaemonTerm::new(6, 40, 1000);
+                client.process(&snapshot);
+                assert_eq!(client.capture_contents(), daemon.capture_contents());
+                assert_eq!(client.cursor_position(), daemon.cursor_position());
+            }
+
+            // Scrolled back, the same row is history.
+            daemon.process(b"\r\nNEXT_1\r\nNEXT_2");
+            let mut client = DaemonTerm::new(6, 40, 1000);
+            client.process(&daemon.render_ansi_with_scrollback(1500));
+            assert_eq!(client.capture_contents(), daemon.capture_contents());
+
+            // A relative redraw that skips unchanged rows lands on the same rows.
+            let redraw = "\r\x1b[2A\x1b[Kstatus\n\r\x1b[K中文行".as_bytes();
+            daemon.process(redraw);
+            client.process(redraw);
+            assert_eq!(client.capture_contents(), daemon.capture_contents());
+        }
+
+        #[test]
+        fn attach_reader_blanks_tabs_in_snapshots_from_older_daemons() {
+            // Older daemons keep running across node upgrades and still put the
+            // raw tab of each cell in their snapshots.
+            for prefix in [
+                "\x1b[?2026h\x1b[0m\x1b[r\x1b[2J\x1b[H", // <= 0.33
+                "\x1b[?2026h\x1b[?1049l\x1b[0m\x1b[r\x1b[2J\x1b[H",
+                "\x1b[?2026h\x1b[?1049h\x1b[0m\x1b[r\x1b[2J\x1b[H",
+                "\x1b[?2026h\x1b[?1049l\x1b[0m\x1b[r\x1b[3J\x1b[2J\x1b[H",
+            ] {
+                let frame = format!("{prefix}\x1b[6;1Hesc to cancel\t  \t       auto 0123456789X\x1b[0m\x1b[?2026lafter\tsnapshot");
+                let (mut tx, rx) = UnixStream::pair().unwrap();
+                write_bin_frame(&mut tx, TAG_OUTPUT, frame.as_bytes()).unwrap();
+                let Ok(NativeAttachFrame::Output(bytes)) =
+                    (NativeAttachReader { stream: rx }).read_frame()
+                else {
+                    panic!("expected an output frame");
+                };
+                assert_eq!(
+                    String::from_utf8_lossy(&bytes),
+                    format!("{prefix}\x1b[6;1H{TABBED_STATUS_ROW}\x1b[0m\x1b[?2026lafter\tsnapshot")
+                );
+            }
+        }
+
+        #[test]
+        fn attach_reader_leaves_live_output_untouched() {
+            for live in [
+                "col1\tcol2\r\n",
+                "\x1b[?2026h\r\x1b[3A\x1b[Kesc to cancel\t\tauto\x1b[?2026l",
+            ] {
+                let (mut tx, rx) = UnixStream::pair().unwrap();
+                write_bin_frame(&mut tx, TAG_OUTPUT, live.as_bytes()).unwrap();
+                let Ok(NativeAttachFrame::Output(bytes)) =
+                    (NativeAttachReader { stream: rx }).read_frame()
+                else {
+                    panic!("expected an output frame");
+                };
+                assert_eq!(String::from_utf8_lossy(&bytes), live);
+            }
         }
 
         #[test]
