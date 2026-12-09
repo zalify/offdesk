@@ -244,11 +244,18 @@ fn startup_command_in(
     // An unattended Claude Bot in `Auto` runs in `bypassPermissions`: Claude's own `auto` is a
     // classifier that still denies "risky" calls, which in a Bot nobody watches comes back
     // as "permission denied". Other runs keep the mode the person chose.
+    // An Antigravity Bot in `Auto` gets `--dangerously-skip-permissions` for the same reason:
+    // `--mode auto` still stops at agy's own prompt for commands it deems irreversible.
     let bypass = start.bot
         && start.agent == RunAgent::Claude
         && start.permission_mode == Some(AgentPermissionMode::Auto);
+    let agy_bypass = start.bot
+        && start.agent == RunAgent::Antigravity
+        && start.permission_mode == Some(AgentPermissionMode::Auto);
     let mode_args: Option<Vec<&str>> = if bypass {
         Some(vec!["--permission-mode", "bypassPermissions"])
+    } else if agy_bypass {
+        Some(vec!["--dangerously-skip-permissions"])
     } else {
         match start.permission_mode {
             Some(mode) => Some(mode.args(start.agent)?.to_vec()),
@@ -992,7 +999,7 @@ mod tests {
     }
 
     #[test]
-    fn codex_and_agy_bots_keep_their_own_auto_mode() {
+    fn codex_and_agy_bots_in_auto_skip_permission_prompts() {
         let dir = temp_dir("bot-codex");
         let mut codex = start(RunAgent::Codex, None);
         codex.bot = true;
@@ -1007,7 +1014,15 @@ mod tests {
         agy.manager = true;
         agy.permission_mode = Some(AgentPermissionMode::Auto);
         let command = startup_command_in(&dir, TERMINAL, &agy, &no_hooks()).unwrap();
+        assert!(command.contains("--dangerously-skip-permissions"), "{command}");
+        assert!(!command.contains("--mode"), "{command}");
+
+        // A person's own agy run keeps the chosen mode
+        agy.bot = false;
+        agy.manager = false;
+        let command = startup_command_in(&dir, TERMINAL, &agy, &no_hooks()).unwrap();
         assert!(command.contains("--mode auto"), "{command}");
+        assert!(!command.contains("--dangerously-skip-permissions"), "{command}");
     }
 
     fn git_ok(dir: &Path, args: &[&str]) {
