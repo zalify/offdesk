@@ -358,7 +358,7 @@ pub async fn spawn(
                 parent_run_id: parent_run_id.or_else(current_run_id),
                 external_ref: None,
                 permission_mode: None,
-                device_id: None,
+                device_id: Some(client.device_id().to_string()),
             },
         )
         .await?;
