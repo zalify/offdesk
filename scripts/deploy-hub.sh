@@ -355,7 +355,7 @@ check_matches_config() {
   [[ $dest == "$HUB_DATA_DIR" ]] ||
     die "$1 mounts $HUB_VOLUME at '${dest}', not at HUB_DATA_DIR=$HUB_DATA_DIR"
   database="$(inspect "$1" '{{range .Config.Env}}{{println .}}{{end}}' |
-    sed -n 's/^DATABASE_PATH=//p')"
+    sed -n 's/^DATABASE_PATH=//p' | tail -n 1)" # docker uses the last one
   [[ -z $database || $database == "$HUB_DATABASE" ]] ||
     die "$1 uses DATABASE_PATH=$database, not HUB_DATABASE=$HUB_DATABASE"
   # shellcheck disable=SC2016
@@ -767,6 +767,8 @@ cmd_init() {
   while IFS= read -r -d '' entry; do
     [[ -z ${defaults["$entry"]:-} ]] || continue
     key=${entry%%=*}
+    # The script passes it itself, from HUB_DATABASE.
+    [[ $key != DATABASE_PATH ]] || continue
     if [[ $entry != *=* || ! $key =~ ^[A-Za-z_][A-Za-z0-9_.-]*$ ]]; then
       bad+=("(a variable with an unusual name)")
     elif [[ $entry == *$'\n'* || $entry == *$'\r' ]] || ((${#entry} >= 65536)); then
