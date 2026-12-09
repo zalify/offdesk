@@ -283,6 +283,93 @@ test.describe("assistant page: desktop", () => {
     await page.screenshot({ path: `${SHOTS}/thread-graphite-fold-rail-1280x800.png` });
   });
 
+  test("a Bot's drafted SOUL and proposed rule show as cards in its thread", async ({ page }) => {
+    test.setTimeout(240_000);
+    await openApp(page);
+    await cleanup(page);
+    await resetMachineState(page);
+    await requestMachineControl(page);
+    const headers = await getAuthHeaders(page);
+    const made = await page.request.post("/api/spaces", { headers, data: { name: "发布准备" } });
+    expect(made.ok(), await made.text()).toBeTruthy();
+    const space = (await made.json()) as { id: string };
+    await page.evaluate(
+      ([key, id]) => {
+        localStorage.setItem(key, id);
+        localStorage.setItem("offdesk:sessions-sidebar", "shown");
+        localStorage.setItem("offdesk:page", "workbench");
+        localStorage.setItem("offdesk:theme", "paper");
+      },
+      [ACTIVE_SPACE_KEY, space.id],
+    );
+    await page.reload();
+    await page.getByTestId("team-header-menu").waitFor({ state: "visible", timeout: 20_000 });
+    await page.getByTestId("team-header-menu").click();
+    await page.getByTestId("team-new-bot").click();
+    const create = page.getByTestId("bot-create-dialog");
+    await create.getByTestId("bot-create-name").fill("ann");
+    await create.getByTestId("bot-create-role").fill("写发布说明和检查清单");
+    await create.getByTestId("bot-create-cwd").fill(BOT_DIR);
+    await create.getByTestId("bot-create-engine").selectOption("claude");
+    await create.getByTestId("bot-create-submit").click();
+    await expect(create).toBeHidden({ timeout: 30_000 });
+    let ann: ApiBot | undefined;
+    await expect
+      .poll(async () => ((ann = (await listBots(page)).find((b) => b.name === "ann")), ann?.agent_present ?? false), {
+        timeout: 30_000,
+      })
+      .toBe(true);
+    const asBot = { ...headers, "X-Offdesk-Terminal-Id": ann!.terminal_id };
+
+    await page.getByTestId("title-tab-assistant").click();
+    await page.getByTestId("assistant-row-ann").click();
+    await expect(page.getByTestId("assistant-thread-name")).toHaveText("ann");
+
+    // A long SOUL: collapsed with a toggle; 确认 accepts it and leaves a dim line.
+    const soulText = Array.from({ length: 9 }, (_, i) => `第 ${i + 1} 行：我是 ann，负责写发布说明。`).join("\n");
+    const soul = await page.request.post("/api/terminal-bots/me/soul/propose", { headers: asBot, data: { text: soulText } });
+    expect(soul.ok(), await soul.text()).toBeTruthy();
+    const card = page.getByTestId("assistant-proposal");
+    await expect(card).toBeVisible({ timeout: 20_000 });
+    await expect(card).toHaveAttribute("data-kind", "bot_soul");
+    await expect(card.getByTestId("assistant-proposal-title")).toHaveText("ann 起草了自己的身份（SOUL）");
+    await expect(card.getByTestId("assistant-proposal-text")).toContainText("第 1 行");
+    await expect(card.getByTestId("assistant-proposal-toggle")).toHaveText("展开全文");
+    await card.getByTestId("assistant-proposal-toggle").click();
+    await expect(card.getByTestId("assistant-proposal-toggle")).toHaveText("收起");
+    await expect(card.getByTestId("assistant-ask-skip")).toHaveCount(0);
+    await expect(card.getByTestId("assistant-ask-free-text")).toHaveCount(0);
+    await page.screenshot({ path: `${SHOTS}/proposal-soul-1280x800.png` });
+    await card.getByTestId("assistant-proposal-option").filter({ hasText: "确认" }).click();
+    await expect(page.getByTestId("assistant-proposal")).toHaveCount(0, { timeout: 15_000 });
+    await expect(page.getByTestId("assistant-messages")).toContainText("你确认了它的 SOUL");
+    await expect
+      .poll(
+        async () => {
+          const res = await page.request.get(`/api/terminal-bots/${ann!.id}/dossier`, { headers });
+          return res.ok() ? ((await res.json()) as { text: string }).text : "";
+        },
+        { timeout: 20_000 },
+      )
+      .toContain("第 9 行");
+
+    // A rule: 不要 declines it and it never reaches the dossier.
+    const ruleText = "每天八点写日报";
+    const rule = await page.request.post("/api/terminal-bots/me/rules/propose", { headers: asBot, data: { text: ruleText } });
+    expect(rule.ok(), await rule.text()).toBeTruthy();
+    const ruleCard = page.getByTestId("assistant-proposal");
+    await expect(ruleCard).toBeVisible({ timeout: 20_000 });
+    await expect(ruleCard).toHaveAttribute("data-kind", "bot_rule");
+    await expect(ruleCard.getByTestId("assistant-proposal-title")).toHaveText("ann 想加一条规矩");
+    await expect(ruleCard.getByTestId("assistant-proposal-text")).toHaveText(ruleText);
+    await expect(ruleCard.getByTestId("assistant-proposal-toggle")).toHaveCount(0);
+    await ruleCard.getByTestId("assistant-proposal-option").filter({ hasText: "不要" }).click();
+    await expect(page.getByTestId("assistant-proposal")).toHaveCount(0, { timeout: 15_000 });
+    await expect(page.getByTestId("assistant-messages")).toContainText("你没采用这条规矩");
+    const dossier = await page.request.get(`/api/terminal-bots/${ann!.id}/dossier`, { headers });
+    expect(((await dossier.json()) as { text: string }).text).not.toContain(ruleText);
+  });
+
   test("detail rail, artifact cards, 查看终端, entry with the sidebar hidden", async ({ page }) => {
     test.setTimeout(300_000);
     await openApp(page);

@@ -85,6 +85,7 @@ import {
 import { AssistantAvatar } from "./AssistantAvatar.web";
 import { AssistantRail } from "./AssistantRail.web";
 import { DraftArtifactPreview } from "./DraftArtifactPreview.web";
+import { isLongProposal, proposalTitle } from "./NeedsYouCards.web";
 import { spaceTitle, useTeamPolling } from "./TeamRows.web";
 import { TodoCountBadge } from "./todos/TodoCountBadge.web";
 import "./AssistantPage.css";
@@ -160,6 +161,8 @@ interface AnsweredAsk {
   key: string;
   botId: string;
   text: string;
+  /** Full dim line; overrides the default "你选了：{text}". */
+  line?: string;
 }
 
 export function AssistantPage({
@@ -325,6 +328,15 @@ export function AssistantPage({
         : [],
     [needs.items, bot],
   );
+  const openProposals = useMemo(
+    () =>
+      bot
+        ? needs.items.filter(
+            (i) => (i.kind === "bot_soul" || i.kind === "bot_rule") && i.bot_id === bot.id && i.delivery_status == null,
+          )
+        : [],
+    [needs.items, bot],
+  );
   const answerAsk = useCallback(
     async (item: NeedsYouItem, opts: { optionId?: string; text?: string; skip?: boolean }) => {
       const label = opts.skip
@@ -334,7 +346,8 @@ export function AssistantPage({
           : (opts.text ?? "");
       await needs.sendReply(item, opts);
       if (item.bot_id) {
-        setAnswered((prev) => [...prev, { key: item.id, botId: item.bot_id!, text: label }]);
+        const line = proposalLine(item, opts.optionId);
+        setAnswered((prev) => [...prev, { key: item.id, botId: item.bot_id!, text: label, line }]);
       }
     },
     [needs],
@@ -449,6 +462,7 @@ export function AssistantPage({
           pending={pending}
           onPendingDelivered={(ids) => setPending((prev) => prev.filter((p) => !ids.includes(p.id)))}
           openAsks={openAsks}
+          openProposals={openProposals}
           answered={answered.filter((a) => bot && a.botId === bot.id)}
           undeliveredAnswers={undeliveredAnswers}
           askDrafts={needs.drafts}
@@ -880,6 +894,7 @@ function ThreadBody({
   pending,
   onPendingDelivered,
   openAsks,
+  openProposals,
   answered,
   undeliveredAnswers,
   askDrafts,
@@ -903,6 +918,7 @@ function ThreadBody({
   pending: PendingSend[];
   onPendingDelivered: (ids: string[]) => void;
   openAsks: NeedsYouItem[];
+  openProposals: NeedsYouItem[];
   answered: AnsweredAsk[];
   undeliveredAnswers: NeedsYouItem[];
   askDrafts: Record<string, string>;
@@ -955,7 +971,7 @@ function ThreadBody({
     if (scrollRef.current) scrollRef.current.scrollTop = 0;
   }, [threadKey]);
 
-  const empty = items.length === 0 && queued.length === 0 && openAsks.length === 0;
+  const empty = items.length === 0 && queued.length === 0 && openAsks.length === 0 && openProposals.length === 0;
 
   return (
     <div
@@ -1007,7 +1023,7 @@ function ThreadBody({
         ))}
         {answered.map((a) => (
           <SystemLine key={`answered-${a.key}`} icon="info">
-            你选了：{a.text}
+            {a.line ?? `你选了：${a.text}`}
           </SystemLine>
         ))}
 
@@ -1027,6 +1043,9 @@ function ThreadBody({
             onDraft={(text) => onAskDraft(ask.id, text)}
             onReply={(opts) => void onAskReply(ask, opts)}
           />
+        ))}
+        {openProposals.map((p) => (
+          <ProposalCard key={p.id} item={p} busy={askBusyId === p.id} onReply={(opts) => void onAskReply(p, opts)} />
         ))}
         {askError && (
           <div className="odk-as-error" role="alert" style={{ marginTop: 8 }}>
@@ -1257,6 +1276,79 @@ function AskCard({
           跳过
         </button>
       </div>
+    </div>
+  );
+}
+
+function proposalLine(item: NeedsYouItem, optionId?: string): string | undefined {
+  if (item.kind !== "bot_soul" && item.kind !== "bot_rule") return undefined;
+  const soul = item.kind === "bot_soul";
+  if (optionId === "reject") return soul ? "你没采用它的 SOUL" : "你没采用这条规矩";
+  return soul ? "你确认了它的 SOUL" : "你确认了这条规矩";
+}
+
+/** A Bot's drafted SOUL or proposed rule: confirm or decline, no skip / free text. */
+function ProposalCard({
+  item,
+  busy,
+  onReply,
+}: {
+  item: NeedsYouItem;
+  busy: boolean;
+  onReply: (opts: { optionId: string }) => void;
+}) {
+  const text = item.prompt ?? "";
+  const long = isLongProposal(text);
+  const [expanded, setExpanded] = useState(false);
+  const collapsed = long && !expanded;
+  return (
+    <div className="odk-as-ask" data-testid="assistant-proposal" data-kind={item.kind}>
+      <div className="odk-as-ask-q" data-testid="assistant-proposal-title">
+        {proposalTitle(item)}
+      </div>
+      <div
+        data-testid="assistant-proposal-text"
+        style={{
+          fontSize: 14,
+          lineHeight: 1.5,
+          whiteSpace: "pre-wrap",
+          overflowWrap: "anywhere",
+          ...(collapsed
+            ? { maxHeight: "6.5em", overflow: "hidden", WebkitMaskImage: "linear-gradient(#000 60%, transparent)" }
+            : null),
+        }}
+      >
+        {text}
+      </div>
+      {long && (
+        <button
+          type="button"
+          className="odk-as-link"
+          data-testid="assistant-proposal-toggle"
+          style={{ alignSelf: "flex-start" }}
+          onClick={() => setExpanded((v) => !v)}
+        >
+          {expanded ? "收起" : "展开全文"}
+        </button>
+      )}
+      {item.options && item.options.length > 0 && (
+        <div className="odk-as-ask-opts">
+          {item.options.map((opt) => (
+            <button
+              key={opt.id}
+              type="button"
+              className="odk-as-opt"
+              data-testid="assistant-proposal-option"
+              data-option={opt.id}
+              disabled={busy}
+              title={opt.detail ?? undefined}
+              onClick={() => onReply({ optionId: opt.id })}
+            >
+              {opt.label}
+            </button>
+          ))}
+        </div>
+      )}
     </div>
   );
 }
