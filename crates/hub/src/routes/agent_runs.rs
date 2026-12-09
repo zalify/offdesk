@@ -1227,6 +1227,7 @@ mod tests {
             at_ms: None,
             tool_name: None,
             questions: None,
+            plan: None,
         };
         state
             .manager
@@ -1378,6 +1379,7 @@ mod tests {
             at_ms: None,
             tool_name: None,
             questions: None,
+            plan: None,
         };
         state
             .manager

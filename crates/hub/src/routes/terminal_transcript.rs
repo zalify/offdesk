@@ -174,6 +174,7 @@ mod tests {
                                     description: None,
                                 }],
                             }]),
+                            plan: None,
                         }],
                     },
                 )

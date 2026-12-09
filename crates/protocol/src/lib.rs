@@ -875,6 +875,25 @@ pub struct TranscriptQuestion {
     pub options: Vec<TranscriptQuestionOption>,
 }
 
+/// Progress of one step of an agent's plan.
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum PlanStatus {
+    #[default]
+    Pending,
+    InProgress,
+    Completed,
+}
+
+/// One step of the plan an agent keeps (Claude `TodoWrite`, Codex `update_plan`,
+/// Antigravity `update_steps`).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct PlanStep {
+    pub title: String,
+    #[serde(default)]
+    pub status: PlanStatus,
+}
+
 /// One message of an agent run's conversation, read from the agent's session file.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct AgentMessage {
@@ -890,6 +909,9 @@ pub struct AgentMessage {
     /// Structured questions when the tool call is an interactive question prompt.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub questions: Option<Vec<TranscriptQuestion>>,
+    /// The agent's whole plan when the tool call is a plan update.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plan: Option<Vec<PlanStep>>,
 }
 
 /// A run's conversation as the hub serves it (`GET /api/agent-runs/{id}/messages`).

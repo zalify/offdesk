@@ -8,7 +8,7 @@ import {
 } from "@/components/agentActivityModel";
 import { parseRemoteFileHref } from "./artifactSegments";
 import type { TerminalBot, WorkItem } from "./terminalBotsApi";
-import type { TerminalTranscriptMessage, TerminalTranscriptQuestion } from "./terminalTranscriptApi";
+import type { TerminalPlanStep, TerminalTranscriptMessage, TerminalTranscriptQuestion } from "./terminalTranscriptApi";
 import { THEMES, type ThemeScheme } from "./themes";
 
 // --- transcript -> thread items ------------------------------------------------------------
@@ -28,6 +28,7 @@ export type ThreadItem =
   | { kind: "fold"; key: string; steps: ActivityStep[]; summary: string; artifacts: ArtifactRef[] }
   | { kind: "system"; key: string; text: string; /** One line: the clause before the first 「：」. */ lead: string; icon: SystemIcon; atMs?: number }
   | { kind: "progress"; key: string; text: string }
+  | { kind: "plan"; key: string; steps: TerminalPlanStep[] }
   | { kind: "question"; key: string; questions: TerminalTranscriptQuestion[] };
 
 /** The text of an owner line typed by Offdesk ("[Offdesk] 主人：…"), or null when it is not one. */
@@ -91,7 +92,8 @@ export interface BuildThreadOptions {
 
 type TurnEntry =
   | { type: "tool"; msg: TerminalTranscriptMessage; step: ActivityStep }
-  | { type: "text"; msg: TerminalTranscriptMessage };
+  | { type: "text"; msg: TerminalTranscriptMessage }
+  | { type: "plan"; msg: TerminalTranscriptMessage; plan: TerminalPlanStep[] };
 
 /**
  * Turns the raw transcript into what the thread draws. Rules, in order:
@@ -128,9 +130,14 @@ export function buildThreadItems(messages: TerminalTranscriptMessage[], opts: Bu
   };
 
   const flush = (isLast: boolean) => {
-    const entries = turn;
+    const all = turn;
     turn = [];
-    if (entries.length === 0) return;
+    if (all.length === 0) return;
+    // Plan updates are bookkeeping: not steps, only the latest one is kept.
+    let plan: TerminalPlanStep[] | null = null;
+    for (const e of all) if (e.type === "plan") plan = e.plan;
+    const entries = all.filter((e): e is Exclude<TurnEntry, { type: "plan" }> => e.type !== "plan");
+    if (entries.length === 0 && !(isLast && opts.working === true && plan)) return;
     let lastTool = -1;
     entries.forEach((e, i) => {
       if (e.type === "tool") lastTool = i;
@@ -165,7 +172,7 @@ export function buildThreadItems(messages: TerminalTranscriptMessage[], opts: Bu
           extractArtifactRefs(e.msg.text).filter((r) => !r.embedded),
         );
       }
-      if (working && progress === null) {
+      if (working && progress === null && !plan) {
         const notes = steps.filter((st) => st.note);
         if (notes.length > 0) progress = oneLine(notes[notes.length - 1].note!);
       }
@@ -178,7 +185,13 @@ export function buildThreadItems(messages: TerminalTranscriptMessage[], opts: Bu
       });
     }
     for (const e of tail) pushProse(e.msg);
-    if (working && progress) {
+    const current = plan?.find((st) => st.status === "in_progress") ?? plan?.find((st) => st.status === "pending");
+    if (working && plan) {
+      const key = all[all.length - 1].msg.id;
+      out.push({ kind: "plan", key: `plan-${key}`, steps: plan });
+      if (current) progress = oneLine(current.title);
+      if (progress) out.push({ kind: "progress", key: `progress-${key}`, text: progress });
+    } else if (working && progress) {
       out.push({ kind: "progress", key: `progress-${entries[entries.length - 1].msg.id}`, text: progress });
     }
   };
@@ -188,6 +201,10 @@ export function buildThreadItems(messages: TerminalTranscriptMessage[], opts: Bu
       if (msg.questions && msg.questions.length > 0) {
         flush(false);
         out.push({ kind: "question", key: msg.id, questions: msg.questions });
+        continue;
+      }
+      if (msg.plan && msg.plan.length > 0) {
+        turn.push({ type: "plan", msg, plan: msg.plan });
         continue;
       }
       turn.push({
