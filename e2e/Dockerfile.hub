@@ -15,6 +15,9 @@ RUN pnpm install --frozen-lockfile
 COPY packages/shared packages/shared
 COPY packages/app packages/app
 COPY scripts/stamp-build.mjs scripts/stamp-build.mjs
+# The e2e host is shared: uncapped, this one step reached 9 GB RSS and tripped
+# memory alarms. `expo export` writes no source maps unless asked.
+ENV NODE_OPTIONS=--max-old-space-size=4096
 RUN pnpm build
 # Same stamping as the production Dockerfile: version index.html and every
 # nested chunk reference so cached chunks can never pin clients to old code.

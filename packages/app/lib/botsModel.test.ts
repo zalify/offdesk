@@ -6,6 +6,7 @@ import {
   botAvatarColor,
   botInitial,
   botStatus,
+  ownerAttention,
   splitTeam,
   buildStatusPatch,
   deliveryStatusCopy,
@@ -294,5 +295,20 @@ describe("delegation review", () => {
     expect(reviewDecisionNote("accept", " ok ")).toBe("ok");
     expect(reviewDecisionNote("reject", " ")).toBeNull();
     expect(reviewDecisionNote("reject", "add a test")).toBe("add a test");
+  });
+});
+
+describe("ownerAttention", () => {
+  it("counts Bots that need the owner, then unread ones, across Spaces; skips archived", () => {
+    expect(
+      ownerAttention([
+        { open_asks: 2 },
+        { run_status: "waiting", unread: true },
+        { unread: true },
+        { open_asks: 1, archived_at: 9 },
+        {},
+      ]),
+    ).toEqual({ waiting: 2, unread: 1 });
+    expect(ownerAttention([])).toEqual({ waiting: 0, unread: 0 });
   });
 });

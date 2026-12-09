@@ -724,13 +724,10 @@ test.describe("assistant page: phone", () => {
     await page.reload();
     await page.getByTestId("mobile-workbench").waitFor({ state: "visible", timeout: 20_000 });
 
-    // a. A worker Bot through the host sheet's 「Bots」 list.
-    await mobileOpenHostSheet(page);
-    await page.getByTestId("mobile-menu-bot-chat").click();
-    const team = page.getByTestId("mobile-team-panel");
-    await expect(team).toBeVisible();
-    await team.getByTestId("team-header-menu").click();
-    await team.getByTestId("team-new-bot").click();
+    // a. A worker Bot, created from the 助理 list (opened by the title-bar 助理 button).
+    await page.getByTestId("mobile-title-bar-assistant").click();
+    await expect(page.getByTestId("assistant-page")).toBeVisible();
+    await page.getByTestId("assistant-new-bot").click();
     const create = page.getByTestId("bot-create-dialog");
     await expect(create).toBeVisible();
     await create.getByTestId("bot-create-name").fill("ann");
@@ -782,17 +779,72 @@ test.describe("assistant page: phone", () => {
       },
     ]);
 
-    // b. 助理 is the home of a device that chose it; the Space has Bots, so a reload lands on the list.
-    await page.evaluate(() => localStorage.setItem("offdesk:page", "assistant"));
+    // b. The device sits on the workbench with ANOTHER Space active. The title bar still shows 助理,
+    // badged for ann's open ask, and it opens the list on 全部 Space with ann under its Space.
+    const other = await page.request.post("/api/spaces", { headers, data: { name: "杂项" } });
+    expect(other.ok(), await other.text()).toBeTruthy();
+    const otherSpace = (await other.json()) as { id: string };
+    await page.evaluate(
+      ([key, id]) => {
+        localStorage.setItem(key, id);
+        localStorage.setItem("offdesk:page", "workbench");
+      },
+      [ACTIVE_SPACE_KEY, otherSpace.id],
+    );
     await page.reload();
+    await page.getByTestId("mobile-workbench").waitFor({ state: "visible", timeout: 20_000 });
+    for (const width of [390, 360]) {
+      await page.setViewportSize({ width, height: 844 });
+      const button = page.getByTestId("mobile-title-bar-assistant");
+      await expect(button).toBeVisible({ timeout: 20_000 });
+      await expect(page.getByTestId("mobile-title-bar-assistant-badge")).toHaveText("1", { timeout: 20_000 });
+      // The terminal label keeps room beside the buttons, and the bar does not overflow.
+      const bar = page.getByTestId("mobile-title-bar");
+      expect(await bar.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true);
+      expect((await page.getByTestId("mobile-title-bar-label").boundingBox())!.width).toBeGreaterThanOrEqual(80);
+      const first = await bar.locator("button").first().getAttribute("data-testid");
+      expect(first).toBe("mobile-title-bar-label");
+      expect((await button.boundingBox())!.x).toBeLessThan((await page.getByTestId("mobile-title-bar-todos").boundingBox())!.x);
+      await bar.screenshot({ path: `${SHOTS}/phone-titlebar-${width}.png` });
+    }
+    await page.setViewportSize({ width: 390, height: 844 });
+    // The host sheet keeps both rows: 助理 and the Team panel's 「Bots」.
+    await mobileOpenHostSheet(page);
+    await expect(page.getByTestId("mobile-menu-assistant")).toBeVisible();
+    await expect(page.getByTestId("mobile-menu-bot-chat")).toContainText("Bots");
+    await page.screenshot({ path: `${SHOTS}/phone-hostsheet-390.png` });
+    await page.keyboard.press("Escape");
+    await expect(page.getByTestId("mobile-menu-bot-chat")).toBeHidden();
+    await page.getByTestId("mobile-title-bar-assistant").click();
     const root = page.getByTestId("assistant-page");
     await expect(root).toBeVisible({ timeout: 20_000 });
     await expect(root).toHaveAttribute("data-view", "list");
-    await expect(page.getByTestId("assistant-space-switcher")).toContainText("发布准备");
-    const annRow = page.getByTestId("assistant-row-ann");
+    await expect(page.getByTestId("assistant-space-switcher")).toContainText("全部 Space");
+    const section = page.getByTestId(`assistant-section-${space.id}`);
+    await expect(section.getByTestId("assistant-section-head")).toContainText("发布准备");
+    const annRow = section.getByTestId("assistant-row-ann");
     await expect(annRow).toBeVisible();
     expect((await annRow.boundingBox())?.height).toBe(72);
-    await expect(page.getByTestId("assistant-row-dispatcher")).toBeVisible();
+    // The scope is local: the app's active Space did not move.
+    expect(await page.evaluate((key) => localStorage.getItem(key), ACTIVE_SPACE_KEY)).toBe(otherSpace.id);
+    await annRow.click();
+    await expect(root).toHaveAttribute("data-view", "thread");
+    await expect(page.getByTestId("assistant-thread-name")).toHaveText("ann");
+    await page.getByTestId("assistant-back").click();
+    await expect(root).toHaveAttribute("data-view", "list");
+    // The Space menu offers 全部 Space on top; one Space shows only its own Bots.
+    await page.getByTestId("assistant-space-switcher").click();
+    await expect(page.getByTestId("assistant-space-all")).toHaveAttribute("aria-checked", "true");
+    await page.getByTestId("assistant-space-menu").getByText("杂项", { exact: true }).click();
+    await expect(page.getByTestId("assistant-row-ann")).toHaveCount(0);
+    await page.getByTestId("assistant-space-switcher").click();
+    await page.getByTestId("assistant-space-all").click();
+    await expect(page.getByTestId("assistant-row-ann")).toBeVisible();
+    // Reopen the page: 全部 again, as on every open.
+    await page.evaluate(() => localStorage.setItem("offdesk:page", "assistant"));
+    await page.reload();
+    await expect(root).toBeVisible({ timeout: 20_000 });
+    await expect(page.getByTestId("assistant-space-switcher")).toContainText("全部 Space");
     await expect(annRow).toHaveAttribute("data-mark", "waiting", { timeout: 20_000 });
     expect(await root.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true);
 

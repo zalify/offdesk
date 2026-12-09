@@ -334,6 +334,55 @@ export function buildAssistantRows(
   return { dispatcher, members };
 }
 
+export interface AssistantSection {
+  /** null = the Default Space. */
+  spaceId: string | null;
+  name: string;
+  dispatcher: TerminalBot | null;
+  members: TerminalBot[];
+  /** Bots in this Space that need the owner (open ask or a waiting run). */
+  waiting: number;
+  /** Newest activity across the Space's Bots. */
+  lastAt: number;
+}
+
+/**
+ * The 助理 list over every Space: one section per Space that has Bots. Spaces with someone waiting on
+ * the owner come first, then the most recently active; inside a section the dispatcher leads (as in
+ * `buildAssistantRows`). Archived Bots are left out.
+ */
+export function buildAssistantSections(
+  bots: TerminalBot[],
+  spaces: Array<{ id: string; name: string }>,
+  /** This Space gets a section even when it has no Bots (its row starts a dispatcher). undefined = none. */
+  alwaysSpaceId?: string | null,
+): AssistantSection[] {
+  const live = bots.filter((b) => !b.archived_at);
+  const known = new Map<string | null, string>([[null, "Default"]]);
+  for (const s of spaces) known.set(s.id, s.name);
+  const ids = new Set<string | null>(live.map((b) => b.space_id ?? null));
+  if (alwaysSpaceId !== undefined) ids.add(alwaysSpaceId);
+  const sections: AssistantSection[] = [];
+  for (const spaceId of ids) {
+    const rows = buildAssistantRows(live, spaceId);
+    const all = [...(rows.dispatcher ? [rows.dispatcher] : []), ...rows.members];
+    sections.push({
+      spaceId,
+      // A Bot in a Space the list no longer knows still shows, under a neutral name.
+      name: known.get(spaceId) ?? "未命名 Space",
+      ...rows,
+      waiting: all.filter((b) => (b.open_asks ?? 0) > 0 || b.run_status === "waiting").length,
+      lastAt: all.reduce((max, b) => Math.max(max, activityAt(b)), 0),
+    });
+  }
+  return sections.sort(
+    (a, b) =>
+      Number(b.waiting > 0) - Number(a.waiting > 0) ||
+      b.lastAt - a.lastAt ||
+      a.name.localeCompare(b.name, "zh"),
+  );
+}
+
 export function activityAt(bot: Pick<TerminalBot, "last_at" | "updated_at" | "created_at">): number {
   return bot.last_at ?? bot.updated_at ?? bot.created_at ?? 0;
 }

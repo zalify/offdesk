@@ -34,6 +34,8 @@ import {
   DISPATCHER_EMPTY_PREVIEW,
   DISPATCHER_ROLE_LINE,
   buildAssistantRows,
+  buildAssistantSections,
+  type AssistantSection,
   buildThreadItems,
   matchDeliveredSends,
   listPreview,
@@ -60,7 +62,7 @@ import {
 } from "@/lib/assistantAttach";
 import { lastMentionCards } from "@/lib/assistantDrafts";
 import { botStatus } from "@/lib/botsModel";
-import { refreshBots, useTerminalBots } from "@/lib/botsStore";
+import { openBotDialog, refreshBots, useTerminalBots } from "@/lib/botsStore";
 import type { NeedsYouItem } from "@/lib/orchestrationApi";
 import {
   markBotSeen,
@@ -186,6 +188,9 @@ export function AssistantPage({
   const { bots } = useTerminalBots();
   const spaceKey = activeSpaceId ?? "default";
   const rows = useMemo(() => buildAssistantRows(bots, activeSpaceId), [bots, activeSpaceId]);
+  // 全部 Space: the list spans every Space. Local to this page (it never moves the app's active Space);
+  // the phone opens on it every time, desktop keeps the active Space.
+  const [allSpaces, setAllSpaces] = useState(phone);
 
   const [selected, setSelectedState] = useState<string>(() => lastSelected.get(spaceKey) ?? DISPATCHER);
   const setSelected = useCallback(
@@ -207,16 +212,26 @@ export function AssistantPage({
     setPhoneView("list");
   }, [spaceKey]);
 
+  // A Bot from another Space (全部 Space) is found by id among all live Bots.
   const bot: TerminalBot | null =
-    selected === DISPATCHER ? rows.dispatcher : (rows.members.find((b) => b.id === selected) ?? null);
-  const isDispatcher = selected === DISPATCHER || (selected === rows.dispatcher?.id);
+    selected === DISPATCHER
+      ? rows.dispatcher
+      : (rows.members.find((b) => b.id === selected) ??
+        bots.find((b) => b.id === selected && !b.archived_at) ??
+        null);
+  const isDispatcher = selected === DISPATCHER || bot?.is_manager === true;
   const threadKey = bot?.id ?? `${DISPATCHER}:${spaceKey}`;
   // A Bot that left (archived, moved) falls back to the dispatcher row.
   useEffect(() => {
-    if (selected !== DISPATCHER && !rows.members.some((b) => b.id === selected) && selected !== rows.dispatcher?.id) {
+    if (
+      selected !== DISPATCHER &&
+      !rows.members.some((b) => b.id === selected) &&
+      selected !== rows.dispatcher?.id &&
+      !bots.some((b) => b.id === selected && !b.archived_at)
+    ) {
       setSelectedState(DISPATCHER);
     }
-  }, [selected, rows]);
+  }, [selected, rows, bots]);
 
   // Wide: the rail sits beside the thread and the device remembers it. Narrow: a sheet, closed until asked.
   const wideScreen = useRailWide();
@@ -280,20 +295,22 @@ export function AssistantPage({
     refreshedLive.current = stamp;
     void refreshBots();
   }, [bot, live]);
-  const listRows = useMemo(
+  const listBots = useMemo(
     () =>
-      buildAssistantRows(
-        bots.map((b) => {
-          const shown =
-            bot && live && b.id === bot.id
-              ? { ...b, last_text: live.text, last_role: "assistant" as const, last_at: live.atMs }
-              : b;
-          // A hand-off line names the dispatcher by its auto-generated handle; show its name.
-          return shown.last_text ? { ...shown, last_text: replaceHandles(shown.last_text, bots) } : shown;
-        }),
-        activeSpaceId,
-      ),
-    [bots, bot, live, activeSpaceId],
+      bots.map((b) => {
+        const shown =
+          bot && live && b.id === bot.id
+            ? { ...b, last_text: live.text, last_role: "assistant" as const, last_at: live.atMs }
+            : b;
+        // A hand-off line names the dispatcher by its auto-generated handle; show its name.
+        return shown.last_text ? { ...shown, last_text: replaceHandles(shown.last_text, bots) } : shown;
+      }),
+    [bots, bot, live],
+  );
+  const listRows = useMemo(() => buildAssistantRows(listBots, activeSpaceId), [listBots, activeSpaceId]);
+  const sections = useMemo(
+    () => (allSpaces ? buildAssistantSections(listBots, spaces, activeSpaceId) : null),
+    [allSpaces, listBots, spaces, activeSpaceId],
   );
   const [pending, setPending] = useState<PendingSend[]>([]);
   const [composerError, setComposerError] = useState<string | null>(null);
@@ -312,7 +329,10 @@ export function AssistantPage({
   }, [bot?.id, bot?.unread, bot?.last_at, view]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // Asks: this Bot's open `offdesk ask` cards, plus a line for each one answered here.
-  const needs = useNeedsYou({ terminals, deviceId, activeSpaceId });
+  const needs = useNeedsYou({ terminals, deviceId, activeSpaceId, allSpacesInitial: allSpaces });
+  // A thread opened from another Space still needs that Bot's asks: follow the list's scope.
+  const setNeedsAllSpaces = needs.setAllSpaces;
+  useEffect(() => setNeedsAllSpaces(allSpaces), [allSpaces, setNeedsAllSpaces]);
   const [answered, setAnswered] = useState<AnsweredAsk[]>([]);
   const openAsks = useMemo(
     () =>
@@ -380,12 +400,12 @@ export function AssistantPage({
       try {
         if (isDispatcher) {
           let machineId: string | undefined;
-          if (!rows.dispatcher) {
+          if (!bot) {
             machineId = machineIds[0];
             if (!machineId) throw new Error("没有在线的电脑，暂时没法启动调度。");
             await ensureControl(machineId);
           }
-          const result = await sendToDispatcher(activeSpaceId, trimmed, machineId, deviceId ?? undefined);
+          const result = await sendToDispatcher(bot ? (bot.space_id ?? null) : activeSpaceId, trimmed, machineId, deviceId ?? undefined);
           if (result.created) {
             setPending((prev) => prev.map((p) => (p.id === entry.id ? { ...p, key: result.bot.id } : p)));
           }
@@ -401,7 +421,7 @@ export function AssistantPage({
         return false;
       }
     },
-    [activeSpaceId, bot, deviceId, ensureControl, isDispatcher, machineIds, rows.dispatcher, threadKey, transcript],
+    [activeSpaceId, bot, deviceId, ensureControl, isDispatcher, machineIds, threadKey, transcript],
   );
 
   const newConversation = useCallback(() => {
@@ -429,9 +449,12 @@ export function AssistantPage({
         spaces={spaces}
         activeSpaceId={activeSpaceId}
         onSelectSpace={onSelectSpace}
+        allSpaces={allSpaces}
+        onAllSpaces={setAllSpaces}
+        sections={sections}
         dispatcher={listRows.dispatcher}
         members={listRows.members}
-        selected={phone ? "" : isDispatcher ? DISPATCHER : selected}
+        selected={phone ? "" : allSpaces ? (bot?.id ?? "") : isDispatcher ? DISPATCHER : selected}
         phone={phone}
         onSelect={openRow}
         onNew={newConversation}
@@ -606,6 +629,9 @@ function AssistantList({
   spaces,
   activeSpaceId,
   onSelectSpace,
+  allSpaces,
+  onAllSpaces,
+  sections,
   dispatcher,
   members,
   selected,
@@ -625,6 +651,10 @@ function AssistantList({
   spaces: SpaceInfo[];
   activeSpaceId: string | null;
   onSelectSpace: (spaceId: string | null) => void;
+  allSpaces: boolean;
+  onAllSpaces: (all: boolean) => void;
+  /** Set in 全部 Space: one section per Space, replacing dispatcher/members. */
+  sections: AssistantSection[] | null;
   dispatcher: TerminalBot | null;
   members: TerminalBot[];
   selected: string;
@@ -662,7 +692,7 @@ function AssistantList({
           aria-expanded={menuOpen}
           onClick={() => setMenuOpen((open) => !open)}
         >
-          <span>{spaceTitle(spaces, activeSpaceId)}</span>
+          <span>{allSpaces ? "全部 Space" : spaceTitle(spaces, activeSpaceId)}</span>
           <ChevronDown size={14} aria-hidden />
         </button>
         <span style={{ flex: 1 }} />
@@ -679,6 +709,19 @@ function AssistantList({
             <TodoCountBadge testId="assistant-todos-badge" count={todosCount} overdue={todosOverdue} />
           </button>
         )}
+        {phone && (
+          // The Team panel is gone from the phone; this is where a worker Bot is created.
+          <button
+            type="button"
+            className="odk-as-textbtn"
+            data-testid="assistant-new-bot"
+            aria-label="新建 Bot"
+            title="新建 Bot"
+            onClick={() => openBotDialog({ kind: "create", isManager: false })}
+          >
+            新建 Bot
+          </button>
+        )}
         <button
           type="button"
           className="odk-as-icon"
@@ -691,15 +734,28 @@ function AssistantList({
         </button>
         {menuOpen && (
           <div className="odk-as-menu" role="menu" data-testid="assistant-space-menu">
+            <button
+              type="button"
+              role="menuitemradio"
+              data-testid="assistant-space-all"
+              aria-checked={allSpaces}
+              onClick={() => {
+                setMenuOpen(false);
+                onAllSpaces(true);
+              }}
+            >
+              全部 Space
+            </button>
             {[{ id: null as string | null, name: "Default" }, ...spaces.map((s) => ({ id: s.id as string | null, name: s.name }))].map(
               (space) => (
                 <button
                   key={space.id ?? "default"}
                   type="button"
                   role="menuitemradio"
-                  aria-checked={space.id === activeSpaceId}
+                  aria-checked={!allSpaces && space.id === activeSpaceId}
                   onClick={() => {
                     setMenuOpen(false);
+                    onAllSpaces(false);
                     onSelectSpace(space.id);
                   }}
                 >
@@ -712,29 +768,86 @@ function AssistantList({
       </div>
 
       <div className="odk-as-rows">
-        <ListRow
-          testId="assistant-row-dispatcher"
-          id={dispatcher?.id ?? "dispatcher"}
-          name={dispatcher?.name ?? "调度"}
-          bot={dispatcher}
-          isDispatcher
-          phone={phone}
-          selected={selected === DISPATCHER}
-          onClick={() => onSelect(DISPATCHER)}
-        />
-        {members.map((member) => (
-          <ListRow
-            key={member.id}
-            testId={`assistant-row-${member.name}`}
-            id={member.id}
-            name={member.name}
-            bot={member}
-            isDispatcher={false}
-            phone={phone}
-            selected={selected === member.id}
-            onClick={() => onSelect(member.id)}
-          />
-        ))}
+        {sections ? (
+          <>
+            {sections.map((section) => {
+              const key = section.spaceId ?? "default";
+              return (
+                <div key={key} className="odk-as-section" data-testid={`assistant-section-${key}`}>
+                  <div className="odk-as-section-head" data-testid="assistant-section-head">
+                    <span>{section.name}</span>
+                    {section.waiting > 0 && <span className="odk-as-section-wait">{section.waiting} 等你</span>}
+                  </div>
+                  {section.spaceId === activeSpaceId ? (
+                    // The active Space always has its dispatcher row (a ghost starts one), as in the single-Space list.
+                    <ListRow
+                      testId="assistant-row-dispatcher"
+                      id={section.dispatcher?.id ?? "dispatcher"}
+                      name={section.dispatcher?.name ?? "调度"}
+                      bot={section.dispatcher}
+                      isDispatcher
+                      phone={phone}
+                      selected={selected === DISPATCHER || (!!section.dispatcher && selected === section.dispatcher.id)}
+                      onClick={() => onSelect(DISPATCHER)}
+                    />
+                  ) : (
+                    section.dispatcher && (
+                      <ListRow
+                        testId={`assistant-row-dispatcher-${key}`}
+                        id={section.dispatcher.id}
+                        name={section.dispatcher.name}
+                        bot={section.dispatcher}
+                        isDispatcher
+                        phone={phone}
+                        selected={selected === section.dispatcher.id}
+                        onClick={() => onSelect(section.dispatcher!.id)}
+                      />
+                    )
+                  )}
+                  {section.members.map((member) => (
+                    <ListRow
+                      key={member.id}
+                      testId={`assistant-row-${member.name}`}
+                      id={member.id}
+                      name={member.name}
+                      bot={member}
+                      isDispatcher={false}
+                      phone={phone}
+                      selected={selected === member.id}
+                      onClick={() => onSelect(member.id)}
+                    />
+                  ))}
+                </div>
+              );
+            })}
+          </>
+        ) : (
+          <>
+            <ListRow
+              testId="assistant-row-dispatcher"
+              id={dispatcher?.id ?? "dispatcher"}
+              name={dispatcher?.name ?? "调度"}
+              bot={dispatcher}
+              isDispatcher
+              phone={phone}
+              selected={selected === DISPATCHER}
+              onClick={() => onSelect(DISPATCHER)}
+            />
+            {members.map((member) => (
+              <ListRow
+                key={member.id}
+                testId={`assistant-row-${member.name}`}
+                id={member.id}
+                name={member.name}
+                bot={member}
+                isDispatcher={false}
+                phone={phone}
+                selected={selected === member.id}
+                onClick={() => onSelect(member.id)}
+              />
+            ))}
+          </>
+        )}
       </div>
 
       <div className="odk-as-list-foot">
