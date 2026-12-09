@@ -67,3 +67,6 @@ tauri-plugin-offdesk-keystore = { path = "../keystore" }
 tauri-plugin-offdesk-android-updater = { path = "../android-updater" }
 tauri-plugin-offdesk-android-downloads = { path = "../android-downloads" }
 tauri-plugin-offdesk-android-file-preview = { path = "../android-file-preview" }
+
+[dev-dependencies]
+tokio = { version = "1", features = ["test-util"] }
