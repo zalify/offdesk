@@ -374,3 +374,20 @@ export function reviewDecisionNote(action: "accept" | "reject", input: string): 
   if (text) return text;
   return action === "accept" ? DEFAULT_ACCEPT_NOTE : null;
 }
+
+/**
+ * What the phone title-bar 助理 badge shows, over Bots of every Space: how many need the owner
+ * (an open ask, or a run waiting on them), and how many only have something unread.
+ */
+export function ownerAttention(
+  bots: Array<Pick<TerminalBot, "archived_at" | "open_asks" | "run_status" | "unread">>,
+): { waiting: number; unread: number } {
+  let waiting = 0;
+  let unread = 0;
+  for (const bot of bots) {
+    if (bot.archived_at) continue;
+    if ((bot.open_asks ?? 0) > 0 || bot.run_status === "waiting") waiting += 1;
+    else if (bot.unread) unread += 1;
+  }
+  return { waiting, unread };
+}

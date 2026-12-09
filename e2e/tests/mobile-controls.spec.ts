@@ -1284,11 +1284,11 @@ for (const colorScheme of ["light", "dark"] as const) {
         await expect(title).toHaveAttribute("aria-description", `Session ${position} of 7`);
         await expect(machines).toBeVisible();
         await expect(bar).toHaveCSS("height", "44px");
-        // All header elements — the title field, Todos (every width), Notes (>= 360px)
+        // All header elements — the title field, 助理 and Todos (every width), Notes (>= 390px)
         // and Files (>= 400px; below that they live in the Machines sheet), Browser,
         // Needs you, Machines — must be contained, non-overlapping and in one row; a
         // clipped title is intentional, clipped controls are not. In control shows no chip.
-        const expectedChildren = size.width >= 400 ? 7 : size.width >= 360 ? 6 : 5;
+        const expectedChildren = size.width >= 400 ? 8 : size.width >= 390 ? 7 : 6;
         await expect.poll(() => bar.evaluate((element, expected) => {
           const outer = element.getBoundingClientRect();
           const children = Array.from(element.children).map(child => child.getBoundingClientRect());

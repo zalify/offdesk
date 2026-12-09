@@ -6,6 +6,7 @@ import {
   avatarFill,
   avatarInitial,
   buildAssistantRows,
+  buildAssistantSections,
   buildThreadItems,
   deliveredOwnerTexts,
   liveRowActivity,
@@ -599,5 +600,39 @@ describe("matchDeliveredSends", () => {
     const messages = [m("a", "user", "[Offdesk] 主人：第一行 第二行", 1000)];
     const r = matchDeliveredSends(messages, [send("p1", "第一行\n第二行", 900)]);
     expect(r.delivered).toEqual(["p1"]);
+  });
+});
+
+describe("buildAssistantSections", () => {
+  const spaces = [
+    { id: "s1", name: "建站v3" },
+    { id: "s2", name: "建站运营" },
+  ];
+  it("groups by Space: waiting Spaces first, then latest activity; dispatcher leads", () => {
+    const sections = buildAssistantSections(
+      [
+        bot({ id: "a", name: "A", space_id: "s1", last_at: 100 }),
+        bot({ id: "d1", name: "调度", space_id: "s1", is_manager: true, last_at: 50 }),
+        bot({ id: "b", name: "B", space_id: "s2", last_at: 900 }),
+        bot({ id: "c", name: "C", space_id: null, last_at: 10, open_asks: 1 }),
+        bot({ id: "x", name: "X", space_id: "s2", archived_at: 5 }),
+      ],
+      spaces,
+    );
+    expect(sections.map((s) => s.name)).toEqual(["Default", "建站运营", "建站v3"]);
+    expect(sections[0].waiting).toBe(1);
+    expect(sections[2].dispatcher?.id).toBe("d1");
+    expect(sections[2].members.map((m) => m.id)).toEqual(["a"]);
+    expect(sections[1].members.map((m) => m.id)).toEqual(["b"]);
+  });
+  it("keeps an empty section for the Space it was asked to always show, last", () => {
+    const sections = buildAssistantSections([bot({ id: "a", name: "A", space_id: "s1", last_at: 5 })], spaces, "s2");
+    expect(sections.map((x) => x.spaceId)).toEqual(["s1", "s2"]);
+    expect(sections[1].dispatcher).toBeNull();
+    expect(sections[1].members).toEqual([]);
+  });
+  it("is empty without Bots and names unknown Spaces neutrally", () => {
+    expect(buildAssistantSections([], spaces)).toEqual([]);
+    expect(buildAssistantSections([bot({ id: "z", name: "Z", space_id: "gone" })], spaces)[0].name).toBe("未命名 Space");
   });
 });

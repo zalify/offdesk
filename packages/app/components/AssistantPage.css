@@ -12,6 +12,8 @@
 .odk-as-space span{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .odk-as-icon{flex:none;width:32px;height:32px;display:inline-flex;align-items:center;justify-content:center;border:0;border-radius:6px;background:transparent;color:rgb(var(--color-fg-2));cursor:pointer}
 .odk-as-todos{position:relative}
+.odk-as-textbtn{flex:none;display:inline-flex;align-items:center;min-height:32px;padding:0 10px;border:1px solid rgb(var(--color-line));border-radius:6px;background:transparent;color:rgb(var(--color-fg-1));font-size:13px;font-weight:600;white-space:nowrap;cursor:pointer}
+.odk-as-space>span{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .odk-as-icon[aria-pressed=true]{background:rgb(var(--color-bg-3));color:rgb(var(--color-fg-0))}
 @media(hover:hover){.odk-as-space:hover,.odk-as-icon:hover{background:rgb(var(--color-bg-3));color:rgb(var(--color-fg-0))}}
 .odk-as-menu{position:absolute;z-index:20;top:48px;left:12px;min-width:200px;max-width:256px;padding:4px;border-radius:6px;background:rgb(var(--color-bg-2));border:1px solid rgb(var(--color-line));box-shadow:0 24px 64px rgb(0 0 0 / .45)}
@@ -19,6 +21,8 @@
 .odk-as-menu button[aria-checked=true]{color:rgb(var(--color-fg-0));font-weight:600}
 @media(hover:hover){.odk-as-menu button:hover{background:rgb(var(--color-bg-3))}}
 .odk-as-rows{flex:1 1 auto;min-height:0;overflow-y:auto;padding:0 0 8px}
+.odk-as-section-head{position:sticky;top:0;z-index:1;display:flex;align-items:center;gap:8px;padding:10px 16px 6px;background:rgb(var(--color-bg-1));border-bottom:1px solid rgb(var(--color-line-soft));font-size:12px;font-weight:600;letter-spacing:.02em;color:rgb(var(--color-fg-2))}
+.odk-as-section-wait{margin-left:auto;font-weight:500;color:rgb(var(--color-err))}
 .odk-as-row{box-sizing:border-box;width:calc(100% - 16px);height:64px;margin:0 8px;padding:0 8px;display:flex;align-items:center;gap:12px;border:0;border-radius:6px;background:transparent;text-align:left;color:inherit;cursor:pointer}
 .odk-as-row[aria-current=true]{background:rgb(var(--color-bg-3))}
 @media(hover:hover){.odk-as-row:not([aria-current=true]):hover{background:rgb(var(--color-bg-2))}}
@@ -193,6 +197,7 @@
 .odk-as[data-phone=true] .odk-as-list-head{padding:0 8px 0 16px}
 .odk-as[data-phone=true] .odk-as-space{min-height:44px;font-size:18px;padding:0 10px;margin-left:-10px}
 .odk-as[data-phone=true] .odk-as-icon{width:44px;height:44px}
+.odk-as[data-phone=true] .odk-as-textbtn{min-height:36px}
 .odk-as[data-phone=true] .odk-as-menu{top:52px;left:8px;right:8px;max-width:none}
 .odk-as[data-phone=true] .odk-as-menu button{min-height:44px;font-size:16px}
 .odk-as[data-phone=true] .odk-as-rows{padding:0}
