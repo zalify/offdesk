@@ -5,6 +5,7 @@ mod agent_socket;
 mod agent_start;
 mod agent_transcript;
 mod agent_browser;
+mod agy_status;
 mod attach;
 mod config;
 mod fs_ops;
