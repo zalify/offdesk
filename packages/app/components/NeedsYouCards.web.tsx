@@ -478,6 +478,15 @@ function BotItemCard({ item, touch, onOpen }: { item: NeedsYouItem; touch: boole
 
 const LONG_PROPOSAL_CHARS = 200;
 
+export function isLongProposal(text: string): boolean {
+  return text.length > LONG_PROPOSAL_CHARS || text.split("\n").length > 6;
+}
+
+export function proposalTitle(item: NeedsYouItem): string {
+  const name = item.bot_name ?? item.title;
+  return item.kind === "bot_rule" ? `${name} 想加一条规矩` : `${name} 起草了自己的身份（SOUL）`;
+}
+
 /** A Bot's proposed rule (确认 / 不要) or drafted SOUL (采纳 / 不要); the text is the card's prompt. */
 function BotProposalCard({
   item,
@@ -491,9 +500,8 @@ function BotProposalCard({
   onReply: (opts: NeedsYouReplyOptions) => void;
 }) {
   const isRule = item.kind === "bot_rule";
-  const name = item.bot_name ?? item.title;
   const text = item.prompt ?? "";
-  const long = text.length > LONG_PROPOSAL_CHARS || text.split("\n").length > 6;
+  const long = isLongProposal(text);
   const [expanded, setExpanded] = useState(false);
   const fontSize = touch ? 14 : 12;
   const collapsed = long && !expanded;
@@ -501,7 +509,7 @@ function BotProposalCard({
     <div data-testid={isRule ? "needs-you-bot-rule" : "needs-you-bot-soul"} style={cardStyle}>
       <BotHeader item={item} right={formatWaitingDuration(item.waiting_since_ms)} />
       <div data-testid="needs-you-proposal-title" style={{ fontSize, fontWeight: 600 }}>
-        {isRule ? `${name} 想加一条规矩` : `${name} 起草了自己的身份（SOUL）`}
+        {proposalTitle(item)}
       </div>
       <div
         data-testid="needs-you-proposal-text"
