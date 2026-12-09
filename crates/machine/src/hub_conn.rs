@@ -522,6 +522,9 @@ impl HubConnection {
             > = std::collections::HashMap::new();
             let mut last_sent_attention = std::collections::HashMap::new();
             let mut last_sent_agent = std::collections::HashMap::new();
+            // Antigravity has no hooks: its working/idle state comes from the screen
+            let mut agy_status: std::collections::HashMap<String, crate::agy_status::AgyStatus> =
+                std::collections::HashMap::new();
             let mut last_sent_activity: std::collections::HashMap<String, i64> =
                 std::collections::HashMap::new();
             let mut last_screen_cache: std::collections::HashMap<
@@ -554,6 +557,7 @@ impl HubConnection {
                 last_sent_title.retain(|id, _| terminal_ids.contains(id));
                 last_sent_attention.retain(|id, _| terminal_ids.contains(id));
                 last_sent_agent.retain(|id, _| terminal_ids.contains(id));
+                agy_status.retain(|id, _| terminal_ids.contains(id));
                 last_sent_activity.retain(|id, _| terminal_ids.contains(id));
                 last_screen_cache.retain(|id, _| terminal_ids.contains(id));
                 for (tid, read) in &screens {
@@ -605,6 +609,30 @@ impl HubConnection {
                             return;
                         }
                         last_sent_attention.insert(terminal_id.clone(), attention);
+                    }
+                    if agent == Some(offdesk_protocol::RunAgent::Antigravity) {
+                        let signal = agy_status
+                            .entry(terminal_id.clone())
+                            .or_default()
+                            .poll(screen.agent_working == Some(true), attention.is_some());
+                        if let Some(signal) = signal {
+                            // "hooks": the hub only accepts hooks/report from a node, and
+                            // the status line is agy's stand-in for lifecycle hooks
+                            if send_tx_for_titles
+                                .send(OutboundHubMessage::Json(MachineToHub::AgentSignal {
+                                    terminal_id: terminal_id.clone(),
+                                    agent,
+                                    source: "hooks".into(),
+                                    signal,
+                                }))
+                                .await
+                                .is_err()
+                            {
+                                return;
+                            }
+                        }
+                    } else {
+                        agy_status.remove(&terminal_id);
                     }
                     let pane_info = pane_infos.get(&terminal_id);
                     let last_sent = last_sent_activity.get(&terminal_id).copied();
