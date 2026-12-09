@@ -211,7 +211,7 @@ mod tests {
     use super::*;
 
     fn msg(role: AgentMessageRole, text: &str, at: Option<i64>) -> AgentMessage {
-        AgentMessage { id: "1:0".into(), role, text: text.into(), at_ms: at, tool_name: None, questions: None }
+        AgentMessage { id: "1:0".into(), role, text: text.into(), at_ms: at, tool_name: None, questions: None, plan: None }
     }
 
     #[test]

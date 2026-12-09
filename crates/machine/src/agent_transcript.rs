@@ -9,7 +9,10 @@
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 
-use offdesk_protocol::{AgentMessage, AgentMessageRole, TranscriptQuestion, TranscriptQuestionOption};
+use offdesk_protocol::{
+    AgentMessage, AgentMessageRole, PlanStatus, PlanStep, TranscriptQuestion,
+    TranscriptQuestionOption,
+};
 use serde_json::Value;
 
 use crate::codex_title::{find_named_descendants, open_files, Process};
@@ -198,6 +201,7 @@ struct ParsedEntry {
     text: String,
     tool_name: Option<String>,
     questions: Option<Vec<TranscriptQuestion>>,
+    plan: Option<Vec<PlanStep>>,
 }
 
 impl ParsedEntry {
@@ -207,6 +211,7 @@ impl ParsedEntry {
             text,
             tool_name: None,
             questions: None,
+            plan: None,
         }
     }
 
@@ -216,7 +221,15 @@ impl ParsedEntry {
             text,
             tool_name: Some(name.to_string()),
             questions,
+            plan: None,
         }
+    }
+
+    /// A tool entry that also carries the agent's plan, when `input` holds one.
+    fn tool_with_plan(name: &str, input: &Value) -> Self {
+        let mut entry = Self::tool(name, tool_line(name, input), extract_questions(name, input));
+        entry.plan = extract_plan(name, input);
+        entry
     }
 }
 
@@ -262,6 +275,7 @@ pub fn parse(format: Format, bytes: &[u8], base: u64, skip_first: bool) -> Vec<A
                 at_ms,
                 tool_name: entry.tool_name,
                 questions: entry.questions,
+                plan: entry.plan,
             });
         }
     }
@@ -330,6 +344,45 @@ fn tool_line(name: &str, input: &Value) -> String {
         },
         MAX_TOOL_CHARS,
     )
+}
+
+fn plan_status(raw: Option<&str>) -> PlanStatus {
+    match raw {
+        Some("in_progress" | "inProgress" | "active") => PlanStatus::InProgress,
+        Some("completed" | "complete" | "done") => PlanStatus::Completed,
+        _ => PlanStatus::Pending,
+    }
+}
+
+/// The plan of Claude `TodoWrite`, Codex `update_plan` or Antigravity `update_steps`.
+fn extract_plan(name: &str, input: &Value) -> Option<Vec<PlanStep>> {
+    let (list, title_keys): (Value, &[&str]) = match name {
+        "TodoWrite" => (input.get("todos")?.clone(), &["content", "activeForm"]),
+        "update_plan" => (input.get("plan")?.clone(), &["step"]),
+        "update_steps" => (input.get("steps")?.clone(), &["title"]),
+        _ => return None,
+    };
+    // Antigravity passes the list as a string holding JSON.
+    let list = match list {
+        Value::String(raw) => serde_json::from_str::<Value>(&raw).ok()?,
+        other => other,
+    };
+    let steps: Vec<PlanStep> = list
+        .as_array()?
+        .iter()
+        .filter_map(|item| {
+            let title = title_keys
+                .iter()
+                .find_map(|key| item.get(*key).and_then(Value::as_str))
+                .map(str::trim)
+                .filter(|t| !t.is_empty())?;
+            Some(PlanStep {
+                title: clip(title, 200),
+                status: plan_status(item.get("status").and_then(Value::as_str)),
+            })
+        })
+        .collect();
+    (!steps.is_empty()).then_some(steps)
 }
 
 /// Extract structured questions from Claude's `AskUserQuestion` or Antigravity's `ask_question`.
@@ -469,11 +522,7 @@ fn claude_entries_rich(value: &Value) -> Vec<ParsedEntry> {
             Some("tool_use") => {
                 let name = block.get("name").and_then(Value::as_str).unwrap_or("tool");
                 let input = block.get("input").unwrap_or(&Value::Null);
-                entries.push(ParsedEntry::tool(
-                    name,
-                    tool_line(name, input),
-                    extract_questions(name, input),
-                ));
+                entries.push(ParsedEntry::tool_with_plan(name, input));
             }
             _ => {}
         }
@@ -533,11 +582,7 @@ fn codex_entries_rich(value: &Value) -> Vec<ParsedEntry> {
                 .and_then(Value::as_str)
                 .and_then(|arguments| serde_json::from_str::<Value>(arguments).ok())
                 .unwrap_or(Value::Null);
-            vec![ParsedEntry::tool(
-                name,
-                tool_line(name, &input),
-                extract_questions(name, &input),
-            )]
+            vec![ParsedEntry::tool_with_plan(name, &input)]
         }
         Some("custom_tool_call" | "local_shell_call") => {
             let name = payload
@@ -568,15 +613,27 @@ fn codex_entries_rich(value: &Value) -> Vec<ParsedEntry> {
     }
 }
 
+/// The text inside `<USER_REQUEST>` of an agy user turn; the metadata and settings
+/// blocks around it are not the person's. Without the wrapper, the text as is.
+fn antigravity_user_request(text: &str) -> &str {
+    const OPEN: &str = "<USER_REQUEST>";
+    const CLOSE: &str = "</USER_REQUEST>";
+    match text.split_once(OPEN) {
+        Some((_, rest)) => rest.split_once(CLOSE).map_or(rest, |(inner, _)| inner).trim(),
+        None => text,
+    }
+}
+
 /// Antigravity CLI `transcript.jsonl` entries: user turns, planner responses, and tool calls.
 fn antigravity_entries_rich(value: &Value) -> Vec<ParsedEntry> {
     let source = value.get("source").and_then(Value::as_str);
     let kind = value.get("type").and_then(Value::as_str);
-    if source == Some("USER") || kind == Some("USER_INPUT") {
+    if matches!(source, Some("USER" | "USER_EXPLICIT")) || kind == Some("USER_INPUT") {
         let Some(text) = value
             .get("content")
             .or_else(|| value.get("text"))
             .and_then(Value::as_str)
+            .map(antigravity_user_request)
             .and_then(said_by_person)
         else {
             return Vec::new();
@@ -606,11 +663,7 @@ fn antigravity_entries_rich(value: &Value) -> Vec<ParsedEntry> {
                 Value::String(s) => serde_json::from_str::<Value>(s).unwrap_or(Value::Null),
                 other => other.clone(),
             };
-            entries.push(ParsedEntry::tool(
-                name,
-                tool_line(name, &parsed_args),
-                extract_questions(name, &parsed_args),
-            ));
+            entries.push(ParsedEntry::tool_with_plan(name, &parsed_args));
         }
         return entries;
     }
@@ -838,6 +891,68 @@ mod tests {
         assert_eq!(qs[0].question, "Deploy now?");
         assert_eq!(qs[0].options.len(), 2);
         assert_eq!(qs[0].options[0].label, "Yes");
+    }
+
+    fn parse_agy(values: &[Value]) -> Vec<AgentMessage> {
+        parse(Format::Antigravity, &lines(values), 0, false)
+    }
+
+    #[test]
+    fn agy_user_request_wrapper_is_unwrapped() {
+        let wrapped = "<USER_REQUEST>\n  hand-off #2: do it\n</USER_REQUEST>\n<ADDITIONAL_METADATA>\nThe current local time is: now\n</ADDITIONAL_METADATA>\n<USER_SETTINGS_CHANGE>x</USER_SETTINGS_CHANGE>";
+        let messages = parse_agy(&[
+            serde_json::json!({"source": "USER_EXPLICIT", "type": "USER_INPUT", "content": wrapped}),
+            serde_json::json!({"source": "USER", "content": "plain old shape"}),
+            serde_json::json!({"source": "USER_EXPLICIT", "type": "USER_INPUT", "content": "<USER_REQUEST>\n<system-reminder>x</system-reminder>\n</USER_REQUEST>"}),
+            serde_json::json!({"source": "USER_EXPLICIT", "type": "USER_INPUT", "content": "<USER_SETTINGS_CHANGE>x</USER_SETTINGS_CHANGE>"}),
+        ]);
+        assert_eq!(messages.len(), 2);
+        assert_eq!(messages[0].role, AgentMessageRole::User);
+        assert_eq!(messages[0].text, "hand-off #2: do it");
+        assert_eq!(messages[1].text, "plain old shape");
+    }
+
+    #[test]
+    fn plan_tools_carry_the_plan() {
+        let steps = r#"[{"status":"completed","title":"Read"},{"status":"in_progress","title":"Edit"},{"status":"weird","title":"Test"}]"#;
+        let messages = parse_agy(&[serde_json::json!({
+            "source": "MODEL", "type": "PLANNER_RESPONSE",
+            "tool_calls": [
+                {"name": "update_steps", "args": {"steps": steps}},
+                {"name": "update_steps", "args": {"steps": [{"status": "pending", "title": "A"}]}},
+            ],
+        })]);
+        assert_eq!(messages.len(), 2);
+        assert_eq!(messages[0].text, "update_steps");
+        let plan = messages[0].plan.as_ref().unwrap();
+        assert_eq!(plan.len(), 3);
+        assert_eq!(plan[1], PlanStep { title: "Edit".into(), status: PlanStatus::InProgress });
+        assert_eq!(plan[2].status, PlanStatus::Pending);
+        assert_eq!(messages[1].plan.as_ref().unwrap()[0].title, "A");
+
+        let claude = parse(
+            Format::Claude,
+            &lines(&[serde_json::json!({"type": "assistant", "message": {"role": "assistant", "content": [
+                {"type": "tool_use", "name": "TodoWrite", "input": {"todos": [
+                    {"content": "Fix bug", "status": "in_progress", "activeForm": "Fixing bug"},
+                    {"content": "Ship", "status": "pending", "activeForm": "Shipping"}]}}]}})]),
+            0,
+            false,
+        );
+        let plan = claude[0].plan.as_ref().unwrap();
+        assert_eq!(plan[0].title, "Fix bug");
+        assert_eq!(plan[0].status, PlanStatus::InProgress);
+
+        let codex = parse(
+            Format::Codex,
+            &lines(&[serde_json::json!({"type": "response_item", "payload": {"type": "function_call", "name": "update_plan",
+                "arguments": "{\"plan\":[{\"step\":\"One\",\"status\":\"completed\"},{\"step\":\"Two\",\"status\":\"pending\"}]}"}})]),
+            0,
+            false,
+        );
+        let plan = codex[0].plan.as_ref().unwrap();
+        assert_eq!(plan.len(), 2);
+        assert_eq!(plan[0].status, PlanStatus::Completed);
     }
 
     #[test]

@@ -193,7 +193,7 @@ mod tests {
     }
 
     fn msg(role: AgentMessageRole, text: &str, at: i64) -> AgentMessage {
-        AgentMessage { id: format!("{at}:0"), role, text: text.into(), at_ms: Some(at), tool_name: None, questions: None }
+        AgentMessage { id: format!("{at}:0"), role, text: text.into(), at_ms: Some(at), tool_name: None, questions: None, plan: None }
     }
 
     async fn online_with_transcript(manager: &Arc<MachineManager>, messages: Vec<AgentMessage>, found: bool) -> String {

@@ -521,6 +521,92 @@ test.describe("assistant page: desktop", () => {
 
 const { defaultBrowserType: _ignoredBrowser, ...iphone } = devices["iPhone 14"];
 
+test.describe("assistant page: working Bot", () => {
+  test.use({ viewport: { width: 1280, height: 800 } });
+
+  // An agy Bot working on a hand-off: the thread shows the hand-off line, its plan and the current step,
+  // not the previous turn's reply as progress. Transcript and run status are mocked (no real agent).
+  test("a working Bot's hand-off, plan and current step", async ({ page }) => {
+    test.setTimeout(300_000);
+    await openApp(page);
+    await cleanup(page);
+    await resetMachineState(page);
+    await requestMachineControl(page);
+    const headers = await getAuthHeaders(page);
+    const made = await page.request.post("/api/spaces", { headers, data: { name: "建站" } });
+    expect(made.ok(), await made.text()).toBeTruthy();
+    const space = (await made.json()) as { id: string };
+    await page.evaluate(
+      ([key, id]) => {
+        localStorage.setItem(key, id);
+        localStorage.setItem("offdesk:sessions-sidebar", "shown");
+        localStorage.setItem("offdesk:page", "workbench");
+        localStorage.setItem("offdesk:theme", "graphite");
+      },
+      [ACTIVE_SPACE_KEY, space.id],
+    );
+    await page.reload();
+    await page.getByTestId("team-header-menu").waitFor({ state: "visible", timeout: 20_000 });
+    await page.getByTestId("team-header-menu").click();
+    await page.getByTestId("team-new-bot").click();
+    const create = page.getByTestId("bot-create-dialog");
+    await create.getByTestId("bot-create-name").fill("intake");
+    await create.getByTestId("bot-create-role").fill("新站调研");
+    await create.getByTestId("bot-create-cwd").fill(BOT_DIR);
+    await create.getByTestId("bot-create-engine").selectOption("claude");
+    await create.getByTestId("bot-create-submit").click();
+    await expect(create).toBeHidden({ timeout: 30_000 });
+    await expect
+      .poll(async () => (await listBots(page)).find((b) => b.name === "intake")?.agent_present ?? false, { timeout: 30_000 })
+      .toBe(true);
+
+    const now = Date.now();
+    const plan = (done: number) =>
+      ["读行业资料", "观察店铺", "跑 GEO 查询", "拆同行", "站点结构草稿", "写问卷", "生成 docx 并核验", "提交复核"].map((title, i) => ({
+        title,
+        status: i < done ? "completed" : i === done ? "in_progress" : "pending",
+      }));
+    const messages = [
+      { id: "1:0", role: "user", text: "[Offdesk] 你是 Bot「intake」。运行 offdesk dossier 读取你的档案（v3）", at_ms: now - 600_000 },
+      { id: "2:0", role: "tool", text: "run_command: offdesk dossier", tool_name: "run_command", at_ms: now - 599_000 },
+      { id: "3:0", role: "agent", text: "已读取最新档案（v3），当前无待办，随时待命接单。", at_ms: now - 598_000 },
+      { id: "4:0", role: "user", text: "[Offdesk] @调度 移交给你 #2：新客户立项前调研与问卷", at_ms: now - 300_000 },
+      { id: "5:0", role: "tool", text: "update_steps", tool_name: "update_steps", plan: plan(0), at_ms: now - 299_000 },
+      { id: "6:0", role: "tool", text: "read_file: packs/industries/streetwear/SKILL.md", tool_name: "read_file", at_ms: now - 298_000 },
+      { id: "7:0", role: "tool", text: "run_command: ./bin/site --help", tool_name: "run_command", at_ms: now - 297_000 },
+      { id: "8:0", role: "tool", text: "update_steps", tool_name: "update_steps", plan: plan(1), at_ms: now - 200_000 },
+      { id: "9:0", role: "tool", text: "run_command: ./bin/site intel --site demo", tool_name: "run_command", at_ms: now - 100_000 },
+    ];
+    await page.route("**/api/machines/*/terminals/*/transcript*", async (route) => {
+      const url = new URL(route.request().url());
+      const body = url.searchParams.get("after") ? { messages: [], found: true } : { messages, found: true };
+      await route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify(body) });
+    });
+    await page.route("**/api/terminal-bots", async (route) => {
+      if (route.request().method() !== "GET") return route.fallback();
+      const res = await route.fetch();
+      const bots = (await res.json()) as Array<Record<string, unknown>>;
+      for (const b of bots) {
+        if (b.name === "intake") Object.assign(b, { run_reporting: true, run_status: "working" });
+      }
+      await route.fulfill({ response: res, body: JSON.stringify(bots) });
+    });
+
+    await page.getByTestId("title-tab-assistant").click();
+    await page.getByTestId("assistant-row-intake").click();
+    const surface = page.getByTestId("assistant-surface");
+    await expect(surface.getByText("移交给你 #2", { exact: false })).toBeVisible({ timeout: 20_000 });
+    const card = surface.getByTestId("assistant-plan");
+    await expect(card).toBeVisible();
+    await expect(card).toContainText("1/8");
+    await expect(card).toContainText("观察店铺");
+    await expect(surface.getByTestId("assistant-progress")).toContainText("观察店铺");
+    // The previous turn's reply is prose, not live progress.
+    await expect(surface.getByTestId("assistant-progress")).not.toContainText("待命");
+    await page.screenshot({ path: `${SHOTS}/working-plan-1280x800.png` });
+  });
+});
+
 test.describe("assistant page: phone", () => {
   test.use({ ...iphone, viewport: { width: 390, height: 844 } });
 

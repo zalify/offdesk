@@ -109,6 +109,37 @@ describe("buildThreadItems", () => {
     expect(items.map((i) => i.kind)).toEqual(["owner", "fold", "assistant", "assistant", "owner", "fold", "assistant"]);
   });
 
+  it("plan updates are not steps; the live plan card and progress follow the current step", () => {
+    const plan = (id: string, done: number) => ({
+      id,
+      role: "tool" as const,
+      text: "update_steps",
+      tool_name: "update_steps",
+      plan: ["a", "b", "c"].map((title, i) => ({
+        title,
+        status: i < done ? ("completed" as const) : i === done ? ("in_progress" as const) : ("pending" as const),
+      })),
+    });
+    const msgs = [
+      { id: "1:0", role: "agent" as const, text: "上一轮的回复" },
+      { id: "2:0", role: "user" as const, text: "[Offdesk] @调度 移交给你 #2：写文档" },
+      plan("3:0", 0),
+      { id: "4:0", role: "tool" as const, text: "run_command: ls" },
+      plan("5:0", 1),
+    ];
+    const items = buildThreadItems(msgs, { working: true });
+    expect(items.map((i) => i.kind)).toEqual(["assistant", "system", "fold", "plan", "progress"]);
+    const fold = items[2];
+    expect(fold.kind === "fold" && fold.summary).toBe("做了 1 步");
+    const card = items[3];
+    expect(card.kind === "plan" && card.steps.map((s) => s.status)).toEqual(["completed", "in_progress", "pending"]);
+    expect(items[4]).toMatchObject({ kind: "progress", text: "b" });
+    // Plan only, no other step yet.
+    expect(buildThreadItems([msgs[1], plan("3:0", 0)], { working: true }).map((i) => i.kind)).toEqual(["system", "plan", "progress"]);
+    // Turn over: nothing extra.
+    expect(buildThreadItems(msgs).map((i) => i.kind)).toEqual(["assistant", "system", "fold"]);
+  });
+
   it("while the Bot works, the turn's last text is dim progress, never a paragraph", () => {
     const base = [
       { id: "1:0", role: "user" as const, text: "[Offdesk] 主人：验收" },

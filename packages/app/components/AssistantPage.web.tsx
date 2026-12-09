@@ -1143,6 +1143,8 @@ function ThreadRow({
           正在… {item.text}
         </div>
       );
+    case "plan":
+      return <PlanCard steps={item.steps} />;
     case "system":
       return (
         <>
@@ -1179,6 +1181,37 @@ function ThreadRow({
         </div>
       );
   }
+}
+
+const PLAN_WINDOW = 2;
+
+/** The live plan: current step emphasised, long lists cut to the current step and a few around it. */
+function PlanCard({ steps }: { steps: Array<{ title: string; status: "pending" | "in_progress" | "completed" }> }) {
+  const done = steps.filter((st) => st.status === "completed").length;
+  let cur = steps.findIndex((st) => st.status === "in_progress");
+  if (cur < 0) cur = Math.min(done, steps.length - 1);
+  const from = Math.max(0, cur - PLAN_WINDOW);
+  const to = Math.min(steps.length, cur + PLAN_WINDOW + 1);
+  const hidden = steps.length - (to - from);
+  return (
+    <div className="odk-as-plan" data-testid="assistant-plan">
+      <div className="odk-as-plan-head">
+        计划 · {done}/{steps.length}
+      </div>
+      {steps.slice(from, to).map((st, i) => (
+        <div
+          key={from + i}
+          className={`odk-as-plan-step odk-as-plan-step--${st.status}`}
+          data-testid="assistant-plan-step"
+          data-status={st.status}
+        >
+          <span aria-hidden>{st.status === "completed" ? "✓" : st.status === "in_progress" ? "▸" : "○"}</span>
+          <span className="odk-as-plan-title">{st.title}</span>
+        </div>
+      ))}
+      {hidden > 0 && <div className="odk-as-plan-more">还有 {hidden} 步</div>}
+    </div>
+  );
 }
 
 function Fold({ steps, summary }: { steps: Array<React.ComponentProps<typeof ActivityStepList>["steps"][number]>; summary: string }) {

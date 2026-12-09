@@ -15,6 +15,13 @@ export interface TerminalTranscriptQuestion {
   options: TerminalTranscriptQuestionOption[];
 }
 
+export type TerminalPlanStatus = "pending" | "in_progress" | "completed";
+
+export interface TerminalPlanStep {
+  title: string;
+  status: TerminalPlanStatus;
+}
+
 export interface TerminalTranscriptMessage {
   id: string;
   role: TerminalTranscriptRole;
@@ -22,6 +29,8 @@ export interface TerminalTranscriptMessage {
   at_ms?: number;
   tool_name?: string;
   questions?: TerminalTranscriptQuestion[];
+  /** The agent's whole plan, on a plan-update tool call. */
+  plan?: TerminalPlanStep[];
 }
 
 export interface TerminalTranscriptResponse {
