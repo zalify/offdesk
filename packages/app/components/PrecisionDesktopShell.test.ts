@@ -1,0 +1,255 @@
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import { describe, expect, it } from "vitest";
+import type { LocalAgentTaskRecord } from "@offdesk/shared";
+import { I18nProvider, translate } from "@/lib/i18n";
+import {
+  createLocalTaskRefStore,
+  createMemoryStorage,
+} from "@/lib/localTaskRefs";
+import { PrecisionConfirmCard } from "./PrecisionConfirmCard.web";
+import {
+  PRECISION_CHAT_COLUMN_WIDTH,
+  PRECISION_NAV_ITEMS,
+  PRECISION_SIDEBAR_WIDTH,
+  PRECISION_STAGE_TABS,
+  PrecisionDesktopShell,
+  createPrecisionShellState,
+  formatRelayStatusLabel,
+  formatThreadDisplayRef,
+  getRelayDotVariant,
+  isSplitChatLayout,
+  resolveActiveThread,
+  resolveThreadDotVariant,
+  selectPrecisionNav,
+  selectPrecisionStageTab,
+  selectPrecisionThread,
+  sortActiveThreads,
+} from "./PrecisionDesktopShell.web";
+
+function makeRecord(
+  overrides: Partial<LocalAgentTaskRecord> & Pick<LocalAgentTaskRecord, "id" | "ref">,
+): LocalAgentTaskRecord {
+  return {
+    title: "Implement desktop shell",
+    cwd: "/srv/offdesk",
+    machineId: "mac-studio",
+    agentKind: "claude",
+    status: "in-progress",
+    createdAt: 1_000,
+    updatedAt: 2_000,
+    ...overrides,
+  };
+}
+
+describe("PrecisionDesktopShell pure state & layout helpers", () => {
+  it("exposes Precision v3 geometry constants and nav/stage definitions", () => {
+    expect(PRECISION_SIDEBAR_WIDTH).toBe(236);
+    expect(PRECISION_CHAT_COLUMN_WIDTH).toBe(468);
+    expect(PRECISION_NAV_ITEMS.map((item) => item.id)).toEqual([
+      "chat",
+      "tasks",
+      "docs",
+      "files",
+    ]);
+    expect(PRECISION_STAGE_TABS.map((tab) => tab.id)).toEqual([
+      "canvas",
+      "doc",
+      "task",
+      "files",
+      "terminal",
+    ]);
+  });
+
+  it("transitions nav, stage tab, and active thread state cleanly", () => {
+    const initial = createPrecisionShellState();
+    expect(initial).toEqual({
+      activeNav: "chat",
+      activeStageTab: "canvas",
+      activeThreadId: null,
+    });
+    expect(isSplitChatLayout(initial.activeNav)).toBe(true);
+
+    const onTasks = selectPrecisionNav(initial, "tasks");
+    expect(onTasks.activeNav).toBe("tasks");
+    expect(onTasks.activeStageTab).toBe("canvas");
+    expect(isSplitChatLayout(onTasks.activeNav)).toBe(false);
+    expect(selectPrecisionNav(onTasks, "tasks")).toBe(onTasks);
+
+    const onTerminal = selectPrecisionStageTab(onTasks, "terminal");
+    expect(onTerminal.activeStageTab).toBe("terminal");
+    expect(onTerminal.activeNav).toBe("tasks");
+    expect(selectPrecisionStageTab(onTerminal, "terminal")).toBe(onTerminal);
+
+    // Selecting a thread jumps back into the chat-first split view.
+    const onThread = selectPrecisionThread(onTerminal, "sess-2");
+    expect(onThread).toEqual({
+      activeNav: "chat",
+      activeStageTab: "terminal",
+      activeThreadId: "sess-2",
+    });
+    expect(selectPrecisionThread(onThread, "sess-2")).toBe(onThread);
+  });
+
+  it("sorts active threads by status priority, then updatedAt descending, then ref", () => {
+    const done = makeRecord({ id: "s1", ref: "ODK-1", status: "done", updatedAt: 9_000 });
+    const review = makeRecord({ id: "s2", ref: "ODK-2", status: "in-review", updatedAt: 4_000 });
+    const runOlder = makeRecord({ id: "s3", ref: "ODK-3", status: "in-progress", updatedAt: 3_000 });
+    const runNewer = makeRecord({ id: "s4", ref: "ODK-4", status: "in-progress", updatedAt: 5_000 });
+    const todo = makeRecord({ id: "s5", ref: "ODK-5", status: "not-started", updatedAt: 8_000 });
+
+    const sorted = sortActiveThreads([done, todo, runOlder, review, runNewer]);
+    expect(sorted.map((r) => r.ref)).toEqual([
+      "ODK-4",
+      "ODK-3",
+      "ODK-2",
+      "ODK-5",
+      "ODK-1",
+    ]);
+  });
+
+  it("resolves display refs, status dots, and active thread fallbacks", () => {
+    const localRec = makeRecord({ id: "s1", ref: "ODK-1", status: "in-progress" });
+    const promotedRec = makeRecord({
+      id: "s2",
+      ref: "ODK-2",
+      status: "in-review",
+      cloudBinding: { listKey: "OFF", cloudRef: "OFF-166", taskId: "task-166" },
+    });
+
+    expect(formatThreadDisplayRef(localRec)).toBe("ODK-1");
+    expect(formatThreadDisplayRef(promotedRec)).toBe("OFF-166");
+
+    expect(resolveThreadDotVariant("in-progress")).toBe("run");
+    expect(resolveThreadDotVariant("in-review")).toBe("wa");
+    expect(resolveThreadDotVariant("done")).toBe("ok");
+    expect(resolveThreadDotVariant("not-started")).toBe("idle");
+
+    expect(resolveActiveThread([localRec, promotedRec], "ODK-2")?.id).toBe("s2");
+    expect(resolveActiveThread([localRec, promotedRec], "missing")?.id).toBe("s1");
+    expect(resolveActiveThread([], "s1")).toBeNull();
+  });
+
+  it("formats Relay status pill labels and dot variants across locales", () => {
+    const enT = (key: Parameters<typeof translate>[1]) => translate("en-US", key);
+    const zhT = (key: Parameters<typeof translate>[1]) => translate("zh-CN", key);
+
+    expect(
+      formatRelayStatusLabel(
+        { machineName: "Mac Studio", mode: "direct", latencyMs: 12 },
+        enT,
+      ),
+    ).toBe("Mac Studio · Direct 12ms");
+
+    expect(
+      formatRelayStatusLabel(
+        { machineName: "Mac Studio", mode: "direct", latencyMs: 12 },
+        zhT,
+      ),
+    ).toBe("Mac Studio · 直连 12ms");
+
+    expect(
+      formatRelayStatusLabel(
+        { machineName: "Mac Studio", mode: "offline", latencyMs: 12 },
+        enT,
+      ),
+    ).toBe("Mac Studio · Not Connected");
+
+    expect(getRelayDotVariant("direct")).toBe("ok");
+    expect(getRelayDotVariant("encrypted")).toBe("ok");
+    expect(getRelayDotVariant("autoSwitch")).toBe("wa");
+    expect(getRelayDotVariant("remoteApproval")).toBe("wa");
+    expect(getRelayDotVariant("offline")).toBe("err");
+  });
+});
+
+describe("PrecisionDesktopShell SSR rendering", () => {
+  it("renders inset sidebar, ODK threads from store, Relay pill, and chat-first split stage", () => {
+    const store = createLocalTaskRefStore({ storage: createMemoryStorage() });
+    store.allocate({
+      sessionId: "sess-1",
+      title: "Wire desktop shell",
+      cwd: "/srv/offdesk",
+      machineId: "mac-studio",
+      agentKind: "claude",
+      status: "in-progress",
+    });
+
+    const html = renderToStaticMarkup(
+      createElement(I18nProvider, {
+        initialPreference: "en-US",
+        children: createElement(PrecisionDesktopShell, {
+          taskRefStore: store,
+          activeNav: "chat",
+          activeStageTab: "canvas",
+          renderChat: ({ activeThread }) =>
+            createElement("div", { "data-slot": "chat" }, activeThread?.ref ?? "none"),
+          renderCanvas: ({ activeThread }) =>
+            createElement("div", { "data-slot": "canvas" }, activeThread?.title ?? "empty"),
+        }),
+      }),
+    );
+
+    expect(html).toContain('data-testid="precision-sidebar"');
+    expect(html).toContain('data-testid="precision-cmdk-trigger"');
+    expect(html).toContain("⌘K");
+    expect(html).toContain('data-testid="precision-nav-chat"');
+    expect(html).toContain('data-testid="precision-nav-tasks"');
+    expect(html).toContain('data-testid="precision-nav-docs"');
+    expect(html).toContain('data-testid="precision-nav-files"');
+    expect(html).toContain('data-testid="precision-thread-ODK-1"');
+    expect(html).toContain("Mac Studio · Direct 12ms");
+    expect(html).toContain('data-testid="precision-chat-split"');
+    expect(html).toContain('data-slot="chat">ODK-1');
+    expect(html).toContain('data-slot="canvas">Wire desktop shell');
+  });
+
+  it("renders full-panel slots for tasks, docs, files, and settings views", () => {
+    const renderView = (activeNav: "tasks" | "docs" | "files" | "settings") =>
+      renderToStaticMarkup(
+        createElement(I18nProvider, {
+          initialPreference: "en-US",
+          children: createElement(PrecisionDesktopShell, {
+            threads: [],
+            activeNav,
+            renderMultiList: () => createElement("div", null, "slot-multilist"),
+            renderTaskDoc: ({ mode }) => createElement("div", null, `slot-doc-${mode}`),
+            renderFiles: ({ surface }) => createElement("div", null, `slot-files-${surface}`),
+            renderSettings: () => createElement("div", null, "slot-settings"),
+          }),
+        }),
+      );
+
+    expect(renderView("tasks")).toContain("slot-multilist");
+    expect(renderView("docs")).toContain("slot-doc-doc");
+    expect(renderView("files")).toContain("slot-files-nav");
+    expect(renderView("settings")).toContain("slot-settings");
+  });
+});
+
+describe("PrecisionConfirmCard", () => {
+  it("renders neutral .odk-confirm markup with .odk-dot.wa and localized i18n actions", () => {
+    const html = renderToStaticMarkup(
+      createElement(I18nProvider, {
+        initialPreference: "en-US",
+        children: createElement(PrecisionConfirmCard, {
+          command: "pnpm --filter @offdesk/app test",
+          onApprove: () => {},
+          onDecline: () => {},
+          onAllowSession: () => {},
+        }),
+      }),
+    );
+
+    expect(html).toContain('class="odk-confirm"');
+    expect(html).toContain('class="odk-confirm-hd"');
+    expect(html).toContain('class="odk-dot wa"');
+    expect(html).toContain('class="odk-confirm-cmd"');
+    expect(html).toContain('class="odk-confirm-ft"');
+    expect(html).toContain("Approval required");
+    expect(html).toContain("pnpm --filter @offdesk/app test");
+    expect(html).toContain("Approve");
+    expect(html).toContain("Decline");
+    expect(html).toContain("Allow for this session");
+  });
+});

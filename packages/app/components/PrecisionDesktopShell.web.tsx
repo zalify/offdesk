@@ -1,0 +1,656 @@
+import React, {
+  useCallback,
+  useMemo,
+  useState,
+  useSyncExternalStore,
+  type ReactNode,
+} from "react";
+import {
+  CheckSquare,
+  FileText,
+  Folder,
+  MessageSquare,
+  Settings,
+} from "lucide-react";
+import type {
+  LocalAgentTaskRecord,
+  LocalAgentTaskStatus,
+} from "@offdesk/shared";
+import { useI18n, type MessageKey } from "@/lib/i18n";
+import {
+  localTaskRefStore,
+  type LocalTaskRefStore,
+} from "@/lib/localTaskRefs";
+import { Logo } from "./Primitives.web";
+import "./Primitives.css";
+import "./PrecisionDesktopShell.css";
+
+export const PRECISION_SIDEBAR_WIDTH = 236;
+export const PRECISION_CHAT_COLUMN_WIDTH = 468;
+
+export type PrecisionNavItemId = "chat" | "tasks" | "docs" | "files";
+export type PrecisionPrimaryView = PrecisionNavItemId | "settings";
+export type PrecisionStageTab = "canvas" | "doc" | "task" | "files" | "terminal";
+export type PrecisionRelayMode =
+  | "direct"
+  | "encrypted"
+  | "autoSwitch"
+  | "remoteApproval"
+  | "offline";
+
+export interface PrecisionRelayStatus {
+  machineName: string;
+  mode: PrecisionRelayMode;
+  latencyMs?: number | null;
+}
+
+export interface PrecisionDesktopShellState {
+  activeNav: PrecisionPrimaryView;
+  activeStageTab: PrecisionStageTab;
+  activeThreadId: string | null;
+}
+
+export const PRECISION_NAV_ITEMS: readonly {
+  id: PrecisionNavItemId;
+  labelKey: MessageKey;
+}[] = [
+  { id: "chat", labelKey: "nav.chat" },
+  { id: "tasks", labelKey: "nav.tasks" },
+  { id: "docs", labelKey: "nav.docsCanvas" },
+  { id: "files", labelKey: "nav.files" },
+] as const;
+
+export const PRECISION_STAGE_TABS: readonly {
+  id: PrecisionStageTab;
+  labelKey: MessageKey;
+}[] = [
+  { id: "canvas", labelKey: "stage.canvas" },
+  { id: "doc", labelKey: "stage.doc" },
+  { id: "task", labelKey: "stage.task" },
+  { id: "files", labelKey: "stage.files" },
+  { id: "terminal", labelKey: "stage.terminal" },
+] as const;
+
+export function createPrecisionShellState(
+  initial?: Partial<PrecisionDesktopShellState>,
+): PrecisionDesktopShellState {
+  return {
+    activeNav: initial?.activeNav ?? "chat",
+    activeStageTab: initial?.activeStageTab ?? "canvas",
+    activeThreadId: initial?.activeThreadId ?? null,
+  };
+}
+
+export function selectPrecisionNav(
+  state: PrecisionDesktopShellState,
+  nav: PrecisionPrimaryView,
+): PrecisionDesktopShellState {
+  if (state.activeNav === nav) return state;
+  return { ...state, activeNav: nav };
+}
+
+export function selectPrecisionStageTab(
+  state: PrecisionDesktopShellState,
+  tab: PrecisionStageTab,
+): PrecisionDesktopShellState {
+  if (state.activeStageTab === tab) return state;
+  return { ...state, activeStageTab: tab };
+}
+
+export function selectPrecisionThread(
+  state: PrecisionDesktopShellState,
+  threadId: string,
+): PrecisionDesktopShellState {
+  if (state.activeThreadId === threadId && state.activeNav === "chat") {
+    return state;
+  }
+  return {
+    ...state,
+    activeNav: "chat",
+    activeThreadId: threadId,
+  };
+}
+
+export function isSplitChatLayout(activeNav: PrecisionPrimaryView): boolean {
+  return activeNav === "chat";
+}
+
+export type PrecisionDotVariant = "run" | "wa" | "ok" | "err" | "idle";
+
+export function resolveThreadDotVariant(
+  status: LocalAgentTaskStatus,
+): PrecisionDotVariant {
+  switch (status) {
+    case "in-progress":
+      return "run";
+    case "in-review":
+      return "wa";
+    case "done":
+      return "ok";
+    case "not-started":
+    default:
+      return "idle";
+  }
+}
+
+export function formatThreadDisplayRef(record: LocalAgentTaskRecord): string {
+  return record.cloudBinding?.cloudRef ?? record.ref;
+}
+
+const STATUS_SORT_WEIGHT: Record<LocalAgentTaskStatus, number> = {
+  "in-progress": 0,
+  "in-review": 1,
+  "not-started": 2,
+  done: 3,
+};
+
+export function sortActiveThreads(
+  records: readonly LocalAgentTaskRecord[],
+): LocalAgentTaskRecord[] {
+  return [...records].sort((a, b) => {
+    const statusDiff =
+      STATUS_SORT_WEIGHT[a.status] - STATUS_SORT_WEIGHT[b.status];
+    if (statusDiff !== 0) return statusDiff;
+    if (a.updatedAt !== b.updatedAt) return b.updatedAt - a.updatedAt;
+    return a.ref.localeCompare(b.ref);
+  });
+}
+
+export function getRelayDotVariant(
+  mode: PrecisionRelayMode,
+): PrecisionDotVariant {
+  switch (mode) {
+    case "direct":
+    case "encrypted":
+      return "ok";
+    case "autoSwitch":
+    case "remoteApproval":
+      return "wa";
+    case "offline":
+    default:
+      return "err";
+  }
+}
+
+export function getRelayModeLabelKey(mode: PrecisionRelayMode): MessageKey {
+  switch (mode) {
+    case "direct":
+      return "relay.direct";
+    case "encrypted":
+      return "relay.encrypted";
+    case "autoSwitch":
+      return "relay.autoSwitch";
+    case "remoteApproval":
+      return "relay.remoteApproval";
+    case "offline":
+    default:
+      return "relay.notConnected";
+  }
+}
+
+export function formatRelayStatusLabel(
+  relay: PrecisionRelayStatus,
+  t: (key: MessageKey) => string,
+): string {
+  const modeLabel = t(getRelayModeLabelKey(relay.mode));
+  if (
+    relay.mode !== "offline" &&
+    typeof relay.latencyMs === "number" &&
+    Number.isFinite(relay.latencyMs)
+  ) {
+    return `${relay.machineName} · ${modeLabel} ${Math.round(relay.latencyMs)}ms`;
+  }
+  return `${relay.machineName} · ${modeLabel}`;
+}
+
+export function resolveActiveThread(
+  threads: readonly LocalAgentTaskRecord[],
+  activeThreadId: string | null,
+): LocalAgentTaskRecord | null {
+  if (threads.length === 0) return null;
+  if (activeThreadId) {
+    const matched = threads.find(
+      (rec) => rec.id === activeThreadId || rec.ref === activeThreadId,
+    );
+    if (matched) return matched;
+  }
+  return threads[0] ?? null;
+}
+
+export interface PrecisionDesktopShellProps {
+  /** Controlled active nav item; omit for uncontrolled internal state. */
+  activeNav?: PrecisionPrimaryView;
+  defaultNav?: PrecisionPrimaryView;
+  onSelectNav?: (nav: PrecisionPrimaryView) => void;
+
+  /** Controlled active right-stage tab when in chat split view. */
+  activeStageTab?: PrecisionStageTab;
+  defaultStageTab?: PrecisionStageTab;
+  onSelectStageTab?: (tab: PrecisionStageTab) => void;
+
+  /** Controlled active thread id or ODK ref. */
+  activeThreadId?: string | null;
+  defaultThreadId?: string | null;
+  onSelectThread?: (record: LocalAgentTaskRecord) => void;
+
+  /** Explicit thread records; when omitted, reads from `taskRefStore` / `localTaskRefStore`. */
+  threads?: readonly LocalAgentTaskRecord[];
+  taskRefStore?: LocalTaskRefStore;
+
+  /** Bottom Relay status pill data. Defaults to `Mac Studio · Direct 12ms`. */
+  relay?: PrecisionRelayStatus;
+  onRelayClick?: () => void;
+
+  /** Command palette (`⌘K`) trigger callback. */
+  onOpenCommandPalette?: () => void;
+
+  /** Render-prop slots */
+  renderChat?: (ctx: {
+    activeThread: LocalAgentTaskRecord | null;
+    activeStageTab: PrecisionStageTab;
+    onSelectStageTab: (tab: PrecisionStageTab) => void;
+  }) => ReactNode;
+  renderCanvas?: (ctx: { activeThread: LocalAgentTaskRecord | null }) => ReactNode;
+  renderTaskDoc?: (ctx: {
+    mode: "doc" | "task";
+    activeThread: LocalAgentTaskRecord | null;
+  }) => ReactNode;
+  renderFiles?: (ctx: {
+    activeThread: LocalAgentTaskRecord | null;
+    surface: "stage" | "nav";
+  }) => ReactNode;
+  renderTerminal?: (ctx: { activeThread: LocalAgentTaskRecord | null }) => ReactNode;
+  renderMultiList?: (ctx: {
+    activeThread: LocalAgentTaskRecord | null;
+    onOpenThread: (threadId: string) => void;
+  }) => ReactNode;
+  renderSettings?: (ctx: { onClose: () => void }) => ReactNode;
+
+  className?: string;
+}
+
+const DEFAULT_RELAY_STATUS: PrecisionRelayStatus = {
+  machineName: "Mac Studio",
+  mode: "direct",
+  latencyMs: 12,
+};
+
+const NAV_ICONS: Record<
+  PrecisionNavItemId,
+  React.ComponentType<{ size?: number; strokeWidth?: number; className?: string }>
+> = {
+  chat: MessageSquare,
+  tasks: CheckSquare,
+  docs: FileText,
+  files: Folder,
+};
+
+function dotClass(variant: PrecisionDotVariant): string {
+  return variant === "idle" ? "odk-dot" : `odk-dot ${variant}`;
+}
+
+export function PrecisionDesktopShell({
+  activeNav: controlledNav,
+  defaultNav = "chat",
+  onSelectNav,
+  activeStageTab: controlledStageTab,
+  defaultStageTab = "canvas",
+  onSelectStageTab,
+  activeThreadId: controlledThreadId,
+  defaultThreadId = null,
+  onSelectThread,
+  threads: providedThreads,
+  taskRefStore = localTaskRefStore,
+  relay = DEFAULT_RELAY_STATUS,
+  onRelayClick,
+  onOpenCommandPalette,
+  renderChat,
+  renderCanvas,
+  renderTaskDoc,
+  renderFiles,
+  renderTerminal,
+  renderMultiList,
+  renderSettings,
+  className,
+}: PrecisionDesktopShellProps) {
+  const { t } = useI18n();
+
+  const [internalState, setInternalState] = useState<PrecisionDesktopShellState>(
+    () =>
+      createPrecisionShellState({
+        activeNav: defaultNav,
+        activeStageTab: defaultStageTab,
+        activeThreadId: defaultThreadId,
+      }),
+  );
+
+  const activeNav = controlledNav ?? internalState.activeNav;
+  const activeStageTab = controlledStageTab ?? internalState.activeStageTab;
+  const activeThreadId =
+    controlledThreadId !== undefined
+      ? controlledThreadId
+      : internalState.activeThreadId;
+
+  const storeSnapshot = useSyncExternalStore(
+    taskRefStore.subscribe,
+    taskRefStore.getSnapshot,
+    taskRefStore.getSnapshot,
+  );
+
+  const sortedThreads = useMemo(
+    () => sortActiveThreads(providedThreads ?? storeSnapshot),
+    [providedThreads, storeSnapshot],
+  );
+
+  const activeThread = useMemo(
+    () => resolveActiveThread(sortedThreads, activeThreadId),
+    [sortedThreads, activeThreadId],
+  );
+
+  const handleSelectNav = useCallback(
+    (nav: PrecisionPrimaryView) => {
+      if (controlledNav === undefined) {
+        setInternalState((prev) => selectPrecisionNav(prev, nav));
+      }
+      onSelectNav?.(nav);
+    },
+    [controlledNav, onSelectNav],
+  );
+
+  const handleSelectStageTab = useCallback(
+    (tab: PrecisionStageTab) => {
+      if (controlledStageTab === undefined) {
+        setInternalState((prev) => selectPrecisionStageTab(prev, tab));
+      }
+      onSelectStageTab?.(tab);
+    },
+    [controlledStageTab, onSelectStageTab],
+  );
+
+  const handleSelectThread = useCallback(
+    (record: LocalAgentTaskRecord) => {
+      if (controlledThreadId === undefined || controlledNav === undefined) {
+        setInternalState((prev) => selectPrecisionThread(prev, record.id));
+      }
+      if (controlledNav !== "chat") {
+        onSelectNav?.("chat");
+      }
+      onSelectThread?.(record);
+    },
+    [controlledNav, controlledThreadId, onSelectNav, onSelectThread],
+  );
+
+  const handleOpenThreadById = useCallback(
+    (threadId: string) => {
+      const matched = sortedThreads.find(
+        (rec) => rec.id === threadId || rec.ref === threadId,
+      );
+      if (matched) {
+        handleSelectThread(matched);
+        return;
+      }
+      if (controlledThreadId === undefined || controlledNav === undefined) {
+        setInternalState((prev) => selectPrecisionThread(prev, threadId));
+      }
+      onSelectNav?.("chat");
+    },
+    [controlledNav, controlledThreadId, handleSelectThread, onSelectNav, sortedThreads],
+  );
+
+  const relayLabel = formatRelayStatusLabel(relay, t);
+  const relayDotVariant = getRelayDotVariant(relay.mode);
+  const splitMode = isSplitChatLayout(activeNav);
+
+  const renderStageContent = () => {
+    switch (activeStageTab) {
+      case "canvas":
+        return renderCanvas ? (
+          renderCanvas({ activeThread })
+        ) : (
+          <div className="odk-shell-slot-empty">{t("stage.canvas")}</div>
+        );
+      case "doc":
+        return renderTaskDoc ? (
+          renderTaskDoc({ mode: "doc", activeThread })
+        ) : (
+          <div className="odk-shell-slot-empty">{t("stage.doc")}</div>
+        );
+      case "task":
+        return renderTaskDoc ? (
+          renderTaskDoc({ mode: "task", activeThread })
+        ) : (
+          <div className="odk-shell-slot-empty">{t("stage.task")}</div>
+        );
+      case "files":
+        return renderFiles ? (
+          renderFiles({ activeThread, surface: "stage" })
+        ) : (
+          <div className="odk-shell-slot-empty">{t("stage.files")}</div>
+        );
+      case "terminal":
+        return renderTerminal ? (
+          renderTerminal({ activeThread })
+        ) : (
+          <div className="odk-shell-slot-empty">{t("stage.terminal")}</div>
+        );
+    }
+  };
+
+  return (
+    <div
+      className={className ? `odk-shell ${className}` : "odk-shell"}
+      data-testid="precision-desktop-shell"
+      data-active-nav={activeNav}
+      data-active-stage={activeStageTab}
+    >
+      {/* 236px Inset Sidebar */}
+      <aside
+        className="odk-shell-sidebar"
+        aria-label="Primary navigation"
+        data-testid="precision-sidebar"
+      >
+        <div className="odk-shell-brand">
+          <div className="odk-shell-brand-lockup">
+            <Logo size={22} title="Offdesk" />
+            <span className="odk-shell-brand-name">offdesk</span>
+          </div>
+          <button
+            type="button"
+            className="odk-shell-cmdk"
+            onClick={onOpenCommandPalette}
+            aria-label={t("nav.searchPlaceholder")}
+            title={t("nav.searchPlaceholder")}
+            data-testid="precision-cmdk-trigger"
+          >
+            ⌘K
+          </button>
+        </div>
+
+        <nav className="odk-shell-nav" aria-label="Workflow">
+          {PRECISION_NAV_ITEMS.map(({ id, labelKey }) => {
+            const Icon = NAV_ICONS[id];
+            const isCurrent = activeNav === id;
+            return (
+              <button
+                key={id}
+                type="button"
+                className="odk-shell-nav-item"
+                aria-current={isCurrent ? "page" : undefined}
+                data-testid={`precision-nav-${id}`}
+                onClick={() => handleSelectNav(id)}
+              >
+                <Icon
+                  size={15}
+                  strokeWidth={1.8}
+                  className="odk-shell-nav-icon"
+                />
+                <span>{t(labelKey)}</span>
+              </button>
+            );
+          })}
+        </nav>
+
+        <div
+          className="odk-shell-threads"
+          role="list"
+          aria-label="Active threads"
+          data-testid="precision-threads-list"
+        >
+          <div className="odk-shell-threads-label">
+            {t("tasks.count", { count: sortedThreads.length })}
+          </div>
+          {sortedThreads.map((record) => {
+            const isActive = activeThread?.id === record.id;
+            const displayRef = formatThreadDisplayRef(record);
+            const dotVariant = resolveThreadDotVariant(record.status);
+            return (
+              <button
+                key={record.id}
+                type="button"
+                role="listitem"
+                className="odk-shell-thread"
+                data-active={isActive ? "true" : "false"}
+                data-testid={`precision-thread-${record.ref}`}
+                onClick={() => handleSelectThread(record)}
+                title={`${displayRef} · ${record.title}`}
+              >
+                <span className={dotClass(dotVariant)} aria-hidden="true" />
+                <span className="odk-shell-thread-ref">{displayRef}</span>
+                <span className="odk-shell-thread-title">{record.title}</span>
+              </button>
+            );
+          })}
+        </div>
+
+        <div className="odk-shell-footer">
+          <button
+            type="button"
+            className="odk-shell-relay-pill"
+            onClick={onRelayClick}
+            title={relayLabel}
+            data-testid="precision-relay-pill"
+          >
+            <span className={dotClass(relayDotVariant)} aria-hidden="true" />
+            <span className="odk-shell-relay-text">{relayLabel}</span>
+          </button>
+
+          <button
+            type="button"
+            className="odk-shell-settings-btn"
+            aria-label={t("nav.settings")}
+            title={t("nav.settings")}
+            aria-current={activeNav === "settings" ? "page" : undefined}
+            data-testid="precision-nav-settings"
+            onClick={() => handleSelectNav("settings")}
+          >
+            <Settings size={15} strokeWidth={1.8} />
+          </button>
+        </div>
+      </aside>
+
+      {/* Rounded Main Panel */}
+      <main className="odk-shell-main" data-testid="precision-main-panel">
+        {splitMode ? (
+          <div className="odk-shell-split" data-testid="precision-chat-split">
+            <section
+              className="odk-shell-chat"
+              aria-label={t("nav.chat")}
+              data-testid="precision-chat-column"
+            >
+              {renderChat ? (
+                renderChat({
+                  activeThread,
+                  activeStageTab,
+                  onSelectStageTab: handleSelectStageTab,
+                })
+              ) : (
+                <div className="odk-shell-slot-empty">{t("nav.chat")}</div>
+              )}
+            </section>
+
+            <section
+              className="odk-shell-stage"
+              aria-label="Live stage"
+              data-testid="precision-live-stage"
+            >
+              <div className="odk-shell-stage-bar">
+                <div
+                  className="odk-shell-segmented"
+                  role="tablist"
+                  aria-label="Live stage views"
+                >
+                  {PRECISION_STAGE_TABS.map(({ id, labelKey }) => {
+                    const selected = activeStageTab === id;
+                    return (
+                      <button
+                        key={id}
+                        type="button"
+                        role="tab"
+                        aria-selected={selected}
+                        className="odk-shell-seg-tab"
+                        data-testid={`precision-stage-tab-${id}`}
+                        onClick={() => handleSelectStageTab(id)}
+                      >
+                        {t(labelKey)}
+                      </button>
+                    );
+                  })}
+                </div>
+                {activeThread ? (
+                  <span
+                    className="odk-shell-stage-meta"
+                    data-testid="precision-stage-thread-ref"
+                  >
+                    {formatThreadDisplayRef(activeThread)}
+                  </span>
+                ) : null}
+              </div>
+
+              <div
+                className="odk-shell-stage-body"
+                role="tabpanel"
+                data-testid={`precision-stage-panel-${activeStageTab}`}
+              >
+                {renderStageContent()}
+              </div>
+            </section>
+          </div>
+        ) : (
+          <div
+            className="odk-shell-full-view"
+            data-testid={`precision-view-${activeNav}`}
+          >
+            {activeNav === "tasks" ? (
+              renderMultiList ? (
+                renderMultiList({
+                  activeThread,
+                  onOpenThread: handleOpenThreadById,
+                })
+              ) : (
+                <div className="odk-shell-slot-empty">{t("nav.tasks")}</div>
+              )
+            ) : activeNav === "docs" ? (
+              renderTaskDoc ? (
+                renderTaskDoc({ mode: "doc", activeThread })
+              ) : (
+                <div className="odk-shell-slot-empty">
+                  {t("nav.docsCanvas")}
+                </div>
+              )
+            ) : activeNav === "files" ? (
+              renderFiles ? (
+                renderFiles({ activeThread, surface: "nav" })
+              ) : (
+                <div className="odk-shell-slot-empty">{t("nav.files")}</div>
+              )
+            ) : renderSettings ? (
+              renderSettings({ onClose: () => handleSelectNav("chat") })
+            ) : (
+              <div className="odk-shell-slot-empty">{t("nav.settings")}</div>
+            )}
+          </div>
+        )}
+      </main>
+    </div>
+  );
+}

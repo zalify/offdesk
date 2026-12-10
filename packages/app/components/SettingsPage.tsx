@@ -15,6 +15,11 @@ import { useState, useCallback, useEffect, useRef } from "react";
 import { colors, colorAlpha } from "@/lib/colors";
 import { useMobileHubSwitch } from "@/lib/useMobileHubSwitch";
 import { FollowSystem, ThemeGrid } from "./ThemePicker";
+import {
+  PrecisionAppearancePanel,
+  type PrecisionAppearanceMode,
+} from "./PrecisionAppearancePanel.web";
+import { useTheme } from "@/lib/theme";
 import { MobileAppPanel } from "./MobileAppPanel.web";
 import { ThisMachineSection } from "./DesktopSetup.web";
 import { VersionsPanel } from "./VersionsPanel";
@@ -317,6 +322,46 @@ export function SettingsPage({ onClose }: SettingsPageProps) {
   }, []);
   const secureStatus = useSecureConnectionStatus();
   const { logout } = useAuth();
+  const {
+    theme,
+    resolvedTheme,
+    systemThemes,
+    accent,
+    setTheme,
+    setAccent,
+  } = useTheme();
+  const precisionAppearance: PrecisionAppearanceMode =
+    theme === "system" ? "system" : resolvedTheme;
+  const handlePrecisionAppearanceChange = useCallback(
+    (mode: PrecisionAppearanceMode) => {
+      if (mode === "system") {
+        setTheme("system");
+      } else if (mode === "light") {
+        setTheme(systemThemes.light);
+      } else {
+        setTheme(systemThemes.dark);
+      }
+    },
+    [setTheme, systemThemes.light, systemThemes.dark],
+  );
+  const [terminalDark, setTerminalDark] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem("offdesk:terminal-always-dark") !== "false";
+    } catch {
+      return true;
+    }
+  });
+  const handleTerminalDarkChange = useCallback((next: boolean) => {
+    setTerminalDark(next);
+    try {
+      localStorage.setItem("offdesk:terminal-always-dark", String(next));
+    } catch {
+      /* ignore */
+    }
+    if (typeof document !== "undefined") {
+      document.documentElement.dataset.terminalDark = next ? "true" : "false";
+    }
+  }, []);
   // Terminal font settings
   // Measured once per visit to Settings: which listed fonts this device draws.
   const [uiFonts] = useState(uiFontOptions);
@@ -789,6 +834,17 @@ export function SettingsPage({ onClose }: SettingsPageProps) {
         {/* Appearance Section */}
         <section style={{ marginBottom: 32 }}>
           <SectionTitle>Appearance</SectionTitle>
+
+          <div style={{ marginBottom: 16 }}>
+            <PrecisionAppearancePanel
+              appearance={precisionAppearance}
+              onAppearanceChange={handlePrecisionAppearanceChange}
+              accent={accent}
+              onAccentChange={setAccent}
+              terminalDark={terminalDark}
+              onTerminalDarkChange={handleTerminalDarkChange}
+            />
+          </div>
 
           <SettingRow label="Theme" description="Saved on this device. The terminal follows the theme." stacked>
             <ThemeGrid />
