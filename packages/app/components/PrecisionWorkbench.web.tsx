@@ -9,9 +9,11 @@ import type { LocalTaskRefStore } from "@/lib/localTaskRefs";
 import { useTheme } from "@/lib/theme";
 import {
   PrecisionDesktopShell,
+  type PrecisionAgentMember,
   type PrecisionDesktopShellProps,
   type PrecisionRelayStatus,
 } from "./PrecisionDesktopShell.web";
+import { PrecisionAgentDossierPanel } from "./PrecisionAgentDossierPanel.web";
 import { LiveCanvasStage } from "./LiveCanvasStage.web";
 import { TaskDocStage, type TaskDocData } from "./TaskDocStage.web";
 import {
@@ -49,6 +51,16 @@ export interface PrecisionWorkbenchProps {
   onDeleteThread?: (record: LocalAgentTaskRecord) => void;
   /** Called when the user clicks "+ New chat" in the left sidebar. */
   onNewChat?: () => void;
+  /** Slack-style AI Members (Hub TerminalBots). */
+  agents?: readonly PrecisionAgentMember[];
+  /** Called when the user selects an AI Member in the sidebar. */
+  onSelectAgent?: (agent: PrecisionAgentMember) => void;
+  /** Called when the user promotes a regular conversation into an AI Member. */
+  onAdoptThread?: (record: LocalAgentTaskRecord) => void;
+  /** Called when the user archives an AI Member. */
+  onArchiveAgent?: (agent: PrecisionAgentMember) => void;
+  /** Called when an AI Member's name/role is updated from the Dossier panel. */
+  onAgentUpdated?: (agentId: string, patch: { name: string; role: string }) => void;
   /** Optional relay status override for the bottom sidebar pill. */
   relay?: PrecisionRelayStatus;
   /** Called when the user clicks the bottom relay pill. */
@@ -129,6 +141,11 @@ export function PrecisionWorkbench({
   onSelectThread,
   onDeleteThread,
   onNewChat,
+  agents,
+  onSelectAgent,
+  onAdoptThread,
+  onArchiveAgent,
+  onAgentUpdated,
   relay,
   onRelayClick,
   cloudLists,
@@ -184,6 +201,16 @@ export function PrecisionWorkbench({
       onSelectThread={onSelectThread}
       onDeleteThread={onDeleteThread}
       onNewChat={onNewChat}
+      agents={agents}
+      onSelectAgent={onSelectAgent}
+      onAdoptThread={onAdoptThread}
+      onArchiveAgent={onArchiveAgent}
+      renderAgentDossier={({ agent }) => (
+        <PrecisionAgentDossierPanel
+          agent={agent}
+          onAgentUpdated={(patch) => onAgentUpdated?.(agent.id, patch)}
+        />
+      )}
       relay={
         relay ??
         (hubConnected

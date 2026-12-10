@@ -15,7 +15,9 @@ import {
   PanelRightClose,
   Plus,
   Settings,
+  SlidersHorizontal,
   Trash2,
+  UserPlus,
 } from "lucide-react";
 import type {
   LocalAgentTaskRecord,
@@ -36,7 +38,26 @@ export const PRECISION_CHAT_COLUMN_WIDTH = 468;
 
 export type PrecisionNavItemId = "chat" | "tasks" | "docs" | "files";
 export type PrecisionPrimaryView = PrecisionNavItemId | "settings";
-export type PrecisionStageTab = "canvas" | "doc" | "task" | "files" | "terminal";
+export type PrecisionStageTab =
+  | "agent"
+  | "canvas"
+  | "doc"
+  | "task"
+  | "files"
+  | "terminal";
+
+export interface PrecisionAgentMember {
+  id: string;
+  terminalId: string;
+  machineId: string;
+  name: string;
+  handle?: string;
+  role?: string;
+  isManager?: boolean;
+  status: "working" | "waiting" | "idle" | "offline";
+  unread?: boolean;
+  cwd?: string | null;
+}
 export type PrecisionRelayMode =
   | "direct"
   | "encrypted"
@@ -245,6 +266,20 @@ export interface PrecisionDesktopShellProps {
   /** Called when the user clicks "+ New chat" in the left sidebar. */
   onNewChat?: () => void;
 
+  /** Slack-style AI Members (Hub TerminalBots) displayed above regular threads. */
+  agents?: readonly PrecisionAgentMember[];
+  /** Called when the user selects an AI Member to open its direct chat. */
+  onSelectAgent?: (agent: PrecisionAgentMember) => void;
+  /** Called when the user promotes a regular conversation into an AI Member. */
+  onAdoptThread?: (record: LocalAgentTaskRecord) => void;
+  /** Called when the user archives an AI Member from its context menu. */
+  onArchiveAgent?: (agent: PrecisionAgentMember) => void;
+  /** Render-prop for the AI Member dossier (Soul / Rules / Memory) stage. */
+  renderAgentDossier?: (ctx: {
+    agent: PrecisionAgentMember;
+    activeThread: LocalAgentTaskRecord | null;
+  }) => ReactNode;
+
   /** Explicit thread records; when omitted, reads from `taskRefStore` / `localTaskRefStore`. */
   threads?: readonly LocalAgentTaskRecord[];
   taskRefStore?: LocalTaskRefStore;
@@ -316,6 +351,11 @@ export function PrecisionDesktopShell({
   onSelectThread,
   onDeleteThread,
   onNewChat,
+  agents = [],
+  onSelectAgent,
+  onAdoptThread,
+  onArchiveAgent,
+  renderAgentDossier,
   threads: providedThreads,
   taskRefStore = localTaskRefStore,
   relay = DEFAULT_RELAY_STATUS,
@@ -334,11 +374,11 @@ export function PrecisionDesktopShell({
   const isZh = locale === "zh-CN";
 
   const [stageOpen, setStageOpen] = useState<boolean>(defaultStageOpen);
-  const [contextMenu, setContextMenu] = useState<{
-    x: number;
-    y: number;
-    record: LocalAgentTaskRecord;
-  } | null>(null);
+  const [contextMenu, setContextMenu] = useState<
+    | { kind: "thread"; x: number; y: number; record: LocalAgentTaskRecord }
+    | { kind: "agent"; x: number; y: number; agent: PrecisionAgentMember }
+    | null
+  >(null);
 
   useEffect(() => {
     if (!contextMenu) return;
@@ -383,9 +423,27 @@ export function PrecisionDesktopShell({
     [providedThreads, storeSnapshot],
   );
 
+  const agentTerminalIds = useMemo(
+    () => new Set(agents.map((a) => a.terminalId)),
+    [agents],
+  );
+
+  const regularThreads = useMemo(
+    () => sortedThreads.filter((rec) => !agentTerminalIds.has(rec.id)),
+    [agentTerminalIds, sortedThreads],
+  );
+
   const activeThread = useMemo(
     () => resolveActiveThread(sortedThreads, activeThreadId),
     [sortedThreads, activeThreadId],
+  );
+
+  const activeAgent = useMemo(
+    () =>
+      activeThread
+        ? (agents.find((a) => a.terminalId === activeThread.id) ?? null)
+        : null,
+    [activeThread, agents],
   );
 
   const handleSelectNav = useCallback(
@@ -451,6 +509,14 @@ export function PrecisionDesktopShell({
 
   const renderStageContent = () => {
     switch (activeStageTab) {
+      case "agent":
+        return activeAgent && renderAgentDossier ? (
+          renderAgentDossier({ agent: activeAgent, activeThread })
+        ) : (
+          <div className="odk-shell-slot-empty">
+            {isZh ? "选择一个 AI 同事查看档案与记忆" : "Select an AI member to view profile & memory"}
+          </div>
+        );
       case "canvas":
         return renderCanvas ? (
           renderCanvas({ activeThread })
@@ -579,10 +645,76 @@ export function PrecisionDesktopShell({
           aria-label="Active threads"
           data-testid="precision-threads-list"
         >
+          {agents.length > 0 ? (
+            <div
+              className="odk-shell-agents-section"
+              data-testid="precision-agents-list"
+            >
+              <div className="odk-shell-threads-label">
+                {isZh ? `AI 同事 (${agents.length})` : `AI Members (${agents.length})`}
+              </div>
+              {agents.map((agent) => {
+                const isActive = activeThread?.id === agent.terminalId;
+                const initial = (agent.name.trim()[0] ?? "A").toUpperCase();
+                return (
+                  <button
+                    key={agent.id}
+                    type="button"
+                    role="listitem"
+                    className="odk-shell-agent-row"
+                    data-active={isActive ? "true" : "false"}
+                    data-testid={`precision-agent-${agent.id}`}
+                    onClick={() => {
+                      if (onSelectAgent) {
+                        onSelectAgent(agent);
+                      } else {
+                        handleOpenThreadById(agent.terminalId);
+                      }
+                      if (controlledNav === undefined) {
+                        setInternalState((prev) => selectPrecisionNav(prev, "chat"));
+                      }
+                      onSelectNav?.("chat");
+                    }}
+                    onContextMenu={(e) => {
+                      e.preventDefault();
+                      e.stopPropagation();
+                      setContextMenu({
+                        kind: "agent",
+                        x: e.clientX,
+                        y: e.clientY,
+                        agent,
+                      });
+                    }}
+                    title={agent.role ? `${agent.name} · ${agent.role}` : agent.name}
+                  >
+                    <span className="odk-shell-agent-avatar" aria-hidden="true">
+                      {initial}
+                      <span
+                        className="odk-shell-agent-presence"
+                        data-state={agent.status}
+                      />
+                    </span>
+                    <span className="odk-shell-agent-meta">
+                      <span className="odk-shell-agent-name">{agent.name}</span>
+                      {agent.role ? (
+                        <span className="odk-shell-agent-role">{agent.role}</span>
+                      ) : null}
+                    </span>
+                    {agent.unread ? (
+                      <span className="odk-shell-agent-unread" aria-label="Unread" />
+                    ) : null}
+                  </button>
+                );
+              })}
+            </div>
+          ) : null}
+
           <div className="odk-shell-threads-label">
-            {t("tasks.count", { count: sortedThreads.length })}
+            {isZh
+              ? `对话 (${regularThreads.length})`
+              : `Chats (${regularThreads.length})`}
           </div>
-          {sortedThreads.map((record) => {
+          {regularThreads.map((record) => {
             const isActive = activeThread?.id === record.id;
             const displayRef = formatThreadDisplayRef(record);
             const dotVariant = resolveThreadDotVariant(record.status);
@@ -598,7 +730,12 @@ export function PrecisionDesktopShell({
                 onContextMenu={(e) => {
                   e.preventDefault();
                   e.stopPropagation();
-                  setContextMenu({ x: e.clientX, y: e.clientY, record });
+                  setContextMenu({
+                    kind: "thread",
+                    x: e.clientX,
+                    y: e.clientY,
+                    record,
+                  });
                 }}
                 title={`${displayRef} · ${record.title}`}
               >
@@ -677,6 +814,19 @@ export function PrecisionDesktopShell({
                     role="tablist"
                     aria-label="Live stage views"
                   >
+                    {activeAgent && renderAgentDossier ? (
+                      <button
+                        key="agent"
+                        type="button"
+                        role="tab"
+                        aria-selected={activeStageTab === "agent"}
+                        className="odk-shell-seg-tab"
+                        data-testid="precision-stage-tab-agent"
+                        onClick={() => handleSelectStageTab("agent")}
+                      >
+                        {isZh ? "调教" : "Profile"}
+                      </button>
+                    ) : null}
                     {PRECISION_STAGE_TABS.map(({ id, labelKey }) => {
                       const selected = activeStageTab === id;
                       return (
@@ -772,7 +922,7 @@ export function PrecisionDesktopShell({
         )}
       </main>
 
-      {/* Coss UI Right-Click Context Menu for Sidebar Conversations */}
+      {/* Coss UI Right-Click Context Menu for Sidebar AI Members & Conversations */}
       {contextMenu ? (
         <div
           role="menu"
@@ -781,10 +931,10 @@ export function PrecisionDesktopShell({
           onContextMenu={(e) => e.preventDefault()}
           style={{
             position: "fixed",
-            left: Math.min(contextMenu.x, typeof window !== "undefined" ? window.innerWidth - 190 : contextMenu.x),
-            top: Math.min(contextMenu.y, typeof window !== "undefined" ? window.innerHeight - 104 : contextMenu.y),
+            left: Math.min(contextMenu.x, typeof window !== "undefined" ? window.innerWidth - 204 : contextMenu.x),
+            top: Math.min(contextMenu.y, typeof window !== "undefined" ? window.innerHeight - 150 : contextMenu.y),
             zIndex: 1000,
-            minWidth: 176,
+            minWidth: 188,
             padding: 4,
             borderRadius: 12,
             border: "1px solid rgb(var(--color-line-soft))",
@@ -795,80 +945,189 @@ export function PrecisionDesktopShell({
             gap: 2,
           }}
         >
-          <button
-            type="button"
-            role="menuitem"
-            onClick={() => {
-              const refText = formatThreadDisplayRef(contextMenu.record);
-              void navigator.clipboard?.writeText(refText).catch(() => {});
-              setContextMenu(null);
-            }}
-            style={{
-              display: "flex",
-              alignItems: "center",
-              gap: 8,
-              width: "100%",
-              padding: "7px 10px",
-              border: 0,
-              borderRadius: 8,
-              background: "transparent",
-              color: "rgb(var(--color-fg-0))",
-              fontFamily: "var(--font-sans)",
-              fontSize: 13,
-              fontWeight: 500,
-              cursor: "pointer",
-              textAlign: "left",
-            }}
-          >
-            <Copy size={14} strokeWidth={1.75} style={{ color: "rgb(var(--color-fg-2))" }} />
-            <span>
-              {isZh
-                ? `复制编号 (${formatThreadDisplayRef(contextMenu.record)})`
-                : `Copy ref (${formatThreadDisplayRef(contextMenu.record)})`}
-            </span>
-          </button>
+          {contextMenu.kind === "agent" ? (
+            <>
+              <button
+                type="button"
+                role="menuitem"
+                onClick={() => {
+                  const target = contextMenu.agent;
+                  setContextMenu(null);
+                  if (onSelectAgent) onSelectAgent(target);
+                  else handleOpenThreadById(target.terminalId);
+                  handleSelectStageTab("agent");
+                }}
+                style={{
+                  display: "flex",
+                  alignItems: "center",
+                  gap: 8,
+                  width: "100%",
+                  padding: "7px 10px",
+                  border: 0,
+                  borderRadius: 8,
+                  background: "transparent",
+                  color: "rgb(var(--color-fg-0))",
+                  fontFamily: "var(--font-sans)",
+                  fontSize: 13,
+                  fontWeight: 500,
+                  cursor: "pointer",
+                  textAlign: "left",
+                }}
+              >
+                <SlidersHorizontal size={14} strokeWidth={1.75} style={{ color: "rgb(var(--color-fg-2))" }} />
+                <span>{isZh ? "调教与记忆" : "Profile & Memory"}</span>
+              </button>
 
-          <div
-            style={{
-              height: 1,
-              margin: "2px 6px",
-              background: "rgb(var(--color-line-soft))",
-            }}
-          />
+              {onArchiveAgent ? (
+                <>
+                  <div
+                    style={{
+                      height: 1,
+                      margin: "2px 6px",
+                      background: "rgb(var(--color-line-soft))",
+                    }}
+                  />
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      const target = contextMenu.agent;
+                      setContextMenu(null);
+                      onArchiveAgent(target);
+                    }}
+                    style={{
+                      display: "flex",
+                      alignItems: "center",
+                      gap: 8,
+                      width: "100%",
+                      padding: "7px 10px",
+                      border: 0,
+                      borderRadius: 8,
+                      background: "transparent",
+                      color: "rgb(var(--color-err))",
+                      fontFamily: "var(--font-sans)",
+                      fontSize: 13,
+                      fontWeight: 500,
+                      cursor: "pointer",
+                      textAlign: "left",
+                    }}
+                  >
+                    <Trash2 size={14} strokeWidth={1.75} />
+                    <span>{isZh ? "移出 AI 同事" : "Archive AI member"}</span>
+                  </button>
+                </>
+              ) : null}
+            </>
+          ) : (
+            <>
+              {onAdoptThread ? (
+                <button
+                  type="button"
+                  role="menuitem"
+                  data-testid="precision-context-adopt-thread"
+                  onClick={() => {
+                    const target = contextMenu.record;
+                    setContextMenu(null);
+                    onAdoptThread(target);
+                  }}
+                  style={{
+                    display: "flex",
+                    alignItems: "center",
+                    gap: 8,
+                    width: "100%",
+                    padding: "7px 10px",
+                    border: 0,
+                    borderRadius: 8,
+                    background: "transparent",
+                    color: "rgb(var(--color-fg-0))",
+                    fontFamily: "var(--font-sans)",
+                    fontSize: 13,
+                    fontWeight: 500,
+                    cursor: "pointer",
+                    textAlign: "left",
+                  }}
+                >
+                  <UserPlus size={14} strokeWidth={1.75} style={{ color: "var(--color-brand, #4F46E5)" }} />
+                  <span>{isZh ? "升格为 AI 同事" : "Promote to AI member"}</span>
+                </button>
+              ) : null}
 
-          <button
-            type="button"
-            role="menuitem"
-            data-testid="precision-context-delete-thread"
-            onClick={() => {
-              const target = contextMenu.record;
-              setContextMenu(null);
-              if (onDeleteThread) {
-                onDeleteThread(target);
-              } else {
-                taskRefStore.remove(target.id);
-              }
-            }}
-            style={{
-              display: "flex",
-              alignItems: "center",
-              gap: 8,
-              width: "100%",
-              padding: "7px 10px",
-              border: 0,
-              borderRadius: 8,
-              background: "transparent",
-              color: "rgb(var(--color-err))",
-              fontFamily: "var(--font-sans)",
-              fontSize: 13,
-              fontWeight: 500,
-              cursor: "pointer",
-              textAlign: "left",
-            }}
-          >
-            <Trash2 size={14} strokeWidth={1.75} />
-            <span>{isZh ? "删除对话" : "Delete conversation"}</span>
-          </button>
+              <button
+                type="button"
+                role="menuitem"
+                onClick={() => {
+                  const refText = formatThreadDisplayRef(contextMenu.record);
+                  void navigator.clipboard?.writeText(refText).catch(() => {});
+                  setContextMenu(null);
+                }}
+                style={{
+                  display: "flex",
+                  alignItems: "center",
+                  gap: 8,
+                  width: "100%",
+                  padding: "7px 10px",
+                  border: 0,
+                  borderRadius: 8,
+                  background: "transparent",
+                  color: "rgb(var(--color-fg-0))",
+                  fontFamily: "var(--font-sans)",
+                  fontSize: 13,
+                  fontWeight: 500,
+                  cursor: "pointer",
+                  textAlign: "left",
+                }}
+              >
+                <Copy size={14} strokeWidth={1.75} style={{ color: "rgb(var(--color-fg-2))" }} />
+                <span>
+                  {isZh
+                    ? `复制编号 (${formatThreadDisplayRef(contextMenu.record)})`
+                    : `Copy ref (${formatThreadDisplayRef(contextMenu.record)})`}
+                </span>
+              </button>
+
+              <div
+                style={{
+                  height: 1,
+                  margin: "2px 6px",
+                  background: "rgb(var(--color-line-soft))",
+                }}
+              />
+
+              <button
+                type="button"
+                role="menuitem"
+                data-testid="precision-context-delete-thread"
+                onClick={() => {
+                  const target = contextMenu.record;
+                  setContextMenu(null);
+                  if (onDeleteThread) {
+                    onDeleteThread(target);
+                  } else {
+                    taskRefStore.remove(target.id);
+                  }
+                }}
+                style={{
+                  display: "flex",
+                  alignItems: "center",
+                  gap: 8,
+                  width: "100%",
+                  padding: "7px 10px",
+                  border: 0,
+                  borderRadius: 8,
+                  background: "transparent",
+                  color: "rgb(var(--color-err))",
+                  fontFamily: "var(--font-sans)",
+                  fontSize: 13,
+                  fontWeight: 500,
+                  cursor: "pointer",
+                  textAlign: "left",
+                }}
+              >
+                <Trash2 size={14} strokeWidth={1.75} />
+                <span>{isZh ? "删除对话" : "Delete conversation"}</span>
+              </button>
+            </>
+          )}
         </div>
       ) : null}
     </div>

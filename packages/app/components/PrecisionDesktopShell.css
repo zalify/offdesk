@@ -204,6 +204,130 @@
   color: rgb(var(--color-fg-3));
 }
 
+/* Slack-style AI Members (Agents) section inside sidebar */
+.odk-shell-agents-section {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding-bottom: 10px;
+  margin-bottom: 8px;
+  border-bottom: 1px solid rgb(var(--color-line-soft));
+}
+
+.odk-shell-agent-row {
+  box-sizing: border-box;
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  width: 100%;
+  min-height: 36px;
+  padding: 5px 10px;
+  border: 1px solid transparent;
+  border-radius: 8px;
+  background: transparent;
+  color: rgb(var(--color-fg-1));
+  font-family: var(--font-sans);
+  font-size: 0.84375rem;
+  text-align: left;
+  cursor: pointer;
+  transition: background-color 120ms ease, border-color 120ms ease, color 120ms ease, box-shadow 120ms ease;
+}
+
+.odk-shell-agent-row[data-active="true"] {
+  background: rgb(var(--color-bg-2));
+  border-color: rgb(var(--color-line-soft));
+  color: rgb(var(--color-fg-0));
+  box-shadow: 0 1px 2px rgb(0 0 0 / 0.05);
+}
+
+@media (hover: hover) {
+  .odk-shell-agent-row[data-active="false"]:hover {
+    background: rgb(var(--color-bg-3) / 0.55);
+    color: rgb(var(--color-fg-0));
+  }
+}
+
+.odk-shell-agent-avatar {
+  position: relative;
+  width: 22px;
+  height: 22px;
+  border-radius: 7px;
+  background: rgb(var(--color-bg-3));
+  border: 1px solid rgb(var(--color-line-soft));
+  color: rgb(var(--color-fg-0));
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 0.72rem;
+  font-weight: 600;
+  flex-shrink: 0;
+}
+
+.odk-shell-agent-row[data-active="true"] .odk-shell-agent-avatar {
+  background: var(--color-brand-soft, rgb(79 70 229 / 0.12));
+  border-color: transparent;
+  color: var(--color-brand, #4f46e5);
+}
+
+.odk-shell-agent-presence {
+  position: absolute;
+  right: -2px;
+  bottom: -2px;
+  width: 7px;
+  height: 7px;
+  border-radius: 9999px;
+  border: 1.5px solid rgb(var(--color-bg-0));
+  background: rgb(var(--color-fg-3));
+}
+
+.odk-shell-agent-row[data-active="true"] .odk-shell-agent-presence {
+  border-color: rgb(var(--color-bg-2));
+}
+
+.odk-shell-agent-presence[data-state="working"] {
+  background: var(--color-brand, #4f46e5);
+}
+
+.odk-shell-agent-presence[data-state="idle"] {
+  background: rgb(var(--color-ok));
+}
+
+.odk-shell-agent-presence[data-state="waiting"] {
+  background: rgb(var(--color-wa));
+}
+
+.odk-shell-agent-meta {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
+.odk-shell-agent-name {
+  font-weight: 500;
+  line-height: 1.25;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.odk-shell-agent-role {
+  font-size: 0.71875rem;
+  line-height: 1.25;
+  color: rgb(var(--color-fg-3));
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.odk-shell-agent-unread {
+  width: 6px;
+  height: 6px;
+  border-radius: 9999px;
+  background: var(--color-brand, #4f46e5);
+  flex-shrink: 0;
+}
+
 .odk-shell-thread {
   box-sizing: border-box;
   display: flex;

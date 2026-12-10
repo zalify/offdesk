@@ -8,7 +8,7 @@ import React, {
   useState,
   useSyncExternalStore,
 } from "react";
-import { PanelRight, Plus, Terminal } from "lucide-react";
+import { PanelRight, SlidersHorizontal, Terminal } from "lucide-react";
 import {
   isOdkRef,
   type AgentSessionInfo,
@@ -48,6 +48,12 @@ import {
 import { RelayFailoverController } from "@/lib/relayFailover";
 import { isTauri, isTauriMobile } from "@/lib/platform";
 import {
+  adoptTerminalBot,
+  archiveTerminalBot,
+  listTerminalBots,
+  type TerminalBot,
+} from "@/lib/terminalBotsApi";
+import {
   getTerminalTranscript,
   mergeTranscriptMessages,
   type TerminalTranscriptMessage,
@@ -58,6 +64,7 @@ import { usePrecisionRemoteFiles } from "@/lib/usePrecisionRemoteFiles";
 import {
   formatThreadDisplayRef,
   resolveThreadDotVariant,
+  type PrecisionAgentMember,
   type PrecisionRelayMode,
   type PrecisionRelayStatus,
   type PrecisionStageTab,
@@ -378,6 +385,14 @@ export function PrecisionLiveBridge({
   );
   const [hubTodos, setHubTodos] = useState<TodoInfo[]>([]);
   const [hubDrafts, setHubDrafts] = useState<DraftInfo[]>([]);
+  const [hubBots, setHubBots] = useState<TerminalBot[]>([]);
+  const [adoptDialog, setAdoptDialog] = useState<{
+    record: LocalAgentTaskRecord;
+    name: string;
+    role: string;
+    saving: boolean;
+    error: string | null;
+  } | null>(null);
 
   useEffect(() => {
     if (seedIfEmpty) {
@@ -392,10 +407,11 @@ export function PrecisionLiveBridge({
   // Hydrate real data from the connected Mac mini / remote Hub via authenticated api.ts
   const syncFromRealHub = useCallback(async () => {
     try {
-      const [snapshot, todos, drafts] = await Promise.all([
+      const [snapshot, todos, drafts, bots] = await Promise.all([
         getBootstrap(getDeviceId()).catch(() => null),
         listTodos().catch(() => [] as TodoInfo[]),
         listDrafts().catch(() => [] as DraftInfo[]),
+        listTerminalBots({ kind: "all" }).catch(() => [] as TerminalBot[]),
       ]);
 
       if (snapshot) {
@@ -444,6 +460,9 @@ export function PrecisionLiveBridge({
       }
       if (Array.isArray(drafts)) {
         setHubDrafts(drafts);
+      }
+      if (Array.isArray(bots)) {
+        setHubBots(bots.filter((b) => !b.archived_at));
       }
     } catch {
       // Non-fatal: Hub may be offline or not configured yet
@@ -858,6 +877,115 @@ export function PrecisionLiveBridge({
     [activeThreadId, hubSnapshot?.terminals, taskRefStore],
   );
 
+  const agentMembers = useMemo<PrecisionAgentMember[]>(() => {
+    return hubBots
+      .filter((b) => !b.archived_at)
+      .map((bot) => {
+        const status: PrecisionAgentMember["status"] =
+          bot.reachable === false
+            ? "offline"
+            : bot.run_status === "working" || bot.run_status === "starting"
+              ? "working"
+              : bot.run_status === "waiting"
+                ? "waiting"
+                : "idle";
+        return {
+          id: bot.id,
+          terminalId: bot.terminal_id,
+          machineId: bot.machine_id,
+          name: bot.name,
+          handle: bot.handle,
+          role: bot.role,
+          isManager: Boolean(bot.is_manager),
+          status,
+          unread: Boolean(bot.unread),
+          cwd: bot.cwd,
+        };
+      });
+  }, [hubBots]);
+
+  const handleSelectAgent = useCallback(
+    (agent: PrecisionAgentMember) => {
+      if (!taskRefStore.getBySessionId(agent.terminalId)) {
+        taskRefStore.allocate({
+          sessionId: agent.terminalId,
+          title: agent.name,
+          cwd: agent.cwd || "~",
+          machineId: agent.machineId,
+          agentKind: "terminal",
+          status: agent.status === "working" ? "in-progress" : "not-started",
+        });
+      }
+      setActiveThreadId(agent.terminalId);
+    },
+    [taskRefStore],
+  );
+
+  const handleAdoptThread = useCallback((record: LocalAgentTaskRecord) => {
+    setAdoptDialog({
+      record,
+      name: record.title.replace(/^[^\w\u4e00-\u9fa5]+/, "").slice(0, 32) || record.ref,
+      role: "",
+      saving: false,
+      error: null,
+    });
+  }, []);
+
+  const handleSubmitAdopt = useCallback(async () => {
+    if (!adoptDialog || adoptDialog.saving) return;
+    const trimmedName = adoptDialog.name.trim();
+    if (!trimmedName) return;
+    setAdoptDialog((prev) => (prev ? { ...prev, saving: true, error: null } : null));
+    try {
+      const created = await adoptTerminalBot({
+        terminal_id: adoptDialog.record.id,
+        name: trimmedName,
+        role: adoptDialog.role.trim() || undefined,
+      });
+      setHubBots((prev) => [
+        created,
+        ...prev.filter((b) => b.id !== created.id && b.terminal_id !== created.terminal_id),
+      ]);
+      setActiveThreadId(created.terminal_id);
+      setAdoptDialog(null);
+    } catch (err) {
+      setAdoptDialog((prev) =>
+        prev
+          ? {
+              ...prev,
+              saving: false,
+              error:
+                err instanceof Error
+                  ? err.message
+                  : isZh
+                    ? "升格失败，请确认当前对话已绑定远端终端"
+                    : "Failed to promote conversation",
+            }
+          : null,
+      );
+    }
+  }, [adoptDialog, isZh]);
+
+  const handleArchiveAgent = useCallback(async (agent: PrecisionAgentMember) => {
+    setHubBots((prev) => prev.filter((b) => b.id !== agent.id));
+    try {
+      await archiveTerminalBot(agent.id);
+    } catch {
+      // ignore if already archived
+    }
+  }, []);
+
+  const handleAgentUpdated = useCallback(
+    (agentId: string, patch: { name: string; role: string }) => {
+      setHubBots((prev) =>
+        prev.map((b) =>
+          b.id === agentId ? { ...b, name: patch.name, role: patch.role } : b,
+        ),
+      );
+    },
+    [],
+  );
+
   const handleOpenTaskChat = useCallback(
     (task: CloudTaskItem) => {
       const bound = bindCloudTaskToLocalSession(taskRefStore, task, {
@@ -1142,6 +1270,9 @@ export function PrecisionLiveBridge({
         : [];
       const isLoadingTranscript =
         Boolean(activeThread) && transcriptLoadingId === activeThread?.id;
+      const activeAgent = activeThread
+        ? (agentMembers.find((a) => a.terminalId === activeThread.id) ?? null)
+        : null;
 
       return (
         <div
@@ -1183,36 +1314,83 @@ export function PrecisionLiveBridge({
                 minWidth: 0,
               }}
             >
-              <span
-                className={
-                  dotVariant === "idle" ? "odk-dot" : `odk-dot ${dotVariant}`
-                }
-                aria-hidden="true"
-              />
-              <span
-                style={{
-                  fontFamily: "var(--font-mono)",
-                  fontSize: 12,
-                  fontWeight: 600,
-                  color: "rgb(var(--color-fg-1))",
-                  flexShrink: 0,
-                }}
-              >
-                {displayRef}
-              </span>
-              <span
-                style={{
-                  fontSize: 14,
-                  fontWeight: 600,
-                  color: "rgb(var(--color-fg-0))",
-                  overflow: "hidden",
-                  textOverflow: "ellipsis",
-                  whiteSpace: "nowrap",
-                }}
-              >
-                {activeThread?.title ??
-                  (isZh ? "新建本地会话" : "Start a local session")}
-              </span>
+              {activeAgent ? (
+                <>
+                  <span
+                    style={{
+                      width: 24,
+                      height: 24,
+                      borderRadius: 7,
+                      background: "var(--color-brand-soft, rgb(79 70 229 / 0.12))",
+                      color: "var(--color-brand, #4F46E5)",
+                      display: "inline-flex",
+                      alignItems: "center",
+                      justifyContent: "center",
+                      fontSize: 12,
+                      fontWeight: 600,
+                      flexShrink: 0,
+                    }}
+                  >
+                    {(activeAgent.name.trim()[0] ?? "A").toUpperCase()}
+                  </span>
+                  <span
+                    style={{
+                      fontSize: 14,
+                      fontWeight: 600,
+                      color: "rgb(var(--color-fg-0))",
+                      flexShrink: 0,
+                    }}
+                  >
+                    {activeAgent.name}
+                  </span>
+                  {activeAgent.role ? (
+                    <span
+                      style={{
+                        fontSize: 12.5,
+                        color: "rgb(var(--color-fg-3))",
+                        overflow: "hidden",
+                        textOverflow: "ellipsis",
+                        whiteSpace: "nowrap",
+                      }}
+                    >
+                      · {activeAgent.role}
+                    </span>
+                  ) : null}
+                </>
+              ) : (
+                <>
+                  <span
+                    className={
+                      dotVariant === "idle" ? "odk-dot" : `odk-dot ${dotVariant}`
+                    }
+                    aria-hidden="true"
+                  />
+                  <span
+                    style={{
+                      fontFamily: "var(--font-mono)",
+                      fontSize: 12,
+                      fontWeight: 600,
+                      color: "rgb(var(--color-fg-1))",
+                      flexShrink: 0,
+                    }}
+                  >
+                    {displayRef}
+                  </span>
+                  <span
+                    style={{
+                      fontSize: 14,
+                      fontWeight: 600,
+                      color: "rgb(var(--color-fg-0))",
+                      overflow: "hidden",
+                      textOverflow: "ellipsis",
+                      whiteSpace: "nowrap",
+                    }}
+                  >
+                    {activeThread?.title ??
+                      (isZh ? "新建对话" : "Start a new chat")}
+                  </span>
+                </>
+              )}
             </div>
 
             <div
@@ -1226,6 +1404,36 @@ export function PrecisionLiveBridge({
                 } as React.CSSProperties
               }
             >
+              {activeAgent ? (
+                <button
+                  type="button"
+                  data-testid="precision-agent-dossier-btn"
+                  onClick={() => onSelectStageTab("agent")}
+                  style={
+                    {
+                      display: "inline-flex",
+                      alignItems: "center",
+                      gap: 5,
+                      height: 30,
+                      padding: "0 10px",
+                      borderRadius: 8,
+                      border: "1px solid rgb(var(--color-line-soft))",
+                      background: "rgb(var(--color-bg-2))",
+                      color: "rgb(var(--color-fg-0))",
+                      fontSize: 12.5,
+                      fontWeight: 500,
+                      cursor: "pointer",
+                      boxShadow: "0 1px 2px rgb(0 0 0 / 0.05)",
+                      WebkitAppRegion: "no-drag",
+                    } as React.CSSProperties
+                  }
+                  title={isZh ? "打开人设、规则与记忆" : "Open Soul, Rules & Memory"}
+                >
+                  <SlidersHorizontal size={13} strokeWidth={1.8} />
+                  <span>{isZh ? "调教与记忆" : "Profile"}</span>
+                </button>
+              ) : null}
+
               {!stageOpen ? (
                 <button
                   type="button"
@@ -1417,9 +1625,9 @@ export function PrecisionLiveBridge({
       );
     },
     [
+      agentMembers,
       answeredQuestions,
       composerValue,
-      handleCreateSession,
       handleSendMessage,
       isDark,
       isZh,
@@ -1448,39 +1656,162 @@ export function PrecisionLiveBridge({
   );
 
   return (
-    <PrecisionWorkbench
-      cloudSignedIn={cloudSignedIn}
-      hubConnected={hubConnected}
-      taskRefStore={taskRefStore}
-      threads={records}
-      activeThreadId={activeThreadId}
-      onSelectThread={(record) => setActiveThreadId(record.id)}
-      onDeleteThread={handleDeleteThread}
-      onNewChat={() => handleCreateSession()}
-      relay={relayStatus}
-      onRelayClick={
-        relayOverride?.onClick ??
-        (() => {
-          void hubChat.refresh();
-          void syncFromRealHub();
-        })
-      }
-      cloudLists={cloudLists}
-      cloudTasks={cloudTasks}
-      cloudWorkspace={cloudWorkspace}
-      filesMachines={filesMachines}
-      filesTreesByMachine={filesTreesByMachine}
-      focusedFileTarget={focusedFileTarget}
-      onClearFocusedFile={() => setFocusedFileTarget(null)}
-      taskDocData={activeTaskDocData}
-      onMoveToCloud={handleMoveToCloud}
-      onOpenTaskChat={handleOpenTaskChat}
-      renderChat={renderChat}
-      renderTerminal={renderTerminal}
-      onOpenCommandPalette={onOpenCommandPalette}
-      onReferenceFileInChat={handleReferenceFileInChat}
-      onStartAgentInFolder={handleStartAgentInFolder}
-    />
+    <>
+      <PrecisionWorkbench
+        cloudSignedIn={cloudSignedIn}
+        hubConnected={hubConnected}
+        taskRefStore={taskRefStore}
+        threads={records}
+        activeThreadId={activeThreadId}
+        onSelectThread={(record) => setActiveThreadId(record.id)}
+        onDeleteThread={handleDeleteThread}
+        onNewChat={() => handleCreateSession()}
+        agents={agentMembers}
+        onSelectAgent={handleSelectAgent}
+        onAdoptThread={handleAdoptThread}
+        onArchiveAgent={handleArchiveAgent}
+        onAgentUpdated={handleAgentUpdated}
+        relay={relayStatus}
+        onRelayClick={
+          relayOverride?.onClick ??
+          (() => {
+            void hubChat.refresh();
+            void syncFromRealHub();
+          })
+        }
+        cloudLists={cloudLists}
+        cloudTasks={cloudTasks}
+        cloudWorkspace={cloudWorkspace}
+        filesMachines={filesMachines}
+        filesTreesByMachine={filesTreesByMachine}
+        focusedFileTarget={focusedFileTarget}
+        onClearFocusedFile={() => setFocusedFileTarget(null)}
+        taskDocData={activeTaskDocData}
+        onMoveToCloud={handleMoveToCloud}
+        onOpenTaskChat={handleOpenTaskChat}
+        renderChat={renderChat}
+        renderTerminal={renderTerminal}
+        onOpenCommandPalette={onOpenCommandPalette}
+        onReferenceFileInChat={handleReferenceFileInChat}
+        onStartAgentInFolder={handleStartAgentInFolder}
+      />
+
+      {adoptDialog ? (
+        <div
+          role="dialog"
+          aria-modal="true"
+          data-testid="precision-adopt-dialog"
+          onClick={() => !adoptDialog.saving && setAdoptDialog(null)}
+          style={{
+            position: "fixed",
+            inset: 0,
+            zIndex: 1100,
+            background: "rgb(0 0 0 / 0.35)",
+            display: "flex",
+            alignItems: "center",
+            justifyContent: "center",
+            padding: 16,
+          }}
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            style={{
+              width: "100%",
+              maxWidth: 400,
+              padding: 18,
+              borderRadius: 16,
+              border: "1px solid rgb(var(--color-line-soft))",
+              background: "rgb(var(--color-bg-2))",
+              color: "rgb(var(--color-fg-0))",
+              boxShadow: "0 20px 50px rgb(0 0 0 / 0.22)",
+              display: "flex",
+              flexDirection: "column",
+              gap: 12,
+              fontFamily: "var(--font-sans)",
+            }}
+          >
+            <div style={{ fontSize: 15, fontWeight: 600 }}>
+              {isZh ? "升格为 AI 同事" : "Promote to AI Member"}
+            </div>
+            <div style={{ fontSize: 13, color: "rgb(var(--color-fg-2))", lineHeight: 1.5 }}>
+              {isZh
+                ? "给这位 AI 同事起个名字和职责，之后会固定显示在左侧「AI 同事」列表中，并拥有独立的人设、规则和长期记忆。"
+                : "Give this AI member a name and role. It will appear in your AI Members list with its own Soul, Rules, and Memory."}
+            </div>
+            <input
+              type="text"
+              autoFocus
+              value={adoptDialog.name}
+              onChange={(e) =>
+                setAdoptDialog((prev) => (prev ? { ...prev, name: e.target.value } : null))
+              }
+              placeholder={isZh ? "名字（例如：专门写合同的）" : "Name"}
+              style={{
+                height: 36,
+                padding: "0 12px",
+                borderRadius: 8,
+                border: "1px solid rgb(var(--color-line-soft))",
+                background: "rgb(var(--color-bg-0))",
+                color: "rgb(var(--color-fg-0))",
+                fontSize: 13.5,
+              }}
+            />
+            <input
+              type="text"
+              value={adoptDialog.role}
+              onChange={(e) =>
+                setAdoptDialog((prev) => (prev ? { ...prev, role: e.target.value } : null))
+              }
+              onKeyDown={(e) => {
+                if (e.key === "Enter") {
+                  e.preventDefault();
+                  void handleSubmitAdopt();
+                }
+              }}
+              placeholder={isZh ? "职责简介（可选）" : "Role summary (optional)"}
+              style={{
+                height: 36,
+                padding: "0 12px",
+                borderRadius: 8,
+                border: "1px solid rgb(var(--color-line-soft))",
+                background: "rgb(var(--color-bg-0))",
+                color: "rgb(var(--color-fg-0))",
+                fontSize: 13.5,
+              }}
+            />
+            {adoptDialog.error ? (
+              <div style={{ fontSize: 12.5, color: "rgb(var(--color-err))" }}>
+                {adoptDialog.error}
+              </div>
+            ) : null}
+            <div style={{ display: "flex", justifyContent: "flex-end", gap: 8, marginTop: 4 }}>
+              <button
+                type="button"
+                className="odk-btn odk-btn--sm"
+                disabled={adoptDialog.saving}
+                onClick={() => setAdoptDialog(null)}
+              >
+                {isZh ? "取消" : "Cancel"}
+              </button>
+              <button
+                type="button"
+                className="odk-btn odk-btn--sm odk-btn--primary"
+                disabled={adoptDialog.saving || !adoptDialog.name.trim()}
+                onClick={() => void handleSubmitAdopt()}
+              >
+                {adoptDialog.saving
+                  ? isZh
+                    ? "保存中…"
+                    : "Saving…"
+                  : isZh
+                    ? "确认升格"
+                    : "Promote"}
+              </button>
+            </div>
+          </div>
+        </div>
+      ) : null}
+    </>
   );
 }
 
