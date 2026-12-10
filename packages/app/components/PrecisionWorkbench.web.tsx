@@ -14,6 +14,7 @@ import {
   type PrecisionRelayStatus,
 } from "./PrecisionDesktopShell.web";
 import { PrecisionAgentDossierPanel } from "./PrecisionAgentDossierPanel.web";
+import { PrecisionWorkItemDetail } from "./PrecisionWorkItemDetail.web";
 import { LiveCanvasStage } from "./LiveCanvasStage.web";
 import { TaskDocStage, type TaskDocData } from "./TaskDocStage.web";
 import {
@@ -89,6 +90,10 @@ export interface PrecisionWorkbenchProps {
   focusedFileTarget?: { machineId: string; path: string; cwd?: string } | null;
   /** Called when the user returns from the single-file preview to the folder tree. */
   onClearFocusedFile?: () => void;
+  /** Optional focused Hub work-item number (e.g. `9` from clicking `#9` in chat). */
+  focusedWorkItemNumber?: number | null;
+  /** Called when selecting or clearing the focused work-item number in the Task stage. */
+  onSelectWorkItemNumber?: (num: number | null) => void;
   /** Optional real Hub task/doc data for the Doc & Task stages. */
   taskDocData?: TaskDocData;
   /** Optional callback to reference a file path in the active Agent chat. */
@@ -160,6 +165,8 @@ export function PrecisionWorkbench({
   filesTreesByMachine,
   focusedFileTarget,
   onClearFocusedFile,
+  focusedWorkItemNumber,
+  onSelectWorkItemNumber,
   taskDocData,
   onReferenceFileInChat,
   onStartAgentInFolder,
@@ -228,7 +235,21 @@ export function PrecisionWorkbench({
           syncState="idle"
         />
       )}
-      renderTaskDoc={() => <TaskDocStage task={taskDocData} />}
+      renderTaskDoc={({ mode, activeThread }) =>
+        mode === "task" ? (
+          <PrecisionWorkItemDetail
+            itemNumber={focusedWorkItemNumber}
+            botId={
+              activeThread
+                ? (agents?.find((a) => a.terminalId === activeThread.id)?.id ?? null)
+                : null
+            }
+            onSelectItemNumber={onSelectWorkItemNumber}
+          />
+        ) : (
+          <TaskDocStage task={taskDocData} />
+        )
+      }
       renderFiles={(opts) =>
         hubConnected ? (
           opts.surface === "stage" && focusedFileTarget ? (

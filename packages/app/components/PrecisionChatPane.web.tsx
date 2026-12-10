@@ -232,6 +232,39 @@ export function parseFileHrefPath(href: string): string | null {
 }
 
 /**
+ * Extract a work-item number from an internal `odk-item://9` href.
+ */
+export function parseWorkItemHref(href: string): number | null {
+  const m = /^odk-item:\/\/(\d{1,6})$/i.exec(href.trim());
+  if (!m) return null;
+  const num = Number.parseInt(m[1], 10);
+  return Number.isFinite(num) && num > 0 ? num : null;
+}
+
+const WORK_ITEM_REF_RE = /(^|[\s([（【「，。：,:])#(\d{1,5})(?![\w-])/g;
+
+/**
+ * Turn standalone `#9` work-item references in Markdown text into clickable
+ * `[#9](odk-item://9)` links, skipping fenced code blocks, inline code spans,
+ * and existing Markdown links.
+ */
+export function linkifyTaskRefsInMarkdown(markdown: string): string {
+  if (!markdown.includes("#")) return markdown;
+  const segments = markdown.split(/(```[\s\S]*?```|`[^`\n]+`|\[[^\]]*\]\([^)]*\))/g);
+  return segments
+    .map((seg, idx) => {
+      // Odd indices are protected code/link segments
+      if (idx % 2 === 1) return seg;
+      return seg.replace(
+        WORK_ITEM_REF_RE,
+        (_match, lead: string, digits: string) =>
+          `${lead}[#${digits}](odk-item://${digits})`,
+      );
+    })
+    .join("");
+}
+
+/**
  * Render Agent Markdown safely into HTML using `marked` (escaping raw HTML blocks
  * without double-escaping characters inside inline/fenced code spans).
  */
@@ -239,7 +272,7 @@ export function renderSafeMarkdownHtml(markdown: string): string {
   if (!markdown.trim()) return "";
   const renderer = new marked.Renderer();
   renderer.html = ({ text }: { text: string }) => escapeHtml(text);
-  const rendered = marked.parse(markdown, {
+  const rendered = marked.parse(linkifyTaskRefsInMarkdown(markdown), {
     gfm: true,
     breaks: true,
     async: false,
@@ -290,6 +323,8 @@ export interface PrecisionChatPaneProps {
   ) => void;
   /** Called when the user clicks a `file://` link inside a chat message. */
   onOpenFileLink?: (filePath: string, machineId: string) => void;
+  /** Called when the user clicks a `#N` Hub work-item reference inside chat. */
+  onOpenWorkItem?: (itemNumber: number) => void;
   answeredQuestions: Record<string, string>;
 }
 
@@ -308,6 +343,7 @@ export function PrecisionChatPane({
   onSend,
   onAnswerQuestion,
   onOpenFileLink,
+  onOpenWorkItem,
   answeredQuestions,
 }: PrecisionChatPaneProps) {
   const { locale, t } = useI18n();
@@ -647,6 +683,8 @@ export function PrecisionChatPane({
 
   const onOpenFileLinkRef = useRef(onOpenFileLink);
   onOpenFileLinkRef.current = onOpenFileLink;
+  const onOpenWorkItemRef = useRef(onOpenWorkItem);
+  onOpenWorkItemRef.current = onOpenWorkItem;
   const onAnswerQuestionRef = useRef(onAnswerQuestion);
   onAnswerQuestionRef.current = onAnswerQuestion;
   const activeThreadCwdRef = useRef(activeThread?.cwd);
@@ -669,6 +707,12 @@ export function PrecisionChatPane({
 
       e.preventDefault();
       e.stopPropagation();
+
+      const workItemNum = parseWorkItemHref(href);
+      if (workItemNum !== null) {
+        onOpenWorkItemRef.current?.(workItemNum);
+        return;
+      }
 
       if (isExternalNavigableUrl(href)) {
         openExternalUrl(href);
@@ -855,7 +899,22 @@ export function PrecisionChatPane({
                     ) : null}
                     {cleanText ? (
                       <div className="max-w-[min(82%,600px)] whitespace-pre-wrap break-words rounded-[16px_6px_16px_16px] bg-surface-hover/65 px-3.5 py-2.5 text-sm leading-[1.55] text-foreground">
-                        {cleanText}
+                        {cleanText.split(/(#\d{1,5})(?![\w-])/g).map((part, idx) => {
+                          const m = /^#(\d{1,5})$/.exec(part);
+                          if (!m) return <React.Fragment key={idx}>{part}</React.Fragment>;
+                          const num = Number.parseInt(m[1], 10);
+                          return (
+                            <button
+                              key={idx}
+                              type="button"
+                              onClick={() => onOpenWorkItemRef.current?.(num)}
+                              className="mx-0.5 inline-flex cursor-pointer items-center rounded border border-border-outline bg-surface px-1.5 py-0 font-mono text-xs font-semibold text-brand align-baseline transition-colors hover:border-brand/50 hover:bg-brand-soft"
+                              title={isZh ? `查看任务 #${num} 详情` : `Open work item #${num}`}
+                            >
+                              #{num}
+                            </button>
+                          );
+                        })}
                       </div>
                     ) : null}
                     {timeStr ? (

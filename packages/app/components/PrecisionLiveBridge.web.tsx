@@ -529,6 +529,9 @@ export function PrecisionLiveBridge({
     path: string;
     cwd?: string;
   } | null>(null);
+  const [focusedWorkItemNumber, setFocusedWorkItemNumber] = useState<
+    number | null
+  >(null);
   const chatEndRef = useRef<HTMLDivElement | null>(null);
   const transcriptTailRef = useRef<Record<string, string>>({});
 
@@ -1632,6 +1635,10 @@ export function PrecisionLiveBridge({
                 });
                 onSelectStageTab("files");
               }}
+              onOpenWorkItem={(itemNumber) => {
+                setFocusedWorkItemNumber(itemNumber);
+                onSelectStageTab("task");
+              }}
             />
           </div>
           </div>
@@ -1701,6 +1708,8 @@ export function PrecisionLiveBridge({
         filesTreesByMachine={filesTreesByMachine}
         focusedFileTarget={focusedFileTarget}
         onClearFocusedFile={() => setFocusedFileTarget(null)}
+        focusedWorkItemNumber={focusedWorkItemNumber}
+        onSelectWorkItemNumber={setFocusedWorkItemNumber}
         taskDocData={activeTaskDocData}
         onMoveToCloud={handleMoveToCloud}
         onOpenTaskChat={handleOpenTaskChat}

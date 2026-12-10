@@ -6,7 +6,9 @@ import {
   formatAttachmentSize,
   groupTranscriptBlocks,
   isCompactionSummaryMessage,
+  linkifyTaskRefsInMarkdown,
   parseFileHrefPath,
+  parseWorkItemHref,
   renderSafeMarkdownHtml,
 } from "./PrecisionChatPane.web";
 import type { TerminalTranscriptMessage } from "@/lib/terminalTranscriptApi";
@@ -94,5 +96,16 @@ describe("PrecisionChatPane helpers", () => {
     expect(isCompactionSummaryMessage("Please update the button height")).toBe(
       false,
     );
+  });
+
+  it("linkifies #N work-item references while skipping code spans and existing links", () => {
+    expect(linkifyTaskRefsInMarkdown("好的，#9 已验收，请看 #12")).toBe(
+      "好的，[#9](odk-item://9) 已验收，请看 [#12](odk-item://12)",
+    );
+    expect(
+      linkifyTaskRefsInMarkdown("Keep `#9` in code and [file](file:///a.ts#L10)"),
+    ).toBe("Keep `#9` in code and [file](file:///a.ts#L10)");
+    expect(parseWorkItemHref("odk-item://9")).toBe(9);
+    expect(parseWorkItemHref("https://example.com")).toBeNull();
   });
 });
