@@ -924,32 +924,61 @@ export function PrecisionLiveBridge({
       const lastMsg = msgs[msgs.length - 1];
       const pendingSince = pendingTurnSinceByThread[thread.id] ?? null;
 
-      if (liveRun && (liveRun.status === "working" || liveRun.status === "starting")) {
-        return {
-          busy: true,
-          phase: lastMsg?.role === "tool" ? "tooling" : "thinking",
-          startedAtMs: pendingSince ?? lastMsg?.at_ms ?? Date.now(),
-        };
-      }
-
+      // 1. User just sent a prompt and we haven't received a newer agent reply yet
       if (pendingSince !== null) {
-        return {
-          busy: true,
-          phase: lastMsg?.role === "tool" ? "tooling" : "thinking",
-          startedAtMs: pendingSince,
-        };
+        const lastAgentAfterSend =
+          lastMsg?.role === "agent" &&
+          typeof lastMsg.at_ms === "number" &&
+          lastMsg.at_ms >= pendingSince - 1000;
+        if (!lastAgentAfterSend && Date.now() - pendingSince < 180_000) {
+          return {
+            busy: true,
+            phase: lastMsg?.role === "tool" ? "tooling" : "thinking",
+            startedAtMs: pendingSince,
+          };
+        }
       }
 
+      // 2. If the transcript already ends with an agent reply (and no pending send),
+      // the turn is complete — ignore stale screen-detected "working" from agy/TUI.
+      if (lastMsg?.role === "agent") {
+        return { busy: false, phase: "idle", startedAtMs: null };
+      }
+
+      // 3. Active tool call or fresh user prompt in progress
       if (lastMsg && lastMsg.role === "tool" && !lastMsg.questions?.length) {
-        // Recent tool call (< 90s ago) indicates active execution
         const ageMs = lastMsg.at_ms ? Date.now() - lastMsg.at_ms : 0;
-        if (ageMs < 90_000) {
+        if (ageMs < 60_000) {
           return {
             busy: true,
             phase: "tooling",
             startedAtMs: lastMsg.at_ms ?? null,
           };
         }
+      }
+
+      if (lastMsg && lastMsg.role === "user") {
+        const ageMs = lastMsg.at_ms ? Date.now() - lastMsg.at_ms : 0;
+        if (ageMs < 60_000) {
+          return {
+            busy: true,
+            phase: "thinking",
+            startedAtMs: lastMsg.at_ms ?? null,
+          };
+        }
+      }
+
+      // 4. Only fall back to Hub agent_runs when transcript is empty
+      if (
+        msgs.length === 0 &&
+        liveRun &&
+        (liveRun.status === "working" || liveRun.status === "starting")
+      ) {
+        return {
+          busy: true,
+          phase: "thinking",
+          startedAtMs: null,
+        };
       }
 
       return { busy: false, phase: "idle", startedAtMs: null };
