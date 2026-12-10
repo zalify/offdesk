@@ -98,9 +98,14 @@ export function PrecisionNewChatDialog({
   const [submitting, setSubmitting] = useState<boolean>(false);
   const [error, setError] = useState<string | null>(null);
 
-  // Reset form defaults when opening
+  const wasOpenRef = React.useRef(false);
+
+  // Reset form defaults ONLY on false -> true transition of `open`
+  // (never on background Hub poll re-renders while the user is filling the form!)
   useEffect(() => {
-    if (!open) return;
+    const justOpened = open && !wasOpenRef.current;
+    wasOpenRef.current = open;
+    if (!justOpened) return;
     setError(null);
     setSubmitting(false);
     setLabel("");
