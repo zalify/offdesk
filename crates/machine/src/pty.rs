@@ -1572,17 +1572,8 @@ impl PtyManager {
         bot_handle: Option<String>,
     ) -> Result<WakePlan, String> {
         let hibernated = self.get_hibernated_session(id);
-        let effective_argv: Vec<String> = if !resume_argv.is_empty() {
-            resume_argv.to_vec()
-        } else {
-            hibernated
-                .as_ref()
-                .and_then(|h| h.resume.as_ref().map(|r| r.argv.clone()))
-                .unwrap_or_default()
-        };
-        let effective_agent = agent
-            .or_else(|| hibernated.as_ref().and_then(|h| h.agent))
-            .or_else(|| infer_agent_from_argv(&effective_argv));
+        let (effective_argv, effective_agent) =
+            resolve_wake_target(resume_argv, agent, hibernated.as_ref());
 
         // If already live, return idempotently without re-launching the agent.
         if self.has_live_session(id) {
@@ -1641,7 +1632,13 @@ impl PtyManager {
                         argv: effective_argv,
                     },
                 );
+            } else {
+                self.resume_commands.lock().unwrap().remove(id);
             }
+        } else {
+            // Runtime switch or zero-turn fresh launch: drop any stale resume
+            // command from the previous engine so `sessions.json` never keeps it.
+            self.resume_commands.lock().unwrap().remove(id);
         }
         self.persist();
 
@@ -1831,16 +1828,25 @@ pub struct PromptReadySample {
 }
 
 /// Stateful gate run after `WakeTerminal` (polled every ~500ms) to determine
-/// when the resumed agent is ready to accept queued messages without dropping
-/// keystrokes.
+/// when the resumed or freshly switched agent is ready to accept queued
+/// messages without dropping keystrokes.
 #[derive(Debug, Default)]
 pub struct PromptReadyGate {
     ready_streak: u32,
+    detected_idle_streak: u32,
 }
 
 impl PromptReadyGate {
+    /// Fallback idle polls (~5.0s at 500ms/poll) once the expected agent process
+    /// is running with no attention prompt and not working, in case a freshly
+    /// launched agent has not opened a session file yet and changed its TUI text.
+    const DETECTED_IDLE_FALLBACK_POLLS: u32 = 10;
+
     pub fn new() -> Self {
-        Self { ready_streak: 0 }
+        Self {
+            ready_streak: 0,
+            detected_idle_streak: 0,
+        }
     }
 
     pub fn poll(
@@ -1854,7 +1860,13 @@ impl PromptReadyGate {
         };
         if sample.attention.is_some() || sample.agent_working {
             self.ready_streak = 0;
+            self.detected_idle_streak = 0;
             return false;
+        }
+        if sample.detected_agent == Some(agent) {
+            self.detected_idle_streak += 1;
+        } else {
+            self.detected_idle_streak = 0;
         }
         match agent {
             offdesk_protocol::RunAgent::Claude => {
@@ -1871,7 +1883,7 @@ impl PromptReadyGate {
                     self.ready_streak >= 4
                 } else {
                     self.ready_streak = 0;
-                    false
+                    self.detected_idle_streak >= Self::DETECTED_IDLE_FALLBACK_POLLS
                 }
             }
             offdesk_protocol::RunAgent::Antigravity => {
@@ -1886,7 +1898,7 @@ impl PromptReadyGate {
                     self.ready_streak >= 3
                 } else {
                     self.ready_streak = 0;
-                    false
+                    self.detected_idle_streak >= Self::DETECTED_IDLE_FALLBACK_POLLS
                 }
             }
             offdesk_protocol::RunAgent::Codex => {
@@ -1895,13 +1907,13 @@ impl PromptReadyGate {
                         || sample
                             .screen
                             .as_deref()
-                            .is_some_and(|s| !s.trim().is_empty()))
+                            .is_some_and(screen_has_codex_ready_ui))
                 {
                     self.ready_streak += 1;
                     self.ready_streak >= 3
                 } else {
                     self.ready_streak = 0;
-                    false
+                    self.detected_idle_streak >= Self::DETECTED_IDLE_FALLBACK_POLLS
                 }
             }
             offdesk_protocol::RunAgent::Other => {
@@ -1917,12 +1929,57 @@ impl PromptReadyGate {
     }
 }
 
+/// Resolve the effective `(resume_argv, agent)` for `wake_terminal`.
+///
+/// Crucially, when the caller requests a specific `agent` (e.g. during a
+/// runtime switch `agy -> codex` where `requested_argv` is empty), never fall
+/// back to a `hibernated_sessions` resume command belonging to a DIFFERENT
+/// engine — return empty `argv` so `build_wake_launch_command` fresh-launches
+/// the target runtime via `agent_start::startup_command`.
+fn resolve_wake_target(
+    requested_argv: &[String],
+    requested_agent: Option<offdesk_protocol::RunAgent>,
+    hibernated: Option<&HibernatedSession>,
+) -> (Vec<String>, Option<offdesk_protocol::RunAgent>) {
+    if !requested_argv.is_empty() {
+        let argv = requested_argv.to_vec();
+        let inferred = infer_agent_from_argv(&argv);
+        if let (Some(req), Some(inf)) = (requested_agent, inferred) {
+            if req != inf {
+                return (Vec::new(), Some(req));
+            }
+        }
+        let agent = requested_agent
+            .or(inferred)
+            .or_else(|| hibernated.and_then(|h| h.agent));
+        return (argv, agent);
+    }
+
+    if let Some(target_agent) = requested_agent {
+        let compatible_argv = hibernated
+            .and_then(|h| h.resume.as_ref())
+            .filter(|r| agent_kind_to_run_agent(r.agent) == target_agent)
+            .map(|r| r.argv.clone())
+            .unwrap_or_default();
+        return (compatible_argv, Some(target_agent));
+    }
+
+    let argv = hibernated
+        .and_then(|h| h.resume.as_ref())
+        .map(|r| r.argv.clone())
+        .unwrap_or_default();
+    let agent = hibernated
+        .and_then(|h| h.agent)
+        .or_else(|| infer_agent_from_argv(&argv));
+    (argv, agent)
+}
+
 fn screen_has_claude_prompt(screen: &str) -> bool {
     screen
         .lines()
         .rev()
         .map(str::trim)
-        .filter(|l| !l.is_empty())
+        .filter(|l| !l.is_empty() && !l.contains("OFFDESK_RUN_ID="))
         .take(10)
         .any(|line| line.starts_with('❯') || line.starts_with('›') || line.starts_with('>'))
 }
@@ -1932,7 +1989,7 @@ fn screen_has_agy_ready_ui(screen: &str) -> bool {
         .lines()
         .rev()
         .map(str::trim)
-        .filter(|l| !l.is_empty())
+        .filter(|l| !l.is_empty() && !l.contains("OFFDESK_RUN_ID="))
         .take(8)
         .any(|line| {
             let lc = line.to_ascii_lowercase();
@@ -1940,6 +1997,23 @@ fn screen_has_agy_ready_ui(screen: &str) -> bool {
                 || line.starts_with('❯')
                 || line.starts_with('›')
                 || line.starts_with('>')
+        })
+}
+
+fn screen_has_codex_ready_ui(screen: &str) -> bool {
+    screen
+        .lines()
+        .rev()
+        .map(str::trim)
+        .filter(|l| !l.is_empty() && !l.contains("OFFDESK_RUN_ID="))
+        .take(10)
+        .any(|line| {
+            let lc = line.to_ascii_lowercase();
+            line.starts_with('›')
+                || line.starts_with('❯')
+                || lc.contains("? for shortcuts")
+                || lc.contains("context left")
+                || lc.contains("openai codex")
         })
 }
 
@@ -3727,5 +3801,233 @@ mod tests {
         assert_eq!(outcome.session_id.as_deref(), Some(nonexistent_session));
         assert_eq!(outcome.cols, 120);
         assert_eq!(outcome.rows, 40);
+    }
+
+    #[test]
+    fn resolve_wake_target_never_reuses_incompatible_hibernated_resume_on_runtime_switch() {
+        use crate::revive::{AgentKind, ResumeCommand};
+        use offdesk_protocol::RunAgent;
+
+        let hib_agy = HibernatedSession {
+            title: "bot".into(),
+            cwd: "/tmp".into(),
+            cols: 120,
+            rows: 40,
+            resume: Some(ResumeCommand {
+                agent: AgentKind::Antigravity,
+                argv: vec![
+                    "agy".into(),
+                    "--conversation".into(),
+                    "4ae4329b-951b-4cd5-bc68-4dbe50a5e81c".into(),
+                    "--dangerously-skip-permissions".into(),
+                ],
+            }),
+            session_id: Some("4ae4329b-951b-4cd5-bc68-4dbe50a5e81c".into()),
+            agent: Some(RunAgent::Antigravity),
+        };
+        let hib_claude = HibernatedSession {
+            title: "bot".into(),
+            cwd: "/tmp".into(),
+            cols: 120,
+            rows: 40,
+            resume: Some(ResumeCommand {
+                agent: AgentKind::Claude,
+                argv: vec!["claude".into(), "--resume".into(), "sess-1".into()],
+            }),
+            session_id: Some("sess-1".into()),
+            agent: Some(RunAgent::Claude),
+        };
+        let hib_codex = HibernatedSession {
+            title: "bot".into(),
+            cwd: "/tmp".into(),
+            cols: 120,
+            rows: 40,
+            resume: Some(ResumeCommand {
+                agent: AgentKind::Codex,
+                argv: vec!["codex".into(), "resume".into(), "thread-1".into()],
+            }),
+            session_id: Some("thread-1".into()),
+            agent: Some(RunAgent::Codex),
+        };
+
+        // 1. agy -> codex with empty resume_argv must NOT inherit old agy resume!
+        let (argv, agent) = resolve_wake_target(&[], Some(RunAgent::Codex), Some(&hib_agy));
+        assert!(argv.is_empty(), "expected fresh launch, got {argv:?}");
+        assert_eq!(agent, Some(RunAgent::Codex));
+
+        // 2. claude -> agy with empty resume_argv must NOT inherit old claude resume!
+        let (argv, agent) =
+            resolve_wake_target(&[], Some(RunAgent::Antigravity), Some(&hib_claude));
+        assert!(argv.is_empty(), "expected fresh launch, got {argv:?}");
+        assert_eq!(agent, Some(RunAgent::Antigravity));
+
+        // 3. codex -> claude with empty resume_argv must NOT inherit old codex resume!
+        let (argv, agent) = resolve_wake_target(&[], Some(RunAgent::Claude), Some(&hib_codex));
+        assert!(argv.is_empty(), "expected fresh launch, got {argv:?}");
+        assert_eq!(agent, Some(RunAgent::Claude));
+
+        // 4. Same-agent fallback still works when requested_argv is empty and agent matches.
+        let (argv, agent) =
+            resolve_wake_target(&[], Some(RunAgent::Antigravity), Some(&hib_agy));
+        assert_eq!(argv.first().map(String::as_str), Some("agy"));
+        assert_eq!(agent, Some(RunAgent::Antigravity));
+
+        // 5. Explicit mismatched requested_argv vs requested_agent prefers target agent fresh launch.
+        let stale_agy = vec!["agy".into(), "--conversation".into(), "old".into()];
+        let (argv, agent) = resolve_wake_target(&stale_agy, Some(RunAgent::Codex), Some(&hib_agy));
+        assert!(argv.is_empty(), "mismatched stale argv must be dropped: {argv:?}");
+        assert_eq!(agent, Some(RunAgent::Codex));
+
+        // 6. No requested agent & no requested argv -> falls back to hibernated session.
+        let (argv, agent) = resolve_wake_target(&[], None, Some(&hib_claude));
+        assert_eq!(argv, vec!["claude", "--resume", "sess-1"]);
+        assert_eq!(agent, Some(RunAgent::Claude));
+    }
+
+    #[test]
+    fn runtime_switch_builds_fresh_bot_startup_commands_for_codex_agy_and_claude() {
+        use offdesk_protocol::{AgentPermissionMode, RunAgent};
+
+        let tid = "77777777-7777-4777-8777-777777777777";
+        let no_settings = |_: &str,
+                           _: bool,
+                           _: Option<AgentPermissionMode>,
+                           _: Option<&[String]>|
+         -> Result<Option<PathBuf>, String> { Ok(None) };
+        let no_codex = |_: &str| -> Result<Option<String>, String> { Ok(None) };
+
+        // agy -> codex (fresh launch with Bot Auto -> --yolo)
+        let codex_cmd = build_wake_launch_command_with(
+            tid,
+            &[],
+            Some(RunAgent::Codex),
+            true,
+            false,
+            Some(AgentPermissionMode::Auto),
+            Some("v3-worker".into()),
+            None,
+            no_settings,
+            no_codex,
+        )
+        .unwrap()
+        .unwrap();
+        assert!(codex_cmd.contains("OFFDESK_RUN_ID="), "{codex_cmd}");
+        assert!(codex_cmd.contains(" codex --yolo"), "{codex_cmd}");
+        assert!(!codex_cmd.contains("agy"), "{codex_cmd}");
+
+        // claude -> agy (fresh launch with Bot Auto -> --dangerously-skip-permissions)
+        let agy_cmd = build_wake_launch_command_with(
+            tid,
+            &[],
+            Some(RunAgent::Antigravity),
+            true,
+            true,
+            Some(AgentPermissionMode::Auto),
+            Some("v3-dispatcher".into()),
+            None,
+            no_settings,
+            no_codex,
+        )
+        .unwrap()
+        .unwrap();
+        assert!(agy_cmd.contains("OFFDESK_RUN_ID="), "{agy_cmd}");
+        assert!(
+            agy_cmd.contains(" agy --dangerously-skip-permissions"),
+            "{agy_cmd}"
+        );
+        assert!(!agy_cmd.contains("claude"), "{agy_cmd}");
+
+        // codex -> claude (fresh launch with Bot Auto -> bypassPermissions + --settings)
+        let claude_cmd = build_wake_launch_command_with(
+            tid,
+            &[],
+            Some(RunAgent::Claude),
+            true,
+            false,
+            Some(AgentPermissionMode::Auto),
+            Some("v3-worker".into()),
+            None,
+            no_settings,
+            no_codex,
+        )
+        .unwrap()
+        .unwrap();
+        assert!(claude_cmd.contains("OFFDESK_RUN_ID="), "{claude_cmd}");
+        assert!(
+            claude_cmd.contains(" claude --permission-mode bypassPermissions --settings "),
+            "{claude_cmd}"
+        );
+        assert!(!claude_cmd.contains("codex"), "{claude_cmd}");
+    }
+
+    #[test]
+    fn prompt_ready_gate_handles_fresh_codex_claude_and_agy_after_runtime_switch() {
+        use offdesk_protocol::RunAgent;
+
+        // Fresh Codex: bare shell echo of startup command must NOT pass prematurely.
+        let mut codex_gate = PromptReadyGate::new();
+        let shell_echo = PromptReadySample {
+            detected_agent: Some(RunAgent::Codex),
+            screen: Some("> env OFFDESK_RUN_ID=123 codex --yolo\n".into()),
+            has_open_session: false,
+            ..Default::default()
+        };
+        assert!(!codex_gate.poll(Some(RunAgent::Codex), &shell_echo));
+        assert!(!codex_gate.poll(Some(RunAgent::Codex), &shell_echo));
+        assert!(!codex_gate.poll(Some(RunAgent::Codex), &shell_echo));
+
+        // Once Codex TUI renders its prompt/footer, passes after 3 polls (1.5s).
+        let codex_tui = PromptReadySample {
+            detected_agent: Some(RunAgent::Codex),
+            screen: Some("OpenAI Codex\n› \n? for shortcuts   100% context left".into()),
+            has_open_session: false,
+            ..Default::default()
+        };
+        assert!(!codex_gate.poll(Some(RunAgent::Codex), &codex_tui));
+        assert!(!codex_gate.poll(Some(RunAgent::Codex), &codex_tui));
+        assert!(codex_gate.poll(Some(RunAgent::Codex), &codex_tui));
+
+        // Unknown future Codex TUI still passes via 10-poll (5s) idle safety net.
+        let mut fallback_gate = PromptReadyGate::new();
+        let unknown_tui = PromptReadySample {
+            detected_agent: Some(RunAgent::Codex),
+            screen: Some("custom minimal banner".into()),
+            has_open_session: false,
+            ..Default::default()
+        };
+        for _ in 0..9 {
+            assert!(!fallback_gate.poll(Some(RunAgent::Codex), &unknown_tui));
+        }
+        assert!(fallback_gate.poll(Some(RunAgent::Codex), &unknown_tui));
+
+        // Fresh Claude: shell echo of `OFFDESK_RUN_ID=...` must NOT count as Claude prompt.
+        let mut claude_gate = PromptReadyGate::new();
+        let claude_echo = PromptReadySample {
+            detected_agent: Some(RunAgent::Claude),
+            screen: Some("> env OFFDESK_RUN_ID=123 claude --permission-mode bypassPermissions".into()),
+            ..Default::default()
+        };
+        for _ in 0..4 {
+            assert!(!claude_gate.poll(Some(RunAgent::Claude), &claude_echo));
+        }
+        // SessionStart hook firing immediately unblocks fresh Claude.
+        let claude_hooked = PromptReadySample {
+            detected_agent: Some(RunAgent::Claude),
+            saw_hook_idle: true,
+            ..Default::default()
+        };
+        assert!(claude_gate.poll(Some(RunAgent::Claude), &claude_hooked));
+
+        // Fresh Antigravity: zero-turn agy with `? for shortcuts` footer passes in 3 polls.
+        let mut agy_gate = PromptReadyGate::new();
+        let agy_fresh = PromptReadySample {
+            detected_agent: Some(RunAgent::Antigravity),
+            screen: Some("Antigravity\n? for shortcuts".into()),
+            has_open_session: false,
+            ..Default::default()
+        };
+        assert!(!agy_gate.poll(Some(RunAgent::Antigravity), &agy_fresh));
+        assert!(!agy_gate.poll(Some(RunAgent::Antigravity), &agy_fresh));
+        assert!(agy_gate.poll(Some(RunAgent::Antigravity), &agy_fresh));
     }
 }

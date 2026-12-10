@@ -10,10 +10,19 @@ import {
   type ArtifactRef,
 } from "@/lib/assistantModel";
 import { describeBotError } from "@/lib/botErrors";
+import { botEngineLabel, shouldShowHookUpgrade } from "@/lib/botRuntime";
 import { listJournal, type JournalRow } from "@/lib/botDossierApi";
 import { listRoutines, updateRoutine, formatSchedule, type BotRoutine } from "@/lib/botRoutinesApi";
 import { openBotDialog, openLedger, refreshBots } from "@/lib/botsStore";
-import { hibernateBot, listWorkItems, patchTerminalBot, wakeBot, type TerminalBot, type WorkItem } from "@/lib/terminalBotsApi";
+import {
+  hibernateBot,
+  listWorkItems,
+  patchTerminalBot,
+  upgradeBotHooks,
+  wakeBot,
+  type TerminalBot,
+  type WorkItem,
+} from "@/lib/terminalBotsApi";
 import { ArtifactGlyph } from "./AssistantArtifacts.web";
 import { AssistantAvatar } from "./AssistantAvatar.web";
 
@@ -326,7 +335,7 @@ function ComputerSection({
   const online = bot.machine_online !== false;
   const sleepState = bot.sleep_state ?? "active";
   const [keepAwakeOverride, setKeepAwakeOverride] = useState<boolean | null>(null);
-  const [busy, setBusy] = useState<"hibernate" | "wake" | "keep_awake" | null>(null);
+  const [busy, setBusy] = useState<"hibernate" | "wake" | "keep_awake" | "upgrade" | null>(null);
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
@@ -340,6 +349,8 @@ function ComputerSection({
   const canWake = online && (sleepState === "hibernated" || sleepState === "wake_failed");
   const isWaking = sleepState === "waking";
   const isHibernating = sleepState === "hibernating";
+  const canSwitchRuntime = online && !isWaking && !isHibernating;
+  const showHookUpgrade = shouldShowHookUpgrade(bot);
 
   const toggleKeepAwake = async () => {
     if (busy) return;
@@ -359,16 +370,18 @@ function ComputerSection({
     }
   };
 
-  const runSleepAction = async (kind: "hibernate" | "wake") => {
+  const runSleepAction = async (kind: "hibernate" | "wake" | "upgrade") => {
     if (busy) return;
     setBusy(kind);
     setError(null);
     try {
       if (kind === "hibernate") await hibernateBot(bot.id);
-      else await wakeBot(bot.id);
+      else if (kind === "wake") await wakeBot(bot.id);
+      else await upgradeBotHooks(bot.id);
       await refreshBots();
     } catch (err) {
-      setError(describeBotError(err, kind === "hibernate" ? "休眠失败" : "唤醒失败").message);
+      const fallback = kind === "hibernate" ? "休眠失败" : kind === "wake" ? "唤醒失败" : "热升级失败";
+      setError(describeBotError(err, fallback).message);
     } finally {
       setBusy(null);
     }
@@ -393,7 +406,37 @@ function ComputerSection({
           ))}
         </div>
       )}
-      <div className="odk-as-rail-routine" data-testid="assistant-rail-keep-awake" style={{ marginTop: 10 }}>
+      <div className="odk-as-rail-routine" data-testid="assistant-rail-runtime" style={{ marginTop: 10 }}>
+        <span className="odk-as-rail-routine-main">
+          <span className="odk-as-rail-row-title">引擎</span>
+          <span className="odk-as-rail-routine-when" data-testid="assistant-rail-engine">
+            {botEngineLabel(bot.engine)}
+          </span>
+        </span>
+        <button
+          type="button"
+          className="odk-as-rail-more"
+          data-testid="assistant-rail-switch-runtime"
+          disabled={!canSwitchRuntime || busy !== null}
+          onClick={() => openBotDialog({ kind: "switch_runtime", bot })}
+        >
+          切换引擎
+          <ChevronRight size={12} aria-hidden />
+        </button>
+      </div>
+      {showHookUpgrade && (
+        <button
+          type="button"
+          className="odk-as-rail-suggest"
+          data-testid="assistant-rail-upgrade-hooks"
+          disabled={busy !== null}
+          style={{ marginTop: 8 }}
+          onClick={() => void runSleepAction("upgrade")}
+        >
+          {busy === "upgrade" ? "正在热升级钩子…" : "热重启并挂载状态钩子"}
+        </button>
+      )}
+      <div className="odk-as-rail-routine" data-testid="assistant-rail-keep-awake" style={{ marginTop: 8 }}>
         <span className="odk-as-rail-routine-main">
           <span className="odk-as-rail-row-title">保持常驻</span>
           <span className="odk-as-rail-routine-when">开启后空闲时不会自动休眠</span>

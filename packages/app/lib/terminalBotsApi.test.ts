@@ -14,6 +14,8 @@ import {
   sendToBot,
   patchTerminalBot,
   startAgentRun,
+  switchBotRuntime,
+  upgradeBotHooks,
   wakeBot,
 } from "./terminalBotsApi";
 
@@ -71,6 +73,33 @@ describe("hibernateBot / wakeBot", () => {
     request.mockResolvedValueOnce({ bot: { id: "b/1", sleep_state: "waking" } });
     await expect(wakeBot("b/1")).resolves.toEqual({ id: "b/1", sleep_state: "waking" });
     expect(request).toHaveBeenLastCalledWith("POST", "/api/terminal-bots/b%2F1/wake");
+  });
+});
+
+describe("switchBotRuntime / upgradeBotHooks", () => {
+  it("posts to /switch-runtime with only defined optional flags", async () => {
+    request.mockResolvedValueOnce({ bot: { id: "b/1", engine: "codex" }, carried_messages: 6 });
+    await expect(
+      switchBotRuntime("b/1", { agent: "codex", carry_context: true, wake: false }),
+    ).resolves.toEqual({ bot: { id: "b/1", engine: "codex" }, carried_messages: 6 });
+    expect(request).toHaveBeenLastCalledWith("POST", "/api/terminal-bots/b%2F1/switch-runtime", {
+      agent: "codex",
+      carry_context: true,
+      wake: false,
+    });
+
+    request.mockResolvedValueOnce({ bot: { id: "b1", engine: "claude" }, carried_messages: 0 });
+    await switchBotRuntime("b1", { agent: "claude", force: true });
+    expect(request).toHaveBeenLastCalledWith("POST", "/api/terminal-bots/b1/switch-runtime", {
+      agent: "claude",
+      force: true,
+    });
+  });
+
+  it("posts to /upgrade-hooks and unwraps the bot view", async () => {
+    request.mockResolvedValueOnce({ bot: { id: "b/1", sleep_state: "waking" } });
+    await expect(upgradeBotHooks("b/1")).resolves.toEqual({ id: "b/1", sleep_state: "waking" });
+    expect(request).toHaveBeenLastCalledWith("POST", "/api/terminal-bots/b%2F1/upgrade-hooks");
   });
 });
 

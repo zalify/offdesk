@@ -11,7 +11,7 @@ import { composerBlock, dispatcherMenuState } from "@/lib/assistantModel";
 import type { TerminalBot } from "@/lib/terminalBotsApi";
 import { AssistantComposer, AssistantList, AssistantNewMenu } from "./AssistantPage.web";
 import { AssistantRail } from "./AssistantRail.web";
-import { BotFormDialog, BotImportDialog } from "./BotDialogHost.web";
+import { BotFormDialog, BotImportDialog, BotSwitchRuntimeDialog } from "./BotDialogHost.web";
 import { TeamRow } from "./TeamRows.web";
 
 const noop = () => {};
@@ -366,5 +366,122 @@ describe("Terminal-to-Bot dialogs (BotFormDialog & BotImportDialog)", () => {
     expect(html).toContain('data-testid="bot-import-empty"');
     expect(html).toContain('data-testid="bot-import-fallback-create"');
     expect(html).not.toContain('data-testid="bot-import-submit"');
+  });
+});
+
+describe("Bot runtime switching UI", () => {
+  it("BotSwitchRuntimeDialog shows current engine, disables current/uninstalled, and renders wake toggle for hibernated Bots", () => {
+    const html = renderToStaticMarkup(
+      createElement(BotSwitchRuntimeDialog, {
+        bot: bot({
+          id: "b1",
+          name: "v3-dispatcher",
+          engine: "antigravity",
+          sleep_state: "hibernated",
+          machine_online: true,
+        }),
+        initialInstalled: [
+          { agent: "antigravity", version: "1.0" },
+          { agent: "codex", version: "1.0" },
+        ],
+      }),
+    );
+    expect(html).toContain('data-testid="bot-switch-runtime-dialog"');
+    expect(html).toContain("Antigravity");
+    const claudeBtn = /<button[^>]*data-testid="bot-switch-engine-claude"[^>]*>.*?<\/button>/.exec(html)?.[0] ?? "";
+    const codexBtn = /<button[^>]*data-testid="bot-switch-engine-codex"[^>]*>.*?<\/button>/.exec(html)?.[0] ?? "";
+    const agyBtn = /<button[^>]*data-testid="bot-switch-engine-antigravity"[^>]*>.*?<\/button>/.exec(html)?.[0] ?? "";
+    expect(claudeBtn).toContain("disabled=");
+    expect(claudeBtn).toContain("未安装");
+    expect(codexBtn).not.toContain("disabled=");
+    expect(codexBtn).toContain('aria-checked="true"');
+    expect(agyBtn).toContain("disabled=");
+    expect(agyBtn).toContain("当前");
+    expect(html).toContain('data-testid="bot-switch-carry-context"');
+    expect(html).toContain('data-testid="bot-switch-wake"');
+    expect(html).not.toContain('data-testid="bot-switch-force"');
+  });
+
+  it("BotSwitchRuntimeDialog offers force switch when Bot is busy and hides wake toggle when active", () => {
+    const html = renderToStaticMarkup(
+      createElement(BotSwitchRuntimeDialog, {
+        bot: bot({
+          id: "b1",
+          name: "ann",
+          engine: "claude",
+          sleep_state: "active",
+          run_status: "working",
+          machine_online: true,
+        }),
+        initialInstalled: [
+          { agent: "claude", version: "1.0" },
+          { agent: "codex", version: "1.0" },
+        ],
+      }),
+    );
+    expect(html).toContain('data-testid="bot-switch-force"');
+    expect(html).toContain("强制切换");
+    expect(html).not.toContain('data-testid="bot-switch-wake"');
+  });
+
+  it("AssistantRail shows runtime + 切换引擎 + optional hook upgrade for unhooked Claude, while preserving machine-meta", () => {
+    const html = renderToStaticMarkup(
+      createElement(AssistantRail, {
+        bot: bot({
+          id: "b1",
+          name: "ann",
+          cwd: "/opt/offdesk",
+          engine: "claude",
+          run_reporting: false,
+          reachable: true,
+          machine_online: true,
+          sleep_state: "active",
+        }),
+        isDispatcher: false,
+        fallbackId: "b1",
+        library: [],
+        machineName: "9950",
+        onOpenArtifact: noop,
+        onOpenTerminal: noop,
+      }),
+    );
+    expect(html).toContain('data-testid="assistant-rail-machine-meta"');
+    expect(html).toContain("claude");
+    expect(html).toContain('data-testid="assistant-rail-engine"');
+    expect(html).toContain("Claude Code");
+    expect(html).toContain('data-testid="assistant-rail-switch-runtime"');
+    expect(html).toContain('data-testid="assistant-rail-upgrade-hooks"');
+  });
+
+  it("TeamRow renders 切换引擎… when online and hides it when disconnected", () => {
+    const common = {
+      isManager: false,
+      touch: false,
+      menuOpen: true,
+      onToggleMenu: noop,
+      onOpen: noop,
+      onMakeManager: noop,
+      onDossier: noop,
+      onSwitchRuntime: noop,
+      onHibernate: noop,
+      onWake: noop,
+      onToggleKeepAwake: noop,
+      onCancel: noop,
+    };
+    const onlineHtml = renderToStaticMarkup(
+      createElement(TeamRow, {
+        ...common,
+        bot: bot({ id: "b1", name: "ann", machine_online: true, sleep_state: "active" }),
+      }),
+    );
+    expect(onlineHtml).toContain('data-testid="team-switch-runtime"');
+
+    const offlineHtml = renderToStaticMarkup(
+      createElement(TeamRow, {
+        ...common,
+        bot: bot({ id: "b1", name: "ann", machine_online: false, sleep_state: "active" }),
+      }),
+    );
+    expect(offlineHtml).not.toContain('data-testid="team-switch-runtime"');
   });
 });

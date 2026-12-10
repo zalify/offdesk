@@ -7,7 +7,9 @@ use crate::agent_browser_stream::{Frame, NodeAction, Params, Streams, ViewerMsg}
 mod agent_runs;
 mod bot_hibernation;
 pub use agent_runs::{AnswerError, StartError, START_TIMEOUT};
-pub use bot_hibernation::{HibernateError, WakeError};
+pub use bot_hibernation::{
+    HibernateError, SwitchRuntimeError, SwitchRuntimeRequest, WakeError,
+};
 use offdesk_protocol::{
     AgentBrowserController, AgentBrowserHandoff, AgentBrowserInfo, AgentBrowserInputEvent,
     AgentBrowserReclaim, AgentSessionInfo, MouseAction, BrowserEvent, BrowserEventEnvelope, BrowserStateSnapshot,
