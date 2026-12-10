@@ -17,6 +17,7 @@ import type { DraftInfo } from "@/lib/api";
 import { PrecisionAgentDossierPanel } from "./PrecisionAgentDossierPanel.web";
 import { PrecisionDocsCanvasWorkspace } from "./PrecisionDocsCanvasWorkspace.web";
 import { PrecisionMobileShell } from "./PrecisionMobileShell.web";
+import { PrecisionPairMobileCard } from "./PrecisionPairMobileCard.web";
 import { PrecisionWorkItemDetail } from "./PrecisionWorkItemDetail.web";
 import { LiveCanvasStage } from "./LiveCanvasStage.web";
 import { TaskDocStage, type TaskDocData } from "./TaskDocStage.web";
@@ -319,6 +320,7 @@ export function PrecisionWorkbench({
       ),
     renderSettings: () => (
       <div className="flex h-full flex-col gap-6 overflow-y-auto p-5 max-w-[820px]">
+        <PrecisionPairMobileCard />
         <PrecisionAppearancePanel
           appearance={appearance}
           onAppearanceChange={handleAppearanceChange}
