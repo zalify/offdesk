@@ -1142,16 +1142,24 @@ mod unix_impl {
                 let _ = write_json_frame(&mut stream, &resp);
             }
             DaemonRequest::ListSessions => {
-                let sessions: Vec<DaemonSessionSnapshot> = state
+                // Clone Arcs under the map lock and drop it before taking
+                // per-session parser locks or querying `/proc` in `snapshot()`,
+                // so a slow `/proc` read under memory pressure never stalls
+                // other daemon RPCs (Attach/Create/Resize).
+                let alive_sessions: Vec<_> = state
                     .sessions
                     .lock()
                     .map(|map| {
                         map.values()
                             .filter(|s| s.alive.load(Ordering::Relaxed))
-                            .map(|s| s.snapshot())
+                            .cloned()
                             .collect()
                     })
                     .unwrap_or_default();
+                let sessions: Vec<DaemonSessionSnapshot> = alive_sessions
+                    .into_iter()
+                    .map(|s| s.snapshot())
+                    .collect();
                 let _ = write_json_frame(&mut stream, &DaemonResponse::Sessions { sessions });
             }
             DaemonRequest::CaptureScreen { id } => {
@@ -1581,12 +1589,21 @@ mod unix_impl {
         }
     }
 
-    pub fn list_sessions() -> Vec<DaemonSessionSnapshot> {
-        let sock = default_socket_path();
-        match rpc(&sock, &DaemonRequest::ListSessions) {
-            Ok(DaemonResponse::Sessions { sessions }) => sessions,
-            _ => Vec::new(),
+    pub fn try_list_sessions_at(socket_path: &Path) -> Result<Vec<DaemonSessionSnapshot>, String> {
+        match rpc(socket_path, &DaemonRequest::ListSessions)? {
+            DaemonResponse::Sessions { sessions } => Ok(sessions),
+            DaemonResponse::Err { message } => Err(message),
+            other => Err(format!("unexpected response: {:?}", other)),
         }
+    }
+
+    pub fn try_list_sessions() -> Result<Vec<DaemonSessionSnapshot>, String> {
+        let sock = default_socket_path();
+        try_list_sessions_at(&sock)
+    }
+
+    pub fn list_sessions() -> Vec<DaemonSessionSnapshot> {
+        try_list_sessions().unwrap_or_default()
     }
 
     pub fn capture_screen(id: &str) -> Option<String> {
@@ -2020,6 +2037,39 @@ mod unix_impl {
         }
 
         #[test]
+        fn try_list_sessions_at_returns_err_on_eof_or_missing_socket() {
+            // Missing socket must return Err rather than silently pretending
+            // zero sessions are alive.
+            let missing = PathBuf::from(format!(
+                "/tmp/offdesk-missing-{}.sock",
+                uuid::Uuid::new_v4()
+            ));
+            assert!(try_list_sessions_at(&missing).is_err());
+
+            // A socket that accepts and immediately closes (or fails mid-RPC)
+            // must also return Err so callers like SessionWatcher skip the poll.
+            let sock = PathBuf::from(format!(
+                "/tmp/offdesk-eof-{}.sock",
+                uuid::Uuid::new_v4()
+            ));
+            let _ = std::fs::remove_file(&sock);
+            let listener = UnixListener::bind(&sock).unwrap();
+            let handle = std::thread::spawn(move || {
+                if let Ok((stream, _)) = listener.accept() {
+                    drop(stream);
+                }
+            });
+            let result = try_list_sessions_at(&sock);
+            let _ = handle.join();
+            let _ = std::fs::remove_file(&sock);
+            assert!(
+                result.is_err(),
+                "expected Err when daemon closes connection, got {:?}",
+                result
+            );
+        }
+
+        #[test]
         fn intercept_terminal_queries_answers_dsr_and_da_and_strips_queries() {
             let input = b"hello\x1b[6nworld\x1b[c!\x1b[>0c";
             let (forward, reply) = intercept_terminal_queries(input, (4, 9));
@@ -2219,6 +2269,10 @@ pub mod non_unix_stub {
     }
 
     pub fn ensure_daemon_running() -> Result<PathBuf, String> {
+        Err("native pty-daemon is only supported on Unix".to_string())
+    }
+
+    pub fn try_list_sessions() -> Result<Vec<DaemonSessionSnapshot>, String> {
         Err("native pty-daemon is only supported on Unix".to_string())
     }
 }

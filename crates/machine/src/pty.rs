@@ -948,7 +948,40 @@ impl PtyManager {
             return vec![];
         }
 
-        let alive = tmux_list_sessions();
+        let alive = {
+            let mut attempt = 0;
+            loop {
+                match try_tmux_list_sessions() {
+                    Ok(list) => break list,
+                    Err(err) => {
+                        // A fresh boot leaves no daemon/tmux server listening
+                        // (`No such file or directory` / `Connection refused`);
+                        // retry briefly only on transient failures (like RPC
+                        // timeouts under heavy load) so we don't drop live
+                        // sessions on a transient stall.
+                        let server_absent = err.contains("Connection refused")
+                            || err.contains("No such file or directory");
+                        attempt += 1;
+                        if server_absent || attempt >= 3 {
+                            if !server_absent {
+                                tracing::warn!(
+                                    "Failed to list live sessions during recovery after {} attempts: {}",
+                                    attempt,
+                                    err
+                                );
+                            }
+                            break vec![];
+                        }
+                        tracing::warn!(
+                            "Transient error listing live sessions during recovery (attempt {}): {}",
+                            attempt,
+                            err
+                        );
+                        std::thread::sleep(std::time::Duration::from_millis(500));
+                    }
+                }
+            }
+        };
         let current_boot = crate::revive::current_boot_id();
         let mut recovered = vec![];
         let mut resume_plan: Vec<(String, Option<crate::revive::ResumeCommand>)> = vec![];
@@ -1449,37 +1482,60 @@ fn load_sessions_file() -> HashMap<String, PersistedSession> {
         .unwrap_or_default()
 }
 
-pub fn tmux_list_sessions() -> Vec<String> {
+/// List live session names, propagating transport/command errors instead of
+/// collapsing them into an empty list. Callers that act destructively on
+/// missing sessions (like `SessionWatcher`) MUST use this so a transient RPC
+/// timeout or OOM stall never looks like "every terminal died".
+pub fn try_tmux_list_sessions() -> Result<Vec<String>, String> {
     #[cfg(unix)]
     if use_native_pty_backend() {
-        return crate::pty_daemon::list_sessions()
-            .into_iter()
-            .map(|s| tmux_session_name(&s.id))
-            .collect();
+        return crate::pty_daemon::try_list_sessions().map(|sessions| {
+            sessions
+                .into_iter()
+                .map(|s| tmux_session_name(&s.id))
+                .collect()
+        });
     }
-    sessions_on_socket(tmux_socket())
+    try_sessions_on_socket(tmux_socket())
 }
 
 /// List sessions on a named socket without consulting `tmux_naming()` —
 /// this is what `tmux_naming()` itself uses to probe both sockets.
 fn sessions_on_socket(socket: &str) -> Vec<String> {
-    tmux_cmd()
+    try_sessions_on_socket(socket).unwrap_or_default()
+}
+
+fn is_tmux_no_server_stderr(stderr: &str) -> bool {
+    stderr.contains("no server running")
+        || stderr.contains("No such file or directory")
+        || stderr.contains("failed to connect to server")
+}
+
+fn try_sessions_on_socket(socket: &str) -> Result<Vec<String>, String> {
+    let output = tmux_cmd()
         .args(["-L", socket, "list-sessions", "-F", "#{session_name}"])
         .output()
-        .ok()
-        .and_then(|o| {
-            if o.status.success() {
-                Some(
-                    String::from_utf8_lossy(&o.stdout)
-                        .lines()
-                        .map(|s| s.to_string())
-                        .collect(),
-                )
-            } else {
-                None
-            }
-        })
-        .unwrap_or_default()
+        .map_err(|e| format!("tmux list-sessions failed to execute: {}", e))?;
+
+    if output.status.success() {
+        return Ok(String::from_utf8_lossy(&output.stdout)
+            .lines()
+            .map(|s| s.to_string())
+            .collect());
+    }
+
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    // tmux exits 1 with one of these messages when the server genuinely has no
+    // sessions running on this socket.
+    if is_tmux_no_server_stderr(&stderr) {
+        return Ok(Vec::new());
+    }
+
+    Err(format!(
+        "tmux list-sessions exited {}: {}",
+        output.status,
+        stderr.trim()
+    ))
 }
 
 /// Type one command line into a tmux session and press Enter. Literal
@@ -2116,5 +2172,16 @@ mod tests {
         assert!(message.starts_with("tmux not found on this node's PATH ("), "{message}");
         let denied = std::io::Error::from(std::io::ErrorKind::PermissionDenied);
         assert!(tmux_run_error("tmux send-keys", &denied).starts_with("Failed to run tmux send-keys: "));
+    }
+
+    #[test]
+    fn tmux_no_server_stderr_only_matches_genuine_absence() {
+        assert!(is_tmux_no_server_stderr("no server running on /tmp/tmux-1000/offdesk\n"));
+        assert!(is_tmux_no_server_stderr(
+            "error connecting to /tmp/tmux-1000/offdesk (No such file or directory)\n"
+        ));
+        assert!(is_tmux_no_server_stderr("failed to connect to server\n"));
+        assert!(!is_tmux_no_server_stderr("cannot allocate memory\n"));
+        assert!(!is_tmux_no_server_stderr(""));
     }
 }
