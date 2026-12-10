@@ -168,10 +168,8 @@ export function LiveCanvasStage({
         flexDirection: "column",
         height: "100%",
         minHeight: 0,
-        background: colors.bg0,
+        background: colors.bg1,
         color: colors.fg0,
-        border: `1px solid ${colors.lineSoft}`,
-        borderRadius: 6,
         overflow: "hidden",
       }}
     >
@@ -214,18 +212,20 @@ export function LiveCanvasStage({
               {taskRef}
             </span>
           ) : null}
-          <span
-            data-testid="canvas-version-pill"
-            className="odk-chip"
-            style={{
-              fontFamily: "var(--font-mono)",
-              color: "var(--color-brand, #4F46E5)",
-              borderColor: "rgb(var(--color-brand-rgb, 79 70 229) / 0.35)",
-              background: "rgb(var(--color-brand-rgb, 79 70 229) / 0.08)",
-            }}
-          >
-            {version}
-          </span>
+          {version ? (
+            <span
+              data-testid="canvas-version-pill"
+              className="odk-chip"
+              style={{
+                fontFamily: "var(--font-mono)",
+                color: "var(--color-brand, #4F46E5)",
+                borderColor: "rgb(var(--color-brand-rgb, 79 70 229) / 0.35)",
+                background: "rgb(var(--color-brand-rgb, 79 70 229) / 0.08)",
+              }}
+            >
+              {version}
+            </span>
+          ) : null}
         </div>
 
         {/* Zoom selector: 75% | 100% | 125% */}
@@ -326,11 +326,35 @@ export function LiveCanvasStage({
           overflow: "auto",
           padding: 16,
           display: "flex",
-          alignItems: "flex-start",
+          alignItems: !effectiveSrcDoc && !resolvedArtboard ? "center" : "flex-start",
           justifyContent: "center",
           background: colors.bg0,
         }}
       >
+        {!effectiveSrcDoc && !resolvedArtboard ? (
+          <div
+            data-testid="canvas-empty-state"
+            style={{
+              maxWidth: 360,
+              textAlign: "center",
+              display: "flex",
+              flexDirection: "column",
+              alignItems: "center",
+              gap: 8,
+              color: colors.fg2,
+            }}
+          >
+            <Layers size={20} strokeWidth={1.6} style={{ color: colors.fg3 }} />
+            <div style={{ fontSize: rem(13), fontWeight: 500, color: colors.fg0 }}>
+              {isZh ? "当前会话暂无关联画布" : "No live canvas linked yet"}
+            </div>
+            <div style={{ fontSize: rem(12), lineHeight: 1.5, color: colors.fg3 }}>
+              {isZh
+                ? "在左侧对话中让 Agent 生成页面、线框图或关联 offdesk.so 画布后，这里会实时同步预览。"
+                : "Ask the Agent to generate a UI preview or link an offdesk.so canvas to see it live here."}
+            </div>
+          </div>
+        ) : (
         <div
           data-testid="canvas-preview-frame"
           data-zoom={currentZoom}
@@ -486,6 +510,7 @@ export function LiveCanvasStage({
             </div>
           )}
         </div>
+        )}
       </div>
 
       {/* Bottom note strip */}

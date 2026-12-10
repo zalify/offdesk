@@ -178,7 +178,14 @@ export function PrecisionWorkbench({
       onRelayClick={onRelayClick}
       onOpenCommandPalette={onOpenCommandPalette}
       renderChat={renderChat}
-      renderCanvas={() => <LiveCanvasStage />}
+      renderCanvas={({ activeThread }) => (
+        <LiveCanvasStage
+          taskRef={activeThread?.cloudBinding?.cloudRef ?? activeThread?.ref ?? "ODK"}
+          version=""
+          artboards={[]}
+          syncState="idle"
+        />
+      )}
       renderTaskDoc={() => <TaskDocStage task={taskDocData} />}
       renderFiles={(opts) =>
         hubConnected ? (

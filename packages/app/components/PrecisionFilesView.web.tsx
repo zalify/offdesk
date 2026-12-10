@@ -1124,8 +1124,6 @@ export function PrecisionFilesView({
           minHeight: 0,
           background: "rgb(var(--color-bg-1))",
           color: "rgb(var(--color-fg-0))",
-          border: "1px solid rgb(var(--color-line-soft))",
-          borderRadius: 6,
           overflow: "hidden",
         }}
       >
