@@ -21,6 +21,41 @@ pub struct ResumeCommand {
     pub argv: Vec<String>,
 }
 
+impl ResumeCommand {
+    /// Extract the persisted agent session / conversation / thread id from `argv`.
+    pub fn session_id(&self) -> Option<&str> {
+        match self.agent {
+            AgentKind::Claude => flag_value(&self.argv, "--resume"),
+            AgentKind::Antigravity => flag_value(&self.argv, "--conversation"),
+            AgentKind::Codex => {
+                let idx = self.argv.iter().position(|t| t == "resume")?;
+                self.argv
+                    .get(idx + 1)
+                    .map(String::as_str)
+                    .filter(|s| !s.is_empty() && !s.starts_with('-'))
+            }
+        }
+    }
+}
+
+fn flag_value<'a>(argv: &'a [String], flag: &str) -> Option<&'a str> {
+    let prefix = format!("{flag}=");
+    for (i, tok) in argv.iter().enumerate() {
+        if tok == flag {
+            return argv
+                .get(i + 1)
+                .map(String::as_str)
+                .filter(|s| !s.is_empty() && !s.starts_with('-'));
+        }
+        if let Some(val) = tok.strip_prefix(&prefix) {
+            if !val.is_empty() {
+                return Some(val);
+            }
+        }
+    }
+    None
+}
+
 /// An id that changes on every boot of this machine; None when it cannot be
 /// read. Used to prove a reboot happened: a terminal persisted under another
 /// boot id died with the machine, not because its shell exited.
@@ -55,6 +90,9 @@ pub enum RecoverDecision {
     /// tmux dead, and the entry was persisted under a different boot id:
     /// recreate the session with the same terminal id.
     Revive,
+    /// Explicitly hibernated before shutdown/reboot: preserve metadata in
+    /// sessions.json without spawning a live PTY on startup.
+    KeepHibernated,
     /// Anything else: drop the entry (existing cleanup behavior).
     Drop,
 }
@@ -62,12 +100,16 @@ pub enum RecoverDecision {
 /// Pure decision for one persisted entry at startup.
 pub fn decide_recover(
     tmux_alive: bool,
+    hibernated: bool,
     entry_boot_id: Option<&str>,
     current_boot_id: Option<&str>,
     restore_on_reboot: bool,
 ) -> RecoverDecision {
     if tmux_alive {
         return RecoverDecision::Recover;
+    }
+    if hibernated {
+        return RecoverDecision::KeepHibernated;
     }
     match (entry_boot_id, current_boot_id) {
         (Some(entry), Some(current))
@@ -315,28 +357,80 @@ pub fn sanitize_agy_argv(argv: &[String], conversation_id: &str) -> Vec<String> 
     out
 }
 
-/// Extract a unique Antigravity conversation UUID from a process's open files
-/// (`.../antigravity-cli/presence/<uuid>.lock`).
+/// Extract a unique Antigravity conversation UUID from a process's open files:
+/// prefers `.../antigravity-cli/presence/<uuid>.lock`, and when no presence lock
+/// is open (e.g. a zero-turn `agy` session) falls back to its open SQLite
+/// database handle `.../antigravity-cli/conversations/<uuid>.db{,-wal,-shm}`.
 pub fn agy_conversation_id_from_files(files: &[PathBuf]) -> Option<String> {
-    let mut ids = files.iter().filter_map(|path| {
-        let name = path.file_name()?.to_str()?;
-        let id = name.strip_suffix(".lock")?;
-        let parent = path.parent()?.file_name()?.to_str()?;
-        if parent != "presence" {
-            return None;
+    let mut from_presence: Option<String> = None;
+    let mut presence_ambiguous = false;
+    let mut from_conversations: Option<String> = None;
+    let mut conversations_ambiguous = false;
+
+    for path in files {
+        let Some(name) = path.file_name().and_then(|s| s.to_str()) else {
+            continue;
+        };
+        let Some(parent_dir) = path.parent() else {
+            continue;
+        };
+        let Some(parent_name) = parent_dir.file_name().and_then(|s| s.to_str()) else {
+            continue;
+        };
+        let Some(root_dir) = parent_dir.parent() else {
+            continue;
+        };
+        if root_dir.file_name().and_then(|s| s.to_str()) != Some("antigravity-cli") {
+            continue;
         }
-        let grandparent = path.parent()?.parent()?.file_name()?.to_str()?;
-        if grandparent != "antigravity-cli" {
-            return None;
+
+        let (id, is_presence) = match parent_name {
+            "presence" => match name.strip_suffix(".lock") {
+                Some(id) => (id, true),
+                None => continue,
+            },
+            "conversations" => match name
+                .strip_suffix(".db")
+                .or_else(|| name.strip_suffix(".db-wal"))
+                .or_else(|| name.strip_suffix(".db-shm"))
+            {
+                Some(id) => (id, false),
+                None => continue,
+            },
+            _ => continue,
+        };
+
+        if uuid::Uuid::parse_str(id).is_err() {
+            continue;
         }
-        uuid::Uuid::parse_str(id).ok()?;
-        Some(id.to_string())
-    });
-    let first = ids.next()?;
-    if ids.any(|other| other != first) {
+
+        if is_presence {
+            if let Some(existing) = &from_presence {
+                if existing != id {
+                    presence_ambiguous = true;
+                }
+            } else {
+                from_presence = Some(id.to_string());
+            }
+        } else if let Some(existing) = &from_conversations {
+            if existing != id {
+                conversations_ambiguous = true;
+            }
+        } else {
+            from_conversations = Some(id.to_string());
+        }
+    }
+
+    if presence_ambiguous {
         return None;
     }
-    Some(first)
+    if from_presence.is_some() {
+        return from_presence;
+    }
+    if conversations_ambiguous {
+        return None;
+    }
+    from_conversations
 }
 
 // ── Claude session identity ─────────────────────────────────────────
@@ -615,41 +709,63 @@ mod tests {
 
     #[test]
     fn decide_recover_covers_the_decision_table() {
-        // Alive tmux always wins, regardless of boot ids or the opt-out flag.
+        // Alive tmux always wins, regardless of boot ids, hibernated, or opt-out flag.
         assert_eq!(
-            decide_recover(true, Some("old"), Some("new"), true),
+            decide_recover(true, false, Some("old"), Some("new"), true),
             RecoverDecision::Recover
         );
         assert_eq!(
-            decide_recover(true, None, None, false),
+            decide_recover(true, true, Some("old"), Some("new"), true),
             RecoverDecision::Recover
+        );
+        assert_eq!(
+            decide_recover(true, false, None, None, false),
+            RecoverDecision::Recover
+        );
+
+        // Dead tmux + hibernated -> always KeepHibernated (never drop, never spawn on boot).
+        assert_eq!(
+            decide_recover(false, true, Some("same"), Some("same"), true),
+            RecoverDecision::KeepHibernated
+        );
+        assert_eq!(
+            decide_recover(false, true, Some("old"), Some("new"), true),
+            RecoverDecision::KeepHibernated
+        );
+        assert_eq!(
+            decide_recover(false, true, Some("old"), Some("new"), false),
+            RecoverDecision::KeepHibernated
+        );
+        assert_eq!(
+            decide_recover(false, true, None, None, false),
+            RecoverDecision::KeepHibernated
         );
 
         // Dead tmux, missing boot ids -> Drop.
         assert_eq!(
-            decide_recover(false, None, Some("new"), true),
+            decide_recover(false, false, None, Some("new"), true),
             RecoverDecision::Drop
         );
         assert_eq!(
-            decide_recover(false, Some("old"), None, true),
+            decide_recover(false, false, Some("old"), None, true),
             RecoverDecision::Drop
         );
 
         // Dead tmux, same boot id (no reboot) -> Drop.
         assert_eq!(
-            decide_recover(false, Some("same"), Some("same"), true),
+            decide_recover(false, false, Some("same"), Some("same"), true),
             RecoverDecision::Drop
         );
 
         // Dead tmux, different boot ids but opted out -> Drop.
         assert_eq!(
-            decide_recover(false, Some("old"), Some("new"), false),
+            decide_recover(false, false, Some("old"), Some("new"), false),
             RecoverDecision::Drop
         );
 
         // Dead tmux, different boot ids, opted in -> Revive.
         assert_eq!(
-            decide_recover(false, Some("old"), Some("new"), true),
+            decide_recover(false, false, Some("old"), Some("new"), true),
             RecoverDecision::Revive
         );
     }
@@ -1065,7 +1181,7 @@ mod tests {
     }
 
     #[test]
-    fn agy_conversation_id_reads_unique_presence_lock() {
+    fn agy_conversation_id_reads_unique_presence_lock_or_conversations_db() {
         let id = "6d0eb52f-71b8-482a-b883-1d1156a3afec";
         let lock = PathBuf::from(format!("/home/u/.gemini/antigravity-cli/presence/{id}.lock"));
         assert_eq!(agy_conversation_id_from_files(&[lock.clone()]), Some(id.into()));
@@ -1075,17 +1191,65 @@ mod tests {
             Some(id.into())
         );
         // Two distinct locks -> ambiguous.
-        let other = PathBuf::from(
-            "/home/u/.gemini/antigravity-cli/presence/3e3764dc-b3c0-469b-ab41-f8ffc03ed285.lock",
+        let other_id = "3e3764dc-b3c0-469b-ab41-f8ffc03ed285";
+        let other = PathBuf::from(format!(
+            "/home/u/.gemini/antigravity-cli/presence/{other_id}.lock"
+        ));
+        assert_eq!(agy_conversation_id_from_files(&[lock.clone(), other]), None);
+        // Zero-turn fallback: conversations/<uuid>.db{,-wal,-shm}.
+        let db = PathBuf::from(format!("/home/u/.gemini/antigravity-cli/conversations/{id}.db"));
+        let wal = PathBuf::from(format!("/home/u/.gemini/antigravity-cli/conversations/{id}.db-wal"));
+        let shm = PathBuf::from(format!("/home/u/.gemini/antigravity-cli/conversations/{id}.db-shm"));
+        assert_eq!(
+            agy_conversation_id_from_files(&[db.clone(), wal, shm]),
+            Some(id.into())
         );
-        assert_eq!(agy_conversation_id_from_files(&[lock, other]), None);
+        // Presence lock takes priority over conversations DB if both open.
+        let other_db = PathBuf::from(format!(
+            "/home/u/.gemini/antigravity-cli/conversations/{other_id}.db"
+        ));
+        assert_eq!(
+            agy_conversation_id_from_files(&[lock, other_db.clone()]),
+            Some(id.into())
+        );
+        // Two distinct conversations DBs with no presence lock -> ambiguous.
+        assert_eq!(agy_conversation_id_from_files(&[db, other_db]), None);
         // Non-uuid or wrong dir -> ignored.
         assert_eq!(
             agy_conversation_id_from_files(&[
                 PathBuf::from("/home/u/.gemini/antigravity-cli/presence/not-a-uuid.lock"),
+                PathBuf::from("/home/u/.gemini/antigravity-cli/conversations/not-a-uuid.db"),
                 PathBuf::from(format!("/tmp/other/presence/{id}.lock")),
+                PathBuf::from(format!("/tmp/other/conversations/{id}.db")),
             ]),
             None
         );
+    }
+
+    #[test]
+    fn resume_command_extracts_session_id_for_all_agents() {
+        let claude = ResumeCommand {
+            agent: AgentKind::Claude,
+            argv: argv(&["claude", "--resume", "sess-1", "--verbose"]),
+        };
+        assert_eq!(claude.session_id(), Some("sess-1"));
+
+        let claude_eq = ResumeCommand {
+            agent: AgentKind::Claude,
+            argv: argv(&["claude", "--resume=sess-2"]),
+        };
+        assert_eq!(claude_eq.session_id(), Some("sess-2"));
+
+        let codex = ResumeCommand {
+            agent: AgentKind::Codex,
+            argv: argv(&["codex", "resume", "thread-1", "--yolo"]),
+        };
+        assert_eq!(codex.session_id(), Some("thread-1"));
+
+        let agy = ResumeCommand {
+            agent: AgentKind::Antigravity,
+            argv: argv(&["agy", "--conversation", "conv-1", "--dangerously-skip-permissions"]),
+        };
+        assert_eq!(agy.session_id(), Some("conv-1"));
     }
 }

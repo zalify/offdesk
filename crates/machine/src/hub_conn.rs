@@ -267,6 +267,7 @@ impl HubConnection {
                 offdesk_protocol::LOCAL_SESSIONS_CAPABILITY.to_string(),
                 offdesk_protocol::LIVE_TERMINAL_SIZES_CAPABILITY.to_string(),
                 offdesk_protocol::ROUTINE_RUN_CAPABILITY.to_string(),
+                offdesk_protocol::TERMINAL_HIBERNATE_CAPABILITY.to_string(),
             ],
             version: Some(env!("CARGO_PKG_VERSION").to_string()),
         };
@@ -803,6 +804,7 @@ impl HubConnection {
         let attach_mgr_recv = attach_mgr.clone();
         let upload_mgr_recv = upload_mgr.clone();
         let acp_manager_recv = acp_manager.clone();
+        let agent_signals_recv = self.agent_signals.clone();
         let mut recv_task = tokio::spawn(async move {
             loop {
                 match tokio::time::timeout(Duration::from_secs(90), ws_rx.next()).await {
@@ -817,6 +819,7 @@ impl HubConnection {
                                     &acp_manager_recv,
                                     &agent_browser_recv,
                                     &upload_mgr_recv,
+                                    &agent_signals_recv,
                                 )
                                 .await;
                             }
@@ -896,6 +899,7 @@ async fn handle_hub_message(
     acp_manager: &Arc<AcpManager>,
     agent_browser: &Arc<AgentBrowserManager>,
     upload_mgr: &Arc<UploadManager>,
+    agent_signals: &tokio::sync::broadcast::Sender<MachineToHub>,
 ) {
     match msg {
         HubToMachine::OpenPreviewStream { .. } => {}, // handled by connection-owned JoinSet
@@ -1690,30 +1694,231 @@ async fn handle_hub_message(
         HubToMachine::HibernateTerminal {
             request_id,
             terminal_id,
-            ..
+            require_idle,
         } => {
-            let _ = send_tx
-                .send(OutboundHubMessage::Json(
-                    MachineToHub::TerminalHibernateRejected {
-                        request_id,
-                        terminal_id,
-                        reason: "not_implemented".to_string(),
-                    },
-                ))
-                .await;
+            let pty = pty.clone();
+            let attach_mgr = attach_mgr.clone();
+            let send_tx = send_tx.clone();
+            tokio::spawn(async move {
+                let attach_subscribers = attach_mgr.subscriber_count(&terminal_id).await;
+                let last_human_input_ms = attach_mgr.last_typed_input(&terminal_id);
+                let tid_for_blocking = terminal_id.clone();
+                let result = tokio::task::spawn_blocking(move || {
+                    pty.hibernate_terminal(
+                        &tid_for_blocking,
+                        require_idle,
+                        attach_subscribers,
+                        last_human_input_ms,
+                    )
+                })
+                .await
+                .unwrap_or_else(|e| Err(format!("hibernate task failed: {e}")));
+
+                match result {
+                    Ok(outcome) => {
+                        if !require_idle {
+                            attach_mgr.close_session(&terminal_id).await;
+                        }
+                        let _ = send_tx
+                            .send(OutboundHubMessage::Json(MachineToHub::TerminalHibernated {
+                                request_id,
+                                terminal_id,
+                                resume_argv: outcome.resume_argv,
+                                agent: outcome.agent,
+                                session_id: outcome.session_id,
+                                cwd: outcome.cwd,
+                                cols: outcome.cols,
+                                rows: outcome.rows,
+                                freed_bytes: outcome.freed_bytes,
+                            }))
+                            .await;
+                    }
+                    Err(reason) => {
+                        let _ = send_tx
+                            .send(OutboundHubMessage::Json(
+                                MachineToHub::TerminalHibernateRejected {
+                                    request_id,
+                                    terminal_id,
+                                    reason,
+                                },
+                            ))
+                            .await;
+                    }
+                }
+            });
         }
         HubToMachine::WakeTerminal {
             request_id,
             terminal_id,
-            ..
+            cwd,
+            cols,
+            rows,
+            resume_argv,
+            agent,
+            bot,
+            manager,
+            permission_mode,
+            bot_name,
+            bot_handle,
         } => {
-            let _ = send_tx
-                .send(OutboundHubMessage::Json(MachineToHub::TerminalWakeError {
-                    request_id,
-                    terminal_id,
-                    error: "not_implemented".to_string(),
-                }))
-                .await;
+            let pty = pty.clone();
+            let send_tx = send_tx.clone();
+            let mut signals_rx = agent_signals.subscribe();
+            tokio::spawn(async move {
+                let pty_for_wake = pty.clone();
+                let tid_for_wake = terminal_id.clone();
+                let wake_result = tokio::task::spawn_blocking(move || {
+                    pty_for_wake.wake_terminal(
+                        &tid_for_wake,
+                        &cwd,
+                        cols,
+                        rows,
+                        &resume_argv,
+                        agent,
+                        bot,
+                        manager,
+                        permission_mode,
+                        bot_name,
+                        bot_handle,
+                    )
+                })
+                .await
+                .unwrap_or_else(|e| Err(format!("wake task failed: {e}")));
+
+                let plan = match wake_result {
+                    Ok(plan) => plan,
+                    Err(error) => {
+                        let _ = send_tx
+                            .send(OutboundHubMessage::Json(MachineToHub::TerminalWakeError {
+                                request_id,
+                                terminal_id,
+                                error,
+                            }))
+                            .await;
+                        return;
+                    }
+                };
+
+                let _ = send_tx
+                    .send(OutboundHubMessage::Json(MachineToHub::TerminalWoke {
+                        request_id,
+                        terminal_id: terminal_id.clone(),
+                    }))
+                    .await;
+
+                if let Some(cmd) = plan.launch_command {
+                    if !cmd.is_empty() {
+                        tokio::time::sleep(Duration::from_millis(500)).await;
+                        let pty_write = pty.clone();
+                        let tid_write = terminal_id.clone();
+                        let cmd_with_cr = format!("{cmd}\r");
+                        let _ = tokio::task::spawn_blocking(move || {
+                            if let Err(err) =
+                                pty_write.write_to_terminal(&tid_write, cmd_with_cr.as_bytes())
+                            {
+                                tracing::warn!(
+                                    "failed to write wake command to {tid_write}: {err}"
+                                );
+                            }
+                        })
+                        .await;
+                    }
+                }
+
+                // Prompt-Ready Gate: wait up to 28s for the resumed agent to be
+                // ready for input before emitting TerminalPromptReady.
+                let mut gate = crate::pty::PromptReadyGate::new();
+                let mut saw_hook_idle = false;
+                let mut sent_agent: Option<offdesk_protocol::RunAgent> = None;
+                let mut sent_attention: Option<offdesk_protocol::TerminalAttention> = None;
+                let deadline = tokio::time::Instant::now() + Duration::from_secs(28);
+                let mut poll_tick = tokio::time::interval(Duration::from_millis(500));
+                poll_tick.tick().await;
+
+                loop {
+                    tokio::select! {
+                        _ = tokio::time::sleep_until(deadline) => {
+                            tracing::warn!(
+                                "wake prompt-ready gate timed out for terminal {}",
+                                terminal_id
+                            );
+                            break;
+                        }
+                        sig = signals_rx.recv() => {
+                            if let Ok(MachineToHub::AgentSignal {
+                                terminal_id: sig_tid,
+                                signal: offdesk_protocol::AgentSignal::Idle,
+                                ..
+                            }) = sig
+                            {
+                                if sig_tid == terminal_id {
+                                    saw_hook_idle = true;
+                                }
+                            }
+                        }
+                        _ = poll_tick.tick() => {
+                            while let Ok(sig) = signals_rx.try_recv() {
+                                if let MachineToHub::AgentSignal {
+                                    terminal_id: sig_tid,
+                                    signal: offdesk_protocol::AgentSignal::Idle,
+                                    ..
+                                } = sig
+                                {
+                                    if sig_tid == terminal_id {
+                                        saw_hook_idle = true;
+                                    }
+                                }
+                            }
+                            let pty_poll = pty.clone();
+                            let tid_poll = terminal_id.clone();
+                            let hook_idle = saw_hook_idle;
+                            let sample = tokio::task::spawn_blocking(move || {
+                                pty_poll.sample_prompt_ready(&tid_poll, hook_idle)
+                            })
+                            .await
+                            .ok()
+                            .flatten();
+                            let Some(sample) = sample else {
+                                break;
+                            };
+                            if let Some(detected) = sample.detected_agent {
+                                if sent_agent != Some(detected) {
+                                    sent_agent = Some(detected);
+                                    let _ = send_tx
+                                        .send(OutboundHubMessage::Json(
+                                            MachineToHub::TerminalAgent {
+                                                terminal_id: terminal_id.clone(),
+                                                agent: Some(detected),
+                                            },
+                                        ))
+                                        .await;
+                                }
+                            }
+                            if sample.attention != sent_attention {
+                                sent_attention = sample.attention;
+                                let _ = send_tx
+                                    .send(OutboundHubMessage::Json(
+                                        MachineToHub::TerminalAttention {
+                                            terminal_id: terminal_id.clone(),
+                                            attention: sample.attention,
+                                        },
+                                    ))
+                                    .await;
+                            }
+                            if gate.poll(plan.expected_agent, &sample) {
+                                let _ = send_tx
+                                    .send(OutboundHubMessage::Json(
+                                        MachineToHub::TerminalPromptReady {
+                                            terminal_id: terminal_id.clone(),
+                                        },
+                                    ))
+                                    .await;
+                                break;
+                            }
+                        }
+                    }
+                }
+            });
         }
     }
 }

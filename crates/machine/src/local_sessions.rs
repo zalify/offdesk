@@ -60,17 +60,44 @@ pub fn read(
     after: Option<&str>,
     limit: usize,
 ) -> Result<Option<Vec<AgentMessage>>, String> {
+    read_with_roots(
+        agent,
+        session_id,
+        after,
+        limit,
+        agent_transcript::claude_home().as_deref(),
+        codex_home().as_deref(),
+        antigravity_cli_dir().as_deref(),
+    )
+}
+
+fn read_with_roots(
+    agent: RunAgent,
+    session_id: &str,
+    after: Option<&str>,
+    limit: usize,
+    claude_dir: Option<&Path>,
+    codex_dir: Option<&Path>,
+    antigravity_dir: Option<&Path>,
+) -> Result<Option<Vec<AgentMessage>>, String> {
     if !is_session_id(session_id) {
         return Err("Invalid session id".to_string());
     }
     let found = match agent {
-        RunAgent::Claude => {
-            agent_transcript::claude_transcript(session_id).map(|p| (Format::Claude, p))
-        }
-        RunAgent::Codex => codex_home()
+        RunAgent::Claude => claude_dir
+            .and_then(|home| claude_transcript_in(home, session_id))
+            .map(|p| (Format::Claude, p)),
+        RunAgent::Codex => codex_dir
             .and_then(|home| codex_session_file(&home.join("sessions"), session_id))
             .map(|p| (Format::Codex, p)),
-        _ => return Err("Only claude and codex sessions can be read".to_string()),
+        RunAgent::Antigravity => antigravity_dir
+            .and_then(|dir| antigravity_transcript_file(dir, session_id))
+            .map(|p| (Format::Antigravity, p)),
+        _ => {
+            return Err(
+                "Only claude, codex, and antigravity sessions can be read".to_string()
+            )
+        }
     };
     let Some((format, path)) = found else {
         return Ok(None);
@@ -78,6 +105,33 @@ pub fn read(
     agent_transcript::read(format, &path, after, limit)
         .map(Some)
         .map_err(|e| e.to_string())
+}
+
+fn claude_transcript_in(home: &Path, session: &str) -> Option<PathBuf> {
+    let projects = home.join("projects");
+    let name = format!("{session}.jsonl");
+    std::fs::read_dir(projects)
+        .ok()?
+        .flatten()
+        .map(|entry| entry.path().join(&name))
+        .find(|path| path.is_file())
+}
+
+pub(crate) fn antigravity_cli_dir() -> Option<PathBuf> {
+    match std::env::var_os("ANTIGRAVITY_CLI_DIR").filter(|dir| !dir.is_empty()) {
+        Some(dir) => Some(PathBuf::from(dir)),
+        None => dirs::home_dir().map(|home| home.join(".gemini").join("antigravity-cli")),
+    }
+}
+
+pub(crate) fn antigravity_transcript_file(root: &Path, session_id: &str) -> Option<PathBuf> {
+    let path = root
+        .join("brain")
+        .join(session_id)
+        .join(".system_generated")
+        .join("logs")
+        .join("transcript.jsonl");
+    path.is_file().then_some(path)
 }
 
 pub(crate) fn codex_home() -> Option<PathBuf> {
@@ -569,6 +623,86 @@ mod tests {
             codex_session_file(dir.as_path(), "01000000-0000-0000-0000-000000000000"),
             Some(old)
         );
+    }
+
+    #[test]
+    fn antigravity_session_can_be_read_from_disk_without_live_process() {
+        let root = scratch();
+        let session_id = "4ae4329b-951b-4cd5-bc68-4dbe50a5e81c";
+        let logs = root
+            .join("brain")
+            .join(session_id)
+            .join(".system_generated")
+            .join("logs");
+        std::fs::create_dir_all(&logs).unwrap();
+        let transcript = logs.join("transcript.jsonl");
+        let lines = concat!(
+            r#"{"source":"USER_EXPLICIT","type":"USER_INPUT","created_at":"2026-12-10T01:00:00Z","content":"<USER_REQUEST>\nCheck memory\n</USER_REQUEST>"}"#,
+            "\n",
+            r#"{"source":"MODEL","type":"PLANNER_RESPONSE","created_at":"2026-12-10T01:00:05Z","response":"Checking host RAM now.","tool_calls":[{"name":"run_command","args":{"CommandLine":"free -h"}}]}"#,
+            "\n",
+        );
+        std::fs::write(&transcript, lines).unwrap();
+
+        let msgs = read_with_roots(
+            RunAgent::Antigravity,
+            session_id,
+            None,
+            50,
+            None,
+            None,
+            Some(&root),
+        )
+        .unwrap()
+        .expect("antigravity transcript found");
+        assert_eq!(msgs.len(), 3);
+        assert_eq!(msgs[0].role, offdesk_protocol::AgentMessageRole::User);
+        assert_eq!(msgs[0].text, "Check memory");
+        assert_eq!(msgs[1].role, offdesk_protocol::AgentMessageRole::Agent);
+        assert_eq!(msgs[1].text, "Checking host RAM now.");
+        assert_eq!(msgs[2].role, offdesk_protocol::AgentMessageRole::Tool);
+        assert_eq!(msgs[2].text, "run_command: free -h");
+
+        // Incremental `after` read works identically.
+        let newer = read_with_roots(
+            RunAgent::Antigravity,
+            session_id,
+            Some(&msgs[0].id),
+            50,
+            None,
+            None,
+            Some(&root),
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(newer.len(), 2);
+
+        // Missing session returns Ok(None).
+        let missing = read_with_roots(
+            RunAgent::Antigravity,
+            "11111111-1111-4111-8111-111111111111",
+            None,
+            50,
+            None,
+            None,
+            Some(&root),
+        )
+        .unwrap();
+        assert!(missing.is_none());
+
+        // Path traversal / invalid session id is rejected.
+        assert!(read_with_roots(
+            RunAgent::Antigravity,
+            "../etc/passwd",
+            None,
+            50,
+            None,
+            None,
+            Some(&root),
+        )
+        .is_err());
+
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     /// By hand, on a machine with sessions: `cargo test -p offdesk-machine this_machine -- --ignored --nocapture`

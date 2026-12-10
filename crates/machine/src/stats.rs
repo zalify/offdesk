@@ -181,6 +181,14 @@ fn stats_changed_enough(previous: &ResourceStats, next: &ResourceStats) -> bool 
         return true;
     }
 
+    if previous.swap_total != next.swap_total {
+        return true;
+    }
+
+    if previous.swap_used.abs_diff(next.swap_used) >= 64 * 1024 * 1024 {
+        return true;
+    }
+
     if previous.disks.len() != next.disks.len() {
         return true;
     }
@@ -256,11 +264,18 @@ mod tests {
             &stats(10.0, 512, 1024 + 128 * 1024 * 1024),
             0,
         ));
+        let mut with_swap = stats(10.0, 512, 1024);
+        with_swap.swap_total = 1024 * 1024 * 1024;
+        assert!(should_emit_stats(Some(&stats(10.0, 512, 1024)), &with_swap, 0));
+        let mut swap_used_jump = with_swap.clone();
+        swap_used_jump.swap_used = 64 * 1024 * 1024;
+        assert!(should_emit_stats(Some(&with_swap), &swap_used_jump, 0));
     }
 
     #[test]
     fn collect_reports_the_root_disk() {
-        let stats = StatsCollector::new().collect();
+        let mut collector = StatsCollector::new();
+        let stats = collector.collect();
         let root = stats
             .disks
             .iter()
@@ -268,5 +283,6 @@ mod tests {
             .expect("root disk is reported");
         assert!(root.total_bytes > 0);
         assert!(root.used_bytes > 0 && root.used_bytes < root.total_bytes);
+        assert!(stats.swap_used <= stats.swap_total);
     }
 }
