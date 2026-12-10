@@ -7,7 +7,7 @@ import {
   type SemanticToolDisplay,
 } from "@/components/agentActivityModel";
 import { parseRemoteFileHref } from "./artifactSegments";
-import type { TerminalBot, WorkItem } from "./terminalBotsApi";
+import type { BotSleepState, TerminalBot, WorkItem } from "./terminalBotsApi";
 import type { TerminalPlanStep, TerminalTranscriptMessage, TerminalTranscriptQuestion } from "./terminalTranscriptApi";
 import { THEMES, type ThemeScheme } from "./themes";
 
@@ -444,7 +444,7 @@ export type RowMark = "waiting" | "working" | "unread" | "none";
 /** The right-edge mark of a row; urgency order: waiting, working, unread. */
 export function rowMark(statusKey: string | undefined, unread: boolean): RowMark {
   if (statusKey === "waiting") return "waiting";
-  if (statusKey === "working" || statusKey === "starting") return "working";
+  if (statusKey === "working" || statusKey === "starting" || statusKey === "waking") return "working";
   if (unread) return "unread";
   return "none";
 }
@@ -781,19 +781,50 @@ export function openItemsOf(items: WorkItem[], botId: string): WorkItem[] {
 
 /** Why the composer cannot send to this Bot (or start a dispatcher); null when sending is allowed. */
 export function composerBlock(
-  bot: Pick<TerminalBot, "machine_online" | "reachable"> | null,
+  bot: Pick<TerminalBot, "machine_online" | "reachable" | "sleep_state"> | null,
   hasMachine: boolean,
 ): string | null {
   if (!bot) return hasMachine ? null : "没有在线的电脑，暂时没法启动调度。";
   if (bot.machine_online === false) return "这台电脑断线了，消息暂时发不出去。";
+  if (bot.sleep_state === "hibernated" || bot.sleep_state === "hibernating" || bot.sleep_state === "waking") {
+    return null;
+  }
+  if (bot.sleep_state === "wake_failed") return "自动唤醒失败，点击重试唤醒或查看终端。";
   if (bot.reachable === false) return "它的终端已经离线，消息发不出去。";
   return null;
+}
+
+/** Composer placeholder text; lets the owner know sending to a hibernated Bot wakes it automatically. */
+export function composerPlaceholder(name: string, sleepState?: BotSleepState | null): string {
+  if (sleepState === "hibernated" || sleepState === "hibernating") {
+    return `给 ${name} 发消息（将自动唤醒）…`;
+  }
+  return `跟 ${name} 说…`;
+}
+
+export type TranscriptFetchMode = "none" | "once" | "poll";
+
+/**
+ * How `useBotTranscript` should load messages for this Bot:
+ * - `none`: no Bot, offline machine, or dead (non-hibernated) terminal.
+ * - `once`: hibernated / wake_failed — one-shot offline transcript fetch (no 1.5s poll loop).
+ * - `poll`: active reachable Bot or waking Bot — live 1.5s polling.
+ */
+export function transcriptFetchMode(
+  bot: Pick<TerminalBot, "machine_online" | "reachable" | "sleep_state"> | null,
+): TranscriptFetchMode {
+  if (!bot || bot.machine_online === false) return "none";
+  if (bot.sleep_state === "hibernated" || bot.sleep_state === "hibernating" || bot.sleep_state === "wake_failed") {
+    return "once";
+  }
+  if (bot.sleep_state === "waking") return "poll";
+  return bot.reachable !== false ? "poll" : "none";
 }
 
 export interface DispatcherMenuState {
   /** True when clicking 「找调度」 would be a no-op (already on it and its composer is blocked). */
   disabled: boolean;
-  /** Short status suffix shown when the dispatcher cannot accept messages: 离线 / 断线 / 无电脑. */
+  /** Short status suffix shown when the dispatcher has a notable state: 休眠 / 唤醒中 / 唤醒失败 / 离线 / 断线 / 无电脑. */
   meta: string | null;
   /** Tooltip explaining why sending is blocked, if any. */
   reason: string | null;
@@ -801,22 +832,33 @@ export interface DispatcherMenuState {
 
 /**
  * State of 「找调度」 in the desktop `+` menu:
+ * - Hibernated or waking dispatchers stay enabled (sending wakes them automatically).
  * - On another Bot (or another Space's dispatcher), stay enabled so the owner can jump to the active
  *   Space's dispatcher thread (still showing a muted status tag when offline).
  * - Already on the active Space's dispatcher while its composer is blocked, disable it with the
  *   reason so the menu never offers a no-op item.
  */
 export function dispatcherMenuState(
-  dispatcher: Pick<TerminalBot, "machine_online" | "reachable"> | null,
+  dispatcher: Pick<TerminalBot, "machine_online" | "reachable" | "sleep_state"> | null,
   opts: { onActiveDispatcher: boolean; hasMachine: boolean },
 ): DispatcherMenuState {
   const reason = composerBlock(dispatcher, opts.hasMachine);
-  if (!reason) return { disabled: false, meta: null, reason: null };
+  if (!reason) {
+    const meta =
+      dispatcher?.sleep_state === "waking"
+        ? "唤醒中"
+        : dispatcher?.sleep_state === "hibernated" || dispatcher?.sleep_state === "hibernating"
+          ? "休眠"
+          : null;
+    return { disabled: false, meta, reason: null };
+  }
   const meta = !dispatcher
     ? "无电脑"
     : dispatcher.machine_online === false
       ? "断线"
-      : "离线";
+      : dispatcher.sleep_state === "wake_failed"
+        ? "唤醒失败"
+        : "离线";
   return {
     disabled: opts.onActiveDispatcher,
     meta,

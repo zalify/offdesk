@@ -54,7 +54,9 @@
 .odk-as-thread-head{box-sizing:border-box;height:56px;flex:none;display:flex;align-items:center;gap:10px;padding:0 16px 0 24px;border-bottom:1px solid rgb(var(--color-line-soft))}
 .odk-as-thread-name{font-size:15px;font-weight:600;color:rgb(var(--color-fg-0));min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .odk-as-thread-status{font-size:13px;color:rgb(var(--color-fg-2))}
-.odk-as-thread-status[data-key=waiting]{color:rgb(var(--color-err))}
+.odk-as-thread-status[data-key=waiting],.odk-as-thread-status[data-key=wake_failed]{color:rgb(var(--color-err))}
+.odk-as-thread-status[data-key=waking]{color:rgb(var(--color-accent))}
+.odk-as-thread-status[data-key=hibernated]{color:rgb(var(--color-fg-3))}
 .odk-as-scroll{flex:1 1 auto;min-height:0;overflow-y:auto;display:flex;flex-direction:column-reverse;padding:24px 24px 8px}
 .odk-as-scroll--empty{flex-direction:column;justify-content:center}
 .odk-as-col{box-sizing:border-box;flex:none;width:100%;max-width:720px;margin:0 auto;display:flex;flex-direction:column}
@@ -122,6 +124,7 @@
 .odk-as-send{position:absolute;right:8px;bottom:7px;width:32px;height:32px;display:inline-flex;align-items:center;justify-content:center;border:0;border-radius:50%;background:rgb(var(--color-primary));color:rgb(var(--color-on-primary));cursor:pointer}
 .odk-as-send:disabled{background:rgb(var(--color-bg-3));color:rgb(var(--color-fg-3));cursor:default}
 .odk-as-reason{display:flex;align-items:center;gap:8px;margin-bottom:8px;font-size:13px;color:rgb(var(--color-fg-2))}
+.odk-as-reason--waking{color:rgb(var(--color-fg-1))}
 .odk-as-error{margin-bottom:8px;font-size:13px;color:rgb(var(--color-err))}
 
 /* Artifact cards: a draft, a table or a file the thread mentions. */
@@ -169,8 +172,11 @@
 .odk-as-rail-subtitle{margin:0 0 4px;font-size:12px;color:rgb(var(--color-fg-3))}
 .odk-as-rail-line{font-size:13px;line-height:1.5;color:rgb(var(--color-fg-2));overflow-wrap:anywhere;padding:2px 0}
 .odk-as-rail-suggest{box-sizing:border-box;width:100%;min-height:36px;display:flex;align-items:center;padding:0 12px;border:1px dashed rgb(var(--color-line));border-radius:6px;background:transparent;color:rgb(var(--color-fg-2));font-size:13px;text-align:left;cursor:pointer}
+.odk-as-rail-suggest:disabled{opacity:.55;cursor:default}
 .odk-as-rail-suggest--plain{margin-top:12px;border-style:solid;justify-content:center;color:rgb(var(--color-fg-0))}
-@media(hover:hover){.odk-as-rail-suggest:hover{background:rgb(var(--color-bg-3));color:rgb(var(--color-fg-0))}}
+.odk-as-rail-actions{display:flex;gap:8px;margin-top:12px}
+.odk-as-rail-actions .odk-as-rail-suggest--plain{margin-top:0;flex:1 1 0}
+@media(hover:hover){.odk-as-rail-suggest:not(:disabled):hover{background:rgb(var(--color-bg-3));color:rgb(var(--color-fg-0))}}
 .odk-as-rail-routine{display:flex;align-items:center;gap:12px;min-height:44px}
 .odk-as-rail-routine-main{flex:1 1 auto;min-width:0;display:flex;flex-direction:column;gap:2px}
 .odk-as-rail-routine-when{font-size:12px;color:rgb(var(--color-fg-3))}

@@ -11,7 +11,7 @@ import { colors } from "@/lib/colors";
 import { describeBotError } from "@/lib/botErrors";
 import { botStatus, scopeFor, splitTeam, type BotStatusKey } from "@/lib/botsModel";
 import { openBotDialog, refreshBots, useTerminalBots } from "@/lib/botsStore";
-import { patchTerminalBot, type TerminalBot } from "@/lib/terminalBotsApi";
+import { hibernateBot, patchTerminalBot, wakeBot, type TerminalBot } from "@/lib/terminalBotsApi";
 import { rem } from "@/lib/rem";
 import { BotAvatar } from "./BotAvatar.web";
 import { DispatcherCard } from "./DispatcherCard.web";
@@ -22,6 +22,9 @@ const TOUCH_MIN = 44;
 
 const STATUS_COLOR: Record<BotStatusKey, string> = {
   disconnected: colors.danger,
+  waking: colors.info,
+  hibernated: colors.fg3,
+  wake_failed: colors.warn,
   stuck: colors.warn,
   offline: colors.fg3,
   waiting: colors.warn,
@@ -92,6 +95,39 @@ export function TeamRows({
     openBotDialog({ kind: "archive", bot });
   };
 
+  const hibernateRowBot = async (bot: TerminalBot) => {
+    setMenuFor(null);
+    try {
+      await hibernateBot(bot.id);
+      await refreshBots();
+      setError(null);
+    } catch (err) {
+      setError(describeBotError(err, "休眠失败").message);
+    }
+  };
+
+  const wakeRowBot = async (bot: TerminalBot) => {
+    setMenuFor(null);
+    try {
+      await wakeBot(bot.id);
+      await refreshBots();
+      setError(null);
+    } catch (err) {
+      setError(describeBotError(err, "唤醒失败").message);
+    }
+  };
+
+  const toggleKeepAwake = async (bot: TerminalBot) => {
+    setMenuFor(null);
+    try {
+      await patchTerminalBot(bot.id, { keep_awake: !bot.keep_awake });
+      await refreshBots();
+      setError(null);
+    } catch (err) {
+      setError(describeBotError(err, "设置保持常驻失败").message);
+    }
+  };
+
   const row = (bot: TerminalBot, isManager: boolean) => (
     <TeamRow
       key={bot.id}
@@ -103,6 +139,9 @@ export function TeamRows({
       onOpen={() => onOpenBot(bot)}
       onMakeManager={() => void makeManager(bot)}
       onDossier={() => openDossier(bot)}
+      onHibernate={() => void hibernateRowBot(bot)}
+      onWake={() => void wakeRowBot(bot)}
+      onToggleKeepAwake={() => void toggleKeepAwake(bot)}
       onCancel={() => cancelBot(bot)}
     />
   );
@@ -230,7 +269,7 @@ function SectionLabel({ children, padX }: { children: string; padX: number }) {
   );
 }
 
-function TeamRow({
+export function TeamRow({
   bot,
   isManager,
   touch,
@@ -239,6 +278,9 @@ function TeamRow({
   onOpen,
   onMakeManager,
   onDossier,
+  onHibernate,
+  onWake,
+  onToggleKeepAwake,
   onCancel,
 }: {
   bot: TerminalBot;
@@ -249,9 +291,16 @@ function TeamRow({
   onOpen: () => void;
   onMakeManager: () => void;
   onDossier: () => void;
+  onHibernate: () => void;
+  onWake: () => void;
+  onToggleKeepAwake: () => void;
   onCancel: () => void;
 }) {
   const status = botStatus(bot);
+  const sleepState = bot.sleep_state ?? "active";
+  const machineOnline = bot.machine_online !== false;
+  const canHibernate = machineOnline && sleepState === "active" && bot.reachable !== false;
+  const canWake = machineOnline && (sleepState === "hibernated" || sleepState === "wake_failed");
   const asks = bot.open_asks ?? 0;
   const items = bot.open_items ?? 0;
   const reviews = bot.open_reviews ?? 0;
@@ -395,6 +444,38 @@ function TeamRow({
             onClick={onDossier}
           >
             档案
+          </button>
+          {canHibernate ? (
+            <button
+              type="button"
+              data-testid="team-hibernate-bot"
+              className="odk-btn odk-btn--secondary odk-btn--sm"
+              style={actionBtn}
+              onClick={onHibernate}
+            >
+              休眠
+            </button>
+          ) : null}
+          {canWake ? (
+            <button
+              type="button"
+              data-testid="team-wake-bot"
+              className="odk-btn odk-btn--secondary odk-btn--sm"
+              style={actionBtn}
+              onClick={onWake}
+            >
+              唤醒
+            </button>
+          ) : null}
+          <button
+            type="button"
+            data-testid="team-keep-awake"
+            aria-pressed={Boolean(bot.keep_awake)}
+            className="odk-btn odk-btn--secondary odk-btn--sm"
+            style={actionBtn}
+            onClick={onToggleKeepAwake}
+          >
+            {bot.keep_awake ? "保持常驻 ✓" : "保持常驻"}
           </button>
           <button
             type="button"
