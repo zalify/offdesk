@@ -184,17 +184,20 @@ function escapeHtml(raw: string): string {
 }
 
 /**
- * Render Agent Markdown safely into HTML using `marked` (disallowing raw HTML tags).
+ * Render Agent Markdown safely into HTML using `marked` (escaping raw HTML blocks
+ * without double-escaping characters inside inline/fenced code spans).
  */
 export function renderSafeMarkdownHtml(markdown: string): string {
   if (!markdown.trim()) return "";
-  const escaped = escapeHtml(markdown);
-  const rendered = marked.parse(escaped, {
+  const renderer = new marked.Renderer();
+  renderer.html = ({ text }: { text: string }) => escapeHtml(text);
+  const rendered = marked.parse(markdown, {
     gfm: true,
     breaks: true,
     async: false,
+    renderer,
   });
-  return typeof rendered === "string" ? rendered : escaped;
+  return typeof rendered === "string" ? rendered : escapeHtml(markdown);
 }
 
 function formatClock(ms?: number): string {
@@ -243,6 +246,10 @@ export function PrecisionChatPane({
   const endRef = useRef<HTMLDivElement | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const lastScrolledThreadIdRef = useRef<string | null>(null);
+  const forceScrollBottomRef = useRef<boolean>(false);
+  const isComposingRef = useRef<boolean>(false);
+  const lastCompositionEndAtRef = useRef<number>(0);
 
   const [expandedToolGroups, setExpandedToolGroups] = useState<
     Record<string, boolean>
@@ -392,12 +399,42 @@ export function PrecisionChatPane({
     [transcriptMessages],
   );
 
-  // Auto-scroll to bottom when thread switches or new messages arrive (if near bottom)
+  // Always jump straight to the bottom when opening a thread (once its messages load),
+  // or when the user just sent a message, or when already near the bottom.
   useEffect(() => {
     const el = scrollRef.current;
     if (!el) return;
+    const threadId = activeThread?.id ?? null;
+    const hasMessages =
+      transcriptMessages.length > 0 || fallbackMessages.length > 0;
+    const isNewThread =
+      threadId !== null && threadId !== lastScrolledThreadIdRef.current;
+
+    if (isNewThread && hasMessages) {
+      lastScrolledThreadIdRef.current = threadId;
+      forceScrollBottomRef.current = false;
+      requestAnimationFrame(() => {
+        if (scrollRef.current) {
+          scrollRef.current.scrollTop = scrollRef.current.scrollHeight;
+        }
+        setShowJumpLatest(false);
+      });
+      return;
+    }
+
+    if (forceScrollBottomRef.current) {
+      forceScrollBottomRef.current = false;
+      requestAnimationFrame(() => {
+        if (scrollRef.current) {
+          scrollRef.current.scrollTop = scrollRef.current.scrollHeight;
+        }
+        setShowJumpLatest(false);
+      });
+      return;
+    }
+
     const distFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
-    if (distFromBottom < 140 || transcriptMessages.length <= 2) {
+    if (distFromBottom < 160) {
       endRef.current?.scrollIntoView({ behavior: "smooth", block: "end" });
       setShowJumpLatest(false);
     }
@@ -430,12 +467,24 @@ export function PrecisionChatPane({
     }
     setAttachments([]);
     setAttachNotice(null);
+    forceScrollBottomRef.current = true;
     onSend(finalText);
   }, [attachments, canSend, composerValue, doneAttachments, isZh, onSend]);
 
   const handleKeyDown = useCallback(
     (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
-      if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
+      // Guard against macOS WKWebView IME confirmation firing Enter right after compositionend
+      const recentlyEndedIme =
+        Date.now() - lastCompositionEndAtRef.current < 120;
+      if (
+        e.nativeEvent.isComposing ||
+        e.keyCode === 229 ||
+        isComposingRef.current ||
+        recentlyEndedIme
+      ) {
+        return;
+      }
+      if (e.key === "Enter" && !e.shiftKey) {
         e.preventDefault();
         handleSubmit();
       }
@@ -909,6 +958,13 @@ export function PrecisionChatPane({
               className="coss-composer-textarea"
               value={composerValue}
               onChange={(e) => onComposerChange(e.target.value)}
+              onCompositionStart={() => {
+                isComposingRef.current = true;
+              }}
+              onCompositionEnd={() => {
+                isComposingRef.current = false;
+                lastCompositionEndAtRef.current = Date.now();
+              }}
               onKeyDown={handleKeyDown}
               onPaste={handlePaste}
               placeholder={

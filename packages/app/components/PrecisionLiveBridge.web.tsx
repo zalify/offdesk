@@ -25,6 +25,7 @@ import {
   getDeviceId,
   listDrafts,
   listTodos,
+  requestControl,
   type DraftInfo,
   type TodoInfo,
 } from "@/lib/api";
@@ -836,12 +837,19 @@ export function PrecisionLiveBridge({
         [targetThread.id]: [...(prev[targetThread.id] ?? []), optimisticMsg],
       }));
       try {
+        // Acquire control lease on the target machine before steering the PTY
+        if (targetThread.machineId) {
+          try {
+            await requestControl(targetThread.machineId, getDeviceId());
+          } catch {
+            // Best-effort: Hub may already grant control to this device
+          }
+        }
         await steerTerminalPrompt(targetThread.id, text, getDeviceId());
       } catch {
         try {
           await enqueueTerminalPrompt(targetThread.id, text);
         } catch {
-          // Non-fatal: fall through to hubChat dispatch
           void hubChat.sendMessage(targetThread, text);
           return;
         }
