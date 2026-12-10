@@ -12,7 +12,8 @@ import { readLedgerDocked, writeLedgerDocked } from "./teamHome";
 const POLL_MS = 15_000;
 
 export type BotDialogRequest =
-  | { kind: "adopt"; terminalId: string; defaultName: string; defaultSpaceId: string | null }
+  | { kind: "adopt"; terminalId: string; defaultName: string; defaultSpaceId?: string | null }
+  | { kind: "import"; defaultSpaceId?: string | null }
   | { kind: "create"; isManager: boolean }
   | { kind: "edit"; bot: TerminalBot }
   | { kind: "archive"; bot: TerminalBot }

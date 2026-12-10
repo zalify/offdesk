@@ -66,6 +66,10 @@ function TeamListPanel({
     closeTeamList();
     openBotDialog({ kind: "create", isManager: false });
   };
+  const importTerminal = () => {
+    closeTeamList();
+    openBotDialog({ kind: "import", defaultSpaceId: activeSpaceId });
+  };
 
   return (
     <div
@@ -105,7 +109,7 @@ function TeamListPanel({
         <span data-testid="team-list-title" style={{ flex: 1, minWidth: 0 }}>
           {spaceTitle(spaces, activeSpaceId)} · Bots
         </span>
-        <TeamHeaderMenu onNewBot={newBot} />
+        <TeamHeaderMenu onNewBot={newBot} onImportTerminal={importTerminal} />
       </div>
 
       <div style={{ overflowY: "auto", flex: 1, minHeight: 0 }}>

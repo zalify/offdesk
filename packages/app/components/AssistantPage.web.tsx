@@ -472,6 +472,9 @@ export function AssistantPage({
   const newBot = useCallback(() => {
     openBotDialog({ kind: "create", isManager: false });
   }, []);
+  const importTerminal = useCallback(() => {
+    openBotDialog({ kind: "import", defaultSpaceId: activeSpaceId });
+  }, [activeSpaceId]);
   const onActiveDispatcher =
     selected === DISPATCHER || (rows.dispatcher !== null && selected === rows.dispatcher.id);
   const dispatcherAction = useMemo(
@@ -508,6 +511,7 @@ export function AssistantPage({
         onSelect={openRow}
         onNew={newConversation}
         onNewBot={newBot}
+        onImportTerminal={importTerminal}
         dispatcherAction={dispatcherAction}
         onOpenWorkbench={onOpenWorkbench}
         onOpenSettings={onOpenSettings}
@@ -677,10 +681,12 @@ function useBotTranscript(bot: TerminalBot | null) {
 export function AssistantNewMenu({
   dispatcherAction,
   onNewBot,
+  onImportTerminal,
   onNewDispatcher,
 }: {
   dispatcherAction: DispatcherMenuState;
   onNewBot: () => void;
+  onImportTerminal?: () => void;
   onNewDispatcher: () => void;
 }) {
   return (
@@ -689,6 +695,12 @@ export function AssistantNewMenu({
         <Bot size={15} aria-hidden />
         <span>新建 Bot</span>
       </button>
+      {onImportTerminal && (
+        <button type="button" role="menuitem" data-testid="assistant-import-terminal" onClick={onImportTerminal}>
+          <SquareTerminal size={15} aria-hidden />
+          <span>从已有终端导入…</span>
+        </button>
+      )}
       <button
         type="button"
         role="menuitem"
@@ -718,6 +730,7 @@ export function AssistantList({
   onSelect,
   onNew,
   onNewBot,
+  onImportTerminal,
   dispatcherAction,
   onOpenWorkbench,
   onOpenSettings,
@@ -743,6 +756,7 @@ export function AssistantList({
   onSelect: (id: string) => void;
   onNew: () => void;
   onNewBot: () => void;
+  onImportTerminal?: () => void;
   dispatcherAction: DispatcherMenuState;
   onOpenWorkbench: () => void;
   onOpenSettings: () => void;
@@ -861,6 +875,14 @@ export function AssistantList({
               setOpenMenu(null);
               onNewBot();
             }}
+            onImportTerminal={
+              onImportTerminal
+                ? () => {
+                    setOpenMenu(null);
+                    onImportTerminal();
+                  }
+                : undefined
+            }
             onNewDispatcher={() => {
               setOpenMenu(null);
               onNew();

@@ -185,7 +185,15 @@ export function TeamRows({
  * The 「…」 menu in the Team header: 新建 Bot (manual Bots; the dispatcher is never created by
  * hand). Opens a small panel under the button; a click anywhere else closes it.
  */
-export function TeamHeaderMenu({ touch = false, onNewBot }: { touch?: boolean; onNewBot: () => void }) {
+export function TeamHeaderMenu({
+  touch = false,
+  onNewBot,
+  onImportTerminal,
+}: {
+  touch?: boolean;
+  onNewBot: () => void;
+  onImportTerminal?: () => void;
+}) {
   const [open, setOpen] = useState(false);
   useEffect(() => {
     if (!open) return;
@@ -226,8 +234,11 @@ export function TeamHeaderMenu({ touch = false, onNewBot }: { touch?: boolean; o
               right: 0,
               marginTop: 4,
               zIndex: 71,
-              minWidth: 140,
+              minWidth: 164,
               padding: 4,
+              display: "flex",
+              flexDirection: "column",
+              gap: 4,
               background: colors.bg1,
               border: `1px solid ${colors.line}`,
               borderRadius: 8,
@@ -247,6 +258,21 @@ export function TeamHeaderMenu({ touch = false, onNewBot }: { touch?: boolean; o
             >
               新建 Bot
             </button>
+            {onImportTerminal ? (
+              <button
+                type="button"
+                role="menuitem"
+                data-testid="team-import-terminal"
+                className="odk-btn odk-btn--secondary odk-btn--sm"
+                style={{ width: "100%", justifyContent: "flex-start", textTransform: "none", ...(touch ? { minHeight: TOUCH_MIN } : null) }}
+                onClick={() => {
+                  setOpen(false);
+                  onImportTerminal();
+                }}
+              >
+                从已有终端导入…
+              </button>
+            ) : null}
           </div>
         </>
       ) : null}
