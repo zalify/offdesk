@@ -335,6 +335,12 @@
   overflow: hidden;
 }
 
+.odk-shell-chat--expanded {
+  width: auto;
+  flex: 1 1 auto;
+  border-right: none;
+}
+
 .odk-shell-stage {
   flex: 1 1 auto;
   min-width: 0;

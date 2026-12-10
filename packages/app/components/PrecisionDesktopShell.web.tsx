@@ -10,6 +10,7 @@ import {
   FileText,
   Folder,
   MessageSquare,
+  PanelRightClose,
   Settings,
 } from "lucide-react";
 import type {
@@ -228,6 +229,8 @@ export interface PrecisionDesktopShellProps {
   activeStageTab?: PrecisionStageTab;
   defaultStageTab?: PrecisionStageTab;
   onSelectStageTab?: (tab: PrecisionStageTab) => void;
+  /** Whether the right-side supplementary stage is open by default. Defaults to `false`. */
+  defaultStageOpen?: boolean;
 
   /** Controlled active thread id or ODK ref. */
   activeThreadId?: string | null;
@@ -250,6 +253,8 @@ export interface PrecisionDesktopShellProps {
     activeThread: LocalAgentTaskRecord | null;
     activeStageTab: PrecisionStageTab;
     onSelectStageTab: (tab: PrecisionStageTab) => void;
+    stageOpen: boolean;
+    onToggleStage: () => void;
   }) => ReactNode;
   renderCanvas?: (ctx: { activeThread: LocalAgentTaskRecord | null }) => ReactNode;
   renderTaskDoc?: (ctx: {
@@ -297,6 +302,7 @@ export function PrecisionDesktopShell({
   activeStageTab: controlledStageTab,
   defaultStageTab = "canvas",
   onSelectStageTab,
+  defaultStageOpen = false,
   activeThreadId: controlledThreadId,
   defaultThreadId = null,
   onSelectThread,
@@ -315,6 +321,8 @@ export function PrecisionDesktopShell({
   className,
 }: PrecisionDesktopShellProps) {
   const { t } = useI18n();
+
+  const [stageOpen, setStageOpen] = useState<boolean>(defaultStageOpen);
 
   const [internalState, setInternalState] = useState<PrecisionDesktopShellState>(
     () =>
@@ -360,6 +368,7 @@ export function PrecisionDesktopShell({
 
   const handleSelectStageTab = useCallback(
     (tab: PrecisionStageTab) => {
+      setStageOpen(true);
       if (controlledStageTab === undefined) {
         setInternalState((prev) => selectPrecisionStageTab(prev, tab));
       }
@@ -367,6 +376,10 @@ export function PrecisionDesktopShell({
     },
     [controlledStageTab, onSelectStageTab],
   );
+
+  const handleToggleStage = useCallback(() => {
+    setStageOpen((prev) => !prev);
+  }, []);
 
   const handleSelectThread = useCallback(
     (record: LocalAgentTaskRecord) => {
@@ -575,7 +588,11 @@ export function PrecisionDesktopShell({
         {splitMode ? (
           <div className="odk-shell-split" data-testid="precision-chat-split">
             <section
-              className="odk-shell-chat"
+              className={
+                stageOpen
+                  ? "odk-shell-chat"
+                  : "odk-shell-chat odk-shell-chat--expanded"
+              }
               aria-label={t("nav.chat")}
               data-testid="precision-chat-column"
             >
@@ -584,61 +601,86 @@ export function PrecisionDesktopShell({
                   activeThread,
                   activeStageTab,
                   onSelectStageTab: handleSelectStageTab,
+                  stageOpen,
+                  onToggleStage: handleToggleStage,
                 })
               ) : (
                 <div className="odk-shell-slot-empty">{t("nav.chat")}</div>
               )}
             </section>
 
-            <section
-              className="odk-shell-stage"
-              aria-label="Live stage"
-              data-testid="precision-live-stage"
-            >
-              <div
-                className="odk-shell-stage-bar"
-                data-tauri-drag-region={tauriDesktop ? true : undefined}
+            {stageOpen ? (
+              <section
+                className="odk-shell-stage"
+                aria-label="Live stage"
+                data-testid="precision-live-stage"
               >
                 <div
-                  className="odk-shell-segmented"
-                  role="tablist"
-                  aria-label="Live stage views"
+                  className="odk-shell-stage-bar"
+                  data-tauri-drag-region={tauriDesktop ? true : undefined}
                 >
-                  {PRECISION_STAGE_TABS.map(({ id, labelKey }) => {
-                    const selected = activeStageTab === id;
-                    return (
-                      <button
-                        key={id}
-                        type="button"
-                        role="tab"
-                        aria-selected={selected}
-                        className="odk-shell-seg-tab"
-                        data-testid={`precision-stage-tab-${id}`}
-                        onClick={() => handleSelectStageTab(id)}
-                      >
-                        {t(labelKey)}
-                      </button>
-                    );
-                  })}
-                </div>
-                {activeThread ? (
-                  <span
-                    className="odk-shell-stage-meta"
-                    data-testid="precision-stage-thread-ref"
+                  <div
+                    className="odk-shell-segmented"
+                    role="tablist"
+                    aria-label="Live stage views"
                   >
-                    {formatThreadDisplayRef(activeThread)}
-                  </span>
-                ) : null}
-              </div>
+                    {PRECISION_STAGE_TABS.map(({ id, labelKey }) => {
+                      const selected = activeStageTab === id;
+                      return (
+                        <button
+                          key={id}
+                          type="button"
+                          role="tab"
+                          aria-selected={selected}
+                          className="odk-shell-seg-tab"
+                          data-testid={`precision-stage-tab-${id}`}
+                          onClick={() => handleSelectStageTab(id)}
+                        >
+                          {t(labelKey)}
+                        </button>
+                      );
+                    })}
+                  </div>
+                  <div
+                    style={{
+                      display: "inline-flex",
+                      alignItems: "center",
+                      gap: 8,
+                      minWidth: 0,
+                      WebkitAppRegion: "no-drag",
+                    } as React.CSSProperties}
+                  >
+                    {activeThread ? (
+                      <span
+                        className="odk-shell-stage-meta"
+                        data-testid="precision-stage-thread-ref"
+                      >
+                        {formatThreadDisplayRef(activeThread)}
+                      </span>
+                    ) : null}
+                    <button
+                      type="button"
+                      className="odk-btn odk-btn--xs odk-btn--ghost"
+                      onClick={handleToggleStage}
+                      aria-label="Collapse stage"
+                      title="Collapse stage"
+                      data-testid="precision-stage-collapse"
+                      style={{ width: 28, height: 28, padding: 0 }}
+                    >
+                      <PanelRightClose size={15} strokeWidth={1.75} />
+                    </button>
+                  </div>
+                </div>
 
-              <div
-                className="odk-shell-stage-body"
-                role="tabpanel"
-                data-testid={`precision-stage-panel-${activeStageTab}`}
-              >
-                {renderStageContent()}
-              </div>
-            </section>
+                <div
+                  className="odk-shell-stage-body"
+                  role="tabpanel"
+                  data-testid={`precision-stage-panel-${activeStageTab}`}
+                >
+                  {renderStageContent()}
+                </div>
+              </section>
+            ) : null}
           </div>
         ) : (
           <div

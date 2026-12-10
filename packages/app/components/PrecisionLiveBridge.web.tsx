@@ -8,7 +8,7 @@ import React, {
   useState,
   useSyncExternalStore,
 } from "react";
-import { Plus, Send, Terminal } from "lucide-react";
+import { PanelRight, Plus, Send, Terminal } from "lucide-react";
 import {
   isOdkRef,
   type AgentSessionInfo,
@@ -892,10 +892,14 @@ export function PrecisionLiveBridge({
     ({
       activeThread,
       onSelectStageTab,
+      stageOpen,
+      onToggleStage,
     }: {
       activeThread: LocalAgentTaskRecord | null;
       activeStageTab: PrecisionStageTab;
       onSelectStageTab: (tab: PrecisionStageTab) => void;
+      stageOpen: boolean;
+      onToggleStage: () => void;
     }) => {
       const displayRef = activeThread
         ? formatThreadDisplayRef(activeThread)
@@ -984,34 +988,74 @@ export function PrecisionLiveBridge({
               </span>
             </div>
 
-            <button
-              type="button"
-              data-testid="precision-new-session-btn"
-              onClick={() => handleCreateSession()}
+            <div
               style={
                 {
                   display: "inline-flex",
                   alignItems: "center",
-                  gap: 5,
-                  height: 30,
-                  padding: "0 11px",
-                  borderRadius: 8,
-                  border: "1px solid rgb(var(--color-line-soft))",
-                  background: "rgb(var(--color-bg-2))",
-                  color: "rgb(var(--color-fg-0))",
-                  fontSize: 13,
-                  fontWeight: 500,
-                  cursor: "pointer",
+                  gap: 6,
                   flexShrink: 0,
-                  boxShadow: "0 1px 2px rgb(0 0 0 / 0.05)",
                   WebkitAppRegion: "no-drag",
                 } as React.CSSProperties
               }
-              title={isZh ? "新建 ODK 会话" : "New ODK session"}
             >
-              <Plus size={13} strokeWidth={2} />
-              <span>{isZh ? "新会话" : "New"}</span>
-            </button>
+              <button
+                type="button"
+                data-testid="precision-new-session-btn"
+                onClick={() => handleCreateSession()}
+                style={
+                  {
+                    display: "inline-flex",
+                    alignItems: "center",
+                    gap: 5,
+                    height: 30,
+                    padding: "0 11px",
+                    borderRadius: 8,
+                    border: "1px solid rgb(var(--color-line-soft))",
+                    background: "rgb(var(--color-bg-2))",
+                    color: "rgb(var(--color-fg-0))",
+                    fontSize: 13,
+                    fontWeight: 500,
+                    cursor: "pointer",
+                    flexShrink: 0,
+                    boxShadow: "0 1px 2px rgb(0 0 0 / 0.05)",
+                    WebkitAppRegion: "no-drag",
+                  } as React.CSSProperties
+                }
+                title={isZh ? "新建 ODK 会话" : "New ODK session"}
+              >
+                <Plus size={13} strokeWidth={2} />
+                <span>{isZh ? "新会话" : "New"}</span>
+              </button>
+
+              {!stageOpen ? (
+                <button
+                  type="button"
+                  data-testid="precision-stage-expand"
+                  onClick={onToggleStage}
+                  aria-label={isZh ? "展开右侧工具面板" : "Open stage panel"}
+                  title={isZh ? "展开画布 / 文档 / 文件 / 终端" : "Open Canvas / Doc / Files / Terminal"}
+                  style={
+                    {
+                      display: "inline-flex",
+                      alignItems: "center",
+                      justifyContent: "center",
+                      width: 30,
+                      height: 30,
+                      borderRadius: 8,
+                      border: "1px solid rgb(var(--color-line-soft))",
+                      background: "rgb(var(--color-bg-2))",
+                      color: "rgb(var(--color-fg-1))",
+                      cursor: "pointer",
+                      boxShadow: "0 1px 2px rgb(0 0 0 / 0.05)",
+                      WebkitAppRegion: "no-drag",
+                    } as React.CSSProperties
+                  }
+                >
+                  <PanelRight size={15} strokeWidth={1.75} />
+                </button>
+              ) : null}
+            </div>
           </div>
 
           {/* Coss UI Inner White CardPanel (rounded-t-xl 12px flush with -1px overlap) */}
@@ -1030,15 +1074,17 @@ export function PrecisionLiveBridge({
               overflow: "hidden",
             }}
           >
-          {/* Flat flush session context strip */}
+          {/* Flat flush session context strip (exact 40px height matching LiveCanvasStage header) */}
           {activeThread ? (
             <div
               style={{
+                boxSizing: "border-box",
                 display: "flex",
                 alignItems: "center",
                 justifyContent: "space-between",
                 gap: 10,
-                padding: "8px 16px",
+                height: 40,
+                padding: "0 16px",
                 borderBottom: "1px solid rgb(var(--color-line-soft))",
                 background: "rgb(var(--color-bg-2))",
                 fontSize: 12.5,
@@ -1167,6 +1213,13 @@ export function PrecisionLiveBridge({
                 }
 
                 if (msg.role === "tool") {
+                  const cleanedToolText =
+                    msg.tool_name &&
+                    msg.text
+                      .toLowerCase()
+                      .startsWith(`${msg.tool_name.toLowerCase()}:`)
+                      ? msg.text.slice(msg.tool_name.length + 1).trim()
+                      : msg.text;
                   return (
                     <div
                       key={msg.id}
@@ -1177,7 +1230,7 @@ export function PrecisionLiveBridge({
                         alignSelf: "stretch",
                       }}
                     >
-                      {msg.text || msg.tool_name ? (
+                      {cleanedToolText || msg.tool_name ? (
                         <div
                           style={{
                             display: "inline-flex",
@@ -1205,7 +1258,7 @@ export function PrecisionLiveBridge({
                               {msg.tool_name}
                             </span>
                           ) : null}
-                          {msg.text ? (
+                          {cleanedToolText ? (
                             <span
                               style={{
                                 overflow: "hidden",
@@ -1213,7 +1266,7 @@ export function PrecisionLiveBridge({
                                 whiteSpace: "nowrap",
                               }}
                             >
-                              {msg.text}
+                              {cleanedToolText}
                             </span>
                           ) : null}
                         </div>

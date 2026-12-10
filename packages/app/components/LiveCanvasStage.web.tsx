@@ -173,17 +173,19 @@ export function LiveCanvasStage({
         overflow: "hidden",
       }}
     >
-      {/* Header bar: title, version chip, zoom selector */}
+      {/* Header bar: title, version chip, zoom selector (exact 40px height matching Chat context strip) */}
       <header
         style={{
+          boxSizing: "border-box",
           display: "flex",
           alignItems: "center",
           justifyContent: "space-between",
           gap: 10,
-          padding: "8px 12px",
+          height: 40,
+          padding: "0 12px",
           background: colors.bg2,
           borderBottom: `1px solid ${colors.lineSoft}`,
-          flexWrap: "wrap",
+          flexShrink: 0,
         }}
       >
         <div style={{ display: "flex", alignItems: "center", gap: 8, minWidth: 0 }}>

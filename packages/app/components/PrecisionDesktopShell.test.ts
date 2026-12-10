@@ -182,6 +182,7 @@ describe("PrecisionDesktopShell SSR rendering", () => {
           taskRefStore: store,
           activeNav: "chat",
           activeStageTab: "canvas",
+          defaultStageOpen: true,
           renderChat: ({ activeThread }) =>
             createElement("div", { "data-slot": "chat" }, activeThread?.ref ?? "none"),
           renderCanvas: ({ activeThread }) =>
@@ -202,6 +203,21 @@ describe("PrecisionDesktopShell SSR rendering", () => {
     expect(html).toContain('data-testid="precision-chat-split"');
     expect(html).toContain('data-slot="chat">ODK-1');
     expect(html).toContain('data-slot="canvas">Wire desktop shell');
+    expect(html).toContain('data-testid="precision-stage-collapse"');
+
+    const collapsedHtml = renderToStaticMarkup(
+      createElement(I18nProvider, {
+        initialPreference: "en-US",
+        children: createElement(PrecisionDesktopShell, {
+          taskRefStore: store,
+          activeNav: "chat",
+          renderChat: ({ activeThread }) =>
+            createElement("div", { "data-slot": "chat" }, activeThread?.ref ?? "none"),
+        }),
+      }),
+    );
+    expect(collapsedHtml).toContain("odk-shell-chat--expanded");
+    expect(collapsedHtml).not.toContain('data-testid="precision-live-stage"');
   });
 
   it("renders full-panel slots for tasks, docs, files, and settings views", () => {
