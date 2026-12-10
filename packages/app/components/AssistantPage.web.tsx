@@ -19,10 +19,12 @@ import {
   ArrowLeft,
   ArrowRightLeft,
   ArrowUp,
+  Bot,
   CheckSquare,
   ChevronDown,
   ChevronRight,
   Info,
+  MessageCircle,
   PanelRight,
   Paperclip,
   Plus,
@@ -37,6 +39,9 @@ import {
   buildAssistantSections,
   type AssistantSection,
   buildThreadItems,
+  composerBlock,
+  dispatcherMenuState,
+  type DispatcherMenuState,
   matchDeliveredSends,
   listPreview,
   liveRowActivity,
@@ -429,6 +434,15 @@ export function AssistantPage({
     setPhoneView("thread");
     setFocusNonce((n) => n + 1);
   }, [setSelected]);
+  const newBot = useCallback(() => {
+    openBotDialog({ kind: "create", isManager: false });
+  }, []);
+  const onActiveDispatcher =
+    selected === DISPATCHER || (rows.dispatcher !== null && selected === rows.dispatcher.id);
+  const dispatcherAction = useMemo(
+    () => dispatcherMenuState(rows.dispatcher, { onActiveDispatcher, hasMachine }),
+    [rows.dispatcher, onActiveDispatcher, hasMachine],
+  );
   const openRow = useCallback(
     (id: string) => {
       setSelected(id);
@@ -458,6 +472,8 @@ export function AssistantPage({
         phone={phone}
         onSelect={openRow}
         onNew={newConversation}
+        onNewBot={newBot}
+        dispatcherAction={dispatcherAction}
         onOpenWorkbench={onOpenWorkbench}
         onOpenSettings={onOpenSettings}
         onOpenTodos={onOpenTodos}
@@ -534,15 +550,6 @@ export function AssistantPage({
       )}
     </div>
   );
-}
-
-// --- composer rules ------------------------------------------------------------------------
-
-function composerBlock(bot: TerminalBot | null, hasMachine: boolean): string | null {
-  if (!bot) return hasMachine ? null : "没有在线的电脑，暂时没法启动调度。";
-  if (bot.machine_online === false) return "这台电脑断线了，消息暂时发不出去。";
-  if (bot.reachable === false) return "它的终端已经离线，消息发不出去。";
-  return null;
 }
 
 // --- transcript polling (the terminal chat view's data layer) --------------------------------
@@ -625,7 +632,38 @@ function useBotTranscript(bot: TerminalBot | null) {
 
 // --- list column -----------------------------------------------------------------------------
 
-function AssistantList({
+export function AssistantNewMenu({
+  dispatcherAction,
+  onNewBot,
+  onNewDispatcher,
+}: {
+  dispatcherAction: DispatcherMenuState;
+  onNewBot: () => void;
+  onNewDispatcher: () => void;
+}) {
+  return (
+    <div className="odk-as-menu odk-as-menu--end" role="menu" data-testid="assistant-new-menu">
+      <button type="button" role="menuitem" data-testid="assistant-new-bot" onClick={onNewBot}>
+        <Bot size={15} aria-hidden />
+        <span>新建 Bot</span>
+      </button>
+      <button
+        type="button"
+        role="menuitem"
+        data-testid="assistant-new-dispatcher"
+        disabled={dispatcherAction.disabled}
+        title={dispatcherAction.reason ?? undefined}
+        onClick={onNewDispatcher}
+      >
+        <MessageCircle size={15} aria-hidden />
+        <span>找调度</span>
+        {dispatcherAction.meta && <span className="odk-as-menu-meta">{dispatcherAction.meta}</span>}
+      </button>
+    </div>
+  );
+}
+
+export function AssistantList({
   spaces,
   activeSpaceId,
   onSelectSpace,
@@ -637,6 +675,8 @@ function AssistantList({
   selected,
   onSelect,
   onNew,
+  onNewBot,
+  dispatcherAction,
   onOpenWorkbench,
   onOpenSettings,
   onOpenTodos,
@@ -660,18 +700,20 @@ function AssistantList({
   selected: string;
   onSelect: (id: string) => void;
   onNew: () => void;
+  onNewBot: () => void;
+  dispatcherAction: DispatcherMenuState;
   onOpenWorkbench: () => void;
   onOpenSettings: () => void;
 }) {
-  const [menuOpen, setMenuOpen] = useState(false);
+  const [openMenu, setOpenMenu] = useState<"space" | "new" | null>(null);
   const headRef = useRef<HTMLDivElement | null>(null);
   useEffect(() => {
-    if (!menuOpen) return;
+    if (!openMenu) return;
     const close = (event: MouseEvent) => {
-      if (!headRef.current?.contains(event.target as Node)) setMenuOpen(false);
+      if (!headRef.current?.contains(event.target as Node)) setOpenMenu(null);
     };
     const esc = (event: globalThis.KeyboardEvent) => {
-      if (event.key === "Escape") setMenuOpen(false);
+      if (event.key === "Escape") setOpenMenu(null);
     };
     document.addEventListener("mousedown", close);
     document.addEventListener("keydown", esc);
@@ -679,7 +721,10 @@ function AssistantList({
       document.removeEventListener("mousedown", close);
       document.removeEventListener("keydown", esc);
     };
-  }, [menuOpen]);
+  }, [openMenu]);
+  useEffect(() => {
+    if (phone && openMenu === "new") setOpenMenu(null);
+  }, [phone, openMenu]);
 
   return (
     <nav className="odk-as-list" data-testid="assistant-list" aria-label="助理">
@@ -689,8 +734,8 @@ function AssistantList({
           className="odk-as-space"
           data-testid="assistant-space-switcher"
           aria-haspopup="menu"
-          aria-expanded={menuOpen}
-          onClick={() => setMenuOpen((open) => !open)}
+          aria-expanded={openMenu === "space"}
+          onClick={() => setOpenMenu((m) => (m === "space" ? null : "space"))}
         >
           <span>{allSpaces ? "全部 Space" : spaceTitle(spaces, activeSpaceId)}</span>
           <ChevronDown size={14} aria-hidden />
@@ -710,14 +755,14 @@ function AssistantList({
           </button>
         )}
         {phone && (
-          // The Team panel is gone from the phone; this is where a worker Bot is created.
+          // The Team panel is gone from the phone; this is where a worker Bot is created in one tap.
           <button
             type="button"
             className="odk-as-textbtn"
             data-testid="assistant-new-bot"
             aria-label="新建 Bot"
             title="新建 Bot"
-            onClick={() => openBotDialog({ kind: "create", isManager: false })}
+            onClick={onNewBot}
           >
             新建 Bot
           </button>
@@ -726,13 +771,15 @@ function AssistantList({
           type="button"
           className="odk-as-icon"
           data-testid="assistant-new"
-          aria-label="新对话"
-          title="新对话"
-          onClick={onNew}
+          aria-label={phone ? "新对话" : "新建"}
+          title={phone ? "新对话" : "新建"}
+          aria-haspopup={phone ? undefined : "menu"}
+          aria-expanded={phone ? undefined : openMenu === "new"}
+          onClick={phone ? onNew : () => setOpenMenu((m) => (m === "new" ? null : "new"))}
         >
           <Plus size={phone ? 22 : 18} aria-hidden />
         </button>
-        {menuOpen && (
+        {openMenu === "space" && (
           <div className="odk-as-menu" role="menu" data-testid="assistant-space-menu">
             <button
               type="button"
@@ -740,7 +787,7 @@ function AssistantList({
               data-testid="assistant-space-all"
               aria-checked={allSpaces}
               onClick={() => {
-                setMenuOpen(false);
+                setOpenMenu(null);
                 onAllSpaces(true);
               }}
             >
@@ -754,7 +801,7 @@ function AssistantList({
                   role="menuitemradio"
                   aria-checked={!allSpaces && space.id === activeSpaceId}
                   onClick={() => {
-                    setMenuOpen(false);
+                    setOpenMenu(null);
                     onAllSpaces(false);
                     onSelectSpace(space.id);
                   }}
@@ -764,6 +811,19 @@ function AssistantList({
               ),
             )}
           </div>
+        )}
+        {!phone && openMenu === "new" && (
+          <AssistantNewMenu
+            dispatcherAction={dispatcherAction}
+            onNewBot={() => {
+              setOpenMenu(null);
+              onNewBot();
+            }}
+            onNewDispatcher={() => {
+              setOpenMenu(null);
+              onNew();
+            }}
+          />
         )}
       </div>
 

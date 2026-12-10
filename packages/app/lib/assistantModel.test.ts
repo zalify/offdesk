@@ -8,7 +8,9 @@ import {
   buildAssistantRows,
   buildAssistantSections,
   buildThreadItems,
+  composerBlock,
   deliveredOwnerTexts,
+  dispatcherMenuState,
   liveRowActivity,
   replaceHandles,
   stripCliHint,
@@ -634,5 +636,79 @@ describe("buildAssistantSections", () => {
   it("is empty without Bots and names unknown Spaces neutrally", () => {
     expect(buildAssistantSections([], spaces)).toEqual([]);
     expect(buildAssistantSections([bot({ id: "z", name: "Z", space_id: "gone" })], spaces)[0].name).toBe("未命名 Space");
+  });
+});
+
+describe("composerBlock", () => {
+  it("allows sending to an online Bot or a not-yet-started dispatcher when a machine is online", () => {
+    expect(composerBlock(null, true)).toBeNull();
+    expect(composerBlock(bot({ id: "d", name: "调度", reachable: true, machine_online: true }), true)).toBeNull();
+  });
+
+  it("blocks with the right reason when no machine is online, machine is disconnected, or terminal is offline", () => {
+    expect(composerBlock(null, false)).toBe("没有在线的电脑，暂时没法启动调度。");
+    expect(composerBlock(bot({ id: "d", name: "调度", machine_online: false, reachable: false }), true)).toBe(
+      "这台电脑断线了，消息暂时发不出去。",
+    );
+    expect(composerBlock(bot({ id: "d", name: "调度", machine_online: true, reachable: false }), true)).toBe(
+      "它的终端已经离线，消息发不出去。",
+    );
+  });
+});
+
+describe("dispatcherMenuState", () => {
+  it("stays enabled with no meta when dispatcher can receive messages", () => {
+    expect(dispatcherMenuState(null, { onActiveDispatcher: true, hasMachine: true })).toEqual({
+      disabled: false,
+      meta: null,
+      reason: null,
+    });
+    expect(
+      dispatcherMenuState(bot({ id: "d", name: "调度", reachable: true, machine_online: true }), {
+        onActiveDispatcher: true,
+        hasMachine: true,
+      }),
+    ).toEqual({ disabled: false, meta: null, reason: null });
+  });
+
+  it("disables 「找调度」 with a status tag when already viewing a blocked dispatcher", () => {
+    expect(
+      dispatcherMenuState(bot({ id: "d", name: "调度", reachable: false, machine_online: true }), {
+        onActiveDispatcher: true,
+        hasMachine: true,
+      }),
+    ).toEqual({
+      disabled: true,
+      meta: "离线",
+      reason: "它的终端已经离线，消息发不出去。",
+    });
+    expect(
+      dispatcherMenuState(bot({ id: "d", name: "调度", reachable: false, machine_online: false }), {
+        onActiveDispatcher: true,
+        hasMachine: true,
+      }),
+    ).toEqual({
+      disabled: true,
+      meta: "断线",
+      reason: "这台电脑断线了，消息暂时发不出去。",
+    });
+    expect(dispatcherMenuState(null, { onActiveDispatcher: true, hasMachine: false })).toEqual({
+      disabled: true,
+      meta: "无电脑",
+      reason: "没有在线的电脑，暂时没法启动调度。",
+    });
+  });
+
+  it("keeps 「找调度」 enabled (with status tag) when viewing another Bot so the owner can jump back", () => {
+    expect(
+      dispatcherMenuState(bot({ id: "d", name: "调度", reachable: false, machine_online: true }), {
+        onActiveDispatcher: false,
+        hasMachine: true,
+      }),
+    ).toEqual({
+      disabled: false,
+      meta: "离线",
+      reason: "它的终端已经离线，消息发不出去。",
+    });
   });
 });
