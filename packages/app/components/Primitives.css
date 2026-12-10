@@ -45,7 +45,7 @@
 @media(hover:hover){.odk-menu-row:not(:disabled):hover{background:rgb(var(--color-bg-3))!important}}
 
 /* ── Chips and badges ────────────────────────────────────────────── */
-.odk-chip{box-sizing:border-box;display:inline-flex;align-items:center;gap:6px;height:22px;padding:0 8px;border:1px solid rgb(var(--color-line));border-radius:3px;font-family:var(--font-display);font-size:.6875rem;font-weight:500;line-height:1;color:rgb(var(--color-fg-2));white-space:nowrap}
+.odk-chip{box-sizing:border-box;display:inline-flex;align-items:center;gap:6px;height:22px;padding:0 8px;border:1px solid rgb(var(--color-line));border-radius:3px;background:transparent;font-family:var(--font-display);font-size:.6875rem;font-weight:500;line-height:1;color:rgb(var(--color-fg-2));white-space:nowrap}
 .odk-chip--solid{border-color:transparent;background:rgb(var(--color-primary));color:rgb(var(--color-on-primary));font-weight:600}
 .odk-chip--waiting{border-color:transparent;background:rgb(var(--color-err));color:rgb(var(--color-on-err));font-weight:600}
 .odk-chip--md{height:24px}
@@ -153,3 +153,18 @@ button.odk-status-end--active.odk-status-btn--end{border-left:0;background:rgb(v
 .odk-pane-action-btn{box-sizing:border-box;display:inline-flex;align-items:center;justify-content:center;width:22px;height:22px;padding:0;border:0;border-radius:3px;background:transparent;color:rgb(var(--color-fg-3));cursor:pointer}
 @media(hover:hover){.odk-pane-action-btn:hover{background:rgb(var(--color-bg-3));color:rgb(var(--color-fg-0))}}
 .odk-pane-action-btn:disabled{opacity:.4;cursor:default}
+
+/* ── Precision v3 status dots (6px, zero pastel badge soup) ─────── */
+.odk-dot{display:inline-block;flex-shrink:0;width:6px;height:6px;border-radius:9999px;background:rgb(var(--color-fg-3))}
+.odk-dot.run{background:var(--color-brand,#4F46E5)}
+.odk-dot.wa{background:#D97706}
+:root.dark .odk-dot.wa{background:#F59E0B}
+.odk-dot.ok{background:#16A34A}
+:root.dark .odk-dot.ok{background:#22C55E}
+.odk-dot.err{background:rgb(var(--color-err))}
+
+/* ── Precision v3 confirmation card (neutral surface, 1px hairline) ─ */
+.odk-confirm{box-sizing:border-box;display:flex;flex-direction:column;background:rgb(var(--color-bg-2));border:1px solid rgb(var(--color-line-soft));border-radius:6px;color:rgb(var(--color-fg-0));overflow:hidden}
+.odk-confirm-hd{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:10px 12px;border-bottom:1px solid rgb(var(--color-line-soft));font-family:var(--font-display);font-size:.75rem;font-weight:500;color:rgb(var(--color-fg-0))}
+.odk-confirm-cmd{margin:0;padding:10px 12px;background:rgb(var(--color-bg-1));font-family:var(--font-mono);font-size:.75rem;line-height:1.5;color:rgb(var(--color-fg-1));overflow-x:auto;white-space:pre-wrap;word-break:break-word}
+.odk-confirm-ft{display:flex;align-items:center;justify-content:flex-end;gap:8px;padding:8px 12px;border-top:1px solid rgb(var(--color-line-soft));background:rgb(var(--color-bg-2))}

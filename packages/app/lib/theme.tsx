@@ -9,14 +9,20 @@ import React, {
 import { Platform, useColorScheme } from "react-native";
 import { paletteAlpha, paletteColors } from "./themePalette";
 import {
+  ACCENT_DEFINITIONS,
+  ACCENT_PRESETS,
+  DEFAULT_ACCENT_PRESET,
   DEFAULT_DARK_THEME,
   DEFAULT_SYSTEM_THEMES,
   THEMES,
+  parseAccentPreset,
   parseSystemThemes,
   parseTheme,
   resolveThemeId,
   terminalMinimumContrast,
   themeCssVariables,
+  type AccentDefinition,
+  type AccentPreset,
   type SystemThemes,
   type Theme,
   type ThemeDefinition,
@@ -24,11 +30,13 @@ import {
   type ThemeScheme,
 } from "./themes";
 
-export type { SystemThemes, Theme } from "./themes";
+export { ACCENT_DEFINITIONS, ACCENT_PRESETS, DEFAULT_ACCENT_PRESET } from "./themes";
+export type { AccentDefinition, AccentPreset, SystemThemes, Theme } from "./themes";
 type ResolvedTheme = ThemeScheme;
 
 const STORAGE_KEY = "offdesk:theme";
 const SYSTEM_KEY = "offdesk:theme-system";
+const ACCENT_KEY = "offdesk:accent";
 // What app.config.js's head script paints before this bundle loads.
 const CSS_CACHE_KEY = "offdesk:theme-css";
 const DARK_MEDIA = "(prefers-color-scheme: dark)";
@@ -52,6 +60,7 @@ function write(key: string, value: string) {
 
 const readTheme = () => parseTheme(read(STORAGE_KEY));
 const readSystemThemes = () => parseSystemThemes(read(SYSTEM_KEY));
+const readAccent = () => parseAccentPreset(read(ACCENT_KEY));
 
 function readSystemTheme(): ResolvedTheme {
   return typeof window !== "undefined" && window.matchMedia(DARK_MEDIA).matches
@@ -59,11 +68,12 @@ function readSystemTheme(): ResolvedTheme {
     : "light";
 }
 
-function applyTheme(theme: ThemeDefinition) {
+function applyTheme(theme: ThemeDefinition, accent: AccentPreset) {
   if (Platform.OS !== "web" || typeof document === "undefined") return;
   const root = document.documentElement;
   root.classList.toggle("dark", theme.scheme === "dark");
   root.dataset.theme = theme.id;
+  root.dataset.accent = accent;
   root.style.colorScheme = theme.scheme;
   for (const [name, value] of Object.entries(themeCssVariables(theme))) root.style.setProperty(name, value);
 }
@@ -78,7 +88,10 @@ function cacheThemeCss(theme: Theme, pair: SystemThemes) {
 
 // Apply the saved choice as the app loads, before React mounts its screens.
 if (Platform.OS === "web" && typeof window !== "undefined") {
-  applyTheme(THEMES[resolveThemeId(readTheme(), readSystemTheme(), readSystemThemes())]);
+  applyTheme(
+    THEMES[resolveThemeId(readTheme(), readSystemTheme(), readSystemThemes())],
+    readAccent(),
+  );
 }
 
 interface ThemeContextValue {
@@ -89,8 +102,10 @@ interface ThemeContextValue {
   // Whether the theme in use is light or dark.
   resolvedTheme: ResolvedTheme;
   systemThemes: SystemThemes;
+  accent: AccentPreset;
   setTheme: (theme: Theme) => void;
   setSystemThemes: (pair: SystemThemes) => void;
+  setAccent: (accent: AccentPreset) => void;
 }
 
 const ThemeContext = createContext<ThemeContextValue>({
@@ -99,21 +114,24 @@ const ThemeContext = createContext<ThemeContextValue>({
   definition: THEMES[DEFAULT_DARK_THEME],
   resolvedTheme: "dark",
   systemThemes: DEFAULT_SYSTEM_THEMES,
+  accent: DEFAULT_ACCENT_PRESET,
   setTheme: () => {},
   setSystemThemes: () => {},
+  setAccent: () => {},
 });
 const useBrowserLayoutEffect = typeof window !== "undefined" ? useLayoutEffect : useEffect;
 
 export function ThemeProvider({ children }: { children: React.ReactNode }) {
   const [theme, updateTheme] = useState<Theme>(readTheme);
   const [systemThemes, updateSystemThemes] = useState<SystemThemes>(readSystemThemes);
+  const [accent, updateAccent] = useState<AccentPreset>(readAccent);
   const nativeSystemTheme = useColorScheme();
   const [webSystemTheme, setWebSystemTheme] = useState(readSystemTheme);
   const systemTheme = Platform.OS === "web" ? webSystemTheme : nativeSystemTheme;
   const themeId = resolveThemeId(theme, systemTheme === "dark" ? "dark" : "light", systemThemes);
   const definition = THEMES[themeId];
 
-  useBrowserLayoutEffect(() => applyTheme(definition), [definition]);
+  useBrowserLayoutEffect(() => applyTheme(definition, accent), [definition, accent]);
   useEffect(() => cacheThemeCss(theme, systemThemes), [theme, systemThemes]);
 
   useEffect(() => {
@@ -132,6 +150,7 @@ export function ThemeProvider({ children }: { children: React.ReactNode }) {
     const sync = (event: StorageEvent) => {
       if (event.key === STORAGE_KEY || event.key === null) updateTheme(readTheme());
       if (event.key === SYSTEM_KEY || event.key === null) updateSystemThemes(readSystemThemes());
+      if (event.key === ACCENT_KEY || event.key === null) updateAccent(readAccent());
     };
     window.addEventListener("storage", sync);
     return () => window.removeEventListener("storage", sync);
@@ -143,6 +162,7 @@ export function ThemeProvider({ children }: { children: React.ReactNode }) {
     definition,
     resolvedTheme: definition.scheme,
     systemThemes,
+    accent,
     setTheme: (next: Theme) => {
       updateTheme(next);
       write(STORAGE_KEY, next);
@@ -151,7 +171,12 @@ export function ThemeProvider({ children }: { children: React.ReactNode }) {
       updateSystemThemes(pair);
       write(SYSTEM_KEY, JSON.stringify(pair));
     },
-  }), [theme, themeId, definition, systemThemes]);
+    setAccent: (next: AccentPreset) => {
+      const valid = parseAccentPreset(next);
+      updateAccent(valid);
+      write(ACCENT_KEY, valid);
+    },
+  }), [theme, themeId, definition, systemThemes, accent]);
 
   return <ThemeContext.Provider value={value}>{children}</ThemeContext.Provider>;
 }

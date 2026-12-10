@@ -13,6 +13,7 @@ import { Pressable, Text, View } from "react-native";
 import { AuthProvider, useAuth } from "../lib/auth";
 import { isDesktopShell } from "../lib/desktopHub";
 import { ThemeProvider } from "../lib/theme";
+import { I18nProvider } from "../lib/i18n";
 import { colors } from "../lib/colors";
 import LoginScreen from "./login";
 import { DesktopGate } from "../components/DesktopSetup.web";
@@ -122,14 +123,16 @@ export default function RootLayout() {
   return (
     <AppErrorBoundary>
       <SafeAreaProvider>
-        <ThemeProvider>
-          <AuthProvider>
-            <AuthGate />
-            <AndroidUpdateNotification />
-            <IosUpdateNotification />
-            <UiUpdateLifecycle />
-          </AuthProvider>
-        </ThemeProvider>
+        <I18nProvider>
+          <ThemeProvider>
+            <AuthProvider>
+              <AuthGate />
+              <AndroidUpdateNotification />
+              <IosUpdateNotification />
+              <UiUpdateLifecycle />
+            </AuthProvider>
+          </ThemeProvider>
+        </I18nProvider>
       </SafeAreaProvider>
     </AppErrorBoundary>
   );

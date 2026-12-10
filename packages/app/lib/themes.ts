@@ -435,3 +435,76 @@ export function parseSystemThemes(value: string | null): SystemThemes {
 export function resolveThemeId(theme: Theme, system: ThemeScheme, pair: SystemThemes): ThemeId {
   return theme === "system" ? pair[system] : theme;
 }
+
+// Offdesk Precision v3 customizable brand accent presets (applied via
+// `data-accent` on <html> and consumed via `--color-brand` / `--color-brand-rgb`).
+export const ACCENT_PRESETS = [
+  "indigo",
+  "teal",
+  "crimson",
+  "ultramarine",
+  "monochrome",
+] as const;
+export type AccentPreset = (typeof ACCENT_PRESETS)[number];
+
+export const DEFAULT_ACCENT_PRESET: AccentPreset = "indigo";
+
+export interface AccentDefinition {
+  id: AccentPreset;
+  name: string;
+  light: string;
+  dark: string;
+  onLight: string;
+  onDark: string;
+}
+
+export const ACCENT_DEFINITIONS: Record<AccentPreset, AccentDefinition> = {
+  indigo: {
+    id: "indigo",
+    name: "Indigo",
+    light: "#4F46E5",
+    dark: "#6366F1",
+    onLight: "#FFFFFF",
+    onDark: "#FFFFFF",
+  },
+  teal: {
+    id: "teal",
+    name: "Teal",
+    light: "#0D9488",
+    dark: "#2DD4BF",
+    onLight: "#FFFFFF",
+    onDark: "#0B1114",
+  },
+  crimson: {
+    id: "crimson",
+    name: "Crimson",
+    light: "#E11D48",
+    dark: "#F43F5E",
+    onLight: "#FFFFFF",
+    onDark: "#FFFFFF",
+  },
+  ultramarine: {
+    id: "ultramarine",
+    name: "Ultramarine",
+    light: "#2452FF",
+    dark: "#4D73FF",
+    onLight: "#FFFFFF",
+    onDark: "#FFFFFF",
+  },
+  monochrome: {
+    id: "monochrome",
+    name: "Monochrome",
+    light: "#111318",
+    dark: "#F2F4F8",
+    onLight: "#FFFFFF",
+    onDark: "#111318",
+  },
+};
+
+export function isAccentPreset(value: unknown): value is AccentPreset {
+  return typeof value === "string" && (ACCENT_PRESETS as readonly string[]).includes(value);
+}
+
+export function parseAccentPreset(value: unknown): AccentPreset {
+  return isAccentPreset(value) ? value : DEFAULT_ACCENT_PRESET;
+}

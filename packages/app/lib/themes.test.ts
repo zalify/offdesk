@@ -2,8 +2,9 @@ import { describe, expect, it } from "vitest";
 // @ts-ignore Vitest runs this in Node; the app tsconfig omits Node types (CI has none, local installs may).
 import { readFileSync } from "node:fs";
 import {
-  THEME_IDS, THEMES, contrastRatio, hexToTriplet, parseSystemThemes, parseTheme, resolveThemeId,
-  terminalMinimumContrast, themeCssVariables,
+  ACCENT_DEFINITIONS, ACCENT_PRESETS, DEFAULT_ACCENT_PRESET,
+  THEME_IDS, THEMES, contrastRatio, hexToTriplet, isAccentPreset, parseAccentPreset,
+  parseSystemThemes, parseTheme, resolveThemeId, terminalMinimumContrast, themeCssVariables,
 } from "./themes";
 
 const HEX_RE = /^#[0-9a-f]{6}$/i;
@@ -105,5 +106,56 @@ describe("the saved choice", () => {
     expect(resolveThemeId("slate", "light", pair)).toBe("slate");
     expect(parseSystemThemes("not json")).toEqual({ light: "paper", dark: "graphite" });
     expect(parseSystemThemes(JSON.stringify({ light: "graphite?" }))).toEqual({ light: "paper", dark: "graphite" });
+  });
+});
+
+describe("customizable brand accent presets", () => {
+  const css: string = readFileSync(decodeURIComponent(new URL("../global.css", import.meta.url).pathname), "utf8");
+  const block = (selector: string) => {
+    const start = css.indexOf(`${selector} {`);
+    expect(start, `selector ${selector} in global.css`).toBeGreaterThan(-1);
+    return css.slice(start, css.indexOf("\n  }", start));
+  };
+
+  it("provides 5 presets defaulting to Electric Indigo", () => {
+    expect(ACCENT_PRESETS).toEqual(["indigo", "teal", "crimson", "ultramarine", "monochrome"]);
+    expect(DEFAULT_ACCENT_PRESET).toBe("indigo");
+    expect(ACCENT_DEFINITIONS.indigo.light).toBe("#4F46E5");
+    expect(ACCENT_DEFINITIONS.indigo.dark).toBe("#6366F1");
+    expect(ACCENT_DEFINITIONS.teal.light).toBe("#0D9488");
+    expect(ACCENT_DEFINITIONS.teal.dark).toBe("#2DD4BF");
+    expect(ACCENT_DEFINITIONS.crimson.light).toBe("#E11D48");
+    expect(ACCENT_DEFINITIONS.crimson.dark).toBe("#F43F5E");
+    expect(ACCENT_DEFINITIONS.ultramarine.light).toBe("#2452FF");
+    expect(ACCENT_DEFINITIONS.ultramarine.dark).toBe("#4D73FF");
+    expect(ACCENT_DEFINITIONS.monochrome.light).toBe("#111318");
+    expect(ACCENT_DEFINITIONS.monochrome.dark).toBe("#F2F4F8");
+  });
+
+  it("validates and falls back safely when parsing stored accents", () => {
+    for (const preset of ACCENT_PRESETS) {
+      expect(isAccentPreset(preset)).toBe(true);
+      expect(parseAccentPreset(preset)).toBe(preset);
+    }
+    expect(isAccentPreset("neon")).toBe(false);
+    expect(parseAccentPreset("neon")).toBe("indigo");
+    expect(parseAccentPreset(null)).toBe("indigo");
+    expect(parseAccentPreset(undefined)).toBe("indigo");
+  });
+
+  it("wires all 5 [data-accent] light and dark presets in global.css", () => {
+    expect(block(":root")).toContain("--color-brand: #4F46E5;");
+    expect(block(":root.dark")).toContain("--color-brand: #6366F1;");
+    for (const preset of ACCENT_PRESETS) {
+      const def = ACCENT_DEFINITIONS[preset];
+      expect(def.light).toMatch(HEX_RE);
+      expect(def.dark).toMatch(HEX_RE);
+      const lightCss = block(`:root[data-accent="${preset}"]`);
+      const darkCss = block(`:root.dark[data-accent="${preset}"]`);
+      expect(lightCss).toContain(`--color-brand: ${def.light};`);
+      expect(lightCss).toContain(`--color-brand-rgb: ${hexToTriplet(def.light)};`);
+      expect(darkCss).toContain(`--color-brand: ${def.dark};`);
+      expect(darkCss).toContain(`--color-brand-rgb: ${hexToTriplet(def.dark)};`);
+    }
   });
 });

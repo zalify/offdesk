@@ -68,6 +68,12 @@
     --color-success: var(--color-ok);
     --color-border: var(--color-line);
     --color-border-active: var(--color-accent);
+
+    /* Offdesk Precision v3 brand accent (default: Electric Indigo). */
+    --color-brand: #4F46E5;
+    --color-brand-rgb: 79 70 229;
+    --color-on-brand: #FFFFFF;
+    --color-on-brand-rgb: 255 255 255;
   }
   :root.dark {
     color-scheme: dark;
@@ -92,6 +98,72 @@
     --color-on-err: 25 25 23;
     --color-info: 185 211 95;
     --color-violet: 162 159 152;
+    --color-brand: #6366F1;
+    --color-brand-rgb: 99 102 241;
+    --color-on-brand: #FFFFFF;
+    --color-on-brand-rgb: 255 255 255;
+  }
+
+  /* Customizable brand accent presets via `data-accent` on <html>. */
+  :root[data-accent="indigo"] {
+    --color-brand: #4F46E5;
+    --color-brand-rgb: 79 70 229;
+    --color-on-brand: #FFFFFF;
+    --color-on-brand-rgb: 255 255 255;
+  }
+  :root.dark[data-accent="indigo"] {
+    --color-brand: #6366F1;
+    --color-brand-rgb: 99 102 241;
+    --color-on-brand: #FFFFFF;
+    --color-on-brand-rgb: 255 255 255;
+  }
+  :root[data-accent="teal"] {
+    --color-brand: #0D9488;
+    --color-brand-rgb: 13 148 136;
+    --color-on-brand: #FFFFFF;
+    --color-on-brand-rgb: 255 255 255;
+  }
+  :root.dark[data-accent="teal"] {
+    --color-brand: #2DD4BF;
+    --color-brand-rgb: 45 212 191;
+    --color-on-brand: #0B1114;
+    --color-on-brand-rgb: 11 17 20;
+  }
+  :root[data-accent="crimson"] {
+    --color-brand: #E11D48;
+    --color-brand-rgb: 225 29 72;
+    --color-on-brand: #FFFFFF;
+    --color-on-brand-rgb: 255 255 255;
+  }
+  :root.dark[data-accent="crimson"] {
+    --color-brand: #F43F5E;
+    --color-brand-rgb: 244 63 94;
+    --color-on-brand: #FFFFFF;
+    --color-on-brand-rgb: 255 255 255;
+  }
+  :root[data-accent="ultramarine"] {
+    --color-brand: #2452FF;
+    --color-brand-rgb: 36 82 255;
+    --color-on-brand: #FFFFFF;
+    --color-on-brand-rgb: 255 255 255;
+  }
+  :root.dark[data-accent="ultramarine"] {
+    --color-brand: #4D73FF;
+    --color-brand-rgb: 77 115 255;
+    --color-on-brand: #FFFFFF;
+    --color-on-brand-rgb: 255 255 255;
+  }
+  :root[data-accent="monochrome"] {
+    --color-brand: #111318;
+    --color-brand-rgb: 17 19 24;
+    --color-on-brand: #FFFFFF;
+    --color-on-brand-rgb: 255 255 255;
+  }
+  :root.dark[data-accent="monochrome"] {
+    --color-brand: #F2F4F8;
+    --color-brand-rgb: 242 244 248;
+    --color-on-brand: #111318;
+    --color-on-brand-rgb: 17 19 24;
   }
 
 }

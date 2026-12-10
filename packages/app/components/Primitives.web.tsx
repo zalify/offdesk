@@ -8,16 +8,10 @@ import { Bot } from "lucide-react";
 
 import { colors } from "@/lib/colors";
 import {
-  MARK_CHEVRON,
-  MARK_DESK,
-  MARK_PLACE,
-  MARK_SPEED,
-  MARK_TILT,
-  MARK_TRACED,
-  MARK_UNDERSCORE,
+  MARK_LOWER_ARC,
+  MARK_LOWER_FILL,
+  MARK_UPPER_ARC,
   MARK_VIEWBOX,
-  MARK_WINDOW,
-  markWeights,
 } from "@/lib/brandMark";
 import "./Primitives.css";
 import { rem } from "@/lib/rem";
@@ -423,49 +417,21 @@ export function Donut({
   );
 }
 
-/** The desk with a terminal window flying off it (logo v1). */
+/** Offdesk Precision v3 Offset O (Direction A) geometric mark. */
 export function Logo({ size = 28, title }: { size?: number; title?: string }) {
-  const height = Math.round((size * 32) / 40);
-  // Small sizes drop the speed lines and the underscore and draw heavier, as
-  // the brand's small icons do.
-  const detail = size >= 32 ? "full" : "medium";
-  const weight = markWeights(detail);
-  const ink = colors.fg0;
   return (
     <svg
       width={size}
-      height={height}
+      height={size}
       viewBox={MARK_VIEWBOX}
       fill="none"
       role={title ? "img" : undefined}
       aria-label={title}
       aria-hidden={title ? undefined : true}
-      style={{ flexShrink: 0 }}
+      style={{ flexShrink: 0, color: colors.fg0 }}
     >
-      <g transform={MARK_PLACE}>
-        <g transform={MARK_TRACED[0]}>
-          <g transform={MARK_TRACED[1]}>
-            <g
-              transform={MARK_TRACED[2]}
-              fill={ink}
-              stroke={weight.outline ? ink : undefined}
-              strokeWidth={weight.outline || undefined}
-              strokeLinejoin="round"
-            >
-              <path d={MARK_DESK} />
-              {detail === "full" ? MARK_SPEED.map((d) => <path key={d} d={d} />) : null}
-            </g>
-          </g>
-        </g>
-        <g transform={MARK_TILT} fill="none" stroke={ink} strokeLinecap="round" strokeLinejoin="round">
-          <path d={MARK_WINDOW} strokeWidth={weight.window} />
-          <path
-            d={detail === "full" ? `${MARK_CHEVRON} ${MARK_UNDERSCORE}` : MARK_CHEVRON}
-            stroke={colors.accent}
-            strokeWidth={weight.prompt}
-          />
-        </g>
-      </g>
+      <path d={MARK_UPPER_ARC} fill="currentColor" />
+      <path d={MARK_LOWER_ARC} fill={MARK_LOWER_FILL} />
     </svg>
   );
 }
