@@ -6,7 +6,7 @@
 import { useEffect, useSyncExternalStore } from "react";
 
 import type { BotCreateContext } from "@/components/BotCreateDialog.web";
-import { listTerminalBots, type TerminalBot } from "./terminalBotsApi";
+import { listTerminalBots, type BotSleepState, type TerminalBot } from "./terminalBotsApi";
 import { readLedgerDocked, writeLedgerDocked } from "./teamHome";
 
 const POLL_MS = 15_000;
@@ -74,6 +74,43 @@ export function refreshBots(): Promise<void> {
       inflight = null;
     });
   return inflight;
+}
+
+/** Apply a live `bot_sleep_state_changed` WS event immediately, then refresh authoritative state. */
+export function applyBotSleepStateChanged(event: {
+  bot_id: string;
+  sleep_state: BotSleepState;
+  hibernated_at?: number | null;
+}): void {
+  const idx = state.bots.findIndex((b) => b.id === event.bot_id);
+  if (idx !== -1) {
+    const prev = state.bots[idx];
+    const hibernatedAt =
+      event.hibernated_at !== undefined
+        ? event.hibernated_at
+        : event.sleep_state === "hibernated"
+          ? prev.hibernated_at ?? Date.now()
+          : null;
+    const nextBot: TerminalBot = {
+      ...prev,
+      sleep_state: event.sleep_state,
+      hibernated_at: hibernatedAt,
+      ...(event.sleep_state === "active"
+        ? { reachable: true }
+        : event.sleep_state === "hibernated"
+          ? { reachable: false }
+          : null),
+    };
+    const nextBots = state.bots.slice();
+    nextBots[idx] = nextBot;
+    set({ bots: nextBots });
+  }
+  void refreshBots();
+}
+
+/** Current Bot list snapshot (for non-React readers and tests). */
+export function getTerminalBotsSnapshot(): TerminalBot[] {
+  return state.bots;
 }
 
 /** Subscribe to the Bot list; the first subscriber starts the 15s poll. */

@@ -218,6 +218,25 @@ impl AttachManager {
             .map(|h| h.session_id.clone())
     }
 
+    /// Number of currently open browser attaches viewing `session_id`.
+    pub async fn subscriber_count(&self, session_id: &str) -> usize {
+        self.inner
+            .lock()
+            .await
+            .values()
+            .filter(|h| h.session_id == session_id)
+            .count()
+    }
+
+    /// Close all live attaches targeting `session_id` (used when manually
+    /// hibernating a terminal).
+    pub async fn close_session(&self, session_id: &str) {
+        self.inner
+            .lock()
+            .await
+            .retain(|_, h| h.session_id != session_id);
+    }
+
     fn note_view_nudge(&self, session_id: &str) {
         stamp_now(&self.view_nudges, session_id);
     }

@@ -245,6 +245,7 @@ pub fn init_db(conn: &Connection) -> rusqlite::Result<()> {
             rows INTEGER NOT NULL,
             created_at INTEGER NOT NULL,
             destroyed_at INTEGER,
+            hibernated_at INTEGER,
             opened_by_kind TEXT,
             opened_by_label TEXT,
             custom_title TEXT
@@ -514,6 +515,13 @@ pub fn init_db(conn: &Connection) -> rusqlite::Result<()> {
     if !column_exists(conn, "terminal_sessions", "custom_title")? {
         conn.execute(
             "ALTER TABLE terminal_sessions ADD COLUMN custom_title TEXT",
+            [],
+        )?;
+    }
+
+    if !column_exists(conn, "terminal_sessions", "hibernated_at")? {
+        conn.execute(
+            "ALTER TABLE terminal_sessions ADD COLUMN hibernated_at INTEGER",
             [],
         )?;
     }

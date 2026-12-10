@@ -493,8 +493,12 @@ export interface ResourceStats {
   cpu_percent: number
   memory_total: number
   memory_used: number
+  swap_total?: number
+  swap_used?: number
   disks: DiskInfo[]
 }
+
+export type BotSleepState = 'active' | 'hibernating' | 'hibernated' | 'waking' | 'wake_failed'
 
 // ── Hub → Machine messages (discriminated union on "type") ──
 
@@ -662,6 +666,7 @@ export type BrowserEvent =
   | BrowserEvent.TodoCreated
   | BrowserEvent.TodoUpdated
   | BrowserEvent.TodoDeleted
+  | BrowserEvent.BotSleepStateChanged
 
 export namespace BrowserEvent {
   export interface MachineOnline {
@@ -837,6 +842,15 @@ export namespace BrowserEvent {
   export interface TodoDeleted {
     type: 'todo_deleted'
     todo_id: string
+  }
+
+  export interface BotSleepStateChanged {
+    type: 'bot_sleep_state_changed'
+    bot_id: string
+    machine_id: string
+    terminal_id: string
+    sleep_state: BotSleepState
+    hibernated_at?: number | null
   }
 }
 

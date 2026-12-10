@@ -1,8 +1,10 @@
 // Client for terminal Bots and the work-item ledger (hub routes in terminal_bots.rs).
 
-import type { AgentPermissionMode, InstalledAgent, StartAgentRun, StartedAgentRun } from "@offdesk/shared";
+import type { AgentPermissionMode, BotSleepState, InstalledAgent, StartAgentRun, StartedAgentRun } from "@offdesk/shared";
 import { orchRequest } from "./orchestrationApi";
 import { spaceScopeQuery, type SpaceScope } from "./botsModel";
+
+export type { BotSleepState };
 
 export type WorkItemStatus =
   | "planned"
@@ -61,6 +63,14 @@ export interface TerminalBot {
   last_at?: number | null;
   /** The Bot spoke last, after this user last looked (`markBotSeen`, synced across devices). Absent from older hubs. */
   unread?: boolean;
+  /** Idle hibernation lifecycle state. Absent on older hubs (= "active"). */
+  sleep_state?: BotSleepState;
+  /** Epoch ms when the Bot entered hibernation; null when active. */
+  hibernated_at?: number | null;
+  /** Opt-out pin: when true, the idle reaper never hibernates this Bot. */
+  keep_awake?: boolean;
+  /** Per-Bot idle hibernation timeout in minutes; null uses the machine/global default. */
+  idle_ttl_minutes?: number | null;
 }
 
 export interface WorkItem {
@@ -121,6 +131,10 @@ export interface PatchBotInput {
   space_id?: string | null;
   /** true makes it the Space's manager (the old one loses the flag); false clears it. A manager cannot move into a Space that already has one (409). */
   is_manager?: boolean;
+  /** Opt-out pin preventing automatic idle hibernation. */
+  keep_awake?: boolean;
+  /** Per-Bot idle hibernation timeout in minutes; null resets to the machine/global default. */
+  idle_ttl_minutes?: number | null;
 }
 
 export function listTerminalBots(
@@ -149,6 +163,24 @@ export function patchTerminalBot(id: string, patch: PatchBotInput): Promise<Term
 
 export function archiveTerminalBot(id: string): Promise<TerminalBot> {
   return orchRequest<TerminalBot>("DELETE", `/api/terminal-bots/${encodeURIComponent(id)}`);
+}
+
+/** Manually put an idle active Bot to sleep, freeing its terminal/agent processes. */
+export async function hibernateBot(id: string): Promise<TerminalBot> {
+  const res = await orchRequest<{ bot: TerminalBot }>(
+    "POST",
+    `/api/terminal-bots/${encodeURIComponent(id)}/hibernate`,
+  );
+  return res.bot;
+}
+
+/** Wake a hibernated or wake_failed Bot on demand (idempotent single-flight on the hub). */
+export async function wakeBot(id: string): Promise<TerminalBot> {
+  const res = await orchRequest<{ bot: TerminalBot }>(
+    "POST",
+    `/api/terminal-bots/${encodeURIComponent(id)}/wake`,
+  );
+  return res.bot;
 }
 
 export async function getBotByTerminal(

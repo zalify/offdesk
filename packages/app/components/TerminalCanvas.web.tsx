@@ -26,7 +26,14 @@ import type {
 import { AppTitleBar, type TitleTabsProps } from "./AppTitleBar.web";
 import { ArtifactStage } from "./ArtifactStage.web";
 import { BotDialogHost } from "./BotDialogHost.web";
-import { closeTeamList, requestTeamReveal, toggleTeamList, useTerminalBots } from "@/lib/botsStore";
+import {
+  applyBotSleepStateChanged,
+  closeTeamList,
+  refreshBots,
+  requestTeamReveal,
+  toggleTeamList,
+  useTerminalBots,
+} from "@/lib/botsStore";
 import { AssistantPage } from "./AssistantPage.web";
 import { readStoredPage, writeStoredPage, type AppPage } from "@/lib/assistantModel";
 import { extractStageArtifact } from "@/lib/artifactStage";
@@ -43,7 +50,7 @@ import {
   type PageId,
 } from "@/lib/titleTabs";
 import { requestTerminalViewMode } from "@/lib/terminalViewMode";
-import type { TerminalBot } from "@/lib/terminalBotsApi";
+import { wakeBot, type TerminalBot } from "@/lib/terminalBotsApi";
 import { DraftsDrawer } from "./DraftsDrawer.web";
 import { LedgerPanel } from "./LedgerPanel.web";
 import { TodoDrawer } from "./TodoDrawer.web";
@@ -878,6 +885,9 @@ function TerminalCanvasInner() {
         }
         if (isBotSyncEvent(envelope.event)) {
           emitBotSyncEvent(envelope.event);
+        }
+        if (envelope.event.type === "bot_sleep_state_changed") {
+          applyBotSleepStateChanged(envelope.event);
         }
         setBrowserState((prev) =>
           applyBrowserEventEnvelope(prev, envelope, { skipGapCheck: true }),
@@ -2957,8 +2967,17 @@ function TerminalCanvasInner() {
     [activeMachine?.id, handleZoomTerminal],
   );
   const handleOpenTeamBot = useCallback(
-    (bot: TerminalBot) =>
-      handleOpenBotTerminal({ id: bot.terminal_id, machine_id: bot.machine_id }),
+    (bot: TerminalBot) => {
+      if (
+        (bot.sleep_state === "hibernated" || bot.sleep_state === "wake_failed") &&
+        bot.machine_online !== false
+      ) {
+        void wakeBot(bot.id)
+          .then(() => refreshBots())
+          .catch(() => undefined);
+      }
+      handleOpenBotTerminal({ id: bot.terminal_id, machine_id: bot.machine_id });
+    },
     [handleOpenBotTerminal],
   );
   // 助理 › 查看终端: the workbench on this Bot's terminal, in raw terminal mode.

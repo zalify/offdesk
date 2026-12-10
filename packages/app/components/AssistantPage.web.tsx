@@ -40,9 +40,11 @@ import {
   type AssistantSection,
   buildThreadItems,
   composerBlock,
+  composerPlaceholder,
   dispatcherMenuState,
   type DispatcherMenuState,
   matchDeliveredSends,
+  transcriptFetchMode,
   listPreview,
   liveRowActivity,
   mergeArtifactRefs,
@@ -73,6 +75,8 @@ import {
   markBotSeen,
   sendToBot,
   sendToDispatcher,
+  wakeBot,
+  type BotSleepState,
   type TerminalBot,
 } from "@/lib/terminalBotsApi";
 import {
@@ -380,6 +384,37 @@ export function AssistantPage({
 
   const hasMachine = machineIds.length > 0;
   const block = composerBlock(bot, hasMachine);
+  const [retryWakeBusy, setRetryWakeBusy] = useState(false);
+
+  const handleRetryWake = useCallback(async () => {
+    if (!bot || retryWakeBusy) return;
+    setRetryWakeBusy(true);
+    setComposerError(null);
+    try {
+      await wakeBot(bot.id);
+      void refreshBots();
+      transcript.pollSoon();
+    } catch (err) {
+      setComposerError(describeBotError(err, "唤醒失败").message);
+    } finally {
+      setRetryWakeBusy(false);
+    }
+  }, [bot, retryWakeBusy, transcript]);
+
+  const openBotTerminal = useCallback(
+    (target: TerminalBot) => {
+      if (
+        (target.sleep_state === "hibernated" || target.sleep_state === "wake_failed") &&
+        target.machine_online !== false
+      ) {
+        void wakeBot(target.id)
+          .then(() => refreshBots())
+          .catch(() => undefined);
+      }
+      onOpenTerminal(target);
+    },
+    [onOpenTerminal],
+  );
 
   const send = useCallback(
     async (text: string, uploaded: { path: string; image: SentImage }[] = []): Promise<boolean> => {
@@ -509,19 +544,26 @@ export function AssistantPage({
           askError={needs.error}
           onAskDraft={needs.setDraft}
           onAskReply={answerAsk}
-          onOpenTerminal={bot ? () => onOpenTerminal(bot) : undefined}
+          onOpenTerminal={bot ? () => openBotTerminal(bot) : undefined}
           onOpenArtifact={setPreviewing}
         />
         <AssistantComposer
           key={threadKey}
           name={bot?.name ?? "调度"}
+          sleepState={bot?.sleep_state}
           block={block}
           error={composerError}
           focusNonce={focusNonce}
           onSubmit={send}
           machineId={bot?.machine_id ?? machineIds[0] ?? ""}
           phone={phone}
-          onOpenTerminal={bot ? () => onOpenTerminal(bot) : undefined}
+          onOpenTerminal={bot ? () => openBotTerminal(bot) : undefined}
+          onRetryWake={
+            bot && bot.sleep_state === "wake_failed" && bot.machine_online !== false
+              ? () => void handleRetryWake()
+              : undefined
+          }
+          retryWakeBusy={retryWakeBusy}
         />
       </section>
       {railOpen && !wide && (
@@ -537,7 +579,7 @@ export function AssistantPage({
             library={library}
             machineName={bot ? (machineNames[bot.machine_id] ?? null) : null}
             onOpenArtifact={setPreviewing}
-            onOpenTerminal={onOpenTerminal}
+            onOpenTerminal={openBotTerminal}
           />
         </aside>
       )}
@@ -565,7 +607,7 @@ function useBotTranscript(bot: TerminalBot | null) {
 
   const terminalId = bot?.terminal_id ?? null;
   const machineId = bot?.machine_id ?? null;
-  const reachable = bot ? bot.reachable !== false && bot.machine_online !== false : false;
+  const fetchMode = transcriptFetchMode(bot);
 
   useEffect(() => {
     setMessages([]);
@@ -575,7 +617,7 @@ function useBotTranscript(bot: TerminalBot | null) {
   }, [terminalId, machineId]);
 
   useEffect(() => {
-    if (!terminalId || !machineId || !reachable) return;
+    if (!terminalId || !machineId || fetchMode === "none") return;
     let cancelled = false;
     let inFlight = false;
     let controller: AbortController | null = null;
@@ -607,13 +649,13 @@ function useBotTranscript(bot: TerminalBot | null) {
       }
     };
     void poll();
-    const interval = window.setInterval(poll, POLL_MS);
+    const interval = fetchMode === "poll" ? window.setInterval(poll, POLL_MS) : null;
     return () => {
       cancelled = true;
-      window.clearInterval(interval);
+      if (interval !== null) window.clearInterval(interval);
       controller?.abort();
     };
-  }, [terminalId, machineId, reachable, tick]);
+  }, [terminalId, machineId, fetchMode, tick]);
 
   const pollSoon = useCallback(() => {
     window.setTimeout(() => setTick((t) => t + 1), 350);
@@ -1173,7 +1215,7 @@ function ThreadBody({
                 )}
               </>
             ) : (
-              <span>{found === null && bot?.reachable !== false ? "正在读取对话…" : "还没有消息。"}</span>
+              <span>{found === null && transcriptFetchMode(bot) !== "none" ? "正在读取对话…" : "还没有消息。"}</span>
             )}
           </div>
         )}
@@ -1561,22 +1603,28 @@ function ProposalCard({
 
 // --- composer ----------------------------------------------------------------------------------
 
-function AssistantComposer({
+export function AssistantComposer({
   name,
+  sleepState,
   block,
   error,
   focusNonce,
   onSubmit,
   onOpenTerminal,
+  onRetryWake,
+  retryWakeBusy = false,
   machineId,
   phone,
 }: {
   name: string;
+  sleepState?: BotSleepState;
   block: string | null;
   error: string | null;
   focusNonce: number;
   onSubmit: (text: string, uploaded?: { path: string; image: SentImage }[]) => Promise<boolean>;
   onOpenTerminal?: () => void;
+  onRetryWake?: () => void;
+  retryWakeBusy?: boolean;
   /** Where attached images are uploaded: the Bot's machine, or the one a new dispatcher will start on. */
   machineId: string;
   phone: boolean;
@@ -1662,11 +1710,28 @@ function AssistantComposer({
       {block && (
         <div className="odk-as-reason" data-testid="assistant-composer-reason">
           <span>{block}</span>
+          {onRetryWake && (
+            <button
+              type="button"
+              className="odk-as-link"
+              data-testid="assistant-composer-retry-wake"
+              disabled={retryWakeBusy}
+              onClick={onRetryWake}
+            >
+              {retryWakeBusy ? "正在唤醒…" : "重试唤醒"}
+            </button>
+          )}
           {onOpenTerminal && (
             <button type="button" className="odk-as-link" data-testid="assistant-composer-terminal" onClick={onOpenTerminal}>
               查看终端
             </button>
           )}
+        </div>
+      )}
+      {!block && sleepState === "waking" && (
+        <div className="odk-as-reason odk-as-reason--waking" data-testid="assistant-composer-waking" role="status">
+          <WorkingDots />
+          <span>正在唤醒 {name}，消息将在就绪后送达…</span>
         </div>
       )}
       {shownError && (
@@ -1705,7 +1770,7 @@ function AssistantComposer({
             rows={1}
             data-testid="assistant-input"
             aria-label={`跟 ${name} 说`}
-            placeholder={`跟 ${name} 说…`}
+            placeholder={composerPlaceholder(name, sleepState)}
             value={draft}
             disabled={disabled}
             onChange={(e) => setDraft(e.target.value)}

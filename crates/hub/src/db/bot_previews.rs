@@ -144,7 +144,9 @@ pub fn stale_bots(conn: &Connection, cutoff: i64) -> rusqlite::Result<Vec<(Strin
     let mut stmt = conn.prepare(
         "SELECT b.id, b.user_id, b.machine_id, b.terminal_id FROM terminal_bots b
          LEFT JOIN bot_previews p ON p.bot_id = b.id
-         WHERE b.archived_at IS NULL AND (p.bot_id IS NULL OR p.refreshed_at < ?1)",
+         WHERE b.archived_at IS NULL
+           AND b.sleep_state NOT IN ('hibernating', 'waking')
+           AND (p.bot_id IS NULL OR p.refreshed_at < ?1)",
     )?;
     let rows = stmt.query_map(params![cutoff], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?;
     rows.collect()

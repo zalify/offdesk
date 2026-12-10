@@ -32,11 +32,15 @@ impl StatsCollector {
         let cpu_percent = self.system.global_cpu_usage();
         let memory_total = self.system.total_memory();
         let memory_used = self.system.used_memory();
+        let swap_total = self.system.total_swap();
+        let swap_used = self.system.used_swap();
 
         ResourceStats {
             cpu_percent,
             memory_total,
             memory_used,
+            swap_total,
+            swap_used,
             disks: self.collect_disks(),
         }
     }
@@ -177,6 +181,14 @@ fn stats_changed_enough(previous: &ResourceStats, next: &ResourceStats) -> bool 
         return true;
     }
 
+    if previous.swap_total != next.swap_total {
+        return true;
+    }
+
+    if previous.swap_used.abs_diff(next.swap_used) >= 64 * 1024 * 1024 {
+        return true;
+    }
+
     if previous.disks.len() != next.disks.len() {
         return true;
     }
@@ -202,6 +214,8 @@ mod tests {
             cpu_percent,
             memory_total: 1024 * 1024 * 1024,
             memory_used,
+            swap_total: 0,
+            swap_used: 0,
             disks: vec![DiskInfo {
                 mount_point: "/".to_string(),
                 total_bytes: 2 * 1024 * 1024 * 1024,
@@ -250,11 +264,18 @@ mod tests {
             &stats(10.0, 512, 1024 + 128 * 1024 * 1024),
             0,
         ));
+        let mut with_swap = stats(10.0, 512, 1024);
+        with_swap.swap_total = 1024 * 1024 * 1024;
+        assert!(should_emit_stats(Some(&stats(10.0, 512, 1024)), &with_swap, 0));
+        let mut swap_used_jump = with_swap.clone();
+        swap_used_jump.swap_used = 64 * 1024 * 1024;
+        assert!(should_emit_stats(Some(&with_swap), &swap_used_jump, 0));
     }
 
     #[test]
     fn collect_reports_the_root_disk() {
-        let stats = StatsCollector::new().collect();
+        let mut collector = StatsCollector::new();
+        let stats = collector.collect();
         let root = stats
             .disks
             .iter()
@@ -262,5 +283,6 @@ mod tests {
             .expect("root disk is reported");
         assert!(root.total_bytes > 0);
         assert!(root.used_bytes > 0 && root.used_bytes < root.total_bytes);
+        assert!(stats.swap_used <= stats.swap_total);
     }
 }

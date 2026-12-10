@@ -9,8 +9,10 @@ import {
   buildAssistantSections,
   buildThreadItems,
   composerBlock,
+  composerPlaceholder,
   deliveredOwnerTexts,
   dispatcherMenuState,
+  transcriptFetchMode,
   liveRowActivity,
   replaceHandles,
   stripCliHint,
@@ -653,6 +655,49 @@ describe("composerBlock", () => {
     expect(composerBlock(bot({ id: "d", name: "调度", machine_online: true, reachable: false }), true)).toBe(
       "它的终端已经离线，消息发不出去。",
     );
+    expect(
+      composerBlock(bot({ id: "d", name: "调度", machine_online: true, reachable: false, sleep_state: "wake_failed" }), true),
+    ).toBe("自动唤醒失败，点击重试唤醒或查看终端。");
+  });
+
+  it("never blocks hibernated or waking Bots when their machine is online, but still blocks when machine is offline", () => {
+    expect(
+      composerBlock(bot({ id: "d", name: "调度", machine_online: true, reachable: false, sleep_state: "hibernated" }), true),
+    ).toBeNull();
+    expect(
+      composerBlock(bot({ id: "d", name: "调度", machine_online: true, reachable: false, sleep_state: "hibernating" }), true),
+    ).toBeNull();
+    expect(
+      composerBlock(bot({ id: "d", name: "调度", machine_online: true, reachable: false, sleep_state: "waking" }), true),
+    ).toBeNull();
+    expect(
+      composerBlock(bot({ id: "d", name: "调度", machine_online: false, reachable: false, sleep_state: "hibernated" }), true),
+    ).toBe("这台电脑断线了，消息暂时发不出去。");
+  });
+});
+
+describe("composerPlaceholder / transcriptFetchMode / rowMark", () => {
+  it("hints auto-wake in the placeholder only when hibernated", () => {
+    expect(composerPlaceholder("调度", "hibernated")).toBe("给 调度 发消息（将自动唤醒）…");
+    expect(composerPlaceholder("调度", "waking")).toBe("跟 调度 说…");
+    expect(composerPlaceholder("调度", "active")).toBe("跟 调度 说…");
+    expect(composerPlaceholder("调度", undefined)).toBe("跟 调度 说…");
+  });
+
+  it("fetches transcript once when hibernated/wake_failed, polls when waking/active, and skips when disconnected/offline", () => {
+    expect(transcriptFetchMode(null)).toBe("none");
+    expect(transcriptFetchMode(bot({ id: "b", name: "ann", machine_online: false, sleep_state: "hibernated" }))).toBe("none");
+    expect(transcriptFetchMode(bot({ id: "b", name: "ann", machine_online: true, reachable: false, sleep_state: "hibernated" }))).toBe("once");
+    expect(transcriptFetchMode(bot({ id: "b", name: "ann", machine_online: true, reachable: false, sleep_state: "wake_failed" }))).toBe("once");
+    expect(transcriptFetchMode(bot({ id: "b", name: "ann", machine_online: true, reachable: false, sleep_state: "waking" }))).toBe("poll");
+    expect(transcriptFetchMode(bot({ id: "b", name: "ann", machine_online: true, reachable: true, sleep_state: "active" }))).toBe("poll");
+    expect(transcriptFetchMode(bot({ id: "b", name: "ann", machine_online: true, reachable: false, sleep_state: "active" }))).toBe("none");
+  });
+
+  it("shows working dots in the list row while waking", () => {
+    expect(rowMark("waking", false)).toBe("working");
+    expect(rowMark("hibernated", false)).toBe("none");
+    expect(rowMark("hibernated", true)).toBe("unread");
   });
 });
 
@@ -709,6 +754,31 @@ describe("dispatcherMenuState", () => {
       disabled: false,
       meta: "离线",
       reason: "它的终端已经离线，消息发不出去。",
+    });
+  });
+
+  it("keeps 「找调度」 enabled with 休眠/唤醒中 meta when dispatcher is hibernated or waking", () => {
+    expect(
+      dispatcherMenuState(bot({ id: "d", name: "调度", reachable: false, machine_online: true, sleep_state: "hibernated" }), {
+        onActiveDispatcher: true,
+        hasMachine: true,
+      }),
+    ).toEqual({ disabled: false, meta: "休眠", reason: null });
+    expect(
+      dispatcherMenuState(bot({ id: "d", name: "调度", reachable: false, machine_online: true, sleep_state: "waking" }), {
+        onActiveDispatcher: true,
+        hasMachine: true,
+      }),
+    ).toEqual({ disabled: false, meta: "唤醒中", reason: null });
+    expect(
+      dispatcherMenuState(bot({ id: "d", name: "调度", reachable: false, machine_online: true, sleep_state: "wake_failed" }), {
+        onActiveDispatcher: true,
+        hasMachine: true,
+      }),
+    ).toEqual({
+      disabled: true,
+      meta: "唤醒失败",
+      reason: "自动唤醒失败，点击重试唤醒或查看终端。",
     });
   });
 });

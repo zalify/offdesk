@@ -5,7 +5,9 @@ use std::time::{Duration, Instant};
 use crate::agent_browser_stream::{Frame, NodeAction, Params, Streams, ViewerMsg};
 
 mod agent_runs;
+mod bot_hibernation;
 pub use agent_runs::{AnswerError, StartError, START_TIMEOUT};
+pub use bot_hibernation::{HibernateError, WakeError};
 use offdesk_protocol::{
     AgentBrowserController, AgentBrowserHandoff, AgentBrowserInfo, AgentBrowserInputEvent,
     AgentBrowserReclaim, AgentSessionInfo, MouseAction, BrowserEvent, BrowserEventEnvelope, BrowserStateSnapshot,
@@ -87,6 +89,29 @@ pub struct EventEnvelope {
     pub seq: u64,
     pub target_user_id: Option<String>,
     pub event: BrowserEvent,
+}
+
+pub(super) fn publish_browser_event(
+    event_tx: &broadcast::Sender<EventEnvelope>,
+    event_history: &std::sync::Mutex<VecDeque<EventEnvelope>>,
+    next_event_seq: &AtomicU64,
+    target_user_id: Option<String>,
+    event: BrowserEvent,
+) {
+    let seq = next_event_seq.fetch_add(1, Ordering::AcqRel) + 1;
+    let envelope = EventEnvelope {
+        seq,
+        target_user_id,
+        event,
+    };
+    {
+        let mut history = event_history.lock().unwrap();
+        history.push_back(envelope.clone());
+        if history.len() > EVENT_HISTORY_LIMIT {
+            history.pop_front();
+        }
+    }
+    let _ = event_tx.send(envelope);
 }
 
 /// Pending request waiting for a Machine response
@@ -377,7 +402,7 @@ pub struct MachineManager {
     /// Browser events broadcast
     event_tx: broadcast::Sender<EventEnvelope>,
     event_history: Arc<std::sync::Mutex<VecDeque<EventEnvelope>>>,
-    next_event_seq: AtomicU64,
+    next_event_seq: Arc<AtomicU64>,
     /// Where run updates go for webhooks (`crate::webhooks::spawn`); none in most tests.
     webhook_sink: std::sync::OnceLock<tokio::sync::mpsc::UnboundedSender<crate::webhooks::HubUpdate>>,
     mode: Arc<std::sync::Mutex<HashMap<String, ModeState>>>,
@@ -402,6 +427,25 @@ pub struct MachineManager {
     thread_msg_wait_at: Arc<std::sync::Mutex<HashMap<String, Instant>>>,
     /// Runs whose folder trust prompt the hub already answered itself (once per run).
     folder_trust_auto: Arc<std::sync::Mutex<std::collections::HashSet<String>>>,
+    /// Optional reference to the attach router so the hibernation reaper can check active viewers.
+    attach_router: std::sync::OnceLock<Arc<crate::attach_router::HubRouter>>,
+    /// Per-terminal single-flight locks for `ensure_bot_awake`.
+    bot_wake_locks: Arc<std::sync::Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>>,
+    /// When each terminal last finished waking (5m anti-thrash cooldown).
+    bot_woke_at: Arc<std::sync::Mutex<HashMap<String, Instant>>>,
+    /// Active 30s wake timeout watchdogs keyed by `terminal_id`.
+    bot_wake_watchdogs: Arc<std::sync::Mutex<HashMap<String, tokio::task::AbortHandle>>>,
+    /// Active fallback hibernate watchdogs keyed by `terminal_id`.
+    bot_hibernate_watchdogs: Arc<std::sync::Mutex<HashMap<String, tokio::task::AbortHandle>>>,
+    /// Last reported `freed_bytes` per `terminal_id` (for pressure-tier sorting).
+    bot_last_freed_bytes: Arc<std::sync::Mutex<HashMap<String, u64>>>,
+    /// Pending manual `POST /hibernate` waiters keyed by `request_id`: `(machine_id, tx)`.
+    hibernate_waiters:
+        Arc<std::sync::Mutex<HashMap<String, (String, oneshot::Sender<Result<(), String>>)>>>,
+    /// Timeout waiting for `TerminalPromptReady` after sending `WakeTerminal`.
+    wake_timeout: Duration,
+    /// Timeout waiting for `TerminalHibernated` / `TerminalHibernateRejected` on manual hibernate.
+    hibernate_timeout: Duration,
 }
 
 impl MachineManager {
@@ -423,6 +467,11 @@ impl MachineManager {
             let rows = crate::db::terminal_sessions::find_all_active(&conn).unwrap_or_default();
             let mut by_machine: HashMap<String, Vec<TerminalInfo>> = HashMap::new();
             for row in rows {
+                // Intentionally hibernated terminals stay out of persisted_terminals so
+                // ExistingTerminals reconciliation never mistakes them for dead sessions.
+                if row.hibernated_at.is_some() {
+                    continue;
+                }
                 let opened_by = crate::db::terminal_sessions::opener_from_row(&row);
                 by_machine
                     .entry(row.machine_id.clone())
@@ -464,7 +513,7 @@ impl MachineManager {
             event_history: Arc::new(std::sync::Mutex::new(VecDeque::with_capacity(
                 EVENT_HISTORY_LIMIT,
             ))),
-            next_event_seq: AtomicU64::new(initial_seq),
+            next_event_seq: Arc::new(AtomicU64::new(initial_seq)),
             webhook_sink: std::sync::OnceLock::new(),
             mode: Arc::new(std::sync::Mutex::new(HashMap::new())),
             db,
@@ -479,7 +528,21 @@ impl MachineManager {
             terminal_msg_wait_at: Arc::new(std::sync::Mutex::new(HashMap::new())),
             thread_msg_wait_at: Arc::new(std::sync::Mutex::new(HashMap::new())),
             folder_trust_auto: Arc::new(std::sync::Mutex::new(Default::default())),
+            attach_router: std::sync::OnceLock::new(),
+            bot_wake_locks: Arc::new(std::sync::Mutex::new(HashMap::new())),
+            bot_woke_at: Arc::new(std::sync::Mutex::new(HashMap::new())),
+            bot_wake_watchdogs: Arc::new(std::sync::Mutex::new(HashMap::new())),
+            bot_hibernate_watchdogs: Arc::new(std::sync::Mutex::new(HashMap::new())),
+            bot_last_freed_bytes: Arc::new(std::sync::Mutex::new(HashMap::new())),
+            hibernate_waiters: Arc::new(std::sync::Mutex::new(HashMap::new())),
+            wake_timeout: bot_hibernation::DEFAULT_WAKE_TIMEOUT,
+            hibernate_timeout: bot_hibernation::DEFAULT_HIBERNATE_TIMEOUT,
         }
+    }
+
+    /// Wire the HubRouter so background tasks (e.g. idle Bot hibernation) can see active viewers.
+    pub fn set_attach_router(&self, router: Arc<crate::attach_router::HubRouter>) {
+        let _ = self.attach_router.set(router);
     }
 
     /// Record interactive human typing into `terminal_id` so automatic
@@ -488,7 +551,8 @@ impl MachineManager {
         let now = Instant::now();
         let mut map = self.terminal_human_input_at.lock().unwrap();
         if map.len() > 256 {
-            map.retain(|_, ts| now.saturating_duration_since(*ts) <= HUMAN_TYPING_GUARD);
+            let retain_window = HUMAN_TYPING_GUARD.max(bot_hibernation::HUMAN_INPUT_HIBERNATION_GUARD);
+            map.retain(|_, ts| now.saturating_duration_since(*ts) <= retain_window);
         }
         map.insert(terminal_id.to_string(), now);
     }
@@ -509,9 +573,19 @@ impl MachineManager {
     }
 
     pub fn human_typing_recently(&self, terminal_id: &str) -> bool {
+        self.human_input_within(terminal_id, HUMAN_TYPING_GUARD)
+    }
+
+    pub(crate) fn human_input_within(&self, terminal_id: &str, window: Duration) -> bool {
         let map = self.terminal_human_input_at.lock().unwrap();
         map.get(terminal_id)
-            .is_some_and(|ts| Instant::now().saturating_duration_since(*ts) <= HUMAN_TYPING_GUARD)
+            .is_some_and(|ts| Instant::now().saturating_duration_since(*ts) <= window)
+    }
+
+    pub(crate) fn msg_wait_within(&self, terminal_id: &str, window: Duration) -> bool {
+        let map = self.terminal_msg_wait_at.lock().unwrap();
+        map.get(terminal_id)
+            .is_some_and(|ts| Instant::now().saturating_duration_since(*ts) <= window)
     }
 
     /// Test helper: forget recorded typing, as if the guard window had passed.
@@ -526,7 +600,8 @@ impl MachineManager {
         if let Some(tid) = waiter_terminal_id.filter(|s| !s.is_empty()) {
             let mut map = self.terminal_msg_wait_at.lock().unwrap();
             if map.len() > 256 {
-                map.retain(|_, ts| now.saturating_duration_since(*ts) <= MSG_WAIT_ACTIVE_WINDOW);
+                let retain_window = MSG_WAIT_ACTIVE_WINDOW.max(bot_hibernation::MSG_WAIT_HIBERNATION_GUARD);
+                map.retain(|_, ts| now.saturating_duration_since(*ts) <= retain_window);
             }
             map.insert(tid.to_string(), now);
         }
@@ -944,6 +1019,9 @@ impl MachineManager {
             // Its agent runs are Gone until it comes back (the same agent still in the
             // terminal then carries a run on)
             self.end_machine_runs(target_user_id.clone(), machine_id);
+            // Fail any in-flight hibernating/waking RPCs for this machine while preserving
+            // already-hibernated Bots as hibernated across disconnects/reconnects.
+            self.on_machine_disconnected_hibernation(machine_id);
 
             // Move terminals to persisted_terminals instead of destroying them
             if !conn.terminals.is_empty() {
@@ -3477,6 +3555,10 @@ impl MachineManager {
                                         e
                                     );
                                 }
+                                let _ = crate::db::terminal_sessions::clear_hibernated(
+                                    &db_conn,
+                                    &terminal.id,
+                                );
                             } else {
                                 // New terminal — insert to DB
                                 if let Err(e) = crate::db::terminal_sessions::insert(
@@ -3491,6 +3573,37 @@ impl MachineManager {
                                     tracing::warn!(
                                         "Failed to persist terminal session on reconnect: {}",
                                         e
+                                    );
+                                }
+                            }
+                            // If this terminal belongs to a Bot previously marked sleeping/waking/failed
+                            // and the node now reports it as live, reconcile it back to active.
+                            if let Ok(Some(bot)) =
+                                crate::db::terminal_bots::find_active_bot_by_terminal(
+                                    &db_conn,
+                                    &terminal.id,
+                                )
+                            {
+                                if bot.sleep_state != offdesk_protocol::BotSleepState::Active {
+                                    let _ = crate::db::terminal_bots::compare_and_set_sleep_state(
+                                        &db_conn,
+                                        &bot.id,
+                                        &[
+                                            offdesk_protocol::BotSleepState::Hibernating,
+                                            offdesk_protocol::BotSleepState::Hibernated,
+                                            offdesk_protocol::BotSleepState::Waking,
+                                            offdesk_protocol::BotSleepState::WakeFailed,
+                                        ],
+                                        offdesk_protocol::BotSleepState::Active,
+                                        Some(None),
+                                    );
+                                    self.emit_bot_sleep_state(
+                                        bot.user_id,
+                                        bot.id,
+                                        machine_id.to_string(),
+                                        terminal.id.clone(),
+                                        offdesk_protocol::BotSleepState::Active,
+                                        None,
                                     );
                                 }
                             }
@@ -3519,6 +3632,23 @@ impl MachineManager {
                     let mut died: Vec<&str> = Vec::new();
                     for old_terminal in &persisted {
                         if !reported_ids.contains(&old_terminal.id) {
+                            // Never mark an intentionally hibernated terminal as destroyed
+                            // when a machine reconnects without it in ExistingTerminals.
+                            let hibernated = self
+                                .db
+                                .get()
+                                .ok()
+                                .and_then(|db_conn| {
+                                    crate::db::terminal_sessions::is_hibernated(
+                                        &db_conn,
+                                        &old_terminal.id,
+                                    )
+                                    .ok()
+                                })
+                                .unwrap_or(false);
+                            if hibernated {
+                                continue;
+                            }
                             died.push(&old_terminal.id);
                             if let Ok(db_conn) = self.db.get() {
                                 if let Err(e) = crate::db::terminal_sessions::mark_destroyed(
@@ -3850,10 +3980,75 @@ impl MachineManager {
                     }
                 }
             }
+            MachineToHub::TerminalHibernated {
+                request_id,
+                terminal_id,
+                resume_argv,
+                agent,
+                session_id,
+                cwd,
+                cols,
+                rows,
+                freed_bytes,
+            } => {
+                self.on_terminal_hibernated(
+                    machine_id,
+                    request_id,
+                    terminal_id,
+                    resume_argv,
+                    agent,
+                    session_id,
+                    cwd,
+                    cols,
+                    rows,
+                    freed_bytes,
+                )
+                .await;
+            }
+            MachineToHub::TerminalHibernateRejected {
+                request_id,
+                terminal_id,
+                reason,
+            } => {
+                self.on_terminal_hibernate_rejected(machine_id, request_id, terminal_id, reason)
+                    .await;
+            }
+            MachineToHub::TerminalWoke {
+                request_id: _,
+                terminal_id,
+            } => {
+                self.on_terminal_woke(machine_id, terminal_id).await;
+            }
+            MachineToHub::TerminalWakeError {
+                request_id: _,
+                terminal_id,
+                error,
+            } => {
+                self.on_terminal_wake_error(machine_id, terminal_id, error)
+                    .await;
+            }
+            MachineToHub::TerminalPromptReady { terminal_id } => {
+                self.on_terminal_prompt_ready(machine_id, terminal_id).await;
+            }
         }
     }
 
     async fn handle_terminal_destroyed_internal(&self, machine_id: &str, terminal_id: &str) {
+        // Ignore a stray TerminalDied racing with intentional hibernation.
+        if self
+            .db
+            .get()
+            .ok()
+            .and_then(|db_conn| crate::db::terminal_sessions::is_hibernated(&db_conn, terminal_id).ok())
+            .unwrap_or(false)
+        {
+            tracing::debug!(
+                machine_id = %machine_id,
+                terminal_id = %terminal_id,
+                "Ignoring TerminalDied for intentionally hibernated terminal"
+            );
+            return;
+        }
         // Mirrors the bookkeeping done for `MachineToHub::TerminalDestroyed`
         // — drop our local terminal record + persistence + browser event.
         let (target_user_id, group_id) = {
@@ -4354,20 +4549,13 @@ impl MachineManager {
         ) {
             self.agent_browser_changes.send_modify(|n| *n += 1);
         }
-        let seq = self.next_event_seq.fetch_add(1, Ordering::AcqRel) + 1;
-        let envelope = EventEnvelope {
-            seq,
+        publish_browser_event(
+            &self.event_tx,
+            &self.event_history,
+            &self.next_event_seq,
             target_user_id,
             event,
-        };
-        {
-            let mut history = self.event_history.lock().unwrap();
-            history.push_back(envelope.clone());
-            if history.len() > EVENT_HISTORY_LIMIT {
-                history.pop_front();
-            }
-        }
-        let _ = self.event_tx.send(envelope);
+        );
     }
 
     /// Flush the current event sequence to the database
@@ -4694,6 +4882,8 @@ mod tests {
             cpu_percent: 12.5,
             memory_total: 1024,
             memory_used: 512,
+            swap_total: 0,
+            swap_used: 0,
             disks: vec![offdesk_protocol::DiskInfo {
                 mount_point: "/".to_string(),
                 total_bytes: 2048,

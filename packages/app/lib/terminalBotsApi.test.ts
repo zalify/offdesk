@@ -7,12 +7,14 @@ import {
   adoptTerminalBot,
   dispatcherPath,
   getDispatcher,
+  hibernateBot,
   sendToDispatcher,
   listMachineAgents,
   markBotSeen,
   sendToBot,
   patchTerminalBot,
   startAgentRun,
+  wakeBot,
 } from "./terminalBotsApi";
 
 const request = vi.mocked(orchRequest);
@@ -42,6 +44,33 @@ describe("patchTerminalBot", () => {
   it("passes is_manager through, including false (clear)", async () => {
     await patchTerminalBot("b 1", { is_manager: false });
     expect(request).toHaveBeenLastCalledWith("PATCH", "/api/terminal-bots/b%201", { is_manager: false });
+  });
+
+  it("passes keep_awake and idle_ttl_minutes through", async () => {
+    await patchTerminalBot("b1", { keep_awake: true, idle_ttl_minutes: 60 });
+    expect(request).toHaveBeenLastCalledWith("PATCH", "/api/terminal-bots/b1", {
+      keep_awake: true,
+      idle_ttl_minutes: 60,
+    });
+    await patchTerminalBot("b1", { keep_awake: false, idle_ttl_minutes: null });
+    expect(request).toHaveBeenLastCalledWith("PATCH", "/api/terminal-bots/b1", {
+      keep_awake: false,
+      idle_ttl_minutes: null,
+    });
+  });
+});
+
+describe("hibernateBot / wakeBot", () => {
+  it("posts to /hibernate and unwraps the bot view", async () => {
+    request.mockResolvedValueOnce({ bot: { id: "b/1", sleep_state: "hibernated" } });
+    await expect(hibernateBot("b/1")).resolves.toEqual({ id: "b/1", sleep_state: "hibernated" });
+    expect(request).toHaveBeenLastCalledWith("POST", "/api/terminal-bots/b%2F1/hibernate");
+  });
+
+  it("posts to /wake and unwraps the bot view", async () => {
+    request.mockResolvedValueOnce({ bot: { id: "b/1", sleep_state: "waking" } });
+    await expect(wakeBot("b/1")).resolves.toEqual({ id: "b/1", sleep_state: "waking" });
+    expect(request).toHaveBeenLastCalledWith("POST", "/api/terminal-bots/b%2F1/wake");
   });
 });
 

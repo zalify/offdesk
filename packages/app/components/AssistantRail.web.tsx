@@ -12,8 +12,8 @@ import {
 import { describeBotError } from "@/lib/botErrors";
 import { listJournal, type JournalRow } from "@/lib/botDossierApi";
 import { listRoutines, updateRoutine, formatSchedule, type BotRoutine } from "@/lib/botRoutinesApi";
-import { openBotDialog, openLedger } from "@/lib/botsStore";
-import { listWorkItems, type TerminalBot, type WorkItem } from "@/lib/terminalBotsApi";
+import { openBotDialog, openLedger, refreshBots } from "@/lib/botsStore";
+import { hibernateBot, listWorkItems, patchTerminalBot, wakeBot, type TerminalBot, type WorkItem } from "@/lib/terminalBotsApi";
 import { ArtifactGlyph } from "./AssistantArtifacts.web";
 import { AssistantAvatar } from "./AssistantAvatar.web";
 
@@ -324,6 +324,56 @@ function ComputerSection({
   onOpenTerminal: (bot: TerminalBot) => void;
 }) {
   const online = bot.machine_online !== false;
+  const sleepState = bot.sleep_state ?? "active";
+  const [keepAwakeOverride, setKeepAwakeOverride] = useState<boolean | null>(null);
+  const [busy, setBusy] = useState<"hibernate" | "wake" | "keep_awake" | null>(null);
+  const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    setKeepAwakeOverride(null);
+    setBusy(null);
+    setError(null);
+  }, [bot.id]);
+
+  const keepAwake = keepAwakeOverride ?? Boolean(bot.keep_awake);
+  const canHibernate = online && sleepState === "active" && bot.reachable !== false;
+  const canWake = online && (sleepState === "hibernated" || sleepState === "wake_failed");
+  const isWaking = sleepState === "waking";
+  const isHibernating = sleepState === "hibernating";
+
+  const toggleKeepAwake = async () => {
+    if (busy) return;
+    const next = !keepAwake;
+    setKeepAwakeOverride(next);
+    setBusy("keep_awake");
+    setError(null);
+    try {
+      await patchTerminalBot(bot.id, { keep_awake: next });
+      await refreshBots();
+      setKeepAwakeOverride(null);
+    } catch (err) {
+      setKeepAwakeOverride(null);
+      setError(describeBotError(err, "设置失败").message);
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const runSleepAction = async (kind: "hibernate" | "wake") => {
+    if (busy) return;
+    setBusy(kind);
+    setError(null);
+    try {
+      if (kind === "hibernate") await hibernateBot(bot.id);
+      else await wakeBot(bot.id);
+      await refreshBots();
+    } catch (err) {
+      setError(describeBotError(err, kind === "hibernate" ? "休眠失败" : "唤醒失败").message);
+    } finally {
+      setBusy(null);
+    }
+  };
+
   const meta = [bot.cwd, bot.engine].filter((part): part is string => Boolean(part));
   return (
     <Section title="电脑" testId="assistant-rail-computer">
@@ -343,14 +393,81 @@ function ComputerSection({
           ))}
         </div>
       )}
-      <button
-        type="button"
-        className="odk-as-rail-suggest odk-as-rail-suggest--plain"
-        data-testid="assistant-rail-terminal"
-        onClick={() => onOpenTerminal(bot)}
-      >
-        查看终端
-      </button>
+      <div className="odk-as-rail-routine" data-testid="assistant-rail-keep-awake" style={{ marginTop: 10 }}>
+        <span className="odk-as-rail-routine-main">
+          <span className="odk-as-rail-row-title">保持常驻</span>
+          <span className="odk-as-rail-routine-when">开启后空闲时不会自动休眠</span>
+        </span>
+        <button
+          type="button"
+          role="switch"
+          aria-checked={keepAwake}
+          aria-label={`保持常驻：${keepAwake ? "开" : "关"}`}
+          className="odk-as-switch"
+          data-testid="assistant-rail-keep-awake-toggle"
+          disabled={busy === "keep_awake"}
+          onClick={() => void toggleKeepAwake()}
+        >
+          <i />
+        </button>
+      </div>
+      {error && (
+        <div className="odk-as-error" role="alert" data-testid="assistant-rail-sleep-error" style={{ marginTop: 8, marginBottom: 0 }}>
+          {error}
+        </div>
+      )}
+      <div className="odk-as-rail-actions">
+        {canHibernate && (
+          <button
+            type="button"
+            className="odk-as-rail-suggest odk-as-rail-suggest--plain"
+            data-testid="assistant-rail-hibernate"
+            disabled={busy !== null}
+            onClick={() => void runSleepAction("hibernate")}
+          >
+            {busy === "hibernate" ? "休眠中…" : "休眠"}
+          </button>
+        )}
+        {isHibernating && (
+          <button
+            type="button"
+            className="odk-as-rail-suggest odk-as-rail-suggest--plain"
+            data-testid="assistant-rail-hibernate"
+            disabled
+          >
+            休眠中…
+          </button>
+        )}
+        {canWake && (
+          <button
+            type="button"
+            className="odk-as-rail-suggest odk-as-rail-suggest--plain"
+            data-testid="assistant-rail-wake"
+            disabled={busy !== null}
+            onClick={() => void runSleepAction("wake")}
+          >
+            {busy === "wake" ? "唤醒中…" : "唤醒"}
+          </button>
+        )}
+        {isWaking && (
+          <button
+            type="button"
+            className="odk-as-rail-suggest odk-as-rail-suggest--plain"
+            data-testid="assistant-rail-wake"
+            disabled
+          >
+            唤醒中…
+          </button>
+        )}
+        <button
+          type="button"
+          className="odk-as-rail-suggest odk-as-rail-suggest--plain"
+          data-testid="assistant-rail-terminal"
+          onClick={() => onOpenTerminal(bot)}
+        >
+          查看终端
+        </button>
+      </div>
     </Section>
   );
 }

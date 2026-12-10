@@ -62,6 +62,25 @@ mod unix_impl {
         pub cols: u16,
         pub rows: u16,
         pub activity_ms: i64,
+        /// Unix ms updated strictly when actual PTY output bytes are read.
+        /// Defaults to 0 when talking to an older `pty-daemon` binary.
+        #[serde(default)]
+        pub last_output_at: i64,
+        /// Live attached client count (`None` on older `pty-daemon` binaries).
+        #[serde(default)]
+        pub subscriber_count: Option<u32>,
+    }
+
+    impl DaemonSessionSnapshot {
+        /// Last PTY output timestamp, falling back to `activity_ms` when
+        /// connected to an older `pty-daemon` that does not report `last_output_at`.
+        pub fn effective_last_output_at(&self) -> i64 {
+            if self.last_output_at > 0 {
+                self.last_output_at
+            } else {
+                self.activity_ms
+            }
+        }
     }
 
     #[derive(Debug, Serialize, Deserialize)]
@@ -78,6 +97,10 @@ mod unix_impl {
         },
         DestroySession {
             id: String,
+        },
+        DestroySessionGraceful {
+            id: String,
+            timeout_ms: u64,
         },
         WriteInput {
             id: String,
@@ -747,13 +770,14 @@ mod unix_impl {
         id: String,
         initial_cwd: String,
         pid: Option<u32>,
-        master: Mutex<Box<dyn MasterPty + Send>>,
-        writer: Mutex<Box<dyn Write + Send>>,
+        master: Mutex<Option<Box<dyn MasterPty + Send>>>,
+        writer: Mutex<Option<Box<dyn Write + Send>>>,
         child: Mutex<Box<dyn Child + Send + Sync>>,
         parser: Mutex<DaemonTerm>,
         cols: AtomicU16,
         rows: AtomicU16,
         activity_ms: AtomicI64,
+        last_output_at: AtomicI64,
         alive: AtomicBool,
         subscribers: Mutex<HashMap<u64, Subscriber>>,
     }
@@ -770,6 +794,11 @@ mod unix_impl {
                 .and_then(read_proc_cwd)
                 .unwrap_or_else(|| self.initial_cwd.clone());
             let current_command = self.pid.and_then(read_foreground_command);
+            let subscriber_count = self
+                .subscribers
+                .lock()
+                .map(|s| s.len() as u32)
+                .ok();
             DaemonSessionSnapshot {
                 id: self.id.clone(),
                 pid: self.pid,
@@ -779,6 +808,8 @@ mod unix_impl {
                 cols: self.cols.load(Ordering::Relaxed),
                 rows: self.rows.load(Ordering::Relaxed),
                 activity_ms: self.activity_ms.load(Ordering::Relaxed),
+                last_output_at: self.last_output_at.load(Ordering::Relaxed),
+                subscriber_count,
             }
         }
 
@@ -825,15 +856,17 @@ mod unix_impl {
             {
                 return Ok(false);
             }
-            if let Ok(master) = self.master.lock() {
-                master
-                    .resize(PtySize {
-                        rows,
-                        cols,
-                        pixel_width: 0,
-                        pixel_height: 0,
-                    })
-                    .map_err(|e| format!("pty resize failed: {}", e))?;
+            if let Ok(master_guard) = self.master.lock() {
+                if let Some(master) = master_guard.as_ref() {
+                    master
+                        .resize(PtySize {
+                            rows,
+                            cols,
+                            pixel_width: 0,
+                            pixel_height: 0,
+                        })
+                        .map_err(|e| format!("pty resize failed: {}", e))?;
+                }
             }
             if let Ok(mut parser) = self.parser.lock() {
                 parser.set_size(rows, cols);
@@ -844,10 +877,13 @@ mod unix_impl {
         }
 
         fn write_all(&self, data: &[u8]) -> Result<(), String> {
-            let mut writer = self
+            let mut guard = self
                 .writer
                 .lock()
                 .map_err(|_| "writer lock poisoned".to_string())?;
+            let Some(writer) = guard.as_mut() else {
+                return Err("pty writer closed".to_string());
+            };
             writer
                 .write_all(data)
                 .and_then(|_| writer.flush())
@@ -861,6 +897,56 @@ mod unix_impl {
             }
             if let Ok(mut subs) = self.subscribers.lock() {
                 subs.clear();
+            }
+        }
+
+        fn kill_graceful(&self, timeout_ms: u64) {
+            self.alive.store(false, Ordering::SeqCst);
+            if let Ok(mut subs) = self.subscribers.lock() {
+                subs.clear();
+            }
+
+            let initial_pids = collect_session_pids(self.pid, &self.id, None);
+            send_graceful_sigterm(self.pid, &initial_pids);
+
+            // Drop writer and master PTY fd to deliver SIGHUP cleanly.
+            if let Ok(mut w) = self.writer.lock() {
+                let _ = w.take();
+            }
+            if let Ok(mut m) = self.master.lock() {
+                let _ = m.take();
+            }
+
+            let deadline = std::time::Instant::now() + Duration::from_millis(timeout_ms);
+            loop {
+                if let Ok(mut child) = self.child.lock() {
+                    let _ = child.try_wait();
+                }
+                if !initial_pids.iter().any(|&pid| is_pid_alive(pid)) {
+                    break;
+                }
+                if std::time::Instant::now() >= deadline {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(50));
+            }
+
+            // Re-scan once to catch any detached stragglers or children spawned
+            // during shutdown, then SIGKILL all survivors.
+            let mut survivors = initial_pids;
+            for pid in collect_session_pids(self.pid, &self.id, None) {
+                if !survivors.contains(&pid) {
+                    survivors.push(pid);
+                }
+            }
+            for pid in survivors {
+                if is_pid_alive(pid) {
+                    send_signal(pid, libc::SIGKILL);
+                }
+            }
+            if let Ok(mut child) = self.child.lock() {
+                let _ = child.kill();
+                let _ = child.try_wait();
             }
         }
     }
@@ -964,13 +1050,14 @@ mod unix_impl {
                 id: id.clone(),
                 initial_cwd: cwd,
                 pid,
-                master: Mutex::new(pair.master),
-                writer: Mutex::new(writer),
+                master: Mutex::new(Some(pair.master)),
+                writer: Mutex::new(Some(writer)),
                 child: Mutex::new(child),
                 parser: Mutex::new(DaemonTerm::new(rows, cols, SCROLLBACK_LEN)),
                 cols: AtomicU16::new(cols),
                 rows: AtomicU16::new(rows),
                 activity_ms: AtomicI64::new(now_ms()),
+                last_output_at: AtomicI64::new(0),
                 alive: AtomicBool::new(true),
                 subscribers: Mutex::new(HashMap::new()),
             });
@@ -1003,7 +1090,9 @@ mod unix_impl {
                             } else {
                                 None
                             };
-                            session_ref.activity_ms.store(now_ms(), Ordering::Relaxed);
+                            let ts = now_ms();
+                            session_ref.activity_ms.store(ts, Ordering::Relaxed);
+                            session_ref.last_output_at.store(ts, Ordering::Relaxed);
                             let (forward_bytes, query_reply) =
                                 intercept_terminal_queries(slice, cursor_pos.unwrap_or((0, 0)));
                             if let Some(reply) = query_reply {
@@ -1092,6 +1181,22 @@ mod unix_impl {
                     .and_then(|mut map| map.remove(&id));
                 let resp = if let Some(session) = removed {
                     session.kill();
+                    DaemonResponse::Ok
+                } else {
+                    DaemonResponse::Err {
+                        message: format!("session {} not found", id),
+                    }
+                };
+                let _ = write_json_frame(&mut stream, &resp);
+            }
+            DaemonRequest::DestroySessionGraceful { id, timeout_ms } => {
+                let removed = state
+                    .sessions
+                    .lock()
+                    .ok()
+                    .and_then(|mut map| map.remove(&id));
+                let resp = if let Some(session) = removed {
+                    session.kill_graceful(timeout_ms.min(30_000));
                     DaemonResponse::Ok
                 } else {
                     DaemonResponse::Err {
@@ -1475,9 +1580,17 @@ mod unix_impl {
     }
 
     fn rpc(socket_path: &Path, req: &DaemonRequest) -> Result<DaemonResponse, String> {
+        rpc_with_timeout(socket_path, req, Duration::from_secs(10))
+    }
+
+    fn rpc_with_timeout(
+        socket_path: &Path,
+        req: &DaemonRequest,
+        timeout: Duration,
+    ) -> Result<DaemonResponse, String> {
         let mut stream = UnixStream::connect(socket_path)
             .map_err(|e| format!("connect pty-daemon {:?} failed: {}", socket_path, e))?;
-        let _ = stream.set_read_timeout(Some(Duration::from_secs(10)));
+        let _ = stream.set_read_timeout(Some(timeout));
         let _ = stream.set_write_timeout(Some(Duration::from_secs(10)));
         write_json_frame(&mut stream, req).map_err(|e| format!("rpc write failed: {}", e))?;
         read_json_frame(&mut stream).map_err(|e| format!("rpc read failed: {}", e))
@@ -1548,12 +1661,68 @@ mod unix_impl {
         }
     }
 
+    #[allow(dead_code)]
     pub fn destroy_session(id: &str) -> Result<(), String> {
         let sock = default_socket_path();
         match rpc(&sock, &DaemonRequest::DestroySession { id: id.to_string() })? {
             DaemonResponse::Ok => Ok(()),
             DaemonResponse::Err { message } => Err(message),
             other => Err(format!("unexpected response: {:?}", other)),
+        }
+    }
+
+    /// Gracefully tear down a session and its entire process tree (including
+    /// detached MCP server children carrying `OFFDESK_TERMINAL_ID=<id>`).
+    ///
+    /// Backward-compatible with an older running `pty-daemon` that does not
+    /// implement `DestroySessionGraceful`: if the daemon rejects/closes EOF on
+    /// the new RPC, performs the graceful SIGTERM -> wait -> SIGKILL teardown
+    /// from the client side and then issues `DestroySession`.
+    pub fn destroy_session_graceful(id: &str, timeout_ms: u64) -> Result<(), String> {
+        let sock = default_socket_path();
+        destroy_session_graceful_at(&sock, id, timeout_ms)
+    }
+
+    pub fn destroy_session_graceful_at(
+        socket_path: &Path,
+        id: &str,
+        timeout_ms: u64,
+    ) -> Result<(), String> {
+        // Snapshot shell_pid before RPC so client-side fallback has it even if
+        // an older daemon drops the connection on the unknown op.
+        let shell_pid = try_list_sessions_at(socket_path)
+            .ok()
+            .and_then(|list| list.into_iter().find(|s| s.id == id).and_then(|s| s.pid));
+
+        let rpc_timeout = Duration::from_millis(timeout_ms.saturating_add(5_000));
+        match rpc_with_timeout(
+            socket_path,
+            &DaemonRequest::DestroySessionGraceful {
+                id: id.to_string(),
+                timeout_ms,
+            },
+            rpc_timeout,
+        ) {
+            Ok(DaemonResponse::Ok) => Ok(()),
+            Ok(DaemonResponse::Err { message }) if message.contains("not found") => Err(message),
+            Ok(DaemonResponse::Err { .. }) | Err(_) => {
+                // Verify the daemon is actually alive; if unreachable, propagate error.
+                let daemon_pid = ping_at(socket_path)?;
+                graceful_teardown_process_tree(shell_pid, id, timeout_ms, Some(daemon_pid));
+                match rpc(
+                    socket_path,
+                    &DaemonRequest::DestroySession { id: id.to_string() },
+                ) {
+                    Ok(DaemonResponse::Ok) => Ok(()),
+                    // Shell exiting on SIGTERM may have already caused the daemon's
+                    // reader thread to reap the session before DestroySession lands.
+                    Ok(DaemonResponse::Err { message }) if message.contains("not found") => Ok(()),
+                    Ok(DaemonResponse::Err { message }) => Err(message),
+                    Ok(other) => Err(format!("unexpected response: {:?}", other)),
+                    Err(e) => Err(e),
+                }
+            }
+            Ok(other) => Err(format!("unexpected response: {:?}", other)),
         }
     }
 
@@ -1726,6 +1895,694 @@ mod unix_impl {
         pub fn shutdown(&self) {
             let _ = self.stream.shutdown(std::net::Shutdown::Both);
         }
+    }
+
+    // ── Process-tree inspection & graceful teardown ────────────────────
+
+    /// One live process node for tree inspection (`has_active_non_benign_children`).
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    pub struct ProcTreeNode {
+        pub pid: u32,
+        pub ppid: Option<u32>,
+        pub comm: String,
+        pub argv: Vec<String>,
+        /// Linux `/proc/<pid>/stat` state character (`'R'`, `'S'`, `'Z'`, ...).
+        pub state: char,
+    }
+
+    /// Memory footprint of a terminal's process tree in bytes.
+    #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+    pub struct ProcessTreeMemory {
+        pub rss_bytes: u64,
+        pub pss_bytes: u64,
+        pub swap_pss_bytes: u64,
+    }
+
+    impl ProcessTreeMemory {
+        /// Best estimate of real memory freed when tearing down the process tree:
+        /// `PSS + SwapPss` when `/proc/<pid>/smaps_rollup` is available, else `RSS`.
+        pub fn total_footprint_bytes(&self) -> u64 {
+            let pss_total = self.pss_bytes.saturating_add(self.swap_pss_bytes);
+            if pss_total > 0 {
+                pss_total
+            } else {
+                self.rss_bytes
+            }
+        }
+    }
+
+    fn send_signal(pid: u32, sig: libc::c_int) {
+        if pid <= 1 {
+            return;
+        }
+        unsafe {
+            libc::kill(pid as libc::pid_t, sig);
+        }
+    }
+
+    fn send_pgid_signal(pgid: u32, sig: libc::c_int) {
+        if pgid <= 1 {
+            return;
+        }
+        let own_pgid = unsafe { libc::getpgrp() };
+        if pgid as libc::pid_t == own_pgid {
+            return;
+        }
+        unsafe {
+            libc::kill(-(pgid as libc::pid_t), sig);
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    fn parse_proc_stat_fields(stat: &str) -> Option<(char, Option<u32>, u32, u64)> {
+        let after_comm = stat.rsplit_once(')')?.1;
+        let fields: Vec<&str> = after_comm.split_whitespace().collect();
+        // After ')', field 0 is state (3), field 1 is ppid (4), field 5 is tpgid (8),
+        // field 11 is utime (14), field 12 is stime (15).
+        let state = fields.first()?.chars().next()?;
+        let ppid = fields.get(1)?.parse::<u32>().ok().filter(|&p| p > 0);
+        let tpgid = fields.get(5).and_then(|s| s.parse::<u32>().ok()).unwrap_or(0);
+        let utime = fields
+            .get(11)
+            .and_then(|s| s.parse::<u64>().ok())
+            .unwrap_or(0);
+        let stime = fields
+            .get(12)
+            .and_then(|s| s.parse::<u64>().ok())
+            .unwrap_or(0);
+        Some((state, ppid, tpgid, utime.saturating_add(stime)))
+    }
+
+    /// Parse `(utime + stime)` clock ticks from `/proc/<pid>/stat` content.
+    pub fn parse_proc_stat_cpu_ticks(stat: &str) -> Option<u64> {
+        let after_comm = stat.rsplit_once(')')?.1;
+        let fields: Vec<&str> = after_comm.split_whitespace().collect();
+        let utime = fields.get(11)?.parse::<u64>().ok()?;
+        let stime = fields.get(12)?.parse::<u64>().ok()?;
+        Some(utime.saturating_add(stime))
+    }
+
+    /// Parse `Rss`, `Pss`, and `SwapPss` (falling back to `Swap`) from
+    /// `/proc/<pid>/smaps_rollup` content.
+    pub fn parse_smaps_rollup(content: &str) -> ProcessTreeMemory {
+        let mut mem = ProcessTreeMemory::default();
+        let mut swap_fallback = 0u64;
+        let mut has_swap_pss = false;
+        for line in content.lines() {
+            let Some((key, rest)) = line.split_once(':') else {
+                continue;
+            };
+            let kb = rest
+                .split_whitespace()
+                .next()
+                .and_then(|n| n.parse::<u64>().ok())
+                .unwrap_or(0);
+            let bytes = kb.saturating_mul(1024);
+            match key.trim() {
+                "Rss" => mem.rss_bytes = bytes,
+                "Pss" => mem.pss_bytes = bytes,
+                "SwapPss" => {
+                    mem.swap_pss_bytes = bytes;
+                    has_swap_pss = true;
+                }
+                "Swap" => swap_fallback = bytes,
+                _ => {}
+            }
+        }
+        if !has_swap_pss {
+            mem.swap_pss_bytes = swap_fallback;
+        }
+        mem
+    }
+
+    #[cfg(target_os = "linux")]
+    fn is_pid_alive(pid: u32) -> bool {
+        let Ok(stat) = std::fs::read_to_string(format!("/proc/{pid}/stat")) else {
+            return false;
+        };
+        match parse_proc_stat_fields(&stat) {
+            Some((state, _, _, _)) => !matches!(state, 'Z' | 'X' | 'x'),
+            None => false,
+        }
+    }
+
+    #[cfg(not(target_os = "linux"))]
+    fn is_pid_alive(pid: u32) -> bool {
+        if pid <= 1 {
+            return false;
+        }
+        unsafe { libc::kill(pid as libc::pid_t, 0) == 0 }
+    }
+
+    #[cfg(target_os = "linux")]
+    fn read_tpgid(shell_pid: u32) -> Option<u32> {
+        let stat = std::fs::read_to_string(format!("/proc/{shell_pid}/stat")).ok()?;
+        let (_, _, tpgid, _) = parse_proc_stat_fields(&stat)?;
+        (tpgid > 1).then_some(tpgid)
+    }
+
+    #[cfg(not(target_os = "linux"))]
+    fn read_tpgid(_shell_pid: u32) -> Option<u32> {
+        None
+    }
+
+    #[cfg(target_os = "linux")]
+    fn snapshot_proc_tree() -> Vec<ProcTreeNode> {
+        let Ok(entries) = std::fs::read_dir("/proc") else {
+            return Vec::new();
+        };
+        let mut nodes = Vec::new();
+        for entry in entries.flatten() {
+            let Some(pid) = entry
+                .file_name()
+                .to_str()
+                .and_then(|s| s.parse::<u32>().ok())
+            else {
+                continue;
+            };
+            let proc_dir = entry.path();
+            let Ok(stat) = std::fs::read_to_string(proc_dir.join("stat")) else {
+                continue;
+            };
+            let Some((state, ppid, _, _)) = parse_proc_stat_fields(&stat) else {
+                continue;
+            };
+            let comm = std::fs::read_to_string(proc_dir.join("comm"))
+                .map(|s| s.trim().to_string())
+                .unwrap_or_default();
+            let argv = std::fs::read(proc_dir.join("cmdline"))
+                .ok()
+                .map(|raw| {
+                    raw.split(|b| *b == 0)
+                        .filter(|part| !part.is_empty())
+                        .map(|part| String::from_utf8_lossy(part).into_owned())
+                        .collect()
+                })
+                .unwrap_or_default();
+            nodes.push(ProcTreeNode {
+                pid,
+                ppid,
+                comm,
+                argv,
+                state,
+            });
+        }
+        nodes
+    }
+
+    #[cfg(not(target_os = "linux"))]
+    fn snapshot_proc_tree() -> Vec<ProcTreeNode> {
+        let mut system = sysinfo::System::new();
+        system.refresh_processes_specifics(
+            sysinfo::ProcessesToUpdate::All,
+            true,
+            sysinfo::ProcessRefreshKind::nothing().with_cmd(sysinfo::UpdateKind::Always),
+        );
+        system
+            .processes()
+            .values()
+            .map(|p| ProcTreeNode {
+                pid: p.pid().as_u32(),
+                ppid: p.parent().map(|pid| pid.as_u32()),
+                comm: p.name().to_string_lossy().into_owned(),
+                argv: p
+                    .cmd()
+                    .iter()
+                    .map(|part| part.to_string_lossy().into_owned())
+                    .filter(|part| !part.is_empty())
+                    .collect(),
+                state: 'S',
+            })
+            .collect()
+    }
+
+    fn self_and_ancestors(procs: &[ProcTreeNode]) -> std::collections::HashSet<u32> {
+        let parents: HashMap<u32, u32> = procs
+            .iter()
+            .filter_map(|n| n.ppid.map(|ppid| (n.pid, ppid)))
+            .collect();
+        let mut protected = std::collections::HashSet::new();
+        let mut cur = std::process::id();
+        for _ in 0..64 {
+            if !protected.insert(cur) {
+                break;
+            }
+            match parents.get(&cur).copied() {
+                Some(p) if p > 1 => cur = p,
+                _ => break,
+            }
+        }
+        protected
+    }
+
+    fn descendants_inclusive(root_pid: u32, procs: &[ProcTreeNode]) -> Vec<u32> {
+        let mut children_map: HashMap<u32, Vec<u32>> = HashMap::new();
+        for node in procs {
+            if let Some(ppid) = node.ppid {
+                children_map.entry(ppid).or_default().push(node.pid);
+            }
+        }
+        let mut visited = std::collections::HashSet::new();
+        let mut stack = vec![root_pid];
+        let mut out = Vec::new();
+        while let Some(pid) = stack.pop() {
+            if !visited.insert(pid) {
+                continue;
+            }
+            out.push(pid);
+            if let Some(children) = children_map.get(&pid) {
+                stack.extend(children.iter().copied());
+            }
+        }
+        out
+    }
+
+    #[cfg(target_os = "linux")]
+    fn pids_with_terminal_env(terminal_id: &str) -> Vec<u32> {
+        if terminal_id.is_empty() {
+            return Vec::new();
+        }
+        let needle = format!("OFFDESK_TERMINAL_ID={terminal_id}");
+        let needle_bytes = needle.as_bytes();
+        let Ok(entries) = std::fs::read_dir("/proc") else {
+            return Vec::new();
+        };
+        let mut matched = Vec::new();
+        for entry in entries.flatten() {
+            let Some(pid) = entry
+                .file_name()
+                .to_str()
+                .and_then(|s| s.parse::<u32>().ok())
+            else {
+                continue;
+            };
+            let Ok(raw) = std::fs::read(entry.path().join("environ")) else {
+                continue;
+            };
+            if raw.split(|b| *b == 0).any(|kv| kv == needle_bytes) {
+                matched.push(pid);
+            }
+        }
+        matched
+    }
+
+    #[cfg(not(target_os = "linux"))]
+    fn pids_with_terminal_env(_terminal_id: &str) -> Vec<u32> {
+        Vec::new()
+    }
+
+    fn collect_session_pids(
+        shell_pid: Option<u32>,
+        terminal_id: &str,
+        exclude_pid: Option<u32>,
+    ) -> Vec<u32> {
+        let procs = snapshot_proc_tree();
+        let mut protected = self_and_ancestors(&procs);
+        protected.insert(0);
+        protected.insert(1);
+        if let Some(pid) = exclude_pid {
+            protected.insert(pid);
+        }
+        let mut result = Vec::new();
+        let mut seen = std::collections::HashSet::new();
+        let mut add_tree = |root: u32| {
+            for pid in descendants_inclusive(root, &procs) {
+                if !protected.contains(&pid) && seen.insert(pid) {
+                    result.push(pid);
+                }
+            }
+        };
+        if let Some(spid) = shell_pid {
+            add_tree(spid);
+        }
+        for env_pid in pids_with_terminal_env(terminal_id) {
+            add_tree(env_pid);
+        }
+        result
+    }
+
+    fn send_graceful_sigterm(shell_pid: Option<u32>, pids: &[u32]) {
+        if let Some(spid) = shell_pid {
+            if let Some(tpgid) = read_tpgid(spid) {
+                send_pgid_signal(tpgid, libc::SIGTERM);
+            }
+            send_pgid_signal(spid, libc::SIGTERM);
+        }
+        for &pid in pids {
+            send_signal(pid, libc::SIGTERM);
+        }
+    }
+
+    /// Client-side graceful teardown fallback used when talking to an older
+    /// running `pty-daemon` that does not implement `DestroySessionGraceful`.
+    pub fn graceful_teardown_process_tree(
+        shell_pid: Option<u32>,
+        terminal_id: &str,
+        timeout_ms: u64,
+        daemon_pid: Option<u32>,
+    ) {
+        let initial_pids = collect_session_pids(shell_pid, terminal_id, daemon_pid);
+        if initial_pids.is_empty() {
+            return;
+        }
+        send_graceful_sigterm(shell_pid, &initial_pids);
+
+        let deadline = std::time::Instant::now() + Duration::from_millis(timeout_ms);
+        while initial_pids.iter().any(|&pid| is_pid_alive(pid)) {
+            if std::time::Instant::now() >= deadline {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+
+        let mut survivors = initial_pids;
+        for pid in collect_session_pids(shell_pid, terminal_id, daemon_pid) {
+            if !survivors.contains(&pid) {
+                survivors.push(pid);
+            }
+        }
+        for pid in survivors {
+            if is_pid_alive(pid) {
+                send_signal(pid, libc::SIGKILL);
+            }
+        }
+    }
+
+    fn is_coding_agent_node(node: &ProcTreeNode) -> bool {
+        let comm = node.comm.to_ascii_lowercase();
+        if matches!(comm.as_str(), "claude" | "agy" | "codex") {
+            return true;
+        }
+        // Claude's native versioned binary sometimes appears as e.g. `2.1.332` in comm
+        // while argv[0] is `/.../claude` or `claude`. Also handle `node .../claude` / `codex`.
+        if let Some(arg0) = node.argv.first() {
+            let base = Path::new(arg0)
+                .file_name()
+                .and_then(|s| s.to_str())
+                .unwrap_or("")
+                .to_ascii_lowercase();
+            if matches!(base.as_str(), "claude" | "agy" | "codex") {
+                return true;
+            }
+        }
+        if comm == "node" || comm == "bun" {
+            if let Some(script) = node.argv.get(1) {
+                let base = Path::new(script)
+                    .file_name()
+                    .and_then(|s| s.to_str())
+                    .unwrap_or("")
+                    .to_ascii_lowercase();
+                if matches!(base.as_str(), "claude" | "codex") {
+                    return true;
+                }
+            }
+        }
+        false
+    }
+
+    /// Returns true if `(comm, argv)` clearly identifies a known resident MCP
+    /// server helper spawned by a coding agent (e.g. `mcp-clickhouse`,
+    /// `awslabs.iam-mcp-server`, `outline-codex-mcp`, `morph-mcp`, `mcp-proxy`).
+    pub fn is_mcp_server_process(comm: &str, argv: &[String]) -> bool {
+        let comm_lc = comm.to_ascii_lowercase();
+        // `npm exec` overwrites `process.title` on Linux so `/proc/<pid>/comm`
+        // can be e.g. `"npm exec @morph"` instead of bare `"npm"`. Match the
+        // leading executable token so shells stay blocked and runtimes match.
+        let comm_head = comm_lc.split_whitespace().next().unwrap_or("");
+        // Shells and general CLI/build tools are never MCP servers even if an
+        // argument happens to mention "mcp" (e.g. `bash -c "cargo test mcp"`).
+        if matches!(
+            comm_head,
+            "sh" | "bash"
+                | "zsh"
+                | "fish"
+                | "dash"
+                | "cargo"
+                | "rustc"
+                | "git"
+                | "gh"
+                | "pytest"
+                | "make"
+                | "cmake"
+                | "docker"
+                | "ssh"
+                | "curl"
+                | "wget"
+                | "offdesk"
+                | "sleep"
+                | "claude"
+                | "agy"
+                | "codex"
+        ) {
+            return false;
+        }
+        if comm_head.starts_with("mcp-")
+            || comm_head.starts_with("mcp_")
+            || comm_head.ends_with("-mcp")
+            || comm_head.ends_with("_mcp")
+            || comm_head == "mcp"
+        {
+            return true;
+        }
+        let is_runtime = matches!(
+            comm_head,
+            "uv" | "uvx"
+                | "python"
+                | "python3"
+                | "node"
+                | "npm"
+                | "npx"
+                | "bun"
+                | "deno"
+                | "java"
+                | "ruby"
+        ) || comm_head.starts_with("python3.");
+        if !is_runtime {
+            return false;
+        }
+        let joined = argv.join(" ").to_ascii_lowercase();
+        if joined.contains("mcp-server")
+            || joined.contains("mcp_server")
+            || joined.contains("modelcontextprotocol")
+            || joined.contains("mcp-proxy")
+            || joined.contains("morphmcp")
+            || joined.contains("awslabs.")
+        {
+            return true;
+        }
+        joined
+            .split(|c: char| c.is_whitespace() || matches!(c, '/' | '@' | ':' | ',' | '='))
+            .any(|tok| {
+                tok == "mcp"
+                    || tok.starts_with("mcp-")
+                    || tok.starts_with("mcp_")
+                    || tok.ends_with("-mcp")
+                    || tok.ends_with("_mcp")
+            })
+    }
+
+    /// True for Claude Code's pre-warmed idle spare PTY pool helper
+    /// (`--bg-pty-host` / `--bg-spare` pointing at a `/spare/` socket).
+    /// Active workers or real subagents (e.g. `claude --print`) never match.
+    fn is_claude_spare_pool_helper(argv: &[String]) -> bool {
+        let is_bg_spare = argv
+            .iter()
+            .any(|tok| tok == "--bg-pty-host" || tok == "--bg-spare");
+        let is_spare_socket = argv.iter().any(|tok| tok.contains("/spare/"));
+        is_bg_spare && is_spare_socket
+    }
+
+    /// True for Codex's resident `codex app-server --listen ...` helper.
+    fn is_codex_app_server(node: &ProcTreeNode) -> bool {
+        is_coding_agent_node(node)
+            && node.argv.iter().any(|tok| tok == "app-server")
+            && node
+                .argv
+                .iter()
+                .any(|tok| tok == "--listen" || tok == "--managed-daemon")
+    }
+
+    fn has_non_benign_agent_children(
+        parent_pid: u32,
+        children_map: &HashMap<u32, Vec<&ProcTreeNode>>,
+        depth: u8,
+    ) -> bool {
+        if depth > 4 {
+            return true;
+        }
+        let Some(children) = children_map.get(&parent_pid) else {
+            return false;
+        };
+        for &child in children {
+            if is_mcp_server_process(&child.comm, &child.argv)
+                || is_claude_spare_pool_helper(&child.argv)
+            {
+                continue;
+            }
+            if is_codex_app_server(child) {
+                if has_non_benign_agent_children(child.pid, children_map, depth + 1) {
+                    return true;
+                }
+                continue;
+            }
+            return true;
+        }
+        false
+    }
+
+    /// Pure process-tree check: returns `true` when `shell_pid` has any active
+    /// (non-zombie) descendant outside the benign resident set
+    /// `{shell, single top-level coding agent, known MCP server subtrees,
+    /// idle Claude spare PTY pool, idle Codex app-server}`.
+    pub fn has_non_benign_children_in_tree(shell_pid: u32, procs: &[ProcTreeNode]) -> bool {
+        let mut children_map: HashMap<u32, Vec<&ProcTreeNode>> = HashMap::new();
+        for node in procs {
+            if matches!(node.state, 'Z' | 'X' | 'x') {
+                continue;
+            }
+            if let Some(ppid) = node.ppid {
+                children_map.entry(ppid).or_default().push(node);
+            }
+        }
+
+        let Some(direct_children) = children_map.get(&shell_pid) else {
+            return false;
+        };
+
+        let mut agent_count = 0usize;
+        for &child in direct_children {
+            if is_coding_agent_node(child) {
+                agent_count += 1;
+                if agent_count > 1 {
+                    return true;
+                }
+                if has_non_benign_agent_children(child.pid, &children_map, 0) {
+                    return true;
+                }
+            } else {
+                // Any non-agent direct child of the shell (e.g. cargo, python,
+                // sleep, offdesk msg wait, subshell) blocks hibernation.
+                return true;
+            }
+        }
+
+        false
+    }
+
+    /// Inspect the live OS process tree rooted at `shell_pid` and return `true`
+    /// if any active non-benign child process is running.
+    pub fn has_active_non_benign_children(shell_pid: u32) -> bool {
+        let procs = snapshot_proc_tree();
+        has_non_benign_children_in_tree(shell_pid, &procs)
+    }
+
+    /// Estimate the total memory footprint (`RSS`, `PSS`, `SwapPss`) of a
+    /// terminal's process tree (and optional `OFFDESK_TERMINAL_ID` stragglers).
+    #[cfg(target_os = "linux")]
+    pub fn process_tree_memory(shell_pid: u32, terminal_id: Option<&str>) -> ProcessTreeMemory {
+        let procs = snapshot_proc_tree();
+        let mut pids = descendants_inclusive(shell_pid, &procs);
+        if let Some(tid) = terminal_id {
+            for env_pid in pids_with_terminal_env(tid) {
+                for p in descendants_inclusive(env_pid, &procs) {
+                    if !pids.contains(&p) {
+                        pids.push(p);
+                    }
+                }
+            }
+        }
+        let page_size = unsafe { libc::sysconf(libc::_SC_PAGESIZE) }.max(4096) as u64;
+        let mut total = ProcessTreeMemory::default();
+        for pid in pids {
+            if let Ok(content) = std::fs::read_to_string(format!("/proc/{pid}/smaps_rollup")) {
+                let m = parse_smaps_rollup(&content);
+                total.rss_bytes = total.rss_bytes.saturating_add(m.rss_bytes);
+                total.pss_bytes = total.pss_bytes.saturating_add(m.pss_bytes);
+                total.swap_pss_bytes = total.swap_pss_bytes.saturating_add(m.swap_pss_bytes);
+            } else if let Ok(statm) = std::fs::read_to_string(format!("/proc/{pid}/statm")) {
+                if let Some(rss_pages) = statm
+                    .split_whitespace()
+                    .nth(1)
+                    .and_then(|s| s.parse::<u64>().ok())
+                {
+                    total.rss_bytes = total
+                        .rss_bytes
+                        .saturating_add(rss_pages.saturating_mul(page_size));
+                }
+            }
+        }
+        total
+    }
+
+    #[cfg(not(target_os = "linux"))]
+    pub fn process_tree_memory(shell_pid: u32, _terminal_id: Option<&str>) -> ProcessTreeMemory {
+        let procs = snapshot_proc_tree();
+        let pids: std::collections::HashSet<u32> =
+            descendants_inclusive(shell_pid, &procs).into_iter().collect();
+        let mut system = sysinfo::System::new();
+        system.refresh_processes_specifics(
+            sysinfo::ProcessesToUpdate::All,
+            true,
+            sysinfo::ProcessRefreshKind::nothing().with_memory(),
+        );
+        let mut total = ProcessTreeMemory::default();
+        for (pid, proc_info) in system.processes() {
+            if pids.contains(&pid.as_u32()) {
+                total.rss_bytes = total.rss_bytes.saturating_add(proc_info.memory());
+            }
+        }
+        total
+    }
+
+    /// Total `(utime + stime)` CPU clock ticks accumulated across the terminal's
+    /// process tree rooted at `shell_pid`.
+    #[cfg(target_os = "linux")]
+    pub fn process_tree_cpu_ticks(shell_pid: u32) -> Option<u64> {
+        let procs = snapshot_proc_tree();
+        let pids = descendants_inclusive(shell_pid, &procs);
+        let mut sum = 0u64;
+        let mut any = false;
+        for pid in pids {
+            if let Ok(stat) = std::fs::read_to_string(format!("/proc/{pid}/stat")) {
+                if let Some(ticks) = parse_proc_stat_cpu_ticks(&stat) {
+                    sum = sum.saturating_add(ticks);
+                    any = true;
+                }
+            }
+        }
+        any.then_some(sum)
+    }
+
+    #[cfg(not(target_os = "linux"))]
+    pub fn process_tree_cpu_ticks(_shell_pid: u32) -> Option<u64> {
+        None
+    }
+
+    /// OS clock ticks per second (`USER_HZ`, typically 100 on Linux).
+    pub fn cpu_ticks_per_second() -> u64 {
+        let hz = unsafe { libc::sysconf(libc::_SC_CLK_TCK) };
+        if hz > 0 {
+            hz as u64
+        } else {
+            100
+        }
+    }
+
+    /// Compute CPU utilization percentage (0..100*ncpus) from two process-tree
+    /// CPU tick snapshots taken `elapsed_ms` apart.
+    pub fn cpu_percent_from_tick_delta(
+        prev_ticks: u64,
+        next_ticks: u64,
+        elapsed_ms: u64,
+        ticks_per_sec: u64,
+    ) -> f64 {
+        if elapsed_ms == 0 || ticks_per_sec == 0 {
+            return 0.0;
+        }
+        let delta_ticks = next_ticks.saturating_sub(prev_ticks) as f64;
+        let cpu_secs = delta_ticks / (ticks_per_sec as f64);
+        let elapsed_secs = (elapsed_ms as f64) / 1000.0;
+        (cpu_secs / elapsed_secs) * 100.0
     }
 
     #[cfg(test)]
@@ -2238,6 +3095,392 @@ mod unix_impl {
                 "attach snapshot must replay alt-screen mode so TUI redraws never leak into client scrollback: {attach_str}"
             );
         }
+
+        #[test]
+        fn daemon_session_snapshot_is_backward_compatible_with_older_daemons() {
+            let legacy_json = r#"{
+                "id": "term-1",
+                "pid": 1234,
+                "title": "agy",
+                "cwd": "/tmp",
+                "current_command": "agy",
+                "cols": 120,
+                "rows": 40,
+                "activity_ms": 1700000000000
+            }"#;
+            let snap: DaemonSessionSnapshot = serde_json::from_str(legacy_json).unwrap();
+            assert_eq!(snap.last_output_at, 0);
+            assert_eq!(snap.subscriber_count, None);
+            assert_eq!(snap.effective_last_output_at(), 1_700_000_000_000);
+
+            let new_json = r#"{
+                "id": "term-1",
+                "pid": 1234,
+                "title": "agy",
+                "cwd": "/tmp",
+                "current_command": "agy",
+                "cols": 120,
+                "rows": 40,
+                "activity_ms": 1700000000000,
+                "last_output_at": 1700000005000,
+                "subscriber_count": 2
+            }"#;
+            let snap2: DaemonSessionSnapshot = serde_json::from_str(new_json).unwrap();
+            assert_eq!(snap2.last_output_at, 1_700_000_005_000);
+            assert_eq!(snap2.subscriber_count, Some(2));
+            assert_eq!(snap2.effective_last_output_at(), 1_700_000_005_000);
+        }
+
+        #[test]
+        fn last_output_at_updates_on_real_pty_output() {
+            let sock = start_test_daemon();
+            rpc_create(&sock, "s-out", 80, 24);
+            let _ = rpc(
+                &sock,
+                &DaemonRequest::WriteInput {
+                    id: "s-out".to_string(),
+                    data_b64: base64::engine::general_purpose::STANDARD
+                        .encode(b"echo PING_LAST_OUT\n"),
+                },
+            );
+            wait_for_screen_contains(&sock, "s-out", "PING_LAST_OUT");
+            let sessions = try_list_sessions_at(&sock).unwrap();
+            let s = sessions.iter().find(|s| s.id == "s-out").unwrap();
+            assert!(s.last_output_at > 0, "expected last_output_at > 0");
+            assert_eq!(s.subscriber_count, Some(0));
+
+            let _ = destroy_session_graceful_at(&sock, "s-out", 2000);
+            let _ = std::fs::remove_file(&sock);
+        }
+
+        #[test]
+        fn destroy_session_graceful_sends_sigterm_and_reaps_detached_children() {
+            let sock = start_test_daemon();
+            let id = format!("graceful-{}", uuid::Uuid::new_v4());
+            rpc_create(&sock, &id, 80, 24);
+
+            let marker = std::env::temp_dir().join(format!("offdesk-sigterm-{id}"));
+            let detached_pid_file = std::env::temp_dir().join(format!("offdesk-detached-{id}"));
+            let _ = std::fs::remove_file(&marker);
+            let _ = std::fs::remove_file(&detached_pid_file);
+
+            // Spawn a detached (setsid) sleep child that ignores SIGTERM (simulating
+            // an orphaned MCP server) AND a trap-SIGTERM foreground command (simulating
+            // agy flushing SQLite WAL cleanly on SIGTERM).
+            let cmd = format!(
+                "setsid sh -c 'trap \"\" TERM; echo $$ > {}; sleep 60' >/dev/null 2>&1 </dev/null &\n\
+                 sh -c 'trap \"echo CLEAN > {}; exit 0\" TERM; echo READY_GRACEFUL; while true; do sleep 1; done'\n",
+                detached_pid_file.display(),
+                marker.display()
+            );
+            let _ = rpc(
+                &sock,
+                &DaemonRequest::WriteInput {
+                    id: id.clone(),
+                    data_b64: base64::engine::general_purpose::STANDARD.encode(cmd.as_bytes()),
+                },
+            );
+            wait_for_screen_contains(&sock, &id, "READY_GRACEFUL");
+
+            // Wait briefly for detached child to write its PID file.
+            let mut detached_pid: Option<u32> = None;
+            for _ in 0..40 {
+                if let Ok(s) = std::fs::read_to_string(&detached_pid_file) {
+                    if let Ok(p) = s.trim().parse::<u32>() {
+                        detached_pid = Some(p);
+                        break;
+                    }
+                }
+                std::thread::sleep(Duration::from_millis(25));
+            }
+            let detached_pid = detached_pid.expect("detached child wrote its pid");
+            assert!(is_pid_alive(detached_pid), "detached child should be alive before teardown");
+
+            destroy_session_graceful_at(&sock, &id, 500).expect("graceful destroy succeeded");
+
+            assert!(
+                marker.exists(),
+                "SIGTERM trap should have run cleanly before SIGKILL"
+            );
+            // Give kernel a brief moment to clean up after SIGKILL.
+            let mut dead = false;
+            for _ in 0..20 {
+                if !is_pid_alive(detached_pid) {
+                    dead = true;
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(25));
+            }
+            assert!(
+                dead,
+                "detached setsid child {detached_pid} must be killed by graceful teardown"
+            );
+
+            let _ = std::fs::remove_file(&marker);
+            let _ = std::fs::remove_file(&detached_pid_file);
+            let _ = std::fs::remove_file(&sock);
+        }
+
+        #[test]
+        fn destroy_session_graceful_falls_back_cleanly_on_legacy_daemon_eof() {
+            // Simulate an older running pty-daemon that accepts Ping / ListSessions /
+            // DestroySession, but immediately drops the socket (EOF) when it sees an
+            // unknown `destroy_session_graceful` op.
+            let sock = std::env::temp_dir().join(format!(
+                "offdesk-legacy-daemon-{}.sock",
+                uuid::Uuid::new_v4()
+            ));
+            let _ = std::fs::remove_file(&sock);
+            let listener = UnixListener::bind(&sock).unwrap();
+
+            // Spawn a real child carrying OFFDESK_TERMINAL_ID so we verify client-side
+            // graceful teardown actually signals and kills it!
+            let id = format!("legacy-{}", uuid::Uuid::new_v4());
+            let mut child = std::process::Command::new("/bin/sh")
+                .args(["-c", "sleep 60"])
+                .env("OFFDESK_TERMINAL_ID", &id)
+                .spawn()
+                .unwrap();
+            let child_pid = child.id();
+
+            let destroy_called = Arc::new(AtomicBool::new(false));
+            let destroy_called_srv = Arc::clone(&destroy_called);
+            let id_srv = id.clone();
+
+            let server = std::thread::spawn(move || {
+                for stream in listener.incoming().take(6) {
+                    let Ok(mut stream) = stream else { break };
+                    let mut len_buf = [0u8; 4];
+                    if stream.read_exact(&mut len_buf).is_err() {
+                        continue;
+                    }
+                    let len = u32::from_be_bytes(len_buf) as usize;
+                    let mut buf = vec![0u8; len];
+                    if stream.read_exact(&mut buf).is_err() {
+                        continue;
+                    }
+                    let val: serde_json::Value = serde_json::from_slice(&buf).unwrap();
+                    match val.get("op").and_then(|v| v.as_str()) {
+                        Some("list_sessions") => {
+                            let _ = write_json_frame(
+                                &mut stream,
+                                &DaemonResponse::Sessions {
+                                    sessions: vec![DaemonSessionSnapshot {
+                                        id: id_srv.clone(),
+                                        pid: Some(child_pid),
+                                        title: String::new(),
+                                        cwd: "/tmp".into(),
+                                        current_command: None,
+                                        cols: 80,
+                                        rows: 24,
+                                        activity_ms: 1000,
+                                        last_output_at: 0,
+                                        subscriber_count: None,
+                                    }],
+                                },
+                            );
+                        }
+                        Some("destroy_session_graceful") => {
+                            // Legacy daemon closes socket on unknown op!
+                            drop(stream);
+                        }
+                        Some("ping") => {
+                            let _ = write_json_frame(&mut stream, &DaemonResponse::Pong { pid: 999999 });
+                        }
+                        Some("destroy_session") => {
+                            destroy_called_srv.store(true, Ordering::SeqCst);
+                            let _ = write_json_frame(&mut stream, &DaemonResponse::Ok);
+                            break;
+                        }
+                        _ => drop(stream),
+                    }
+                }
+            });
+
+            let res = destroy_session_graceful_at(&sock, &id, 500);
+            let _ = child.wait();
+            let _ = server.join();
+            let _ = std::fs::remove_file(&sock);
+
+            assert!(res.is_ok(), "fallback teardown failed: {res:?}");
+            assert!(
+                destroy_called.load(Ordering::SeqCst),
+                "fallback must call legacy DestroySession"
+            );
+            assert!(!is_pid_alive(child_pid), "child process must be terminated");
+        }
+
+        fn node(pid: u32, ppid: Option<u32>, comm: &str, argv: &[&str]) -> ProcTreeNode {
+            ProcTreeNode {
+                pid,
+                ppid,
+                comm: comm.to_string(),
+                argv: argv.iter().map(|s| s.to_string()).collect(),
+                state: 'S',
+            }
+        }
+
+        #[test]
+        fn non_benign_children_allows_shell_agent_and_mcp_servers_only() {
+            // Bare shell -> benign
+            let bare = vec![node(100, Some(1), "fish", &["fish"])];
+            assert!(!has_non_benign_children_in_tree(100, &bare));
+
+            // Shell + idle agy -> benign
+            let agy_idle = vec![
+                node(100, Some(1), "fish", &["fish"]),
+                node(101, Some(100), "agy", &["agy", "--dangerously-skip-permissions"]),
+            ];
+            assert!(!has_non_benign_children_in_tree(100, &agy_idle));
+
+            // Shell + claude + real MCP server subtrees -> benign
+            let claude_with_mcps = vec![
+                node(100, Some(1), "fish", &["fish"]),
+                node(101, Some(100), "claude", &["/home/u/.local/bin/claude", "--resume", "abc"]),
+                node(102, Some(101), "uv", &["uv", "run", "--with", "mcp-clickhouse", "mcp-clickhouse"]),
+                node(103, Some(102), "python", &["python", "/cache/bin/mcp-clickhouse"]),
+                node(104, Some(101), "uv", &["/usr/bin/uv", "tool", "uvx", "awslabs.iam-mcp-server@latest"]),
+                node(105, Some(104), "python", &["python", "/cache/awslabs.iam-mcp-server"]),
+                node(106, Some(101), "node", &["node", "/home/u/projects/outline-codex-mcp/src/server.mjs"]),
+                node(107, Some(101), "npm exec @morph", &["npm exec @morphllm/morphmcp"]),
+                node(108, Some(107), "node", &["node", "/home/u/.npm/_npx/123/morph-mcp"]),
+            ];
+            assert!(!has_non_benign_children_in_tree(100, &claude_with_mcps));
+
+            // Claude 2.1.33x idle pre-warmed spare PTY pool (`--bg-pty-host` / `--bg-spare`
+            // pointing at `/spare/...`) -> benign!
+            let mut claude_with_spare = claude_with_mcps.clone();
+            claude_with_spare.push(node(
+                120,
+                Some(101),
+                "2.1.337",
+                &[
+                    "claude bg-pty-host",
+                    "--bg-pty-host",
+                    "/tmp/cc-daemon-1000/79aad742/spare/5d473893.pty.sock",
+                    "200",
+                    "50",
+                ],
+            ));
+            claude_with_spare.push(node(
+                121,
+                Some(120),
+                "2.1.337",
+                &[
+                    "claude bg-spare",
+                    "--bg-spare",
+                    "/tmp/cc-daemon-1000/79aad742/spare/5d473893.claim.sock",
+                ],
+            ));
+            assert!(!has_non_benign_children_in_tree(100, &claude_with_spare));
+
+            // Active non-spare Claude bg worker or real Claude subagent -> NON-BENIGN!
+            let mut claude_active_bg = claude_with_mcps.clone();
+            claude_active_bg.push(node(
+                122,
+                Some(101),
+                "2.1.337",
+                &[
+                    "claude bg-pty-host",
+                    "--bg-pty-host",
+                    "/tmp/cc-daemon-1000/79aad742/active/worker.pty.sock",
+                ],
+            ));
+            assert!(has_non_benign_children_in_tree(100, &claude_active_bg));
+
+            let mut claude_subagent = claude_with_mcps.clone();
+            claude_subagent.push(node(
+                123,
+                Some(101),
+                "claude",
+                &["claude", "--print", "subtask"],
+            ));
+            assert!(has_non_benign_children_in_tree(100, &claude_subagent));
+
+            // Idle Codex `app-server --listen` helper -> benign; with active bash child -> NON-BENIGN!
+            let codex_app_server = vec![
+                node(100, Some(1), "fish", &["fish"]),
+                node(130, Some(100), "codex", &["codex", "resume", "abc"]),
+                node(
+                    131,
+                    Some(130),
+                    "codex",
+                    &["/home/u/.codex/bin/codex", "app-server", "--listen", "unix://", "--managed-daemon"],
+                ),
+            ];
+            assert!(!has_non_benign_children_in_tree(100, &codex_app_server));
+            let mut codex_app_busy = codex_app_server;
+            codex_app_busy.push(node(132, Some(131), "bash", &["bash", "-c", "pytest"]));
+            assert!(has_non_benign_children_in_tree(100, &codex_app_busy));
+
+            // Shell + claude + Bash tool running cargo test -> NON-BENIGN!
+            let mut claude_bash = claude_with_mcps.clone();
+            claude_bash.push(node(109, Some(101), "bash", &["bash", "-c", "cargo test mcp-server"]));
+            claude_bash.push(node(110, Some(109), "cargo", &["cargo", "test", "mcp-server"]));
+            assert!(has_non_benign_children_in_tree(100, &claude_bash));
+
+            // Shell + claude + non-MCP node app -> NON-BENIGN!
+            let mut claude_node_app = claude_with_mcps.clone();
+            claude_node_app.push(node(111, Some(101), "node", &["node", "server.js"]));
+            assert!(has_non_benign_children_in_tree(100, &claude_node_app));
+
+            // Shell + agy + nested subagent agy -> NON-BENIGN!
+            let mut agy_sub = agy_idle.clone();
+            agy_sub.push(node(112, Some(101), "agy", &["agy", "--print", "task"]));
+            assert!(has_non_benign_children_in_tree(100, &agy_sub));
+
+            // Shell + direct non-agent child (`offdesk msg wait` / `sleep`) -> NON-BENIGN!
+            let shell_wait = vec![
+                node(100, Some(1), "fish", &["fish"]),
+                node(113, Some(100), "offdesk", &["offdesk", "msg", "wait"]),
+            ];
+            assert!(has_non_benign_children_in_tree(100, &shell_wait));
+
+            // Zombie child is ignored -> benign
+            let mut zombie = agy_idle;
+            zombie.push(ProcTreeNode {
+                pid: 114,
+                ppid: Some(101),
+                comm: "bash".into(),
+                argv: vec![],
+                state: 'Z',
+            });
+            assert!(!has_non_benign_children_in_tree(100, &zombie));
+        }
+
+        #[test]
+        fn parses_smaps_rollup_and_cpu_ticks_accurately() {
+            let sample = "\
+55c123400000-7fff99999000 ---p 00000000 00:00 0                          [rollup]
+Rss:              250000 kB
+Pss:              210000 kB
+Pss_Dirty:        200000 kB
+Swap:              12000 kB
+SwapPss:           10000 kB
+";
+            let mem = parse_smaps_rollup(sample);
+            assert_eq!(mem.rss_bytes, 250_000 * 1024);
+            assert_eq!(mem.pss_bytes, 210_000 * 1024);
+            assert_eq!(mem.swap_pss_bytes, 10_000 * 1024);
+            assert_eq!(mem.total_footprint_bytes(), 220_000 * 1024);
+
+            // Stat line with spaces and parens inside comm!
+            let stat = "12345 (my (weird) proc) S 100 12345 100 0 -1 4194304 100 0 0 0 150 50 0 0 20 0 1 0 1000";
+            assert_eq!(parse_proc_stat_cpu_ticks(stat), Some(200));
+
+            // 50 ticks over 5000ms at 100 Hz = 0.5s / 5.0s = 10% CPU
+            let pct = cpu_percent_from_tick_delta(1000, 1050, 5000, 100);
+            assert!((pct - 10.0).abs() < 1e-6, "got {pct}");
+            assert_eq!(cpu_percent_from_tick_delta(1000, 1000, 5000, 100), 0.0);
+
+            // Live self process memory & cpu ticks on Linux
+            #[cfg(target_os = "linux")]
+            {
+                let self_mem = process_tree_memory(std::process::id(), None);
+                assert!(self_mem.total_footprint_bytes() > 0);
+                assert!(process_tree_cpu_ticks(std::process::id()).is_some());
+            }
+        }
     }
 }
 
@@ -2258,6 +3501,36 @@ pub mod non_unix_stub {
         pub cols: u16,
         pub rows: u16,
         pub activity_ms: i64,
+        pub last_output_at: i64,
+        pub subscriber_count: Option<u32>,
+    }
+
+    impl DaemonSessionSnapshot {
+        pub fn effective_last_output_at(&self) -> i64 {
+            if self.last_output_at > 0 {
+                self.last_output_at
+            } else {
+                self.activity_ms
+            }
+        }
+    }
+
+    #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+    pub struct ProcessTreeMemory {
+        pub rss_bytes: u64,
+        pub pss_bytes: u64,
+        pub swap_pss_bytes: u64,
+    }
+
+    impl ProcessTreeMemory {
+        pub fn total_footprint_bytes(&self) -> u64 {
+            let pss_total = self.pss_bytes.saturating_add(self.swap_pss_bytes);
+            if pss_total > 0 {
+                pss_total
+            } else {
+                self.rss_bytes
+            }
+        }
     }
 
     pub fn default_socket_path() -> PathBuf {
@@ -2274,6 +3547,35 @@ pub mod non_unix_stub {
 
     pub fn try_list_sessions() -> Result<Vec<DaemonSessionSnapshot>, String> {
         Err("native pty-daemon is only supported on Unix".to_string())
+    }
+
+    pub fn destroy_session_graceful(_id: &str, _timeout_ms: u64) -> Result<(), String> {
+        Err("native pty-daemon is only supported on Unix".to_string())
+    }
+
+    pub fn has_active_non_benign_children(_shell_pid: u32) -> bool {
+        false
+    }
+
+    pub fn process_tree_memory(_shell_pid: u32, _terminal_id: Option<&str>) -> ProcessTreeMemory {
+        ProcessTreeMemory::default()
+    }
+
+    pub fn process_tree_cpu_ticks(_shell_pid: u32) -> Option<u64> {
+        None
+    }
+
+    pub fn cpu_ticks_per_second() -> u64 {
+        100
+    }
+
+    pub fn cpu_percent_from_tick_delta(
+        _prev_ticks: u64,
+        _next_ticks: u64,
+        _elapsed_ms: u64,
+        _ticks_per_sec: u64,
+    ) -> f64 {
+        0.0
     }
 }
 

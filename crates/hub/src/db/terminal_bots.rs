@@ -6,8 +6,9 @@
 
 use std::collections::{HashMap, HashSet};
 
+use offdesk_protocol::{AgentPermissionMode, BotSleepState, RunAgent};
 use rusqlite::{params, Connection, OptionalExtension};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use super::bot_text::{check_len, clean_plain, MAX_NAME, MAX_ROLE};
 use super::{agent_runs, now_ms, spaces};
@@ -97,12 +98,52 @@ pub struct TerminalBotRow {
     /// Whether the hub types a dossier notice into this Bot's terminal (adopted terminals
     /// without hook injection). Offdesk-started Bots with hook injection turn it off.
     pub dossier_notices: bool,
+    /// Hibernation lifecycle state (`active` | `hibernating` | `hibernated` | `waking` | `wake_failed`).
+    pub sleep_state: BotSleepState,
+    /// When the Bot was hibernated (unix ms), or `None` when active.
+    pub hibernated_at: Option<i64>,
+    /// Owner opt-out pin: never auto-hibernate while true.
+    pub keep_awake: bool,
+    /// Optional per-Bot idle TTL override in minutes (`None` = global/pressure default).
+    pub idle_ttl_minutes: Option<i64>,
+    /// Serialized `BotResumeSnapshot` captured on hibernation (hub-internal).
+    #[serde(skip_serializing)]
+    pub resume_json: Option<String>,
+}
+
+/// Snapshot persisted in `terminal_bots.resume_json` when a Bot hibernates so
+/// `WakeTerminal` can recreate its PTY and resume (or fresh-launch) its coding agent.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct BotResumeSnapshot {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent: Option<RunAgent>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub argv: Vec<String>,
+    pub cwd: String,
+    pub cols: u16,
+    pub rows: u16,
+    #[serde(default)]
+    pub bot: bool,
+    #[serde(default)]
+    pub manager: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub permission_mode: Option<AgentPermissionMode>,
+}
+
+impl TerminalBotRow {
+    pub fn parsed_resume(&self) -> Option<BotResumeSnapshot> {
+        self.resume_json
+            .as_deref()
+            .and_then(|s| serde_json::from_str::<BotResumeSnapshot>(s).ok())
+    }
 }
 
 const BOT_COLUMNS: &str = "id, user_id, space_id, terminal_id, machine_id, name, handle, role, engine, \
-     agent_session_ref, created_at, updated_at, archived_at, is_manager, dossier_version, dossier_notices";
+     agent_session_ref, created_at, updated_at, archived_at, is_manager, dossier_version, dossier_notices, \
+     sleep_state, hibernated_at, keep_awake, idle_ttl_minutes, resume_json";
 
 fn bot_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<TerminalBotRow> {
+    let sleep_state_str: String = row.get(16)?;
     Ok(TerminalBotRow {
         id: row.get(0)?,
         user_id: row.get(1)?,
@@ -120,6 +161,11 @@ fn bot_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<TerminalBotRow> {
         is_manager: row.get::<_, i64>(13)? != 0,
         dossier_version: row.get(14)?,
         dossier_notices: row.get::<_, i64>(15)? != 0,
+        sleep_state: BotSleepState::from_name(&sleep_state_str),
+        hibernated_at: row.get(17)?,
+        keep_awake: row.get::<_, i64>(18)? != 0,
+        idle_ttl_minutes: row.get(19)?,
+        resume_json: row.get(20)?,
     })
 }
 
@@ -198,6 +244,22 @@ pub fn init_schema(conn: &Connection) -> rusqlite::Result<()> {
     }
     if !super::column_exists(conn, "terminal_bots", "dossier_notices")? {
         conn.execute("ALTER TABLE terminal_bots ADD COLUMN dossier_notices INTEGER NOT NULL DEFAULT 1", [])?;
+    }
+    // Hibernation & on-demand wake (Phase 1): purely additive columns.
+    if !super::column_exists(conn, "terminal_bots", "sleep_state")? {
+        conn.execute("ALTER TABLE terminal_bots ADD COLUMN sleep_state TEXT NOT NULL DEFAULT 'active'", [])?;
+    }
+    if !super::column_exists(conn, "terminal_bots", "hibernated_at")? {
+        conn.execute("ALTER TABLE terminal_bots ADD COLUMN hibernated_at INTEGER", [])?;
+    }
+    if !super::column_exists(conn, "terminal_bots", "keep_awake")? {
+        conn.execute("ALTER TABLE terminal_bots ADD COLUMN keep_awake INTEGER NOT NULL DEFAULT 0", [])?;
+    }
+    if !super::column_exists(conn, "terminal_bots", "idle_ttl_minutes")? {
+        conn.execute("ALTER TABLE terminal_bots ADD COLUMN idle_ttl_minutes INTEGER", [])?;
+    }
+    if !super::column_exists(conn, "terminal_bots", "resume_json")? {
+        conn.execute("ALTER TABLE terminal_bots ADD COLUMN resume_json TEXT", [])?;
     }
     // Batch 4 (delegation): who handed an item over (NULL = owner/self) and what kind of
     // work it is (`general` | `code`; code items need a PR or diff to enter review).
@@ -536,6 +598,171 @@ fn terminal_has_active_bot(conn: &Connection, terminal_id: &str) -> rusqlite::Re
     Ok(n > 0)
 }
 
+/// Any Bot (archived or not) by id, regardless of owner (for hub-internal tasks).
+pub fn find_bot_by_id(conn: &Connection, id: &str) -> rusqlite::Result<Option<TerminalBotRow>> {
+    conn.query_row(
+        &format!("SELECT {BOT_COLUMNS} FROM terminal_bots WHERE id = ?1"),
+        params![id],
+        bot_row,
+    )
+    .optional()
+}
+
+/// The non-archived Bot on a terminal, regardless of owner (for hub-internal machine handlers).
+pub fn find_active_bot_by_terminal(
+    conn: &Connection,
+    terminal_id: &str,
+) -> rusqlite::Result<Option<TerminalBotRow>> {
+    conn.query_row(
+        &format!(
+            "SELECT {BOT_COLUMNS} FROM terminal_bots
+             WHERE terminal_id = ?1 AND archived_at IS NULL"
+        ),
+        params![terminal_id],
+        bot_row,
+    )
+    .optional()
+}
+
+/// All non-archived Bots hosted on `machine_id`.
+pub fn list_active_bots_on_machine(
+    conn: &Connection,
+    machine_id: &str,
+) -> rusqlite::Result<Vec<TerminalBotRow>> {
+    let mut stmt = conn.prepare(&format!(
+        "SELECT {BOT_COLUMNS} FROM terminal_bots
+         WHERE machine_id = ?1 AND archived_at IS NULL
+         ORDER BY created_at ASC, rowid ASC"
+    ))?;
+    let rows = stmt.query_map(params![machine_id], bot_row)?;
+    rows.collect()
+}
+
+/// Atomically transition a non-archived Bot's `sleep_state` if its current state is in
+/// `from_states`. When `hibernated_at` is `Some(val)`, updates `hibernated_at` to `val`
+/// (`Some(None)` clears it to `NULL`); `None` leaves `hibernated_at` unchanged.
+/// Returns `true` iff the row was updated.
+pub fn compare_and_set_sleep_state(
+    conn: &Connection,
+    bot_id: &str,
+    from_states: &[BotSleepState],
+    to_state: BotSleepState,
+    hibernated_at: Option<Option<i64>>,
+) -> rusqlite::Result<bool> {
+    if from_states.is_empty() {
+        return Ok(false);
+    }
+    let allowed = from_states
+        .iter()
+        .map(|s| format!("'{}'", s.as_str()))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let now = now_ms();
+    let changed = match hibernated_at {
+        Some(ts) => conn.execute(
+            &format!(
+                "UPDATE terminal_bots
+                 SET sleep_state = ?1, hibernated_at = ?2, updated_at = ?3
+                 WHERE id = ?4 AND archived_at IS NULL AND sleep_state IN ({allowed})"
+            ),
+            params![to_state.as_str(), ts, now, bot_id],
+        )?,
+        None => conn.execute(
+            &format!(
+                "UPDATE terminal_bots
+                 SET sleep_state = ?1, updated_at = ?2
+                 WHERE id = ?3 AND archived_at IS NULL AND sleep_state IN ({allowed})"
+            ),
+            params![to_state.as_str(), now, bot_id],
+        )?,
+    };
+    Ok(changed > 0)
+}
+
+/// Persist full hibernation metadata when the node confirms `TerminalHibernated`.
+pub fn mark_hibernated(
+    conn: &Connection,
+    bot_id: &str,
+    hibernated_at: i64,
+    resume_json: &str,
+    agent_session_ref: Option<&str>,
+    engine: Option<&str>,
+) -> rusqlite::Result<bool> {
+    let now = now_ms();
+    let changed = conn.execute(
+        "UPDATE terminal_bots
+         SET sleep_state = 'hibernated',
+             hibernated_at = ?1,
+             resume_json = ?2,
+             agent_session_ref = COALESCE(?3, agent_session_ref),
+             engine = COALESCE(?4, engine),
+             updated_at = ?5
+         WHERE id = ?6 AND archived_at IS NULL",
+        params![hibernated_at, resume_json, agent_session_ref, engine, now, bot_id],
+    )?;
+    Ok(changed > 0)
+}
+
+/// Whether this Bot has any pending/in-flight outbound delivery (message, ask answer,
+/// dossier notice) or a currently running routine. Used by the idle reaper to avoid
+/// hibernating a Bot that has work waiting to be delivered or in flight.
+pub fn has_pending_deliveries_or_running_routines(
+    conn: &Connection,
+    bot_id: &str,
+) -> rusqlite::Result<bool> {
+    let msg_retryable = super::bot_messages::RETRYABLE
+        .iter()
+        .map(|s| format!("'{s}'"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let ask_retryable = super::bot_asks::RETRYABLE
+        .iter()
+        .map(|s| format!("'{s}'"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let has_msg: bool = conn.query_row(
+        &format!(
+            "SELECT EXISTS(SELECT 1 FROM bot_messages
+             WHERE to_bot_id = ?1 AND delivery_status IN ({msg_retryable}, 'sending'))"
+        ),
+        params![bot_id],
+        |r| r.get(0),
+    )?;
+    if has_msg {
+        return Ok(true);
+    }
+    let has_ask: bool = conn.query_row(
+        &format!(
+            "SELECT EXISTS(SELECT 1 FROM bot_asks
+             WHERE bot_id = ?1 AND delivery_status IN ({ask_retryable}, 'sending'))"
+        ),
+        params![bot_id],
+        |r| r.get(0),
+    )?;
+    if has_ask {
+        return Ok(true);
+    }
+    let has_dossier: bool = conn.query_row(
+        &format!(
+            "SELECT EXISTS(SELECT 1 FROM bot_dossier_notices
+             WHERE bot_id = ?1 AND status IN ({ask_retryable}, 'sending'))"
+        ),
+        params![bot_id],
+        |r| r.get(0),
+    )?;
+    if has_dossier {
+        return Ok(true);
+    }
+    let has_routine: bool = conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM bot_routine_runs rr
+         JOIN bot_routines r ON r.id = rr.routine_id
+         WHERE r.bot_id = ?1 AND rr.status = 'running')",
+        params![bot_id],
+        |r| r.get(0),
+    )?;
+    Ok(has_routine)
+}
+
 /// Any Bot (archived or not) by id.
 pub fn get_bot(conn: &Connection, user_id: &str, id: &str) -> rusqlite::Result<Option<TerminalBotRow>> {
     conn.query_row(
@@ -633,6 +860,11 @@ pub struct BotPatch<'a> {
     pub is_manager: Option<bool>,
     /// `None` leaves the flag alone. Owner only (the route enforces it).
     pub dossier_notices: Option<bool>,
+    /// `None` leaves the flag alone. Owner only (the route enforces it).
+    pub keep_awake: Option<bool>,
+    /// `None` leaves the override alone; `Some(None)` clears it back to global default;
+    /// `Some(Some(minutes))` sets a per-Bot idle TTL override. Owner only.
+    pub idle_ttl_minutes: Option<Option<i64>>,
 }
 
 /// Rename / re-role / move a Bot. Moving it re-stamps the Space on its items.
@@ -665,6 +897,19 @@ pub fn update_bot(
     };
     let is_manager = patch.is_manager.unwrap_or(bot.is_manager);
     let dossier_notices = patch.dossier_notices.unwrap_or(bot.dossier_notices);
+    let keep_awake = patch.keep_awake.unwrap_or(bot.keep_awake);
+    let idle_ttl_minutes = match patch.idle_ttl_minutes {
+        Some(Some(m)) => {
+            if !(1..=10_080).contains(&m) {
+                return Err(BotError::Invalid(
+                    "idle_ttl_minutes must be between 1 and 10080".into(),
+                ));
+            }
+            Some(m)
+        }
+        Some(None) => None,
+        None => bot.idle_ttl_minutes,
+    };
     let now = now_ms();
     let tx = conn.unchecked_transaction()?;
     if is_manager {
@@ -680,9 +925,9 @@ pub fn update_bot(
     }
     tx.execute(
         "UPDATE terminal_bots SET name = ?1, role = ?2, space_id = ?3, is_manager = ?4, updated_at = ?5,
-                dossier_notices = ?8
+                dossier_notices = ?8, keep_awake = ?9, idle_ttl_minutes = ?10
          WHERE id = ?6 AND user_id = ?7",
-        params![name, role, space_id, is_manager, now, id, user_id, dossier_notices],
+        params![name, role, space_id, is_manager, now, id, user_id, dossier_notices, keep_awake, idle_ttl_minutes],
     )?;
     if space_id != bot.space_id {
         tx.execute(
@@ -1142,7 +1387,7 @@ pub(crate) mod tests {
             &conn,
             "u1",
             &bot.id,
-            &BotPatch { name: Some("Renamed"), role: Some("does things"), space_id: Some(Some("s-b")), is_manager: None, dossier_notices: None },
+            &BotPatch { name: Some("Renamed"), role: Some("does things"), space_id: Some(Some("s-b")), ..Default::default() },
         )
         .unwrap();
         assert_eq!(
@@ -1512,5 +1757,70 @@ pub(crate) mod tests {
         // A stale item wins over a run error.
         insert_item_at(&conn, &bot.id, 1, "working", 1);
         assert_eq!(view_of(&conn, &bot.id, &live, &["m1"]).stuck_reason.as_deref(), Some("stale_item"));
+    }
+
+    #[test]
+    fn hibernation_migration_adds_columns_and_exposes_view_fields() {
+        let conn = Connection::open_in_memory().unwrap();
+        // Simulate a legacy DB created before hibernation columns existed.
+        conn.execute_batch(
+            "
+            CREATE TABLE users (id TEXT PRIMARY KEY, provider TEXT NOT NULL, provider_id TEXT NOT NULL, display_name TEXT NOT NULL, avatar_url TEXT, role TEXT NOT NULL DEFAULT 'user', created_at INTEGER NOT NULL);
+            CREATE TABLE machines (id TEXT PRIMARY KEY, user_id TEXT NOT NULL, name TEXT NOT NULL, machine_secret_hash TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'offline', os TEXT, home_dir TEXT, last_seen_at INTEGER, created_at INTEGER NOT NULL);
+            CREATE TABLE terminal_sessions (id TEXT PRIMARY KEY, machine_id TEXT NOT NULL, title TEXT NOT NULL, cwd TEXT NOT NULL, cols INTEGER NOT NULL, rows INTEGER NOT NULL, created_at INTEGER NOT NULL, destroyed_at INTEGER);
+            CREATE TABLE terminal_bots (id TEXT PRIMARY KEY, user_id TEXT NOT NULL, space_id TEXT, terminal_id TEXT NOT NULL, machine_id TEXT NOT NULL, name TEXT NOT NULL, handle TEXT NOT NULL, role TEXT NOT NULL DEFAULT '', engine TEXT, agent_session_ref TEXT, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL, archived_at INTEGER);
+            INSERT INTO users VALUES ('u1', 'local', 'u1', 'U1', NULL, 'admin', 1);
+            INSERT INTO machines VALUES ('m1', 'u1', 'M1', 'h', 'online', 'linux', '/tmp', 1, 1);
+            INSERT INTO terminal_sessions VALUES ('t1', 'm1', 't', '/tmp', 80, 24, 1, NULL);
+            INSERT INTO terminal_bots VALUES ('b1', 'u1', NULL, 't1', 'm1', 'Legacy', 'legacy', '', 'claude', NULL, 1, 1, NULL);
+            ",
+        )
+        .unwrap();
+
+        init_db(&conn).unwrap();
+        // Idempotent second run.
+        init_db(&conn).unwrap();
+
+        let bot = get_bot(&conn, "u1", "b1").unwrap().unwrap();
+        assert_eq!(bot.sleep_state, BotSleepState::Active);
+        assert_eq!(bot.hibernated_at, None);
+        assert!(!bot.keep_awake);
+        assert_eq!(bot.idle_ttl_minutes, None);
+
+        // Update keep_awake and idle_ttl_minutes, and validate bounds.
+        assert!(matches!(
+            update_bot(&conn, "u1", "b1", &BotPatch { idle_ttl_minutes: Some(Some(0)), ..Default::default() }),
+            Err(BotError::Invalid(_))
+        ));
+        let updated = update_bot(
+            &conn,
+            "u1",
+            "b1",
+            &BotPatch { keep_awake: Some(true), idle_ttl_minutes: Some(Some(45)), ..Default::default() },
+        )
+        .unwrap();
+        assert!(updated.keep_awake);
+        assert_eq!(updated.idle_ttl_minutes, Some(45));
+
+        // Explicit None clears idle_ttl_minutes.
+        let cleared = update_bot(
+            &conn,
+            "u1",
+            "b1",
+            &BotPatch { idle_ttl_minutes: Some(None), ..Default::default() },
+        )
+        .unwrap();
+        assert_eq!(cleared.idle_ttl_minutes, None);
+
+        // Mark hibernated and verify serialized view fields (and resume_json hidden).
+        assert!(mark_hibernated(&conn, "b1", 12345, r#"{"cwd":"/tmp","cols":80,"rows":24}"#, Some("sess-1"), Some("claude")).unwrap());
+        let view = view_of(&conn, "b1", &HashMap::new(), &["m1"]);
+        let json = serde_json::to_value(&view).unwrap();
+        assert_eq!(json["sleep_state"], "hibernated");
+        assert_eq!(json["hibernated_at"], 12345);
+        assert_eq!(json["keep_awake"], true);
+        assert!(json["idle_ttl_minutes"].is_null());
+        assert!(json.get("resume_json").is_none(), "resume_json must stay internal");
+        assert_eq!(json["agent_session_ref"], "sess-1");
     }
 }

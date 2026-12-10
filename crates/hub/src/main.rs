@@ -521,11 +521,14 @@ async fn run(args: Args) -> Option<shutdown::Stopped> {
     let has_oauth = state.github_client_id.is_some() || state.google_client_id.is_some();
     let dev_mode = state.dev_mode;
 
+    state.manager.set_attach_router(state.router.clone());
     state.manager.start_seq_flush_task();
     // Types the owner's answers to Bot asks into their terminals once it is safe
     state.manager.start_bot_ask_delivery_task();
     // Runs due Bot routines (reminders now, patrols and tidies later)
     state.manager.start_bot_routine_task();
+    // Hibernates idle Bot terminals under normal / memory pressure tiers
+    state.manager.start_bot_hibernation_task();
     // Keeps each Bot's latest-message preview for the 助理 list fresh
     bot_previews::start(state.manager.clone());
 

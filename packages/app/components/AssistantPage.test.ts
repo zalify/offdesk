@@ -7,9 +7,11 @@ vi.mock("react-native", () => ({
   useColorScheme: () => "dark",
 }));
 
-import { dispatcherMenuState } from "@/lib/assistantModel";
+import { composerBlock, dispatcherMenuState } from "@/lib/assistantModel";
 import type { TerminalBot } from "@/lib/terminalBotsApi";
-import { AssistantList, AssistantNewMenu } from "./AssistantPage.web";
+import { AssistantComposer, AssistantList, AssistantNewMenu } from "./AssistantPage.web";
+import { AssistantRail } from "./AssistantRail.web";
+import { TeamRow } from "./TeamRows.web";
 
 const noop = () => {};
 
@@ -128,5 +130,151 @@ describe("AssistantNewMenu", () => {
     expect(botBtn).not.toContain("disabled=");
     expect(dispBtn).not.toContain("disabled=");
     expect(dispBtn).not.toContain("odk-as-menu-meta");
+  });
+
+  it("keeps 找调度 enabled with 休眠 hint when dispatcher is hibernated", () => {
+    const html = renderToStaticMarkup(
+      createElement(AssistantNewMenu, {
+        dispatcherAction: dispatcherMenuState(
+          bot({ id: "d1", name: "调度", reachable: false, machine_online: true, sleep_state: "hibernated" }),
+          { onActiveDispatcher: true, hasMachine: true },
+        ),
+        onNewBot: noop,
+        onNewDispatcher: noop,
+      }),
+    );
+    const dispBtn = /<button[^>]*data-testid="assistant-new-dispatcher"[^>]*>.*?<\/button>/.exec(html)?.[0] ?? "";
+    expect(dispBtn).not.toContain("disabled=");
+    expect(dispBtn).toContain("休眠");
+  });
+});
+
+describe("AssistantComposer hibernation states", () => {
+  const baseComposer = {
+    name: "调度",
+    error: null,
+    focusNonce: 0,
+    onSubmit: async () => true,
+    machineId: "m1",
+    phone: false,
+  };
+
+  it("keeps input enabled with auto-wake placeholder when hibernated", () => {
+    const b = bot({ id: "d1", name: "调度", reachable: false, machine_online: true, sleep_state: "hibernated" });
+    const html = renderToStaticMarkup(
+      createElement(AssistantComposer, {
+        ...baseComposer,
+        sleepState: b.sleep_state,
+        block: composerBlock(b, true),
+      }),
+    );
+    const input = /<textarea[^>]*data-testid="assistant-input"[^>]*>/.exec(html)?.[0] ?? "";
+    expect(input).not.toContain("disabled=");
+    expect(input).toContain('placeholder="给 调度 发消息（将自动唤醒）…"');
+    expect(html).not.toContain('data-testid="assistant-composer-reason"');
+  });
+
+  it("shows subtle waking banner while waking and keeps input enabled", () => {
+    const b = bot({ id: "d1", name: "调度", reachable: false, machine_online: true, sleep_state: "waking" });
+    const html = renderToStaticMarkup(
+      createElement(AssistantComposer, {
+        ...baseComposer,
+        sleepState: b.sleep_state,
+        block: composerBlock(b, true),
+      }),
+    );
+    expect(html).toContain('data-testid="assistant-composer-waking"');
+    expect(html).toContain("正在唤醒 调度，消息将在就绪后送达…");
+    const input = /<textarea[^>]*data-testid="assistant-input"[^>]*>/.exec(html)?.[0] ?? "";
+    expect(input).not.toContain("disabled=");
+  });
+
+  it("shows retry wake and open terminal buttons when wake_failed", () => {
+    const b = bot({ id: "d1", name: "调度", reachable: false, machine_online: true, sleep_state: "wake_failed" });
+    const html = renderToStaticMarkup(
+      createElement(AssistantComposer, {
+        ...baseComposer,
+        sleepState: b.sleep_state,
+        block: composerBlock(b, true),
+        onRetryWake: noop,
+        onOpenTerminal: noop,
+      }),
+    );
+    expect(html).toContain('data-testid="assistant-composer-reason"');
+    expect(html).toContain('data-testid="assistant-composer-retry-wake"');
+    expect(html).toContain("重试唤醒");
+    expect(html).toContain('data-testid="assistant-composer-terminal"');
+  });
+});
+
+describe("Hibernation controls in AssistantRail and TeamRow", () => {
+  it("AssistantRail shows 休眠 + 保持常驻 toggle for active Bot and 唤醒 for hibernated/wake_failed Bot", () => {
+    const activeHtml = renderToStaticMarkup(
+      createElement(AssistantRail, {
+        bot: bot({ id: "b1", name: "ann", reachable: true, machine_online: true, sleep_state: "active", keep_awake: false }),
+        isDispatcher: false,
+        fallbackId: "b1",
+        library: [],
+        machineName: "9950",
+        onOpenArtifact: noop,
+        onOpenTerminal: noop,
+      }),
+    );
+    expect(activeHtml).toContain('data-testid="assistant-rail-hibernate"');
+    expect(activeHtml).not.toContain('data-testid="assistant-rail-wake"');
+    expect(activeHtml).toContain('data-testid="assistant-rail-keep-awake-toggle"');
+    expect(activeHtml).toContain('aria-checked="false"');
+
+    const hibernatedHtml = renderToStaticMarkup(
+      createElement(AssistantRail, {
+        bot: bot({ id: "b1", name: "ann", reachable: false, machine_online: true, sleep_state: "hibernated", keep_awake: true }),
+        isDispatcher: false,
+        fallbackId: "b1",
+        library: [],
+        machineName: "9950",
+        onOpenArtifact: noop,
+        onOpenTerminal: noop,
+      }),
+    );
+    expect(hibernatedHtml).toContain('data-testid="assistant-rail-wake"');
+    expect(hibernatedHtml).not.toContain('data-testid="assistant-rail-hibernate"');
+    expect(hibernatedHtml).toContain('aria-checked="true"');
+  });
+
+  it("TeamRow menu renders 休眠/唤醒 and 保持常驻 based on sleep_state", () => {
+    const common = {
+      isManager: false,
+      touch: false,
+      menuOpen: true,
+      onToggleMenu: noop,
+      onOpen: noop,
+      onMakeManager: noop,
+      onDossier: noop,
+      onHibernate: noop,
+      onWake: noop,
+      onToggleKeepAwake: noop,
+      onCancel: noop,
+    };
+    const activeHtml = renderToStaticMarkup(
+      createElement(TeamRow, {
+        ...common,
+        bot: bot({ id: "b1", name: "ann", reachable: true, machine_online: true, sleep_state: "active", keep_awake: false }),
+      }),
+    );
+    expect(activeHtml).toContain('data-testid="team-hibernate-bot"');
+    expect(activeHtml).not.toContain('data-testid="team-wake-bot"');
+    expect(activeHtml).toContain('data-testid="team-keep-awake"');
+    expect(activeHtml).toContain('aria-pressed="false"');
+
+    const sleepingHtml = renderToStaticMarkup(
+      createElement(TeamRow, {
+        ...common,
+        bot: bot({ id: "b1", name: "ann", reachable: false, machine_online: true, sleep_state: "hibernated", keep_awake: true }),
+      }),
+    );
+    expect(sleepingHtml).toContain('data-testid="team-wake-bot"');
+    expect(sleepingHtml).not.toContain('data-testid="team-hibernate-bot"');
+    expect(sleepingHtml).toContain('aria-pressed="true"');
+    expect(sleepingHtml).toContain("休眠");
   });
 });
