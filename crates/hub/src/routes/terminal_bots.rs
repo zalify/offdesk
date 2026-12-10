@@ -397,6 +397,39 @@ async fn wake_bot(
     Ok(Json(BotActionResponse { bot: view }))
 }
 
+/// Owner-triggered graceful hook hot-upgrade (`POST /api/terminal-bots/{id}/upgrade-hooks`).
+/// Hibernates only when idle (`require_idle: true`) and immediately wakes the terminal under
+/// the same `terminal_id` so managed Claude settings/hooks, Codex notify hooks, and Bot
+/// permission flags take effect without losing the conversation.
+async fn upgrade_bot_hooks(
+    State(state): State<AppState>,
+    auth_user: AuthUser,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+) -> Result<Json<BotActionResponse>, ApiErr> {
+    super::dispatcher::require_owner(&state, &auth_user, &headers, "只有主人能热升级 Bot 钩子")?;
+    state
+        .manager
+        .upgrade_bot_hooks(&auth_user.user_id, &id)
+        .await
+        .map_err(|e| match e {
+            crate::machine_manager::HibernateError::NotFound(m) => err_resp(StatusCode::NOT_FOUND, m),
+            crate::machine_manager::HibernateError::Conflict(m) => err_resp(StatusCode::CONFLICT, m),
+            crate::machine_manager::HibernateError::Internal(m) => {
+                err_resp(StatusCode::INTERNAL_SERVER_ERROR, m)
+            }
+        })?;
+    let bot = {
+        let conn = state.db.get().map_err(db_err)?;
+        terminal_bots::get_bot(&conn, &auth_user.user_id, &id)
+            .map_err(db_err)?
+            .filter(|b| b.archived_at.is_none())
+            .ok_or_else(|| err_resp(StatusCode::NOT_FOUND, "Bot not found"))?
+    };
+    let view = view_one(&state, &auth_user.user_id, bot).await?;
+    Ok(Json(BotActionResponse { bot: view }))
+}
+
 #[derive(Serialize)]
 struct ByTerminalResponse {
     bot: Option<TerminalBotView>,
@@ -692,6 +725,7 @@ pub fn router() -> Router<AppState> {
         .route("/api/terminal-bots/{id}/seen", put(mark_bot_seen))
         .route("/api/terminal-bots/{id}/hibernate", post(hibernate_bot))
         .route("/api/terminal-bots/{id}/wake", post(wake_bot))
+        .route("/api/terminal-bots/{id}/upgrade-hooks", post(upgrade_bot_hooks))
         .route("/api/work-items", post(create_item).get(list_items))
         .route("/api/work-items/{id}", get(get_item).patch(patch_item))
         .route("/api/work-items/{id}/comments", post(comment_item))
@@ -1427,5 +1461,143 @@ mod tests {
         tokio::time::sleep(std::time::Duration::from_millis(20)).await;
         assert_eq!(wake_count.load(std::sync::atomic::Ordering::SeqCst), 1);
         responder.abort();
+    }
+
+    #[tokio::test]
+    async fn adopt_hibernated_terminal_returns_409_and_upgrade_hooks_route_works() {
+        use offdesk_protocol::{
+            HubToMachine, MachineInfo, MachineToHub, RunAgent, TerminalInfo,
+            TERMINAL_HIBERNATE_CAPABILITY,
+        };
+
+        let state = test_state();
+        let (_, mut rx) = state
+            .manager
+            .register_machine_with_capabilities(
+                MachineInfo {
+                    id: "m-a".into(),
+                    name: "m-a".into(),
+                    os: "linux".into(),
+                    home_dir: "/tmp".into(),
+                    production: false,
+                },
+                Some("user-a".into()),
+                vec![TERMINAL_HIBERNATE_CAPABILITY.into()],
+            )
+            .await;
+        {
+            let conn = state.db.get().unwrap();
+            crate::db::terminal_sessions::insert(&conn, "t-hib", "m-a", "claude", "/tmp", 80, 24)
+                .unwrap();
+            crate::db::terminal_sessions::mark_hibernated(
+                &conn,
+                "t-hib",
+                1_700_000_000_000,
+                "/tmp",
+                80,
+                24,
+            )
+            .unwrap();
+            crate::db::terminal_sessions::insert(&conn, "t-up", "m-a", "claude", "/tmp", 80, 24)
+                .unwrap();
+        }
+        // Adopting a hibernated terminal returns 409 Conflict.
+        let (st, err) = call(
+            &state,
+            Method::POST,
+            "/api/terminal-bots",
+            None,
+            Some(json!({"terminal_id": "t-hib", "name": "Ghost"})),
+        )
+        .await;
+        assert_eq!(st, StatusCode::CONFLICT, "{err}");
+
+        // Live terminal adopted -> upgrade-hooks requires owner, sends require_idle=true then wakes.
+        let (st, created) = call(
+            &state,
+            Method::POST,
+            "/api/terminal-bots",
+            None,
+            Some(json!({"terminal_id": "t-up", "name": "Adopted"})),
+        )
+        .await;
+        assert_eq!(st, StatusCode::CREATED, "{created}");
+        let bot_id = created["id"].as_str().unwrap().to_string();
+
+        // Bot actor cannot call upgrade-hooks (403).
+        let (st, _) = call(
+            &state,
+            Method::POST,
+            &format!("/api/terminal-bots/{bot_id}/upgrade-hooks"),
+            Some("t-up"),
+            None,
+        )
+        .await;
+        assert_eq!(st, StatusCode::FORBIDDEN);
+
+        state
+            .manager
+            .handle_machine_message(
+                "m-a",
+                MachineToHub::ExistingTerminals {
+                    terminals: vec![TerminalInfo {
+                        id: "t-up".into(),
+                        machine_id: "m-a".into(),
+                        title: "claude".into(),
+                        title_source: Default::default(),
+                        cwd: "/tmp".into(),
+                        workspace_group_id: None,
+                        cols: 80,
+                        rows: 24,
+                        reachable: true,
+                        attention: None,
+                        opened_by: None,
+                        last_activity_ms: None,
+                        custom_title: None,
+                    }],
+                },
+            )
+            .await;
+
+        let mgr = state.manager.clone();
+        let responder = tokio::spawn(async move {
+            let Some(HubToMachine::HibernateTerminal {
+                request_id,
+                terminal_id,
+                require_idle,
+            }) = rx.recv().await
+            else {
+                panic!("expected HibernateTerminal");
+            };
+            assert!(require_idle);
+            mgr.handle_machine_message(
+                "m-a",
+                MachineToHub::TerminalHibernated {
+                    request_id,
+                    terminal_id,
+                    resume_argv: vec!["claude".into(), "--resume".into(), "s-u".into()],
+                    agent: Some(RunAgent::Claude),
+                    session_id: Some("s-u".into()),
+                    cwd: "/tmp".into(),
+                    cols: 80,
+                    rows: 24,
+                    freed_bytes: 50_000,
+                },
+            )
+            .await;
+            assert!(matches!(rx.recv().await, Some(HubToMachine::WakeTerminal { .. })));
+        });
+
+        let (st, resp) = call(
+            &state,
+            Method::POST,
+            &format!("/api/terminal-bots/{bot_id}/upgrade-hooks"),
+            None,
+            None,
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK, "{resp}");
+        assert_eq!(resp["bot"]["sleep_state"], "waking");
+        responder.await.unwrap();
     }
 }
