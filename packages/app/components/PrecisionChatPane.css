@@ -494,3 +494,111 @@
   font-size: 0.75rem;
   color: rgb(var(--color-fg-3));
 }
+
+/* ── Agent Thinking Indicator (Coss UI subtle pulsing dots) ────────────── */
+@keyframes coss-pulse-dot {
+  0%, 80%, 100% {
+    opacity: 0.25;
+    transform: scale(0.85);
+  }
+  40% {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+.coss-thinking-row {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 12px;
+  border-radius: 12px;
+  border: 1px solid rgb(var(--color-line-soft));
+  background: rgb(var(--color-bg-0));
+  color: rgb(var(--color-fg-2));
+  font-size: 0.8125rem;
+  font-weight: 500;
+  width: fit-content;
+}
+
+.coss-thinking-dots {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.coss-thinking-dot {
+  width: 5px;
+  height: 5px;
+  border-radius: 9999px;
+  background: var(--color-brand, #4f46e5);
+  animation: coss-pulse-dot 1.3s infinite ease-in-out;
+}
+
+.coss-thinking-dot:nth-child(2) {
+  animation-delay: 0.16s;
+}
+
+.coss-thinking-dot:nth-child(3) {
+  animation-delay: 0.32s;
+}
+
+.coss-thinking-elapsed {
+  font-family: var(--font-mono);
+  font-size: 0.71875rem;
+  color: rgb(var(--color-fg-3));
+}
+
+/* ── Queued Prompts Strip (above Composer) ─────────────────────────────── */
+.coss-queue-strip {
+  display: flex;
+  flex-direction: column;
+  border-radius: 12px;
+  border: 1px solid rgb(var(--color-line-soft));
+  background: rgb(var(--color-bg-0));
+  overflow: hidden;
+  margin-bottom: 4px;
+}
+
+.coss-queue-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 12px;
+  font-size: 0.75rem;
+  font-weight: 500;
+  color: rgb(var(--color-fg-2));
+  border-bottom: 1px solid rgb(var(--color-line-soft));
+}
+
+.coss-queue-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 7px 12px;
+  background: rgb(var(--color-bg-2));
+  border-bottom: 1px solid rgb(var(--color-line-soft));
+  font-size: 0.8125rem;
+  color: rgb(var(--color-fg-0));
+}
+
+.coss-queue-item:last-child {
+  border-bottom: 0;
+}
+
+.coss-queue-item-text {
+  min-width: 0;
+  flex: 1 1 auto;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.coss-queue-item-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}

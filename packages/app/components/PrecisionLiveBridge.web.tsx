@@ -40,7 +40,10 @@ import {
 } from "@/lib/localTaskRefs";
 import {
   enqueueTerminalPrompt,
+  getTerminalPromptQueue,
+  removeQueuedTerminalPrompt,
   steerTerminalPrompt,
+  type QueuedPromptInfo,
 } from "@/lib/promptQueueApi";
 import { RelayFailoverController } from "@/lib/relayFailover";
 import { isTauri, isTauriMobile } from "@/lib/platform";
@@ -64,7 +67,10 @@ import type {
   PrecisionFileNode,
 } from "./PrecisionFilesView.web";
 import type { TaskDocData } from "./TaskDocStage.web";
-import { PrecisionChatPane } from "./PrecisionChatPane.web";
+import {
+  PrecisionChatPane,
+  type ChatAgentActivity,
+} from "./PrecisionChatPane.web";
 import { PrecisionWorkbench } from "./PrecisionWorkbench.web";
 
 export const UI_MODE_STORAGE_KEY = "offdesk:ui-mode";
@@ -459,6 +465,12 @@ export function PrecisionLiveBridge({
   const [answeredQuestions, setAnsweredQuestions] = useState<
     Record<string, string>
   >({});
+  const [queuedByThread, setQueuedByThread] = useState<
+    Record<string, QueuedPromptInfo[]>
+  >({});
+  const [pendingTurnSinceByThread, setPendingTurnSinceByThread] = useState<
+    Record<string, number>
+  >({});
   const chatEndRef = useRef<HTMLDivElement | null>(null);
   const transcriptTailRef = useRef<Record<string, string>>({});
 
@@ -503,8 +515,32 @@ export function PrecisionLiveBridge({
             if (last && !last.id.startsWith("optimistic-")) {
               transcriptTailRef.current[thread.id] = last.id;
             }
+            if (last && last.role === "agent") {
+              setPendingTurnSinceByThread((p) => {
+                if (!(thread.id in p)) return p;
+                const next = { ...p };
+                delete next[thread.id];
+                return next;
+              });
+            }
             return { ...prev, [thread.id]: merged };
           });
+        }
+        // Sync live prompt queue for this terminal in parallel
+        try {
+          const queueSnap = await getTerminalPromptQueue(
+            thread.id,
+            opts?.signal,
+          );
+          const pendingItems = (queueSnap.items ?? []).filter(
+            (item) => item.status === "queued",
+          );
+          setQueuedByThread((prev) => ({
+            ...prev,
+            [thread.id]: pendingItems,
+          }));
+        } catch {
+          // Older Hub or non-terminal session
         }
       } catch {
         // Terminal may not have a JSONL agent transcript yet (plain shell)
@@ -859,9 +895,92 @@ export function PrecisionLiveBridge({
     [hubChat],
   );
 
+  const resolveThreadAgentActivity = useCallback(
+    (thread: LocalAgentTaskRecord | null): ChatAgentActivity => {
+      if (!thread) return { busy: false, phase: "idle", startedAtMs: null };
+      const liveRun = hubSnapshot?.agent_runs?.find(
+        (r) => r.terminal_id === thread.id || r.id === thread.id,
+      );
+      const msgs = transcriptsByThread[thread.id] ?? [];
+      const lastMsg = msgs[msgs.length - 1];
+      const pendingSince = pendingTurnSinceByThread[thread.id] ?? null;
+
+      if (liveRun && (liveRun.status === "working" || liveRun.status === "starting")) {
+        return {
+          busy: true,
+          phase: lastMsg?.role === "tool" ? "tooling" : "thinking",
+          startedAtMs: pendingSince ?? lastMsg?.at_ms ?? Date.now(),
+        };
+      }
+
+      if (pendingSince !== null) {
+        return {
+          busy: true,
+          phase: lastMsg?.role === "tool" ? "tooling" : "thinking",
+          startedAtMs: pendingSince,
+        };
+      }
+
+      if (lastMsg && lastMsg.role === "tool" && !lastMsg.questions?.length) {
+        // Recent tool call (< 90s ago) indicates active execution
+        const ageMs = lastMsg.at_ms ? Date.now() - lastMsg.at_ms : 0;
+        if (ageMs < 90_000) {
+          return {
+            busy: true,
+            phase: "tooling",
+            startedAtMs: lastMsg.at_ms ?? null,
+          };
+        }
+      }
+
+      return { busy: false, phase: "idle", startedAtMs: null };
+    },
+    [hubSnapshot?.agent_runs, pendingTurnSinceByThread, transcriptsByThread],
+  );
+
   const sendPromptToLiveTerminal = useCallback(
-    async (targetThread: LocalAgentTaskRecord, text: string) => {
+    async (
+      targetThread: LocalAgentTaskRecord,
+      text: string,
+      opts?: { forceSteer?: boolean },
+    ) => {
       const now = Date.now();
+      const activity = resolveThreadAgentActivity(targetThread);
+
+      // When Agent is currently thinking/working (and not explicitly steering),
+      // enqueue cleanly so the user sees it in the Queued strip instead of colliding.
+      if (activity.busy && !opts?.forceSteer) {
+        const tempId = `local-queue-${now}`;
+        setQueuedByThread((prev) => ({
+          ...prev,
+          [targetThread.id]: [
+            ...(prev[targetThread.id] ?? []),
+            {
+              id: tempId,
+              terminal_id: targetThread.id,
+              machine_id: targetThread.machineId,
+              body: text,
+              position: (prev[targetThread.id]?.length ?? 0) + 1,
+              status: "queued",
+              created_at: now,
+              updated_at: now,
+            },
+          ],
+        }));
+        try {
+          const snap = await enqueueTerminalPrompt(targetThread.id, text);
+          setQueuedByThread((prev) => ({
+            ...prev,
+            [targetThread.id]: (snap.items ?? []).filter(
+              (item) => item.status === "queued",
+            ),
+          }));
+        } catch {
+          // Keep optimistic queued entry visible until next poll
+        }
+        return;
+      }
+
       const optimisticMsg: TerminalTranscriptMessage = {
         id: `optimistic-${now}`,
         role: "user",
@@ -871,6 +990,10 @@ export function PrecisionLiveBridge({
       setTranscriptsByThread((prev) => ({
         ...prev,
         [targetThread.id]: [...(prev[targetThread.id] ?? []), optimisticMsg],
+      }));
+      setPendingTurnSinceByThread((prev) => ({
+        ...prev,
+        [targetThread.id]: now,
       }));
       try {
         // Acquire control lease on the target machine before steering the PTY
@@ -884,7 +1007,13 @@ export function PrecisionLiveBridge({
         await steerTerminalPrompt(targetThread.id, text, getDeviceId());
       } catch {
         try {
-          await enqueueTerminalPrompt(targetThread.id, text);
+          const snap = await enqueueTerminalPrompt(targetThread.id, text);
+          setQueuedByThread((prev) => ({
+            ...prev,
+            [targetThread.id]: (snap.items ?? []).filter(
+              (item) => item.status === "queued",
+            ),
+          }));
         } catch {
           void hubChat.sendMessage(targetThread, text);
           return;
@@ -897,7 +1026,7 @@ export function PrecisionLiveBridge({
         void pollActiveTranscript(targetThread, { initial: false });
       }, 1800);
     },
-    [hubChat, pollActiveTranscript],
+    [hubChat, pollActiveTranscript, resolveThreadAgentActivity],
   );
 
   const handleSendMessage = useCallback(
@@ -1200,6 +1329,41 @@ export function PrecisionLiveBridge({
               transcriptMessages={transcriptMessages}
               fallbackMessages={threadMessages}
               isLoadingTranscript={isLoadingTranscript}
+              agentActivity={resolveThreadAgentActivity(activeThread)}
+              queuedPrompts={
+                activeThread ? (queuedByThread[activeThread.id] ?? []) : []
+              }
+              onSteerQueuedPrompt={(itemId, body) => {
+                if (!activeThread) return;
+                setQueuedByThread((prev) => ({
+                  ...prev,
+                  [activeThread.id]: (prev[activeThread.id] ?? []).filter(
+                    (it) => it.id !== itemId,
+                  ),
+                }));
+                if (!itemId.startsWith("local-queue-")) {
+                  void removeQueuedTerminalPrompt(activeThread.id, itemId).catch(
+                    () => {},
+                  );
+                }
+                void sendPromptToLiveTerminal(activeThread, body, {
+                  forceSteer: true,
+                });
+              }}
+              onRemoveQueuedPrompt={(itemId) => {
+                if (!activeThread) return;
+                setQueuedByThread((prev) => ({
+                  ...prev,
+                  [activeThread.id]: (prev[activeThread.id] ?? []).filter(
+                    (it) => it.id !== itemId,
+                  ),
+                }));
+                if (!itemId.startsWith("local-queue-")) {
+                  void removeQueuedTerminalPrompt(activeThread.id, itemId).catch(
+                    () => {},
+                  );
+                }
+              }}
               composerValue={composerValue}
               onComposerChange={setComposerValue}
               onSend={(finalText) => handleSendMessage(activeThread, finalText)}
@@ -1210,7 +1374,9 @@ export function PrecisionLiveBridge({
                   ...prev,
                   [`${msgId}:${qIdx}`]: optionLabel,
                 }));
-                void sendPromptToLiveTerminal(activeThread, optionLabel);
+                void sendPromptToLiveTerminal(activeThread, optionLabel, {
+                  forceSteer: true,
+                });
               }}
             />
           </div>
@@ -1226,6 +1392,8 @@ export function PrecisionLiveBridge({
       isDark,
       isZh,
       messagesByThread,
+      queuedByThread,
+      resolveThreadAgentActivity,
       sendPromptToLiveTerminal,
       t,
       transcriptLoadingId,

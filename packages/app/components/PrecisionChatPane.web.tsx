@@ -210,12 +210,28 @@ function formatClock(ms?: number): string {
 
 // ── Component ──────────────────────────────────────────────────────────────
 
+export interface ChatAgentActivity {
+  busy: boolean;
+  phase: "thinking" | "tooling" | "waiting" | "idle";
+  startedAtMs?: number | null;
+}
+
+export interface ChatQueuedPrompt {
+  id: string;
+  body: string;
+  status: string;
+}
+
 export interface PrecisionChatPaneProps {
   activeThread: LocalAgentTaskRecord | null;
   displayRef: string;
   transcriptMessages: readonly TerminalTranscriptMessage[];
   fallbackMessages: readonly HubChatMessage[];
   isLoadingTranscript: boolean;
+  agentActivity?: ChatAgentActivity;
+  queuedPrompts?: readonly ChatQueuedPrompt[];
+  onSteerQueuedPrompt?: (id: string, body: string) => void;
+  onRemoveQueuedPrompt?: (id: string) => void;
   composerValue: string;
   onComposerChange: (next: string) => void;
   onSend: (finalText: string) => void;
@@ -233,6 +249,10 @@ export function PrecisionChatPane({
   transcriptMessages,
   fallbackMessages,
   isLoadingTranscript,
+  agentActivity,
+  queuedPrompts = [],
+  onSteerQueuedPrompt,
+  onRemoveQueuedPrompt,
   composerValue,
   onComposerChange,
   onSend,
@@ -256,6 +276,14 @@ export function PrecisionChatPane({
   >({});
   const [showJumpLatest, setShowJumpLatest] = useState(false);
   const [isDragging, setIsDragging] = useState(false);
+  const [nowTick, setNowTick] = useState<number>(() => Date.now());
+
+  useEffect(() => {
+    if (!agentActivity?.busy) return;
+    setNowTick(Date.now());
+    const id = window.setInterval(() => setNowTick(Date.now()), 1000);
+    return () => window.clearInterval(id);
+  }, [agentActivity?.busy]);
 
   // Staged attachments uploaded to the active thread's machine
   const [attachments, setAttachments] = useState<StagedChatAttachment[]>([]);
@@ -829,6 +857,30 @@ export function PrecisionChatPane({
             </div>
           )}
 
+          {agentActivity?.busy ? (
+            <div className="coss-thinking-row" data-testid="coss-agent-thinking">
+              <span className="coss-thinking-dots" aria-hidden="true">
+                <span className="coss-thinking-dot" />
+                <span className="coss-thinking-dot" />
+                <span className="coss-thinking-dot" />
+              </span>
+              <span>
+                {agentActivity.phase === "tooling"
+                  ? isZh
+                    ? "Agent 正在执行工具…"
+                    : "Agent is running tools…"
+                  : isZh
+                    ? "Agent 正在思考…"
+                    : "Agent is thinking…"}
+              </span>
+              {agentActivity.startedAtMs ? (
+                <span className="coss-thinking-elapsed">
+                  {Math.max(1, Math.floor((nowTick - agentActivity.startedAtMs) / 1000))}s
+                </span>
+              ) : null}
+            </div>
+          ) : null}
+
           <div ref={endRef} />
         </div>
 
@@ -851,9 +903,54 @@ export function PrecisionChatPane({
         ) : null}
       </div>
 
-      {/* Coss UI Floating Multi-line Composer with Attachments */}
+      {/* Coss UI Floating Multi-line Composer with Queued Strip & Attachments */}
       <div className="coss-composer-shell">
         <div className="coss-composer-inner">
+          {queuedPrompts.length > 0 ? (
+            <div className="coss-queue-strip" data-testid="coss-queue-strip">
+              <div className="coss-queue-header">
+                <span style={{ display: "inline-flex", alignItems: "center", gap: 7 }}>
+                  <span className="odk-dot run" aria-hidden="true" />
+                  <span>
+                    {isZh
+                      ? `队列中 (${queuedPrompts.length}) · Agent 完成当前步骤后自动发送`
+                      : `Queued (${queuedPrompts.length}) · will send when Agent finishes`}
+                  </span>
+                </span>
+              </div>
+              {queuedPrompts.map((item) => (
+                <div key={item.id} className="coss-queue-item">
+                  <span className="coss-queue-item-text" title={item.body}>
+                    {item.body}
+                  </span>
+                  <div className="coss-queue-item-actions">
+                    {onSteerQueuedPrompt ? (
+                      <button
+                        type="button"
+                        className="odk-btn odk-btn--xs"
+                        onClick={() => onSteerQueuedPrompt(item.id, item.body)}
+                        title={isZh ? "立即插队发送" : "Send immediately"}
+                      >
+                        {isZh ? "立即发送" : "Send now"}
+                      </button>
+                    ) : null}
+                    {onRemoveQueuedPrompt ? (
+                      <button
+                        type="button"
+                        className="coss-composer-att-remove"
+                        onClick={() => onRemoveQueuedPrompt(item.id)}
+                        aria-label={isZh ? "取消排队" : "Cancel queued prompt"}
+                        title={isZh ? "取消排队" : "Cancel"}
+                      >
+                        <X size={13} />
+                      </button>
+                    ) : null}
+                  </div>
+                </div>
+              ))}
+            </div>
+          ) : null}
+
           <div
             className={
               isDragging
@@ -968,9 +1065,13 @@ export function PrecisionChatPane({
               onKeyDown={handleKeyDown}
               onPaste={handlePaste}
               placeholder={
-                isZh
-                  ? `向 ${displayRef} 发送指令，支持粘贴截图或拖入文件…`
-                  : `Message ${displayRef} — paste screenshots or drop files…`
+                agentActivity?.busy
+                  ? isZh
+                    ? `Agent 正在思考，向 ${displayRef} 发送将自动加入队列…`
+                    : `Agent is thinking — message ${displayRef} to queue…`
+                  : isZh
+                    ? `向 ${displayRef} 发送指令，支持粘贴截图或拖入文件…`
+                    : `Message ${displayRef} — paste screenshots or drop files…`
               }
               aria-label={isZh ? "发送消息" : "Send message"}
             />
