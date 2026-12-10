@@ -342,21 +342,22 @@ export function PrecisionChatPane({
     Record<string, StagedChatAttachment[]>
   >({});
   const attachments = attachmentsByThread[threadKey] ?? [];
-  const setAttachments = useCallback(
+  const updateAttachmentsForThread = useCallback(
     (
+      targetKey: string,
       updater:
         | StagedChatAttachment[]
         | ((prev: StagedChatAttachment[]) => StagedChatAttachment[]),
     ) => {
       setAttachmentsByThread((prevMap) => {
-        const current = prevMap[threadKey] ?? [];
+        const current = prevMap[targetKey] ?? [];
         const next =
           typeof updater === "function" ? updater(current) : updater;
         if (next === current) return prevMap;
-        return { ...prevMap, [threadKey]: next };
+        return { ...prevMap, [targetKey]: next };
       });
     },
-    [threadKey],
+    [],
   );
   const [attachNotice, setAttachNotice] = useState<string | null>(null);
   const uploadMapRef = useRef(
@@ -366,27 +367,31 @@ export function PrecisionChatPane({
   const machineId = activeThread?.machineId || "";
 
   const patchAttachment = useCallback(
-    (id: string, patch: Partial<StagedChatAttachment>) => {
-      setAttachments((prev) =>
+    (
+      targetKey: string,
+      id: string,
+      patch: Partial<StagedChatAttachment>,
+    ) => {
+      updateAttachmentsForThread(targetKey, (prev) =>
         prev.map((item) => (item.id === id ? { ...item, ...patch } : item)),
       );
     },
-    [],
+    [updateAttachmentsForThread],
   );
 
   const uploadOne = useCallback(
-    async (id: string, targetMachineId: string) => {
+    async (targetKey: string, id: string, targetMachineId: string) => {
       const entry = uploadMapRef.current.get(id);
       if (!entry) return;
       if (!targetMachineId) {
-        patchAttachment(id, {
+        patchAttachment(targetKey, id, {
           state: "error",
           error: isZh ? "未连接机器" : "No machine connected",
         });
         return;
       }
       entry.abort = new AbortController();
-      patchAttachment(id, { state: "uploading", error: undefined });
+      patchAttachment(targetKey, id, { state: "uploading", error: undefined });
       try {
         const res = await uploadToDirectory({
           machineId: targetMachineId,
@@ -397,11 +402,11 @@ export function PrecisionChatPane({
           api: { uploadBegin, uploadChunk, uploadEnd, uploadAbort },
         });
         if (uploadMapRef.current.has(id)) {
-          patchAttachment(id, { state: "done", remotePath: res.path });
+          patchAttachment(targetKey, id, { state: "done", remotePath: res.path });
         }
       } catch (err) {
         if (isAbortError(err)) return;
-        patchAttachment(id, {
+        patchAttachment(targetKey, id, {
           state: "error",
           error: isZh ? "上传失败，点击重试" : "Upload failed, retry",
         });
@@ -419,6 +424,7 @@ export function PrecisionChatPane({
         );
         return;
       }
+      const targetKey = threadKey;
       const room = MAX_ATTACHMENTS - attachments.length;
       if (room <= 0) {
         setAttachNotice(
@@ -466,24 +472,27 @@ export function PrecisionChatPane({
 
       setAttachNotice(warning);
       if (nextItems.length === 0) return;
-      setAttachments((prev) => [...prev, ...nextItems]);
+      updateAttachmentsForThread(targetKey, (prev) => [...prev, ...nextItems]);
       for (const item of nextItems) {
-        void uploadOne(item.id, machineId);
+        void uploadOne(targetKey, item.id, machineId);
       }
     },
-    [attachments.length, isZh, machineId, uploadOne],
+    [attachments.length, isZh, machineId, threadKey, updateAttachmentsForThread, uploadOne],
   );
 
-  const removeAttachment = useCallback((id: string) => {
-    const entry = uploadMapRef.current.get(id);
-    entry?.abort.abort();
-    uploadMapRef.current.delete(id);
-    setAttachments((prev) => {
-      const target = prev.find((a) => a.id === id);
-      if (target?.previewUrl) URL.revokeObjectURL(target.previewUrl);
-      return prev.filter((a) => a.id !== id);
-    });
-  }, []);
+  const removeAttachment = useCallback(
+    (id: string) => {
+      const entry = uploadMapRef.current.get(id);
+      entry?.abort.abort();
+      uploadMapRef.current.delete(id);
+      updateAttachmentsForThread(threadKey, (prev) => {
+        const target = prev.find((a) => a.id === id);
+        if (target?.previewUrl) URL.revokeObjectURL(target.previewUrl);
+        return prev.filter((a) => a.id !== id);
+      });
+    },
+    [threadKey, updateAttachmentsForThread],
+  );
 
   // Auto-resize textarea height without disturbing chat scroll position
   useEffect(() => {
@@ -587,11 +596,20 @@ export function PrecisionChatPane({
       if (att.previewUrl) URL.revokeObjectURL(att.previewUrl);
       uploadMapRef.current.delete(att.id);
     }
-    setAttachments([]);
+    updateAttachmentsForThread(threadKey, []);
     setAttachNotice(null);
     forceScrollBottomRef.current = true;
     onSend(finalText);
-  }, [attachments, canSend, composerValue, doneAttachments, isZh, onSend]);
+  }, [
+    attachments,
+    canSend,
+    composerValue,
+    doneAttachments,
+    isZh,
+    onSend,
+    threadKey,
+    updateAttachmentsForThread,
+  ]);
 
   const handleKeyDown = useCallback(
     (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
@@ -1251,7 +1269,7 @@ export function PrecisionChatPane({
                       <button
                         type="button"
                         className="coss-composer-att-remove"
-                        onClick={() => void uploadOne(att.id, machineId)}
+                        onClick={() => void uploadOne(threadKey, att.id, machineId)}
                         title={isZh ? "重试上传" : "Retry upload"}
                       >
                         <RotateCcw size={13} />
