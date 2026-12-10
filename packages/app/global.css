@@ -20,11 +20,9 @@
     --color-line: 196 194 187;
     --color-line-soft: 226 225 220;
 
-    /* Geist Mono for chrome, headings and labels; Geist for prose. Both ship
-       in public/fonts so a hub with no internet still has them. The terminal
-       itself defaults to JetBrains Mono (lib/terminalFonts.ts). */
-    --font-display: 'Geist Mono', ui-monospace, 'SF Mono', Menlo, Consolas, monospace;
-    --font-sans: 'Geist', system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+    /* System UI sans-serif for chrome, headings, labels and prose; monospace strictly for code/refs/terminal. */
+    --font-display: system-ui, -apple-system, BlinkMacSystemFont, 'SF Pro Text', 'PingFang SC', 'Hiragino Sans GB', 'Segoe UI', Roboto, sans-serif;
+    --font-sans: system-ui, -apple-system, BlinkMacSystemFont, 'SF Pro Text', 'PingFang SC', 'Hiragino Sans GB', 'Segoe UI', Roboto, sans-serif;
     --font-mono: 'Geist Mono', 'JetBrains Mono', 'Offdesk Terminal Symbols', ui-monospace, monospace;
 
     --color-fg-0: 17 17 17;
@@ -205,7 +203,7 @@
 }
 
 html, body {
-  font-family: var(--font-display);
+  font-family: var(--font-sans);
   -webkit-font-smoothing: antialiased;
   background-color: rgb(var(--color-bg-0));
   color: rgb(var(--color-fg-1));

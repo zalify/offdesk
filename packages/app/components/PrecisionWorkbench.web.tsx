@@ -13,7 +13,7 @@ import {
   type PrecisionRelayStatus,
 } from "./PrecisionDesktopShell.web";
 import { LiveCanvasStage } from "./LiveCanvasStage.web";
-import { TaskDocStage } from "./TaskDocStage.web";
+import { TaskDocStage, type TaskDocData } from "./TaskDocStage.web";
 import {
   CloudMultiListView,
   LoggedOutCloudCard,
@@ -68,6 +68,8 @@ export interface PrecisionWorkbenchProps {
   filesMachines?: FilesMachineOption[];
   /** Optional live remote file trees keyed by machine id. */
   filesTreesByMachine?: Record<string, PrecisionFileNode[]>;
+  /** Optional real Hub task/doc data for the Doc & Task stages. */
+  taskDocData?: TaskDocData;
   /** Optional callback to reference a file path in the active Agent chat. */
   onReferenceFileInChat?: (path: string) => void;
   /** Optional callback to start an Agent session in a specific directory. */
@@ -128,6 +130,7 @@ export function PrecisionWorkbench({
   cloudWorkspace,
   filesMachines,
   filesTreesByMachine,
+  taskDocData,
   onReferenceFileInChat,
   onStartAgentInFolder,
 }: PrecisionWorkbenchProps) {
@@ -176,7 +179,7 @@ export function PrecisionWorkbench({
       onOpenCommandPalette={onOpenCommandPalette}
       renderChat={renderChat}
       renderCanvas={() => <LiveCanvasStage />}
-      renderTaskDoc={() => <TaskDocStage />}
+      renderTaskDoc={() => <TaskDocStage task={taskDocData} />}
       renderFiles={(opts) =>
         hubConnected ? (
           <PrecisionFilesView

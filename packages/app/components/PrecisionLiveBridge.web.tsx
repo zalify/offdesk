@@ -11,11 +11,23 @@ import React, {
 import { Plus, Send, Terminal } from "lucide-react";
 import {
   isOdkRef,
+  type AgentSessionInfo,
+  type BrowserStateSnapshot,
   type CloudTaskItem,
   type CloudTaskList,
+  type CloudTaskStatus,
   type LocalAgentTaskRecord,
+  type LocalAgentTaskStatus,
 } from "@offdesk/shared";
 import { BootScreen } from "@/components/BootScreen.web";
+import {
+  getBootstrap,
+  getDeviceId,
+  listDrafts,
+  listTodos,
+  type DraftInfo,
+  type TodoInfo,
+} from "@/lib/api";
 import { useCloudWorkspace } from "@/lib/cloudClient";
 import { MOCK_CLOUD_TASKS } from "@/lib/cloudMockData";
 import { useI18n } from "@/lib/i18n";
@@ -40,6 +52,7 @@ import type {
   FilesMachineOption,
   PrecisionFileNode,
 } from "./PrecisionFilesView.web";
+import type { TaskDocData } from "./TaskDocStage.web";
 import { PrecisionWorkbench } from "./PrecisionWorkbench.web";
 
 export const UI_MODE_STORAGE_KEY = "offdesk:ui-mode";
@@ -294,11 +307,41 @@ function formatClock(date = new Date()): string {
   return date.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
 }
 
+function mapAgentStatusToLocal(
+  status: AgentSessionInfo["status"],
+): LocalAgentTaskStatus {
+  switch (status) {
+    case "starting":
+    case "working":
+      return "in-progress";
+    case "asked":
+      return "in-review";
+    default:
+      return "not-started";
+  }
+}
+
+function mapTodoStatusToCloud(status: TodoInfo["status"]): CloudTaskStatus {
+  if (status === "done") return "done";
+  return "not-started";
+}
+
+function purgeStaleMockSeedRecords(store: LocalTaskRefStore): void {
+  const mockIds = new Set(
+    MOCK_CLOUD_TASKS.filter((t) => t.isLocalOnly).map((t) => t.id),
+  );
+  for (const rec of store.list()) {
+    if (mockIds.has(rec.id)) {
+      store.remove(rec.id);
+    }
+  }
+}
+
 export function PrecisionLiveBridge({
   taskRefStore = localTaskRefStore,
   cloudOverride,
   relayOverride,
-  seedIfEmpty = true,
+  seedIfEmpty = false,
   onOpenCommandPalette,
 }: PrecisionLiveBridgeProps) {
   const { resolvedTheme } = useTheme();
@@ -312,20 +355,116 @@ export function PrecisionLiveBridge({
     taskRefStore.getSnapshot,
   );
 
+  const [hubSnapshot, setHubSnapshot] = useState<BrowserStateSnapshot | null>(
+    null,
+  );
+  const [hubTodos, setHubTodos] = useState<TodoInfo[]>([]);
+  const [hubDrafts, setHubDrafts] = useState<DraftInfo[]>([]);
+
   useEffect(() => {
-    if (seedIfEmpty && taskRefStore.list().length === 0) {
-      seedDefaultLocalSessions(taskRefStore);
+    if (seedIfEmpty) {
+      if (taskRefStore.list().length === 0) {
+        seedDefaultLocalSessions(taskRefStore);
+      }
+      return;
     }
+    purgeStaleMockSeedRecords(taskRefStore);
   }, [seedIfEmpty, taskRefStore]);
+
+  // Hydrate real data from the connected Mac mini / remote Hub via authenticated api.ts
+  const syncFromRealHub = useCallback(async () => {
+    try {
+      const [snapshot, todos, drafts] = await Promise.all([
+        getBootstrap(getDeviceId()).catch(() => null),
+        listTodos().catch(() => [] as TodoInfo[]),
+        listDrafts().catch(() => [] as DraftInfo[]),
+      ]);
+
+      if (snapshot) {
+        setHubSnapshot(snapshot);
+        const sessions = snapshot.agent_sessions ?? [];
+        for (const s of sessions) {
+          const existing = taskRefStore.getBySessionId(s.id);
+          const nextStatus = mapAgentStatusToLocal(s.status);
+          if (!existing) {
+            taskRefStore.allocate({
+              sessionId: s.id,
+              title: s.title || s.cwd || s.agent_kind,
+              cwd: s.cwd || "~",
+              machineId: s.machine_id,
+              agentKind: s.agent_kind,
+              status: nextStatus,
+            });
+          } else {
+            taskRefStore.update(s.id, {
+              title: s.title || existing.title,
+              cwd: s.cwd || existing.cwd,
+              machineId: s.machine_id || existing.machineId,
+              status: nextStatus,
+            });
+          }
+        }
+        // If there are no dedicated agent_sessions yet, also surface live Hub terminals/agent_runs
+        if (sessions.length === 0) {
+          for (const term of snapshot.terminals ?? []) {
+            if (!taskRefStore.getBySessionId(term.id)) {
+              taskRefStore.allocate({
+                sessionId: term.id,
+                title: term.title || term.cwd || "Terminal",
+                cwd: term.cwd || "~",
+                machineId: term.machine_id,
+                agentKind: "terminal",
+                status: "in-progress",
+              });
+            }
+          }
+        }
+      }
+
+      if (Array.isArray(todos)) {
+        setHubTodos(todos);
+      }
+      if (Array.isArray(drafts)) {
+        setHubDrafts(drafts);
+      }
+    } catch {
+      // Non-fatal: Hub may be offline or not configured yet
+    }
+  }, [taskRefStore]);
+
+  useEffect(() => {
+    void syncFromRealHub();
+  }, [syncFromRealHub]);
 
   const [activeThreadId, setActiveThreadId] = useState<string | null>(null);
   const [composerValue, setComposerValue] = useState("");
 
-  const cloudWorkspace = useCloudWorkspace({ fallbackToMock: true });
+  const cloudWorkspace = useCloudWorkspace({ fallbackToMock: false });
   const hubChat = usePrecisionHubChat({ taskRefStore });
+
+  const resolvedMachines = useMemo(() => {
+    if (hubSnapshot && hubSnapshot.machines.length > 0) {
+      return hubSnapshot.machines.map((m) => ({
+        id: m.id,
+        name: m.name || m.id,
+        online: true,
+      }));
+    }
+    return hubChat.hubStatus.machines;
+  }, [hubChat.hubStatus.machines, hubSnapshot]);
+
+  const primaryMachine = useMemo(
+    () =>
+      resolvedMachines.find((m) => m.online) ?? resolvedMachines[0] ?? null,
+    [resolvedMachines],
+  );
+
+  const effectiveHubConnected =
+    Boolean(hubSnapshot) || hubChat.hubStatus.connected;
+
   const remoteFiles = usePrecisionRemoteFiles({
-    machineId: hubChat.hubStatus.machineId,
-    enabled: hubChat.hubStatus.connected,
+    machineId: primaryMachine?.id ?? hubChat.hubStatus.machineId,
+    enabled: effectiveHubConnected,
   });
 
   const relayControllerRef = useRef<RelayFailoverController | null>(null);
@@ -356,57 +495,157 @@ export function PrecisionLiveBridge({
         ? Math.round(hubChat.hubStatus.latencyMs)
         : metrics.rttMs !== null
           ? Math.round(metrics.rttMs)
-          : 12;
+          : null;
     return resolveRelayStatus(
       {
-        connected: true,
-        machineName: hubChat.hubStatus.connected
-          ? hubChat.hubStatus.machineName
-          : "Mac Studio",
-        mode: activeRoute === "lan-p2p" ? "direct" : "encrypted",
-        latencyMs: liveLatency,
+        connected: effectiveHubConnected,
+        machineName: primaryMachine?.name ?? (isZh ? "未连接 Hub" : "No Hub"),
+        mode: effectiveHubConnected
+          ? activeRoute === "lan-p2p"
+            ? "direct"
+            : "encrypted"
+          : "offline",
+        latencyMs: effectiveHubConnected ? liveLatency : null,
       },
-      true,
+      effectiveHubConnected,
     );
   }, [
-    hubChat.hubStatus.connected,
+    effectiveHubConnected,
     hubChat.hubStatus.latencyMs,
-    hubChat.hubStatus.machineName,
+    isZh,
+    primaryMachine?.name,
     relayOverride,
   ]);
 
   const messagesByThread = hubChat.messagesByThread;
 
   const filesMachines = useMemo<FilesMachineOption[] | undefined>(() => {
-    if (!hubChat.hubStatus.connected || hubChat.hubStatus.machines.length === 0) {
+    if (resolvedMachines.length === 0) {
       return undefined;
     }
     const relayMode = relayStatus.mode === "encrypted" ? "encrypted" : "direct";
-    return hubChat.hubStatus.machines.map((m) => ({
+    return resolvedMachines.map((m) => ({
       id: m.id,
       label: m.name,
       host: m.id,
       online: m.online,
       relayMode,
     }));
-  }, [hubChat.hubStatus.connected, hubChat.hubStatus.machines, relayStatus.mode]);
+  }, [relayStatus.mode, resolvedMachines]);
 
   const filesTreesByMachine = useMemo<
     Record<string, PrecisionFileNode[]> | undefined
   >(() => {
-    const machineId = hubChat.hubStatus.machineId;
+    const machineId = primaryMachine?.id ?? hubChat.hubStatus.machineId;
     if (!remoteFiles.isLive || !machineId || remoteFiles.entries.length === 0) {
       return undefined;
     }
     return { [machineId]: remoteFiles.entries };
-  }, [hubChat.hubStatus.machineId, remoteFiles.entries, remoteFiles.isLive]);
+  }, [
+    hubChat.hubStatus.machineId,
+    primaryMachine?.id,
+    remoteFiles.entries,
+    remoteFiles.isLive,
+  ]);
 
   const hubConnected = relayStatus.mode !== "offline";
+
+  // Build real Multi-List tasks from Mac mini Hub Todos + optional real offdesk.so Cloud
+  const { mergedLists, mergedTasks } = useMemo(() => {
+    const hubTaskItems: CloudTaskItem[] = hubTodos.map((todo, idx) => ({
+      id: todo.id,
+      ref: `ODK-${idx + 1}`,
+      listKey: todo.project_group
+        ? todo.project_group.toUpperCase().slice(0, 6)
+        : "ODK",
+      title: todo.title,
+      status: mapTodoStatusToCloud(todo.status),
+      isLocalOnly: true,
+      machineName: primaryMachine?.name,
+    }));
+
+    const hubGroupLists = new Map<string, CloudTaskList>();
+    hubGroupLists.set("local-odk", {
+      id: "local-odk",
+      orgSlug: "local",
+      key: "ODK",
+      name: isZh ? "本机 & Hub 任务" : "Local & Hub Tasks",
+      kind: "personal",
+      openCount:
+        records.length +
+        hubTaskItems.filter((t) => t.listKey === "ODK" && t.status !== "done")
+          .length,
+    });
+    for (const todo of hubTodos) {
+      if (!todo.project_group) continue;
+      const listKey = todo.project_group.toUpperCase().slice(0, 6);
+      const listId = `hub:${todo.project_group}`;
+      const isOpen = todo.status !== "done";
+      const prev = hubGroupLists.get(listId);
+      if (prev) {
+        if (isOpen) prev.openCount += 1;
+      } else {
+        hubGroupLists.set(listId, {
+          id: listId,
+          orgSlug: "hub",
+          key: listKey,
+          name: todo.project_group,
+          kind: "personal",
+          openCount: isOpen ? 1 : 0,
+        });
+      }
+    }
+
+    const lists: CloudTaskList[] = [
+      ...Array.from(hubGroupLists.values()),
+      ...cloudWorkspace.lists.filter((l) => l.id !== "local-odk"),
+    ];
+    const tasks: CloudTaskItem[] = [...hubTaskItems, ...cloudWorkspace.tasks];
+    return { mergedLists: lists, mergedTasks: tasks };
+  }, [
+    cloudWorkspace.lists,
+    cloudWorkspace.tasks,
+    hubTodos,
+    isZh,
+    primaryMachine?.name,
+    records.length,
+  ]);
+
+  const activeTaskDocData = useMemo<TaskDocData | undefined>(() => {
+    const topDraft = hubDrafts[0];
+    if (topDraft) {
+      return {
+        ref: topDraft.project_group
+          ? topDraft.project_group.toUpperCase().slice(0, 6)
+          : "DOC",
+        title: topDraft.title || (isZh ? "未命名文档" : "Untitled Doc"),
+        status: "in-progress",
+        machineName: primaryMachine?.name,
+        specMarkdown: topDraft.content || "",
+        checklist: [],
+        comments: [],
+      };
+    }
+    return {
+      ref: "ODK",
+      title: isZh ? "暂无 Hub 文档" : "No Hub Docs Yet",
+      status: "not-started",
+      machineName: primaryMachine?.name,
+      specMarkdown: isZh
+        ? "当前连接的 Hub 中还没有文档草稿。你可以在 Agent 对话中生成或同步文档。"
+        : "No drafts found on the connected Hub yet. Create or sync docs from an Agent session.",
+      checklist: [],
+      comments: [],
+    };
+  }, [hubDrafts, isZh, primaryMachine?.name]);
+
   const cloudSignedIn =
     cloudOverride?.signedIn ??
-    (cloudWorkspace.status === "connected" || cloudWorkspace.isPreview);
-  const cloudLists = cloudOverride?.lists ?? cloudWorkspace.lists;
-  const cloudTasks = cloudOverride?.tasks ?? cloudWorkspace.tasks;
+    (cloudWorkspace.status === "connected" ||
+      hubTodos.length > 0 ||
+      effectiveHubConnected);
+  const cloudLists = cloudOverride?.lists ?? mergedLists;
+  const cloudTasks = cloudOverride?.tasks ?? mergedTasks;
 
   const handleCreateSession = useCallback(
     (input?: CreateLocalSessionInput) => {
@@ -848,12 +1087,19 @@ export function PrecisionLiveBridge({
       activeThreadId={activeThreadId}
       onSelectThread={(record) => setActiveThreadId(record.id)}
       relay={relayStatus}
-      onRelayClick={relayOverride?.onClick ?? (() => void hubChat.refresh())}
+      onRelayClick={
+        relayOverride?.onClick ??
+        (() => {
+          void hubChat.refresh();
+          void syncFromRealHub();
+        })
+      }
       cloudLists={cloudLists}
       cloudTasks={cloudTasks}
       cloudWorkspace={cloudWorkspace}
       filesMachines={filesMachines}
       filesTreesByMachine={filesTreesByMachine}
+      taskDocData={activeTaskDocData}
       onMoveToCloud={handleMoveToCloud}
       onOpenTaskChat={handleOpenTaskChat}
       renderChat={renderChat}
