@@ -21,6 +21,7 @@ import {
   localTaskRefStore,
   type LocalTaskRefStore,
 } from "@/lib/localTaskRefs";
+import { detectOS, isTauri, isTauriMobile } from "@/lib/platform";
 import { Logo } from "./Primitives.web";
 import "./Primitives.css";
 import "./PrecisionDesktopShell.css";
@@ -400,6 +401,26 @@ export function PrecisionDesktopShell({
   const relayLabel = formatRelayStatusLabel(relay, t);
   const relayDotVariant = getRelayDotVariant(relay.mode);
   const splitMode = isSplitChatLayout(activeNav);
+  const tauriDesktop = isTauri() && !isTauriMobile();
+  const isMacTauri = tauriDesktop && detectOS() === "macos";
+
+  const handleTitlebarDoubleClick = useCallback(
+    (event: React.MouseEvent<HTMLElement>) => {
+      if (!tauriDesktop) return;
+      const target = event.target as HTMLElement | null;
+      if (
+        target?.closest(
+          "button, input, textarea, select, a, [role='tab'], [data-no-window-drag]",
+        )
+      ) {
+        return;
+      }
+      void import("@tauri-apps/api/window")
+        .then(({ getCurrentWindow }) => getCurrentWindow().toggleMaximize())
+        .catch(() => {});
+    },
+    [tauriDesktop],
+  );
 
   const renderStageContent = () => {
     switch (activeStageTab) {
@@ -436,9 +457,17 @@ export function PrecisionDesktopShell({
     }
   };
 
+  const shellClassName = [
+    "odk-shell",
+    tauriDesktop ? "odk-shell-tauri" : "",
+    className ?? "",
+  ]
+    .filter(Boolean)
+    .join(" ");
+
   return (
     <div
-      className={className ? `odk-shell ${className}` : "odk-shell"}
+      className={shellClassName}
       data-testid="precision-desktop-shell"
       data-active-nav={activeNav}
       data-active-stage={activeStageTab}
@@ -449,7 +478,20 @@ export function PrecisionDesktopShell({
         aria-label="Primary navigation"
         data-testid="precision-sidebar"
       >
-        <div className="odk-shell-brand">
+        {isMacTauri ? (
+          <div
+            className="odk-shell-mac-traffic-gutter"
+            data-tauri-drag-region
+            onDoubleClick={handleTitlebarDoubleClick}
+            aria-hidden="true"
+          />
+        ) : null}
+
+        <div
+          className="odk-shell-brand"
+          data-tauri-drag-region={tauriDesktop ? true : undefined}
+          onDoubleClick={handleTitlebarDoubleClick}
+        >
           <div className="odk-shell-brand-lockup">
             <Logo size={22} title="Offdesk" />
             <span className="odk-shell-brand-name">offdesk</span>
@@ -573,7 +615,11 @@ export function PrecisionDesktopShell({
               aria-label="Live stage"
               data-testid="precision-live-stage"
             >
-              <div className="odk-shell-stage-bar">
+              <div
+                className="odk-shell-stage-bar"
+                data-tauri-drag-region={tauriDesktop ? true : undefined}
+                onDoubleClick={handleTitlebarDoubleClick}
+              >
                 <div
                   className="odk-shell-segmented"
                   role="tablist"
@@ -620,6 +666,14 @@ export function PrecisionDesktopShell({
             className="odk-shell-full-view"
             data-testid={`precision-view-${activeNav}`}
           >
+            {tauriDesktop ? (
+              <div
+                className="odk-shell-drag-strip"
+                data-tauri-drag-region
+                onDoubleClick={handleTitlebarDoubleClick}
+                aria-hidden="true"
+              />
+            ) : null}
             {activeNav === "tasks" ? (
               renderMultiList ? (
                 renderMultiList({

@@ -25,6 +25,7 @@ import {
   type LocalTaskRefStore,
 } from "@/lib/localTaskRefs";
 import { RelayFailoverController } from "@/lib/relayFailover";
+import { isTauri, isTauriMobile } from "@/lib/platform";
 import { useTheme } from "@/lib/theme";
 import { usePrecisionHubChat } from "@/lib/usePrecisionHubChat";
 import { usePrecisionRemoteFiles } from "@/lib/usePrecisionRemoteFiles";
@@ -532,18 +533,33 @@ export function PrecisionLiveBridge({
             color: "rgb(var(--color-fg-0))",
           }}
         >
-          {/* Chat Header */}
+          {/* Chat Header (draggable + double-click to maximize on Tauri desktop) */}
           <div
-            style={{
-              display: "flex",
-              alignItems: "center",
-              justifyContent: "space-between",
-              gap: 8,
-              height: 44,
-              padding: "0 14px",
-              borderBottom: "1px solid rgb(var(--color-line-soft))",
-              flexShrink: 0,
+            data-tauri-drag-region={isTauri() && !isTauriMobile() ? true : undefined}
+            onDoubleClick={(e) => {
+              if (!isTauri() || isTauriMobile()) return;
+              const target = e.target as HTMLElement | null;
+              if (target?.closest("button, input, textarea, a")) return;
+              void import("@tauri-apps/api/window")
+                .then(({ getCurrentWindow }) => getCurrentWindow().toggleMaximize())
+                .catch(() => {});
             }}
+            style={
+              {
+                display: "flex",
+                alignItems: "center",
+                justifyContent: "space-between",
+                gap: 8,
+                height: 44,
+                padding: "0 14px",
+                borderBottom: "1px solid rgb(var(--color-line-soft))",
+                flexShrink: 0,
+                userSelect: "none",
+                ...(isTauri() && !isTauriMobile()
+                  ? { WebkitAppRegion: "drag" }
+                  : null),
+              } as React.CSSProperties
+            }
           >
             <div
               style={{
@@ -589,21 +605,24 @@ export function PrecisionLiveBridge({
               type="button"
               data-testid="precision-new-session-btn"
               onClick={() => handleCreateSession()}
-              style={{
-                display: "inline-flex",
-                alignItems: "center",
-                gap: 5,
-                height: 28,
-                padding: "0 10px",
-                borderRadius: 6,
-                border: "1px solid rgb(var(--color-line))",
-                background: "rgb(var(--color-bg-1))",
-                color: "rgb(var(--color-fg-0))",
-                fontSize: 12,
-                fontWeight: 500,
-                cursor: "pointer",
-                flexShrink: 0,
-              }}
+              style={
+                {
+                  display: "inline-flex",
+                  alignItems: "center",
+                  gap: 5,
+                  height: 28,
+                  padding: "0 10px",
+                  borderRadius: 6,
+                  border: "1px solid rgb(var(--color-line))",
+                  background: "rgb(var(--color-bg-1))",
+                  color: "rgb(var(--color-fg-0))",
+                  fontSize: 12,
+                  fontWeight: 500,
+                  cursor: "pointer",
+                  flexShrink: 0,
+                  WebkitAppRegion: "no-drag",
+                } as React.CSSProperties
+              }
               title={isZh ? "新建 ODK 会话" : "New ODK session"}
             >
               <Plus size={13} strokeWidth={2} />

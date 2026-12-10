@@ -27,6 +27,33 @@
   -webkit-user-select: none;
 }
 
+/* ── Tauri Desktop Drag / Traffic-Light Titlebar Regions ───────────────── */
+.odk-shell-mac-traffic-gutter {
+  height: 28px;
+  flex-shrink: 0;
+  margin: -4px -10px 0 -12px;
+  -webkit-app-region: drag;
+}
+
+.odk-shell-drag-strip {
+  height: 28px;
+  flex-shrink: 0;
+  border-bottom: 1px solid rgb(var(--color-line-soft));
+  background: rgb(var(--color-bg-0));
+  -webkit-app-region: drag;
+}
+
+.odk-shell-tauri .odk-shell-brand,
+.odk-shell-tauri .odk-shell-stage-bar {
+  -webkit-app-region: drag;
+}
+
+.odk-shell-tauri .odk-shell-cmdk,
+.odk-shell-tauri .odk-shell-segmented,
+.odk-shell-tauri .odk-shell-seg-tab {
+  -webkit-app-region: no-drag;
+}
+
 .odk-shell-brand {
   display: flex;
   align-items: center;
