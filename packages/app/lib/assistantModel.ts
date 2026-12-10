@@ -776,3 +776,50 @@ export function openItemsOf(items: WorkItem[], botId: string): WorkItem[] {
     .filter((i) => i.bot_id === botId && OPEN_ITEM_STATES.has(i.status))
     .sort((a, b) => b.updated_at - a.updated_at);
 }
+
+// --- composer & header actions --------------------------------------------------------------------------
+
+/** Why the composer cannot send to this Bot (or start a dispatcher); null when sending is allowed. */
+export function composerBlock(
+  bot: Pick<TerminalBot, "machine_online" | "reachable"> | null,
+  hasMachine: boolean,
+): string | null {
+  if (!bot) return hasMachine ? null : "没有在线的电脑，暂时没法启动调度。";
+  if (bot.machine_online === false) return "这台电脑断线了，消息暂时发不出去。";
+  if (bot.reachable === false) return "它的终端已经离线，消息发不出去。";
+  return null;
+}
+
+export interface DispatcherMenuState {
+  /** True when clicking 「找调度」 would be a no-op (already on it and its composer is blocked). */
+  disabled: boolean;
+  /** Short status suffix shown when the dispatcher cannot accept messages: 离线 / 断线 / 无电脑. */
+  meta: string | null;
+  /** Tooltip explaining why sending is blocked, if any. */
+  reason: string | null;
+}
+
+/**
+ * State of 「找调度」 in the desktop `+` menu:
+ * - On another Bot (or another Space's dispatcher), stay enabled so the owner can jump to the active
+ *   Space's dispatcher thread (still showing a muted status tag when offline).
+ * - Already on the active Space's dispatcher while its composer is blocked, disable it with the
+ *   reason so the menu never offers a no-op item.
+ */
+export function dispatcherMenuState(
+  dispatcher: Pick<TerminalBot, "machine_online" | "reachable"> | null,
+  opts: { onActiveDispatcher: boolean; hasMachine: boolean },
+): DispatcherMenuState {
+  const reason = composerBlock(dispatcher, opts.hasMachine);
+  if (!reason) return { disabled: false, meta: null, reason: null };
+  const meta = !dispatcher
+    ? "无电脑"
+    : dispatcher.machine_online === false
+      ? "断线"
+      : "离线";
+  return {
+    disabled: opts.onActiveDispatcher,
+    meta,
+    reason,
+  };
+}
