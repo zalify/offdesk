@@ -1,5 +1,6 @@
 import React, {
   useCallback,
+  useEffect,
   useMemo,
   useState,
   useSyncExternalStore,
@@ -7,11 +8,13 @@ import React, {
 } from "react";
 import {
   CheckSquare,
+  Copy,
   FileText,
   Folder,
   MessageSquare,
   PanelRightClose,
   Settings,
+  Trash2,
 } from "lucide-react";
 import type {
   LocalAgentTaskRecord,
@@ -236,6 +239,8 @@ export interface PrecisionDesktopShellProps {
   activeThreadId?: string | null;
   defaultThreadId?: string | null;
   onSelectThread?: (record: LocalAgentTaskRecord) => void;
+  /** Called when the user deletes a conversation from the sidebar context menu. */
+  onDeleteThread?: (record: LocalAgentTaskRecord) => void;
 
   /** Explicit thread records; when omitted, reads from `taskRefStore` / `localTaskRefStore`. */
   threads?: readonly LocalAgentTaskRecord[];
@@ -306,6 +311,7 @@ export function PrecisionDesktopShell({
   activeThreadId: controlledThreadId,
   defaultThreadId = null,
   onSelectThread,
+  onDeleteThread,
   threads: providedThreads,
   taskRefStore = localTaskRefStore,
   relay = DEFAULT_RELAY_STATUS,
@@ -320,9 +326,31 @@ export function PrecisionDesktopShell({
   renderSettings,
   className,
 }: PrecisionDesktopShellProps) {
-  const { t } = useI18n();
+  const { locale, t } = useI18n();
+  const isZh = locale === "zh-CN";
 
   const [stageOpen, setStageOpen] = useState<boolean>(defaultStageOpen);
+  const [contextMenu, setContextMenu] = useState<{
+    x: number;
+    y: number;
+    record: LocalAgentTaskRecord;
+  } | null>(null);
+
+  useEffect(() => {
+    if (!contextMenu) return;
+    const close = () => setContextMenu(null);
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") close();
+    };
+    window.addEventListener("click", close);
+    window.addEventListener("contextmenu", close);
+    window.addEventListener("keydown", onKey);
+    return () => {
+      window.removeEventListener("click", close);
+      window.removeEventListener("contextmenu", close);
+      window.removeEventListener("keydown", onKey);
+    };
+  }, [contextMenu]);
 
   const [internalState, setInternalState] = useState<PrecisionDesktopShellState>(
     () =>
@@ -547,6 +575,11 @@ export function PrecisionDesktopShell({
                 data-active={isActive ? "true" : "false"}
                 data-testid={`precision-thread-${record.ref}`}
                 onClick={() => handleSelectThread(record)}
+                onContextMenu={(e) => {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  setContextMenu({ x: e.clientX, y: e.clientY, record });
+                }}
                 title={`${displayRef} · ${record.title}`}
               >
                 <span className={dotClass(dotVariant)} aria-hidden="true" />
@@ -718,6 +751,106 @@ export function PrecisionDesktopShell({
           </div>
         )}
       </main>
+
+      {/* Coss UI Right-Click Context Menu for Sidebar Conversations */}
+      {contextMenu ? (
+        <div
+          role="menu"
+          data-testid="precision-thread-context-menu"
+          onClick={(e) => e.stopPropagation()}
+          onContextMenu={(e) => e.preventDefault()}
+          style={{
+            position: "fixed",
+            left: Math.min(contextMenu.x, typeof window !== "undefined" ? window.innerWidth - 190 : contextMenu.x),
+            top: Math.min(contextMenu.y, typeof window !== "undefined" ? window.innerHeight - 104 : contextMenu.y),
+            zIndex: 1000,
+            minWidth: 176,
+            padding: 4,
+            borderRadius: 12,
+            border: "1px solid rgb(var(--color-line-soft))",
+            background: "rgb(var(--color-bg-2))",
+            boxShadow: "0 10px 30px rgb(0 0 0 / 0.14), 0 1px 2px rgb(0 0 0 / 0.06)",
+            display: "flex",
+            flexDirection: "column",
+            gap: 2,
+          }}
+        >
+          <button
+            type="button"
+            role="menuitem"
+            onClick={() => {
+              const refText = formatThreadDisplayRef(contextMenu.record);
+              void navigator.clipboard?.writeText(refText).catch(() => {});
+              setContextMenu(null);
+            }}
+            style={{
+              display: "flex",
+              alignItems: "center",
+              gap: 8,
+              width: "100%",
+              padding: "7px 10px",
+              border: 0,
+              borderRadius: 8,
+              background: "transparent",
+              color: "rgb(var(--color-fg-0))",
+              fontFamily: "var(--font-sans)",
+              fontSize: 13,
+              fontWeight: 500,
+              cursor: "pointer",
+              textAlign: "left",
+            }}
+          >
+            <Copy size={14} strokeWidth={1.75} style={{ color: "rgb(var(--color-fg-2))" }} />
+            <span>
+              {isZh
+                ? `复制编号 (${formatThreadDisplayRef(contextMenu.record)})`
+                : `Copy ref (${formatThreadDisplayRef(contextMenu.record)})`}
+            </span>
+          </button>
+
+          <div
+            style={{
+              height: 1,
+              margin: "2px 6px",
+              background: "rgb(var(--color-line-soft))",
+            }}
+          />
+
+          <button
+            type="button"
+            role="menuitem"
+            data-testid="precision-context-delete-thread"
+            onClick={() => {
+              const target = contextMenu.record;
+              setContextMenu(null);
+              if (onDeleteThread) {
+                onDeleteThread(target);
+              } else {
+                taskRefStore.remove(target.id);
+              }
+            }}
+            style={{
+              display: "flex",
+              alignItems: "center",
+              gap: 8,
+              width: "100%",
+              padding: "7px 10px",
+              border: 0,
+              borderRadius: 8,
+              background: "transparent",
+              color: "rgb(var(--color-err))",
+              fontFamily: "var(--font-sans)",
+              fontSize: 13,
+              fontWeight: 500,
+              cursor: "pointer",
+              textAlign: "left",
+            }}
+          >
+            <Trash2 size={14} strokeWidth={1.75} />
+            <span>{isZh ? "删除对话" : "Delete conversation"}</span>
+          </button>
+        </div>
+      ) : null}
     </div>
   );
 }

@@ -21,6 +21,7 @@ import {
 } from "@offdesk/shared";
 import { BootScreen } from "@/components/BootScreen.web";
 import {
+  destroyTerminal,
   getBootstrap,
   getDeviceId,
   listDrafts,
@@ -762,6 +763,41 @@ export function PrecisionLiveBridge({
     [taskRefStore],
   );
 
+  const handleDeleteThread = useCallback(
+    (record: LocalAgentTaskRecord) => {
+      taskRefStore.remove(record.id);
+      setTranscriptsByThread((prev) => {
+        if (!(record.id in prev)) return prev;
+        const next = { ...prev };
+        delete next[record.id];
+        return next;
+      });
+      delete transcriptTailRef.current[record.id];
+      if (activeThreadId === record.id || activeThreadId === record.ref) {
+        const remaining = taskRefStore.list();
+        setActiveThreadId(remaining[0]?.id ?? null);
+      }
+      // If backed by a live Hub terminal, also destroy it on the Hub so it does not reappear
+      const isLiveTerminal =
+        record.agentKind === "terminal" ||
+        Boolean(hubSnapshot?.terminals?.some((t) => t.id === record.id));
+      if (isLiveTerminal) {
+        setHubSnapshot((prev) =>
+          prev
+            ? {
+                ...prev,
+                terminals: prev.terminals.filter((t) => t.id !== record.id),
+              }
+            : prev,
+        );
+        if (record.machineId) {
+          void destroyTerminal(record.machineId, record.id).catch(() => {});
+        }
+      }
+    },
+    [activeThreadId, hubSnapshot?.terminals, taskRefStore],
+  );
+
   const handleOpenTaskChat = useCallback(
     (task: CloudTaskItem) => {
       const bound = bindCloudTaskToLocalSession(taskRefStore, task, {
@@ -1219,6 +1255,7 @@ export function PrecisionLiveBridge({
       threads={records}
       activeThreadId={activeThreadId}
       onSelectThread={(record) => setActiveThreadId(record.id)}
+      onDeleteThread={handleDeleteThread}
       relay={relayStatus}
       onRelayClick={
         relayOverride?.onClick ??
