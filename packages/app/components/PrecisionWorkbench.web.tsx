@@ -4,6 +4,7 @@ import type {
   CloudTaskList,
   LocalAgentTaskRecord,
 } from "@offdesk/shared";
+import type { CloudWorkspaceState } from "@/lib/cloudClient";
 import type { LocalTaskRefStore } from "@/lib/localTaskRefs";
 import { useTheme } from "@/lib/theme";
 import {
@@ -18,12 +19,17 @@ import {
   LoggedOutCloudCard,
   NoHubDegradedView,
 } from "./CloudMultiListView.web";
-import { PrecisionFilesView } from "./PrecisionFilesView.web";
+import {
+  PrecisionFilesView,
+  type FilesMachineOption,
+  type PrecisionFileNode,
+} from "./PrecisionFilesView.web";
 import {
   FoldableWorkbench,
   resolveMobileFormFactor,
 } from "./FoldableWorkbench.web";
 import { PrecisionAppearancePanel } from "./PrecisionAppearancePanel.web";
+import { PrecisionCloudConnectPanel } from "./PrecisionCloudConnectPanel.web";
 
 export interface PrecisionWorkbenchProps {
   /** Whether the user is signed in to offdesk.so (or a self-hosted server). */
@@ -56,6 +62,12 @@ export interface PrecisionWorkbenchProps {
   renderTerminal?: () => ReactNode;
   /** Optional command palette trigger (`⌘K`). */
   onOpenCommandPalette?: () => void;
+  /** Optional live Cloud workspace controller shared with Settings Cloud Connect panel. */
+  cloudWorkspace?: CloudWorkspaceState;
+  /** Optional live remote machines list for the Files workspace. */
+  filesMachines?: FilesMachineOption[];
+  /** Optional live remote file trees keyed by machine id. */
+  filesTreesByMachine?: Record<string, PrecisionFileNode[]>;
   /** Optional callback to reference a file path in the active Agent chat. */
   onReferenceFileInChat?: (path: string) => void;
   /** Optional callback to start an Agent session in a specific directory. */
@@ -113,6 +125,9 @@ export function PrecisionWorkbench({
   renderChat,
   renderTerminal,
   onOpenCommandPalette,
+  cloudWorkspace,
+  filesMachines,
+  filesTreesByMachine,
   onReferenceFileInChat,
   onStartAgentInFolder,
 }: PrecisionWorkbenchProps) {
@@ -166,8 +181,12 @@ export function PrecisionWorkbench({
         hubConnected ? (
           <PrecisionFilesView
             mode={opts.surface === "stage" ? "inline" : "full"}
+            machines={filesMachines}
+            treesByMachine={filesTreesByMachine}
             onReferenceInChat={onReferenceFileInChat}
-            onStartAgentHere={onStartAgentInFolder}
+            onStartAgentHere={(dirPath, machineId) =>
+              onStartAgentInFolder?.(machineId, dirPath)
+            }
           />
         ) : (
           <NoHubDegradedView />
@@ -214,7 +233,15 @@ export function PrecisionWorkbench({
         )
       }
       renderSettings={() => (
-        <div style={{ padding: 24, maxWidth: 820 }}>
+        <div
+          style={{
+            padding: 24,
+            maxWidth: 820,
+            display: "flex",
+            flexDirection: "column",
+            gap: 24,
+          }}
+        >
           <PrecisionAppearancePanel
             appearance={appearance}
             onAppearanceChange={handleAppearanceChange}
@@ -223,6 +250,7 @@ export function PrecisionWorkbench({
             terminalDark={terminalDark}
             onTerminalDarkChange={handleTerminalDarkChange}
           />
+          <PrecisionCloudConnectPanel workspace={cloudWorkspace} />
         </div>
       )}
     />

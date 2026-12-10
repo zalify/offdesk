@@ -167,6 +167,9 @@ pub struct DirEntry {
     /// Last modification time, ms since the Unix epoch.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub modified_ms: Option<u64>,
+    /// Short git status marker (`"M"`, `"A"`, `"?"`, `"D"`, `"R"`, `"U"`), when available.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub git_status: Option<String>,
 }
 
 /// Capability a machine advertises when it can answer `HubToMachine::FsReadFile`.
@@ -4206,8 +4209,22 @@ mod tests {
         let entry: DirEntry =
             serde_json::from_str(r#"{"name":"a","path":"/a","is_dir":false}"#).unwrap();
         assert_eq!(entry.size, None);
+        assert_eq!(entry.git_status, None);
         let json = serde_json::to_string(&entry).unwrap();
-        assert!(!json.contains("size") && !json.contains("modified_ms"));
+        assert!(
+            !json.contains("size")
+                && !json.contains("modified_ms")
+                && !json.contains("git_status")
+        );
+
+        let with_git: DirEntry = serde_json::from_str(
+            r#"{"name":"a","path":"/a","is_dir":false,"git_status":"M"}"#,
+        )
+        .unwrap();
+        assert_eq!(with_git.git_status.as_deref(), Some("M"));
+        assert!(serde_json::to_string(&with_git)
+            .unwrap()
+            .contains(r#""git_status":"M""#));
     }
 
     #[test]

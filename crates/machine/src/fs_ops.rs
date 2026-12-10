@@ -1024,6 +1024,7 @@ A  crates/hub/src/lib.rs
                 is_dir: false,
                 size: Some(5),
                 modified_ms: None,
+                git_status: None,
             }],
         );
         assert_eq!(enriched.len(), 1);
@@ -1039,6 +1040,7 @@ A  crates/hub/src/lib.rs
                 is_dir: false,
                 size: Some(12),
                 modified_ms: None,
+                git_status: None,
             },
             git_status: None,
         };

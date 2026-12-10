@@ -26,6 +26,8 @@ import {
 } from "@/lib/localTaskRefs";
 import { RelayFailoverController } from "@/lib/relayFailover";
 import { useTheme } from "@/lib/theme";
+import { usePrecisionHubChat } from "@/lib/usePrecisionHubChat";
+import { usePrecisionRemoteFiles } from "@/lib/usePrecisionRemoteFiles";
 import {
   formatThreadDisplayRef,
   resolveThreadDotVariant,
@@ -33,6 +35,10 @@ import {
   type PrecisionRelayStatus,
   type PrecisionStageTab,
 } from "./PrecisionDesktopShell.web";
+import type {
+  FilesMachineOption,
+  PrecisionFileNode,
+} from "./PrecisionFilesView.web";
 import { PrecisionWorkbench } from "./PrecisionWorkbench.web";
 
 export const UI_MODE_STORAGE_KEY = "offdesk:ui-mode";
@@ -313,11 +319,14 @@ export function PrecisionLiveBridge({
 
   const [activeThreadId, setActiveThreadId] = useState<string | null>(null);
   const [composerValue, setComposerValue] = useState("");
-  const [messagesByThread, setMessagesByThread] = useState<
-    Record<string, ThreadChatMessage[]>
-  >({});
 
   const cloudWorkspace = useCloudWorkspace({ fallbackToMock: true });
+  const hubChat = usePrecisionHubChat({ taskRefStore });
+  const remoteFiles = usePrecisionRemoteFiles({
+    machineId: hubChat.hubStatus.machineId,
+    enabled: hubChat.hubStatus.connected,
+  });
+
   const relayControllerRef = useRef<RelayFailoverController | null>(null);
   if (!relayControllerRef.current) {
     const controller = new RelayFailoverController();
@@ -326,6 +335,14 @@ export function PrecisionLiveBridge({
     relayControllerRef.current = controller;
   }
 
+  useEffect(() => {
+    const controller = relayControllerRef.current;
+    if (!controller) return;
+    if (hubChat.hubStatus.connected && hubChat.hubStatus.latencyMs !== null) {
+      controller.recordProbeSuccess("lan-p2p", hubChat.hubStatus.latencyMs);
+    }
+  }, [hubChat.hubStatus.connected, hubChat.hubStatus.latencyMs]);
+
   const relayStatus = useMemo(() => {
     if (relayOverride) {
       return resolveRelayStatus(relayOverride, true);
@@ -333,17 +350,55 @@ export function PrecisionLiveBridge({
     const controller = relayControllerRef.current!;
     const activeRoute = controller.getActiveRoute();
     const metrics = controller.getMetrics(activeRoute);
+    const liveLatency =
+      hubChat.hubStatus.latencyMs !== null
+        ? Math.round(hubChat.hubStatus.latencyMs)
+        : metrics.rttMs !== null
+          ? Math.round(metrics.rttMs)
+          : 12;
     return resolveRelayStatus(
       {
         connected: true,
-        machineName: "Mac Studio",
+        machineName: hubChat.hubStatus.connected
+          ? hubChat.hubStatus.machineName
+          : "Mac Studio",
         mode: activeRoute === "lan-p2p" ? "direct" : "encrypted",
-        latencyMs:
-          metrics.rttMs !== null ? Math.round(metrics.rttMs) : 12,
+        latencyMs: liveLatency,
       },
       true,
     );
-  }, [relayOverride]);
+  }, [
+    hubChat.hubStatus.connected,
+    hubChat.hubStatus.latencyMs,
+    hubChat.hubStatus.machineName,
+    relayOverride,
+  ]);
+
+  const messagesByThread = hubChat.messagesByThread;
+
+  const filesMachines = useMemo<FilesMachineOption[] | undefined>(() => {
+    if (!hubChat.hubStatus.connected || hubChat.hubStatus.machines.length === 0) {
+      return undefined;
+    }
+    const relayMode = relayStatus.mode === "encrypted" ? "encrypted" : "direct";
+    return hubChat.hubStatus.machines.map((m) => ({
+      id: m.id,
+      label: m.name,
+      host: m.id,
+      online: m.online,
+      relayMode,
+    }));
+  }, [hubChat.hubStatus.connected, hubChat.hubStatus.machines, relayStatus.mode]);
+
+  const filesTreesByMachine = useMemo<
+    Record<string, PrecisionFileNode[]> | undefined
+  >(() => {
+    const machineId = hubChat.hubStatus.machineId;
+    if (!remoteFiles.isLive || !machineId || remoteFiles.entries.length === 0) {
+      return undefined;
+    }
+    return { [machineId]: remoteFiles.entries };
+  }, [hubChat.hubStatus.machineId, remoteFiles.entries, remoteFiles.isLive]);
 
   const hubConnected = relayStatus.mode !== "offline";
   const cloudSignedIn =
@@ -413,14 +468,13 @@ export function PrecisionLiveBridge({
 
   const handleStartAgentInFolder = useCallback(
     (machineId: string, folderPath: string) => {
-      const folderName = folderPath.split("/").filter(Boolean).pop() ?? folderPath;
-      handleCreateSession({
-        title: isZh ? `在 ${folderName} 中运行 Agent` : `Agent session in ${folderName}`,
-        cwd: folderPath,
-        machineId,
-      });
+      void hubChat
+        .startSessionInFolder(machineId, folderPath)
+        .then((res) => {
+          setActiveThreadId(res.localRecord.id);
+        });
     },
-    [handleCreateSession, isZh],
+    [hubChat],
   );
 
   const handleSendMessage = useCallback(
@@ -432,32 +486,18 @@ export function PrecisionLiveBridge({
         thread ??
         handleCreateSession({
           title: text.slice(0, 64),
-          machineId: relayStatus.machineName,
+          machineId: hubChat.hubStatus.machineId ?? relayStatus.machineName,
         });
 
-      const nowLabel = formatClock();
-      const userMsg: ThreadChatMessage = {
-        id: `msg-u-${Date.now()}`,
-        role: "user",
-        text,
-        timestamp: nowLabel,
-      };
-      const ackMsg: ThreadChatMessage = {
-        id: `msg-a-${Date.now() + 1}`,
-        role: "agent",
-        text: isZh
-          ? `已收到（${formatThreadDisplayRef(targetThread)}）。正在 ${targetThread.cwd} 中处理…`
-          : `Queued on ${formatThreadDisplayRef(targetThread)} in ${targetThread.cwd}.`,
-        timestamp: nowLabel,
-      };
-
-      setMessagesByThread((prev) => ({
-        ...prev,
-        [targetThread.id]: [...(prev[targetThread.id] ?? []), userMsg, ackMsg],
-      }));
       setComposerValue("");
+      void hubChat.sendMessage(targetThread, text);
     },
-    [composerValue, handleCreateSession, isZh, relayStatus.machineName],
+    [
+      composerValue,
+      handleCreateSession,
+      hubChat,
+      relayStatus.machineName,
+    ],
   );
 
   const renderChat = useCallback(
@@ -789,9 +829,12 @@ export function PrecisionLiveBridge({
       activeThreadId={activeThreadId}
       onSelectThread={(record) => setActiveThreadId(record.id)}
       relay={relayStatus}
-      onRelayClick={relayOverride?.onClick}
+      onRelayClick={relayOverride?.onClick ?? (() => void hubChat.refresh())}
       cloudLists={cloudLists}
       cloudTasks={cloudTasks}
+      cloudWorkspace={cloudWorkspace}
+      filesMachines={filesMachines}
+      filesTreesByMachine={filesTreesByMachine}
       onMoveToCloud={handleMoveToCloud}
       onOpenTaskChat={handleOpenTaskChat}
       renderChat={renderChat}

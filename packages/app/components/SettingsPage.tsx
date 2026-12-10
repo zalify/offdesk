@@ -19,6 +19,7 @@ import {
   PrecisionAppearancePanel,
   type PrecisionAppearanceMode,
 } from "./PrecisionAppearancePanel.web";
+import { PrecisionCloudConnectPanel } from "./PrecisionCloudConnectPanel.web";
 import { useTheme } from "@/lib/theme";
 import { MobileAppPanel } from "./MobileAppPanel.web";
 import { ThisMachineSection } from "./DesktopSetup.web";
@@ -844,6 +845,10 @@ export function SettingsPage({ onClose }: SettingsPageProps) {
               terminalDark={terminalDark}
               onTerminalDarkChange={handleTerminalDarkChange}
             />
+          </div>
+
+          <div style={{ marginBottom: 16 }}>
+            <PrecisionCloudConnectPanel />
           </div>
 
           <SettingRow label="Theme" description="Saved on this device. The terminal follows the theme." stacked>
