@@ -249,52 +249,32 @@ export function PrecisionAgentDossierPanel({
             background: "rgb(var(--color-bg-0))",
           }}
         >
-          <div style={{ display: "flex", gap: 8 }}>
+          <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
             <input
               type="text"
+              className="odk-input"
               value={nameDraft}
               onChange={(e) => setNameDraft(e.target.value)}
-              placeholder={isZh ? "AI 同事名称" : "AI member name"}
-              style={{
-                flex: 1,
-                minWidth: 0,
-                height: 32,
-                padding: "0 10px",
-                borderRadius: 8,
-                border: "1px solid rgb(var(--color-line-soft))",
-                background: "rgb(var(--color-bg-2))",
-                color: "rgb(var(--color-fg-0))",
-                fontSize: 13,
-                fontFamily: "var(--font-sans)",
-              }}
+              placeholder={isZh ? "Agent 名称" : "Agent name"}
+              style={{ flex: 1, minWidth: 0 }}
             />
             <button
               type="button"
-              className="odk-btn odk-btn--sm"
+              className="odk-btn"
               disabled={saving || !nameDraft.trim()}
               onClick={() => void handleSaveIdentity()}
+              style={{ flexShrink: 0 }}
             >
-              <Save size={13} />
+              <Save size={14} strokeWidth={1.8} />
               <span>{isZh ? "保存" : "Save"}</span>
             </button>
           </div>
           <input
             type="text"
+            className="odk-input"
             value={roleDraft}
             onChange={(e) => setRoleDraft(e.target.value)}
             placeholder={isZh ? "职责简介（例如：负责生成合同与审阅条款）" : "Role summary…"}
-            style={{
-              width: "100%",
-              boxSizing: "border-box",
-              height: 32,
-              padding: "0 10px",
-              borderRadius: 8,
-              border: "1px solid rgb(var(--color-line-soft))",
-              background: "rgb(var(--color-bg-2))",
-              color: "rgb(var(--color-fg-0))",
-              fontSize: 13,
-              fontFamily: "var(--font-sans)",
-            }}
           />
         </div>
 
@@ -465,9 +445,10 @@ export function PrecisionAgentDossierPanel({
           </div>
         ) : subTab === "rules" ? (
           <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
-            <div style={{ display: "flex", gap: 6 }}>
+            <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
               <input
                 type="text"
+                className="odk-input"
                 value={newRuleText}
                 onChange={(e) => setNewRuleText(e.target.value)}
                 onKeyDown={(e) => {
@@ -481,25 +462,16 @@ export function PrecisionAgentDossierPanel({
                     ? "添加一条长期规则（例如：输出合同统一使用 Markdown + docx）"
                     : "Add a standing rule…"
                 }
-                style={{
-                  flex: 1,
-                  minWidth: 0,
-                  height: 34,
-                  padding: "0 10px",
-                  borderRadius: 8,
-                  border: "1px solid rgb(var(--color-line-soft))",
-                  background: "rgb(var(--color-bg-2))",
-                  color: "rgb(var(--color-fg-0))",
-                  fontSize: 13,
-                }}
+                style={{ flex: 1, minWidth: 0 }}
               />
               <button
                 type="button"
-                className="odk-btn odk-btn--sm"
+                className="odk-btn"
                 disabled={saving || !newRuleText.trim()}
                 onClick={() => void handleAddRule()}
+                style={{ flexShrink: 0 }}
               >
-                <Plus size={14} />
+                <Plus size={14} strokeWidth={1.8} />
                 <span>{isZh ? "添加" : "Add"}</span>
               </button>
             </div>

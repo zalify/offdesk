@@ -204,84 +204,98 @@
   color: rgb(var(--color-fg-3));
 }
 
-/* Slack-style AI Members (Agents) section inside sidebar */
-.odk-shell-agents-section {
+/* Horizontal circular Agents avatar strip (above + New chat) */
+.odk-shell-agents-strip {
   display: flex;
   flex-direction: column;
-  gap: 2px;
-  padding-bottom: 10px;
-  margin-bottom: 8px;
-  border-bottom: 1px solid rgb(var(--color-line-soft));
+  gap: 6px;
+  padding: 2px 0 6px;
 }
 
-.odk-shell-agent-row {
+.odk-shell-agents-strip-label {
+  padding: 0 4px;
+  font-family: var(--font-sans);
+  font-size: 0.71875rem;
+  font-weight: 500;
+  color: rgb(var(--color-fg-3));
+}
+
+.odk-shell-agents-rail {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  overflow-x: auto;
+  padding: 2px 2px 4px;
+  scrollbar-width: none;
+}
+
+.odk-shell-agents-rail::-webkit-scrollbar {
+  display: none;
+}
+
+.odk-shell-agent-chip {
   box-sizing: border-box;
   display: flex;
+  flex-direction: column;
   align-items: center;
-  gap: 9px;
-  width: 100%;
-  min-height: 36px;
-  padding: 5px 10px;
-  border: 1px solid transparent;
-  border-radius: 8px;
+  gap: 4px;
+  width: 52px;
+  padding: 4px 2px;
+  border: 0;
+  border-radius: 10px;
   background: transparent;
-  color: rgb(var(--color-fg-1));
+  color: rgb(var(--color-fg-2));
   font-family: var(--font-sans);
-  font-size: 0.84375rem;
-  text-align: left;
   cursor: pointer;
-  transition: background-color 120ms ease, border-color 120ms ease, color 120ms ease, box-shadow 120ms ease;
-}
-
-.odk-shell-agent-row[data-active="true"] {
-  background: rgb(var(--color-bg-2));
-  border-color: rgb(var(--color-line-soft));
-  color: rgb(var(--color-fg-0));
-  box-shadow: 0 1px 2px rgb(0 0 0 / 0.05);
+  flex-shrink: 0;
+  transition: background-color 120ms ease, color 120ms ease;
 }
 
 @media (hover: hover) {
-  .odk-shell-agent-row[data-active="false"]:hover {
-    background: rgb(var(--color-bg-3) / 0.55);
+  .odk-shell-agent-chip:hover {
+    background: rgb(var(--color-bg-3) / 0.5);
     color: rgb(var(--color-fg-0));
   }
 }
 
+.odk-shell-agent-chip[data-active="true"] {
+  color: rgb(var(--color-fg-0));
+}
+
 .odk-shell-agent-avatar {
   position: relative;
-  width: 22px;
-  height: 22px;
-  border-radius: 7px;
-  background: rgb(var(--color-bg-3));
+  width: 34px;
+  height: 34px;
+  border-radius: 9999px;
+  background: rgb(var(--color-bg-2));
   border: 1px solid rgb(var(--color-line-soft));
   color: rgb(var(--color-fg-0));
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  font-size: 0.72rem;
+  font-size: 0.84375rem;
   font-weight: 600;
   flex-shrink: 0;
+  box-shadow: 0 1px 2px rgb(0 0 0 / 0.05);
+  transition: border-color 120ms ease, box-shadow 120ms ease, background-color 120ms ease, color 120ms ease;
 }
 
-.odk-shell-agent-row[data-active="true"] .odk-shell-agent-avatar {
+.odk-shell-agent-chip[data-active="true"] .odk-shell-agent-avatar {
   background: var(--color-brand-soft, rgb(79 70 229 / 0.12));
-  border-color: transparent;
+  border-color: var(--color-brand, #4f46e5);
   color: var(--color-brand, #4f46e5);
+  box-shadow: 0 0 0 2px rgb(var(--color-brand-rgb, 79 70 229) / 0.18);
 }
 
 .odk-shell-agent-presence {
   position: absolute;
-  right: -2px;
-  bottom: -2px;
-  width: 7px;
-  height: 7px;
+  right: -1px;
+  bottom: -1px;
+  width: 9px;
+  height: 9px;
   border-radius: 9999px;
-  border: 1.5px solid rgb(var(--color-bg-0));
+  border: 2px solid rgb(var(--color-bg-0));
   background: rgb(var(--color-fg-3));
-}
-
-.odk-shell-agent-row[data-active="true"] .odk-shell-agent-presence {
-  border-color: rgb(var(--color-bg-2));
 }
 
 .odk-shell-agent-presence[data-state="working"] {
@@ -296,36 +310,26 @@
   background: rgb(var(--color-wa));
 }
 
-.odk-shell-agent-meta {
-  display: flex;
-  flex-direction: column;
-  min-width: 0;
-  flex: 1 1 auto;
-}
-
-.odk-shell-agent-name {
-  font-weight: 500;
-  line-height: 1.25;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.odk-shell-agent-role {
-  font-size: 0.71875rem;
-  line-height: 1.25;
-  color: rgb(var(--color-fg-3));
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
 .odk-shell-agent-unread {
-  width: 6px;
-  height: 6px;
+  position: absolute;
+  top: -1px;
+  right: -1px;
+  width: 8px;
+  height: 8px;
   border-radius: 9999px;
+  border: 1.5px solid rgb(var(--color-bg-0));
   background: var(--color-brand, #4f46e5);
-  flex-shrink: 0;
+}
+
+.odk-shell-agent-caption {
+  width: 100%;
+  font-size: 0.6875rem;
+  font-weight: 500;
+  line-height: 1.2;
+  text-align: center;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .odk-shell-thread {

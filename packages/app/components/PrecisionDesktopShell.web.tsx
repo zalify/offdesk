@@ -599,6 +599,67 @@ export function PrecisionDesktopShell({
           </button>
         </div>
 
+        {agents.length > 0 ? (
+          <div
+            className="odk-shell-agents-strip"
+            data-testid="precision-agents-list"
+          >
+            <div className="odk-shell-agents-strip-label">
+              {`Agents (${agents.length})`}
+            </div>
+            <div className="odk-shell-agents-rail" role="list" aria-label="Agents">
+              {agents.map((agent) => {
+                const isActive = activeThread?.id === agent.terminalId;
+                const initial = (agent.name.trim()[0] ?? "A").toUpperCase();
+                return (
+                  <button
+                    key={agent.id}
+                    type="button"
+                    role="listitem"
+                    className="odk-shell-agent-chip"
+                    data-active={isActive ? "true" : "false"}
+                    data-testid={`precision-agent-${agent.id}`}
+                    onClick={() => {
+                      if (onSelectAgent) {
+                        onSelectAgent(agent);
+                      } else {
+                        handleOpenThreadById(agent.terminalId);
+                      }
+                      if (controlledNav === undefined) {
+                        setInternalState((prev) => selectPrecisionNav(prev, "chat"));
+                      }
+                      onSelectNav?.("chat");
+                    }}
+                    onContextMenu={(e) => {
+                      e.preventDefault();
+                      e.stopPropagation();
+                      setContextMenu({
+                        kind: "agent",
+                        x: e.clientX,
+                        y: e.clientY,
+                        agent,
+                      });
+                    }}
+                    title={agent.role ? `${agent.name} · ${agent.role}` : agent.name}
+                  >
+                    <span className="odk-shell-agent-avatar" aria-hidden="true">
+                      {initial}
+                      <span
+                        className="odk-shell-agent-presence"
+                        data-state={agent.status}
+                      />
+                      {agent.unread ? (
+                        <span className="odk-shell-agent-unread" aria-label="Unread" />
+                      ) : null}
+                    </span>
+                    <span className="odk-shell-agent-caption">{agent.name}</span>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        ) : null}
+
         {onNewChat ? (
           <button
             type="button"
@@ -645,70 +706,6 @@ export function PrecisionDesktopShell({
           aria-label="Active threads"
           data-testid="precision-threads-list"
         >
-          {agents.length > 0 ? (
-            <div
-              className="odk-shell-agents-section"
-              data-testid="precision-agents-list"
-            >
-              <div className="odk-shell-threads-label">
-                {isZh ? `AI 同事 (${agents.length})` : `AI Members (${agents.length})`}
-              </div>
-              {agents.map((agent) => {
-                const isActive = activeThread?.id === agent.terminalId;
-                const initial = (agent.name.trim()[0] ?? "A").toUpperCase();
-                return (
-                  <button
-                    key={agent.id}
-                    type="button"
-                    role="listitem"
-                    className="odk-shell-agent-row"
-                    data-active={isActive ? "true" : "false"}
-                    data-testid={`precision-agent-${agent.id}`}
-                    onClick={() => {
-                      if (onSelectAgent) {
-                        onSelectAgent(agent);
-                      } else {
-                        handleOpenThreadById(agent.terminalId);
-                      }
-                      if (controlledNav === undefined) {
-                        setInternalState((prev) => selectPrecisionNav(prev, "chat"));
-                      }
-                      onSelectNav?.("chat");
-                    }}
-                    onContextMenu={(e) => {
-                      e.preventDefault();
-                      e.stopPropagation();
-                      setContextMenu({
-                        kind: "agent",
-                        x: e.clientX,
-                        y: e.clientY,
-                        agent,
-                      });
-                    }}
-                    title={agent.role ? `${agent.name} · ${agent.role}` : agent.name}
-                  >
-                    <span className="odk-shell-agent-avatar" aria-hidden="true">
-                      {initial}
-                      <span
-                        className="odk-shell-agent-presence"
-                        data-state={agent.status}
-                      />
-                    </span>
-                    <span className="odk-shell-agent-meta">
-                      <span className="odk-shell-agent-name">{agent.name}</span>
-                      {agent.role ? (
-                        <span className="odk-shell-agent-role">{agent.role}</span>
-                      ) : null}
-                    </span>
-                    {agent.unread ? (
-                      <span className="odk-shell-agent-unread" aria-label="Unread" />
-                    ) : null}
-                  </button>
-                );
-              })}
-            </div>
-          ) : null}
-
           <div className="odk-shell-threads-label">
             {isZh
               ? `对话 (${regularThreads.length})`
@@ -1013,7 +1010,7 @@ export function PrecisionDesktopShell({
                     }}
                   >
                     <Trash2 size={14} strokeWidth={1.75} />
-                    <span>{isZh ? "移出 AI 同事" : "Archive AI member"}</span>
+                    <span>{isZh ? "移出 Agents" : "Archive Agent"}</span>
                   </button>
                 </>
               ) : null}
@@ -1048,7 +1045,7 @@ export function PrecisionDesktopShell({
                   }}
                 >
                   <UserPlus size={14} strokeWidth={1.75} style={{ color: "var(--color-brand, #4F46E5)" }} />
-                  <span>{isZh ? "升格为 AI 同事" : "Promote to AI member"}</span>
+                  <span>{isZh ? "升格为 Agent" : "Promote to Agent"}</span>
                 </button>
               ) : null}
 

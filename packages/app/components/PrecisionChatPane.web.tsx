@@ -189,6 +189,31 @@ function escapeHtml(raw: string): string {
 }
 
 /**
+ * Detect auto-compacted context continuation / system-reminder payloads that
+ * CLI agents (Claude Code, agy, etc.) inject as `role: "user"` when a session
+ * rolls over its context window. These should render as a compact collapsible
+ * notice instead of a multi-screen user bubble.
+ */
+export function isCompactionSummaryMessage(rawText: string): boolean {
+  const trimmed = rawText.trim();
+  if (!trimmed) return false;
+  if (
+    /^This session is being continued from a previous conversation/i.test(
+      trimmed,
+    )
+  ) {
+    return true;
+  }
+  if (/^<CONTEXT_SUMMARY>/i.test(trimmed)) {
+    return true;
+  }
+  if (/^<system-reminder>[\s\S]*<\/system-reminder>/i.test(trimmed)) {
+    return true;
+  }
+  return false;
+}
+
+/**
  * Extract a decoded filesystem path from a `file://` href (stripping any `#L10-L20` fragment).
  */
 export function parseFileHrefPath(href: string): string | null {
@@ -311,8 +336,28 @@ export function PrecisionChatPane({
     return () => window.clearInterval(id);
   }, [agentActivity?.busy]);
 
-  // Staged attachments uploaded to the active thread's machine
-  const [attachments, setAttachments] = useState<StagedChatAttachment[]>([]);
+  // Staged attachments scoped per thread so switching conversations never leaks drafts
+  const threadKey = activeThread?.id ?? "__new__";
+  const [attachmentsByThread, setAttachmentsByThread] = useState<
+    Record<string, StagedChatAttachment[]>
+  >({});
+  const attachments = attachmentsByThread[threadKey] ?? [];
+  const setAttachments = useCallback(
+    (
+      updater:
+        | StagedChatAttachment[]
+        | ((prev: StagedChatAttachment[]) => StagedChatAttachment[]),
+    ) => {
+      setAttachmentsByThread((prevMap) => {
+        const current = prevMap[threadKey] ?? [];
+        const next =
+          typeof updater === "function" ? updater(current) : updater;
+        if (next === current) return prevMap;
+        return { ...prevMap, [threadKey]: next };
+      });
+    },
+    [threadKey],
+  );
   const [attachNotice, setAttachNotice] = useState<string | null>(null);
   const uploadMapRef = useRef(
     new Map<string, { file: File; abort: AbortController }>(),
@@ -731,6 +776,74 @@ export function PrecisionChatPane({
               const timeStr = formatClock(msg.at_ms);
 
               if (msg.role === "user") {
+                if (isCompactionSummaryMessage(msg.text)) {
+                  const open = Boolean(expandedToolGroups[msg.id]);
+                  return (
+                    <div key={msg.id} className="coss-tool-group">
+                      <button
+                        type="button"
+                        className="coss-tool-group-trigger"
+                        onClick={() =>
+                          setExpandedToolGroups((prev) => ({
+                            ...prev,
+                            [msg.id]: !prev[msg.id],
+                          }))
+                        }
+                      >
+                        <span
+                          style={{
+                            display: "inline-flex",
+                            alignItems: "center",
+                            gap: 8,
+                            minWidth: 0,
+                          }}
+                        >
+                          <span className="odk-dot" aria-hidden="true" />
+                          <span>
+                            {isZh
+                              ? "上下文已压缩 · 已续接前序对话"
+                              : "Context compacted · continued from earlier session"}
+                          </span>
+                          {timeStr ? (
+                            <span
+                              style={{
+                                fontFamily: "var(--font-mono)",
+                                fontSize: 11,
+                                color: "rgb(var(--color-fg-3))",
+                              }}
+                            >
+                              {timeStr}
+                            </span>
+                          ) : null}
+                        </span>
+                        {open ? (
+                          <ChevronDown size={14} strokeWidth={1.75} />
+                        ) : (
+                          <ChevronRight size={14} strokeWidth={1.75} />
+                        )}
+                      </button>
+                      {open ? (
+                        <div
+                          style={{
+                            padding: "10px 12px",
+                            borderTop: "1px solid rgb(var(--color-line-soft))",
+                            background: "rgb(var(--color-bg-2))",
+                            fontSize: 12.5,
+                            lineHeight: 1.55,
+                            color: "rgb(var(--color-fg-2))",
+                            whiteSpace: "pre-wrap",
+                            wordBreak: "break-word",
+                            maxHeight: 280,
+                            overflowY: "auto",
+                          }}
+                        >
+                          {msg.text}
+                        </div>
+                      ) : null}
+                    </div>
+                  );
+                }
+
                 const { text: cleanText, paths } = extractAllAttachments(
                   msg.text,
                 );

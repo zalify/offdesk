@@ -474,7 +474,31 @@ export function PrecisionLiveBridge({
   }, [syncFromRealHub]);
 
   const [activeThreadId, setActiveThreadId] = useState<string | null>(null);
-  const [composerValue, setComposerValue] = useState("");
+  const [composerDraftsByThread, setComposerDraftsByThread] = useState<
+    Record<string, string>
+  >({});
+  const activeDraftKey = activeThreadId ?? "__new__";
+  const composerValue = composerDraftsByThread[activeDraftKey] ?? "";
+  const setComposerValueForThread = useCallback(
+    (
+      threadKey: string,
+      next: string | ((prev: string) => string),
+    ) => {
+      setComposerDraftsByThread((prevMap) => {
+        const cur = prevMap[threadKey] ?? "";
+        const resolved = typeof next === "function" ? next(cur) : next;
+        if (resolved === cur) return prevMap;
+        return { ...prevMap, [threadKey]: resolved };
+      });
+    },
+    [],
+  );
+  const setComposerValue = useCallback(
+    (next: string | ((prev: string) => string)) => {
+      setComposerValueForThread(activeDraftKey, next);
+    },
+    [activeDraftKey, setComposerValueForThread],
+  );
   const [transcriptsByThread, setTranscriptsByThread] = useState<
     Record<string, TerminalTranscriptMessage[]>
   >({});
@@ -1029,12 +1053,15 @@ export function PrecisionLiveBridge({
     [cloudOverride, cloudWorkspace, taskRefStore],
   );
 
-  const handleReferenceFileInChat = useCallback((path: string) => {
-    setComposerValue((prev) => {
-      const prefix = prev.trim().length > 0 ? `${prev.trim()} ` : "";
-      return `${prefix}@${path} `;
-    });
-  }, []);
+  const handleReferenceFileInChat = useCallback(
+    (path: string) => {
+      setComposerValue((prev) => {
+        const prefix = prev.trim().length > 0 ? `${prev.trim()} ` : "";
+        return `${prefix}@${path} `;
+      });
+    },
+    [setComposerValue],
+  );
 
   const handleStartAgentInFolder = useCallback(
     (machineId: string, folderPath: string) => {
@@ -1212,7 +1239,8 @@ export function PrecisionLiveBridge({
 
   const handleSendMessage = useCallback(
     (thread: LocalAgentTaskRecord | null, overrideText?: string) => {
-      const text = (overrideText ?? composerValue).trim();
+      const threadKey = thread?.id ?? activeDraftKey;
+      const text = (overrideText ?? composerDraftsByThread[threadKey] ?? "").trim();
       if (!text) return;
 
       const targetThread =
@@ -1222,7 +1250,7 @@ export function PrecisionLiveBridge({
           machineId: primaryMachine?.id ?? hubChat.hubStatus.machineId ?? relayStatus.machineName,
         });
 
-      setComposerValue("");
+      setComposerValueForThread(threadKey, "");
       const isLiveTerminal =
         targetThread.agentKind === "terminal" ||
         Boolean(hubSnapshot?.terminals?.some((t) => t.id === targetThread.id));
@@ -1233,13 +1261,15 @@ export function PrecisionLiveBridge({
       }
     },
     [
-      composerValue,
+      activeDraftKey,
+      composerDraftsByThread,
       handleCreateSession,
       hubChat,
       hubSnapshot?.terminals,
       primaryMachine?.id,
       relayStatus.machineName,
       sendPromptToLiveTerminal,
+      setComposerValueForThread,
     ],
   );
 
@@ -1596,8 +1626,12 @@ export function PrecisionLiveBridge({
                   );
                 }
               }}
-              composerValue={composerValue}
-              onComposerChange={setComposerValue}
+              composerValue={
+                composerDraftsByThread[activeThread?.id ?? "__new__"] ?? ""
+              }
+              onComposerChange={(next) =>
+                setComposerValueForThread(activeThread?.id ?? "__new__", next)
+              }
               onSend={(finalText) => handleSendMessage(activeThread, finalText)}
               answeredQuestions={answeredQuestions}
               onAnswerQuestion={(msgId, qIdx, optionLabel) => {
@@ -1627,7 +1661,7 @@ export function PrecisionLiveBridge({
     [
       agentMembers,
       answeredQuestions,
-      composerValue,
+      composerDraftsByThread,
       handleSendMessage,
       isDark,
       isZh,
@@ -1635,6 +1669,7 @@ export function PrecisionLiveBridge({
       queuedByThread,
       resolveThreadAgentActivity,
       sendPromptToLiveTerminal,
+      setComposerValueForThread,
       t,
       transcriptLoadingId,
       transcriptsByThread,
@@ -1731,33 +1766,26 @@ export function PrecisionLiveBridge({
             }}
           >
             <div style={{ fontSize: 15, fontWeight: 600 }}>
-              {isZh ? "升格为 AI 同事" : "Promote to AI Member"}
+              {isZh ? "升格为 Agent" : "Promote to Agent"}
             </div>
             <div style={{ fontSize: 13, color: "rgb(var(--color-fg-2))", lineHeight: 1.5 }}>
               {isZh
-                ? "给这位 AI 同事起个名字和职责，之后会固定显示在左侧「AI 同事」列表中，并拥有独立的人设、规则和长期记忆。"
-                : "Give this AI member a name and role. It will appear in your AI Members list with its own Soul, Rules, and Memory."}
+                ? "给这位 Agent 起个名字和职责，之后会以圆形头像固定显示在左侧「Agents」横排中，并拥有独立的人设、规则和长期记忆。"
+                : "Give this Agent a name and role. It will be pinned in your Agents bar with its own Soul, Rules, and Memory."}
             </div>
             <input
               type="text"
+              className="odk-input"
               autoFocus
               value={adoptDialog.name}
               onChange={(e) =>
                 setAdoptDialog((prev) => (prev ? { ...prev, name: e.target.value } : null))
               }
               placeholder={isZh ? "名字（例如：专门写合同的）" : "Name"}
-              style={{
-                height: 36,
-                padding: "0 12px",
-                borderRadius: 8,
-                border: "1px solid rgb(var(--color-line-soft))",
-                background: "rgb(var(--color-bg-0))",
-                color: "rgb(var(--color-fg-0))",
-                fontSize: 13.5,
-              }}
             />
             <input
               type="text"
+              className="odk-input"
               value={adoptDialog.role}
               onChange={(e) =>
                 setAdoptDialog((prev) => (prev ? { ...prev, role: e.target.value } : null))
@@ -1769,15 +1797,6 @@ export function PrecisionLiveBridge({
                 }
               }}
               placeholder={isZh ? "职责简介（可选）" : "Role summary (optional)"}
-              style={{
-                height: 36,
-                padding: "0 12px",
-                borderRadius: 8,
-                border: "1px solid rgb(var(--color-line-soft))",
-                background: "rgb(var(--color-bg-0))",
-                color: "rgb(var(--color-fg-0))",
-                fontSize: 13.5,
-              }}
             />
             {adoptDialog.error ? (
               <div style={{ fontSize: 12.5, color: "rgb(var(--color-err))" }}>

@@ -4,8 +4,8 @@
    44px on coarse pointers. No pills: 3px keys, tabs, chips; 4px buttons,
    inputs, toasts; 6px panels and floating cards. */
 
-/* ── Buttons (Coss UI spec: rounded-lg 8px, text-sm 14px, shadow-xs/5) ─── */
-.odk-btn{box-sizing:border-box;display:inline-flex;align-items:center;justify-content:center;gap:8px;height:32px;padding:0 12px;border:1px solid rgb(var(--color-line-soft));border-radius:8px;background:rgb(var(--color-bg-2));background-clip:padding-box;color:rgb(var(--color-fg-0));font-family:var(--font-sans);font-size:.875rem;font-weight:500;line-height:1;white-space:nowrap;cursor:pointer;text-decoration:none;box-shadow:0 1px 2px rgb(0 0 0 / .05),inset 0 1px 0 rgb(255 255 255 / .5);transition:background-color 120ms ease,border-color 120ms ease,box-shadow 120ms ease,opacity 120ms ease}
+/* ── Buttons (Coss UI spec: rounded-lg 8px, h-8.5 34px matching .odk-input) ─── */
+.odk-btn{box-sizing:border-box;display:inline-flex;align-items:center;justify-content:center;gap:6px;height:34px;padding:0 12px;border:1px solid rgb(var(--color-line-soft));border-radius:8px;background:rgb(var(--color-bg-2));background-clip:padding-box;color:rgb(var(--color-fg-0));font-family:var(--font-sans);font-size:.875rem;font-weight:500;line-height:1;white-space:nowrap;cursor:pointer;text-decoration:none;box-shadow:0 1px 2px rgb(0 0 0 / .05),inset 0 1px 0 rgb(255 255 255 / .5);transition:background-color 120ms ease,border-color 120ms ease,box-shadow 120ms ease,opacity 120ms ease}
 .odk-btn:disabled,.odk-btn[aria-disabled=true]{opacity:.55;cursor:default}
 .odk-btn--lg{height:36px;padding:0 16px;font-size:.875rem}
 .odk-btn--sm{height:28px;padding:0 10px;font-size:.8125rem;border-radius:7px}

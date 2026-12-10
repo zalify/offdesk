@@ -5,6 +5,7 @@ import {
   extractAllAttachments,
   formatAttachmentSize,
   groupTranscriptBlocks,
+  isCompactionSummaryMessage,
   parseFileHrefPath,
   renderSafeMarkdownHtml,
 } from "./PrecisionChatPane.web";
@@ -81,5 +82,17 @@ describe("PrecisionChatPane helpers", () => {
       parseFileHrefPath("file:///Users/test/Offdesk%20Dev.app#L10-L20"),
     ).toBe("/Users/test/Offdesk Dev.app");
     expect(parseFileHrefPath("https://coss.com/ui")).toBeNull();
+  });
+
+  it("detects compacted context continuation summaries for collapsed rendering", () => {
+    expect(
+      isCompactionSummaryMessage(
+        "This session is being continued from a previous conversation that ran out of context.\nSummary: ...",
+      ),
+    ).toBe(true);
+    expect(isCompactionSummaryMessage("<CONTEXT_SUMMARY>\nfoo")).toBe(true);
+    expect(isCompactionSummaryMessage("Please update the button height")).toBe(
+      false,
+    );
   });
 });
