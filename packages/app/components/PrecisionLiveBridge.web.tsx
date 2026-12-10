@@ -51,6 +51,7 @@ import {
   adoptTerminalBot,
   archiveTerminalBot,
   listTerminalBots,
+  startAgentRun,
   type TerminalBot,
 } from "@/lib/terminalBotsApi";
 import {
@@ -79,6 +80,10 @@ import {
   type ChatAgentActivity,
 } from "./PrecisionChatPane.web";
 import { PrecisionWorkbench } from "./PrecisionWorkbench.web";
+import {
+  PrecisionNewChatDialog,
+  type NewChatSubmitPayload,
+} from "./PrecisionNewChatDialog.web";
 import {
   Button,
   Dialog,
@@ -396,6 +401,7 @@ export function PrecisionLiveBridge({
   const [hubTodos, setHubTodos] = useState<TodoInfo[]>([]);
   const [hubDrafts, setHubDrafts] = useState<DraftInfo[]>([]);
   const [hubBots, setHubBots] = useState<TerminalBot[]>([]);
+  const [newChatOpen, setNewChatOpen] = useState(false);
   const [adoptDialog, setAdoptDialog] = useState<{
     record: LocalAgentTaskRecord;
     name: string;
@@ -1021,6 +1027,99 @@ export function PrecisionLiveBridge({
       );
     },
     [],
+  );
+
+  const recentCwds = useMemo(() => {
+    const out: string[] = [];
+    const activeRec = records.find((r) => r.id === activeThreadId);
+    if (activeRec?.cwd) out.push(activeRec.cwd);
+    for (const term of hubSnapshot?.terminals ?? []) {
+      if (term.cwd) out.push(term.cwd);
+    }
+    for (const rec of records) {
+      if (rec.cwd) out.push(rec.cwd);
+    }
+    return out;
+  }, [activeThreadId, hubSnapshot?.terminals, records]);
+
+  const handleLaunchNewChat = useCallback(
+    async (payload: NewChatSubmitPayload) => {
+      const deviceId = getDeviceId();
+      try {
+        await requestControl(payload.machineId, deviceId);
+      } catch {
+        // Best-effort: Hub may already grant control lease to this device
+      }
+
+      const started = await startAgentRun({
+        machine_id: payload.machineId,
+        agent: payload.engine,
+        cwd: payload.cwd,
+        label: payload.asAgent?.name || payload.label,
+        device_id: deviceId,
+        bot: Boolean(payload.asAgent),
+        worktree: payload.worktree,
+      });
+
+      const term = started.terminal;
+      const run = started.run;
+      const title =
+        payload.asAgent?.name ||
+        payload.label ||
+        term.title ||
+        payload.cwd.split("/").filter(Boolean).pop() ||
+        payload.engine;
+
+      if (!taskRefStore.getBySessionId(term.id)) {
+        taskRefStore.allocate({
+          sessionId: term.id,
+          title,
+          cwd: term.cwd || payload.cwd,
+          machineId: term.machine_id || payload.machineId,
+          agentKind: "terminal",
+          status: "in-progress",
+        });
+      }
+
+      setHubSnapshot((prev) =>
+        prev
+          ? {
+              ...prev,
+              terminals: [
+                term,
+                ...(prev.terminals ?? []).filter((t) => t.id !== term.id),
+              ],
+              agent_runs: [
+                run,
+                ...(prev.agent_runs ?? []).filter((r) => r.id !== run.id),
+              ],
+            }
+          : prev,
+      );
+
+      if (payload.asAgent) {
+        try {
+          const createdBot = await adoptTerminalBot({
+            terminal_id: term.id,
+            name: payload.asAgent.name,
+            role: payload.asAgent.role,
+          });
+          setHubBots((prev) => [
+            createdBot,
+            ...prev.filter(
+              (b) =>
+                b.id !== createdBot.id && b.terminal_id !== createdBot.terminal_id,
+            ),
+          ]);
+        } catch {
+          // Terminal is already live; refresh bots in background
+          void syncFromRealHub();
+        }
+      }
+
+      setActiveThreadId(term.id);
+    },
+    [syncFromRealHub, taskRefStore],
   );
 
   const handleOpenTaskChat = useCallback(
@@ -1687,7 +1786,7 @@ export function PrecisionLiveBridge({
         activeThreadId={activeThreadId}
         onSelectThread={(record) => setActiveThreadId(record.id)}
         onDeleteThread={handleDeleteThread}
-        onNewChat={() => handleCreateSession()}
+        onNewChat={() => setNewChatOpen(true)}
         agents={agentMembers}
         onSelectAgent={handleSelectAgent}
         onAdoptThread={handleAdoptThread}
@@ -1718,6 +1817,20 @@ export function PrecisionLiveBridge({
         onOpenCommandPalette={onOpenCommandPalette}
         onReferenceFileInChat={handleReferenceFileInChat}
         onStartAgentInFolder={handleStartAgentInFolder}
+      />
+
+      <PrecisionNewChatDialog
+        open={newChatOpen}
+        onOpenChange={setNewChatOpen}
+        machines={resolvedMachines.map((m) => ({
+          id: m.id,
+          name: m.name,
+          online: m.online,
+        }))}
+        recentCwds={recentCwds}
+        defaultMachineId={primaryMachine?.id ?? null}
+        defaultCwd={recentCwds[0] ?? "~"}
+        onLaunch={handleLaunchNewChat}
       />
 
       <Dialog
