@@ -526,12 +526,33 @@ export function PrecisionLiveBridge({
             return { ...prev, [thread.id]: merged };
           });
         }
-        // Sync live prompt queue for this terminal in parallel
-        try {
-          const queueSnap = await getTerminalPromptQueue(
-            thread.id,
-            opts?.signal,
+        // Refresh live agent_runs status + prompt queue in parallel so thinking state never goes stale
+        const [freshSnap, queueSnap] = await Promise.all([
+          getBootstrap(getDeviceId()).catch(() => null),
+          getTerminalPromptQueue(thread.id, opts?.signal).catch(() => null),
+        ]);
+
+        if (freshSnap) {
+          setHubSnapshot(freshSnap);
+          const liveRun = freshSnap.agent_runs?.find(
+            (r) => r.terminal_id === thread.id || r.id === thread.id,
           );
+          if (
+            liveRun &&
+            liveRun.status !== "working" &&
+            liveRun.status !== "starting"
+          ) {
+            setPendingTurnSinceByThread((p) => {
+              const since = p[thread.id];
+              if (since === undefined || Date.now() - since < 3500) return p;
+              const next = { ...p };
+              delete next[thread.id];
+              return next;
+            });
+          }
+        }
+
+        if (queueSnap) {
           const pendingItems = (queueSnap.items ?? []).filter(
             (item) => item.status === "queued",
           );
@@ -539,8 +560,6 @@ export function PrecisionLiveBridge({
             ...prev,
             [thread.id]: pendingItems,
           }));
-        } catch {
-          // Older Hub or non-terminal session
         }
       } catch {
         // Terminal may not have a JSONL agent transcript yet (plain shell)
