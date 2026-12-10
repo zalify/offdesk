@@ -30,6 +30,7 @@ import {
 } from "@/lib/localTaskRefs";
 import { detectOS, isTauri, isTauriMobile } from "@/lib/platform";
 import { Logo } from "./Primitives.web";
+import { PrecisionCommandPalette } from "./PrecisionCommandPalette.web";
 import "./Primitives.css";
 import "./PrecisionDesktopShell.css";
 
@@ -374,11 +375,27 @@ export function PrecisionDesktopShell({
   const isZh = locale === "zh-CN";
 
   const [stageOpen, setStageOpen] = useState<boolean>(defaultStageOpen);
+  const [paletteOpen, setPaletteOpen] = useState<boolean>(false);
   const [contextMenu, setContextMenu] = useState<
     | { kind: "thread"; x: number; y: number; record: LocalAgentTaskRecord }
     | { kind: "agent"; x: number; y: number; agent: PrecisionAgentMember }
     | null
   >(null);
+
+  useEffect(() => {
+    const onGlobalKeyDown = (e: KeyboardEvent) => {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
+        e.preventDefault();
+        if (onOpenCommandPalette) {
+          onOpenCommandPalette();
+        } else {
+          setPaletteOpen((prev) => !prev);
+        }
+      }
+    };
+    window.addEventListener("keydown", onGlobalKeyDown);
+    return () => window.removeEventListener("keydown", onGlobalKeyDown);
+  }, [onOpenCommandPalette]);
 
   useEffect(() => {
     if (!contextMenu) return;
@@ -590,7 +607,13 @@ export function PrecisionDesktopShell({
           <button
             type="button"
             className="odk-shell-cmdk"
-            onClick={onOpenCommandPalette}
+            onClick={() => {
+              if (onOpenCommandPalette) {
+                onOpenCommandPalette();
+              } else {
+                setPaletteOpen(true);
+              }
+            }}
             aria-label={t("nav.searchPlaceholder")}
             title={t("nav.searchPlaceholder")}
             data-testid="precision-cmdk-trigger"
@@ -1127,6 +1150,20 @@ export function PrecisionDesktopShell({
           )}
         </div>
       ) : null}
+      {/* Coss UI Command Palette (⌘K) */}
+      <PrecisionCommandPalette
+        open={paletteOpen}
+        onClose={() => setPaletteOpen(false)}
+        agents={agents}
+        threads={sortedThreads}
+        onSelectAgent={(agent) => {
+          if (onSelectAgent) onSelectAgent(agent);
+          else handleOpenThreadById(agent.terminalId);
+        }}
+        onSelectThread={handleSelectThread}
+        onNewChat={() => onNewChat?.()}
+        onSelectNav={handleSelectNav}
+      />
     </div>
   );
 }

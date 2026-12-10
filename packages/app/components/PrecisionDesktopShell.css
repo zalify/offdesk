@@ -100,32 +100,33 @@
   }
 }
 
-/* Sidebar primary action: + New chat (Coss UI tactile button) */
+/* Sidebar primary action: + New chat (Coss UI normal primary button) */
 .odk-shell-new-chat-btn {
   box-sizing: border-box;
-  display: flex;
+  display: inline-flex;
   align-items: center;
   justify-content: center;
   gap: 6px;
   width: 100%;
   height: 34px;
-  padding: 0 10px;
-  border: 1px solid rgb(var(--color-line-soft));
+  padding: 0 12px;
+  border: 1px solid transparent;
   border-radius: 8px;
-  background: rgb(var(--color-bg-2));
-  color: rgb(var(--color-fg-0));
+  background: var(--color-brand, rgb(var(--color-primary)));
+  background-clip: padding-box;
+  color: #ffffff;
   font-family: var(--font-sans);
-  font-size: 0.84375rem;
+  font-size: 0.875rem;
   font-weight: 500;
+  line-height: 1;
   cursor: pointer;
-  box-shadow: 0 1px 2px rgb(0 0 0 / 0.05);
-  transition: background-color 120ms ease, border-color 120ms ease, box-shadow 120ms ease;
+  box-shadow: 0 1px 2px rgb(0 0 0 / 0.14), inset 0 1px 0 rgb(255 255 255 / 0.18);
+  transition: filter 120ms ease, transform 80ms ease, box-shadow 120ms ease;
 }
 
 @media (hover: hover) {
   .odk-shell-new-chat-btn:hover {
-    background: rgb(var(--color-bg-1));
-    border-color: rgb(var(--color-line));
+    filter: brightness(1.06);
   }
 }
 
