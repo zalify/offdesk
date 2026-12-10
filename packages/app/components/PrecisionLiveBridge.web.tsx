@@ -772,17 +772,9 @@ export function PrecisionLiveBridge({
             color: "rgb(var(--color-fg-0))",
           }}
         >
-          {/* Chat Header (draggable + double-click to maximize on Tauri desktop) */}
+          {/* Chat Header (native Tauri drag + double-click maximize region) */}
           <div
             data-tauri-drag-region={isTauri() && !isTauriMobile() ? true : undefined}
-            onDoubleClick={(e) => {
-              if (!isTauri() || isTauriMobile()) return;
-              const target = e.target as HTMLElement | null;
-              if (target?.closest("button, input, textarea, a")) return;
-              void import("@tauri-apps/api/window")
-                .then(({ getCurrentWindow }) => getCurrentWindow().toggleMaximize())
-                .catch(() => {});
-            }}
             style={
               {
                 display: "flex",
@@ -869,6 +861,78 @@ export function PrecisionLiveBridge({
             </button>
           </div>
 
+          {/* Flat flush session context strip (no nested bordered card) */}
+          {activeThread ? (
+            <div
+              style={{
+                display: "flex",
+                alignItems: "center",
+                justifyContent: "space-between",
+                gap: 10,
+                padding: "7px 14px",
+                borderBottom: "1px solid rgb(var(--color-line-soft))",
+                background: "rgb(var(--color-bg-0))",
+                fontSize: 12,
+                lineHeight: "16px",
+                color: "rgb(var(--color-fg-2))",
+                flexShrink: 0,
+              }}
+            >
+              <div
+                style={{
+                  display: "flex",
+                  alignItems: "center",
+                  gap: 8,
+                  minWidth: 0,
+                  overflow: "hidden",
+                }}
+              >
+                <span
+                  style={{
+                    fontFamily: "var(--font-mono)",
+                    fontSize: 11,
+                    color: "rgb(var(--color-fg-1))",
+                    flexShrink: 0,
+                  }}
+                >
+                  {activeThread.agentKind} · {activeThread.machineId}
+                </span>
+                <span
+                  style={{
+                    fontFamily: "var(--font-mono)",
+                    fontSize: 11,
+                    color: "rgb(var(--color-fg-3))",
+                    overflow: "hidden",
+                    textOverflow: "ellipsis",
+                    whiteSpace: "nowrap",
+                  }}
+                >
+                  {activeThread.cwd}
+                </span>
+              </div>
+              <button
+                type="button"
+                onClick={() => onSelectStageTab("terminal")}
+                style={{
+                  display: "inline-flex",
+                  alignItems: "center",
+                  gap: 4,
+                  border: "none",
+                  background: "transparent",
+                  color: "var(--color-brand, #4F46E5)",
+                  fontSize: 11.5,
+                  fontWeight: 500,
+                  cursor: "pointer",
+                  padding: 0,
+                  flexShrink: 0,
+                }}
+              >
+                <Terminal size={12} />
+                <span>{t("stage.terminal")}</span>
+              </button>
+            </div>
+          ) : null}
+
           {/* Chat Thread Stream */}
           <div
             style={{
@@ -881,67 +945,6 @@ export function PrecisionLiveBridge({
               gap: 12,
             }}
           >
-            {activeThread ? (
-              <div
-                style={{
-                  padding: "10px 12px",
-                  borderRadius: 8,
-                  border: "1px solid rgb(var(--color-line-soft))",
-                  background: "rgb(var(--color-bg-1))",
-                  fontSize: 12,
-                  lineHeight: "18px",
-                  color: "rgb(var(--color-fg-2))",
-                }}
-              >
-                <div
-                  style={{
-                    display: "flex",
-                    alignItems: "center",
-                    justifyContent: "space-between",
-                    gap: 8,
-                    marginBottom: 4,
-                  }}
-                >
-                  <span
-                    style={{
-                      fontFamily: "var(--font-mono)",
-                      fontSize: 11,
-                      color: "rgb(var(--color-fg-1))",
-                    }}
-                  >
-                    {activeThread.agentKind} · {activeThread.machineId}
-                  </span>
-                  <button
-                    type="button"
-                    onClick={() => onSelectStageTab("terminal")}
-                    style={{
-                      display: "inline-flex",
-                      alignItems: "center",
-                      gap: 4,
-                      border: "none",
-                      background: "transparent",
-                      color: "var(--color-brand, #4F46E5)",
-                      fontSize: 11,
-                      fontWeight: 500,
-                      cursor: "pointer",
-                      padding: 0,
-                    }}
-                  >
-                    <Terminal size={12} />
-                    <span>{t("stage.terminal")}</span>
-                  </button>
-                </div>
-                <div
-                  style={{
-                    fontFamily: "var(--font-mono)",
-                    fontSize: 11,
-                    color: "rgb(var(--color-fg-3))",
-                  }}
-                >
-                  {activeThread.cwd}
-                </div>
-              </div>
-            ) : null}
 
             {threadMessages.length === 0 ? (
               <div

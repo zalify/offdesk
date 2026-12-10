@@ -354,10 +354,8 @@ export function CloudMultiListView({
         gridTemplateColumns: "minmax(188px, 224px) minmax(0, 1fr)",
         height: "100%",
         minHeight: 0,
-        background: colors.bg0,
+        background: colors.bg1,
         color: colors.fg0,
-        border: `1px solid ${colors.lineSoft}`,
-        borderRadius: 6,
         overflow: "hidden",
       }}
     >
@@ -521,14 +519,18 @@ export function CloudMultiListView({
           }}
         >
           <div
-            style={{
-              display: "flex",
-              alignItems: "center",
-              justifyContent: "space-between",
-              gap: 10,
-              padding: "10px 14px 6px",
-              flexWrap: "wrap",
-            }}
+            data-tauri-drag-region
+            style={
+              {
+                display: "flex",
+                alignItems: "center",
+                justifyContent: "space-between",
+                gap: 10,
+                padding: "10px 14px 6px",
+                flexWrap: "wrap",
+                WebkitAppRegion: "drag",
+              } as React.CSSProperties
+            }
           >
             <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
               <h2
@@ -559,12 +561,15 @@ export function CloudMultiListView({
                 onChange={(e) => setLocalQuery(e.target.value)}
                 placeholder={t("nav.searchPlaceholder")}
                 aria-label={t("nav.searchPlaceholder")}
-                style={{
-                  width: 220,
-                  height: 30,
-                  fontSize: rem(12),
-                  fontFamily: "var(--font-sans)",
-                }}
+                style={
+                  {
+                    width: 220,
+                    height: 30,
+                    fontSize: rem(12),
+                    fontFamily: "var(--font-sans)",
+                    WebkitAppRegion: "no-drag",
+                  } as React.CSSProperties
+                }
               />
             ) : null}
           </div>

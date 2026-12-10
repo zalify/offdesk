@@ -29,17 +29,9 @@
 
 /* ── Tauri Desktop Drag / Traffic-Light Titlebar Regions ───────────────── */
 .odk-shell-mac-traffic-gutter {
-  height: 28px;
+  height: 18px;
   flex-shrink: 0;
-  margin: -4px -10px 0 -12px;
-  -webkit-app-region: drag;
-}
-
-.odk-shell-drag-strip {
-  height: 28px;
-  flex-shrink: 0;
-  border-bottom: 1px solid rgb(var(--color-line-soft));
-  background: rgb(var(--color-bg-0));
+  margin: -4px -10px -4px -12px;
   -webkit-app-region: drag;
 }
 

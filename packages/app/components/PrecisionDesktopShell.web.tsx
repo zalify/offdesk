@@ -404,24 +404,6 @@ export function PrecisionDesktopShell({
   const tauriDesktop = isTauri() && !isTauriMobile();
   const isMacTauri = tauriDesktop && detectOS() === "macos";
 
-  const handleTitlebarDoubleClick = useCallback(
-    (event: React.MouseEvent<HTMLElement>) => {
-      if (!tauriDesktop) return;
-      const target = event.target as HTMLElement | null;
-      if (
-        target?.closest(
-          "button, input, textarea, select, a, [role='tab'], [data-no-window-drag]",
-        )
-      ) {
-        return;
-      }
-      void import("@tauri-apps/api/window")
-        .then(({ getCurrentWindow }) => getCurrentWindow().toggleMaximize())
-        .catch(() => {});
-    },
-    [tauriDesktop],
-  );
-
   const renderStageContent = () => {
     switch (activeStageTab) {
       case "canvas":
@@ -482,7 +464,6 @@ export function PrecisionDesktopShell({
           <div
             className="odk-shell-mac-traffic-gutter"
             data-tauri-drag-region
-            onDoubleClick={handleTitlebarDoubleClick}
             aria-hidden="true"
           />
         ) : null}
@@ -490,7 +471,6 @@ export function PrecisionDesktopShell({
         <div
           className="odk-shell-brand"
           data-tauri-drag-region={tauriDesktop ? true : undefined}
-          onDoubleClick={handleTitlebarDoubleClick}
         >
           <div className="odk-shell-brand-lockup">
             <Logo size={22} title="Offdesk" />
@@ -618,7 +598,6 @@ export function PrecisionDesktopShell({
               <div
                 className="odk-shell-stage-bar"
                 data-tauri-drag-region={tauriDesktop ? true : undefined}
-                onDoubleClick={handleTitlebarDoubleClick}
               >
                 <div
                   className="odk-shell-segmented"
@@ -666,14 +645,6 @@ export function PrecisionDesktopShell({
             className="odk-shell-full-view"
             data-testid={`precision-view-${activeNav}`}
           >
-            {tauriDesktop ? (
-              <div
-                className="odk-shell-drag-strip"
-                data-tauri-drag-region
-                onDoubleClick={handleTitlebarDoubleClick}
-                aria-hidden="true"
-              />
-            ) : null}
             {activeNav === "tasks" ? (
               renderMultiList ? (
                 renderMultiList({

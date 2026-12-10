@@ -298,10 +298,8 @@ export function TaskDocStage({
         flexDirection: "column",
         height: "100%",
         minHeight: 0,
-        background: colors.bg0,
+        background: colors.bg1,
         color: colors.fg0,
-        border: `1px solid ${colors.lineSoft}`,
-        borderRadius: 6,
         overflow: "hidden",
       }}
     >
