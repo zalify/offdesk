@@ -35,7 +35,7 @@ pub const DELIVERY_GIVE_UP_MS: i64 = 24 * 3_600_000;
 /// re-sent, to keep the at-most-once promise.
 pub const SENDING_STALE_MS: i64 = 60_000;
 /// Delivery states that may still be retried.
-pub const RETRYABLE: &[&str] = &["pending", "held_typing", "held_no_agent", "held_confirmation"];
+pub const RETRYABLE: &[&str] = &["pending", "held_typing", "held_no_agent", "held_confirmation", "held_waking"];
 /// Characters of a message's free text that go into the typed line (the node accepts about
 /// 2000 characters per line).
 const LINE_CLIP: usize = 1_200;
@@ -64,7 +64,10 @@ pub fn init_schema(conn: &Connection) -> rusqlite::Result<()> {
         );
         CREATE INDEX IF NOT EXISTS idx_bot_messages_due
             ON bot_messages(delivery_status, created_at)
-            WHERE delivery_status IN ('pending', 'held_typing', 'held_no_agent', 'held_confirmation', 'sending');
+            WHERE delivery_status IN ('pending', 'held_typing', 'held_no_agent', 'held_confirmation', 'held_waking', 'sending');
+        CREATE INDEX IF NOT EXISTS idx_bot_messages_waking
+            ON bot_messages(delivery_status, created_at)
+            WHERE delivery_status = 'held_waking';
         CREATE INDEX IF NOT EXISTS idx_bot_messages_target ON bot_messages(to_bot_id, created_at DESC);
         CREATE INDEX IF NOT EXISTS idx_bot_messages_user ON bot_messages(user_id, created_at DESC);
         ",

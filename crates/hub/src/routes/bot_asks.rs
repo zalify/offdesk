@@ -140,8 +140,10 @@ pub(crate) async fn close_as_owner(
         .map_err(bot_err)?
     };
     let manager = state.manager.clone();
+    let bot_id = ask.bot_id.clone();
     let terminal_id = ask.terminal_id.clone();
     tokio::spawn(async move {
+        let _ = manager.ensure_bot_awake(&bot_id).await;
         manager.deliver_bot_asks_for_terminal(&terminal_id).await;
     });
     Ok(ask)

@@ -11,12 +11,16 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use offdesk_protocol::{AgentKey, HubToMachine, RoutineMode, TerminalAttention, AGENT_KEYS_CAPABILITY, ROUTINE_RUN_CAPABILITY};
+use offdesk_protocol::{
+    AgentKey, BotSleepState, HubToMachine, RoutineMode, TerminalAttention, AGENT_KEYS_CAPABILITY,
+    ROUTINE_RUN_CAPABILITY,
+};
 
 use crate::db::bot_asks::{self, BotAskRow};
 use crate::db::bot_dossier;
 use crate::db::bot_messages;
 use crate::db::bot_routines;
+use crate::db::terminal_bots;
 use crate::db::{agent_runs, now_ms};
 use crate::machine_manager::MachineManager;
 use crate::prompt_queue::sanitize_prompt_body;
@@ -38,6 +42,8 @@ pub struct DeliveryContext {
     pub human_typing: bool,
     /// A confirmation prompt is on its screen.
     pub confirmation_on_screen: bool,
+    /// Hibernation lifecycle state of the target Bot.
+    pub sleep_state: BotSleepState,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -47,9 +53,19 @@ pub enum DeliveryDecision {
     Hold(&'static str),
 }
 
-/// Whether the answer may be typed now. Order matters: an unreachable terminal is just
-/// `pending` (retry), no agent is never typed into, then the human-facing holds.
+/// Whether the answer may be typed now. Order matters: a sleeping/waking Bot holds as
+/// `held_waking` (never typing into a bare shell or mid-banner), an unreachable terminal is
+/// just `pending` (retry), no agent is never typed into, then the human-facing holds.
 pub fn decide_delivery(ctx: &DeliveryContext) -> DeliveryDecision {
+    match ctx.sleep_state {
+        BotSleepState::Hibernating | BotSleepState::Hibernated | BotSleepState::Waking => {
+            return DeliveryDecision::Hold("held_waking");
+        }
+        BotSleepState::WakeFailed => {
+            return DeliveryDecision::Hold("pending");
+        }
+        BotSleepState::Active => {}
+    }
     if !ctx.reachable {
         DeliveryDecision::Hold("pending")
     } else if !ctx.agent_running {
@@ -120,13 +136,26 @@ impl MachineManager {
             Some(machine_id) => self.machine_supports(machine_id, AGENT_KEYS_CAPABILITY).await,
             None => false,
         };
+        let (agent_is_running, sleep_state) = match self.db.get() {
+            Ok(conn) => {
+                let running = agent_running(&conn, terminal_id);
+                let sleep = terminal_bots::find_active_bot_by_terminal(&conn, terminal_id)
+                    .ok()
+                    .flatten()
+                    .map(|b| b.sleep_state)
+                    .unwrap_or(BotSleepState::Active);
+                (running, sleep)
+            }
+            Err(_) => (false, BotSleepState::Active),
+        };
         let ctx = DeliveryContext {
             reachable: terminal.as_ref().is_some_and(|t| t.reachable) && can_type,
-            agent_running: self.db.get().map(|conn| agent_running(&conn, terminal_id)).unwrap_or(false),
+            agent_running: agent_is_running,
             human_typing: self.human_typing_recently(terminal_id),
             confirmation_on_screen: terminal
                 .as_ref()
                 .is_some_and(|t| t.attention == Some(TerminalAttention::Confirmation)),
+            sleep_state,
         };
         (ctx, machine_id)
     }
@@ -148,6 +177,16 @@ impl MachineManager {
     /// Try to type one answered or skipped ask. True if it was sent.
     pub async fn attempt_bot_ask_delivery(&self, ask: &BotAskRow) -> bool {
         let (ctx, machine_id) = self.delivery_context(&ask.user_id, &ask.terminal_id).await;
+        if ctx.sleep_state == BotSleepState::Hibernated {
+            let status = match self.ensure_bot_awake(&ask.bot_id).await {
+                Ok(_) => "held_waking",
+                Err(_) => "pending",
+            };
+            if let Ok(conn) = self.db.get() {
+                let _ = bot_asks::set_delivery_status(&conn, &ask.id, status);
+            }
+            return false;
+        }
         let Ok(conn) = self.db.get() else { return false };
         match decide_delivery(&ctx) {
             DeliveryDecision::Hold(status) => {
@@ -202,9 +241,14 @@ impl MachineManager {
     }
 
     /// Same guards as an ask answer (`decide_delivery`), same atomic claim.
+    /// IMPORTANT: Dossier notices NEVER wake a hibernated Bot!
     pub async fn attempt_dossier_notice_delivery(&self, notice: &bot_dossier::NoticeRow) -> bool {
         let (ctx, machine_id) = self.delivery_context(&notice.user_id, &notice.terminal_id).await;
         let Ok(conn) = self.db.get() else { return false };
+        if ctx.sleep_state == BotSleepState::Hibernated {
+            let _ = bot_dossier::set_notice_status(&conn, &notice.id, "pending");
+            return false;
+        }
         match decide_delivery(&ctx) {
             DeliveryDecision::Hold(status) => {
                 let _ = bot_dossier::set_notice_status(&conn, &notice.id, status);
@@ -259,6 +303,16 @@ impl MachineManager {
     /// Same guards as an ask answer (`decide_delivery`), same atomic claim and one-at-a-time slot.
     pub async fn attempt_bot_message_delivery(&self, msg: &bot_messages::MessageRow) -> bool {
         let (ctx, machine_id) = self.delivery_context(&msg.user_id, &msg.to_terminal_id).await;
+        if ctx.sleep_state == BotSleepState::Hibernated {
+            let status = match self.ensure_bot_awake(&msg.to_bot_id).await {
+                Ok(_) => "held_waking",
+                Err(_) => "pending",
+            };
+            if let Ok(conn) = self.db.get() {
+                let _ = bot_messages::set_message_status(&conn, &msg.id, status);
+            }
+            return false;
+        }
         let Ok(conn) = self.db.get() else { return false };
         match decide_delivery(&ctx) {
             DeliveryDecision::Hold(status) => {
@@ -370,7 +424,13 @@ mod tests {
     use offdesk_protocol::{MachineInfo, MachineToHub, RunAgent, TerminalInfo};
 
     fn ctx() -> DeliveryContext {
-        DeliveryContext { reachable: true, agent_running: true, human_typing: false, confirmation_on_screen: false }
+        DeliveryContext {
+            reachable: true,
+            agent_running: true,
+            human_typing: false,
+            confirmation_on_screen: false,
+            sleep_state: BotSleepState::Active,
+        }
     }
 
     #[test]
@@ -959,5 +1019,130 @@ mod tests {
         let run = run_of(&f, &routine);
         assert_eq!(run.status, "failed");
         assert!(run.result.unwrap().contains("within 11 minutes"));
+    }
+
+    #[test]
+    fn decide_delivery_holds_sleeping_and_waking_bots_as_held_waking() {
+        assert_eq!(
+            decide_delivery(&DeliveryContext { sleep_state: BotSleepState::Hibernated, ..ctx() }),
+            DeliveryDecision::Hold("held_waking")
+        );
+        assert_eq!(
+            decide_delivery(&DeliveryContext { sleep_state: BotSleepState::Waking, ..ctx() }),
+            DeliveryDecision::Hold("held_waking")
+        );
+        assert_eq!(
+            decide_delivery(&DeliveryContext { sleep_state: BotSleepState::Hibernating, ..ctx() }),
+            DeliveryDecision::Hold("held_waking")
+        );
+        assert_eq!(
+            decide_delivery(&DeliveryContext { sleep_state: BotSleepState::WakeFailed, ..ctx() }),
+            DeliveryDecision::Hold("pending")
+        );
+    }
+
+    #[tokio::test]
+    async fn dossier_notice_never_wakes_hibernated_bot_while_ask_answer_does() {
+        let pool = pool();
+        {
+            let conn = pool.get().unwrap();
+            crate::db::users::create_user(&conn, "u1", "test", "u1", "u1", None, "admin").unwrap();
+            crate::db::machines::ensure_machine_for_user(&conn, "m1", "u1", "m1", Some("linux"), Some("/tmp")).unwrap();
+        }
+        let manager = Arc::new(MachineManager::new(pool.clone()));
+        let (_conn_id, mut rx) = manager
+            .register_machine_with_capabilities(
+                info(),
+                Some("u1".into()),
+                vec![
+                    AGENT_KEYS_CAPABILITY.into(),
+                    offdesk_protocol::TERMINAL_HIBERNATE_CAPABILITY.into(),
+                ],
+            )
+            .await;
+        manager
+            .handle_machine_message("m1", MachineToHub::ExistingTerminals { terminals: vec![term()] })
+            .await;
+        let bot = {
+            let conn = pool.get().unwrap();
+            let b = adopt_terminal(
+                &conn,
+                "u1",
+                &AdoptRequest {
+                    terminal_id: "t1",
+                    name: "Sleeper",
+                    role: None,
+                    handle: None,
+                    space_id: None,
+                    is_manager: false,
+                },
+            )
+            .unwrap();
+            // Hibernate the Bot (adoption already queued a v1 dossier notice!).
+            crate::db::terminal_sessions::mark_hibernated(&conn, "t1", now_ms(), "/tmp", 80, 24).unwrap();
+            crate::db::terminal_bots::mark_hibernated(
+                &conn,
+                &b.id,
+                now_ms(),
+                r#"{"agent":"claude","argv":["claude","--resume","s1"],"cwd":"/tmp","cols":80,"rows":24,"bot":true,"manager":false}"#,
+                Some("s1"),
+                Some("claude"),
+            )
+            .unwrap();
+            b
+        };
+
+        // 1. Dossier notice delivery tick MUST NOT wake the Bot!
+        assert_eq!(manager.deliver_due_dossier_notices().await, 0);
+        assert!(rx.try_recv().is_err(), "dossier notice must NEVER send WakeTerminal");
+        {
+            let conn = pool.get().unwrap();
+            let row = crate::db::terminal_bots::find_bot_by_id(&conn, &bot.id).unwrap().unwrap();
+            assert_eq!(row.sleep_state, BotSleepState::Hibernated);
+        }
+
+        // 2. Answering an ask DOES wake the Bot and holds as held_waking until PromptReady.
+        let ask_id = {
+            let conn = pool.get().unwrap();
+            let q = create_ask(
+                &conn,
+                "u1",
+                &Actor::Bot(bot.id.clone()),
+                &NewAsk {
+                    question: "Proceed?",
+                    options: &["Yes".into()],
+                    recommended: None,
+                    allow_free_text: true,
+                    item: None,
+                },
+            )
+            .unwrap();
+            answer_ask(&conn, "u1", &Actor::Owner, &q.id, &AnswerInput { option_id: Some("1"), text: None }, None)
+                .unwrap();
+            q.id
+        };
+        assert_eq!(manager.deliver_due_bot_asks().await, 0);
+        assert!(matches!(rx.try_recv(), Ok(HubToMachine::WakeTerminal { .. })));
+        {
+            let conn = pool.get().unwrap();
+            let ask = find_ask(&conn, "u1", &ask_id).unwrap().unwrap();
+            assert_eq!(ask.delivery_status.as_deref(), Some("held_waking"));
+            let row = crate::db::terminal_bots::find_bot_by_id(&conn, &bot.id).unwrap().unwrap();
+            assert_eq!(row.sleep_state, BotSleepState::Waking);
+        }
+
+        // 3. TerminalWoke + TerminalPromptReady flushes the held_waking ask answer cleanly!
+        manager
+            .handle_machine_message("m1", MachineToHub::TerminalWoke { request_id: "r".into(), terminal_id: "t1".into() })
+            .await;
+        manager
+            .handle_machine_message("m1", MachineToHub::TerminalPromptReady { terminal_id: "t1".into() })
+            .await;
+        {
+            let conn = pool.get().unwrap();
+            let ask = find_ask(&conn, "u1", &ask_id).unwrap().unwrap();
+            assert_eq!(ask.delivery_status.as_deref(), Some("delivered"));
+        }
+        assert!(matches!(rx.try_recv(), Ok(HubToMachine::SendAgentKeys { .. })));
     }
 }

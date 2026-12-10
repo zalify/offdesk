@@ -105,7 +105,7 @@ pub fn init_schema(conn: &Connection) -> rusqlite::Result<()> {
         );
         CREATE INDEX IF NOT EXISTS idx_bot_dossier_notices_due
             ON bot_dossier_notices(status, created_at)
-            WHERE status IN ('pending', 'held_typing', 'held_no_agent', 'held_confirmation', 'sending');
+            WHERE status IN ('pending', 'held_typing', 'held_no_agent', 'held_confirmation', 'held_waking', 'sending');
         -- Backstop for at most one notice typed per Bot and version.
         CREATE UNIQUE INDEX IF NOT EXISTS idx_bot_dossier_notices_once
             ON bot_dossier_notices(bot_id, version) WHERE status IN ('sending', 'delivered');

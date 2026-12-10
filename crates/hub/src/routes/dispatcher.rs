@@ -129,6 +129,8 @@ pub(super) async fn queue_owner_line(state: &AppState, user_id: &str, bot_id: &s
             .map_err(db_err)?
     };
     if id.is_some() {
+        // Wake the target Bot if it is hibernated or previously failed to wake.
+        let _ = state.manager.ensure_bot_awake(bot_id).await;
         super::bot_messages::kick_delivery(state, user_id, bot_id).await;
     }
     Ok(id)
@@ -174,7 +176,12 @@ async fn send_message(
     };
     if let Some(manager) = existing {
         queue_owner_line(&state, &user_id, &manager.id, &text).await?;
-        let bot = view_one(&state, &user_id, manager).await?;
+        let refreshed = {
+            let conn = state.db.get().map_err(db_err)?;
+            terminal_bots::get_bot(&conn, &user_id, &manager.id).map_err(db_err)?
+        }
+        .unwrap_or(manager);
+        let bot = view_one(&state, &user_id, refreshed).await?;
         return Ok(Json(SendResponse { bot, created: false, delivery: "queued" }));
     }
 
@@ -527,5 +534,76 @@ mod tests {
         assert!(clean_message("\n ").is_err());
         assert!(clean_message(&"字".repeat(MAX_TEXT_CHARS)).is_ok());
         assert!(clean_message(&"字".repeat(MAX_TEXT_CHARS + 1)).is_err());
+    }
+
+    #[tokio::test]
+    async fn sending_to_hibernated_dispatcher_wakes_it_without_spawning_duplicate() {
+        use offdesk_protocol::{BotSleepState, TERMINAL_HIBERNATE_CAPABILITY};
+
+        let state = test_state();
+        let machine = MachineInfo {
+            id: "machine-a".into(),
+            name: "machine-a".into(),
+            os: "linux".into(),
+            home_dir: "/home/a".into(),
+            production: false,
+        };
+        let (_, mut rx) = state
+            .manager
+            .register_machine_with_capabilities(
+                machine,
+                Some("user-a".into()),
+                vec![
+                    AGENT_START_CAPABILITY.into(),
+                    TERMINAL_HIBERNATE_CAPABILITY.into(),
+                ],
+            )
+            .await;
+
+        let mgr_bot = {
+            let conn = state.db.get().unwrap();
+            crate::db::terminal_sessions::insert(&conn, "t-mgr", "machine-a", "调度", "/work/site", 120, 36).unwrap();
+            let b = terminal_bots::adopt_terminal(
+                &conn,
+                "user-a",
+                &AdoptRequest {
+                    terminal_id: "t-mgr",
+                    name: DISPATCHER_NAME,
+                    role: Some(DISPATCHER_ROLE),
+                    handle: None,
+                    space_id: Some("s-a"),
+                    is_manager: true,
+                },
+            )
+            .unwrap();
+            crate::db::terminal_sessions::mark_hibernated(&conn, "t-mgr", crate::db::now_ms(), "/work/site", 120, 36).unwrap();
+            terminal_bots::mark_hibernated(
+                &conn,
+                &b.id,
+                crate::db::now_ms(),
+                r#"{"agent":"claude","argv":["claude","--resume","disp-1"],"cwd":"/work/site","cols":120,"rows":36,"bot":true,"manager":true}"#,
+                Some("disp-1"),
+                Some("claude"),
+            )
+            .unwrap();
+            b
+        };
+
+        let (status, resp) = call(&state, Method::POST, "/api/spaces/s-a/dispatcher/messages", None, Some(say("开始干活"))).await;
+        assert_eq!(status, StatusCode::OK, "{resp}");
+        assert_eq!(resp["created"], false, "must never spawn a duplicate dispatcher");
+        assert_eq!(resp["delivery"], "queued");
+        assert_eq!(resp["bot"]["id"], mgr_bot.id);
+        assert_eq!(resp["bot"]["sleep_state"], BotSleepState::Waking.as_str());
+
+        // Verify WakeTerminal was sent (and NO CreateTerminal).
+        match rx.try_recv().expect("WakeTerminal") {
+            HubToMachine::WakeTerminal { terminal_id, manager, .. } => {
+                assert_eq!(terminal_id, "t-mgr");
+                assert!(manager);
+            }
+            other => panic!("expected WakeTerminal, got {other:?}"),
+        }
+        assert!(rx.try_recv().is_err());
     }
 }

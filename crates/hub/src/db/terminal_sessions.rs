@@ -1,4 +1,4 @@
-use rusqlite::{params, Connection};
+use rusqlite::{params, Connection, OptionalExtension};
 use offdesk_protocol::{TerminalOpener, TerminalOpenerKind, TerminalTitleSource};
 
 use super::now_ms;
@@ -64,7 +64,8 @@ pub fn insert(
              cwd = excluded.cwd,
              cols = excluded.cols,
              rows = excluded.rows,
-             destroyed_at = NULL",
+             destroyed_at = NULL,
+             hibernated_at = NULL",
         params![
             id,
             machine_id,
@@ -81,10 +82,51 @@ pub fn insert(
 pub fn mark_destroyed(conn: &Connection, id: &str) -> rusqlite::Result<()> {
     let destroyed_at = now_ms();
     conn.execute(
-        "UPDATE terminal_sessions SET destroyed_at = ?1 WHERE id = ?2 AND destroyed_at IS NULL",
+        "UPDATE terminal_sessions SET destroyed_at = ?1, hibernated_at = NULL WHERE id = ?2 AND destroyed_at IS NULL",
         params![destroyed_at, id],
     )?;
     Ok(())
+}
+
+/// Mark a terminal session as intentionally hibernated (distinct from `destroyed_at`:
+/// `destroyed_at` stays NULL so the row, workspace group tab, and cwd are preserved).
+pub fn mark_hibernated(
+    conn: &Connection,
+    id: &str,
+    hibernated_at: i64,
+    cwd: &str,
+    cols: u16,
+    rows: u16,
+) -> rusqlite::Result<()> {
+    conn.execute(
+        "UPDATE terminal_sessions
+         SET hibernated_at = ?1, cwd = ?2, cols = ?3, rows = ?4
+         WHERE id = ?5 AND destroyed_at IS NULL",
+        params![hibernated_at, cwd, cols as i64, rows as i64, id],
+    )?;
+    Ok(())
+}
+
+/// Clear `hibernated_at` when a hibernated terminal wakes back up.
+pub fn clear_hibernated(conn: &Connection, id: &str) -> rusqlite::Result<()> {
+    conn.execute(
+        "UPDATE terminal_sessions SET hibernated_at = NULL WHERE id = ?1",
+        params![id],
+    )?;
+    Ok(())
+}
+
+/// Whether a terminal session is currently marked hibernated (and not destroyed).
+pub fn is_hibernated(conn: &Connection, id: &str) -> rusqlite::Result<bool> {
+    let flag: Option<bool> = conn
+        .query_row(
+            "SELECT hibernated_at IS NOT NULL FROM terminal_sessions
+             WHERE id = ?1 AND destroyed_at IS NULL",
+            params![id],
+            |r| r.get(0),
+        )
+        .optional()?;
+    Ok(flag.unwrap_or(false))
 }
 
 pub fn update_size(conn: &Connection, id: &str, cols: u16, rows: u16) -> rusqlite::Result<()> {
@@ -181,7 +223,7 @@ pub fn count_active_in_workspace_group(
 }
 
 const SESSION_COLUMNS: &str = "id, machine_id, title, title_source, cwd, workspace_group_id, \
-     cols, rows, created_at, destroyed_at, opened_by_kind, opened_by_label, custom_title";
+     cols, rows, created_at, destroyed_at, hibernated_at, opened_by_kind, opened_by_label, custom_title";
 
 fn session_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<TerminalSessionRow> {
     Ok(TerminalSessionRow {
@@ -195,9 +237,10 @@ fn session_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<TerminalSessionRow> 
         rows: row.get(7)?,
         created_at: row.get(8)?,
         destroyed_at: row.get(9)?,
-        opened_by_kind: row.get(10)?,
-        opened_by_label: row.get(11)?,
-        custom_title: row.get(12)?,
+        hibernated_at: row.get(10)?,
+        opened_by_kind: row.get(11)?,
+        opened_by_label: row.get(12)?,
+        custom_title: row.get(13)?,
     })
 }
 

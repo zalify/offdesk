@@ -48,7 +48,11 @@ pub const DELIVERY_GIVE_UP_MS: i64 = 24 * 3_600_000;
 pub const SENDING_STALE_MS: i64 = 60_000;
 
 /// Delivery states that may still be retried.
-pub const RETRYABLE: &[&str] = &["pending", "held_typing", "held_no_agent", "held_confirmation"];
+pub const RETRYABLE: &[&str] = &["pending", "held_typing", "held_no_agent", "held_confirmation", "held_waking"];
+
+fn retryable_list() -> String {
+    RETRYABLE.iter().map(|s| format!("'{s}'")).collect::<Vec<_>>().join(", ")
+}
 
 pub fn init_schema(conn: &Connection) -> rusqlite::Result<()> {
     conn.execute_batch(
@@ -494,8 +498,11 @@ pub fn close_for_bot(conn: &Connection, bot_id: &str) -> rusqlite::Result<()> {
     let now = now_ms();
     conn.execute("UPDATE bot_asks SET status = 'superseded' WHERE bot_id = ?1 AND status = 'open'", params![bot_id])?;
     conn.execute(
-        "UPDATE bot_asks SET delivery_status = 'failed', delivery_updated_at = ?2
-         WHERE bot_id = ?1 AND delivery_status IN ('pending', 'held_typing', 'held_no_agent', 'held_confirmation')",
+        &format!(
+            "UPDATE bot_asks SET delivery_status = 'failed', delivery_updated_at = ?2
+             WHERE bot_id = ?1 AND delivery_status IN ({})",
+            retryable_list()
+        ),
         params![bot_id, now],
     )?;
     Ok(())
@@ -520,10 +527,13 @@ pub fn delivery_text(ask: &BotAskRow) -> String {
 /// Answered or skipped asks whose delivery is still due (oldest first), after giving up
 /// on the ones too old and on claims that never finished.
 pub fn due_deliveries(conn: &Connection, now: i64) -> rusqlite::Result<Vec<BotAskRow>> {
+    let retryable = retryable_list();
     conn.execute(
-        "UPDATE bot_asks SET delivery_status = 'failed', delivery_updated_at = ?1
-         WHERE delivery_status IN ('pending', 'held_typing', 'held_no_agent', 'held_confirmation')
-           AND answered_at < ?2",
+        &format!(
+            "UPDATE bot_asks SET delivery_status = 'failed', delivery_updated_at = ?1
+             WHERE delivery_status IN ({retryable})
+               AND answered_at < ?2"
+        ),
         params![now, now - DELIVERY_GIVE_UP_MS],
     )?;
     conn.execute(
@@ -533,7 +543,7 @@ pub fn due_deliveries(conn: &Connection, now: i64) -> rusqlite::Result<Vec<BotAs
     )?;
     let mut stmt = conn.prepare(&format!(
         "SELECT {COLUMNS} FROM bot_asks a
-         WHERE a.delivery_status IN ('pending', 'held_typing', 'held_no_agent', 'held_confirmation')
+         WHERE a.delivery_status IN ({retryable})
          ORDER BY a.answered_at ASC"
     ))?;
     let rows = stmt.query_map([], ask_row)?;
@@ -543,9 +553,12 @@ pub fn due_deliveries(conn: &Connection, now: i64) -> rusqlite::Result<Vec<BotAs
 /// Record why a delivery is waiting. Only touches a delivery that is still retryable.
 pub fn set_delivery_status(conn: &Connection, id: &str, status: &str) -> rusqlite::Result<()> {
     conn.execute(
-        "UPDATE bot_asks SET delivery_status = ?1, delivery_updated_at = ?2
-         WHERE id = ?3 AND delivery_status IN ('pending', 'held_typing', 'held_no_agent', 'held_confirmation')
-           AND delivery_status != ?1",
+        &format!(
+            "UPDATE bot_asks SET delivery_status = ?1, delivery_updated_at = ?2
+             WHERE id = ?3 AND delivery_status IN ({})
+               AND delivery_status != ?1",
+            retryable_list()
+        ),
         params![status, now_ms(), id],
     )?;
     Ok(())
@@ -556,8 +569,11 @@ pub fn set_delivery_status(conn: &Connection, id: &str, status: &str) -> rusqlit
 /// type it.
 pub fn claim_delivery(conn: &Connection, id: &str) -> rusqlite::Result<bool> {
     let changed = conn.execute(
-        "UPDATE bot_asks SET delivery_status = 'sending', delivery_updated_at = ?1
-         WHERE id = ?2 AND delivery_status IN ('pending', 'held_typing', 'held_no_agent', 'held_confirmation')",
+        &format!(
+            "UPDATE bot_asks SET delivery_status = 'sending', delivery_updated_at = ?1
+             WHERE id = ?2 AND delivery_status IN ({})",
+            retryable_list()
+        ),
         params![now_ms(), id],
     )?;
     Ok(changed > 0)

@@ -44,13 +44,20 @@ struct SendBody {
 }
 
 /// Try to type what is waiting for this Bot's terminal right now (a no-op while a guard holds).
+/// If the target Bot is hibernated or previously failed to wake, triggers an on-demand wake.
 pub(super) async fn kick_delivery(state: &AppState, user_id: &str, bot_id: &str) {
-    let terminal_id = match state.db.get() {
-        Ok(conn) => terminal_bots::get_bot(&conn, user_id, bot_id).ok().flatten().map(|b| b.terminal_id),
+    let bot = match state.db.get() {
+        Ok(conn) => terminal_bots::get_bot(&conn, user_id, bot_id).ok().flatten(),
         Err(_) => None,
     };
-    if let Some(terminal_id) = terminal_id {
-        state.manager.deliver_bot_messages_for_terminal(&terminal_id).await;
+    if let Some(bot) = bot {
+        if matches!(
+            bot.sleep_state,
+            offdesk_protocol::BotSleepState::Hibernated | offdesk_protocol::BotSleepState::WakeFailed
+        ) {
+            let _ = state.manager.ensure_bot_awake(&bot.id).await;
+        }
+        state.manager.deliver_bot_messages_for_terminal(&bot.terminal_id).await;
     }
 }
 
