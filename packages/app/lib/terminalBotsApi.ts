@@ -174,11 +174,50 @@ export async function hibernateBot(id: string): Promise<TerminalBot> {
   return res.bot;
 }
 
+export type BotRuntimeAgent = "claude" | "codex" | "antigravity";
+
+export interface SwitchBotRuntimeInput {
+  agent: BotRuntimeAgent;
+  carry_context?: boolean;
+  wake?: boolean;
+  force?: boolean;
+}
+
+export interface SwitchBotRuntimeResult {
+  bot: TerminalBot;
+  carried_messages: number;
+}
+
 /** Wake a hibernated or wake_failed Bot on demand (idempotent single-flight on the hub). */
 export async function wakeBot(id: string): Promise<TerminalBot> {
   const res = await orchRequest<{ bot: TerminalBot }>(
     "POST",
     `/api/terminal-bots/${encodeURIComponent(id)}/wake`,
+  );
+  return res.bot;
+}
+
+/** Switch a Bot's underlying agent runtime (e.g. antigravity <-> codex <-> claude), keeping its terminal_id and dossier. */
+export function switchBotRuntime(
+  id: string,
+  input: SwitchBotRuntimeInput,
+): Promise<SwitchBotRuntimeResult> {
+  const body: SwitchBotRuntimeInput = { agent: input.agent };
+  if (input.carry_context !== undefined) body.carry_context = input.carry_context;
+  if (input.wake !== undefined) body.wake = input.wake;
+  if (input.force !== undefined) body.force = input.force;
+  return orchRequest<SwitchBotRuntimeResult>(
+    "POST",
+    `/api/terminal-bots/${encodeURIComponent(id)}/switch-runtime`,
+    body,
+  );
+}
+
+/** Gracefully hibernate and immediately wake an adopted Bot to attach Offdesk hooks under the same terminal_id. */
+export async function upgradeBotHooks(id: string): Promise<TerminalBot> {
+  const res = await orchRequest<{ bot: TerminalBot }>(
+    "POST",
+    `/api/terminal-bots/${encodeURIComponent(id)}/upgrade-hooks`,
   );
   return res.bot;
 }

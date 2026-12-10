@@ -90,6 +90,11 @@ export function TeamRows({
     openBotDialog({ kind: "dossier", bot });
   };
 
+  const switchRuntime = (bot: TerminalBot) => {
+    setMenuFor(null);
+    openBotDialog({ kind: "switch_runtime", bot });
+  };
+
   const cancelBot = (bot: TerminalBot) => {
     setMenuFor(null);
     openBotDialog({ kind: "archive", bot });
@@ -139,6 +144,7 @@ export function TeamRows({
       onOpen={() => onOpenBot(bot)}
       onMakeManager={() => void makeManager(bot)}
       onDossier={() => openDossier(bot)}
+      onSwitchRuntime={() => switchRuntime(bot)}
       onHibernate={() => void hibernateRowBot(bot)}
       onWake={() => void wakeRowBot(bot)}
       onToggleKeepAwake={() => void toggleKeepAwake(bot)}
@@ -304,6 +310,7 @@ export function TeamRow({
   onOpen,
   onMakeManager,
   onDossier,
+  onSwitchRuntime,
   onHibernate,
   onWake,
   onToggleKeepAwake,
@@ -317,6 +324,7 @@ export function TeamRow({
   onOpen: () => void;
   onMakeManager: () => void;
   onDossier: () => void;
+  onSwitchRuntime?: () => void;
   onHibernate: () => void;
   onWake: () => void;
   onToggleKeepAwake: () => void;
@@ -327,6 +335,7 @@ export function TeamRow({
   const machineOnline = bot.machine_online !== false;
   const canHibernate = machineOnline && sleepState === "active" && bot.reachable !== false;
   const canWake = machineOnline && (sleepState === "hibernated" || sleepState === "wake_failed");
+  const canSwitchRuntime = machineOnline && sleepState !== "waking" && sleepState !== "hibernating";
   const asks = bot.open_asks ?? 0;
   const items = bot.open_items ?? 0;
   const reviews = bot.open_reviews ?? 0;
@@ -471,6 +480,17 @@ export function TeamRow({
           >
             档案
           </button>
+          {canSwitchRuntime && onSwitchRuntime ? (
+            <button
+              type="button"
+              data-testid="team-switch-runtime"
+              className="odk-btn odk-btn--secondary odk-btn--sm"
+              style={actionBtn}
+              onClick={onSwitchRuntime}
+            >
+              切换引擎…
+            </button>
+          ) : null}
           {canHibernate ? (
             <button
               type="button"

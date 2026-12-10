@@ -16,6 +16,7 @@ export type BotDialogRequest =
   | { kind: "import"; defaultSpaceId?: string | null }
   | { kind: "create"; isManager: boolean }
   | { kind: "edit"; bot: TerminalBot }
+  | { kind: "switch_runtime"; bot: TerminalBot }
   | { kind: "archive"; bot: TerminalBot }
   | { kind: "dossier"; bot: TerminalBot; tab?: DossierTabId };
 
