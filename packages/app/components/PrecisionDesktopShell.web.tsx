@@ -31,6 +31,7 @@ import {
 import { detectOS, isTauri, isTauriMobile } from "@/lib/platform";
 import { Logo } from "./Primitives.web";
 import { PrecisionCommandPalette } from "./PrecisionCommandPalette.web";
+import { Button } from "./ui";
 import "./Primitives.css";
 import "./PrecisionDesktopShell.css";
 
@@ -684,9 +685,10 @@ export function PrecisionDesktopShell({
         ) : null}
 
         {onNewChat ? (
-          <button
-            type="button"
-            className="odk-shell-new-chat-btn"
+          <Button
+            variant="default"
+            size="default"
+            className="w-full"
             data-testid="precision-new-session-btn"
             onClick={() => {
               onNewChat();
@@ -696,7 +698,7 @@ export function PrecisionDesktopShell({
           >
             <Plus size={15} strokeWidth={2} />
             <span>{isZh ? "新对话" : "New chat"}</span>
-          </button>
+          </Button>
         ) : null}
 
         <nav className="odk-shell-nav" aria-label="Workflow">
@@ -881,17 +883,16 @@ export function PrecisionDesktopShell({
                         {formatThreadDisplayRef(activeThread)}
                       </span>
                     ) : null}
-                    <button
-                      type="button"
-                      className="odk-btn odk-btn--xs odk-btn--ghost"
+                    <Button
+                      variant="ghost"
+                      size="icon-xs"
                       onClick={handleToggleStage}
                       aria-label="Collapse stage"
                       title="Collapse stage"
                       data-testid="precision-stage-collapse"
-                      style={{ width: 28, height: 28, padding: 0 }}
                     >
                       <PanelRightClose size={15} strokeWidth={1.75} />
-                    </button>
+                    </Button>
                   </div>
                 </div>
 
@@ -942,27 +943,17 @@ export function PrecisionDesktopShell({
         )}
       </main>
 
-      {/* Coss UI Right-Click Context Menu for Sidebar AI Members & Conversations */}
+      {/* Coss UI Right-Click Context Menu for Sidebar Agents & Conversations */}
       {contextMenu ? (
         <div
           role="menu"
           data-testid="precision-thread-context-menu"
           onClick={(e) => e.stopPropagation()}
           onContextMenu={(e) => e.preventDefault()}
+          className="fixed z-[1000] flex min-w-[188px] flex-col gap-0.5 rounded-xl border border-border-outline bg-surface p-1 font-sans shadow-xl"
           style={{
-            position: "fixed",
             left: Math.min(contextMenu.x, typeof window !== "undefined" ? window.innerWidth - 204 : contextMenu.x),
             top: Math.min(contextMenu.y, typeof window !== "undefined" ? window.innerHeight - 150 : contextMenu.y),
-            zIndex: 1000,
-            minWidth: 188,
-            padding: 4,
-            borderRadius: 12,
-            border: "1px solid rgb(var(--color-line-soft))",
-            background: "rgb(var(--color-bg-2))",
-            boxShadow: "0 10px 30px rgb(0 0 0 / 0.14), 0 1px 2px rgb(0 0 0 / 0.06)",
-            display: "flex",
-            flexDirection: "column",
-            gap: 2,
           }}
         >
           {contextMenu.kind === "agent" ? (
@@ -977,36 +968,15 @@ export function PrecisionDesktopShell({
                   else handleOpenThreadById(target.terminalId);
                   handleSelectStageTab("agent");
                 }}
-                style={{
-                  display: "flex",
-                  alignItems: "center",
-                  gap: 8,
-                  width: "100%",
-                  padding: "7px 10px",
-                  border: 0,
-                  borderRadius: 8,
-                  background: "transparent",
-                  color: "rgb(var(--color-fg-0))",
-                  fontFamily: "var(--font-sans)",
-                  fontSize: 13,
-                  fontWeight: 500,
-                  cursor: "pointer",
-                  textAlign: "left",
-                }}
+                className="flex w-full cursor-pointer items-center gap-2 rounded-lg border-0 bg-transparent px-2.5 py-[7px] text-left font-sans text-[13px] font-medium text-foreground transition-colors hover:bg-surface-hover/60"
               >
-                <SlidersHorizontal size={14} strokeWidth={1.75} style={{ color: "rgb(var(--color-fg-2))" }} />
+                <SlidersHorizontal size={14} strokeWidth={1.75} className="text-foreground-secondary" />
                 <span>{isZh ? "调教与记忆" : "Profile & Memory"}</span>
               </button>
 
               {onArchiveAgent ? (
                 <>
-                  <div
-                    style={{
-                      height: 1,
-                      margin: "2px 6px",
-                      background: "rgb(var(--color-line-soft))",
-                    }}
-                  />
+                  <div className="mx-1.5 my-0.5 h-px bg-border-outline" />
                   <button
                     type="button"
                     role="menuitem"
@@ -1015,22 +985,7 @@ export function PrecisionDesktopShell({
                       setContextMenu(null);
                       onArchiveAgent(target);
                     }}
-                    style={{
-                      display: "flex",
-                      alignItems: "center",
-                      gap: 8,
-                      width: "100%",
-                      padding: "7px 10px",
-                      border: 0,
-                      borderRadius: 8,
-                      background: "transparent",
-                      color: "rgb(var(--color-err))",
-                      fontFamily: "var(--font-sans)",
-                      fontSize: 13,
-                      fontWeight: 500,
-                      cursor: "pointer",
-                      textAlign: "left",
-                    }}
+                    className="flex w-full cursor-pointer items-center gap-2 rounded-lg border-0 bg-transparent px-2.5 py-[7px] text-left font-sans text-[13px] font-medium text-danger transition-colors hover:bg-danger/10"
                   >
                     <Trash2 size={14} strokeWidth={1.75} />
                     <span>{isZh ? "移出 Agents" : "Archive Agent"}</span>
@@ -1050,24 +1005,9 @@ export function PrecisionDesktopShell({
                     setContextMenu(null);
                     onAdoptThread(target);
                   }}
-                  style={{
-                    display: "flex",
-                    alignItems: "center",
-                    gap: 8,
-                    width: "100%",
-                    padding: "7px 10px",
-                    border: 0,
-                    borderRadius: 8,
-                    background: "transparent",
-                    color: "rgb(var(--color-fg-0))",
-                    fontFamily: "var(--font-sans)",
-                    fontSize: 13,
-                    fontWeight: 500,
-                    cursor: "pointer",
-                    textAlign: "left",
-                  }}
+                  className="flex w-full cursor-pointer items-center gap-2 rounded-lg border-0 bg-transparent px-2.5 py-[7px] text-left font-sans text-[13px] font-medium text-foreground transition-colors hover:bg-surface-hover/60"
                 >
-                  <UserPlus size={14} strokeWidth={1.75} style={{ color: "var(--color-brand, #4F46E5)" }} />
+                  <UserPlus size={14} strokeWidth={1.75} className="text-brand" />
                   <span>{isZh ? "升格为 Agent" : "Promote to Agent"}</span>
                 </button>
               ) : null}
@@ -1080,24 +1020,9 @@ export function PrecisionDesktopShell({
                   void navigator.clipboard?.writeText(refText).catch(() => {});
                   setContextMenu(null);
                 }}
-                style={{
-                  display: "flex",
-                  alignItems: "center",
-                  gap: 8,
-                  width: "100%",
-                  padding: "7px 10px",
-                  border: 0,
-                  borderRadius: 8,
-                  background: "transparent",
-                  color: "rgb(var(--color-fg-0))",
-                  fontFamily: "var(--font-sans)",
-                  fontSize: 13,
-                  fontWeight: 500,
-                  cursor: "pointer",
-                  textAlign: "left",
-                }}
+                className="flex w-full cursor-pointer items-center gap-2 rounded-lg border-0 bg-transparent px-2.5 py-[7px] text-left font-sans text-[13px] font-medium text-foreground transition-colors hover:bg-surface-hover/60"
               >
-                <Copy size={14} strokeWidth={1.75} style={{ color: "rgb(var(--color-fg-2))" }} />
+                <Copy size={14} strokeWidth={1.75} className="text-foreground-secondary" />
                 <span>
                   {isZh
                     ? `复制编号 (${formatThreadDisplayRef(contextMenu.record)})`
@@ -1105,13 +1030,7 @@ export function PrecisionDesktopShell({
                 </span>
               </button>
 
-              <div
-                style={{
-                  height: 1,
-                  margin: "2px 6px",
-                  background: "rgb(var(--color-line-soft))",
-                }}
-              />
+              <div className="mx-1.5 my-0.5 h-px bg-border-outline" />
 
               <button
                 type="button"
@@ -1126,22 +1045,7 @@ export function PrecisionDesktopShell({
                     taskRefStore.remove(target.id);
                   }
                 }}
-                style={{
-                  display: "flex",
-                  alignItems: "center",
-                  gap: 8,
-                  width: "100%",
-                  padding: "7px 10px",
-                  border: 0,
-                  borderRadius: 8,
-                  background: "transparent",
-                  color: "rgb(var(--color-err))",
-                  fontFamily: "var(--font-sans)",
-                  fontSize: 13,
-                  fontWeight: 500,
-                  cursor: "pointer",
-                  textAlign: "left",
-                }}
+                className="flex w-full cursor-pointer items-center gap-2 rounded-lg border-0 bg-transparent px-2.5 py-[7px] text-left font-sans text-[13px] font-medium text-danger transition-colors hover:bg-danger/10"
               >
                 <Trash2 size={14} strokeWidth={1.75} />
                 <span>{isZh ? "删除对话" : "Delete conversation"}</span>

@@ -9,7 +9,9 @@ import {
   Settings,
 } from "lucide-react";
 import type { LocalAgentTaskRecord } from "@offdesk/shared";
+import { cn } from "@/lib/cn";
 import { useI18n } from "@/lib/i18n";
+import { Dialog } from "./ui";
 import {
   formatThreadDisplayRef,
   type PrecisionAgentMember,
@@ -142,7 +144,14 @@ export function PrecisionCommandPalette({
       });
 
     const all = [...agentItems, ...chatItems, ...actionItems];
-    if (!q) return [...actionItems.slice(0, 1), ...agentItems, ...chatItems.slice(0, 12), ...actionItems.slice(1)];
+    if (!q) {
+      return [
+        ...actionItems.slice(0, 1),
+        ...agentItems,
+        ...chatItems.slice(0, 12),
+        ...actionItems.slice(1),
+      ];
+    }
     return all.filter((item) => {
       const hay = `${item.label} ${item.subtitle ?? ""} ${item.badge ?? ""}`.toLowerCase();
       return hay.includes(q);
@@ -150,10 +159,10 @@ export function PrecisionCommandPalette({
   }, [agents, isZh, onNewChat, onSelectAgent, onSelectNav, onSelectThread, query, threads]);
 
   useEffect(() => {
-    setActiveIndex((prev) => (items.length === 0 ? 0 : Math.min(prev, items.length - 1)));
+    setActiveIndex((prev) =>
+      items.length === 0 ? 0 : Math.min(prev, items.length - 1),
+    );
   }, [items.length]);
-
-  if (!open) return null;
 
   const runSelected = (item: PaletteItem | undefined) => {
     if (!item) return;
@@ -164,26 +173,16 @@ export function PrecisionCommandPalette({
   const renderIcon = (item: PaletteItem) => {
     if (item.icon === "agent") {
       return (
-        <span
-          style={{
-            width: 22,
-            height: 22,
-            borderRadius: 9999,
-            background: "var(--color-brand-soft, rgb(79 70 229 / 0.12))",
-            color: "var(--color-brand, #4F46E5)",
-            display: "inline-flex",
-            alignItems: "center",
-            justifyContent: "center",
-            fontSize: 11,
-            fontWeight: 600,
-            flexShrink: 0,
-          }}
-        >
+        <span className="inline-flex h-[22px] w-[22px] shrink-0 items-center justify-center rounded-full bg-brand-soft text-[11px] font-semibold text-brand">
           {item.initial ?? "A"}
         </span>
       );
     }
-    const iconProps = { size: 15, strokeWidth: 1.8, style: { color: "rgb(var(--color-fg-2))", flexShrink: 0 } };
+    const iconProps = {
+      size: 15,
+      strokeWidth: 1.8,
+      className: "shrink-0 text-foreground-secondary",
+    };
     switch (item.icon) {
       case "plus":
         return <Plus {...iconProps} />;
@@ -203,224 +202,101 @@ export function PrecisionCommandPalette({
   };
 
   return (
-    <div
-      role="dialog"
-      aria-modal="true"
-      aria-label={isZh ? "快速搜索与命令" : "Command palette"}
-      data-testid="precision-command-palette"
-      onClick={onClose}
-      style={{
-        position: "fixed",
-        inset: 0,
-        zIndex: 1200,
-        background: "rgb(0 0 0 / 0.35)",
-        display: "flex",
-        alignItems: "flex-start",
-        justifyContent: "center",
-        padding: "12vh 16px 16px",
+    <Dialog
+      open={open}
+      onOpenChange={(next) => {
+        if (!next) onClose();
       }}
+      align="top"
+      testId="precision-command-palette"
+      className="max-w-[540px]"
     >
-      <div
-        onClick={(e) => e.stopPropagation()}
-        style={{
-          width: "100%",
-          maxWidth: 540,
-          borderRadius: 16,
-          border: "1px solid rgb(var(--color-line-soft))",
-          background: "rgb(var(--color-bg-2))",
-          color: "rgb(var(--color-fg-0))",
-          boxShadow: "0 24px 64px rgb(0 0 0 / 0.24)",
-          overflow: "hidden",
-          display: "flex",
-          flexDirection: "column",
-          fontFamily: "var(--font-sans)",
-        }}
-      >
-        <div
-          style={{
-            display: "flex",
-            alignItems: "center",
-            gap: 10,
-            padding: "12px 14px",
-            borderBottom: "1px solid rgb(var(--color-line-soft))",
+      <div className="flex items-center gap-2.5 border-b border-border-outline px-3.5 py-3">
+        <Search size={16} strokeWidth={1.8} className="shrink-0 text-foreground-muted" />
+        <input
+          ref={inputRef}
+          type="text"
+          value={query}
+          onChange={(e) => {
+            setQuery(e.target.value);
+            setActiveIndex(0);
           }}
-        >
-          <Search size={16} strokeWidth={1.8} style={{ color: "rgb(var(--color-fg-3))", flexShrink: 0 }} />
-          <input
-            ref={inputRef}
-            type="text"
-            value={query}
-            onChange={(e) => {
-              setQuery(e.target.value);
-              setActiveIndex(0);
-            }}
-            onKeyDown={(e) => {
-              if (e.key === "Escape") {
-                e.preventDefault();
-                onClose();
-              } else if (e.key === "ArrowDown") {
-                e.preventDefault();
-                setActiveIndex((prev) =>
-                  items.length === 0 ? 0 : (prev + 1) % items.length,
-                );
-              } else if (e.key === "ArrowUp") {
-                e.preventDefault();
-                setActiveIndex((prev) =>
-                  items.length === 0 ? 0 : (prev - 1 + items.length) % items.length,
-                );
-              } else if (e.key === "Enter") {
-                e.preventDefault();
-                runSelected(items[activeIndex]);
-              }
-            }}
-            placeholder={
-              isZh
-                ? "搜索 Agent、ODK 对话或命令…"
-                : "Search Agents, ODK chats, or commands…"
-            }
-            style={{
-              flex: 1,
-              minWidth: 0,
-              border: 0,
-              outline: "none",
-              background: "transparent",
-              color: "rgb(var(--color-fg-0))",
-              fontSize: 14,
-              fontFamily: "var(--font-sans)",
-            }}
-          />
-          <kbd
-            style={{
-              padding: "2px 6px",
-              borderRadius: 5,
-              border: "1px solid rgb(var(--color-line-soft))",
-              background: "rgb(var(--color-bg-0))",
-              color: "rgb(var(--color-fg-3))",
-              fontSize: 11,
-              fontFamily: "var(--font-mono)",
-            }}
-          >
-            ESC
-          </kbd>
-        </div>
-
-        <div
-          style={{
-            maxHeight: 360,
-            overflowY: "auto",
-            padding: 6,
-            display: "flex",
-            flexDirection: "column",
-            gap: 2,
-          }}
-        >
-          {items.length === 0 ? (
-            <div
-              style={{
-                padding: "24px 12px",
-                textAlign: "center",
-                fontSize: 13,
-                color: "rgb(var(--color-fg-3))",
-              }}
-            >
-              {isZh ? "没有匹配的 Agent、对话或命令" : "No matching Agents, chats, or commands"}
-            </div>
-          ) : (
-            items.map((item, idx) => {
-              const selected = idx === activeIndex;
-              return (
-                <button
-                  key={item.id}
-                  type="button"
-                  onMouseEnter={() => setActiveIndex(idx)}
-                  onClick={() => runSelected(item)}
-                  style={{
-                    display: "flex",
-                    alignItems: "center",
-                    justifyContent: "space-between",
-                    gap: 10,
-                    width: "100%",
-                    padding: "8px 10px",
-                    border: 0,
-                    borderRadius: 9,
-                    background: selected ? "rgb(var(--color-bg-0))" : "transparent",
-                    color: "rgb(var(--color-fg-0))",
-                    fontFamily: "var(--font-sans)",
-                    fontSize: 13.5,
-                    textAlign: "left",
-                    cursor: "pointer",
-                  }}
-                >
-                  <span style={{ display: "flex", alignItems: "center", gap: 10, minWidth: 0, flex: 1 }}>
-                    {renderIcon(item)}
-                    <span
-                      style={{
-                        display: "flex",
-                        flexDirection: "column",
-                        minWidth: 0,
-                        flex: 1,
-                      }}
-                    >
-                      <span
-                        style={{
-                          fontWeight: 500,
-                          overflow: "hidden",
-                          textOverflow: "ellipsis",
-                          whiteSpace: "nowrap",
-                        }}
-                      >
-                        {item.label}
-                      </span>
-                      {item.subtitle ? (
-                        <span
-                          style={{
-                            fontSize: 12,
-                            color: "rgb(var(--color-fg-3))",
-                            overflow: "hidden",
-                            textOverflow: "ellipsis",
-                            whiteSpace: "nowrap",
-                          }}
-                        >
-                          {item.subtitle}
-                        </span>
-                      ) : null}
-                    </span>
-                  </span>
-                  {item.badge ? (
-                    <span
-                      style={{
-                        fontFamily: "var(--font-mono)",
-                        fontSize: 11,
-                        color: "rgb(var(--color-fg-3))",
-                        flexShrink: 0,
-                      }}
-                    >
-                      {item.badge}
-                    </span>
-                  ) : null}
-                </button>
+          onKeyDown={(e) => {
+            if (e.key === "ArrowDown") {
+              e.preventDefault();
+              setActiveIndex((prev) =>
+                items.length === 0 ? 0 : (prev + 1) % items.length,
               );
-            })
-          )}
-        </div>
-
-        <div
-          style={{
-            display: "flex",
-            alignItems: "center",
-            justifyContent: "space-between",
-            padding: "8px 14px",
-            borderTop: "1px solid rgb(var(--color-line-soft))",
-            background: "rgb(var(--color-bg-0))",
-            fontSize: 11.5,
-            color: "rgb(var(--color-fg-3))",
+            } else if (e.key === "ArrowUp") {
+              e.preventDefault();
+              setActiveIndex((prev) =>
+                items.length === 0 ? 0 : (prev - 1 + items.length) % items.length,
+              );
+            } else if (e.key === "Enter") {
+              e.preventDefault();
+              runSelected(items[activeIndex]);
+            }
           }}
-        >
-          <span>{isZh ? "↑↓ 选择 · Enter 打开" : "↑↓ Navigate · Enter to open"}</span>
-          <span>⌘K</span>
-        </div>
+          placeholder={
+            isZh
+              ? "搜索 Agent、ODK 对话或命令…"
+              : "Search Agents, ODK chats, or commands…"
+          }
+          className="min-w-0 flex-1 border-0 bg-transparent font-sans text-sm text-foreground outline-none placeholder:text-foreground-muted"
+        />
+        <kbd className="rounded border border-border-outline bg-background px-1.5 py-0.5 font-mono text-[11px] text-foreground-muted">
+          ESC
+        </kbd>
       </div>
-    </div>
+
+      <div className="flex max-h-[360px] flex-col gap-0.5 overflow-y-auto p-1.5">
+        {items.length === 0 ? (
+          <div className="px-3 py-6 text-center text-[13px] text-foreground-muted">
+            {isZh
+              ? "没有匹配的 Agent、对话或命令"
+              : "No matching Agents, chats, or commands"}
+          </div>
+        ) : (
+          items.map((item, idx) => {
+            const selected = idx === activeIndex;
+            return (
+              <button
+                key={item.id}
+                type="button"
+                onMouseEnter={() => setActiveIndex(idx)}
+                onClick={() => runSelected(item)}
+                className={cn(
+                  "flex w-full cursor-pointer items-center justify-between gap-2.5 rounded-[9px] border-0 px-2.5 py-2 text-left font-sans text-[13.5px] text-foreground transition-colors",
+                  selected ? "bg-background" : "bg-transparent",
+                )}
+              >
+                <span className="flex min-w-0 flex-1 items-center gap-2.5">
+                  {renderIcon(item)}
+                  <span className="flex min-w-0 flex-1 flex-col">
+                    <span className="truncate font-medium">{item.label}</span>
+                    {item.subtitle ? (
+                      <span className="truncate text-xs text-foreground-muted">
+                        {item.subtitle}
+                      </span>
+                    ) : null}
+                  </span>
+                </span>
+                {item.badge ? (
+                  <span className="shrink-0 font-mono text-[11px] text-foreground-muted">
+                    {item.badge}
+                  </span>
+                ) : null}
+              </button>
+            );
+          })
+        )}
+      </div>
+
+      <div className="flex items-center justify-between border-t border-border-outline bg-background px-3.5 py-2 text-[11.5px] text-foreground-muted">
+        <span>{isZh ? "↑↓ 选择 · Enter 打开" : "↑↓ Navigate · Enter to open"}</span>
+        <span>⌘K</span>
+      </div>
+    </Dialog>
   );
 }
 

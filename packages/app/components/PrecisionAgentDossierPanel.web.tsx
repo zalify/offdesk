@@ -28,8 +28,10 @@ import {
   type RuleRow,
   type SoulRow,
 } from "@/lib/botDossierApi";
+import { cn } from "@/lib/cn";
 import { useI18n } from "@/lib/i18n";
 import { patchTerminalBot } from "@/lib/terminalBotsApi";
+import { Button, Input, Textarea } from "./ui";
 import type { PrecisionAgentMember } from "./PrecisionDesktopShell.web";
 
 export interface PrecisionAgentDossierPanelProps {
@@ -51,19 +53,15 @@ export function PrecisionAgentDossierPanel({
   const [saving, setSaving] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
 
-  // Identity
   const [nameDraft, setNameDraft] = useState(agent.name);
   const [roleDraft, setRoleDraft] = useState(agent.role ?? "");
 
-  // Soul
   const [soul, setSoul] = useState<SoulRow | null>(null);
   const [soulDraft, setSoulDraft] = useState("");
 
-  // Rules
   const [rules, setRules] = useState<RuleRow[]>([]);
   const [newRuleText, setNewRuleText] = useState("");
 
-  // Memories
   const [memories, setMemories] = useState<MemoryRow[]>([]);
 
   useEffect(() => {
@@ -81,7 +79,9 @@ export function PrecisionAgentDossierPanel({
       ]);
       setSoul(soulRes);
       setSoulDraft(soulRes?.text ?? "");
-      setRules(rulesRes.filter((r) => r.status === "active" || r.status === "proposed"));
+      setRules(
+        rulesRes.filter((r) => r.status === "active" || r.status === "proposed"),
+      );
       setMemories(memRes);
     } finally {
       setLoading(false);
@@ -146,150 +146,66 @@ export function PrecisionAgentDossierPanel({
   return (
     <div
       data-testid="precision-agent-dossier"
-      style={{
-        display: "flex",
-        flexDirection: "column",
-        height: "100%",
-        minHeight: 0,
-        background: "rgb(var(--color-bg-2))",
-        color: "rgb(var(--color-fg-0))",
-      }}
+      className="flex h-full min-h-0 flex-col bg-surface font-sans text-foreground"
     >
       {/* 40px flush sub-header matching Chat context strip */}
-      <div
-        style={{
-          boxSizing: "border-box",
-          height: 40,
-          flexShrink: 0,
-          display: "flex",
-          alignItems: "center",
-          justifyContent: "space-between",
-          gap: 10,
-          padding: "0 14px",
-          borderBottom: "1px solid rgb(var(--color-line-soft))",
-          background: "rgb(var(--color-bg-2))",
-        }}
-      >
-        <div style={{ display: "flex", alignItems: "center", gap: 8, minWidth: 0 }}>
-          <span
-            style={{
-              width: 22,
-              height: 22,
-              borderRadius: 7,
-              background: "var(--color-brand-soft, rgb(79 70 229 / 0.12))",
-              color: "var(--color-brand, #4F46E5)",
-              display: "inline-flex",
-              alignItems: "center",
-              justifyContent: "center",
-              fontSize: 11.5,
-              fontWeight: 600,
-              flexShrink: 0,
-            }}
-          >
+      <div className="box-border flex h-10 shrink-0 items-center justify-between gap-2.5 border-b border-border-outline bg-surface px-3.5">
+        <div className="flex min-w-0 items-center gap-2">
+          <span className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-brand-soft text-xs font-semibold text-brand">
             {initial}
           </span>
-          <span
-            style={{
-              fontSize: 13.5,
-              fontWeight: 600,
-              overflow: "hidden",
-              textOverflow: "ellipsis",
-              whiteSpace: "nowrap",
-            }}
-          >
+          <span className="truncate text-[13.5px] font-semibold">
             {agent.name}
           </span>
           {agent.handle ? (
-            <span
-              style={{
-                fontFamily: "var(--font-mono)",
-                fontSize: 11,
-                color: "rgb(var(--color-fg-3))",
-              }}
-            >
+            <span className="font-mono text-[11px] text-foreground-muted">
               @{agent.handle}
             </span>
           ) : null}
         </div>
         {notice ? (
-          <span
-            style={{
-              fontSize: 12,
-              fontWeight: 500,
-              color: "var(--color-brand, #4F46E5)",
-              flexShrink: 0,
-            }}
-          >
+          <span className="shrink-0 text-xs font-medium text-brand">
             {notice}
           </span>
         ) : null}
       </div>
 
       {/* Scrollable body */}
-      <div
-        style={{
-          flex: 1,
-          minHeight: 0,
-          overflowY: "auto",
-          padding: "16px 16px 24px",
-          display: "flex",
-          flexDirection: "column",
-          gap: 16,
-        }}
-      >
+      <div className="flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto px-4 pb-6 pt-4">
         {/* Identity editor */}
-        <div
-          style={{
-            display: "flex",
-            flexDirection: "column",
-            gap: 8,
-            padding: 12,
-            borderRadius: 12,
-            border: "1px solid rgb(var(--color-line-soft))",
-            background: "rgb(var(--color-bg-0))",
-          }}
-        >
-          <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
-            <input
-              type="text"
-              className="odk-input"
+        <div className="flex flex-col gap-2 rounded-xl border border-border-outline bg-background p-3">
+          <div className="flex items-center gap-2">
+            <Input
+              inputSize="sm"
               value={nameDraft}
               onChange={(e) => setNameDraft(e.target.value)}
               placeholder={isZh ? "Agent 名称" : "Agent name"}
-              style={{ flex: 1, minWidth: 0 }}
+              className="flex-1"
             />
-            <button
-              type="button"
-              className="odk-btn"
+            <Button
+              variant="outline"
+              size="sm"
               disabled={saving || !nameDraft.trim()}
               onClick={() => void handleSaveIdentity()}
-              style={{ flexShrink: 0 }}
             >
-              <Save size={14} strokeWidth={1.8} />
+              <Save size={13} strokeWidth={1.8} />
               <span>{isZh ? "保存" : "Save"}</span>
-            </button>
+            </Button>
           </div>
-          <input
-            type="text"
-            className="odk-input"
+          <Input
+            inputSize="sm"
             value={roleDraft}
             onChange={(e) => setRoleDraft(e.target.value)}
-            placeholder={isZh ? "职责简介（例如：负责生成合同与审阅条款）" : "Role summary…"}
+            placeholder={
+              isZh
+                ? "职责简介（例如：负责生成合同与审阅条款）"
+                : "Role summary…"
+            }
           />
         </div>
 
         {/* Sub-tab switcher: Soul / Rules / Memory */}
-        <div
-          style={{
-            display: "inline-flex",
-            alignSelf: "flex-start",
-            gap: 2,
-            padding: 3,
-            borderRadius: 9,
-            background: "rgb(var(--color-bg-0))",
-            border: "1px solid rgb(var(--color-line-soft))",
-          }}
-        >
+        <div className="inline-flex self-start gap-0.5 rounded-[9px] border border-border-outline bg-background p-[3px]">
           {(
             [
               { id: "soul", icon: Sparkles, label: isZh ? "人设" : "Soul" },
@@ -313,22 +229,12 @@ export function PrecisionAgentDossierPanel({
                 key={id}
                 type="button"
                 onClick={() => setSubTab(id)}
-                style={{
-                  display: "inline-flex",
-                  alignItems: "center",
-                  gap: 6,
-                  height: 28,
-                  padding: "0 10px",
-                  borderRadius: 7,
-                  border: active
-                    ? "1px solid rgb(var(--color-line-soft))"
-                    : "1px solid transparent",
-                  background: active ? "rgb(var(--color-bg-2))" : "transparent",
-                  color: active ? "rgb(var(--color-fg-0))" : "rgb(var(--color-fg-2))",
-                  fontSize: 12.5,
-                  fontWeight: 500,
-                  cursor: "pointer",
-                }}
+                className={cn(
+                  "inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-[7px] border px-2.5 text-[12.5px] font-medium transition-colors",
+                  active
+                    ? "border-border-outline bg-surface text-foreground shadow-sm"
+                    : "border-transparent bg-transparent text-foreground-secondary hover:text-foreground",
+                )}
               >
                 <Icon size={13} strokeWidth={1.8} />
                 <span>{label}</span>
@@ -338,50 +244,26 @@ export function PrecisionAgentDossierPanel({
         </div>
 
         {loading ? (
-          <div
-            style={{
-              display: "flex",
-              alignItems: "center",
-              gap: 8,
-              padding: "16px 4px",
-              fontSize: 13,
-              color: "rgb(var(--color-fg-3))",
-            }}
-          >
+          <div className="flex items-center gap-2 px-1 py-4 text-[13px] text-foreground-muted">
             <Loader2 size={14} className="animate-spin" />
-            <span>{isZh ? "正在同步档案与记忆…" : "Syncing profile & memory…"}</span>
+            <span>
+              {isZh ? "正在同步档案与记忆…" : "Syncing profile & memory…"}
+            </span>
           </div>
         ) : subTab === "soul" ? (
-          <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
+          <div className="flex flex-col gap-2.5">
             {soul?.proposed_text ? (
-              <div
-                style={{
-                  padding: 12,
-                  borderRadius: 12,
-                  border: "1px solid rgb(var(--color-line-soft))",
-                  background: "rgb(var(--color-bg-0))",
-                  display: "flex",
-                  flexDirection: "column",
-                  gap: 8,
-                }}
-              >
-                <div style={{ fontSize: 12.5, fontWeight: 600 }}>
-                  {isZh ? "AI 同事提议更新人设" : "Proposed Soul Update"}
+              <div className="flex flex-col gap-2 rounded-xl border border-border-outline bg-background p-3">
+                <div className="text-[12.5px] font-semibold">
+                  {isZh ? "Agent 提议更新人设" : "Proposed Soul Update"}
                 </div>
-                <div
-                  style={{
-                    fontSize: 13,
-                    lineHeight: 1.55,
-                    whiteSpace: "pre-wrap",
-                    color: "rgb(var(--color-fg-1))",
-                  }}
-                >
+                <div className="whitespace-pre-wrap text-[13px] leading-relaxed text-foreground-secondary">
                   {soul.proposed_text}
                 </div>
-                <div style={{ display: "flex", gap: 6 }}>
-                  <button
-                    type="button"
-                    className="odk-btn odk-btn--sm odk-btn--primary"
+                <div className="flex gap-1.5">
+                  <Button
+                    variant="default"
+                    size="sm"
                     onClick={async () => {
                       const next = await acceptSoul(agent.id);
                       setSoul(next);
@@ -391,10 +273,10 @@ export function PrecisionAgentDossierPanel({
                   >
                     <Check size={13} />
                     <span>{isZh ? "采纳" : "Accept"}</span>
-                  </button>
-                  <button
-                    type="button"
-                    className="odk-btn odk-btn--sm"
+                  </Button>
+                  <Button
+                    variant="outline"
+                    size="sm"
                     onClick={async () => {
                       const next = await rejectSoul(agent.id);
                       setSoul(next);
@@ -402,53 +284,40 @@ export function PrecisionAgentDossierPanel({
                   >
                     <X size={13} />
                     <span>{isZh ? "忽略" : "Dismiss"}</span>
-                  </button>
+                  </Button>
                 </div>
               </div>
             ) : null}
 
-            <textarea
+            <Textarea
               value={soulDraft}
               onChange={(e) => setSoulDraft(e.target.value)}
               rows={10}
               placeholder={
                 isZh
-                  ? "写下这位 AI 同事的性格、工作风格、擅长领域和交付标准…"
-                  : "Describe this AI member's persona, tone, domain expertise, and standards…"
+                  ? "写下这位 Agent 的性格、工作风格、擅长领域和交付标准…"
+                  : "Describe this Agent's persona, tone, domain expertise, and standards…"
               }
-              style={{
-                width: "100%",
-                boxSizing: "border-box",
-                padding: 12,
-                borderRadius: 12,
-                border: "1px solid rgb(var(--color-line-soft))",
-                background: "rgb(var(--color-bg-2))",
-                color: "rgb(var(--color-fg-0))",
-                fontFamily: "var(--font-sans)",
-                fontSize: 13.5,
-                lineHeight: 1.6,
-                resize: "vertical",
-              }}
+              className="resize-y"
             />
 
-            <div style={{ display: "flex", justifyContent: "flex-end" }}>
-              <button
-                type="button"
-                className="odk-btn odk-btn--sm odk-btn--primary"
+            <div className="flex justify-end">
+              <Button
+                variant="default"
+                size="sm"
                 disabled={saving}
                 onClick={() => void handleSaveSoul()}
               >
-                <Save size={13} />
+                <Save size={13} strokeWidth={1.8} />
                 <span>{isZh ? "保存人设" : "Save Soul"}</span>
-              </button>
+              </Button>
             </div>
           </div>
         ) : subTab === "rules" ? (
-          <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
-            <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
-              <input
-                type="text"
-                className="odk-input"
+          <div className="flex flex-col gap-2.5">
+            <div className="flex items-center gap-2">
+              <Input
+                inputSize="sm"
                 value={newRuleText}
                 onChange={(e) => setNewRuleText(e.target.value)}
                 onKeyDown={(e) => {
@@ -462,61 +331,45 @@ export function PrecisionAgentDossierPanel({
                     ? "添加一条长期规则（例如：输出合同统一使用 Markdown + docx）"
                     : "Add a standing rule…"
                 }
-                style={{ flex: 1, minWidth: 0 }}
+                className="flex-1"
               />
-              <button
-                type="button"
-                className="odk-btn"
+              <Button
+                variant="outline"
+                size="sm"
                 disabled={saving || !newRuleText.trim()}
                 onClick={() => void handleAddRule()}
-                style={{ flexShrink: 0 }}
               >
                 <Plus size={14} strokeWidth={1.8} />
                 <span>{isZh ? "添加" : "Add"}</span>
-              </button>
+              </Button>
             </div>
 
             {rules.length === 0 ? (
-              <div style={{ fontSize: 13, color: "rgb(var(--color-fg-3))", padding: "8px 2px" }}>
-                {isZh ? "暂无规则，添加后会持久注入到这位 AI 同事的上下文。" : "No standing rules yet."}
+              <div className="px-0.5 py-2 text-[13px] text-foreground-muted">
+                {isZh
+                  ? "暂无规则，添加后会持久注入到这位 Agent 的上下文。"
+                  : "No standing rules yet."}
               </div>
             ) : (
               rules.map((rule) => (
                 <div
                   key={rule.id}
-                  style={{
-                    display: "flex",
-                    alignItems: "flex-start",
-                    justifyContent: "space-between",
-                    gap: 10,
-                    padding: "10px 12px",
-                    borderRadius: 10,
-                    border: "1px solid rgb(var(--color-line-soft))",
-                    background: "rgb(var(--color-bg-0))",
-                  }}
+                  className="flex items-start justify-between gap-2.5 rounded-[10px] border border-border-outline bg-background px-3 py-2.5"
                 >
-                  <div style={{ fontSize: 13, lineHeight: 1.5, flex: 1 }}>
+                  <div className="flex-1 text-[13px] leading-relaxed">
                     {rule.status === "proposed" ? (
-                      <span
-                        style={{
-                          display: "inline-block",
-                          marginRight: 6,
-                          fontSize: 11,
-                          fontWeight: 600,
-                          color: "var(--color-brand, #4F46E5)",
-                        }}
-                      >
+                      <span className="mr-1.5 inline-block text-[11px] font-semibold text-brand">
                         {isZh ? "[提议]" : "[Proposed]"}
                       </span>
                     ) : null}
                     {rule.text}
                   </div>
-                  <div style={{ display: "inline-flex", gap: 4, flexShrink: 0 }}>
+                  <div className="inline-flex shrink-0 gap-1">
                     {rule.status === "proposed" ? (
                       <>
-                        <button
-                          type="button"
-                          className="odk-btn odk-btn--xs odk-btn--primary"
+                        <Button
+                          variant="default"
+                          size="xs"
                           onClick={async () => {
                             const updated = await confirmRule(agent.id, rule.id);
                             setRules((prev) =>
@@ -526,31 +379,35 @@ export function PrecisionAgentDossierPanel({
                           title={isZh ? "采纳规则" : "Confirm"}
                         >
                           <Check size={12} />
-                        </button>
-                        <button
-                          type="button"
-                          className="odk-btn odk-btn--xs"
+                        </Button>
+                        <Button
+                          variant="outline"
+                          size="xs"
                           onClick={async () => {
                             await rejectRule(agent.id, rule.id);
-                            setRules((prev) => prev.filter((r) => r.id !== rule.id));
+                            setRules((prev) =>
+                              prev.filter((r) => r.id !== rule.id),
+                            );
                           }}
                           title={isZh ? "拒绝规则" : "Reject"}
                         >
                           <X size={12} />
-                        </button>
+                        </Button>
                       </>
                     ) : (
-                      <button
-                        type="button"
-                        className="odk-btn odk-btn--xs odk-btn--ghost"
+                      <Button
+                        variant="ghost"
+                        size="xs"
                         onClick={async () => {
                           await removeRule(agent.id, rule.id);
-                          setRules((prev) => prev.filter((r) => r.id !== rule.id));
+                          setRules((prev) =>
+                            prev.filter((r) => r.id !== rule.id),
+                          );
                         }}
                         title={isZh ? "移除规则" : "Remove"}
                       >
                         <Trash2 size={12} />
-                      </button>
+                      </Button>
                     )}
                   </div>
                 </div>
@@ -558,46 +415,30 @@ export function PrecisionAgentDossierPanel({
             )}
           </div>
         ) : (
-          <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
+          <div className="flex flex-col gap-2.5">
             {activeMemories.length === 0 ? (
-              <div style={{ fontSize: 13, color: "rgb(var(--color-fg-3))", padding: "8px 2px" }}>
+              <div className="px-0.5 py-2 text-[13px] text-foreground-muted">
                 {isZh
-                  ? "这位 AI 同事还没有持久记忆。随着你们私聊和协作，它会自动沉淀关键事实。"
+                  ? "这位 Agent 还没有持久记忆。随着你们私聊和协作，它会自动沉淀关键事实。"
                   : "No saved memories yet."}
               </div>
             ) : (
               activeMemories.map((mem) => (
                 <div
                   key={mem.id}
-                  style={{
-                    display: "flex",
-                    alignItems: "flex-start",
-                    justifyContent: "space-between",
-                    gap: 10,
-                    padding: "10px 12px",
-                    borderRadius: 10,
-                    border: "1px solid rgb(var(--color-line-soft))",
-                    background: "rgb(var(--color-bg-0))",
-                  }}
+                  className="flex items-start justify-between gap-2.5 rounded-[10px] border border-border-outline bg-background px-3 py-2.5"
                 >
-                  <div style={{ flex: 1, minWidth: 0 }}>
+                  <div className="min-w-0 flex-1">
                     {mem.topic ? (
-                      <div
-                        style={{
-                          fontSize: 11.5,
-                          fontWeight: 600,
-                          color: "rgb(var(--color-fg-2))",
-                          marginBottom: 3,
-                        }}
-                      >
+                      <div className="mb-0.5 text-[11.5px] font-semibold text-foreground-secondary">
                         {mem.topic}
                       </div>
                     ) : null}
-                    <div style={{ fontSize: 13, lineHeight: 1.5 }}>{mem.text}</div>
+                    <div className="text-[13px] leading-relaxed">{mem.text}</div>
                   </div>
-                  <button
-                    type="button"
-                    className="odk-btn odk-btn--xs odk-btn--ghost"
+                  <Button
+                    variant="ghost"
+                    size="xs"
                     onClick={async () => {
                       const updated = await forgetMemory(agent.id, mem.id);
                       setMemories((prev) =>
@@ -607,14 +448,14 @@ export function PrecisionAgentDossierPanel({
                     title={isZh ? "遗忘此记忆" : "Forget memory"}
                   >
                     <Trash2 size={12} />
-                  </button>
+                  </Button>
                 </div>
               ))
             )}
 
             {forgottenMemories.length > 0 ? (
-              <div style={{ marginTop: 6, display: "flex", flexDirection: "column", gap: 6 }}>
-                <div style={{ fontSize: 12, color: "rgb(var(--color-fg-3))" }}>
+              <div className="mt-1.5 flex flex-col gap-1.5">
+                <div className="text-xs text-foreground-muted">
                   {isZh
                     ? `已遗忘 (${forgottenMemories.length})`
                     : `Forgotten (${forgottenMemories.length})`}
@@ -622,24 +463,12 @@ export function PrecisionAgentDossierPanel({
                 {forgottenMemories.map((mem) => (
                   <div
                     key={mem.id}
-                    style={{
-                      display: "flex",
-                      alignItems: "center",
-                      justifyContent: "space-between",
-                      gap: 10,
-                      padding: "8px 12px",
-                      borderRadius: 10,
-                      border: "1px dashed rgb(var(--color-line-soft))",
-                      color: "rgb(var(--color-fg-3))",
-                      fontSize: 12.5,
-                    }}
+                    className="flex items-center justify-between gap-2.5 rounded-[10px] border border-dashed border-border-outline px-3 py-2 text-[12.5px] text-foreground-muted"
                   >
-                    <span style={{ textDecoration: "line-through", flex: 1 }}>
-                      {mem.text}
-                    </span>
-                    <button
-                      type="button"
-                      className="odk-btn odk-btn--xs"
+                    <span className="flex-1 line-through">{mem.text}</span>
+                    <Button
+                      variant="outline"
+                      size="xs"
                       onClick={async () => {
                         const updated = await restoreMemory(agent.id, mem.id);
                         setMemories((prev) =>
@@ -649,7 +478,7 @@ export function PrecisionAgentDossierPanel({
                     >
                       <RotateCcw size={12} />
                       <span>{isZh ? "恢复" : "Restore"}</span>
-                    </button>
+                    </Button>
                   </div>
                 ))}
               </div>

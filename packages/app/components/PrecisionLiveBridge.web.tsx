@@ -79,6 +79,16 @@ import {
   type ChatAgentActivity,
 } from "./PrecisionChatPane.web";
 import { PrecisionWorkbench } from "./PrecisionWorkbench.web";
+import {
+  Button,
+  Dialog,
+  DialogBody,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+  Input,
+} from "./ui";
 
 export const UI_MODE_STORAGE_KEY = "offdesk:ui-mode";
 export type UiMode = "precision" | "legacy";
@@ -1435,61 +1445,31 @@ export function PrecisionLiveBridge({
               }
             >
               {activeAgent ? (
-                <button
-                  type="button"
+                <Button
+                  variant="outline"
+                  size="sm"
                   data-testid="precision-agent-dossier-btn"
                   onClick={() => onSelectStageTab("agent")}
-                  style={
-                    {
-                      display: "inline-flex",
-                      alignItems: "center",
-                      gap: 5,
-                      height: 30,
-                      padding: "0 10px",
-                      borderRadius: 8,
-                      border: "1px solid rgb(var(--color-line-soft))",
-                      background: "rgb(var(--color-bg-2))",
-                      color: "rgb(var(--color-fg-0))",
-                      fontSize: 12.5,
-                      fontWeight: 500,
-                      cursor: "pointer",
-                      boxShadow: "0 1px 2px rgb(0 0 0 / 0.05)",
-                      WebkitAppRegion: "no-drag",
-                    } as React.CSSProperties
-                  }
+                  style={{ WebkitAppRegion: "no-drag" } as React.CSSProperties}
                   title={isZh ? "打开人设、规则与记忆" : "Open Soul, Rules & Memory"}
                 >
                   <SlidersHorizontal size={13} strokeWidth={1.8} />
                   <span>{isZh ? "调教与记忆" : "Profile"}</span>
-                </button>
+                </Button>
               ) : null}
 
               {!stageOpen ? (
-                <button
-                  type="button"
+                <Button
+                  variant="outline"
+                  size="icon-sm"
                   data-testid="precision-stage-expand"
                   onClick={onToggleStage}
                   aria-label={isZh ? "展开右侧工具面板" : "Open stage panel"}
                   title={isZh ? "展开画布 / 文档 / 文件 / 终端" : "Open Canvas / Doc / Files / Terminal"}
-                  style={
-                    {
-                      display: "inline-flex",
-                      alignItems: "center",
-                      justifyContent: "center",
-                      width: 30,
-                      height: 30,
-                      borderRadius: 8,
-                      border: "1px solid rgb(var(--color-line-soft))",
-                      background: "rgb(var(--color-bg-2))",
-                      color: "rgb(var(--color-fg-1))",
-                      cursor: "pointer",
-                      boxShadow: "0 1px 2px rgb(0 0 0 / 0.05)",
-                      WebkitAppRegion: "no-drag",
-                    } as React.CSSProperties
-                  }
+                  style={{ WebkitAppRegion: "no-drag" } as React.CSSProperties}
                 >
                   <PanelRight size={15} strokeWidth={1.75} />
-                </button>
+                </Button>
               ) : null}
             </div>
           </div>
@@ -1731,90 +1711,70 @@ export function PrecisionLiveBridge({
         onStartAgentInFolder={handleStartAgentInFolder}
       />
 
-      {adoptDialog ? (
-        <div
-          role="dialog"
-          aria-modal="true"
-          data-testid="precision-adopt-dialog"
-          onClick={() => !adoptDialog.saving && setAdoptDialog(null)}
-          style={{
-            position: "fixed",
-            inset: 0,
-            zIndex: 1100,
-            background: "rgb(0 0 0 / 0.35)",
-            display: "flex",
-            alignItems: "center",
-            justifyContent: "center",
-            padding: 16,
-          }}
-        >
-          <div
-            onClick={(e) => e.stopPropagation()}
-            style={{
-              width: "100%",
-              maxWidth: 400,
-              padding: 18,
-              borderRadius: 16,
-              border: "1px solid rgb(var(--color-line-soft))",
-              background: "rgb(var(--color-bg-2))",
-              color: "rgb(var(--color-fg-0))",
-              boxShadow: "0 20px 50px rgb(0 0 0 / 0.22)",
-              display: "flex",
-              flexDirection: "column",
-              gap: 12,
-              fontFamily: "var(--font-sans)",
-            }}
-          >
-            <div style={{ fontSize: 15, fontWeight: 600 }}>
-              {isZh ? "升格为 Agent" : "Promote to Agent"}
-            </div>
-            <div style={{ fontSize: 13, color: "rgb(var(--color-fg-2))", lineHeight: 1.5 }}>
-              {isZh
-                ? "给这位 Agent 起个名字和职责，之后会以圆形头像固定显示在左侧「Agents」横排中，并拥有独立的人设、规则和长期记忆。"
-                : "Give this Agent a name and role. It will be pinned in your Agents bar with its own Soul, Rules, and Memory."}
-            </div>
-            <input
-              type="text"
-              className="odk-input"
-              autoFocus
-              value={adoptDialog.name}
-              onChange={(e) =>
-                setAdoptDialog((prev) => (prev ? { ...prev, name: e.target.value } : null))
-              }
-              placeholder={isZh ? "名字（例如：专门写合同的）" : "Name"}
-            />
-            <input
-              type="text"
-              className="odk-input"
-              value={adoptDialog.role}
-              onChange={(e) =>
-                setAdoptDialog((prev) => (prev ? { ...prev, role: e.target.value } : null))
-              }
-              onKeyDown={(e) => {
-                if (e.key === "Enter") {
-                  e.preventDefault();
-                  void handleSubmitAdopt();
+      <Dialog
+        open={Boolean(adoptDialog)}
+        onOpenChange={(open) => {
+          if (!open && !adoptDialog?.saving) setAdoptDialog(null);
+        }}
+        testId="precision-adopt-dialog"
+        className="max-w-[400px]"
+      >
+        {adoptDialog ? (
+          <>
+            <DialogHeader>
+              <DialogTitle>
+                {isZh ? "升格为 Agent" : "Promote to Agent"}
+              </DialogTitle>
+              <DialogDescription>
+                {isZh
+                  ? "给这位 Agent 起个名字和职责，之后会以圆形头像固定显示在左侧「Agents」横排中，并拥有独立的人设、规则和长期记忆。"
+                  : "Give this Agent a name and role. It will be pinned in your Agents bar with its own Soul, Rules, and Memory."}
+              </DialogDescription>
+            </DialogHeader>
+            <DialogBody>
+              <Input
+                autoFocus
+                value={adoptDialog.name}
+                onChange={(e) =>
+                  setAdoptDialog((prev) =>
+                    prev ? { ...prev, name: e.target.value } : null,
+                  )
                 }
-              }}
-              placeholder={isZh ? "职责简介（可选）" : "Role summary (optional)"}
-            />
-            {adoptDialog.error ? (
-              <div style={{ fontSize: 12.5, color: "rgb(var(--color-err))" }}>
-                {adoptDialog.error}
-              </div>
-            ) : null}
-            <div style={{ display: "flex", justifyContent: "flex-end", gap: 8, marginTop: 4 }}>
-              <button
-                type="button"
-                className="odk-btn odk-btn--sm"
+                placeholder={isZh ? "名字（例如：专门写合同的）" : "Name"}
+              />
+              <Input
+                value={adoptDialog.role}
+                onChange={(e) =>
+                  setAdoptDialog((prev) =>
+                    prev ? { ...prev, role: e.target.value } : null,
+                  )
+                }
+                onKeyDown={(e) => {
+                  if (e.key === "Enter") {
+                    e.preventDefault();
+                    void handleSubmitAdopt();
+                  }
+                }}
+                placeholder={isZh ? "职责简介（可选）" : "Role summary (optional)"}
+              />
+              {adoptDialog.error ? (
+                <div className="text-[12.5px] text-danger">
+                  {adoptDialog.error}
+                </div>
+              ) : null}
+            </DialogBody>
+            <DialogFooter>
+              <Button
+                variant="outline"
+                size="sm"
                 disabled={adoptDialog.saving}
                 onClick={() => setAdoptDialog(null)}
               >
                 {isZh ? "取消" : "Cancel"}
-              </button>
-              <button
-                type="button"
-                className="odk-btn odk-btn--sm odk-btn--primary"
+              </Button>
+              <Button
+                variant="default"
+                size="sm"
                 disabled={adoptDialog.saving || !adoptDialog.name.trim()}
                 onClick={() => void handleSubmitAdopt()}
               >
@@ -1825,11 +1785,11 @@ export function PrecisionLiveBridge({
                   : isZh
                     ? "确认升格"
                     : "Promote"}
-              </button>
-            </div>
-          </div>
-        </div>
-      ) : null}
+              </Button>
+            </DialogFooter>
+          </>
+        ) : null}
+      </Dialog>
     </>
   );
 }
