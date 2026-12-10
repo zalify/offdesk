@@ -5,6 +5,7 @@ import {
   extractAllAttachments,
   formatAttachmentSize,
   groupTranscriptBlocks,
+  parseFileHrefPath,
   renderSafeMarkdownHtml,
 } from "./PrecisionChatPane.web";
 import type { TerminalTranscriptMessage } from "@/lib/terminalTranscriptApi";
@@ -73,5 +74,12 @@ describe("PrecisionChatPane helpers", () => {
     expect(html).toContain("<strong>Bold</strong>");
     expect(html).toContain("<code>code</code>");
     expect(html).not.toContain("<script>");
+  });
+
+  it("parses file:// hrefs with spaces and line fragments", () => {
+    expect(
+      parseFileHrefPath("file:///Users/test/Offdesk%20Dev.app#L10-L20"),
+    ).toBe("/Users/test/Offdesk Dev.app");
+    expect(parseFileHrefPath("https://coss.com/ui")).toBeNull();
   });
 });

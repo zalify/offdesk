@@ -31,8 +31,13 @@ import {
   pathBasename,
   splitAttachMessage,
 } from "@/lib/assistantAttach";
+import { fetchRemoteFile } from "@/lib/fetchRemoteFile";
 import { isAbortError, uploadToDirectory } from "@/lib/fileManager";
 import { useI18n } from "@/lib/i18n";
+import {
+  isExternalNavigableUrl,
+  openExternalUrl,
+} from "@/lib/openExternalUrl";
 import type { TerminalTranscriptMessage } from "@/lib/terminalTranscriptApi";
 import type { HubChatMessage } from "@/lib/usePrecisionHubChat";
 import "./PrecisionChatPane.css";
@@ -181,6 +186,22 @@ function escapeHtml(raw: string): string {
     .replace(/</g, "&lt;")
     .replace(/>/g, "&gt;")
     .replace(/"/g, "&quot;");
+}
+
+/**
+ * Extract a decoded filesystem path from a `file://` href (stripping any `#L10-L20` fragment).
+ */
+export function parseFileHrefPath(href: string): string | null {
+  const trimmed = href.trim();
+  if (!trimmed.toLowerCase().startsWith("file://")) return null;
+  const withoutScheme = trimmed.slice("file://".length);
+  const hashIdx = withoutScheme.indexOf("#");
+  const rawPath = hashIdx >= 0 ? withoutScheme.slice(0, hashIdx) : withoutScheme;
+  try {
+    return decodeURIComponent(rawPath);
+  } catch {
+    return rawPath;
+  }
 }
 
 /**
@@ -531,6 +552,40 @@ export function PrecisionChatPane({
     [addFiles],
   );
 
+  const handleProseClick = useCallback(
+    (e: React.MouseEvent<HTMLDivElement>) => {
+      const target = e.target as HTMLElement | null;
+      const anchor = target?.closest("a[href]") as HTMLAnchorElement | null;
+      if (!anchor) return;
+      const href = anchor.getAttribute("href")?.trim() ?? "";
+      if (!href) return;
+
+      e.preventDefault();
+      e.stopPropagation();
+
+      if (isExternalNavigableUrl(href)) {
+        openExternalUrl(href);
+        return;
+      }
+
+      const filePath = parseFileHrefPath(href);
+      if (filePath && machineId) {
+        const name = pathBasename(filePath);
+        setAttachNotice(
+          isZh ? `正在获取远端文件 ${name}…` : `Fetching remote file ${name}…`,
+        );
+        void fetchRemoteFile({
+          machineId,
+          path: filePath,
+          cwd: activeThread?.cwd,
+        }).finally(() => {
+          window.setTimeout(() => setAttachNotice(null), 2500);
+        });
+      }
+    },
+    [activeThread?.cwd, isZh, machineId],
+  );
+
   return (
     <div className="coss-chat-root">
       {/* Scrollable conversation stream */}
@@ -815,6 +870,7 @@ export function PrecisionChatPane({
                 <div key={msg.id} className="coss-chat-agent-row">
                   <div
                     className="coss-chat-prose"
+                    onClick={handleProseClick}
                     dangerouslySetInnerHTML={{
                       __html: renderSafeMarkdownHtml(msg.text),
                     }}
@@ -836,6 +892,7 @@ export function PrecisionChatPane({
                 <div key={msg.id} className="coss-chat-agent-row">
                   <div
                     className="coss-chat-prose"
+                    onClick={handleProseClick}
                     dangerouslySetInnerHTML={{
                       __html: renderSafeMarkdownHtml(msg.text),
                     }}
