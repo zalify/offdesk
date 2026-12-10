@@ -1,0 +1,496 @@
+/* Coss UI Chat Stream & Composer styles for ODK Precision */
+
+.coss-chat-root {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-height: 0;
+  background: rgb(var(--color-bg-2));
+  color: rgb(var(--color-fg-0));
+  font-family: var(--font-sans);
+}
+
+.coss-chat-scroll {
+  position: relative;
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 20px 20px 28px;
+}
+
+.coss-chat-column {
+  width: 100%;
+  max-width: 780px;
+  margin: 0 auto;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+/* ── Coss ChatBubble (outgoing user message) ───────────────────────────── */
+.coss-chat-user-row {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 4px;
+}
+
+.coss-chat-user-bubble {
+  max-width: min(82%, 600px);
+  padding: 10px 14px;
+  border-radius: 16px 6px 16px 16px;
+  background: rgb(var(--color-bg-3) / 0.65);
+  color: rgb(var(--color-fg-0));
+  font-size: 0.875rem;
+  line-height: 1.55;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.coss-chat-meta {
+  font-family: var(--font-mono);
+  font-size: 0.6875rem;
+  color: rgb(var(--color-fg-3));
+  padding: 0 2px;
+}
+
+.coss-chat-user-attachments {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 6px;
+  margin-bottom: 4px;
+}
+
+.coss-chat-att-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 26px;
+  padding: 0 9px;
+  border-radius: 8px;
+  border: 1px solid rgb(var(--color-line-soft));
+  background: rgb(var(--color-bg-2));
+  color: rgb(var(--color-fg-1));
+  font-size: 0.75rem;
+  font-weight: 500;
+  max-width: 240px;
+}
+
+/* ── Agent Markdown Prose ──────────────────────────────────────────────── */
+.coss-chat-agent-row {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 4px;
+  width: 100%;
+}
+
+.coss-chat-prose {
+  width: 100%;
+  font-size: 0.875rem;
+  line-height: 1.65;
+  color: rgb(var(--color-fg-0));
+  word-break: break-word;
+}
+
+.coss-chat-prose > :first-child {
+  margin-top: 0;
+}
+
+.coss-chat-prose > :last-child {
+  margin-bottom: 0;
+}
+
+.coss-chat-prose p {
+  margin: 0 0 10px;
+}
+
+.coss-chat-prose h1,
+.coss-chat-prose h2,
+.coss-chat-prose h3,
+.coss-chat-prose h4 {
+  margin: 14px 0 6px;
+  font-weight: 600;
+  line-height: 1.35;
+  color: rgb(var(--color-fg-0));
+}
+
+.coss-chat-prose h1 { font-size: 1.0625rem; }
+.coss-chat-prose h2 { font-size: 0.96875rem; }
+.coss-chat-prose h3 { font-size: 0.9rem; }
+
+.coss-chat-prose ul,
+.coss-chat-prose ol {
+  margin: 0 0 10px;
+  padding-left: 20px;
+}
+
+.coss-chat-prose li {
+  margin: 3px 0;
+}
+
+.coss-chat-prose strong {
+  font-weight: 600;
+  color: rgb(var(--color-fg-0));
+}
+
+.coss-chat-prose code {
+  font-family: var(--font-mono);
+  font-size: 0.8125rem;
+  padding: 1px 5px;
+  border-radius: 5px;
+  background: rgb(var(--color-bg-3) / 0.55);
+  color: rgb(var(--color-fg-0));
+}
+
+.coss-chat-prose pre {
+  margin: 10px 0;
+  padding: 12px 14px;
+  border-radius: 10px;
+  border: 1px solid rgb(var(--color-line-soft));
+  background: rgb(var(--color-bg-0));
+  overflow-x: auto;
+}
+
+.coss-chat-prose pre code {
+  padding: 0;
+  background: transparent;
+  font-size: 0.78125rem;
+  line-height: 1.55;
+}
+
+.coss-chat-prose a {
+  color: var(--color-brand, #4f46e5);
+  text-decoration: none;
+}
+
+.coss-chat-prose a:hover {
+  text-decoration: underline;
+}
+
+.coss-chat-prose blockquote {
+  margin: 8px 0;
+  padding: 2px 12px;
+  border-left: 2px solid rgb(var(--color-line));
+  color: rgb(var(--color-fg-2));
+}
+
+/* ── Tool Calls Group (Coss Collapsible neutral hairline) ──────────────── */
+.coss-tool-group {
+  display: flex;
+  flex-direction: column;
+  border-radius: 10px;
+  border: 1px solid rgb(var(--color-line-soft));
+  background: rgb(var(--color-bg-0));
+  overflow: hidden;
+}
+
+.coss-tool-group-trigger {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  width: 100%;
+  padding: 7px 12px;
+  border: 0;
+  background: transparent;
+  color: rgb(var(--color-fg-2));
+  font-family: var(--font-sans);
+  font-size: 0.8125rem;
+  font-weight: 500;
+  cursor: pointer;
+  text-align: left;
+  transition: background-color 120ms ease, color 120ms ease;
+}
+
+.coss-tool-group-trigger:hover {
+  background: rgb(var(--color-bg-3) / 0.45);
+  color: rgb(var(--color-fg-0));
+}
+
+.coss-tool-list {
+  display: flex;
+  flex-direction: column;
+  border-top: 1px solid rgb(var(--color-line-soft));
+  background: rgb(var(--color-bg-2));
+}
+
+.coss-tool-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 12px;
+  border-bottom: 1px solid rgb(var(--color-line-soft));
+  font-family: var(--font-mono);
+  font-size: 0.75rem;
+  color: rgb(var(--color-fg-2));
+  min-width: 0;
+}
+
+.coss-tool-row:last-child {
+  border-bottom: 0;
+}
+
+.coss-tool-name {
+  font-weight: 600;
+  color: rgb(var(--color-fg-1));
+  flex-shrink: 0;
+}
+
+.coss-tool-arg {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+}
+
+/* ── Jump to latest button (Coss UI) ───────────────────────────────────── */
+.coss-jump-latest-wrap {
+  position: sticky;
+  bottom: 10px;
+  display: flex;
+  justify-content: center;
+  pointer-events: none;
+  z-index: 10;
+}
+
+.coss-jump-latest-btn {
+  pointer-events: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 30px;
+  padding: 0 12px;
+  border-radius: 9999px;
+  border: 1px solid rgb(var(--color-line-soft));
+  background: rgb(var(--color-bg-2));
+  color: rgb(var(--color-fg-0));
+  font-family: var(--font-sans);
+  font-size: 0.75rem;
+  font-weight: 500;
+  cursor: pointer;
+  box-shadow: 0 4px 12px rgb(0 0 0 / 0.08);
+  transition: transform 120ms ease, background-color 120ms ease;
+}
+
+.coss-jump-latest-btn:hover {
+  background: rgb(var(--color-bg-1));
+  transform: translateY(-1px);
+}
+
+/* ── Coss UI Floating Composer (rounded-2xl, attachment tray, ArrowUp) ─── */
+.coss-composer-shell {
+  flex-shrink: 0;
+  padding: 10px 20px 14px;
+  background: rgb(var(--color-bg-2));
+}
+
+.coss-composer-inner {
+  width: 100%;
+  max-width: 780px;
+  margin: 0 auto;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.coss-composer-card {
+  display: flex;
+  flex-direction: column;
+  border-radius: 16px;
+  border: 1px solid rgb(var(--color-line));
+  background: rgb(var(--color-bg-2));
+  background-clip: padding-box;
+  box-shadow: 0 1px 3px rgb(0 0 0 / 0.05);
+  transition: border-color 140ms ease, box-shadow 140ms ease, background-color 140ms ease;
+}
+
+.coss-composer-card:focus-within {
+  border-color: var(--color-brand, #4f46e5);
+  box-shadow: 0 0 0 3px rgb(var(--color-brand-rgb, 79 70 229) / 0.14);
+}
+
+.coss-composer-card--dragging {
+  border-color: var(--color-brand, #4f46e5);
+  background: rgb(var(--color-brand-rgb, 79 70 229) / 0.04);
+}
+
+.coss-composer-attachments {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 10px 12px 2px;
+}
+
+.coss-composer-att-chip {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  height: 44px;
+  padding: 4px 10px 4px 6px;
+  border-radius: 10px;
+  border: 1px solid rgb(var(--color-line-soft));
+  background: rgb(var(--color-bg-0));
+  max-width: 240px;
+}
+
+.coss-composer-att-thumb {
+  width: 34px;
+  height: 34px;
+  border-radius: 6px;
+  object-fit: cover;
+  flex-shrink: 0;
+  border: 1px solid rgb(var(--color-line-soft));
+}
+
+.coss-composer-att-icon {
+  width: 34px;
+  height: 34px;
+  border-radius: 6px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: rgb(var(--color-bg-2));
+  border: 1px solid rgb(var(--color-line-soft));
+  color: rgb(var(--color-fg-2));
+  flex-shrink: 0;
+}
+
+.coss-composer-att-info {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  gap: 1px;
+}
+
+.coss-composer-att-name {
+  font-size: 0.75rem;
+  font-weight: 500;
+  color: rgb(var(--color-fg-0));
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.coss-composer-att-sub {
+  font-family: var(--font-mono);
+  font-size: 0.65625rem;
+  color: rgb(var(--color-fg-3));
+}
+
+.coss-composer-att-remove {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  border: 0;
+  border-radius: 9999px;
+  background: transparent;
+  color: rgb(var(--color-fg-3));
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+.coss-composer-att-remove:hover {
+  background: rgb(var(--color-bg-3));
+  color: rgb(var(--color-fg-0));
+}
+
+.coss-composer-textarea {
+  box-sizing: border-box;
+  width: 100%;
+  min-height: 44px;
+  max-height: 180px;
+  padding: 12px 14px 6px;
+  border: 0;
+  background: transparent;
+  color: rgb(var(--color-fg-0));
+  font-family: var(--font-sans);
+  font-size: 0.875rem;
+  line-height: 1.5;
+  resize: none;
+  outline: none;
+}
+
+.coss-composer-textarea::placeholder {
+  color: rgb(var(--color-fg-3));
+}
+
+.coss-composer-actions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 10px 8px;
+}
+
+.coss-composer-action-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.coss-composer-icon-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  height: 30px;
+  padding: 0 9px;
+  border: 1px solid transparent;
+  border-radius: 8px;
+  background: transparent;
+  color: rgb(var(--color-fg-2));
+  font-family: var(--font-sans);
+  font-size: 0.8125rem;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background-color 120ms ease, color 120ms ease;
+}
+
+.coss-composer-icon-btn:hover:not(:disabled) {
+  background: rgb(var(--color-bg-3) / 0.65);
+  color: rgb(var(--color-fg-0));
+}
+
+.coss-composer-icon-btn:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+.coss-composer-send-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 32px;
+  height: 32px;
+  border: 0;
+  border-radius: 9999px;
+  background: var(--color-brand, #4f46e5);
+  color: #ffffff;
+  cursor: pointer;
+  box-shadow: 0 1px 2px rgb(0 0 0 / 0.14), inset 0 1px 0 rgb(255 255 255 / 0.18);
+  transition: opacity 120ms ease, transform 120ms ease, filter 120ms ease;
+}
+
+.coss-composer-send-btn:hover:not(:disabled) {
+  filter: brightness(1.06);
+}
+
+.coss-composer-send-btn:disabled {
+  opacity: 0.38;
+  cursor: default;
+  box-shadow: none;
+}
+
+.coss-composer-hint-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 0 4px;
+  font-size: 0.75rem;
+  color: rgb(var(--color-fg-3));
+}

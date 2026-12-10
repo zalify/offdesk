@@ -8,7 +8,7 @@ import React, {
   useState,
   useSyncExternalStore,
 } from "react";
-import { PanelRight, Plus, Send, Terminal } from "lucide-react";
+import { PanelRight, Plus, Terminal } from "lucide-react";
 import {
   isOdkRef,
   type AgentSessionInfo,
@@ -62,6 +62,7 @@ import type {
   PrecisionFileNode,
 } from "./PrecisionFilesView.web";
 import type { TaskDocData } from "./TaskDocStage.web";
+import { PrecisionChatPane } from "./PrecisionChatPane.web";
 import { PrecisionWorkbench } from "./PrecisionWorkbench.web";
 
 export const UI_MODE_STORAGE_KEY = "offdesk:ui-mode";
@@ -856,8 +857,8 @@ export function PrecisionLiveBridge({
   );
 
   const handleSendMessage = useCallback(
-    (thread: LocalAgentTaskRecord | null) => {
-      const text = composerValue.trim();
+    (thread: LocalAgentTaskRecord | null, overrideText?: string) => {
+      const text = (overrideText ?? composerValue).trim();
       if (!text) return;
 
       const targetThread =
@@ -1148,391 +1149,27 @@ export function PrecisionLiveBridge({
             </div>
           ) : null}
 
-          {/* Chat Thread Stream (real terminal transcript + live agent messages) */}
-          <div
-            style={{
-              flex: 1,
-              minHeight: 0,
-              overflowY: "auto",
-              padding: "16px 16px",
-              display: "flex",
-              flexDirection: "column",
-              gap: 14,
-            }}
-          >
-            {isLoadingTranscript && transcriptMessages.length === 0 ? (
-              <div
-                style={{
-                  padding: "12px 2px",
-                  fontSize: 13.5,
-                  color: "rgb(var(--color-fg-3))",
-                }}
-              >
-                {isZh ? "正在同步终端对话记录…" : "Syncing terminal conversation…"}
-              </div>
-            ) : transcriptMessages.length > 0 ? (
-              transcriptMessages.map((msg) => {
-                const timeStr = msg.at_ms
-                  ? formatClock(new Date(msg.at_ms))
-                  : "";
-
-                if (msg.role === "user") {
-                  return (
-                    <div
-                      key={msg.id}
-                      style={{
-                        alignSelf: "flex-end",
-                        maxWidth: "86%",
-                        padding: "10px 14px",
-                        borderRadius: 12,
-                        border: "1px solid rgb(var(--color-line-soft))",
-                        background: "rgb(var(--color-bg-0))",
-                        fontSize: 14,
-                        lineHeight: "21px",
-                        color: "rgb(var(--color-fg-0))",
-                        whiteSpace: "pre-wrap",
-                        wordBreak: "break-word",
-                      }}
-                    >
-                      <div>{msg.text}</div>
-                      {timeStr ? (
-                        <div
-                          style={{
-                            marginTop: 4,
-                            fontSize: 11,
-                            fontFamily: "var(--font-mono)",
-                            color: "rgb(var(--color-fg-3))",
-                            textAlign: "right",
-                          }}
-                        >
-                          {timeStr}
-                        </div>
-                      ) : null}
-                    </div>
-                  );
-                }
-
-                if (msg.role === "tool") {
-                  const cleanedToolText =
-                    msg.tool_name &&
-                    msg.text
-                      .toLowerCase()
-                      .startsWith(`${msg.tool_name.toLowerCase()}:`)
-                      ? msg.text.slice(msg.tool_name.length + 1).trim()
-                      : msg.text;
-                  return (
-                    <div
-                      key={msg.id}
-                      style={{
-                        display: "flex",
-                        flexDirection: "column",
-                        gap: 8,
-                        alignSelf: "stretch",
-                      }}
-                    >
-                      {cleanedToolText || msg.tool_name ? (
-                        <div
-                          style={{
-                            display: "inline-flex",
-                            alignItems: "center",
-                            gap: 8,
-                            maxWidth: "100%",
-                            padding: "5px 10px",
-                            borderRadius: 8,
-                            border: "1px solid rgb(var(--color-line-soft))",
-                            background: "rgb(var(--color-bg-0))",
-                            fontFamily: "var(--font-mono)",
-                            fontSize: 12,
-                            color: "rgb(var(--color-fg-2))",
-                          }}
-                        >
-                          <span className="odk-dot" aria-hidden="true" />
-                          {msg.tool_name ? (
-                            <span
-                              style={{
-                                fontWeight: 600,
-                                color: "rgb(var(--color-fg-1))",
-                                flexShrink: 0,
-                              }}
-                            >
-                              {msg.tool_name}
-                            </span>
-                          ) : null}
-                          {cleanedToolText ? (
-                            <span
-                              style={{
-                                overflow: "hidden",
-                                textOverflow: "ellipsis",
-                                whiteSpace: "nowrap",
-                              }}
-                            >
-                              {cleanedToolText}
-                            </span>
-                          ) : null}
-                        </div>
-                      ) : null}
-
-                      {msg.plan && msg.plan.length > 0 ? (
-                        <div
-                          style={{
-                            padding: "10px 12px",
-                            borderRadius: 10,
-                            border: "1px solid rgb(var(--color-line-soft))",
-                            background: "rgb(var(--color-bg-0))",
-                            display: "flex",
-                            flexDirection: "column",
-                            gap: 6,
-                          }}
-                        >
-                          {msg.plan.map((step, sIdx) => (
-                            <div
-                              key={sIdx}
-                              style={{
-                                display: "flex",
-                                alignItems: "center",
-                                gap: 8,
-                                fontSize: 13,
-                                color:
-                                  step.status === "completed"
-                                    ? "rgb(var(--color-fg-3))"
-                                    : "rgb(var(--color-fg-0))",
-                                textDecoration:
-                                  step.status === "completed"
-                                    ? "line-through"
-                                    : "none",
-                              }}
-                            >
-                              <span
-                                className={
-                                  step.status === "completed"
-                                    ? "odk-dot ok"
-                                    : step.status === "in_progress"
-                                      ? "odk-dot run"
-                                      : "odk-dot"
-                                }
-                              />
-                              <span>{step.title}</span>
-                            </div>
-                          ))}
-                        </div>
-                      ) : null}
-
-                      {msg.questions && msg.questions.length > 0 && activeThread ? (
-                        <div
-                          style={{
-                            padding: "12px 14px",
-                            borderRadius: 12,
-                            border: "1px solid rgb(var(--color-line-soft))",
-                            background: "rgb(var(--color-bg-0))",
-                            display: "flex",
-                            flexDirection: "column",
-                            gap: 10,
-                          }}
-                        >
-                          {msg.questions.map((q, qIdx) => {
-                            const qKey = `${msg.id}:${qIdx}`;
-                            const chosen = answeredQuestions[qKey];
-                            return (
-                              <div
-                                key={qKey}
-                                style={{
-                                  display: "flex",
-                                  flexDirection: "column",
-                                  gap: 8,
-                                }}
-                              >
-                                <div
-                                  style={{
-                                    fontSize: 13.5,
-                                    fontWeight: 500,
-                                    color: "rgb(var(--color-fg-0))",
-                                  }}
-                                >
-                                  {q.question}
-                                </div>
-                                <div
-                                  style={{
-                                    display: "flex",
-                                    flexWrap: "wrap",
-                                    gap: 6,
-                                  }}
-                                >
-                                  {q.options.map((opt) => {
-                                    const isSelected = chosen === opt.label;
-                                    return (
-                                      <button
-                                        key={opt.label}
-                                        type="button"
-                                        className={
-                                          isSelected
-                                            ? "odk-btn odk-btn--sm odk-btn--primary"
-                                            : "odk-btn odk-btn--sm"
-                                        }
-                                        disabled={Boolean(chosen)}
-                                        onClick={() => {
-                                          setAnsweredQuestions((prev) => ({
-                                            ...prev,
-                                            [qKey]: opt.label,
-                                          }));
-                                          void sendPromptToLiveTerminal(
-                                            activeThread,
-                                            opt.label,
-                                          );
-                                        }}
-                                      >
-                                        {opt.label}
-                                      </button>
-                                    );
-                                  })}
-                                </div>
-                              </div>
-                            );
-                          })}
-                        </div>
-                      ) : null}
-                    </div>
-                  );
-                }
-
-                // Agent prose reply
-                return (
-                  <div
-                    key={msg.id}
-                    style={{
-                      alignSelf: "stretch",
-                      fontSize: 14,
-                      lineHeight: "22px",
-                      color: "rgb(var(--color-fg-0))",
-                      whiteSpace: "pre-wrap",
-                      wordBreak: "break-word",
-                    }}
-                  >
-                    <div>{msg.text}</div>
-                    {timeStr ? (
-                      <div
-                        style={{
-                          marginTop: 4,
-                          fontSize: 11,
-                          fontFamily: "var(--font-mono)",
-                          color: "rgb(var(--color-fg-3))",
-                        }}
-                      >
-                        {timeStr}
-                      </div>
-                    ) : null}
-                  </div>
-                );
-              })
-            ) : threadMessages.length === 0 ? (
-              <div
-                style={{
-                  padding: "12px 2px",
-                  fontSize: 13.5,
-                  lineHeight: "21px",
-                  color: "rgb(var(--color-fg-3))",
-                }}
-              >
-                {t("tasks.defaultRefHint")}
-              </div>
-            ) : (
-              threadMessages.map((msg) => (
-                <div
-                  key={msg.id}
-                  style={{
-                    alignSelf: msg.role === "user" ? "flex-end" : "flex-start",
-                    maxWidth: "88%",
-                    padding: "10px 14px",
-                    borderRadius: 12,
-                    border: "1px solid rgb(var(--color-line-soft))",
-                    background:
-                      msg.role === "user"
-                        ? "rgb(var(--color-bg-0))"
-                        : "rgb(var(--color-bg-1))",
-                    fontSize: 14,
-                    lineHeight: "21px",
-                    color: "rgb(var(--color-fg-0))",
-                    whiteSpace: "pre-wrap",
-                    wordBreak: "break-word",
-                  }}
-                >
-                  <div>{msg.text}</div>
-                  <div
-                    style={{
-                      marginTop: 4,
-                      fontSize: 11,
-                      fontFamily: "var(--font-mono)",
-                      color: "rgb(var(--color-fg-3))",
-                    }}
-                  >
-                    {msg.timestamp}
-                  </div>
-                </div>
-              ))
-            )}
-            <div ref={chatEndRef} />
-          </div>
-
-          {/* Composer */}
-          <form
-            onSubmit={(e) => {
-              e.preventDefault();
-              handleSendMessage(activeThread);
-            }}
-            style={{
-              display: "flex",
-              alignItems: "center",
-              gap: 8,
-              padding: "10px 14px",
-              borderTop: "1px solid rgb(var(--color-line-soft))",
-              background: "rgb(var(--color-bg-0))",
-              flexShrink: 0,
-            }}
-          >
-            <input
-              type="text"
-              value={composerValue}
-              onChange={(e) => setComposerValue(e.target.value)}
-              placeholder={
-                isZh
-                  ? `向 ${displayRef} 发送指令…`
-                  : `Message ${displayRef}…`
-              }
-              aria-label={isZh ? "发送消息" : "Send message"}
-              style={{
-                flex: 1,
-                minWidth: 0,
-                height: 36,
-                padding: "0 12px",
-                borderRadius: 8,
-                border: "1px solid rgb(var(--color-line))",
-                background: "rgb(var(--color-bg-1))",
-                color: "rgb(var(--color-fg-0))",
-                fontSize: 13,
-                outline: "none",
+          <div style={{ flex: 1, minHeight: 0, display: "flex", flexDirection: "column" }}>
+            <PrecisionChatPane
+              activeThread={activeThread}
+              displayRef={displayRef}
+              transcriptMessages={transcriptMessages}
+              fallbackMessages={threadMessages}
+              isLoadingTranscript={isLoadingTranscript}
+              composerValue={composerValue}
+              onComposerChange={setComposerValue}
+              onSend={(finalText) => handleSendMessage(activeThread, finalText)}
+              answeredQuestions={answeredQuestions}
+              onAnswerQuestion={(msgId, qIdx, optionLabel) => {
+                if (!activeThread) return;
+                setAnsweredQuestions((prev) => ({
+                  ...prev,
+                  [`${msgId}:${qIdx}`]: optionLabel,
+                }));
+                void sendPromptToLiveTerminal(activeThread, optionLabel);
               }}
             />
-            <button
-              type="submit"
-              disabled={!composerValue.trim()}
-              aria-label={isZh ? "发送" : "Send"}
-              style={{
-                display: "inline-flex",
-                alignItems: "center",
-                justifyContent: "center",
-                width: 36,
-                height: 36,
-                borderRadius: 8,
-                border: "none",
-                background: "var(--color-brand, #4F46E5)",
-                color: "#FFFFFF",
-                opacity: composerValue.trim() ? 1 : 0.45,
-                cursor: composerValue.trim() ? "pointer" : "default",
-                flexShrink: 0,
-              }}
-            >
-              <Send size={15} strokeWidth={2} />
-            </button>
-          </form>
+          </div>
           </div>
         </div>
       );

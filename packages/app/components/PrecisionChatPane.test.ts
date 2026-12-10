@@ -1,0 +1,77 @@
+import { describe, expect, it } from "vitest";
+import {
+  cleanToolDisplayText,
+  composeMessageWithAttachments,
+  extractAllAttachments,
+  formatAttachmentSize,
+  groupTranscriptBlocks,
+  renderSafeMarkdownHtml,
+} from "./PrecisionChatPane.web";
+import type { TerminalTranscriptMessage } from "@/lib/terminalTranscriptApi";
+
+describe("PrecisionChatPane helpers", () => {
+  it("groups consecutive plain tool calls while preserving plans and questions", () => {
+    const msgs: TerminalTranscriptMessage[] = [
+      { id: "1", role: "user", text: "Fix the bug" },
+      { id: "2", role: "tool", tool_name: "Bash", text: "Bash: git status" },
+      { id: "3", role: "tool", tool_name: "Read", text: "Read: src/app.ts" },
+      { id: "4", role: "agent", text: "Found it." },
+      {
+        id: "5",
+        role: "tool",
+        tool_name: "Plan",
+        text: "",
+        plan: [{ title: "Patch file", status: "in_progress" }],
+      },
+      { id: "6", role: "tool", tool_name: "Bash", text: "Bash: pnpm test" },
+    ];
+
+    const blocks = groupTranscriptBlocks(msgs);
+    expect(blocks).toHaveLength(5);
+    expect(blocks[0]).toMatchObject({ kind: "message" });
+    expect(blocks[1]).toMatchObject({ kind: "tool-group" });
+    if (blocks[1].kind === "tool-group") {
+      expect(blocks[1].tools).toHaveLength(2);
+    }
+    expect(blocks[2]).toMatchObject({ kind: "message" });
+    expect(blocks[3]).toMatchObject({ kind: "message" });
+    expect(blocks[4]).toMatchObject({ kind: "message" });
+  });
+
+  it("composes and extracts image and generic file attachments cleanly", () => {
+    const combined = composeMessageWithAttachments(
+      "Look at these",
+      [
+        { isImage: true, remotePath: "/tmp/odk-shot.png" },
+        { isImage: false, remotePath: "/tmp/odk-spec.pdf" },
+      ],
+      false,
+    );
+    expect(combined).toContain("[Attached image: /tmp/odk-shot.png]");
+    expect(combined).toContain("[Attached file: /tmp/odk-spec.pdf]");
+
+    const extracted = extractAllAttachments(combined);
+    expect(extracted.text).toBe("Look at these");
+    expect(extracted.paths).toEqual([
+      "/tmp/odk-shot.png",
+      "/tmp/odk-spec.pdf",
+    ]);
+  });
+
+  it("dedupes repeated tool_name prefix and formats file sizes", () => {
+    expect(cleanToolDisplayText("Bash", "Bash: ls -la")).toBe("ls -la");
+    expect(cleanToolDisplayText("Write", "/tmp/a.ts")).toBe("/tmp/a.ts");
+    expect(formatAttachmentSize(512)).toBe("512 B");
+    expect(formatAttachmentSize(2048)).toBe("2.0 KB");
+    expect(formatAttachmentSize(3 * 1024 * 1024)).toBe("3.0 MB");
+  });
+
+  it("renders Markdown safely without executing raw HTML", () => {
+    const html = renderSafeMarkdownHtml(
+      "**Bold** and `code` <script>alert(1)</script>",
+    );
+    expect(html).toContain("<strong>Bold</strong>");
+    expect(html).toContain("<code>code</code>");
+    expect(html).not.toContain("<script>");
+  });
+});
