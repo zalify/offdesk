@@ -10,11 +10,21 @@
   font-family: var(--font-sans);
 }
 
+.coss-chat-stream-wrap {
+  position: relative;
+  flex: 1 1 auto;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
 .coss-chat-scroll {
   position: relative;
   flex: 1 1 auto;
   min-height: 0;
   overflow-y: auto;
+  overflow-anchor: none;
   padding: 20px 20px 28px;
 }
 
@@ -247,8 +257,10 @@
 
 /* ── Jump to latest button (Coss UI) ───────────────────────────────────── */
 .coss-jump-latest-wrap {
-  position: sticky;
-  bottom: 10px;
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 12px;
   display: flex;
   justify-content: center;
   pointer-events: none;

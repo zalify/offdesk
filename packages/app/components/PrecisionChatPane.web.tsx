@@ -288,10 +288,12 @@ export function PrecisionChatPane({
 
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const endRef = useRef<HTMLDivElement | null>(null);
+  const composerShellRef = useRef<HTMLDivElement | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const lastScrolledThreadIdRef = useRef<string | null>(null);
   const forceScrollBottomRef = useRef<boolean>(false);
+  const pinnedToBottomRef = useRef<boolean>(true);
   const isComposingRef = useRef<boolean>(false);
   const lastCompositionEndAtRef = useRef<number>(0);
 
@@ -438,13 +440,32 @@ export function PrecisionChatPane({
     });
   }, []);
 
-  // Auto-resize textarea height
+  // Auto-resize textarea height without disturbing chat scroll position
   useEffect(() => {
     const el = textareaRef.current;
     if (!el) return;
+    const prevHeight = el.style.height;
     el.style.height = "auto";
-    el.style.height = `${Math.min(Math.max(el.scrollHeight, 44), 180)}px`;
+    const nextHeight = `${Math.min(Math.max(el.scrollHeight, 44), 180)}px`;
+    el.style.height = nextHeight;
+    if (nextHeight !== prevHeight && pinnedToBottomRef.current && scrollRef.current) {
+      scrollRef.current.scrollTop = scrollRef.current.scrollHeight;
+    }
   }, [composerValue]);
+
+  // Keep chat stream pinned to bottom whenever composer grows/shrinks (e.g. multiline typing, attachment tray, queue strip)
+  useEffect(() => {
+    const shell = composerShellRef.current;
+    if (!shell || typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(() => {
+      if (pinnedToBottomRef.current && scrollRef.current) {
+        scrollRef.current.scrollTop = scrollRef.current.scrollHeight;
+        setShowJumpLatest(false);
+      }
+    });
+    observer.observe(shell);
+    return () => observer.disconnect();
+  }, []);
 
   const blocks = useMemo(
     () => groupTranscriptBlocks(transcriptMessages),
@@ -452,7 +473,7 @@ export function PrecisionChatPane({
   );
 
   // Always jump straight to the bottom when opening a thread (once its messages load),
-  // or when the user just sent a message, or when already near the bottom.
+  // or when the user just sent a message, or when already pinned near the bottom.
   useEffect(() => {
     const el = scrollRef.current;
     if (!el) return;
@@ -465,6 +486,7 @@ export function PrecisionChatPane({
     if (isNewThread && hasMessages) {
       lastScrolledThreadIdRef.current = threadId;
       forceScrollBottomRef.current = false;
+      pinnedToBottomRef.current = true;
       requestAnimationFrame(() => {
         if (scrollRef.current) {
           scrollRef.current.scrollTop = scrollRef.current.scrollHeight;
@@ -476,6 +498,7 @@ export function PrecisionChatPane({
 
     if (forceScrollBottomRef.current) {
       forceScrollBottomRef.current = false;
+      pinnedToBottomRef.current = true;
       requestAnimationFrame(() => {
         if (scrollRef.current) {
           scrollRef.current.scrollTop = scrollRef.current.scrollHeight;
@@ -486,8 +509,9 @@ export function PrecisionChatPane({
     }
 
     const distFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
-    if (distFromBottom < 160) {
-      endRef.current?.scrollIntoView({ behavior: "smooth", block: "end" });
+    if (pinnedToBottomRef.current || distFromBottom < 160) {
+      pinnedToBottomRef.current = true;
+      el.scrollTop = el.scrollHeight;
       setShowJumpLatest(false);
     }
   }, [activeThread?.id, transcriptMessages.length, fallbackMessages.length]);
@@ -496,6 +520,7 @@ export function PrecisionChatPane({
     const el = scrollRef.current;
     if (!el) return;
     const distFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
+    pinnedToBottomRef.current = distFromBottom <= 80;
     setShowJumpLatest(distFromBottom > 180);
   }, []);
 
@@ -555,6 +580,20 @@ export function PrecisionChatPane({
     [addFiles],
   );
 
+  const onOpenFileLinkRef = useRef(onOpenFileLink);
+  onOpenFileLinkRef.current = onOpenFileLink;
+  const onAnswerQuestionRef = useRef(onAnswerQuestion);
+  onAnswerQuestionRef.current = onAnswerQuestion;
+  const activeThreadCwdRef = useRef(activeThread?.cwd);
+  activeThreadCwdRef.current = activeThread?.cwd;
+
+  const handleAnswerQuestionStable = useCallback(
+    (messageId: string, qIndex: number, optionLabel: string) => {
+      onAnswerQuestionRef.current(messageId, qIndex, optionLabel);
+    },
+    [],
+  );
+
   const handleProseClick = useCallback(
     (e: React.MouseEvent<HTMLDivElement>) => {
       const target = e.target as HTMLElement | null;
@@ -573,8 +612,8 @@ export function PrecisionChatPane({
 
       const filePath = parseFileHrefPath(href);
       if (filePath && machineId) {
-        if (onOpenFileLink) {
-          onOpenFileLink(filePath, machineId);
+        if (onOpenFileLinkRef.current) {
+          onOpenFileLinkRef.current(filePath, machineId);
           return;
         }
         const name = pathBasename(filePath);
@@ -584,46 +623,39 @@ export function PrecisionChatPane({
         void fetchRemoteFile({
           machineId,
           path: filePath,
-          cwd: activeThread?.cwd,
+          cwd: activeThreadCwdRef.current,
         }).finally(() => {
           window.setTimeout(() => setAttachNotice(null), 2500);
         });
       }
     },
-    [activeThread?.cwd, isZh, machineId, onOpenFileLink],
+    [isZh, machineId],
   );
 
-  return (
-    <div className="coss-chat-root">
-      {/* Scrollable conversation stream */}
-      <div
-        ref={scrollRef}
-        className="coss-chat-scroll"
-        onScroll={handleScroll}
-      >
-        <div className="coss-chat-column">
-          {isLoadingTranscript && blocks.length === 0 ? (
-            <div
-              style={{
-                padding: "16px 2px",
-                fontSize: 13.5,
-                color: "rgb(var(--color-fg-3))",
-              }}
-            >
-              {isZh ? "正在同步终端对话记录…" : "Syncing terminal conversation…"}
-            </div>
-          ) : blocks.length > 0 ? (
-            blocks.map((block) => {
-              if (block.kind === "tool-group") {
-                const open = Boolean(expandedToolGroups[block.id]);
-                const uniqueNames = Array.from(
-                  new Set(
-                    block.tools
-                      .map((tItem) => tItem.tool_name)
-                      .filter(Boolean),
-                  ),
-                );
-                return (
+  const renderedMessages = useMemo(
+    () =>
+      isLoadingTranscript && blocks.length === 0 ? (
+        <div
+          style={{
+            padding: "16px 2px",
+            fontSize: 13.5,
+            color: "rgb(var(--color-fg-3))",
+          }}
+        >
+          {isZh ? "正在同步终端对话记录…" : "Syncing terminal conversation…"}
+        </div>
+      ) : blocks.length > 0 ? (
+        blocks.map((block) => {
+          if (block.kind === "tool-group") {
+            const open = Boolean(expandedToolGroups[block.id]);
+            const uniqueNames = Array.from(
+              new Set(
+                block.tools
+                  .map((tItem) => tItem.tool_name)
+                  .filter(Boolean),
+              ),
+            );
+            return (
                   <div key={block.id} className="coss-tool-group">
                     <button
                       type="button"
@@ -851,7 +883,7 @@ export function PrecisionChatPane({
                                       }
                                       disabled={Boolean(chosen)}
                                       onClick={() =>
-                                        onAnswerQuestion(
+                                        handleAnswerQuestionStable(
                                           msg.id,
                                           qIdx,
                                           opt.label,
@@ -919,33 +951,58 @@ export function PrecisionChatPane({
             >
               {t("tasks.defaultRefHint")}
             </div>
-          )}
+          ),
+    [
+      answeredQuestions,
+      blocks,
+      expandedToolGroups,
+      fallbackMessages,
+      handleAnswerQuestionStable,
+      handleProseClick,
+      isLoadingTranscript,
+      isZh,
+      t,
+    ],
+  );
 
-          {agentActivity?.busy ? (
-            <div className="coss-thinking-row" data-testid="coss-agent-thinking">
-              <span className="coss-thinking-dots" aria-hidden="true">
-                <span className="coss-thinking-dot" />
-                <span className="coss-thinking-dot" />
-                <span className="coss-thinking-dot" />
-              </span>
-              <span>
-                {agentActivity.phase === "tooling"
-                  ? isZh
-                    ? "Agent 正在执行工具…"
-                    : "Agent is running tools…"
-                  : isZh
-                    ? "Agent 正在思考…"
-                    : "Agent is thinking…"}
-              </span>
-              {agentActivity.startedAtMs ? (
-                <span className="coss-thinking-elapsed">
-                  {Math.max(1, Math.floor((nowTick - agentActivity.startedAtMs) / 1000))}s
+  return (
+    <div className="coss-chat-root">
+      {/* Scrollable conversation stream */}
+      <div className="coss-chat-stream-wrap">
+        <div
+          ref={scrollRef}
+          className="coss-chat-scroll"
+          onScroll={handleScroll}
+        >
+          <div className="coss-chat-column">
+            {renderedMessages}
+
+            {agentActivity?.busy ? (
+              <div className="coss-thinking-row" data-testid="coss-agent-thinking">
+                <span className="coss-thinking-dots" aria-hidden="true">
+                  <span className="coss-thinking-dot" />
+                  <span className="coss-thinking-dot" />
+                  <span className="coss-thinking-dot" />
                 </span>
-              ) : null}
-            </div>
-          ) : null}
+                <span>
+                  {agentActivity.phase === "tooling"
+                    ? isZh
+                      ? "Agent 正在执行工具…"
+                      : "Agent is running tools…"
+                    : isZh
+                      ? "Agent 正在思考…"
+                      : "Agent is thinking…"}
+                </span>
+                {agentActivity.startedAtMs ? (
+                  <span className="coss-thinking-elapsed">
+                    {Math.max(1, Math.floor((nowTick - agentActivity.startedAtMs) / 1000))}s
+                  </span>
+                ) : null}
+              </div>
+            ) : null}
 
-          <div ref={endRef} />
+            <div ref={endRef} />
+          </div>
         </div>
 
         {showJumpLatest ? (
@@ -953,12 +1010,13 @@ export function PrecisionChatPane({
             <button
               type="button"
               className="coss-jump-latest-btn"
-              onClick={() =>
-                endRef.current?.scrollIntoView({
-                  behavior: "smooth",
-                  block: "end",
-                })
-              }
+              onClick={() => {
+                pinnedToBottomRef.current = true;
+                setShowJumpLatest(false);
+                if (scrollRef.current) {
+                  scrollRef.current.scrollTop = scrollRef.current.scrollHeight;
+                }
+              }}
             >
               <ArrowDown size={13} strokeWidth={2} />
               <span>{isZh ? "跳至最新" : "Jump to latest"}</span>
@@ -968,7 +1026,7 @@ export function PrecisionChatPane({
       </div>
 
       {/* Coss UI Floating Multi-line Composer with Queued Strip & Attachments */}
-      <div className="coss-composer-shell">
+      <div ref={composerShellRef} className="coss-composer-shell">
         <div className="coss-composer-inner">
           {queuedPrompts.length > 0 ? (
             <div className="coss-queue-strip" data-testid="coss-queue-strip">

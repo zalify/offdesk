@@ -213,6 +213,160 @@ export function mapDirEntriesToPrecisionNodes(
   return mapped;
 }
 
+const KNOWN_TEXT_EXTENSIONS = new Set([
+  "ts",
+  "tsx",
+  "mts",
+  "cts",
+  "js",
+  "jsx",
+  "mjs",
+  "cjs",
+  "rs",
+  "py",
+  "pyi",
+  "go",
+  "rb",
+  "java",
+  "kt",
+  "kts",
+  "swift",
+  "m",
+  "mm",
+  "c",
+  "cc",
+  "cpp",
+  "cxx",
+  "h",
+  "hh",
+  "hpp",
+  "cs",
+  "php",
+  "lua",
+  "zig",
+  "nim",
+  "ex",
+  "exs",
+  "erl",
+  "hs",
+  "ml",
+  "mli",
+  "scala",
+  "clj",
+  "cljs",
+  "r",
+  "jl",
+  "dart",
+  "vue",
+  "svelte",
+  "astro",
+  "css",
+  "scss",
+  "sass",
+  "less",
+  "styl",
+  "html",
+  "htm",
+  "xhtml",
+  "xml",
+  "svg",
+  "json",
+  "jsonc",
+  "json5",
+  "toml",
+  "yaml",
+  "yml",
+  "md",
+  "mdx",
+  "markdown",
+  "txt",
+  "log",
+  "csv",
+  "tsv",
+  "sh",
+  "bash",
+  "zsh",
+  "fish",
+  "ps1",
+  "bat",
+  "cmd",
+  "sql",
+  "graphql",
+  "gql",
+  "prisma",
+  "proto",
+  "tf",
+  "tfvars",
+  "hcl",
+  "nix",
+  "env",
+  "ini",
+  "conf",
+  "cfg",
+  "properties",
+  "lock",
+  "plist",
+  "xcconfig",
+  "gradle",
+  "cmake",
+]);
+
+const KNOWN_TEXT_BASENAMES = new Set([
+  "makefile",
+  "dockerfile",
+  "vagrantfile",
+  "gemfile",
+  "podfile",
+  "rakefile",
+  "justfile",
+  "procfile",
+  "cmakelists.txt",
+  "license",
+  "readme",
+  "changelog",
+  ".gitignore",
+  ".gitattributes",
+  ".gitmodules",
+  ".editorconfig",
+  ".npmrc",
+  ".nvmrc",
+  ".prettierrc",
+  ".eslintrc",
+  ".babelrc",
+  ".dockerignore",
+  ".browserslistrc",
+  ".env",
+  ".env.local",
+  ".env.example",
+  ".env.development",
+  ".env.production",
+]);
+
+export function isKnownTextFileName(nameOrPath: string): boolean {
+  const base = (nameOrPath.split("/").pop() ?? nameOrPath).trim().toLowerCase();
+  if (!base) return false;
+  if (KNOWN_TEXT_BASENAMES.has(base)) return true;
+  if (base.startsWith(".env.")) return true;
+  const dot = base.lastIndexOf(".");
+  if (dot <= 0 || dot === base.length - 1) return false;
+  const ext = base.slice(dot + 1);
+  return KNOWN_TEXT_EXTENSIONS.has(ext);
+}
+
+function looksLikeUtf8Text(bytes: Uint8Array): boolean {
+  if (bytes.length === 0) return true;
+  const sampleLen = Math.min(bytes.length, 4096);
+  let suspicious = 0;
+  for (let i = 0; i < sampleLen; i += 1) {
+    const b = bytes[i];
+    if (b === 0) return false;
+    if (b < 32 && b !== 9 && b !== 10 && b !== 13 && b !== 12 && b !== 8) {
+      suspicious += 1;
+    }
+  }
+  return suspicious / sampleLen < 0.02;
+}
+
 function isBinaryMime(mime: string): boolean {
   const normalized = mime.toLowerCase().split(";")[0]?.trim() ?? "";
   if (!normalized) return false;
@@ -271,7 +425,15 @@ export function decodeRemoteFilePreview(
       break;
     }
   }
-  const isBinary = hasNullByte || isBinaryMime(file.mime);
+  const normalizedMime = file.mime.toLowerCase().split(";")[0]?.trim() ?? "";
+  const isKnownText = isKnownTextFileName(file.name || requestedPath);
+  const isGenericOctet =
+    !normalizedMime || normalizedMime === "application/octet-stream";
+  const isBinary =
+    hasNullByte ||
+    (!isKnownText &&
+      isBinaryMime(file.mime) &&
+      !(isGenericOctet && looksLikeUtf8Text(bytes)));
   const content = isBinary
     ? ""
     : new TextDecoder("utf-8", { fatal: false }).decode(bytes);

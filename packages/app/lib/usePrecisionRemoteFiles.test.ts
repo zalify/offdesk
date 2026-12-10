@@ -255,6 +255,38 @@ describe("fetchPrecisionRemotePreview & decodeRemoteFilePreview", () => {
     });
   });
 
+  it("decodes .tsx and .ts source files as text even when Hub returns octet-stream or video/mp2t MIME", () => {
+    const tsxText = "export function App() { return <div>ODK</div>; }\n";
+    const tsxBytes = new TextEncoder().encode(tsxText);
+    const tsxPreview = decodeRemoteFilePreview(
+      {
+        name: "PrecisionRemoteFilePreview.web.tsx",
+        path: "/work/PrecisionRemoteFilePreview.web.tsx",
+        mime: "application/octet-stream",
+        size: tsxBytes.byteLength,
+        data_base64: bytesToBase64(tsxBytes),
+      },
+      "/work/PrecisionRemoteFilePreview.web.tsx",
+    );
+    expect(tsxPreview.isBinary).toBe(false);
+    expect(tsxPreview.content).toBe(tsxText);
+
+    const tsText = "export const version = 1;\n";
+    const tsBytes = new TextEncoder().encode(tsText);
+    const tsPreview = decodeRemoteFilePreview(
+      {
+        name: "index.ts",
+        path: "/work/index.ts",
+        mime: "video/mp2t",
+        size: tsBytes.byteLength,
+        data_base64: bytesToBase64(tsBytes),
+      },
+      "/work/index.ts",
+    );
+    expect(tsPreview.isBinary).toBe(false);
+    expect(tsPreview.content).toBe(tsText);
+  });
+
   it("flags binary payloads without corrupting content", () => {
     const bytes = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x00, 0x01]);
     const preview = decodeRemoteFilePreview(
