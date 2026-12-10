@@ -1,10 +1,13 @@
 //! File operations behind `HubToMachine::FsOp` (mkdir, create, rename,
 //! trash, copy, move). Blocking: callers run these on a blocking task.
 
-use offdesk_protocol::{FsOp, FsOpErrorCode as Code, OnConflict};
+use offdesk_protocol::{DirEntry, FileGitStatus, FsOp, FsOpErrorCode as Code, OnConflict};
+use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
+use std::process::Command;
 
 use crate::hub_conn::expand_tilde;
 
@@ -421,6 +424,170 @@ fn make_symlink(_: &Path, _: &Path) -> io::Result<()> {
     ))
 }
 
+/// Directory entry enriched with an optional single-character git status code
+/// (`"M"`, `"A"`, `"?"`, `"D"`, `"R"`, `"U"`).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct EnrichedDirEntry {
+    #[serde(flatten)]
+    pub entry: DirEntry,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub git_status: Option<String>,
+}
+
+/// Enrich a list of directory entries with git status codes for `dir`.
+#[allow(dead_code)]
+pub fn enrich_dir_entries(dir: &Path, entries: Vec<DirEntry>) -> Vec<EnrichedDirEntry> {
+    let statuses = collect_dir_git_status(dir);
+    entries
+        .into_iter()
+        .map(|entry| {
+            let git_status = statuses.get(&entry.name).cloned();
+            EnrichedDirEntry { entry, git_status }
+        })
+        .collect()
+}
+
+/// Collect git status short codes (`"M"`, `"A"`, `"?"`, `"D"`, `"R"`, `"U"`) for
+/// direct children of `dir`. Gracefully returns an empty map if `dir` is not
+/// inside a git repository or if `git` is unavailable.
+#[allow(dead_code)]
+pub fn collect_dir_git_status(dir: &Path) -> HashMap<String, String> {
+    let prefix_out = match Command::new("git")
+        .arg("-C")
+        .arg(dir)
+        .args(["rev-parse", "--show-prefix"])
+        .output()
+    {
+        Ok(out) if out.status.success() => out,
+        _ => return HashMap::new(),
+    };
+    let rel_prefix = String::from_utf8_lossy(&prefix_out.stdout)
+        .trim_end_matches(['\r', '\n'])
+        .to_string();
+
+    let status_out = match Command::new("git")
+        .arg("-C")
+        .arg(dir)
+        .args([
+            "-c",
+            "core.quotepath=false",
+            "status",
+            "--porcelain=v1",
+            "--untracked-files=normal",
+            "--",
+            ".",
+        ])
+        .output()
+    {
+        Ok(out) if out.status.success() => out,
+        _ => return HashMap::new(),
+    };
+
+    let porcelain = String::from_utf8_lossy(&status_out.stdout);
+    parse_porcelain_for_dir(&porcelain, &rel_prefix)
+}
+
+fn porcelain_xy_to_status(x: char, y: char) -> FileGitStatus {
+    if x == 'U' || y == 'U' || (x == 'A' && y == 'A') || (x == 'D' && y == 'D') {
+        return FileGitStatus::Conflict;
+    }
+    if x == '?' && y == '?' {
+        return FileGitStatus::Untracked;
+    }
+    if x == '!' && y == '!' {
+        return FileGitStatus::Clean;
+    }
+    if x == 'M' || y == 'M' || x == 'T' || y == 'T' {
+        return FileGitStatus::Modified;
+    }
+    if x == 'R' || y == 'R' {
+        return FileGitStatus::Renamed;
+    }
+    if x == 'A' || y == 'A' || x == 'C' || y == 'C' {
+        return FileGitStatus::Added;
+    }
+    if x == 'D' || y == 'D' {
+        return FileGitStatus::Deleted;
+    }
+    FileGitStatus::Clean
+}
+
+fn unquote_porcelain_path(raw: &str) -> &str {
+    raw.strip_prefix('"')
+        .and_then(|s| s.strip_suffix('"'))
+        .unwrap_or(raw)
+}
+
+/// Parse `git status --porcelain=v1` output into a map of direct child names
+/// (relative to `rel_prefix`, e.g. `""` at repo root or `"crates/machine/"` in
+/// a subdirectory) to short status codes (`"M"`, `"A"`, `"?"`, `"D"`, `"R"`, `"U"`).
+/// Nested paths roll up to their direct child folder using status priority.
+pub fn parse_porcelain_for_dir(porcelain: &str, rel_prefix: &str) -> HashMap<String, String> {
+    let normalized_prefix = if rel_prefix.is_empty() {
+        String::new()
+    } else if rel_prefix.ends_with('/') {
+        rel_prefix.to_string()
+    } else {
+        format!("{rel_prefix}/")
+    };
+
+    let mut statuses: HashMap<String, FileGitStatus> = HashMap::new();
+
+    for raw_line in porcelain.lines() {
+        let line = raw_line.trim_end_matches('\r');
+        let mut chars = line.chars();
+        let (Some(x), Some(y), Some(sep)) = (chars.next(), chars.next(), chars.next()) else {
+            continue;
+        };
+        if sep != ' ' {
+            continue;
+        }
+        let status = porcelain_xy_to_status(x, y);
+        if status == FileGitStatus::Clean {
+            continue;
+        }
+
+        let rest = chars.as_str();
+        let path_part = if matches!(x, 'R' | 'C') || matches!(y, 'R' | 'C') {
+            rest.rsplit_once(" -> ").map(|(_, dst)| dst).unwrap_or(rest)
+        } else {
+            rest
+        };
+        let path_clean = unquote_porcelain_path(path_part);
+
+        let relative = if normalized_prefix.is_empty() {
+            path_clean
+        } else {
+            match path_clean.strip_prefix(&normalized_prefix) {
+                Some(stripped) => stripped,
+                None => continue,
+            }
+        };
+
+        let trimmed = relative.trim_matches('/');
+        let Some(child) = trimmed.split('/').next() else {
+            continue;
+        };
+        if child.is_empty() || child == "." || child == ".." {
+            continue;
+        }
+
+        statuses
+            .entry(child.to_string())
+            .and_modify(|existing| {
+                if status.priority() > existing.priority() {
+                    *existing = status;
+                }
+            })
+            .or_insert(status);
+    }
+
+    statuses
+        .into_iter()
+        .map(|(name, status)| (name, status.short_code().to_string()))
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -797,5 +964,92 @@ mod tests {
             b"older"
         );
         assert!(!dest.join(".up.txt.offdesk-part-u").exists());
+    }
+
+    #[test]
+    fn parse_porcelain_maps_all_status_codes_and_rolls_up_nested_paths() {
+        let porcelain = "\
+M  staged.rs
+ M unstaged.rs
+A  added.rs
+?? untracked.txt
+D  deleted.rs
+R  old_name.rs -> renamed.rs
+UU conflicted.rs
+?? nested/new_file.txt
+ M nested/sub/changed.rs
+?? folder_untracked/
+";
+        let map = parse_porcelain_for_dir(porcelain, "");
+        assert_eq!(map.get("staged.rs").map(String::as_str), Some("M"));
+        assert_eq!(map.get("unstaged.rs").map(String::as_str), Some("M"));
+        assert_eq!(map.get("added.rs").map(String::as_str), Some("A"));
+        assert_eq!(map.get("untracked.txt").map(String::as_str), Some("?"));
+        assert_eq!(map.get("deleted.rs").map(String::as_str), Some("D"));
+        assert_eq!(map.get("renamed.rs").map(String::as_str), Some("R"));
+        assert_eq!(map.get("conflicted.rs").map(String::as_str), Some("U"));
+        // Nested folder rolls up: Modified ("M") beats Untracked ("?").
+        assert_eq!(map.get("nested").map(String::as_str), Some("M"));
+        assert_eq!(map.get("folder_untracked").map(String::as_str), Some("?"));
+    }
+
+    #[test]
+    fn parse_porcelain_respects_subdirectory_prefix() {
+        let porcelain = "\
+ M Cargo.toml
+ M crates/machine/src/fs_ops.rs
+?? crates/machine/new_dir/file.txt
+A  crates/hub/src/lib.rs
+";
+        let map = parse_porcelain_for_dir(porcelain, "crates/machine/");
+        assert_eq!(map.len(), 2);
+        assert_eq!(map.get("src").map(String::as_str), Some("M"));
+        assert_eq!(map.get("new_dir").map(String::as_str), Some("?"));
+        assert!(!map.contains_key("Cargo.toml"));
+        assert!(!map.contains_key("crates"));
+    }
+
+    #[test]
+    fn collect_dir_git_status_returns_empty_for_non_git_dir() {
+        let dir = scratch();
+        fs::write(dir.join("plain.txt"), b"hello").unwrap();
+        let map = collect_dir_git_status(&dir);
+        assert!(map.is_empty());
+
+        let enriched = enrich_dir_entries(
+            &dir,
+            vec![DirEntry {
+                name: "plain.txt".into(),
+                path: s(&dir.join("plain.txt")),
+                is_dir: false,
+                size: Some(5),
+                modified_ms: None,
+            }],
+        );
+        assert_eq!(enriched.len(), 1);
+        assert_eq!(enriched[0].git_status, None);
+    }
+
+    #[test]
+    fn enriched_dir_entry_skips_none_git_status_in_json() {
+        let entry = EnrichedDirEntry {
+            entry: DirEntry {
+                name: "a.rs".into(),
+                path: "/tmp/a.rs".into(),
+                is_dir: false,
+                size: Some(12),
+                modified_ms: None,
+            },
+            git_status: None,
+        };
+        let json = serde_json::to_string(&entry).unwrap();
+        assert!(!json.contains("git_status"));
+
+        let modified = EnrichedDirEntry {
+            git_status: Some("M".into()),
+            ..entry
+        };
+        let mjson = serde_json::to_string(&modified).unwrap();
+        assert!(mjson.contains("\"git_status\":\"M\""));
     }
 }

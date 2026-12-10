@@ -10,11 +10,14 @@
 //!   /.offdesk/relay/<stream>   the Hub's socket for that phone, same token, within 10 s
 //! Close codes from the relay: 4000 replaced by a newer connection, 4003 no longer allowed
 //! (disabled or moved off the relay), 1012 the relay restarting.
+#[path = "relay_qos.rs"]
+pub mod qos;
+
 use futures::{SinkExt, StreamExt};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use std::{
-    sync::Arc,
-    time::{Duration, Instant},
+    sync::{Arc, Mutex, OnceLock},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 use tokio::sync::Semaphore;
 use tokio_tungstenite::tungstenite::{
@@ -39,6 +42,111 @@ const MAX_RECORD: usize = 65_535;
 pub struct Region {
     pub code: String,
     pub hostname: String,
+}
+
+/// Combined snapshot of route health, QoS queue metrics, and replay journal state.
+#[allow(dead_code)]
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct RelayHealthSnapshot {
+    pub route: qos::RouteHealthSnapshot,
+    pub qos: qos::QosMetrics,
+    pub replay_latest_seq: u64,
+    pub replay_buffered: usize,
+    pub replay_evicted: u64,
+}
+
+/// Per-session controller combining replay journaling, 4-tier QoS scheduling,
+/// and LAN/Cloud route health tracking.
+#[allow(dead_code)]
+#[derive(Debug, Clone)]
+pub struct RelaySessionController<T> {
+    journal: qos::ReplayJournal<T>,
+    scheduler: qos::QosScheduler<T>,
+    route_health: qos::RouteHealthTracker,
+}
+
+#[allow(dead_code)]
+impl<T> RelaySessionController<T> {
+    pub fn new(
+        replay_capacity: usize,
+        qos_config: qos::QosConfig,
+        route_config: qos::RouteConfig,
+    ) -> Self {
+        Self {
+            journal: qos::ReplayJournal::new(replay_capacity),
+            scheduler: qos::QosScheduler::new(qos_config),
+            route_health: qos::RouteHealthTracker::new(qos::RouteKind::LanDirect, route_config),
+        }
+    }
+
+    pub fn with_defaults() -> Self {
+        Self::new(512, qos::QosConfig::default(), qos::RouteConfig::default())
+    }
+
+    /// Journals `payload` with a monotonic sequence number and enqueues it into `tier`.
+    pub fn enqueue_and_journal(&mut self, tier: qos::QosTier, payload: T) -> (u64, qos::EnqueueOutcome)
+    where
+        T: Clone,
+    {
+        let seq = self.journal.push(payload.clone());
+        let outcome = self.scheduler.enqueue(tier, payload);
+        (seq, outcome)
+    }
+
+    pub fn journal(&self) -> &qos::ReplayJournal<T> {
+        &self.journal
+    }
+
+    pub fn journal_mut(&mut self) -> &mut qos::ReplayJournal<T> {
+        &mut self.journal
+    }
+
+    pub fn scheduler(&self) -> &qos::QosScheduler<T> {
+        &self.scheduler
+    }
+
+    pub fn scheduler_mut(&mut self) -> &mut qos::QosScheduler<T> {
+        &mut self.scheduler
+    }
+
+    pub fn route_health(&self) -> &qos::RouteHealthTracker {
+        &self.route_health
+    }
+
+    pub fn route_health_mut(&mut self) -> &mut qos::RouteHealthTracker {
+        &mut self.route_health
+    }
+
+    pub fn snapshot(&self) -> RelayHealthSnapshot {
+        RelayHealthSnapshot {
+            route: self.route_health.snapshot(),
+            qos: self.scheduler.metrics(),
+            replay_latest_seq: self.journal.latest_seq(),
+            replay_buffered: self.journal.len(),
+            replay_evicted: self.journal.evicted_count(),
+        }
+    }
+}
+
+fn global_route_health() -> &'static Mutex<qos::RouteHealthTracker> {
+    static TRACKER: OnceLock<Mutex<qos::RouteHealthTracker>> = OnceLock::new();
+    TRACKER.get_or_init(|| Mutex::new(qos::RouteHealthTracker::with_defaults()))
+}
+
+fn now_epoch_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
+}
+
+/// Returns a snapshot of the Hub's live relay/LAN route health tracker.
+#[allow(dead_code)]
+pub fn relay_health_snapshot() -> qos::RouteHealthSnapshot {
+    global_route_health()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .snapshot()
 }
 
 fn config() -> WebSocketConfig {
@@ -143,27 +251,57 @@ async fn control_with(region: &Region, token: &str, origin: &str, scheme: &'stat
         Ok(request) => request,
         Err(ended) => return ended,
     };
+    let connect_started = Instant::now();
     let connected = tokio::time::timeout(
         CONNECT_TIMEOUT,
         tokio_tungstenite::connect_async_with_config(request, Some(config()), true),
     )
     .await;
     let mut socket = match connected {
-        Err(_) => return Ended::Unreachable,
+        Err(_) => {
+            global_route_health()
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .record_failure(qos::RouteKind::CloudRelay, now_epoch_ms());
+            return Ended::Unreachable;
+        }
         Ok(Err(tokio_tungstenite::tungstenite::Error::Http(response))) => {
+            global_route_health()
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .record_failure(qos::RouteKind::CloudRelay, now_epoch_ms());
             return match response.status().as_u16() {
                 401 | 403 => Ended::NotAllowed,
                 status => Ended::Refused(status),
-            }
+            };
         }
-        Ok(Err(_)) => return Ended::Unreachable,
-        Ok(Ok((socket, _))) => socket,
+        Ok(Err(_)) => {
+            global_route_health()
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .record_failure(qos::RouteKind::CloudRelay, now_epoch_ms());
+            return Ended::Unreachable;
+        }
+        Ok(Ok((socket, _))) => {
+            let connect_rtt_ms = connect_started.elapsed().as_secs_f64() * 1000.0;
+            global_route_health()
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .record_rtt(qos::RouteKind::CloudRelay, connect_rtt_ms, now_epoch_ms());
+            socket
+        }
     };
     eprintln!("relay {}: connected", region.code);
     let streams = Arc::new(Semaphore::new(MAX_STREAMS));
     loop {
         let message = match tokio::time::timeout(SILENT_FOR, socket.next()).await {
-            Err(_) => return Ended::Silent,
+            Err(_) => {
+                global_route_health()
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .record_failure(qos::RouteKind::CloudRelay, now_epoch_ms());
+                return Ended::Silent;
+            }
             Ok(None) | Ok(Some(Err(_))) => return Ended::Closed,
             Ok(Some(Ok(message))) => message,
         };
@@ -413,5 +551,36 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(control_task.await.unwrap(), Ended::NotAllowed);
+        // Connecting to the fake relay recorded at least one CloudRelay RTT sample.
+        let health = relay_health_snapshot();
+        assert!(health.cloud.total_samples >= 1);
+    }
+
+    #[test]
+    fn relay_session_controller_integrates_journal_qos_and_route_health() {
+        let mut ctrl = RelaySessionController::with_defaults();
+        let (seq1, out1) = ctrl.enqueue_and_journal(qos::QosTier::Chat, vec![1u8, 2]);
+        let (seq2, out2) = ctrl.enqueue_and_journal(qos::QosTier::Control, vec![9u8]);
+        assert_eq!(seq1, 1);
+        assert_eq!(seq2, 2);
+        assert_eq!(out1, qos::EnqueueOutcome::Queued);
+        assert_eq!(out2, qos::EnqueueOutcome::Queued);
+
+        // Control dequeues ahead of Chat.
+        assert_eq!(
+            ctrl.scheduler_mut().dequeue(),
+            Some((qos::QosTier::Control, vec![9u8]))
+        );
+        assert_eq!(
+            ctrl.journal().replay_since(1),
+            qos::ReplayResult::Frames(vec![(2, vec![9u8])])
+        );
+
+        let snap = ctrl.snapshot();
+        assert_eq!(snap.replay_latest_seq, 2);
+        assert_eq!(snap.replay_buffered, 2);
+        assert_eq!(snap.qos.queued_chat, 1);
+        assert_eq!(snap.qos.queued_control, 0);
+        assert_eq!(snap.route.active_route, qos::RouteKind::LanDirect);
     }
 }

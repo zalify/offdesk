@@ -1,0 +1,688 @@
+import { useCallback, useEffect, useRef, useSyncExternalStore } from 'react'
+import {
+  isOdkRef,
+  type CloudCanvasSummary,
+  type CloudDocSummary,
+  type CloudTaskItem,
+  type CloudTaskList,
+} from '@offdesk/shared'
+import {
+  MOCK_CLOUD_CANVASES,
+  MOCK_CLOUD_DOCS,
+  MOCK_CLOUD_TASK_LISTS,
+  MOCK_CLOUD_TASKS,
+} from './cloudMockData'
+import type { StorageAdapter } from './localTaskRefs'
+
+export const DEFAULT_CLOUD_BASE_URL = 'https://offdesk.so'
+export const CLOUD_CONFIG_STORAGE_KEY = 'offdesk:cloud:config'
+
+export type CloudFetch = (input: string, init?: RequestInit) => Promise<Response>
+
+export interface CloudClientConfig {
+  baseUrl?: string
+  token?: string | null
+  fetchImpl?: CloudFetch
+}
+
+export interface PersistedCloudConfig {
+  baseUrl: string
+  token?: string
+}
+
+export interface PromoteLocalTaskParams {
+  localRef: string
+  title: string
+  targetListId: string
+  description?: string
+}
+
+export interface PromoteLocalTaskResult {
+  cloudRef: string
+  taskId: string
+  listId: string
+}
+
+export interface CloudHealthResult {
+  ok: boolean
+  latencyMs: number
+  serverVersion?: string
+}
+
+export type CloudWorkspaceStatus =
+  | 'connected'
+  | 'logged-out'
+  | 'offline'
+  | 'loading'
+  | 'error'
+
+export interface UseCloudWorkspaceOptions {
+  fallbackToMock?: boolean
+  fetchImpl?: CloudFetch
+  storage?: StorageAdapter
+  initialConfig?: CloudClientConfig
+}
+
+export interface CloudWorkspaceSnapshot {
+  status: CloudWorkspaceStatus
+  isPreview: boolean
+  baseUrl: string
+  isSelfHosted: boolean
+  lists: CloudTaskList[]
+  tasks: CloudTaskItem[]
+  docs: CloudDocSummary[]
+  canvases: CloudCanvasSummary[]
+  error: string | null
+  lastSyncedAt: number | null
+}
+
+export interface CloudWorkspaceState extends CloudWorkspaceSnapshot {
+  connect(config: CloudClientConfig): Promise<void>
+  disconnect(): void
+  refresh(): Promise<void>
+  promoteLocalTask(params: PromoteLocalTaskParams): Promise<PromoteLocalTaskResult>
+}
+
+export class CloudApiError extends Error {
+  readonly status: number
+  readonly code?: string
+  readonly isNetworkError: boolean
+  readonly isUnauthorized: boolean
+
+  constructor(
+    message: string,
+    options: {
+      status?: number
+      code?: string
+      isNetworkError?: boolean
+      cause?: unknown
+    } = {},
+  ) {
+    super(message)
+    this.name = 'CloudApiError'
+    this.status = options.status ?? 0
+    this.code = options.code
+    this.isNetworkError = Boolean(options.isNetworkError)
+    this.isUnauthorized = this.status === 401 || this.status === 403
+    if (options.cause !== undefined) {
+      ;(this as Error & { cause?: unknown }).cause = options.cause
+    }
+  }
+}
+
+/**
+ * Normalize a Cloud server base URL:
+ * - Defaults to `https://offdesk.so` when omitted or blank
+ * - Prepends `https://` when scheme is omitted
+ * - Strips trailing slashes and any redundant `/api/v1` suffix
+ */
+export function normalizeCloudBaseUrl(baseUrl?: string | null): string {
+  const trimmed = (baseUrl ?? '').trim()
+  if (!trimmed) {
+    return DEFAULT_CLOUD_BASE_URL
+  }
+
+  const withScheme = /^https?:\/\//i.test(trimmed) ? trimmed : `https://${trimmed}`
+  let cleaned = withScheme.replace(/\/+$/, '')
+  if (/\/api\/v1$/i.test(cleaned)) {
+    cleaned = cleaned.replace(/\/api\/v1$/i, '').replace(/\/+$/, '')
+  }
+
+  return cleaned || DEFAULT_CLOUD_BASE_URL
+}
+
+function getBrowserLocalStorage(): StorageAdapter | null {
+  try {
+    if (typeof window === 'undefined') {
+      return null
+    }
+    const candidate = (window as unknown as { localStorage?: StorageAdapter }).localStorage
+    if (
+      candidate &&
+      typeof candidate.getItem === 'function' &&
+      typeof candidate.setItem === 'function'
+    ) {
+      return candidate
+    }
+  } catch {
+    // Restricted storage environment or SSR
+  }
+  return null
+}
+
+export function loadCloudConfig(storage?: StorageAdapter): PersistedCloudConfig | null {
+  const store = storage ?? getBrowserLocalStorage()
+  if (!store) return null
+
+  try {
+    const raw = store.getItem(CLOUD_CONFIG_STORAGE_KEY)
+    if (!raw) return null
+    const parsed = JSON.parse(raw) as Partial<PersistedCloudConfig> | null
+    if (!parsed || typeof parsed !== 'object') return null
+
+    const baseUrl = normalizeCloudBaseUrl(
+      typeof parsed.baseUrl === 'string' ? parsed.baseUrl : undefined,
+    )
+    const token =
+      typeof parsed.token === 'string' && parsed.token.trim().length > 0
+        ? parsed.token.trim()
+        : undefined
+
+    return token ? { baseUrl, token } : { baseUrl }
+  } catch {
+    return null
+  }
+}
+
+export function saveCloudConfig(
+  config: CloudClientConfig,
+  storage?: StorageAdapter,
+): PersistedCloudConfig {
+  const normalized: PersistedCloudConfig = {
+    baseUrl: normalizeCloudBaseUrl(config.baseUrl),
+    ...(config.token && config.token.trim().length > 0 ? { token: config.token.trim() } : {}),
+  }
+
+  const store = storage ?? getBrowserLocalStorage()
+  if (store) {
+    try {
+      store.setItem(CLOUD_CONFIG_STORAGE_KEY, JSON.stringify(normalized))
+    } catch {
+      // Best-effort persistence
+    }
+  }
+
+  return normalized
+}
+
+export function clearCloudConfig(storage?: StorageAdapter): void {
+  const store = storage ?? getBrowserLocalStorage()
+  if (!store) return
+
+  try {
+    if (store.removeItem) {
+      store.removeItem(CLOUD_CONFIG_STORAGE_KEY)
+    } else {
+      store.setItem(CLOUD_CONFIG_STORAGE_KEY, '')
+    }
+  } catch {
+    // Best-effort cleanup
+  }
+}
+
+function extractArrayPayload<T>(payload: unknown, key: string): T[] {
+  if (Array.isArray(payload)) {
+    return payload as T[]
+  }
+  if (payload && typeof payload === 'object') {
+    const nested = (payload as Record<string, unknown>)[key]
+    if (Array.isArray(nested)) {
+      return nested as T[]
+    }
+  }
+  return []
+}
+
+function getLocalPersonalLists(): CloudTaskList[] {
+  return MOCK_CLOUD_TASK_LISTS.filter((list) => list.kind === 'personal').map((list) => ({
+    ...list,
+  }))
+}
+
+export class CloudClient {
+  readonly baseUrl: string
+  readonly isSelfHosted: boolean
+  private readonly token: string | undefined
+  private readonly fetchImpl: CloudFetch
+
+  constructor(config: CloudClientConfig = {}) {
+    this.baseUrl = normalizeCloudBaseUrl(config.baseUrl)
+    this.isSelfHosted = this.baseUrl !== DEFAULT_CLOUD_BASE_URL
+    this.token =
+      typeof config.token === 'string' && config.token.trim().length > 0
+        ? config.token.trim()
+        : undefined
+
+    const resolvedFetch: CloudFetch | undefined =
+      config.fetchImpl ??
+      (typeof globalThis.fetch === 'function'
+        ? (input: string, init?: RequestInit) => globalThis.fetch(input, init)
+        : undefined)
+    if (!resolvedFetch) {
+      throw new Error('No fetch implementation available for CloudClient')
+    }
+    this.fetchImpl = resolvedFetch
+  }
+
+  getToken(): string | undefined {
+    return this.token
+  }
+
+  private buildUrl(path: string, query?: Record<string, string | undefined>): string {
+    const normalizedPath = path.startsWith('/') ? path : `/${path}`
+    const url = new URL(`${this.baseUrl}/api/v1${normalizedPath}`)
+    if (query) {
+      for (const [key, value] of Object.entries(query)) {
+        if (value !== undefined && value !== '') {
+          url.searchParams.set(key, value)
+        }
+      }
+    }
+    return url.toString()
+  }
+
+  private buildHeaders(hasJsonBody: boolean): Record<string, string> {
+    const headers: Record<string, string> = {
+      Accept: 'application/json',
+    }
+    if (hasJsonBody) {
+      headers['Content-Type'] = 'application/json'
+    }
+    if (this.token) {
+      headers.Authorization = `Bearer ${this.token}`
+    }
+    return headers
+  }
+
+  private async requestJson<T>(
+    method: 'GET' | 'POST',
+    path: string,
+    options: {
+      query?: Record<string, string | undefined>
+      body?: unknown
+    } = {},
+  ): Promise<T> {
+    const url = this.buildUrl(path, options.query)
+    const hasBody = options.body !== undefined
+    let response: Response
+
+    try {
+      response = await this.fetchImpl(url, {
+        method,
+        headers: this.buildHeaders(hasBody),
+        ...(hasBody ? { body: JSON.stringify(options.body) } : {}),
+      })
+    } catch (err) {
+      const message = err instanceof Error ? err.message : 'Network request failed'
+      throw new CloudApiError(`Cloud request failed (${url}): ${message}`, {
+        isNetworkError: true,
+        cause: err,
+      })
+    }
+
+    let parsedBody: unknown = null
+    try {
+      const text = await response.text()
+      parsedBody = text ? JSON.parse(text) : null
+    } catch {
+      parsedBody = null
+    }
+
+    if (!response.ok) {
+      const errObj =
+        parsedBody && typeof parsedBody === 'object'
+          ? (parsedBody as Record<string, unknown>)
+          : null
+      const serverMessage =
+        typeof errObj?.message === 'string'
+          ? errObj.message
+          : typeof errObj?.error === 'string'
+            ? errObj.error
+            : response.statusText || `HTTP ${response.status}`
+      const code = typeof errObj?.code === 'string' ? errObj.code : undefined
+
+      throw new CloudApiError(serverMessage, {
+        status: response.status,
+        code,
+        isNetworkError: false,
+      })
+    }
+
+    return parsedBody as T
+  }
+
+  async fetchTeamsAndLists(): Promise<CloudTaskList[]> {
+    const payload = await this.requestJson<unknown>('GET', '/lists')
+    return extractArrayPayload<CloudTaskList>(payload, 'lists')
+  }
+
+  async fetchTasks(listId?: string): Promise<CloudTaskItem[]> {
+    const payload = await this.requestJson<unknown>('GET', '/tasks', {
+      query: { listId },
+    })
+    return extractArrayPayload<CloudTaskItem>(payload, 'tasks')
+  }
+
+  async fetchDocs(teamId?: string): Promise<CloudDocSummary[]> {
+    const payload = await this.requestJson<unknown>('GET', '/docs', {
+      query: { teamId },
+    })
+    return extractArrayPayload<CloudDocSummary>(payload, 'docs')
+  }
+
+  async fetchCanvases(docId?: string): Promise<CloudCanvasSummary[]> {
+    const payload = await this.requestJson<unknown>('GET', '/canvases', {
+      query: { docId },
+    })
+    return extractArrayPayload<CloudCanvasSummary>(payload, 'canvases')
+  }
+
+  async promoteLocalTask(params: PromoteLocalTaskParams): Promise<PromoteLocalTaskResult> {
+    if (!isOdkRef(params.localRef)) {
+      throw new CloudApiError(
+        `Invalid local task ref "${params.localRef}": expected ODK-<number>`,
+        { status: 400, code: 'INVALID_LOCAL_REF' },
+      )
+    }
+
+    const result = await this.requestJson<Partial<PromoteLocalTaskResult>>(
+      'POST',
+      '/tasks/promote',
+      {
+        body: {
+          localRef: params.localRef,
+          title: params.title,
+          targetListId: params.targetListId,
+          ...(params.description !== undefined ? { description: params.description } : {}),
+        },
+      },
+    )
+
+    if (
+      !result ||
+      typeof result.cloudRef !== 'string' ||
+      typeof result.taskId !== 'string' ||
+      typeof result.listId !== 'string'
+    ) {
+      throw new CloudApiError('Malformed promoteLocalTask response from Cloud server', {
+        status: 502,
+        code: 'INVALID_RESPONSE',
+      })
+    }
+
+    return {
+      cloudRef: result.cloudRef,
+      taskId: result.taskId,
+      listId: result.listId,
+    }
+  }
+
+  async checkHealth(): Promise<CloudHealthResult> {
+    const startedAt = Date.now()
+    const url = this.buildUrl('/health')
+
+    try {
+      const response = await this.fetchImpl(url, {
+        method: 'GET',
+        headers: this.buildHeaders(false),
+      })
+      const latencyMs = Math.max(0, Date.now() - startedAt)
+
+      if (!response.ok) {
+        return { ok: false, latencyMs }
+      }
+
+      let serverVersion: string | undefined
+      try {
+        const data = (await response.json()) as Record<string, unknown> | null
+        if (data && typeof data.version === 'string') {
+          serverVersion = data.version
+        } else if (data && typeof data.serverVersion === 'string') {
+          serverVersion = data.serverVersion
+        }
+      } catch {
+        // Health endpoint may return empty body
+      }
+
+      return serverVersion !== undefined
+        ? { ok: true, latencyMs, serverVersion }
+        : { ok: true, latencyMs }
+    } catch {
+      return {
+        ok: false,
+        latencyMs: Math.max(0, Date.now() - startedAt),
+      }
+    }
+  }
+}
+
+export function createCloudClient(config: CloudClientConfig = {}): CloudClient {
+  return new CloudClient(config)
+}
+
+export interface CloudWorkspaceController {
+  getSnapshot(): CloudWorkspaceSnapshot
+  subscribe(listener: () => void): () => void
+  connect(config: CloudClientConfig): Promise<void>
+  disconnect(): void
+  refresh(): Promise<void>
+  promoteLocalTask(params: PromoteLocalTaskParams): Promise<PromoteLocalTaskResult>
+}
+
+function buildLoggedOutSnapshot(
+  baseUrl: string,
+  fallbackToMock: boolean,
+): CloudWorkspaceSnapshot {
+  const normalizedBaseUrl = normalizeCloudBaseUrl(baseUrl)
+  if (fallbackToMock) {
+    return {
+      status: 'logged-out',
+      isPreview: true,
+      baseUrl: normalizedBaseUrl,
+      isSelfHosted: normalizedBaseUrl !== DEFAULT_CLOUD_BASE_URL,
+      lists: MOCK_CLOUD_TASK_LISTS.map((l) => ({ ...l })),
+      tasks: MOCK_CLOUD_TASKS.map((t) => ({ ...t })),
+      docs: MOCK_CLOUD_DOCS.map((d) => ({ ...d })),
+      canvases: MOCK_CLOUD_CANVASES.map((c) => ({ ...c })),
+      error: null,
+      lastSyncedAt: null,
+    }
+  }
+
+  return {
+    status: 'logged-out',
+    isPreview: false,
+    baseUrl: normalizedBaseUrl,
+    isSelfHosted: normalizedBaseUrl !== DEFAULT_CLOUD_BASE_URL,
+    lists: getLocalPersonalLists(),
+    tasks: [],
+    docs: [],
+    canvases: [],
+    error: null,
+    lastSyncedAt: null,
+  }
+}
+
+export function createCloudWorkspaceController(
+  options: UseCloudWorkspaceOptions = {},
+): CloudWorkspaceController {
+  const fallbackToMock = Boolean(options.fallbackToMock)
+  const storage = options.storage
+  const fetchImpl = options.fetchImpl
+
+  const initialPersisted = options.initialConfig ?? loadCloudConfig(storage) ?? undefined
+  let activeConfig: PersistedCloudConfig = {
+    baseUrl: normalizeCloudBaseUrl(initialPersisted?.baseUrl),
+    ...(initialPersisted?.token ? { token: initialPersisted.token } : {}),
+  }
+
+  let snapshot: CloudWorkspaceSnapshot = buildLoggedOutSnapshot(
+    activeConfig.baseUrl,
+    fallbackToMock,
+  )
+  const listeners = new Set<() => void>()
+  let requestEpoch = 0
+
+  function setSnapshot(next: CloudWorkspaceSnapshot): void {
+    snapshot = next
+    for (const listener of listeners) {
+      listener()
+    }
+  }
+
+  function createActiveClient(): CloudClient {
+    return new CloudClient({
+      baseUrl: activeConfig.baseUrl,
+      token: activeConfig.token,
+      fetchImpl,
+    })
+  }
+
+  async function refresh(): Promise<void> {
+    const epoch = ++requestEpoch
+
+    if (!activeConfig.token) {
+      setSnapshot(buildLoggedOutSnapshot(activeConfig.baseUrl, fallbackToMock))
+      return
+    }
+
+    const client = createActiveClient()
+    setSnapshot({
+      ...snapshot,
+      status: 'loading',
+      baseUrl: client.baseUrl,
+      isSelfHosted: client.isSelfHosted,
+      error: null,
+    })
+
+    try {
+      const [lists, tasks, docs, canvases] = await Promise.all([
+        client.fetchTeamsAndLists(),
+        client.fetchTasks(),
+        client.fetchDocs(),
+        client.fetchCanvases(),
+      ])
+
+      if (epoch !== requestEpoch) return
+
+      setSnapshot({
+        status: 'connected',
+        isPreview: false,
+        baseUrl: client.baseUrl,
+        isSelfHosted: client.isSelfHosted,
+        lists,
+        tasks,
+        docs,
+        canvases,
+        error: null,
+        lastSyncedAt: Date.now(),
+      })
+    } catch (err) {
+      if (epoch !== requestEpoch) return
+
+      const apiErr =
+        err instanceof CloudApiError
+          ? err
+          : new CloudApiError(err instanceof Error ? err.message : 'Unknown error', {
+              isNetworkError: true,
+              cause: err,
+            })
+
+      const nextStatus: CloudWorkspaceStatus = apiErr.isNetworkError ? 'offline' : 'error'
+
+      if (fallbackToMock && apiErr.isNetworkError) {
+        setSnapshot({
+          status: nextStatus,
+          isPreview: true,
+          baseUrl: client.baseUrl,
+          isSelfHosted: client.isSelfHosted,
+          lists: MOCK_CLOUD_TASK_LISTS.map((l) => ({ ...l })),
+          tasks: MOCK_CLOUD_TASKS.map((t) => ({ ...t })),
+          docs: MOCK_CLOUD_DOCS.map((d) => ({ ...d })),
+          canvases: MOCK_CLOUD_CANVASES.map((c) => ({ ...c })),
+          error: apiErr.message,
+          lastSyncedAt: snapshot.lastSyncedAt,
+        })
+        return
+      }
+
+      setSnapshot({
+        ...snapshot,
+        status: nextStatus,
+        isPreview: false,
+        baseUrl: client.baseUrl,
+        isSelfHosted: client.isSelfHosted,
+        lists: snapshot.lists.length > 0 ? snapshot.lists : getLocalPersonalLists(),
+        error: apiErr.message,
+      })
+    }
+  }
+
+  async function connect(config: CloudClientConfig): Promise<void> {
+    activeConfig = saveCloudConfig(config, storage)
+    await refresh()
+  }
+
+  function disconnect(): void {
+    requestEpoch += 1
+    clearCloudConfig(storage)
+    activeConfig = { baseUrl: activeConfig.baseUrl }
+    setSnapshot(buildLoggedOutSnapshot(activeConfig.baseUrl, fallbackToMock))
+  }
+
+  async function promoteLocalTask(
+    params: PromoteLocalTaskParams,
+  ): Promise<PromoteLocalTaskResult> {
+    if (!activeConfig.token) {
+      throw new CloudApiError('Cannot promote local task while logged out of Cloud', {
+        status: 401,
+        code: 'UNAUTHENTICATED',
+      })
+    }
+    const client = createActiveClient()
+    return client.promoteLocalTask(params)
+  }
+
+  return {
+    getSnapshot: () => snapshot,
+    subscribe(listener: () => void): () => void {
+      listeners.add(listener)
+      return () => {
+        listeners.delete(listener)
+      }
+    },
+    connect,
+    disconnect,
+    refresh,
+    promoteLocalTask,
+  }
+}
+
+export function useCloudWorkspace(
+  options: UseCloudWorkspaceOptions = {},
+): CloudWorkspaceState {
+  const controllerRef = useRef<CloudWorkspaceController | null>(null)
+  if (!controllerRef.current) {
+    controllerRef.current = createCloudWorkspaceController(options)
+  }
+  const controller = controllerRef.current
+
+  const snapshot = useSyncExternalStore(
+    controller.subscribe,
+    controller.getSnapshot,
+    controller.getSnapshot,
+  )
+
+  useEffect(() => {
+    void controller.refresh()
+  }, [controller])
+
+  const connect = useCallback(
+    (config: CloudClientConfig) => controller.connect(config),
+    [controller],
+  )
+  const disconnect = useCallback(() => controller.disconnect(), [controller])
+  const refresh = useCallback(() => controller.refresh(), [controller])
+  const promoteLocalTask = useCallback(
+    (params: PromoteLocalTaskParams) => controller.promoteLocalTask(params),
+    [controller],
+  )
+
+  return {
+    ...snapshot,
+    connect,
+    disconnect,
+    refresh,
+    promoteLocalTask,
+  }
+}

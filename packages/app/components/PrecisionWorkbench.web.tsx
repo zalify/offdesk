@@ -1,6 +1,16 @@
 import React, { useEffect, useState, type ReactNode } from "react";
+import type {
+  CloudTaskItem,
+  CloudTaskList,
+  LocalAgentTaskRecord,
+} from "@offdesk/shared";
+import type { LocalTaskRefStore } from "@/lib/localTaskRefs";
 import { useTheme } from "@/lib/theme";
-import { PrecisionDesktopShell } from "./PrecisionDesktopShell.web";
+import {
+  PrecisionDesktopShell,
+  type PrecisionDesktopShellProps,
+  type PrecisionRelayStatus,
+} from "./PrecisionDesktopShell.web";
 import { LiveCanvasStage } from "./LiveCanvasStage.web";
 import { TaskDocStage } from "./TaskDocStage.web";
 import {
@@ -20,6 +30,28 @@ export interface PrecisionWorkbenchProps {
   cloudSignedIn?: boolean;
   /** Whether a remote or local Hub node is currently connected. */
   hubConnected?: boolean;
+  /** Optional local task ref store override (defaults to shared `localTaskRefStore`). */
+  taskRefStore?: LocalTaskRefStore;
+  /** Optional explicit thread records to render in the sidebar and multi-list view. */
+  threads?: readonly LocalAgentTaskRecord[];
+  /** Optional controlled active thread id or `ODK-*` ref. */
+  activeThreadId?: string | null;
+  /** Called when the user selects a thread in the sidebar. */
+  onSelectThread?: (record: LocalAgentTaskRecord) => void;
+  /** Optional relay status override for the bottom sidebar pill. */
+  relay?: PrecisionRelayStatus;
+  /** Called when the user clicks the bottom relay pill. */
+  onRelayClick?: () => void;
+  /** Optional Cloud task lists override. */
+  cloudLists?: CloudTaskList[];
+  /** Optional Cloud tasks override. */
+  cloudTasks?: CloudTaskItem[];
+  /** Called when the user promotes a local `ODK-*` task to a Cloud list. */
+  onMoveToCloud?: (task: CloudTaskItem, targetListKey: string) => void;
+  /** Called when the user clicks Open/Start Chat on a Cloud or local task. */
+  onOpenTaskChat?: (task: CloudTaskItem) => void;
+  /** Optional chat column renderer for the split workspace. */
+  renderChat?: PrecisionDesktopShellProps["renderChat"];
   /** Optional live terminal renderer for the secondary `Terminal` tab. */
   renderTerminal?: () => ReactNode;
   /** Optional command palette trigger (`⌘K`). */
@@ -68,6 +100,17 @@ function useViewportSize(): { width: number; height: number } {
 export function PrecisionWorkbench({
   cloudSignedIn = true,
   hubConnected = true,
+  taskRefStore,
+  threads,
+  activeThreadId,
+  onSelectThread,
+  relay,
+  onRelayClick,
+  cloudLists,
+  cloudTasks,
+  onMoveToCloud,
+  onOpenTaskChat,
+  renderChat,
   renderTerminal,
   onOpenCommandPalette,
   onReferenceFileInChat,
@@ -104,12 +147,19 @@ export function PrecisionWorkbench({
 
   return (
     <PrecisionDesktopShell
+      taskRefStore={taskRefStore}
+      threads={threads}
+      activeThreadId={activeThreadId}
+      onSelectThread={onSelectThread}
       relay={
-        hubConnected
+        relay ??
+        (hubConnected
           ? { machineName: "Mac Studio", mode: "direct", latencyMs: 12 }
-          : { machineName: "Offline", mode: "offline", latencyMs: null }
+          : { machineName: "Offline", mode: "offline", latencyMs: null })
       }
+      onRelayClick={onRelayClick}
       onOpenCommandPalette={onOpenCommandPalette}
+      renderChat={renderChat}
       renderCanvas={() => <LiveCanvasStage />}
       renderTaskDoc={() => <TaskDocStage />}
       renderFiles={(opts) =>
@@ -147,8 +197,21 @@ export function PrecisionWorkbench({
             <NoHubDegradedView />
           ))
       }
-      renderMultiList={() =>
-        cloudSignedIn ? <CloudMultiListView /> : <LoggedOutCloudCard />
+      renderMultiList={({ onOpenThread }) =>
+        cloudSignedIn ? (
+          <CloudMultiListView
+            lists={cloudLists}
+            tasks={cloudTasks}
+            localRecords={threads}
+            onMoveToCloud={onMoveToCloud}
+            onOpenChat={(task) => {
+              onOpenTaskChat?.(task);
+              onOpenThread(task.id);
+            }}
+          />
+        ) : (
+          <LoggedOutCloudCard />
+        )
       }
       renderSettings={() => (
         <div style={{ padding: 24, maxWidth: 820 }}>

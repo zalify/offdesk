@@ -12,6 +12,7 @@ pub mod orchestration;
 pub mod preview;
 pub mod prompt_queue;
 pub mod service;
+pub mod task_ref;
 pub use orchestration::{
     GoalSpec, NeedsYouItem, NeedsYouKind, OrchestrationDetail, OrchestrationInfo,
     OrchestrationMailInfo, OrchestrationMailKind, OrchestrationPhase, OrchestrationStatus,
@@ -20,6 +21,9 @@ pub use orchestration::{
 pub use prompt_queue::{
     EnqueuePromptRequest, QueueActionRequest, QueuedPromptInfo, QueuedPromptStatus,
     ReorderQueueRequest, SteerPromptRequest, TerminalQueueSnapshot,
+};
+pub use task_ref::{
+    FileGitStatus, LocalTaskRef, LocalTaskRefRecord, DEFAULT_LOCAL_TASK_PREFIX,
 };
 
 // ── Shared data types ──
