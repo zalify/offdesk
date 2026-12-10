@@ -532,6 +532,79 @@ impl MachineManager {
     /// Manually hibernate a Bot (owner-triggered via `POST /api/terminal-bots/{id}/hibernate`).
     /// Waits for the node's `TerminalHibernated` or `TerminalHibernateRejected` response.
     pub async fn hibernate_bot(&self, user_id: &str, bot_id: &str) -> Result<(), HibernateError> {
+        self.hibernate_bot_inner(user_id, bot_id, false).await
+    }
+
+    /// Gracefully hot-upgrade an adopted Bot's agent hooks and permissions in place:
+    /// hibernates the terminal only when idle (`require_idle: true`) so active work is never
+    /// interrupted, then immediately wakes it under the same `terminal_id` so the node injects
+    /// managed Claude settings/hooks, Codex notify hooks, and Bot permission flags.
+    /// If the Bot is already `hibernated` or `wake_failed`, wakes it directly.
+    pub async fn upgrade_bot_hooks(
+        &self,
+        user_id: &str,
+        bot_id: &str,
+    ) -> Result<BotSleepState, HibernateError> {
+        let bot = {
+            let conn = self
+                .db
+                .get()
+                .map_err(|e| HibernateError::Internal(e.to_string()))?;
+            terminal_bots::get_bot(&conn, user_id, bot_id)
+                .map_err(|e| HibernateError::Internal(e.to_string()))?
+                .filter(|b| b.archived_at.is_none())
+                .ok_or_else(|| HibernateError::NotFound("Bot not found".into()))?
+        };
+
+        match bot.sleep_state {
+            BotSleepState::Active => {
+                // Refuse immediately if Hub already knows the agent is mid-turn or waiting on a prompt.
+                let busy_run = {
+                    let conn = self
+                        .db
+                        .get()
+                        .map_err(|e| HibernateError::Internal(e.to_string()))?;
+                    agent_runs::latest_for_terminal(&conn, &bot.terminal_id)
+                        .ok()
+                        .flatten()
+                        .is_some_and(|r| {
+                            r.ended_at.is_none()
+                                && matches!(r.status, AgentRunStatus::Working | AgentRunStatus::Waiting)
+                        })
+                };
+                if busy_run {
+                    return Err(HibernateError::Conflict(
+                        "Bot is currently busy; wait until it is idle before upgrading hooks".into(),
+                    ));
+                }
+                self.hibernate_bot_inner(user_id, bot_id, true).await?;
+            }
+            BotSleepState::Hibernated | BotSleepState::WakeFailed => {}
+            BotSleepState::Hibernating => {
+                return Err(HibernateError::Conflict(
+                    "Bot is currently hibernating; retry shortly".into(),
+                ));
+            }
+            BotSleepState::Waking => {
+                return Ok(BotSleepState::Waking);
+            }
+        }
+
+        self.ensure_bot_awake(&bot.id).await.map_err(|e| match e {
+            WakeError::NotFound => HibernateError::NotFound("Bot not found".into()),
+            WakeError::MachineOffline(m)
+            | WakeError::Unsupported(m)
+            | WakeError::Conflict(m) => HibernateError::Conflict(m),
+            WakeError::Internal(m) => HibernateError::Internal(m),
+        })
+    }
+
+    async fn hibernate_bot_inner(
+        &self,
+        user_id: &str,
+        bot_id: &str,
+        require_idle: bool,
+    ) -> Result<(), HibernateError> {
         let bot = {
             let conn = self
                 .db
@@ -643,7 +716,7 @@ impl MachineManager {
                 HubToMachine::HibernateTerminal {
                     request_id: request_id.clone(),
                     terminal_id: bot.terminal_id.clone(),
-                    require_idle: false,
+                    require_idle,
                 },
             )
             .await;
@@ -1179,38 +1252,57 @@ impl MachineManager {
                 .ok()
                 .flatten()
                 .filter(|r| r.ended_at.is_none());
+            let snap = bot.parsed_resume();
+            let effective_agent = snap
+                .as_ref()
+                .and_then(|s| s.agent)
+                .or_else(|| bot.engine.as_deref().map(RunAgent::from_name))
+                .or_else(|| latest_open.as_ref().map(|r| r.agent));
             let mut created_run = None;
-            if latest_open.is_none() {
-                let snap = bot.parsed_resume();
-                let agent = snap
-                    .as_ref()
-                    .and_then(|s| s.agent)
-                    .or_else(|| bot.engine.as_deref().map(RunAgent::from_name));
-                if let Some(agent) = agent {
-                    let cwd = snap
-                        .as_ref()
-                        .map(|s| s.cwd.clone())
-                        .or_else(|| {
-                            terminal_sessions::find_by_id(&db, &terminal_id)
-                                .ok()
-                                .flatten()
-                                .map(|s| s.cwd)
-                        })
-                        .unwrap_or_default();
-                    if let Ok(run) = agent_runs::insert(
-                        &db,
-                        machine_id,
-                        &terminal_id,
-                        agent,
-                        &cwd,
-                        AgentRunStatus::Idle,
-                    ) {
-                        let _ = agent_runs::mark_bot(&db, &run.id);
-                        if bot.is_manager {
-                            let _ = agent_runs::mark_manager(&db, &run.id);
-                        }
-                        created_run = agent_runs::to_info(&db, &run).ok();
+            if let Some(open_run) = &latest_open {
+                if transitioned {
+                    let _ = agent_runs::mark_bot(&db, &open_run.id);
+                    if bot.is_manager {
+                        let _ = agent_runs::mark_manager(&db, &open_run.id);
                     }
+                }
+            } else if let Some(agent) = effective_agent {
+                let cwd = snap
+                    .as_ref()
+                    .map(|s| s.cwd.clone())
+                    .or_else(|| {
+                        terminal_sessions::find_by_id(&db, &terminal_id)
+                            .ok()
+                            .flatten()
+                            .map(|s| s.cwd)
+                    })
+                    .unwrap_or_default();
+                if let Ok(run) = agent_runs::insert(
+                    &db,
+                    machine_id,
+                    &terminal_id,
+                    agent,
+                    &cwd,
+                    AgentRunStatus::Idle,
+                ) {
+                    let _ = agent_runs::mark_bot(&db, &run.id);
+                    if bot.is_manager {
+                        let _ = agent_runs::mark_manager(&db, &run.id);
+                    }
+                    created_run = agent_runs::to_info(&db, &run).ok();
+                }
+            }
+            // Waking a Claude Bot injects `--settings <tid>.settings.json` with SessionStart
+            // and UserPromptSubmit dossier hooks: disable typed dossier notices so adopted
+            // Claude Bots upgraded on wake do not receive duplicate dossier delivery.
+            if transitioned && effective_agent == Some(RunAgent::Claude) && bot.dossier_notices {
+                if let Err(e) =
+                    terminal_bots::disable_dossier_notices_for_hooked_bot(&db, &bot.id)
+                {
+                    tracing::warn!(
+                        bot_id = %bot.id,
+                        "disable_dossier_notices_for_hooked_bot failed: {e}"
+                    );
                 }
             }
             (transitioned.then_some(bot), created_run)
@@ -2115,6 +2207,215 @@ mod tests {
         let conn = pool.get().unwrap();
         let b = terminal_bots::find_bot_by_id(&conn, &bot.id).unwrap().unwrap();
         assert_eq!(b.sleep_state, BotSleepState::Hibernated);
+    }
+
+    #[tokio::test]
+    async fn waking_adopted_claude_bot_disables_dossier_notices_while_agy_keeps_them() {
+        let pool = test_pool();
+        let manager = Arc::new(MachineManager::new(pool.clone()));
+        let (_conn_id, mut rx) = manager
+            .register_machine_with_capabilities(
+                machine_info("m1"),
+                Some("u1".into()),
+                vec![TERMINAL_HIBERNATE_CAPABILITY.into()],
+            )
+            .await;
+
+        let (claude_bot, agy_bot) = {
+            let conn = pool.get().unwrap();
+            terminal_sessions::insert(&conn, "t-claude", "m1", "claude", "/work", 120, 36).unwrap();
+            terminal_sessions::insert(&conn, "t-agy", "m1", "agy", "/work", 120, 36).unwrap();
+            // Adopted plain Claude (no hooked bot run -> dossier_notices starts true)
+            let cb = adopt_terminal(
+                &conn,
+                "u1",
+                &AdoptRequest {
+                    terminal_id: "t-claude",
+                    name: "Adopted Claude",
+                    role: None,
+                    handle: None,
+                    space_id: None,
+                    is_manager: false,
+                },
+            )
+            .unwrap();
+            let ab = adopt_terminal(
+                &conn,
+                "u1",
+                &AdoptRequest {
+                    terminal_id: "t-agy",
+                    name: "Adopted Agy",
+                    role: None,
+                    handle: None,
+                    space_id: None,
+                    is_manager: false,
+                },
+            )
+            .unwrap();
+            assert!(cb.dossier_notices);
+            assert!(ab.dossier_notices);
+            let claude_snap = serde_json::to_string(&BotResumeSnapshot {
+                agent: Some(RunAgent::Claude),
+                argv: vec!["claude".into(), "--resume".into(), "sess-c".into()],
+                cwd: "/work".into(),
+                cols: 120,
+                rows: 36,
+                bot: true,
+                manager: false,
+                permission_mode: Some(AgentPermissionMode::Auto),
+            })
+            .unwrap();
+            let agy_snap = serde_json::to_string(&BotResumeSnapshot {
+                agent: Some(RunAgent::Antigravity),
+                argv: vec!["agy".into(), "--conversation".into(), "conv-a".into()],
+                cwd: "/work".into(),
+                cols: 120,
+                rows: 36,
+                bot: true,
+                manager: false,
+                permission_mode: Some(AgentPermissionMode::Auto),
+            })
+            .unwrap();
+            terminal_bots::mark_hibernated(
+                &conn,
+                &cb.id,
+                now_ms(),
+                &claude_snap,
+                Some("sess-c"),
+                Some("claude"),
+            )
+            .unwrap();
+            terminal_bots::mark_hibernated(
+                &conn,
+                &ab.id,
+                now_ms(),
+                &agy_snap,
+                Some("conv-a"),
+                Some("antigravity"),
+            )
+            .unwrap();
+            (cb, ab)
+        };
+
+        // Wake both and simulate TerminalPromptReady.
+        manager.ensure_bot_awake(&claude_bot.id).await.unwrap();
+        manager.ensure_bot_awake(&agy_bot.id).await.unwrap();
+        let _ = rx.try_recv();
+        let _ = rx.try_recv();
+
+        manager.on_terminal_prompt_ready("m1", "t-claude".into()).await;
+        manager.on_terminal_prompt_ready("m1", "t-agy".into()).await;
+
+        let conn = pool.get().unwrap();
+        let cb_after = terminal_bots::find_bot_by_id(&conn, &claude_bot.id)
+            .unwrap()
+            .unwrap();
+        assert!(
+            !cb_after.dossier_notices,
+            "hooked Claude wake must disable typed dossier notices"
+        );
+        assert!(agent_runs::latest_is_hooked_claude_bot(&conn, "t-claude").unwrap());
+        let pending_claude: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM bot_dossier_notices WHERE bot_id = ?1 AND status NOT IN ('canceled', 'delivered')",
+                [&claude_bot.id],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(pending_claude, 0, "pending Claude dossier notices should be canceled");
+
+        let ab_after = terminal_bots::find_bot_by_id(&conn, &agy_bot.id)
+            .unwrap()
+            .unwrap();
+        assert!(
+            ab_after.dossier_notices,
+            "agy Bot has no Claude hooks so dossier_notices stays enabled"
+        );
+    }
+
+    #[tokio::test]
+    async fn upgrade_bot_hooks_hibernates_with_require_idle_then_wakes() {
+        let pool = test_pool();
+        let manager = Arc::new(MachineManager::new(pool.clone()));
+        let (_conn_id, mut rx) = manager
+            .register_machine_with_capabilities(
+                machine_info("m1"),
+                Some("u1".into()),
+                vec![TERMINAL_HIBERNATE_CAPABILITY.into()],
+            )
+            .await;
+
+        manager
+            .handle_machine_message(
+                "m1",
+                MachineToHub::ExistingTerminals {
+                    terminals: vec![live_term("t-up", Some(now_ms()))],
+                },
+            )
+            .await;
+        let bot = {
+            let conn = pool.get().unwrap();
+            adopt_terminal(
+                &conn,
+                "u1",
+                &AdoptRequest {
+                    terminal_id: "t-up",
+                    name: "Adopted Claude",
+                    role: None,
+                    handle: None,
+                    space_id: None,
+                    is_manager: false,
+                },
+            )
+            .unwrap()
+        };
+
+        let mgr = manager.clone();
+        let responder = tokio::spawn(async move {
+            let Some(HubToMachine::HibernateTerminal {
+                request_id,
+                terminal_id,
+                require_idle,
+            }) = rx.recv().await
+            else {
+                panic!("expected HibernateTerminal");
+            };
+            assert!(require_idle, "upgrade_bot_hooks must require_idle=true");
+            assert_eq!(terminal_id, "t-up");
+            mgr.on_terminal_hibernated(
+                "m1",
+                request_id,
+                terminal_id,
+                vec!["claude".into(), "--resume".into(), "sess-up".into()],
+                Some(RunAgent::Claude),
+                Some("sess-up".into()),
+                "/work".into(),
+                120,
+                36,
+                1024,
+            )
+            .await;
+
+            match rx.recv().await {
+                Some(HubToMachine::WakeTerminal {
+                    terminal_id,
+                    bot: is_bot,
+                    agent,
+                    permission_mode,
+                    ..
+                }) => {
+                    assert_eq!(terminal_id, "t-up");
+                    assert!(is_bot);
+                    assert_eq!(agent, Some(RunAgent::Claude));
+                    assert_eq!(permission_mode, Some(AgentPermissionMode::Auto));
+                }
+                other => panic!("expected WakeTerminal, got {other:?}"),
+            }
+        });
+
+        let state = manager.upgrade_bot_hooks("u1", &bot.id).await.unwrap();
+        assert_eq!(state, BotSleepState::Waking);
+        responder.await.unwrap();
     }
 }
 

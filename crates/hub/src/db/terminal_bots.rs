@@ -444,18 +444,24 @@ pub fn resolve_bot_space(
 
 // --- terminals -------------------------------------------------------------------------
 
-/// A terminal row belonging to the user (through its machine): `(machine_id, destroyed)`.
+/// A terminal row belonging to the user (through its machine): `(machine_id, destroyed, hibernated)`.
 pub fn terminal_for_user(
     conn: &Connection,
     user_id: &str,
     terminal_id: &str,
-) -> rusqlite::Result<Option<(String, bool)>> {
+) -> rusqlite::Result<Option<(String, bool, bool)>> {
     conn.query_row(
-        "SELECT ts.machine_id, ts.destroyed_at IS NOT NULL
+        "SELECT ts.machine_id, ts.destroyed_at IS NOT NULL, ts.hibernated_at IS NOT NULL
          FROM terminal_sessions ts JOIN machines m ON m.id = ts.machine_id
          WHERE ts.id = ?1 AND m.user_id = ?2",
         params![terminal_id, user_id],
-        |r| Ok((r.get::<_, String>(0)?, r.get::<_, bool>(1)?)),
+        |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, bool>(1)?,
+                r.get::<_, bool>(2)?,
+            ))
+        },
     )
     .optional()
 }
@@ -535,10 +541,15 @@ pub fn adopt_terminal(
     }
     let name = clean_name(req.name)?;
     let role = clean_role(req.role.unwrap_or(""))?;
-    let (machine_id, destroyed) = terminal_for_user(conn, user_id, terminal_id)?
+    let (machine_id, destroyed, hibernated) = terminal_for_user(conn, user_id, terminal_id)?
         .ok_or_else(|| BotError::NotFound("terminal not found".into()))?;
     if destroyed {
         return Err(BotError::Invalid("terminal is destroyed".into()));
+    }
+    if hibernated {
+        return Err(BotError::Conflict(
+            "terminal is hibernated; start or use a live terminal instead".into(),
+        ));
     }
     if find_bot_for_terminal(conn, user_id, terminal_id)?.is_some()
         || terminal_has_active_bot(conn, terminal_id)?
@@ -636,6 +647,23 @@ pub fn list_active_bots_on_machine(
     ))?;
     let rows = stmt.query_map(params![machine_id], bot_row)?;
     rows.collect()
+}
+
+/// Clear `dossier_notices` on a Bot (e.g. after a Claude Bot wakes with hook-based dossier
+/// injection) and cancel any pending typed notices so it does not receive duplicate delivery.
+pub fn disable_dossier_notices_for_hooked_bot(
+    conn: &Connection,
+    bot_id: &str,
+) -> rusqlite::Result<bool> {
+    let changed = conn.execute(
+        "UPDATE terminal_bots SET dossier_notices = 0, updated_at = ?1
+         WHERE id = ?2 AND archived_at IS NULL AND dossier_notices != 0",
+        params![now_ms(), bot_id],
+    )?;
+    if changed > 0 {
+        super::bot_dossier::close_notices_for_bot(conn, bot_id)?;
+    }
+    Ok(changed > 0)
 }
 
 /// Atomically transition a non-archived Bot's `sleep_state` if its current state is in
@@ -1209,6 +1237,34 @@ pub(crate) mod tests {
         assert_eq!(bot.handle, "probe");
         assert_eq!(bot.machine_id, "m1");
         assert!(bot.archived_at.is_none());
+    }
+
+    #[test]
+    fn adopt_rejects_hibernated_terminal_including_re_adopt_after_archive() {
+        let conn = test_conn();
+        add_terminal(&conn, "t-hib", "m1");
+        terminal_sessions::mark_hibernated(&conn, "t-hib", 1_700_000_000_000, "/tmp", 80, 24)
+            .unwrap();
+        assert!(matches!(
+            adopt(&conn, "t-hib", "Hibernated"),
+            Err(BotError::Conflict(m)) if m.contains("hibernated")
+        ));
+
+        // Archiving a hibernated Bot must not allow re-adopting it into a zombie active Bot.
+        add_terminal(&conn, "t-re", "m1");
+        let bot = adopt(&conn, "t-re", "Sleeper").unwrap();
+        terminal_sessions::mark_hibernated(&conn, "t-re", 1_700_000_000_000, "/tmp", 80, 24)
+            .unwrap();
+        archive_bot(&conn, "u1", &bot.id).unwrap();
+        assert!(matches!(
+            adopt(&conn, "t-re", "Zombie"),
+            Err(BotError::Conflict(m)) if m.contains("hibernated")
+        ));
+
+        // Once the terminal wakes (hibernated_at cleared), adopting succeeds again.
+        terminal_sessions::clear_hibernated(&conn, "t-re").unwrap();
+        let revived = adopt(&conn, "t-re", "Revived").unwrap();
+        assert_eq!(revived.terminal_id, "t-re");
     }
 
     #[test]

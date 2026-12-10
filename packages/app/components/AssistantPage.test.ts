@@ -11,6 +11,7 @@ import { composerBlock, dispatcherMenuState } from "@/lib/assistantModel";
 import type { TerminalBot } from "@/lib/terminalBotsApi";
 import { AssistantComposer, AssistantList, AssistantNewMenu } from "./AssistantPage.web";
 import { AssistantRail } from "./AssistantRail.web";
+import { BotFormDialog, BotImportDialog } from "./BotDialogHost.web";
 import { TeamRow } from "./TeamRows.web";
 
 const noop = () => {};
@@ -140,12 +141,15 @@ describe("AssistantNewMenu", () => {
           { onActiveDispatcher: true, hasMachine: true },
         ),
         onNewBot: noop,
+        onImportTerminal: noop,
         onNewDispatcher: noop,
       }),
     );
     const dispBtn = /<button[^>]*data-testid="assistant-new-dispatcher"[^>]*>.*?<\/button>/.exec(html)?.[0] ?? "";
     expect(dispBtn).not.toContain("disabled=");
     expect(dispBtn).toContain("休眠");
+    expect(html).toContain('data-testid="assistant-import-terminal"');
+    expect(html).toContain("从已有终端导入…");
   });
 });
 
@@ -276,5 +280,91 @@ describe("Hibernation controls in AssistantRail and TeamRow", () => {
     expect(sleepingHtml).not.toContain('data-testid="team-hibernate-bot"');
     expect(sleepingHtml).toContain('aria-pressed="true"');
     expect(sleepingHtml).toContain("休眠");
+  });
+});
+
+describe("Terminal-to-Bot dialogs (BotFormDialog & BotImportDialog)", () => {
+  const spaces = [{ id: "s1", name: "Offdesk", sort_order: 0, created_at: 1, updated_at: 1 }];
+  const machines = [{ id: "m1", name: "9950", os: "linux", home_dir: "/home/u" }];
+
+  it("BotFormDialog (adopt) renders auto-SOUL checkbox checked and shows existing manager name", () => {
+    const html = renderToStaticMarkup(
+      createElement(BotFormDialog, {
+        request: { kind: "adopt", terminalId: "t1", defaultName: "claude", defaultSpaceId: "s1" },
+        spaces,
+        bots: [bot({ id: "d1", name: "主调度", space_id: "s1", is_manager: true })],
+      }),
+    );
+    expect(html).toContain('data-testid="bot-adopt-auto-soul"');
+    expect(html).toContain('checked=""');
+    expect(html).toContain("让 Bot 总结当前会话，自动写入初始 SOUL 和记忆");
+    expect(html).toContain("将替换当前调度「主调度」");
+  });
+
+  it("BotFormDialog (edit) hides auto-SOUL checkbox", () => {
+    const html = renderToStaticMarkup(
+      createElement(BotFormDialog, {
+        request: { kind: "edit", bot: bot({ id: "b1", name: "ann", space_id: "s1" }) },
+        spaces,
+        bots: [],
+      }),
+    );
+    expect(html).not.toContain('data-testid="bot-adopt-auto-soul"');
+  });
+
+  it("BotImportDialog lists eligible non-Bot terminals with agent badges and auto-SOUL checkbox", () => {
+    const html = renderToStaticMarkup(
+      createElement(BotImportDialog, {
+        spaces,
+        defaultSpaceId: "s1",
+        machines,
+        machineOnline: { m1: true },
+        workspaceGroups: [{ id: "g1", machine_id: "m1", name: "Main", sort_order: 0, space_id: "s1" }],
+        agentRuns: [
+          {
+            id: "r1",
+            machine_id: "m1",
+            terminal_id: "t1",
+            agent: "antigravity",
+            cwd: "/srv/app",
+            status: "idle",
+            started_at_ms: 1,
+            updated_at_ms: 1,
+          },
+        ],
+        bots: [bot({ id: "b-existing", name: "ann", terminal_id: "t-bot", space_id: "s1" })],
+        terminals: [
+          { id: "t-bot", machine_id: "m1", title: "ann", cwd: "/srv/app", cols: 80, rows: 24, reachable: true, workspace_group_id: "g1" },
+          { id: "t1", machine_id: "m1", title: "backend-refactor", cwd: "/srv/app", cols: 80, rows: 24, reachable: true, workspace_group_id: "g1" },
+          { id: "t2", machine_id: "m1", title: "dead-shell", cwd: "/tmp", cols: 80, rows: 24, reachable: false, workspace_group_id: "g1" },
+        ],
+      }),
+    );
+    expect(html).toContain('data-testid="bot-import-dialog"');
+    expect(html).not.toContain('data-testid="bot-import-item-t-bot"');
+    expect(html).toContain('data-testid="bot-import-item-t1"');
+    expect(html).toContain('data-testid="bot-import-item-t2"');
+    expect(html).toContain("Agy");
+    expect(html).toContain("离线");
+    expect(html).toContain('value="backend-refactor"');
+    expect(html).toContain('data-testid="bot-import-auto-soul"');
+  });
+
+  it("BotImportDialog renders fallback create button when no terminals can be imported", () => {
+    const html = renderToStaticMarkup(
+      createElement(BotImportDialog, {
+        spaces,
+        defaultSpaceId: "s1",
+        machines,
+        machineOnline: { m1: true },
+        workspaceGroups: [],
+        agentRuns: [],
+        bots: [],
+        terminals: [],
+      }),
+    );
+    expect(html).toContain('data-testid="bot-import-empty"');
+    expect(html).toContain('data-testid="bot-import-fallback-create"');
+    expect(html).not.toContain('data-testid="bot-import-submit"');
   });
 });

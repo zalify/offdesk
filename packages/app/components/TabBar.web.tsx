@@ -41,6 +41,7 @@ import { displayTerminalTitle } from "@/lib/displayTerminalTitle";
 import { terminalOpenerDescription } from "@/lib/terminalOpener";
 import { collectPaneTerminalIds, type WorkspaceGroup } from "@/lib/terminalWorkspaceLayout";
 import { botForTerminal, openBotDialog, openLedger, useTerminalBots } from "@/lib/botsStore";
+import { resolveTabBarBotTarget } from "@/lib/terminalToBot";
 import { BotAvatar } from "./BotAvatar.web";
 import { HostSwitcher } from "./HostSwitcher.web";
 import { LoadGlyph, loadLabel } from "./MachineLoad.web";
@@ -121,7 +122,7 @@ function groupBot(group: WorkspaceGroup, bots: TerminalBot[]): TerminalBot | nul
   return null;
 }
 
-/** Adopt / edit / cancel entries for the tab's current terminal. */
+/** Adopt / edit / cancel entries for the tab's focused terminal (or first pane). */
 function botMenuEntries(
   group: WorkspaceGroup,
   activeTerminalId: string | null,
@@ -129,8 +130,9 @@ function botMenuEntries(
   bots: TerminalBot[],
 ): ContextMenuEntry[] {
   const ids = collectPaneTerminalIds(group.root);
-  const bot = groupBot(group, bots);
-  if (bot) {
+  const target = resolveTabBarBotTarget(ids, activeTerminalId, terminalsById, bots);
+  if (target.kind === "bot") {
+    const { bot } = target;
     return [
       { type: "separator" },
       { label: "编辑 Bot…", onClick: () => openBotDialog({ kind: "edit", bot }) },
@@ -138,8 +140,7 @@ function botMenuEntries(
       { label: "取消 Bot", onClick: () => openBotDialog({ kind: "archive", bot }) },
     ];
   }
-  const terminalId = activeTerminalId && ids.includes(activeTerminalId) ? activeTerminalId : ids[0];
-  const terminal = terminalId ? terminalsById.get(terminalId) : undefined;
+  const { terminal } = target;
   return [
     { type: "separator" },
     {

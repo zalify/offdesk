@@ -4055,6 +4055,9 @@ function TerminalCanvasInner() {
 
         <BotDialogHost
           spaces={spaces}
+          terminals={terminals}
+          workspaceGroups={workspaceGroups}
+          agentRuns={browserState.agentRuns}
           create={{
             activeSpaceId,
             machines,

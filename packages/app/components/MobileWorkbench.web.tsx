@@ -1316,6 +1316,7 @@ function MobileWorkbenchComponent(props: MobileWorkbenchProps) {
             activeSpaceId={activeSpaceId}
             onClose={dismissTeamHome}
             onNewBot={() => openBotDialog({ kind: "create", isManager: false })}
+            onImportTerminal={() => openBotDialog({ kind: "import", defaultSpaceId: activeSpaceId })}
             onOpenBot={(bot) => {
               // A Bot is a terminal: its card, in chat view (a mounted card is told by event).
               requestTerminalViewMode(bot.terminal_id, "chat");
@@ -1879,11 +1880,61 @@ function MobileWorkbenchComponent(props: MobileWorkbenchProps) {
       {appearanceOpen && <AppearanceSheet onClose={() => setAppearanceOpen(false)} />}
 
       {/* Chip long-press sheet */}
-      {chipSheet && (
+      {chipSheet && (() => {
+        const chipBot = botForTerminal(terminalBots, chipSheet.terminal.id);
+        return (
         <Sheet
           title={`${chipSheet.group.label} · ${displayTerminalTitle(chipSheet.terminal)}`}
           onClose={() => setChipSheet(null)}
         >
+          {chipBot ? (
+            <>
+              <MenuRow
+                icon={<Bot size={17} />}
+                label="编辑 Bot…"
+                testid="mobile-chip-edit-bot"
+                onClick={() => {
+                  setChipSheet(null);
+                  openBotDialog({ kind: "edit", bot: chipBot });
+                }}
+              />
+              <MenuRow
+                icon={<FileText size={17} />}
+                label="档案"
+                testid="mobile-chip-bot-dossier"
+                onClick={() => {
+                  setChipSheet(null);
+                  openBotDialog({ kind: "dossier", bot: chipBot });
+                }}
+              />
+              <MenuRow
+                icon={<Bot size={17} />}
+                label="取消 Bot"
+                danger
+                testid="mobile-chip-archive-bot"
+                onClick={() => {
+                  setChipSheet(null);
+                  openBotDialog({ kind: "archive", bot: chipBot });
+                }}
+              />
+            </>
+          ) : (
+            <MenuRow
+              icon={<Bot size={17} />}
+              label="设为 Bot…"
+              testid="mobile-chip-adopt-bot"
+              onClick={() => {
+                const { terminal, group } = chipSheet;
+                setChipSheet(null);
+                openBotDialog({
+                  kind: "adopt",
+                  terminalId: terminal.id,
+                  defaultName: displayTerminalTitle(terminal),
+                  defaultSpaceId: group.spaceId ?? null,
+                });
+              }}
+            />
+          )}
           {onRenameTerminal && (
             <MenuRow
               label="Rename terminal"
@@ -1941,7 +1992,8 @@ function MobileWorkbenchComponent(props: MobileWorkbenchProps) {
               />
             ))}
         </Sheet>
-      )}
+        );
+      })()}
 
       {renameTarget && (
         <Sheet

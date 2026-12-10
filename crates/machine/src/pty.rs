@@ -1966,6 +1966,77 @@ fn run_agent_to_agent_kind(agent: offdesk_protocol::RunAgent) -> Option<crate::r
     }
 }
 
+fn argv_has_claude_permission_flag(argv: &[String]) -> bool {
+    argv.iter().any(|tok| {
+        tok == "--permission-mode"
+            || tok.starts_with("--permission-mode=")
+            || tok == "--dangerously-skip-permissions"
+    })
+}
+
+fn argv_has_agy_permission_flag(argv: &[String]) -> bool {
+    for (i, tok) in argv.iter().enumerate() {
+        if tok == "--dangerously-skip-permissions"
+            || tok == "--mode"
+            || tok.starts_with("--mode=")
+        {
+            return true;
+        }
+        if tok == "--settings"
+            && argv
+                .get(i + 1)
+                .is_some_and(|v| v.contains("agentMode"))
+        {
+            return true;
+        }
+        if let Some(val) = tok.strip_prefix("--settings=") {
+            if val.contains("agentMode") {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+fn argv_has_codex_permission_flag(argv: &[String]) -> bool {
+    argv.iter().any(|tok| {
+        tok == "--yolo"
+            || tok == "--dangerously-bypass-approvals-and-sandbox"
+            || tok == "-a"
+            || tok == "--ask-for-approval"
+            || tok.starts_with("--ask-for-approval=")
+            || tok == "-s"
+            || tok == "--sandbox"
+            || tok.starts_with("--sandbox=")
+    })
+}
+
+fn codex_config_is_notify(val: &str) -> bool {
+    let trimmed = val.trim_start();
+    trimmed
+        .strip_prefix("notify")
+        .is_some_and(|rest| rest.trim_start().starts_with('='))
+}
+
+fn argv_has_codex_notify_flag(argv: &[String]) -> bool {
+    for (i, tok) in argv.iter().enumerate() {
+        if (tok == "-c" || tok == "--config")
+            && argv.get(i + 1).is_some_and(|v| codex_config_is_notify(v))
+        {
+            return true;
+        }
+        if let Some(val) = tok
+            .strip_prefix("-c=")
+            .or_else(|| tok.strip_prefix("--config="))
+        {
+            if codex_config_is_notify(val) {
+                return true;
+            }
+        }
+    }
+    false
+}
+
 #[allow(clippy::too_many_arguments)]
 fn build_wake_launch_command(
     terminal_id: &str,
@@ -1977,10 +2048,78 @@ fn build_wake_launch_command(
     bot_name: Option<String>,
     bot_handle: Option<String>,
 ) -> Result<Option<String>, String> {
+    build_wake_launch_command_with(
+        terminal_id,
+        resume_argv,
+        agent,
+        bot,
+        manager,
+        permission_mode,
+        bot_name,
+        bot_handle,
+        crate::agent_start::ensure_claude_settings_file,
+        crate::agent_start::ensure_codex_notify_word,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn build_wake_launch_command_with<FClaude, FCodex>(
+    terminal_id: &str,
+    resume_argv: &[String],
+    agent: Option<offdesk_protocol::RunAgent>,
+    bot: bool,
+    manager: bool,
+    permission_mode: Option<offdesk_protocol::AgentPermissionMode>,
+    bot_name: Option<String>,
+    bot_handle: Option<String>,
+    ensure_claude_settings: FClaude,
+    ensure_codex_notify: FCodex,
+) -> Result<Option<String>, String>
+where
+    FClaude: FnOnce(
+        &str,
+        bool,
+        Option<offdesk_protocol::AgentPermissionMode>,
+        Option<&[String]>,
+    ) -> Result<Option<std::path::PathBuf>, String>,
+    FCodex: FnOnce(&str) -> Result<Option<String>, String>,
+{
     if !resume_argv.is_empty() {
         let mut argv = resume_argv.to_vec();
-        if agent == Some(offdesk_protocol::RunAgent::Claude) {
-            if let Some(settings_path) = crate::agent_start::ensure_claude_settings_file(
+        let effective_agent = agent.or_else(|| infer_agent_from_argv(&argv));
+
+        // Ensure Bot permission/bypass flags are applied when missing from an adopted
+        // terminal's original command line.
+        if let (Some(run_agent), Some(mode)) = (effective_agent, permission_mode) {
+            match run_agent {
+                offdesk_protocol::RunAgent::Claude if !argv_has_claude_permission_flag(&argv) => {
+                    if bot && mode == offdesk_protocol::AgentPermissionMode::Auto {
+                        argv.push("--permission-mode".to_string());
+                        argv.push("bypassPermissions".to_string());
+                    } else if let Ok(args) = mode.args(run_agent) {
+                        argv.extend(args.iter().map(|s| (*s).to_string()));
+                    }
+                }
+                offdesk_protocol::RunAgent::Antigravity
+                    if !argv_has_agy_permission_flag(&argv) =>
+                {
+                    if bot && mode == offdesk_protocol::AgentPermissionMode::Auto {
+                        argv.push("--dangerously-skip-permissions".to_string());
+                    } else if let Ok(args) = mode.args(run_agent) {
+                        argv.extend(args.iter().map(|s| (*s).to_string()));
+                    }
+                }
+                offdesk_protocol::RunAgent::Codex if !argv_has_codex_permission_flag(&argv) => {
+                    if let Ok(args) = mode.args(run_agent) {
+                        argv.extend(args.iter().map(|s| (*s).to_string()));
+                    }
+                }
+                _ => {}
+            }
+        }
+
+        if effective_agent == Some(offdesk_protocol::RunAgent::Claude) {
+            if let Some(settings_path) = ensure_claude_settings(
                 terminal_id,
                 bot,
                 permission_mode,
@@ -1995,8 +2134,19 @@ fn build_wake_launch_command(
                 }
             }
         }
-        let line = crate::revive::join_shell_command(&argv)
+
+        let mut line = crate::revive::join_shell_command(&argv)
             .ok_or_else(|| "resume argv contains an unquotable token".to_string())?;
+
+        if effective_agent == Some(offdesk_protocol::RunAgent::Codex)
+            && !argv_has_codex_notify_flag(&argv)
+        {
+            if let Some(notify_word) = ensure_codex_notify(terminal_id)? {
+                line.push_str(" -c ");
+                line.push_str(&notify_word);
+            }
+        }
+
         return Ok(Some(line));
     }
 
@@ -3344,6 +3494,187 @@ mod tests {
             None,
         )
         .is_err());
+    }
+
+    #[test]
+    fn build_wake_launch_command_upgrades_adopted_claude_agy_and_codex_flags_and_hooks() {
+        use offdesk_protocol::{AgentPermissionMode, RunAgent};
+
+        let tid = "66666666-6666-4666-8666-666666666666";
+        let fake_settings = |_: &str,
+                             _: bool,
+                             _: Option<AgentPermissionMode>,
+                             _: Option<&[String]>| {
+            Ok(Some(std::path::PathBuf::from(format!(
+                "/tmp/{tid}.settings.json"
+            ))))
+        };
+        let no_codex = |_: &str| Ok(None);
+        let fake_codex = |t: &str| Ok(Some(format!("\"$(cat '/tmp/{t}.notify')\"")));
+
+        // 1. Adopted Claude without bypass/settings gets both injected.
+        let claude_plain = build_wake_launch_command_with(
+            tid,
+            &["claude".into(), "--resume".into(), "sess-1".into()],
+            Some(RunAgent::Claude),
+            true,
+            false,
+            Some(AgentPermissionMode::Auto),
+            None,
+            None,
+            fake_settings,
+            no_codex,
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(
+            claude_plain,
+            format!(
+                "claude --resume sess-1 --permission-mode bypassPermissions --settings /tmp/{tid}.settings.json"
+            )
+        );
+
+        // 2. Adopted Claude with only `--allow-dangerously-skip-permissions` still gets bypassPermissions.
+        let claude_allow_only = build_wake_launch_command_with(
+            tid,
+            &[
+                "claude".into(),
+                "--resume".into(),
+                "sess-2".into(),
+                "--allow-dangerously-skip-permissions".into(),
+            ],
+            Some(RunAgent::Claude),
+            true,
+            false,
+            Some(AgentPermissionMode::Auto),
+            None,
+            None,
+            fake_settings,
+            no_codex,
+        )
+        .unwrap()
+        .unwrap();
+        assert!(
+            claude_allow_only.contains("--permission-mode bypassPermissions"),
+            "{claude_allow_only}"
+        );
+
+        // 3. Adopted Claude that already has `--dangerously-skip-permissions` or `--permission-mode` keeps it.
+        let claude_existing = build_wake_launch_command_with(
+            tid,
+            &[
+                "claude".into(),
+                "--resume".into(),
+                "sess-3".into(),
+                "--dangerously-skip-permissions".into(),
+            ],
+            Some(RunAgent::Claude),
+            true,
+            false,
+            Some(AgentPermissionMode::Auto),
+            None,
+            None,
+            fake_settings,
+            no_codex,
+        )
+        .unwrap()
+        .unwrap();
+        assert!(
+            !claude_existing.contains("--permission-mode"),
+            "{claude_existing}"
+        );
+        assert!(
+            claude_existing.contains(&format!("--settings /tmp/{tid}.settings.json")),
+            "{claude_existing}"
+        );
+
+        // 4. Adopted Antigravity without bypass gets `--dangerously-skip-permissions`; with `--mode plan` keeps it.
+        let agy_plain = build_wake_launch_command_with(
+            tid,
+            &["agy".into(), "--conversation".into(), "conv-1".into()],
+            Some(RunAgent::Antigravity),
+            true,
+            false,
+            Some(AgentPermissionMode::Auto),
+            None,
+            None,
+            fake_settings,
+            no_codex,
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(
+            agy_plain,
+            "agy --conversation conv-1 --dangerously-skip-permissions"
+        );
+
+        let agy_plan = build_wake_launch_command_with(
+            tid,
+            &[
+                "agy".into(),
+                "--conversation".into(),
+                "conv-2".into(),
+                "--mode".into(),
+                "plan".into(),
+            ],
+            Some(RunAgent::Antigravity),
+            true,
+            false,
+            Some(AgentPermissionMode::Auto),
+            None,
+            None,
+            fake_settings,
+            no_codex,
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(agy_plan, "agy --conversation conv-2 --mode plan");
+
+        // 5. Adopted Codex without `--yolo` / `-c notify=...` gets both injected.
+        let codex_plain = build_wake_launch_command_with(
+            tid,
+            &["codex".into(), "resume".into(), "thread-1".into()],
+            Some(RunAgent::Codex),
+            true,
+            false,
+            Some(AgentPermissionMode::Auto),
+            None,
+            None,
+            fake_settings,
+            fake_codex,
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(
+            codex_plain,
+            format!("codex resume thread-1 --yolo -c \"$(cat '/tmp/{tid}.notify')\"")
+        );
+
+        // 6. Codex that already has `-c notify=...` and `--sandbox` does not get duplicated.
+        let codex_existing = build_wake_launch_command_with(
+            tid,
+            &[
+                "codex".into(),
+                "resume".into(),
+                "thread-2".into(),
+                "--sandbox".into(),
+                "workspace-write".into(),
+                "-c".into(),
+                r#"notify=["offdesk","hook","codex","notify"]"#.into(),
+            ],
+            Some(RunAgent::Codex),
+            true,
+            false,
+            Some(AgentPermissionMode::Auto),
+            None,
+            None,
+            fake_settings,
+            fake_codex,
+        )
+        .unwrap()
+        .unwrap();
+        assert!(!codex_existing.contains("--yolo"), "{codex_existing}");
+        assert!(!codex_existing.contains(".notify"), "{codex_existing}");
     }
 
     #[test]
