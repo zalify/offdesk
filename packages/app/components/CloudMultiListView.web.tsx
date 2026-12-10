@@ -363,14 +363,78 @@ export function CloudMultiListView({
       data-testid="cloud-multi-list-view"
       aria-label={t("nav.tasks")}
       className={cn(
-        "grid h-full min-h-0 grid-cols-[minmax(196px,232px)_minmax(0,1fr)] overflow-hidden bg-background text-foreground",
+        "flex h-full min-h-0 flex-col overflow-hidden bg-background text-foreground md:grid md:grid-cols-[minmax(196px,232px)_minmax(0,1fr)]",
         className,
       )}
     >
-      {/* Left list switcher rail */}
+      {/* Mobile / narrow horizontal list switcher strip */}
+      <div
+        aria-label={isZh ? "任务清单" : "Task lists"}
+        className="flex shrink-0 items-center gap-1.5 overflow-x-auto border-b border-border-outline bg-background px-3 py-2 md:hidden"
+      >
+        <button
+          type="button"
+          onClick={() => setSelectedListKey("ALL")}
+          className={cn(
+            "inline-flex h-7 shrink-0 items-center gap-1.5 rounded-lg border px-2.5 text-xs transition-colors",
+            selectedListKey === "ALL"
+              ? "border-border-outline bg-surface font-semibold text-foreground shadow-xs"
+              : "border-transparent bg-transparent font-medium text-foreground-secondary",
+          )}
+        >
+          <span>{t("tasks.all")}</span>
+          <span className="font-mono text-[11px] text-foreground-muted">
+            {listCounts.ALL ?? 0}
+          </span>
+        </button>
+        <button
+          type="button"
+          onClick={() => setSelectedListKey("ODK")}
+          className={cn(
+            "inline-flex h-7 shrink-0 items-center gap-1.5 rounded-lg border px-2.5 text-xs transition-colors",
+            selectedListKey === "ODK"
+              ? "border-border-outline bg-surface font-semibold text-foreground shadow-xs"
+              : "border-transparent bg-transparent font-medium text-foreground-secondary",
+          )}
+        >
+          <span className="font-mono text-[10.5px] text-foreground-muted">
+            {personalList?.key ?? "ODK"}
+          </span>
+          <span>{t("tasks.personalLocal")}</span>
+          <span className="font-mono text-[11px] text-foreground-muted">
+            {listCounts.ODK ?? 0}
+          </span>
+        </button>
+        {cloudTeamLists.map((list) => {
+          const active = selectedListKey === list.key;
+          return (
+            <button
+              key={`mobile-${list.id}`}
+              type="button"
+              onClick={() => setSelectedListKey(list.key)}
+              className={cn(
+                "inline-flex h-7 shrink-0 items-center gap-1.5 rounded-lg border px-2.5 text-xs transition-colors",
+                active
+                  ? "border-border-outline bg-surface font-semibold text-foreground shadow-xs"
+                  : "border-transparent bg-transparent font-medium text-foreground-secondary",
+              )}
+            >
+              <span className={cn("font-mono text-[10.5px]", active ? "text-brand" : "text-foreground-muted")}>
+                {list.key}
+              </span>
+              <span>{list.name}</span>
+              <span className="font-mono text-[11px] text-foreground-muted">
+                {listCounts[list.key] ?? 0}
+              </span>
+            </button>
+          );
+        })}
+      </div>
+
+      {/* Desktop left list switcher rail */}
       <aside
         aria-label={isZh ? "任务清单" : "Task lists"}
-        className="flex flex-col gap-3.5 overflow-y-auto border-r border-border-outline bg-background-secondary px-2.5 py-3"
+        className="hidden flex-col gap-3.5 overflow-y-auto border-r border-border-outline bg-background-secondary px-2.5 py-3 md:flex"
       >
         <div className="flex flex-col gap-1">
           <button
@@ -458,23 +522,23 @@ export function CloudMultiListView({
       </aside>
 
       {/* Main task list pane */}
-      <div className="flex min-h-0 min-w-0 flex-col">
+      <div className="flex min-h-0 min-w-0 flex-1 flex-col">
         {/* Header + status tabs on Coss muted surface */}
         <header className="flex flex-col bg-transparent">
           <div
             data-tauri-drag-region
-            className="flex flex-wrap items-center justify-between gap-2.5 px-4 pb-1.5 pt-3"
+            className="flex flex-wrap items-center justify-between gap-2 px-3 pb-1.5 pt-2.5 sm:px-4 sm:pt-3"
             style={{ WebkitAppRegion: "drag" } as React.CSSProperties}
           >
-            <div className="flex items-center gap-2">
-              <h2 className="m-0 font-sans text-[15px] font-semibold text-foreground">
+            <div className="flex min-w-0 items-center gap-2">
+              <h2 className="m-0 truncate font-sans text-[15px] font-semibold text-foreground">
                 {selectedListKey === "ALL"
                   ? t("tasks.all")
                   : selectedListKey === "ODK"
                     ? t("tasks.personalLocal")
                     : (listMap.get(selectedListKey)?.name ?? selectedListKey)}
               </h2>
-              <Badge variant="mono">
+              <Badge variant="mono" className="shrink-0">
                 {t("tasks.count", { count: visibleTasks.length })}
               </Badge>
             </div>
@@ -487,7 +551,7 @@ export function CloudMultiListView({
                 onChange={(e) => setLocalQuery(e.target.value)}
                 placeholder={t("nav.searchPlaceholder")}
                 aria-label={t("nav.searchPlaceholder")}
-                className="w-60"
+                className="w-full sm:w-60"
                 style={{ WebkitAppRegion: "no-drag" } as React.CSSProperties}
               />
             ) : null}
@@ -553,7 +617,7 @@ export function CloudMultiListView({
                     <div
                       onClick={() => onSelectTask?.(task)}
                       className={cn(
-                        "flex min-w-0 flex-[1_1_280px] items-center gap-2",
+                        "flex min-w-0 flex-1 items-center gap-2",
                         onSelectTask ? "cursor-pointer" : "cursor-default",
                       )}
                     >

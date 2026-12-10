@@ -14,6 +14,7 @@ import {
 import type { LocalAgentTaskRecord } from "@offdesk/shared";
 import { cn } from "@/lib/cn";
 import { useI18n } from "@/lib/i18n";
+import { isTauriMobile } from "@/lib/platform";
 import {
   calculateHingeSafeSplit,
   FOLDABLE_HINGE_WIDTH,
@@ -48,6 +49,7 @@ export interface PrecisionMobileShellProps {
     onSelectStageTab: (tab: PrecisionStageTab) => void;
     stageOpen: boolean;
     onToggleStage: () => void;
+    hideHeader?: boolean;
   }) => ReactNode;
   renderAgentDossier?: (ctx: {
     agent: PrecisionAgentMember;
@@ -114,6 +116,14 @@ export function PrecisionMobileShell({
   const [activeStageTab, setActiveStageTab] = useState<PrecisionStageTab>("task");
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [stageSheetOpen, setStageSheetOpen] = useState(false);
+  const [foldableStageOpen, setFoldableStageOpen] = useState(false);
+
+  // Android Tauri MainActivity already pads the content View by systemBars/cutout/IME.
+  // Adding CSS env(safe-area-inset-*) on top would double-pad the top & bottom bars.
+  const nativeSafeAreaHandled =
+    isTauriMobile() &&
+    typeof navigator !== "undefined" &&
+    /Android/i.test(navigator.userAgent);
 
   const sortedThreads = useMemo(() => sortActiveThreads(threads), [threads]);
   const agentTerminalIds = useMemo(
@@ -146,7 +156,9 @@ export function PrecisionMobileShell({
 
   const handleOpenStageTab = (tab: PrecisionStageTab) => {
     setActiveStageTab(tab);
-    if (!isFoldable) {
+    if (isFoldable) {
+      setFoldableStageOpen(true);
+    } else {
       setStageSheetOpen(true);
     }
   };
@@ -201,7 +213,11 @@ export function PrecisionMobileShell({
     >
       <aside
         onClick={(e) => e.stopPropagation()}
-        className="flex h-full w-[min(82vw,300px)] flex-col gap-3 border-r border-border-outline bg-background p-3 pt-[max(12px,env(safe-area-inset-top))] pb-[max(12px,env(safe-area-inset-bottom))] font-sans text-foreground shadow-2xl"
+        className={cn(
+          "flex h-full w-[min(82vw,300px)] flex-col gap-3 border-r border-border-outline bg-background p-3 font-sans text-foreground shadow-2xl",
+          !nativeSafeAreaHandled &&
+            "pt-[max(12px,env(safe-area-inset-top))] pb-[max(12px,env(safe-area-inset-bottom))]",
+        )}
       >
         <div className="flex items-center justify-between px-1">
           <span className="text-[15px] font-semibold tracking-tight">offdesk</span>
@@ -365,12 +381,16 @@ export function PrecisionMobileShell({
     return (
       <div
         data-testid="precision-mobile-foldable"
-        className="flex h-screen w-screen overflow-hidden bg-background font-sans text-foreground"
+        className="flex h-[100dvh] w-screen overflow-hidden bg-background font-sans text-foreground"
       >
         {/* 56px thumb rail */}
         <aside
           style={{ width: split.railWidth }}
-          className="flex shrink-0 flex-col items-center justify-between border-r border-border-outline bg-background py-3 pt-[max(12px,env(safe-area-inset-top))] pb-[max(12px,env(safe-area-inset-bottom))]"
+          className={cn(
+            "flex shrink-0 flex-col items-center justify-between border-r border-border-outline bg-background py-3",
+            !nativeSafeAreaHandled &&
+              "pt-[max(12px,env(safe-area-inset-top))] pb-[max(12px,env(safe-area-inset-bottom))]",
+          )}
         >
           <div className="flex flex-col items-center gap-2">
             <Button
@@ -426,40 +446,57 @@ export function PrecisionMobileShell({
         {activeNav === "chat" ? (
           <div className="flex min-w-0 flex-1 overflow-hidden p-2">
             <section
-              style={{ width: split.leftPaneWidth }}
-              className="flex min-h-0 shrink-0 flex-col overflow-hidden rounded-2xl border border-border-outline bg-surface shadow-xs"
+              style={foldableStageOpen ? { width: split.leftPaneWidth } : undefined}
+              className={cn(
+                "flex min-h-0 flex-col overflow-hidden rounded-2xl border border-border-outline bg-surface shadow-xs",
+                foldableStageOpen ? "shrink-0" : "min-w-0 flex-1",
+              )}
             >
               {renderChat?.({
                 activeThread,
                 activeStageTab,
                 onSelectStageTab: handleOpenStageTab,
-                stageOpen: true,
-                onToggleStage: () => {},
+                stageOpen: foldableStageOpen,
+                onToggleStage: () => setFoldableStageOpen((prev) => !prev),
               })}
             </section>
-            <div style={{ width: split.hingeWidth }} className="shrink-0" aria-hidden="true" />
-            <section className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden rounded-2xl border border-border-outline bg-background shadow-xs">
-              <div className="flex h-11 shrink-0 items-center gap-1 overflow-x-auto px-2.5">
-                {stageTabs.map((tab) => (
-                  <button
-                    key={tab.id}
-                    type="button"
-                    onClick={() => setActiveStageTab(tab.id)}
-                    className={cn(
-                      "inline-flex h-7 shrink-0 items-center rounded-md border px-2.5 text-xs font-medium",
-                      activeStageTab === tab.id
-                        ? "border-border-outline bg-surface text-foreground shadow-xs"
-                        : "border-transparent bg-transparent text-foreground-secondary",
-                    )}
-                  >
-                    {tab.label}
-                  </button>
-                ))}
-              </div>
-              <div className="-mx-px -mb-px min-h-0 flex-1 overflow-hidden rounded-t-xl border-t border-border-outline bg-surface">
-                {renderStageBody()}
-              </div>
-            </section>
+            {foldableStageOpen ? (
+              <>
+                <div style={{ width: split.hingeWidth }} className="shrink-0" aria-hidden="true" />
+                <section className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden rounded-2xl border border-border-outline bg-background shadow-xs">
+                  <div className="flex h-12 shrink-0 items-center justify-between gap-1 px-2.5">
+                    <div className="flex min-w-0 items-center gap-1 overflow-x-auto">
+                      {stageTabs.map((tab) => (
+                        <button
+                          key={tab.id}
+                          type="button"
+                          onClick={() => setActiveStageTab(tab.id)}
+                          className={cn(
+                            "inline-flex h-7 shrink-0 items-center rounded-md border px-2.5 text-xs font-medium",
+                            activeStageTab === tab.id
+                              ? "border-border-outline bg-surface text-foreground shadow-xs"
+                              : "border-transparent bg-transparent text-foreground-secondary",
+                          )}
+                        >
+                          {tab.label}
+                        </button>
+                      ))}
+                    </div>
+                    <Button
+                      variant="ghost"
+                      size="icon-xs"
+                      onClick={() => setFoldableStageOpen(false)}
+                      aria-label={isZh ? "收起右侧面板" : "Collapse stage"}
+                    >
+                      <X size={14} strokeWidth={1.8} />
+                    </Button>
+                  </div>
+                  <div className="-mx-px -mb-px min-h-0 flex-1 overflow-hidden rounded-t-xl border-t border-border-outline bg-surface">
+                    {renderStageBody()}
+                  </div>
+                </section>
+              </>
+            ) : null}
           </div>
         ) : (
           <main className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-surface">
@@ -489,10 +526,15 @@ export function PrecisionMobileShell({
   return (
     <div
       data-testid="precision-mobile-phone"
-      className="flex h-screen w-screen flex-col overflow-hidden bg-surface font-sans text-foreground"
+      className="flex h-[100dvh] w-screen flex-col overflow-hidden bg-surface font-sans text-foreground"
     >
       {/* Safe-area top bar */}
-      <header className="box-border flex shrink-0 items-center justify-between gap-2 border-b border-border-outline bg-background px-3 pt-[max(8px,env(safe-area-inset-top))] pb-2">
+      <header
+        className={cn(
+          "box-border flex shrink-0 items-center justify-between gap-2 border-b border-border-outline bg-background px-3 py-2",
+          !nativeSafeAreaHandled && "pt-[max(8px,env(safe-area-inset-top))]",
+        )}
+      >
         <div className="flex min-w-0 items-center gap-2">
           <Button
             variant="ghost"
@@ -564,6 +606,7 @@ export function PrecisionMobileShell({
               onSelectStageTab: handleOpenStageTab,
               stageOpen: false,
               onToggleStage: () => setStageSheetOpen(true),
+              hideHeader: true,
             })
           : activeNav === "tasks"
             ? renderMultiList?.({
@@ -584,7 +627,10 @@ export function PrecisionMobileShell({
       {/* 4-tab bottom navigation bar */}
       <nav
         aria-label="Mobile navigation"
-        className="grid shrink-0 grid-cols-4 border-t border-border-outline bg-background px-2 pt-1.5 pb-[max(8px,env(safe-area-inset-bottom))]"
+        className={cn(
+          "grid shrink-0 grid-cols-4 border-t border-border-outline bg-background px-2 py-1.5",
+          !nativeSafeAreaHandled && "pb-[max(8px,env(safe-area-inset-bottom))]",
+        )}
       >
         {navItems.map(({ id, label, icon: Icon }) => {
           const active = activeNav === id;
@@ -614,7 +660,10 @@ export function PrecisionMobileShell({
         >
           <div
             onClick={(e) => e.stopPropagation()}
-            className="flex h-[82vh] w-full flex-col overflow-hidden rounded-t-2xl border-t border-border-outline bg-background pb-[env(safe-area-inset-bottom)] shadow-2xl"
+            className={cn(
+              "flex h-[82vh] w-full flex-col overflow-hidden rounded-t-2xl border-t border-border-outline bg-background shadow-2xl",
+              !nativeSafeAreaHandled && "pb-[env(safe-area-inset-bottom)]",
+            )}
           >
             <div className="flex h-12 shrink-0 items-center justify-between gap-2 border-b border-border-outline px-3">
               <div className="flex items-center gap-1 overflow-x-auto">

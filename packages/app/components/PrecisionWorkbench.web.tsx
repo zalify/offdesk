@@ -276,7 +276,13 @@ export function PrecisionWorkbench({
           />
         ) : (
           <PrecisionFilesView
-            mode={opts.surface === "stage" ? "inline" : "full"}
+            mode={
+              formFactor === "phone"
+                ? "mobile"
+                : opts.surface === "stage"
+                  ? "inline"
+                  : "full"
+            }
             machines={filesMachines}
             treesByMachine={filesTreesByMachine}
             onReferenceInChat={onReferenceFileInChat}
@@ -319,7 +325,7 @@ export function PrecisionWorkbench({
         <LoggedOutCloudCard />
       ),
     renderSettings: () => (
-      <div className="flex h-full flex-col gap-6 overflow-y-auto p-5 max-w-[820px]">
+      <div className="flex h-full w-full max-w-[820px] flex-col gap-5 overflow-y-auto p-3.5 sm:gap-6 sm:p-5">
         <PrecisionPairMobileCard />
         <PrecisionAppearancePanel
           appearance={appearance}

@@ -453,7 +453,7 @@ export function PrecisionDocsCanvasWorkspace({
           />
         </div>
       ) : viewMode === "preview" ? (
-        <div className="min-h-0 flex-1 overflow-y-auto px-6 py-5">
+        <div className="min-h-0 flex-1 overflow-y-auto px-4 py-4 sm:px-6 sm:py-5">
           <div className="mx-auto max-w-[740px]">
             <h1 className="mb-4 text-xl font-semibold text-foreground">
               {titleDraft || (isZh ? "未命名文档" : "Untitled Doc")}
@@ -465,7 +465,7 @@ export function PrecisionDocsCanvasWorkspace({
           </div>
         </div>
       ) : (
-        <div className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto px-5 py-4">
+        <div className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto px-3.5 py-3 sm:px-5 sm:py-4">
           <Input
             value={titleDraft}
             onChange={(e) => setTitleDraft(e.target.value)}
@@ -550,8 +550,8 @@ export function PrecisionDocsCanvasWorkspace({
 
       {/* Flush inner rounded-t-xl pure white CardPanel */}
       <div className="-mx-px -mb-px flex min-h-0 flex-1 overflow-hidden rounded-t-xl border-t border-border-outline bg-surface">
-        {/* Left docs list column (252px) */}
-        <aside className="flex w-[252px] shrink-0 flex-col border-r border-border-outline bg-background/40">
+        {/* Left docs list column (responsive 200px on foldable, 252px on desktop) */}
+        <aside className="flex w-[200px] shrink-0 flex-col border-r border-border-outline bg-background/40 lg:w-[252px]">
           <div className="border-b border-border-outline p-2.5">
             <div className="relative">
               <Search

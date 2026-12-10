@@ -1391,12 +1391,14 @@ export function PrecisionLiveBridge({
       onSelectStageTab,
       stageOpen,
       onToggleStage,
+      hideHeader = false,
     }: {
       activeThread: LocalAgentTaskRecord | null;
       activeStageTab: PrecisionStageTab;
       onSelectStageTab: (tab: PrecisionStageTab) => void;
       stageOpen: boolean;
       onToggleStage: () => void;
+      hideHeader?: boolean;
     }) => {
       const displayRef = activeThread
         ? formatThreadDisplayRef(activeThread)
@@ -1429,7 +1431,8 @@ export function PrecisionLiveBridge({
             color: "rgb(var(--color-fg-0))",
           }}
         >
-          {/* Chat Header (Coss CardFrame muted header -> curves into pure white CardPanel below) */}
+          {/* Chat Header (hidden on phone where PrecisionMobileShell already provides the top bar) */}
+          {!hideHeader ? (
           <div
             data-tauri-drag-region={isTauri() && !isTauriMobile() ? true : undefined}
             style={
@@ -1575,6 +1578,7 @@ export function PrecisionLiveBridge({
               ) : null}
             </div>
           </div>
+          ) : null}
 
           {/* Coss UI Inner White CardPanel (rounded-t-xl 12px flush with -1px overlap) */}
           <div
@@ -1583,12 +1587,12 @@ export function PrecisionLiveBridge({
               minHeight: 0,
               display: "flex",
               flexDirection: "column",
-              margin: "0 -1px -1px -1px",
-              borderTop: "1px solid rgb(var(--color-line-soft))",
-              borderRadius: "12px 12px 0 0",
+              margin: hideHeader ? 0 : "0 -1px -1px -1px",
+              borderTop: hideHeader ? "none" : "1px solid rgb(var(--color-line-soft))",
+              borderRadius: hideHeader ? 0 : "12px 12px 0 0",
               background: "rgb(var(--color-bg-2))",
               backgroundClip: "padding-box",
-              boxShadow: "0 -1px 2px rgb(0 0 0 / 0.02)",
+              boxShadow: hideHeader ? "none" : "0 -1px 2px rgb(0 0 0 / 0.02)",
               overflow: "hidden",
             }}
           >

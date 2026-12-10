@@ -1090,7 +1090,7 @@ export function PrecisionChatPane({
       <div className="relative flex min-h-0 flex-1 flex-col overflow-hidden">
         <div
           ref={scrollRef}
-          className="relative min-h-0 flex-1 overflow-y-auto px-5 pt-5 pb-7 [overflow-anchor:none]"
+          className="relative min-h-0 flex-1 overflow-y-auto px-3.5 pt-4 pb-5 sm:px-5 sm:pt-5 sm:pb-7 [overflow-anchor:none]"
           style={{ overflowAnchor: "none" }}
           onScroll={handleScroll}
         >
@@ -1153,7 +1153,7 @@ export function PrecisionChatPane({
       </div>
 
       {/* Coss UI Floating Multi-line Composer with Queued Strip & Attachments */}
-      <div ref={composerShellRef} className="shrink-0 bg-surface px-5 pt-2.5 pb-3.5">
+      <div ref={composerShellRef} className="shrink-0 bg-surface px-3 pt-2 pb-2.5 sm:px-5 sm:pt-2.5 sm:pb-3.5">
         <div className="mx-auto flex w-full max-w-[780px] flex-col gap-1.5">
           {queuedPrompts.length > 0 ? (
             <div
@@ -1380,9 +1380,14 @@ export function PrecisionChatPane({
             </div>
           </div>
 
-          <div className="flex items-center justify-between px-1 text-xs text-foreground-muted">
+          <div
+            className={cn(
+              "items-center justify-between px-1 text-xs text-foreground-muted",
+              attachNotice ? "flex" : "hidden md:flex",
+            )}
+          >
             <span>{attachNotice ?? ""}</span>
-            <span>
+            <span className="hidden md:inline">
               {isZh
                 ? "Enter 发送 · Shift + Enter 换行 · ⌘V 粘贴截图"
                 : "Enter to send · Shift + Enter for new line · ⌘V paste screenshot"}
