@@ -116,33 +116,24 @@ export function PrecisionAppearancePanel({
     <section
       data-testid="precision-appearance-panel"
       aria-label={t("settings.appearanceTitle")}
-      className={className}
-      style={{
-        display: "flex",
-        flexDirection: "column",
-        gap: 18,
-        padding: 16,
-        borderRadius: 12,
-        background: colors.bg2,
-        border: `1px solid ${colors.lineSoft}`,
-        color: colors.fg0,
-      }}
+      className={className ? `coss-frame ${className}` : "coss-frame"}
+      style={{ color: colors.fg0 }}
     >
-      {/* Header */}
-      <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
-        <h3
-          style={{
-            margin: 0,
-            fontFamily: "var(--font-display)",
-            fontSize: rem(15),
-            fontWeight: 600,
-            letterSpacing: "-0.015em",
-            color: colors.fg0,
-          }}
-        >
+      {/* Coss CardFrameHeader */}
+      <div className="coss-frame-header">
+        <h3 className="coss-frame-title" style={{ margin: 0 }}>
           {t("settings.appearanceTitle")}
         </h3>
+        <div className="coss-frame-desc">
+          {t("settings.appearanceMode")} · {t("settings.accentTheme")} · {t("settings.language")}
+        </div>
       </div>
+
+      {/* Coss CardPanel (flush -1px overlap, rounded-t-xl 12px, pure white surface) */}
+      <div
+        className="coss-frame-panel"
+        style={{ display: "flex", flexDirection: "column", gap: 18 }}
+      >
 
       {/* Language segmented switcher */}
       <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
@@ -414,6 +405,7 @@ export function PrecisionAppearancePanel({
             }}
           />
         </button>
+      </div>
       </div>
     </section>
   );

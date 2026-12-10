@@ -63,10 +63,10 @@
 }
 
 .odk-shell-brand-name {
-  font-family: var(--font-display);
-  font-size: 0.875rem;
+  font-family: var(--font-sans);
+  font-size: 0.9375rem;
   font-weight: 600;
-  letter-spacing: -0.025em;
+  letter-spacing: -0.02em;
   color: rgb(var(--color-fg-0));
   white-space: nowrap;
 }
@@ -80,14 +80,15 @@
   height: 26px;
   padding: 0 8px;
   border: 1px solid rgb(var(--color-line-soft));
-  border-radius: 6px;
-  background: rgb(var(--color-bg-1));
+  border-radius: 7px;
+  background: rgb(var(--color-bg-2));
   color: rgb(var(--color-fg-2));
-  font-family: var(--font-mono);
-  font-size: 0.6875rem;
+  font-family: var(--font-sans);
+  font-size: 0.75rem;
   font-weight: 500;
   line-height: 1;
   cursor: pointer;
+  box-shadow: 0 1px 2px rgb(0 0 0 / 0.04);
   transition: background-color 120ms ease, border-color 120ms ease, color 120ms ease;
 }
 
@@ -112,26 +113,26 @@
   align-items: center;
   gap: 9px;
   width: 100%;
-  height: 32px;
-  padding: 0 9px;
+  height: 34px;
+  padding: 0 10px;
   border: 1px solid transparent;
-  border-radius: 7px;
+  border-radius: 8px;
   background: transparent;
   color: rgb(var(--color-fg-2));
   font-family: var(--font-sans);
-  font-size: 0.8125rem;
+  font-size: 0.875rem;
   font-weight: 500;
   text-align: left;
   cursor: pointer;
-  transition: background-color 120ms ease, border-color 120ms ease, color 120ms ease;
+  transition: background-color 120ms ease, border-color 120ms ease, color 120ms ease, box-shadow 120ms ease;
 }
 
 .odk-shell-nav-item[aria-current="page"] {
   background: rgb(var(--color-bg-2));
   border-color: rgb(var(--color-line-soft));
   color: rgb(var(--color-fg-0));
-  font-weight: 600;
-  box-shadow: 0 1px 2px rgb(0 0 0 / 0.04);
+  font-weight: 500;
+  box-shadow: 0 1px 2px rgb(0 0 0 / 0.05);
 }
 
 @media (hover: hover) {
@@ -163,13 +164,11 @@
 }
 
 .odk-shell-threads-label {
-  padding: 0 9px 4px;
-  font-family: var(--font-mono);
-  font-size: 0.6875rem;
+  padding: 0 10px 4px;
+  font-family: var(--font-sans);
+  font-size: 0.75rem;
   font-weight: 500;
-  letter-spacing: 0.02em;
   color: rgb(var(--color-fg-3));
-  text-transform: uppercase;
 }
 
 .odk-shell-thread {
@@ -178,23 +177,24 @@
   align-items: center;
   gap: 8px;
   width: 100%;
-  min-height: 30px;
-  padding: 5px 9px;
+  min-height: 32px;
+  padding: 6px 10px;
   border: 1px solid transparent;
-  border-radius: 7px;
+  border-radius: 8px;
   background: transparent;
   color: rgb(var(--color-fg-2));
   font-family: var(--font-sans);
-  font-size: 0.78125rem;
+  font-size: 0.8125rem;
   text-align: left;
   cursor: pointer;
-  transition: background-color 120ms ease, border-color 120ms ease, color 120ms ease;
+  transition: background-color 120ms ease, border-color 120ms ease, color 120ms ease, box-shadow 120ms ease;
 }
 
 .odk-shell-thread[data-active="true"] {
   background: rgb(var(--color-bg-2));
   border-color: rgb(var(--color-line-soft));
   color: rgb(var(--color-fg-0));
+  box-shadow: 0 1px 2px rgb(0 0 0 / 0.05);
 }
 
 @media (hover: hover) {
@@ -299,7 +299,7 @@
   }
 }
 
-/* ── Rounded Main Panel ────────────────────────────────────────────────── */
+/* ── Rounded Main Panel (Coss UI CardFrame: 16px outer frame + 12px inner card) ─ */
 .odk-shell-main {
   box-sizing: border-box;
   flex: 1 1 auto;
@@ -307,9 +307,11 @@
   min-height: 0;
   display: flex;
   flex-direction: column;
-  background: rgb(var(--color-bg-2));
+  background: rgb(var(--color-bg-0));
+  background-clip: padding-box;
   border: 1px solid rgb(var(--color-line-soft));
-  border-radius: 12px;
+  border-radius: 16px;
+  box-shadow: 0 1px 2px rgb(0 0 0 / 0.05);
   overflow: hidden;
 }
 
@@ -329,7 +331,7 @@
   display: flex;
   flex-direction: column;
   border-right: 1px solid rgb(var(--color-line-soft));
-  background: rgb(var(--color-bg-2));
+  background: rgb(var(--color-bg-0));
   overflow: hidden;
 }
 
@@ -339,7 +341,7 @@
   min-height: 0;
   display: flex;
   flex-direction: column;
-  background: rgb(var(--color-bg-1));
+  background: rgb(var(--color-bg-0));
   overflow: hidden;
 }
 
@@ -350,20 +352,18 @@
   align-items: center;
   justify-content: space-between;
   gap: 12px;
-  height: 44px;
-  padding: 0 14px;
-  background: rgb(var(--color-bg-2));
-  border-bottom: 1px solid rgb(var(--color-line-soft));
+  height: 48px;
+  padding: 0 16px;
+  background: transparent;
 }
 
 .odk-shell-segmented {
   display: inline-flex;
   align-items: center;
   gap: 2px;
-  padding: 3px;
+  padding: 2px;
   border-radius: 8px;
-  background: rgb(var(--color-bg-1));
-  border: 1px solid rgb(var(--color-line-soft));
+  background: rgb(var(--color-bg-3) / 0.72);
 }
 
 .odk-shell-seg-tab {
@@ -371,26 +371,26 @@
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  height: 26px;
-  padding: 0 10px;
+  height: 28px;
+  padding: 0 11px;
   border: 1px solid transparent;
   border-radius: 6px;
   background: transparent;
   color: rgb(var(--color-fg-2));
   font-family: var(--font-sans);
-  font-size: 0.75rem;
+  font-size: 0.8125rem;
   font-weight: 500;
   white-space: nowrap;
   cursor: pointer;
-  transition: background-color 120ms ease, border-color 120ms ease, color 120ms ease;
+  transition: background-color 120ms ease, border-color 120ms ease, color 120ms ease, box-shadow 120ms ease;
 }
 
 .odk-shell-seg-tab[aria-selected="true"] {
   background: rgb(var(--color-bg-2));
   border-color: rgb(var(--color-line-soft));
   color: rgb(var(--color-fg-0));
-  font-weight: 600;
-  box-shadow: 0 1px 2px rgb(0 0 0 / 0.05);
+  font-weight: 500;
+  box-shadow: 0 1px 2px rgb(0 0 0 / 0.06);
 }
 
 @media (hover: hover) {
@@ -401,7 +401,7 @@
 
 .odk-shell-stage-meta {
   font-family: var(--font-mono);
-  font-size: 0.6875rem;
+  font-size: 0.75rem;
   color: rgb(var(--color-fg-3));
   overflow: hidden;
   text-overflow: ellipsis;
@@ -414,6 +414,12 @@
   min-height: 0;
   display: flex;
   flex-direction: column;
+  margin: 0 -1px -1px -1px;
+  border-top: 1px solid rgb(var(--color-line-soft));
+  border-radius: 12px 12px 0 0;
+  background: rgb(var(--color-bg-2));
+  background-clip: padding-box;
+  box-shadow: 0 -1px 2px rgb(0 0 0 / 0.02);
   overflow: hidden;
 }
 

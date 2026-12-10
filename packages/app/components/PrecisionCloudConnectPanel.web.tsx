@@ -404,53 +404,28 @@ function PrecisionCloudConnectPanelContent({
     <section
       data-testid="precision-cloud-connect-panel"
       aria-label={copy.title}
-      className={className}
-      style={{
-        display: "flex",
-        flexDirection: "column",
-        gap: 16,
-        padding: 16,
-        borderRadius: 12,
-        background: `var(--surface-panel, ${colors.bg2})`,
-        border: `1px solid var(--border-subtle, ${colors.lineSoft})`,
-        color: colors.fg0,
-      }}
+      className={className ? `coss-frame ${className}` : "coss-frame"}
+      style={{ color: colors.fg0 }}
     >
-      {/* Header */}
+      {/* Coss CardFrameHeader */}
       <div
+        className="coss-frame-header"
         style={{
-          display: "flex",
+          flexDirection: "row",
           alignItems: "flex-start",
           justifyContent: "space-between",
           flexWrap: "wrap",
           gap: 10,
         }}
       >
-        <div style={{ display: "flex", flexDirection: "column", gap: 4, minWidth: 0 }}>
+        <div style={{ display: "flex", flexDirection: "column", gap: 2, minWidth: 0 }}>
           <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
             <Cloud size={15} strokeWidth={1.8} aria-hidden="true" style={{ color: colors.fg1 }} />
-            <h3
-              style={{
-                margin: 0,
-                fontFamily: "var(--font-display)",
-                fontSize: rem(15),
-                fontWeight: 600,
-                letterSpacing: "-0.015em",
-                color: colors.fg0,
-              }}
-            >
+            <h3 className="coss-frame-title" style={{ margin: 0 }}>
               {copy.title}
             </h3>
           </div>
-          <p
-            style={{
-              margin: 0,
-              fontFamily: "var(--font-sans)",
-              fontSize: rem(12),
-              lineHeight: 1.45,
-              color: colors.fg3,
-            }}
-          >
+          <p className="coss-frame-desc" style={{ margin: 0 }}>
             {copy.subtitle}
           </p>
         </div>
@@ -464,11 +439,12 @@ function PrecisionCloudConnectPanelContent({
             gap: 7,
             height: 28,
             padding: "0 10px",
-            borderRadius: 6,
-            background: `var(--surface-card, ${colors.bg1})`,
-            border: `1px solid var(--border-subtle, ${colors.lineSoft})`,
+            borderRadius: 8,
+            background: colors.bg2,
+            border: `1px solid ${colors.lineSoft}`,
+            boxShadow: "0 1px 2px rgb(0 0 0 / 0.04)",
             fontFamily: "var(--font-sans)",
-            fontSize: rem(12),
+            fontSize: rem(12.5),
             fontWeight: 500,
             color: colors.fg1,
             whiteSpace: "nowrap",
@@ -483,6 +459,17 @@ function PrecisionCloudConnectPanelContent({
           <span>{statusLabel}</span>
         </div>
       </div>
+
+      {/* Coss CardPanel (flush -1px overlap, rounded-xl 12px, pure white surface) */}
+      <div
+        className="coss-frame-panel"
+        style={{
+          borderRadius: 12,
+          display: "flex",
+          flexDirection: "column",
+          gap: 16,
+        }}
+      >
 
       {/* Sync summary strip */}
       <div
@@ -783,16 +770,10 @@ function PrecisionCloudConnectPanelContent({
         </div>
       </form>
 
-      {/* Local-first guarantee note */}
-      <div
-        style={{
-          paddingTop: 12,
-          borderTop: `1px solid var(--border-subtle, ${colors.lineSoft})`,
-          fontFamily: "var(--font-sans)",
-          fontSize: rem(11.5),
-          color: colors.fg3,
-        }}
-      >
+      </div>
+
+      {/* Coss CardFrameFooter: Local-first guarantee note */}
+      <div className="coss-frame-footer">
         {copy.localIntactHint}
       </div>
     </section>

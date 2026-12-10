@@ -772,7 +772,7 @@ export function PrecisionLiveBridge({
             color: "rgb(var(--color-fg-0))",
           }}
         >
-          {/* Chat Header (native Tauri drag + double-click maximize region) */}
+          {/* Chat Header (Coss CardFrame muted header -> curves into pure white CardPanel below) */}
           <div
             data-tauri-drag-region={isTauri() && !isTauriMobile() ? true : undefined}
             style={
@@ -781,9 +781,8 @@ export function PrecisionLiveBridge({
                 alignItems: "center",
                 justifyContent: "space-between",
                 gap: 8,
-                height: 44,
-                padding: "0 14px",
-                borderBottom: "1px solid rgb(var(--color-line-soft))",
+                height: 48,
+                padding: "0 16px",
                 flexShrink: 0,
                 userSelect: "none",
                 ...(isTauri() && !isTauriMobile()
@@ -819,8 +818,8 @@ export function PrecisionLiveBridge({
               </span>
               <span
                 style={{
-                  fontSize: 13,
-                  fontWeight: 500,
+                  fontSize: 14,
+                  fontWeight: 600,
                   color: "rgb(var(--color-fg-0))",
                   overflow: "hidden",
                   textOverflow: "ellipsis",
@@ -841,16 +840,17 @@ export function PrecisionLiveBridge({
                   display: "inline-flex",
                   alignItems: "center",
                   gap: 5,
-                  height: 28,
-                  padding: "0 10px",
-                  borderRadius: 6,
-                  border: "1px solid rgb(var(--color-line))",
-                  background: "rgb(var(--color-bg-1))",
+                  height: 30,
+                  padding: "0 11px",
+                  borderRadius: 8,
+                  border: "1px solid rgb(var(--color-line-soft))",
+                  background: "rgb(var(--color-bg-2))",
                   color: "rgb(var(--color-fg-0))",
-                  fontSize: 12,
+                  fontSize: 13,
                   fontWeight: 500,
                   cursor: "pointer",
                   flexShrink: 0,
+                  boxShadow: "0 1px 2px rgb(0 0 0 / 0.05)",
                   WebkitAppRegion: "no-drag",
                 } as React.CSSProperties
               }
@@ -861,7 +861,23 @@ export function PrecisionLiveBridge({
             </button>
           </div>
 
-          {/* Flat flush session context strip (no nested bordered card) */}
+          {/* Coss UI Inner White CardPanel (rounded-t-xl 12px flush with -1px overlap) */}
+          <div
+            style={{
+              flex: 1,
+              minHeight: 0,
+              display: "flex",
+              flexDirection: "column",
+              margin: "0 -1px -1px -1px",
+              borderTop: "1px solid rgb(var(--color-line-soft))",
+              borderRadius: "12px 12px 0 0",
+              background: "rgb(var(--color-bg-2))",
+              backgroundClip: "padding-box",
+              boxShadow: "0 -1px 2px rgb(0 0 0 / 0.02)",
+              overflow: "hidden",
+            }}
+          >
+          {/* Flat flush session context strip */}
           {activeThread ? (
             <div
               style={{
@@ -869,11 +885,11 @@ export function PrecisionLiveBridge({
                 alignItems: "center",
                 justifyContent: "space-between",
                 gap: 10,
-                padding: "7px 14px",
+                padding: "8px 16px",
                 borderBottom: "1px solid rgb(var(--color-line-soft))",
-                background: "rgb(var(--color-bg-0))",
-                fontSize: 12,
-                lineHeight: "16px",
+                background: "rgb(var(--color-bg-2))",
+                fontSize: 12.5,
+                lineHeight: "18px",
                 color: "rgb(var(--color-fg-2))",
                 flexShrink: 0,
               }}
@@ -1053,6 +1069,7 @@ export function PrecisionLiveBridge({
               <Send size={15} strokeWidth={2} />
             </button>
           </form>
+          </div>
         </div>
       );
     },

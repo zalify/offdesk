@@ -351,10 +351,10 @@ export function CloudMultiListView({
       className={className}
       style={{
         display: "grid",
-        gridTemplateColumns: "minmax(188px, 224px) minmax(0, 1fr)",
+        gridTemplateColumns: "minmax(196px, 232px) minmax(0, 1fr)",
         height: "100%",
         minHeight: 0,
-        background: colors.bg1,
+        background: colors.bg0,
         color: colors.fg0,
         overflow: "hidden",
       }}
@@ -509,13 +509,12 @@ export function CloudMultiListView({
 
       {/* Main task list pane */}
       <div style={{ display: "flex", flexDirection: "column", minWidth: 0, minHeight: 0 }}>
-        {/* Header + status tabs */}
+        {/* Header + status tabs on Coss muted CardFrame surface */}
         <header
           style={{
             display: "flex",
             flexDirection: "column",
-            background: colors.bg2,
-            borderBottom: `1px solid ${colors.lineSoft}`,
+            background: "transparent",
           }}
         >
           <div
@@ -526,7 +525,7 @@ export function CloudMultiListView({
                 alignItems: "center",
                 justifyContent: "space-between",
                 gap: 10,
-                padding: "10px 14px 6px",
+                padding: "12px 18px 6px",
                 flexWrap: "wrap",
                 WebkitAppRegion: "drag",
               } as React.CSSProperties
@@ -537,7 +536,7 @@ export function CloudMultiListView({
                 style={{
                   margin: 0,
                   fontFamily: "var(--font-sans)",
-                  fontSize: rem(14),
+                  fontSize: rem(15),
                   fontWeight: 600,
                   color: colors.fg0,
                 }}
@@ -563,9 +562,9 @@ export function CloudMultiListView({
                 aria-label={t("nav.searchPlaceholder")}
                 style={
                   {
-                    width: 220,
-                    height: 30,
-                    fontSize: rem(12),
+                    width: 240,
+                    height: 32,
+                    fontSize: rem(13.5),
                     fontFamily: "var(--font-sans)",
                     WebkitAppRegion: "no-drag",
                   } as React.CSSProperties
@@ -610,7 +609,7 @@ export function CloudMultiListView({
           </div>
         </header>
 
-        {/* Task rows */}
+        {/* Coss UI Inner White CardPanel (rounded-t-xl 12px) */}
         <div
           role="list"
           style={{
@@ -619,6 +618,12 @@ export function CloudMultiListView({
             overflowY: "auto",
             display: "flex",
             flexDirection: "column",
+            margin: "0 -1px -1px 0",
+            borderTop: `1px solid ${colors.lineSoft}`,
+            borderRadius: "12px 12px 0 0",
+            background: colors.bg2,
+            backgroundClip: "padding-box",
+            boxShadow: "0 -1px 2px rgb(0 0 0 / 0.02)",
           }}
         >
           {visibleTasks.length === 0 ? (
