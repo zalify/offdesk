@@ -1226,35 +1226,6 @@ export function PrecisionLiveBridge({
                 } as React.CSSProperties
               }
             >
-              <button
-                type="button"
-                data-testid="precision-new-session-btn"
-                onClick={() => handleCreateSession()}
-                style={
-                  {
-                    display: "inline-flex",
-                    alignItems: "center",
-                    gap: 5,
-                    height: 30,
-                    padding: "0 11px",
-                    borderRadius: 8,
-                    border: "1px solid rgb(var(--color-line-soft))",
-                    background: "rgb(var(--color-bg-2))",
-                    color: "rgb(var(--color-fg-0))",
-                    fontSize: 13,
-                    fontWeight: 500,
-                    cursor: "pointer",
-                    flexShrink: 0,
-                    boxShadow: "0 1px 2px rgb(0 0 0 / 0.05)",
-                    WebkitAppRegion: "no-drag",
-                  } as React.CSSProperties
-                }
-                title={isZh ? "新建 ODK 会话" : "New ODK session"}
-              >
-                <Plus size={13} strokeWidth={2} />
-                <span>{isZh ? "新会话" : "New"}</span>
-              </button>
-
               {!stageOpen ? (
                 <button
                   type="button"
@@ -1485,6 +1456,7 @@ export function PrecisionLiveBridge({
       activeThreadId={activeThreadId}
       onSelectThread={(record) => setActiveThreadId(record.id)}
       onDeleteThread={handleDeleteThread}
+      onNewChat={() => handleCreateSession()}
       relay={relayStatus}
       onRelayClick={
         relayOverride?.onClick ??

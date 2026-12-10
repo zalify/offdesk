@@ -47,6 +47,8 @@ export interface PrecisionWorkbenchProps {
   onSelectThread?: (record: LocalAgentTaskRecord) => void;
   /** Called when the user deletes a thread from the sidebar context menu. */
   onDeleteThread?: (record: LocalAgentTaskRecord) => void;
+  /** Called when the user clicks "+ New chat" in the left sidebar. */
+  onNewChat?: () => void;
   /** Optional relay status override for the bottom sidebar pill. */
   relay?: PrecisionRelayStatus;
   /** Called when the user clicks the bottom relay pill. */
@@ -126,6 +128,7 @@ export function PrecisionWorkbench({
   activeThreadId,
   onSelectThread,
   onDeleteThread,
+  onNewChat,
   relay,
   onRelayClick,
   cloudLists,
@@ -180,6 +183,7 @@ export function PrecisionWorkbench({
       activeThreadId={activeThreadId}
       onSelectThread={onSelectThread}
       onDeleteThread={onDeleteThread}
+      onNewChat={onNewChat}
       relay={
         relay ??
         (hubConnected

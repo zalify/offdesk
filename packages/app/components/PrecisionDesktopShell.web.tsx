@@ -13,6 +13,7 @@ import {
   Folder,
   MessageSquare,
   PanelRightClose,
+  Plus,
   Settings,
   Trash2,
 } from "lucide-react";
@@ -241,6 +242,8 @@ export interface PrecisionDesktopShellProps {
   onSelectThread?: (record: LocalAgentTaskRecord) => void;
   /** Called when the user deletes a conversation from the sidebar context menu. */
   onDeleteThread?: (record: LocalAgentTaskRecord) => void;
+  /** Called when the user clicks "+ New chat" in the left sidebar. */
+  onNewChat?: () => void;
 
   /** Explicit thread records; when omitted, reads from `taskRefStore` / `localTaskRefStore`. */
   threads?: readonly LocalAgentTaskRecord[];
@@ -312,6 +315,7 @@ export function PrecisionDesktopShell({
   defaultThreadId = null,
   onSelectThread,
   onDeleteThread,
+  onNewChat,
   threads: providedThreads,
   taskRefStore = localTaskRefStore,
   relay = DEFAULT_RELAY_STATUS,
@@ -528,6 +532,22 @@ export function PrecisionDesktopShell({
             ⌘K
           </button>
         </div>
+
+        {onNewChat ? (
+          <button
+            type="button"
+            className="odk-shell-new-chat-btn"
+            data-testid="precision-new-session-btn"
+            onClick={() => {
+              onNewChat();
+              handleSelectNav("chat");
+            }}
+            title={isZh ? "发起新对话" : "Start a new chat"}
+          >
+            <Plus size={15} strokeWidth={2} />
+            <span>{isZh ? "新对话" : "New chat"}</span>
+          </button>
+        ) : null}
 
         <nav className="odk-shell-nav" aria-label="Workflow">
           {PRECISION_NAV_ITEMS.map(({ id, labelKey }) => {

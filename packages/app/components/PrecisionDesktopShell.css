@@ -100,6 +100,39 @@
   }
 }
 
+/* Sidebar primary action: + New chat (Coss UI tactile button) */
+.odk-shell-new-chat-btn {
+  box-sizing: border-box;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  width: 100%;
+  height: 34px;
+  padding: 0 10px;
+  border: 1px solid rgb(var(--color-line-soft));
+  border-radius: 8px;
+  background: rgb(var(--color-bg-2));
+  color: rgb(var(--color-fg-0));
+  font-family: var(--font-sans);
+  font-size: 0.84375rem;
+  font-weight: 500;
+  cursor: pointer;
+  box-shadow: 0 1px 2px rgb(0 0 0 / 0.05);
+  transition: background-color 120ms ease, border-color 120ms ease, box-shadow 120ms ease;
+}
+
+@media (hover: hover) {
+  .odk-shell-new-chat-btn:hover {
+    background: rgb(var(--color-bg-1));
+    border-color: rgb(var(--color-line));
+  }
+}
+
+.odk-shell-new-chat-btn:active {
+  transform: translateY(0.5px);
+}
+
 /* Primary workflow nav (4 items) */
 .odk-shell-nav {
   display: flex;
