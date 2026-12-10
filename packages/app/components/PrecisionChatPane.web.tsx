@@ -261,6 +261,8 @@ export interface PrecisionChatPaneProps {
     qIndex: number,
     optionLabel: string,
   ) => void;
+  /** Called when the user clicks a `file://` link inside a chat message. */
+  onOpenFileLink?: (filePath: string, machineId: string) => void;
   answeredQuestions: Record<string, string>;
 }
 
@@ -278,6 +280,7 @@ export function PrecisionChatPane({
   onComposerChange,
   onSend,
   onAnswerQuestion,
+  onOpenFileLink,
   answeredQuestions,
 }: PrecisionChatPaneProps) {
   const { locale, t } = useI18n();
@@ -570,6 +573,10 @@ export function PrecisionChatPane({
 
       const filePath = parseFileHrefPath(href);
       if (filePath && machineId) {
+        if (onOpenFileLink) {
+          onOpenFileLink(filePath, machineId);
+          return;
+        }
         const name = pathBasename(filePath);
         setAttachNotice(
           isZh ? `正在获取远端文件 ${name}…` : `Fetching remote file ${name}…`,
@@ -583,7 +590,7 @@ export function PrecisionChatPane({
         });
       }
     },
-    [activeThread?.cwd, isZh, machineId],
+    [activeThread?.cwd, isZh, machineId, onOpenFileLink],
   );
 
   return (

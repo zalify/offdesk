@@ -471,6 +471,11 @@ export function PrecisionLiveBridge({
   const [pendingTurnSinceByThread, setPendingTurnSinceByThread] = useState<
     Record<string, number>
   >({});
+  const [focusedFileTarget, setFocusedFileTarget] = useState<{
+    machineId: string;
+    path: string;
+    cwd?: string;
+  } | null>(null);
   const chatEndRef = useRef<HTMLDivElement | null>(null);
   const transcriptTailRef = useRef<Record<string, string>>({});
 
@@ -1426,6 +1431,14 @@ export function PrecisionLiveBridge({
                   forceSteer: true,
                 });
               }}
+              onOpenFileLink={(filePath, targetMachineId) => {
+                setFocusedFileTarget({
+                  machineId: targetMachineId,
+                  path: filePath,
+                  cwd: activeThread?.cwd,
+                });
+                onSelectStageTab("files");
+              }}
             />
           </div>
           </div>
@@ -1485,6 +1498,8 @@ export function PrecisionLiveBridge({
       cloudWorkspace={cloudWorkspace}
       filesMachines={filesMachines}
       filesTreesByMachine={filesTreesByMachine}
+      focusedFileTarget={focusedFileTarget}
+      onClearFocusedFile={() => setFocusedFileTarget(null)}
       taskDocData={activeTaskDocData}
       onMoveToCloud={handleMoveToCloud}
       onOpenTaskChat={handleOpenTaskChat}

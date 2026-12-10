@@ -30,6 +30,7 @@ import {
 } from "./FoldableWorkbench.web";
 import { PrecisionAppearancePanel } from "./PrecisionAppearancePanel.web";
 import { PrecisionCloudConnectPanel } from "./PrecisionCloudConnectPanel.web";
+import { PrecisionRemoteFilePreview } from "./PrecisionRemoteFilePreview.web";
 
 export interface PrecisionWorkbenchProps {
   /** Whether the user is signed in to offdesk.so (or a self-hosted server). */
@@ -70,6 +71,10 @@ export interface PrecisionWorkbenchProps {
   filesMachines?: FilesMachineOption[];
   /** Optional live remote file trees keyed by machine id. */
   filesTreesByMachine?: Record<string, PrecisionFileNode[]>;
+  /** Optional focused remote file to preview directly in the Files stage (e.g. clicked from chat). */
+  focusedFileTarget?: { machineId: string; path: string; cwd?: string } | null;
+  /** Called when the user returns from the single-file preview to the folder tree. */
+  onClearFocusedFile?: () => void;
   /** Optional real Hub task/doc data for the Doc & Task stages. */
   taskDocData?: TaskDocData;
   /** Optional callback to reference a file path in the active Agent chat. */
@@ -133,6 +138,8 @@ export function PrecisionWorkbench({
   cloudWorkspace,
   filesMachines,
   filesTreesByMachine,
+  focusedFileTarget,
+  onClearFocusedFile,
   taskDocData,
   onReferenceFileInChat,
   onStartAgentInFolder,
@@ -193,15 +200,25 @@ export function PrecisionWorkbench({
       renderTaskDoc={() => <TaskDocStage task={taskDocData} />}
       renderFiles={(opts) =>
         hubConnected ? (
-          <PrecisionFilesView
-            mode={opts.surface === "stage" ? "inline" : "full"}
-            machines={filesMachines}
-            treesByMachine={filesTreesByMachine}
-            onReferenceInChat={onReferenceFileInChat}
-            onStartAgentHere={(dirPath, machineId) =>
-              onStartAgentInFolder?.(machineId, dirPath)
-            }
-          />
+          opts.surface === "stage" && focusedFileTarget ? (
+            <PrecisionRemoteFilePreview
+              machineId={focusedFileTarget.machineId}
+              path={focusedFileTarget.path}
+              cwd={focusedFileTarget.cwd}
+              onBackToTree={() => onClearFocusedFile?.()}
+              onReferenceInChat={onReferenceFileInChat}
+            />
+          ) : (
+            <PrecisionFilesView
+              mode={opts.surface === "stage" ? "inline" : "full"}
+              machines={filesMachines}
+              treesByMachine={filesTreesByMachine}
+              onReferenceInChat={onReferenceFileInChat}
+              onStartAgentHere={(dirPath, machineId) =>
+                onStartAgentInFolder?.(machineId, dirPath)
+              }
+            />
+          )
         ) : (
           <NoHubDegradedView />
         )
