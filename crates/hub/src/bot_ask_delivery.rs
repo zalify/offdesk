@@ -304,6 +304,11 @@ impl MachineManager {
     pub async fn attempt_bot_message_delivery(&self, msg: &bot_messages::MessageRow) -> bool {
         let (ctx, machine_id) = self.delivery_context(&msg.user_id, &msg.to_terminal_id).await;
         if ctx.sleep_state == BotSleepState::Hibernated {
+            // Passive runtime-switch handoff waits for the Bot to wake on demand rather than
+            // overriding `wake: false` on a hibernated Bot.
+            if msg.kind == "context_handoff" {
+                return false;
+            }
             let status = match self.ensure_bot_awake(&msg.to_bot_id).await {
                 Ok(_) => "held_waking",
                 Err(_) => "pending",

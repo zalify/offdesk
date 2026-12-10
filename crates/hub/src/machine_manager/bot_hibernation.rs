@@ -14,13 +14,17 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use offdesk_protocol::{
-    AgentPermissionMode, AgentRunStatus, BotSleepState, BrowserEvent, HubToMachine, ResourceStats,
-    RunAgent, TerminalInfo, TERMINAL_HIBERNATE_CAPABILITY,
+    AgentMessage, AgentMessageRole, AgentPermissionMode, AgentRunStatus, BotSleepState,
+    BrowserEvent, HubToMachine, ResourceStats, RunAgent, TerminalInfo,
+    TERMINAL_HIBERNATE_CAPABILITY,
 };
 use tokio::sync::oneshot;
 
 use super::MachineManager;
 use crate::db::agent_runs;
+use crate::db::bot_messages;
+use crate::db::bot_previews::OWNER_PREFIX;
+use crate::db::bot_text;
 use crate::db::now_ms;
 use crate::db::terminal_bots::{self, BotResumeSnapshot, TerminalBotRow};
 use crate::db::terminal_sessions;
@@ -111,6 +115,140 @@ pub enum WakeError {
     Unsupported(String),
     Conflict(String),
     Internal(String),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SwitchRuntimeError {
+    NotFound(String),
+    BadRequest(String),
+    Conflict(String),
+    Internal(String),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SwitchRuntimeRequest {
+    pub agent: RunAgent,
+    pub carry_context: bool,
+    pub wake: Option<bool>,
+    pub force: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SwitchRuntimeOutcome {
+    pub carried_messages: usize,
+}
+
+/// Budget for fetching the old runtime's recent transcript before switching.
+const SWITCH_TRANSCRIPT_BUDGET: Duration = Duration::from_secs(5);
+/// Maximum number of recent user/assistant turns to carry across a runtime switch.
+const MAX_CARRIED_TURNS: usize = 16;
+/// Maximum characters per carried turn snippet.
+const MAX_TURN_SNIPPET_CHARS: usize = 160;
+/// Maximum characters for the complete single-line handoff prompt.
+/// Kept strictly under `AgentKey::Text`'s 2000-char wire validation limit.
+const MAX_HANDOFF_LINE_CHARS: usize = 1800;
+
+fn runtime_display_name(agent: RunAgent) -> &'static str {
+    match agent {
+        RunAgent::Claude => "Claude",
+        RunAgent::Codex => "Codex",
+        RunAgent::Antigravity => "Antigravity",
+        RunAgent::Other => "Other",
+    }
+}
+
+fn clip_chars(s: &str, max_chars: usize) -> String {
+    match s.char_indices().nth(max_chars) {
+        Some((idx, _)) if max_chars > 1 => {
+            let cut = s.char_indices().nth(max_chars - 1).map(|(i, _)| i).unwrap_or(idx);
+            format!("{}…", &s[..cut])
+        }
+        Some((idx, _)) => s[..idx].to_string(),
+        None => s.to_string(),
+    }
+}
+
+/// Build a compact single-line Chinese handoff prompt from recent transcript messages so the
+/// new coding agent runtime reads its dossier and seamlessly continues the Bot's work.
+/// Returns `None` when there are no non-empty user/assistant turns to carry.
+pub fn format_runtime_handoff_context(
+    messages: &[AgentMessage],
+    from_agent: Option<RunAgent>,
+    target_agent: RunAgent,
+) -> Option<(String, usize)> {
+    let mut turns: Vec<String> = Vec::new();
+    for msg in messages {
+        let (role_label, raw) = match msg.role {
+            AgentMessageRole::Tool => continue,
+            AgentMessageRole::Agent => ("Bot", msg.text.as_str()),
+            AgentMessageRole::User => {
+                let t = msg.text.trim_start();
+                ("主人", t.strip_prefix(OWNER_PREFIX).unwrap_or(t))
+            }
+        };
+        let cleaned = bot_text::clean_text(raw, false);
+        let one_line = cleaned.split_whitespace().collect::<Vec<_>>().join(" ");
+        if one_line.is_empty() {
+            continue;
+        }
+        turns.push(format!("{role_label}: {}", clip_chars(&one_line, MAX_TURN_SNIPPET_CHARS)));
+    }
+    if turns.is_empty() {
+        return None;
+    }
+
+    let recent_start = turns.len().saturating_sub(MAX_CARRIED_TURNS);
+    let recent = &turns[recent_start..];
+
+    let from_part = match from_agent.filter(|a| *a != RunAgent::Other) {
+        Some(a) => format!("从 {} ", runtime_display_name(a)),
+        None => String::new(),
+    };
+    let header = format!(
+        "[Offdesk] 你的运行引擎已{from_part}切换为 {}。请先运行 offdesk dossier 读取你的档案，然后无缝继续之前的工作。最近对话上下文：",
+        runtime_display_name(target_agent),
+    );
+    let header_chars = header.chars().count();
+    let separator = " | ";
+    let sep_chars = separator.chars().count();
+
+    // Pack newest turns first so the most recent context is always preserved under budget.
+    let mut selected_rev: Vec<&str> = Vec::new();
+    let mut used = header_chars;
+    for turn in recent.iter().rev() {
+        let extra = turn.chars().count() + if selected_rev.is_empty() { 0 } else { sep_chars };
+        if used + extra > MAX_HANDOFF_LINE_CHARS {
+            if selected_rev.is_empty() {
+                // Guarantee at least the newest turn fits by trimming it to remaining budget.
+                let avail = MAX_HANDOFF_LINE_CHARS.saturating_sub(header_chars);
+                if avail > 4 {
+                    let line = crate::prompt_queue::sanitize_prompt_body(&format!(
+                        "{header}{}",
+                        clip_chars(turn, avail)
+                    ));
+                    if !line.is_empty() {
+                        return Some((line, 1));
+                    }
+                }
+            }
+            break;
+        }
+        used += extra;
+        selected_rev.push(turn.as_str());
+    }
+    if selected_rev.is_empty() {
+        return None;
+    }
+    selected_rev.reverse();
+    let count = selected_rev.len();
+    let combined = format!("{header}{}", selected_rev.join(separator));
+    let sanitized = crate::prompt_queue::sanitize_prompt_body(&combined);
+    let final_line = clip_chars(&sanitized, MAX_HANDOFF_LINE_CHARS);
+    if final_line.is_empty() {
+        None
+    } else {
+        Some((final_line, count))
+    }
 }
 
 impl MachineManager {
@@ -597,6 +735,268 @@ impl MachineManager {
             | WakeError::Conflict(m) => HibernateError::Conflict(m),
             WakeError::Internal(m) => HibernateError::Internal(m),
         })
+    }
+
+    /// Switch a Bot's underlying coding agent runtime (`claude` <-> `codex` <-> `antigravity`)
+    /// while preserving its `terminal_id`, `workspace_group_id`, SOUL, rules, memories, and
+    /// work items. Reuses `HibernateTerminal` + `WakeTerminal` with zero protocol changes.
+    pub async fn switch_bot_runtime(
+        &self,
+        user_id: &str,
+        bot_id: &str,
+        req: SwitchRuntimeRequest,
+    ) -> Result<SwitchRuntimeOutcome, SwitchRuntimeError> {
+        if req.agent == RunAgent::Other {
+            return Err(SwitchRuntimeError::BadRequest(
+                "target agent must be claude, codex, or antigravity".into(),
+            ));
+        }
+
+        let bot = {
+            let conn = self
+                .db
+                .get()
+                .map_err(|e| SwitchRuntimeError::Internal(e.to_string()))?;
+            terminal_bots::get_bot(&conn, user_id, bot_id)
+                .map_err(|e| SwitchRuntimeError::Internal(e.to_string()))?
+                .filter(|b| b.archived_at.is_none())
+                .ok_or_else(|| SwitchRuntimeError::NotFound("Bot not found".into()))?
+        };
+
+        // Determine current effective agent before touching anything.
+        let (current_agent, latest_run) = {
+            let conn = self
+                .db
+                .get()
+                .map_err(|e| SwitchRuntimeError::Internal(e.to_string()))?;
+            let run = agent_runs::latest_for_terminal(&conn, &bot.terminal_id)
+                .ok()
+                .flatten();
+            let current = match bot.sleep_state {
+                BotSleepState::Active => run
+                    .as_ref()
+                    .filter(|r| r.ended_at.is_none() && r.agent != RunAgent::Other)
+                    .map(|r| r.agent)
+                    .or_else(|| bot.parsed_resume().and_then(|s| s.agent))
+                    .or_else(|| bot.engine.as_deref().map(RunAgent::from_name))
+                    .filter(|a| *a != RunAgent::Other),
+                _ => bot
+                    .parsed_resume()
+                    .and_then(|s| s.agent)
+                    .or_else(|| bot.engine.as_deref().map(RunAgent::from_name))
+                    .filter(|a| *a != RunAgent::Other),
+            };
+            (current, run)
+        };
+
+        // Idempotent no-op when already on the requested runtime.
+        if current_agent == Some(req.agent) {
+            if matches!(
+                bot.sleep_state,
+                BotSleepState::Hibernated | BotSleepState::WakeFailed
+            ) && req.wake == Some(true)
+            {
+                self.ensure_bot_awake(&bot.id).await.map_err(|e| match e {
+                    WakeError::NotFound => SwitchRuntimeError::NotFound("Bot not found".into()),
+                    WakeError::MachineOffline(m)
+                    | WakeError::Unsupported(m)
+                    | WakeError::Conflict(m) => SwitchRuntimeError::Conflict(m),
+                    WakeError::Internal(m) => SwitchRuntimeError::Internal(m),
+                })?;
+            }
+            return Ok(SwitchRuntimeOutcome {
+                carried_messages: 0,
+            });
+        }
+
+        // Verify machine online, hibernation capability, and target agent installation.
+        let (online, supported, reachable, installed) = {
+            let machines = self.machines.lock().await;
+            match machines.get(&bot.machine_id) {
+                None => (false, false, false, Vec::new()),
+                Some(conn) => {
+                    let supported = conn
+                        .capabilities
+                        .iter()
+                        .any(|c| c == TERMINAL_HIBERNATE_CAPABILITY);
+                    let reachable = conn
+                        .terminals
+                        .get(&bot.terminal_id)
+                        .is_some_and(|t| t.reachable);
+                    (true, supported, reachable, conn.installed_agents.clone())
+                }
+            }
+        };
+        if !online {
+            return Err(SwitchRuntimeError::Conflict(
+                "Bot's machine is offline".into(),
+            ));
+        }
+        if !supported {
+            return Err(SwitchRuntimeError::Conflict(
+                "Machine does not support terminal hibernation/runtime switching".into(),
+            ));
+        }
+        if !installed.is_empty() && !installed.iter().any(|a| a.agent == req.agent) {
+            return Err(SwitchRuntimeError::BadRequest(format!(
+                "目标引擎 {} 未在该机器上安装",
+                req.agent.as_str()
+            )));
+        }
+
+        match bot.sleep_state {
+            BotSleepState::Hibernating => {
+                return Err(SwitchRuntimeError::Conflict(
+                    "Bot is currently hibernating; retry shortly".into(),
+                ));
+            }
+            BotSleepState::Waking => {
+                return Err(SwitchRuntimeError::Conflict(
+                    "Bot is currently waking up; retry once active".into(),
+                ));
+            }
+            BotSleepState::Active => {
+                if !reachable {
+                    return Err(SwitchRuntimeError::Conflict(
+                        "Bot's terminal is not reachable".into(),
+                    ));
+                }
+                let busy = latest_run.as_ref().is_some_and(|r| {
+                    r.ended_at.is_none()
+                        && matches!(r.status, AgentRunStatus::Working | AgentRunStatus::Waiting)
+                });
+                if busy && !req.force {
+                    return Err(SwitchRuntimeError::Conflict(
+                        "Bot is currently busy; wait until idle or pass force: true".into(),
+                    ));
+                }
+            }
+            BotSleepState::Hibernated | BotSleepState::WakeFailed => {}
+        }
+
+        let was_active = bot.sleep_state == BotSleepState::Active;
+        let should_wake = req.wake.unwrap_or(was_active);
+
+        // 1. Best-effort fetch recent transcript BEFORE stopping the old runtime (or clearing
+        //    its old `agent_session_ref`), so context can be carried seamlessly into the new engine.
+        let handoff = if req.carry_context {
+            match tokio::time::timeout(
+                SWITCH_TRANSCRIPT_BUDGET,
+                self.terminal_transcript(user_id, &bot.machine_id, &bot.terminal_id, None, 40),
+            )
+            .await
+            {
+                Ok(Ok(conv)) if conv.found => {
+                    format_runtime_handoff_context(&conv.messages, current_agent, req.agent)
+                }
+                _ => None,
+            }
+        } else {
+            None
+        };
+
+        // 2. Gracefully tear down the old runtime if active (keeping stable terminal_id).
+        if was_active {
+            self.hibernate_bot_inner(user_id, bot_id, !req.force)
+                .await
+                .map_err(|e| match e {
+                    HibernateError::NotFound(m) => SwitchRuntimeError::NotFound(m),
+                    HibernateError::Conflict(m) => SwitchRuntimeError::Conflict(m),
+                    HibernateError::Internal(m) => SwitchRuntimeError::Internal(m),
+                })?;
+        }
+
+        // 3. Re-read fresh snapshot (populated by `TerminalHibernated` if active) and rewrite
+        //    `resume_json` to target the new runtime with empty `resume_argv`, clear
+        //    `agent_session_ref`, update `engine`, and set `dossier_notices`.
+        let carried_messages = {
+            let conn = self
+                .db
+                .get()
+                .map_err(|e| SwitchRuntimeError::Internal(e.to_string()))?;
+            let fresh_bot = terminal_bots::get_bot(&conn, user_id, bot_id)
+                .map_err(|e| SwitchRuntimeError::Internal(e.to_string()))?
+                .filter(|b| b.archived_at.is_none())
+                .ok_or_else(|| SwitchRuntimeError::NotFound("Bot not found".into()))?;
+            let session = terminal_sessions::find_by_id(&conn, &fresh_bot.terminal_id)
+                .ok()
+                .flatten();
+            let old_snap = fresh_bot.parsed_resume();
+            let cwd = old_snap
+                .as_ref()
+                .map(|s| s.cwd.clone())
+                .filter(|c| !c.is_empty())
+                .or_else(|| session.as_ref().map(|s| s.cwd.clone()))
+                .unwrap_or_else(|| "~".to_string());
+            let cols = old_snap
+                .as_ref()
+                .map(|s| s.cols)
+                .filter(|&c| c > 0)
+                .or_else(|| {
+                    session
+                        .as_ref()
+                        .and_then(|s| u16::try_from(s.cols).ok())
+                        .filter(|&c| c > 0)
+                })
+                .unwrap_or(120);
+            let rows = old_snap
+                .as_ref()
+                .map(|s| s.rows)
+                .filter(|&r| r > 0)
+                .or_else(|| {
+                    session
+                        .as_ref()
+                        .and_then(|s| u16::try_from(s.rows).ok())
+                        .filter(|&r| r > 0)
+                })
+                .unwrap_or(36);
+            let new_snap = BotResumeSnapshot {
+                agent: Some(req.agent),
+                argv: Vec::new(),
+                cwd,
+                cols,
+                rows,
+                bot: old_snap.as_ref().map(|s| s.bot).unwrap_or(true),
+                manager: fresh_bot.is_manager,
+                permission_mode: old_snap
+                    .as_ref()
+                    .and_then(|s| s.permission_mode)
+                    .or(Some(AgentPermissionMode::Auto)),
+            };
+            let resume_json = serde_json::to_string(&new_snap)
+                .map_err(|e| SwitchRuntimeError::Internal(e.to_string()))?;
+            // Claude receives dossier via SessionStart hook on wake; Codex/Antigravity use notices.
+            let dossier_notices = req.agent != RunAgent::Claude;
+            terminal_bots::set_runtime_target(
+                &conn,
+                &fresh_bot.id,
+                req.agent,
+                &resume_json,
+                dossier_notices,
+            )
+            .map_err(|e| SwitchRuntimeError::Internal(e.to_string()))?;
+
+            if let Some((handoff_line, count)) = handoff {
+                bot_messages::queue_context_handoff_id(&conn, user_id, &fresh_bot.id, &handoff_line)
+                    .map_err(|e| SwitchRuntimeError::Internal(e.to_string()))?;
+                count
+            } else {
+                0
+            }
+        };
+
+        // 4. Wake into the new runtime if requested (default true when previously active).
+        if should_wake {
+            self.ensure_bot_awake(&bot.id).await.map_err(|e| match e {
+                WakeError::NotFound => SwitchRuntimeError::NotFound("Bot not found".into()),
+                WakeError::MachineOffline(m)
+                | WakeError::Unsupported(m)
+                | WakeError::Conflict(m) => SwitchRuntimeError::Conflict(m),
+                WakeError::Internal(m) => SwitchRuntimeError::Internal(m),
+            })?;
+        }
+
+        Ok(SwitchRuntimeOutcome { carried_messages })
     }
 
     async fn hibernate_bot_inner(
@@ -2415,6 +2815,624 @@ mod tests {
 
         let state = manager.upgrade_bot_hooks("u1", &bot.id).await.unwrap();
         assert_eq!(state, BotSleepState::Waking);
+        responder.await.unwrap();
+    }
+
+    #[test]
+    fn format_runtime_handoff_context_filters_tools_caps_length_and_keeps_newest() {
+        let mut msgs = vec![AgentMessage {
+            id: "0:0".into(),
+            role: AgentMessageRole::Tool,
+            text: "Bash: ls".into(),
+            at_ms: Some(1),
+            tool_name: Some("Bash".into()),
+            questions: None,
+            plan: None,
+        }];
+        for i in 1..=25 {
+            msgs.push(AgentMessage {
+                id: format!("{i}:0"),
+                role: if i % 2 == 1 {
+                    AgentMessageRole::User
+                } else {
+                    AgentMessageRole::Agent
+                },
+                text: if i % 2 == 1 {
+                    format!("[Offdesk] 主人：任务第{i}轮 {}", "细节".repeat(40))
+                } else {
+                    format!("第{i}轮回复 {}", "结果".repeat(40))
+                },
+                at_ms: Some(i),
+                tool_name: None,
+                questions: None,
+                plan: None,
+            });
+        }
+        let (line, count) =
+            format_runtime_handoff_context(&msgs, Some(RunAgent::Antigravity), RunAgent::Codex)
+                .expect("handoff line");
+        assert!(count > 0 && count <= MAX_CARRIED_TURNS, "count={count}");
+        assert!(line.chars().count() <= MAX_HANDOFF_LINE_CHARS);
+        assert!(
+            AgentKey::Text(line.clone()).is_allowed(),
+            "handoff line must pass AgentKey::Text validation (len={})",
+            line.chars().count()
+        );
+        assert!(line.contains("Antigravity"));
+        assert!(line.contains("Codex"));
+        assert!(line.contains("offdesk dossier"));
+        assert!(line.contains("任务第25轮"), "newest turn must be preserved");
+        assert!(!line.contains("Bash: ls"), "tool calls must be skipped");
+        assert!(!line.contains("[Offdesk] 主人："), "owner prefix stripped cleanly");
+
+        // Tool-only or empty transcript returns None.
+        assert_eq!(
+            format_runtime_handoff_context(&msgs[..1], Some(RunAgent::Claude), RunAgent::Codex),
+            None
+        );
+    }
+
+    #[tokio::test]
+    async fn switch_runtime_agy_to_codex_carries_context_clears_session_and_flushes_on_prompt_ready() {
+        use offdesk_protocol::{
+            InstalledAgent, AGENT_TRANSCRIPT_CAPABILITY,
+        };
+
+        let pool = test_pool();
+        let manager = Arc::new(MachineManager::new(pool.clone()));
+        let (_conn_id, mut rx) = manager
+            .register_machine_with_capabilities(
+                machine_info("m1"),
+                Some("u1".into()),
+                vec![
+                    TERMINAL_HIBERNATE_CAPABILITY.into(),
+                    AGENT_TRANSCRIPT_CAPABILITY.into(),
+                    AGENT_KEYS_CAPABILITY.into(),
+                ],
+            )
+            .await;
+        manager
+            .handle_machine_message(
+                "m1",
+                MachineToHub::InstalledAgents {
+                    agents: vec![
+                        InstalledAgent { agent: RunAgent::Claude, version: None },
+                        InstalledAgent { agent: RunAgent::Codex, version: None },
+                        InstalledAgent { agent: RunAgent::Antigravity, version: None },
+                    ],
+                },
+            )
+            .await;
+        manager
+            .handle_machine_message(
+                "m1",
+                MachineToHub::ExistingTerminals {
+                    terminals: vec![live_term("t-sw", Some(now_ms()))],
+                },
+            )
+            .await;
+        let bot = {
+            let conn = pool.get().unwrap();
+            let b = adopt_terminal(
+                &conn,
+                "u1",
+                &AdoptRequest {
+                    terminal_id: "t-sw",
+                    name: "Switcher",
+                    role: None,
+                    handle: None,
+                    space_id: None,
+                    is_manager: false,
+                },
+            )
+            .unwrap();
+            let run = agent_runs::insert(
+                &conn,
+                "m1",
+                "t-sw",
+                RunAgent::Antigravity,
+                "/work/repo",
+                AgentRunStatus::Idle,
+            )
+            .unwrap();
+            let _ = agent_runs::mark_bot(&conn, &run.id);
+            conn.execute(
+                "UPDATE terminal_bots SET engine = 'antigravity', agent_session_ref = 'old-agy-conv' WHERE id = ?1",
+                [&b.id],
+            )
+            .unwrap();
+            b
+        };
+
+        let mgr = manager.clone();
+        let responder = tokio::spawn(async move {
+            let mut saw_carry_transcript = false;
+            let mut saw_hibernate = false;
+            while let Some(cmd) = rx.recv().await {
+                match cmd {
+                    HubToMachine::AgentTranscript { request_id, terminal_id, limit, .. } => {
+                        assert_eq!(terminal_id, "t-sw");
+                        if limit > 5 {
+                            assert!(!saw_hibernate, "carry-context transcript must run before HibernateTerminal");
+                            saw_carry_transcript = true;
+                        }
+                        mgr.handle_machine_message(
+                            "m1",
+                            MachineToHub::AgentTranscriptResult {
+                                request_id,
+                                found: true,
+                                messages: vec![
+                                    AgentMessage {
+                                        id: "1:0".into(),
+                                        role: AgentMessageRole::User,
+                                        text: "[Offdesk] 主人：帮我修一下登录页".into(),
+                                        at_ms: Some(100),
+                                        tool_name: None,
+                                        questions: None,
+                                        plan: None,
+                                    },
+                                    AgentMessage {
+                                        id: "2:0".into(),
+                                        role: AgentMessageRole::Agent,
+                                        text: "已定位到表单校验问题，准备写测试。".into(),
+                                        at_ms: Some(200),
+                                        tool_name: None,
+                                        questions: None,
+                                        plan: None,
+                                    },
+                                ],
+                            },
+                        )
+                        .await;
+                    }
+                    HubToMachine::HibernateTerminal { request_id, terminal_id, require_idle } => {
+                        assert!(saw_carry_transcript, "must fetch transcript before hibernating");
+                        assert_eq!(terminal_id, "t-sw");
+                        assert!(require_idle);
+                        saw_hibernate = true;
+                        mgr.on_terminal_hibernated(
+                            "m1",
+                            request_id,
+                            terminal_id,
+                            vec!["agy".into(), "--conversation".into(), "old-agy-conv".into()],
+                            Some(RunAgent::Antigravity),
+                            Some("old-agy-conv".into()),
+                            "/work/repo".into(),
+                            120,
+                            36,
+                            256_000,
+                        )
+                        .await;
+                    }
+                    HubToMachine::WakeTerminal {
+                        terminal_id,
+                        cwd,
+                        cols,
+                        rows,
+                        resume_argv,
+                        agent,
+                        bot: is_bot,
+                        manager: is_mgr,
+                        permission_mode,
+                        bot_name,
+                        bot_handle,
+                        ..
+                    } => {
+                        assert!(saw_hibernate, "must hibernate before waking into new runtime");
+                        assert_eq!(terminal_id, "t-sw");
+                        assert_eq!(cwd, "/work/repo");
+                        assert_eq!((cols, rows), (120, 36));
+                        assert!(resume_argv.is_empty(), "resume_argv must be cleared on runtime switch");
+                        assert_eq!(agent, Some(RunAgent::Codex));
+                        assert!(is_bot && !is_mgr);
+                        assert_eq!(permission_mode, Some(AgentPermissionMode::Auto));
+                        assert_eq!(bot_name.as_deref(), Some("Switcher"));
+                        assert_eq!(bot_handle.as_deref(), Some("switcher"));
+                        break;
+                    }
+                    other => panic!("unexpected command: {other:?}"),
+                }
+            }
+            rx
+        });
+
+        let outcome = manager
+            .switch_bot_runtime(
+                "u1",
+                &bot.id,
+                SwitchRuntimeRequest {
+                    agent: RunAgent::Codex,
+                    carry_context: true,
+                    wake: None,
+                    force: false,
+                },
+            )
+            .await
+            .unwrap();
+        assert_eq!(outcome.carried_messages, 2);
+        let mut rx = responder.await.unwrap();
+
+        // Check DB state while waking.
+        {
+            let conn = pool.get().unwrap();
+            let row = terminal_bots::find_bot_by_id(&conn, &bot.id).unwrap().unwrap();
+            assert_eq!(row.sleep_state, BotSleepState::Waking);
+            assert_eq!(row.engine.as_deref(), Some("codex"));
+            assert_eq!(row.agent_session_ref, None, "old session_ref cleared");
+            assert!(row.dossier_notices, "codex needs dossier_notices=true");
+            let snap = row.parsed_resume().expect("resume_json");
+            assert_eq!(snap.agent, Some(RunAgent::Codex));
+            assert!(snap.argv.is_empty());
+        }
+
+        // TerminalWoke + TerminalPromptReady flushes the queued context_handoff line!
+        manager
+            .handle_machine_message("m1", MachineToHub::TerminalWoke { request_id: "w".into(), terminal_id: "t-sw".into() })
+            .await;
+        manager
+            .handle_machine_message("m1", MachineToHub::TerminalPromptReady { terminal_id: "t-sw".into() })
+            .await;
+        match rx.try_recv().expect("SendAgentKeys context_handoff") {
+            HubToMachine::SendAgentKeys { terminal_id, keys } => {
+                assert_eq!(terminal_id, "t-sw");
+                let AgentKey::Text(ref text) = keys[0] else {
+                    panic!("expected Text key");
+                };
+                assert!(text.contains("Antigravity"));
+                assert!(text.contains("Codex"));
+                assert!(text.contains("帮我修一下登录页"));
+                assert!(text.contains("表单校验问题"));
+            }
+            other => panic!("expected SendAgentKeys, got {other:?}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn switch_runtime_codex_to_claude_and_claude_to_agy_flip_dossier_notices() {
+        let pool = test_pool();
+        let manager = Arc::new(MachineManager::new(pool.clone()));
+        let (_conn_id, mut rx) = manager
+            .register_machine_with_capabilities(
+                machine_info("m1"),
+                Some("u1".into()),
+                vec![TERMINAL_HIBERNATE_CAPABILITY.into()],
+            )
+            .await;
+        let bot = {
+            let conn = pool.get().unwrap();
+            terminal_sessions::insert(&conn, "t-flip", "m1", "t", "/work", 120, 36).unwrap();
+            let b = adopt_terminal(
+                &conn,
+                "u1",
+                &AdoptRequest {
+                    terminal_id: "t-flip",
+                    name: "Flipper",
+                    role: None,
+                    handle: None,
+                    space_id: None,
+                    is_manager: false,
+                },
+            )
+            .unwrap();
+            terminal_sessions::mark_hibernated(&conn, "t-flip", now_ms(), "/work", 120, 36).unwrap();
+            terminal_bots::mark_hibernated(
+                &conn,
+                &b.id,
+                now_ms(),
+                r#"{"agent":"codex","argv":["codex","resume","c1"],"cwd":"/work","cols":120,"rows":36,"bot":true,"manager":false}"#,
+                Some("c1"),
+                Some("codex"),
+            )
+            .unwrap();
+            b
+        };
+
+        // 1. Hibernated codex -> claude (wake: false): dossier_notices flips to false, pending notices canceled, stays hibernated.
+        let out = manager
+            .switch_bot_runtime(
+                "u1",
+                &bot.id,
+                SwitchRuntimeRequest {
+                    agent: RunAgent::Claude,
+                    carry_context: false,
+                    wake: Some(false),
+                    force: false,
+                },
+            )
+            .await
+            .unwrap();
+        assert_eq!(out.carried_messages, 0);
+        assert!(rx.try_recv().is_err(), "wake: false must not send WakeTerminal");
+        {
+            let conn = pool.get().unwrap();
+            let row = terminal_bots::find_bot_by_id(&conn, &bot.id).unwrap().unwrap();
+            assert_eq!(row.sleep_state, BotSleepState::Hibernated);
+            assert_eq!(row.engine.as_deref(), Some("claude"));
+            assert_eq!(row.agent_session_ref, None);
+            assert!(!row.dossier_notices, "claude uses hooks, not typed notices");
+            let notices = crate::db::bot_dossier::notice_status(&conn, &bot.id).unwrap();
+            assert!(notices.iter().all(|(_, s)| s == "canceled"), "{notices:?}");
+        }
+
+        // 2. Hibernated claude -> antigravity (wake: true): dossier_notices flips back to true and wakes into Antigravity!
+        let out2 = manager
+            .switch_bot_runtime(
+                "u1",
+                &bot.id,
+                SwitchRuntimeRequest {
+                    agent: RunAgent::Antigravity,
+                    carry_context: false,
+                    wake: Some(true),
+                    force: false,
+                },
+            )
+            .await
+            .unwrap();
+        assert_eq!(out2.carried_messages, 0);
+        match rx.try_recv().expect("WakeTerminal(Antigravity)") {
+            HubToMachine::WakeTerminal { agent, resume_argv, .. } => {
+                assert_eq!(agent, Some(RunAgent::Antigravity));
+                assert!(resume_argv.is_empty());
+            }
+            other => panic!("unexpected {other:?}"),
+        }
+        {
+            let conn = pool.get().unwrap();
+            let row = terminal_bots::find_bot_by_id(&conn, &bot.id).unwrap().unwrap();
+            assert_eq!(row.sleep_state, BotSleepState::Waking);
+            assert_eq!(row.engine.as_deref(), Some("antigravity"));
+            assert!(row.dossier_notices, "antigravity requires dossier_notices=true");
+        }
+    }
+
+    #[tokio::test]
+    async fn switch_runtime_hibernated_wake_false_carries_offline_context_without_waking_on_delivery_tick() {
+        use offdesk_protocol::LOCAL_SESSIONS_CAPABILITY;
+
+        let pool = test_pool();
+        let manager = Arc::new(MachineManager::new(pool.clone()));
+        let (_conn_id, mut rx) = manager
+            .register_machine_with_capabilities(
+                machine_info("m1"),
+                Some("u1".into()),
+                vec![
+                    TERMINAL_HIBERNATE_CAPABILITY.into(),
+                    LOCAL_SESSIONS_CAPABILITY.into(),
+                ],
+            )
+            .await;
+
+        let bot = {
+            let conn = pool.get().unwrap();
+            terminal_sessions::insert(&conn, "t-hsw", "m1", "t", "/work", 120, 36).unwrap();
+            let b = adopt_terminal(
+                &conn,
+                "u1",
+                &AdoptRequest {
+                    terminal_id: "t-hsw",
+                    name: "QuietSwitch",
+                    role: None,
+                    handle: None,
+                    space_id: None,
+                    is_manager: false,
+                },
+            )
+            .unwrap();
+            terminal_sessions::mark_hibernated(&conn, "t-hsw", now_ms(), "/work", 120, 36).unwrap();
+            terminal_bots::mark_hibernated(
+                &conn,
+                &b.id,
+                now_ms(),
+                r#"{"agent":"antigravity","argv":["agy","--conversation","conv-old"],"cwd":"/work","cols":120,"rows":36,"bot":true,"manager":false}"#,
+                Some("conv-old"),
+                Some("antigravity"),
+            )
+            .unwrap();
+            b
+        };
+
+        let mgr = manager.clone();
+        let responder = tokio::spawn(async move {
+            let Some(HubToMachine::LocalSessionTranscript { request_id, agent, session_id, .. }) = rx.recv().await else {
+                panic!("expected LocalSessionTranscript for hibernated Bot");
+            };
+            assert_eq!(agent, RunAgent::Antigravity);
+            assert_eq!(session_id, "conv-old");
+            mgr.handle_machine_message(
+                "m1",
+                MachineToHub::AgentTranscriptResult {
+                    request_id,
+                    found: true,
+                    messages: vec![AgentMessage {
+                        id: "1:0".into(),
+                        role: AgentMessageRole::Agent,
+                        text: "之前的任务进行到一半".into(),
+                        at_ms: Some(100),
+                        tool_name: None,
+                        questions: None,
+                        plan: None,
+                    }],
+                },
+            )
+            .await;
+            rx
+        });
+
+        // Omitted wake on a hibernated Bot defaults to wake = false!
+        let outcome = manager
+            .switch_bot_runtime(
+                "u1",
+                &bot.id,
+                SwitchRuntimeRequest {
+                    agent: RunAgent::Codex,
+                    carry_context: true,
+                    wake: None,
+                    force: false,
+                },
+            )
+            .await
+            .unwrap();
+        assert_eq!(outcome.carried_messages, 1);
+        let mut rx = responder.await.unwrap();
+
+        // Background delivery tick MUST NOT wake the Bot for a passive context_handoff!
+        assert_eq!(manager.deliver_due_bot_messages().await, 0);
+        assert!(rx.try_recv().is_err(), "background tick must not wake Bot switched with wake=false");
+        let conn = pool.get().unwrap();
+        let row = terminal_bots::find_bot_by_id(&conn, &bot.id).unwrap().unwrap();
+        assert_eq!(row.sleep_state, BotSleepState::Hibernated);
+        assert_eq!(row.engine.as_deref(), Some("codex"));
+        assert_eq!(row.agent_session_ref, None);
+    }
+
+    #[tokio::test]
+    async fn switch_runtime_guards_busy_uninstalled_and_same_agent_noop() {
+        use offdesk_protocol::InstalledAgent;
+
+        let pool = test_pool();
+        let manager = Arc::new(MachineManager::new(pool.clone()));
+        let (_conn_id, mut rx) = manager
+            .register_machine_with_capabilities(
+                machine_info("m1"),
+                Some("u1".into()),
+                vec![TERMINAL_HIBERNATE_CAPABILITY.into()],
+            )
+            .await;
+        manager
+            .handle_machine_message(
+                "m1",
+                MachineToHub::InstalledAgents {
+                    agents: vec![
+                        InstalledAgent { agent: RunAgent::Antigravity, version: None },
+                        InstalledAgent { agent: RunAgent::Codex, version: None },
+                    ],
+                },
+            )
+            .await;
+        manager
+            .handle_machine_message(
+                "m1",
+                MachineToHub::ExistingTerminals {
+                    terminals: vec![live_term("t-guard", Some(now_ms()))],
+                },
+            )
+            .await;
+        let bot = {
+            let conn = pool.get().unwrap();
+            let b = adopt_terminal(
+                &conn,
+                "u1",
+                &AdoptRequest {
+                    terminal_id: "t-guard",
+                    name: "Guarded",
+                    role: None,
+                    handle: None,
+                    space_id: None,
+                    is_manager: false,
+                },
+            )
+            .unwrap();
+            agent_runs::insert(
+                &conn,
+                "m1",
+                "t-guard",
+                RunAgent::Antigravity,
+                "/work/repo",
+                AgentRunStatus::Working,
+            )
+            .unwrap();
+            b
+        };
+
+        // 1. Same agent -> idempotent no-op (even while Working!).
+        let noop = manager
+            .switch_bot_runtime(
+                "u1",
+                &bot.id,
+                SwitchRuntimeRequest {
+                    agent: RunAgent::Antigravity,
+                    carry_context: true,
+                    wake: None,
+                    force: false,
+                },
+            )
+            .await
+            .unwrap();
+        assert_eq!(noop.carried_messages, 0);
+        assert!(rx.try_recv().is_err());
+
+        // 2. Uninstalled agent (Claude not in InstalledAgents) -> BadRequest (400).
+        let err = manager
+            .switch_bot_runtime(
+                "u1",
+                &bot.id,
+                SwitchRuntimeRequest {
+                    agent: RunAgent::Claude,
+                    carry_context: false,
+                    wake: None,
+                    force: false,
+                },
+            )
+            .await
+            .unwrap_err();
+        assert!(matches!(err, SwitchRuntimeError::BadRequest(_)), "{err:?}");
+
+        // 3. Busy Working Bot without force -> Conflict (409).
+        let err = manager
+            .switch_bot_runtime(
+                "u1",
+                &bot.id,
+                SwitchRuntimeRequest {
+                    agent: RunAgent::Codex,
+                    carry_context: false,
+                    wake: None,
+                    force: false,
+                },
+            )
+            .await
+            .unwrap_err();
+        assert!(matches!(err, SwitchRuntimeError::Conflict(_)), "{err:?}");
+
+        // 4. Same busy Bot WITH force: true -> sends HibernateTerminal { require_idle: false } and wakes Codex!
+        let mgr = manager.clone();
+        let responder = tokio::spawn(async move {
+            let Some(HubToMachine::HibernateTerminal { request_id, terminal_id, require_idle }) = rx.recv().await else {
+                panic!("expected HibernateTerminal");
+            };
+            assert!(!require_idle, "force: true must pass require_idle: false");
+            mgr.on_terminal_hibernated(
+                "m1",
+                request_id,
+                terminal_id,
+                vec![],
+                Some(RunAgent::Antigravity),
+                None,
+                "/work/repo".into(),
+                120,
+                36,
+                0,
+            )
+            .await;
+            assert!(matches!(
+                rx.recv().await,
+                Some(HubToMachine::WakeTerminal { agent: Some(RunAgent::Codex), .. })
+            ));
+        });
+
+        let ok = manager
+            .switch_bot_runtime(
+                "u1",
+                &bot.id,
+                SwitchRuntimeRequest {
+                    agent: RunAgent::Codex,
+                    carry_context: false,
+                    wake: None,
+                    force: true,
+                },
+            )
+            .await
+            .unwrap();
+        assert_eq!(ok.carried_messages, 0);
         responder.await.unwrap();
     }
 }

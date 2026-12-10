@@ -430,6 +430,79 @@ async fn upgrade_bot_hooks(
     Ok(Json(BotActionResponse { bot: view }))
 }
 
+#[derive(Deserialize)]
+struct SwitchRuntimeBody {
+    agent: offdesk_protocol::RunAgent,
+    #[serde(default = "default_true")]
+    carry_context: bool,
+    #[serde(default)]
+    wake: Option<bool>,
+    #[serde(default)]
+    force: bool,
+}
+
+fn default_true() -> bool {
+    true
+}
+
+#[derive(Serialize)]
+struct SwitchRuntimeResponse {
+    bot: TerminalBotView,
+    carried_messages: usize,
+}
+
+/// Owner-triggered Bot runtime switch (`POST /api/terminal-bots/{id}/switch-runtime`).
+/// Switches a Bot between `claude`, `codex`, and `antigravity` under its original
+/// `terminal_id`, optionally carrying recent conversation context into the new runtime.
+async fn switch_bot_runtime(
+    State(state): State<AppState>,
+    auth_user: AuthUser,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    Json(body): Json<SwitchRuntimeBody>,
+) -> Result<Json<SwitchRuntimeResponse>, ApiErr> {
+    super::dispatcher::require_owner(&state, &auth_user, &headers, "只有主人能切换 Bot 引擎")?;
+    let outcome = state
+        .manager
+        .switch_bot_runtime(
+            &auth_user.user_id,
+            &id,
+            crate::machine_manager::SwitchRuntimeRequest {
+                agent: body.agent,
+                carry_context: body.carry_context,
+                wake: body.wake,
+                force: body.force,
+            },
+        )
+        .await
+        .map_err(|e| match e {
+            crate::machine_manager::SwitchRuntimeError::NotFound(m) => {
+                err_resp(StatusCode::NOT_FOUND, m)
+            }
+            crate::machine_manager::SwitchRuntimeError::BadRequest(m) => {
+                err_resp(StatusCode::BAD_REQUEST, m)
+            }
+            crate::machine_manager::SwitchRuntimeError::Conflict(m) => {
+                err_resp(StatusCode::CONFLICT, m)
+            }
+            crate::machine_manager::SwitchRuntimeError::Internal(m) => {
+                err_resp(StatusCode::INTERNAL_SERVER_ERROR, m)
+            }
+        })?;
+    let bot = {
+        let conn = state.db.get().map_err(db_err)?;
+        terminal_bots::get_bot(&conn, &auth_user.user_id, &id)
+            .map_err(db_err)?
+            .filter(|b| b.archived_at.is_none())
+            .ok_or_else(|| err_resp(StatusCode::NOT_FOUND, "Bot not found"))?
+    };
+    let view = view_one(&state, &auth_user.user_id, bot).await?;
+    Ok(Json(SwitchRuntimeResponse {
+        bot: view,
+        carried_messages: outcome.carried_messages,
+    }))
+}
+
 #[derive(Serialize)]
 struct ByTerminalResponse {
     bot: Option<TerminalBotView>,
@@ -726,6 +799,7 @@ pub fn router() -> Router<AppState> {
         .route("/api/terminal-bots/{id}/hibernate", post(hibernate_bot))
         .route("/api/terminal-bots/{id}/wake", post(wake_bot))
         .route("/api/terminal-bots/{id}/upgrade-hooks", post(upgrade_bot_hooks))
+        .route("/api/terminal-bots/{id}/switch-runtime", post(switch_bot_runtime))
         .route("/api/work-items", post(create_item).get(list_items))
         .route("/api/work-items/{id}", get(get_item).patch(patch_item))
         .route("/api/work-items/{id}/comments", post(comment_item))
@@ -1599,5 +1673,161 @@ mod tests {
         assert_eq!(st, StatusCode::OK, "{resp}");
         assert_eq!(resp["bot"]["sleep_state"], "waking");
         responder.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn switch_runtime_route_enforces_owner_installed_busy_and_returns_updated_engine() {
+        use offdesk_protocol::{
+            AgentRunStatus, HubToMachine, InstalledAgent, MachineInfo, MachineToHub, RunAgent,
+            TerminalInfo, TERMINAL_HIBERNATE_CAPABILITY,
+        };
+
+        let state = test_state();
+        let (_conn_id, mut rx) = state
+            .manager
+            .register_machine_with_capabilities(
+                MachineInfo {
+                    id: "m-a".into(),
+                    name: "m-a".into(),
+                    os: "linux".into(),
+                    home_dir: "/tmp".into(),
+                    production: false,
+                },
+                Some("user-a".into()),
+                vec![TERMINAL_HIBERNATE_CAPABILITY.into()],
+            )
+            .await;
+        state
+            .manager
+            .handle_machine_message(
+                "m-a",
+                MachineToHub::InstalledAgents {
+                    agents: vec![
+                        InstalledAgent { agent: RunAgent::Antigravity, version: None },
+                        InstalledAgent { agent: RunAgent::Codex, version: None },
+                    ],
+                },
+            )
+            .await;
+        state
+            .manager
+            .handle_machine_message(
+                "m-a",
+                MachineToHub::ExistingTerminals {
+                    terminals: vec![TerminalInfo {
+                        id: "t1".into(),
+                        machine_id: "m-a".into(),
+                        title: "agy".into(),
+                        title_source: Default::default(),
+                        cwd: "/tmp".into(),
+                        workspace_group_id: None,
+                        cols: 80,
+                        rows: 24,
+                        reachable: true,
+                        attention: None,
+                        opened_by: None,
+                        last_activity_ms: None,
+                        custom_title: None,
+                    }],
+                },
+            )
+            .await;
+
+        let bot_id = adopt(&state, "t1", "AgyBot").await;
+        {
+            let conn = state.db.get().unwrap();
+            crate::db::agent_runs::insert(
+                &conn,
+                "m-a",
+                "t1",
+                RunAgent::Antigravity,
+                "/tmp",
+                AgentRunStatus::Working,
+            )
+            .unwrap();
+        }
+
+        // Bot actor gets 403 Forbidden.
+        let (st, _) = call(
+            &state,
+            Method::POST,
+            &format!("/api/terminal-bots/{bot_id}/switch-runtime"),
+            Some("t1"),
+            Some(json!({"agent": "codex"})),
+        )
+        .await;
+        assert_eq!(st, StatusCode::FORBIDDEN);
+
+        // Uninstalled agent (claude) gets 400 Bad Request.
+        let (st, _) = call(
+            &state,
+            Method::POST,
+            &format!("/api/terminal-bots/{bot_id}/switch-runtime"),
+            None,
+            Some(json!({"agent": "claude"})),
+        )
+        .await;
+        assert_eq!(st, StatusCode::BAD_REQUEST);
+
+        // Busy Working Bot without force gets 409 Conflict.
+        let (st, _) = call(
+            &state,
+            Method::POST,
+            &format!("/api/terminal-bots/{bot_id}/switch-runtime"),
+            None,
+            Some(json!({"agent": "codex"})),
+        )
+        .await;
+        assert_eq!(st, StatusCode::CONFLICT);
+
+        // Force switch succeeds, returning updated `engine = "codex"` immediately while waking!
+        let mgr = state.manager.clone();
+        let responder = tokio::spawn(async move {
+            let Some(HubToMachine::HibernateTerminal { request_id, terminal_id, require_idle }) = rx.recv().await else {
+                panic!("expected HibernateTerminal");
+            };
+            assert!(!require_idle);
+            mgr.handle_machine_message(
+                "m-a",
+                MachineToHub::TerminalHibernated {
+                    request_id,
+                    terminal_id,
+                    resume_argv: vec!["agy".into(), "--conversation".into(), "old-c".into()],
+                    agent: Some(RunAgent::Antigravity),
+                    session_id: Some("old-c".into()),
+                    cwd: "/tmp".into(),
+                    cols: 80,
+                    rows: 24,
+                    freed_bytes: 1000,
+                },
+            )
+            .await;
+            let Some(HubToMachine::WakeTerminal { agent, resume_argv, .. }) = rx.recv().await else {
+                panic!("expected WakeTerminal");
+            };
+            assert_eq!(agent, Some(RunAgent::Codex));
+            assert!(resume_argv.is_empty());
+        });
+
+        let (st, resp) = call(
+            &state,
+            Method::POST,
+            &format!("/api/terminal-bots/{bot_id}/switch-runtime"),
+            None,
+            Some(json!({"agent": "codex", "carry_context": false, "force": true})),
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK, "{resp}");
+        assert_eq!(resp["bot"]["engine"], "codex");
+        assert_eq!(resp["bot"]["sleep_state"], "waking");
+        assert_eq!(resp["carried_messages"], 0);
+        responder.await.unwrap();
+
+        // GET /api/terminal-bots also immediately reports engine="codex" while waking!
+        let (st, list) = call(&state, Method::GET, "/api/terminal-bots", None, None).await;
+        assert_eq!(st, StatusCode::OK);
+        let found = list.as_array().unwrap().iter().find(|b| b["id"] == bot_id).unwrap();
+        assert_eq!(found["engine"], "codex");
+        assert_eq!(found["sleep_state"], "waking");
     }
 }

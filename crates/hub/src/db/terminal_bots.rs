@@ -731,6 +731,44 @@ pub fn mark_hibernated(
     Ok(changed > 0)
 }
 
+/// Persist updated runtime target when switching a Bot to a different coding agent.
+/// Updates `engine` and `resume_json` (clearing `resume_argv`), clears `agent_session_ref`
+/// so the old engine's session id is never reused for offline transcript reading, and sets
+/// `dossier_notices` (`false` for hooked Claude, `true` for Codex/Antigravity).
+pub fn set_runtime_target(
+    conn: &Connection,
+    bot_id: &str,
+    target_agent: RunAgent,
+    resume_json: &str,
+    dossier_notices: bool,
+) -> rusqlite::Result<bool> {
+    let now = now_ms();
+    let changed = conn.execute(
+        "UPDATE terminal_bots
+         SET engine = ?1,
+             resume_json = ?2,
+             agent_session_ref = NULL,
+             dossier_notices = ?3,
+             updated_at = ?4
+         WHERE id = ?5 AND archived_at IS NULL",
+        params![
+            target_agent.as_str(),
+            resume_json,
+            dossier_notices as i64,
+            now,
+            bot_id
+        ],
+    )?;
+    if changed > 0 {
+        if !dossier_notices {
+            super::bot_dossier::close_notices_for_bot(conn, bot_id)?;
+        } else if let Some(bot) = find_bot_by_id(conn, bot_id)? {
+            super::bot_dossier::ensure_notice(conn, &bot)?;
+        }
+    }
+    Ok(changed > 0)
+}
+
 /// Whether this Bot has any pending/in-flight outbound delivery (message, ask answer,
 /// dossier notice) or a currently running routine. Used by the idle reaper to avoid
 /// hibernating a Bot that has work waiting to be delivered or in flight.
@@ -1102,7 +1140,7 @@ pub fn bot_views(
     let previews = super::bot_previews::previews_for_user(conn, user_id)?;
     let seen = super::bot_previews::seen_for_user(conn, user_id)?;
     let mut views = Vec::with_capacity(bots.len());
-    for bot in bots {
+    for mut bot in bots {
         let preview = previews.get(&bot.id).filter(|p| !p.role.is_empty());
         let unread = preview
             .map(|p| super::bot_previews::is_unread(&p.role, p.at_ms, seen.get(&bot.id).copied()))
@@ -1121,6 +1159,25 @@ pub fn bot_views(
         };
         let machine_online = online_machines.contains(&machine_id);
         let run = agent_runs::latest_for_terminal(conn, &bot.terminal_id)?;
+        // Keep `engine` accurate across runtime switches (waking/hibernated) and live runs.
+        if matches!(
+            bot.sleep_state,
+            BotSleepState::Hibernated | BotSleepState::Waking | BotSleepState::WakeFailed
+        ) {
+            if let Some(snap_agent) = bot.parsed_resume().and_then(|s| s.agent) {
+                bot.engine = Some(snap_agent.as_str().to_string());
+            }
+        } else if let Some(live_run) =
+            run.as_ref().filter(|r| r.ended_at.is_none() && r.agent != RunAgent::Other)
+        {
+            bot.engine = Some(live_run.agent.as_str().to_string());
+        } else if bot.engine.is_none() {
+            bot.engine = bot
+                .parsed_resume()
+                .and_then(|s| s.agent)
+                .or_else(|| run.as_ref().map(|r| r.agent))
+                .map(|a| a.as_str().to_string());
+        }
         let run_reporting = match &run {
             Some(run) => agent_runs::has_hook_signal(conn, &run.id)?,
             None => false,
