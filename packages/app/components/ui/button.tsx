@@ -12,7 +12,7 @@ export const buttonVariants = cva(
     "box-border inline-flex shrink-0 items-center justify-center gap-1.5 whitespace-nowrap",
     "rounded-lg border font-sans font-medium leading-none select-none cursor-pointer",
     "transition-[background-color,border-color,color,box-shadow,filter,opacity] duration-150",
-    "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand/30",
+    "focus-visible:outline-none focus-visible:ring-[3px] focus-visible:ring-foreground/[0.12]",
     "disabled:pointer-events-none disabled:opacity-50",
   ].join(" "),
   {

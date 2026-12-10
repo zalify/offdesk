@@ -11,7 +11,7 @@ export const inputVariants = cva(
     "box-border flex w-full min-w-0 rounded-lg border border-border-outline bg-surface",
     "font-sans text-foreground placeholder:text-foreground-muted shadow-sm",
     "transition-[border-color,box-shadow] duration-150",
-    "focus-visible:outline-none focus-visible:border-brand focus-visible:ring-2 focus-visible:ring-brand/20",
+    "focus-visible:outline-none focus-visible:border-foreground/35 focus-visible:ring-[3px] focus-visible:ring-foreground/[0.08]",
     "disabled:cursor-not-allowed disabled:opacity-50",
   ].join(" "),
   {
@@ -54,7 +54,7 @@ export const Textarea = React.forwardRef<HTMLTextAreaElement, TextareaProps>(
         "box-border flex w-full min-w-0 rounded-xl border border-border-outline bg-surface px-3 py-2.5",
         "font-sans text-sm leading-relaxed text-foreground placeholder:text-foreground-muted shadow-sm",
         "transition-[border-color,box-shadow] duration-150",
-        "focus-visible:outline-none focus-visible:border-brand focus-visible:ring-2 focus-visible:ring-brand/20",
+        "focus-visible:outline-none focus-visible:border-foreground/35 focus-visible:ring-[3px] focus-visible:ring-foreground/[0.08]",
         "disabled:cursor-not-allowed disabled:opacity-50",
         className,
       )}

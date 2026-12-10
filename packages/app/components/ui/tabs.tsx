@@ -83,7 +83,7 @@ export const TabsTab = React.forwardRef<HTMLButtonElement, TabsTabProps>(
         }}
         className={cn(
           "inline-flex h-7 cursor-pointer items-center justify-center gap-1.5 rounded-[7px] border border-transparent px-2.5 font-sans text-[12.5px] font-medium text-foreground-secondary transition-colors",
-          "hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand/30",
+          "hover:text-foreground focus-visible:outline-none focus-visible:ring-[3px] focus-visible:ring-foreground/[0.12]",
           selected &&
             "border-border-outline bg-surface text-foreground shadow-sm",
           className,

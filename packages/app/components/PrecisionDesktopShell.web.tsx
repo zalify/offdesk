@@ -705,7 +705,7 @@ export function PrecisionDesktopShell({
                       className={cn(
                         "relative inline-flex h-[34px] w-[34px] shrink-0 items-center justify-center rounded-full border text-[13.5px] font-semibold shadow-sm transition-all duration-150",
                         isActive
-                          ? "border-brand bg-brand-soft text-brand shadow-[0_0_0_2px_rgb(var(--color-brand-rgb,79_70_229)/0.18)]"
+                          ? "border-brand bg-brand-soft text-brand ring-2 ring-foreground/[0.08]"
                           : "border-border-outline bg-surface text-foreground",
                       )}
                       aria-hidden="true"

@@ -1212,9 +1212,9 @@ export function PrecisionChatPane({
 
           <div
             className={cn(
-              "flex flex-col rounded-2xl border bg-clip-padding shadow-sm transition-all duration-150 focus-within:border-brand focus-within:ring-[3px] focus-within:ring-brand/15",
+              "flex flex-col rounded-2xl border bg-clip-padding shadow-sm transition-all duration-150 focus-within:border-foreground/30 focus-within:ring-[3px] focus-within:ring-foreground/[0.08]",
               isDragging
-                ? "border-brand bg-brand/[0.04]"
+                ? "border-brand bg-brand-soft"
                 : "border-border bg-surface",
             )}
             onDragOver={(e) => {
