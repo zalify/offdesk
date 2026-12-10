@@ -16,6 +16,7 @@ import {
 import type { DraftInfo } from "@/lib/api";
 import { PrecisionAgentDossierPanel } from "./PrecisionAgentDossierPanel.web";
 import { PrecisionDocsCanvasWorkspace } from "./PrecisionDocsCanvasWorkspace.web";
+import { PrecisionMobileShell } from "./PrecisionMobileShell.web";
 import { PrecisionWorkItemDetail } from "./PrecisionWorkItemDetail.web";
 import { LiveCanvasStage } from "./LiveCanvasStage.web";
 import { TaskDocStage, type TaskDocData } from "./TaskDocStage.web";
@@ -204,8 +205,149 @@ export function PrecisionWorkbench({
     }
   };
 
+  const resolvedRelay =
+    relay ??
+    (hubConnected
+      ? { machineName: "Mac Studio", mode: "direct" as const, latencyMs: 12 }
+      : { machineName: "Offline", mode: "offline" as const, latencyMs: null });
+
+  const sharedSlots = {
+    renderChat,
+    renderAgentDossier: ({ agent }: { agent: PrecisionAgentMember }) => (
+      <PrecisionAgentDossierPanel
+        agent={agent}
+        onAgentUpdated={(patch) => onAgentUpdated?.(agent.id, patch)}
+      />
+    ),
+    renderCanvas: ({ activeThread }: { activeThread: LocalAgentTaskRecord | null }) => (
+      <LiveCanvasStage
+        taskRef={activeThread?.cloudBinding?.cloudRef ?? activeThread?.ref ?? "ODK"}
+        version=""
+        artboards={[]}
+        syncState="idle"
+      />
+    ),
+    renderTaskDoc: ({
+      mode,
+      activeThread,
+      surface,
+    }: {
+      mode: "doc" | "task";
+      activeThread: LocalAgentTaskRecord | null;
+      surface?: "stage" | "nav";
+    }) =>
+      mode === "task" ? (
+        <PrecisionWorkItemDetail
+          itemNumber={focusedWorkItemNumber}
+          botId={
+            activeThread
+              ? (agents?.find((a) => a.terminalId === activeThread.id)?.id ?? null)
+              : null
+          }
+          onSelectItemNumber={onSelectWorkItemNumber}
+        />
+      ) : hubConnected ? (
+        <PrecisionDocsCanvasWorkspace
+          surface={surface ?? "stage"}
+          initialDrafts={hubDrafts}
+          sourceTerminalId={activeThread?.id ?? null}
+          activeTaskRef={
+            activeThread?.cloudBinding?.cloudRef ?? activeThread?.ref ?? "ODK"
+          }
+          onDraftsChanged={onDraftsChanged}
+          onReferenceDocInChat={onReferenceFileInChat}
+        />
+      ) : (
+        <TaskDocStage task={taskDocData} />
+      ),
+    renderFiles: (opts: {
+      activeThread: LocalAgentTaskRecord | null;
+      surface: "stage" | "nav";
+    }) =>
+      hubConnected ? (
+        opts.surface === "stage" && focusedFileTarget ? (
+          <PrecisionRemoteFilePreview
+            machineId={focusedFileTarget.machineId}
+            path={focusedFileTarget.path}
+            cwd={focusedFileTarget.cwd}
+            onBackToTree={() => onClearFocusedFile?.()}
+            onReferenceInChat={onReferenceFileInChat}
+          />
+        ) : (
+          <PrecisionFilesView
+            mode={opts.surface === "stage" ? "inline" : "full"}
+            machines={filesMachines}
+            treesByMachine={filesTreesByMachine}
+            onReferenceInChat={onReferenceFileInChat}
+            onStartAgentHere={(dirPath, machineId) =>
+              onStartAgentInFolder?.(machineId, dirPath)
+            }
+          />
+        )
+      ) : (
+        <NoHubDegradedView />
+      ),
+    renderTerminal:
+      renderTerminal ??
+      (() =>
+        hubConnected ? (
+          <div className="h-full p-4 font-mono text-xs text-foreground-muted">
+            Terminal view
+          </div>
+        ) : (
+          <NoHubDegradedView />
+        )),
+    renderMultiList: ({
+      onOpenThread,
+    }: {
+      activeThread: LocalAgentTaskRecord | null;
+      onOpenThread: (threadId: string) => void;
+    }) =>
+      cloudSignedIn ? (
+        <CloudMultiListView
+          lists={cloudLists}
+          tasks={cloudTasks}
+          localRecords={threads}
+          onMoveToCloud={onMoveToCloud}
+          onOpenChat={(task) => {
+            onOpenTaskChat?.(task);
+            onOpenThread(task.id);
+          }}
+        />
+      ) : (
+        <LoggedOutCloudCard />
+      ),
+    renderSettings: () => (
+      <div className="flex h-full flex-col gap-6 overflow-y-auto p-5 max-w-[820px]">
+        <PrecisionAppearancePanel
+          appearance={appearance}
+          onAppearanceChange={handleAppearanceChange}
+          accent={accent}
+          onAccentChange={setAccent}
+          terminalDark={terminalDark}
+          onTerminalDarkChange={handleTerminalDarkChange}
+        />
+        <PrecisionCloudConnectPanel workspace={cloudWorkspace} />
+      </div>
+    ),
+  };
+
   if (formFactor === "phone" || formFactor === "foldable") {
-    return <FoldableWorkbench viewportWidth={width} viewportHeight={height} />;
+    return (
+      <PrecisionMobileShell
+        viewportWidth={width}
+        viewportHeight={height}
+        threads={threads ?? []}
+        activeThreadId={activeThreadId ?? null}
+        onSelectThread={(record) => onSelectThread?.(record)}
+        onNewChat={onNewChat}
+        agents={agents}
+        onSelectAgent={onSelectAgent}
+        relay={resolvedRelay}
+        onRelayClick={onRelayClick}
+        {...sharedSlots}
+      />
+    );
   }
 
   return (
@@ -220,141 +362,10 @@ export function PrecisionWorkbench({
       onSelectAgent={onSelectAgent}
       onAdoptThread={onAdoptThread}
       onArchiveAgent={onArchiveAgent}
-      renderAgentDossier={({ agent }) => (
-        <PrecisionAgentDossierPanel
-          agent={agent}
-          onAgentUpdated={(patch) => onAgentUpdated?.(agent.id, patch)}
-        />
-      )}
-      relay={
-        relay ??
-        (hubConnected
-          ? { machineName: "Mac Studio", mode: "direct", latencyMs: 12 }
-          : { machineName: "Offline", mode: "offline", latencyMs: null })
-      }
+      relay={resolvedRelay}
       onRelayClick={onRelayClick}
       onOpenCommandPalette={onOpenCommandPalette}
-      renderChat={renderChat}
-      renderCanvas={({ activeThread }) => (
-        <LiveCanvasStage
-          taskRef={activeThread?.cloudBinding?.cloudRef ?? activeThread?.ref ?? "ODK"}
-          version=""
-          artboards={[]}
-          syncState="idle"
-        />
-      )}
-      renderTaskDoc={({ mode, activeThread, surface }) =>
-        mode === "task" ? (
-          <PrecisionWorkItemDetail
-            itemNumber={focusedWorkItemNumber}
-            botId={
-              activeThread
-                ? (agents?.find((a) => a.terminalId === activeThread.id)?.id ?? null)
-                : null
-            }
-            onSelectItemNumber={onSelectWorkItemNumber}
-          />
-        ) : hubConnected ? (
-          <PrecisionDocsCanvasWorkspace
-            surface={surface ?? "stage"}
-            initialDrafts={hubDrafts}
-            sourceTerminalId={activeThread?.id ?? null}
-            activeTaskRef={
-              activeThread?.cloudBinding?.cloudRef ?? activeThread?.ref ?? "ODK"
-            }
-            onDraftsChanged={onDraftsChanged}
-            onReferenceDocInChat={onReferenceFileInChat}
-          />
-        ) : (
-          <TaskDocStage task={taskDocData} />
-        )
-      }
-      renderFiles={(opts) =>
-        hubConnected ? (
-          opts.surface === "stage" && focusedFileTarget ? (
-            <PrecisionRemoteFilePreview
-              machineId={focusedFileTarget.machineId}
-              path={focusedFileTarget.path}
-              cwd={focusedFileTarget.cwd}
-              onBackToTree={() => onClearFocusedFile?.()}
-              onReferenceInChat={onReferenceFileInChat}
-            />
-          ) : (
-            <PrecisionFilesView
-              mode={opts.surface === "stage" ? "inline" : "full"}
-              machines={filesMachines}
-              treesByMachine={filesTreesByMachine}
-              onReferenceInChat={onReferenceFileInChat}
-              onStartAgentHere={(dirPath, machineId) =>
-                onStartAgentInFolder?.(machineId, dirPath)
-              }
-            />
-          )
-        ) : (
-          <NoHubDegradedView />
-        )
-      }
-      renderTerminal={
-        renderTerminal ??
-        (() =>
-          hubConnected ? (
-            <div
-              style={{
-                height: "100%",
-                padding: 16,
-                background: terminalDark ? "#0f1117" : "var(--color-bg-0)",
-                color: terminalDark ? "#e6edf3" : "var(--color-fg-0)",
-                fontFamily: "var(--font-mono)",
-                fontSize: 12,
-                lineHeight: "19px",
-              }}
-            >
-              <div>$ pnpm --filter hub test</div>
-              <div style={{ opacity: 0.72, marginTop: 6 }}>
-                ✓ 24 passed · Mac Studio · Relay ready (12ms)
-              </div>
-            </div>
-          ) : (
-            <NoHubDegradedView />
-          ))
-      }
-      renderMultiList={({ onOpenThread }) =>
-        cloudSignedIn ? (
-          <CloudMultiListView
-            lists={cloudLists}
-            tasks={cloudTasks}
-            localRecords={threads}
-            onMoveToCloud={onMoveToCloud}
-            onOpenChat={(task) => {
-              onOpenTaskChat?.(task);
-              onOpenThread(task.id);
-            }}
-          />
-        ) : (
-          <LoggedOutCloudCard />
-        )
-      }
-      renderSettings={() => (
-        <div
-          style={{
-            padding: 24,
-            maxWidth: 820,
-            display: "flex",
-            flexDirection: "column",
-            gap: 24,
-          }}
-        >
-          <PrecisionAppearancePanel
-            appearance={appearance}
-            onAppearanceChange={handleAppearanceChange}
-            accent={accent}
-            onAccentChange={setAccent}
-            terminalDark={terminalDark}
-            onTerminalDarkChange={handleTerminalDarkChange}
-          />
-          <PrecisionCloudConnectPanel workspace={cloudWorkspace} />
-        </div>
-      )}
+      {...sharedSlots}
     />
   );
 }
