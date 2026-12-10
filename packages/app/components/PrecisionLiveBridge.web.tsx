@@ -36,8 +36,17 @@ import {
   localTaskRefStore,
   type LocalTaskRefStore,
 } from "@/lib/localTaskRefs";
+import {
+  enqueueTerminalPrompt,
+  steerTerminalPrompt,
+} from "@/lib/promptQueueApi";
 import { RelayFailoverController } from "@/lib/relayFailover";
 import { isTauri, isTauriMobile } from "@/lib/platform";
+import {
+  getTerminalTranscript,
+  mergeTranscriptMessages,
+  type TerminalTranscriptMessage,
+} from "@/lib/terminalTranscriptApi";
 import { useTheme } from "@/lib/theme";
 import { usePrecisionHubChat } from "@/lib/usePrecisionHubChat";
 import { usePrecisionRemoteFiles } from "@/lib/usePrecisionRemoteFiles";
@@ -438,6 +447,101 @@ export function PrecisionLiveBridge({
 
   const [activeThreadId, setActiveThreadId] = useState<string | null>(null);
   const [composerValue, setComposerValue] = useState("");
+  const [transcriptsByThread, setTranscriptsByThread] = useState<
+    Record<string, TerminalTranscriptMessage[]>
+  >({});
+  const [transcriptLoadingId, setTranscriptLoadingId] = useState<string | null>(
+    null,
+  );
+  const [answeredQuestions, setAnsweredQuestions] = useState<
+    Record<string, string>
+  >({});
+  const chatEndRef = useRef<HTMLDivElement | null>(null);
+  const transcriptTailRef = useRef<Record<string, string>>({});
+
+  const effectiveActiveThread = useMemo(() => {
+    if (records.length === 0) return null;
+    if (activeThreadId) {
+      const found = records.find(
+        (r) => r.id === activeThreadId || r.ref === activeThreadId,
+      );
+      if (found) return found;
+    }
+    return records[0] ?? null;
+  }, [activeThreadId, records]);
+
+  // Fetch & incrementally poll real terminal conversation transcript for the active thread
+  const pollActiveTranscript = useCallback(
+    async (
+      thread: LocalAgentTaskRecord,
+      opts?: { initial?: boolean; signal?: AbortSignal },
+    ) => {
+      if (!thread.machineId || !thread.id) return;
+      const after = opts?.initial
+        ? undefined
+        : transcriptTailRef.current[thread.id];
+      if (opts?.initial) {
+        setTranscriptLoadingId(thread.id);
+      }
+      try {
+        const res = await getTerminalTranscript(thread.machineId, thread.id, {
+          after,
+          limit: 200,
+          signal: opts?.signal,
+        });
+        if (res.messages.length > 0) {
+          setTranscriptsByThread((prev) => {
+            const merged = mergeTranscriptMessages(
+              prev[thread.id] ?? [],
+              res.messages,
+              400,
+            );
+            const last = merged[merged.length - 1];
+            if (last && !last.id.startsWith("optimistic-")) {
+              transcriptTailRef.current[thread.id] = last.id;
+            }
+            return { ...prev, [thread.id]: merged };
+          });
+        }
+      } catch {
+        // Terminal may not have a JSONL agent transcript yet (plain shell)
+      } finally {
+        if (opts?.initial) {
+          setTranscriptLoadingId((cur) => (cur === thread.id ? null : cur));
+        }
+      }
+    },
+    [],
+  );
+
+  useEffect(() => {
+    if (!effectiveActiveThread) return;
+    const controller = new AbortController();
+    const hasExisting =
+      (transcriptsByThread[effectiveActiveThread.id]?.length ?? 0) > 0;
+    void pollActiveTranscript(effectiveActiveThread, {
+      initial: !hasExisting,
+      signal: controller.signal,
+    });
+    const timer = window.setInterval(() => {
+      void pollActiveTranscript(effectiveActiveThread, {
+        initial: false,
+        signal: controller.signal,
+      });
+    }, 2500);
+    return () => {
+      controller.abort();
+      window.clearInterval(timer);
+    };
+  }, [effectiveActiveThread?.id, effectiveActiveThread?.machineId, pollActiveTranscript]);
+
+  const activeTranscriptCount = effectiveActiveThread
+    ? (transcriptsByThread[effectiveActiveThread.id]?.length ?? 0)
+    : 0;
+
+  useEffect(() => {
+    chatEndRef.current?.scrollIntoView({ behavior: "smooth", block: "end" });
+  }, [effectiveActiveThread?.id, activeTranscriptCount]);
 
   const cloudWorkspace = useCloudWorkspace({ fallbackToMock: false });
   const hubChat = usePrecisionHubChat({ taskRefStore });
@@ -717,6 +821,40 @@ export function PrecisionLiveBridge({
     [hubChat],
   );
 
+  const sendPromptToLiveTerminal = useCallback(
+    async (targetThread: LocalAgentTaskRecord, text: string) => {
+      const now = Date.now();
+      const optimisticMsg: TerminalTranscriptMessage = {
+        id: `optimistic-${now}`,
+        role: "user",
+        text,
+        at_ms: now,
+      };
+      setTranscriptsByThread((prev) => ({
+        ...prev,
+        [targetThread.id]: [...(prev[targetThread.id] ?? []), optimisticMsg],
+      }));
+      try {
+        await steerTerminalPrompt(targetThread.id, text, getDeviceId());
+      } catch {
+        try {
+          await enqueueTerminalPrompt(targetThread.id, text);
+        } catch {
+          // Non-fatal: fall through to hubChat dispatch
+          void hubChat.sendMessage(targetThread, text);
+          return;
+        }
+      }
+      window.setTimeout(() => {
+        void pollActiveTranscript(targetThread, { initial: false });
+      }, 650);
+      window.setTimeout(() => {
+        void pollActiveTranscript(targetThread, { initial: false });
+      }, 1800);
+    },
+    [hubChat, pollActiveTranscript],
+  );
+
   const handleSendMessage = useCallback(
     (thread: LocalAgentTaskRecord | null) => {
       const text = composerValue.trim();
@@ -726,17 +864,27 @@ export function PrecisionLiveBridge({
         thread ??
         handleCreateSession({
           title: text.slice(0, 64),
-          machineId: hubChat.hubStatus.machineId ?? relayStatus.machineName,
+          machineId: primaryMachine?.id ?? hubChat.hubStatus.machineId ?? relayStatus.machineName,
         });
 
       setComposerValue("");
-      void hubChat.sendMessage(targetThread, text);
+      const isLiveTerminal =
+        targetThread.agentKind === "terminal" ||
+        Boolean(hubSnapshot?.terminals?.some((t) => t.id === targetThread.id));
+      if (isLiveTerminal) {
+        void sendPromptToLiveTerminal(targetThread, text);
+      } else {
+        void hubChat.sendMessage(targetThread, text);
+      }
     },
     [
       composerValue,
       handleCreateSession,
       hubChat,
+      hubSnapshot?.terminals,
+      primaryMachine?.id,
       relayStatus.machineName,
+      sendPromptToLiveTerminal,
     ],
   );
 
@@ -758,6 +906,11 @@ export function PrecisionLiveBridge({
       const threadMessages = activeThread
         ? (messagesByThread[activeThread.id] ?? [])
         : [];
+      const transcriptMessages = activeThread
+        ? (transcriptsByThread[activeThread.id] ?? [])
+        : [];
+      const isLoadingTranscript =
+        Boolean(activeThread) && transcriptLoadingId === activeThread?.id;
 
       return (
         <div
@@ -949,26 +1102,281 @@ export function PrecisionLiveBridge({
             </div>
           ) : null}
 
-          {/* Chat Thread Stream */}
+          {/* Chat Thread Stream (real terminal transcript + live agent messages) */}
           <div
             style={{
               flex: 1,
               minHeight: 0,
               overflowY: "auto",
-              padding: "16px 14px",
+              padding: "16px 16px",
               display: "flex",
               flexDirection: "column",
-              gap: 12,
+              gap: 14,
             }}
           >
-
-            {threadMessages.length === 0 ? (
+            {isLoadingTranscript && transcriptMessages.length === 0 ? (
               <div
                 style={{
                   padding: "12px 2px",
-                  fontSize: 13,
-                  lineHeight: "20px",
-                  color: "rgb(var(--color-fg-2))",
+                  fontSize: 13.5,
+                  color: "rgb(var(--color-fg-3))",
+                }}
+              >
+                {isZh ? "正在同步终端对话记录…" : "Syncing terminal conversation…"}
+              </div>
+            ) : transcriptMessages.length > 0 ? (
+              transcriptMessages.map((msg) => {
+                const timeStr = msg.at_ms
+                  ? formatClock(new Date(msg.at_ms))
+                  : "";
+
+                if (msg.role === "user") {
+                  return (
+                    <div
+                      key={msg.id}
+                      style={{
+                        alignSelf: "flex-end",
+                        maxWidth: "86%",
+                        padding: "10px 14px",
+                        borderRadius: 12,
+                        border: "1px solid rgb(var(--color-line-soft))",
+                        background: "rgb(var(--color-bg-0))",
+                        fontSize: 14,
+                        lineHeight: "21px",
+                        color: "rgb(var(--color-fg-0))",
+                        whiteSpace: "pre-wrap",
+                        wordBreak: "break-word",
+                      }}
+                    >
+                      <div>{msg.text}</div>
+                      {timeStr ? (
+                        <div
+                          style={{
+                            marginTop: 4,
+                            fontSize: 11,
+                            fontFamily: "var(--font-mono)",
+                            color: "rgb(var(--color-fg-3))",
+                            textAlign: "right",
+                          }}
+                        >
+                          {timeStr}
+                        </div>
+                      ) : null}
+                    </div>
+                  );
+                }
+
+                if (msg.role === "tool") {
+                  return (
+                    <div
+                      key={msg.id}
+                      style={{
+                        display: "flex",
+                        flexDirection: "column",
+                        gap: 8,
+                        alignSelf: "stretch",
+                      }}
+                    >
+                      {msg.text || msg.tool_name ? (
+                        <div
+                          style={{
+                            display: "inline-flex",
+                            alignItems: "center",
+                            gap: 8,
+                            maxWidth: "100%",
+                            padding: "5px 10px",
+                            borderRadius: 8,
+                            border: "1px solid rgb(var(--color-line-soft))",
+                            background: "rgb(var(--color-bg-0))",
+                            fontFamily: "var(--font-mono)",
+                            fontSize: 12,
+                            color: "rgb(var(--color-fg-2))",
+                          }}
+                        >
+                          <span className="odk-dot" aria-hidden="true" />
+                          {msg.tool_name ? (
+                            <span
+                              style={{
+                                fontWeight: 600,
+                                color: "rgb(var(--color-fg-1))",
+                                flexShrink: 0,
+                              }}
+                            >
+                              {msg.tool_name}
+                            </span>
+                          ) : null}
+                          {msg.text ? (
+                            <span
+                              style={{
+                                overflow: "hidden",
+                                textOverflow: "ellipsis",
+                                whiteSpace: "nowrap",
+                              }}
+                            >
+                              {msg.text}
+                            </span>
+                          ) : null}
+                        </div>
+                      ) : null}
+
+                      {msg.plan && msg.plan.length > 0 ? (
+                        <div
+                          style={{
+                            padding: "10px 12px",
+                            borderRadius: 10,
+                            border: "1px solid rgb(var(--color-line-soft))",
+                            background: "rgb(var(--color-bg-0))",
+                            display: "flex",
+                            flexDirection: "column",
+                            gap: 6,
+                          }}
+                        >
+                          {msg.plan.map((step, sIdx) => (
+                            <div
+                              key={sIdx}
+                              style={{
+                                display: "flex",
+                                alignItems: "center",
+                                gap: 8,
+                                fontSize: 13,
+                                color:
+                                  step.status === "completed"
+                                    ? "rgb(var(--color-fg-3))"
+                                    : "rgb(var(--color-fg-0))",
+                                textDecoration:
+                                  step.status === "completed"
+                                    ? "line-through"
+                                    : "none",
+                              }}
+                            >
+                              <span
+                                className={
+                                  step.status === "completed"
+                                    ? "odk-dot ok"
+                                    : step.status === "in_progress"
+                                      ? "odk-dot run"
+                                      : "odk-dot"
+                                }
+                              />
+                              <span>{step.title}</span>
+                            </div>
+                          ))}
+                        </div>
+                      ) : null}
+
+                      {msg.questions && msg.questions.length > 0 && activeThread ? (
+                        <div
+                          style={{
+                            padding: "12px 14px",
+                            borderRadius: 12,
+                            border: "1px solid rgb(var(--color-line-soft))",
+                            background: "rgb(var(--color-bg-0))",
+                            display: "flex",
+                            flexDirection: "column",
+                            gap: 10,
+                          }}
+                        >
+                          {msg.questions.map((q, qIdx) => {
+                            const qKey = `${msg.id}:${qIdx}`;
+                            const chosen = answeredQuestions[qKey];
+                            return (
+                              <div
+                                key={qKey}
+                                style={{
+                                  display: "flex",
+                                  flexDirection: "column",
+                                  gap: 8,
+                                }}
+                              >
+                                <div
+                                  style={{
+                                    fontSize: 13.5,
+                                    fontWeight: 500,
+                                    color: "rgb(var(--color-fg-0))",
+                                  }}
+                                >
+                                  {q.question}
+                                </div>
+                                <div
+                                  style={{
+                                    display: "flex",
+                                    flexWrap: "wrap",
+                                    gap: 6,
+                                  }}
+                                >
+                                  {q.options.map((opt) => {
+                                    const isSelected = chosen === opt.label;
+                                    return (
+                                      <button
+                                        key={opt.label}
+                                        type="button"
+                                        className={
+                                          isSelected
+                                            ? "odk-btn odk-btn--sm odk-btn--primary"
+                                            : "odk-btn odk-btn--sm"
+                                        }
+                                        disabled={Boolean(chosen)}
+                                        onClick={() => {
+                                          setAnsweredQuestions((prev) => ({
+                                            ...prev,
+                                            [qKey]: opt.label,
+                                          }));
+                                          void sendPromptToLiveTerminal(
+                                            activeThread,
+                                            opt.label,
+                                          );
+                                        }}
+                                      >
+                                        {opt.label}
+                                      </button>
+                                    );
+                                  })}
+                                </div>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      ) : null}
+                    </div>
+                  );
+                }
+
+                // Agent prose reply
+                return (
+                  <div
+                    key={msg.id}
+                    style={{
+                      alignSelf: "stretch",
+                      fontSize: 14,
+                      lineHeight: "22px",
+                      color: "rgb(var(--color-fg-0))",
+                      whiteSpace: "pre-wrap",
+                      wordBreak: "break-word",
+                    }}
+                  >
+                    <div>{msg.text}</div>
+                    {timeStr ? (
+                      <div
+                        style={{
+                          marginTop: 4,
+                          fontSize: 11,
+                          fontFamily: "var(--font-mono)",
+                          color: "rgb(var(--color-fg-3))",
+                        }}
+                      >
+                        {timeStr}
+                      </div>
+                    ) : null}
+                  </div>
+                );
+              })
+            ) : threadMessages.length === 0 ? (
+              <div
+                style={{
+                  padding: "12px 2px",
+                  fontSize: 13.5,
+                  lineHeight: "21px",
+                  color: "rgb(var(--color-fg-3))",
                 }}
               >
                 {t("tasks.defaultRefHint")}
@@ -980,23 +1388,25 @@ export function PrecisionLiveBridge({
                   style={{
                     alignSelf: msg.role === "user" ? "flex-end" : "flex-start",
                     maxWidth: "88%",
-                    padding: "9px 12px",
-                    borderRadius: 8,
+                    padding: "10px 14px",
+                    borderRadius: 12,
                     border: "1px solid rgb(var(--color-line-soft))",
                     background:
                       msg.role === "user"
-                        ? "rgb(var(--color-bg-2))"
+                        ? "rgb(var(--color-bg-0))"
                         : "rgb(var(--color-bg-1))",
-                    fontSize: 13,
-                    lineHeight: "19px",
+                    fontSize: 14,
+                    lineHeight: "21px",
                     color: "rgb(var(--color-fg-0))",
+                    whiteSpace: "pre-wrap",
+                    wordBreak: "break-word",
                   }}
                 >
                   <div>{msg.text}</div>
                   <div
                     style={{
                       marginTop: 4,
-                      fontSize: 10,
+                      fontSize: 11,
                       fontFamily: "var(--font-mono)",
                       color: "rgb(var(--color-fg-3))",
                     }}
@@ -1006,6 +1416,7 @@ export function PrecisionLiveBridge({
                 </div>
               ))
             )}
+            <div ref={chatEndRef} />
           </div>
 
           {/* Composer */}
@@ -1074,13 +1485,17 @@ export function PrecisionLiveBridge({
       );
     },
     [
+      answeredQuestions,
       composerValue,
       handleCreateSession,
       handleSendMessage,
       isDark,
       isZh,
       messagesByThread,
+      sendPromptToLiveTerminal,
       t,
+      transcriptLoadingId,
+      transcriptsByThread,
     ],
   );
 
