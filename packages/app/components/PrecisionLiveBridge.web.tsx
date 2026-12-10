@@ -1074,7 +1074,7 @@ export function PrecisionLiveBridge({
         style={{ width: "100%", height: "100%", minHeight: 0 }}
       >
         <Suspense fallback={<BootScreen step="hub" />}>
-          <LazyTerminalCanvas />
+          <LazyTerminalCanvas embedded />
         </Suspense>
       </div>
     ),

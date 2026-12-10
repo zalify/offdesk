@@ -326,10 +326,10 @@ function upsertWorkspaceLayoutInfo(
   );
 }
 
-export function TerminalCanvas() {
+export function TerminalCanvas({ embedded = false }: { embedded?: boolean } = {}) {
   return (
     <PrefixKeyProvider>
-      <TerminalCanvasInner />
+      <TerminalCanvasInner embedded={embedded} />
     </PrefixKeyProvider>
   );
 }
@@ -356,7 +356,7 @@ function AssistantFirstLaunch({
   return null;
 }
 
-function TerminalCanvasInner() {
+function TerminalCanvasInner({ embedded = false }: { embedded?: boolean }) {
   const [browserState, setBrowserState] = useState(EMPTY_BROWSER_SESSION_STATE);
   const [layout, dispatchLayout] = useReducer(
     mainLayoutReducer,
@@ -3171,26 +3171,42 @@ function TerminalCanvasInner() {
     <ViewOnlyUnlockContext.Provider value={handleDisengageViewOnly}>
     <div
       data-testid="terminal-canvas"
-      style={{
-        // iOS can pan the visual viewport while focusing ANY field. Anchor
-        // the app chrome to its visible top, not the scrolled document. Keep
-        // deliberate pinch zoom independent of keyboard layout changes.
-        position: "fixed",
-        top: viewport && Math.abs(viewport.scale - 1) < 0.01 ? viewport.offsetTop : 0,
-        left: 0,
-        display: "flex",
-        flexDirection: "column",
-        height: rootHeight,
-        width: "100vw",
-        overflow: "hidden",
-        background: colors.bg0,
-      }}
+      style={
+        embedded
+          ? {
+              position: "relative",
+              display: "flex",
+              flexDirection: "column",
+              height: "100%",
+              width: "100%",
+              minWidth: 0,
+              minHeight: 0,
+              overflow: "hidden",
+              background: colors.bg0,
+            }
+          : {
+              // iOS can pan the visual viewport while focusing ANY field. Anchor
+              // the app chrome to its visible top, not the scrolled document. Keep
+              // deliberate pinch zoom independent of keyboard layout changes.
+              position: "fixed",
+              top: viewport && Math.abs(viewport.scale - 1) < 0.01 ? viewport.offsetTop : 0,
+              left: 0,
+              display: "flex",
+              flexDirection: "column",
+              height: rootHeight,
+              width: "100vw",
+              overflow: "hidden",
+              background: colors.bg0,
+            }
+      }
     >
-      <AppTitleBar
-        isMobile={isCompact}
-        onOpenSettings={machines.length === 0 ? () => setShowSettings(true) : undefined}
-        tabs={!isCompact && !showSettings && firstBootstrapSettled && machines.length > 0 ? titleTabs : undefined}
-      />
+      {!embedded && (
+        <AppTitleBar
+          isMobile={isCompact}
+          onOpenSettings={machines.length === 0 ? () => setShowSettings(true) : undefined}
+          tabs={!isCompact && !showSettings && firstBootstrapSettled && machines.length > 0 ? titleTabs : undefined}
+        />
+      )}
 
       <TerminalPreviewMuxProvider deviceId={deviceId}>
         <div
