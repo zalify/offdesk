@@ -3850,6 +3850,13 @@ impl MachineManager {
                     }
                 }
             }
+            MachineToHub::TerminalHibernated { terminal_id, .. }
+            | MachineToHub::TerminalHibernateRejected { terminal_id, .. }
+            | MachineToHub::TerminalWoke { terminal_id, .. }
+            | MachineToHub::TerminalWakeError { terminal_id, .. }
+            | MachineToHub::TerminalPromptReady { terminal_id } => {
+                tracing::debug!(machine_id, terminal_id, "Ignoring hibernation message (stub)");
+            }
         }
     }
 
@@ -4694,6 +4701,8 @@ mod tests {
             cpu_percent: 12.5,
             memory_total: 1024,
             memory_used: 512,
+            swap_total: 0,
+            swap_used: 0,
             disks: vec![offdesk_protocol::DiskInfo {
                 mount_point: "/".to_string(),
                 total_bytes: 2048,

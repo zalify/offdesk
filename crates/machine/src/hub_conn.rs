@@ -1687,6 +1687,34 @@ async fn handle_hub_message(
         HubToMachine::AgentSessionKill { session_id } => {
             acp_manager.kill(&session_id).await;
         }
+        HubToMachine::HibernateTerminal {
+            request_id,
+            terminal_id,
+            ..
+        } => {
+            let _ = send_tx
+                .send(OutboundHubMessage::Json(
+                    MachineToHub::TerminalHibernateRejected {
+                        request_id,
+                        terminal_id,
+                        reason: "not_implemented".to_string(),
+                    },
+                ))
+                .await;
+        }
+        HubToMachine::WakeTerminal {
+            request_id,
+            terminal_id,
+            ..
+        } => {
+            let _ = send_tx
+                .send(OutboundHubMessage::Json(MachineToHub::TerminalWakeError {
+                    request_id,
+                    terminal_id,
+                    error: "not_implemented".to_string(),
+                }))
+                .await;
+        }
     }
 }
 

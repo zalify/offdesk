@@ -32,11 +32,15 @@ impl StatsCollector {
         let cpu_percent = self.system.global_cpu_usage();
         let memory_total = self.system.total_memory();
         let memory_used = self.system.used_memory();
+        let swap_total = self.system.total_swap();
+        let swap_used = self.system.used_swap();
 
         ResourceStats {
             cpu_percent,
             memory_total,
             memory_used,
+            swap_total,
+            swap_used,
             disks: self.collect_disks(),
         }
     }
@@ -202,6 +206,8 @@ mod tests {
             cpu_percent,
             memory_total: 1024 * 1024 * 1024,
             memory_used,
+            swap_total: 0,
+            swap_used: 0,
             disks: vec![DiskInfo {
                 mount_point: "/".to_string(),
                 total_bytes: 2 * 1024 * 1024 * 1024,

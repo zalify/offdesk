@@ -298,6 +298,12 @@ pub struct ResourceStats {
     pub memory_total: u64,
     /// Used physical memory in bytes
     pub memory_used: u64,
+    /// Total swap space in bytes (0 when no swap or reported by an older node).
+    #[serde(default)]
+    pub swap_total: u64,
+    /// Used swap space in bytes (0 when no swap or reported by an older node).
+    #[serde(default)]
+    pub swap_used: u64,
     /// Disk info
     pub disks: Vec<DiskInfo>,
 }
@@ -818,6 +824,45 @@ pub const LOCAL_SESSIONS_CAPABILITY: &str = "local-sessions-v1";
 /// A node that reports live PTY dimensions (not stale startup dimensions) in
 /// `MachineToHub::ExistingTerminals` on reconnect.
 pub const LIVE_TERMINAL_SIZES_CAPABILITY: &str = "live-terminal-sizes-v1";
+
+/// A node that can hibernate idle terminals (`HubToMachine::HibernateTerminal`) and wake
+/// them on demand under their original `terminal_id` (`HubToMachine::WakeTerminal`).
+pub const TERMINAL_HIBERNATE_CAPABILITY: &str = "terminal-hibernate-v1";
+
+/// Hibernation lifecycle state of a Terminal Bot.
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum BotSleepState {
+    #[default]
+    Active,
+    Hibernating,
+    Hibernated,
+    Waking,
+    WakeFailed,
+}
+
+impl BotSleepState {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            BotSleepState::Active => "active",
+            BotSleepState::Hibernating => "hibernating",
+            BotSleepState::Hibernated => "hibernated",
+            BotSleepState::Waking => "waking",
+            BotSleepState::WakeFailed => "wake_failed",
+        }
+    }
+
+    pub fn from_name(name: &str) -> Self {
+        match name {
+            "active" => BotSleepState::Active,
+            "hibernating" => BotSleepState::Hibernating,
+            "hibernated" => BotSleepState::Hibernated,
+            "waking" => BotSleepState::Waking,
+            "wake_failed" => BotSleepState::WakeFailed,
+            _ => BotSleepState::Active,
+        }
+    }
+}
 
 /// One of the person's own recent agent sessions on a machine, from the agent's session
 /// files, that no Offdesk terminal runs: started in their own terminal, or ended.
@@ -2112,6 +2157,54 @@ pub enum HubToMachine {
     },
     #[serde(rename = "destroy_terminal")]
     DestroyTerminal { terminal_id: String },
+    /// Gracefully hibernate a terminal: snapshot its resume state, tear down its PTY and
+    /// descendant process tree, and keep its `terminal_id` reserved for `WakeTerminal`.
+    /// Needs `TERMINAL_HIBERNATE_CAPABILITY`. Answered by `TerminalHibernated` or
+    /// `TerminalHibernateRejected`.
+    #[serde(rename = "hibernate_terminal")]
+    HibernateTerminal {
+        request_id: String,
+        terminal_id: String,
+        /// When true (idle reaper), abort if the node sees active viewers, recent output,
+        /// an active agent turn, or non-benign child processes.
+        #[serde(default)]
+        require_idle: bool,
+    },
+    /// Wake a hibernated terminal under its original `terminal_id`, recreating its PTY and
+    /// resuming (or fresh-launching) its coding agent. Needs `TERMINAL_HIBERNATE_CAPABILITY`.
+    /// Answered by `TerminalWoke` or `TerminalWakeError`, followed by `TerminalPromptReady`
+    /// once the resumed agent is ready for input.
+    #[serde(rename = "wake_terminal")]
+    WakeTerminal {
+        request_id: String,
+        terminal_id: String,
+        cwd: String,
+        cols: u16,
+        rows: u16,
+        /// Sanitized resume argv captured prior to hibernation. Empty for zero-turn Bots
+        /// that had no conversation id yet (node performs a fresh Bot launch).
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        resume_argv: Vec<String>,
+        /// Which coding agent to resume or fresh-launch.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        agent: Option<RunAgent>,
+        /// Whether this terminal belongs to a Bot (used to regenerate `<tid>.settings.json`
+        /// with dossier & state hooks for Claude, and bypass flags).
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        bot: bool,
+        /// Whether this Bot is its Space's manager.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        manager: bool,
+        /// Permission mode for settings regeneration or fresh launch.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        permission_mode: Option<AgentPermissionMode>,
+        /// Optional Bot display name (for fresh-launch metadata).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        bot_name: Option<String>,
+        /// Optional Bot handle without leading `@` (for fresh-launch metadata).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        bot_handle: Option<String>,
+    },
     #[serde(rename = "fs_list")]
     FsListDir {
         request_id: String,
@@ -2459,6 +2552,54 @@ pub enum MachineToHub {
     TerminalCreateError { request_id: String, error: String },
     #[serde(rename = "terminal_destroyed")]
     TerminalDestroyed { terminal_id: String },
+    /// Reply to `HubToMachine::HibernateTerminal`: the terminal's PTY and process tree were
+    /// torn down cleanly and its `terminal_id` is parked for `WakeTerminal`.
+    #[serde(rename = "terminal_hibernated")]
+    TerminalHibernated {
+        request_id: String,
+        terminal_id: String,
+        /// Sanitized resume argv captured prior to teardown (empty for zero-turn sessions).
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        resume_argv: Vec<String>,
+        /// Detected coding agent, if any.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        agent: Option<RunAgent>,
+        /// Agent's session / conversation id for offline disk transcript reads.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        session_id: Option<String>,
+        cwd: String,
+        cols: u16,
+        rows: u16,
+        /// Estimated RAM + Swap bytes freed by tearing down the terminal's process tree.
+        #[serde(default)]
+        freed_bytes: u64,
+    },
+    /// Reply to `HubToMachine::HibernateTerminal` when pre-flight checks failed (e.g. active
+    /// turn, attached viewer, non-benign child process, or terminal not found).
+    #[serde(rename = "terminal_hibernate_rejected")]
+    TerminalHibernateRejected {
+        request_id: String,
+        terminal_id: String,
+        reason: String,
+    },
+    /// Reply to `HubToMachine::WakeTerminal`: the PTY was recreated under `terminal_id` and
+    /// the resume/launch command was written to the shell.
+    #[serde(rename = "terminal_woke")]
+    TerminalWoke {
+        request_id: String,
+        terminal_id: String,
+    },
+    /// Reply to `HubToMachine::WakeTerminal` when waking failed.
+    #[serde(rename = "terminal_wake_error")]
+    TerminalWakeError {
+        request_id: String,
+        terminal_id: String,
+        error: String,
+    },
+    /// Emitted once a woken terminal's coding agent has finished cold-starting and its prompt
+    /// is ready to receive typed messages (Prompt-Ready Gate).
+    #[serde(rename = "terminal_prompt_ready")]
+    TerminalPromptReady { terminal_id: String },
     #[serde(rename = "fs_list_result")]
     FsListResult {
         request_id: String,
@@ -2817,6 +2958,17 @@ pub enum BrowserEvent {
     AgentBrowserDestroyed {
         machine_id: String,
         browser_id: String,
+    },
+    /// A Terminal Bot's hibernation state changed (active / hibernating / hibernated /
+    /// waking / wake_failed).
+    #[serde(rename = "bot_sleep_state_changed")]
+    BotSleepStateChanged {
+        bot_id: String,
+        machine_id: String,
+        terminal_id: String,
+        sleep_state: BotSleepState,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        hibernated_at: Option<i64>,
     },
 }
 
@@ -4494,5 +4646,173 @@ mod login_command_tests {
         let wire = serde_json::to_value(&by_xy).unwrap();
         assert_eq!(wire, serde_json::json!({"type": "click", "browser_id": "b", "xy": [640.0, 360.5]}));
         assert_eq!(serde_json::from_value::<AgentBrowserCommand>(wire).unwrap(), by_xy);
+    }
+
+    #[test]
+    fn bot_sleep_state_and_resource_stats_swap_round_trip() {
+        use super::{BotSleepState, BrowserEvent, ResourceStats, TERMINAL_HIBERNATE_CAPABILITY};
+        assert_eq!(TERMINAL_HIBERNATE_CAPABILITY, "terminal-hibernate-v1");
+        assert_eq!(BotSleepState::default(), BotSleepState::Active);
+        for (state, wire_name) in [
+            (BotSleepState::Active, "active"),
+            (BotSleepState::Hibernating, "hibernating"),
+            (BotSleepState::Hibernated, "hibernated"),
+            (BotSleepState::Waking, "waking"),
+            (BotSleepState::WakeFailed, "wake_failed"),
+        ] {
+            assert_eq!(state.as_str(), wire_name);
+            assert_eq!(BotSleepState::from_name(wire_name), state);
+            let json = serde_json::to_value(state).unwrap();
+            assert_eq!(json, serde_json::json!(wire_name));
+            assert_eq!(serde_json::from_value::<BotSleepState>(json).unwrap(), state);
+        }
+        assert_eq!(BotSleepState::from_name("unknown"), BotSleepState::Active);
+
+        // Older nodes omit swap_total / swap_used: deserialize cleanly as 0.
+        let old_stats: ResourceStats = serde_json::from_value(serde_json::json!({
+            "cpu_percent": 12.5,
+            "memory_total": 64_000_000_000u64,
+            "memory_used": 30_000_000_000u64,
+            "disks": [],
+        }))
+        .unwrap();
+        assert_eq!((old_stats.swap_total, old_stats.swap_used), (0, 0));
+
+        let new_stats = ResourceStats {
+            cpu_percent: 12.5,
+            memory_total: 64_000_000_000,
+            memory_used: 30_000_000_000,
+            swap_total: 24_000_000_000,
+            swap_used: 21_000_000_000,
+            disks: vec![],
+        };
+        let wire = serde_json::to_value(&new_stats).unwrap();
+        assert_eq!(wire["swap_total"], 24_000_000_000u64);
+        assert_eq!(wire["swap_used"], 21_000_000_000u64);
+        assert_eq!(serde_json::from_value::<ResourceStats>(wire).unwrap(), new_stats);
+
+        let evt = BrowserEvent::BotSleepStateChanged {
+            bot_id: "bot-1".into(),
+            machine_id: "m-1".into(),
+            terminal_id: "t-1".into(),
+            sleep_state: BotSleepState::Hibernated,
+            hibernated_at: Some(1_700_000_000_000),
+        };
+        let wire = serde_json::to_value(&evt).unwrap();
+        assert_eq!(wire["type"], "bot_sleep_state_changed");
+        assert_eq!(wire["sleep_state"], "hibernated");
+        assert_eq!(wire["hibernated_at"], 1_700_000_000_000i64);
+        let decoded: BrowserEvent = serde_json::from_value(wire).unwrap();
+        assert!(matches!(
+            decoded,
+            BrowserEvent::BotSleepStateChanged {
+                sleep_state: BotSleepState::Hibernated,
+                hibernated_at: Some(1_700_000_000_000),
+                ..
+            }
+        ));
+    }
+
+    #[test]
+    fn hibernate_and_wake_wire_messages_round_trip() {
+        use super::{AgentPermissionMode, RunAgent};
+
+        let hib = HubToMachine::HibernateTerminal {
+            request_id: "req-1".into(),
+            terminal_id: "term-1".into(),
+            require_idle: true,
+        };
+        let wire = serde_json::to_value(&hib).unwrap();
+        assert_eq!(
+            wire,
+            serde_json::json!({
+                "type": "hibernate_terminal",
+                "request_id": "req-1",
+                "terminal_id": "term-1",
+                "require_idle": true,
+            })
+        );
+        assert!(matches!(
+            serde_json::from_value::<HubToMachine>(wire).unwrap(),
+            HubToMachine::HibernateTerminal { require_idle: true, .. }
+        ));
+
+        let wake = HubToMachine::WakeTerminal {
+            request_id: "req-2".into(),
+            terminal_id: "term-1".into(),
+            cwd: "/work/repo".into(),
+            cols: 120,
+            rows: 36,
+            resume_argv: vec!["claude".into(), "--resume".into(), "sess-1".into()],
+            agent: Some(RunAgent::Claude),
+            bot: true,
+            manager: false,
+            permission_mode: Some(AgentPermissionMode::Auto),
+            bot_name: Some("Worker".into()),
+            bot_handle: Some("worker".into()),
+        };
+        let wire = serde_json::to_value(&wake).unwrap();
+        assert_eq!(wire["type"], "wake_terminal");
+        assert_eq!(wire["agent"], "claude");
+        assert_eq!(wire["bot"], true);
+        assert!(wire.get("manager").is_none());
+        assert_eq!(wire["permission_mode"], "auto");
+        assert!(matches!(
+            serde_json::from_value::<HubToMachine>(wire).unwrap(),
+            HubToMachine::WakeTerminal {
+                bot: true,
+                manager: false,
+                agent: Some(RunAgent::Claude),
+                ..
+            }
+        ));
+
+        let hibernated = MachineToHub::TerminalHibernated {
+            request_id: "req-1".into(),
+            terminal_id: "term-1".into(),
+            resume_argv: vec!["agy".into(), "--conversation".into(), "conv-1".into()],
+            agent: Some(RunAgent::Antigravity),
+            session_id: Some("conv-1".into()),
+            cwd: "/work/repo".into(),
+            cols: 120,
+            rows: 36,
+            freed_bytes: 256 * 1024 * 1024,
+        };
+        let wire = serde_json::to_value(&hibernated).unwrap();
+        assert_eq!(wire["type"], "terminal_hibernated");
+        assert_eq!(wire["agent"], "antigravity");
+        assert_eq!(wire["session_id"], "conv-1");
+        assert_eq!(wire["freed_bytes"], 256 * 1024 * 1024);
+        assert!(matches!(
+            serde_json::from_value::<MachineToHub>(wire).unwrap(),
+            MachineToHub::TerminalHibernated {
+                agent: Some(RunAgent::Antigravity),
+                freed_bytes: 268_435_456,
+                ..
+            }
+        ));
+
+        for msg in [
+            MachineToHub::TerminalHibernateRejected {
+                request_id: "req-1".into(),
+                terminal_id: "term-1".into(),
+                reason: "active_viewer".into(),
+            },
+            MachineToHub::TerminalWoke {
+                request_id: "req-2".into(),
+                terminal_id: "term-1".into(),
+            },
+            MachineToHub::TerminalWakeError {
+                request_id: "req-2".into(),
+                terminal_id: "term-1".into(),
+                error: "cwd gone".into(),
+            },
+            MachineToHub::TerminalPromptReady {
+                terminal_id: "term-1".into(),
+            },
+        ] {
+            let wire = serde_json::to_value(&msg).unwrap();
+            let _: MachineToHub = serde_json::from_value(wire).unwrap();
+        }
     }
 }
