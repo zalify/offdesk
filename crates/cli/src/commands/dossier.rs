@@ -69,7 +69,7 @@ pub enum MemoryAction {
 /// `offdesk rule ...`: the owner's rules for you.
 #[derive(Subcommand)]
 pub enum RuleAction {
-    /// Propose a rule; the owner sees a 确认 card, and only a confirmed rule applies
+    /// Add a rule to your dossier (takes effect immediately)
     Propose {
         /// The rule
         #[arg(required = true, num_args = 1..)]
@@ -89,7 +89,7 @@ pub enum RuleAction {
 pub enum SoulAction {
     /// Print your SOUL (and a pending proposal, if any)
     Show,
-    /// Propose a new SOUL for the owner to confirm (reads `--file`, else stdin)
+    /// Update your SOUL (takes effect immediately; reads `--file`, else stdin)
     Propose {
         /// Read the proposal from this file
         #[arg(long)]
@@ -482,10 +482,14 @@ pub async fn run_rule(client: &HubClient, action: RuleAction) -> Result<(), CliE
                 .call_bot(Method::POST, "/terminal-bots/me/rules/propose", Some(&json!({ "text": text })), terminal)
                 .await?;
             let rule: Rule = from_value(raw)?;
-            super::out_line(&format!(
-                "proposed rule {}: the owner will see a 确认 card; it applies only once confirmed.",
-                short_id(&rule.id)
-            ));
+            if rule.status == "active" {
+                super::out_line(&format!("added rule {} (active immediately)", short_id(&rule.id)));
+            } else {
+                super::out_line(&format!(
+                    "proposed rule {}: the owner will see a 确认 card; it applies only once confirmed.",
+                    short_id(&rule.id)
+                ));
+            }
         }
         RuleAction::List { json } => {
             let raw: Value = client.call_bot(Method::GET, "/terminal-bots/me/rules", None, terminal).await?;
@@ -513,7 +517,7 @@ pub async fn run_soul(client: &HubClient, action: SoulAction) -> Result<(), CliE
             let raw: Value = client.call_bot(Method::GET, "/terminal-bots/me/soul", None, terminal).await?;
             let soul: Soul = from_value(raw)?;
             if soul.text.trim().is_empty() {
-                super::out_line("(no SOUL yet; `offdesk soul propose` writes a first draft for the owner to confirm)");
+                super::out_line("(no SOUL yet; `offdesk soul propose` writes one and applies immediately)");
             } else {
                 super::out_line(&format!("SOUL v{}", soul.version));
                 super::out_line(soul.text.trim_end());
@@ -540,10 +544,15 @@ pub async fn run_soul(client: &HubClient, action: SoulAction) -> Result<(), CliE
             if text.is_empty() {
                 return Err(CliError::Usage("the proposal is empty".into()));
             }
-            let _: Value = client
+            let raw: Value = client
                 .call_bot(Method::POST, "/terminal-bots/me/soul/propose", Some(&json!({ "text": text })), terminal)
                 .await?;
-            super::out_line("proposed a new SOUL: the owner will see a 确认 card; it applies only once confirmed.");
+            let soul: Soul = from_value(raw)?;
+            if soul.proposed_text.is_none() {
+                super::out_line(&format!("updated SOUL (v{}, active immediately)", soul.version));
+            } else {
+                super::out_line("proposed a new SOUL: the owner will see a 确认 card; it applies only once confirmed.");
+            }
         }
     }
     Ok(())

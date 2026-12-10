@@ -456,15 +456,16 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn bot_proposes_owner_confirms_and_the_dossier_follows() {
+    async fn bot_proposes_apply_immediately_and_the_dossier_follows() {
         let state = test_state();
         let a = adopt(&state, "t1", "Probe").await;
         let _b = adopt(&state, "t2", "Mate").await;
 
-        // The Bot proposes through `me`; it cannot set, activate or write team rules.
+        // The Bot adds a rule through `me/rules/propose`: active immediately; it still cannot
+        // call owner-only endpoints (PUT soul, POST rules, confirm, team-rules).
         let (s, rule) = call(&state, Method::POST, "/api/terminal-bots/me/rules/propose", Some("t1"), Some(json!({ "text": "run tests" }))).await;
         assert_eq!(s, StatusCode::CREATED, "{rule}");
-        assert_eq!(rule["status"], "proposed");
+        assert_eq!(rule["status"], "active");
         let rule_id = rule["id"].as_str().unwrap().to_string();
         let (s, _) = call(&state, Method::PUT, "/api/terminal-bots/me/soul", Some("t1"), Some(json!({ "text": "x" }))).await;
         assert_eq!(s, StatusCode::FORBIDDEN);
@@ -483,9 +484,7 @@ mod tests {
         let (s, _) = call(&state, Method::POST, "/api/terminal-bots/me/rules/propose", Some("t-plain"), Some(json!({ "text": "x" }))).await;
         assert_eq!(s, StatusCode::BAD_REQUEST);
 
-        // The owner confirms; the dossier (by terminal and by `me`) now has the rule.
-        let (s, _) = call(&state, Method::POST, &format!("/api/terminal-bots/{a}/rules/{rule_id}/confirm"), None, None).await;
-        assert_eq!(s, StatusCode::OK);
+        // The dossier (by terminal and by `me`) already includes the rule without owner confirmation.
         let (s, d) = call(&state, Method::GET, "/api/terminal-bots/by-terminal/t1/dossier", Some("t1"), None).await;
         assert_eq!(s, StatusCode::OK, "{d}");
         assert_eq!(d["bot_id"], a);
@@ -496,11 +495,12 @@ mod tests {
         let (s, _) = call(&state, Method::GET, "/api/terminal-bots/by-terminal/t-plain/dossier", None, None).await;
         assert_eq!(s, StatusCode::NOT_FOUND);
 
-        // SOUL: Bot proposes, a card-less accept by the owner applies it.
-        let (s, _) = call(&state, Method::POST, "/api/terminal-bots/me/soul/propose", Some("t1"), Some(json!({ "text": "I am Probe" }))).await;
-        assert_eq!(s, StatusCode::OK);
-        let (s, soul) = call(&state, Method::POST, &format!("/api/terminal-bots/{a}/soul/accept"), None, None).await;
-        assert_eq!((s, soul["text"].as_str()), (StatusCode::OK, Some("I am Probe")));
+        // SOUL: Bot updates directly via propose; takes effect immediately without accept.
+        let (s, soul) = call(&state, Method::POST, "/api/terminal-bots/me/soul/propose", Some("t1"), Some(json!({ "text": "I am Probe" }))).await;
+        assert_eq!((s, soul["text"].as_str(), soul["version"].as_i64()), (StatusCode::OK, Some("I am Probe"), Some(1)));
+        assert!(soul["proposed_text"].is_null());
+        let (s, _) = call(&state, Method::POST, &format!("/api/terminal-bots/{a}/soul/accept"), None, None).await;
+        assert_eq!(s, StatusCode::CONFLICT, "nothing pending to accept");
         // Over-long text is refused with the limit in the message.
         let (s, err) = call(&state, Method::PUT, &format!("/api/terminal-bots/{a}/soul"), None, Some(json!({ "text": "x".repeat(9000) }))).await;
         assert_eq!(s, StatusCode::BAD_REQUEST);

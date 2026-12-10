@@ -1480,7 +1480,7 @@ enum Commands {
         #[command(subcommand)]
         action: commands::dossier::MemoryAction,
     },
-    /// Your rules as a Bot: `propose` one for the owner to confirm, `list` them
+    /// Your rules as a Bot: `propose` one (applies immediately), `list` them
     Rule {
         #[command(subcommand)]
         action: commands::dossier::RuleAction,
@@ -1490,7 +1490,7 @@ enum Commands {
         #[command(subcommand)]
         action: commands::routine::RoutineAction,
     },
-    /// Your SOUL as a Bot: `show` it or `propose` a new one for the owner to confirm
+    /// Your SOUL as a Bot: `show` it or `propose` a new one (applies immediately)
     Soul {
         #[command(subcommand)]
         action: commands::dossier::SoulAction,

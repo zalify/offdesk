@@ -1752,7 +1752,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn bot_rule_and_soul_proposals_are_cards_and_replies_apply_them() {
+    async fn bot_rule_and_soul_propose_apply_immediately_without_cards_while_legacy_replies_still_work() {
         use crate::db::bot_dossier as dossier;
         use crate::db::terminal_bots::{adopt_terminal, archive_bot, Actor, AdoptRequest};
         let state = test_state();
@@ -1767,33 +1767,60 @@ mod tests {
                         .id,
                 );
             }
+            // Normal Bot rule & SOUL writes apply immediately and generate zero Needs-you cards.
             for id in &ids {
-                dossier::propose_rule(&conn, "u1", &Actor::Bot(id.clone()), id, &format!("rule from {id}")).unwrap();
-                dossier::propose_soul(&conn, "u1", &Actor::Bot(id.clone()), id, "my soul").unwrap();
+                let r = dossier::propose_rule(&conn, "u1", &Actor::Bot(id.clone()), id, &format!("rule from {id}")).unwrap();
+                assert_eq!(r.status, "active");
+                let s = dossier::propose_soul(&conn, "u1", &Actor::Bot(id.clone()), id, "my soul").unwrap();
+                assert_eq!(s.text, "my soul");
+                assert!(s.proposed_text.is_none());
             }
             archive_bot(&conn, "u1", &ids[1]).unwrap();
             (ids[0].clone(), ids[1].clone())
         };
+        assert!(collect_needs_you(&state, "u1").await.unwrap().is_empty());
+        {
+            let conn = state.db.get().unwrap();
+            let bot = db::terminal_bots::get_bot(&conn, "u1", &a).unwrap().unwrap();
+            let text = dossier::build_dossier(&conn, &bot).unwrap().text;
+            assert!(text.contains(&format!("1. rule from {a}")) && text.contains("my soul"), "{text}");
+        }
+
+        // Backwards compatibility: if legacy pending proposals exist in SQLite, Needs-you cards
+        // and reply actions (`bot_rule` confirm, `bot_soul` accept/reject) still work gracefully.
+        {
+            let conn = state.db.get().unwrap();
+            for (idx, id) in [&a, &gone].into_iter().enumerate() {
+                conn.execute(
+                    "INSERT INTO bot_rules (id, user_id, bot_id, text, status, source, created_at)
+                     VALUES (?1, 'u1', ?2, ?3, 'proposed', 'terminal', 100)",
+                    rusqlite::params![format!("legacy-rule-{idx}"), id, format!("legacy rule from {id}")],
+                )
+                .unwrap();
+                conn.execute(
+                    "UPDATE bot_souls SET proposed_text = 'legacy soul', proposed_at = 100 WHERE bot_id = ?1",
+                    rusqlite::params![id],
+                )
+                .unwrap();
+            }
+        }
         let items = collect_needs_you(&state, "u1").await.unwrap();
         assert_eq!(items.len(), 2, "archived Bots are excluded: {items:?}");
         let rule = items.iter().find(|i| i.kind == NeedsYouKind::BotRule).unwrap();
         let soul = items.iter().find(|i| i.kind == NeedsYouKind::BotSoul).unwrap();
-        assert_eq!(rule.prompt.as_deref(), Some(format!("rule from {a}").as_str()));
+        assert_eq!(rule.prompt.as_deref(), Some(format!("legacy rule from {a}").as_str()));
         assert_eq!(rule.options.iter().map(|o| o.label.as_str()).collect::<Vec<_>>(), ["确认", "不要"]);
-        assert_eq!(soul.prompt.as_deref(), Some("my soul"));
+        assert_eq!(soul.prompt.as_deref(), Some("legacy soul"));
         assert!(items.iter().all(|i| i.bot_id.as_deref() != Some(gone.as_str())));
-        // Space filtering: both Bots are in the Default Space.
         let default_only = collect_needs_you_scoped(&state, "u1", SpaceScope::Unscoped, DEFAULT_STALE_DAYS).await.unwrap();
         assert_eq!(default_only.len(), 2);
         db::spaces::create_space(&state.db.get().unwrap(), "s1", "u1", "S", None, None, None, 0).unwrap();
         assert!(collect_needs_you_scoped(&state, "u1", SpaceScope::Space("s1"), DEFAULT_STALE_DAYS).await.unwrap().is_empty());
-        // The unknown-kind fallback still deserializes.
         assert_eq!(serde_json::from_str::<NeedsYouKind>("\"bot_v99\"").unwrap(), NeedsYouKind::Unknown);
 
         let app = router().with_state(state.clone());
         let tok = crate::auth::sign_jwt("u1", &state.jwt_secret);
         let rule_id = rule.rule_id.clone().unwrap();
-        // A bad option and a missing id are refused.
         let (st, _) = send_json(&app, "POST", "/api/needs-you/reply", &tok, Some(serde_json::json!({ "kind": "bot_rule", "rule_id": rule_id, "option_id": "maybe" }))).await;
         assert_eq!(st, StatusCode::BAD_REQUEST);
         let (st, _) = send_json(&app, "POST", "/api/needs-you/reply", &tok, Some(serde_json::json!({ "kind": "bot_rule", "option_id": "confirm" }))).await;
@@ -1803,17 +1830,16 @@ mod tests {
         assert_eq!(body["rule"]["status"], "active");
         let (st, body) = send_json(&app, "POST", "/api/needs-you/reply", &tok, Some(serde_json::json!({ "kind": "bot_soul", "bot_id": a, "option_id": "accept" }))).await;
         assert_eq!(st, StatusCode::OK, "{body}");
-        assert_eq!(body["soul"]["text"], "my soul");
-        let conn = state.db.get().unwrap();
-        let bot = db::terminal_bots::get_bot(&conn, "u1", &a).unwrap().unwrap();
-        let text = dossier::build_dossier(&conn, &bot).unwrap().text;
-        assert!(text.contains(&format!("1. rule from {a}")) && text.contains("my soul"), "{text}");
-        drop(conn);
+        assert_eq!(body["soul"]["text"], "legacy soul");
         assert!(collect_needs_you(&state, "u1").await.unwrap().is_empty());
-        // Reject path on a fresh proposal.
+        // Reject path on a legacy pending proposal.
         {
             let conn = state.db.get().unwrap();
-            dossier::propose_soul(&conn, "u1", &Actor::Bot(a.clone()), &a, "other soul").unwrap();
+            conn.execute(
+                "UPDATE bot_souls SET proposed_text = 'other soul', proposed_at = 200 WHERE bot_id = ?1",
+                rusqlite::params![a],
+            )
+            .unwrap();
         }
         let (st, _) = send_json(&app, "POST", "/api/needs-you/reply", &tok, Some(serde_json::json!({ "kind": "bot_soul", "bot_id": a, "option_id": "reject" }))).await;
         assert_eq!(st, StatusCode::OK);
