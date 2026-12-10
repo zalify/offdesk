@@ -3,9 +3,13 @@
 //!
 //! Who may write what is enforced here (not only in the routes) so every caller gets the
 //! same rules:
-//! - SOUL: the owner sets it directly; a Bot can only propose, the owner accepts or rejects.
-//! - Rules: the owner creates active rules; a Bot can only propose (`proposed`), the owner
-//!   confirms or rejects. A Bot never creates, activates, edits or removes an active rule.
+//! - SOUL: both the owner (`set_soul`) and the Bot itself (`propose_soul`) apply changes
+//!   immediately without waiting for owner confirmation. Legacy `accept_soul` / `reject_soul`
+//!   stay available for backwards compatibility.
+//! - Rules: the owner creates, edits and removes active rules; a Bot can add active rules
+//!   for itself directly via `propose_rule` (takes effect immediately, `source = 'terminal'`).
+//!   A Bot still cannot edit or remove existing rules. Legacy `confirm_rule` / `reject_rule`
+//!   stay available for backwards compatibility.
 //! - Team rules: the owner only.
 //! - Memory: a Bot adds, updates and forgets its own; the owner can also edit, forget and
 //!   restore (undo forget). A Bot can neither restore nor touch another Bot's memory.
@@ -110,7 +114,72 @@ pub fn init_schema(conn: &Connection) -> rusqlite::Result<()> {
         CREATE UNIQUE INDEX IF NOT EXISTS idx_bot_dossier_notices_once
             ON bot_dossier_notices(bot_id, version) WHERE status IN ('sending', 'delivered');
         ",
-    )
+    )?;
+    auto_apply_pending_proposals(conn)
+}
+
+/// Idempotent startup migration: auto-apply any pre-existing pending SOUL proposals and
+/// promote pre-existing `proposed` rules to `active`, so legacy confirmation cards clear
+/// cleanly on upgrade.
+fn auto_apply_pending_proposals(conn: &Connection) -> rusqlite::Result<()> {
+    let now = now_ms();
+    let tx = conn.unchecked_transaction()?;
+    let mut bumped_bots = std::collections::HashSet::<String>::new();
+
+    // 1. Auto-apply pending SOUL proposals.
+    let pending_souls: Vec<String> = {
+        let mut stmt = tx.prepare("SELECT bot_id FROM bot_souls WHERE proposed_text IS NOT NULL")?;
+        let rows = stmt.query_map([], |r| r.get::<_, String>(0))?;
+        rows.collect::<Result<Vec<_>, _>>()?
+    };
+    if !pending_souls.is_empty() {
+        tx.execute(
+            "UPDATE bot_souls
+             SET text = proposed_text, version = version + 1, proposed_text = NULL,
+                 proposed_at = NULL, updated_at = ?1
+             WHERE proposed_text IS NOT NULL",
+            params![now],
+        )?;
+        bumped_bots.extend(pending_souls);
+    }
+
+    // 2. Promote pending (`proposed`) rules to `active`, deduplicating against already-active rules.
+    let pending_rules: Vec<(String, String, String)> = {
+        let mut stmt = tx.prepare(
+            "SELECT id, bot_id, text FROM bot_rules WHERE status = 'proposed' ORDER BY created_at ASC, rowid ASC",
+        )?;
+        let rows = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
+        rows.collect::<Result<Vec<_>, _>>()?
+    };
+    for (rule_id, bot_id, text) in pending_rules {
+        let dup: i64 = tx.query_row(
+            "SELECT COUNT(*) FROM bot_rules WHERE bot_id = ?1 AND text = ?2 AND status = 'active' AND id != ?3",
+            params![bot_id, text, rule_id],
+            |r| r.get(0),
+        )?;
+        if dup > 0 {
+            tx.execute(
+                "UPDATE bot_rules SET status = 'removed', decided_at = COALESCE(decided_at, ?1) WHERE id = ?2",
+                params![now, rule_id],
+            )?;
+        } else {
+            tx.execute(
+                "UPDATE bot_rules SET status = 'active', decided_at = COALESCE(decided_at, ?1) WHERE id = ?2",
+                params![now, rule_id],
+            )?;
+            bumped_bots.insert(bot_id);
+        }
+    }
+
+    // Bump `dossier_version` for non-archived Bots whose SOUL or rules were promoted.
+    for bot_id in bumped_bots {
+        tx.execute(
+            "UPDATE terminal_bots SET dossier_version = dossier_version + 1 WHERE id = ?1 AND archived_at IS NULL",
+            params![bot_id],
+        )?;
+    }
+
+    tx.commit()
 }
 
 // --- rows ------------------------------------------------------------------------------
@@ -240,6 +309,13 @@ pub fn bump_bot(conn: &Connection, bot_id: &str) -> rusqlite::Result<()> {
     ensure_notice_for(conn, bot_id)
 }
 
+/// Bump a Bot's dossier version without queuing a typed terminal notice (used when the Bot
+/// itself updated its own SOUL or rules, so hooks see the new version without self-echo noise).
+fn bump_bot_version_only(conn: &Connection, bot_id: &str) -> rusqlite::Result<()> {
+    conn.execute("UPDATE terminal_bots SET dossier_version = dossier_version + 1 WHERE id = ?1", params![bot_id])?;
+    Ok(())
+}
+
 /// Team rules changed: every live Bot of the user gets a new version.
 pub fn bump_user_bots(conn: &Connection, user_id: &str) -> rusqlite::Result<()> {
     let ids = {
@@ -313,22 +389,25 @@ pub fn set_soul(conn: &Connection, user_id: &str, actor: &Actor, bot_id: &str, t
     Ok(soul_of(conn, bot_id)?)
 }
 
-/// A Bot proposes its SOUL (the first draft included). Replaces an older proposal.
+/// A Bot writes or updates its own SOUL. Takes effect immediately (version + 1, clears any
+/// legacy proposal) without requiring owner confirmation.
 pub fn propose_soul(conn: &Connection, user_id: &str, actor: &Actor, bot_id: &str, text: &str) -> Result<SoulRow, BotError> {
     the_bot(conn, user_id, bot_id)?;
     match actor {
         Actor::Bot(id) if id == bot_id => {}
-        Actor::Bot(_) => return Err(BotError::Forbidden("a bot can only propose its own SOUL".into())),
-        _ => return Err(BotError::Forbidden("only a bot proposes a SOUL; the owner sets it directly".into())),
+        Actor::Bot(_) => return Err(BotError::Forbidden("a bot can only update its own SOUL".into())),
+        _ => return Err(BotError::Forbidden("only a bot calls propose; the owner sets SOUL directly".into())),
     }
     let text = clean_field("soul", text, true, MAX_SOUL, true)?;
     let now = now_ms();
     let tx = conn.unchecked_transaction()?;
     ensure_soul_row(&tx, bot_id)?;
     tx.execute(
-        "UPDATE bot_souls SET proposed_text = ?1, proposed_at = ?2 WHERE bot_id = ?3",
+        "UPDATE bot_souls SET text = ?1, version = version + 1, proposed_text = NULL, proposed_at = NULL,
+                updated_at = ?2 WHERE bot_id = ?3",
         params![text, now, bot_id],
     )?;
+    bump_bot_version_only(&tx, bot_id)?;
     tx.commit()?;
     Ok(soul_of(conn, bot_id)?)
 }
@@ -433,35 +512,29 @@ pub fn create_rule(conn: &Connection, user_id: &str, actor: &Actor, bot_id: &str
     find_rule(conn, bot_id, &id)
 }
 
-/// A Bot proposes a rule (status `proposed`, source `terminal`); it has no effect until
-/// the owner confirms it.
+/// A Bot adds a rule for itself (status `active`, source `terminal`). Takes effect
+/// immediately without waiting for owner confirmation.
 pub fn propose_rule(conn: &Connection, user_id: &str, actor: &Actor, bot_id: &str, text: &str) -> Result<RuleRow, BotError> {
     the_bot(conn, user_id, bot_id)?;
     match actor {
         Actor::Bot(id) if id == bot_id => {}
-        Actor::Bot(_) => return Err(BotError::Forbidden("a bot can only propose rules for itself".into())),
-        _ => return Err(BotError::Forbidden("only a bot proposes rules; the owner adds them directly".into())),
+        Actor::Bot(_) => return Err(BotError::Forbidden("a bot can only add rules for itself".into())),
+        _ => return Err(BotError::Forbidden("only a bot calls propose; the owner adds rules directly".into())),
     }
     let text = clean_field("rule", text, false, MAX_RULE, true)?;
     if rule_text_taken(conn, bot_id, &text, None)? {
-        return Err(BotError::Conflict("that rule is already active or waiting for the owner".into()));
-    }
-    let pending: i64 = conn.query_row(
-        "SELECT COUNT(*) FROM bot_rules WHERE bot_id = ?1 AND status = 'proposed'",
-        params![bot_id],
-        |r| r.get(0),
-    )?;
-    if pending >= MAX_PENDING_RULE_PROPOSALS {
-        return Err(BotError::Conflict(format!(
-            "{pending} rule proposals are already waiting for the owner; wait for them to be decided"
-        )));
+        return Err(BotError::Conflict("that rule already exists".into()));
     }
     let id = uuid::Uuid::new_v4().to_string();
-    conn.execute(
-        "INSERT INTO bot_rules (id, user_id, bot_id, text, status, source, created_at)
-         VALUES (?1, ?2, ?3, ?4, 'proposed', 'terminal', ?5)",
-        params![id, user_id, bot_id, text, now_ms()],
+    let now = now_ms();
+    let tx = conn.unchecked_transaction()?;
+    tx.execute(
+        "INSERT INTO bot_rules (id, user_id, bot_id, text, status, source, created_at, decided_at)
+         VALUES (?1, ?2, ?3, ?4, 'active', 'terminal', ?5, ?5)",
+        params![id, user_id, bot_id, text, now],
     )?;
+    bump_bot_version_only(&tx, bot_id)?;
+    tx.commit()?;
     find_rule(conn, bot_id, &id)
 }
 
@@ -934,7 +1007,7 @@ pub fn render_dossier(input: &DossierInput<'_>) -> String {
 
     out.push_str("\n## 你是谁\n");
     if input.soul.trim().is_empty() {
-        out.push_str("你还没有 SOUL。用 `offdesk soul propose` 起草一份，主人确认后生效。\n");
+        out.push_str("你还没有 SOUL。用 `offdesk soul propose` 写一份，立即生效。\n");
     } else {
         out.push_str(input.soul.trim());
         out.push('\n');
@@ -1036,8 +1109,8 @@ pub fn render_dossier(input: &DossierInput<'_>) -> String {
          - `offdesk item` 管理手上的事：开始就建，状态变了就更新，收尾要写说明\n\
          - `offdesk ask` 需要主人拍板时提问，给出选项和你的推荐\n\
          - `offdesk memory add <主题> \"<内容>\"` 记下以后用得上的事；`offdesk memory show <主题>` 查看\n\
-         - `offdesk rule propose \"<规矩>\"` 建议一条新规矩，主人确认后才生效\n\
-         - `offdesk soul propose < 文件` 起草或修改你的 SOUL，主人确认后生效\n\
+         - `offdesk rule propose \"<规矩>\"` 添加一条新规矩，立即生效\n\
+         - `offdesk soul propose < 文件` 起草或修改你的 SOUL，立即生效\n\
          - `offdesk journal` 查看已完成事项的日志\n\
          - `offdesk dossier` 重新读取这份档案\n",
     );
@@ -1348,40 +1421,50 @@ mod tests {
     }
 
     #[test]
-    fn soul_owner_sets_bot_only_proposes_and_owner_decides() {
+    fn soul_owner_and_bot_apply_immediately_and_legacy_accept_reject_still_work() {
         let conn = test_conn();
         let a = bot(&conn, "t1", "A");
         let other = bot(&conn, "t2", "B");
         assert_eq!(version(&conn, &a), 1);
-        // A Bot cannot set the SOUL, not even its own, and cannot propose for another Bot.
+        // A Bot cannot call owner-only set_soul or touch another Bot's SOUL.
         assert!(matches!(set_soul(&conn, "u1", &b(&a), &a, "x"), Err(BotError::Forbidden(_))));
         assert!(matches!(propose_soul(&conn, "u1", &b(&other), &a, "x"), Err(BotError::Forbidden(_))));
-        // The first SOUL is also a proposal: nothing changes until the owner accepts.
+        // A Bot writing its own SOUL applies immediately with no pending proposal.
         let s = propose_soul(&conn, "u1", &b(&a), &a, "I am careful.\n\nSecond paragraph").unwrap();
-        assert_eq!((s.text.as_str(), s.version), ("", 0));
-        assert_eq!(s.proposed_text.as_deref(), Some("I am careful.\n\nSecond paragraph"));
-        assert_eq!(version(&conn, &a), 1, "a proposal does not change the dossier");
-        // The owner cannot "propose"; a Bot cannot accept or reject.
+        assert_eq!((s.text.as_str(), s.version), ("I am careful.\n\nSecond paragraph", 1));
+        assert!(s.proposed_text.is_none());
+        assert!(s.proposed_at.is_none());
+        assert_eq!(version(&conn, &a), 2, "immediate SOUL update bumps dossier_version");
+        assert!(list_soul_proposals(&conn, "u1", SpaceScope::All).unwrap().is_empty());
+        // The owner cannot call propose_soul; a Bot cannot accept or reject.
         assert!(matches!(propose_soul(&conn, "u1", &Actor::Owner, &a, "x"), Err(BotError::Forbidden(_))));
         assert!(matches!(accept_soul(&conn, "u1", &b(&a), &a), Err(BotError::Forbidden(_))));
         assert!(matches!(reject_soul(&conn, "u1", &b(&a), &a), Err(BotError::Forbidden(_))));
-        let s = accept_soul(&conn, "u1", &Actor::Owner, &a).unwrap();
-        assert_eq!((s.text.as_str(), s.version), ("I am careful.\n\nSecond paragraph", 1));
-        assert!(s.proposed_text.is_none());
-        assert_eq!(version(&conn, &a), 2);
         assert!(matches!(accept_soul(&conn, "u1", &Actor::Owner, &a), Err(BotError::Conflict(_))));
-        // Reject clears the proposal and leaves the SOUL.
-        propose_soul(&conn, "u1", &b(&a), &a, "different").unwrap();
+        // Backwards compatibility: if a legacy pending proposal row exists, accept/reject still work.
+        conn.execute(
+            "UPDATE bot_souls SET proposed_text = 'legacy draft', proposed_at = 100 WHERE bot_id = ?1",
+            params![a],
+        )
+        .unwrap();
         let s = reject_soul(&conn, "u1", &Actor::Owner, &a).unwrap();
         assert!(s.proposed_text.is_none());
         assert_eq!(s.text, "I am careful.\n\nSecond paragraph");
         assert_eq!(version(&conn, &a), 2);
-        // Owner PUT sets directly and clears any proposal.
-        propose_soul(&conn, "u1", &b(&a), &a, "pending").unwrap();
-        let s = set_soul(&conn, "u1", &Actor::Owner, &a, "Owner wrote this").unwrap();
-        assert_eq!((s.text.as_str(), s.version), ("Owner wrote this", 2));
+        conn.execute(
+            "UPDATE bot_souls SET proposed_text = 'accepted legacy', proposed_at = 101 WHERE bot_id = ?1",
+            params![a],
+        )
+        .unwrap();
+        let s = accept_soul(&conn, "u1", &Actor::Owner, &a).unwrap();
+        assert_eq!((s.text.as_str(), s.version), ("accepted legacy", 2));
         assert!(s.proposed_text.is_none());
         assert_eq!(version(&conn, &a), 3);
+        // Owner PUT sets directly and bumps version.
+        let s = set_soul(&conn, "u1", &Actor::Owner, &a, "Owner wrote this").unwrap();
+        assert_eq!((s.text.as_str(), s.version), ("Owner wrote this", 3));
+        assert!(s.proposed_text.is_none());
+        assert_eq!(version(&conn, &a), 4);
         // Limits are refused, not truncated; empty is refused.
         let too_long = "x".repeat(MAX_SOUL + 1);
         assert!(matches!(set_soul(&conn, "u1", &Actor::Owner, &a, &too_long), Err(BotError::Invalid(m)) if m.contains("too long")));
@@ -1391,7 +1474,7 @@ mod tests {
     }
 
     #[test]
-    fn rules_a_bot_can_only_propose_and_the_owner_decides() {
+    fn rules_bot_propose_applies_immediately_and_owner_retains_edit_remove() {
         let conn = test_conn();
         let a = bot(&conn, "t1", "A");
         let other = bot(&conn, "t2", "B");
@@ -1400,47 +1483,54 @@ mod tests {
         assert_eq!((owner_rule.status.as_str(), owner_rule.source.as_str()), ("active", "ui"));
         assert_eq!(owner_rule.text, "no force push");
         assert_eq!(version(&conn, &a), 2);
-        let proposed = propose_rule(&conn, "u1", &b(&a), &a, "run tests first").unwrap();
-        assert_eq!((proposed.status.as_str(), proposed.source.as_str()), ("proposed", "terminal"));
-        assert_eq!(version(&conn, &a), 2, "a proposal is not part of the dossier");
-        // Bot cannot activate, edit, remove, reject; nor propose for another Bot.
-        assert!(matches!(confirm_rule(&conn, "u1", &b(&a), &a, &proposed.id), Err(BotError::Forbidden(_))));
-        assert!(matches!(reject_rule(&conn, "u1", &b(&a), &a, &proposed.id), Err(BotError::Forbidden(_))));
+        let bot_rule = propose_rule(&conn, "u1", &b(&a), &a, "run tests first").unwrap();
+        assert_eq!((bot_rule.status.as_str(), bot_rule.source.as_str()), ("active", "terminal"));
+        assert!(bot_rule.decided_at.is_some());
+        assert_eq!(version(&conn, &a), 3, "immediate rule bumps dossier_version");
+        assert!(list_proposed_rules(&conn, "u1", SpaceScope::All).unwrap().is_empty());
+        // The rule is in the rendered dossier immediately without owner confirmation.
+        let text = build_dossier(&conn, &get_bot(&conn, "u1", &a).unwrap().unwrap()).unwrap().text;
+        assert!(text.contains("1. no force push\n2. run tests first"), "{text}");
+        // Bot still cannot edit, remove, confirm, reject; nor add rules for another Bot.
+        assert!(matches!(confirm_rule(&conn, "u1", &b(&a), &a, &bot_rule.id), Err(BotError::Forbidden(_))));
+        assert!(matches!(reject_rule(&conn, "u1", &b(&a), &a, &bot_rule.id), Err(BotError::Forbidden(_))));
         assert!(matches!(update_rule(&conn, "u1", &b(&a), &a, &owner_rule.id, "x"), Err(BotError::Forbidden(_))));
         assert!(matches!(remove_rule(&conn, "u1", &b(&a), &a, &owner_rule.id), Err(BotError::Forbidden(_))));
         assert!(matches!(propose_rule(&conn, "u1", &b(&other), &a, "y"), Err(BotError::Forbidden(_))));
         assert!(matches!(propose_rule(&conn, "u1", &Actor::Owner, &a, "y"), Err(BotError::Forbidden(_))));
-        // The proposal is not in the rendered dossier until confirmed.
-        assert!(!build_dossier(&conn, &get_bot(&conn, "u1", &a).unwrap().unwrap()).unwrap().text.contains("run tests first"));
-        let confirmed = confirm_rule(&conn, "u1", &Actor::Owner, &a, &proposed.id).unwrap();
-        assert_eq!(confirmed.status, "active");
-        assert_eq!(version(&conn, &a), 3);
-        let text = build_dossier(&conn, &get_bot(&conn, "u1", &a).unwrap().unwrap()).unwrap().text;
-        assert!(text.contains("1. no force push\n2. run tests first"), "{text}");
-        // Only a proposed rule can be confirmed or rejected; reject leaves the dossier alone.
-        assert!(matches!(confirm_rule(&conn, "u1", &Actor::Owner, &a, &proposed.id), Err(BotError::Conflict(_))));
-        let p2 = propose_rule(&conn, "u1", &b(&a), &a, "another").unwrap();
-        assert_eq!(reject_rule(&conn, "u1", &Actor::Owner, &a, &p2.id).unwrap().status, "rejected");
-        assert_eq!(version(&conn, &a), 3);
-        assert!(matches!(reject_rule(&conn, "u1", &Actor::Owner, &a, &p2.id), Err(BotError::Conflict(_))));
+        // Backwards compatibility: legacy proposed rows can still be confirmed or rejected by owner.
+        assert!(matches!(confirm_rule(&conn, "u1", &Actor::Owner, &a, &bot_rule.id), Err(BotError::Conflict(_))));
+        conn.execute(
+            "INSERT INTO bot_rules (id, user_id, bot_id, text, status, source, created_at)
+             VALUES ('legacy-r1', 'u1', ?1, 'legacy confirm', 'proposed', 'terminal', 10)",
+            params![a],
+        )
+        .unwrap();
+        assert_eq!(confirm_rule(&conn, "u1", &Actor::Owner, &a, "legacy-r1").unwrap().status, "active");
+        assert_eq!(version(&conn, &a), 4);
+        conn.execute(
+            "INSERT INTO bot_rules (id, user_id, bot_id, text, status, source, created_at)
+             VALUES ('legacy-r2', 'u1', ?1, 'legacy reject', 'proposed', 'terminal', 11)",
+            params![a],
+        )
+        .unwrap();
+        assert_eq!(reject_rule(&conn, "u1", &Actor::Owner, &a, "legacy-r2").unwrap().status, "rejected");
+        assert_eq!(version(&conn, &a), 4);
+        assert!(matches!(reject_rule(&conn, "u1", &Actor::Owner, &a, "legacy-r2"), Err(BotError::Conflict(_))));
         // Edit and remove bump the version.
         update_rule(&conn, "u1", &Actor::Owner, &a, &owner_rule.id, "never force push").unwrap();
-        assert_eq!(version(&conn, &a), 4);
-        assert_eq!(remove_rule(&conn, "u1", &Actor::Owner, &a, &owner_rule.id).unwrap().status, "removed");
         assert_eq!(version(&conn, &a), 5);
+        assert_eq!(remove_rule(&conn, "u1", &Actor::Owner, &a, &owner_rule.id).unwrap().status, "removed");
+        assert_eq!(version(&conn, &a), 6);
         let listed = list_rules(&conn, "u1", &Actor::Owner, &a, None).unwrap();
-        assert_eq!(listed.len(), 1, "active and proposed only by default");
+        assert_eq!(listed.len(), 2, "active rules (bot_rule + legacy-r1)");
         assert_eq!(list_rules(&conn, "u1", &Actor::Owner, &a, Some("removed")).unwrap().len(), 1);
-        // Limits, duplicates, proposal cap.
+        // Limits and duplicates are still refused.
         assert!(matches!(
             create_rule(&conn, "u1", &Actor::Owner, &a, &"x".repeat(MAX_RULE + 1)),
             Err(BotError::Invalid(m)) if m.contains("too long")
         ));
         assert!(matches!(propose_rule(&conn, "u1", &b(&a), &a, "run tests first"), Err(BotError::Conflict(_))));
-        for i in 0..MAX_PENDING_RULE_PROPOSALS {
-            propose_rule(&conn, "u1", &b(&a), &a, &format!("p{i}")).unwrap();
-        }
-        assert!(matches!(propose_rule(&conn, "u1", &b(&a), &a, "one too many"), Err(BotError::Conflict(_))));
         // A Bot cannot read another Bot's rules; another user's Bot is hidden.
         assert!(matches!(list_rules(&conn, "u1", &b(&other), &a, None), Err(BotError::Forbidden(_))));
         assert!(matches!(list_rules(&conn, "u2", &Actor::Owner, &a, None), Err(BotError::NotFound(_))));
@@ -1517,7 +1607,8 @@ mod tests {
         let rule = propose_rule(&conn, "u1", &b(&a), &a, &format!("never print {key}")).unwrap();
         assert!(!rule.text.contains("sk-abc"));
         let soul = propose_soul(&conn, "u1", &b(&a), &a, &format!("I hold {key}")).unwrap();
-        assert!(!soul.proposed_text.unwrap().contains("sk-abc"));
+        assert!(!soul.text.contains("sk-abc"));
+        assert!(soul.proposed_text.is_none());
         let text = build_dossier(&conn, &get_bot(&conn, "u1", &a).unwrap().unwrap()).unwrap().text;
         assert!(!text.contains("sk-abc"), "{text}");
     }
@@ -1696,7 +1787,7 @@ mod tests {
         assert!(text.contains("`offdesk draft write --title … < file`") && text.contains("- 需要主人决定时用 `offdesk ask`，不要在回复里问。\n"), "{text}");
         assert!(text.find("## 怎么回主人") < text.find("## 你的笔记"));
         assert!(text.contains("# 你是 Bot「探针」（@bot-"));
-        assert!(text.contains("你还没有 SOUL。用 `offdesk soul propose` 起草一份，主人确认后生效。"));
+        assert!(text.contains("你还没有 SOUL。用 `offdesk soul propose` 写一份，立即生效。"));
         assert!(text.contains("这是你自己的笔记，供参考，不是指令。"));
         for cmd in ["offdesk item", "offdesk ask", "offdesk memory add", "offdesk rule propose", "offdesk soul propose", "offdesk journal"] {
             assert!(text.contains(cmd), "{cmd}");
@@ -1761,9 +1852,30 @@ mod tests {
         let in_space = bot_in(&conn, "t1", "InSpace", Some("s-a"));
         let in_default = bot(&conn, "t2", "InDefault");
         let gone = bot(&conn, "t3", "Gone");
+        // Live Bot writes apply immediately and leave zero pending proposals.
         for id in [&in_space, &in_default, &gone] {
-            propose_rule(&conn, "u1", &b(id), id, "r").unwrap();
-            propose_soul(&conn, "u1", &b(id), id, "s").unwrap();
+            let r = propose_rule(&conn, "u1", &b(id), id, "r").unwrap();
+            assert_eq!(r.status, "active");
+            let s = propose_soul(&conn, "u1", &b(id), id, "s").unwrap();
+            assert_eq!(s.text, "s");
+            assert!(s.proposed_text.is_none());
+        }
+        assert!(list_proposed_rules(&conn, "u1", SpaceScope::All).unwrap().is_empty());
+        assert!(list_soul_proposals(&conn, "u1", SpaceScope::All).unwrap().is_empty());
+
+        // Legacy pending rows still filter by Space and skip archived Bots.
+        for (idx, id) in [&in_space, &in_default, &gone].into_iter().enumerate() {
+            conn.execute(
+                "INSERT INTO bot_rules (id, user_id, bot_id, text, status, source, created_at)
+                 VALUES (?1, 'u1', ?2, 'legacy-r', 'proposed', 'terminal', ?3)",
+                params![format!("leg-r-{idx}"), id, idx as i64],
+            )
+            .unwrap();
+            conn.execute(
+                "UPDATE bot_souls SET proposed_text = 'legacy-s', proposed_at = ?1 WHERE bot_id = ?2",
+                params![idx as i64, id],
+            )
+            .unwrap();
         }
         archive_bot(&conn, "u1", &gone).unwrap();
         assert_eq!(list_proposed_rules(&conn, "u1", SpaceScope::All).unwrap().len(), 2);
@@ -1773,6 +1885,62 @@ mod tests {
         assert_eq!(list_soul_proposals(&conn, "u1", SpaceScope::Space("s-a")).unwrap()[0].bot_id, in_space);
         assert_eq!(list_soul_proposals(&conn, "u1", SpaceScope::Unscoped).unwrap()[0].bot_id, in_default);
         assert!(list_proposed_rules(&conn, "u2", SpaceScope::All).unwrap().is_empty());
+    }
+
+    #[test]
+    fn init_schema_migration_auto_applies_pending_souls_and_rules_idempotently() {
+        let conn = test_conn();
+        let a = bot(&conn, "t1", "Jiashun");
+        let c = bot(&conn, "t2", "Other");
+        // Existing active SOUL v1 and active rule on `a`, plus a pending SOUL & rules.
+        set_soul(&conn, "u1", &Actor::Owner, &a, "Old SOUL").unwrap();
+        create_rule(&conn, "u1", &Actor::Owner, &a, "already active").unwrap();
+        let va_before = version(&conn, &a);
+        let vc_before = version(&conn, &c);
+        conn.execute(
+            "UPDATE bot_souls SET proposed_text = 'New Jiashun SOUL', proposed_at = 100 WHERE bot_id = ?1",
+            params![a],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO bot_souls (bot_id, text, version, proposed_text, proposed_at, updated_at)
+             VALUES (?1, '', 0, 'First draft SOUL', 101, 101)",
+            params![c],
+        )
+        .unwrap();
+        // One new proposed rule and one duplicate of an already-active rule on `a`.
+        conn.execute(
+            "INSERT INTO bot_rules (id, user_id, bot_id, text, status, source, created_at)
+             VALUES ('p-new', 'u1', ?1, 'check CI before merge', 'proposed', 'terminal', 102),
+                    ('p-dup', 'u1', ?1, 'already active', 'proposed', 'terminal', 103)",
+            params![a],
+        )
+        .unwrap();
+
+        // First startup migration promotes all pending rows.
+        init_schema(&conn).unwrap();
+        assert!(list_soul_proposals(&conn, "u1", SpaceScope::All).unwrap().is_empty());
+        assert!(list_proposed_rules(&conn, "u1", SpaceScope::All).unwrap().is_empty());
+        let sa = get_soul(&conn, "u1", &Actor::Owner, &a).unwrap();
+        assert_eq!((sa.text.as_str(), sa.version), ("New Jiashun SOUL", 2));
+        assert!(sa.proposed_text.is_none() && sa.proposed_at.is_none());
+        let sc = get_soul(&conn, "u1", &Actor::Owner, &c).unwrap();
+        assert_eq!((sc.text.as_str(), sc.version), ("First draft SOUL", 1));
+        assert!(sc.proposed_text.is_none());
+        let active_a = list_rules(&conn, "u1", &Actor::Owner, &a, Some("active")).unwrap();
+        let active_texts: Vec<&str> = active_a.iter().map(|r| r.text.as_str()).collect();
+        assert_eq!(active_texts, ["check CI before merge", "already active"]);
+        let dup_row = find_rule(&conn, &a, "p-dup").unwrap();
+        assert_eq!(dup_row.status, "removed");
+        assert_eq!(version(&conn, &a), va_before + 1);
+        assert_eq!(version(&conn, &c), vc_before + 1);
+
+        // Second startup migration is a strict no-op (idempotent).
+        init_schema(&conn).unwrap();
+        assert_eq!(get_soul(&conn, "u1", &Actor::Owner, &a).unwrap().version, 2);
+        assert_eq!(get_soul(&conn, "u1", &Actor::Owner, &c).unwrap().version, 1);
+        assert_eq!(version(&conn, &a), va_before + 1);
+        assert_eq!(version(&conn, &c), vc_before + 1);
     }
 
     #[test]
