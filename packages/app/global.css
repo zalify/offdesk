@@ -70,6 +70,7 @@
     /* Offdesk Precision v3 brand accent (default: Electric Indigo). */
     --color-brand: #4F46E5;
     --color-brand-rgb: 79 70 229;
+    --color-brand-soft: rgb(var(--color-brand-rgb) / 0.10);
     --color-on-brand: #FFFFFF;
     --color-on-brand-rgb: 255 255 255;
   }
@@ -106,6 +107,7 @@
   :root[data-accent="indigo"] {
     --color-brand: #4F46E5;
     --color-brand-rgb: 79 70 229;
+    --color-brand-soft: rgb(var(--color-brand-rgb) / 0.10);
     --color-on-brand: #FFFFFF;
     --color-on-brand-rgb: 255 255 255;
   }
