@@ -687,7 +687,7 @@ export function PrecisionDesktopShell({
         {onNewChat ? (
           <Button
             variant="default"
-            size="default"
+            size="sm"
             className="w-full"
             data-testid="precision-new-session-btn"
             onClick={() => {
