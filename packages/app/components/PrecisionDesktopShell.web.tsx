@@ -29,11 +29,10 @@ import {
   type LocalTaskRefStore,
 } from "@/lib/localTaskRefs";
 import { detectOS, isTauri, isTauriMobile } from "@/lib/platform";
+import { cn } from "@/lib/cn";
 import { Logo } from "./Primitives.web";
 import { PrecisionCommandPalette } from "./PrecisionCommandPalette.web";
 import { Button } from "./ui";
-import "./Primitives.css";
-import "./PrecisionDesktopShell.css";
 
 export const PRECISION_SIDEBAR_WIDTH = 236;
 export const PRECISION_CHAT_COLUMN_WIDTH = 468;
@@ -336,9 +335,30 @@ const NAV_ICONS: Record<
   files: Folder,
 };
 
+const DOT_VARIANT_CLASSES: Record<PrecisionDotVariant, string> = {
+  idle: "bg-foreground-muted/70",
+  run: "bg-brand",
+  wa: "bg-amber-600 dark:bg-amber-500",
+  ok: "bg-green-600 dark:bg-green-500",
+  err: "bg-danger",
+};
+
 function dotClass(variant: PrecisionDotVariant): string {
-  return variant === "idle" ? "odk-dot" : `odk-dot ${variant}`;
+  return cn(
+    "inline-block h-1.5 w-1.5 shrink-0 rounded-full",
+    DOT_VARIANT_CLASSES[variant],
+  );
 }
+
+const AGENT_PRESENCE_CLASSES: Record<PrecisionAgentMember["status"], string> = {
+  working: "bg-brand",
+  idle: "bg-success",
+  waiting: "bg-warning",
+  offline: "bg-foreground-muted",
+};
+
+const SLOT_EMPTY_CLASS =
+  "flex flex-1 items-center justify-center p-6 font-mono text-xs text-foreground-muted";
 
 export function PrecisionDesktopShell({
   activeNav: controlledNav,
@@ -531,7 +551,7 @@ export function PrecisionDesktopShell({
         return activeAgent && renderAgentDossier ? (
           renderAgentDossier({ agent: activeAgent, activeThread })
         ) : (
-          <div className="odk-shell-slot-empty">
+          <div className={SLOT_EMPTY_CLASS}>
             {isZh ? "选择一个 AI 同事查看档案与记忆" : "Select an AI member to view profile & memory"}
           </div>
         );
@@ -539,75 +559,83 @@ export function PrecisionDesktopShell({
         return renderCanvas ? (
           renderCanvas({ activeThread })
         ) : (
-          <div className="odk-shell-slot-empty">{t("stage.canvas")}</div>
+          <div className={SLOT_EMPTY_CLASS}>{t("stage.canvas")}</div>
         );
       case "doc":
         return renderTaskDoc ? (
           renderTaskDoc({ mode: "doc", activeThread })
         ) : (
-          <div className="odk-shell-slot-empty">{t("stage.doc")}</div>
+          <div className={SLOT_EMPTY_CLASS}>{t("stage.doc")}</div>
         );
       case "task":
         return renderTaskDoc ? (
           renderTaskDoc({ mode: "task", activeThread })
         ) : (
-          <div className="odk-shell-slot-empty">{t("stage.task")}</div>
+          <div className={SLOT_EMPTY_CLASS}>{t("stage.task")}</div>
         );
       case "files":
         return renderFiles ? (
           renderFiles({ activeThread, surface: "stage" })
         ) : (
-          <div className="odk-shell-slot-empty">{t("stage.files")}</div>
+          <div className={SLOT_EMPTY_CLASS}>{t("stage.files")}</div>
         );
       case "terminal":
         return renderTerminal ? (
           renderTerminal({ activeThread })
         ) : (
-          <div className="odk-shell-slot-empty">{t("stage.terminal")}</div>
+          <div className={SLOT_EMPTY_CLASS}>{t("stage.terminal")}</div>
         );
     }
   };
 
-  const shellClassName = [
-    "odk-shell",
-    tauriDesktop ? "odk-shell-tauri" : "",
-    className ?? "",
-  ]
-    .filter(Boolean)
-    .join(" ");
+  const dragRegionStyle = tauriDesktop
+    ? ({ WebkitAppRegion: "drag" } as React.CSSProperties)
+    : undefined;
+  const noDragRegionStyle = tauriDesktop
+    ? ({ WebkitAppRegion: "no-drag" } as React.CSSProperties)
+    : undefined;
 
   return (
     <div
-      className={shellClassName}
+      className={cn(
+        "box-border flex h-full min-h-0 w-full overflow-hidden bg-background py-2 pr-2 pl-0 font-sans text-foreground",
+        className,
+      )}
       data-testid="precision-desktop-shell"
       data-active-nav={activeNav}
       data-active-stage={activeStageTab}
     >
       {/* 236px Inset Sidebar */}
       <aside
-        className="odk-shell-sidebar"
+        className="box-border flex min-h-0 w-[236px] shrink-0 select-none flex-col gap-2.5 pt-2 pr-2.5 pb-1 pl-3"
         aria-label="Primary navigation"
         data-testid="precision-sidebar"
       >
         {isMacTauri ? (
           <div
-            className="odk-shell-mac-traffic-gutter"
+            className="-mt-1 -mr-2.5 -mb-1 -ml-3 h-[18px] shrink-0"
+            style={{ WebkitAppRegion: "drag" } as React.CSSProperties}
             data-tauri-drag-region
             aria-hidden="true"
           />
         ) : null}
 
         <div
-          className="odk-shell-brand"
+          className="flex min-h-8 items-center justify-between gap-2 px-1"
+          style={dragRegionStyle}
           data-tauri-drag-region={tauriDesktop ? true : undefined}
         >
-          <div className="odk-shell-brand-lockup">
+          <div className="inline-flex min-w-0 items-center gap-2">
             <Logo size={22} title="Offdesk" />
-            <span className="odk-shell-brand-name">offdesk</span>
+            <span className="whitespace-nowrap font-sans text-[15px] font-semibold tracking-[-0.02em] text-foreground">
+              offdesk
+            </span>
           </div>
-          <button
-            type="button"
-            className="odk-shell-cmdk"
+          <Button
+            variant="outline"
+            size="xs"
+            className="h-[26px] gap-1 rounded-[7px] px-2 text-xs text-foreground-muted hover:border-border hover:bg-surface hover:text-foreground"
+            style={noDragRegionStyle}
             onClick={() => {
               if (onOpenCommandPalette) {
                 onOpenCommandPalette();
@@ -620,18 +648,22 @@ export function PrecisionDesktopShell({
             data-testid="precision-cmdk-trigger"
           >
             ⌘K
-          </button>
+          </Button>
         </div>
 
         {agents.length > 0 ? (
           <div
-            className="odk-shell-agents-strip"
+            className="flex shrink-0 flex-col gap-1.5 pt-0.5 pb-1.5"
             data-testid="precision-agents-list"
           >
-            <div className="odk-shell-agents-strip-label">
+            <div className="px-1 font-sans text-[11.5px] font-medium text-foreground-muted">
               {`Agents (${agents.length})`}
             </div>
-            <div className="odk-shell-agents-rail" role="list" aria-label="Agents">
+            <div
+              className="flex items-start gap-2 overflow-x-auto px-0.5 pt-0.5 pb-1 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
+              role="list"
+              aria-label="Agents"
+            >
               {agents.map((agent) => {
                 const isActive = activeThread?.id === agent.terminalId;
                 const initial = (agent.name.trim()[0] ?? "A").toUpperCase();
@@ -640,7 +672,10 @@ export function PrecisionDesktopShell({
                     key={agent.id}
                     type="button"
                     role="listitem"
-                    className="odk-shell-agent-chip"
+                    className={cn(
+                      "box-border flex w-[52px] shrink-0 cursor-pointer flex-col items-center gap-1 rounded-[10px] border-0 bg-transparent px-0.5 py-1 font-sans transition-colors duration-150 hover:bg-surface-hover/50 hover:text-foreground",
+                      isActive ? "text-foreground" : "text-foreground-muted",
+                    )}
                     data-active={isActive ? "true" : "false"}
                     data-testid={`precision-agent-${agent.id}`}
                     onClick={() => {
@@ -666,17 +701,33 @@ export function PrecisionDesktopShell({
                     }}
                     title={agent.role ? `${agent.name} · ${agent.role}` : agent.name}
                   >
-                    <span className="odk-shell-agent-avatar" aria-hidden="true">
+                    <span
+                      className={cn(
+                        "relative inline-flex h-[34px] w-[34px] shrink-0 items-center justify-center rounded-full border text-[13.5px] font-semibold shadow-sm transition-all duration-150",
+                        isActive
+                          ? "border-brand bg-brand-soft text-brand shadow-[0_0_0_2px_rgb(var(--color-brand-rgb,79_70_229)/0.18)]"
+                          : "border-border-outline bg-surface text-foreground",
+                      )}
+                      aria-hidden="true"
+                    >
                       {initial}
                       <span
-                        className="odk-shell-agent-presence"
+                        className={cn(
+                          "absolute -right-px -bottom-px h-[9px] w-[9px] rounded-full border-2 border-background",
+                          AGENT_PRESENCE_CLASSES[agent.status],
+                        )}
                         data-state={agent.status}
                       />
                       {agent.unread ? (
-                        <span className="odk-shell-agent-unread" aria-label="Unread" />
+                        <span
+                          className="absolute -top-px -right-px h-2 w-2 rounded-full border-[1.5px] border-background bg-brand"
+                          aria-label="Unread"
+                        />
                       ) : null}
                     </span>
-                    <span className="odk-shell-agent-caption">{agent.name}</span>
+                    <span className="w-full truncate text-center text-[11px] font-medium leading-[1.2]">
+                      {agent.name}
+                    </span>
                   </button>
                 );
               })}
@@ -701,7 +752,7 @@ export function PrecisionDesktopShell({
           </Button>
         ) : null}
 
-        <nav className="odk-shell-nav" aria-label="Workflow">
+        <nav className="flex shrink-0 flex-col gap-0.5" aria-label="Workflow">
           {PRECISION_NAV_ITEMS.map(({ id, labelKey }) => {
             const Icon = NAV_ICONS[id];
             const isCurrent = activeNav === id;
@@ -709,7 +760,12 @@ export function PrecisionDesktopShell({
               <button
                 key={id}
                 type="button"
-                className="odk-shell-nav-item"
+                className={cn(
+                  "box-border flex h-[34px] w-full cursor-pointer items-center gap-[9px] rounded-lg border px-2.5 text-left font-sans text-sm font-medium transition-all duration-150",
+                  isCurrent
+                    ? "border-border-outline bg-surface text-foreground shadow-sm"
+                    : "border-transparent bg-transparent text-foreground-muted hover:bg-surface-hover/60 hover:text-foreground",
+                )}
                 aria-current={isCurrent ? "page" : undefined}
                 data-testid={`precision-nav-${id}`}
                 onClick={() => handleSelectNav(id)}
@@ -717,7 +773,10 @@ export function PrecisionDesktopShell({
                 <Icon
                   size={15}
                   strokeWidth={1.8}
-                  className="odk-shell-nav-icon"
+                  className={cn(
+                    "shrink-0",
+                    isCurrent ? "text-brand" : "text-foreground-muted",
+                  )}
                 />
                 <span>{t(labelKey)}</span>
               </button>
@@ -726,12 +785,12 @@ export function PrecisionDesktopShell({
         </nav>
 
         <div
-          className="odk-shell-threads"
+          className="flex min-h-0 flex-1 flex-col gap-0.5 overflow-y-auto border-t border-border-outline pt-2.5"
           role="list"
           aria-label="Active threads"
           data-testid="precision-threads-list"
         >
-          <div className="odk-shell-threads-label">
+          <div className="px-2.5 pb-1 font-sans text-xs font-medium text-foreground-muted">
             {isZh
               ? `对话 (${regularThreads.length})`
               : `Chats (${regularThreads.length})`}
@@ -745,7 +804,12 @@ export function PrecisionDesktopShell({
                 key={record.id}
                 type="button"
                 role="listitem"
-                className="odk-shell-thread"
+                className={cn(
+                  "box-border flex min-h-8 w-full cursor-pointer items-center gap-2 rounded-lg border px-2.5 py-1.5 text-left font-sans text-[13px] transition-all duration-150",
+                  isActive
+                    ? "border-border-outline bg-surface text-foreground shadow-sm"
+                    : "border-transparent bg-transparent text-foreground-muted hover:bg-surface-hover/60 hover:text-foreground",
+                )}
                 data-active={isActive ? "true" : "false"}
                 data-testid={`precision-thread-${record.ref}`}
                 onClick={() => handleSelectThread(record)}
@@ -762,28 +826,41 @@ export function PrecisionDesktopShell({
                 title={`${displayRef} · ${record.title}`}
               >
                 <span className={dotClass(dotVariant)} aria-hidden="true" />
-                <span className="odk-shell-thread-ref">{displayRef}</span>
-                <span className="odk-shell-thread-title">{record.title}</span>
+                <span
+                  className={cn(
+                    "shrink-0 font-mono text-[11px] font-medium",
+                    isActive ? "text-brand" : "text-foreground-muted",
+                  )}
+                >
+                  {displayRef}
+                </span>
+                <span className="min-w-0 flex-1 truncate">{record.title}</span>
               </button>
             );
           })}
         </div>
 
-        <div className="odk-shell-footer">
+        <div className="flex shrink-0 items-center gap-1.5 border-t border-border-outline pt-2">
           <button
             type="button"
-            className="odk-shell-relay-pill"
+            className="box-border inline-flex h-[30px] min-w-0 flex-1 cursor-pointer items-center gap-[7px] rounded-full border border-border-outline bg-surface px-2.5 text-left font-mono text-[11px] font-medium text-foreground-secondary transition-colors duration-150 hover:border-border hover:bg-background-secondary"
             onClick={onRelayClick}
             title={relayLabel}
             data-testid="precision-relay-pill"
           >
             <span className={dotClass(relayDotVariant)} aria-hidden="true" />
-            <span className="odk-shell-relay-text">{relayLabel}</span>
+            <span className="min-w-0 truncate">{relayLabel}</span>
           </button>
 
-          <button
-            type="button"
-            className="odk-shell-settings-btn"
+          <Button
+            variant="ghost"
+            size="icon-xs"
+            className={cn(
+              "h-[30px] w-[30px] rounded-[7px] border",
+              activeNav === "settings"
+                ? "border-border-outline bg-surface text-brand hover:bg-surface hover:text-brand"
+                : "border-transparent text-foreground-muted hover:bg-surface-hover/60 hover:text-foreground",
+            )}
             aria-label={t("nav.settings")}
             title={t("nav.settings")}
             aria-current={activeNav === "settings" ? "page" : undefined}
@@ -791,20 +868,27 @@ export function PrecisionDesktopShell({
             onClick={() => handleSelectNav("settings")}
           >
             <Settings size={15} strokeWidth={1.8} />
-          </button>
+          </Button>
         </div>
       </aside>
 
-      {/* Rounded Main Panel */}
-      <main className="odk-shell-main" data-testid="precision-main-panel">
+      {/* Rounded Main Panel (Coss UI CardFrame: 16px outer frame + 12px inner card) */}
+      <main
+        className="box-border flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden rounded-2xl border border-border-outline bg-background bg-clip-padding shadow-sm"
+        data-testid="precision-main-panel"
+      >
         {splitMode ? (
-          <div className="odk-shell-split" data-testid="precision-chat-split">
+          <div
+            className="flex min-h-0 min-w-0 flex-1"
+            data-testid="precision-chat-split"
+          >
             <section
-              className={
+              className={cn(
+                "box-border flex min-h-0 flex-col overflow-hidden bg-background",
                 stageOpen
-                  ? "odk-shell-chat"
-                  : "odk-shell-chat odk-shell-chat--expanded"
-              }
+                  ? "w-[468px] shrink-0 border-r border-border-outline"
+                  : "odk-shell-chat--expanded w-auto flex-1 border-r-0",
+              )}
               aria-label={t("nav.chat")}
               data-testid="precision-chat-column"
             >
@@ -817,22 +901,24 @@ export function PrecisionDesktopShell({
                   onToggleStage: handleToggleStage,
                 })
               ) : (
-                <div className="odk-shell-slot-empty">{t("nav.chat")}</div>
+                <div className={SLOT_EMPTY_CLASS}>{t("nav.chat")}</div>
               )}
             </section>
 
             {stageOpen ? (
               <section
-                className="odk-shell-stage"
+                className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-background"
                 aria-label="Live stage"
                 data-testid="precision-live-stage"
               >
                 <div
-                  className="odk-shell-stage-bar"
+                  className="box-border flex h-12 shrink-0 items-center justify-between gap-3 bg-transparent px-4"
+                  style={dragRegionStyle}
                   data-tauri-drag-region={tauriDesktop ? true : undefined}
                 >
                   <div
-                    className="odk-shell-segmented"
+                    className="inline-flex items-center gap-0.5 rounded-lg bg-surface-hover/70 p-0.5"
+                    style={noDragRegionStyle}
                     role="tablist"
                     aria-label="Live stage views"
                   >
@@ -842,7 +928,13 @@ export function PrecisionDesktopShell({
                         type="button"
                         role="tab"
                         aria-selected={activeStageTab === "agent"}
-                        className="odk-shell-seg-tab"
+                        className={cn(
+                          "box-border inline-flex h-7 cursor-pointer items-center justify-center whitespace-nowrap rounded-md border px-[11px] font-sans text-[13px] font-medium transition-all duration-150",
+                          activeStageTab === "agent"
+                            ? "border-border-outline bg-surface text-foreground shadow-sm"
+                            : "border-transparent bg-transparent text-foreground-muted hover:text-foreground",
+                        )}
+                        style={noDragRegionStyle}
                         data-testid="precision-stage-tab-agent"
                         onClick={() => handleSelectStageTab("agent")}
                       >
@@ -857,7 +949,13 @@ export function PrecisionDesktopShell({
                           type="button"
                           role="tab"
                           aria-selected={selected}
-                          className="odk-shell-seg-tab"
+                          className={cn(
+                            "box-border inline-flex h-7 cursor-pointer items-center justify-center whitespace-nowrap rounded-md border px-[11px] font-sans text-[13px] font-medium transition-all duration-150",
+                            selected
+                              ? "border-border-outline bg-surface text-foreground shadow-sm"
+                              : "border-transparent bg-transparent text-foreground-muted hover:text-foreground",
+                          )}
+                          style={noDragRegionStyle}
                           data-testid={`precision-stage-tab-${id}`}
                           onClick={() => handleSelectStageTab(id)}
                         >
@@ -867,17 +965,12 @@ export function PrecisionDesktopShell({
                     })}
                   </div>
                   <div
-                    style={{
-                      display: "inline-flex",
-                      alignItems: "center",
-                      gap: 8,
-                      minWidth: 0,
-                      WebkitAppRegion: "no-drag",
-                    } as React.CSSProperties}
+                    className="inline-flex min-w-0 items-center gap-2"
+                    style={{ WebkitAppRegion: "no-drag" } as React.CSSProperties}
                   >
                     {activeThread ? (
                       <span
-                        className="odk-shell-stage-meta"
+                        className="truncate font-mono text-xs text-foreground-muted"
                         data-testid="precision-stage-thread-ref"
                       >
                         {formatThreadDisplayRef(activeThread)}
@@ -897,7 +990,7 @@ export function PrecisionDesktopShell({
                 </div>
 
                 <div
-                  className="odk-shell-stage-body"
+                  className="-mx-px -mb-px flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden rounded-t-xl border-t border-border-outline bg-surface bg-clip-padding shadow-[0_-1px_2px_rgb(0_0_0/0.02)]"
                   role="tabpanel"
                   data-testid={`precision-stage-panel-${activeStageTab}`}
                 >
@@ -908,7 +1001,7 @@ export function PrecisionDesktopShell({
           </div>
         ) : (
           <div
-            className="odk-shell-full-view"
+            className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden"
             data-testid={`precision-view-${activeNav}`}
           >
             {activeNav === "tasks" ? (
@@ -918,13 +1011,13 @@ export function PrecisionDesktopShell({
                   onOpenThread: handleOpenThreadById,
                 })
               ) : (
-                <div className="odk-shell-slot-empty">{t("nav.tasks")}</div>
+                <div className={SLOT_EMPTY_CLASS}>{t("nav.tasks")}</div>
               )
             ) : activeNav === "docs" ? (
               renderTaskDoc ? (
                 renderTaskDoc({ mode: "doc", activeThread })
               ) : (
-                <div className="odk-shell-slot-empty">
+                <div className={SLOT_EMPTY_CLASS}>
                   {t("nav.docsCanvas")}
                 </div>
               )
@@ -932,12 +1025,12 @@ export function PrecisionDesktopShell({
               renderFiles ? (
                 renderFiles({ activeThread, surface: "nav" })
               ) : (
-                <div className="odk-shell-slot-empty">{t("nav.files")}</div>
+                <div className={SLOT_EMPTY_CLASS}>{t("nav.files")}</div>
               )
             ) : renderSettings ? (
               renderSettings({ onClose: () => handleSelectNav("chat") })
             ) : (
-              <div className="odk-shell-slot-empty">{t("nav.settings")}</div>
+              <div className={SLOT_EMPTY_CLASS}>{t("nav.settings")}</div>
             )}
           </div>
         )}

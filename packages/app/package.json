@@ -9,6 +9,7 @@
     "build": "node scripts/copy-pdfjs-assets.mjs && expo export --platform web"
   },
   "dependencies": {
+    "@base-ui/react": "^1.9.0",
     "@offdesk/shared": "workspace:*",
     "@tauri-apps/plugin-barcode-scanner": "^2.4.6",
     "@tauri-apps/plugin-opener": "^2.5.4",

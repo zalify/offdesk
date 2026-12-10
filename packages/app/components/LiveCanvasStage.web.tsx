@@ -1,8 +1,8 @@
 import React, { useMemo, useState } from "react";
 import { Layers, Maximize2, Monitor, Smartphone, Sparkles } from "lucide-react";
-import { colors } from "@/lib/colors";
+import { cn } from "@/lib/cn";
 import { useI18n } from "@/lib/i18n";
-import { rem } from "@/lib/rem";
+import { Badge, Button } from "./ui";
 
 export type CanvasZoomLevel = 75 | 100 | 125;
 
@@ -162,71 +162,31 @@ export function LiveCanvasStage({
     <section
       data-testid="live-canvas-stage"
       aria-label={t("stage.canvas")}
-      className={className}
-      style={{
-        display: "flex",
-        flexDirection: "column",
-        height: "100%",
-        minHeight: 0,
-        background: colors.bg1,
-        color: colors.fg0,
-        overflow: "hidden",
-      }}
+      className={cn(
+        "flex h-full min-h-0 flex-col overflow-hidden bg-background-secondary text-foreground",
+        className,
+      )}
     >
       {/* Header bar: title, version chip, zoom selector (exact 40px height matching Chat context strip) */}
-      <header
-        style={{
-          boxSizing: "border-box",
-          display: "flex",
-          alignItems: "center",
-          justifyContent: "space-between",
-          gap: 10,
-          height: 40,
-          padding: "0 12px",
-          background: colors.bg2,
-          borderBottom: `1px solid ${colors.lineSoft}`,
-          flexShrink: 0,
-        }}
-      >
-        <div style={{ display: "flex", alignItems: "center", gap: 8, minWidth: 0 }}>
-          <Layers size={14} strokeWidth={1.75} style={{ color: colors.fg2, flexShrink: 0 }} />
-          <span
-            style={{
-              fontFamily: "var(--font-display)",
-              fontSize: rem(12.5),
-              fontWeight: 600,
-              color: colors.fg0,
-              overflow: "hidden",
-              textOverflow: "ellipsis",
-              whiteSpace: "nowrap",
-            }}
-          >
+      <header className="box-border flex h-10 shrink-0 items-center justify-between gap-2.5 border-b border-border-outline bg-surface px-3">
+        <div className="flex min-w-0 items-center gap-2">
+          <Layers size={14} strokeWidth={1.75} className="shrink-0 text-foreground-muted" />
+          <span className="truncate font-sans text-[12.5px] font-semibold text-foreground">
             {resolvedTitle}
           </span>
           {taskRef ? (
-            <span
-              className="odk-chip"
-              style={{
-                fontFamily: "var(--font-mono)",
-                color: colors.fg2,
-              }}
-            >
+            <Badge variant="mono">
               {taskRef}
-            </span>
+            </Badge>
           ) : null}
           {version ? (
-            <span
+            <Badge
+              variant="mono"
               data-testid="canvas-version-pill"
-              className="odk-chip"
-              style={{
-                fontFamily: "var(--font-mono)",
-                color: "var(--color-brand, #4F46E5)",
-                borderColor: "rgb(var(--color-brand-rgb, 79 70 229) / 0.35)",
-                background: "rgb(var(--color-brand-rgb, 79 70 229) / 0.08)",
-              }}
+              className="border-brand/30 bg-brand-soft text-brand"
             >
               {version}
-            </span>
+            </Badge>
           ) : null}
         </div>
 
@@ -234,15 +194,7 @@ export function LiveCanvasStage({
         <div
           role="group"
           aria-label={isZh ? "缩放比例" : "Canvas zoom"}
-          style={{
-            display: "inline-flex",
-            alignItems: "center",
-            gap: 2,
-            padding: 2,
-            borderRadius: 4,
-            background: colors.bg1,
-            border: `1px solid ${colors.lineSoft}`,
-          }}
+          className="inline-flex shrink-0 items-center gap-0.5 rounded-md border border-border-outline bg-background-secondary p-0.5"
         >
           {ZOOM_LEVELS.map((level) => {
             const active = currentZoom === level;
@@ -253,18 +205,12 @@ export function LiveCanvasStage({
                 data-testid={`canvas-zoom-${level}`}
                 aria-pressed={active}
                 onClick={() => handleZoom(level)}
-                style={{
-                  border: 0,
-                  borderRadius: 3,
-                  padding: "3px 8px",
-                  cursor: "pointer",
-                  fontFamily: "var(--font-mono)",
-                  fontSize: rem(11),
-                  fontWeight: active ? 600 : 400,
-                  background: active ? colors.bg2 : "transparent",
-                  color: active ? colors.fg0 : colors.fg3,
-                  boxShadow: active ? `inset 0 0 0 1px ${colors.line}` : "none",
-                }}
+                className={cn(
+                  "cursor-pointer rounded border-0 px-2 py-0.5 font-mono text-[11px] transition-colors",
+                  active
+                    ? "bg-surface font-semibold text-foreground shadow-sm ring-1 ring-inset ring-border"
+                    : "bg-transparent font-normal text-foreground-muted hover:text-foreground",
+                )}
               >
                 {level}%
               </button>
@@ -278,43 +224,30 @@ export function LiveCanvasStage({
         <div
           role="tablist"
           aria-label={isZh ? "画板切换" : "Artboards"}
-          style={{
-            display: "flex",
-            alignItems: "center",
-            gap: 6,
-            padding: "6px 12px",
-            background: colors.bg1,
-            borderBottom: `1px solid ${colors.lineSoft}`,
-            overflowX: "auto",
-          }}
+          className="flex items-center gap-1.5 overflow-x-auto border-b border-border-outline bg-background-secondary px-3 py-1.5"
         >
           {artboards.map((board) => {
             const selected = resolvedArtboard?.id === board.id;
             const Icon = board.viewport === "mobile" ? Smartphone : Monitor;
             return (
-              <button
+              <Button
                 key={board.id}
-                type="button"
+                variant={selected ? "outline" : "ghost"}
+                size="xs"
                 role="tab"
                 aria-selected={selected}
                 data-testid={`canvas-artboard-${board.id}`}
                 onClick={() => handleSelectArtboard(board.id)}
-                className="odk-chip"
-                style={{
-                  cursor: "pointer",
-                  height: 24,
-                  padding: "0 9px",
-                  background: selected ? colors.bg2 : "transparent",
-                  borderColor: selected
-                    ? "var(--color-brand, #4F46E5)"
-                    : colors.lineSoft,
-                  color: selected ? colors.fg0 : colors.fg2,
-                  fontWeight: selected ? 600 : 400,
-                }}
+                className={cn(
+                  "h-6 px-2.5 text-xs",
+                  selected
+                    ? "border-brand font-semibold text-foreground"
+                    : "font-normal text-foreground-muted",
+                )}
               >
                 <Icon size={11} strokeWidth={1.75} />
                 <span>{board.label}</span>
-              </button>
+              </Button>
             );
           })}
         </div>
@@ -322,247 +255,128 @@ export function LiveCanvasStage({
 
       {/* Main preview viewport */}
       <div
-        style={{
-          flex: 1,
-          minHeight: 260,
-          overflow: "auto",
-          padding: 16,
-          display: "flex",
-          alignItems: !effectiveSrcDoc && !resolvedArtboard ? "center" : "flex-start",
-          justifyContent: "center",
-          background: colors.bg0,
-        }}
+        className={cn(
+          "flex min-h-[260px] flex-1 justify-center overflow-auto bg-background p-4",
+          !effectiveSrcDoc && !resolvedArtboard ? "items-center" : "items-start",
+        )}
       >
         {!effectiveSrcDoc && !resolvedArtboard ? (
           <div
             data-testid="canvas-empty-state"
-            style={{
-              maxWidth: 360,
-              textAlign: "center",
-              display: "flex",
-              flexDirection: "column",
-              alignItems: "center",
-              gap: 8,
-              color: colors.fg2,
-            }}
+            className="flex max-w-[360px] flex-col items-center gap-2 text-center text-foreground-muted"
           >
-            <Layers size={20} strokeWidth={1.6} style={{ color: colors.fg3 }} />
-            <div style={{ fontSize: rem(13), fontWeight: 500, color: colors.fg0 }}>
+            <Layers size={20} strokeWidth={1.6} className="text-foreground-muted" />
+            <div className="text-[13px] font-medium text-foreground">
               {isZh ? "当前会话暂无关联画布" : "No live canvas linked yet"}
             </div>
-            <div style={{ fontSize: rem(12), lineHeight: 1.5, color: colors.fg3 }}>
+            <div className="text-xs leading-relaxed text-foreground-muted">
               {isZh
                 ? "在左侧对话中让 Agent 生成页面、线框图或关联 offdesk.so 画布后，这里会实时同步预览。"
                 : "Ask the Agent to generate a UI preview or link an offdesk.so canvas to see it live here."}
             </div>
           </div>
         ) : (
-        <div
-          data-testid="canvas-preview-frame"
-          data-zoom={currentZoom}
-          style={{
-            width: resolvedArtboard?.viewport === "mobile" ? 360 : "100%",
-            maxWidth: resolvedArtboard?.viewport === "mobile" ? 360 : 920,
-            transform: scale === 1 ? undefined : `scale(${scale})`,
-            transformOrigin: "top center",
-            transition: "transform 140ms ease",
-            background: colors.bg2,
-            border: `1px solid ${colors.line}`,
-            borderRadius: 6,
-            overflow: "hidden",
-            boxShadow: "0 8px 24px rgb(0 0 0 / 0.08)",
-          }}
-        >
-          {effectiveSrcDoc ? (
-            <iframe
-              title={resolvedArtboard?.label ?? resolvedTitle}
-              srcDoc={effectiveSrcDoc}
-              sandbox="allow-scripts"
-              style={{
-                display: "block",
-                width: "100%",
-                minHeight: 420,
-                border: 0,
-                background: "#ffffff",
-              }}
-            />
-          ) : (
-            <div style={{ display: "flex", flexDirection: "column", gap: 12, padding: 16 }}>
-              <div
-                style={{
-                  display: "flex",
-                  alignItems: "center",
-                  justifyContent: "space-between",
-                  gap: 8,
-                  paddingBottom: 10,
-                  borderBottom: `1px solid ${colors.lineSoft}`,
-                }}
-              >
-                <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
-                  <span className={dotClass} aria-hidden="true" />
-                  <span
-                    style={{
-                      fontFamily: "var(--font-display)",
-                      fontSize: rem(12),
-                      fontWeight: 600,
-                      color: colors.fg0,
-                    }}
-                  >
-                    {resolvedArtboard?.label ?? resolvedTitle}
-                  </span>
+          <div
+            data-testid="canvas-preview-frame"
+            data-zoom={currentZoom}
+            className={cn(
+              "origin-top overflow-hidden rounded-xl border border-border bg-surface shadow-lg transition-transform duration-150",
+              resolvedArtboard?.viewport === "mobile"
+                ? "w-[360px] max-w-[360px]"
+                : "w-full max-w-[920px]",
+            )}
+            style={scale === 1 ? undefined : { transform: `scale(${scale})` }}
+          >
+            {effectiveSrcDoc ? (
+              <iframe
+                title={resolvedArtboard?.label ?? resolvedTitle}
+                srcDoc={effectiveSrcDoc}
+                sandbox="allow-scripts"
+                className="block min-h-[420px] w-full border-0 bg-white"
+              />
+            ) : (
+              <div className="flex flex-col gap-3 p-4">
+                <div className="flex items-center justify-between gap-2 border-b border-border-outline pb-2.5">
+                  <div className="flex items-center gap-2">
+                    <span className={dotClass} aria-hidden="true" />
+                    <span className="font-sans text-xs font-semibold text-foreground">
+                      {resolvedArtboard?.label ?? resolvedTitle}
+                    </span>
+                  </div>
+                  {resolvedArtboard?.dimensions ? (
+                    <span className="font-mono text-[11px] text-foreground-muted">
+                      {resolvedArtboard.dimensions}
+                    </span>
+                  ) : null}
                 </div>
-                {resolvedArtboard?.dimensions ? (
-                  <span
-                    style={{
-                      fontFamily: "var(--font-mono)",
-                      fontSize: rem(11),
-                      color: colors.fg3,
-                    }}
-                  >
-                    {resolvedArtboard.dimensions}
-                  </span>
+
+                {resolvedArtboard?.summary ? (
+                  <p className="m-0 font-sans text-[12.5px] leading-normal text-foreground-muted">
+                    {resolvedArtboard.summary}
+                  </p>
                 ) : null}
-              </div>
 
-              {resolvedArtboard?.summary ? (
-                <p
-                  style={{
-                    margin: 0,
-                    fontFamily: "var(--font-sans)",
-                    fontSize: rem(12.5),
-                    lineHeight: 1.5,
-                    color: colors.fg2,
-                  }}
-                >
-                  {resolvedArtboard.summary}
-                </p>
-              ) : null}
-
-              <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
-                {(resolvedArtboard?.blocks ?? []).map((block) => (
-                  <div
-                    key={block.id}
-                    style={{
-                      minHeight: block.height ?? 56,
-                      padding: 10,
-                      borderRadius: 4,
-                      background: colors.bg1,
-                      border: `1px solid ${colors.lineSoft}`,
-                      display: "flex",
-                      flexDirection: "column",
-                      gap: 8,
-                    }}
-                  >
+                <div className="flex flex-col gap-2">
+                  {(resolvedArtboard?.blocks ?? []).map((block) => (
                     <div
-                      style={{
-                        display: "flex",
-                        alignItems: "center",
-                        justifyContent: "space-between",
-                        gap: 8,
-                      }}
+                      key={block.id}
+                      className="flex flex-col gap-2 rounded-lg bg-background-secondary p-2.5"
+                      style={{ minHeight: block.height ?? 56 }}
                     >
-                      <span
-                        style={{
-                          fontFamily: "var(--font-display)",
-                          fontSize: rem(11.5),
-                          fontWeight: 500,
-                          color: colors.fg1,
-                        }}
-                      >
-                        {block.label}
-                      </span>
-                      {block.meta ? (
-                        <span
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="font-sans text-[11.5px] font-medium text-foreground-secondary">
+                          {block.label}
+                        </span>
+                        {block.meta ? (
+                          <span className="font-mono text-[10.5px] text-foreground-muted">
+                            {block.meta}
+                          </span>
+                        ) : null}
+                      </div>
+
+                      {block.columns && block.columns > 1 ? (
+                        <div
+                          className="grid flex-1 gap-2"
                           style={{
-                            fontFamily: "var(--font-mono)",
-                            fontSize: rem(10.5),
-                            color: colors.fg3,
+                            gridTemplateColumns: `repeat(${block.columns}, minmax(0, 1fr))`,
                           }}
                         >
-                          {block.meta}
-                        </span>
+                          {Array.from({ length: block.columns }).map((_, idx) => (
+                            <div
+                              key={idx}
+                              className="min-h-[72px] rounded-md border border-dashed border-border bg-surface"
+                            />
+                          ))}
+                        </div>
                       ) : null}
                     </div>
-
-                    {block.columns && block.columns > 1 ? (
-                      <div
-                        style={{
-                          display: "grid",
-                          gridTemplateColumns: `repeat(${block.columns}, minmax(0, 1fr))`,
-                          gap: 8,
-                          flex: 1,
-                        }}
-                      >
-                        {Array.from({ length: block.columns }).map((_, idx) => (
-                          <div
-                            key={idx}
-                            style={{
-                              minHeight: 72,
-                              borderRadius: 4,
-                              background: colors.bg2,
-                              border: `1px dashed ${colors.line}`,
-                            }}
-                          />
-                        ))}
-                      </div>
-                    ) : null}
-                  </div>
-                ))}
+                  ))}
+                </div>
               </div>
-            </div>
-          )}
-        </div>
+            )}
+          </div>
         )}
       </div>
 
       {/* Bottom note strip */}
       <footer
         data-testid="canvas-note-strip"
-        style={{
-          display: "flex",
-          alignItems: "center",
-          justifyContent: "space-between",
-          gap: 10,
-          padding: "7px 12px",
-          background: colors.bg2,
-          borderTop: `1px solid ${colors.lineSoft}`,
-          fontFamily: "var(--font-sans)",
-          fontSize: rem(11.5),
-          color: colors.fg2,
-        }}
+        className="flex items-center justify-between gap-2.5 border-t border-border-outline bg-surface px-3 py-1.5 font-sans text-[11.5px] text-foreground-muted"
       >
-        <div style={{ display: "flex", alignItems: "center", gap: 8, minWidth: 0 }}>
+        <div className="flex min-w-0 items-center gap-2">
           <span className={dotClass} aria-hidden="true" />
-          <span
-            style={{
-              overflow: "hidden",
-              textOverflow: "ellipsis",
-              whiteSpace: "nowrap",
-            }}
-          >
-            {resolvedNote}
-          </span>
+          <span className="truncate">{resolvedNote}</span>
         </div>
-        <div
-          style={{
-            display: "inline-flex",
-            alignItems: "center",
-            gap: 8,
-            flexShrink: 0,
-            fontFamily: "var(--font-mono)",
-            fontSize: rem(11),
-            color: colors.fg3,
-          }}
-        >
+        <div className="inline-flex shrink-0 items-center gap-2 font-mono text-[11px] text-foreground-muted">
           {resolvedArtboard?.dimensions ? (
             <span>{resolvedArtboard.dimensions}</span>
           ) : null}
-          <span style={{ display: "inline-flex", alignItems: "center", gap: 4 }}>
+          <span className="inline-flex items-center gap-1">
             <Maximize2 size={11} strokeWidth={1.75} />
             {currentZoom}%
           </span>
           {effectiveSrcDoc ? (
-            <span style={{ display: "inline-flex", alignItems: "center", gap: 3 }}>
+            <span className="inline-flex items-center gap-1">
               <Sparkles size={11} strokeWidth={1.75} />
               HTML
             </span>

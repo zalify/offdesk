@@ -38,8 +38,10 @@ import {
   isExternalNavigableUrl,
   openExternalUrl,
 } from "@/lib/openExternalUrl";
+import { cn } from "@/lib/cn";
 import type { TerminalTranscriptMessage } from "@/lib/terminalTranscriptApi";
 import type { HubChatMessage } from "@/lib/usePrecisionHubChat";
+import { Button } from "./ui";
 import "./PrecisionChatPane.css";
 
 // ── Pure helpers (exported & unit-tested) ──────────────────────────────────
@@ -698,13 +700,7 @@ export function PrecisionChatPane({
   const renderedMessages = useMemo(
     () =>
       isLoadingTranscript && blocks.length === 0 ? (
-        <div
-          style={{
-            padding: "16px 2px",
-            fontSize: 13.5,
-            color: "rgb(var(--color-fg-3))",
-          }}
-        >
+        <div className="px-0.5 py-4 text-[13.5px] text-foreground-muted">
           {isZh ? "正在同步终端对话记录…" : "Syncing terminal conversation…"}
         </div>
       ) : blocks.length > 0 ? (
@@ -719,10 +715,13 @@ export function PrecisionChatPane({
               ),
             );
             return (
-                  <div key={block.id} className="coss-tool-group">
+                  <div
+                    key={block.id}
+                    className="flex flex-col overflow-hidden rounded-[10px] border border-border-outline bg-background"
+                  >
                     <button
                       type="button"
-                      className="coss-tool-group-trigger"
+                      className="flex w-full cursor-pointer items-center justify-between gap-2 border-0 bg-transparent px-3 py-[7px] text-left font-sans text-[13px] font-medium text-foreground-muted transition-colors duration-150 hover:bg-surface-hover/45 hover:text-foreground"
                       onClick={() =>
                         setExpandedToolGroups((prev) => ({
                           ...prev,
@@ -730,31 +729,18 @@ export function PrecisionChatPane({
                         }))
                       }
                     >
-                      <span
-                        style={{
-                          display: "inline-flex",
-                          alignItems: "center",
-                          gap: 8,
-                          minWidth: 0,
-                        }}
-                      >
-                        <span className="odk-dot" aria-hidden="true" />
+                      <span className="inline-flex min-w-0 items-center gap-2">
+                        <span
+                          className="inline-block h-1.5 w-1.5 shrink-0 rounded-full bg-foreground-muted/70"
+                          aria-hidden="true"
+                        />
                         <span>
                           {isZh
                             ? `${block.tools.length} 次工具调用`
                             : `${block.tools.length} tool calls`}
                         </span>
                         {uniqueNames.length > 0 ? (
-                          <span
-                            style={{
-                              fontFamily: "var(--font-mono)",
-                              fontSize: 11.5,
-                              color: "rgb(var(--color-fg-3))",
-                              overflow: "hidden",
-                              textOverflow: "ellipsis",
-                              whiteSpace: "nowrap",
-                            }}
-                          >
+                          <span className="truncate font-mono text-[11.5px] text-foreground-muted">
                             {uniqueNames.slice(0, 3).join(", ")}
                           </span>
                         ) : null}
@@ -766,21 +752,27 @@ export function PrecisionChatPane({
                       )}
                     </button>
                     {open ? (
-                      <div className="coss-tool-list">
+                      <div className="flex flex-col border-t border-border-outline bg-surface">
                         {block.tools.map((toolMsg) => {
                           const arg = cleanToolDisplayText(
                             toolMsg.tool_name,
                             toolMsg.text,
                           );
                           return (
-                            <div key={toolMsg.id} className="coss-tool-row">
-                              <span className="odk-dot" aria-hidden="true" />
+                            <div
+                              key={toolMsg.id}
+                              className="flex min-w-0 items-center gap-2 border-b border-border-outline px-3 py-1.5 font-mono text-xs text-foreground-muted last:border-b-0"
+                            >
+                              <span
+                                className="inline-block h-1.5 w-1.5 shrink-0 rounded-full bg-foreground-muted/70"
+                                aria-hidden="true"
+                              />
                               {toolMsg.tool_name ? (
-                                <span className="coss-tool-name">
+                                <span className="shrink-0 font-semibold text-foreground-secondary">
                                   {toolMsg.tool_name}
                                 </span>
                               ) : null}
-                              <span className="coss-tool-arg">{arg}</span>
+                              <span className="min-w-0 truncate">{arg}</span>
                             </div>
                           );
                         })}
@@ -797,10 +789,13 @@ export function PrecisionChatPane({
                 if (isCompactionSummaryMessage(msg.text)) {
                   const open = Boolean(expandedToolGroups[msg.id]);
                   return (
-                    <div key={msg.id} className="coss-tool-group">
+                    <div
+                      key={msg.id}
+                      className="flex flex-col overflow-hidden rounded-[10px] border border-border-outline bg-background"
+                    >
                       <button
                         type="button"
-                        className="coss-tool-group-trigger"
+                        className="flex w-full cursor-pointer items-center justify-between gap-2 border-0 bg-transparent px-3 py-[7px] text-left font-sans text-[13px] font-medium text-foreground-muted transition-colors duration-150 hover:bg-surface-hover/45 hover:text-foreground"
                         onClick={() =>
                           setExpandedToolGroups((prev) => ({
                             ...prev,
@@ -808,28 +803,18 @@ export function PrecisionChatPane({
                           }))
                         }
                       >
-                        <span
-                          style={{
-                            display: "inline-flex",
-                            alignItems: "center",
-                            gap: 8,
-                            minWidth: 0,
-                          }}
-                        >
-                          <span className="odk-dot" aria-hidden="true" />
+                        <span className="inline-flex min-w-0 items-center gap-2">
+                          <span
+                            className="inline-block h-1.5 w-1.5 shrink-0 rounded-full bg-foreground-muted/70"
+                            aria-hidden="true"
+                          />
                           <span>
                             {isZh
                               ? "上下文已压缩 · 已续接前序对话"
                               : "Context compacted · continued from earlier session"}
                           </span>
                           {timeStr ? (
-                            <span
-                              style={{
-                                fontFamily: "var(--font-mono)",
-                                fontSize: 11,
-                                color: "rgb(var(--color-fg-3))",
-                              }}
-                            >
+                            <span className="font-mono text-[11px] text-foreground-muted">
                               {timeStr}
                             </span>
                           ) : null}
@@ -841,20 +826,7 @@ export function PrecisionChatPane({
                         )}
                       </button>
                       {open ? (
-                        <div
-                          style={{
-                            padding: "10px 12px",
-                            borderTop: "1px solid rgb(var(--color-line-soft))",
-                            background: "rgb(var(--color-bg-2))",
-                            fontSize: 12.5,
-                            lineHeight: 1.55,
-                            color: "rgb(var(--color-fg-2))",
-                            whiteSpace: "pre-wrap",
-                            wordBreak: "break-word",
-                            maxHeight: 280,
-                            overflowY: "auto",
-                          }}
-                        >
+                        <div className="max-h-[280px] overflow-y-auto whitespace-pre-wrap break-words border-t border-border-outline bg-surface px-3 py-2.5 text-[12.5px] leading-[1.55] text-foreground-muted">
                           {msg.text}
                         </div>
                       ) : null}
@@ -866,30 +838,30 @@ export function PrecisionChatPane({
                   msg.text,
                 );
                 return (
-                  <div key={msg.id} className="coss-chat-user-row">
+                  <div key={msg.id} className="flex flex-col items-end gap-1">
                     {paths.length > 0 ? (
-                      <div className="coss-chat-user-attachments">
+                      <div className="mb-1 flex flex-wrap justify-end gap-1.5">
                         {paths.map((p) => (
-                          <span key={p} className="coss-chat-att-pill" title={p}>
+                          <span
+                            key={p}
+                            className="inline-flex h-[26px] max-w-[240px] items-center gap-1.5 rounded-lg border border-border-outline bg-surface px-[9px] text-xs font-medium text-foreground-secondary"
+                            title={p}
+                          >
                             <Paperclip size={12} strokeWidth={1.8} />
-                            <span
-                              style={{
-                                overflow: "hidden",
-                                textOverflow: "ellipsis",
-                                whiteSpace: "nowrap",
-                              }}
-                            >
-                              {pathBasename(p)}
-                            </span>
+                            <span className="truncate">{pathBasename(p)}</span>
                           </span>
                         ))}
                       </div>
                     ) : null}
                     {cleanText ? (
-                      <div className="coss-chat-user-bubble">{cleanText}</div>
+                      <div className="max-w-[min(82%,600px)] whitespace-pre-wrap break-words rounded-[16px_6px_16px_16px] bg-surface-hover/65 px-3.5 py-2.5 text-sm leading-[1.55] text-foreground">
+                        {cleanText}
+                      </div>
                     ) : null}
                     {timeStr ? (
-                      <span className="coss-chat-meta">{timeStr}</span>
+                      <span className="px-0.5 font-mono text-[11px] text-foreground-muted">
+                        {timeStr}
+                      </span>
                     ) : null}
                   </div>
                 );
@@ -898,62 +870,45 @@ export function PrecisionChatPane({
               if (msg.role === "tool") {
                 const arg = cleanToolDisplayText(msg.tool_name, msg.text);
                 return (
-                  <div
-                    key={msg.id}
-                    style={{ display: "flex", flexDirection: "column", gap: 8 }}
-                  >
+                  <div key={msg.id} className="flex flex-col gap-2">
                     {arg || msg.tool_name ? (
-                      <div className="coss-tool-group">
-                        <div className="coss-tool-row">
-                          <span className="odk-dot" aria-hidden="true" />
+                      <div className="flex flex-col overflow-hidden rounded-[10px] border border-border-outline bg-background">
+                        <div className="flex min-w-0 items-center gap-2 px-3 py-1.5 font-mono text-xs text-foreground-muted">
+                          <span
+                            className="inline-block h-1.5 w-1.5 shrink-0 rounded-full bg-foreground-muted/70"
+                            aria-hidden="true"
+                          />
                           {msg.tool_name ? (
-                            <span className="coss-tool-name">
+                            <span className="shrink-0 font-semibold text-foreground-secondary">
                               {msg.tool_name}
                             </span>
                           ) : null}
-                          <span className="coss-tool-arg">{arg}</span>
+                          <span className="min-w-0 truncate">{arg}</span>
                         </div>
                       </div>
                     ) : null}
 
                     {msg.plan && msg.plan.length > 0 ? (
-                      <div
-                        style={{
-                          padding: "10px 14px",
-                          borderRadius: 12,
-                          border: "1px solid rgb(var(--color-line-soft))",
-                          background: "rgb(var(--color-bg-0))",
-                          display: "flex",
-                          flexDirection: "column",
-                          gap: 6,
-                        }}
-                      >
+                      <div className="flex flex-col gap-1.5 rounded-xl border border-border-outline bg-background px-3.5 py-2.5">
                         {msg.plan.map((step, sIdx) => (
                           <div
                             key={sIdx}
-                            style={{
-                              display: "flex",
-                              alignItems: "center",
-                              gap: 8,
-                              fontSize: 13.5,
-                              color:
-                                step.status === "completed"
-                                  ? "rgb(var(--color-fg-3))"
-                                  : "rgb(var(--color-fg-0))",
-                              textDecoration:
-                                step.status === "completed"
-                                  ? "line-through"
-                                  : "none",
-                            }}
+                            className={cn(
+                              "flex items-center gap-2 text-[13.5px]",
+                              step.status === "completed"
+                                ? "text-foreground-muted line-through"
+                                : "text-foreground",
+                            )}
                           >
                             <span
-                              className={
+                              className={cn(
+                                "inline-block h-1.5 w-1.5 shrink-0 rounded-full",
                                 step.status === "completed"
-                                  ? "odk-dot ok"
+                                  ? "bg-green-600 dark:bg-green-500"
                                   : step.status === "in_progress"
-                                    ? "odk-dot run"
-                                    : "odk-dot"
-                              }
+                                    ? "bg-brand"
+                                    : "bg-foreground-muted/70",
+                              )}
                             />
                             <span>{step.title}</span>
                           </div>
@@ -962,56 +917,23 @@ export function PrecisionChatPane({
                     ) : null}
 
                     {msg.questions && msg.questions.length > 0 ? (
-                      <div
-                        style={{
-                          padding: "12px 14px",
-                          borderRadius: 12,
-                          border: "1px solid rgb(var(--color-line-soft))",
-                          background: "rgb(var(--color-bg-0))",
-                          display: "flex",
-                          flexDirection: "column",
-                          gap: 10,
-                        }}
-                      >
+                      <div className="flex flex-col gap-2.5 rounded-xl border border-border-outline bg-background px-3.5 py-3">
                         {msg.questions.map((q, qIdx) => {
                           const qKey = `${msg.id}:${qIdx}`;
                           const chosen = answeredQuestions[qKey];
                           return (
-                            <div
-                              key={qKey}
-                              style={{
-                                display: "flex",
-                                flexDirection: "column",
-                                gap: 8,
-                              }}
-                            >
-                              <div
-                                style={{
-                                  fontSize: 14,
-                                  fontWeight: 500,
-                                  color: "rgb(var(--color-fg-0))",
-                                }}
-                              >
+                            <div key={qKey} className="flex flex-col gap-2">
+                              <div className="text-sm font-medium text-foreground">
                                 {q.question}
                               </div>
-                              <div
-                                style={{
-                                  display: "flex",
-                                  flexWrap: "wrap",
-                                  gap: 6,
-                                }}
-                              >
+                              <div className="flex flex-wrap gap-1.5">
                                 {q.options.map((opt) => {
                                   const isSelected = chosen === opt.label;
                                   return (
-                                    <button
+                                    <Button
                                       key={opt.label}
-                                      type="button"
-                                      className={
-                                        isSelected
-                                          ? "odk-btn odk-btn--sm odk-btn--primary"
-                                          : "odk-btn odk-btn--sm"
-                                      }
+                                      variant={isSelected ? "default" : "outline"}
+                                      size="sm"
                                       disabled={Boolean(chosen)}
                                       onClick={() =>
                                         handleAnswerQuestionStable(
@@ -1022,7 +944,7 @@ export function PrecisionChatPane({
                                       }
                                     >
                                       {opt.label}
-                                    </button>
+                                    </Button>
                                   );
                                 })}
                               </div>
@@ -1037,7 +959,10 @@ export function PrecisionChatPane({
 
               // Agent Markdown prose
               return (
-                <div key={msg.id} className="coss-chat-agent-row">
+                <div
+                  key={msg.id}
+                  className="flex w-full flex-col items-start gap-1"
+                >
                   <div
                     className="coss-chat-prose"
                     onClick={handleProseClick}
@@ -1046,7 +971,9 @@ export function PrecisionChatPane({
                     }}
                   />
                   {timeStr ? (
-                    <span className="coss-chat-meta">{timeStr}</span>
+                    <span className="px-0.5 font-mono text-[11px] text-foreground-muted">
+                      {timeStr}
+                    </span>
                   ) : null}
                 </div>
               );
@@ -1054,12 +981,19 @@ export function PrecisionChatPane({
           ) : fallbackMessages.length > 0 ? (
             fallbackMessages.map((msg) =>
               msg.role === "user" ? (
-                <div key={msg.id} className="coss-chat-user-row">
-                  <div className="coss-chat-user-bubble">{msg.text}</div>
-                  <span className="coss-chat-meta">{msg.timestamp}</span>
+                <div key={msg.id} className="flex flex-col items-end gap-1">
+                  <div className="max-w-[min(82%,600px)] whitespace-pre-wrap break-words rounded-[16px_6px_16px_16px] bg-surface-hover/65 px-3.5 py-2.5 text-sm leading-[1.55] text-foreground">
+                    {msg.text}
+                  </div>
+                  <span className="px-0.5 font-mono text-[11px] text-foreground-muted">
+                    {msg.timestamp}
+                  </span>
                 </div>
               ) : (
-                <div key={msg.id} className="coss-chat-agent-row">
+                <div
+                  key={msg.id}
+                  className="flex w-full flex-col items-start gap-1"
+                >
                   <div
                     className="coss-chat-prose"
                     onClick={handleProseClick}
@@ -1067,19 +1001,14 @@ export function PrecisionChatPane({
                       __html: renderSafeMarkdownHtml(msg.text),
                     }}
                   />
-                  <span className="coss-chat-meta">{msg.timestamp}</span>
+                  <span className="px-0.5 font-mono text-[11px] text-foreground-muted">
+                    {msg.timestamp}
+                  </span>
                 </div>
               ),
             )
           ) : (
-            <div
-              style={{
-                padding: "16px 2px",
-                fontSize: 14,
-                lineHeight: "22px",
-                color: "rgb(var(--color-fg-3))",
-              }}
-            >
+            <div className="px-0.5 py-4 text-sm leading-[22px] text-foreground-muted">
               {t("tasks.defaultRefHint")}
             </div>
           ),
@@ -1097,23 +1026,30 @@ export function PrecisionChatPane({
   );
 
   return (
-    <div className="coss-chat-root">
+    <div className="flex h-full min-h-0 flex-col bg-surface font-sans text-foreground">
       {/* Scrollable conversation stream */}
-      <div className="coss-chat-stream-wrap">
+      <div className="relative flex min-h-0 flex-1 flex-col overflow-hidden">
         <div
           ref={scrollRef}
-          className="coss-chat-scroll"
+          className="relative min-h-0 flex-1 overflow-y-auto px-5 pt-5 pb-7 [overflow-anchor:none]"
+          style={{ overflowAnchor: "none" }}
           onScroll={handleScroll}
         >
-          <div className="coss-chat-column">
+          <div className="mx-auto flex w-full max-w-[780px] flex-col gap-4">
             {renderedMessages}
 
             {agentActivity?.busy ? (
-              <div className="coss-thinking-row" data-testid="coss-agent-thinking">
-                <span className="coss-thinking-dots" aria-hidden="true">
-                  <span className="coss-thinking-dot" />
-                  <span className="coss-thinking-dot" />
-                  <span className="coss-thinking-dot" />
+              <div
+                className="inline-flex w-fit items-center gap-2.5 rounded-xl border border-border-outline bg-background px-3 py-2 text-[13px] font-medium text-foreground-muted"
+                data-testid="coss-agent-thinking"
+              >
+                <span
+                  className="inline-flex items-center gap-1"
+                  aria-hidden="true"
+                >
+                  <span className="h-[5px] w-[5px] rounded-full bg-brand animate-[coss-thinking-pulse_1.3s_infinite_ease-in-out]" />
+                  <span className="h-[5px] w-[5px] rounded-full bg-brand animate-[coss-thinking-pulse_1.3s_infinite_ease-in-out] [animation-delay:0.16s]" />
+                  <span className="h-[5px] w-[5px] rounded-full bg-brand animate-[coss-thinking-pulse_1.3s_infinite_ease-in-out] [animation-delay:0.32s]" />
                 </span>
                 <span>
                   {agentActivity.phase === "tooling"
@@ -1125,7 +1061,7 @@ export function PrecisionChatPane({
                       : "Agent is thinking…"}
                 </span>
                 {agentActivity.startedAtMs ? (
-                  <span className="coss-thinking-elapsed">
+                  <span className="font-mono text-[11.5px] text-foreground-muted">
                     {Math.max(1, Math.floor((nowTick - agentActivity.startedAtMs) / 1000))}s
                   </span>
                 ) : null}
@@ -1137,10 +1073,11 @@ export function PrecisionChatPane({
         </div>
 
         {showJumpLatest ? (
-          <div className="coss-jump-latest-wrap">
-            <button
-              type="button"
-              className="coss-jump-latest-btn"
+          <div className="pointer-events-none absolute right-0 bottom-3 left-0 z-10 flex justify-center">
+            <Button
+              variant="outline"
+              size="xs"
+              className="pointer-events-auto h-[30px] rounded-full px-3 text-xs shadow-md transition-transform hover:-translate-y-px"
               onClick={() => {
                 pinnedToBottomRef.current = true;
                 setShowJumpLatest(false);
@@ -1151,19 +1088,25 @@ export function PrecisionChatPane({
             >
               <ArrowDown size={13} strokeWidth={2} />
               <span>{isZh ? "跳至最新" : "Jump to latest"}</span>
-            </button>
+            </Button>
           </div>
         ) : null}
       </div>
 
       {/* Coss UI Floating Multi-line Composer with Queued Strip & Attachments */}
-      <div ref={composerShellRef} className="coss-composer-shell">
-        <div className="coss-composer-inner">
+      <div ref={composerShellRef} className="shrink-0 bg-surface px-5 pt-2.5 pb-3.5">
+        <div className="mx-auto flex w-full max-w-[780px] flex-col gap-1.5">
           {queuedPrompts.length > 0 ? (
-            <div className="coss-queue-strip" data-testid="coss-queue-strip">
-              <div className="coss-queue-header">
-                <span style={{ display: "inline-flex", alignItems: "center", gap: 7 }}>
-                  <span className="odk-dot run" aria-hidden="true" />
+            <div
+              className="mb-1 flex flex-col overflow-hidden rounded-xl border border-border-outline bg-background"
+              data-testid="coss-queue-strip"
+            >
+              <div className="flex items-center justify-between gap-2 border-b border-border-outline px-3 py-1.5 text-xs font-medium text-foreground-muted">
+                <span className="inline-flex items-center gap-[7px]">
+                  <span
+                    className="inline-block h-1.5 w-1.5 shrink-0 rounded-full bg-brand"
+                    aria-hidden="true"
+                  />
                   <span>
                     {isZh
                       ? `队列中 (${queuedPrompts.length}) · Agent 完成当前步骤后自动发送`
@@ -1172,31 +1115,35 @@ export function PrecisionChatPane({
                 </span>
               </div>
               {queuedPrompts.map((item) => (
-                <div key={item.id} className="coss-queue-item">
-                  <span className="coss-queue-item-text" title={item.body}>
+                <div
+                  key={item.id}
+                  className="flex items-center justify-between gap-2 border-b border-border-outline bg-surface px-3 py-[7px] text-[13px] text-foreground last:border-b-0"
+                >
+                  <span className="min-w-0 flex-1 truncate" title={item.body}>
                     {item.body}
                   </span>
-                  <div className="coss-queue-item-actions">
+                  <div className="inline-flex shrink-0 items-center gap-1">
                     {onSteerQueuedPrompt ? (
-                      <button
-                        type="button"
-                        className="odk-btn odk-btn--xs"
+                      <Button
+                        variant="outline"
+                        size="xs"
                         onClick={() => onSteerQueuedPrompt(item.id, item.body)}
                         title={isZh ? "立即插队发送" : "Send immediately"}
                       >
                         {isZh ? "立即发送" : "Send now"}
-                      </button>
+                      </Button>
                     ) : null}
                     {onRemoveQueuedPrompt ? (
-                      <button
-                        type="button"
-                        className="coss-composer-att-remove"
+                      <Button
+                        variant="ghost"
+                        size="icon-xs"
+                        className="h-5 w-5 rounded-full text-foreground-muted hover:bg-surface-hover hover:text-foreground"
                         onClick={() => onRemoveQueuedPrompt(item.id)}
                         aria-label={isZh ? "取消排队" : "Cancel queued prompt"}
                         title={isZh ? "取消排队" : "Cancel"}
                       >
                         <X size={13} />
-                      </button>
+                      </Button>
                     ) : null}
                   </div>
                 </div>
@@ -1205,11 +1152,12 @@ export function PrecisionChatPane({
           ) : null}
 
           <div
-            className={
+            className={cn(
+              "flex flex-col rounded-2xl border bg-clip-padding shadow-sm transition-all duration-150 focus-within:border-brand focus-within:ring-[3px] focus-within:ring-brand/15",
               isDragging
-                ? "coss-composer-card coss-composer-card--dragging"
-                : "coss-composer-card"
-            }
+                ? "border-brand bg-brand/[0.04]"
+                : "border-border bg-surface",
+            )}
             onDragOver={(e) => {
               e.preventDefault();
               setIsDragging(true);
@@ -1225,19 +1173,22 @@ export function PrecisionChatPane({
             {/* Staged Attachment Tray */}
             {attachments.length > 0 ? (
               <div
-                className="coss-composer-attachments"
+                className="flex flex-wrap gap-2 px-3 pt-2.5 pb-0.5"
                 data-testid="coss-composer-attachments"
               >
                 {attachments.map((att) => (
-                  <div key={att.id} className="coss-composer-att-chip">
+                  <div
+                    key={att.id}
+                    className="relative inline-flex h-11 max-w-[240px] items-center gap-2 rounded-[10px] border border-border-outline bg-background py-1 pr-2.5 pl-1.5"
+                  >
                     {att.isImage && att.previewUrl ? (
                       <img
                         src={att.previewUrl}
                         alt={att.name}
-                        className="coss-composer-att-thumb"
+                        className="h-[34px] w-[34px] shrink-0 rounded-md border border-border-outline object-cover"
                       />
                     ) : (
-                      <span className="coss-composer-att-icon">
+                      <span className="inline-flex h-[34px] w-[34px] shrink-0 items-center justify-center rounded-md border border-border-outline bg-surface text-foreground-muted">
                         {att.isImage ? (
                           <ImageIcon size={15} strokeWidth={1.75} />
                         ) : (
@@ -1245,11 +1196,14 @@ export function PrecisionChatPane({
                         )}
                       </span>
                     )}
-                    <div className="coss-composer-att-info">
-                      <span className="coss-composer-att-name" title={att.name}>
+                    <div className="flex min-w-0 flex-col gap-px">
+                      <span
+                        className="truncate text-xs font-medium text-foreground"
+                        title={att.name}
+                      >
                         {att.name}
                       </span>
-                      <span className="coss-composer-att-sub">
+                      <span className="font-mono text-[10.5px] text-foreground-muted">
                         {att.state === "uploading"
                           ? isZh
                             ? "上传中…"
@@ -1262,27 +1216,28 @@ export function PrecisionChatPane({
                     {att.state === "uploading" ? (
                       <Loader2
                         size={14}
-                        className="animate-spin"
-                        style={{ color: "rgb(var(--color-fg-3))", flexShrink: 0 }}
+                        className="shrink-0 animate-spin text-foreground-muted"
                       />
                     ) : att.state === "error" ? (
-                      <button
-                        type="button"
-                        className="coss-composer-att-remove"
+                      <Button
+                        variant="ghost"
+                        size="icon-xs"
+                        className="h-5 w-5 rounded-full text-foreground-muted hover:bg-surface-hover hover:text-foreground"
                         onClick={() => void uploadOne(threadKey, att.id, machineId)}
                         title={isZh ? "重试上传" : "Retry upload"}
                       >
                         <RotateCcw size={13} />
-                      </button>
+                      </Button>
                     ) : null}
-                    <button
-                      type="button"
-                      className="coss-composer-att-remove"
+                    <Button
+                      variant="ghost"
+                      size="icon-xs"
+                      className="h-5 w-5 rounded-full text-foreground-muted hover:bg-surface-hover hover:text-foreground"
                       onClick={() => removeAttachment(att.id)}
                       aria-label={isZh ? "移除附件" : "Remove attachment"}
                     >
                       <X size={13} />
-                    </button>
+                    </Button>
                   </div>
                 ))}
               </div>
@@ -1293,7 +1248,7 @@ export function PrecisionChatPane({
               ref={fileInputRef}
               type="file"
               multiple
-              style={{ display: "none" }}
+              className="hidden"
               onChange={(e) => {
                 const picked = Array.from(e.target.files ?? []);
                 if (picked.length > 0) addFiles(picked);
@@ -1305,7 +1260,7 @@ export function PrecisionChatPane({
             <textarea
               ref={textareaRef}
               rows={1}
-              className="coss-composer-textarea"
+              className="box-border max-h-[180px] min-h-[44px] w-full resize-none border-0 bg-transparent px-3.5 pt-3 pb-1.5 font-sans text-sm leading-normal text-foreground outline-none placeholder:text-foreground-muted"
               value={composerValue}
               onChange={(e) => onComposerChange(e.target.value)}
               onCompositionStart={() => {
@@ -1330,11 +1285,12 @@ export function PrecisionChatPane({
             />
 
             {/* Bottom action bar (Coss UI ComposerActions) */}
-            <div className="coss-composer-actions">
-              <div className="coss-composer-action-group">
-                <button
-                  type="button"
-                  className="coss-composer-icon-btn"
+            <div className="flex items-center justify-between gap-2 px-2.5 pt-1.5 pb-2">
+              <div className="inline-flex items-center gap-1">
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  className="h-[30px] gap-[5px] px-[9px] text-[13px] text-foreground-muted hover:bg-surface-hover/65 hover:text-foreground"
                   data-testid="coss-composer-attach-btn"
                   onClick={() => fileInputRef.current?.click()}
                   title={
@@ -1345,13 +1301,14 @@ export function PrecisionChatPane({
                 >
                   <Paperclip size={15} strokeWidth={1.8} />
                   <span>{isZh ? "附件" : "Attach"}</span>
-                </button>
+                </Button>
               </div>
 
-              <div className="coss-composer-action-group">
-                <button
-                  type="button"
-                  className="coss-composer-send-btn"
+              <div className="inline-flex items-center gap-1">
+                <Button
+                  variant="default"
+                  size="icon-sm"
+                  className="rounded-full shadow-sm disabled:opacity-40 disabled:shadow-none"
                   data-testid="coss-composer-send-btn"
                   disabled={!canSend}
                   onClick={handleSubmit}
@@ -1359,12 +1316,12 @@ export function PrecisionChatPane({
                   title={isZh ? "发送 (Enter)" : "Send (Enter)"}
                 >
                   <ArrowUp size={16} strokeWidth={2.2} />
-                </button>
+                </Button>
               </div>
             </div>
           </div>
 
-          <div className="coss-composer-hint-row">
+          <div className="flex items-center justify-between px-1 text-xs text-foreground-muted">
             <span>{attachNotice ?? ""}</span>
             <span>
               {isZh

@@ -18,10 +18,19 @@ import {
   type CloudWorkspaceState,
   type CloudWorkspaceStatus,
 } from "@/lib/cloudClient";
-import { colors } from "@/lib/colors";
+import { cn } from "@/lib/cn";
 import { useI18n, type Locale } from "@/lib/i18n";
-import { rem } from "@/lib/rem";
-import "./Primitives.css";
+import {
+  Badge,
+  Button,
+  CardFrame,
+  CardFrameDescription,
+  CardFrameFooter,
+  CardFrameHeader,
+  CardFrameTitle,
+  CardPanel,
+  Input,
+} from "./ui";
 
 export type CloudConnectValidationErrorKey = "invalidUrl" | "missingToken";
 
@@ -107,17 +116,17 @@ export function resolveCloudStatusDot(
   }
 }
 
-function dotClassForTone(tone: CloudStatusDotTone): string {
+function dotToneClass(tone: CloudStatusDotTone): string {
   switch (tone) {
     case "ok":
-      return "odk-dot ok";
+      return "bg-success";
     case "warn":
-      return "odk-dot wa";
+      return "bg-warning";
     case "danger":
-      return "odk-dot err";
+      return "bg-danger";
     case "neutral":
     default:
-      return "odk-dot";
+      return "bg-foreground-muted";
   }
 }
 
@@ -359,424 +368,253 @@ function PrecisionCloudConnectPanelContent({
       : copy.errorInvalidUrl
     : workspace.error;
 
-  const fieldLabelStyle: React.CSSProperties = {
-    fontFamily: "var(--font-display)",
-    fontSize: rem(12),
-    fontWeight: 600,
-    letterSpacing: "0.01em",
-    color: colors.fg2,
-  };
-
-  const inputStyle: React.CSSProperties = {
-    boxSizing: "border-box",
-    width: "100%",
-    height: 36,
-    padding: "0 12px",
-    borderRadius: 6,
-    border: `1px solid ${colors.line}`,
-    background: colors.bg1,
-    color: colors.fg0,
-    fontFamily: "var(--font-mono)",
-    fontSize: rem(12.5),
-    outline: "none",
-  };
-
-  const ghostButtonStyle: React.CSSProperties = {
-    display: "inline-flex",
-    alignItems: "center",
-    justifyContent: "center",
-    gap: 6,
-    height: 34,
-    padding: "0 12px",
-    borderRadius: 6,
-    border: `1px solid ${colors.line}`,
-    background: "transparent",
-    color: colors.fg1,
-    fontFamily: "var(--font-sans)",
-    fontSize: rem(12.5),
-    fontWeight: 500,
-    cursor: isBusy ? "default" : "pointer",
-    opacity: isBusy ? 0.5 : 1,
-    whiteSpace: "nowrap",
-  };
-
   return (
-    <section
+    <CardFrame
+      role="region"
       data-testid="precision-cloud-connect-panel"
       aria-label={copy.title}
-      className={className ? `coss-frame ${className}` : "coss-frame"}
-      style={{ color: colors.fg0 }}
+      className={cn("text-foreground", className)}
     >
-      {/* Coss CardFrameHeader */}
-      <div
-        className="coss-frame-header"
-        style={{
-          flexDirection: "row",
-          alignItems: "flex-start",
-          justifyContent: "space-between",
-          flexWrap: "wrap",
-          gap: 10,
-        }}
-      >
-        <div style={{ display: "flex", flexDirection: "column", gap: 2, minWidth: 0 }}>
-          <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
-            <Cloud size={15} strokeWidth={1.8} aria-hidden="true" style={{ color: colors.fg1 }} />
-            <h3 className="coss-frame-title" style={{ margin: 0 }}>
-              {copy.title}
-            </h3>
+      <CardFrameHeader className="flex-row flex-wrap items-start justify-between gap-2.5">
+        <div className="flex min-w-0 flex-col gap-0.5">
+          <div className="flex items-center gap-2">
+            <Cloud
+              size={15}
+              strokeWidth={1.8}
+              aria-hidden="true"
+              className="shrink-0 text-foreground-secondary"
+            />
+            <CardFrameTitle>{copy.title}</CardFrameTitle>
           </div>
-          <p className="coss-frame-desc" style={{ margin: 0 }}>
-            {copy.subtitle}
-          </p>
+          <CardFrameDescription>{copy.subtitle}</CardFrameDescription>
         </div>
 
-        {/* Neutral hairline status indicator with 6px .odk-dot */}
-        <div
+        {/* Neutral hairline status badge with 6px status dot */}
+        <Badge
+          variant="outline"
           data-testid="cloud-connect-status"
-          style={{
-            display: "inline-flex",
-            alignItems: "center",
-            gap: 7,
-            height: 28,
-            padding: "0 10px",
-            borderRadius: 8,
-            background: colors.bg2,
-            border: `1px solid ${colors.lineSoft}`,
-            boxShadow: "0 1px 2px rgb(0 0 0 / 0.04)",
-            fontFamily: "var(--font-sans)",
-            fontSize: rem(12.5),
-            fontWeight: 500,
-            color: colors.fg1,
-            whiteSpace: "nowrap",
-          }}
+          className="h-7 rounded-lg px-2.5 text-[12.5px]"
         >
           <span
-            className={dotClassForTone(dotTone)}
+            className={cn("h-1.5 w-1.5 shrink-0 rounded-full", dotToneClass(dotTone))}
             data-testid="cloud-status-dot"
             data-tone={dotTone}
             aria-hidden="true"
           />
           <span>{statusLabel}</span>
-        </div>
-      </div>
+        </Badge>
+      </CardFrameHeader>
 
-      {/* Coss CardPanel (flush -1px overlap, rounded-xl 12px, pure white surface) */}
-      <div
-        className="coss-frame-panel"
-        style={{
-          borderRadius: 12,
-          display: "flex",
-          flexDirection: "column",
-          gap: 16,
-        }}
-      >
-
-      {/* Sync summary strip */}
-      <div
-        style={{
-          display: "grid",
-          gridTemplateColumns: "repeat(auto-fit, minmax(140px, 1fr))",
-          gap: 10,
-          padding: "10px 12px",
-          borderRadius: 8,
-          background: `var(--surface-card, ${colors.bg1})`,
-          border: `1px solid var(--border-subtle, ${colors.lineSoft})`,
-        }}
-      >
-        <div style={{ display: "flex", flexDirection: "column", gap: 2, minWidth: 0 }}>
-          <span
-            style={{
-              fontFamily: "var(--font-display)",
-              fontSize: rem(11),
-              color: colors.fg3,
-            }}
-          >
-            {copy.endpointLabel}
-          </span>
-          <span
-            style={{
-              fontFamily: "var(--font-mono)",
-              fontSize: rem(12),
-              color: colors.fg0,
-              overflow: "hidden",
-              textOverflow: "ellipsis",
-              whiteSpace: "nowrap",
-            }}
-            title={workspace.baseUrl}
-          >
-            {workspace.baseUrl}
-          </span>
-        </div>
-
-        <div style={{ display: "flex", flexDirection: "column", gap: 2 }}>
-          <span
-            style={{
-              fontFamily: "var(--font-display)",
-              fontSize: rem(11),
-              color: colors.fg3,
-            }}
-          >
-            {copy.listsLabel}
-          </span>
-          <span
-            data-testid="cloud-synced-lists-count"
-            style={{
-              fontFamily: "var(--font-mono)",
-              fontSize: rem(12),
-              color: colors.fg0,
-            }}
-          >
-            {workspace.lists.length}
-          </span>
-        </div>
-
-        <div style={{ display: "flex", flexDirection: "column", gap: 2 }}>
-          <span
-            style={{
-              fontFamily: "var(--font-display)",
-              fontSize: rem(11),
-              color: colors.fg3,
-            }}
-          >
-            {copy.lastSyncLabel}
-          </span>
-          <span
-            data-testid="cloud-last-synced"
-            style={{
-              fontFamily: "var(--font-mono)",
-              fontSize: rem(12),
-              color: colors.fg0,
-            }}
-          >
-            {formatLastSynced(workspace.lastSyncedAt, locale, copy.neverSynced)}
-          </span>
-        </div>
-      </div>
-
-      {/* Connection form */}
-      <form
-        onSubmit={(e) => {
-          void handleConnect(e);
-        }}
-        style={{ display: "flex", flexDirection: "column", gap: 12 }}
-      >
-        <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
-          <label htmlFor="precision-cloud-url-input" style={fieldLabelStyle}>
-            {copy.cloudUrlLabel}
-          </label>
-          <input
-            id="precision-cloud-url-input"
-            data-testid="cloud-url-input"
-            type="text"
-            inputMode="url"
-            autoComplete="url"
-            spellCheck={false}
-            value={baseUrlInput}
-            onChange={(e) => {
-              setBaseUrlInput(e.target.value);
-              if (validationError === "invalidUrl") setValidationError(null);
-            }}
-            placeholder={copy.cloudUrlPlaceholder}
-            style={inputStyle}
-          />
-        </div>
-
-        <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
-          <label htmlFor="precision-cloud-token-input" style={fieldLabelStyle}>
-            {copy.tokenLabel}
-          </label>
-          <div style={{ position: "relative", display: "flex", alignItems: "center" }}>
-            <input
-              id="precision-cloud-token-input"
-              data-testid="cloud-token-input"
-              type={showToken ? "text" : "password"}
-              autoComplete="off"
-              spellCheck={false}
-              value={tokenInput}
-              onChange={(e) => {
-                setTokenInput(e.target.value);
-                if (validationError === "missingToken") setValidationError(null);
-              }}
-              placeholder={copy.tokenPlaceholder}
-              style={{ ...inputStyle, paddingRight: 38 }}
-            />
-            <button
-              type="button"
-              data-testid="cloud-token-visibility-toggle"
-              aria-label={showToken ? copy.hideToken : copy.showToken}
-              title={showToken ? copy.hideToken : copy.showToken}
-              onClick={() => setShowToken((prev) => !prev)}
-              style={{
-                position: "absolute",
-                right: 4,
-                display: "inline-flex",
-                alignItems: "center",
-                justifyContent: "center",
-                width: 28,
-                height: 28,
-                border: "none",
-                borderRadius: 4,
-                background: "transparent",
-                color: colors.fg2,
-                cursor: "pointer",
-              }}
-            >
-              {showToken ? (
-                <EyeOff size={14} strokeWidth={1.8} />
-              ) : (
-                <Eye size={14} strokeWidth={1.8} />
-              )}
-            </button>
-          </div>
-        </div>
-
-        {/* Inline health check result (neutral hairline surface + 6px dot) */}
-        {healthResult ? (
-          <div
-            data-testid="cloud-health-result"
-            role="status"
-            style={{
-              display: "flex",
-              alignItems: "center",
-              gap: 8,
-              padding: "9px 12px",
-              borderRadius: 8,
-              background: `var(--surface-card, ${colors.bg1})`,
-              border: `1px solid var(--border-subtle, ${colors.lineSoft})`,
-              fontFamily: "var(--font-sans)",
-              fontSize: rem(12),
-              color: colors.fg1,
-            }}
-          >
+      <CardPanel className="flex flex-col gap-4">
+        {/* Sync summary strip (flat muted surface, zero nested bordered cards) */}
+        <div className="grid grid-cols-[repeat(auto-fit,minmax(140px,1fr))] gap-2.5 rounded-lg bg-background px-3 py-2.5">
+          <div className="flex min-w-0 flex-col gap-0.5">
+            <span className="font-sans text-[11px] text-foreground-muted">
+              {copy.endpointLabel}
+            </span>
             <span
-              className={healthResult.ok ? "odk-dot ok" : "odk-dot err"}
-              aria-hidden="true"
-            />
-            <span>
-              {healthResult.ok
-                ? copy.healthOk(healthResult.latencyMs, healthResult.serverVersion)
-                : copy.healthFailed}
+              className="truncate font-mono text-xs text-foreground"
+              title={workspace.baseUrl}
+            >
+              {workspace.baseUrl}
             </span>
           </div>
-        ) : null}
 
-        {/* Inline error display (neutral hairline surface + red 6px dot; NO colored left border) */}
-        {activeErrorMessage ? (
-          <div
-            data-testid="cloud-connect-error"
-            role="alert"
-            style={{
-              display: "flex",
-              alignItems: "center",
-              gap: 8,
-              padding: "9px 12px",
-              borderRadius: 8,
-              background: `var(--surface-card, ${colors.bg1})`,
-              border: `1px solid var(--border-subtle, ${colors.lineSoft})`,
-              fontFamily: "var(--font-sans)",
-              fontSize: rem(12),
-              lineHeight: 1.45,
-              color: colors.fg1,
-            }}
-          >
-            <span className="odk-dot err" aria-hidden="true" />
-            <span>{activeErrorMessage}</span>
-          </div>
-        ) : null}
-
-        {/* Actions */}
-        <div
-          style={{
-            display: "flex",
-            alignItems: "center",
-            flexWrap: "wrap",
-            gap: 8,
-            paddingTop: 2,
-          }}
-        >
-          <button
-            type="submit"
-            disabled={isBusy}
-            data-testid="cloud-connect-submit"
-            style={{
-              display: "inline-flex",
-              alignItems: "center",
-              justifyContent: "center",
-              gap: 6,
-              height: 34,
-              padding: "0 14px",
-              borderRadius: 6,
-              border: "1px solid transparent",
-              background: "var(--color-brand, #4F46E5)",
-              color: "var(--color-on-brand, #FFFFFF)",
-              fontFamily: "var(--font-sans)",
-              fontSize: rem(12.5),
-              fontWeight: 600,
-              cursor: isBusy ? "default" : "pointer",
-              opacity: isBusy ? 0.55 : 1,
-              whiteSpace: "nowrap",
-            }}
-          >
-            <Link2 size={13} strokeWidth={2} aria-hidden="true" />
-            <span>{isBusy ? copy.connecting : copy.connectAndSync}</span>
-          </button>
-
-          <button
-            type="button"
-            disabled={checkingHealth || isBusy}
-            data-testid="cloud-health-btn"
-            onClick={() => {
-              void handleTestHealth();
-            }}
-            style={{
-              ...ghostButtonStyle,
-              cursor: checkingHealth || isBusy ? "default" : "pointer",
-              opacity: checkingHealth || isBusy ? 0.5 : 1,
-            }}
-          >
-            <Activity size={13} strokeWidth={1.8} aria-hidden="true" />
-            <span>{checkingHealth ? copy.testingHealth : copy.testHealth}</span>
-          </button>
-
-          {isConnected ? (
-            <button
-              type="button"
-              disabled={isBusy}
-              data-testid="cloud-refresh-btn"
-              onClick={handleRefresh}
-              style={ghostButtonStyle}
+          <div className="flex flex-col gap-0.5">
+            <span className="font-sans text-[11px] text-foreground-muted">
+              {copy.listsLabel}
+            </span>
+            <span
+              data-testid="cloud-synced-lists-count"
+              className="font-mono text-xs text-foreground"
             >
-              <RefreshCw size={13} strokeWidth={1.8} aria-hidden="true" />
-              <span>{copy.refresh}</span>
-            </button>
+              {workspace.lists.length}
+            </span>
+          </div>
+
+          <div className="flex flex-col gap-0.5">
+            <span className="font-sans text-[11px] text-foreground-muted">
+              {copy.lastSyncLabel}
+            </span>
+            <span
+              data-testid="cloud-last-synced"
+              className="font-mono text-xs text-foreground"
+            >
+              {formatLastSynced(workspace.lastSyncedAt, locale, copy.neverSynced)}
+            </span>
+          </div>
+        </div>
+
+        {/* Connection form */}
+        <form
+          onSubmit={(e) => {
+            void handleConnect(e);
+          }}
+          className="flex flex-col gap-3"
+        >
+          <div className="flex flex-col gap-1.5">
+            <label
+              htmlFor="precision-cloud-url-input"
+              className="font-sans text-xs font-semibold tracking-wide text-foreground-secondary"
+            >
+              {copy.cloudUrlLabel}
+            </label>
+            <Input
+              id="precision-cloud-url-input"
+              data-testid="cloud-url-input"
+              type="text"
+              inputMode="url"
+              autoComplete="url"
+              spellCheck={false}
+              value={baseUrlInput}
+              onChange={(e) => {
+                setBaseUrlInput(e.target.value);
+                if (validationError === "invalidUrl") setValidationError(null);
+              }}
+              placeholder={copy.cloudUrlPlaceholder}
+              className="font-mono text-[12.5px]"
+            />
+          </div>
+
+          <div className="flex flex-col gap-1.5">
+            <label
+              htmlFor="precision-cloud-token-input"
+              className="font-sans text-xs font-semibold tracking-wide text-foreground-secondary"
+            >
+              {copy.tokenLabel}
+            </label>
+            <div className="relative flex items-center">
+              <Input
+                id="precision-cloud-token-input"
+                data-testid="cloud-token-input"
+                type={showToken ? "text" : "password"}
+                autoComplete="off"
+                spellCheck={false}
+                value={tokenInput}
+                onChange={(e) => {
+                  setTokenInput(e.target.value);
+                  if (validationError === "missingToken") setValidationError(null);
+                }}
+                placeholder={copy.tokenPlaceholder}
+                className="pr-10 font-mono text-[12.5px]"
+              />
+              <Button
+                type="button"
+                variant="ghost"
+                size="icon-xs"
+                data-testid="cloud-token-visibility-toggle"
+                aria-label={showToken ? copy.hideToken : copy.showToken}
+                title={showToken ? copy.hideToken : copy.showToken}
+                onClick={() => setShowToken((prev) => !prev)}
+                className="absolute right-1 text-foreground-secondary"
+              >
+                {showToken ? (
+                  <EyeOff size={14} strokeWidth={1.8} />
+                ) : (
+                  <Eye size={14} strokeWidth={1.8} />
+                )}
+              </Button>
+            </div>
+          </div>
+
+          {/* Inline health check result (neutral flat surface + 6px dot) */}
+          {healthResult ? (
+            <div
+              data-testid="cloud-health-result"
+              role="status"
+              className="flex items-center gap-2 rounded-lg bg-background px-3 py-2 font-sans text-xs text-foreground-secondary"
+            >
+              <span
+                className={cn(
+                  "h-1.5 w-1.5 shrink-0 rounded-full",
+                  healthResult.ok ? "bg-success" : "bg-danger",
+                )}
+                aria-hidden="true"
+              />
+              <span>
+                {healthResult.ok
+                  ? copy.healthOk(healthResult.latencyMs, healthResult.serverVersion)
+                  : copy.healthFailed}
+              </span>
+            </div>
           ) : null}
 
-          {canDisconnect ? (
-            <button
-              type="button"
+          {/* Inline error display (neutral flat surface + red 6px dot; NO colored left border) */}
+          {activeErrorMessage ? (
+            <div
+              data-testid="cloud-connect-error"
+              role="alert"
+              className="flex items-center gap-2 rounded-lg bg-background px-3 py-2 font-sans text-xs leading-relaxed text-foreground-secondary"
+            >
+              <span
+                className="h-1.5 w-1.5 shrink-0 rounded-full bg-danger"
+                aria-hidden="true"
+              />
+              <span>{activeErrorMessage}</span>
+            </div>
+          ) : null}
+
+          {/* Actions */}
+          <div className="flex flex-wrap items-center gap-2 pt-0.5">
+            <Button
+              type="submit"
+              variant="default"
+              size="sm"
               disabled={isBusy}
-              data-testid="cloud-disconnect-btn"
-              onClick={handleDisconnect}
-              style={{
-                ...ghostButtonStyle,
-                marginLeft: "auto",
-                color: colors.fg2,
+              data-testid="cloud-connect-submit"
+            >
+              <Link2 size={13} strokeWidth={2} aria-hidden="true" />
+              <span>{isBusy ? copy.connecting : copy.connectAndSync}</span>
+            </Button>
+
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              disabled={checkingHealth || isBusy}
+              data-testid="cloud-health-btn"
+              onClick={() => {
+                void handleTestHealth();
               }}
             >
-              <LogOut size={13} strokeWidth={1.8} aria-hidden="true" />
-              <span>{copy.disconnect}</span>
-            </button>
-          ) : null}
-        </div>
-      </form>
+              <Activity size={13} strokeWidth={1.8} aria-hidden="true" />
+              <span>{checkingHealth ? copy.testingHealth : copy.testHealth}</span>
+            </Button>
 
-      </div>
+            {isConnected ? (
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                disabled={isBusy}
+                data-testid="cloud-refresh-btn"
+                onClick={handleRefresh}
+              >
+                <RefreshCw size={13} strokeWidth={1.8} aria-hidden="true" />
+                <span>{copy.refresh}</span>
+              </Button>
+            ) : null}
 
-      {/* Coss CardFrameFooter: Local-first guarantee note */}
-      <div className="coss-frame-footer">
-        {copy.localIntactHint}
-      </div>
-    </section>
+            {canDisconnect ? (
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                disabled={isBusy}
+                data-testid="cloud-disconnect-btn"
+                onClick={handleDisconnect}
+                className="ml-auto text-foreground-secondary"
+              >
+                <LogOut size={13} strokeWidth={1.8} aria-hidden="true" />
+                <span>{copy.disconnect}</span>
+              </Button>
+            ) : null}
+          </div>
+        </form>
+      </CardPanel>
+
+      <CardFrameFooter>{copy.localIntactHint}</CardFrameFooter>
+    </CardFrame>
   );
 }
 

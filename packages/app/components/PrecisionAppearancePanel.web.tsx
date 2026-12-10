@@ -1,8 +1,14 @@
 import React from "react";
 import { Check, Globe, Monitor, Moon, Sun, Terminal } from "lucide-react";
-import { colors } from "@/lib/colors";
+import { cn } from "@/lib/cn";
 import { useI18n, type LocalePreference, type MessageKey } from "@/lib/i18n";
-import { rem } from "@/lib/rem";
+import {
+  CardFrame,
+  CardFrameDescription,
+  CardFrameHeader,
+  CardFrameTitle,
+  CardPanel,
+} from "./ui";
 
 export type PrecisionAppearanceMode = "system" | "light" | "dark";
 export type PrecisionAccentId =
@@ -91,322 +97,213 @@ export function PrecisionAppearancePanel({
 }: PrecisionAppearancePanelProps) {
   const { localePreference, setLocalePreference, t } = useI18n();
 
-  const sectionLabelStyle: React.CSSProperties = {
-    display: "flex",
-    alignItems: "center",
-    gap: 6,
-    fontFamily: "var(--font-display)",
-    fontSize: rem(12),
-    fontWeight: 600,
-    letterSpacing: "0.01em",
-    color: colors.fg2,
-  };
-
-  const segmentedTrackStyle: React.CSSProperties = {
-    display: "grid",
-    gridTemplateColumns: "repeat(3, minmax(0, 1fr))",
-    gap: 3,
-    padding: 3,
-    borderRadius: 8,
-    background: colors.bg1,
-    border: `1px solid ${colors.lineSoft}`,
-  };
-
   return (
-    <section
+    <CardFrame
+      role="region"
       data-testid="precision-appearance-panel"
       aria-label={t("settings.appearanceTitle")}
-      className={className ? `coss-frame ${className}` : "coss-frame"}
-      style={{ color: colors.fg0 }}
+      className={cn("text-foreground", className)}
     >
-      {/* Coss CardFrameHeader */}
-      <div className="coss-frame-header">
-        <h3 className="coss-frame-title" style={{ margin: 0 }}>
-          {t("settings.appearanceTitle")}
-        </h3>
-        <div className="coss-frame-desc">
-          {t("settings.appearanceMode")} · {t("settings.accentTheme")} · {t("settings.language")}
-        </div>
-      </div>
-
-      {/* Coss CardPanel (flush -1px overlap, rounded-t-xl 12px, pure white surface) */}
-      <div
-        className="coss-frame-panel"
-        style={{ display: "flex", flexDirection: "column", gap: 18 }}
-      >
-
-      {/* Language segmented switcher */}
-      <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
-        <span id="precision-language-label" style={sectionLabelStyle}>
-          <Globe size={13} strokeWidth={1.75} aria-hidden="true" />
+      <CardFrameHeader>
+        <CardFrameTitle>{t("settings.appearanceTitle")}</CardFrameTitle>
+        <CardFrameDescription>
+          {t("settings.appearanceMode")} · {t("settings.accentTheme")} ·{" "}
           {t("settings.language")}
-        </span>
-        <div
-          role="radiogroup"
-          aria-labelledby="precision-language-label"
-          style={segmentedTrackStyle}
-        >
-          {LOCALE_OPTIONS.map((option) => {
-            const selected = localePreference === option.value;
-            return (
-              <button
-                key={option.value}
-                type="button"
-                role="radio"
-                aria-checked={selected}
-                data-testid={`locale-option-${option.value}`}
-                onClick={() => setLocalePreference(option.value)}
-                style={{
-                  minHeight: 34,
-                  padding: "0 10px",
-                  borderRadius: 6,
-                  border: selected ? `1px solid ${colors.line}` : "1px solid transparent",
-                  background: selected ? colors.bg2 : "transparent",
-                  color: selected ? colors.fg0 : colors.fg2,
-                  fontFamily: "var(--font-sans)",
-                  fontSize: rem(12.5),
-                  fontWeight: selected ? 600 : 500,
-                  cursor: "pointer",
-                  boxShadow: selected ? "0 1px 2px rgb(0 0 0 / 0.08)" : "none",
-                  transition: "background 120ms ease, color 120ms ease, border-color 120ms ease",
-                  whiteSpace: "nowrap",
-                  overflow: "hidden",
-                  textOverflow: "ellipsis",
-                }}
-              >
-                {t(option.labelKey)}
-              </button>
-            );
-          })}
-        </div>
-      </div>
+        </CardFrameDescription>
+      </CardFrameHeader>
 
-      {/* Appearance mode segmented switcher */}
-      <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
-        <span id="precision-appearance-mode-label" style={sectionLabelStyle}>
-          {t("settings.appearanceMode")}
-        </span>
-        <div
-          role="radiogroup"
-          aria-labelledby="precision-appearance-mode-label"
-          style={segmentedTrackStyle}
-        >
-          {APPEARANCE_OPTIONS.map(({ value, labelKey, Icon }) => {
-            const selected = appearance === value;
-            return (
-              <button
-                key={value}
-                type="button"
-                role="radio"
-                aria-checked={selected}
-                data-testid={`appearance-option-${value}`}
-                onClick={() => onAppearanceChange(value)}
-                style={{
-                  display: "inline-flex",
-                  alignItems: "center",
-                  justifyContent: "center",
-                  gap: 6,
-                  minHeight: 34,
-                  padding: "0 10px",
-                  borderRadius: 6,
-                  border: selected ? `1px solid ${colors.line}` : "1px solid transparent",
-                  background: selected ? colors.bg2 : "transparent",
-                  color: selected ? colors.fg0 : colors.fg2,
-                  fontFamily: "var(--font-sans)",
-                  fontSize: rem(12.5),
-                  fontWeight: selected ? 600 : 500,
-                  cursor: "pointer",
-                  boxShadow: selected ? "0 1px 2px rgb(0 0 0 / 0.08)" : "none",
-                  transition: "background 120ms ease, color 120ms ease, border-color 120ms ease",
-                  whiteSpace: "nowrap",
-                }}
-              >
-                <Icon size={13} strokeWidth={1.8} />
-                <span>{t(labelKey)}</span>
-              </button>
-            );
-          })}
-        </div>
-      </div>
-
-      {/* 5 Accent Theme cards */}
-      <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
-        <span id="precision-accent-label" style={sectionLabelStyle}>
-          {t("settings.accentTheme")}
-        </span>
-        <div
-          role="radiogroup"
-          aria-labelledby="precision-accent-label"
-          style={{
-            display: "grid",
-            gridTemplateColumns: "repeat(auto-fit, minmax(104px, 1fr))",
-            gap: 8,
-          }}
-        >
-          {ACCENT_OPTIONS.map((option) => {
-            const selected = accent === option.id;
-            const swatchBg = option.duotone
-              ? `linear-gradient(135deg, ${option.swatch} 50%, ${option.swatchSecondary} 50%)`
-              : `linear-gradient(135deg, ${option.swatch} 0%, ${option.swatchSecondary} 100%)`;
-
-            return (
-              <button
-                key={option.id}
-                type="button"
-                role="radio"
-                aria-checked={selected}
-                data-testid={`accent-card-${option.id}`}
-                onClick={() => onAccentChange(option.id)}
-                style={{
-                  position: "relative",
-                  display: "flex",
-                  alignItems: "center",
-                  gap: 8,
-                  minHeight: 44,
-                  padding: "8px 10px",
-                  borderRadius: 8,
-                  cursor: "pointer",
-                  textAlign: "left",
-                  background: selected ? colors.bg3 : colors.bg1,
-                  border: `1px solid ${selected ? option.swatch : colors.lineSoft}`,
-                  boxShadow: selected ? `0 0 0 1px ${option.swatch}` : "none",
-                  color: selected ? colors.fg0 : colors.fg1,
-                  transition: "border-color 120ms ease, background 120ms ease, box-shadow 120ms ease",
-                }}
-              >
-                <span
-                  aria-hidden="true"
-                  style={{
-                    width: 20,
-                    height: 20,
-                    borderRadius: "50%",
-                    flexShrink: 0,
-                    background: swatchBg,
-                    border: `1px solid ${colors.line}`,
-                    display: "inline-flex",
-                    alignItems: "center",
-                    justifyContent: "center",
-                    color: "#FFFFFF",
-                  }}
-                >
-                  {selected && (
-                    <Check
-                      size={12}
-                      strokeWidth={2.75}
-                      color={option.duotone ? "#FFFFFF" : "#FFFFFF"}
-                      style={{ filter: "drop-shadow(0 1px 1px rgb(0 0 0 / 0.45))" }}
-                    />
+      <CardPanel className="flex flex-col gap-5">
+        {/* Language segmented switcher */}
+        <div className="flex flex-col gap-2">
+          <span
+            id="precision-language-label"
+            className="flex items-center gap-1.5 font-sans text-xs font-semibold tracking-wide text-foreground-secondary"
+          >
+            <Globe size={13} strokeWidth={1.75} aria-hidden="true" />
+            {t("settings.language")}
+          </span>
+          <div
+            role="radiogroup"
+            aria-labelledby="precision-language-label"
+            className="grid grid-cols-3 gap-1 rounded-lg border border-border-outline bg-background p-1"
+          >
+            {LOCALE_OPTIONS.map((option) => {
+              const selected = localePreference === option.value;
+              return (
+                <button
+                  key={option.value}
+                  type="button"
+                  role="radio"
+                  aria-checked={selected}
+                  data-testid={`locale-option-${option.value}`}
+                  onClick={() => setLocalePreference(option.value)}
+                  className={cn(
+                    "min-h-[34px] cursor-pointer truncate rounded-md border px-2.5 font-sans text-[12.5px] transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand/30",
+                    selected
+                      ? "border-border-outline bg-surface font-semibold text-foreground shadow-sm"
+                      : "border-transparent bg-transparent font-medium text-foreground-secondary hover:text-foreground",
                   )}
-                </span>
-                <span
-                  style={{
-                    fontFamily: "var(--font-sans)",
-                    fontSize: rem(12.5),
-                    fontWeight: selected ? 600 : 500,
-                    overflow: "hidden",
-                    textOverflow: "ellipsis",
-                    whiteSpace: "nowrap",
-                  }}
                 >
                   {t(option.labelKey)}
-                </span>
-              </button>
-            );
-          })}
-        </div>
-      </div>
-
-      {/* Terminal dark-surface toggle */}
-      <div
-        style={{
-          display: "flex",
-          alignItems: "center",
-          justifyContent: "space-between",
-          gap: 12,
-          paddingTop: 14,
-          borderTop: `1px solid ${colors.lineSoft}`,
-        }}
-      >
-        <div style={{ display: "flex", alignItems: "flex-start", gap: 10, minWidth: 0 }}>
-          <span
-            aria-hidden="true"
-            style={{
-              width: 28,
-              height: 28,
-              borderRadius: 6,
-              flexShrink: 0,
-              display: "inline-flex",
-              alignItems: "center",
-              justifyContent: "center",
-              background: colors.termBg,
-              color: colors.termFg,
-              border: `1px solid ${colors.line}`,
-              marginTop: 1,
-            }}
-          >
-            <Terminal size={14} strokeWidth={1.8} />
-          </span>
-          <div style={{ display: "flex", flexDirection: "column", gap: 2, minWidth: 0 }}>
-            <span
-              id="precision-terminal-dark-label"
-              style={{
-                fontFamily: "var(--font-sans)",
-                fontSize: rem(13),
-                fontWeight: 500,
-                color: colors.fg0,
-              }}
-            >
-              {t("settings.terminalAlwaysDark")}
-            </span>
-            <span
-              style={{
-                fontFamily: "var(--font-sans)",
-                fontSize: rem(12),
-                color: colors.fg3,
-              }}
-            >
-              {t("settings.terminalAlwaysDarkHint")}
-            </span>
+                </button>
+              );
+            })}
           </div>
         </div>
 
-        <button
-          type="button"
-          role="switch"
-          aria-checked={terminalDark}
-          aria-labelledby="precision-terminal-dark-label"
-          data-testid="terminal-dark-toggle"
-          onClick={() => onTerminalDarkChange(!terminalDark)}
-          style={{
-            position: "relative",
-            width: 42,
-            height: 24,
-            borderRadius: 999,
-            border: `1px solid ${terminalDark ? colors.accent : colors.line}`,
-            background: terminalDark ? colors.accent : colors.bg3,
-            padding: 0,
-            flexShrink: 0,
-            cursor: "pointer",
-            transition: "background 150ms ease, border-color 150ms ease",
-          }}
-        >
+        {/* Appearance mode segmented switcher */}
+        <div className="flex flex-col gap-2">
           <span
-            aria-hidden="true"
-            style={{
-              position: "absolute",
-              top: 2,
-              left: terminalDark ? 20 : 2,
-              width: 18,
-              height: 18,
-              borderRadius: "50%",
-              background: terminalDark ? colors.onAccent : colors.fg0,
-              boxShadow: "0 1px 2px rgb(0 0 0 / 0.25)",
-              transition: "left 150ms cubic-bezier(0.16, 1, 0.3, 1)",
-            }}
-          />
-        </button>
-      </div>
-      </div>
-    </section>
+            id="precision-appearance-mode-label"
+            className="flex items-center gap-1.5 font-sans text-xs font-semibold tracking-wide text-foreground-secondary"
+          >
+            {t("settings.appearanceMode")}
+          </span>
+          <div
+            role="radiogroup"
+            aria-labelledby="precision-appearance-mode-label"
+            className="grid grid-cols-3 gap-1 rounded-lg border border-border-outline bg-background p-1"
+          >
+            {APPEARANCE_OPTIONS.map(({ value, labelKey, Icon }) => {
+              const selected = appearance === value;
+              return (
+                <button
+                  key={value}
+                  type="button"
+                  role="radio"
+                  aria-checked={selected}
+                  data-testid={`appearance-option-${value}`}
+                  onClick={() => onAppearanceChange(value)}
+                  className={cn(
+                    "inline-flex min-h-[34px] cursor-pointer items-center justify-center gap-1.5 whitespace-nowrap rounded-md border px-2.5 font-sans text-[12.5px] transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand/30",
+                    selected
+                      ? "border-border-outline bg-surface font-semibold text-foreground shadow-sm"
+                      : "border-transparent bg-transparent font-medium text-foreground-secondary hover:text-foreground",
+                  )}
+                >
+                  <Icon size={13} strokeWidth={1.8} />
+                  <span>{t(labelKey)}</span>
+                </button>
+              );
+            })}
+          </div>
+        </div>
+
+        {/* 5 Accent Theme options */}
+        <div className="flex flex-col gap-2">
+          <span
+            id="precision-accent-label"
+            className="flex items-center gap-1.5 font-sans text-xs font-semibold tracking-wide text-foreground-secondary"
+          >
+            {t("settings.accentTheme")}
+          </span>
+          <div
+            role="radiogroup"
+            aria-labelledby="precision-accent-label"
+            className="grid grid-cols-[repeat(auto-fit,minmax(104px,1fr))] gap-2"
+          >
+            {ACCENT_OPTIONS.map((option) => {
+              const selected = accent === option.id;
+              const swatchBg = option.duotone
+                ? `linear-gradient(135deg, ${option.swatch} 50%, ${option.swatchSecondary} 50%)`
+                : `linear-gradient(135deg, ${option.swatch} 0%, ${option.swatchSecondary} 100%)`;
+
+              return (
+                <button
+                  key={option.id}
+                  type="button"
+                  role="radio"
+                  aria-checked={selected}
+                  data-testid={`accent-card-${option.id}`}
+                  onClick={() => onAccentChange(option.id)}
+                  className={cn(
+                    "relative flex min-h-[44px] cursor-pointer items-center gap-2 rounded-lg border px-2.5 py-2 text-left transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand/30",
+                    selected
+                      ? "bg-surface text-foreground shadow-sm"
+                      : "border-transparent bg-background text-foreground-secondary hover:bg-surface-hover/70 hover:text-foreground",
+                  )}
+                  style={
+                    selected
+                      ? {
+                          borderColor: option.swatch,
+                          boxShadow: `0 0 0 1px ${option.swatch}`,
+                        }
+                      : undefined
+                  }
+                >
+                  <span
+                    aria-hidden="true"
+                    className="inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-full border border-border-outline text-white"
+                    style={{ background: swatchBg }}
+                  >
+                    {selected && (
+                      <Check
+                        size={12}
+                        strokeWidth={2.75}
+                        className="text-white drop-shadow-sm"
+                      />
+                    )}
+                  </span>
+                  <span
+                    className={cn(
+                      "truncate font-sans text-[12.5px]",
+                      selected ? "font-semibold" : "font-medium",
+                    )}
+                  >
+                    {t(option.labelKey)}
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+        </div>
+
+        {/* Terminal dark-surface toggle */}
+        <div className="flex items-center justify-between gap-3 border-t border-border-outline pt-3.5">
+          <div className="flex min-w-0 items-start gap-2.5">
+            <span
+              aria-hidden="true"
+              className="mt-0.5 inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-md border border-border-outline bg-background-secondary text-foreground"
+            >
+              <Terminal size={14} strokeWidth={1.8} />
+            </span>
+            <div className="flex min-w-0 flex-col gap-0.5">
+              <span
+                id="precision-terminal-dark-label"
+                className="font-sans text-[13px] font-medium text-foreground"
+              >
+                {t("settings.terminalAlwaysDark")}
+              </span>
+              <span className="font-sans text-xs text-foreground-muted">
+                {t("settings.terminalAlwaysDarkHint")}
+              </span>
+            </div>
+          </div>
+
+          <button
+            type="button"
+            role="switch"
+            aria-checked={terminalDark}
+            aria-labelledby="precision-terminal-dark-label"
+            data-testid="terminal-dark-toggle"
+            onClick={() => onTerminalDarkChange(!terminalDark)}
+            className={cn(
+              "relative h-6 w-[42px] shrink-0 cursor-pointer rounded-full border p-0 transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand/30",
+              terminalDark
+                ? "border-brand bg-brand"
+                : "border-border-outline bg-surface-hover",
+            )}
+          >
+            <span
+              aria-hidden="true"
+              className={cn(
+                "absolute top-0.5 h-[18px] w-[18px] rounded-full shadow-sm transition-all duration-150",
+                terminalDark ? "left-5 bg-white" : "left-0.5 bg-surface",
+              )}
+            />
+          </button>
+        </div>
+      </CardPanel>
+    </CardFrame>
   );
 }

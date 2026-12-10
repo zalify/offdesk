@@ -8,9 +8,16 @@ import {
   Square,
 } from "lucide-react";
 import type { CloudTaskStatus } from "@offdesk/shared";
-import { colors } from "@/lib/colors";
+import { cn } from "@/lib/cn";
 import { useI18n } from "@/lib/i18n";
-import { rem } from "@/lib/rem";
+import {
+  Badge,
+  Button,
+  CardFrame,
+  CardFrameHeader,
+  CardPanel,
+  Input,
+} from "./ui";
 
 export interface TaskDocChecklistItem {
   id: string;
@@ -124,15 +131,7 @@ function renderInlineCode(text: string): React.ReactNode[] {
       return (
         <code
           key={idx}
-          style={{
-            fontFamily: "var(--font-mono)",
-            fontSize: "0.9em",
-            padding: "1px 5px",
-            borderRadius: 3,
-            background: colors.bg1,
-            border: `1px solid ${colors.lineSoft}`,
-            color: colors.fg0,
-          }}
+          className="rounded border border-border-outline bg-background-secondary px-1.5 py-px font-mono text-[0.9em] text-foreground"
         >
           {part.slice(1, -1)}
         </code>
@@ -292,169 +291,65 @@ export function TaskDocStage({
     <section
       data-testid="task-doc-stage"
       aria-label={`${t("stage.task")} & ${t("stage.doc")}`}
-      className={className}
-      style={{
-        display: "flex",
-        flexDirection: "column",
-        height: "100%",
-        minHeight: 0,
-        background: colors.bg1,
-        color: colors.fg0,
-        overflow: "hidden",
-      }}
+      className={cn(
+        "flex h-full min-h-0 flex-col overflow-hidden bg-background-secondary text-foreground",
+        className,
+      )}
     >
       {/* Header: Ref + 6px status dot + title */}
-      <header
-        style={{
-          display: "flex",
-          flexDirection: "column",
-          gap: 8,
-          padding: "12px 14px",
-          background: colors.bg2,
-          borderBottom: `1px solid ${colors.lineSoft}`,
-        }}
-      >
-        <div
-          style={{
-            display: "flex",
-            alignItems: "center",
-            justifyContent: "space-between",
-            gap: 8,
-            flexWrap: "wrap",
-          }}
-        >
-          <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
-            <FileText size={14} strokeWidth={1.75} style={{ color: colors.fg2 }} />
-            <span
+      <header className="flex flex-col gap-2 border-b border-border-outline bg-surface px-3.5 py-3">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <FileText size={14} strokeWidth={1.75} className="text-foreground-muted" />
+            <Badge
+              variant="mono"
               data-testid="task-doc-ref"
-              className="odk-chip"
-              style={{
-                fontFamily: "var(--font-mono)",
-                fontWeight: 600,
-                color: colors.fg0,
-              }}
+              className="font-semibold text-foreground"
             >
               {task.ref}
-            </span>
+            </Badge>
           </div>
 
           <span
             data-testid="task-doc-status"
-            style={{
-              display: "inline-flex",
-              alignItems: "center",
-              gap: 6,
-              fontFamily: "var(--font-display)",
-              fontSize: rem(11.5),
-              color: colors.fg1,
-            }}
+            className="inline-flex items-center gap-1.5 font-sans text-xs text-foreground-secondary"
           >
             <span className={statusMeta.dotClass} aria-hidden="true" />
             <span>{statusMeta.label}</span>
           </span>
         </div>
 
-        <h2
-          style={{
-            margin: 0,
-            fontFamily: "var(--font-sans)",
-            fontSize: rem(14.5),
-            fontWeight: 600,
-            lineHeight: 1.35,
-            color: colors.fg0,
-          }}
-        >
+        <h2 className="m-0 font-sans text-[14.5px] font-semibold leading-snug text-foreground">
           {task.title}
         </h2>
       </header>
 
       {/* Scrollable body: Metadata grid + Markdown spec + Interactive checklist */}
-      <div
-        style={{
-          flex: 1,
-          minHeight: 0,
-          overflowY: "auto",
-          padding: "14px",
-          display: "flex",
-          flexDirection: "column",
-          gap: 16,
-        }}
-      >
+      <div className="flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto p-3.5">
         {/* Metadata grid */}
         <dl
           data-testid="task-doc-metadata"
-          style={{
-            margin: 0,
-            display: "grid",
-            gridTemplateColumns: "repeat(3, minmax(0, 1fr))",
-            gap: 1,
-            background: colors.lineSoft,
-            border: `1px solid ${colors.lineSoft}`,
-            borderRadius: 6,
-            overflow: "hidden",
-          }}
+          className="m-0 grid grid-cols-3 divide-x divide-border-outline overflow-hidden rounded-xl border border-border-outline bg-surface"
         >
-          <div style={{ padding: "8px 10px", background: colors.bg2, minWidth: 0 }}>
-            <dt
-              style={{
-                fontFamily: "var(--font-display)",
-                fontSize: rem(10.5),
-                color: colors.fg3,
-                marginBottom: 4,
-              }}
-            >
+          <div className="min-w-0 px-2.5 py-2">
+            <dt className="mb-1 font-sans text-[11px] text-foreground-muted">
               {isZh ? "负责人" : "Assignee"}
             </dt>
-            <dd
-              style={{
-                margin: 0,
-                fontFamily: "var(--font-sans)",
-                fontSize: rem(12),
-                fontWeight: 500,
-                color: colors.fg0,
-                overflow: "hidden",
-                textOverflow: "ellipsis",
-                whiteSpace: "nowrap",
-              }}
-            >
+            <dd className="m-0 truncate font-sans text-xs font-medium text-foreground">
               {task.assignee ?? (isZh ? "未指派" : "Unassigned")}
             </dd>
           </div>
 
-          <div style={{ padding: "8px 10px", background: colors.bg2, minWidth: 0 }}>
-            <dt
-              style={{
-                fontFamily: "var(--font-display)",
-                fontSize: rem(10.5),
-                color: colors.fg3,
-                marginBottom: 4,
-              }}
-            >
+          <div className="min-w-0 px-2.5 py-2">
+            <dt className="mb-1 font-sans text-[11px] text-foreground-muted">
               {isZh ? "Agent 与节点" : "Agent & Node"}
             </dt>
-            <dd
-              style={{
-                margin: 0,
-                display: "flex",
-                alignItems: "center",
-                gap: 6,
-                fontFamily: "var(--font-mono)",
-                fontSize: rem(11.5),
-                color: colors.fg1,
-                minWidth: 0,
-              }}
-            >
+            <dd className="m-0 flex min-w-0 items-center gap-1.5 font-mono text-[11.5px] text-foreground-secondary">
               <span
                 className={task.agentName ? "odk-dot run" : "odk-dot"}
                 aria-hidden="true"
               />
-              <span
-                style={{
-                  overflow: "hidden",
-                  textOverflow: "ellipsis",
-                  whiteSpace: "nowrap",
-                }}
-              >
+              <span className="truncate">
                 {task.agentName
                   ? task.machineName
                     ? `${task.agentName} · ${task.machineName}`
@@ -464,49 +359,33 @@ export function TaskDocStage({
             </dd>
           </div>
 
-          <div style={{ padding: "8px 10px", background: colors.bg2, minWidth: 0 }}>
-            <dt
-              style={{
-                fontFamily: "var(--font-display)",
-                fontSize: rem(10.5),
-                color: colors.fg3,
-                marginBottom: 4,
-              }}
-            >
+          <div className="min-w-0 px-2.5 py-2">
+            <dt className="mb-1 font-sans text-[11px] text-foreground-muted">
               PR
             </dt>
-            <dd
-              style={{
-                margin: 0,
-                display: "flex",
-                alignItems: "center",
-                gap: 5,
-                fontFamily: "var(--font-mono)",
-                fontSize: rem(11.5),
-                color: colors.fg1,
-                overflow: "hidden",
-                textOverflow: "ellipsis",
-                whiteSpace: "nowrap",
-              }}
-            >
+            <dd className="m-0 flex items-center gap-1.5 truncate font-mono text-[11.5px] text-foreground-secondary">
               {task.prLabel ? (
                 <>
-                  <GitPullRequest size={12} strokeWidth={1.75} style={{ color: colors.fg2, flexShrink: 0 }} />
+                  <GitPullRequest
+                    size={12}
+                    strokeWidth={1.75}
+                    className="shrink-0 text-foreground-muted"
+                  />
                   {task.prUrl ? (
                     <a
                       href={task.prUrl}
                       target="_blank"
                       rel="noreferrer"
-                      style={{ color: "var(--color-brand, #4F46E5)", textDecoration: "none" }}
+                      className="truncate text-brand no-underline hover:underline"
                     >
                       {task.prLabel}
                     </a>
                   ) : (
-                    <span>{task.prLabel}</span>
+                    <span className="truncate">{task.prLabel}</span>
                   )}
                 </>
               ) : (
-                <span style={{ color: colors.fg3 }}>—</span>
+                <span className="text-foreground-muted">—</span>
               )}
             </dd>
           </div>
@@ -515,32 +394,14 @@ export function TaskDocStage({
         {/* Markdown spec body */}
         <article
           data-testid="task-doc-spec"
-          style={{
-            display: "flex",
-            flexDirection: "column",
-            gap: 10,
-            padding: "12px 14px",
-            background: colors.bg2,
-            border: `1px solid ${colors.lineSoft}`,
-            borderRadius: 6,
-            fontFamily: "var(--font-sans)",
-            fontSize: rem(13),
-            lineHeight: 1.6,
-            color: colors.fg1,
-          }}
+          className="flex flex-col gap-2.5 rounded-xl border border-border-outline bg-surface px-3.5 py-3 font-sans text-[13px] leading-relaxed text-foreground-secondary"
         >
           {markdownBlocks.map((block, index) => {
             if (block.type === "h2") {
               return (
                 <h3
                   key={index}
-                  style={{
-                    margin: "2px 0 0",
-                    fontFamily: "var(--font-display)",
-                    fontSize: rem(12.5),
-                    fontWeight: 600,
-                    color: colors.fg0,
-                  }}
+                  className="m-0 mt-0.5 font-sans text-[12.5px] font-semibold text-foreground"
                 >
                   {renderInlineCode(block.lines[0] ?? "")}
                 </h3>
@@ -550,13 +411,7 @@ export function TaskDocStage({
               return (
                 <h4
                   key={index}
-                  style={{
-                    margin: "2px 0 0",
-                    fontFamily: "var(--font-display)",
-                    fontSize: rem(11.5),
-                    fontWeight: 600,
-                    color: colors.fg2,
-                  }}
+                  className="m-0 mt-0.5 font-sans text-[11.5px] font-semibold text-foreground-muted"
                 >
                   {renderInlineCode(block.lines[0] ?? "")}
                 </h4>
@@ -566,13 +421,7 @@ export function TaskDocStage({
               return (
                 <ul
                   key={index}
-                  style={{
-                    margin: 0,
-                    paddingLeft: 18,
-                    display: "flex",
-                    flexDirection: "column",
-                    gap: 4,
-                  }}
+                  className="m-0 flex list-disc flex-col gap-1 pl-4"
                 >
                   {block.lines.map((line, li) => (
                     <li key={li}>{renderInlineCode(line)}</li>
@@ -584,25 +433,14 @@ export function TaskDocStage({
               return (
                 <pre
                   key={index}
-                  style={{
-                    margin: 0,
-                    padding: "10px 12px",
-                    borderRadius: 4,
-                    background: colors.bg1,
-                    border: `1px solid ${colors.lineSoft}`,
-                    fontFamily: "var(--font-mono)",
-                    fontSize: rem(11.5),
-                    lineHeight: 1.5,
-                    color: colors.fg1,
-                    overflowX: "auto",
-                  }}
+                  className="m-0 overflow-x-auto rounded-lg bg-background-secondary px-3 py-2.5 font-mono text-[11.5px] leading-normal text-foreground-secondary"
                 >
                   <code>{block.lines.join("\n")}</code>
                 </pre>
               );
             }
             return (
-              <p key={index} style={{ margin: 0 }}>
+              <p key={index} className="m-0">
                 {renderInlineCode(block.lines[0] ?? "")}
               </p>
             );
@@ -613,189 +451,85 @@ export function TaskDocStage({
         <section
           data-testid="task-doc-checklist"
           aria-label={isZh ? "验收清单" : "Acceptance Checklist"}
-          style={{
-            display: "flex",
-            flexDirection: "column",
-            background: colors.bg2,
-            border: `1px solid ${colors.lineSoft}`,
-            borderRadius: 6,
-            overflow: "hidden",
-          }}
         >
-          <div
-            style={{
-              display: "flex",
-              alignItems: "center",
-              justifyContent: "space-between",
-              padding: "8px 12px",
-              borderBottom: `1px solid ${colors.lineSoft}`,
-              background: colors.bg1,
-            }}
-          >
-            <span
-              style={{
-                fontFamily: "var(--font-display)",
-                fontSize: rem(11.5),
-                fontWeight: 600,
-                color: colors.fg1,
-              }}
-            >
-              {isZh ? "验收清单" : "Acceptance Checklist"}
-            </span>
-            <span
-              className="odk-chip"
-              style={{ fontFamily: "var(--font-mono)", color: colors.fg2 }}
-            >
-              {completedCount} / {checklist.length}
-            </span>
-          </div>
+          <CardFrame>
+            <CardFrameHeader className="flex-row items-center justify-between px-3 py-2">
+              <span className="font-sans text-xs font-semibold text-foreground-secondary">
+                {isZh ? "验收清单" : "Acceptance Checklist"}
+              </span>
+              <Badge variant="mono">
+                {completedCount} / {checklist.length}
+              </Badge>
+            </CardFrameHeader>
 
-          <div style={{ display: "flex", flexDirection: "column" }}>
-            {checklist.map((item, idx) => (
-              <button
-                key={item.id}
-                type="button"
-                role="checkbox"
-                aria-checked={item.checked}
-                data-testid={`task-doc-check-${item.id}`}
-                onClick={() => handleToggle(item)}
-                style={{
-                  display: "flex",
-                  alignItems: "flex-start",
-                  gap: 9,
-                  width: "100%",
-                  padding: "9px 12px",
-                  border: 0,
-                  borderTop: idx > 0 ? `1px solid ${colors.lineSoft}` : 0,
-                  background: "transparent",
-                  textAlign: "left",
-                  cursor: "pointer",
-                  fontFamily: "var(--font-sans)",
-                  fontSize: rem(12.5),
-                  lineHeight: 1.45,
-                  color: item.checked ? colors.fg3 : colors.fg0,
-                  textDecoration: item.checked ? "line-through" : "none",
-                }}
-              >
-                {item.checked ? (
-                  <CheckSquare
-                    size={15}
-                    strokeWidth={1.8}
-                    style={{
-                      color: "var(--color-brand, #4F46E5)",
-                      flexShrink: 0,
-                      marginTop: 2,
-                    }}
-                  />
-                ) : (
-                  <Square
-                    size={15}
-                    strokeWidth={1.75}
-                    style={{ color: colors.fg3, flexShrink: 0, marginTop: 2 }}
-                  />
-                )}
-                <span>{item.label}</span>
-              </button>
-            ))}
-          </div>
+            <CardPanel className="flex flex-col divide-y divide-border-outline overflow-hidden p-0">
+              {checklist.map((item) => (
+                <button
+                  key={item.id}
+                  type="button"
+                  role="checkbox"
+                  aria-checked={item.checked}
+                  data-testid={`task-doc-check-${item.id}`}
+                  onClick={() => handleToggle(item)}
+                  className={cn(
+                    "flex w-full cursor-pointer items-start gap-2.5 border-0 bg-transparent px-3 py-2.5 text-left font-sans text-[12.5px] leading-snug transition-colors hover:bg-surface-hover/50",
+                    item.checked
+                      ? "text-foreground-muted line-through"
+                      : "text-foreground",
+                  )}
+                >
+                  {item.checked ? (
+                    <CheckSquare
+                      size={15}
+                      strokeWidth={1.8}
+                      className="mt-0.5 shrink-0 text-brand"
+                    />
+                  ) : (
+                    <Square
+                      size={15}
+                      strokeWidth={1.75}
+                      className="mt-0.5 shrink-0 text-foreground-muted"
+                    />
+                  )}
+                  <span>{item.label}</span>
+                </button>
+              ))}
+            </CardPanel>
+          </CardFrame>
         </section>
       </div>
 
       {/* Comments footer */}
       <footer
         data-testid="task-doc-comments"
-        style={{
-          display: "flex",
-          flexDirection: "column",
-          gap: 10,
-          padding: "10px 14px",
-          background: colors.bg2,
-          borderTop: `1px solid ${colors.lineSoft}`,
-        }}
+        className="flex flex-col gap-2.5 border-t border-border-outline bg-surface px-3.5 py-2.5"
       >
-        <div
-          style={{
-            display: "flex",
-            alignItems: "center",
-            justifyContent: "space-between",
-            gap: 8,
-          }}
-        >
-          <span
-            style={{
-              display: "inline-flex",
-              alignItems: "center",
-              gap: 6,
-              fontFamily: "var(--font-display)",
-              fontSize: rem(11.5),
-              fontWeight: 600,
-              color: colors.fg2,
-            }}
-          >
+        <div className="flex items-center justify-between gap-2">
+          <span className="inline-flex items-center gap-1.5 font-sans text-[11.5px] font-semibold text-foreground-muted">
             <MessageSquare size={13} strokeWidth={1.75} />
             <span>{isZh ? "评论" : "Comments"}</span>
           </span>
-          <span
-            style={{
-              fontFamily: "var(--font-mono)",
-              fontSize: rem(11),
-              color: colors.fg3,
-            }}
-          >
+          <span className="font-mono text-[11px] text-foreground-muted">
             {allComments.length}
           </span>
         </div>
 
         {allComments.length > 0 ? (
-          <div style={{ display: "flex", flexDirection: "column", gap: 8, maxHeight: 140, overflowY: "auto" }}>
+          <div className="flex max-h-36 flex-col gap-2 overflow-y-auto">
             {allComments.map((comment) => (
               <div
                 key={comment.id}
-                style={{
-                  padding: "7px 10px",
-                  borderRadius: 4,
-                  background: colors.bg1,
-                  border: `1px solid ${colors.lineSoft}`,
-                }}
+                className="rounded-lg bg-background-secondary px-2.5 py-2"
               >
-                <div
-                  style={{
-                    display: "flex",
-                    alignItems: "center",
-                    justifyContent: "space-between",
-                    gap: 8,
-                    marginBottom: 3,
-                  }}
-                >
-                  <span
-                    style={{
-                      fontFamily: "var(--font-display)",
-                      fontSize: rem(11),
-                      fontWeight: 600,
-                      color: colors.fg0,
-                    }}
-                  >
+                <div className="mb-0.5 flex items-center justify-between gap-2">
+                  <span className="font-sans text-[11px] font-semibold text-foreground">
                     {comment.author}
                   </span>
-                  <span
-                    style={{
-                      fontFamily: "var(--font-mono)",
-                      fontSize: rem(10.5),
-                      color: colors.fg3,
-                    }}
-                  >
+                  <span className="font-mono text-[10.5px] text-foreground-muted">
                     {comment.timestamp}
                   </span>
                 </div>
-                <p
-                  style={{
-                    margin: 0,
-                    fontFamily: "var(--font-sans)",
-                    fontSize: rem(12),
-                    lineHeight: 1.45,
-                    color: colors.fg1,
-                  }}
-                >
+                <p className="m-0 font-sans text-xs leading-snug text-foreground-secondary">
                   {comment.body}
                 </p>
               </div>
@@ -805,26 +539,26 @@ export function TaskDocStage({
 
         <form
           onSubmit={handleSubmitComment}
-          style={{ display: "flex", alignItems: "center", gap: 6 }}
+          className="flex items-center gap-1.5"
         >
-          <input
+          <Input
             type="text"
-            className="odk-input"
+            inputSize="sm"
             value={draftComment}
             onChange={(e) => setDraftComment(e.target.value)}
             placeholder={isZh ? "添加评论或上下文备注…" : "Add a comment or context note…"}
-            style={{ height: 32, fontSize: rem(12), fontFamily: "var(--font-sans)" }}
+            className="text-xs"
           />
-          <button
+          <Button
             type="submit"
-            className="odk-btn odk-btn--sm odk-btn--secondary"
+            variant="secondary"
+            size="sm"
             disabled={!draftComment.trim()}
             aria-label={isZh ? "发送评论" : "Post comment"}
-            style={{ flexShrink: 0, gap: 5 }}
           >
             <Send size={12} strokeWidth={1.75} />
             <span>{isZh ? "发送" : "Post"}</span>
-          </button>
+          </Button>
         </form>
       </footer>
     </section>

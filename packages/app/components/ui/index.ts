@@ -23,3 +23,5 @@ export {
   DialogFooter,
   type DialogProps,
 } from "./dialog";
+export { Tabs, TabsList, TabsTab, TabsPanel } from "./tabs";
+export { Badge, badgeVariants, type BadgeProps } from "./badge";

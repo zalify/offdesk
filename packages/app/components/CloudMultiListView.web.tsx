@@ -18,10 +18,19 @@ import {
   type CloudTaskStatus,
   type LocalAgentTaskRecord,
 } from "@offdesk/shared";
-import { colors } from "@/lib/colors";
 import { MOCK_CLOUD_TASK_LISTS, MOCK_CLOUD_TASKS } from "@/lib/cloudMockData";
+import { cn } from "@/lib/cn";
 import { useI18n } from "@/lib/i18n";
-import { rem } from "@/lib/rem";
+import {
+  Badge,
+  Button,
+  CardFrame,
+  CardFrameFooter,
+  CardFrameHeader,
+  CardFrameTitle,
+  CardPanel,
+  Input,
+} from "./ui";
 
 // ── Pure Types & Filtering / Grouping Helpers (tested in CloudMultiListView.test.ts) ──
 
@@ -215,14 +224,14 @@ export function countTasksByStatusTab(
 function statusDotClass(status: CloudTaskStatus): string {
   switch (status) {
     case "in-progress":
-      return "odk-dot run";
+      return "bg-brand";
     case "in-review":
-      return "odk-dot wa";
+      return "bg-warning";
     case "done":
-      return "odk-dot ok";
+      return "bg-success";
     case "not-started":
     default:
-      return "odk-dot";
+      return "bg-foreground-muted";
   }
 }
 
@@ -295,7 +304,12 @@ export function CloudMultiListView({
   );
 
   const tasksInSelectedList = useMemo(
-    () => filterCloudTasks(allTasks, { listKey: selectedListKey, statusTab: "all", query: effectiveQuery }),
+    () =>
+      filterCloudTasks(allTasks, {
+        listKey: selectedListKey,
+        statusTab: "all",
+        query: effectiveQuery,
+      }),
     [allTasks, selectedListKey, effectiveQuery],
   );
 
@@ -348,55 +362,31 @@ export function CloudMultiListView({
     <section
       data-testid="cloud-multi-list-view"
       aria-label={t("nav.tasks")}
-      className={className}
-      style={{
-        display: "grid",
-        gridTemplateColumns: "minmax(196px, 232px) minmax(0, 1fr)",
-        height: "100%",
-        minHeight: 0,
-        background: colors.bg0,
-        color: colors.fg0,
-        overflow: "hidden",
-      }}
+      className={cn(
+        "grid h-full min-h-0 grid-cols-[minmax(196px,232px)_minmax(0,1fr)] overflow-hidden bg-background text-foreground",
+        className,
+      )}
     >
       {/* Left list switcher rail */}
       <aside
         aria-label={isZh ? "任务清单" : "Task lists"}
-        style={{
-          display: "flex",
-          flexDirection: "column",
-          gap: 14,
-          padding: "12px 10px",
-          background: colors.bg1,
-          borderRight: `1px solid ${colors.lineSoft}`,
-          overflowY: "auto",
-        }}
+        className="flex flex-col gap-3.5 overflow-y-auto border-r border-border-outline bg-background-secondary px-2.5 py-3"
       >
-        <div style={{ display: "flex", flexDirection: "column", gap: 3 }}>
+        <div className="flex flex-col gap-1">
           <button
             type="button"
             data-testid="list-switch-ALL"
             aria-current={selectedListKey === "ALL" ? "page" : undefined}
             onClick={() => setSelectedListKey("ALL")}
-            style={{
-              display: "flex",
-              alignItems: "center",
-              justifyContent: "space-between",
-              gap: 8,
-              padding: "7px 9px",
-              borderRadius: 4,
-              border: `1px solid ${selectedListKey === "ALL" ? colors.line : "transparent"}`,
-              background: selectedListKey === "ALL" ? colors.bg2 : "transparent",
-              color: selectedListKey === "ALL" ? colors.fg0 : colors.fg2,
-              cursor: "pointer",
-              fontFamily: "var(--font-sans)",
-              fontSize: rem(12.5),
-              fontWeight: selectedListKey === "ALL" ? 600 : 500,
-              textAlign: "left",
-            }}
+            className={cn(
+              "flex w-full cursor-pointer items-center justify-between gap-2 rounded-md border px-2.5 py-1.5 text-left font-sans text-[12.5px] transition-colors",
+              selectedListKey === "ALL"
+                ? "border-border-outline bg-surface font-semibold text-foreground shadow-sm"
+                : "border-transparent bg-transparent font-medium text-foreground-secondary hover:bg-surface-hover/60 hover:text-foreground",
+            )}
           >
             <span>{t("tasks.all")}</span>
-            <span style={{ fontFamily: "var(--font-mono)", fontSize: rem(11), color: colors.fg3 }}>
+            <span className="font-mono text-[11px] text-foreground-muted">
               {listCounts.ALL ?? 0}
             </span>
           </button>
@@ -406,55 +396,28 @@ export function CloudMultiListView({
             data-testid="list-switch-ODK"
             aria-current={selectedListKey === "ODK" ? "page" : undefined}
             onClick={() => setSelectedListKey("ODK")}
-            style={{
-              display: "flex",
-              alignItems: "center",
-              justifyContent: "space-between",
-              gap: 8,
-              padding: "7px 9px",
-              borderRadius: 4,
-              border: `1px solid ${selectedListKey === "ODK" ? colors.line : "transparent"}`,
-              background: selectedListKey === "ODK" ? colors.bg2 : "transparent",
-              color: selectedListKey === "ODK" ? colors.fg0 : colors.fg2,
-              cursor: "pointer",
-              fontFamily: "var(--font-sans)",
-              fontSize: rem(12.5),
-              fontWeight: selectedListKey === "ODK" ? 600 : 500,
-              textAlign: "left",
-            }}
+            className={cn(
+              "flex w-full cursor-pointer items-center justify-between gap-2 rounded-md border px-2.5 py-1.5 text-left font-sans text-[12.5px] transition-colors",
+              selectedListKey === "ODK"
+                ? "border-border-outline bg-surface font-semibold text-foreground shadow-sm"
+                : "border-transparent bg-transparent font-medium text-foreground-secondary hover:bg-surface-hover/60 hover:text-foreground",
+            )}
           >
-            <span style={{ display: "inline-flex", alignItems: "center", gap: 6, minWidth: 0 }}>
-              <span
-                style={{
-                  fontFamily: "var(--font-mono)",
-                  fontSize: rem(10.5),
-                  color: colors.fg3,
-                }}
-              >
+            <span className="inline-flex min-w-0 items-center gap-1.5">
+              <span className="font-mono text-[10.5px] text-foreground-muted">
                 {personalList?.key ?? "ODK"}
               </span>
-              <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
-                {t("tasks.personalLocal")}
-              </span>
+              <span className="truncate">{t("tasks.personalLocal")}</span>
             </span>
-            <span style={{ fontFamily: "var(--font-mono)", fontSize: rem(11), color: colors.fg3 }}>
+            <span className="font-mono text-[11px] text-foreground-muted">
               {listCounts.ODK ?? 0}
             </span>
           </button>
         </div>
 
         {/* Cloud team lists */}
-        <div style={{ display: "flex", flexDirection: "column", gap: 4 }}>
-          <div
-            style={{
-              padding: "0 9px",
-              fontFamily: "var(--font-display)",
-              fontSize: rem(10.5),
-              fontWeight: 600,
-              color: colors.fg3,
-              letterSpacing: "0.02em",
-            }}
-          >
+        <div className="flex flex-col gap-1">
+          <div className="px-2.5 font-sans text-[10.5px] font-semibold tracking-wide text-foreground-muted">
             {isZh ? "云端团队清单" : "Cloud Team Lists"}
           </div>
 
@@ -467,38 +430,25 @@ export function CloudMultiListView({
                 data-testid={`list-switch-${list.key}`}
                 aria-current={active ? "page" : undefined}
                 onClick={() => setSelectedListKey(list.key)}
-                style={{
-                  display: "flex",
-                  alignItems: "center",
-                  justifyContent: "space-between",
-                  gap: 8,
-                  padding: "7px 9px",
-                  borderRadius: 4,
-                  border: `1px solid ${active ? colors.line : "transparent"}`,
-                  background: active ? colors.bg2 : "transparent",
-                  color: active ? colors.fg0 : colors.fg2,
-                  cursor: "pointer",
-                  fontFamily: "var(--font-sans)",
-                  fontSize: rem(12.5),
-                  fontWeight: active ? 600 : 500,
-                  textAlign: "left",
-                }}
+                className={cn(
+                  "flex w-full cursor-pointer items-center justify-between gap-2 rounded-md border px-2.5 py-1.5 text-left font-sans text-[12.5px] transition-colors",
+                  active
+                    ? "border-border-outline bg-surface font-semibold text-foreground shadow-sm"
+                    : "border-transparent bg-transparent font-medium text-foreground-secondary hover:bg-surface-hover/60 hover:text-foreground",
+                )}
               >
-                <span style={{ display: "inline-flex", alignItems: "center", gap: 6, minWidth: 0 }}>
+                <span className="inline-flex min-w-0 items-center gap-1.5">
                   <span
-                    style={{
-                      fontFamily: "var(--font-mono)",
-                      fontSize: rem(10.5),
-                      color: active ? "var(--color-brand, #4F46E5)" : colors.fg3,
-                    }}
+                    className={cn(
+                      "font-mono text-[10.5px]",
+                      active ? "text-brand" : "text-foreground-muted",
+                    )}
                   >
                     {list.key}
                   </span>
-                  <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
-                    {list.name}
-                  </span>
+                  <span className="truncate">{list.name}</span>
                 </span>
-                <span style={{ fontFamily: "var(--font-mono)", fontSize: rem(11), color: colors.fg3 }}>
+                <span className="font-mono text-[11px] text-foreground-muted">
                   {listCounts[list.key] ?? 0}
                 </span>
               </button>
@@ -508,67 +458,37 @@ export function CloudMultiListView({
       </aside>
 
       {/* Main task list pane */}
-      <div style={{ display: "flex", flexDirection: "column", minWidth: 0, minHeight: 0 }}>
-        {/* Header + status tabs on Coss muted CardFrame surface */}
-        <header
-          style={{
-            display: "flex",
-            flexDirection: "column",
-            background: "transparent",
-          }}
-        >
+      <div className="flex min-h-0 min-w-0 flex-col">
+        {/* Header + status tabs on Coss muted surface */}
+        <header className="flex flex-col bg-transparent">
           <div
             data-tauri-drag-region
-            style={
-              {
-                display: "flex",
-                alignItems: "center",
-                justifyContent: "space-between",
-                gap: 10,
-                padding: "12px 18px 6px",
-                flexWrap: "wrap",
-                WebkitAppRegion: "drag",
-              } as React.CSSProperties
-            }
+            className="flex flex-wrap items-center justify-between gap-2.5 px-4 pb-1.5 pt-3"
+            style={{ WebkitAppRegion: "drag" } as React.CSSProperties}
           >
-            <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
-              <h2
-                style={{
-                  margin: 0,
-                  fontFamily: "var(--font-sans)",
-                  fontSize: rem(15),
-                  fontWeight: 600,
-                  color: colors.fg0,
-                }}
-              >
+            <div className="flex items-center gap-2">
+              <h2 className="m-0 font-sans text-[15px] font-semibold text-foreground">
                 {selectedListKey === "ALL"
                   ? t("tasks.all")
                   : selectedListKey === "ODK"
                     ? t("tasks.personalLocal")
                     : (listMap.get(selectedListKey)?.name ?? selectedListKey)}
               </h2>
-              <span className="odk-chip" style={{ fontFamily: "var(--font-mono)", color: colors.fg2 }}>
+              <Badge variant="mono">
                 {t("tasks.count", { count: visibleTasks.length })}
-              </span>
+              </Badge>
             </div>
 
             {searchQuery === undefined ? (
-              <input
+              <Input
                 type="search"
-                className="odk-input"
+                inputSize="sm"
                 value={localQuery}
                 onChange={(e) => setLocalQuery(e.target.value)}
                 placeholder={t("nav.searchPlaceholder")}
                 aria-label={t("nav.searchPlaceholder")}
-                style={
-                  {
-                    width: 240,
-                    height: 32,
-                    fontSize: rem(13.5),
-                    fontFamily: "var(--font-sans)",
-                    WebkitAppRegion: "no-drag",
-                  } as React.CSSProperties
-                }
+                className="w-60"
+                style={{ WebkitAppRegion: "no-drag" } as React.CSSProperties}
               />
             ) : null}
           </div>
@@ -576,14 +496,7 @@ export function CloudMultiListView({
           <div
             role="tablist"
             aria-label={isZh ? "任务状态筛选" : "Task status filter"}
-            style={{
-              display: "flex",
-              alignItems: "center",
-              gap: 2,
-              padding: "0 8px",
-              minHeight: 34,
-              overflowX: "auto",
-            }}
+            className="flex min-h-[34px] items-center gap-0.5 overflow-x-auto px-2"
           >
             {statusTabs.map((tab) => {
               const selected = statusTab === tab.id;
@@ -594,48 +507,31 @@ export function CloudMultiListView({
                   role="tab"
                   aria-selected={selected}
                   data-testid={`status-tab-${tab.id}`}
-                  className="odk-tab"
                   onClick={() => setStatusTab(tab.id)}
-                  style={{
-                    height: 34,
-                    borderBottomColor: selected ? "var(--color-brand, #4F46E5)" : "transparent",
-                  }}
+                  className={cn(
+                    "inline-flex h-[34px] shrink-0 cursor-pointer items-center gap-1.5 border-b-2 px-2.5 font-sans text-[13px] transition-colors",
+                    selected
+                      ? "border-brand font-semibold text-foreground"
+                      : "border-transparent font-medium text-foreground-secondary hover:text-foreground",
+                  )}
                 >
                   <span>{tab.label}</span>
-                  <span className="odk-tab-meta">{statusCounts[tab.id]}</span>
+                  <span className="font-mono text-[11px] text-foreground-muted">
+                    {statusCounts[tab.id]}
+                  </span>
                 </button>
               );
             })}
           </div>
         </header>
 
-        {/* Coss UI Inner White CardPanel (rounded-t-xl 12px) */}
+        {/* Coss UI Inner White CardPanel (rounded-t-xl) */}
         <div
           role="list"
-          style={{
-            flex: 1,
-            minHeight: 0,
-            overflowY: "auto",
-            display: "flex",
-            flexDirection: "column",
-            margin: "0 -1px -1px 0",
-            borderTop: `1px solid ${colors.lineSoft}`,
-            borderRadius: "12px 12px 0 0",
-            background: colors.bg2,
-            backgroundClip: "padding-box",
-            boxShadow: "0 -1px 2px rgb(0 0 0 / 0.02)",
-          }}
+          className="-mb-px -mr-px flex min-h-0 flex-1 flex-col overflow-y-auto rounded-t-xl border-t border-border-outline bg-surface shadow-sm"
         >
           {visibleTasks.length === 0 ? (
-            <div
-              style={{
-                padding: "32px 16px",
-                textAlign: "center",
-                fontFamily: "var(--font-sans)",
-                fontSize: rem(12.5),
-                color: colors.fg3,
-              }}
-            >
+            <div className="px-4 py-8 text-center font-sans text-[12.5px] text-foreground-muted">
               {isZh ? "当前筛选条件下暂无任务" : "No tasks match the current filter."}
             </div>
           ) : (
@@ -650,144 +546,84 @@ export function CloudMultiListView({
                   key={task.id}
                   role="listitem"
                   data-testid={`task-row-${task.ref}`}
-                  style={{
-                    display: "flex",
-                    flexDirection: "column",
-                    gap: 8,
-                    padding: "10px 14px",
-                    background: colors.bg2,
-                    borderBottom: `1px solid ${colors.lineSoft}`,
-                  }}
+                  className="flex flex-col gap-2 border-b border-border-outline bg-surface px-3.5 py-2.5"
                 >
-                  <div
-                    style={{
-                      display: "flex",
-                      alignItems: "center",
-                      justifyContent: "space-between",
-                      gap: 12,
-                      flexWrap: "wrap",
-                    }}
-                  >
+                  <div className="flex flex-wrap items-center justify-between gap-3">
                     {/* Left: status dot + monospace ref + title + quiet origin tag */}
                     <div
                       onClick={() => onSelectTask?.(task)}
-                      style={{
-                        display: "flex",
-                        alignItems: "center",
-                        gap: 8,
-                        flex: "1 1 280px",
-                        minWidth: 0,
-                        cursor: onSelectTask ? "pointer" : "default",
-                      }}
+                      className={cn(
+                        "flex min-w-0 flex-[1_1_280px] items-center gap-2",
+                        onSelectTask ? "cursor-pointer" : "cursor-default",
+                      )}
                     >
                       <span
-                        className={statusDotClass(task.status)}
+                        className={cn(
+                          "h-1.5 w-1.5 shrink-0 rounded-full",
+                          statusDotClass(task.status),
+                        )}
                         title={statusLabel(task.status, isZh)}
                         aria-label={statusLabel(task.status, isZh)}
                       />
-                      <span
-                        style={{
-                          fontFamily: "var(--font-mono)",
-                          fontSize: rem(11.5),
-                          fontWeight: 600,
-                          color: colors.fg1,
-                          flexShrink: 0,
-                        }}
-                      >
+                      <span className="shrink-0 font-mono text-[11.5px] font-semibold text-foreground-secondary">
                         {task.ref}
                       </span>
-                      <span
-                        style={{
-                          fontFamily: "var(--font-sans)",
-                          fontSize: rem(13),
-                          fontWeight: 500,
-                          color: colors.fg0,
-                          overflow: "hidden",
-                          textOverflow: "ellipsis",
-                          whiteSpace: "nowrap",
-                        }}
-                      >
+                      <span className="truncate font-sans text-[13px] font-medium text-foreground">
                         {task.title}
                       </span>
-                      <span
-                        className="odk-chip"
-                        style={{
-                          flexShrink: 0,
-                          color: colors.fg3,
-                          borderColor: colors.lineSoft,
-                          background: colors.bg1,
-                        }}
-                      >
+                      <Badge variant="muted" className="shrink-0 text-[11px]">
                         {promotable
                           ? isZh
                             ? "本地 ODK"
                             : "Local ODK"
                           : `${task.listKey}${originList ? ` · ${originList.name}` : ""}`}
-                      </span>
+                      </Badge>
                     </div>
 
                     {/* Right: active Agent status dot + Move to Cloud + Open/Start Chat */}
-                    <div
-                      style={{
-                        display: "inline-flex",
-                        alignItems: "center",
-                        gap: 8,
-                        flexShrink: 0,
-                        flexWrap: "wrap",
-                      }}
-                    >
+                    <div className="inline-flex shrink-0 flex-wrap items-center gap-2">
                       {task.agentName || task.machineName ? (
-                        <span
-                          className="odk-chip"
-                          style={{
-                            color: colors.fg2,
-                            borderColor: colors.lineSoft,
-                          }}
+                        <Badge
+                          variant="mono"
+                          dot={task.agentName ? "run" : "idle"}
                         >
-                          <span
-                            className={task.agentName ? "odk-dot run" : "odk-dot"}
-                            aria-hidden="true"
-                          />
-                          <span style={{ fontFamily: "var(--font-mono)" }}>
-                            {task.agentName ?? task.machineName}
-                          </span>
-                        </span>
+                          {task.agentName ?? task.machineName}
+                        </Badge>
                       ) : null}
 
                       {promotable ? (
-                        <button
+                        <Button
                           type="button"
+                          variant="secondary"
+                          size="xs"
                           data-testid={`move-to-cloud-${task.ref}`}
-                          className="odk-btn odk-btn--xs odk-btn--secondary"
                           onClick={() => {
                             if (cloudTeamLists.length === 1 && cloudTeamLists[0]) {
                               handlePromoteSelect(task, cloudTeamLists[0].key);
                             } else {
-                              setPromotingTaskId((prev) => (prev === task.id ? null : task.id));
+                              setPromotingTaskId((prev) =>
+                                prev === task.id ? null : task.id,
+                              );
                             }
                           }}
-                          style={{ textTransform: "none", gap: 4 }}
                         >
                           <ArrowUpRight size={12} strokeWidth={1.75} />
                           <span>{t("tasks.moveToCloud")}</span>
-                        </button>
+                        </Button>
                       ) : null}
 
-                      <button
+                      <Button
                         type="button"
+                        variant="outline"
+                        size="xs"
                         data-testid={`chat-action-${task.ref}`}
-                        className="odk-btn odk-btn--xs odk-btn--ghost"
                         onClick={() => onOpenChat?.(task)}
-                        style={{
-                          textTransform: "none",
-                          gap: 5,
-                          borderColor: colors.lineSoft,
-                          color: colors.fg1,
-                        }}
                       >
                         <MessageSquare size={12} strokeWidth={1.75} />
-                        <span>{hasActiveChat ? t("tasks.openChat") : t("tasks.startChat")}</span>
-                      </button>
+                        <span>
+                          {hasActiveChat ? t("tasks.openChat") : t("tasks.startChat")}
+                        </span>
+                      </Button>
                     </div>
                   </div>
 
@@ -795,45 +631,25 @@ export function CloudMultiListView({
                   {promotable && showPromotePicker && cloudTeamLists.length > 0 ? (
                     <div
                       data-testid={`promote-picker-${task.ref}`}
-                      style={{
-                        display: "flex",
-                        alignItems: "center",
-                        justifyContent: "space-between",
-                        gap: 8,
-                        padding: "7px 10px",
-                        borderRadius: 4,
-                        background: colors.bg1,
-                        border: `1px solid ${colors.lineSoft}`,
-                        flexWrap: "wrap",
-                      }}
+                      className="flex flex-wrap items-center justify-between gap-2 rounded-lg bg-background px-2.5 py-2"
                     >
-                      <span
-                        style={{
-                          fontFamily: "var(--font-sans)",
-                          fontSize: rem(11.5),
-                          color: colors.fg2,
-                        }}
-                      >
+                      <span className="font-sans text-[11.5px] text-foreground-secondary">
                         {isZh ? "选择目标云端清单：" : "Select destination Cloud list:"}
                       </span>
-                      <div style={{ display: "inline-flex", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
+                      <div className="inline-flex flex-wrap items-center gap-1.5">
                         {cloudTeamLists.map((dest) => (
-                          <button
+                          <Button
                             key={dest.id}
                             type="button"
-                            className="odk-chip"
+                            variant="outline"
+                            size="xs"
                             onClick={() => handlePromoteSelect(task, dest.key)}
-                            style={{
-                              cursor: "pointer",
-                              color: colors.fg0,
-                              background: colors.bg2,
-                            }}
                           >
                             <Plus size={11} strokeWidth={1.75} />
                             <span>
                               {dest.key} · {dest.name}
                             </span>
-                          </button>
+                          </Button>
                         ))}
                       </div>
                     </div>
@@ -873,8 +689,20 @@ export interface NoHubDegradedViewProps {
 }
 
 const DEFAULT_REACHABLE_MACHINES: ReachableMachineItem[] = [
-  { id: "mac-studio-m3", name: "mac-studio-m3", online: true, relayMode: "direct", lastSeen: "now" },
-  { id: "linux-dev-01", name: "linux-dev-01", online: true, relayMode: "encrypted", lastSeen: "2m ago" },
+  {
+    id: "mac-studio-m3",
+    name: "mac-studio-m3",
+    online: true,
+    relayMode: "direct",
+    lastSeen: "now",
+  },
+  {
+    id: "linux-dev-01",
+    name: "linux-dev-01",
+    online: true,
+    relayMode: "encrypted",
+    lastSeen: "2m ago",
+  },
 ];
 
 function formatSixDigitCode(raw: string): string {
@@ -904,254 +732,162 @@ export function NoHubDegradedView({
   };
 
   return (
-    <section
+    <CardFrame
+      role="region"
       data-testid="no-hub-degraded-view"
       aria-label={isZh ? "未检测到本地 Hub" : "No local Hub connected"}
-      className={`odk-confirm ${className ?? ""}`.trim()}
-      style={{
-        maxWidth: 580,
-        width: "100%",
-        margin: "0 auto",
-      }}
+      className={cn("mx-auto w-full max-w-[580px] text-foreground", className)}
     >
-      <div className="odk-confirm-hd">
-        <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
-          <span className="odk-dot wa" aria-hidden="true" />
-          <span>{isZh ? "尚未连接到计算节点（No-Hub 模式）" : "No compute node connected"}</span>
+      <CardFrameHeader className="flex-row items-center justify-between gap-2">
+        <div className="flex items-center gap-2">
+          <span
+            className="h-1.5 w-1.5 shrink-0 rounded-full bg-warning"
+            aria-hidden="true"
+          />
+          <CardFrameTitle>
+            {isZh ? "尚未连接到计算节点（No-Hub 模式）" : "No compute node connected"}
+          </CardFrameTitle>
         </div>
-        <span className="odk-chip">{t("relay.notConnected")}</span>
-      </div>
+        <Badge variant="outline">{t("relay.notConnected")}</Badge>
+      </CardFrameHeader>
 
-      <div
-        style={{
-          display: "flex",
-          flexDirection: "column",
-          gap: 14,
-          padding: "14px 14px 12px",
-          background: colors.bg1,
-        }}
-      >
-        <p
-          style={{
-            margin: 0,
-            fontFamily: "var(--font-sans)",
-            fontSize: rem(12.5),
-            lineHeight: 1.5,
-            color: colors.fg2,
-          }}
-        >
+      <CardPanel className="flex flex-col gap-3.5">
+        <p className="m-0 font-sans text-[12.5px] leading-relaxed text-foreground-secondary">
           {isZh
             ? "选择账号下可达机器、开启本机节点，或输入 6 位局域网配对码立即接入。"
             : "Connect to a reachable machine on your account, enable this device as a local node, or enter a 6-digit LAN pair code."}
         </p>
 
-        {/* Account reachable machines */}
-        <div
-          style={{
-            display: "flex",
-            flexDirection: "column",
-            background: colors.bg2,
-            border: `1px solid ${colors.lineSoft}`,
-            borderRadius: 6,
-            overflow: "hidden",
-          }}
-        >
-          <div
-            style={{
-              display: "flex",
-              alignItems: "center",
-              justifyContent: "space-between",
-              padding: "7px 10px",
-              borderBottom: `1px solid ${colors.lineSoft}`,
-              fontFamily: "var(--font-display)",
-              fontSize: rem(11),
-              color: colors.fg3,
-            }}
-          >
+        {/* Account reachable machines (flat muted group, zero nested bordered cards) */}
+        <div className="flex flex-col overflow-hidden rounded-lg bg-background">
+          <div className="flex items-center justify-between border-b border-border-outline px-3 py-2 font-sans text-[11px] font-medium text-foreground-muted">
             <span>{isZh ? "账号下可达机器" : "Reachable account machines"}</span>
-            <span style={{ fontFamily: "var(--font-mono)" }}>{machines.length}</span>
+            <span className="font-mono">{machines.length}</span>
           </div>
 
           {machines.map((machine, idx) => (
             <div
               key={machine.id}
               data-testid={`reachable-machine-${machine.id}`}
-              style={{
-                display: "flex",
-                alignItems: "center",
-                justifyContent: "space-between",
-                gap: 10,
-                padding: "9px 10px",
-                borderTop: idx > 0 ? `1px solid ${colors.lineSoft}` : 0,
-              }}
+              className={cn(
+                "flex items-center justify-between gap-2.5 px-3 py-2",
+                idx > 0 && "border-t border-border-outline",
+              )}
             >
-              <div style={{ display: "flex", alignItems: "center", gap: 8, minWidth: 0 }}>
-                <span className={machine.online ? "odk-dot ok" : "odk-dot"} aria-hidden="true" />
-                <Laptop size={13} strokeWidth={1.75} style={{ color: colors.fg2, flexShrink: 0 }} />
+              <div className="flex min-w-0 items-center gap-2">
                 <span
-                  style={{
-                    fontFamily: "var(--font-mono)",
-                    fontSize: rem(12),
-                    fontWeight: 500,
-                    color: colors.fg0,
-                    overflow: "hidden",
-                    textOverflow: "ellipsis",
-                    whiteSpace: "nowrap",
-                  }}
-                >
+                  className={cn(
+                    "h-1.5 w-1.5 shrink-0 rounded-full",
+                    machine.online ? "bg-success" : "bg-foreground-muted",
+                  )}
+                  aria-hidden="true"
+                />
+                <Laptop
+                  size={13}
+                  strokeWidth={1.75}
+                  className="shrink-0 text-foreground-secondary"
+                />
+                <span className="truncate font-mono text-xs font-medium text-foreground">
                   {machine.name}
                 </span>
                 {machine.relayMode ? (
-                  <span className="odk-chip">
-                    {machine.relayMode === "direct" ? t("relay.direct") : t("relay.encrypted")}
-                  </span>
+                  <Badge variant="outline">
+                    {machine.relayMode === "direct"
+                      ? t("relay.direct")
+                      : t("relay.encrypted")}
+                  </Badge>
                 ) : null}
               </div>
 
-              <button
+              <Button
                 type="button"
-                className="odk-btn odk-btn--xs odk-btn--secondary"
+                variant="secondary"
+                size="xs"
                 disabled={!machine.online}
                 onClick={() => onConnectMachine?.(machine.id)}
-                style={{ textTransform: "none" }}
               >
                 {isZh ? "连接" : "Connect"}
-              </button>
+              </Button>
             </div>
           ))}
         </div>
 
         {/* Enable local node + 6-digit LAN pair code */}
-        <div
-          style={{
-            display: "grid",
-            gridTemplateColumns: "repeat(auto-fit, minmax(220px, 1fr))",
-            gap: 10,
-          }}
-        >
-          <div
-            style={{
-              display: "flex",
-              flexDirection: "column",
-              justifyContent: "space-between",
-              gap: 10,
-              padding: 12,
-              background: colors.bg2,
-              border: `1px solid ${colors.lineSoft}`,
-              borderRadius: 6,
-            }}
-          >
-            <div style={{ display: "flex", flexDirection: "column", gap: 4 }}>
-              <div
-                style={{
-                  display: "flex",
-                  alignItems: "center",
-                  gap: 6,
-                  fontFamily: "var(--font-display)",
-                  fontSize: rem(12),
-                  fontWeight: 600,
-                  color: colors.fg0,
-                }}
-              >
+        <div className="grid grid-cols-[repeat(auto-fit,minmax(220px,1fr))] gap-2.5">
+          <div className="flex flex-col justify-between gap-2.5 rounded-lg bg-background p-3">
+            <div className="flex flex-col gap-1">
+              <div className="flex items-center gap-1.5 font-sans text-xs font-semibold text-foreground">
                 <Server size={13} strokeWidth={1.75} />
                 <span>{isZh ? "启用本机节点" : "Enable local node"}</span>
               </div>
-              <p
-                style={{
-                  margin: 0,
-                  fontFamily: "var(--font-sans)",
-                  fontSize: rem(11.5),
-                  lineHeight: 1.45,
-                  color: colors.fg3,
-                }}
-              >
+              <p className="m-0 font-sans text-[11.5px] leading-relaxed text-foreground-muted">
                 {isZh
                   ? "在本机直接启动 OffDesk 节点，立即可用本地 Agent、文件与终端。"
                   : "Start the local OffDesk daemon on this machine for instant local Agents, Files, and Terminal."}
               </p>
             </div>
-            <button
+            <Button
               type="button"
+              variant="default"
+              size="sm"
               data-testid="enable-local-node-btn"
-              className="odk-btn odk-btn--sm odk-btn--primary"
               onClick={onEnableLocalNode}
-              style={{ textTransform: "none", width: "100%" }}
+              className="w-full"
             >
               {isZh ? "启动本机节点" : "Enable local node"}
-            </button>
+            </Button>
           </div>
 
           <form
             onSubmit={handlePairSubmit}
-            style={{
-              display: "flex",
-              flexDirection: "column",
-              justifyContent: "space-between",
-              gap: 10,
-              padding: 12,
-              background: colors.bg2,
-              border: `1px solid ${colors.lineSoft}`,
-              borderRadius: 6,
-            }}
+            className="flex flex-col justify-between gap-2.5 rounded-lg bg-background p-3"
           >
-            <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
-              <div
-                style={{
-                  display: "flex",
-                  alignItems: "center",
-                  justifyContent: "space-between",
-                  gap: 6,
-                }}
-              >
-                <span
-                  style={{
-                    display: "inline-flex",
-                    alignItems: "center",
-                    gap: 6,
-                    fontFamily: "var(--font-display)",
-                    fontSize: rem(12),
-                    fontWeight: 600,
-                    color: colors.fg0,
-                  }}
-                >
+            <div className="flex flex-col gap-2">
+              <div className="flex items-center justify-between gap-1.5">
+                <span className="inline-flex items-center gap-1.5 font-sans text-xs font-semibold text-foreground">
                   <Wifi size={13} strokeWidth={1.75} />
                   <span>{isZh ? "6 位局域网配对码" : "6-digit LAN pair code"}</span>
                 </span>
-                <span
+                <Badge
+                  variant="mono"
                   data-testid="lan-pair-code-display"
-                  className="odk-chip"
-                  style={{ fontFamily: "var(--font-mono)", fontWeight: 600, color: colors.fg0 }}
+                  className="font-semibold text-foreground"
                 >
                   {formatSixDigitCode(pairCode)}
-                </span>
+                </Badge>
               </div>
-              <input
+              <Input
                 type="text"
                 inputMode="numeric"
                 maxLength={7}
-                className="odk-input"
+                inputSize="sm"
                 value={formatSixDigitCode(inputCode)}
-                onChange={(e) => setInputCode(e.target.value.replace(/\D/g, "").slice(0, 6))}
-                placeholder={isZh ? "输入 6 位配对码（如 482 917）" : "Enter 6-digit code (e.g. 482 917)"}
+                onChange={(e) =>
+                  setInputCode(e.target.value.replace(/\D/g, "").slice(0, 6))
+                }
+                placeholder={
+                  isZh ? "输入 6 位配对码（如 482 917）" : "Enter 6-digit code (e.g. 482 917)"
+                }
                 aria-label={isZh ? "6 位局域网配对码" : "6-digit LAN pair code"}
-                style={{ height: 34, fontFamily: "var(--font-mono)", letterSpacing: "0.08em" }}
+                className="font-mono tracking-widest"
               />
             </div>
 
-            <button
+            <Button
               type="submit"
+              variant="outline"
+              size="sm"
               data-testid="lan-pair-submit-btn"
-              className="odk-btn odk-btn--sm odk-btn--secondary"
               disabled={normalizedDigits.length !== 6}
-              style={{ textTransform: "none", width: "100%", gap: 6 }}
+              className="w-full"
             >
               <KeyRound size={12} strokeWidth={1.75} />
               <span>{isZh ? "使用配对码连接" : "Pair over LAN"}</span>
-            </button>
+            </Button>
           </form>
         </div>
-      </div>
-    </section>
+      </CardPanel>
+    </CardFrame>
   );
 }
 
@@ -1184,63 +920,50 @@ export function LoggedOutCloudCard({
   };
 
   return (
-    <section
+    <CardFrame
+      role="region"
       data-testid="logged-out-cloud-card"
       aria-label={isZh ? "未登录云端" : "Cloud signed out"}
-      className={`odk-confirm ${className ?? ""}`.trim()}
-      style={{
-        maxWidth: 520,
-        width: "100%",
-        margin: "0 auto",
-      }}
+      className={cn("mx-auto w-full max-w-[520px] text-foreground", className)}
     >
-      <div className="odk-confirm-hd">
-        <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
-          <Cloud size={14} strokeWidth={1.75} style={{ color: colors.fg2 }} />
-          <span>{isZh ? "连接 OffDesk 云端以同步团队清单" : "Connect OffDesk Cloud for team lists"}</span>
+      <CardFrameHeader className="flex-row items-center justify-between gap-2">
+        <div className="flex items-center gap-2">
+          <Cloud
+            size={14}
+            strokeWidth={1.75}
+            className="shrink-0 text-foreground-secondary"
+          />
+          <CardFrameTitle>
+            {isZh ? "连接 OffDesk 云端以同步团队清单" : "Connect OffDesk Cloud for team lists"}
+          </CardFrameTitle>
         </div>
-        <span className="odk-chip">offdesk.so</span>
-      </div>
+        <Badge variant="mono">offdesk.so</Badge>
+      </CardFrameHeader>
 
-      <div
-        style={{
-          display: "flex",
-          flexDirection: "column",
-          gap: 12,
-          padding: "14px",
-          background: colors.bg1,
-        }}
-      >
-        <p
-          style={{
-            margin: 0,
-            fontFamily: "var(--font-sans)",
-            fontSize: rem(12.5),
-            lineHeight: 1.55,
-            color: colors.fg2,
-          }}
-        >
+      <CardPanel className="flex flex-col gap-3">
+        <p className="m-0 font-sans text-[12.5px] leading-relaxed text-foreground-secondary">
           {isZh
             ? "登录后可跨设备访问云端多清单（OFF、ZAL、MKT）、文档与实时画布，并将本地 ODK-* 任务一键移至云端。"
             : "Sign in to sync multi-team Cloud task lists (OFF, ZAL, MKT), Docs, and Live Canvases across devices, and promote local ODK-* tasks."}
         </p>
 
         {/* Actions */}
-        <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
-          <button
+        <div className="flex flex-wrap items-center gap-2">
+          <Button
             type="button"
+            variant="default"
+            size="sm"
             data-testid="sign-in-offdesk-btn"
-            className="odk-btn odk-btn--sm odk-btn--primary"
             onClick={onSignInCloud}
-            style={{ textTransform: "none" }}
           >
             {isZh ? "登录 offdesk.so" : "Sign in to offdesk.so"}
-          </button>
+          </Button>
 
-          <button
+          <Button
             type="button"
+            variant="outline"
+            size="sm"
             data-testid="connect-self-hosted-btn"
-            className="odk-btn odk-btn--sm odk-btn--secondary"
             onClick={() => {
               if (!showSelfHostedForm && !onConnectSelfHosted) {
                 setShowSelfHostedForm(true);
@@ -1248,74 +971,64 @@ export function LoggedOutCloudCard({
                 setShowSelfHostedForm((prev) => !prev);
               }
             }}
-            style={{ textTransform: "none", gap: 6 }}
           >
             <Server size={12} strokeWidth={1.75} />
             <span>{isZh ? "连接自托管服务器" : "Connect self-hosted server"}</span>
-          </button>
+          </Button>
         </div>
 
         {showSelfHostedForm ? (
           <form
             onSubmit={handleSelfHostedSubmit}
-            style={{
-              display: "flex",
-              alignItems: "center",
-              gap: 6,
-              paddingTop: 2,
-            }}
+            className="flex items-center gap-1.5 pt-0.5"
           >
-            <input
+            <Input
               type="url"
-              className="odk-input"
+              inputSize="sm"
               value={serverUrl}
               onChange={(e) => setServerUrl(e.target.value)}
               placeholder="https://offdesk.internal.company"
               aria-label={isZh ? "自托管服务器地址" : "Self-hosted server URL"}
-              style={{ height: 34, fontSize: rem(12) }}
+              className="text-xs"
             />
-            <button
+            <Button
               type="submit"
-              className="odk-btn odk-btn--sm odk-btn--secondary"
+              variant="secondary"
+              size="sm"
               disabled={!serverUrl.trim()}
-              style={{ textTransform: "none", flexShrink: 0 }}
             >
               {isZh ? "连接" : "Connect"}
-            </button>
+            </Button>
           </form>
         ) : null}
+      </CardPanel>
 
-        {/* Reassurance strip: Local Agents, Files, and Terminal keep working */}
-        <div
-          data-testid="local-capabilities-note"
-          style={{
-            display: "flex",
-            alignItems: "center",
-            gap: 8,
-            padding: "9px 10px",
-            borderRadius: 4,
-            background: colors.bg2,
-            border: `1px solid ${colors.lineSoft}`,
-            fontFamily: "var(--font-sans)",
-            fontSize: rem(12),
-            color: colors.fg1,
-          }}
-        >
-          <span className="odk-dot ok" aria-hidden="true" />
-          <Terminal size={13} strokeWidth={1.75} style={{ color: colors.fg2, flexShrink: 0 }} />
-          <span>
-            {isZh
-              ? "未登录云端不影响本地工作：本地 Agents、文件浏览与终端均持续离线可用。"
-              : "Local Agents, Files, and Terminal continue working normally without signing in."}
-          </span>
-          <ShieldCheck
-            size={13}
-            strokeWidth={1.75}
-            style={{ color: colors.fg3, marginLeft: "auto", flexShrink: 0 }}
-          />
-        </div>
-      </div>
-    </section>
+      {/* Reassurance strip: Local Agents, Files, and Terminal keep working */}
+      <CardFrameFooter
+        data-testid="local-capabilities-note"
+        className="text-xs text-foreground-secondary"
+      >
+        <span
+          className="h-1.5 w-1.5 shrink-0 rounded-full bg-success"
+          aria-hidden="true"
+        />
+        <Terminal
+          size={13}
+          strokeWidth={1.75}
+          className="shrink-0 text-foreground-secondary"
+        />
+        <span>
+          {isZh
+            ? "未登录云端不影响本地工作：本地 Agents、文件浏览与终端均持续离线可用。"
+            : "Local Agents, Files, and Terminal continue working normally without signing in."}
+        </span>
+        <ShieldCheck
+          size={13}
+          strokeWidth={1.75}
+          className="ml-auto shrink-0 text-foreground-muted"
+        />
+      </CardFrameFooter>
+    </CardFrame>
   );
 }
 

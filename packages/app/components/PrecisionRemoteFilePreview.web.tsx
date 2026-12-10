@@ -14,6 +14,7 @@ import {
   fetchPrecisionRemotePreview,
   type RemoteFilePreview,
 } from "@/lib/usePrecisionRemoteFiles";
+import { Button } from "./ui";
 
 export interface PrecisionRemoteFilePreviewProps {
   machineId: string;
@@ -124,83 +125,48 @@ export function PrecisionRemoteFilePreview({
   return (
     <div
       data-testid="precision-remote-file-preview"
-      style={{
-        display: "flex",
-        flexDirection: "column",
-        height: "100%",
-        minHeight: 0,
-        background: "rgb(var(--color-bg-2))",
-        color: "rgb(var(--color-fg-0))",
-      }}
+      className="flex h-full min-h-0 flex-col bg-surface text-foreground"
     >
       {/* 40px flush header matching Chat sub-header */}
-      <div
-        style={{
-          boxSizing: "border-box",
-          height: 40,
-          flexShrink: 0,
-          display: "flex",
-          alignItems: "center",
-          justifyContent: "space-between",
-          gap: 10,
-          padding: "0 12px",
-          borderBottom: "1px solid rgb(var(--color-line-soft))",
-          background: "rgb(var(--color-bg-2))",
-        }}
-      >
-        <div
-          style={{
-            display: "flex",
-            alignItems: "center",
-            gap: 8,
-            minWidth: 0,
-            overflow: "hidden",
-          }}
-        >
-          <button
-            type="button"
-            className="odk-btn odk-btn--xs odk-btn--ghost"
+      <div className="box-border flex h-10 shrink-0 items-center justify-between gap-2.5 border-b border-border-outline bg-surface px-3">
+        <div className="flex min-w-0 items-center gap-2 overflow-hidden">
+          <Button
+            variant="ghost"
+            size="icon-xs"
             onClick={onBackToTree}
             title={isZh ? "返回文件目录" : "Back to files"}
-            style={{ padding: "0 6px" }}
+            className="h-6 w-6"
           >
             <ArrowLeft size={14} strokeWidth={1.8} />
-          </button>
+          </Button>
           <FileCode2
             size={14}
             strokeWidth={1.75}
-            style={{ color: "rgb(var(--color-fg-2))", flexShrink: 0 }}
+            className="shrink-0 text-foreground-muted"
           />
           <span
-            style={{
-              fontSize: 13,
-              fontWeight: 600,
-              color: "rgb(var(--color-fg-0))",
-              overflow: "hidden",
-              textOverflow: "ellipsis",
-              whiteSpace: "nowrap",
-            }}
+            className="truncate text-[13px] font-semibold text-foreground"
             title={path}
           >
             {fileName}
           </span>
         </div>
 
-        <div style={{ display: "inline-flex", alignItems: "center", gap: 6, flexShrink: 0 }}>
+        <div className="inline-flex shrink-0 items-center gap-1.5">
           {onReferenceInChat ? (
-            <button
-              type="button"
-              className="odk-btn odk-btn--xs"
+            <Button
+              variant="outline"
+              size="xs"
               onClick={() => onReferenceInChat(path)}
               title={isZh ? "在对话中 @ 引用此文件" : "Reference in chat"}
             >
               <AtSign size={12} strokeWidth={1.8} />
               <span>{isZh ? "引用" : "Cite"}</span>
-            </button>
+            </Button>
           ) : null}
-          <button
-            type="button"
-            className="odk-btn odk-btn--xs odk-btn--primary"
+          <Button
+            variant="default"
+            size="xs"
             disabled={downloading}
             onClick={handleDownload}
             data-testid="precision-file-download-btn"
@@ -210,124 +176,70 @@ export function PrecisionRemoteFilePreview({
             ) : (
               <Download size={12} strokeWidth={2} />
             )}
-            <span>{downloading ? (isZh ? "下载中…" : "Downloading…") : isZh ? "下载" : "Download"}</span>
-          </button>
+            <span>
+              {downloading
+                ? isZh
+                  ? "下载中…"
+                  : "Downloading…"
+                : isZh
+                  ? "下载"
+                  : "Download"}
+            </span>
+          </Button>
         </div>
       </div>
 
       {/* File path strip */}
       <div
-        style={{
-          padding: "5px 14px",
-          borderBottom: "1px solid rgb(var(--color-line-soft))",
-          background: "rgb(var(--color-bg-0))",
-          fontFamily: "var(--font-mono)",
-          fontSize: 11,
-          color: "rgb(var(--color-fg-3))",
-          overflow: "hidden",
-          textOverflow: "ellipsis",
-          whiteSpace: "nowrap",
-          flexShrink: 0,
-        }}
+        className="shrink-0 truncate border-b border-border-outline bg-background px-3.5 py-1 font-mono text-[11px] text-foreground-muted"
         title={path}
       >
         {path}
       </div>
 
       {/* Preview body */}
-      <div
-        style={{
-          flex: 1,
-          minHeight: 0,
-          overflow: "auto",
-          background: "rgb(var(--color-bg-2))",
-        }}
-      >
+      <div className="min-h-0 flex-1 overflow-auto bg-surface">
         {loading ? (
-          <div
-            style={{
-              height: "100%",
-              display: "flex",
-              alignItems: "center",
-              justifyContent: "center",
-              gap: 8,
-              fontSize: 13,
-              color: "rgb(var(--color-fg-3))",
-            }}
-          >
+          <div className="flex h-full items-center justify-center gap-2 text-[13px] text-foreground-muted">
             <Loader2 size={15} className="animate-spin" />
             <span>{isZh ? "正在读取文件…" : "Loading file…"}</span>
           </div>
         ) : error ? (
-          <div
-            style={{
-              height: "100%",
-              display: "flex",
-              flexDirection: "column",
-              alignItems: "center",
-              justifyContent: "center",
-              gap: 10,
-              padding: 24,
-              textAlign: "center",
-            }}
-          >
-            <div style={{ fontSize: 13.5, fontWeight: 500, color: "rgb(var(--color-fg-0))" }}>
+          <div className="flex h-full flex-col items-center justify-center gap-2.5 p-6 text-center">
+            <div className="text-[13.5px] font-medium text-foreground">
               {isZh ? "无法直接预览此文件" : "Cannot preview this file"}
             </div>
-            <div style={{ fontSize: 12.5, color: "rgb(var(--color-fg-3))", maxWidth: 360 }}>
+            <div className="max-w-[360px] text-[12.5px] text-foreground-muted">
               {error}
             </div>
-            <button
-              type="button"
-              className="odk-btn odk-btn--sm odk-btn--primary"
+            <Button
+              variant="default"
+              size="sm"
               disabled={downloading}
               onClick={handleDownload}
             >
               <Download size={14} strokeWidth={2} />
               <span>{isZh ? "下载到本地" : "Download file"}</span>
-            </button>
+            </Button>
           </div>
         ) : preview?.isBinary ? (
-          <div
-            style={{
-              height: "100%",
-              display: "flex",
-              flexDirection: "column",
-              alignItems: "center",
-              justifyContent: "center",
-              gap: 12,
-              padding: 24,
-              textAlign: "center",
-            }}
-          >
-            <div
-              style={{
-                width: 48,
-                height: 48,
-                borderRadius: 12,
-                border: "1px solid rgb(var(--color-line-soft))",
-                background: "rgb(var(--color-bg-0))",
-                display: "flex",
-                alignItems: "center",
-                justifyContent: "center",
-                color: "rgb(var(--color-fg-1))",
-              }}
-            >
+          <div className="flex h-full flex-col items-center justify-center gap-3 p-6 text-center">
+            <div className="flex h-12 w-12 items-center justify-center rounded-xl border border-border-outline bg-background text-foreground-secondary">
               <FileArchive size={22} strokeWidth={1.6} />
             </div>
-            <div style={{ display: "flex", flexDirection: "column", gap: 4, maxWidth: 380 }}>
-              <div style={{ fontSize: 14, fontWeight: 600, color: "rgb(var(--color-fg-0))" }}>
+            <div className="flex max-w-[380px] flex-col gap-1">
+              <div className="text-sm font-semibold text-foreground">
                 {fileName}
               </div>
-              <div style={{ fontSize: 12.5, color: "rgb(var(--color-fg-3))", lineHeight: 1.5 }}>
+              <div className="text-[12.5px] leading-normal text-foreground-muted">
                 {isZh
                   ? "该文件为安装包或二进制文件，点击下方按钮可从远端机器下载到本机。"
                   : "This is a binary or installer package. Click below to download it from the remote machine."}
               </div>
             </div>
-            <button
-              type="button"
-              className="odk-btn odk-btn--primary"
+            <Button
+              variant="default"
+              size="default"
               disabled={downloading}
               onClick={handleDownload}
             >
@@ -345,42 +257,16 @@ export function PrecisionRemoteFilePreview({
                     ? `下载 ${fileName}`
                     : `Download ${fileName}`}
               </span>
-            </button>
+            </Button>
           </div>
         ) : lines ? (
-          <pre
-            style={{
-              margin: 0,
-              padding: "12px 0",
-              fontFamily: "var(--font-mono)",
-              fontSize: 12,
-              lineHeight: "19px",
-              color: "rgb(var(--color-fg-0))",
-              tabSize: 2,
-            }}
-          >
+          <pre className="m-0 py-3 font-mono text-xs leading-[19px] text-foreground [tab-size:2]">
             {lines.map((line: string, i: number) => (
-              <div
-                key={i}
-                style={{
-                  display: "flex",
-                  padding: "0 14px 0 0",
-                }}
-              >
-                <span
-                  style={{
-                    width: 44,
-                    flexShrink: 0,
-                    paddingRight: 12,
-                    textAlign: "right",
-                    userSelect: "none",
-                    color: "rgb(var(--color-fg-3))",
-                    opacity: 0.7,
-                  }}
-                >
+              <div key={i} className="flex pr-3.5">
+                <span className="w-11 shrink-0 select-none pr-3 text-right text-foreground-muted/70">
                   {i + 1}
                 </span>
-                <span style={{ whiteSpace: "pre", minWidth: 0 }}>{line || " "}</span>
+                <span className="min-w-0 whitespace-pre">{line || " "}</span>
               </div>
             ))}
           </pre>
