@@ -304,6 +304,7 @@ export interface PrecisionDesktopShellProps {
   renderTaskDoc?: (ctx: {
     mode: "doc" | "task";
     activeThread: LocalAgentTaskRecord | null;
+    surface?: "stage" | "nav";
   }) => ReactNode;
   renderFiles?: (ctx: {
     activeThread: LocalAgentTaskRecord | null;
@@ -563,13 +564,13 @@ export function PrecisionDesktopShell({
         );
       case "doc":
         return renderTaskDoc ? (
-          renderTaskDoc({ mode: "doc", activeThread })
+          renderTaskDoc({ mode: "doc", activeThread, surface: "stage" })
         ) : (
           <div className={SLOT_EMPTY_CLASS}>{t("stage.doc")}</div>
         );
       case "task":
         return renderTaskDoc ? (
-          renderTaskDoc({ mode: "task", activeThread })
+          renderTaskDoc({ mode: "task", activeThread, surface: "stage" })
         ) : (
           <div className={SLOT_EMPTY_CLASS}>{t("stage.task")}</div>
         );
@@ -1015,7 +1016,7 @@ export function PrecisionDesktopShell({
               )
             ) : activeNav === "docs" ? (
               renderTaskDoc ? (
-                renderTaskDoc({ mode: "doc", activeThread })
+                renderTaskDoc({ mode: "doc", activeThread, surface: "nav" })
               ) : (
                 <div className={SLOT_EMPTY_CLASS}>
                   {t("nav.docsCanvas")}

@@ -13,7 +13,9 @@ import {
   type PrecisionDesktopShellProps,
   type PrecisionRelayStatus,
 } from "./PrecisionDesktopShell.web";
+import type { DraftInfo } from "@/lib/api";
 import { PrecisionAgentDossierPanel } from "./PrecisionAgentDossierPanel.web";
+import { PrecisionDocsCanvasWorkspace } from "./PrecisionDocsCanvasWorkspace.web";
 import { PrecisionWorkItemDetail } from "./PrecisionWorkItemDetail.web";
 import { LiveCanvasStage } from "./LiveCanvasStage.web";
 import { TaskDocStage, type TaskDocData } from "./TaskDocStage.web";
@@ -96,6 +98,10 @@ export interface PrecisionWorkbenchProps {
   onSelectWorkItemNumber?: (num: number | null) => void;
   /** Optional real Hub task/doc data for the Doc & Task stages. */
   taskDocData?: TaskDocData;
+  /** Optional live Hub drafts for the Docs & Canvas workspace. */
+  hubDrafts?: readonly DraftInfo[];
+  /** Called when drafts are created/updated/deleted in Docs & Canvas. */
+  onDraftsChanged?: (drafts: DraftInfo[]) => void;
   /** Optional callback to reference a file path in the active Agent chat. */
   onReferenceFileInChat?: (path: string) => void;
   /** Optional callback to start an Agent session in a specific directory. */
@@ -168,6 +174,8 @@ export function PrecisionWorkbench({
   focusedWorkItemNumber,
   onSelectWorkItemNumber,
   taskDocData,
+  hubDrafts,
+  onDraftsChanged,
   onReferenceFileInChat,
   onStartAgentInFolder,
 }: PrecisionWorkbenchProps) {
@@ -235,7 +243,7 @@ export function PrecisionWorkbench({
           syncState="idle"
         />
       )}
-      renderTaskDoc={({ mode, activeThread }) =>
+      renderTaskDoc={({ mode, activeThread, surface }) =>
         mode === "task" ? (
           <PrecisionWorkItemDetail
             itemNumber={focusedWorkItemNumber}
@@ -245,6 +253,17 @@ export function PrecisionWorkbench({
                 : null
             }
             onSelectItemNumber={onSelectWorkItemNumber}
+          />
+        ) : hubConnected ? (
+          <PrecisionDocsCanvasWorkspace
+            surface={surface ?? "stage"}
+            initialDrafts={hubDrafts}
+            sourceTerminalId={activeThread?.id ?? null}
+            activeTaskRef={
+              activeThread?.cloudBinding?.cloudRef ?? activeThread?.ref ?? "ODK"
+            }
+            onDraftsChanged={onDraftsChanged}
+            onReferenceDocInChat={onReferenceFileInChat}
           />
         ) : (
           <TaskDocStage task={taskDocData} />

@@ -1810,6 +1810,8 @@ export function PrecisionLiveBridge({
         focusedWorkItemNumber={focusedWorkItemNumber}
         onSelectWorkItemNumber={setFocusedWorkItemNumber}
         taskDocData={activeTaskDocData}
+        hubDrafts={hubDrafts}
+        onDraftsChanged={setHubDrafts}
         onMoveToCloud={handleMoveToCloud}
         onOpenTaskChat={handleOpenTaskChat}
         renderChat={renderChat}
