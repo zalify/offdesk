@@ -57,6 +57,16 @@ export default {
         ],
         mono: ["Geist Mono", "JetBrains Mono", "Offdesk Terminal Symbols", "ui-monospace", "monospace"],
       },
+      boxShadow: {
+        // Exact Coss UI whisper-light shadow scale (overrides heavier NativeWind defaults)
+        xs: "0 1px 2px 0 rgb(0 0 0 / 0.03)",
+        sm: "0 1px 2px 0 rgb(0 0 0 / 0.04)",
+        DEFAULT: "0 1px 3px 0 rgb(0 0 0 / 0.05), 0 1px 2px -1px rgb(0 0 0 / 0.03)",
+        md: "0 4px 12px -2px rgb(0 0 0 / 0.06), 0 1px 2px 0 rgb(0 0 0 / 0.03)",
+        lg: "0 10px 24px -4px rgb(0 0 0 / 0.08), 0 2px 6px -2px rgb(0 0 0 / 0.04)",
+        xl: "0 16px 36px -6px rgb(0 0 0 / 0.12), 0 4px 10px -4px rgb(0 0 0 / 0.05)",
+        "2xl": "0 24px 56px -8px rgb(0 0 0 / 0.16), 0 4px 12px -4px rgb(0 0 0 / 0.06)",
+      },
     },
   },
   plugins: [],
