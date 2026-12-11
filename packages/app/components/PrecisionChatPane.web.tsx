@@ -20,7 +20,6 @@ import {
   Undo2,
   X,
 } from "lucide-react";
-import { marked } from "marked";
 import type { LocalAgentTaskRecord } from "@offdesk/shared";
 import {
   uploadAbort,
@@ -32,12 +31,26 @@ import {
   ASSISTANT_UPLOAD_DIR,
   extractClipboardImageFiles,
   pathBasename,
-  splitAttachMessage,
 } from "@/lib/assistantAttach";
 import { fetchRemoteFile } from "@/lib/fetchRemoteFile";
 import { isAbortError, uploadToDirectory } from "@/lib/fileManager";
 import { useI18n } from "@/lib/i18n";
 import { useReloadBlocker } from "@/lib/reloadGuard";
+import {
+  isCompactionSummaryMessage,
+  linkifyTaskRefsInMarkdown,
+  parseFileHrefPath,
+  parseWorkItemHref,
+  renderSafeMarkdownHtml,
+} from "@/lib/precisionChatMarkdown";
+
+export {
+  isCompactionSummaryMessage,
+  linkifyTaskRefsInMarkdown,
+  parseFileHrefPath,
+  parseWorkItemHref,
+  renderSafeMarkdownHtml,
+};
 import {
   isExternalNavigableUrl,
   openExternalUrl,
@@ -60,87 +73,31 @@ import "./PrecisionChatPane.css";
 
 // ── Pure helpers (exported & unit-tested) ──────────────────────────────────
 
-export interface StagedChatAttachment {
-  id: string;
-  name: string;
-  size: number;
-  isImage: boolean;
-  previewUrl?: string;
-  state: "uploading" | "done" | "error";
-  remotePath?: string;
-  error?: string;
-}
+import {
+  composeMessageWithAttachments,
+  extractAllAttachments,
+  formatAttachmentSize,
+  getPersistedAttachmentsSnapshot,
+  MAX_ATTACHMENT_BYTES,
+  MAX_ATTACHMENTS,
+  persistedUploadMap,
+  sanitizeAttachFilename,
+  subscribePersistedAttachments,
+  updatePersistedAttachmentsForThread,
+  type StagedChatAttachment,
+} from "@/lib/precisionChatAttachments";
+
+export {
+  composeMessageWithAttachments,
+  extractAllAttachments,
+  formatAttachmentSize,
+  sanitizeAttachFilename,
+  type StagedChatAttachment,
+};
 
 export type ChatStreamBlock =
   | { kind: "message"; message: TerminalTranscriptMessage }
   | { kind: "tool-group"; id: string; tools: TerminalTranscriptMessage[] };
-
-const MAX_ATTACHMENTS = 8;
-const MAX_ATTACHMENT_BYTES = 25 * 1024 * 1024;
-const FILE_ATTACH_RE = /\[Attached (?:image|file): ([^\]]+)\]/g;
-
-export function formatAttachmentSize(bytes: number): string {
-  if (!Number.isFinite(bytes) || bytes <= 0) return "0 B";
-  if (bytes < 1024) return `${bytes} B`;
-  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
-  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
-}
-
-export function sanitizeAttachFilename(name: string, seq: number): string {
-  const cleaned = (name || `attachment-${seq}`)
-    .trim()
-    .replace(/[\s[\]/\\]+/g, "-");
-  const dot = cleaned.lastIndexOf(".");
-  const stem = dot > 0 ? cleaned.slice(0, dot) : cleaned;
-  const ext = dot > 0 ? cleaned.slice(dot) : "";
-  return `odk-${Date.now().toString(36)}-${stem}${ext}`;
-}
-
-export function composeMessageWithAttachments(
-  text: string,
-  attachments: readonly Pick<StagedChatAttachment, "isImage" | "remotePath">[],
-  isZh = false,
-): string {
-  const markers = attachments
-    .filter((a): a is { isImage: boolean; remotePath: string } =>
-      Boolean(a.remotePath),
-    )
-    .map((a) =>
-      a.isImage
-        ? `[Attached image: ${a.remotePath}]`
-        : `[Attached file: ${a.remotePath}]`,
-    );
-  const body = text.trim();
-  if (markers.length === 0) return body;
-  const fallback = isZh
-    ? markers.length === 1
-      ? "请查看附件："
-      : `请查看这 ${markers.length} 个附件：`
-    : markers.length === 1
-      ? "Please inspect the attached file:"
-      : `Please inspect these ${markers.length} attachments:`;
-  return [body || fallback, ...markers].join(" ");
-}
-
-export function extractAllAttachments(rawText: string): {
-  text: string;
-  paths: string[];
-} {
-  const paths: string[] = [];
-  const rest = rawText.replace(FILE_ATTACH_RE, (_match, path: string) => {
-    paths.push(path.trim());
-    return "";
-  });
-  const base = splitAttachMessage(rest);
-  for (const p of base.paths) {
-    if (!paths.includes(p)) paths.push(p);
-  }
-  const cleaned = base.text
-    .replace(/^请查看(?:附件|这 \d+ 个附件)：$/, "")
-    .replace(/^Please inspect (?:the attached file|these \d+ attachments):$/, "")
-    .trim();
-  return { text: cleaned, paths };
-}
 
 export function cleanToolDisplayText(
   toolName: string | undefined,
@@ -196,165 +153,6 @@ export function groupTranscriptBlocks(
   return blocks;
 }
 
-function escapeHtml(raw: string): string {
-  return raw
-    .replace(/&/g, "&amp;")
-    .replace(/</g, "&lt;")
-    .replace(/>/g, "&gt;")
-    .replace(/"/g, "&quot;");
-}
-
-/**
- * Detect auto-compacted context continuation / system-reminder payloads that
- * CLI agents (Claude Code, agy, etc.) inject as `role: "user"` when a session
- * rolls over its context window. These should render as a compact collapsible
- * notice instead of a multi-screen user bubble.
- */
-export function isCompactionSummaryMessage(rawText: string): boolean {
-  const trimmed = rawText.trim();
-  if (!trimmed) return false;
-  if (
-    /^This session is being continued from a previous conversation/i.test(
-      trimmed,
-    )
-  ) {
-    return true;
-  }
-  if (/^<CONTEXT_SUMMARY>/i.test(trimmed)) {
-    return true;
-  }
-  if (/^<system-reminder>[\s\S]*<\/system-reminder>/i.test(trimmed)) {
-    return true;
-  }
-  return false;
-}
-
-/**
- * Extract a decoded filesystem path from a `file://` href (stripping any `#L10-L20` fragment).
- */
-export function parseFileHrefPath(href: string): string | null {
-  const trimmed = href.trim();
-  if (!trimmed.toLowerCase().startsWith("file://")) return null;
-  const withoutScheme = trimmed.slice("file://".length);
-  const hashIdx = withoutScheme.indexOf("#");
-  const rawPath = hashIdx >= 0 ? withoutScheme.slice(0, hashIdx) : withoutScheme;
-  try {
-    return decodeURIComponent(rawPath);
-  } catch {
-    return rawPath;
-  }
-}
-
-/**
- * Extract a work-item number from an explicit `odk://item/9` (or legacy `odk-item://9`) href.
- */
-export function parseWorkItemHref(href: string): number | null {
-  const m = /^(?:odk:\/\/item\/|odk-item:\/\/)(\d{1,6})$/i.exec(href.trim());
-  if (!m) return null;
-  const num = Number.parseInt(m[1], 10);
-  return Number.isFinite(num) && num > 0 ? num : null;
-}
-
-const EXPLICIT_ODK_ITEM_URI_RE =
-  /(^|[\s([（【「，。：,:])((?:odk:\/\/item\/|odk-item:\/\/)(\d{1,6}))(?![\w-])/gi;
-
-/**
- * Turn bare explicit `odk://item/<n>` protocol URIs in Markdown text into clickable
- * `[#<n>](odk://item/<n>)` links, skipping fenced code blocks, inline code spans,
- * and existing Markdown links. Bare `#10` (e.g. `[Image #10]` or `PR #412`) is
- * deliberately NOT auto-linkified to prevent false positives.
- */
-export function linkifyTaskRefsInMarkdown(markdown: string): string {
-  if (!/odk(?:-item)?:\/\//i.test(markdown)) return markdown;
-  const segments = markdown.split(/(```[\s\S]*?```|`[^`\n]+`|\[[^\]]*\]\([^)]*\))/g);
-  return segments
-    .map((seg, idx) => {
-      // Odd indices are protected code/link segments
-      if (idx % 2 === 1) return seg;
-      return seg.replace(
-        EXPLICIT_ODK_ITEM_URI_RE,
-        (_match, lead: string, _uri: string, digits: string) =>
-          `${lead}[#${digits}](odk://item/${digits})`,
-      );
-    })
-    .join("");
-}
-
-/**
- * Fix CommonMark flanking-delimiter misses around CJK punctuation
- * (e.g. `**再讲还能做得更多的地方。**广告` or `**（第 2-3 页）。**USD`)
- * on rendered HTML text nodes while leaving `<pre>`, `<code>`, and HTML tags untouched.
- */
-function fixCjkEmphasisInHtml(html: string): string {
-  if (!html.includes("**")) return html;
-  const parts = html.split(/(<pre[\s\S]*?<\/pre>|<code[\s\S]*?<\/code>|<[^>]+>)/gi);
-  return parts
-    .map((part, idx) => {
-      if (idx % 2 === 1) return part;
-      return part.replace(
-        /\*\*([^\s*](?:[^*\n]*?[^\s*])?)\*\*/g,
-        "<strong>$1</strong>",
-      );
-    })
-    .join("");
-}
-
-/**
- * Prevent GFM autolinks from swallowing adjacent CJK punctuation or inline code
- * backticks (e.g. `（https://example.com/123）：\`code\``) by explicitly wrapping
- * bare HTTP(S) URLs outside code/link spans before passing to `marked`.
- */
-function normalizeBareUrlsAroundCjk(markdown: string): string {
-  if (!/https?:\/\//i.test(markdown)) return markdown;
-  const segments = markdown.split(/(```[\s\S]*?```|`[^`\n]+`|\[[^\]]*\]\([^)]*\)|<https?:\/\/[^>\s]+>)/g);
-  return segments
-    .map((seg, idx) => {
-      if (idx % 2 === 1) return seg;
-      return seg.replace(
-        /https?:\/\/[A-Za-z0-9\-._~:/?#[\]@!$&'()*+,;=%]+/g,
-        (raw) => {
-          let url = raw;
-          let trail = "";
-          while (url.length > 0 && /[.,;:!?'"\]]$/.test(url)) {
-            trail = url.slice(-1) + trail;
-            url = url.slice(0, -1);
-          }
-          while (
-            url.endsWith(")") &&
-            (url.match(/\(/g)?.length ?? 0) < (url.match(/\)/g)?.length ?? 0)
-          ) {
-            trail = ")" + trail;
-            url = url.slice(0, -1);
-          }
-          return `[${url}](${url})${trail}`;
-        },
-      );
-    })
-    .join("");
-}
-
-/**
- * Render Agent Markdown safely into HTML using `marked` (escaping raw HTML blocks
- * without double-escaping characters inside inline/fenced code spans).
- */
-export function renderSafeMarkdownHtml(markdown: string): string {
-  if (!markdown.trim()) return "";
-  const renderer = new marked.Renderer();
-  renderer.html = ({ text }: { text: string }) => escapeHtml(text);
-  const preprocessed = normalizeBareUrlsAroundCjk(
-    linkifyTaskRefsInMarkdown(markdown),
-  );
-  const rendered = marked.parse(preprocessed, {
-    gfm: true,
-    breaks: true,
-    async: false,
-    renderer,
-  });
-  return typeof rendered === "string"
-    ? fixCjkEmphasisInHtml(rendered)
-    : escapeHtml(markdown);
-}
-
 function formatClock(ms?: number): string {
   if (!ms) return "";
   return new Date(ms).toLocaleTimeString([], {
@@ -375,47 +173,6 @@ export interface ChatQueuedPrompt {
   id: string;
   body: string;
   status: string;
-}
-
-// Module-level attachment store so staged images/files survive nav switches
-// (e.g. Chat -> Settings -> Chat) just like text drafts, while staying isolated per thread.
-let persistedAttachmentsByThread: Record<string, StagedChatAttachment[]> = {};
-const persistedAttachmentListeners = new Set<() => void>();
-const persistedUploadMap = new Map<
-  string,
-  { file: File; abort: AbortController }
->();
-
-function subscribePersistedAttachments(listener: () => void): () => void {
-  persistedAttachmentListeners.add(listener);
-  return () => {
-    persistedAttachmentListeners.delete(listener);
-  };
-}
-
-function getPersistedAttachmentsSnapshot(): Record<
-  string,
-  StagedChatAttachment[]
-> {
-  return persistedAttachmentsByThread;
-}
-
-function updatePersistedAttachmentsForThread(
-  targetKey: string,
-  updater:
-    | StagedChatAttachment[]
-    | ((prev: StagedChatAttachment[]) => StagedChatAttachment[]),
-): void {
-  const current = persistedAttachmentsByThread[targetKey] ?? [];
-  const next = typeof updater === "function" ? updater(current) : updater;
-  if (next === current) return;
-  persistedAttachmentsByThread = {
-    ...persistedAttachmentsByThread,
-    [targetKey]: next,
-  };
-  for (const listener of persistedAttachmentListeners) {
-    listener();
-  }
 }
 
 export interface PrecisionChatPaneProps {
