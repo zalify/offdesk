@@ -1,4 +1,4 @@
-import React, { useEffect, useState, type ReactNode } from "react";
+import React, { useEffect, useState, useSyncExternalStore, type ReactNode } from "react";
 import type {
   CloudTaskItem,
   CloudTaskList,
@@ -45,6 +45,8 @@ import {
 import { PrecisionAppearancePanel } from "./PrecisionAppearancePanel.web";
 import { PrecisionCloudConnectPanel } from "./PrecisionCloudConnectPanel.web";
 import { PrecisionRemoteFilePreview } from "./PrecisionRemoteFilePreview.web";
+import { UiUpdateNotification } from "./UiUpdateNotification";
+import { getUiUpdateState, subscribeUiUpdates } from "@/lib/uiUpdates";
 import { Button, CardFrame, CardPanel, NavRow } from "@/components/odk-ui";
 
 export interface PrecisionWorkbenchProps {
@@ -206,6 +208,11 @@ export function PrecisionWorkbench({
   const { theme, resolvedTheme, setTheme, accent, setAccent } = useTheme();
   const { locale, t } = useI18n();
   const isZh = locale === "zh-CN";
+  const uiUpdate = useSyncExternalStore(
+    subscribeUiUpdates,
+    getUiUpdateState,
+    getUiUpdateState,
+  );
   const [terminalDark, setTerminalDark] = useState<boolean>(readTerminalDark);
   const [selectedTaskListKey, setSelectedTaskListKey] =
     useState<TaskListFilter>("ALL");
@@ -512,6 +519,16 @@ export function PrecisionWorkbench({
               onTerminalDarkChange={handleTerminalDarkChange}
             />
             <PrecisionCloudConnectPanel workspace={cloudWorkspace} />
+            {uiUpdate.status?.enabled ? (
+              <CardFrame>
+                <CardPanel className="p-4">
+                  <div className="font-sans text-sm font-medium text-foreground">
+                    {isZh ? "界面热更新" : "Interface updates"}
+                  </div>
+                  <UiUpdateNotification inline />
+                </CardPanel>
+              </CardFrame>
+            ) : null}
           </div>
         </div>
       </div>

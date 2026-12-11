@@ -284,6 +284,7 @@ export function PrecisionMobileShell({
             <IconButton
               variant="ghost"
               size="icon-sm"
+              data-testid="precision-nav-settings"
               onClick={() => {
                 setActiveNav("settings");
                 setDrawerOpen(false);
@@ -700,6 +701,7 @@ export function PrecisionMobileShell({
           <IconButton
             variant="ghost"
             size="icon-sm"
+            data-testid="precision-nav-settings"
             onClick={() => setActiveNav("settings")}
             aria-label={isZh ? "设置" : "Settings"}
           >
