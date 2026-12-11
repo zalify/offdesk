@@ -8,15 +8,12 @@ import React, {
   useState,
   useSyncExternalStore,
 } from "react";
-import { PanelRight, SlidersHorizontal, Terminal } from "lucide-react";
 import {
   formatOdkRef,
   isOdkRef,
-  type AgentSessionInfo,
   type BrowserStateSnapshot,
   type CloudTaskItem,
   type CloudTaskList,
-  type CloudTaskStatus,
   type LocalAgentTaskRecord,
   type LocalAgentTaskStatus,
 } from "@offdesk/shared";
@@ -36,7 +33,7 @@ import {
   type TodoInfo,
 } from "@/lib/api";
 import { useCloudWorkspace } from "@/lib/cloudClient";
-import { MOCK_CLOUD_TASKS } from "@/lib/cloudMockData";
+import { cn } from "@/lib/cn";
 import { useI18n } from "@/lib/i18n";
 import { lazyWithReload } from "@/lib/lazyWithReload";
 import {
@@ -44,14 +41,23 @@ import {
   type LocalTaskRefStore,
 } from "@/lib/localTaskRefs";
 import {
-  enqueueTerminalPrompt,
-  getTerminalPromptQueue,
-  removeQueuedTerminalPrompt,
-  steerTerminalPrompt,
-  type QueuedPromptInfo,
-} from "@/lib/promptQueueApi";
+  bindCloudTaskToLocalSession,
+  createLocalSessionRecord,
+  mapAgentStatusToLocal,
+  mapTodoStatusToCloud,
+  promoteLocalSessionToCloud,
+  purgeStaleMockSeedRecords,
+  resolveRelayStatus,
+  resolveUiMode,
+  seedDefaultLocalSessions,
+  UI_MODE_STORAGE_KEY,
+  type CloudWorkspaceOverride,
+  type CreateLocalSessionInput,
+  type RelayFailoverOverride,
+  type UiMode,
+} from "@/lib/precisionSessionHelpers";
 import { RelayFailoverController } from "@/lib/relayFailover";
-import { isTauri, isTauriMobile } from "@/lib/platform";
+import { useSecureConnectionStatus } from "@/lib/secureTransport";
 import {
   adoptTerminalBot,
   archiveTerminalBot,
@@ -59,20 +65,14 @@ import {
   startAgentRun,
   type TerminalBot,
 } from "@/lib/terminalBotsApi";
-import {
-  getTerminalTranscript,
-  mergeTranscriptMessages,
-  type TerminalTranscriptMessage,
-} from "@/lib/terminalTranscriptApi";
 import { useTheme } from "@/lib/theme";
 import { usePrecisionHubChat } from "@/lib/usePrecisionHubChat";
 import { usePrecisionRemoteFiles } from "@/lib/usePrecisionRemoteFiles";
+import { usePrecisionTranscripts } from "@/lib/usePrecisionTranscripts";
 import {
   formatThreadDisplayRef,
   resolveThreadDotVariant,
   type PrecisionAgentMember,
-  type PrecisionRelayMode,
-  type PrecisionRelayStatus,
   type PrecisionStageTab,
 } from "./PrecisionDesktopShell.web";
 import type {
@@ -80,33 +80,38 @@ import type {
   PrecisionFileNode,
 } from "./PrecisionFilesView.web";
 import type { TaskDocData } from "./TaskDocStage.web";
-import {
-  PrecisionChatPane,
-  type ChatAgentActivity,
-} from "./PrecisionChatPane.web";
+import { PrecisionChatPane } from "./PrecisionChatPane.web";
 import { PrecisionWorkbench } from "./PrecisionWorkbench.web";
 import {
   isLocalHubUrl,
   PrecisionConnectionDialog,
 } from "./PrecisionConnectionDialog.web";
-import { useSecureConnectionStatus } from "@/lib/secureTransport";
 import {
   PrecisionNewChatDialog,
   type NewChatSubmitPayload,
 } from "./PrecisionNewChatDialog.web";
 import {
-  Button,
-  Dialog,
-  DialogBody,
-  DialogDescription,
-  DialogFooter,
-  DialogHeader,
-  DialogTitle,
-  Input,
-} from "./ui";
+  PrecisionAdoptAgentDialog,
+  type AdoptAgentDialogState,
+} from "./PrecisionAdoptAgentDialog.web";
+import {
+  PrecisionLiveChatHeader,
+  PrecisionSessionContextStrip,
+} from "./PrecisionLiveChatHeader.web";
 
-export const UI_MODE_STORAGE_KEY = "offdesk:ui-mode";
-export type UiMode = "precision" | "legacy";
+export {
+  UI_MODE_STORAGE_KEY,
+  resolveUiMode,
+  seedDefaultLocalSessions,
+  createLocalSessionRecord,
+  bindCloudTaskToLocalSession,
+  promoteLocalSessionToCloud,
+  resolveRelayStatus,
+  type UiMode,
+  type CreateLocalSessionInput,
+  type CloudWorkspaceOverride,
+  type RelayFailoverOverride,
+};
 
 const LazyTerminalCanvas = lazy(() =>
   lazyWithReload(() =>
@@ -115,223 +120,6 @@ const LazyTerminalCanvas = lazy(() =>
     })),
   ),
 );
-
-function readStoredUiMode(): string | null {
-  if (typeof window === "undefined") return null;
-  try {
-    return window.localStorage.getItem(UI_MODE_STORAGE_KEY);
-  } catch {
-    return null;
-  }
-}
-
-/**
- * Resolve whether the live web entrypoint should render the Precision v3
- * workbench (`"precision"`, default) or the legacy `TerminalCanvas` (`"legacy"`).
- *
- * Precedence:
- * 1. Explicit URL opt-in: `?ui=precision` or `?legacy=0` -> `"precision"`
- * 2. Explicit URL opt-out: `?legacy=1`, `?legacy=true`, or `?ui=legacy` -> `"legacy"`
- * 3. Persisted preference: `localStorage("offdesk:ui-mode") === "legacy"` -> `"legacy"`
- * 4. Default: `"precision"`
- */
-export function resolveUiMode(
-  search?: string,
-  storedMode?: string | null,
-): UiMode {
-  const rawSearch =
-    search !== undefined
-      ? search
-      : typeof window !== "undefined"
-        ? window.location.search
-        : "";
-
-  const normalizedSearch = rawSearch.startsWith("?")
-    ? rawSearch.slice(1)
-    : rawSearch;
-
-  if (normalizedSearch) {
-    const params = new URLSearchParams(normalizedSearch);
-    const uiParam = params.get("ui")?.trim().toLowerCase();
-    const legacyParam = params.get("legacy")?.trim().toLowerCase();
-
-    if (uiParam === "precision" || legacyParam === "0" || legacyParam === "false") {
-      return "precision";
-    }
-    if (uiParam === "legacy" || legacyParam === "1" || legacyParam === "true") {
-      return "legacy";
-    }
-  }
-
-  const effectiveStored =
-    storedMode !== undefined ? storedMode : readStoredUiMode();
-  if (effectiveStored?.trim().toLowerCase() === "legacy") {
-    return "legacy";
-  }
-
-  return "precision";
-}
-
-export interface CreateLocalSessionInput {
-  sessionId?: string;
-  title?: string;
-  cwd?: string;
-  machineId?: string;
-  agentKind?: string;
-}
-
-/**
- * Seed initial `ODK-*` sessions into an empty `LocalTaskRefStore` so a fresh
- * workspace opens with real persistent `ODK-*` records. Idempotent: if the
- * store already holds records, returns them unchanged.
- */
-export function seedDefaultLocalSessions(
-  store: LocalTaskRefStore,
-): LocalAgentTaskRecord[] {
-  const existing = store.list();
-  if (existing.length > 0) {
-    return existing;
-  }
-
-  const localMocks = MOCK_CLOUD_TASKS.filter((task) => task.isLocalOnly);
-  return localMocks.map((task) =>
-    store.allocate({
-      sessionId: task.id,
-      title: task.title,
-      cwd: "~/workspaces/offdesk",
-      machineId: task.machineName ?? "mac-studio-m3",
-      agentKind: task.agentName ?? "Claude Code",
-      status: task.status,
-    }),
-  );
-}
-
-/**
- * Allocate a fresh persistent `ODK-*` session record in `store`.
- */
-export function createLocalSessionRecord(
-  store: LocalTaskRefStore,
-  input: CreateLocalSessionInput = {},
-): LocalAgentTaskRecord {
-  const nextSeq = store.getNextSeq();
-  const trimmedTitle = input.title?.trim();
-  const sessionId =
-    input.sessionId?.trim() || `local-session-${nextSeq}-${Date.now()}`;
-
-  return store.allocate({
-    sessionId,
-    title: trimmedTitle || `New Agent Session #${nextSeq}`,
-    cwd: input.cwd?.trim() || "~/workspaces/offdesk",
-    machineId: input.machineId?.trim() || "mac-studio-m3",
-    agentKind: input.agentKind?.trim() || "Claude Code",
-    status: "in-progress",
-  });
-}
-
-/**
- * Ensure a Cloud or local task has a bound persistent local `ODK-*` session
- * record so clicking `Open Chat` / `Start Chat` focuses a real thread.
- */
-export function bindCloudTaskToLocalSession(
-  store: LocalTaskRefStore,
-  task: CloudTaskItem,
-  defaults: { cwd?: string; machineId?: string; agentKind?: string } = {},
-): LocalAgentTaskRecord {
-  const byId = store.getBySessionId(task.id);
-  if (byId) return byId;
-
-  if (isOdkRef(task.ref)) {
-    const byRef = store.getByRef(task.ref);
-    if (byRef) return byRef;
-  }
-
-  const byCloudRef = store.getByCloudRef(task.ref);
-  if (byCloudRef) return byCloudRef;
-
-  const allocated = store.allocate({
-    sessionId: task.id,
-    title: task.title,
-    cwd: defaults.cwd ?? "~/workspaces/offdesk",
-    machineId: task.machineName ?? defaults.machineId ?? "mac-studio-m3",
-    agentKind: task.agentName ?? defaults.agentKind ?? "Claude Code",
-    status: task.status,
-  });
-
-  if (!task.isLocalOnly && !isOdkRef(task.ref)) {
-    const promoted = store.promoteToCloud(allocated.ref, {
-      listKey: task.listKey,
-      cloudRef: task.ref,
-      taskId: task.id,
-    });
-    if (promoted) return promoted;
-  }
-
-  return allocated;
-}
-
-/**
- * Promote an existing local `ODK-*` task record to a target Cloud list key.
- */
-export function promoteLocalSessionToCloud(
-  store: LocalTaskRefStore,
-  task: CloudTaskItem,
-  targetListKey: string,
-  cloudNumber?: number,
-): LocalAgentTaskRecord | undefined {
-  const existing =
-    store.getBySessionId(task.id) ??
-    (isOdkRef(task.ref) ? store.getByRef(task.ref) : undefined);
-
-  if (!existing) return undefined;
-
-  const seq = cloudNumber ?? 170 + store.getNextSeq();
-  const normalizedKey = targetListKey.trim().toUpperCase();
-  const cloudRef = `${normalizedKey}-${seq}`;
-
-  return store.promoteToCloud(existing.ref, {
-    listKey: normalizedKey,
-    cloudRef,
-    taskId: `cloud-${normalizedKey.toLowerCase()}-${seq}`,
-  });
-}
-
-export interface CloudWorkspaceOverride {
-  signedIn?: boolean;
-  lists?: CloudTaskList[];
-  tasks?: CloudTaskItem[];
-  onMoveToCloud?: (
-    task: CloudTaskItem,
-    targetListKey: string,
-  ) => void | Promise<void>;
-}
-
-export interface RelayFailoverOverride {
-  connected?: boolean;
-  machineName?: string;
-  mode?: PrecisionRelayMode;
-  latencyMs?: number | null;
-  onClick?: () => void;
-}
-
-export function resolveRelayStatus(
-  relayOverride?: RelayFailoverOverride,
-  fallbackConnected = true,
-): PrecisionRelayStatus {
-  const connected = relayOverride?.connected ?? fallbackConnected;
-  if (!connected || relayOverride?.mode === "offline") {
-    return {
-      machineName: relayOverride?.machineName ?? "Offline",
-      mode: "offline",
-      latencyMs: null,
-    };
-  }
-  return {
-    machineName: relayOverride?.machineName ?? "Mac Studio",
-    mode: relayOverride?.mode ?? "direct",
-    latencyMs:
-      relayOverride?.latencyMs !== undefined ? relayOverride.latencyMs : 12,
-  };
-}
 
 export interface PrecisionLiveBridgeProps {
   /** Optional `LocalTaskRefStore` override (defaults to shared `localTaskRefStore`). */
@@ -344,47 +132,6 @@ export interface PrecisionLiveBridgeProps {
   seedIfEmpty?: boolean;
   /** Optional callback for `⌘K` command palette trigger. */
   onOpenCommandPalette?: () => void;
-}
-
-interface ThreadChatMessage {
-  id: string;
-  role: "user" | "agent";
-  text: string;
-  timestamp: string;
-}
-
-function formatClock(date = new Date()): string {
-  return date.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
-}
-
-function mapAgentStatusToLocal(
-  status: AgentSessionInfo["status"],
-): LocalAgentTaskStatus {
-  switch (status) {
-    case "starting":
-    case "working":
-      return "in-progress";
-    case "asked":
-      return "in-review";
-    default:
-      return "not-started";
-  }
-}
-
-function mapTodoStatusToCloud(status: TodoInfo["status"]): CloudTaskStatus {
-  if (status === "done") return "done";
-  return "not-started";
-}
-
-function purgeStaleMockSeedRecords(store: LocalTaskRefStore): void {
-  const mockIds = new Set(
-    MOCK_CLOUD_TASKS.filter((t) => t.isLocalOnly).map((t) => t.id),
-  );
-  for (const rec of store.list()) {
-    if (mockIds.has(rec.id)) {
-      store.remove(rec.id);
-    }
-  }
 }
 
 export function PrecisionLiveBridge({
@@ -415,13 +162,9 @@ export function PrecisionLiveBridge({
   const [newChatDefaultAgent, setNewChatDefaultAgent] = useState(false);
   const [connectionDialogOpen, setConnectionDialogOpen] = useState(false);
   const secureConnection = useSecureConnectionStatus();
-  const [adoptDialog, setAdoptDialog] = useState<{
-    record: LocalAgentTaskRecord;
-    name: string;
-    role: string;
-    saving: boolean;
-    error: string | null;
-  } | null>(null);
+  const [adoptDialog, setAdoptDialog] = useState<AdoptAgentDialogState | null>(
+    null,
+  );
 
   useEffect(() => {
     if (seedIfEmpty) {
@@ -590,21 +333,6 @@ export function PrecisionLiveBridge({
     },
     [activeDraftKey, setComposerValueForThread],
   );
-  const [transcriptsByThread, setTranscriptsByThread] = useState<
-    Record<string, TerminalTranscriptMessage[]>
-  >({});
-  const [transcriptLoadingId, setTranscriptLoadingId] = useState<string | null>(
-    null,
-  );
-  const [answeredQuestions, setAnsweredQuestions] = useState<
-    Record<string, string>
-  >({});
-  const [queuedByThread, setQueuedByThread] = useState<
-    Record<string, QueuedPromptInfo[]>
-  >({});
-  const [pendingTurnSinceByThread, setPendingTurnSinceByThread] = useState<
-    Record<string, number>
-  >({});
   const [focusedFileTarget, setFocusedFileTarget] = useState<{
     machineId: string;
     path: string;
@@ -613,8 +341,6 @@ export function PrecisionLiveBridge({
   const [focusedWorkItemNumber, setFocusedWorkItemNumber] = useState<
     number | null
   >(null);
-  const chatEndRef = useRef<HTMLDivElement | null>(null);
-  const transcriptTailRef = useRef<Record<string, string>>({});
 
   const effectiveActiveThread = useMemo(() => {
     if (records.length === 0) return null;
@@ -627,124 +353,28 @@ export function PrecisionLiveBridge({
     return records[0] ?? null;
   }, [activeThreadId, records]);
 
-  // Fetch & incrementally poll real terminal conversation transcript for the active thread
-  const pollActiveTranscript = useCallback(
-    async (
-      thread: LocalAgentTaskRecord,
-      opts?: { initial?: boolean; signal?: AbortSignal },
-    ) => {
-      if (!thread.machineId || !thread.id) return;
-      const after = opts?.initial
-        ? undefined
-        : transcriptTailRef.current[thread.id];
-      if (opts?.initial) {
-        setTranscriptLoadingId(thread.id);
-      }
-      try {
-        const res = await getTerminalTranscript(thread.machineId, thread.id, {
-          after,
-          limit: 200,
-          signal: opts?.signal,
-        });
-        if (res.messages.length > 0) {
-          setTranscriptsByThread((prev) => {
-            const merged = mergeTranscriptMessages(
-              prev[thread.id] ?? [],
-              res.messages,
-              400,
-            );
-            const last = merged[merged.length - 1];
-            if (last && !last.id.startsWith("optimistic-")) {
-              transcriptTailRef.current[thread.id] = last.id;
-            }
-            if (last && last.role === "agent") {
-              setPendingTurnSinceByThread((p) => {
-                if (!(thread.id in p)) return p;
-                const next = { ...p };
-                delete next[thread.id];
-                return next;
-              });
-            }
-            return { ...prev, [thread.id]: merged };
-          });
-        }
-        // Refresh live agent_runs status + prompt queue in parallel so thinking state never goes stale
-        const [freshSnap, queueSnap] = await Promise.all([
-          getBootstrap(getDeviceId()).catch(() => null),
-          getTerminalPromptQueue(thread.id, opts?.signal).catch(() => null),
-        ]);
-
-        if (freshSnap) {
-          setHubSnapshot(freshSnap);
-          const liveRun = freshSnap.agent_runs?.find(
-            (r) => r.terminal_id === thread.id || r.id === thread.id,
-          );
-          if (
-            liveRun &&
-            liveRun.status !== "working" &&
-            liveRun.status !== "starting"
-          ) {
-            setPendingTurnSinceByThread((p) => {
-              const since = p[thread.id];
-              if (since === undefined || Date.now() - since < 3500) return p;
-              const next = { ...p };
-              delete next[thread.id];
-              return next;
-            });
-          }
-        }
-
-        if (queueSnap) {
-          const pendingItems = (queueSnap.items ?? []).filter(
-            (item) => item.status === "queued",
-          );
-          setQueuedByThread((prev) => ({
-            ...prev,
-            [thread.id]: pendingItems,
-          }));
-        }
-      } catch {
-        // Terminal may not have a JSONL agent transcript yet (plain shell)
-      } finally {
-        if (opts?.initial) {
-          setTranscriptLoadingId((cur) => (cur === thread.id ? null : cur));
-        }
-      }
-    },
-    [],
-  );
-
-  useEffect(() => {
-    if (!effectiveActiveThread) return;
-    const controller = new AbortController();
-    const hasExisting =
-      (transcriptsByThread[effectiveActiveThread.id]?.length ?? 0) > 0;
-    void pollActiveTranscript(effectiveActiveThread, {
-      initial: !hasExisting,
-      signal: controller.signal,
-    });
-    const timer = window.setInterval(() => {
-      void pollActiveTranscript(effectiveActiveThread, {
-        initial: false,
-        signal: controller.signal,
-      });
-    }, 2500);
-    return () => {
-      controller.abort();
-      window.clearInterval(timer);
-    };
-  }, [effectiveActiveThread?.id, effectiveActiveThread?.machineId, pollActiveTranscript]);
-
-  const activeTranscriptCount = effectiveActiveThread
-    ? (transcriptsByThread[effectiveActiveThread.id]?.length ?? 0)
-    : 0;
-
-  useEffect(() => {
-    chatEndRef.current?.scrollIntoView({ behavior: "smooth", block: "end" });
-  }, [effectiveActiveThread?.id, activeTranscriptCount]);
-
   const cloudWorkspace = useCloudWorkspace({ fallbackToMock: false });
   const hubChat = usePrecisionHubChat({ taskRefStore });
+
+  const {
+    transcriptsByThread,
+    transcriptLoadingId,
+    answeredQuestions,
+    queuedByThread,
+    resolveThreadAgentActivity,
+    sendPromptToLiveTerminal,
+    steerQueuedItem,
+    removeQueuedItem,
+    answerQuestion,
+    clearThreadTranscript,
+  } = usePrecisionTranscripts({
+    activeThread: effectiveActiveThread,
+    hubSnapshot,
+    onHubSnapshot: setHubSnapshot,
+    onFallbackSend: (thread, text) => {
+      void hubChat.sendMessage(thread, text);
+    },
+  });
 
   const resolvedMachines = useMemo(() => {
     if (hubSnapshot && hubSnapshot.machines.length > 0) {
@@ -968,13 +598,7 @@ export function PrecisionLiveBridge({
   const handleDeleteThread = useCallback(
     (record: LocalAgentTaskRecord) => {
       taskRefStore.remove(record.id);
-      setTranscriptsByThread((prev) => {
-        if (!(record.id in prev)) return prev;
-        const next = { ...prev };
-        delete next[record.id];
-        return next;
-      });
-      delete transcriptTailRef.current[record.id];
+      clearThreadTranscript(record.id);
       if (activeThreadId === record.id || activeThreadId === record.ref) {
         const remaining = taskRefStore.list();
         setActiveThreadId(remaining[0]?.id ?? null);
@@ -1271,210 +895,6 @@ export function PrecisionLiveBridge({
     [hubChat],
   );
 
-  const resolveThreadAgentActivity = useCallback(
-    (thread: LocalAgentTaskRecord | null): ChatAgentActivity => {
-      if (!thread) return { busy: false, phase: "idle", startedAtMs: null };
-      const liveRun = hubSnapshot?.agent_runs?.find(
-        (r) => r.terminal_id === thread.id || r.id === thread.id,
-      );
-      const msgs = transcriptsByThread[thread.id] ?? [];
-      const lastMsg = msgs[msgs.length - 1];
-      const pendingSince = pendingTurnSinceByThread[thread.id] ?? null;
-
-      // 1. User just sent a prompt and we haven't received a newer agent reply yet
-      if (pendingSince !== null) {
-        const lastAgentAfterSend =
-          lastMsg?.role === "agent" &&
-          typeof lastMsg.at_ms === "number" &&
-          lastMsg.at_ms >= pendingSince - 1000;
-        if (!lastAgentAfterSend && Date.now() - pendingSince < 180_000) {
-          return {
-            busy: true,
-            phase: lastMsg?.role === "tool" ? "tooling" : "thinking",
-            startedAtMs: pendingSince,
-          };
-        }
-      }
-
-      // 2. If the transcript already ends with an agent reply (and no pending send),
-      // the turn is complete — ignore stale screen-detected "working" from agy/TUI.
-      if (lastMsg?.role === "agent") {
-        return { busy: false, phase: "idle", startedAtMs: null };
-      }
-
-      // 3. Active tool call or fresh user prompt in progress
-      if (lastMsg && lastMsg.role === "tool" && !lastMsg.questions?.length) {
-        const ageMs = lastMsg.at_ms ? Date.now() - lastMsg.at_ms : 0;
-        if (ageMs < 60_000) {
-          return {
-            busy: true,
-            phase: "tooling",
-            startedAtMs: lastMsg.at_ms ?? null,
-          };
-        }
-      }
-
-      if (lastMsg && lastMsg.role === "user") {
-        const ageMs = lastMsg.at_ms ? Date.now() - lastMsg.at_ms : 0;
-        if (ageMs < 60_000) {
-          return {
-            busy: true,
-            phase: "thinking",
-            startedAtMs: lastMsg.at_ms ?? null,
-          };
-        }
-      }
-
-      // 4. Only fall back to Hub agent_runs when transcript is empty
-      if (
-        msgs.length === 0 &&
-        liveRun &&
-        (liveRun.status === "working" || liveRun.status === "starting")
-      ) {
-        return {
-          busy: true,
-          phase: "thinking",
-          startedAtMs: null,
-        };
-      }
-
-      return { busy: false, phase: "idle", startedAtMs: null };
-    },
-    [hubSnapshot?.agent_runs, pendingTurnSinceByThread, transcriptsByThread],
-  );
-
-  const sendPromptToLiveTerminal = useCallback(
-    async (
-      targetThread: LocalAgentTaskRecord,
-      text: string,
-      opts?: { forceSteer?: boolean },
-    ) => {
-      const now = Date.now();
-      const activity = resolveThreadAgentActivity(targetThread);
-
-      // When Agent is currently thinking/working (and not explicitly steering),
-      // enqueue cleanly so the user sees it in the Queued strip instead of colliding.
-      if (activity.busy && !opts?.forceSteer) {
-        const tempId = `local-queue-${now}`;
-        setQueuedByThread((prev) => ({
-          ...prev,
-          [targetThread.id]: [
-            ...(prev[targetThread.id] ?? []),
-            {
-              id: tempId,
-              terminal_id: targetThread.id,
-              machine_id: targetThread.machineId,
-              body: text,
-              position: (prev[targetThread.id]?.length ?? 0) + 1,
-              status: "queued",
-              created_at: now,
-              updated_at: now,
-            },
-          ],
-        }));
-        try {
-          const snap = await enqueueTerminalPrompt(targetThread.id, text);
-          setQueuedByThread((prev) => ({
-            ...prev,
-            [targetThread.id]: (snap.items ?? []).filter(
-              (item) => item.status === "queued",
-            ),
-          }));
-        } catch {
-          // Keep optimistic queued entry visible until next poll
-        }
-        return;
-      }
-
-      const optimisticMsg: TerminalTranscriptMessage = {
-        id: `optimistic-${now}`,
-        role: "user",
-        text,
-        at_ms: now,
-      };
-      setTranscriptsByThread((prev) => ({
-        ...prev,
-        [targetThread.id]: [...(prev[targetThread.id] ?? []), optimisticMsg],
-      }));
-      setPendingTurnSinceByThread((prev) => ({
-        ...prev,
-        [targetThread.id]: now,
-      }));
-      try {
-        // Acquire control lease on the target machine before steering the PTY
-        if (targetThread.machineId) {
-          try {
-            await requestControl(targetThread.machineId, getDeviceId());
-          } catch {
-            // Best-effort: Hub may already grant control to this device
-          }
-        }
-        await steerTerminalPrompt(targetThread.id, text, getDeviceId());
-      } catch {
-        try {
-          const snap = await enqueueTerminalPrompt(targetThread.id, text);
-          setQueuedByThread((prev) => ({
-            ...prev,
-            [targetThread.id]: (snap.items ?? []).filter(
-              (item) => item.status === "queued",
-            ),
-          }));
-        } catch {
-          void hubChat.sendMessage(targetThread, text);
-          return;
-        }
-      }
-      window.setTimeout(() => {
-        void pollActiveTranscript(targetThread, { initial: false });
-      }, 650);
-      window.setTimeout(() => {
-        void pollActiveTranscript(targetThread, { initial: false });
-      }, 1800);
-    },
-    [hubChat, pollActiveTranscript, resolveThreadAgentActivity],
-  );
-
-  // Auto-drain queued prompts for CLI agents without Hub agent_run completion hooks (e.g. agy)
-  // the moment the active thread finishes thinking and returns to idle.
-  const autoDrainedIdsRef = useRef<Set<string>>(new Set());
-  const activeAgentActivity = resolveThreadAgentActivity(effectiveActiveThread);
-  const activeQueued = effectiveActiveThread
-    ? (queuedByThread[effectiveActiveThread.id] ?? [])
-    : [];
-
-  useEffect(() => {
-    if (
-      !effectiveActiveThread ||
-      activeAgentActivity.busy ||
-      activeQueued.length === 0
-    ) {
-      return;
-    }
-    const head = activeQueued[0];
-    if (!head || autoDrainedIdsRef.current.has(head.id)) return;
-    autoDrainedIdsRef.current.add(head.id);
-
-    setQueuedByThread((prev) => ({
-      ...prev,
-      [effectiveActiveThread.id]: (prev[effectiveActiveThread.id] ?? []).filter(
-        (it) => it.id !== head.id,
-      ),
-    }));
-    if (!head.id.startsWith("local-queue-")) {
-      void removeQueuedTerminalPrompt(effectiveActiveThread.id, head.id).catch(
-        () => {},
-      );
-    }
-    void sendPromptToLiveTerminal(effectiveActiveThread, head.body, {
-      forceSteer: true,
-    });
-  }, [
-    activeAgentActivity.busy,
-    activeQueued,
-    effectiveActiveThread,
-    sendPromptToLiveTerminal,
-  ]);
-
   const handleSendMessage = useCallback(
     (thread: LocalAgentTaskRecord | null, overrideText?: string) => {
       const threadKey = thread?.id ?? activeDraftKey;
@@ -1548,328 +968,77 @@ export function PrecisionLiveBridge({
         <div
           data-testid="precision-live-chat"
           data-theme-mode={isDark ? "dark" : "light"}
-          style={{
-            display: "flex",
-            flexDirection: "column",
-            height: "100%",
-            minHeight: 0,
-            background: "rgb(var(--color-bg-0))",
-            color: "rgb(var(--color-fg-0))",
-          }}
+          className="flex h-full min-h-0 flex-col bg-background text-foreground"
         >
-          {/* Chat Header (hidden on phone where PrecisionMobileShell already provides the top bar) */}
-          {!hideHeader ? (
+          <PrecisionLiveChatHeader
+            activeThread={activeThread}
+            activeAgent={activeAgent}
+            displayRef={displayRef}
+            dotVariant={dotVariant}
+            stageOpen={stageOpen}
+            hideHeader={hideHeader}
+            onSelectStageTab={onSelectStageTab}
+            onToggleStage={onToggleStage}
+          />
+
           <div
-            data-tauri-drag-region={isTauri() && !isTauriMobile() ? true : undefined}
-            style={
-              {
-                display: "flex",
-                alignItems: "center",
-                justifyContent: "space-between",
-                gap: 8,
-                height: 48,
-                padding: "0 16px",
-                flexShrink: 0,
-                userSelect: "none",
-                ...(isTauri() && !isTauriMobile()
-                  ? { WebkitAppRegion: "drag" }
-                  : null),
-              } as React.CSSProperties
-            }
+            className={cn(
+              "flex min-h-0 flex-1 flex-col overflow-hidden bg-surface",
+              !hideHeader &&
+                "-mx-px -mb-px rounded-t-xl border-t border-border-outline shadow-xs",
+            )}
           >
-            <div
-              style={{
-                display: "flex",
-                alignItems: "center",
-                gap: 8,
-                minWidth: 0,
-              }}
-            >
-              {activeAgent ? (
-                <>
-                  <span
-                    style={{
-                      width: 24,
-                      height: 24,
-                      borderRadius: 7,
-                      background: "var(--color-brand-soft, rgb(79 70 229 / 0.12))",
-                      color: "var(--color-brand, #4F46E5)",
-                      display: "inline-flex",
-                      alignItems: "center",
-                      justifyContent: "center",
-                      fontSize: 12,
-                      fontWeight: 600,
-                      flexShrink: 0,
-                    }}
-                  >
-                    {(activeAgent.name.trim()[0] ?? "A").toUpperCase()}
-                  </span>
-                  <span
-                    style={{
-                      fontSize: 14,
-                      fontWeight: 600,
-                      color: "rgb(var(--color-fg-0))",
-                      flexShrink: 0,
-                    }}
-                  >
-                    {activeAgent.name}
-                  </span>
-                  {activeAgent.role ? (
-                    <span
-                      style={{
-                        fontSize: 12.5,
-                        color: "rgb(var(--color-fg-3))",
-                        overflow: "hidden",
-                        textOverflow: "ellipsis",
-                        whiteSpace: "nowrap",
-                      }}
-                    >
-                      · {activeAgent.role}
-                    </span>
-                  ) : null}
-                </>
-              ) : (
-                <>
-                  <span
-                    className={
-                      dotVariant === "idle" ? "odk-dot" : `odk-dot ${dotVariant}`
-                    }
-                    aria-hidden="true"
-                  />
-                  <span
-                    style={{
-                      fontFamily: "var(--font-mono)",
-                      fontSize: 12,
-                      fontWeight: 600,
-                      color: "rgb(var(--color-fg-1))",
-                      flexShrink: 0,
-                    }}
-                  >
-                    {displayRef}
-                  </span>
-                  <span
-                    style={{
-                      fontSize: 14,
-                      fontWeight: 600,
-                      color: "rgb(var(--color-fg-0))",
-                      overflow: "hidden",
-                      textOverflow: "ellipsis",
-                      whiteSpace: "nowrap",
-                    }}
-                  >
-                    {activeThread?.title ??
-                      (isZh ? "新建对话" : "Start a new chat")}
-                  </span>
-                </>
-              )}
-            </div>
+            {activeThread ? (
+              <PrecisionSessionContextStrip
+                activeThread={activeThread}
+                onSelectStageTab={onSelectStageTab}
+              />
+            ) : null}
 
-            <div
-              style={
-                {
-                  display: "inline-flex",
-                  alignItems: "center",
-                  gap: 6,
-                  flexShrink: 0,
-                  WebkitAppRegion: "no-drag",
-                } as React.CSSProperties
-              }
-            >
-              {activeAgent ? (
-                <Button
-                  variant="outline"
-                  size="sm"
-                  data-testid="precision-agent-dossier-btn"
-                  onClick={() => onSelectStageTab("agent")}
-                  style={{ WebkitAppRegion: "no-drag" } as React.CSSProperties}
-                  title={isZh ? "打开人设、规则与记忆" : "Open Soul, Rules & Memory"}
-                >
-                  <SlidersHorizontal size={13} strokeWidth={1.8} />
-                  <span>{isZh ? "调教与记忆" : "Profile"}</span>
-                </Button>
-              ) : null}
-
-              {!stageOpen ? (
-                <Button
-                  variant="outline"
-                  size="icon-sm"
-                  data-testid="precision-stage-expand"
-                  onClick={onToggleStage}
-                  aria-label={isZh ? "展开右侧工具面板" : "Open stage panel"}
-                  title={isZh ? "展开画布 / 文档 / 文件 / 终端" : "Open Canvas / Doc / Files / Terminal"}
-                  style={{ WebkitAppRegion: "no-drag" } as React.CSSProperties}
-                >
-                  <PanelRight size={15} strokeWidth={1.75} />
-                </Button>
-              ) : null}
-            </div>
-          </div>
-          ) : null}
-
-          {/* Coss UI Inner White CardPanel (rounded-t-xl 12px flush with -1px overlap) */}
-          <div
-            style={{
-              flex: 1,
-              minHeight: 0,
-              display: "flex",
-              flexDirection: "column",
-              margin: hideHeader ? 0 : "0 -1px -1px -1px",
-              borderTop: hideHeader ? "none" : "1px solid rgb(var(--color-line-soft))",
-              borderRadius: hideHeader ? 0 : "12px 12px 0 0",
-              background: "rgb(var(--color-bg-2))",
-              backgroundClip: "padding-box",
-              boxShadow: hideHeader ? "none" : "0 -1px 2px rgb(0 0 0 / 0.02)",
-              overflow: "hidden",
-            }}
-          >
-          {/* Flat flush session context strip (exact 40px height matching LiveCanvasStage header) */}
-          {activeThread ? (
-            <div
-              style={{
-                boxSizing: "border-box",
-                display: "flex",
-                alignItems: "center",
-                justifyContent: "space-between",
-                gap: 10,
-                height: 40,
-                padding: "0 16px",
-                borderBottom: "1px solid rgb(var(--color-line-soft))",
-                background: "rgb(var(--color-bg-2))",
-                fontSize: 12.5,
-                lineHeight: "18px",
-                color: "rgb(var(--color-fg-2))",
-                flexShrink: 0,
-              }}
-            >
-              <div
-                style={{
-                  display: "flex",
-                  alignItems: "center",
-                  gap: 8,
-                  minWidth: 0,
-                  overflow: "hidden",
-                }}
-              >
-                <span
-                  style={{
-                    fontFamily: "var(--font-mono)",
-                    fontSize: 11,
-                    color: "rgb(var(--color-fg-1))",
-                    flexShrink: 0,
-                  }}
-                >
-                  {activeThread.agentKind} · {activeThread.machineId}
-                </span>
-                <span
-                  style={{
-                    fontFamily: "var(--font-mono)",
-                    fontSize: 11,
-                    color: "rgb(var(--color-fg-3))",
-                    overflow: "hidden",
-                    textOverflow: "ellipsis",
-                    whiteSpace: "nowrap",
-                  }}
-                >
-                  {activeThread.cwd}
-                </span>
-              </div>
-              <button
-                type="button"
-                onClick={() => onSelectStageTab("terminal")}
-                style={{
-                  display: "inline-flex",
-                  alignItems: "center",
-                  gap: 4,
-                  border: "none",
-                  background: "transparent",
-                  color: "var(--color-brand, #4F46E5)",
-                  fontSize: 11.5,
-                  fontWeight: 500,
-                  cursor: "pointer",
-                  padding: 0,
-                  flexShrink: 0,
-                }}
-              >
-                <Terminal size={12} />
-                <span>{t("stage.terminal")}</span>
-              </button>
-            </div>
-          ) : null}
-
-          <div style={{ flex: 1, minHeight: 0, display: "flex", flexDirection: "column" }}>
-            <PrecisionChatPane
-              activeThread={activeThread}
-              displayRef={displayRef}
-              transcriptMessages={transcriptMessages}
-              fallbackMessages={threadMessages}
-              isLoadingTranscript={isLoadingTranscript}
-              agentActivity={resolveThreadAgentActivity(activeThread)}
-              queuedPrompts={
-                activeThread ? (queuedByThread[activeThread.id] ?? []) : []
-              }
-              onSteerQueuedPrompt={(itemId, body) => {
-                if (!activeThread) return;
-                setQueuedByThread((prev) => ({
-                  ...prev,
-                  [activeThread.id]: (prev[activeThread.id] ?? []).filter(
-                    (it) => it.id !== itemId,
-                  ),
-                }));
-                if (!itemId.startsWith("local-queue-")) {
-                  void removeQueuedTerminalPrompt(activeThread.id, itemId).catch(
-                    () => {},
-                  );
+            <div className="flex min-h-0 flex-1 flex-col">
+              <PrecisionChatPane
+                activeThread={activeThread}
+                displayRef={displayRef}
+                transcriptMessages={transcriptMessages}
+                fallbackMessages={threadMessages}
+                isLoadingTranscript={isLoadingTranscript}
+                agentActivity={resolveThreadAgentActivity(activeThread)}
+                queuedPrompts={
+                  activeThread ? (queuedByThread[activeThread.id] ?? []) : []
                 }
-                void sendPromptToLiveTerminal(activeThread, body, {
-                  forceSteer: true,
-                });
-              }}
-              onRemoveQueuedPrompt={(itemId) => {
-                if (!activeThread) return;
-                setQueuedByThread((prev) => ({
-                  ...prev,
-                  [activeThread.id]: (prev[activeThread.id] ?? []).filter(
-                    (it) => it.id !== itemId,
-                  ),
-                }));
-                if (!itemId.startsWith("local-queue-")) {
-                  void removeQueuedTerminalPrompt(activeThread.id, itemId).catch(
-                    () => {},
-                  );
+                onSteerQueuedPrompt={(itemId, body) => {
+                  if (activeThread) steerQueuedItem(activeThread, itemId, body);
+                }}
+                onRemoveQueuedPrompt={(itemId) => {
+                  if (activeThread) removeQueuedItem(activeThread, itemId);
+                }}
+                composerValue={
+                  composerDraftsByThread[activeThread?.id ?? "__new__"] ?? ""
                 }
-              }}
-              composerValue={
-                composerDraftsByThread[activeThread?.id ?? "__new__"] ?? ""
-              }
-              onComposerChange={(next) =>
-                setComposerValueForThread(activeThread?.id ?? "__new__", next)
-              }
-              onSend={(finalText) => handleSendMessage(activeThread, finalText)}
-              answeredQuestions={answeredQuestions}
-              onAnswerQuestion={(msgId, qIdx, optionLabel) => {
-                if (!activeThread) return;
-                setAnsweredQuestions((prev) => ({
-                  ...prev,
-                  [`${msgId}:${qIdx}`]: optionLabel,
-                }));
-                void sendPromptToLiveTerminal(activeThread, optionLabel, {
-                  forceSteer: true,
-                });
-              }}
-              onOpenFileLink={(filePath, targetMachineId) => {
-                setFocusedFileTarget({
-                  machineId: targetMachineId,
-                  path: filePath,
-                  cwd: activeThread?.cwd,
-                });
-                onSelectStageTab("files");
-              }}
-              onOpenWorkItem={(itemNumber) => {
-                setFocusedWorkItemNumber(itemNumber);
-                onSelectStageTab("task");
-              }}
-            />
-          </div>
+                onComposerChange={(next) =>
+                  setComposerValueForThread(activeThread?.id ?? "__new__", next)
+                }
+                onSend={(finalText) => handleSendMessage(activeThread, finalText)}
+                answeredQuestions={answeredQuestions}
+                onAnswerQuestion={(msgId, qIdx, optionLabel) => {
+                  if (activeThread) {
+                    answerQuestion(activeThread, msgId, qIdx, optionLabel);
+                  }
+                }}
+                onOpenFileLink={(filePath, targetMachineId) => {
+                  setFocusedFileTarget({
+                    machineId: targetMachineId,
+                    path: filePath,
+                    cwd: activeThread?.cwd,
+                  });
+                  onSelectStageTab("files");
+                }}
+                onOpenWorkItem={(itemNumber) => {
+                  setFocusedWorkItemNumber(itemNumber);
+                  onSelectStageTab("task");
+                }}
+              />
+            </div>
           </div>
         </div>
       );
@@ -1975,85 +1144,11 @@ export function PrecisionLiveBridge({
         onLaunch={handleLaunchNewChat}
       />
 
-      <Dialog
-        open={Boolean(adoptDialog)}
-        onOpenChange={(open) => {
-          if (!open && !adoptDialog?.saving) setAdoptDialog(null);
-        }}
-        testId="precision-adopt-dialog"
-        className="max-w-[400px]"
-      >
-        {adoptDialog ? (
-          <>
-            <DialogHeader>
-              <DialogTitle>
-                {isZh ? "升格为 Agent" : "Promote to Agent"}
-              </DialogTitle>
-              <DialogDescription>
-                {isZh
-                  ? "给这位 Agent 起个名字和职责，之后会以圆形头像固定显示在左侧「Agents」横排中，并拥有独立的人设、规则和长期记忆。"
-                  : "Give this Agent a name and role. It will be pinned in your Agents bar with its own Soul, Rules, and Memory."}
-              </DialogDescription>
-            </DialogHeader>
-            <DialogBody>
-              <Input
-                autoFocus
-                value={adoptDialog.name}
-                onChange={(e) =>
-                  setAdoptDialog((prev) =>
-                    prev ? { ...prev, name: e.target.value } : null,
-                  )
-                }
-                placeholder={isZh ? "名字（例如：专门写合同的）" : "Name"}
-              />
-              <Input
-                value={adoptDialog.role}
-                onChange={(e) =>
-                  setAdoptDialog((prev) =>
-                    prev ? { ...prev, role: e.target.value } : null,
-                  )
-                }
-                onKeyDown={(e) => {
-                  if (e.key === "Enter") {
-                    e.preventDefault();
-                    void handleSubmitAdopt();
-                  }
-                }}
-                placeholder={isZh ? "职责简介（可选）" : "Role summary (optional)"}
-              />
-              {adoptDialog.error ? (
-                <div className="text-[12.5px] text-danger">
-                  {adoptDialog.error}
-                </div>
-              ) : null}
-            </DialogBody>
-            <DialogFooter>
-              <Button
-                variant="outline"
-                size="sm"
-                disabled={adoptDialog.saving}
-                onClick={() => setAdoptDialog(null)}
-              >
-                {isZh ? "取消" : "Cancel"}
-              </Button>
-              <Button
-                variant="default"
-                size="sm"
-                disabled={adoptDialog.saving || !adoptDialog.name.trim()}
-                onClick={() => void handleSubmitAdopt()}
-              >
-                {adoptDialog.saving
-                  ? isZh
-                    ? "保存中…"
-                    : "Saving…"
-                  : isZh
-                    ? "确认升格"
-                    : "Promote"}
-              </Button>
-            </DialogFooter>
-          </>
-        ) : null}
-      </Dialog>
+      <PrecisionAdoptAgentDialog
+        state={adoptDialog}
+        onChangeState={setAdoptDialog}
+        onSubmit={handleSubmitAdopt}
+      />
     </>
   );
 }
