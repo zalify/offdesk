@@ -39,6 +39,7 @@ export interface PrecisionMobileShellProps {
   activeThreadId: string | null;
   onSelectThread: (record: LocalAgentTaskRecord) => void;
   onNewChat?: () => void;
+  onNewAgent?: () => void;
   agents?: readonly PrecisionAgentMember[];
   onSelectAgent?: (agent: PrecisionAgentMember) => void;
   relay?: PrecisionRelayStatus;
@@ -94,6 +95,7 @@ export function PrecisionMobileShell({
   activeThreadId,
   onSelectThread,
   onNewChat,
+  onNewAgent,
   agents = [],
   onSelectAgent,
   relay,
@@ -245,7 +247,7 @@ export function PrecisionMobileShell({
         </div>
 
         {/* Horizontal circular Agents bar */}
-        {agents.length > 0 ? (
+        {agents.length > 0 || onNewAgent ? (
           <div className="flex shrink-0 flex-col gap-1.5">
             <div className="px-1 text-[11.5px] font-medium text-foreground-muted">
               {`Agents (${agents.length})`}
@@ -293,6 +295,29 @@ export function PrecisionMobileShell({
                   </button>
                 );
               })}
+              {onNewAgent ? (
+                <button
+                  type="button"
+                  data-testid="precision-mobile-add-agent-btn"
+                  onClick={() => {
+                    setDrawerOpen(false);
+                    onNewAgent();
+                    setActiveNav("chat");
+                  }}
+                  aria-label={isZh ? "新建 Agent" : "New Agent"}
+                  className="flex w-[54px] shrink-0 flex-col items-center gap-1 rounded-xl border-0 bg-transparent p-1 text-center text-foreground-muted"
+                >
+                  <span
+                    className="inline-flex h-10 w-10 items-center justify-center rounded-full border border-dashed border-border-outline bg-surface/60 text-foreground-muted"
+                    aria-hidden="true"
+                  >
+                    <Plus size={16} strokeWidth={2} />
+                  </span>
+                  <span className="w-full truncate text-[11px] font-medium text-foreground-muted">
+                    {isZh ? "添加" : "Add"}
+                  </span>
+                </button>
+              ) : null}
             </div>
           </div>
         ) : null}

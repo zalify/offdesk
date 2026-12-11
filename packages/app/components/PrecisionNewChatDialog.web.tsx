@@ -50,6 +50,8 @@ export interface PrecisionNewChatDialogProps {
   recentCwds: readonly string[];
   defaultMachineId?: string | null;
   defaultCwd?: string | null;
+  /** When true, pre-checks "Pin as Agent" on dialog open (e.g. from the Agents bar `+` button). */
+  defaultPinAsAgent?: boolean;
   onLaunch: (payload: NewChatSubmitPayload) => Promise<void>;
 }
 
@@ -70,6 +72,7 @@ export function PrecisionNewChatDialog({
   recentCwds,
   defaultMachineId,
   defaultCwd,
+  defaultPinAsAgent = false,
   onLaunch,
 }: PrecisionNewChatDialogProps) {
   const { locale } = useI18n();
@@ -110,7 +113,7 @@ export function PrecisionNewChatDialog({
     setSubmitting(false);
     setLabel("");
     setWorktree(false);
-    setCreateAsAgent(false);
+    setCreateAsAgent(Boolean(defaultPinAsAgent));
     setAgentName("");
     setAgentRole("");
     const nextMachine =
@@ -120,7 +123,7 @@ export function PrecisionNewChatDialog({
         : selectableMachines[0]?.id) || "";
     setMachineId(nextMachine);
     setCwd(defaultCwd || recentCwds[0] || "~");
-  }, [defaultCwd, defaultMachineId, open, recentCwds, selectableMachines]);
+  }, [defaultCwd, defaultMachineId, defaultPinAsAgent, open, recentCwds, selectableMachines]);
 
   // Query installed agent CLIs on the selected machine
   useEffect(() => {

@@ -266,6 +266,8 @@ export interface PrecisionDesktopShellProps {
   onDeleteThread?: (record: LocalAgentTaskRecord) => void;
   /** Called when the user clicks "+ New chat" in the left sidebar. */
   onNewChat?: () => void;
+  /** Called when the user clicks the circular `+` button at the end of the Agents strip. */
+  onNewAgent?: () => void;
 
   /** Slack-style AI Members (Hub TerminalBots) displayed above regular threads. */
   agents?: readonly PrecisionAgentMember[];
@@ -374,6 +376,7 @@ export function PrecisionDesktopShell({
   onSelectThread,
   onDeleteThread,
   onNewChat,
+  onNewAgent,
   agents = [],
   onSelectAgent,
   onAdoptThread,
@@ -652,7 +655,7 @@ export function PrecisionDesktopShell({
           </Button>
         </div>
 
-        {agents.length > 0 ? (
+        {agents.length > 0 || onNewAgent ? (
           <div
             className="flex shrink-0 flex-col gap-1.5 pt-0.5 pb-1.5"
             data-testid="precision-agents-list"
@@ -732,6 +735,27 @@ export function PrecisionDesktopShell({
                   </button>
                 );
               })}
+              {onNewAgent ? (
+                <button
+                  type="button"
+                  role="listitem"
+                  data-testid="precision-add-agent-btn"
+                  onClick={onNewAgent}
+                  title={isZh ? "新建 Agent" : "New Agent"}
+                  aria-label={isZh ? "新建 Agent" : "New Agent"}
+                  className="box-border flex w-[52px] shrink-0 cursor-pointer flex-col items-center gap-1 rounded-[10px] border-0 bg-transparent px-0.5 py-1 font-sans text-foreground-muted transition-colors duration-150 hover:bg-surface-hover/50 hover:text-foreground"
+                >
+                  <span
+                    className="inline-flex h-[34px] w-[34px] shrink-0 items-center justify-center rounded-full border border-dashed border-border-outline bg-surface/60 text-foreground-muted transition-colors hover:border-foreground/30 hover:text-foreground"
+                    aria-hidden="true"
+                  >
+                    <Plus size={15} strokeWidth={2} />
+                  </span>
+                  <span className="w-full truncate text-center text-[11px] font-medium leading-[1.2]">
+                    {isZh ? "添加" : "Add"}
+                  </span>
+                </button>
+              ) : null}
             </div>
           </div>
         ) : null}

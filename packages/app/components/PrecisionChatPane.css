@@ -45,16 +45,92 @@
 .coss-chat-prose ul,
 .coss-chat-prose ol {
   margin: 0 0 10px;
-  padding-left: 20px;
+  padding-left: 22px;
+}
+
+.coss-chat-prose ul {
+  list-style-type: disc;
+}
+
+.coss-chat-prose ul ul {
+  list-style-type: circle;
+  margin-top: 4px;
+  margin-bottom: 4px;
+}
+
+.coss-chat-prose ol {
+  list-style-type: decimal;
+}
+
+.coss-chat-prose ol ol {
+  list-style-type: lower-alpha;
+  margin-top: 4px;
+  margin-bottom: 4px;
 }
 
 .coss-chat-prose li {
-  margin: 3px 0;
+  margin: 4px 0;
+  padding-left: 2px;
 }
 
-.coss-chat-prose strong {
+.coss-chat-prose li::marker {
+  color: rgb(var(--color-fg-3));
+}
+
+.coss-chat-prose li > p {
+  margin: 0 0 4px;
+}
+
+.coss-chat-prose li > p:last-child {
+  margin-bottom: 0;
+}
+
+.coss-chat-prose strong,
+.coss-chat-prose b {
   font-weight: 600;
   color: rgb(var(--color-fg-0));
+}
+
+.coss-chat-prose em,
+.coss-chat-prose i {
+  font-style: italic;
+}
+
+.coss-chat-prose del {
+  text-decoration: line-through;
+  color: rgb(var(--color-fg-3));
+}
+
+.coss-chat-prose hr {
+  border: 0;
+  border-top: 1px solid rgb(var(--color-line-soft));
+  margin: 14px 0;
+}
+
+.coss-chat-prose table {
+  width: 100%;
+  border-collapse: collapse;
+  margin: 10px 0;
+  font-size: 0.8125rem;
+}
+
+.coss-chat-prose th,
+.coss-chat-prose td {
+  border: 1px solid rgb(var(--color-line-soft));
+  padding: 6px 10px;
+  text-align: left;
+  vertical-align: top;
+}
+
+.coss-chat-prose th {
+  background: rgb(var(--color-bg-0));
+  font-weight: 600;
+  color: rgb(var(--color-fg-0));
+}
+
+.coss-chat-prose input[type="checkbox"] {
+  margin-right: 6px;
+  accent-color: var(--color-brand, #4f46e5);
 }
 
 .coss-chat-prose code {

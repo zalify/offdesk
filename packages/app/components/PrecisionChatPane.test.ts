@@ -108,4 +108,13 @@ describe("PrecisionChatPane helpers", () => {
     expect(parseWorkItemHref("odk-item://9")).toBe(9);
     expect(parseWorkItemHref("https://example.com")).toBeNull();
   });
+
+  it("renders CJK bold around full-width punctuation without corrupting code spans", () => {
+    const html = renderSafeMarkdownHtml(
+      "**再讲还能做得更多的地方。**广告只在大促期间投。\n\n**最后讲测试和账怎么算（第 2-3 页）。**USD 20,000，保留 `**not bold**`",
+    );
+    expect(html).toContain("<strong>再讲还能做得更多的地方。</strong>广告");
+    expect(html).toContain("<strong>最后讲测试和账怎么算（第 2-3 页）。</strong>USD");
+    expect(html).toContain("<code>**not bold**</code>");
+  });
 });

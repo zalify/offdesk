@@ -41,7 +41,14 @@ import {
 import { cn } from "@/lib/cn";
 import type { TerminalTranscriptMessage } from "@/lib/terminalTranscriptApi";
 import type { HubChatMessage } from "@/lib/usePrecisionHubChat";
-import { Button } from "./ui";
+import {
+  Button,
+  Dialog,
+  DialogBody,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "./ui";
 import "./PrecisionChatPane.css";
 
 // ── Pure helpers (exported & unit-tested) ──────────────────────────────────
@@ -265,6 +272,25 @@ export function linkifyTaskRefsInMarkdown(markdown: string): string {
 }
 
 /**
+ * Fix CommonMark flanking-delimiter misses around CJK punctuation
+ * (e.g. `**再讲还能做得更多的地方。**广告` or `**（第 2-3 页）。**USD`)
+ * on rendered HTML text nodes while leaving `<pre>`, `<code>`, and HTML tags untouched.
+ */
+function fixCjkEmphasisInHtml(html: string): string {
+  if (!html.includes("**")) return html;
+  const parts = html.split(/(<pre[\s\S]*?<\/pre>|<code[\s\S]*?<\/code>|<[^>]+>)/gi);
+  return parts
+    .map((part, idx) => {
+      if (idx % 2 === 1) return part;
+      return part.replace(
+        /\*\*([^\s*](?:[^*\n]*?[^\s*])?)\*\*/g,
+        "<strong>$1</strong>",
+      );
+    })
+    .join("");
+}
+
+/**
  * Render Agent Markdown safely into HTML using `marked` (escaping raw HTML blocks
  * without double-escaping characters inside inline/fenced code spans).
  */
@@ -278,7 +304,9 @@ export function renderSafeMarkdownHtml(markdown: string): string {
     async: false,
     renderer,
   });
-  return typeof rendered === "string" ? rendered : escapeHtml(markdown);
+  return typeof rendered === "string"
+    ? fixCjkEmphasisInHtml(rendered)
+    : escapeHtml(markdown);
 }
 
 function formatClock(ms?: number): string {
@@ -365,6 +393,9 @@ export function PrecisionChatPane({
   >({});
   const [showJumpLatest, setShowJumpLatest] = useState(false);
   const [isDragging, setIsDragging] = useState(false);
+  const [previewAttachmentId, setPreviewAttachmentId] = useState<string | null>(
+    null,
+  );
   const [nowTick, setNowTick] = useState<number>(() => Date.now());
 
   useEffect(() => {
@@ -380,6 +411,10 @@ export function PrecisionChatPane({
     Record<string, StagedChatAttachment[]>
   >({});
   const attachments = attachmentsByThread[threadKey] ?? [];
+  const previewAttachment = useMemo(
+    () => attachments.find((a) => a.id === previewAttachmentId) ?? null,
+    [attachments, previewAttachmentId],
+  );
   const updateAttachmentsForThread = useCallback(
     (
       targetKey: string,
@@ -1229,76 +1264,83 @@ export function PrecisionChatPane({
               if (dropped.length > 0) addFiles(dropped);
             }}
           >
-            {/* Staged Attachment Tray */}
+            {/* Staged Attachment Tray — crisp 56×56 squares, click to zoom with filename & size */}
             {attachments.length > 0 ? (
               <div
-                className="flex flex-wrap gap-2 px-3 pt-2.5 pb-0.5"
+                className="flex flex-wrap gap-2.5 px-3 pt-3 pb-1"
                 data-testid="coss-composer-attachments"
               >
-                {attachments.map((att) => (
-                  <div
-                    key={att.id}
-                    className="relative inline-flex h-11 max-w-[240px] items-center gap-2 rounded-[10px] border border-border-outline bg-background py-1 pr-2.5 pl-1.5"
-                  >
-                    {att.isImage && att.previewUrl ? (
-                      <img
-                        src={att.previewUrl}
-                        alt={att.name}
-                        className="h-[34px] w-[34px] shrink-0 rounded-md border border-border-outline object-cover"
-                      />
-                    ) : (
-                      <span className="inline-flex h-[34px] w-[34px] shrink-0 items-center justify-center rounded-md border border-border-outline bg-surface text-foreground-muted">
-                        {att.isImage ? (
-                          <ImageIcon size={15} strokeWidth={1.75} />
-                        ) : (
-                          <FileText size={15} strokeWidth={1.75} />
-                        )}
-                      </span>
-                    )}
-                    <div className="flex min-w-0 flex-col gap-px">
-                      <span
-                        className="truncate text-xs font-medium text-foreground"
-                        title={att.name}
-                      >
-                        {att.name}
-                      </span>
-                      <span className="font-mono text-[10.5px] text-foreground-muted">
-                        {att.state === "uploading"
-                          ? isZh
-                            ? "上传中…"
-                            : "Uploading…"
-                          : att.state === "error"
-                            ? att.error ?? (isZh ? "上传失败" : "Failed")
-                            : formatAttachmentSize(att.size)}
-                      </span>
-                    </div>
-                    {att.state === "uploading" ? (
-                      <Loader2
-                        size={14}
-                        className="shrink-0 animate-spin text-foreground-muted"
-                      />
-                    ) : att.state === "error" ? (
-                      <Button
-                        variant="ghost"
-                        size="icon-xs"
-                        className="h-5 w-5 rounded-full text-foreground-muted hover:bg-surface-hover hover:text-foreground"
-                        onClick={() => void uploadOne(threadKey, att.id, machineId)}
-                        title={isZh ? "重试上传" : "Retry upload"}
-                      >
-                        <RotateCcw size={13} />
-                      </Button>
-                    ) : null}
-                    <Button
-                      variant="ghost"
-                      size="icon-xs"
-                      className="h-5 w-5 rounded-full text-foreground-muted hover:bg-surface-hover hover:text-foreground"
-                      onClick={() => removeAttachment(att.id)}
-                      aria-label={isZh ? "移除附件" : "Remove attachment"}
+                {attachments.map((att) => {
+                  const ext = att.name.includes(".")
+                    ? att.name.split(".").pop()?.slice(0, 5).toUpperCase() ?? "FILE"
+                    : "FILE";
+                  return (
+                    <div
+                      key={att.id}
+                      className="group relative h-14 w-14 shrink-0"
                     >
-                      <X size={13} />
-                    </Button>
-                  </div>
-                ))}
+                      <button
+                        type="button"
+                        onClick={() => setPreviewAttachmentId(att.id)}
+                        data-testid={`coss-attachment-tile-${att.id}`}
+                        title={isZh ? "点击查看大图与文件信息" : "Click to preview"}
+                        aria-label={att.name}
+                        className={cn(
+                          "relative flex h-14 w-14 cursor-pointer flex-col items-center justify-center overflow-hidden rounded-xl border bg-background p-0 transition-all duration-150 hover:border-foreground/30",
+                          att.state === "error"
+                            ? "border-danger/60"
+                            : "border-border-outline",
+                        )}
+                      >
+                        {att.isImage && att.previewUrl ? (
+                          <img
+                            src={att.previewUrl}
+                            alt={att.name}
+                            className="h-full w-full object-cover"
+                          />
+                        ) : (
+                          <div className="flex flex-col items-center justify-center gap-0.5 text-foreground-muted">
+                            {att.isImage ? (
+                              <ImageIcon size={18} strokeWidth={1.7} />
+                            ) : (
+                              <FileText size={18} strokeWidth={1.7} />
+                            )}
+                            <span className="font-mono text-[9.5px] font-semibold tracking-tight text-foreground-secondary">
+                              {ext}
+                            </span>
+                          </div>
+                        )}
+                        {att.state === "uploading" ? (
+                          <span className="absolute inset-0 flex items-center justify-center bg-background/70">
+                            <Loader2
+                              size={16}
+                              className="animate-spin text-foreground"
+                            />
+                          </span>
+                        ) : att.state === "error" ? (
+                          <span className="absolute inset-0 flex items-center justify-center bg-danger/15 text-danger">
+                            <RotateCcw size={15} />
+                          </span>
+                        ) : null}
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          if (previewAttachmentId === att.id) {
+                            setPreviewAttachmentId(null);
+                          }
+                          removeAttachment(att.id);
+                        }}
+                        aria-label={isZh ? "移除附件" : "Remove attachment"}
+                        className="absolute -top-1.5 -right-1.5 inline-flex h-5 w-5 cursor-pointer items-center justify-center rounded-full border border-border-outline bg-surface text-foreground-muted shadow-xs transition-colors hover:bg-surface-hover hover:text-foreground"
+                      >
+                        <X size={11} strokeWidth={2.2} />
+                      </button>
+                    </div>
+                  );
+                })}
               </div>
             ) : null}
 
@@ -1395,6 +1437,90 @@ export function PrecisionChatPane({
           </div>
         </div>
       </div>
+
+      {/* Zoomed Attachment Preview Modal (shows full image + filename & file size) */}
+      <Dialog
+        open={Boolean(previewAttachment)}
+        onOpenChange={(nextOpen) => {
+          if (!nextOpen) setPreviewAttachmentId(null);
+        }}
+        className="max-w-xl"
+      >
+        {previewAttachment ? (
+          <>
+            <DialogHeader>
+              <DialogTitle className="break-all pr-6 text-sm">
+                {previewAttachment.name}
+              </DialogTitle>
+            </DialogHeader>
+            <DialogBody className="flex flex-col items-center gap-3">
+              {previewAttachment.isImage && previewAttachment.previewUrl ? (
+                <img
+                  src={previewAttachment.previewUrl}
+                  alt={previewAttachment.name}
+                  className="max-h-[65vh] w-full rounded-xl border border-border-outline bg-background object-contain"
+                />
+              ) : (
+                <div className="flex w-full flex-col items-center justify-center gap-2 rounded-xl border border-border-outline bg-background py-10 text-foreground-muted">
+                  <FileText size={32} strokeWidth={1.5} />
+                  <span className="break-all px-4 text-center text-sm font-medium text-foreground">
+                    {previewAttachment.name}
+                  </span>
+                </div>
+              )}
+              <div className="flex w-full items-center justify-between gap-2 text-xs text-foreground-muted">
+                <span className="font-mono">
+                  {formatAttachmentSize(previewAttachment.size)}
+                </span>
+                <span>
+                  {previewAttachment.state === "uploading"
+                    ? isZh
+                      ? "正在上传…"
+                      : "Uploading…"
+                    : previewAttachment.state === "error"
+                      ? previewAttachment.error ??
+                        (isZh ? "上传失败" : "Upload failed")
+                      : isZh
+                        ? "已就绪"
+                        : "Ready"}
+                </span>
+              </div>
+            </DialogBody>
+            <DialogFooter>
+              {previewAttachment.state === "error" ? (
+                <Button
+                  variant="outline"
+                  size="sm"
+                  onClick={() =>
+                    void uploadOne(threadKey, previewAttachment.id, machineId)
+                  }
+                >
+                  <RotateCcw size={13} />
+                  <span>{isZh ? "重试上传" : "Retry"}</span>
+                </Button>
+              ) : null}
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={() => {
+                  const id = previewAttachment.id;
+                  setPreviewAttachmentId(null);
+                  removeAttachment(id);
+                }}
+              >
+                {isZh ? "移除附件" : "Remove"}
+              </Button>
+              <Button
+                variant="default"
+                size="sm"
+                onClick={() => setPreviewAttachmentId(null)}
+              >
+                {isZh ? "关闭" : "Close"}
+              </Button>
+            </DialogFooter>
+          </>
+        ) : null}
+      </Dialog>
     </div>
   );
 }

@@ -407,6 +407,7 @@ export function PrecisionLiveBridge({
   const [hubDrafts, setHubDrafts] = useState<DraftInfo[]>([]);
   const [hubBots, setHubBots] = useState<TerminalBot[]>([]);
   const [newChatOpen, setNewChatOpen] = useState(false);
+  const [newChatDefaultAgent, setNewChatDefaultAgent] = useState(false);
   const [adoptDialog, setAdoptDialog] = useState<{
     record: LocalAgentTaskRecord;
     name: string;
@@ -1862,7 +1863,14 @@ export function PrecisionLiveBridge({
         activeThreadId={activeThreadId}
         onSelectThread={(record) => setActiveThreadId(record.id)}
         onDeleteThread={handleDeleteThread}
-        onNewChat={() => setNewChatOpen(true)}
+        onNewChat={() => {
+          setNewChatDefaultAgent(false);
+          setNewChatOpen(true);
+        }}
+        onNewAgent={() => {
+          setNewChatDefaultAgent(true);
+          setNewChatOpen(true);
+        }}
         agents={agentMembers}
         onSelectAgent={handleSelectAgent}
         onAdoptThread={handleAdoptThread}
@@ -1900,6 +1908,7 @@ export function PrecisionLiveBridge({
       <PrecisionNewChatDialog
         open={newChatOpen}
         onOpenChange={setNewChatOpen}
+        defaultPinAsAgent={newChatDefaultAgent}
         machines={resolvedMachines.map((m) => ({
           id: m.id,
           name: m.name,
