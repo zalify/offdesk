@@ -1036,6 +1036,14 @@ export function PrecisionLiveBridge({
     ],
   );
 
+  const handleSendCanvasInstruction = useCallback(
+    (instruction: string, artboardLabel: string) => {
+      const prompt = `[Canvas · ${artboardLabel}] ${instruction}`;
+      handleSendMessage(effectiveActiveThread, prompt);
+    },
+    [effectiveActiveThread, handleSendMessage],
+  );
+
   const renderChat = useCallback(
     ({
       activeThread,
@@ -1287,6 +1295,7 @@ export function PrecisionLiveBridge({
         renderTerminal={renderTerminal}
         onOpenCommandPalette={onOpenCommandPalette}
         onReferenceFileInChat={handleReferenceFileInChat}
+        onSendCanvasInstruction={handleSendCanvasInstruction}
         onStartAgentInFolder={handleStartAgentInFolder}
       />
 
