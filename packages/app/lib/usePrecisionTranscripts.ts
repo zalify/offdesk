@@ -300,18 +300,25 @@ export function usePrecisionTranscripts({
           }
         }
         await steerTerminalPrompt(targetThread.id, text, getDeviceId());
-      } catch {
-        try {
-          const snap = await enqueueTerminalPrompt(targetThread.id, text);
-          setQueuedByThread((prev) => ({
-            ...prev,
-            [targetThread.id]: (snap.items ?? []).filter(
-              (item) => item.status === "queued",
-            ),
-          }));
-        } catch {
-          onFallbackSend(targetThread, text);
-          return;
+      } catch (err) {
+        // Only fall back to enqueueing when the server explicitly says the
+        // terminal is busy (409/429) — never blindly re-enqueue after a network
+        // timeout/route switch where the prompt may already have been delivered.
+        const msg = err instanceof Error ? err.message : String(err);
+        const isExplicitBusy = /\b(409|429|busy|running|queued)\b/i.test(msg);
+        if (isExplicitBusy) {
+          try {
+            const snap = await enqueueTerminalPrompt(targetThread.id, text);
+            setQueuedByThread((prev) => ({
+              ...prev,
+              [targetThread.id]: (snap.items ?? []).filter(
+                (item) => item.status === "queued",
+              ),
+            }));
+          } catch {
+            onFallbackSend(targetThread, text);
+            return;
+          }
         }
       }
       window.setTimeout(() => {
@@ -344,17 +351,39 @@ export function usePrecisionTranscripts({
         (it) => it.id !== head.id,
       ),
     }));
-    if (!head.id.startsWith("local-queue-")) {
-      void removeQueuedTerminalPrompt(activeThread.id, head.id).catch(() => {});
-    }
-    void sendPromptToLiveTerminal(activeThread, head.body, {
-      forceSteer: true,
-    });
+    // Atomically claim the queued item from Hub before steering so two open
+    // clients (e.g. desktop + phone) can never double-send the same prompt.
+    void (async () => {
+      if (!head.id.startsWith("local-queue-")) {
+        try {
+          await removeQueuedTerminalPrompt(activeThread.id, head.id);
+        } catch {
+          // Already claimed/removed by another client or Hub — do not re-send.
+          return;
+        }
+      }
+      // Guard against stale queue entries whose exact text was already delivered recently.
+      const recentMsgs = transcriptsByThread[activeThread.id] ?? [];
+      const normalizedBody = head.body.trim();
+      const now = Date.now();
+      const alreadyDelivered = recentMsgs.some(
+        (m) =>
+          m.role === "user" &&
+          m.text.trim() === normalizedBody &&
+          (!m.at_ms || now - m.at_ms < 5 * 60_000),
+      );
+      if (alreadyDelivered) return;
+
+      await sendPromptToLiveTerminal(activeThread, head.body, {
+        forceSteer: true,
+      });
+    })();
   }, [
     activeAgentActivity.busy,
     activeQueued,
     activeThread,
     sendPromptToLiveTerminal,
+    transcriptsByThread,
   ]);
 
   const steerQueuedItem = useCallback(
@@ -363,10 +392,16 @@ export function usePrecisionTranscripts({
         ...prev,
         [thread.id]: (prev[thread.id] ?? []).filter((it) => it.id !== itemId),
       }));
-      if (!itemId.startsWith("local-queue-")) {
-        void removeQueuedTerminalPrompt(thread.id, itemId).catch(() => {});
-      }
-      void sendPromptToLiveTerminal(thread, body, { forceSteer: true });
+      void (async () => {
+        if (!itemId.startsWith("local-queue-")) {
+          try {
+            await removeQueuedTerminalPrompt(thread.id, itemId);
+          } catch {
+            return;
+          }
+        }
+        await sendPromptToLiveTerminal(thread, body, { forceSteer: true });
+      })();
     },
     [sendPromptToLiveTerminal],
   );

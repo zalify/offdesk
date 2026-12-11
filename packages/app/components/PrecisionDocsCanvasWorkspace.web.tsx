@@ -20,6 +20,7 @@ import {
   upsertDraft,
   type DraftInfo,
 } from "@/lib/api";
+import { extractWireframeArtboardsFromMarkdown } from "@/lib/canvasArtifacts";
 import { cn } from "@/lib/cn";
 import { useI18n } from "@/lib/i18n";
 import { isTauri, isTauriMobile } from "@/lib/platform";
@@ -68,48 +69,17 @@ function formatShortDate(ms: number): string {
 }
 
 /**
- * Project a Markdown document's headings and sections into a live wireframe
- * artboard for the Canvas tab so every Doc can be viewed visually.
+ * Extract real HTML / SVG / Claude-Artifact wireframe artboards from a doc's
+ * Markdown or raw HTML/SVG content for sandboxed iframe rendering in LiveCanvasStage.
  */
 function buildArtboardFromDoc(
   title: string,
   markdown: string,
 ): CanvasArtboard[] {
-  const trimmed = markdown.trim();
-  if (!trimmed) return [];
-  const sections = trimmed
-    .split(/\n(?=#{1,3}\s+)/)
-    .map((s) => s.trim())
-    .filter(Boolean)
-    .slice(0, 6);
-
-  const blocks = sections.map((sec, idx) => {
-    const lines = sec.split("\n");
-    const heading =
-      lines[0]?.replace(/^#{1,3}\s+/, "").trim() || `Section ${idx + 1}`;
-    const body = lines
-      .slice(1)
-      .join(" ")
-      .replace(/\s+/g, " ")
-      .trim()
-      .slice(0, 120);
-    return {
-      id: `doc-sec-${idx}`,
-      label: heading,
-      meta: body || undefined,
-      height: idx === 0 ? 72 : 96,
-    };
-  });
-
-  return [
-    {
-      id: "doc-artboard-main",
-      label: title || "Untitled Doc",
-      dimensions: "1280 × 800",
-      viewport: "desktop",
-      blocks,
-    },
-  ];
+  return extractWireframeArtboardsFromMarkdown(
+    markdown,
+    title || "Wireframe",
+  );
 }
 
 export function PrecisionDocsCanvasWorkspace({
