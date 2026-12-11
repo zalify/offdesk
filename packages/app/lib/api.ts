@@ -817,6 +817,35 @@ export const getBootstrap = (deviceId?: string | null) => {
     deviceId ? { "X-Offdesk-Device-Id": deviceId } : undefined,
   );
 };
+
+// Hub-persisted ODK-* Local Task Refs (consistent across desktop & mobile)
+export interface HubLocalTaskRefRecord {
+  local_ref: string;
+  seq: number;
+  session_id: string;
+  title: string;
+  promoted_cloud_ref?: string | null;
+  promoted_list_id?: string | null;
+  created_at: number;
+  updated_at: number;
+}
+export const listLocalTaskRefs = () =>
+  request<HubLocalTaskRefRecord[]>("GET", "/api/local-task-refs");
+export const assignLocalTaskRef = (sessionId: string, title?: string) =>
+  request<HubLocalTaskRefRecord>("POST", "/api/local-task-refs/assign", {
+    session_id: sessionId,
+    ...(title ? { title } : {}),
+  });
+export const promoteLocalTaskRefApi = (
+  localRef: string,
+  cloudRef: string,
+  cloudListId: string,
+) =>
+  request<HubLocalTaskRefRecord>(
+    "POST",
+    `/api/local-task-refs/${encodeURIComponent(localRef)}/promote`,
+    { cloud_ref: cloudRef, cloud_list_id: cloudListId },
+  );
 export const putFocus = (terminalId: string, machineId: string) =>
   request<void>("PUT", "/api/focus", {
     terminal_id: terminalId,

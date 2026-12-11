@@ -10,6 +10,7 @@ import React, {
 } from "react";
 import { PanelRight, SlidersHorizontal, Terminal } from "lucide-react";
 import {
+  formatOdkRef,
   isOdkRef,
   type AgentSessionInfo,
   type BrowserStateSnapshot,
@@ -21,13 +22,17 @@ import {
 } from "@offdesk/shared";
 import { BootScreen } from "@/components/BootScreen.web";
 import {
+  assignLocalTaskRef,
   destroyTerminal,
   getBootstrap,
   getDeviceId,
   listDrafts,
+  listLocalTaskRefs,
   listTodos,
+  promoteLocalTaskRefApi,
   requestControl,
   type DraftInfo,
+  type HubLocalTaskRefRecord,
   type TodoInfo,
 } from "@/lib/api";
 import { useCloudWorkspace } from "@/lib/cloudClient";
@@ -423,51 +428,113 @@ export function PrecisionLiveBridge({
   // Hydrate real data from the connected Mac mini / remote Hub via authenticated api.ts
   const syncFromRealHub = useCallback(async () => {
     try {
-      const [snapshot, todos, drafts, bots] = await Promise.all([
+      const [snapshot, todos, drafts, bots, hubRefs] = await Promise.all([
         getBootstrap(getDeviceId()).catch(() => null),
         listTodos().catch(() => [] as TodoInfo[]),
         listDrafts().catch(() => [] as DraftInfo[]),
         listTerminalBots({ kind: "all" }).catch(() => [] as TerminalBot[]),
+        listLocalTaskRefs().catch(() => null as HubLocalTaskRefRecord[] | null),
       ]);
 
       if (snapshot) {
         setHubSnapshot(snapshot);
         const sessions = snapshot.agent_sessions ?? [];
-        for (const s of sessions) {
-          const existing = taskRefStore.getBySessionId(s.id);
-          const nextStatus = mapAgentStatusToLocal(s.status);
-          if (!existing) {
-            taskRefStore.allocate({
-              sessionId: s.id,
-              title: s.title || s.cwd || s.agent_kind,
-              cwd: s.cwd || "~",
-              machineId: s.machine_id,
-              agentKind: s.agent_kind,
-              status: nextStatus,
-            });
-          } else {
-            taskRefStore.update(s.id, {
-              title: s.title || existing.title,
-              cwd: s.cwd || existing.cwd,
-              machineId: s.machine_id || existing.machineId,
-              status: nextStatus,
-            });
-          }
-        }
-        // If there are no dedicated agent_sessions yet, also surface live Hub terminals/agent_runs
-        if (sessions.length === 0) {
-          for (const term of snapshot.terminals ?? []) {
-            if (!taskRefStore.getBySessionId(term.id)) {
-              taskRefStore.allocate({
-                sessionId: term.id,
+        const liveItems: {
+          id: string;
+          title: string;
+          cwd: string;
+          machineId: string;
+          agentKind: string;
+          status: LocalAgentTaskStatus;
+          createdAt: number;
+        }[] =
+          sessions.length > 0
+            ? sessions.map((s) => ({
+                id: s.id,
+                title: s.title || s.cwd || s.agent_kind,
+                cwd: s.cwd || "~",
+                machineId: s.machine_id,
+                agentKind: s.agent_kind,
+                status: mapAgentStatusToLocal(s.status),
+                createdAt: s.created_at_ms ?? 0,
+              }))
+            : (snapshot.terminals ?? []).map((term) => ({
+                id: term.id,
                 title: term.title || term.cwd || "Terminal",
                 cwd: term.cwd || "~",
                 machineId: term.machine_id,
                 agentKind: "terminal",
-                status: "in-progress",
-              });
+                status: "in-progress" as const,
+                createdAt:
+                  (term as { created_at?: number }).created_at ?? 0,
+              }));
+
+        // Deterministic chronological order so first-time Hub assignment & fallback match across all devices
+        liveItems.sort((a, b) => {
+          if (a.createdAt !== b.createdAt) return a.createdAt - b.createdAt;
+          return a.id.localeCompare(b.id);
+        });
+
+        if (hubRefs !== null) {
+          const refBySession = new Map<string, HubLocalTaskRefRecord>();
+          for (const r of hubRefs) {
+            refBySession.set(r.session_id, r);
+          }
+
+          // Assign permanent Hub-side ODK-* refs for any newly created sessions
+          for (const item of liveItems) {
+            if (!refBySession.has(item.id)) {
+              const assigned = await assignLocalTaskRef(item.id, item.title).catch(
+                () => null,
+              );
+              if (assigned) {
+                refBySession.set(assigned.session_id, assigned);
+              }
             }
           }
+
+          const nowMs = Date.now();
+          const reconciled: LocalAgentTaskRecord[] = [];
+          for (const item of liveItems) {
+            const hubRec = refBySession.get(item.id);
+            if (!hubRec || !isOdkRef(hubRec.local_ref)) continue;
+            reconciled.push({
+              id: item.id,
+              ref: hubRec.local_ref,
+              title: item.title || hubRec.title,
+              cwd: item.cwd,
+              machineId: item.machineId,
+              agentKind: item.agentKind,
+              status: item.status,
+              createdAt: hubRec.created_at || item.createdAt || nowMs,
+              updatedAt: hubRec.updated_at || nowMs,
+              ...(hubRec.promoted_cloud_ref && hubRec.promoted_list_id
+                ? {
+                    cloudBinding: {
+                      cloudRef: hubRec.promoted_cloud_ref,
+                      listKey: hubRec.promoted_list_id,
+                      taskId: item.id,
+                    },
+                  }
+                : null),
+            });
+          }
+          taskRefStore.reconcile(reconciled);
+        } else if (liveItems.length > 0) {
+          // Fallback for older Hubs without /api/local-task-refs: deterministic order across devices
+          const nowMs = Date.now();
+          const fallback: LocalAgentTaskRecord[] = liveItems.map((item, idx) => ({
+            id: item.id,
+            ref: formatOdkRef(idx + 1),
+            title: item.title,
+            cwd: item.cwd,
+            machineId: item.machineId,
+            agentKind: item.agentKind,
+            status: item.status,
+            createdAt: item.createdAt || nowMs,
+            updatedAt: nowMs,
+          }));
+          taskRefStore.reconcile(fallback);
         }
       }
 
@@ -1154,6 +1221,11 @@ export function PrecisionLiveBridge({
               cloudRef: res.cloudRef,
               taskId: res.taskId,
             });
+            void promoteLocalTaskRefApi(
+              task.ref,
+              res.cloudRef,
+              targetListKey.toUpperCase(),
+            ).catch(() => {});
           })
           .catch(() => {
             promoteLocalSessionToCloud(taskRefStore, task, targetListKey);

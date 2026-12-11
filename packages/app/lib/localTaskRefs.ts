@@ -66,6 +66,11 @@ export interface LocalTaskRefStore {
   update(sessionIdOrRef: string, patch: UpdateLocalTaskInput): LocalAgentTaskRecord | undefined
   /** Bind a local `ODK-<n>` record to a promoted cloud task. */
   promoteToCloud(odkRef: string, cloudBinding: CloudTaskBinding): LocalAgentTaskRecord | undefined
+  /**
+   * Atomically reconcile the store against authoritative Hub-synced records
+   * (preserving exact Hub `ODK-<n>` refs and pruning closed sessions).
+   */
+  reconcile(records: readonly LocalAgentTaskRecord[]): void
   /** Remove a record by sessionId or `ODK-<n>` ref. Allocated ref numbers are never recycled. */
   remove(sessionIdOrRef: string): boolean
   /** Remove all records and reset sequence numbering to 1. */
@@ -340,6 +345,55 @@ export function createLocalTaskRefStore(
 
       emit()
       return cloneRecord(rec)
+    },
+
+    reconcile(incoming: readonly LocalAgentTaskRecord[]): void {
+      const nextBySession = new Map<string, LocalAgentTaskRecord>()
+      const nextByRef = new Map<LocalTaskRef, LocalAgentTaskRecord>()
+      let maxNum = nextSeq - 1
+
+      for (const item of incoming) {
+        if (!isOdkRef(item.ref)) continue
+        const num = parseOdkRefNumber(item.ref)
+        if (num === null) continue
+        if (nextBySession.has(item.id) || nextByRef.has(item.ref)) continue
+        const cloned = cloneRecord(item)
+        nextBySession.set(cloned.id, cloned)
+        nextByRef.set(cloned.ref, cloned)
+        if (num > maxNum) maxNum = num
+      }
+
+      // Check if anything actually changed before emitting to avoid render churn
+      let changed = nextBySession.size !== bySessionId.size
+      if (!changed) {
+        for (const [id, nextRec] of nextBySession) {
+          const prevRec = bySessionId.get(id)
+          if (
+            !prevRec ||
+            prevRec.ref !== nextRec.ref ||
+            prevRec.title !== nextRec.title ||
+            prevRec.cwd !== nextRec.cwd ||
+            prevRec.machineId !== nextRec.machineId ||
+            prevRec.agentKind !== nextRec.agentKind ||
+            prevRec.status !== nextRec.status ||
+            prevRec.cloudBinding?.cloudRef !== nextRec.cloudBinding?.cloudRef
+          ) {
+            changed = true
+            break
+          }
+        }
+      }
+
+      if (!changed) return
+
+      bySessionId.clear()
+      byRef.clear()
+      for (const [id, rec] of nextBySession) {
+        bySessionId.set(id, rec)
+        byRef.set(rec.ref, rec)
+      }
+      nextSeq = Math.max(nextSeq, maxNum + 1)
+      emit()
     },
 
     remove(sessionIdOrRef: string): boolean {
