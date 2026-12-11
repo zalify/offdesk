@@ -144,6 +144,9 @@ export function LiveCanvasStage({
   const [fullscreenOpen, setFullscreenOpen] = useState(false);
   const [instructionDraft, setInstructionDraft] = useState("");
   const [justSent, setJustSent] = useState(false);
+  const [viewportOverride, setViewportOverride] = useState<
+    "auto" | "desktop" | "mobile"
+  >("auto");
 
   const currentZoom = zoom ?? internalZoom;
   const resolvedArtboard = useMemo(() => {
@@ -176,13 +179,18 @@ export function LiveCanvasStage({
     window.setTimeout(() => setJustSent(false), 1800);
   };
 
+  const effectiveViewport =
+    viewportOverride === "auto"
+      ? (resolvedArtboard?.viewport ?? "desktop")
+      : viewportOverride;
+
   const scale = currentZoom / 100;
-  const resolvedTitle = title ?? (isZh ? "实时画布预览" : "Live Canvas Preview");
+  const resolvedTitle = title ?? (isZh ? "线稿画布" : "Wireframe Canvas");
   const resolvedNote =
     note ??
     (isZh
-      ? "由 Agent 实时同步 · 沙箱隔离渲染"
-      : "Synced live from agent output · sandboxed preview frame");
+      ? "兼容 Claude Artifacts · 沙箱隔离 HTML/SVG 线稿渲染"
+      : "Claude Artifacts compatible · sandboxed HTML/SVG wireframe frame");
 
   const dotClass =
     syncState === "updating"
@@ -223,8 +231,36 @@ export function LiveCanvasStage({
           ) : null}
         </div>
 
-        {/* Zoom selector + Fullscreen review trigger */}
+        {/* Viewport toggle + Zoom selector + Fullscreen review trigger */}
         <div className="inline-flex shrink-0 items-center gap-1.5">
+          {effectiveSrcDoc || resolvedArtboard ? (
+            <div
+              role="group"
+              aria-label={isZh ? "视口宽度" : "Viewport width"}
+              className="inline-flex shrink-0 items-center gap-0.5 rounded-md border border-border-outline bg-background-secondary p-0.5"
+            >
+              <IconButton
+                variant={effectiveViewport === "desktop" ? "outline" : "ghost"}
+                size="icon-xs"
+                onClick={() => setViewportOverride("desktop")}
+                aria-label={isZh ? "桌面视口" : "Desktop viewport"}
+                title={isZh ? "桌面视口" : "Desktop viewport"}
+                className="h-5 w-6"
+              >
+                <Monitor size={12} strokeWidth={1.8} />
+              </IconButton>
+              <IconButton
+                variant={effectiveViewport === "mobile" ? "outline" : "ghost"}
+                size="icon-xs"
+                onClick={() => setViewportOverride("mobile")}
+                aria-label={isZh ? "手机视口 (390px)" : "Mobile viewport (390px)"}
+                title={isZh ? "手机视口 (390px)" : "Mobile viewport (390px)"}
+                className="h-5 w-6"
+              >
+                <Smartphone size={12} strokeWidth={1.8} />
+              </IconButton>
+            </div>
+          ) : null}
           <div
             role="group"
             aria-label={isZh ? "缩放比例" : "Canvas zoom"}
@@ -310,17 +346,35 @@ export function LiveCanvasStage({
         {!effectiveSrcDoc && !resolvedArtboard ? (
           <div
             data-testid="canvas-empty-state"
-            className="flex max-w-[360px] flex-col items-center gap-2 text-center text-foreground-muted"
+            className="flex max-w-[380px] flex-col items-center gap-2.5 text-center text-foreground-muted"
           >
             <Layers size={20} strokeWidth={1.6} className="text-foreground-muted" />
             <div className="text-[13px] font-medium text-foreground">
-              {isZh ? "当前会话暂无关联画布" : "No live canvas linked yet"}
+              {isZh ? "当前产出暂无 HTML / SVG 线稿" : "No HTML / SVG wireframe yet"}
             </div>
             <div className="text-xs leading-relaxed text-foreground-muted">
               {isZh
-                ? "在左侧对话中让 Agent 生成页面、线框图或关联 offdesk.so 画布后，这里会实时同步预览。"
-                : "Ask the Agent to generate a UI preview or link an offdesk.so canvas to see it live here."}
+                ? "在文档中放入 ```html / ```svg 代码块（兼容 Claude Artifacts 单文件线稿），即可在此实时渲染多画板交互预览。"
+                : "Include a ```html or ```svg block (Claude Artifacts compatible) to render live interactive wireframes here."}
             </div>
+            {onSendInstruction ? (
+              <Button
+                variant="outline"
+                size="sm"
+                className="mt-1"
+                onClick={() =>
+                  onSendInstruction(
+                    isZh
+                      ? "请用单文件 HTML+CSS（```html 代码块）为当前需求生成一套简洁的线框稿。"
+                      : "Please generate a clean single-file HTML+CSS wireframe (in a ```html code block) for the current task.",
+                    resolvedTitle,
+                  )
+                }
+              >
+                <Sparkles size={13} strokeWidth={1.8} />
+                <span>{isZh ? "让 Bot 生成 HTML 线稿" : "Ask Bot for HTML wireframe"}</span>
+              </Button>
+            ) : null}
           </div>
         ) : (
           <div
@@ -328,9 +382,9 @@ export function LiveCanvasStage({
             data-zoom={currentZoom}
             className={cn(
               "origin-top overflow-hidden rounded-xl border border-border bg-surface shadow-lg transition-transform duration-150",
-              resolvedArtboard?.viewport === "mobile"
-                ? "w-[360px] max-w-[360px]"
-                : "w-full max-w-[920px]",
+              effectiveViewport === "mobile"
+                ? "w-[390px] max-w-[390px]"
+                : "w-full max-w-[1040px]",
             )}
             style={scale === 1 ? undefined : { transform: `scale(${scale})` }}
           >
@@ -339,7 +393,7 @@ export function LiveCanvasStage({
                 title={resolvedArtboard?.label ?? resolvedTitle}
                 srcDoc={effectiveSrcDoc}
                 sandbox="allow-scripts"
-                className="block min-h-[420px] w-full border-0 bg-white"
+                className="block min-h-[520px] w-full border-0 bg-white"
               />
             ) : (
               <div className="flex flex-col gap-3 p-4">
