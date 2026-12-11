@@ -308,6 +308,31 @@
     --color-on-brand-rgb: 17 19 24;
   }
 
+  /* Plan B ODK Logo squircle tokens (Monochrome: dark squircle + gray/white arcs;
+     Chromatic presets: accent squircle + translucent-white/white arcs). */
+  :root,
+  :root[data-accent="monochrome"] {
+    --odk-logo-bg: #18181B;
+    --odk-logo-upper: #A1A1AA;
+    --odk-logo-border: transparent;
+  }
+  :root.dark,
+  :root.dark[data-accent="monochrome"] {
+    --odk-logo-bg: #18181B;
+    --odk-logo-upper: #A1A1AA;
+    --odk-logo-border: rgb(255 255 255 / 0.14);
+  }
+  :root[data-accent="indigo"] { --odk-logo-bg: #4F46E5; --odk-logo-upper: rgb(255 255 255 / 0.62); --odk-logo-border: transparent; }
+  :root[data-accent="blue"] { --odk-logo-bg: #2563EB; --odk-logo-upper: rgb(255 255 255 / 0.62); --odk-logo-border: transparent; }
+  :root[data-accent="ultramarine"] { --odk-logo-bg: #2452FF; --odk-logo-upper: rgb(255 255 255 / 0.62); --odk-logo-border: transparent; }
+  :root[data-accent="sky"] { --odk-logo-bg: #0284C7; --odk-logo-upper: rgb(255 255 255 / 0.62); --odk-logo-border: transparent; }
+  :root[data-accent="teal"] { --odk-logo-bg: #0D9488; --odk-logo-upper: rgb(255 255 255 / 0.62); --odk-logo-border: transparent; }
+  :root[data-accent="emerald"] { --odk-logo-bg: #059669; --odk-logo-upper: rgb(255 255 255 / 0.62); --odk-logo-border: transparent; }
+  :root[data-accent="amber"] { --odk-logo-bg: #D97706; --odk-logo-upper: rgb(255 255 255 / 0.62); --odk-logo-border: transparent; }
+  :root[data-accent="orange"] { --odk-logo-bg: #EA580C; --odk-logo-upper: rgb(255 255 255 / 0.62); --odk-logo-border: transparent; }
+  :root[data-accent="crimson"] { --odk-logo-bg: #E11D48; --odk-logo-upper: rgb(255 255 255 / 0.62); --odk-logo-border: transparent; }
+  :root[data-accent="violet"] { --odk-logo-bg: #7C3AED; --odk-logo-upper: rgb(255 255 255 / 0.62); --odk-logo-border: transparent; }
+
   /* 1:1 Official Coss UI light & dark design tokens (`coss.com/ui/docs/styling`). */
   :root {
     --radius: 0.625rem;

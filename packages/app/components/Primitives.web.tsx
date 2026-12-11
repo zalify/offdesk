@@ -428,10 +428,22 @@ export function Logo({ size = 28, title }: { size?: number; title?: string }) {
       role={title ? "img" : undefined}
       aria-label={title}
       aria-hidden={title ? undefined : true}
-      style={{ flexShrink: 0, color: colors.fg0 }}
+      style={{ flexShrink: 0 }}
     >
-      <path d={MARK_UPPER_ARC} fill="currentColor" />
-      <path d={MARK_LOWER_ARC} fill={MARK_LOWER_FILL} />
+      <rect
+        x="2"
+        y="2"
+        width="156"
+        height="156"
+        rx="38"
+        fill="var(--odk-logo-bg, #18181B)"
+        stroke="var(--odk-logo-border, transparent)"
+        strokeWidth="4"
+      />
+      <g transform="translate(24, 24) scale(0.7)">
+        <path d={MARK_UPPER_ARC} fill="var(--odk-logo-upper, #A1A1AA)" />
+        <path d={MARK_LOWER_ARC} fill="#FFFFFF" />
+      </g>
     </svg>
   );
 }
