@@ -1,0 +1,190 @@
+/* Coss UI Chat Markdown prose typography & thinking pulse keyframes */
+
+.coss-chat-prose {
+  width: 100%;
+  font-size: 0.875rem;
+  line-height: 1.65;
+  color: rgb(var(--color-fg-0));
+  word-break: break-word;
+}
+
+.coss-chat-prose > :first-child {
+  margin-top: 0;
+}
+
+.coss-chat-prose > :last-child {
+  margin-bottom: 0;
+}
+
+.coss-chat-prose p {
+  margin: 0 0 10px;
+}
+
+.coss-chat-prose h1,
+.coss-chat-prose h2,
+.coss-chat-prose h3,
+.coss-chat-prose h4 {
+  margin: 14px 0 6px;
+  font-weight: 600;
+  line-height: 1.35;
+  color: rgb(var(--color-fg-0));
+}
+
+.coss-chat-prose h1 {
+  font-size: 1.0625rem;
+}
+
+.coss-chat-prose h2 {
+  font-size: 0.96875rem;
+}
+
+.coss-chat-prose h3 {
+  font-size: 0.9rem;
+}
+
+.coss-chat-prose ul,
+.coss-chat-prose ol {
+  margin: 0 0 10px;
+  padding-left: 22px;
+}
+
+.coss-chat-prose ul {
+  list-style-type: disc;
+}
+
+.coss-chat-prose ul ul {
+  list-style-type: circle;
+  margin-top: 4px;
+  margin-bottom: 4px;
+}
+
+.coss-chat-prose ol {
+  list-style-type: decimal;
+}
+
+.coss-chat-prose ol ol {
+  list-style-type: lower-alpha;
+  margin-top: 4px;
+  margin-bottom: 4px;
+}
+
+.coss-chat-prose li {
+  margin: 4px 0;
+  padding-left: 2px;
+}
+
+.coss-chat-prose li::marker {
+  color: rgb(var(--color-fg-3));
+}
+
+.coss-chat-prose li > p {
+  margin: 0 0 4px;
+}
+
+.coss-chat-prose li > p:last-child {
+  margin-bottom: 0;
+}
+
+.coss-chat-prose strong,
+.coss-chat-prose b {
+  font-weight: 600;
+  color: rgb(var(--color-fg-0));
+}
+
+.coss-chat-prose em,
+.coss-chat-prose i {
+  font-style: italic;
+}
+
+.coss-chat-prose del {
+  text-decoration: line-through;
+  color: rgb(var(--color-fg-3));
+}
+
+.coss-chat-prose hr {
+  border: 0;
+  border-top: 1px solid rgb(var(--color-line-soft));
+  margin: 14px 0;
+}
+
+.coss-chat-prose table {
+  width: 100%;
+  border-collapse: collapse;
+  margin: 10px 0;
+  font-size: 0.8125rem;
+}
+
+.coss-chat-prose th,
+.coss-chat-prose td {
+  border: 1px solid rgb(var(--color-line-soft));
+  padding: 6px 10px;
+  text-align: left;
+  vertical-align: top;
+}
+
+.coss-chat-prose th {
+  background: rgb(var(--color-bg-0));
+  font-weight: 600;
+  color: rgb(var(--color-fg-0));
+}
+
+.coss-chat-prose input[type="checkbox"] {
+  margin-right: 6px;
+  accent-color: var(--color-brand, #4f46e5);
+}
+
+.coss-chat-prose code {
+  font-family: var(--font-mono);
+  font-size: 0.8125rem;
+  padding: 1px 5px;
+  border-radius: 5px;
+  background: rgb(var(--color-bg-3) / 0.55);
+  color: rgb(var(--color-fg-0));
+}
+
+.coss-chat-prose pre {
+  margin: 10px 0;
+  padding: 12px 14px;
+  border-radius: 10px;
+  border: 1px solid rgb(var(--color-line-soft));
+  background: rgb(var(--color-bg-0));
+  overflow-x: auto;
+}
+
+.coss-chat-prose pre code {
+  padding: 0;
+  background: transparent;
+  font-size: 0.78125rem;
+  line-height: 1.55;
+}
+
+.coss-chat-prose a {
+  color: var(--color-brand, #4f46e5);
+  text-decoration: underline;
+  text-decoration-color: rgb(var(--color-brand-rgb, 79 70 229) / 0.45);
+  text-underline-offset: 2px;
+}
+
+.coss-chat-prose a:hover {
+  text-decoration-color: var(--color-brand, #4f46e5);
+}
+
+.coss-chat-prose blockquote {
+  margin: 8px 0;
+  padding: 2px 12px;
+  border-left: 2px solid rgb(var(--color-line));
+  color: rgb(var(--color-fg-2));
+}
+
+@keyframes coss-thinking-pulse {
+  0%,
+  80%,
+  100% {
+    opacity: 0.25;
+    transform: scale(0.85);
+  }
+  40% {
+    opacity: 1;
+    transform: scale(1);
+  }
+}

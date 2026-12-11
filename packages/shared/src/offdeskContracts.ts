@@ -1,0 +1,123 @@
+// ── OffDesk Redesign Contracts (OFF-161 / OFF-162) ──
+
+export type AccentThemeId =
+  | 'monochrome'
+  | 'indigo'
+  | 'blue'
+  | 'ultramarine'
+  | 'sky'
+  | 'teal'
+  | 'emerald'
+  | 'amber'
+  | 'orange'
+  | 'crimson'
+  | 'violet'
+
+export type AppearanceMode = 'system' | 'light' | 'dark'
+
+export type LocalePreference = 'system' | 'zh-CN' | 'en-US'
+
+export type ResolvedLocale = 'zh-CN' | 'en-US'
+
+/** Sequential local task reference for local-only Agent/Bot sessions (e.g. `ODK-1`). */
+export type LocalTaskRef = `ODK-${number}`
+
+export type CloudTaskStatus = 'not-started' | 'in-progress' | 'in-review' | 'done'
+
+export type LocalAgentTaskStatus = CloudTaskStatus
+
+export interface CloudTaskBinding {
+  listKey: string
+  cloudRef: string
+  taskId: string
+}
+
+export interface LocalAgentTaskRecord {
+  id: string
+  ref: LocalTaskRef
+  title: string
+  cwd: string
+  machineId: string
+  agentKind: string
+  status: LocalAgentTaskStatus
+  createdAt: number
+  updatedAt: number
+  cloudBinding?: CloudTaskBinding
+}
+
+export type CloudTaskListKind = 'personal' | 'team'
+
+export interface CloudTaskList {
+  id: string
+  orgSlug: string
+  key: string
+  name: string
+  kind: CloudTaskListKind
+  openCount: number
+}
+
+export interface CloudTaskItem {
+  id: string
+  ref: string
+  listKey: string
+  title: string
+  status: CloudTaskStatus
+  agentName?: string
+  machineName?: string
+  prLabel?: string
+  hasDoc?: boolean
+  hasCanvas?: boolean
+  isLocalOnly?: boolean
+}
+
+export interface CloudDocSummary {
+  id: string
+  title: string
+  listKey?: string
+  taskRef?: string
+  updatedAt: number
+  authorName?: string
+  excerpt?: string
+}
+
+export interface CloudCanvasSummary {
+  id: string
+  title: string
+  listKey?: string
+  taskRef?: string
+  updatedAt: number
+  nodeCount?: number
+}
+
+export interface CloudConnectionState {
+  loggedIn: boolean
+  serverUrl: string | null
+  selfHosted: boolean
+  lists: CloudTaskList[]
+}
+
+const ODK_REF_PATTERN = /^ODK-([1-9]\d*)$/
+
+/** Format a positive integer sequence number as a local `ODK-<number>` ref. */
+export function formatOdkRef(n: number): LocalTaskRef {
+  if (!Number.isSafeInteger(n) || n < 1) {
+    throw new RangeError(`ODK ref number must be a positive safe integer, got: ${n}`)
+  }
+  return `ODK-${n}` as LocalTaskRef
+}
+
+/** Check whether a string is a valid local `ODK-<number>` reference (1-based, no leading zeros). */
+export function isOdkRef(ref: string): ref is LocalTaskRef {
+  const match = ODK_REF_PATTERN.exec(ref)
+  if (!match) return false
+  const parsed = Number(match[1])
+  return Number.isSafeInteger(parsed) && parsed >= 1
+}
+
+/** Parse the positive integer sequence number from an `ODK-<number>` ref, or `null` if invalid. */
+export function parseOdkRefNumber(ref: string): number | null {
+  const match = ODK_REF_PATTERN.exec(ref)
+  if (!match) return null
+  const parsed = Number(match[1])
+  return Number.isSafeInteger(parsed) && parsed >= 1 ? parsed : null
+}

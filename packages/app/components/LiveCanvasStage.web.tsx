@@ -1,0 +1,390 @@
+import React, { useMemo, useState } from "react";
+import { Layers, Maximize2, Monitor, Smartphone, Sparkles } from "lucide-react";
+import { cn } from "@/lib/cn";
+import { useI18n } from "@/lib/i18n";
+import { ActionChip, Badge, Button } from "@/components/odk-ui";
+
+export type CanvasZoomLevel = 75 | 100 | 125;
+
+export interface CanvasPreviewBlock {
+  id: string;
+  label: string;
+  meta?: string;
+  height?: number;
+  columns?: number;
+}
+
+export interface CanvasArtboard {
+  id: string;
+  label: string;
+  /** Optional viewport dimensions shown in the footer note strip (e.g. "1440 × 900"). */
+  dimensions?: string;
+  /** Optional device form factor hint for the structured preview. */
+  viewport?: "desktop" | "mobile";
+  /** Optional HTML document rendered inside a sandboxed iframe. */
+  srcDoc?: string;
+  /** Optional summary text when rendering the structured preview. */
+  summary?: string;
+  /** Optional structured layout blocks rendered when `srcDoc` is omitted. */
+  blocks?: CanvasPreviewBlock[];
+}
+
+export interface LiveCanvasStageProps {
+  /** Canvas title displayed in the stage header. */
+  title?: string;
+  /** Linked task ref (e.g. `OFF-159` or `ODK-18`). */
+  taskRef?: string;
+  /** Version badge label (defaults to `v9`). */
+  version?: string;
+  /** Available artboards for the switcher strip. */
+  artboards?: CanvasArtboard[];
+  /** Controlled active artboard id. */
+  activeArtboardId?: string;
+  /** Callback fired when the user switches artboards. */
+  onSelectArtboard?: (artboardId: string) => void;
+  /** Optional top-level HTML srcDoc override (takes precedence if artboard has none). */
+  srcDoc?: string;
+  /** Controlled zoom level (75 | 100 | 125). */
+  zoom?: CanvasZoomLevel;
+  /** Default zoom level when uncontrolled. */
+  defaultZoom?: CanvasZoomLevel;
+  /** Callback fired when zoom changes. */
+  onZoomChange?: (zoom: CanvasZoomLevel) => void;
+  /** Bottom status/note strip text. */
+  note?: string;
+  /** Live sync indicator state for the bottom note strip. */
+  syncState?: "synced" | "updating" | "idle";
+  className?: string;
+}
+
+const ZOOM_LEVELS: readonly CanvasZoomLevel[] = [75, 100, 125];
+
+const DEFAULT_ARTBOARDS: CanvasArtboard[] = [
+  {
+    id: "desktop-shell",
+    label: "Desktop Shell",
+    dimensions: "1440 × 900",
+    viewport: "desktop",
+    summary: "Three-pane workspace: task rail, agent chat stream, and live stage.",
+    blocks: [
+      { id: "b1", label: "Header · Task Ref & Stage Switcher", meta: "40px", height: 36 },
+      { id: "b2", label: "Agent Stream + Stage Canvas Split", meta: "1fr / 1.15fr", height: 156, columns: 2 },
+      { id: "b3", label: "Composer · Context Ref & Approval Sheet", meta: "84px", height: 48 },
+    ],
+  },
+  {
+    id: "multi-list",
+    label: "Cloud Multi-List",
+    dimensions: "1280 × 820",
+    viewport: "desktop",
+    summary: "Unified list rail spanning Personal ODK-* and Cloud team lists.",
+    blocks: [
+      { id: "m1", label: "List Switcher · All / ODK / OFF / ZAL / MKT", meta: "Sidebar", height: 38 },
+      { id: "m2", label: "Status Tabs · All | Mine | In Progress | In Review", meta: "34px", height: 32 },
+      { id: "m3", label: "Task Rows · Ref, Agent Dot, Promote & Chat", meta: "Dense list", height: 140 },
+    ],
+  },
+  {
+    id: "mobile-fold",
+    label: "Mobile Compact",
+    dimensions: "390 × 844",
+    viewport: "mobile",
+    summary: "Compact chat-first surface with slide-over stage drawer.",
+    blocks: [
+      { id: "p1", label: "Top Bar · Ref & Relay Dot", meta: "44px", height: 34 },
+      { id: "p2", label: "Conversation & Inline Confirm Card", meta: "flex: 1", height: 148 },
+      { id: "p3", label: "Bottom Action Strip", meta: "52px", height: 40 },
+    ],
+  },
+];
+
+export function LiveCanvasStage({
+  title,
+  taskRef = "OFF-159",
+  version = "v9",
+  artboards = DEFAULT_ARTBOARDS,
+  activeArtboardId,
+  onSelectArtboard,
+  srcDoc,
+  zoom,
+  defaultZoom = 100,
+  onZoomChange,
+  note,
+  syncState = "synced",
+  className,
+}: LiveCanvasStageProps) {
+  const { locale, t } = useI18n();
+  const isZh = locale === "zh-CN";
+
+  const [internalZoom, setInternalZoom] = useState<CanvasZoomLevel>(defaultZoom);
+  const [internalArtboardId, setInternalArtboardId] = useState<string>(
+    () => artboards[0]?.id ?? "",
+  );
+
+  const currentZoom = zoom ?? internalZoom;
+  const resolvedArtboard = useMemo(() => {
+    const targetId = activeArtboardId ?? internalArtboardId;
+    return artboards.find((a) => a.id === targetId) ?? artboards[0] ?? null;
+  }, [activeArtboardId, internalArtboardId, artboards]);
+
+  const effectiveSrcDoc = resolvedArtboard?.srcDoc ?? srcDoc;
+
+  const handleZoom = (next: CanvasZoomLevel) => {
+    if (zoom === undefined) {
+      setInternalZoom(next);
+    }
+    onZoomChange?.(next);
+  };
+
+  const handleSelectArtboard = (id: string) => {
+    if (activeArtboardId === undefined) {
+      setInternalArtboardId(id);
+    }
+    onSelectArtboard?.(id);
+  };
+
+  const scale = currentZoom / 100;
+  const resolvedTitle = title ?? (isZh ? "实时画布预览" : "Live Canvas Preview");
+  const resolvedNote =
+    note ??
+    (isZh
+      ? "由 Agent 实时同步 · 沙箱隔离渲染"
+      : "Synced live from agent output · sandboxed preview frame");
+
+  const dotClass =
+    syncState === "updating"
+      ? "odk-dot run"
+      : syncState === "synced"
+        ? "odk-dot ok"
+        : "odk-dot";
+
+  return (
+    <section
+      data-testid="live-canvas-stage"
+      aria-label={t("stage.canvas")}
+      className={cn(
+        "flex h-full min-h-0 flex-col overflow-hidden bg-background-secondary text-foreground",
+        className,
+      )}
+    >
+      {/* Header bar: title, version chip, zoom selector (exact 40px height matching Chat context strip) */}
+      <header className="box-border flex h-10 shrink-0 items-center justify-between gap-2.5 border-b border-border-outline bg-surface px-3">
+        <div className="flex min-w-0 items-center gap-2">
+          <Layers size={14} strokeWidth={1.75} className="shrink-0 text-foreground-muted" />
+          <span className="truncate font-sans text-[12.5px] font-semibold text-foreground">
+            {resolvedTitle}
+          </span>
+          {taskRef ? (
+            <Badge variant="mono">
+              {taskRef}
+            </Badge>
+          ) : null}
+          {version ? (
+            <Badge
+              variant="mono"
+              data-testid="canvas-version-pill"
+              className="border-brand/30 bg-brand-soft text-brand"
+            >
+              {version}
+            </Badge>
+          ) : null}
+        </div>
+
+        {/* Zoom selector: 75% | 100% | 125% */}
+        <div
+          role="group"
+          aria-label={isZh ? "缩放比例" : "Canvas zoom"}
+          className="inline-flex shrink-0 items-center gap-0.5 rounded-md border border-border-outline bg-background-secondary p-0.5"
+        >
+          {ZOOM_LEVELS.map((level) => {
+            const active = currentZoom === level;
+            return (
+              <ActionChip
+                key={level}
+                active={active}
+                data-testid={`canvas-zoom-${level}`}
+                aria-pressed={active}
+                onClick={() => handleZoom(level)}
+                className={cn(
+                  "rounded border-0 px-2 py-0.5 font-mono text-[11px]",
+                  active
+                    ? "bg-surface font-semibold text-foreground shadow-sm ring-1 ring-inset ring-border"
+                    : "bg-transparent font-normal text-foreground-muted hover:bg-transparent hover:text-foreground",
+                )}
+              >
+                {level}%
+              </ActionChip>
+            );
+          })}
+        </div>
+      </header>
+
+      {/* Artboard switcher strip */}
+      {artboards.length > 0 ? (
+        <div
+          role="tablist"
+          aria-label={isZh ? "画板切换" : "Artboards"}
+          className="flex items-center gap-1.5 overflow-x-auto border-b border-border-outline bg-background-secondary px-3 py-1.5"
+        >
+          {artboards.map((board) => {
+            const selected = resolvedArtboard?.id === board.id;
+            const Icon = board.viewport === "mobile" ? Smartphone : Monitor;
+            return (
+              <Button
+                key={board.id}
+                variant={selected ? "outline" : "ghost"}
+                size="xs"
+                role="tab"
+                aria-selected={selected}
+                data-testid={`canvas-artboard-${board.id}`}
+                onClick={() => handleSelectArtboard(board.id)}
+                className={cn(
+                  "h-6 px-2.5 text-xs",
+                  selected
+                    ? "border-brand font-semibold text-foreground"
+                    : "font-normal text-foreground-muted",
+                )}
+              >
+                <Icon size={11} strokeWidth={1.75} />
+                <span>{board.label}</span>
+              </Button>
+            );
+          })}
+        </div>
+      ) : null}
+
+      {/* Main preview viewport */}
+      <div
+        className={cn(
+          "flex min-h-[260px] flex-1 justify-center overflow-auto bg-background p-4",
+          !effectiveSrcDoc && !resolvedArtboard ? "items-center" : "items-start",
+        )}
+      >
+        {!effectiveSrcDoc && !resolvedArtboard ? (
+          <div
+            data-testid="canvas-empty-state"
+            className="flex max-w-[360px] flex-col items-center gap-2 text-center text-foreground-muted"
+          >
+            <Layers size={20} strokeWidth={1.6} className="text-foreground-muted" />
+            <div className="text-[13px] font-medium text-foreground">
+              {isZh ? "当前会话暂无关联画布" : "No live canvas linked yet"}
+            </div>
+            <div className="text-xs leading-relaxed text-foreground-muted">
+              {isZh
+                ? "在左侧对话中让 Agent 生成页面、线框图或关联 offdesk.so 画布后，这里会实时同步预览。"
+                : "Ask the Agent to generate a UI preview or link an offdesk.so canvas to see it live here."}
+            </div>
+          </div>
+        ) : (
+          <div
+            data-testid="canvas-preview-frame"
+            data-zoom={currentZoom}
+            className={cn(
+              "origin-top overflow-hidden rounded-xl border border-border bg-surface shadow-lg transition-transform duration-150",
+              resolvedArtboard?.viewport === "mobile"
+                ? "w-[360px] max-w-[360px]"
+                : "w-full max-w-[920px]",
+            )}
+            style={scale === 1 ? undefined : { transform: `scale(${scale})` }}
+          >
+            {effectiveSrcDoc ? (
+              <iframe
+                title={resolvedArtboard?.label ?? resolvedTitle}
+                srcDoc={effectiveSrcDoc}
+                sandbox="allow-scripts"
+                className="block min-h-[420px] w-full border-0 bg-white"
+              />
+            ) : (
+              <div className="flex flex-col gap-3 p-4">
+                <div className="flex items-center justify-between gap-2 border-b border-border-outline pb-2.5">
+                  <div className="flex items-center gap-2">
+                    <span className={dotClass} aria-hidden="true" />
+                    <span className="font-sans text-xs font-semibold text-foreground">
+                      {resolvedArtboard?.label ?? resolvedTitle}
+                    </span>
+                  </div>
+                  {resolvedArtboard?.dimensions ? (
+                    <span className="font-mono text-[11px] text-foreground-muted">
+                      {resolvedArtboard.dimensions}
+                    </span>
+                  ) : null}
+                </div>
+
+                {resolvedArtboard?.summary ? (
+                  <p className="m-0 font-sans text-[12.5px] leading-normal text-foreground-muted">
+                    {resolvedArtboard.summary}
+                  </p>
+                ) : null}
+
+                <div className="flex flex-col gap-2">
+                  {(resolvedArtboard?.blocks ?? []).map((block) => (
+                    <div
+                      key={block.id}
+                      className="flex flex-col gap-2 rounded-lg bg-background-secondary p-2.5"
+                      style={{ minHeight: block.height ?? 56 }}
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="font-sans text-[11.5px] font-medium text-foreground-secondary">
+                          {block.label}
+                        </span>
+                        {block.meta ? (
+                          <span className="font-mono text-[10.5px] text-foreground-muted">
+                            {block.meta}
+                          </span>
+                        ) : null}
+                      </div>
+
+                      {block.columns && block.columns > 1 ? (
+                        <div
+                          className="grid flex-1 gap-2"
+                          style={{
+                            gridTemplateColumns: `repeat(${block.columns}, minmax(0, 1fr))`,
+                          }}
+                        >
+                          {Array.from({ length: block.columns }).map((_, idx) => (
+                            <div
+                              key={idx}
+                              className="min-h-[72px] rounded-md border border-dashed border-border bg-surface"
+                            />
+                          ))}
+                        </div>
+                      ) : null}
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+          </div>
+        )}
+      </div>
+
+      {/* Bottom note strip */}
+      <footer
+        data-testid="canvas-note-strip"
+        className="flex items-center justify-between gap-2.5 border-t border-border-outline bg-surface px-3 py-1.5 font-sans text-[11.5px] text-foreground-muted"
+      >
+        <div className="flex min-w-0 items-center gap-2">
+          <span className={dotClass} aria-hidden="true" />
+          <span className="truncate">{resolvedNote}</span>
+        </div>
+        <div className="inline-flex shrink-0 items-center gap-2 font-mono text-[11px] text-foreground-muted">
+          {resolvedArtboard?.dimensions ? (
+            <span>{resolvedArtboard.dimensions}</span>
+          ) : null}
+          <span className="inline-flex items-center gap-1">
+            <Maximize2 size={11} strokeWidth={1.75} />
+            {currentZoom}%
+          </span>
+          {effectiveSrcDoc ? (
+            <span className="inline-flex items-center gap-1">
+              <Sparkles size={11} strokeWidth={1.75} />
+              HTML
+            </span>
+          ) : null}
+        </div>
+      </footer>
+    </section>
+  );
+}
+
+export default LiveCanvasStage;

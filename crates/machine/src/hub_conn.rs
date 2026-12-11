@@ -2110,6 +2110,7 @@ fn handle_image_paste(base64_data: &str, _mime: &str, filename: &str) -> Result<
 fn read_directory(path: &str, show_hidden: bool) -> Result<Vec<DirEntry>, String> {
     let entries =
         std::fs::read_dir(path).map_err(|e| format!("Failed to read directory: {}", e))?;
+    let git_map = crate::fs_ops::collect_dir_git_status(std::path::Path::new(path));
 
     let mut result: Vec<DirEntry> = entries
         .filter_map(|entry| {
@@ -2132,12 +2133,14 @@ fn read_directory(path: &str, show_hidden: bool) -> Result<Vec<DirEntry>, String
                 .and_then(|m| m.modified().ok())
                 .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
                 .map(|d| d.as_millis() as u64);
+            let git_status = git_map.get(&name).cloned();
             Some(DirEntry {
                 name,
                 path,
                 is_dir,
                 size,
                 modified_ms,
+                git_status,
             })
         })
         .collect();

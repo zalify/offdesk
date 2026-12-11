@@ -174,6 +174,8 @@ export interface DirEntry {
   size?: number
   /** Last modified, ms since epoch; absent on older nodes. */
   modified_ms?: number
+  /** Short git status code ("M" | "A" | "?" | "D" | "R" | "U"), when available. */
+  git_status?: string
 }
 
 export interface DiskInfo {

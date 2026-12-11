@@ -1,0 +1,552 @@
+import React, { useCallback, useEffect, useMemo, useState } from "react";
+import {
+  ArrowLeft,
+  Check,
+  CheckCircle2,
+  Loader2,
+  MessageSquare,
+  RotateCcw,
+  Send,
+  X,
+} from "lucide-react";
+import { cn } from "@/lib/cn";
+import { useI18n } from "@/lib/i18n";
+import {
+  acceptWorkItem,
+  commentWorkItem,
+  getWorkItem,
+  listWorkItems,
+  rejectWorkItem,
+  type WorkItem,
+  type WorkItemDetail,
+  type WorkItemStatus,
+} from "@/lib/terminalBotsApi";
+import {
+  Badge,
+  Button,
+  Input,
+  NavRow,
+  StatusDot,
+  type StatusDotTone,
+} from "@/components/odk-ui";
+
+export interface PrecisionWorkItemDetailProps {
+  /** Specific work item number (e.g. `9` from `#9`) to open directly. */
+  itemNumber?: number | null;
+  /** Optional Agent/Bot id to scope the list view to the active Bot conversation. */
+  botId?: string | null;
+  /** Active conversation reference (e.g. `ODK-27`) so stage tasks stay scoped to this thread. */
+  threadRef?: string | null;
+  onSelectItemNumber?: (num: number | null) => void;
+}
+
+function getStatusMeta(
+  status: WorkItemStatus,
+  isZh: boolean,
+): { label: string; dot: StatusDotTone } {
+  switch (status) {
+    case "working":
+      return { label: isZh ? "进行中" : "Working", dot: "run" };
+    case "review":
+      return { label: isZh ? "待验收" : "In review", dot: "wa" };
+    case "needs_you":
+      return { label: isZh ? "需你处理" : "Needs you", dot: "err" };
+    case "waiting":
+      return { label: isZh ? "等待中" : "Waiting", dot: "wa" };
+    case "done":
+      return { label: isZh ? "已验收" : "Done", dot: "ok" };
+    case "canceled":
+      return { label: isZh ? "已取消" : "Canceled", dot: "idle" };
+    case "planned":
+    default:
+      return { label: isZh ? "计划中" : "Planned", dot: "idle" };
+  }
+}
+
+function formatEventTime(ms: number): string {
+  if (!ms) return "";
+  return new Date(ms).toLocaleString([], {
+    month: "2-digit",
+    day: "2-digit",
+    hour: "2-digit",
+    minute: "2-digit",
+  });
+}
+
+function describeEvent(
+  kind: string,
+  payload: Record<string, unknown> | null,
+  isZh: boolean,
+): string {
+  const note =
+    typeof payload?.note === "string"
+      ? payload.note
+      : typeof payload?.text === "string"
+        ? payload.text
+        : "";
+  if (note) return note;
+  switch (kind) {
+    case "created":
+      return isZh ? "创建了任务" : "Created work item";
+    case "accepted":
+      return isZh ? "验收通过" : "Accepted work item";
+    case "rejected":
+      return isZh ? "退回修改" : "Requested changes";
+    case "review":
+      return isZh ? "提交验收" : "Submitted for review";
+    case "status":
+      return isZh
+        ? `状态变更：${String(payload?.to ?? payload?.status ?? "")}`
+        : `Status changed: ${String(payload?.to ?? payload?.status ?? "")}`;
+    default:
+      return kind;
+  }
+}
+
+export function PrecisionWorkItemDetail({
+  itemNumber,
+  botId,
+  threadRef,
+  onSelectItemNumber,
+}: PrecisionWorkItemDetailProps) {
+  const { locale } = useI18n();
+  const isZh = locale === "zh-CN";
+
+  const [items, setItems] = useState<WorkItem[]>([]);
+  const [listLoading, setListLoading] = useState(true);
+  const [detail, setDetail] = useState<WorkItemDetail | null>(null);
+  const [detailLoading, setDetailLoading] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  const [reviewNote, setReviewNote] = useState("");
+  const [commentDraft, setCommentDraft] = useState("");
+  const [submitting, setSubmitting] = useState(false);
+
+  const loadList = useCallback(async () => {
+    setListLoading(true);
+    setError(null);
+    try {
+      const rows = await listWorkItems({ includeClosed: true });
+      setItems(rows);
+    } catch (err) {
+      setError(
+        err instanceof Error
+          ? err.message
+          : isZh
+            ? "无法加载 Hub 任务列表"
+            : "Failed to load Hub work items",
+      );
+    } finally {
+      setListLoading(false);
+    }
+  }, [isZh]);
+
+  useEffect(() => {
+    void loadList();
+  }, [loadList]);
+
+  const matchedItem = useMemo(() => {
+    if (typeof itemNumber !== "number") return null;
+    return items.find((it) => it.number === itemNumber) ?? null;
+  }, [itemNumber, items]);
+
+  const loadDetail = useCallback(
+    async (id: string) => {
+      setDetailLoading(true);
+      setError(null);
+      try {
+        const res = await getWorkItem(id);
+        setDetail(res);
+      } catch (err) {
+        setError(
+          err instanceof Error
+            ? err.message
+            : isZh
+              ? "无法加载任务详情"
+              : "Failed to load work item details",
+        );
+      } finally {
+        setDetailLoading(false);
+      }
+    },
+    [isZh],
+  );
+
+  useEffect(() => {
+    if (!matchedItem) {
+      setDetail(null);
+      return;
+    }
+    void loadDetail(matchedItem.id);
+  }, [loadDetail, matchedItem]);
+
+  const handleReviewAction = async (action: "accept" | "reject") => {
+    if (!detail || submitting) return;
+    const note =
+      reviewNote.trim() ||
+      (action === "accept"
+        ? isZh
+          ? "验收通过"
+          : "Accepted"
+        : isZh
+          ? "请按意见修改"
+          : "Please revise");
+    setSubmitting(true);
+    try {
+      if (action === "accept") {
+        await acceptWorkItem(detail.id, note);
+      } else {
+        await rejectWorkItem(detail.id, note);
+      }
+      setReviewNote("");
+      await Promise.all([loadList(), loadDetail(detail.id)]);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const handleComment = async () => {
+    if (!detail || !commentDraft.trim() || submitting) return;
+    setSubmitting(true);
+    try {
+      await commentWorkItem(detail.id, commentDraft.trim());
+      setCommentDraft("");
+      await loadDetail(detail.id);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  // Scoped list for overview when no specific itemNumber is active:
+  // never dump unrelated global Hub tasks inside a conversation stage.
+  const isThreadScoped = Boolean(botId || threadRef);
+  const visibleList = useMemo(() => {
+    let list: WorkItem[];
+    if (botId) {
+      list = items.filter((it) => it.bot_id === botId);
+    } else if (threadRef) {
+      const needle = threadRef.trim().toLowerCase();
+      list = items.filter(
+        (it) =>
+          it.title.toLowerCase().includes(needle) ||
+          it.body.toLowerCase().includes(needle),
+      );
+    } else {
+      list = items;
+    }
+    return [...list].sort((a, b) => b.updated_at - a.updated_at);
+  }, [botId, items, threadRef]);
+
+  // ── Detail view when itemNumber is selected ──────────────────────────────
+  if (typeof itemNumber === "number") {
+    const active = detail ?? matchedItem;
+    const statusMeta = active ? getStatusMeta(active.status, isZh) : null;
+
+    return (
+      <div
+        data-testid="precision-work-item-detail"
+        className="flex h-full min-h-0 flex-col bg-surface font-sans text-foreground"
+      >
+        {/* 40px flush sub-header */}
+        <div className="box-border flex h-10 shrink-0 items-center justify-between gap-2 border-b border-border-outline bg-surface px-3">
+          <div className="flex min-w-0 items-center gap-2">
+            <Button
+              variant="ghost"
+              size="icon-xs"
+              onClick={() => onSelectItemNumber?.(null)}
+              title={isZh ? "返回任务列表" : "Back to work items"}
+            >
+              <ArrowLeft size={14} strokeWidth={1.8} />
+            </Button>
+            <span className="font-mono text-xs font-semibold text-foreground">
+              #{itemNumber}
+            </span>
+            {statusMeta ? (
+              <Badge variant="outline">
+                <StatusDot tone={statusMeta.dot} size="xs" />
+                {statusMeta.label}
+              </Badge>
+            ) : null}
+          </div>
+          <Button
+            variant="ghost"
+            size="icon-xs"
+            onClick={() => {
+              void loadList();
+              if (matchedItem) void loadDetail(matchedItem.id);
+            }}
+            title={isZh ? "刷新" : "Refresh"}
+          >
+            <RotateCcw size={13} strokeWidth={1.8} />
+          </Button>
+        </div>
+
+        {/* Scrollable detail body */}
+        <div className="flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto px-4 pb-6 pt-4">
+          {listLoading || (detailLoading && !active) ? (
+            <div className="flex items-center gap-2 py-4 text-[13px] text-foreground-muted">
+              <Loader2 size={14} className="animate-spin" />
+              <span>{isZh ? `正在加载任务 #${itemNumber}…` : `Loading #${itemNumber}…`}</span>
+            </div>
+          ) : !active ? (
+            <div className="flex flex-col gap-2 rounded-xl bg-background p-4 text-[13px] text-foreground-secondary">
+              <div className="font-medium text-foreground">
+                {isZh ? `未在 Hub 中找到任务 #${itemNumber}` : `Work item #${itemNumber} not found on Hub`}
+              </div>
+              <div className="text-foreground-muted">
+                {error ??
+                  (isZh
+                    ? "该编号可能属于其他 Space 或尚未同步到当前 Hub。"
+                    : "It may belong to another Space or has not synced yet.")}
+              </div>
+            </div>
+          ) : (
+            <>
+              {/* Title & metadata */}
+              <div className="flex flex-col gap-1.5">
+                <h2 className="m-0 text-base font-semibold leading-snug text-foreground">
+                  {active.title}
+                </h2>
+                <div className="flex flex-wrap items-center gap-2 text-xs text-foreground-muted">
+                  {active.requested_by_name ? (
+                    <span>
+                      {isZh ? "发起：" : "Requested by "}
+                      <strong className="font-medium text-foreground-secondary">
+                        {active.requested_by_name}
+                      </strong>
+                    </span>
+                  ) : null}
+                  {active.kind ? (
+                    <Badge variant="mono">{active.kind}</Badge>
+                  ) : null}
+                  <span>{formatEventTime(active.updated_at)}</span>
+                </div>
+              </div>
+
+              {error ? (
+                <div className="rounded-lg bg-danger/10 px-3 py-2 text-xs text-danger">
+                  {error}
+                </div>
+              ) : null}
+
+              {/* Acceptance criteria (done_means) */}
+              {active.done_means ? (
+                <div className="flex flex-col gap-1.5 rounded-xl bg-background p-3.5">
+                  <div className="flex items-center gap-1.5 text-xs font-semibold text-foreground-secondary">
+                    <CheckCircle2 size={13} strokeWidth={1.8} />
+                    <span>{isZh ? "验收标准" : "Definition of done"}</span>
+                  </div>
+                  <div className="whitespace-pre-wrap text-[13px] leading-relaxed text-foreground">
+                    {active.done_means}
+                  </div>
+                </div>
+              ) : null}
+
+              {/* Description body */}
+              {active.body ? (
+                <div className="flex flex-col gap-1.5">
+                  <div className="text-xs font-semibold text-foreground-secondary">
+                    {isZh ? "任务详情" : "Description"}
+                  </div>
+                  <div className="whitespace-pre-wrap rounded-xl bg-background p-3.5 text-[13px] leading-relaxed text-foreground">
+                    {active.body}
+                  </div>
+                </div>
+              ) : null}
+
+              {/* Review actions when in review */}
+              {active.status === "review" ? (
+                <div className="flex flex-col gap-2.5 rounded-xl border border-border-outline bg-background p-3.5">
+                  <div className="text-xs font-semibold text-foreground">
+                    {isZh ? "待验收操作" : "Review decision"}
+                  </div>
+                  <Input
+                    size="sm"
+                    value={reviewNote}
+                    onChange={(e) => setReviewNote(e.target.value)}
+                    placeholder={
+                      isZh
+                        ? "验收备注或修改意见（可选）…"
+                        : "Acceptance note or revision feedback…"
+                    }
+                  />
+                  <div className="flex items-center gap-2">
+                    <Button
+                      variant="default"
+                      size="sm"
+                      disabled={submitting}
+                      onClick={() => void handleReviewAction("accept")}
+                    >
+                      <Check size={13} strokeWidth={2} />
+                      <span>{isZh ? "验收通过" : "Accept"}</span>
+                    </Button>
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      disabled={submitting}
+                      onClick={() => void handleReviewAction("reject")}
+                    >
+                      <X size={13} strokeWidth={2} />
+                      <span>{isZh ? "退回修改" : "Request changes"}</span>
+                    </Button>
+                  </div>
+                </div>
+              ) : null}
+
+              {/* Close note if closed */}
+              {active.close_note ? (
+                <div className="rounded-xl bg-background px-3.5 py-2.5 text-[13px] text-foreground-secondary">
+                  <span className="mr-1.5 font-semibold text-foreground">
+                    {isZh ? "结单备注：" : "Close note: "}
+                  </span>
+                  {active.close_note}
+                </div>
+              ) : null}
+
+              {/* Event timeline */}
+              {detail?.events && detail.events.length > 0 ? (
+                <div className="flex flex-col gap-2">
+                  <div className="flex items-center gap-1.5 text-xs font-semibold text-foreground-secondary">
+                    <MessageSquare size={13} strokeWidth={1.8} />
+                    <span>
+                      {isZh
+                        ? `动态与评论 (${detail.events.length})`
+                        : `Activity (${detail.events.length})`}
+                    </span>
+                  </div>
+                  <div className="flex flex-col gap-1.5">
+                    {detail.events.map((ev) => (
+                      <div
+                        key={ev.id}
+                        className="flex flex-col gap-0.5 rounded-lg bg-background px-3 py-2 text-[12.5px]"
+                      >
+                        <div className="flex items-center justify-between gap-2 text-[11px] text-foreground-muted">
+                          <span className="font-medium text-foreground-secondary">
+                            {ev.actor_ref || ev.actor_kind}
+                          </span>
+                          <span className="font-mono">{formatEventTime(ev.at)}</span>
+                        </div>
+                        <div className="whitespace-pre-wrap leading-relaxed text-foreground">
+                          {describeEvent(ev.kind, ev.payload, isZh)}
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              ) : null}
+            </>
+          )}
+        </div>
+
+        {/* Bottom comment bar */}
+        {detail ? (
+          <div className="flex shrink-0 items-center gap-2 border-t border-border-outline bg-surface px-3.5 py-2.5">
+            <Input
+              size="sm"
+              value={commentDraft}
+              onChange={(e) => setCommentDraft(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === "Enter" && !e.shiftKey) {
+                  e.preventDefault();
+                  void handleComment();
+                }
+              }}
+              placeholder={isZh ? "添加任务评论或补充说明…" : "Add a comment…"}
+              className="flex-1"
+            />
+            <Button
+              variant="outline"
+              size="sm"
+              disabled={submitting || !commentDraft.trim()}
+              onClick={() => void handleComment()}
+            >
+              <Send size={13} strokeWidth={1.8} />
+              <span>{isZh ? "发送" : "Send"}</span>
+            </Button>
+          </div>
+        ) : null}
+      </div>
+    );
+  }
+
+  // ── List overview when Task tab opened directly without a specific #N ────
+  return (
+    <div
+      data-testid="precision-work-items-list"
+      className="flex h-full min-h-0 flex-col bg-surface font-sans text-foreground"
+    >
+      <div className="box-border flex h-10 shrink-0 items-center justify-between gap-2 border-b border-border-outline bg-surface px-3.5">
+        <span className="text-[13px] font-semibold text-foreground">
+          {isThreadScoped
+            ? isZh
+              ? `关联任务 (${visibleList.length})`
+              : `Linked Tasks (${visibleList.length})`
+            : isZh
+              ? `Hub 任务 (${visibleList.length})`
+              : `Work Items (${visibleList.length})`}
+        </span>
+        <Button
+          variant="ghost"
+          size="icon-xs"
+          onClick={() => void loadList()}
+          title={isZh ? "刷新任务" : "Refresh"}
+        >
+          <RotateCcw size={13} strokeWidth={1.8} />
+        </Button>
+      </div>
+
+      <div className="flex min-h-0 flex-1 flex-col gap-1.5 overflow-y-auto p-3">
+        {listLoading ? (
+          <div className="flex items-center gap-2 px-1 py-4 text-[13px] text-foreground-muted">
+            <Loader2 size={14} className="animate-spin" />
+            <span>{isZh ? "正在加载任务…" : "Loading tasks…"}</span>
+          </div>
+        ) : visibleList.length === 0 ? (
+          <div className="rounded-xl bg-background p-4 text-[13px] text-foreground-muted">
+            {isThreadScoped
+              ? isZh
+                ? `当前对话${threadRef ? `（${threadRef}）` : ""}暂无关联任务。点击对话中的任务链接即可直接查看详情。`
+                : `No tasks linked to this conversation${threadRef ? ` (${threadRef})` : ""} yet. Click a task link in chat to inspect it.`
+              : isZh
+                ? "当前 Hub 还没有工作任务。点击对话中的 #编号 即可直接打开对应任务详情。"
+                : "No Hub work items yet. Click any #number reference in chat to open its details."}
+          </div>
+        ) : (
+          visibleList.map((item) => {
+            const meta = getStatusMeta(item.status, isZh);
+            return (
+              <NavRow
+                key={item.id}
+                density="comfortable"
+                onClick={() => onSelectItemNumber?.(item.number)}
+                trailing={
+                  <Badge variant="outline">
+                    <StatusDot tone={meta.dot} size="xs" />
+                    {meta.label}
+                  </Badge>
+                }
+                className={cn(
+                  "rounded-xl border-transparent bg-background px-3 py-2.5",
+                  "hover:border-border-outline hover:bg-surface-hover/50",
+                )}
+              >
+                <span className="shrink-0 font-mono text-xs font-semibold text-brand">
+                  #{item.number}
+                </span>
+                <span className="truncate text-[13px] font-medium text-foreground">
+                  {item.title}
+                </span>
+              </NavRow>
+            );
+          })
+        )}
+      </div>
+    </div>
+  );
+}
+
+export default PrecisionWorkItemDetail;

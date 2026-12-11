@@ -116,7 +116,7 @@ export function HubPickerPanel({ initialUri = "" }: { initialUri?: string }) {
         <Body size={13}>On the Hub computer, open Settings → Phone. Use the encrypted App code. Your existing Hubs stay saved.</Body>
         {isTauriMobile() && <Button disabled={busy !== null} onClick={() => void scan()}>Scan QR Code</Button>}
         <label className="odk-label" style={{ display: "grid", gap: 6 }}>or paste the pairing link<input type="text" autoCapitalize="none" autoCorrect="off" spellCheck={false} value={uri} onChange={e => setUri(e.target.value)} placeholder="offdesk://pair?…" style={{ ...field, marginTop: 8 }} /></label>
-        <Button kind="secondary" disabled={busy !== null || !uri.trim()} onClick={() => void run("Reading pairing code…", async () => { const result = await pairingIdentity(uri.trim()); if (mounted.current) { setUri(uri.trim()); setIdentity(result); } })}>Continue</Button>
+        <Button kind="secondary" disabled={busy !== null || !uri.trim()} onClick={() => void run("Reading pairing code…", async () => { const cleaned = uri.replace(/\s+/g, ""); const result = await pairingIdentity(cleaned); if (mounted.current) { setUri(cleaned); setIdentity(result); } })}>Continue</Button>
       </>}
     </>}
     {busy && <Body size={13}><span role="status">{busy}</span></Body>}

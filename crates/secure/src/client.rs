@@ -280,6 +280,8 @@ impl Client {
         let id = uuid::Uuid::new_v4().to_string();
         let (tx, rx) = oneshot::channel();
         self.inner.pending.lock().await.insert(id.clone(), tx);
+        let is_file_transfer = path.contains("/fs/read") || path.contains("/fs/upload/");
+        let timeout_secs = if is_file_transfer { 180 } else { 40 };
         if let Err(error) = self
             .send(Request::Http {
                 id: id.clone(),
@@ -292,7 +294,7 @@ impl Client {
             self.inner.pending.lock().await.remove(&id);
             return Err(error);
         }
-        let result = tokio::time::timeout(Duration::from_secs(40), rx).await;
+        let result = tokio::time::timeout(Duration::from_secs(timeout_secs), rx).await;
         self.inner.pending.lock().await.remove(&id);
         match result {
             Ok(Ok(result)) => match result? {

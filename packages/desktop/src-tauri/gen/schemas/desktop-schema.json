@@ -639,6 +639,48 @@
           "markdownDescription": "Enables the mobile_hub_url command without any pre-configured scope."
         },
         {
+          "description": "Enables the native_term_close command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-native-term-close",
+          "markdownDescription": "Enables the native_term_close command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the native_term_feed command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-native-term-feed",
+          "markdownDescription": "Enables the native_term_feed command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the native_term_open command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-native-term-open",
+          "markdownDescription": "Enables the native_term_open command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the native_term_plain_lines command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-native-term-plain-lines",
+          "markdownDescription": "Enables the native_term_plain_lines command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the native_term_resize command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-native-term-resize",
+          "markdownDescription": "Enables the native_term_resize command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the native_term_scroll command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-native-term-scroll",
+          "markdownDescription": "Enables the native_term_scroll command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the native_term_snap_bottom command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-native-term-snap-bottom",
+          "markdownDescription": "Enables the native_term_snap_bottom command without any pre-configured scope."
+        },
+        {
           "description": "Enables the open_download command without any pre-configured scope.",
           "type": "string",
           "const": "allow-open-download",
@@ -759,6 +801,12 @@
           "markdownDescription": "Enables the start_oauth_listener command without any pre-configured scope."
         },
         {
+          "description": "Enables the ui_apply command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-ui-apply",
+          "markdownDescription": "Enables the ui_apply command without any pre-configured scope."
+        },
+        {
           "description": "Enables the ui_check command without any pre-configured scope.",
           "type": "string",
           "const": "allow-ui-check",
@@ -865,6 +913,48 @@
           "type": "string",
           "const": "deny-mobile-hub-url",
           "markdownDescription": "Denies the mobile_hub_url command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the native_term_close command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-native-term-close",
+          "markdownDescription": "Denies the native_term_close command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the native_term_feed command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-native-term-feed",
+          "markdownDescription": "Denies the native_term_feed command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the native_term_open command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-native-term-open",
+          "markdownDescription": "Denies the native_term_open command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the native_term_plain_lines command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-native-term-plain-lines",
+          "markdownDescription": "Denies the native_term_plain_lines command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the native_term_resize command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-native-term-resize",
+          "markdownDescription": "Denies the native_term_resize command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the native_term_scroll command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-native-term-scroll",
+          "markdownDescription": "Denies the native_term_scroll command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the native_term_snap_bottom command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-native-term-snap-bottom",
+          "markdownDescription": "Denies the native_term_snap_bottom command without any pre-configured scope."
         },
         {
           "description": "Denies the open_download command without any pre-configured scope.",
@@ -985,6 +1075,12 @@
           "type": "string",
           "const": "deny-start-oauth-listener",
           "markdownDescription": "Denies the start_oauth_listener command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the ui_apply command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-ui-apply",
+          "markdownDescription": "Denies the ui_apply command without any pre-configured scope."
         },
         {
           "description": "Denies the ui_check command without any pre-configured scope.",

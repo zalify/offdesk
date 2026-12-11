@@ -1,0 +1,365 @@
+import { describe, expect, it, vi } from 'vitest'
+import type {
+  CloudCanvasSummary,
+  CloudDocSummary,
+  CloudTaskItem,
+  CloudTaskList,
+} from '@offdesk/shared'
+import {
+  CLOUD_CONFIG_STORAGE_KEY,
+  CloudApiError,
+  CloudClient,
+  DEFAULT_CLOUD_BASE_URL,
+  clearCloudConfig,
+  createCloudClient,
+  createCloudWorkspaceController,
+  loadCloudConfig,
+  normalizeCloudBaseUrl,
+  saveCloudConfig,
+  type CloudFetch,
+} from './cloudClient'
+import { createMemoryStorage } from './localTaskRefs'
+
+function jsonResponse(body: unknown, status = 200, statusText = 'OK'): Response {
+  return new Response(JSON.stringify(body), {
+    status,
+    statusText,
+    headers: { 'Content-Type': 'application/json' },
+  })
+}
+
+describe('normalizeCloudBaseUrl', () => {
+  it('defaults to https://offdesk.so when omitted or blank', () => {
+    expect(normalizeCloudBaseUrl()).toBe(DEFAULT_CLOUD_BASE_URL)
+    expect(normalizeCloudBaseUrl('')).toBe(DEFAULT_CLOUD_BASE_URL)
+    expect(normalizeCloudBaseUrl('   ')).toBe(DEFAULT_CLOUD_BASE_URL)
+    expect(normalizeCloudBaseUrl(null)).toBe(DEFAULT_CLOUD_BASE_URL)
+  })
+
+  it('normalizes trailing slashes, missing schemes, and redundant /api/v1 suffixes', () => {
+    expect(normalizeCloudBaseUrl('https://offdesk.so/')).toBe('https://offdesk.so')
+    expect(normalizeCloudBaseUrl('https://offdesk.so///')).toBe('https://offdesk.so')
+    expect(normalizeCloudBaseUrl('cloud.acme.internal/')).toBe('https://cloud.acme.internal')
+    expect(normalizeCloudBaseUrl('https://cloud.acme.internal/api/v1/')).toBe(
+      'https://cloud.acme.internal',
+    )
+    expect(normalizeCloudBaseUrl('http://localhost:8787/')).toBe('http://localhost:8787')
+  })
+})
+
+describe('Cloud config persistence (offdesk:cloud:config)', () => {
+  it('saves, loads, and clears config safely under offdesk:cloud:config', () => {
+    const storage = createMemoryStorage()
+
+    expect(loadCloudConfig(storage)).toBeNull()
+
+    const saved = saveCloudConfig(
+      { baseUrl: 'https://cloud.selfhosted.io/', token: '  tok_secret_123  ' },
+      storage,
+    )
+    expect(saved).toEqual({
+      baseUrl: 'https://cloud.selfhosted.io',
+      token: 'tok_secret_123',
+    })
+    expect(storage.getItem(CLOUD_CONFIG_STORAGE_KEY)).toBe(JSON.stringify(saved))
+
+    expect(loadCloudConfig(storage)).toEqual(saved)
+
+    clearCloudConfig(storage)
+    expect(loadCloudConfig(storage)).toBeNull()
+  })
+
+  it('handles corrupted JSON and SSR/no-storage environments gracefully', () => {
+    const storage = createMemoryStorage()
+    storage.setItem(CLOUD_CONFIG_STORAGE_KEY, '{broken-json')
+    expect(loadCloudConfig(storage)).toBeNull()
+
+    // In Node/SSR without window.localStorage, default calls should never throw
+    expect(() => loadCloudConfig()).not.toThrow()
+    expect(() => saveCloudConfig({ baseUrl: 'https://offdesk.so', token: 't' })).not.toThrow()
+    expect(() => clearCloudConfig()).not.toThrow()
+  })
+})
+
+describe('CloudClient', () => {
+  const sampleLists: CloudTaskList[] = [
+    { id: 'l-off', orgSlug: 'zalify', key: 'OFF', name: 'OffDesk Core', kind: 'team', openCount: 4 },
+    { id: 'l-zal', orgSlug: 'zalify', key: 'ZAL', name: 'Zalify Platform', kind: 'team', openCount: 2 },
+  ]
+  const sampleTasks: CloudTaskItem[] = [
+    { id: 't-1', ref: 'OFF-163', listKey: 'OFF', title: 'Cloud API client', status: 'in-progress' },
+    { id: 't-2', ref: 'ZAL-10', listKey: 'ZAL', title: 'Billing webhook', status: 'not-started' },
+  ]
+  const sampleDocs: CloudDocSummary[] = [
+    { id: 'd-1', title: 'Architecture Spec', listKey: 'OFF', updatedAt: 1_700_000_000_000 },
+  ]
+  const sampleCanvases: CloudCanvasSummary[] = [
+    { id: 'c-1', title: 'System Diagram', listKey: 'OFF', updatedAt: 1_700_000_000_000, nodeCount: 12 },
+  ]
+
+  it('sends Bearer auth headers and targets /api/v1 on default baseUrl', async () => {
+    const fetchMock = vi.fn<CloudFetch>(async (input) => {
+      const url = String(input)
+      if (url.endsWith('/api/v1/lists')) return jsonResponse({ lists: sampleLists })
+      if (url.endsWith('/api/v1/tasks')) return jsonResponse({ tasks: sampleTasks })
+      if (url.includes('/api/v1/tasks?listId=l-off')) return jsonResponse([sampleTasks[0]])
+      if (url.includes('/api/v1/docs?teamId=team-1')) return jsonResponse({ docs: sampleDocs })
+      if (url.includes('/api/v1/canvases?docId=d-1')) {
+        return jsonResponse({ canvases: sampleCanvases })
+      }
+      return jsonResponse({}, 404, 'Not Found')
+    })
+
+    const client = createCloudClient({ token: 'tok_abc', fetchImpl: fetchMock })
+    expect(client.baseUrl).toBe('https://offdesk.so')
+    expect(client.isSelfHosted).toBe(false)
+
+    const lists = await client.fetchTeamsAndLists()
+    const allTasks = await client.fetchTasks()
+    const filteredTasks = await client.fetchTasks('l-off')
+    const docs = await client.fetchDocs('team-1')
+    const canvases = await client.fetchCanvases('d-1')
+
+    expect(lists).toEqual(sampleLists)
+    expect(allTasks).toEqual(sampleTasks)
+    expect(filteredTasks).toEqual([sampleTasks[0]])
+    expect(docs).toEqual(sampleDocs)
+    expect(canvases).toEqual(sampleCanvases)
+
+    const [firstUrl, firstInit] = fetchMock.mock.calls[0]
+    expect(firstUrl).toBe('https://offdesk.so/api/v1/lists')
+    expect(firstInit?.headers).toMatchObject({
+      Accept: 'application/json',
+      Authorization: 'Bearer tok_abc',
+    })
+  })
+
+  it('supports custom self-hosted base URLs without leaking auth header when logged out', async () => {
+    const fetchMock = vi.fn<CloudFetch>(async () => jsonResponse({ lists: sampleLists }))
+    const client = new CloudClient({
+      baseUrl: 'https://offdesk.company.internal/api/v1/',
+      fetchImpl: fetchMock,
+    })
+
+    expect(client.baseUrl).toBe('https://offdesk.company.internal')
+    expect(client.isSelfHosted).toBe(true)
+
+    await client.fetchTeamsAndLists()
+
+    const [url, init] = fetchMock.mock.calls[0]
+    expect(url).toBe('https://offdesk.company.internal/api/v1/lists')
+    expect((init?.headers as Record<string, string>).Authorization).toBeUndefined()
+  })
+
+  it('promotes a local ODK-* task to a Cloud team list and validates localRef', async () => {
+    const fetchMock = vi.fn<CloudFetch>(async () =>
+      jsonResponse({ cloudRef: 'OFF-204', taskId: 'task_204', listId: 'l-off' }),
+    )
+    const client = createCloudClient({
+      baseUrl: 'https://offdesk.so',
+      token: 'tok_promote',
+      fetchImpl: fetchMock,
+    })
+
+    const promoted = await client.promoteLocalTask({
+      localRef: 'ODK-7',
+      title: 'Fix terminal scrollback',
+      targetListId: 'l-off',
+      description: 'Promoted from local session',
+    })
+
+    expect(promoted).toEqual({
+      cloudRef: 'OFF-204',
+      taskId: 'task_204',
+      listId: 'l-off',
+    })
+
+    const [url, init] = fetchMock.mock.calls[0]
+    expect(url).toBe('https://offdesk.so/api/v1/tasks/promote')
+    expect(init?.method).toBe('POST')
+    expect(init?.headers).toMatchObject({
+      'Content-Type': 'application/json',
+      Authorization: 'Bearer tok_promote',
+    })
+    expect(JSON.parse(String(init?.body))).toEqual({
+      localRef: 'ODK-7',
+      title: 'Fix terminal scrollback',
+      targetListId: 'l-off',
+      description: 'Promoted from local session',
+    })
+
+    await expect(
+      client.promoteLocalTask({
+        localRef: 'OFF-12',
+        title: 'Not a local ref',
+        targetListId: 'l-off',
+      }),
+    ).rejects.toThrow(CloudApiError)
+  })
+
+  it('probes health without throwing on errors or offline failures', async () => {
+    const healthyFetch = vi.fn<CloudFetch>(async () =>
+      jsonResponse({ ok: true, version: '2.4.1' }),
+    )
+    const healthyClient = createCloudClient({ fetchImpl: healthyFetch })
+    const okRes = await healthyClient.checkHealth()
+    expect(okRes.ok).toBe(true)
+    expect(okRes.serverVersion).toBe('2.4.1')
+    expect(okRes.latencyMs).toBeGreaterThanOrEqual(0)
+
+    const offlineFetch = vi.fn<CloudFetch>(async () => {
+      throw new TypeError('Failed to fetch')
+    })
+    const offlineClient = createCloudClient({ fetchImpl: offlineFetch })
+    const failRes = await offlineClient.checkHealth()
+    expect(failRes.ok).toBe(false)
+    expect(failRes.serverVersion).toBeUndefined()
+  })
+
+  it('throws structured CloudApiError on HTTP 401 and network failures', async () => {
+    const unauthFetch = vi.fn<CloudFetch>(async () =>
+      jsonResponse({ message: 'Invalid token', code: 'TOKEN_EXPIRED' }, 401, 'Unauthorized'),
+    )
+    const client = createCloudClient({ token: 'expired', fetchImpl: unauthFetch })
+
+    await expect(client.fetchTeamsAndLists()).rejects.toMatchObject({
+      name: 'CloudApiError',
+      status: 401,
+      code: 'TOKEN_EXPIRED',
+      isUnauthorized: true,
+      isNetworkError: false,
+    })
+
+    const netFetch = vi.fn<CloudFetch>(async () => {
+      throw new TypeError('ECONNREFUSED')
+    })
+    const offlineClient = createCloudClient({ token: 'tok', fetchImpl: netFetch })
+
+    await expect(offlineClient.fetchTasks()).rejects.toMatchObject({
+      name: 'CloudApiError',
+      isNetworkError: true,
+    })
+  })
+})
+
+describe('createCloudWorkspaceController (useCloudWorkspace state machine)', () => {
+  it('stays logged-out with local ODK list when no token is present, and supports mock preview', () => {
+    const storage = createMemoryStorage()
+
+    const localOnly = createCloudWorkspaceController({ storage, fallbackToMock: false })
+    const snap1 = localOnly.getSnapshot()
+    expect(snap1.status).toBe('logged-out')
+    expect(snap1.isPreview).toBe(false)
+    expect(snap1.lists.some((l) => l.key === 'ODK')).toBe(true)
+
+    const preview = createCloudWorkspaceController({ storage, fallbackToMock: true })
+    const snap2 = preview.getSnapshot()
+    expect(snap2.status).toBe('logged-out')
+    expect(snap2.isPreview).toBe(true)
+    expect(snap2.lists.length).toBeGreaterThan(1)
+    expect(snap2.tasks.length).toBeGreaterThan(0)
+  })
+
+  it('connects, fetches multi-list data, promotes ODK tasks, and disconnects cleanly', async () => {
+    const storage = createMemoryStorage()
+    const fetchMock = vi.fn<CloudFetch>(async (input) => {
+      const url = String(input)
+      if (url.endsWith('/api/v1/lists')) {
+        return jsonResponse({
+          lists: [
+            { id: 'l-off', orgSlug: 'zalify', key: 'OFF', name: 'OffDesk Core', kind: 'team', openCount: 3 },
+          ],
+        })
+      }
+      if (url.endsWith('/api/v1/tasks')) {
+        return jsonResponse({
+          tasks: [
+            { id: 't-1', ref: 'OFF-163', listKey: 'OFF', title: 'Cloud client', status: 'in-progress' },
+          ],
+        })
+      }
+      if (url.endsWith('/api/v1/docs')) return jsonResponse({ docs: [] })
+      if (url.endsWith('/api/v1/canvases')) return jsonResponse({ canvases: [] })
+      if (url.endsWith('/api/v1/tasks/promote')) {
+        return jsonResponse({ cloudRef: 'OFF-301', taskId: 'task_301', listId: 'l-off' })
+      }
+      return jsonResponse({}, 404)
+    })
+
+    const controller = createCloudWorkspaceController({
+      storage,
+      fetchImpl: fetchMock,
+      fallbackToMock: false,
+    })
+
+    await expect(
+      controller.promoteLocalTask({ localRef: 'ODK-1', title: 'Fail logged out', targetListId: 'l-off' }),
+    ).rejects.toThrow(CloudApiError)
+
+    const statuses: string[] = []
+    controller.subscribe(() => {
+      statuses.push(controller.getSnapshot().status)
+    })
+
+    await controller.connect({
+      baseUrl: 'https://selfhosted.example.com/',
+      token: 'tok_live',
+    })
+
+    expect(statuses).toEqual(['loading', 'connected'])
+    const connected = controller.getSnapshot()
+    expect(connected.status).toBe('connected')
+    expect(connected.isPreview).toBe(false)
+    expect(connected.baseUrl).toBe('https://selfhosted.example.com')
+    expect(connected.isSelfHosted).toBe(true)
+    expect(connected.lists).toHaveLength(1)
+    expect(connected.tasks).toHaveLength(1)
+    expect(loadCloudConfig(storage)).toEqual({
+      baseUrl: 'https://selfhosted.example.com',
+      token: 'tok_live',
+    })
+
+    const promoted = await controller.promoteLocalTask({
+      localRef: 'ODK-1',
+      title: 'Promote me',
+      targetListId: 'l-off',
+    })
+    expect(promoted.cloudRef).toBe('OFF-301')
+
+    controller.disconnect()
+    expect(controller.getSnapshot().status).toBe('logged-out')
+    expect(loadCloudConfig(storage)).toBeNull()
+  })
+
+  it('falls back gracefully on offline errors and reports HTTP errors accurately', async () => {
+    const storage = createMemoryStorage()
+    const offlineFetch = vi.fn<CloudFetch>(async () => {
+      throw new TypeError('Network unreachable')
+    })
+
+    const controller = createCloudWorkspaceController({
+      storage,
+      fetchImpl: offlineFetch,
+      fallbackToMock: true,
+    })
+
+    await controller.connect({ token: 'tok_offline' })
+    const snap = controller.getSnapshot()
+    expect(snap.status).toBe('offline')
+    expect(snap.isPreview).toBe(true)
+    expect(snap.lists.length).toBeGreaterThan(0)
+    expect(snap.error).toContain('Network unreachable')
+
+    const authFailFetch = vi.fn<CloudFetch>(async () =>
+      jsonResponse({ message: 'Unauthorized' }, 401, 'Unauthorized'),
+    )
+    const errController = createCloudWorkspaceController({
+      storage: createMemoryStorage(),
+      fetchImpl: authFailFetch,
+      fallbackToMock: false,
+    })
+    await errController.connect({ token: 'bad_tok' })
+    expect(errController.getSnapshot().status).toBe('error')
+    expect(errController.getSnapshot().error).toBe('Unauthorized')
+  })
+})

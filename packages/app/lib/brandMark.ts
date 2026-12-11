@@ -1,10 +1,36 @@
-// The mark, as site/scripts/brand.mjs draws it (brandMark.test.ts keeps these
-// the same as docs/media/mark.svg): Offdesk's hand-drawn desk and three speed
-// lines (traced fills), and a terminal window tilted −14° off it with the
-// `>_` prompt in it. Placed in a 40 × 32 box, the drawing centred, as
-// docs/media/mark.svg has it.
+// Offdesk Precision v3 Brand Mark: Offset O (Direction A).
+// Two solid interlocking offset geometric arcs in a 160 × 160 viewBox.
+// Upper arc uses ink/foreground (`currentColor`); lower arc uses the active
+// brand accent (`var(--color-brand, #4F46E5)`).
 
-export const MARK_VIEWBOX = "0 0 40 32";
+export const MARK_VIEWBOX = "0 0 160 160";
+export const MARK_UPPER_ARC =
+  "M117.5 34.5C105.5 23.5 89.6 17 72 17C38.9 17 12 43.9 12 77C12 94.6 18.5 110.5 29.5 122.5L51.5 100.5C45.9 94.2 42.5 86 42.5 77C42.5 60.7 55.7 47.5 72 47.5C81 47.5 89.2 50.9 95.5 56.5L117.5 34.5Z";
+export const MARK_LOWER_ARC =
+  "M130.5 37.5L108.5 59.5C114.1 65.8 117.5 74 117.5 83C117.5 99.3 104.3 112.5 88 112.5C79 112.5 70.8 109.1 64.5 103.5L42.5 125.5C54.5 136.5 70.4 143 88 143C121.1 143 148 116.1 148 83C148 65.4 141.5 49.5 130.5 37.5Z";
+export const MARK_UPPER_FILL = "currentColor";
+export const MARK_LOWER_FILL = "var(--color-brand, #111318)";
+export const MARK_DEFAULT_BRAND_HEX = "#111318";
+
+/**
+ * Standalone SVG export for the Offset O (Direction A) mark.
+ * Defaults to explicit hex `#4F46E5` for the lower arc so exported SVGs
+ * render outside CSS custom-property contexts.
+ */
+export function brandMarkSvg(options?: {
+  upperFill?: string;
+  lowerFill?: string;
+  size?: number;
+}): string {
+  const upperFill = options?.upperFill ?? MARK_UPPER_FILL;
+  const lowerFill = options?.lowerFill ?? MARK_DEFAULT_BRAND_HEX;
+  const sizeAttr = options?.size ? ` width="${options.size}" height="${options.size}"` : "";
+  return `<svg xmlns="http://www.w3.org/2000/svg"${sizeAttr} viewBox="${MARK_VIEWBOX}" fill="none"><path d="${MARK_UPPER_ARC}" fill="${upperFill}"/><path d="${MARK_LOWER_ARC}" fill="${lowerFill}"/></svg>`;
+}
+
+// Legacy v1 desk-and-terminal mark constants preserved for backward
+// compatibility with existing exports and docs/site sync checks.
+export const MARK_LEGACY_VIEWBOX = "0 0 40 32";
 export const MARK_PLACE = "translate(-10.166 -12.133) scale(0.057)";
 export const MARK_TRACED = [
   "translate(513.875 495.125) scale(2.211) translate(-143.79 -105.01)",

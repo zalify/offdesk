@@ -8,16 +8,10 @@ import { Bot } from "lucide-react";
 
 import { colors } from "@/lib/colors";
 import {
-  MARK_CHEVRON,
-  MARK_DESK,
-  MARK_PLACE,
-  MARK_SPEED,
-  MARK_TILT,
-  MARK_TRACED,
-  MARK_UNDERSCORE,
+  MARK_LOWER_ARC,
+  MARK_LOWER_FILL,
+  MARK_UPPER_ARC,
   MARK_VIEWBOX,
-  MARK_WINDOW,
-  markWeights,
 } from "@/lib/brandMark";
 import "./Primitives.css";
 import { rem } from "@/lib/rem";
@@ -423,18 +417,12 @@ export function Donut({
   );
 }
 
-/** The desk with a terminal window flying off it (logo v1). */
+/** Offdesk Precision v3 Offset O (Direction A) geometric mark. */
 export function Logo({ size = 28, title }: { size?: number; title?: string }) {
-  const height = Math.round((size * 32) / 40);
-  // Small sizes drop the speed lines and the underscore and draw heavier, as
-  // the brand's small icons do.
-  const detail = size >= 32 ? "full" : "medium";
-  const weight = markWeights(detail);
-  const ink = colors.fg0;
   return (
     <svg
       width={size}
-      height={height}
+      height={size}
       viewBox={MARK_VIEWBOX}
       fill="none"
       role={title ? "img" : undefined}
@@ -442,41 +430,31 @@ export function Logo({ size = 28, title }: { size?: number; title?: string }) {
       aria-hidden={title ? undefined : true}
       style={{ flexShrink: 0 }}
     >
-      <g transform={MARK_PLACE}>
-        <g transform={MARK_TRACED[0]}>
-          <g transform={MARK_TRACED[1]}>
-            <g
-              transform={MARK_TRACED[2]}
-              fill={ink}
-              stroke={weight.outline ? ink : undefined}
-              strokeWidth={weight.outline || undefined}
-              strokeLinejoin="round"
-            >
-              <path d={MARK_DESK} />
-              {detail === "full" ? MARK_SPEED.map((d) => <path key={d} d={d} />) : null}
-            </g>
-          </g>
-        </g>
-        <g transform={MARK_TILT} fill="none" stroke={ink} strokeLinecap="round" strokeLinejoin="round">
-          <path d={MARK_WINDOW} strokeWidth={weight.window} />
-          <path
-            d={detail === "full" ? `${MARK_CHEVRON} ${MARK_UNDERSCORE}` : MARK_CHEVRON}
-            stroke={colors.accent}
-            strokeWidth={weight.prompt}
-          />
-        </g>
+      <rect
+        x="2"
+        y="2"
+        width="156"
+        height="156"
+        rx="38"
+        fill="var(--odk-logo-bg, #18181B)"
+        stroke="var(--odk-logo-border, transparent)"
+        strokeWidth="4"
+      />
+      <g transform="translate(24, 24) scale(0.7)">
+        <path d={MARK_UPPER_ARC} fill="var(--odk-logo-upper, #A1A1AA)" />
+        <path d={MARK_LOWER_ARC} fill="#FFFFFF" />
       </g>
     </svg>
   );
 }
 
-/** The `offdesk/dev` lockup. */
+/** The `ODK` brand lockup. */
 export function Wordmark({ size = 18 }: { size?: number }) {
   return (
-    <div style={{ display: "flex", alignItems: "center", gap: 10 }} role="img" aria-label="Offdesk Dev">
-      <Logo size={Math.round(size * 2)} />
-      <span aria-hidden="true" style={{ fontFamily: fontDisplay, fontSize: size, fontWeight: 600, letterSpacing: "-0.02em", color: colors.fg0 }}>
-        offdesk<span className="odk-wordmark-dev">/dev</span>
+    <div style={{ display: "flex", alignItems: "center", gap: 10 }} role="img" aria-label="ODK">
+      <Logo size={Math.round(size * 1.6)} title="ODK" />
+      <span aria-hidden="true" style={{ fontFamily: fontDisplay, fontSize: size, fontWeight: 600, letterSpacing: "0.02em", color: colors.fg0 }}>
+        ODK
       </span>
     </div>
   );

@@ -1,6 +1,6 @@
 import { useLayoutEffect, useRef, useState, type CSSProperties } from "react";
 import { colors } from "@/lib/colors";
-import { fontDisplay } from "./Primitives.web";
+import { fontDisplay, Logo } from "./Primitives.web";
 import { BOOT_STEPS, pickBootTips, type BootStep } from "@/lib/bootScreen";
 import { rem } from "@/lib/rem";
 
@@ -87,24 +87,27 @@ export function BootScreen({
         }}
       >
       <div
-        aria-label="Offdesk Dev"
+        aria-label="ODK"
         role="img"
-        style={{ fontSize: rem(24), fontWeight: 600, color: colors.fg0, display: "flex", alignItems: "baseline" }}
+        style={{
+          display: "flex",
+          alignItems: "center",
+          gap: 12,
+          color: colors.fg0,
+        }}
       >
+        <Logo size={34} title="ODK" />
         <span
           aria-hidden="true"
-          className="odk-boot-anim"
           style={{
-            display: "inline-block",
-            overflow: "hidden",
-            whiteSpace: "nowrap",
-            width: `${WORDMARK.length}ch`,
-            animation: `offdeskBootType ${TYPE_MS}ms steps(${WORDMARK.length}, end) ${after(TYPE_START_MS)} both`,
+            fontSize: rem(24),
+            fontWeight: 600,
+            letterSpacing: "0.02em",
+            lineHeight: 1,
           }}
         >
-          offdesk<span style={{ color: colors.accent }}>/dev</span>
+          ODK
         </span>
-        <span className="odk-cursor" aria-hidden="true" />
       </div>
 
       <div aria-hidden="true" style={{ display: "flex", gap: 10, alignItems: "center", height: 6 }}>

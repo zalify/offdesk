@@ -1,0 +1,75 @@
+export const zhCN = {
+  // Primary navigation
+  "nav.chat": "对话",
+  "nav.tasks": "任务",
+  "nav.docsCanvas": "Artifacts",
+  "nav.files": "文件",
+  "nav.settings": "设置",
+  "nav.searchPlaceholder": "搜索对话、任务、文件或命令…",
+
+  // Stage tabs
+  "stage.canvas": "画布",
+  "stage.doc": "Artifacts",
+  "stage.task": "任务",
+  "stage.files": "文件",
+  "stage.terminal": "终端",
+
+  // Confirmation sheet
+  "confirm.approvalRequired": "需要确认",
+  "confirm.runCommand": "运行命令",
+  "confirm.runCommandPrompt": "允许运行命令「{command}」？",
+  "confirm.approve": "允许",
+  "confirm.decline": "拒绝",
+  "confirm.allowSession": "本次会话全部允许",
+
+  // Cloud multi-list tasks
+  "tasks.all": "全部任务",
+  "tasks.personalLocal": "个人（本地）",
+  "tasks.moveToCloud": "移至云端清单",
+  "tasks.startChat": "发起对话",
+  "tasks.openChat": "打开对话",
+  "tasks.defaultRefHint": "默认引用当前任务上下文",
+  "tasks.count": "{count} 项任务",
+
+  // Relay
+  "relay.direct": "直连",
+  "relay.encrypted": "端到端加密",
+  "relay.autoSwitch": "自动切换路由",
+  "relay.remoteApproval": "远程审批",
+  "relay.notConnected": "未连接",
+  "relay.connectedVia": "已通过 {mode} 连接",
+
+  // Files
+  "files.filterPlaceholder": "筛选文件名或路径…",
+  "files.referenceInChat": "在对话中引用",
+  "files.startAgentHere": "在此目录启动 Agent",
+  "files.openInTerminal": "在终端中打开",
+
+  // Settings — Appearance, Theme & Language (D8)
+  "settings.appearanceTitle": "外观与语言",
+  "settings.language": "语言",
+  "settings.languageFollowSystem": "跟随系统",
+  "settings.languageZhCN": "简体中文",
+  "settings.languageEnUS": "English",
+  "settings.appearanceMode": "外观模式",
+  "settings.appearanceSystem": "跟随系统",
+  "settings.appearanceLight": "浅色",
+  "settings.appearanceDark": "深色",
+  "settings.accentTheme": "强调色主题",
+  "settings.terminalAlwaysDark": "终端始终使用深色表面",
+  "settings.terminalAlwaysDarkHint": "在浅色外观下仍保持终端深色高对比显示",
+  "settings.accent.monochrome": "黑白",
+  "settings.accent.indigo": "靛蓝",
+  "settings.accent.blue": "经典蓝",
+  "settings.accent.ultramarine": "群青",
+  "settings.accent.sky": "晴空蓝",
+  "settings.accent.teal": "青碧",
+  "settings.accent.emerald": "翡翠绿",
+  "settings.accent.amber": "琥珀金",
+  "settings.accent.orange": "活力橙",
+  "settings.accent.crimson": "绯红",
+  "settings.accent.violet": "紫罗兰",
+} as const;
+
+export type MessageKey = keyof typeof zhCN;
+export type LocaleMessages = Record<MessageKey, string>;

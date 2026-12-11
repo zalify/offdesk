@@ -9,11 +9,10 @@ import { applyUiFontPreferences, subscribeFontPreferences } from "../lib/fontPre
 import { preventIosFocusZoom } from "../lib/iosFocusZoom";
 import { Slot } from "expo-router";
 import { SafeAreaProvider } from "react-native-safe-area-context";
-import { Pressable, Text, View } from "react-native";
 import { AuthProvider, useAuth } from "../lib/auth";
 import { isDesktopShell } from "../lib/desktopHub";
 import { ThemeProvider } from "../lib/theme";
-import { colors } from "../lib/colors";
+import { I18nProvider } from "../lib/i18n";
 import LoginScreen from "./login";
 import { DesktopGate } from "../components/DesktopSetup.web";
 import { BootScreen } from "../components/BootScreen.web";
@@ -62,30 +61,40 @@ class AppErrorBoundary extends Component<
     }
 
     return (
-      <View className="flex-1 min-h-screen bg-background items-center justify-center px-6 py-10">
-        <View className="w-full max-w-2xl gap-4">
-          <Text className="font-display text-sm" style={{ color: colors.err }}>error: the app stopped</Text>
-          <Text className="font-display text-3xl font-semibold text-foreground" style={{ letterSpacing: -1 }}>Something went wrong</Text>
-          <View className="flex-row flex-wrap gap-2">
-            <Pressable
-              accessibilityRole="button"
-              className="rounded bg-primary px-5 py-3"
-              onPress={this.reload}
+      <div className="flex min-h-screen w-full flex-1 items-center justify-center bg-background px-6 py-10 font-sans text-foreground">
+        <div className="flex w-full max-w-2xl flex-col gap-4">
+          <div className="font-display text-sm text-danger">
+            error: the app stopped
+          </div>
+          <div className="font-display text-3xl font-semibold tracking-tight text-foreground">
+            Something went wrong
+          </div>
+          <div className="flex flex-wrap gap-2">
+            <button
+              type="button"
+              className="cursor-pointer rounded-lg border-0 bg-brand px-5 py-2.5 font-sans text-sm font-semibold text-on-brand"
+              onClick={this.reload}
             >
-              <Text className="font-display font-semibold text-on-primary" style={{ textTransform: "lowercase" }}>Reload</Text>
-            </Pressable>
-            {getUiUpdateState().status?.enabled && <Pressable accessibilityRole="button" className="rounded border border-border px-5 py-3" onPress={() => void recoverUi().catch(() => this.reload())}>
-              <Text className="font-display text-foreground" style={{ textTransform: "lowercase" }}>Restore previous interface</Text>
-            </Pressable>}
-          </View>
-          <View className="mt-4 w-full rounded-md border border-border-outline bg-surface p-4">
-            <Text className="font-mono text-xs text-foreground-muted">
+              Reload
+            </button>
+            {getUiUpdateState().status?.enabled ? (
+              <button
+                type="button"
+                className="cursor-pointer rounded-lg border border-border bg-surface px-5 py-2.5 font-sans text-sm text-foreground"
+                onClick={() => void recoverUi().catch(() => this.reload())}
+              >
+                Restore previous interface
+              </button>
+            ) : null}
+          </div>
+          <div className="mt-4 w-full overflow-auto rounded-lg border border-border-outline bg-surface p-4">
+            <pre className="m-0 whitespace-pre-wrap font-mono text-xs text-foreground-muted">
               {error.message}
               {error.stack ? `\n\n${error.stack}` : ""}
-            </Text>
-          </View>
-        </View>
-      </View>
+            </pre>
+          </div>
+        </div>
+      </div>
     );
   }
 }
@@ -122,14 +131,16 @@ export default function RootLayout() {
   return (
     <AppErrorBoundary>
       <SafeAreaProvider>
-        <ThemeProvider>
-          <AuthProvider>
-            <AuthGate />
-            <AndroidUpdateNotification />
-            <IosUpdateNotification />
-            <UiUpdateLifecycle />
-          </AuthProvider>
-        </ThemeProvider>
+        <I18nProvider>
+          <ThemeProvider>
+            <AuthProvider>
+              <AuthGate />
+              <AndroidUpdateNotification />
+              <IosUpdateNotification />
+              <UiUpdateLifecycle />
+            </AuthProvider>
+          </ThemeProvider>
+        </I18nProvider>
       </SafeAreaProvider>
     </AppErrorBoundary>
   );

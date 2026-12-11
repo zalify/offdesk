@@ -1,0 +1,389 @@
+import React, { useEffect, useState } from "react";
+import {
+  ArrowLeft,
+  AtSign,
+  Download,
+  FileArchive,
+  FileCode2,
+  Loader2,
+} from "lucide-react";
+import { readFile as apiReadFile } from "@/lib/api";
+import { pathBasename } from "@/lib/assistantAttach";
+import { describeFetchError } from "@/lib/fetchRemoteFile";
+import { saveDownloadedFile, type SavedDownload } from "@/lib/saveDownload";
+import { useI18n } from "@/lib/i18n";
+import {
+  fetchPrecisionRemotePreview,
+  type RemoteFilePreview,
+} from "@/lib/usePrecisionRemoteFiles";
+import { Button } from "@/components/odk-ui";
+
+export interface PrecisionRemoteFilePreviewProps {
+  machineId: string;
+  path: string;
+  cwd?: string;
+  onBackToTree?: () => void;
+  onReferenceInChat?: (path: string) => void;
+}
+
+export function PrecisionRemoteFilePreview({
+  machineId,
+  path,
+  cwd,
+  onBackToTree,
+  onReferenceInChat,
+}: PrecisionRemoteFilePreviewProps) {
+  const { locale } = useI18n();
+  const isZh = locale === "zh-CN";
+  const fileName = pathBasename(path);
+
+  const [loading, setLoading] = useState(true);
+  const [downloadPhase, setDownloadPhase] = useState<
+    "idle" | "fetching" | "saving"
+  >("idle");
+  const downloading = downloadPhase !== "idle";
+  const [downloadResult, setDownloadResult] = useState<{
+    saved?: SavedDownload;
+    error?: string;
+  } | null>(null);
+  const [preview, setPreview] = useState<RemoteFilePreview | null>(null);
+  const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    let cancelled = false;
+    setLoading(true);
+    setError(null);
+    setPreview(null);
+    setDownloadResult(null);
+
+    const ext = fileName.toLowerCase().split(".").pop() ?? "";
+    const knownBinaryExts = new Set([
+      "apk",
+      "aab",
+      "ipa",
+      "dmg",
+      "pkg",
+      "deb",
+      "rpm",
+      "zip",
+      "tar",
+      "gz",
+      "7z",
+      "rar",
+      "exe",
+      "msi",
+      "app",
+      "pdf",
+      "docx",
+      "xlsx",
+      "pptx",
+      "png",
+      "jpg",
+      "jpeg",
+      "gif",
+      "webp",
+      "ico",
+      "icns",
+      "mp4",
+      "mov",
+      "mkv",
+      "mp3",
+      "wav",
+      "woff",
+      "woff2",
+      "ttf",
+      "so",
+      "dylib",
+      "wasm",
+      "bin",
+      "iso",
+    ]);
+
+    if (knownBinaryExts.has(ext)) {
+      setPreview({
+        path,
+        name: fileName,
+        mime: "application/octet-stream",
+        content: "",
+        isBinary: true,
+        size: 0,
+      });
+      setLoading(false);
+      return;
+    }
+
+    void fetchPrecisionRemotePreview({ machineId, filePath: path, cwd })
+      .then((res) => {
+        if (cancelled) return;
+        if (res.error) {
+          setError(res.error);
+        } else {
+          setPreview(res.preview);
+        }
+        setLoading(false);
+      })
+      .catch((err) => {
+        if (cancelled) return;
+        setError(
+          err instanceof Error
+            ? err.message
+            : isZh
+              ? "无法读取文件内容"
+              : "Failed to load file preview",
+        );
+        setLoading(false);
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [fileName, isZh, machineId, path]);
+
+  const handleDownload = () => {
+    if (downloading) return;
+    setDownloadPhase("fetching");
+    setDownloadResult(null);
+    void apiReadFile(machineId, path, cwd)
+      .then((file) => {
+        setDownloadPhase("saving");
+        return saveDownloadedFile({
+          filename: file.name || fileName,
+          mime: file.mime || "application/octet-stream",
+          dataBase64: file.data_base64,
+        });
+      })
+      .then((saved) => {
+        setDownloadResult({ saved });
+      })
+      .catch((err) => {
+        setDownloadResult({ error: describeFetchError(err, path) });
+      })
+      .finally(() => {
+        setDownloadPhase("idle");
+      });
+  };
+
+  const lines =
+    preview && !preview.isBinary && typeof preview.content === "string"
+      ? preview.content.split("\n")
+      : null;
+
+  return (
+    <div
+      data-testid="precision-remote-file-preview"
+      className="flex h-full min-h-0 flex-col bg-surface text-foreground"
+    >
+      {/* 40px flush header matching Chat sub-header */}
+      <div className="box-border flex h-10 shrink-0 items-center justify-between gap-2.5 border-b border-border-outline bg-surface px-3">
+        <div className="flex min-w-0 items-center gap-2 overflow-hidden">
+          {onBackToTree ? (
+            <Button
+              variant="ghost"
+              size="icon-xs"
+              onClick={onBackToTree}
+              title={isZh ? "返回文件目录" : "Back to files"}
+              className="h-6 w-6"
+            >
+              <ArrowLeft size={14} strokeWidth={1.8} />
+            </Button>
+          ) : null}
+          <FileCode2
+            size={14}
+            strokeWidth={1.75}
+            className="shrink-0 text-foreground-muted"
+          />
+          <span
+            className="truncate text-[13px] font-semibold text-foreground"
+            title={path}
+          >
+            {fileName}
+          </span>
+        </div>
+
+        <div className="inline-flex shrink-0 items-center gap-1.5">
+          {onReferenceInChat ? (
+            <Button
+              variant="outline"
+              size="xs"
+              onClick={() => onReferenceInChat(path)}
+              title={isZh ? "在对话中 @ 引用此文件" : "Reference in chat"}
+            >
+              <AtSign size={12} strokeWidth={1.8} />
+              <span>{isZh ? "引用" : "Cite"}</span>
+            </Button>
+          ) : null}
+          <Button
+            variant="default"
+            size="xs"
+            disabled={downloading}
+            onClick={handleDownload}
+            data-testid="precision-file-download-btn"
+          >
+            {downloading ? (
+              <Loader2 size={12} className="animate-spin" />
+            ) : (
+              <Download size={12} strokeWidth={2} />
+            )}
+            <span>
+              {downloading
+                ? isZh
+                  ? "下载中…"
+                  : "Downloading…"
+                : isZh
+                  ? "下载"
+                  : "Download"}
+            </span>
+          </Button>
+        </div>
+      </div>
+
+      {/* File path strip */}
+      <div
+        className="shrink-0 truncate border-b border-border-outline bg-background px-3.5 py-1 font-mono text-[11px] text-foreground-muted"
+        title={path}
+      >
+        {path}
+      </div>
+
+      {/* Inline download progress / result banner (visible for all file types) */}
+      {downloading || downloadResult ? (
+        <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-border-outline bg-background px-3.5 py-2 text-xs">
+          {downloading ? (
+            <span className="inline-flex items-center gap-2 text-foreground-secondary">
+              <Loader2 size={13} className="shrink-0 animate-spin" />
+              <span>
+                {downloadPhase === "saving"
+                  ? isZh
+                    ? "拉取完成，正在保存到本机…"
+                    : "Saving to device…"
+                  : isZh
+                    ? "正在从远端拉取文件（大文件走中继可能需要 15–60 秒）…"
+                    : "Fetching from remote machine…"}
+              </span>
+            </span>
+          ) : downloadResult?.saved ? (
+            <>
+              <span className="min-w-0 flex-1 break-all text-foreground-secondary">
+                {isZh
+                  ? `已保存到 ${downloadResult.saved.location}`
+                  : `Saved to ${downloadResult.saved.location}`}
+              </span>
+              {downloadResult.saved.open ? (
+                <Button
+                  variant="outline"
+                  size="xs"
+                  onClick={() => void downloadResult.saved?.open?.()}
+                >
+                  {isZh ? "打开文件" : "Open file"}
+                </Button>
+              ) : null}
+            </>
+          ) : downloadResult?.error ? (
+            <span className="min-w-0 flex-1 break-all text-danger">
+              {downloadResult.error}
+            </span>
+          ) : null}
+        </div>
+      ) : null}
+
+      {/* Preview body */}
+      <div className="min-h-0 flex-1 overflow-auto bg-surface">
+        {loading ? (
+          <div className="flex h-full items-center justify-center gap-2 text-[13px] text-foreground-muted">
+            <Loader2 size={15} className="animate-spin" />
+            <span>{isZh ? "正在读取文件…" : "Loading file…"}</span>
+          </div>
+        ) : error ? (
+          <div className="flex h-full flex-col items-center justify-center gap-2.5 p-6 text-center">
+            <div className="text-[13.5px] font-medium text-foreground">
+              {isZh ? "无法直接预览此文件" : "Cannot preview this file"}
+            </div>
+            <div className="max-w-[360px] text-[12.5px] text-foreground-muted">
+              {error}
+            </div>
+            <Button
+              variant="default"
+              size="sm"
+              disabled={downloading}
+              onClick={handleDownload}
+            >
+              <Download size={14} strokeWidth={2} />
+              <span>{isZh ? "下载到本地" : "Download file"}</span>
+            </Button>
+          </div>
+        ) : preview?.isBinary ? (
+          <div className="flex h-full flex-col items-center justify-center gap-3 p-6 text-center">
+            <div className="flex h-12 w-12 items-center justify-center rounded-xl border border-border-outline bg-background text-foreground-secondary">
+              <FileArchive size={22} strokeWidth={1.6} />
+            </div>
+            <div className="flex max-w-[380px] flex-col gap-1">
+              <div className="text-sm font-semibold text-foreground">
+                {fileName}
+              </div>
+              <div className="text-[12.5px] leading-normal text-foreground-muted">
+                {isZh
+                  ? "该文件为安装包或二进制文件，点击下方按钮可从远端机器下载到本机。"
+                  : "This is a binary or installer package. Click below to download it from the remote machine."}
+              </div>
+            </div>
+            <Button
+              variant="default"
+              size="default"
+              disabled={downloading}
+              onClick={handleDownload}
+              className="max-w-full"
+            >
+              {downloading ? (
+                <Loader2 size={15} className="shrink-0 animate-spin" />
+              ) : (
+                <Download size={15} strokeWidth={2} className="shrink-0" />
+              )}
+              <span className="truncate">
+                {downloading
+                  ? isZh
+                    ? "正在下载…"
+                    : "Downloading…"
+                  : isZh
+                    ? `下载 ${fileName}`
+                    : `Download ${fileName}`}
+              </span>
+            </Button>
+            {downloadResult?.saved ? (
+              <div className="flex max-w-[360px] flex-col items-center gap-2 rounded-xl border border-border-outline bg-background px-3.5 py-2.5 text-xs text-foreground">
+                <span className="break-all text-foreground-secondary">
+                  {isZh
+                    ? `已保存到 ${downloadResult.saved.location}`
+                    : `Saved to ${downloadResult.saved.location}`}
+                </span>
+                {downloadResult.saved.open ? (
+                  <Button
+                    variant="outline"
+                    size="xs"
+                    onClick={() => void downloadResult.saved?.open?.()}
+                  >
+                    {isZh ? "打开文件" : "Open file"}
+                  </Button>
+                ) : null}
+              </div>
+            ) : downloadResult?.error ? (
+              <div className="max-w-[360px] rounded-xl border border-danger/30 bg-danger/10 px-3 py-2 text-xs text-danger">
+                {downloadResult.error}
+              </div>
+            ) : null}
+          </div>
+        ) : lines ? (
+          <pre className="m-0 py-3 font-mono text-xs leading-[19px] text-foreground [tab-size:2]">
+            {lines.map((line: string, i: number) => (
+              <div key={i} className="flex pr-3.5">
+                <span className="w-11 shrink-0 select-none pr-3 text-right text-foreground-muted/70">
+                  {i + 1}
+                </span>
+                <span className="min-w-0 whitespace-pre">{line || " "}</span>
+              </div>
+            ))}
+          </pre>
+        ) : null}
+      </div>
+    </div>
+  );
+}

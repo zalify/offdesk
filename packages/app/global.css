@@ -1,6 +1,75 @@
-@tailwind base;
-@tailwind components;
-@tailwind utilities;
+@import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
+
+@theme inline {
+  /* 1:1 Official Coss UI palette (`coss.com/ui/docs/styling`) */
+  --color-background: var(--background);
+  --color-background-secondary: var(--sidebar);
+  --color-surface: var(--card);
+  --color-surface-hover: var(--accent);
+  --color-foreground: var(--foreground);
+  --color-foreground-secondary: var(--sidebar-foreground);
+  --color-foreground-muted: var(--muted-foreground);
+  --color-danger: var(--destructive);
+  --color-warning: var(--warning);
+  --color-success: var(--success);
+  --color-border: var(--border);
+  --color-border-active: rgb(var(--color-brand-rgb));
+  --color-on-accent: rgb(var(--color-on-accent));
+  --color-brand: rgb(var(--color-brand-rgb));
+  --color-on-brand: rgb(var(--color-on-brand-rgb));
+  --color-brand-soft: rgb(var(--color-brand-rgb) / 0.10);
+  --color-border-outline: var(--border);
+
+  --color-primary: rgb(var(--color-brand-rgb));
+  --color-primary-foreground: rgb(var(--color-on-brand-rgb));
+  --color-on-primary: rgb(var(--color-on-brand-rgb));
+  --color-secondary: var(--secondary);
+  --color-secondary-foreground: var(--secondary-foreground);
+  --color-accent: var(--accent);
+  --color-accent-foreground: var(--accent-foreground);
+  --color-accent-dim: rgb(var(--color-brand-rgb));
+  --color-muted: var(--muted);
+  --color-muted-foreground: var(--muted-foreground);
+  --color-popover: var(--popover);
+  --color-popover-foreground: var(--popover-foreground);
+  --color-card: var(--card);
+  --color-card-foreground: var(--card-foreground);
+  --color-destructive: var(--destructive);
+  --color-destructive-foreground: var(--destructive-foreground);
+  --color-info: var(--info);
+  --color-info-foreground: var(--info-foreground);
+  --color-success-foreground: var(--success-foreground);
+  --color-warning-foreground: var(--warning-foreground);
+  --color-input: var(--input);
+  --color-ring: var(--ring);
+  --color-sidebar: var(--sidebar);
+  --color-sidebar-foreground: var(--sidebar-foreground);
+  --color-sidebar-accent: var(--sidebar-accent);
+  --color-sidebar-accent-foreground: var(--sidebar-accent-foreground);
+  --color-sidebar-border: var(--sidebar-border);
+  --color-sidebar-ring: var(--sidebar-ring);
+
+  --font-display: system-ui, -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Hiragino Sans GB", "Segoe UI", Roboto, sans-serif;
+  --font-heading: system-ui, -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Hiragino Sans GB", "Segoe UI", Roboto, sans-serif;
+  --font-sans: system-ui, -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Hiragino Sans GB", "Segoe UI", Roboto, sans-serif;
+  --font-mono: "Geist Mono", "JetBrains Mono", "Offdesk Terminal Symbols", ui-monospace, monospace;
+  --animate-skeleton: skeleton 2s -1s infinite linear;
+
+  @keyframes skeleton {
+    to {
+      background-position: -200% 0;
+    }
+  }
+
+  /* Exact Coss UI whisper-light shadow scale */
+  --shadow-xs: 0 1px 2px 0 rgb(0 0 0 / 0.03);
+  --shadow-sm: 0 1px 2px 0 rgb(0 0 0 / 0.04);
+  --shadow-md: 0 4px 12px -2px rgb(0 0 0 / 0.06), 0 1px 2px 0 rgb(0 0 0 / 0.03);
+  --shadow-lg: 0 10px 24px -4px rgb(0 0 0 / 0.08), 0 2px 6px -2px rgb(0 0 0 / 0.04);
+  --shadow-xl: 0 16px 36px -6px rgb(0 0 0 / 0.12), 0 4px 10px -4px rgb(0 0 0 / 0.05);
+  --shadow-2xl: 0 24px 56px -8px rgb(0 0 0 / 0.16), 0 4px 12px -4px rgb(0 0 0 / 0.06);
+}
 
 @layer base {
   /* Direction B, "terminal": a dark desk, monospace chrome, one lime accent.
@@ -20,11 +89,9 @@
     --color-line: 196 194 187;
     --color-line-soft: 226 225 220;
 
-    /* Geist Mono for chrome, headings and labels; Geist for prose. Both ship
-       in public/fonts so a hub with no internet still has them. The terminal
-       itself defaults to JetBrains Mono (lib/terminalFonts.ts). */
-    --font-display: 'Geist Mono', ui-monospace, 'SF Mono', Menlo, Consolas, monospace;
-    --font-sans: 'Geist', system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+    /* System UI sans-serif for chrome, headings, labels and prose; monospace strictly for code/refs/terminal. */
+    --font-display: system-ui, -apple-system, BlinkMacSystemFont, 'SF Pro Text', 'PingFang SC', 'Hiragino Sans GB', 'Segoe UI', Roboto, sans-serif;
+    --font-sans: system-ui, -apple-system, BlinkMacSystemFont, 'SF Pro Text', 'PingFang SC', 'Hiragino Sans GB', 'Segoe UI', Roboto, sans-serif;
     --font-mono: 'Geist Mono', 'JetBrains Mono', 'Offdesk Terminal Symbols', ui-monospace, monospace;
 
     --color-fg-0: 17 17 17;
@@ -68,6 +135,13 @@
     --color-success: var(--color-ok);
     --color-border: var(--color-line);
     --color-border-active: var(--color-accent);
+
+    /* ODK default brand accent (Monochrome). */
+    --color-brand: #111318;
+    --color-brand-rgb: 17 19 24;
+    --color-brand-soft: rgb(var(--color-brand-rgb) / 0.10);
+    --color-on-brand: #FFFFFF;
+    --color-on-brand-rgb: 255 255 255;
   }
   :root.dark {
     color-scheme: dark;
@@ -92,8 +166,247 @@
     --color-on-err: 25 25 23;
     --color-info: 185 211 95;
     --color-violet: 162 159 152;
+    --color-brand: #F2F4F8;
+    --color-brand-rgb: 242 244 248;
+    --color-on-brand: #111318;
+    --color-on-brand-rgb: 17 19 24;
   }
 
+  /* Customizable brand accent presets via `data-accent` on <html>. */
+  :root[data-accent="monochrome"] {
+    --color-brand: #111318;
+    --color-brand-rgb: 17 19 24;
+    --color-brand-soft: rgb(var(--color-brand-rgb) / 0.10);
+    --color-on-brand: #FFFFFF;
+    --color-on-brand-rgb: 255 255 255;
+  }
+  :root.dark[data-accent="monochrome"] {
+    --color-brand: #F2F4F8;
+    --color-brand-rgb: 242 244 248;
+    --color-on-brand: #111318;
+    --color-on-brand-rgb: 17 19 24;
+  }
+  :root[data-accent="indigo"] {
+    --color-brand: #4F46E5;
+    --color-brand-rgb: 79 70 229;
+    --color-brand-soft: rgb(var(--color-brand-rgb) / 0.10);
+    --color-on-brand: #FFFFFF;
+    --color-on-brand-rgb: 255 255 255;
+  }
+  :root.dark[data-accent="indigo"] {
+    --color-brand: #6366F1;
+    --color-brand-rgb: 99 102 241;
+    --color-on-brand: #FFFFFF;
+    --color-on-brand-rgb: 255 255 255;
+  }
+  :root[data-accent="blue"] {
+    --color-brand: #2563EB;
+    --color-brand-rgb: 37 99 235;
+    --color-on-brand: #FFFFFF;
+    --color-on-brand-rgb: 255 255 255;
+  }
+  :root.dark[data-accent="blue"] {
+    --color-brand: #3B82F6;
+    --color-brand-rgb: 59 130 246;
+    --color-on-brand: #FFFFFF;
+    --color-on-brand-rgb: 255 255 255;
+  }
+  :root[data-accent="ultramarine"] {
+    --color-brand: #2452FF;
+    --color-brand-rgb: 36 82 255;
+    --color-on-brand: #FFFFFF;
+    --color-on-brand-rgb: 255 255 255;
+  }
+  :root.dark[data-accent="ultramarine"] {
+    --color-brand: #4D73FF;
+    --color-brand-rgb: 77 115 255;
+    --color-on-brand: #FFFFFF;
+    --color-on-brand-rgb: 255 255 255;
+  }
+  :root[data-accent="sky"] {
+    --color-brand: #0284C7;
+    --color-brand-rgb: 2 132 199;
+    --color-on-brand: #FFFFFF;
+    --color-on-brand-rgb: 255 255 255;
+  }
+  :root.dark[data-accent="sky"] {
+    --color-brand: #38BDF8;
+    --color-brand-rgb: 56 189 248;
+    --color-on-brand: #0B1114;
+    --color-on-brand-rgb: 11 17 20;
+  }
+  :root[data-accent="teal"] {
+    --color-brand: #0D9488;
+    --color-brand-rgb: 13 148 136;
+    --color-on-brand: #FFFFFF;
+    --color-on-brand-rgb: 255 255 255;
+  }
+  :root.dark[data-accent="teal"] {
+    --color-brand: #2DD4BF;
+    --color-brand-rgb: 45 212 191;
+    --color-on-brand: #0B1114;
+    --color-on-brand-rgb: 11 17 20;
+  }
+  :root[data-accent="emerald"] {
+    --color-brand: #059669;
+    --color-brand-rgb: 5 150 105;
+    --color-on-brand: #FFFFFF;
+    --color-on-brand-rgb: 255 255 255;
+  }
+  :root.dark[data-accent="emerald"] {
+    --color-brand: #34D399;
+    --color-brand-rgb: 52 211 153;
+    --color-on-brand: #0B1114;
+    --color-on-brand-rgb: 11 17 20;
+  }
+  :root[data-accent="amber"] {
+    --color-brand: #D97706;
+    --color-brand-rgb: 217 119 6;
+    --color-on-brand: #FFFFFF;
+    --color-on-brand-rgb: 255 255 255;
+  }
+  :root.dark[data-accent="amber"] {
+    --color-brand: #F59E0B;
+    --color-brand-rgb: 245 158 11;
+    --color-on-brand: #111318;
+    --color-on-brand-rgb: 17 19 24;
+  }
+  :root[data-accent="orange"] {
+    --color-brand: #EA580C;
+    --color-brand-rgb: 234 88 12;
+    --color-on-brand: #FFFFFF;
+    --color-on-brand-rgb: 255 255 255;
+  }
+  :root.dark[data-accent="orange"] {
+    --color-brand: #FB923C;
+    --color-brand-rgb: 251 146 60;
+    --color-on-brand: #111318;
+    --color-on-brand-rgb: 17 19 24;
+  }
+  :root[data-accent="crimson"] {
+    --color-brand: #E11D48;
+    --color-brand-rgb: 225 29 72;
+    --color-on-brand: #FFFFFF;
+    --color-on-brand-rgb: 255 255 255;
+  }
+  :root.dark[data-accent="crimson"] {
+    --color-brand: #F43F5E;
+    --color-brand-rgb: 244 63 94;
+    --color-on-brand: #FFFFFF;
+    --color-on-brand-rgb: 255 255 255;
+  }
+  :root[data-accent="violet"] {
+    --color-brand: #7C3AED;
+    --color-brand-rgb: 124 58 237;
+    --color-on-brand: #FFFFFF;
+    --color-on-brand-rgb: 255 255 255;
+  }
+  :root.dark[data-accent="violet"] {
+    --color-brand: #A78BFA;
+    --color-brand-rgb: 167 139 250;
+    --color-on-brand: #111318;
+    --color-on-brand-rgb: 17 19 24;
+  }
+
+  /* Plan B ODK Logo squircle tokens (Monochrome: dark squircle + gray/white arcs;
+     Chromatic presets: accent squircle + translucent-white/white arcs). */
+  :root,
+  :root[data-accent="monochrome"] {
+    --odk-logo-bg: #18181B;
+    --odk-logo-upper: #A1A1AA;
+    --odk-logo-border: transparent;
+  }
+  :root.dark,
+  :root.dark[data-accent="monochrome"] {
+    --odk-logo-bg: #18181B;
+    --odk-logo-upper: #A1A1AA;
+    --odk-logo-border: rgb(255 255 255 / 0.14);
+  }
+  :root[data-accent="indigo"] { --odk-logo-bg: #4F46E5; --odk-logo-upper: rgb(255 255 255 / 0.62); --odk-logo-border: transparent; }
+  :root[data-accent="blue"] { --odk-logo-bg: #2563EB; --odk-logo-upper: rgb(255 255 255 / 0.62); --odk-logo-border: transparent; }
+  :root[data-accent="ultramarine"] { --odk-logo-bg: #2452FF; --odk-logo-upper: rgb(255 255 255 / 0.62); --odk-logo-border: transparent; }
+  :root[data-accent="sky"] { --odk-logo-bg: #0284C7; --odk-logo-upper: rgb(255 255 255 / 0.62); --odk-logo-border: transparent; }
+  :root[data-accent="teal"] { --odk-logo-bg: #0D9488; --odk-logo-upper: rgb(255 255 255 / 0.62); --odk-logo-border: transparent; }
+  :root[data-accent="emerald"] { --odk-logo-bg: #059669; --odk-logo-upper: rgb(255 255 255 / 0.62); --odk-logo-border: transparent; }
+  :root[data-accent="amber"] { --odk-logo-bg: #D97706; --odk-logo-upper: rgb(255 255 255 / 0.62); --odk-logo-border: transparent; }
+  :root[data-accent="orange"] { --odk-logo-bg: #EA580C; --odk-logo-upper: rgb(255 255 255 / 0.62); --odk-logo-border: transparent; }
+  :root[data-accent="crimson"] { --odk-logo-bg: #E11D48; --odk-logo-upper: rgb(255 255 255 / 0.62); --odk-logo-border: transparent; }
+  :root[data-accent="violet"] { --odk-logo-bg: #7C3AED; --odk-logo-upper: rgb(255 255 255 / 0.62); --odk-logo-border: transparent; }
+
+  /* 1:1 Official Coss UI light & dark design tokens (`coss.com/ui/docs/styling`). */
+  :root {
+    --radius: 0.625rem;
+    --background: #ffffff;
+    --foreground: #262626;
+    --card: #ffffff;
+    --card-foreground: #262626;
+    --popover: #ffffff;
+    --popover-foreground: #262626;
+    --secondary: rgb(0 0 0 / 0.04);
+    --secondary-foreground: #262626;
+    --muted: rgb(0 0 0 / 0.04);
+    --muted-foreground: #6b6b6b;
+    --accent: rgb(0 0 0 / 0.04);
+    --accent-foreground: #262626;
+    --destructive: #ef4444;
+    --destructive-foreground: #b91c1c;
+    --info: #3b82f6;
+    --info-foreground: #1d4ed8;
+    --success: #10b981;
+    --success-foreground: #047857;
+    --warning: #f59e0b;
+    --warning-foreground: #b45309;
+    --border: rgb(0 0 0 / 0.08);
+    --input: rgb(0 0 0 / 0.10);
+    --ring: #a3a3a3;
+    --sidebar: #fafafa;
+    --sidebar-foreground: #525252;
+    --sidebar-accent: rgb(0 0 0 / 0.04);
+    --sidebar-accent-foreground: #262626;
+    --sidebar-border: rgb(0 0 0 / 0.06);
+    --sidebar-ring: #a3a3a3;
+  }
+
+  :root.dark {
+    --background: #141414;
+    --foreground: #f5f5f5;
+    --card: #181818;
+    --card-foreground: #f5f5f5;
+    --popover: #181818;
+    --popover-foreground: #f5f5f5;
+    --secondary: rgb(255 255 255 / 0.04);
+    --secondary-foreground: #f5f5f5;
+    --muted: rgb(255 255 255 / 0.04);
+    --muted-foreground: #858585;
+    --accent: rgb(255 255 255 / 0.04);
+    --accent-foreground: #f5f5f5;
+    --destructive: #f05252;
+    --destructive-foreground: #f87171;
+    --info: #3b82f6;
+    --info-foreground: #60a5fa;
+    --success: #10b981;
+    --success-foreground: #34d399;
+    --warning: #f59e0b;
+    --warning-foreground: #fbbf24;
+    --border: rgb(255 255 255 / 0.08);
+    --input: rgb(255 255 255 / 0.12);
+    --ring: #737373;
+    --sidebar: #141414;
+    --sidebar-foreground: #a3a3a3;
+    --sidebar-accent: rgb(255 255 255 / 0.04);
+    --sidebar-accent-foreground: #f5f5f5;
+    --sidebar-border: rgb(255 255 255 / 0.06);
+    --sidebar-ring: #737373;
+  }
+
+  *,
+  ::after,
+  ::before,
+  ::backdrop,
+  ::file-selector-button {
+    border-color: var(--border);
+    outline-color: var(--ring);
+  }
 }
 
 /* Bundled under the adjacent SIL OFL licenses (Geist-OFL.txt,
@@ -132,26 +445,33 @@
   unicode-range: U+0100-02BA, U+02BD-02C5, U+02C7-02CC, U+02CE-02D7, U+02DD-02FF, U+0304, U+0308, U+0329, U+1D00-1DBF, U+1E00-1E9F, U+1EF2-1EFF, U+2020, U+20A0-20AB, U+20AD-20C0, U+2113, U+2C60-2C7F, U+A720-A7FF;
 }
 
-html, body {
-  font-family: var(--font-display);
-  -webkit-font-smoothing: antialiased;
-  background-color: rgb(var(--color-bg-0));
-  color: rgb(var(--color-fg-1));
-  min-height: 100%;
-}
+@layer base {
+  html, body {
+    font-family: var(--font-sans);
+    -webkit-font-smoothing: antialiased;
+    background-color: rgb(var(--color-bg-0));
+    color: rgb(var(--color-fg-1));
+    min-height: 100%;
+  }
 
-body {
-  margin: 0;
-}
+  body {
+    margin: 0;
+  }
 
-* {
-  touch-action: manipulation;
-  -webkit-tap-highlight-color: transparent;
-}
+  * {
+    touch-action: manipulation;
+    -webkit-tap-highlight-color: transparent;
+  }
 
-:focus-visible {
-  outline: 2px solid rgb(var(--color-focus));
-  outline-offset: 2px;
+  :focus-visible {
+    outline: 2px solid rgb(var(--color-fg-0) / 0.16);
+    outline-offset: 2px;
+  }
+
+  ::selection {
+    background: rgb(var(--color-brand-rgb) / 0.22);
+    color: rgb(var(--color-fg-0));
+  }
 }
 
 /* Terminal selection must never inherit the light chrome foreground. */
@@ -159,33 +479,6 @@ body {
 .terminal-select-overlay ::selection {
   background: #4a6000;
   color: #ffffff;
-}
-
-::selection {
-  background: rgb(var(--color-primary) / 0.35);
-  color: rgb(var(--color-fg-0));
-}
-
-::-webkit-scrollbar {
-  width: 10px;
-  height: 10px;
-}
-::-webkit-scrollbar-track {
-  background: transparent;
-}
-::-webkit-scrollbar-thumb {
-  background: rgb(var(--color-line));
-  border-radius: 3px;
-  border: 2px solid transparent;
-  background-clip: content-box;
-}
-::-webkit-scrollbar-thumb:hover {
-  background: rgb(var(--color-fg-3));
-  background-clip: content-box;
-  border: 2px solid transparent;
-}
-::-webkit-scrollbar-corner {
-  background: transparent;
 }
 
 .scrollbar-hidden::-webkit-scrollbar { display: none; }

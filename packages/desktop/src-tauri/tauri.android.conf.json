@@ -1,6 +1,6 @@
 {
   "$schema": "../gen/schemas/android-schema.json",
-  "productName": "Offdesk Dev",
+  "productName": "ODK",
   "build": {
     "beforeBuildCommand": "",
     "beforeDevCommand": ""

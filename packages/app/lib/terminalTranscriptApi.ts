@@ -131,10 +131,31 @@ export function mergeTranscriptMessages(
     return incoming.length > maxMessages ? incoming.slice(-maxMessages) : incoming;
   }
 
-  const seen = new Set(existing.map((m) => m.id));
-  const appended = incoming.filter((m) => !seen.has(m.id));
-  if (appended.length === 0) return existing;
+  // Drop optimistic placeholders that have now been confirmed by a real
+  // incoming user message with the same text (avoids showing the user's
+  // message twice right after sending).
+  const incomingUserTexts = new Set(
+    incoming
+      .filter((m) => m.role === "user")
+      .map((m) => m.text.trim())
+      .filter(Boolean),
+  );
+  const prunedExisting =
+    incomingUserTexts.size > 0
+      ? existing.filter(
+          (m) =>
+            !(
+              m.id.startsWith("optimistic-") &&
+              m.role === "user" &&
+              incomingUserTexts.has(m.text.trim())
+            ),
+        )
+      : existing;
 
-  const combined = [...existing, ...appended];
+  const seen = new Set(prunedExisting.map((m) => m.id));
+  const appended = incoming.filter((m) => !seen.has(m.id));
+  if (appended.length === 0) return prunedExisting;
+
+  const combined = [...prunedExisting, ...appended];
   return combined.length > maxMessages ? combined.slice(-maxMessages) : combined;
 }
