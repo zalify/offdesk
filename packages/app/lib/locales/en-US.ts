@@ -3,6 +3,7 @@ import type { LocaleMessages } from "./zh-CN";
 export const enUS: LocaleMessages = {
   // Primary navigation
   "nav.chat": "Chat",
+  "nav.bots": "Bots",
   "nav.tasks": "Tasks",
   "nav.docsCanvas": "Artifacts",
   "nav.files": "Files",

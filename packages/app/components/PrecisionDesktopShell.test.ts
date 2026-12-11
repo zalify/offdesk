@@ -49,6 +49,7 @@ describe("PrecisionDesktopShell pure state & layout helpers", () => {
     expect(PRECISION_CHAT_COLUMN_WIDTH).toBe(468);
     expect(PRECISION_NAV_ITEMS.map((item) => item.id)).toEqual([
       "chat",
+      "bots",
       "tasks",
       "docs",
       "files",
@@ -69,6 +70,7 @@ describe("PrecisionDesktopShell pure state & layout helpers", () => {
       activeThreadId: null,
     });
     expect(isSplitChatLayout(initial.activeNav)).toBe(true);
+    expect(isSplitChatLayout("bots")).toBe(true);
 
     const onTasks = selectPrecisionNav(initial, "tasks");
     expect(onTasks.activeNav).toBe("tasks");
