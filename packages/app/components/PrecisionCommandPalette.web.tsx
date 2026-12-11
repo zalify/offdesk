@@ -11,6 +11,12 @@ import {
 import type { LocalAgentTaskRecord } from "@offdesk/shared";
 import { cn } from "@/lib/cn";
 import { useI18n } from "@/lib/i18n";
+import {
+  cleanConversationTitle,
+  ConversationAgentLogo,
+  resolveConversationAgent,
+  type ConversationAgentBrand,
+} from "./PrecisionAgentIcon.web";
 import { Dialog, Input, Kbd, NavRow } from "@/components/odk-ui";
 import {
   formatThreadDisplayRef,
@@ -37,6 +43,7 @@ interface PaletteItem {
   badge?: string;
   icon: "plus" | "chat" | "tasks" | "docs" | "files" | "settings" | "agent" | "thread";
   initial?: string;
+  agentBrand?: ConversationAgentBrand;
   onSelect: () => void;
 }
 
@@ -116,7 +123,7 @@ export function PrecisionCommandPalette({
       group: "agents",
       label: agent.name,
       subtitle: agent.role || (agent.handle ? `@${agent.handle}` : undefined),
-      badge: "Agent",
+      badge: "Bot",
       icon: "agent",
       initial: (agent.name.trim()[0] ?? "A").toUpperCase(),
       onSelect: () => {
@@ -132,10 +139,11 @@ export function PrecisionCommandPalette({
         return {
           id: `thread:${rec.id}`,
           group: "chats",
-          label: rec.title,
+          label: cleanConversationTitle(rec.title),
           subtitle: rec.cwd,
           badge: ref,
           icon: "thread",
+          agentBrand: resolveConversationAgent(rec),
           onSelect: () => {
             onSelectThread(rec);
             onSelectNav("chat");
@@ -177,6 +185,9 @@ export function PrecisionCommandPalette({
           {item.initial ?? "A"}
         </span>
       );
+    }
+    if (item.icon === "thread" && item.agentBrand) {
+      return <ConversationAgentLogo agent={item.agentBrand} size={15} />;
     }
     const iconProps = {
       size: 15,
@@ -247,12 +258,12 @@ export function PrecisionCommandPalette({
         <Kbd>ESC</Kbd>
       </div>
 
-      <div className="flex max-h-[360px] flex-col gap-0.5 overflow-y-auto p-1.5">
+      <div className="flex max-h-[360px] flex-col gap-1 overflow-y-auto p-2">
         {items.length === 0 ? (
           <div className="px-3 py-6 text-center text-[13px] text-foreground-muted">
             {isZh
-              ? "没有匹配的 Agent、对话或命令"
-              : "No matching Agents, chats, or commands"}
+              ? "没有匹配的 Bot、对话或命令"
+              : "No matching Bots, chats, or commands"}
           </div>
         ) : (
           items.map((item, idx) => {
@@ -278,7 +289,7 @@ export function PrecisionCommandPalette({
                     : "bg-transparent hover:bg-accent/60",
                 )}
               >
-                <span className="flex min-w-0 flex-1 flex-col">
+                <span className="flex min-w-0 flex-1 flex-col gap-0.5 leading-snug">
                   <span className="truncate font-medium">{item.label}</span>
                   {item.subtitle ? (
                     <span className="truncate text-xs text-foreground-muted">
