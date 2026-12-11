@@ -903,7 +903,7 @@ export function PrecisionSidebar({
                 }}
               >
                 <SlidersHorizontal strokeWidth={1.75} />
-                <span>{isZh ? "调教与记忆" : "Profile & Memory"}</span>
+                <span>{isZh ? "档案与记忆" : "Profile & Memory"}</span>
               </FloatingMenuItem>
 
               {onArchiveAgent ? (
