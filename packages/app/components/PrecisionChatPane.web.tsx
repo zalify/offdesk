@@ -1229,7 +1229,7 @@ export function PrecisionChatPane({
             <Button
               variant="outline"
               size="xs"
-              className="pointer-events-auto h-[30px] rounded-full px-3 text-xs shadow-md transition-transform hover:-translate-y-px"
+              className="pointer-events-auto h-[30px] rounded-full px-3 text-xs shadow-sm/5 transition-transform hover:-translate-y-px"
               onClick={() => {
                 pinnedToBottomRef.current = true;
                 setShowJumpLatest(false);

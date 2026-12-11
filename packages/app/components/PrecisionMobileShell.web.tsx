@@ -44,6 +44,8 @@ import {
   Button,
   IconButton,
   NavRow,
+  Sheet,
+  SheetPopup,
   StatusDot,
   Tabs,
   TabsList,
@@ -257,21 +259,22 @@ export function PrecisionMobileShell({
     { id: "files", label: isZh ? "文件" : "Files", icon: Folder },
   ];
 
-  // Slide-over drawer (Agents circular rail + New chat + Chats list + Settings/Relay)
-  const drawerOverlay = drawerOpen ? (
-    <div
-      className="fixed inset-0 z-[1100] flex bg-black/35 backdrop-blur-[1px]"
-      onClick={() => setDrawerOpen(false)}
-      data-testid="precision-mobile-drawer"
-    >
-      <aside
-        onClick={(e) => e.stopPropagation()}
-        className={cn(
-          "flex h-full w-[min(82vw,300px)] flex-col gap-3 border-r border-border-outline bg-sidebar p-3 font-sans text-foreground shadow-lg",
-          !nativeSafeAreaHandled &&
-            "pt-[max(12px,env(safe-area-inset-top))] pb-[max(12px,env(safe-area-inset-bottom))]",
-        )}
+  // Slide-over drawer backed by official Coss UI Sheet (native slide motion + Esc + backdrop blur)
+  const drawerOverlay = (
+    <Sheet open={drawerOpen} onOpenChange={setDrawerOpen}>
+      <SheetPopup
+        side="left"
+        showCloseButton={false}
+        data-testid="precision-mobile-drawer"
+        className="w-[min(82vw,300px)] max-w-[300px] border-r border-border-outline bg-sidebar p-0"
       >
+        <aside
+          className={cn(
+            "flex h-full w-full flex-col gap-3 bg-sidebar p-3 font-sans text-foreground",
+            !nativeSafeAreaHandled &&
+              "pt-[max(12px,env(safe-area-inset-top))] pb-[max(12px,env(safe-area-inset-bottom))]",
+          )}
+        >
         <div className="flex items-center justify-between px-1">
           <span className="inline-flex items-center gap-2">
             <Logo size={20} title="ODK" />
@@ -625,9 +628,10 @@ export function PrecisionMobileShell({
             </span>
           </ActionChip>
         ) : null}
-      </aside>
-    </div>
-  ) : null;
+        </aside>
+      </SheetPopup>
+    </Sheet>
+  );
 
   // ── Foldable unfolded layout (680px–1024px): 56px rail + hinge-safe split ──
   if (isFoldable) {
@@ -913,20 +917,17 @@ export function PrecisionMobileShell({
         })}
       </nav>
 
-      {/* Phone Stage Bottom Sheet (Task / Doc / Files / Canvas / Profile / Terminal) */}
-      {stageSheetOpen ? (
-        <div
-          className="fixed inset-0 z-[1100] flex flex-col justify-end bg-black/35 backdrop-blur-[1px]"
-          onClick={() => setStageSheetOpen(false)}
+      {/* Phone Stage Bottom Sheet backed by official Coss UI Sheet */}
+      <Sheet open={stageSheetOpen} onOpenChange={setStageSheetOpen}>
+        <SheetPopup
+          side="bottom"
+          showCloseButton={false}
           data-testid="precision-mobile-stage-sheet"
+          className={cn(
+            "flex h-[82vh] w-full flex-col overflow-hidden rounded-t-2xl border-t border-border-outline bg-background p-0",
+            !nativeSafeAreaHandled && "pb-[env(safe-area-inset-bottom)]",
+          )}
         >
-          <div
-            onClick={(e) => e.stopPropagation()}
-            className={cn(
-              "flex h-[82vh] w-full flex-col overflow-hidden rounded-t-2xl border-t border-border-outline bg-background shadow-lg",
-              !nativeSafeAreaHandled && "pb-[env(safe-area-inset-bottom)]",
-            )}
-          >
             <div className="flex h-12 shrink-0 items-center justify-between gap-2 border-b border-border-outline px-3">
               <Tabs
                 value={activeStageTab}
@@ -959,9 +960,8 @@ export function PrecisionMobileShell({
             <div className="min-h-0 flex-1 overflow-hidden bg-surface">
               {renderStageBody()}
             </div>
-          </div>
-        </div>
-      ) : null}
+        </SheetPopup>
+      </Sheet>
 
       {drawerOverlay}
     </div>

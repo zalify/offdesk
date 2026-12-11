@@ -82,4 +82,18 @@ describe("ODK UI architecture boundary (Coss UI -> odk-ui -> screens)", () => {
     }
     expect(violations).toEqual([]);
   });
+
+  it("forbids hand-rolled `fixed inset-0` modal/drawer backdrops in ODK screen files", () => {
+    const violations: string[] = [];
+    for (const file of ODK_SCREEN_FILES) {
+      const src: string = fs.readFileSync(
+        path.join(COMPONENTS_DIR, file),
+        "utf8",
+      );
+      if (src.includes("fixed inset-0")) {
+        violations.push(file);
+      }
+    }
+    expect(violations).toEqual([]);
+  });
 });

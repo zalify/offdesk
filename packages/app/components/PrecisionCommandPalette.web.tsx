@@ -1,15 +1,14 @@
-import React, { useEffect, useMemo, useRef, useState } from "react";
+import React, { useMemo } from "react";
 import {
   CheckSquare,
+  CornerDownLeft,
   FileText,
   Folder,
   MessageSquare,
   Plus,
-  Search,
   Settings,
 } from "lucide-react";
 import type { LocalAgentTaskRecord } from "@offdesk/shared";
-import { cn } from "@/lib/cn";
 import { useI18n } from "@/lib/i18n";
 import {
   cleanConversationTitle,
@@ -17,7 +16,23 @@ import {
   resolveConversationAgent,
   type ConversationAgentBrand,
 } from "./PrecisionAgentIcon.web";
-import { Dialog, Input, Kbd, NavRow } from "@/components/odk-ui";
+import {
+  Command,
+  CommandCollection,
+  CommandDialog,
+  CommandDialogPopup,
+  CommandEmpty,
+  CommandFooter,
+  CommandGroup,
+  CommandGroupLabel,
+  CommandInput,
+  CommandItem,
+  CommandList,
+  CommandPanel,
+  CommandSeparator,
+  CommandShortcut,
+  Kbd,
+} from "@/components/odk-ui";
 import {
   formatThreadDisplayRef,
   type PrecisionAgentMember,
@@ -36,15 +51,20 @@ export interface PrecisionCommandPaletteProps {
 }
 
 interface PaletteItem {
-  id: string;
-  group: "actions" | "agents" | "chats";
+  value: string;
   label: string;
+  searchText: string;
   subtitle?: string;
   badge?: string;
   icon: "plus" | "chat" | "tasks" | "docs" | "files" | "settings" | "agent" | "thread";
   initial?: string;
   agentBrand?: ConversationAgentBrand;
   onSelect: () => void;
+}
+
+interface PaletteGroup {
+  value: string;
+  items: PaletteItem[];
 }
 
 export function PrecisionCommandPalette({
@@ -60,27 +80,14 @@ export function PrecisionCommandPalette({
   const { locale } = useI18n();
   const isZh = locale === "zh-CN";
 
-  const [query, setQuery] = useState("");
-  const [activeIndex, setActiveIndex] = useState(0);
-  const inputRef = useRef<HTMLInputElement | null>(null);
-
-  useEffect(() => {
-    if (!open) return;
-    setQuery("");
-    setActiveIndex(0);
-    requestAnimationFrame(() => inputRef.current?.focus());
-  }, [open]);
-
-  const items = useMemo<PaletteItem[]>(() => {
-    const q = query.trim().toLowerCase();
+  const groupedItems = useMemo<PaletteGroup[]>(() => {
     const agentTermIds = new Set(agents.map((a) => a.terminalId));
 
-    const actionItems: PaletteItem[] = [
+    const quickItems: PaletteItem[] = [
       {
-        id: "action:new-chat",
-        group: "actions",
+        value: "action:new-chat",
         label: isZh ? "新对话" : "New chat",
-        subtitle: isZh ? "开启一个新的 ODK 对话" : "Start a new ODK conversation",
+        searchText: "新对话 new chat start conversation",
         icon: "plus",
         onSelect: () => {
           onNewChat();
@@ -88,44 +95,43 @@ export function PrecisionCommandPalette({
         },
       },
       {
-        id: "action:tasks",
-        group: "actions",
+        value: "action:tasks",
         label: isZh ? "任务列表" : "Tasks",
-        subtitle: isZh ? "查看本地与云端任务" : "View local & cloud tasks",
+        searchText: "任务列表 tasks todo",
         icon: "tasks",
         onSelect: () => onSelectNav("tasks"),
       },
       {
-        id: "action:docs",
-        group: "actions",
+        value: "action:docs",
         label: "Artifacts",
+        searchText: "artifacts docs canvas 文档 画布",
         icon: "docs",
         onSelect: () => onSelectNav("docs"),
       },
       {
-        id: "action:files",
-        group: "actions",
+        value: "action:files",
         label: isZh ? "文件浏览" : "Files",
+        searchText: "文件浏览 files explorer",
         icon: "files",
         onSelect: () => onSelectNav("files"),
       },
       {
-        id: "action:settings",
-        group: "actions",
+        value: "action:settings",
         label: isZh ? "设置" : "Settings",
+        searchText: "设置 settings preferences theme",
         icon: "settings",
         onSelect: () => onSelectNav("settings"),
       },
     ];
 
-    const agentItems: PaletteItem[] = agents.map((agent) => ({
-      id: `agent:${agent.id}`,
-      group: "agents",
+    const botItems: PaletteItem[] = agents.map((agent) => ({
+      value: `bot:${agent.id}`,
       label: agent.name,
+      searchText: `${agent.name} ${agent.role ?? ""} ${agent.handle ?? ""} bot`,
       subtitle: agent.role || (agent.handle ? `@${agent.handle}` : undefined),
       badge: "Bot",
       icon: "agent",
-      initial: (agent.name.trim()[0] ?? "A").toUpperCase(),
+      initial: (agent.name.trim()[0] ?? "B").toUpperCase(),
       onSelect: () => {
         onSelectAgent(agent);
         onSelectNav("chat");
@@ -134,13 +140,14 @@ export function PrecisionCommandPalette({
 
     const chatItems: PaletteItem[] = threads
       .filter((t) => !agentTermIds.has(t.id))
+      .slice(0, 20)
       .map((rec) => {
         const ref = formatThreadDisplayRef(rec);
+        const title = cleanConversationTitle(rec.title);
         return {
-          id: `thread:${rec.id}`,
-          group: "chats",
-          label: cleanConversationTitle(rec.title),
-          subtitle: rec.cwd,
+          value: `thread:${rec.id}`,
+          label: title,
+          searchText: `${title} ${ref} ${rec.cwd ?? ""}`,
           badge: ref,
           icon: "thread",
           agentBrand: resolveConversationAgent(rec),
@@ -151,38 +158,25 @@ export function PrecisionCommandPalette({
         };
       });
 
-    const all = [...agentItems, ...chatItems, ...actionItems];
-    if (!q) {
-      return [
-        ...actionItems.slice(0, 1),
-        ...agentItems,
-        ...chatItems.slice(0, 12),
-        ...actionItems.slice(1),
-      ];
+    const groups: PaletteGroup[] = [];
+    if (botItems.length > 0) {
+      groups.push({ value: "Bots", items: botItems });
     }
-    return all.filter((item) => {
-      const hay = `${item.label} ${item.subtitle ?? ""} ${item.badge ?? ""}`.toLowerCase();
-      return hay.includes(q);
+    if (chatItems.length > 0) {
+      groups.push({ value: isZh ? "对话" : "Chats", items: chatItems });
+    }
+    groups.push({
+      value: isZh ? "导航与操作" : "Navigation",
+      items: quickItems,
     });
-  }, [agents, isZh, onNewChat, onSelectAgent, onSelectNav, onSelectThread, query, threads]);
-
-  useEffect(() => {
-    setActiveIndex((prev) =>
-      items.length === 0 ? 0 : Math.min(prev, items.length - 1),
-    );
-  }, [items.length]);
-
-  const runSelected = (item: PaletteItem | undefined) => {
-    if (!item) return;
-    onClose();
-    item.onSelect();
-  };
+    return groups;
+  }, [agents, isZh, onNewChat, onSelectAgent, onSelectNav, onSelectThread, threads]);
 
   const renderIcon = (item: PaletteItem) => {
     if (item.icon === "agent") {
       return (
-        <span className="inline-flex h-[22px] w-[22px] shrink-0 items-center justify-center rounded-full bg-brand-soft text-[11px] font-semibold text-brand">
-          {item.initial ?? "A"}
+        <span className="inline-flex size-5 shrink-0 items-center justify-center rounded-full bg-brand-soft text-[11px] font-semibold text-brand">
+          {item.initial ?? "B"}
         </span>
       );
     }
@@ -192,7 +186,7 @@ export function PrecisionCommandPalette({
     const iconProps = {
       size: 15,
       strokeWidth: 1.8,
-      className: "shrink-0 text-foreground-secondary",
+      className: "shrink-0 text-muted-foreground",
     };
     switch (item.icon) {
       case "plus":
@@ -213,102 +207,78 @@ export function PrecisionCommandPalette({
   };
 
   return (
-    <Dialog
+    <CommandDialog
       open={open}
       onOpenChange={(next) => {
         if (!next) onClose();
       }}
-      showCloseButton={false}
-      data-testid="precision-command-palette"
-      className="max-w-[540px] overflow-hidden"
     >
-      <div className="flex items-center gap-2.5 border-b border-border-outline px-3.5 py-3">
-        <Search size={16} strokeWidth={1.8} className="shrink-0 text-foreground-muted" />
-        <Input
-          ref={inputRef}
-          unstyled
-          type="text"
-          value={query}
-          onChange={(e) => {
-            setQuery(e.target.value);
-            setActiveIndex(0);
-          }}
-          onKeyDown={(e) => {
-            if (e.key === "ArrowDown") {
-              e.preventDefault();
-              setActiveIndex((prev) =>
-                items.length === 0 ? 0 : (prev + 1) % items.length,
-              );
-            } else if (e.key === "ArrowUp") {
-              e.preventDefault();
-              setActiveIndex((prev) =>
-                items.length === 0 ? 0 : (prev - 1 + items.length) % items.length,
-              );
-            } else if (e.key === "Enter") {
-              e.preventDefault();
-              runSelected(items[activeIndex]);
+      <CommandDialogPopup data-testid="precision-command-palette">
+        <Command
+          items={groupedItems}
+          itemToStringValue={(item) => (item as PaletteItem).searchText}
+        >
+          <CommandInput
+            placeholder={
+              isZh
+                ? "搜索 Bot、ODK 对话或命令…"
+                : "Search Bots, ODK chats, or commands…"
             }
-          }}
-          placeholder={
-            isZh
-              ? "搜索 Bot、ODK 对话或命令…"
-              : "Search Bots, ODK chats, or commands…"
-          }
-          className="min-w-0 flex-1 [&_input]:h-auto [&_input]:px-0 [&_input]:font-sans [&_input]:text-sm [&_input]:leading-normal [&_input]:text-foreground [&_input]:placeholder:text-foreground-muted"
-        />
-        <Kbd>ESC</Kbd>
-      </div>
-
-      <div className="flex max-h-[360px] flex-col gap-1 overflow-y-auto p-2">
-        {items.length === 0 ? (
-          <div className="px-3 py-6 text-center text-[13px] text-foreground-muted">
-            {isZh
-              ? "没有匹配的 Bot、对话或命令"
-              : "No matching Bots, chats, or commands"}
-          </div>
-        ) : (
-          items.map((item, idx) => {
-            const selected = idx === activeIndex;
-            return (
-              <NavRow
-                key={item.id}
-                active={selected}
-                onMouseEnter={() => setActiveIndex(idx)}
-                onClick={() => runSelected(item)}
-                leading={renderIcon(item)}
-                trailing={
-                  item.badge ? (
-                    <span className="shrink-0 font-mono text-[11px] text-foreground-muted">
-                      {item.badge}
-                    </span>
-                  ) : undefined
-                }
-                className={cn(
-                  "gap-2.5 rounded-lg border-0 px-2.5 py-2 text-[13.5px] text-foreground",
-                  selected
-                    ? "bg-accent shadow-none"
-                    : "bg-transparent hover:bg-accent/60",
-                )}
-              >
-                <span className="flex min-w-0 flex-1 flex-col gap-0.5 leading-snug">
-                  <span className="truncate font-medium">{item.label}</span>
-                  {item.subtitle ? (
-                    <span className="truncate text-xs text-foreground-muted">
-                      {item.subtitle}
-                    </span>
-                  ) : null}
-                </span>
-              </NavRow>
-            );
-          })
-        )}
-      </div>
-
-      <div className="flex items-center justify-between border-t border-border-outline bg-background px-3.5 py-2 text-[11.5px] text-foreground-muted">
-        <span>{isZh ? "↑↓ 选择 · Enter 打开" : "↑↓ Navigate · Enter to open"}</span>
-        <span>⌘K</span>
-      </div>
-    </Dialog>
+          />
+          <CommandPanel>
+            <CommandEmpty>
+              {isZh
+                ? "没有匹配的 Bot、对话或命令"
+                : "No matching Bots, chats, or commands"}
+            </CommandEmpty>
+            <CommandList>
+              {(group: PaletteGroup, groupIndex: number) => (
+                <React.Fragment key={group.value}>
+                  {groupIndex > 0 ? <CommandSeparator /> : null}
+                  <CommandGroup items={group.items}>
+                    <CommandGroupLabel>{group.value}</CommandGroupLabel>
+                    <CommandCollection>
+                      {(item: PaletteItem) => (
+                        <CommandItem
+                          key={item.value}
+                          value={item}
+                          onClick={() => {
+                            onClose();
+                            item.onSelect();
+                          }}
+                          className="gap-2.5"
+                        >
+                          {renderIcon(item)}
+                          <span className="min-w-0 flex-1 truncate">
+                            {item.label}
+                          </span>
+                          {item.badge ? (
+                            <CommandShortcut className="font-mono tracking-normal">
+                              {item.badge}
+                            </CommandShortcut>
+                          ) : null}
+                        </CommandItem>
+                      )}
+                    </CommandCollection>
+                  </CommandGroup>
+                </React.Fragment>
+              )}
+            </CommandList>
+          </CommandPanel>
+          <CommandFooter>
+            <div className="flex items-center gap-2">
+              <span>{isZh ? "打开选中项" : "Open selected"}</span>
+              <Kbd>
+                <CornerDownLeft className="size-3" />
+              </Kbd>
+            </div>
+            <div className="flex items-center gap-1.5">
+              <Kbd>ESC</Kbd>
+            </div>
+          </CommandFooter>
+        </Command>
+      </CommandDialogPopup>
+    </CommandDialog>
   );
 }
 

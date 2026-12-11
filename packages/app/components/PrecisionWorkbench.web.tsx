@@ -45,7 +45,7 @@ import {
 import { PrecisionAppearancePanel } from "./PrecisionAppearancePanel.web";
 import { PrecisionCloudConnectPanel } from "./PrecisionCloudConnectPanel.web";
 import { PrecisionRemoteFilePreview } from "./PrecisionRemoteFilePreview.web";
-import { Button, NavRow } from "@/components/odk-ui";
+import { Button, CardFrame, CardPanel, NavRow } from "@/components/odk-ui";
 
 export interface PrecisionWorkbenchProps {
   /** Whether the user is signed in to offdesk.so (or a self-hosted server). */
@@ -477,28 +477,30 @@ export function PrecisionWorkbench({
         <div className="min-h-0 flex-1 overflow-y-auto">
           <div className="mx-auto flex w-full max-w-[820px] flex-col gap-5 p-4 sm:gap-6 sm:p-6">
             {onRelayClick ? (
-              <div className="flex items-center justify-between gap-3 rounded-2xl border border-border-outline bg-surface px-4 py-3.5 shadow-sm">
-                <div className="flex min-w-0 flex-col gap-0.5">
-                  <span className="text-[13.5px] font-semibold text-foreground">
-                    {resolvedRelay.mode === "direct"
-                      ? "Hub · WLAN / 局域网直连"
-                      : resolvedRelay.mode === "encrypted"
-                        ? "Hub · 云端加密中继 (Relay)"
-                        : "Hub · 未连接"}
-                  </span>
-                  <span className="truncate text-xs text-foreground-muted">
-                    {resolvedRelay.machineName}
-                  </span>
-                </div>
-                <Button
-                  variant="outline"
-                  size="sm"
-                  onClick={onRelayClick}
-                  className="shrink-0 text-xs"
-                >
-                  切换线路
-                </Button>
-              </div>
+              <CardFrame>
+                <CardPanel className="flex items-center justify-between gap-3 py-4">
+                  <div className="flex min-w-0 flex-col gap-0.5">
+                    <span className="text-[14px] font-semibold text-foreground">
+                      {resolvedRelay.mode === "direct"
+                        ? "Hub · WLAN / 局域网直连"
+                        : resolvedRelay.mode === "encrypted"
+                          ? "Hub · 云端加密中继 (Relay)"
+                          : "Hub · 未连接"}
+                    </span>
+                    <span className="truncate font-mono text-xs text-muted-foreground">
+                      {resolvedRelay.machineName}
+                    </span>
+                  </div>
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    onClick={onRelayClick}
+                    className="shrink-0"
+                  >
+                    {isZh ? "切换线路" : "Switch route"}
+                  </Button>
+                </CardPanel>
+              </CardFrame>
             ) : null}
             <PrecisionPairMobileCard />
             <PrecisionAppearancePanel

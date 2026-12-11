@@ -35,6 +35,8 @@ import {
   IconButton,
   Input,
   SearchInput,
+  SegmentedControl,
+  SegmentedControlItem,
   Textarea,
 } from "@/components/odk-ui";
 
@@ -324,8 +326,8 @@ export function PrecisionDocsCanvasWorkspace({
       {/* 40px flush action bar */}
       <div className="box-border flex h-10 shrink-0 items-center justify-between gap-2 border-b border-border-outline bg-surface px-3">
         <div className="flex min-w-0 items-center gap-1.5">
-          {/* Segmented Edit / Preview / Canvas */}
-          <div className="inline-flex items-center gap-0.5 rounded-lg border border-border-outline bg-background p-0.5">
+          {/* Native Coss UI SegmentedControl for Edit / Preview / Canvas */}
+          <SegmentedControl size="sm">
             {(
               [
                 { id: "edit", icon: Pencil, label: isZh ? "编辑" : "Edit" },
@@ -334,26 +336,18 @@ export function PrecisionDocsCanvasWorkspace({
                   ? ([{ id: "canvas", icon: Layers, label: isZh ? "画布" : "Canvas" }] as const)
                   : []),
               ] as const
-            ).map(({ id, icon: Icon, label }) => {
-              const active = viewMode === id;
-              return (
-                <ActionChip
-                  key={id}
-                  active={active}
-                  onClick={() => setViewMode(id)}
-                  className={cn(
-                    "h-6 gap-1 rounded-md px-2",
-                    active
-                      ? "border-border-outline bg-surface text-foreground shadow-xs"
-                      : "border-transparent bg-transparent text-foreground-secondary hover:bg-transparent hover:text-foreground",
-                  )}
-                >
-                  <Icon size={12} strokeWidth={1.8} />
-                  <span>{label}</span>
-                </ActionChip>
-              );
-            })}
-          </div>
+            ).map(({ id, icon: Icon, label }) => (
+              <SegmentedControlItem
+                key={id}
+                aria-pressed={viewMode === id}
+                onClick={() => setViewMode(id)}
+                className="gap-1.5 text-xs"
+              >
+                <Icon size={12} strokeWidth={1.8} />
+                <span>{label}</span>
+              </SegmentedControlItem>
+            ))}
+          </SegmentedControl>
 
           {surface === "stage" ? (
             <Button

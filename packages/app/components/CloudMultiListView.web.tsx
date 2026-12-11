@@ -32,6 +32,8 @@ import {
   CardFrameTitle,
   CardPanel,
   Input,
+  Sheet,
+  SheetPopup,
   UnstyledAction,
 } from "@/components/odk-ui";
 
@@ -680,20 +682,21 @@ export function CloudMultiListView({
         </aside>
       ) : null}
 
-      {/* Mobile Task Detail Bottom Sheet */}
-      {selectedTask ? (
-        <div
-          className="fixed inset-0 z-[1100] flex flex-col justify-end bg-black/35 backdrop-blur-[1px] md:hidden"
-          onClick={() => setSelectedTaskId(null)}
+      {/* Mobile Task Detail Bottom Sheet (official Coss UI Sheet with slide motion) */}
+      <Sheet
+        open={Boolean(selectedTask)}
+        onOpenChange={(open) => {
+          if (!open) setSelectedTaskId(null);
+        }}
+      >
+        <SheetPopup
+          side="bottom"
+          showCloseButton={false}
+          className="h-[72dvh] rounded-t-2xl md:hidden"
         >
-          <div
-            onClick={(e) => e.stopPropagation()}
-            className="flex h-[70dvh] w-full flex-col overflow-hidden rounded-t-2xl border-t border-border-outline bg-background shadow-lg"
-          >
-            {renderTaskDetail(selectedTask)}
-          </div>
-        </div>
-      ) : null}
+          {selectedTask ? renderTaskDetail(selectedTask) : null}
+        </SheetPopup>
+      </Sheet>
     </section>
   );
 }

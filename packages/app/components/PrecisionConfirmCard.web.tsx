@@ -130,17 +130,7 @@ export function PrecisionConfirmCard({
             disabled={disabled}
             onClick={onAllowSession}
             data-testid={`${testId}-allow-session`}
-            style={{
-              marginRight: "auto",
-              height: 28,
-              padding: "0 8px",
-              borderRadius: 4,
-              color: colors.fg2,
-              fontFamily: "var(--font-sans)",
-              fontSize: rem(12),
-              fontWeight: 500,
-              whiteSpace: "nowrap",
-            }}
+            className="mr-auto text-muted-foreground"
           >
             {t("confirm.allowSession")}
           </Button>
@@ -152,18 +142,6 @@ export function PrecisionConfirmCard({
           disabled={disabled}
           onClick={onDecline}
           data-testid={`${testId}-decline`}
-          style={{
-            height: 28,
-            padding: "0 12px",
-            border: `1px solid ${colors.line}`,
-            borderRadius: 4,
-            background: "transparent",
-            color: colors.fg1,
-            fontFamily: "var(--font-sans)",
-            fontSize: rem(12),
-            fontWeight: 500,
-            whiteSpace: "nowrap",
-          }}
         >
           {t("confirm.decline")}
         </Button>
@@ -174,18 +152,6 @@ export function PrecisionConfirmCard({
           disabled={disabled}
           onClick={onApprove}
           data-testid={`${testId}-approve`}
-          style={{
-            height: 28,
-            padding: "0 12px",
-            border: "1px solid transparent",
-            borderRadius: 4,
-            background: "var(--color-brand, #4F46E5)",
-            color: "var(--color-on-brand, #FFFFFF)",
-            fontFamily: "var(--font-sans)",
-            fontSize: rem(12),
-            fontWeight: 600,
-            whiteSpace: "nowrap",
-          }}
         >
           {t("confirm.approve")}
         </Button>

@@ -2,6 +2,22 @@
 
 import * as React from "react";
 import {
+  Command,
+  CommandCollection,
+  CommandDialog,
+  CommandDialogPopup,
+  CommandEmpty,
+  CommandFooter,
+  CommandGroup,
+  CommandGroupLabel,
+  CommandInput,
+  CommandItem,
+  CommandList,
+  CommandPanel,
+  CommandSeparator,
+  CommandShortcut,
+} from "@/components/ui/command";
+import {
   Dialog as CossDialog,
   DialogBackdrop,
   DialogClose,
@@ -126,8 +142,7 @@ export function Dialog({
   className,
   "aria-label": ariaLabel,
   "data-testid": dataTestId,
-}: DialogProps): React.ReactElement | null {
-  if (!open) return null;
+}: DialogProps): React.ReactElement {
   return (
     <CossDialog open={open} onOpenChange={onOpenChange}>
       <DialogPopup
@@ -256,6 +271,20 @@ export const FloatingMenuItem = React.forwardRef<
 FloatingMenuItem.displayName = "FloatingMenuItem";
 
 export {
+  Command,
+  CommandCollection,
+  CommandDialog,
+  CommandDialogPopup,
+  CommandEmpty,
+  CommandFooter,
+  CommandGroup,
+  CommandGroupLabel,
+  CommandInput,
+  CommandItem,
+  CommandList,
+  CommandPanel,
+  CommandSeparator,
+  CommandShortcut,
   CossDialog as RawDialog,
   DialogBackdrop,
   DialogClose,
