@@ -987,7 +987,7 @@ export function PrecisionDesktopShell({
 
         {activeNav === "tasks" && renderTasksSidebar ? (
           <div
-            className="flex min-h-0 flex-1 flex-col gap-0.5 overflow-y-auto border-t border-border-outline pt-2.5"
+            className="-mr-2.5 flex min-h-0 flex-1 flex-col gap-0.5 overflow-y-auto border-t border-border-outline pt-2.5 pr-2.5"
             aria-label={isZh ? "任务清单" : "Task lists"}
             data-testid="precision-tasks-sidebar"
           >
@@ -995,7 +995,7 @@ export function PrecisionDesktopShell({
           </div>
         ) : (
         <div
-          className="flex min-h-0 flex-1 flex-col gap-0.5 overflow-y-auto border-t border-border-outline pt-2.5"
+          className="-mr-2.5 flex min-h-0 flex-1 flex-col gap-0.5 overflow-y-auto border-t border-border-outline pt-2.5 pr-2.5"
           role="list"
           aria-label="Active threads"
           data-testid="precision-threads-list"

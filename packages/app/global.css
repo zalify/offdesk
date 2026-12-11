@@ -239,26 +239,33 @@
   unicode-range: U+0100-02BA, U+02BD-02C5, U+02C7-02CC, U+02CE-02D7, U+02DD-02FF, U+0304, U+0308, U+0329, U+1D00-1DBF, U+1E00-1E9F, U+1EF2-1EFF, U+2020, U+20A0-20AB, U+20AD-20C0, U+2113, U+2C60-2C7F, U+A720-A7FF;
 }
 
-html, body {
-  font-family: var(--font-sans);
-  -webkit-font-smoothing: antialiased;
-  background-color: rgb(var(--color-bg-0));
-  color: rgb(var(--color-fg-1));
-  min-height: 100%;
-}
+@layer base {
+  html, body {
+    font-family: var(--font-sans);
+    -webkit-font-smoothing: antialiased;
+    background-color: rgb(var(--color-bg-0));
+    color: rgb(var(--color-fg-1));
+    min-height: 100%;
+  }
 
-body {
-  margin: 0;
-}
+  body {
+    margin: 0;
+  }
 
-* {
-  touch-action: manipulation;
-  -webkit-tap-highlight-color: transparent;
-}
+  * {
+    touch-action: manipulation;
+    -webkit-tap-highlight-color: transparent;
+  }
 
-:focus-visible {
-  outline: 2px solid rgb(var(--color-focus));
-  outline-offset: 2px;
+  :focus-visible {
+    outline: 2px solid rgb(var(--color-fg-0) / 0.16);
+    outline-offset: 2px;
+  }
+
+  ::selection {
+    background: rgb(var(--color-brand-rgb) / 0.22);
+    color: rgb(var(--color-fg-0));
+  }
 }
 
 /* Terminal selection must never inherit the light chrome foreground. */
@@ -266,11 +273,6 @@ body {
 .terminal-select-overlay ::selection {
   background: #4a6000;
   color: #ffffff;
-}
-
-::selection {
-  background: rgb(var(--color-primary) / 0.35);
-  color: rgb(var(--color-fg-0));
 }
 
 .scrollbar-hidden::-webkit-scrollbar { display: none; }
