@@ -252,7 +252,7 @@ export function usePrecisionHubState({
         return;
       }
       void syncFromRealHub();
-    }, 10_000);
+    }, 30_000);
     const onFocusOrOnline = () => {
       void syncFromRealHub();
     };

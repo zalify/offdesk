@@ -3,6 +3,7 @@ import { createLocalTaskRefStore, createMemoryStorage } from "./localTaskRefs";
 import {
   assignLocalTaskRefOnHub,
   dispatchHubChatMessage,
+  isHubStateSyncEvent,
   parseHubWsEvent,
   probeHubMachines,
   startHubAgentInFolder,
@@ -442,5 +443,16 @@ describe("parseHubWsEvent", () => {
   it("returns null for invalid JSON or unrelated events", () => {
     expect(parseHubWsEvent("{not-json")).toBeNull();
     expect(parseHubWsEvent({ type: "pong" })).toBeNull();
+  });
+});
+
+describe("isHubStateSyncEvent", () => {
+  it("matches direct and enveloped Hub state-sync events", () => {
+    expect(isHubStateSyncEvent({ type: "terminal_bots_changed", bot_id: "b1", action: "created" })).toBe(true);
+    expect(isHubStateSyncEvent({ type: "terminal_created", terminal: { id: "t1" } })).toBe(true);
+    expect(isHubStateSyncEvent({ seq: 42, event: { type: "terminal_bots_changed", bot_id: "b1", action: "updated" } })).toBe(true);
+    expect(isHubStateSyncEvent({ seq: 43, event: { type: "agent_run_updated" } })).toBe(true);
+    expect(isHubStateSyncEvent({ type: "pong", t: 123 })).toBe(false);
+    expect(isHubStateSyncEvent({ type: "machine_stats" })).toBe(false);
   });
 });
