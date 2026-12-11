@@ -64,6 +64,7 @@ import {
   DialogHeader,
   DialogTitle,
   Input,
+  MenuGroupLabel,
   MenuItemRow,
   MenuSeparator,
   MenuSurface,
@@ -623,6 +624,15 @@ export function PrecisionDesktopShell({
     window.addEventListener("keydown", onGlobalKeyDown);
     return () => window.removeEventListener("keydown", onGlobalKeyDown);
   }, [onOpenCommandPalette]);
+
+  useEffect(() => {
+    if (!accentMenuOpen) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setAccentMenuOpen(false);
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [accentMenuOpen]);
 
   useEffect(() => {
     if (!contextMenu) return;
@@ -1338,13 +1348,14 @@ export function PrecisionDesktopShell({
               variant="ghost"
               size="icon-xs"
               className={cn(
-                "h-[30px] w-[28px] shrink-0 rounded-[7px] border",
+                "h-[30px] w-[28px] shrink-0 rounded-lg",
                 accentMenuOpen
-                  ? "border-border-outline bg-surface text-foreground"
-                  : "border-transparent text-foreground-muted hover:bg-surface-hover/60 hover:text-foreground",
+                  ? "bg-surface-hover/80 text-foreground"
+                  : "text-foreground-muted hover:bg-surface-hover/60 hover:text-foreground",
               )}
               aria-label={isZh ? "切换主题配色" : "Switch accent color"}
               title={isZh ? "切换主题配色" : "Accent color"}
+              aria-haspopup="menu"
               aria-expanded={accentMenuOpen}
               data-testid="precision-accent-picker-trigger"
               onClick={() => setAccentMenuOpen((prev) => !prev)}
@@ -1381,72 +1392,55 @@ export function PrecisionDesktopShell({
                 onClick={() => setAccentMenuOpen(false)}
               />
               <MenuSurface
-                role="dialog"
                 aria-label={isZh ? "选择主题配色" : "Choose accent color"}
                 data-testid="precision-accent-popover"
-                className="absolute right-0 bottom-10 z-[999] w-[212px] p-2.5"
+                className="absolute right-0 bottom-10 z-[999] max-h-80 w-44 overflow-y-auto"
               >
-                <div className="mb-2 flex items-center justify-between px-0.5">
-                  <span className="text-[11px] font-semibold text-foreground-muted">
-                    {isZh ? "主题配色" : "Accent Color"}
-                  </span>
-                  <span className="font-mono text-[10.5px] text-foreground-muted">
-                    {t(`settings.accent.${accent}` as MessageKey)}
-                  </span>
-                </div>
-                <div className="grid grid-cols-6 gap-1.5">
-                  {ACCENT_PRESETS.map((presetId) => {
-                    const def = ACCENT_DEFINITIONS[presetId];
-                    const selected = accent === presetId;
-                    const swatchColor =
-                      resolvedTheme === "dark" ? def.dark : def.light;
-                    const checkColor =
-                      resolvedTheme === "dark" ? def.onDark : def.onLight;
-                    return (
-                      <button
-                        key={presetId}
-                        type="button"
-                        onClick={() => {
-                          onSelectAccent?.(presetId);
-                          setAccentMenuOpen(false);
-                        }}
-                        title={t(`settings.accent.${presetId}` as MessageKey)}
-                        aria-label={t(
-                          `settings.accent.${presetId}` as MessageKey,
-                        )}
-                        aria-pressed={selected}
-                        data-testid={`precision-accent-swatch-${presetId}`}
-                        className={cn(
-                          "inline-flex h-7 w-7 cursor-pointer items-center justify-center rounded-full border transition-transform hover:scale-110",
-                          selected
-                            ? "border-foreground ring-2 ring-foreground/20"
-                            : "border-border-outline",
-                        )}
-                        style={{
-                          background:
-                            presetId === "monochrome"
-                              ? "linear-gradient(135deg, #111318 50%, #F2F4F8 50%)"
-                              : swatchColor,
-                        }}
-                      >
-                        {selected ? (
-                          <Check
-                            size={12}
-                            strokeWidth={2.8}
-                            style={{
-                              color:
-                                presetId === "monochrome"
-                                  ? resolvedTheme === "dark"
-                                    ? "#111318"
-                                    : "#FFFFFF"
-                                  : checkColor,
-                            }}
-                          />
-                        ) : null}
-                      </button>
-                    );
-                  })}
-                </div>
+                <MenuGroupLabel>
+                  {isZh ? "主题配色" : "Accent Color"}
+                </MenuGroupLabel>
+                {ACCENT_PRESETS.map((presetId) => {
+                  const def = ACCENT_DEFINITIONS[presetId];
+                  const selected = accent === presetId;
+                  const swatchColor =
+                    resolvedTheme === "dark" ? def.dark : def.light;
+                  const label = t(`settings.accent.${presetId}` as MessageKey);
+                  return (
+                    <MenuItemRow
+                      key={presetId}
+                      role="menuitemradio"
+                      aria-checked={selected}
+                      data-testid={`precision-accent-swatch-${presetId}`}
+                      className="justify-between"
+                      onClick={() => {
+                        onSelectAccent?.(presetId);
+                        setAccentMenuOpen(false);
+                      }}
+                    >
+                      <span className="inline-flex min-w-0 items-center gap-2">
+                        <span
+                          aria-hidden="true"
+                          className="inline-block size-3 shrink-0 rounded-full ring-1 ring-inset ring-black/15 dark:ring-white/20"
+                          style={{
+                            background:
+                              presetId === "monochrome"
+                                ? "linear-gradient(135deg, #111318 50%, #F2F4F8 50%)"
+                                : swatchColor,
+                          }}
+                        />
+                        <span className="truncate">{label}</span>
+                      </span>
+                      {selected ? (
+                        <Check
+                          size={14}
+                          strokeWidth={2.2}
+                          className="shrink-0 opacity-80"
+                          aria-hidden="true"
+                        />
+                      ) : null}
+                    </MenuItemRow>
+                  );
+                })}
               </MenuSurface>
             </>
           ) : null}

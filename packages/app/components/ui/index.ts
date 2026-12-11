@@ -28,6 +28,7 @@ export { Badge, badgeVariants, type BadgeProps } from "./badge";
 export {
   MenuSurface,
   MenuItemRow,
+  MenuGroupLabel,
   MenuSeparator,
   type MenuItemRowProps,
 } from "./menu";

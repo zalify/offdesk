@@ -56,6 +56,22 @@ export const MenuItemRow = React.forwardRef<
 ));
 MenuItemRow.displayName = "MenuItemRow";
 
+export const MenuGroupLabel = React.forwardRef<
+  HTMLDivElement,
+  React.HTMLAttributes<HTMLDivElement>
+>(({ className, ...props }, ref) => (
+  <div
+    ref={ref}
+    data-slot="menu-group-label"
+    className={cn(
+      "px-2 py-1.5 font-sans text-xs font-medium text-foreground-muted",
+      className,
+    )}
+    {...props}
+  />
+));
+MenuGroupLabel.displayName = "MenuGroupLabel";
+
 export const MenuSeparator = React.forwardRef<
   HTMLDivElement,
   React.HTMLAttributes<HTMLDivElement>
