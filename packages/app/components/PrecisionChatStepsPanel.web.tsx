@@ -61,7 +61,7 @@ export function PrecisionChatStepsPanel({
   if (variant === "bar") {
     return (
       <div
-        className="shrink-0 border-b border-border-outline bg-background/85 px-3.5 py-2 xl:hidden"
+        className="shrink-0 border-b border-border-outline bg-background/85 px-3.5 py-2 @[900px]:hidden"
         data-testid="precision-chat-steps-bar"
       >
         <UnstyledAction
@@ -122,7 +122,7 @@ export function PrecisionChatStepsPanel({
 
   return (
     <aside
-      className="hidden w-[280px] shrink-0 flex-col border-l border-border-outline bg-surface px-4 py-5 xl:flex"
+      className="hidden w-[280px] shrink-0 flex-col border-l border-border-outline bg-surface px-4 py-5 @[900px]:flex"
       data-testid="precision-chat-steps-rail"
     >
       <div className="flex max-h-full flex-col overflow-hidden rounded-xl border border-border-outline bg-background">
