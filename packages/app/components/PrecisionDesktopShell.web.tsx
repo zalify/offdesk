@@ -743,7 +743,7 @@ export function PrecisionDesktopShell({
                           data-testid="precision-stage-tab-agent"
                           className="h-7 px-[11px] text-[13px]"
                         >
-                          {isZh ? "调教" : "Profile"}
+                          {isZh ? "档案" : "Profile"}
                         </TabsTab>
                       ) : null}
                       {PRECISION_STAGE_TABS.map(({ id, labelKey }) => (

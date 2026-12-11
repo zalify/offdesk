@@ -184,7 +184,7 @@ export function PrecisionAgentDossierPanel({
               size="sm"
               value={nameDraft}
               onChange={(e) => setNameDraft(e.target.value)}
-              placeholder={isZh ? "Agent 名称" : "Agent name"}
+              placeholder={isZh ? "Bot 名称" : "Bot name"}
               className="flex-1"
             />
             <Button
@@ -255,7 +255,7 @@ export function PrecisionAgentDossierPanel({
             {soul?.proposed_text ? (
               <div className="flex flex-col gap-2 rounded-xl border border-border-outline bg-background p-3">
                 <div className="text-[12.5px] font-semibold">
-                  {isZh ? "Agent 提议更新人设" : "Proposed Soul Update"}
+                  {isZh ? "Bot 提议更新人设" : "Proposed Soul Update"}
                 </div>
                 <div className="whitespace-pre-wrap text-[13px] leading-relaxed text-foreground-secondary">
                   {soul.proposed_text}
@@ -295,8 +295,8 @@ export function PrecisionAgentDossierPanel({
               rows={10}
               placeholder={
                 isZh
-                  ? "写下这位 Agent 的性格、工作风格、擅长领域和交付标准…"
-                  : "Describe this Agent's persona, tone, domain expertise, and standards…"
+                  ? "写下这位 Bot 的性格、工作风格、擅长领域和交付标准…"
+                  : "Describe this Bot's persona, tone, domain expertise, and standards…"
               }
               className="resize-y"
             />
@@ -347,7 +347,7 @@ export function PrecisionAgentDossierPanel({
             {rules.length === 0 ? (
               <div className="px-0.5 py-2 text-[13px] text-foreground-muted">
                 {isZh
-                  ? "暂无规则，添加后会持久注入到这位 Agent 的上下文。"
+                  ? "暂无规则，添加后会持久注入到这位 Bot 的上下文。"
                   : "No standing rules yet."}
               </div>
             ) : (
@@ -419,7 +419,7 @@ export function PrecisionAgentDossierPanel({
             {activeMemories.length === 0 ? (
               <div className="px-0.5 py-2 text-[13px] text-foreground-muted">
                 {isZh
-                  ? "这位 Agent 还没有持久记忆。随着你们私聊和协作，它会自动沉淀关键事实。"
+                  ? "这位 Bot 还没有持久记忆。随着你们私聊和协作，它会自动沉淀关键事实。"
                   : "No saved memories yet."}
               </div>
             ) : (

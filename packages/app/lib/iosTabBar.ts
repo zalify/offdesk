@@ -1,12 +1,12 @@
 import { useEffect, useRef, useState } from "react";
 import { isTauri } from "./platform";
 
-export type NativeIosTabId = "chat" | "tasks" | "docs" | "files";
+export type NativeIosTabId = "chat" | "bots" | "tasks" | "docs" | "files";
 
 export interface NativeIosTabItem {
   id: NativeIosTabId;
   title: string;
-  icon: "chat" | "tasks" | "shapes" | "files";
+  icon: "chat" | "bots" | "tasks" | "shapes" | "files";
 }
 
 export interface NativeIosTabBarOptions {

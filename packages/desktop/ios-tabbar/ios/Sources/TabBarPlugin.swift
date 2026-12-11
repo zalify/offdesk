@@ -207,6 +207,11 @@ final class OffdeskTabBarPlugin: Plugin, UITabBarDelegate {
         UIImage(systemName: "bubble.left", withConfiguration: config),
         UIImage(systemName: "bubble.left.fill", withConfiguration: selectedConfig)
       )
+    case "bots":
+      return (
+        UIImage(systemName: "person.2", withConfiguration: config),
+        UIImage(systemName: "person.2.fill", withConfiguration: selectedConfig)
+      )
     case "tasks":
       return (
         UIImage(systemName: "checkmark.square", withConfiguration: config),

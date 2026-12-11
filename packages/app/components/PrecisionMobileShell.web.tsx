@@ -1,5 +1,6 @@
 import React, { useCallback, useMemo, useState, type ReactNode } from "react";
 import {
+  Bot,
   CheckSquare,
   ChevronDown,
   ChevronRight,
@@ -43,7 +44,7 @@ import {
 } from "./PrecisionDesktopShell.web";
 import {
   ActionChip,
-  BotAvatarTile,
+  Badge,
   Button,
   IconButton,
   NavRow,
@@ -148,6 +149,7 @@ export function PrecisionMobileShell({
   const iosTabItems = useMemo<NativeIosTabItem[]>(
     () => [
       { id: "chat", title: isZh ? "对话" : "Chat", icon: "chat" },
+      { id: "bots", title: "Bots", icon: "bots" },
       { id: "tasks", title: isZh ? "任务" : "Tasks", icon: "tasks" },
       { id: "docs", title: isZh ? "产出" : "Artifacts", icon: "shapes" },
       { id: "files", title: isZh ? "文件" : "Files", icon: "files" },
@@ -162,7 +164,7 @@ export function PrecisionMobileShell({
     items: iosTabItems,
     theme: iosThemeMode,
     tintHex: iosTintHex,
-    onSelect: setActiveNav,
+    onSelect: (id) => handleSelectNav(id),
   });
   const [threadViewMode, setThreadViewMode] = useState<SidebarThreadViewMode>(
     () => {
@@ -264,7 +266,7 @@ export function PrecisionMobileShell({
 
   const stageTabs: { id: PrecisionStageTab; label: string }[] = [
     ...(activeAgent && renderAgentDossier
-      ? [{ id: "agent" as const, label: isZh ? "调教" : "Profile" }]
+      ? [{ id: "agent" as const, label: isZh ? "档案" : "Profile" }]
       : []),
     { id: "task", label: isZh ? "任务" : "Task" },
     { id: "doc", label: isZh ? "产出" : "Artifacts" },
@@ -272,12 +274,25 @@ export function PrecisionMobileShell({
     { id: "terminal", label: isZh ? "终端" : "Terminal" },
   ];
 
+  const handleSelectNav = useCallback(
+    (nav: PrecisionPrimaryView) => {
+      setActiveNav(nav);
+      if (nav === "bots" && !activeAgent && agents.length > 0) {
+        onSelectAgent?.(agents[0]);
+      } else if (nav === "chat" && activeAgent && regularThreads.length > 0) {
+        onSelectThread(regularThreads[0]);
+      }
+    },
+    [activeAgent, agents, onSelectAgent, onSelectThread, regularThreads],
+  );
+
   const navItems: {
-    id: "chat" | "tasks" | "docs" | "files";
+    id: "chat" | "bots" | "tasks" | "docs" | "files";
     label: string;
     icon: React.ComponentType<{ size?: number; strokeWidth?: number }>;
   }[] = [
     { id: "chat", label: isZh ? "对话" : "Chat", icon: MessageSquare },
+    { id: "bots", label: "Bots", icon: Bot },
     { id: "tasks", label: isZh ? "任务" : "Tasks", icon: CheckSquare },
     { id: "docs", label: isZh ? "产出" : "Artifacts", icon: Shapes },
     { id: "files", label: isZh ? "文件" : "Files", icon: Folder },
@@ -328,66 +343,22 @@ export function PrecisionMobileShell({
           </div>
         </div>
 
-        {/* Horizontal circular Bots bar */}
-        {agents.length > 0 || onNewAgent ? (
-          <div className="flex shrink-0 flex-col gap-1.5">
-            <div className="px-1 text-[11.5px] font-medium text-foreground-muted">
-              {`Bots (${agents.length})`}
-            </div>
-            <div className="flex items-start gap-2 overflow-x-auto pb-1">
-              {agents.map((agent) => {
-                const active = activeThread?.id === agent.terminalId;
-                const initial = (agent.name.trim()[0] ?? "A").toUpperCase();
-                return (
-                  <BotAvatarTile
-                    key={agent.id}
-                    label={agent.name}
-                    avatar={initial}
-                    active={active}
-                    className="w-[54px]"
-                    statusIndicator={
-                      <StatusDot
-                        tone={
-                          agent.status === "working"
-                            ? "run"
-                            : agent.status === "idle"
-                              ? "ok"
-                              : agent.status === "waiting"
-                                ? "wa"
-                                : "offline"
-                        }
-                        size="md"
-                        className="absolute right-0 bottom-0 border-2 border-background"
-                      />
-                    }
-                    onClick={() => {
-                      onSelectAgent?.(agent);
-                      setActiveNav("chat");
-                      setDrawerOpen(false);
-                    }}
-                  />
-                );
-              })}
-              {onNewAgent ? (
-                <BotAvatarTile
-                  dashed
-                  label={isZh ? "添加" : "Add"}
-                  avatar={<Plus size={16} strokeWidth={2} />}
-                  data-testid="precision-mobile-add-agent-btn"
-                  onClick={() => {
-                    setDrawerOpen(false);
-                    onNewAgent();
-                    setActiveNav("chat");
-                  }}
-                  aria-label={isZh ? "新建 Bot" : "New Bot"}
-                  className="w-[54px]"
-                />
-              ) : null}
-            </div>
-          </div>
-        ) : null}
-
-        {onNewChat ? (
+        {activeNav === "bots" && onNewAgent ? (
+          <Button
+            variant="default"
+            size="sm"
+            className="w-full"
+            data-testid="precision-mobile-add-agent-btn"
+            onClick={() => {
+              setDrawerOpen(false);
+              onNewAgent();
+              setActiveNav("bots");
+            }}
+          >
+            <Plus size={15} strokeWidth={2} />
+            <span>{isZh ? "新建 Bot" : "New Bot"}</span>
+          </Button>
+        ) : onNewChat ? (
           <Button
             variant="default"
             size="sm"
@@ -403,11 +374,89 @@ export function PrecisionMobileShell({
           </Button>
         ) : null}
 
-        {/* Chats list */}
-        <div
-          className="flex min-h-0 flex-1 flex-col gap-0.5 overflow-y-auto border-t border-border-outline pt-2"
-          data-thread-view={threadViewMode}
-        >
+        {activeNav === "bots" ? (
+          <div
+            className="flex min-h-0 flex-1 flex-col gap-0.5 overflow-y-auto border-t border-border-outline pt-2"
+            role="list"
+            aria-label="Bots"
+            data-testid="precision-mobile-agents-list"
+          >
+            <div className="px-2 pb-1 text-xs font-medium text-foreground-muted">
+              {`Bots (${agents.length})`}
+            </div>
+            {agents.length === 0 ? (
+              <div className="px-2 py-4 text-xs leading-relaxed text-foreground-muted">
+                {isZh
+                  ? "还没有 AI 同事。点击上方「新建 Bot」开始创建。"
+                  : "No Bots yet. Tap New Bot above to create one."}
+              </div>
+            ) : (
+              agents.map((agent) => {
+                const active = activeThread?.id === agent.terminalId;
+                const initial = (agent.name.trim()[0] ?? "B").toUpperCase();
+                return (
+                  <NavRow
+                    key={agent.id}
+                    role="listitem"
+                    active={active}
+                    className="h-auto min-h-[44px] shrink-0 items-center gap-2.5 py-1.5"
+                    onClick={() => {
+                      onSelectAgent?.(agent);
+                      setActiveNav("bots");
+                      setDrawerOpen(false);
+                    }}
+                    leading={
+                      <span className="relative inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-full border border-border-outline bg-surface text-xs font-semibold text-foreground">
+                        {initial}
+                        <StatusDot
+                          tone={
+                            agent.status === "working"
+                              ? "run"
+                              : agent.status === "idle"
+                                ? "ok"
+                                : agent.status === "waiting"
+                                  ? "wa"
+                                  : "offline"
+                          }
+                          size="sm"
+                          className="absolute -right-0.5 -bottom-0.5 h-[8px] w-[8px] border-[1.5px] border-sidebar"
+                        />
+                      </span>
+                    }
+                    trailing={
+                      <span className="inline-flex shrink-0 items-center gap-1.5">
+                        {agent.isManager ? (
+                          <Badge variant="outline" size="sm" className="px-1.5 text-[10px]">
+                            PM
+                          </Badge>
+                        ) : null}
+                        {agent.unread ? (
+                          <span className="h-1.5 w-1.5 rounded-full bg-brand" />
+                        ) : null}
+                      </span>
+                    }
+                  >
+                    <span className="flex min-w-0 flex-col">
+                      <span className="truncate text-[13px] font-medium text-foreground">
+                        {agent.name}
+                      </span>
+                      {agent.role ? (
+                        <span className="truncate text-[11px] text-foreground-muted">
+                          {agent.role}
+                        </span>
+                      ) : null}
+                    </span>
+                  </NavRow>
+                );
+              })
+            )}
+          </div>
+        ) : (
+          /* Chats list */
+          <div
+            className="flex min-h-0 flex-1 flex-col gap-0.5 overflow-y-auto border-t border-border-outline pt-2"
+            data-thread-view={threadViewMode}
+          >
           <div className="flex items-center justify-between gap-1 px-2 pb-1">
             <span className="text-xs font-medium text-foreground-muted">
               {isZh
@@ -618,7 +667,8 @@ export function PrecisionMobileShell({
                   </NavRow>
                 );
               })}
-        </div>
+          </div>
+        )}
 
         {/* Relay status footer — shows live WLAN Direct vs Cloud Relay & opens switcher */}
         {relay ? (
@@ -707,7 +757,7 @@ export function PrecisionMobileShell({
                   variant="ghost"
                   size="icon-lg"
                   active={current}
-                  onClick={() => setActiveNav(id)}
+                  onClick={() => handleSelectNav(id)}
                   aria-label={label}
                   title={label}
                   className={cn(
@@ -734,7 +784,7 @@ export function PrecisionMobileShell({
         </aside>
 
         {/* Main foldable body */}
-        {activeNav === "chat" ? (
+        {activeNav === "chat" || activeNav === "bots" ? (
           <div className="flex min-w-0 flex-1 overflow-hidden p-2">
             <section
               style={foldableStageOpen ? { width: split.leftPaneWidth } : undefined}
@@ -845,18 +895,16 @@ export function PrecisionMobileShell({
               </span>
             ) : null}
             <span className="truncate text-sm font-semibold text-foreground">
-              {activeNav === "chat"
-                ? activeAgent?.name ?? activeThread?.title ?? "ODK"
+              {activeNav === "chat" || activeNav === "bots"
+                ? activeAgent?.name ?? activeThread?.title ?? (activeNav === "bots" ? "Bots" : "ODK")
                 : activeNav === "tasks"
                   ? isZh
                     ? "任务"
                     : "Tasks"
                   : activeNav === "docs"
                     ? isZh
-                      ? isZh
-                        ? "产出"
-                        : "Artifacts"
-                      : "Docs & Canvas"
+                      ? "产出"
+                      : "Artifacts"
                     : activeNav === "files"
                       ? isZh
                         ? "文件"
@@ -869,17 +917,19 @@ export function PrecisionMobileShell({
         </div>
 
         <div className="flex shrink-0 items-center gap-1">
-          {activeNav === "chat" && activeAgent && renderAgentDossier ? (
+          {(activeNav === "chat" || activeNav === "bots") &&
+          activeAgent &&
+          renderAgentDossier ? (
             <IconButton
               variant="outline"
               size="icon-sm"
               onClick={() => handleOpenStageTab("agent")}
-              aria-label={isZh ? "调教与记忆" : "Profile"}
+              aria-label={isZh ? "档案与记忆" : "Profile"}
             >
               <SlidersHorizontal size={15} strokeWidth={1.8} />
             </IconButton>
           ) : null}
-          {activeNav === "chat" ? (
+          {activeNav === "chat" || activeNav === "bots" ? (
             <IconButton
               variant="outline"
               size="icon-sm"
@@ -901,7 +951,7 @@ export function PrecisionMobileShell({
             : undefined
         }
       >
-        {activeNav === "chat"
+        {activeNav === "chat" || activeNav === "bots"
           ? renderChat?.({
               activeThread,
               activeStageTab,
@@ -926,12 +976,12 @@ export function PrecisionMobileShell({
                 : renderSettings?.({ onClose: () => setActiveNav("chat") })}
       </main>
 
-      {/* 4-tab bottom navigation bar (hidden on iOS when native Swift UITabBar is active) */}
+      {/* 5-tab bottom navigation bar (hidden on iOS when native Swift UITabBar is active) */}
       {!iosTabBar.nativeActive ? (
         <nav
           aria-label="Mobile navigation"
           className={cn(
-            "grid shrink-0 grid-cols-4 border-t border-border-outline bg-background px-2 py-1.5",
+            "grid shrink-0 grid-cols-5 border-t border-border-outline bg-background px-2 py-1.5",
             !nativeSafeAreaHandled && "pb-[max(8px,env(safe-area-inset-bottom))]",
           )}
         >
@@ -940,7 +990,7 @@ export function PrecisionMobileShell({
             return (
               <UnstyledAction
                 key={id}
-                onClick={() => setActiveNav(id)}
+                onClick={() => handleSelectNav(id)}
                 className={cn(
                   "flex min-h-[44px] flex-col items-center justify-center gap-0.5 rounded-lg text-[11px] font-medium",
                   active ? "text-brand" : "text-foreground-muted",
