@@ -114,10 +114,35 @@ export function PrecisionDocsCanvasWorkspace({
 
   const scopedDrafts = useMemo(() => {
     if (surface === "stage" && sourceTerminalId) {
-      return drafts.filter((d) => d.source_terminal_id === sourceTerminalId);
+      const matched = drafts.filter(
+        (d) => d.source_terminal_id === sourceTerminalId,
+      );
+      return matched.length > 0 ? matched : drafts;
     }
     return drafts;
   }, [drafts, sourceTerminalId, surface]);
+
+  // Keep local drafts in sync when live Hub drafts arrive over /ws/events.
+  useEffect(() => {
+    if (!initialDrafts || initialDrafts.length === 0) return;
+    const sorted = [...initialDrafts].sort(
+      (a, b) => b.updated_at - a.updated_at,
+    );
+    setDrafts(sorted);
+    setSelectedId((prev) => {
+      const visible =
+        surface === "stage" && sourceTerminalId
+          ? (() => {
+              const matched = sorted.filter(
+                (d) => d.source_terminal_id === sourceTerminalId,
+              );
+              return matched.length > 0 ? matched : sorted;
+            })()
+          : sorted;
+      if (prev && visible.some((d) => d.id === prev)) return prev;
+      return visible[0]?.id ?? null;
+    });
+  }, [initialDrafts, sourceTerminalId, surface]);
 
   const syncDrafts = useCallback(
     async (keepSelection = true) => {

@@ -26,7 +26,7 @@ import { IconButton, Tabs, TabsList, TabsTab } from "@/components/odk-ui";
 export const PRECISION_SIDEBAR_WIDTH = 236;
 export const PRECISION_CHAT_COLUMN_WIDTH = 468;
 
-export type PrecisionNavItemId = "chat" | "tasks" | "docs" | "files";
+export type PrecisionNavItemId = "chat" | "bots" | "tasks" | "docs" | "files";
 export type PrecisionPrimaryView = PrecisionNavItemId | "settings";
 export type PrecisionStageTab =
   | "agent"
@@ -72,6 +72,7 @@ export const PRECISION_NAV_ITEMS: readonly {
   labelKey: MessageKey;
 }[] = [
   { id: "chat", labelKey: "nav.chat" },
+  { id: "bots", labelKey: "nav.bots" },
   { id: "tasks", labelKey: "nav.tasks" },
   { id: "docs", labelKey: "nav.docsCanvas" },
   { id: "files", labelKey: "nav.files" },
@@ -128,7 +129,7 @@ export function selectPrecisionThread(
 }
 
 export function isSplitChatLayout(activeNav: PrecisionPrimaryView): boolean {
-  return activeNav === "chat";
+  return activeNav === "chat" || activeNav === "bots";
 }
 
 export type PrecisionDotVariant = "run" | "wa" | "ok" | "err" | "idle";
@@ -452,8 +453,35 @@ export function PrecisionDesktopShell({
         setInternalState((prev) => selectPrecisionNav(prev, nav));
       }
       onSelectNav?.(nav);
+      if (nav === "bots" && !activeAgent && agents.length > 0) {
+        const firstBot = agents[0];
+        if (onSelectAgent) {
+          onSelectAgent(firstBot);
+        } else if (controlledThreadId === undefined) {
+          setInternalState((prev) => ({
+            ...prev,
+            activeNav: "bots",
+            activeThreadId: firstBot.terminalId,
+          }));
+        }
+      } else if (nav === "chat" && activeAgent && regularThreads.length > 0) {
+        const firstChat = regularThreads[0];
+        if (controlledThreadId === undefined) {
+          setInternalState((prev) => selectPrecisionThread(prev, firstChat.id));
+        }
+        onSelectThread?.(firstChat);
+      }
     },
-    [controlledNav, onSelectNav],
+    [
+      activeAgent,
+      agents,
+      controlledNav,
+      controlledThreadId,
+      onSelectAgent,
+      onSelectNav,
+      onSelectThread,
+      regularThreads,
+    ],
   );
 
   const handleSelectStageTab = useCallback(
@@ -516,24 +544,27 @@ export function PrecisionDesktopShell({
     (agent: PrecisionAgentMember) => {
       if (onSelectAgent) {
         onSelectAgent(agent);
-      } else {
-        handleOpenThreadById(agent.terminalId);
+      } else if (controlledThreadId === undefined) {
+        setInternalState((prev) => ({
+          ...prev,
+          activeNav: "bots",
+          activeThreadId: agent.terminalId,
+        }));
       }
       if (controlledNav === undefined) {
-        setInternalState((prev) => selectPrecisionNav(prev, "chat"));
+        setInternalState((prev) => selectPrecisionNav(prev, "bots"));
       }
-      onSelectNav?.("chat");
+      onSelectNav?.("bots");
     },
-    [controlledNav, handleOpenThreadById, onSelectAgent, onSelectNav],
+    [controlledNav, controlledThreadId, onSelectAgent, onSelectNav],
   );
 
   const handleOpenAgentProfile = useCallback(
     (agent: PrecisionAgentMember) => {
-      if (onSelectAgent) onSelectAgent(agent);
-      else handleOpenThreadById(agent.terminalId);
+      handleSelectAgentClick(agent);
       handleSelectStageTab("agent");
     },
-    [handleOpenThreadById, handleSelectStageTab, onSelectAgent],
+    [handleSelectAgentClick, handleSelectStageTab],
   );
 
   const handleDeleteThread = useCallback(
@@ -836,10 +867,7 @@ export function PrecisionDesktopShell({
         onClose={() => setPaletteOpen(false)}
         agents={agents}
         threads={sortedThreads}
-        onSelectAgent={(agent) => {
-          if (onSelectAgent) onSelectAgent(agent);
-          else handleOpenThreadById(agent.terminalId);
-        }}
+        onSelectAgent={handleSelectAgentClick}
         onSelectThread={handleSelectThread}
         onNewChat={() => onNewChat?.()}
         onSelectNav={handleSelectNav}

@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useState, type ReactNode } from "react";
 import {
+  Bot,
   CheckSquare,
   ChevronDown,
   ChevronRight,
@@ -41,7 +42,7 @@ import {
 } from "./PrecisionAgentIcon.web";
 import {
   ActionChip,
-  BotAvatarTile,
+  Badge,
   Button,
   Dialog,
   DialogBody,
@@ -77,6 +78,7 @@ const NAV_ICONS: Record<
   React.ComponentType<{ size?: number; strokeWidth?: number; className?: string }>
 > = {
   chat: MessageSquare,
+  bots: Bot,
   tasks: CheckSquare,
   docs: Shapes,
   files: Folder,
@@ -270,81 +272,19 @@ export function PrecisionSidebar({
           </Button>
         </div>
 
-        {agents.length > 0 || onNewAgent ? (
-          <div
-            className="flex shrink-0 flex-col gap-1.5 pt-0.5 pb-1.5"
-            data-testid="precision-agents-list"
+        {activeNav === "bots" && onNewAgent ? (
+          <Button
+            variant="default"
+            size="sm"
+            className="w-full"
+            data-testid="precision-add-agent-btn"
+            onClick={onNewAgent}
+            title={isZh ? "新建 Bot" : "New Bot"}
           >
-            <div className="px-1 font-sans text-[11.5px] font-medium text-foreground-muted">
-              {`Bots (${agents.length})`}
-            </div>
-            <div
-              className="flex items-start gap-2 overflow-x-auto px-0.5 pt-0.5 pb-1 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
-              role="list"
-              aria-label="Bots"
-            >
-              {agents.map((agent) => {
-                const isActive = activeThread?.id === agent.terminalId;
-                const initial = (agent.name.trim()[0] ?? "A").toUpperCase();
-                return (
-                  <BotAvatarTile
-                    key={agent.id}
-                    role="listitem"
-                    label={agent.name}
-                    avatar={initial}
-                    active={isActive}
-                    className="w-[52px]"
-                    data-active={isActive ? "true" : "false"}
-                    data-testid={`precision-agent-${agent.id}`}
-                    statusIndicator={
-                      <>
-                        <StatusDot
-                          tone={AGENT_PRESENCE_TONES[agent.status]}
-                          size="sm"
-                          className="absolute -right-px -bottom-px h-[9px] w-[9px] border-2 border-background"
-                          data-state={agent.status}
-                        />
-                        {agent.unread ? (
-                          <span
-                            className="absolute -top-px -right-px h-2 w-2 rounded-full border-[1.5px] border-background bg-brand"
-                            aria-label="Unread"
-                          />
-                        ) : null}
-                      </>
-                    }
-                    onClick={() => onSelectAgent(agent)}
-                    onContextMenu={(e) => {
-                      e.preventDefault();
-                      e.stopPropagation();
-                      setContextMenu({
-                        kind: "agent",
-                        x: e.clientX,
-                        y: e.clientY,
-                        agent,
-                      });
-                    }}
-                    title={agent.role ? `${agent.name} · ${agent.role}` : agent.name}
-                  />
-                );
-              })}
-              {onNewAgent ? (
-                <BotAvatarTile
-                  dashed
-                  role="listitem"
-                  label={isZh ? "添加" : "Add"}
-                  avatar={<Plus size={15} strokeWidth={2} />}
-                  data-testid="precision-add-agent-btn"
-                  onClick={onNewAgent}
-                  title={isZh ? "新建 Bot" : "New Bot"}
-                  aria-label={isZh ? "新建 Bot" : "New Bot"}
-                  className="w-[52px]"
-                />
-              ) : null}
-            </div>
-          </div>
-        ) : null}
-
-        {onNewChat ? (
+            <Plus size={15} strokeWidth={2} />
+            <span>{isZh ? "新建 Bot" : "New Bot"}</span>
+          </Button>
+        ) : onNewChat ? (
           <Button
             variant="default"
             size="sm"
@@ -365,6 +305,8 @@ export function PrecisionSidebar({
           {navItems.map(({ id, labelKey }) => {
             const Icon = NAV_ICONS[id];
             const isCurrent = activeNav === id;
+            const hasUnreadBot =
+              id === "bots" && agents.some((agent) => agent.unread);
             return (
               <NavRow
                 key={id}
@@ -383,6 +325,21 @@ export function PrecisionSidebar({
                     )}
                   />
                 }
+                trailing={
+                  id === "bots" && agents.length > 0 ? (
+                    <span className="inline-flex items-center gap-1.5">
+                      {hasUnreadBot ? (
+                        <span
+                          className="h-1.5 w-1.5 rounded-full bg-brand"
+                          aria-label="Unread"
+                        />
+                      ) : null}
+                      <span className="font-mono text-[11px] text-foreground-muted">
+                        {agents.length}
+                      </span>
+                    </span>
+                  ) : undefined
+                }
               >
                 <span>{t(labelKey)}</span>
               </NavRow>
@@ -390,7 +347,104 @@ export function PrecisionSidebar({
           })}
         </nav>
 
-        {activeNav === "tasks" && renderTasksSidebar ? (
+        {activeNav === "bots" ? (
+          <div
+            className="-ml-3 -mr-2.5 flex min-h-0 flex-1 flex-col gap-0.5 overflow-y-auto border-t border-border-outline pt-2.5 pr-2.5 pl-3"
+            role="list"
+            aria-label="Bots"
+            data-testid="precision-agents-list"
+          >
+            <div className="flex items-center justify-between gap-1 px-2.5 pb-1">
+              <span className="font-sans text-xs font-medium text-foreground-muted">
+                {`Bots (${agents.length})`}
+              </span>
+              {onNewAgent ? (
+                <IconButton
+                  variant="ghost"
+                  size="icon-xs"
+                  onClick={onNewAgent}
+                  aria-label={isZh ? "新建 Bot" : "New Bot"}
+                  title={isZh ? "新建 Bot" : "New Bot"}
+                  className="h-5 w-5 rounded-[5px] text-foreground-muted hover:text-foreground"
+                >
+                  <Plus size={12} strokeWidth={2} />
+                </IconButton>
+              ) : null}
+            </div>
+
+            {agents.length === 0 ? (
+              <div className="px-2.5 py-4 text-xs leading-relaxed text-foreground-muted">
+                {isZh
+                  ? "还没有 AI 同事。点击上方「新建 Bot」，或在临时对话上右键选择「升格为 Bot」。"
+                  : "No Bots yet. Click New Bot above, or right-click a chat to promote it."}
+              </div>
+            ) : (
+              agents.map((agent) => {
+                const isActive = activeThread?.id === agent.terminalId;
+                const initial = (agent.name.trim()[0] ?? "B").toUpperCase();
+                return (
+                  <NavRow
+                    key={agent.id}
+                    role="listitem"
+                    active={isActive}
+                    className="h-auto min-h-[42px] items-center gap-2.5 py-1.5"
+                    data-active={isActive ? "true" : "false"}
+                    data-testid={`precision-agent-${agent.id}`}
+                    onClick={() => onSelectAgent(agent)}
+                    onContextMenu={(e) => {
+                      e.preventDefault();
+                      e.stopPropagation();
+                      setContextMenu({
+                        kind: "agent",
+                        x: e.clientX,
+                        y: e.clientY,
+                        agent,
+                      });
+                    }}
+                    title={agent.role ? `${agent.name} · ${agent.role}` : agent.name}
+                    leading={
+                      <span className="relative inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-full border border-border-outline bg-surface text-xs font-semibold text-foreground">
+                        {initial}
+                        <StatusDot
+                          tone={AGENT_PRESENCE_TONES[agent.status]}
+                          size="sm"
+                          className="absolute -right-0.5 -bottom-0.5 h-[8px] w-[8px] border-[1.5px] border-sidebar"
+                          data-state={agent.status}
+                        />
+                      </span>
+                    }
+                    trailing={
+                      <span className="inline-flex shrink-0 items-center gap-1.5">
+                        {agent.isManager ? (
+                          <Badge variant="outline" size="sm" className="px-1.5 text-[10px]">
+                            PM
+                          </Badge>
+                        ) : null}
+                        {agent.unread ? (
+                          <span
+                            className="h-1.5 w-1.5 rounded-full bg-brand"
+                            aria-label="Unread"
+                          />
+                        ) : null}
+                      </span>
+                    }
+                  >
+                    <span className="flex min-w-0 flex-col">
+                      <span className="truncate text-[13px] font-medium text-foreground">
+                        {agent.name}
+                      </span>
+                      {agent.role ? (
+                        <span className="truncate text-[11px] text-foreground-muted">
+                          {agent.role}
+                        </span>
+                      ) : null}
+                    </span>
+                  </NavRow>
+                );
+              })
+            )}
+          </div>
+        ) : activeNav === "tasks" && renderTasksSidebar ? (
           <div
             className="-ml-3 -mr-2.5 flex min-h-0 flex-1 flex-col gap-0.5 overflow-y-auto border-t border-border-outline pt-2.5 pr-2.5 pl-3"
             aria-label={isZh ? "任务清单" : "Task lists"}
