@@ -9,19 +9,21 @@ import { cn } from "@/lib/cn";
  */
 export const buttonVariants = cva(
   [
-    "box-border inline-flex shrink-0 items-center justify-center gap-1.5 whitespace-nowrap",
-    "rounded-lg border font-sans font-medium leading-none select-none cursor-pointer",
+    "relative box-border inline-flex shrink-0 items-center justify-center gap-1.5 whitespace-nowrap",
+    "rounded-lg border font-sans font-medium leading-none select-none cursor-pointer not-dark:bg-clip-padding",
+    "before:pointer-events-none before:absolute before:inset-0 before:rounded-[calc(var(--radius-lg)-1px)]",
     "transition-[background-color,border-color,color,box-shadow,filter,opacity] duration-150",
-    "focus-visible:outline-none focus-visible:ring-[3px] focus-visible:ring-foreground/[0.12]",
-    "disabled:pointer-events-none disabled:opacity-50",
+    "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-foreground/20 focus-visible:ring-offset-1 focus-visible:ring-offset-background",
+    "disabled:pointer-events-none disabled:opacity-60",
+    "[&_svg:not([class*='opacity-'])]:opacity-80 [&_svg]:pointer-events-none [&_svg]:shrink-0",
   ].join(" "),
   {
     variants: {
       variant: {
         default:
-          "border-transparent bg-brand text-on-brand shadow-sm hover:opacity-90 active:translate-y-[0.5px]",
+          "border-transparent bg-brand text-on-brand shadow-xs before:shadow-[inset_0_1px_rgb(255_255_255/0.14)] hover:opacity-90 active:translate-y-[0.5px]",
         outline:
-          "border-border-outline bg-surface text-foreground shadow-sm hover:bg-background-secondary",
+          "border-border-outline bg-surface text-foreground shadow-xs before:shadow-[0_1px_rgb(0_0_0/0.04)] dark:before:shadow-[0_-1px_rgb(255_255_255/0.06)] hover:bg-background-secondary",
         secondary:
           "border-transparent bg-surface-hover text-foreground hover:bg-surface-hover/80",
         ghost:

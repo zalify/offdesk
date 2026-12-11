@@ -687,7 +687,7 @@ export function CloudMultiListView({
         >
           <div
             onClick={(e) => e.stopPropagation()}
-            className="flex h-[70dvh] w-full flex-col overflow-hidden rounded-t-2xl border-t border-border-outline bg-background shadow-2xl"
+            className="flex h-[70dvh] w-full flex-col overflow-hidden rounded-t-2xl border-t border-border-outline bg-background shadow-lg"
           >
             {renderTaskDetail(selectedTask)}
           </div>

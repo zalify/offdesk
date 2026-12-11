@@ -1380,11 +1380,11 @@ export function PrecisionDesktopShell({
                 className="fixed inset-0 z-[998]"
                 onClick={() => setAccentMenuOpen(false)}
               />
-              <div
+              <MenuSurface
                 role="dialog"
                 aria-label={isZh ? "选择主题配色" : "Choose accent color"}
                 data-testid="precision-accent-popover"
-                className="absolute right-0 bottom-10 z-[999] w-[212px] rounded-xl border border-border-outline bg-surface p-2.5 shadow-xl"
+                className="absolute right-0 bottom-10 z-[999] w-[212px] p-2.5"
               >
                 <div className="mb-2 flex items-center justify-between px-0.5">
                   <span className="text-[11px] font-semibold text-foreground-muted">
@@ -1447,7 +1447,7 @@ export function PrecisionDesktopShell({
                     );
                   })}
                 </div>
-              </div>
+              </MenuSurface>
             </>
           ) : null}
         </div>

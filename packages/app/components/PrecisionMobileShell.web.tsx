@@ -264,7 +264,7 @@ export function PrecisionMobileShell({
       <aside
         onClick={(e) => e.stopPropagation()}
         className={cn(
-          "flex h-full w-[min(82vw,300px)] flex-col gap-3 border-r border-border-outline bg-background p-3 font-sans text-foreground shadow-2xl",
+          "flex h-full w-[min(82vw,300px)] flex-col gap-3 border-r border-border-outline bg-background p-3 font-sans text-foreground shadow-lg",
           !nativeSafeAreaHandled &&
             "pt-[max(12px,env(safe-area-inset-top))] pb-[max(12px,env(safe-area-inset-bottom))]",
         )}
@@ -927,7 +927,7 @@ export function PrecisionMobileShell({
           <div
             onClick={(e) => e.stopPropagation()}
             className={cn(
-              "flex h-[82vh] w-full flex-col overflow-hidden rounded-t-2xl border-t border-border-outline bg-background shadow-2xl",
+              "flex h-[82vh] w-full flex-col overflow-hidden rounded-t-2xl border-t border-border-outline bg-background shadow-lg",
               !nativeSafeAreaHandled && "pb-[env(safe-area-inset-bottom)]",
             )}
           >

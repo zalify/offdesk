@@ -26,7 +26,7 @@ export function Dialog({
   return (
     <BaseDialog.Root open={open} onOpenChange={onOpenChange}>
       <BaseDialog.Portal>
-        <BaseDialog.Backdrop className="fixed inset-0 z-[1200] bg-black/35 backdrop-blur-[1px] transition-opacity" />
+        <BaseDialog.Backdrop className="fixed inset-0 z-[1200] bg-black/32 backdrop-blur-sm transition-all duration-200" />
         <div
           className={cn(
             "pointer-events-none fixed inset-0 z-[1201] flex justify-center p-4",
@@ -36,7 +36,7 @@ export function Dialog({
           <BaseDialog.Popup
             data-testid={testId}
             className={cn(
-              "pointer-events-auto flex max-h-[88dvh] w-full max-w-md flex-col overflow-hidden rounded-2xl border border-border-outline bg-surface font-sans text-foreground shadow-2xl outline-none",
+              "pointer-events-auto relative flex max-h-[88dvh] w-full max-w-md flex-col overflow-hidden rounded-2xl border border-border-outline bg-surface font-sans text-foreground shadow-lg outline-none not-dark:bg-clip-padding before:pointer-events-none before:absolute before:inset-0 before:rounded-[15px] before:shadow-[0_1px_rgb(0_0_0/0.04)] dark:before:shadow-[0_-1px_rgb(255_255_255/0.06)]",
               className,
             )}
           >
@@ -112,7 +112,7 @@ export function DialogFooter({
   return (
     <div
       className={cn(
-        "flex items-center justify-end gap-2 border-t border-border-outline bg-background px-5 py-3",
+        "flex items-center justify-end gap-2 border-t border-border-outline bg-background-secondary/80 px-5 py-3",
         className,
       )}
       {...props}

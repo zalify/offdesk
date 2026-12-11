@@ -8,6 +8,7 @@ import {
   CardFrameHeader,
   CardFrameTitle,
   CardPanel,
+  Switch,
 } from "./ui";
 
 import type { AccentPreset } from "@/lib/themes";
@@ -306,30 +307,12 @@ export function PrecisionAppearancePanel({
             </div>
           </div>
 
-          <button
-            type="button"
-            role="switch"
-            aria-checked={terminalDark}
+          <Switch
+            checked={terminalDark}
+            onCheckedChange={onTerminalDarkChange}
             aria-labelledby="precision-terminal-dark-label"
             data-testid="terminal-dark-toggle"
-            onClick={() => onTerminalDarkChange(!terminalDark)}
-            className={cn(
-              "relative h-6 w-[42px] shrink-0 cursor-pointer rounded-full border p-0 transition-colors duration-150 focus-visible:outline-none focus-visible:ring-[3px] focus-visible:ring-foreground/[0.12]",
-              terminalDark
-                ? "border-brand bg-brand"
-                : "border-border-outline bg-surface-hover",
-            )}
-          >
-            <span
-              aria-hidden="true"
-              className={cn(
-                "absolute top-0.5 h-[18px] w-[18px] rounded-full shadow-sm transition-all duration-150",
-                terminalDark
-                  ? "left-5 bg-on-brand"
-                  : "left-0.5 bg-foreground-muted/70",
-              )}
-            />
-          </button>
+          />
         </div>
       </CardPanel>
     </CardFrame>

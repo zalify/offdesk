@@ -8,11 +8,12 @@ import { cn } from "@/lib/cn";
  */
 export const inputVariants = cva(
   [
-    "box-border flex w-full min-w-0 rounded-lg border border-border-outline bg-surface",
-    "font-sans text-foreground placeholder:text-foreground-muted shadow-sm",
+    "box-border flex w-full min-w-0 rounded-lg border border-border-outline bg-surface not-dark:bg-clip-padding",
+    "font-sans text-foreground placeholder:text-foreground-muted/75 shadow-xs",
     "transition-[border-color,box-shadow] duration-150",
     "focus-visible:outline-none focus-visible:border-foreground/35 focus-visible:ring-[3px] focus-visible:ring-foreground/[0.08]",
-    "disabled:cursor-not-allowed disabled:opacity-50",
+    "disabled:cursor-not-allowed disabled:opacity-60",
+    "[&::-webkit-search-cancel-button]:appearance-none [&::-webkit-search-decoration]:appearance-none",
   ].join(" "),
   {
     variants: {

@@ -31,3 +31,4 @@ export {
   MenuSeparator,
   type MenuItemRowProps,
 } from "./menu";
+export { Switch, type SwitchProps } from "./switch";
