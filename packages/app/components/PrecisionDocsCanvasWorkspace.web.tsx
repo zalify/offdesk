@@ -53,6 +53,8 @@ export interface PrecisionDocsCanvasWorkspaceProps {
   onDraftsChanged?: (drafts: DraftInfo[]) => void;
   /** Optional callback to reference the current doc in the active chat composer. */
   onReferenceDocInChat?: (title: string) => void;
+  /** Called when the user submits a change request against a Canvas artboard. */
+  onSendCanvasInstruction?: (instruction: string, artboardLabel: string) => void;
 }
 
 type DocViewMode = "edit" | "preview" | "canvas";
@@ -117,6 +119,7 @@ export function PrecisionDocsCanvasWorkspace({
   activeTaskRef = "ODK",
   onDraftsChanged,
   onReferenceDocInChat,
+  onSendCanvasInstruction,
 }: PrecisionDocsCanvasWorkspaceProps) {
   const { locale } = useI18n();
   const isZh = locale === "zh-CN";
@@ -460,7 +463,7 @@ export function PrecisionDocsCanvasWorkspace({
           {!loading ? (
             <Button variant="default" size="sm" onClick={() => void handleCreateDoc()}>
               <Plus size={14} strokeWidth={2} />
-              <span>{isZh ? "新建 Artifact" : "New Artifact"}</span>
+              <span>{isZh ? "新建产出" : "New Artifact"}</span>
             </Button>
           ) : null}
         </div>
@@ -471,6 +474,7 @@ export function PrecisionDocsCanvasWorkspace({
             version={selectedDoc.project_group || "Doc"}
             artboards={canvasArtboards}
             syncState={isDirty ? "updating" : "synced"}
+            onSendInstruction={onSendCanvasInstruction}
           />
         </div>
       ) : viewMode === "preview" ? (

@@ -121,6 +121,8 @@ export interface PrecisionWorkbenchProps {
   onDraftsChanged?: (drafts: DraftInfo[]) => void;
   /** Optional callback to reference a file path in the active Agent chat. */
   onReferenceFileInChat?: (path: string) => void;
+  /** Optional callback to send a change instruction from a Live Canvas artboard. */
+  onSendCanvasInstruction?: (instruction: string, artboardLabel: string) => void;
   /** Optional callback to start an Agent session in a specific directory. */
   onStartAgentInFolder?: (machineId: string, folderPath: string) => void;
 }
@@ -198,6 +200,7 @@ export function PrecisionWorkbench({
   hubDrafts,
   onDraftsChanged,
   onReferenceFileInChat,
+  onSendCanvasInstruction,
   onStartAgentInFolder,
 }: PrecisionWorkbenchProps) {
   const { width, height } = useViewportSize();
@@ -268,6 +271,7 @@ export function PrecisionWorkbench({
         version=""
         artboards={[]}
         syncState="idle"
+        onSendInstruction={onSendCanvasInstruction}
       />
     ),
     renderTaskDoc: ({
@@ -314,6 +318,7 @@ export function PrecisionWorkbench({
           }
           onDraftsChanged={onDraftsChanged}
           onReferenceDocInChat={onReferenceFileInChat}
+          onSendCanvasInstruction={onSendCanvasInstruction}
         />
       ) : (
         <TaskDocStage task={taskDocData} />
