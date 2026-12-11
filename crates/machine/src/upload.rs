@@ -63,11 +63,18 @@ impl UploadManager {
     ) -> UploadResult<()> {
         let mut uploads = self.uploads.lock().await;
         // One upload at a time per attach; the client sends files in order.
-        if uploads.keys().any(|(attach, _)| attach == attach_id) {
-            return Err((
-                UploadErrorCode::Io,
-                "Another upload is already in progress on this terminal".into(),
-            ));
+        // If a previous upload on this same attach was orphaned (e.g. relay
+        // timeout, local read failure, or mobile backgrounding before abort
+        // arrived), supersede and discard it so retries are never wedged.
+        let stale_keys: Vec<_> = uploads
+            .keys()
+            .filter(|(attach, _)| attach == attach_id)
+            .cloned()
+            .collect();
+        for key in stale_keys {
+            if let Some(prev) = uploads.remove(&key) {
+                prev.discard();
+            }
         }
         let tmp = std::env::temp_dir();
         if let Some(free) = free_space(&tmp) {
@@ -352,13 +359,23 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn second_begin_on_the_same_attach_is_refused() {
+    async fn second_begin_on_the_same_attach_replaces_stale_upload() {
         let mgr = UploadManager::new();
         mgr.begin("a", "u", "x.bin", 3).await.unwrap();
-        let err = mgr.begin("a", "v", "y.bin", 3).await.unwrap_err();
-        assert_eq!(err.0, UploadErrorCode::Io);
-        // The first upload is untouched.
-        assert!(mgr.chunk("a", "u", 0, &b64(b"abc")).await.is_ok());
+        mgr.begin("b", "other", "z.bin", 3).await.unwrap();
+        let old_dir = mgr.uploads.lock().await.get(&("a".into(), "u".into())).unwrap().dir.clone();
+        assert!(old_dir.exists());
+
+        mgr.begin("a", "v", "y.bin", 3).await.unwrap();
+        assert!(!old_dir.exists());
+        assert_eq!(mgr.chunk("a", "u", 0, &b64(b"abc")).await.unwrap_err().0, UploadErrorCode::NotFound);
+        assert_eq!(mgr.chunk("a", "v", 0, &b64(b"abc")).await.unwrap(), 3);
+        let (path, size) = mgr.finish("a", "v").await.unwrap();
+        assert_eq!(size, 3);
+        std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+
+        // Another attach's upload is untouched.
+        assert_eq!(mgr.chunk("b", "other", 0, &b64(b"xyz")).await.unwrap(), 3);
         mgr.abort_all().await;
     }
 

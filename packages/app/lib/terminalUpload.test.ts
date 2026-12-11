@@ -107,6 +107,20 @@ describe("uploadFileChunked", () => {
     expect(err).toBeInstanceOf(UploadError);
     expect(err.code).toBe("too_large");
     expect(err.message).toBe("File too large");
+    expect(hub.sent.some((m) => m.type === "upload_abort")).toBe(false);
+    expect(hub.listeners.size).toBe(0);
+  });
+
+  it("sends upload_abort when reading a chunk locally fails", async () => {
+    const hub = makeHub();
+    const brokenFile = Object.assign(new Blob([bytesOf(10)]), {
+      name: "broken.xlsx",
+      slice: () => ({ arrayBuffer: () => Promise.reject(new Error("Read failed")) }) as unknown as Blob,
+    });
+    await expect(
+      uploadFileChunked({ file: brokenFile, send: hub.send, subscribe: hub.subscribe }),
+    ).rejects.toThrow("Read failed");
+    expect(hub.sent.map((m) => m.type)).toEqual(["upload_begin", "upload_abort"]);
     expect(hub.listeners.size).toBe(0);
   });
 
@@ -114,13 +128,13 @@ describe("uploadFileChunked", () => {
     beforeEach(() => { vi.useFakeTimers(); });
     afterEach(() => { vi.useRealTimers(); });
 
-    it("rejects with no_reply when begin is never answered", async () => {
+    it("rejects with no_reply and sends upload_abort when begin is never answered", async () => {
       const hub = makeHub({ auto: false });
       const p = uploadFileChunked({ file: fileOf(bytesOf(10)), send: hub.send, subscribe: hub.subscribe });
       const assertion = expect(p).rejects.toMatchObject({ code: "no_reply" });
       await vi.advanceTimersByTimeAsync(5000);
       await assertion;
-      expect(hub.sent.some((m) => m.type === "upload_abort")).toBe(false);
+      expect(hub.sent.map((m) => m.type)).toEqual(["upload_begin", "upload_abort"]);
       expect(hub.listeners.size).toBe(0);
     });
 
