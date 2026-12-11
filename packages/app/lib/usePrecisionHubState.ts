@@ -38,6 +38,7 @@ import {
   adoptTerminalBot,
   archiveTerminalBot,
   listTerminalBots,
+  patchTerminalBot,
   startAgentRun,
   type TerminalBot,
 } from "@/lib/terminalBotsApi";
@@ -80,7 +81,10 @@ export function usePrecisionHubState({
   }, [seedIfEmpty, taskRefStore]);
 
   // Hydrate real data from the connected Mac mini / remote Hub via authenticated api.ts
+  const syncInFlightRef = useRef(false);
   const syncFromRealHub = useCallback(async () => {
+    if (syncInFlightRef.current) return;
+    syncInFlightRef.current = true;
     try {
       const [snapshot, todos, drafts, bots, hubRefs] = await Promise.all([
         getBootstrap(getDeviceId()).catch(() => null),
@@ -235,11 +239,41 @@ export function usePrecisionHubState({
       }
     } catch {
       // Non-fatal: Hub may be offline or not configured yet
+    } finally {
+      syncInFlightRef.current = false;
     }
   }, [taskRefStore]);
 
   useEffect(() => {
     void syncFromRealHub();
+    if (typeof window === "undefined") return;
+    const pollId = window.setInterval(() => {
+      if (typeof document !== "undefined" && document.visibilityState === "hidden") {
+        return;
+      }
+      void syncFromRealHub();
+    }, 10_000);
+    const onFocusOrOnline = () => {
+      void syncFromRealHub();
+    };
+    const onVisibility = () => {
+      if (document.visibilityState === "visible") {
+        void syncFromRealHub();
+      }
+    };
+    window.addEventListener("focus", onFocusOrOnline);
+    window.addEventListener("online", onFocusOrOnline);
+    if (typeof document !== "undefined") {
+      document.addEventListener("visibilitychange", onVisibility);
+    }
+    return () => {
+      window.clearInterval(pollId);
+      window.removeEventListener("focus", onFocusOrOnline);
+      window.removeEventListener("online", onFocusOrOnline);
+      if (typeof document !== "undefined") {
+        document.removeEventListener("visibilitychange", onVisibility);
+      }
+    };
   }, [syncFromRealHub]);
 
   const renameThread = useCallback(
@@ -415,8 +449,20 @@ export function usePrecisionHubState({
           b.id === agentId ? { ...b, name: patch.name, role: patch.role } : b,
         ),
       );
+      void patchTerminalBot(agentId, {
+        name: patch.name,
+        role: patch.role,
+      })
+        .then((updated) => {
+          setHubBots((prev) =>
+            prev.map((b) => (b.id === updated.id ? updated : b)),
+          );
+        })
+        .catch(() => {
+          void syncFromRealHub();
+        });
     },
-    [],
+    [syncFromRealHub],
   );
 
   const launchNewChat = useCallback(
