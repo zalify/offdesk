@@ -393,7 +393,7 @@ export function PrecisionNewChatDialog({
               type="button"
               onClick={() => setCreateAsAgent((v) => !v)}
               className={cn(
-                "inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-lg border px-2.5 text-xs font-medium transition-colors",
+                "inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-lg border px-2.5 text-xs font-medium outline-none transition-colors focus-visible:ring-[3px] focus-visible:ring-foreground/[0.08]",
                 createAsAgent
                   ? "border-brand bg-brand-soft text-brand"
                   : "border-border-outline bg-background text-foreground-secondary hover:text-foreground",
@@ -407,7 +407,7 @@ export function PrecisionNewChatDialog({
               type="button"
               onClick={() => setWorktree((v) => !v)}
               className={cn(
-                "inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-lg border px-2.5 text-xs font-medium transition-colors",
+                "inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-lg border px-2.5 text-xs font-medium outline-none transition-colors focus-visible:ring-[3px] focus-visible:ring-foreground/[0.08]",
                 worktree
                   ? "border-brand bg-brand-soft text-brand"
                   : "border-border-outline bg-background text-foreground-secondary hover:text-foreground",

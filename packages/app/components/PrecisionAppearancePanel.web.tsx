@@ -138,7 +138,7 @@ export function PrecisionAppearancePanel({
                   data-testid={`locale-option-${option.value}`}
                   onClick={() => setLocalePreference(option.value)}
                   className={cn(
-                    "min-h-[34px] cursor-pointer truncate rounded-md border px-2.5 font-sans text-[12.5px] transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand/30",
+                    "min-h-[34px] cursor-pointer truncate rounded-md border px-2.5 font-sans text-[12.5px] transition-colors focus-visible:outline-none focus-visible:ring-[3px] focus-visible:ring-foreground/[0.12]",
                     selected
                       ? "border-border-outline bg-surface font-semibold text-foreground shadow-sm"
                       : "border-transparent bg-transparent font-medium text-foreground-secondary hover:text-foreground",
@@ -175,7 +175,7 @@ export function PrecisionAppearancePanel({
                   data-testid={`appearance-option-${value}`}
                   onClick={() => onAppearanceChange(value)}
                   className={cn(
-                    "inline-flex min-h-[34px] cursor-pointer items-center justify-center gap-1.5 whitespace-nowrap rounded-md border px-2.5 font-sans text-[12.5px] transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand/30",
+                    "inline-flex min-h-[34px] cursor-pointer items-center justify-center gap-1.5 whitespace-nowrap rounded-md border px-2.5 font-sans text-[12.5px] transition-colors focus-visible:outline-none focus-visible:ring-[3px] focus-visible:ring-foreground/[0.12]",
                     selected
                       ? "border-border-outline bg-surface font-semibold text-foreground shadow-sm"
                       : "border-transparent bg-transparent font-medium text-foreground-secondary hover:text-foreground",
@@ -217,7 +217,7 @@ export function PrecisionAppearancePanel({
                   data-testid={`accent-card-${option.id}`}
                   onClick={() => onAccentChange(option.id)}
                   className={cn(
-                    "relative flex min-h-[44px] cursor-pointer items-center justify-between gap-2 rounded-lg border px-2.5 py-2 text-left transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand/30",
+                    "relative flex min-h-[44px] cursor-pointer items-center justify-between gap-2 rounded-lg border px-2.5 py-2 text-left transition-colors focus-visible:outline-none focus-visible:ring-[3px] focus-visible:ring-foreground/[0.12]",
                     selected
                       ? "border-brand bg-surface text-foreground ring-1 ring-brand shadow-sm"
                       : "border-transparent bg-background text-foreground-secondary hover:bg-surface-hover/70 hover:text-foreground",
@@ -282,7 +282,7 @@ export function PrecisionAppearancePanel({
             data-testid="terminal-dark-toggle"
             onClick={() => onTerminalDarkChange(!terminalDark)}
             className={cn(
-              "relative h-6 w-[42px] shrink-0 cursor-pointer rounded-full border p-0 transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand/30",
+              "relative h-6 w-[42px] shrink-0 cursor-pointer rounded-full border p-0 transition-colors duration-150 focus-visible:outline-none focus-visible:ring-[3px] focus-visible:ring-foreground/[0.12]",
               terminalDark
                 ? "border-brand bg-brand"
                 : "border-border-outline bg-surface-hover",

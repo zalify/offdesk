@@ -439,8 +439,8 @@ function gitDotClass(marker?: GitFileMarker): string {
 }
 
 function gitMarkerColor(marker?: GitFileMarker): string {
-  if (marker === "M") return "#D97706";
-  if (marker === "A") return "#16A34A";
+  if (marker === "M") return "rgb(var(--color-warn))";
+  if (marker === "A") return "rgb(var(--color-ok))";
   if (marker === "D") return "rgb(var(--color-err))";
   return "rgb(var(--color-fg-3))";
 }

@@ -160,11 +160,13 @@
 
 .coss-chat-prose a {
   color: var(--color-brand, #4f46e5);
-  text-decoration: none;
+  text-decoration: underline;
+  text-decoration-color: rgb(var(--color-brand-rgb, 79 70 229) / 0.45);
+  text-underline-offset: 2px;
 }
 
 .coss-chat-prose a:hover {
-  text-decoration: underline;
+  text-decoration-color: var(--color-brand, #4f46e5);
 }
 
 .coss-chat-prose blockquote {

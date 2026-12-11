@@ -998,7 +998,7 @@ export function PrecisionChatPane({
                               className={cn(
                                 "inline-block h-1.5 w-1.5 shrink-0 rounded-full",
                                 step.status === "completed"
-                                  ? "bg-green-600 dark:bg-green-500"
+                                  ? "bg-success"
                                   : step.status === "in_progress"
                                     ? "bg-brand"
                                     : "bg-foreground-muted/70",
