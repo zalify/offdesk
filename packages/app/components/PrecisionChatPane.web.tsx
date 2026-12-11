@@ -665,7 +665,7 @@ export function PrecisionChatPane({
   );
 
   return (
-    <div className="flex h-full min-h-0 flex-row bg-surface font-sans text-foreground">
+    <div className="@container flex h-full min-h-0 flex-row bg-surface font-sans text-foreground">
       <div className="flex min-h-0 min-w-0 flex-1 flex-col">
         {latestPlanSteps.length > 0 ? (
           <PrecisionChatStepsPanel
