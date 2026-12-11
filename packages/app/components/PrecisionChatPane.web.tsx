@@ -1452,11 +1452,11 @@ export function PrecisionChatPane({
               placeholder={
                 agentActivity?.busy
                   ? isZh
-                    ? `${activeBotName ? `${activeBotName} ` : ""}正在思考，向 ${displayRef} 发送将自动加入队列…`
-                    : `${activeBotName ? `${activeBotName} is thinking` : "Thinking"} — message ${displayRef} to queue…`
+                    ? `排队发送给 ${displayRef}…`
+                    : `Queue message for ${displayRef}…`
                   : isZh
-                    ? `向 ${displayRef} 发送指令，支持粘贴截图或拖入文件…`
-                    : `Message ${displayRef} — paste screenshots or drop files…`
+                    ? `给 ${displayRef} 发消息…`
+                    : `Message ${displayRef}…`
               }
               aria-label={isZh ? "发送消息" : "Send message"}
             />
