@@ -3116,6 +3116,7 @@ dependencies = [
  "tauri-plugin-offdesk-android-downloads",
  "tauri-plugin-offdesk-android-file-preview",
  "tauri-plugin-offdesk-android-updater",
+ "tauri-plugin-offdesk-ios-tabbar",
  "tauri-plugin-offdesk-keystore",
  "tauri-plugin-opener",
  "tauri-plugin-process",
@@ -5284,6 +5285,16 @@ dependencies = [
 name = "tauri-plugin-offdesk-android-updater"
 version = "0.1.0"
 dependencies = [
+ "serde_json",
+ "tauri",
+ "tauri-plugin",
+]
+
+[[package]]
+name = "tauri-plugin-offdesk-ios-tabbar"
+version = "0.1.0"
+dependencies = [
+ "serde",
  "serde_json",
  "tauri",
  "tauri-plugin",

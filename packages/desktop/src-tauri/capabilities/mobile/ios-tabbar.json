@@ -1,0 +1,11 @@
+{
+  "identifier": "ios-tabbar",
+  "description": "Native iOS UITabBar chrome for the ODK mobile shell.",
+  "platforms": ["iOS"],
+  "local": true,
+  "windows": ["main"],
+  "permissions": [
+    "offdesk-ios-tabbar:allow-set-state",
+    "offdesk-ios-tabbar:allow-get-metrics"
+  ]
+}

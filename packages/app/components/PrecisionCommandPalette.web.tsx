@@ -2,11 +2,11 @@ import React, { useMemo } from "react";
 import {
   CheckSquare,
   CornerDownLeft,
-  FileText,
   Folder,
   MessageSquare,
   Plus,
   Settings,
+  Shapes,
 } from "lucide-react";
 import type { LocalAgentTaskRecord } from "@offdesk/shared";
 import { useI18n } from "@/lib/i18n";
@@ -103,7 +103,7 @@ export function PrecisionCommandPalette({
       },
       {
         value: "action:docs",
-        label: "Artifacts",
+        label: isZh ? "产出" : "Artifacts",
         searchText: "artifacts docs canvas 文档 画布",
         icon: "docs",
         onSelect: () => onSelectNav("docs"),
@@ -194,7 +194,7 @@ export function PrecisionCommandPalette({
       case "tasks":
         return <CheckSquare {...iconProps} />;
       case "docs":
-        return <FileText {...iconProps} />;
+        return <Shapes {...iconProps} />;
       case "files":
         return <Folder {...iconProps} />;
       case "settings":

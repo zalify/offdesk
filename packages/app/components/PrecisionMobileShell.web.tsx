@@ -3,7 +3,6 @@ import {
   CheckSquare,
   ChevronDown,
   ChevronRight,
-  FileText,
   Folder,
   FolderTree,
   GitBranch,
@@ -13,13 +12,17 @@ import {
   PanelRight,
   Plus,
   Settings,
+  Shapes,
   SlidersHorizontal,
   X,
 } from "lucide-react";
 import type { LocalAgentTaskRecord } from "@offdesk/shared";
 import { cn } from "@/lib/cn";
 import { useI18n } from "@/lib/i18n";
+import { useNativeIosTabBar, type NativeIosTabItem } from "@/lib/iosTabBar";
 import { isTauriMobile } from "@/lib/platform";
+import { useTheme } from "@/lib/theme";
+import { ACCENT_DEFINITIONS } from "@/lib/themes";
 import {
   calculateHingeSafeSplit,
   FOLDABLE_HINGE_WIDTH,
@@ -132,6 +135,7 @@ export function PrecisionMobileShell({
 }: PrecisionMobileShellProps) {
   const { locale } = useI18n();
   const isZh = locale === "zh-CN";
+  const { resolvedTheme, accent } = useTheme();
   const formFactor = resolveMobileFormFactor(viewportWidth, viewportHeight);
   const isFoldable = formFactor === "foldable";
 
@@ -140,6 +144,26 @@ export function PrecisionMobileShell({
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [stageSheetOpen, setStageSheetOpen] = useState(false);
   const [foldableStageOpen, setFoldableStageOpen] = useState(false);
+
+  const iosTabItems = useMemo<NativeIosTabItem[]>(
+    () => [
+      { id: "chat", title: isZh ? "对话" : "Chat", icon: "chat" },
+      { id: "tasks", title: isZh ? "任务" : "Tasks", icon: "tasks" },
+      { id: "docs", title: isZh ? "产出" : "Artifacts", icon: "shapes" },
+      { id: "files", title: isZh ? "文件" : "Files", icon: "files" },
+    ],
+    [isZh],
+  );
+  const iosThemeMode = resolvedTheme === "light" ? "light" : "dark";
+  const iosTintHex = ACCENT_DEFINITIONS[accent]?.[iosThemeMode];
+  const iosTabBar = useNativeIosTabBar({
+    visible: !isFoldable && !drawerOpen && !stageSheetOpen,
+    activeId: activeNav,
+    items: iosTabItems,
+    theme: iosThemeMode,
+    tintHex: iosTintHex,
+    onSelect: setActiveNav,
+  });
   const [threadViewMode, setThreadViewMode] = useState<SidebarThreadViewMode>(
     () => {
       if (typeof window === "undefined") return "recent";
@@ -243,7 +267,7 @@ export function PrecisionMobileShell({
       ? [{ id: "agent" as const, label: isZh ? "调教" : "Profile" }]
       : []),
     { id: "task", label: isZh ? "任务" : "Task" },
-    { id: "doc", label: "Artifacts" },
+    { id: "doc", label: isZh ? "产出" : "Artifacts" },
     { id: "files", label: isZh ? "文件" : "Files" },
     { id: "terminal", label: isZh ? "终端" : "Terminal" },
   ];
@@ -255,7 +279,7 @@ export function PrecisionMobileShell({
   }[] = [
     { id: "chat", label: isZh ? "对话" : "Chat", icon: MessageSquare },
     { id: "tasks", label: isZh ? "任务" : "Tasks", icon: CheckSquare },
-    { id: "docs", label: "Artifacts", icon: FileText },
+    { id: "docs", label: isZh ? "产出" : "Artifacts", icon: Shapes },
     { id: "files", label: isZh ? "文件" : "Files", icon: Folder },
   ];
 
@@ -829,7 +853,9 @@ export function PrecisionMobileShell({
                     : "Tasks"
                   : activeNav === "docs"
                     ? isZh
-                      ? "Artifacts"
+                      ? isZh
+                        ? "产出"
+                        : "Artifacts"
                       : "Docs & Canvas"
                     : activeNav === "files"
                       ? isZh
@@ -867,7 +893,14 @@ export function PrecisionMobileShell({
       </header>
 
       {/* Main view */}
-      <main className="flex min-h-0 flex-1 flex-col overflow-hidden">
+      <main
+        className="flex min-h-0 flex-1 flex-col overflow-hidden"
+        style={
+          iosTabBar.nativeActive && iosTabBar.tabBarHeight > 0
+            ? { paddingBottom: iosTabBar.tabBarHeight }
+            : undefined
+        }
+      >
         {activeNav === "chat"
           ? renderChat?.({
               activeThread,
@@ -893,31 +926,33 @@ export function PrecisionMobileShell({
                 : renderSettings?.({ onClose: () => setActiveNav("chat") })}
       </main>
 
-      {/* 4-tab bottom navigation bar */}
-      <nav
-        aria-label="Mobile navigation"
-        className={cn(
-          "grid shrink-0 grid-cols-4 border-t border-border-outline bg-background px-2 py-1.5",
-          !nativeSafeAreaHandled && "pb-[max(8px,env(safe-area-inset-bottom))]",
-        )}
-      >
-        {navItems.map(({ id, label, icon: Icon }) => {
-          const active = activeNav === id;
-          return (
-            <UnstyledAction
-              key={id}
-              onClick={() => setActiveNav(id)}
-              className={cn(
-                "flex min-h-[44px] flex-col items-center justify-center gap-0.5 rounded-lg text-[11px] font-medium",
-                active ? "text-brand" : "text-foreground-muted",
-              )}
-            >
-              <Icon size={18} strokeWidth={active ? 2 : 1.75} />
-              <span>{label}</span>
-            </UnstyledAction>
-          );
-        })}
-      </nav>
+      {/* 4-tab bottom navigation bar (hidden on iOS when native Swift UITabBar is active) */}
+      {!iosTabBar.nativeActive ? (
+        <nav
+          aria-label="Mobile navigation"
+          className={cn(
+            "grid shrink-0 grid-cols-4 border-t border-border-outline bg-background px-2 py-1.5",
+            !nativeSafeAreaHandled && "pb-[max(8px,env(safe-area-inset-bottom))]",
+          )}
+        >
+          {navItems.map(({ id, label, icon: Icon }) => {
+            const active = activeNav === id;
+            return (
+              <UnstyledAction
+                key={id}
+                onClick={() => setActiveNav(id)}
+                className={cn(
+                  "flex min-h-[44px] flex-col items-center justify-center gap-0.5 rounded-lg text-[11px] font-medium",
+                  active ? "text-brand" : "text-foreground-muted",
+                )}
+              >
+                <Icon size={18} strokeWidth={active ? 2 : 1.75} />
+                <span>{label}</span>
+              </UnstyledAction>
+            );
+          })}
+        </nav>
+      ) : null}
 
       {/* Phone Stage Bottom Sheet backed by official Coss UI Sheet */}
       <Sheet open={stageSheetOpen} onOpenChange={setStageSheetOpen}>

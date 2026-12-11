@@ -1,0 +1,103 @@
+use serde::{Deserialize, Serialize};
+#[cfg(target_os = "ios")]
+use tauri::{plugin::PluginHandle, Manager};
+use tauri::{
+    plugin::{Builder, TauriPlugin},
+    Runtime,
+};
+
+#[cfg(target_os = "ios")]
+tauri::ios_plugin_binding!(init_plugin_offdesk_ios_tabbar);
+
+#[cfg(target_os = "ios")]
+struct IosTabBar<R: Runtime>(PluginHandle<R>);
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TabBarItemPayload {
+    pub id: String,
+    pub title: String,
+    pub icon: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SetStatePayload {
+    pub visible: bool,
+    pub active_id: String,
+    pub items: Vec<TabBarItemPayload>,
+    pub theme: String,
+    pub tint_hex: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TabBarMetrics {
+    pub height: f64,
+    pub visible: bool,
+}
+
+#[tauri::command]
+async fn set_state<R: Runtime>(
+    app: tauri::AppHandle<R>,
+    payload: SetStatePayload,
+) -> Result<TabBarMetrics, String> {
+    #[cfg(target_os = "ios")]
+    {
+        let handle = app.state::<IosTabBar<R>>().0.clone();
+        tauri::async_runtime::spawn_blocking(move || {
+            handle
+                .run_mobile_plugin("setState", payload)
+                .map_err(|e| e.to_string())
+        })
+        .await
+        .map_err(|e| e.to_string())?
+    }
+    #[cfg(not(target_os = "ios"))]
+    {
+        let _ = (app, payload);
+        Ok(TabBarMetrics {
+            height: 0.0,
+            visible: false,
+        })
+    }
+}
+
+#[tauri::command]
+async fn get_metrics<R: Runtime>(app: tauri::AppHandle<R>) -> Result<TabBarMetrics, String> {
+    #[cfg(target_os = "ios")]
+    {
+        let handle = app.state::<IosTabBar<R>>().0.clone();
+        tauri::async_runtime::spawn_blocking(move || {
+            handle
+                .run_mobile_plugin("getMetrics", serde_json::json!({}))
+                .map_err(|e| e.to_string())
+        })
+        .await
+        .map_err(|e| e.to_string())?
+    }
+    #[cfg(not(target_os = "ios"))]
+    {
+        let _ = app;
+        Ok(TabBarMetrics {
+            height: 0.0,
+            visible: false,
+        })
+    }
+}
+
+pub fn init<R: Runtime>() -> TauriPlugin<R> {
+    Builder::new("offdesk-ios-tabbar")
+        .invoke_handler(tauri::generate_handler![set_state, get_metrics])
+        .setup(|app, api| {
+            #[cfg(target_os = "ios")]
+            {
+                let handle = api.register_ios_plugin(init_plugin_offdesk_ios_tabbar)?;
+                app.manage(IosTabBar(handle));
+            }
+            #[cfg(not(target_os = "ios"))]
+            let _ = (app, api);
+            Ok(())
+        })
+        .build()
+}
