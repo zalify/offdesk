@@ -38,10 +38,7 @@ import {
   type PinnedFolderItem,
   type PrecisionFileNode,
 } from "./PrecisionFilesView.web";
-import {
-  FoldableWorkbench,
-  resolveMobileFormFactor,
-} from "./FoldableWorkbench.web";
+import { resolveMobileFormFactor } from "@/lib/mobileFormFactor";
 import { PrecisionAppearancePanel } from "./PrecisionAppearancePanel.web";
 import { PrecisionCloudConnectPanel } from "./PrecisionCloudConnectPanel.web";
 import { PrecisionRemoteFilePreview } from "./PrecisionRemoteFilePreview.web";

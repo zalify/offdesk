@@ -25,7 +25,7 @@ import {
   FOLDABLE_HINGE_WIDTH,
   FOLDABLE_RAIL_WIDTH,
   resolveMobileFormFactor,
-} from "./FoldableWorkbench.web";
+} from "@/lib/mobileFormFactor";
 import {
   formatThreadDisplayRef,
   groupThreadsByProject,

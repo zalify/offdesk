@@ -281,131 +281,23 @@ export function formatRelayStatusLabel(
   return `${relay.machineName} · ${modeLabel}`;
 }
 
-export const SIDEBAR_THREAD_VIEW_STORAGE_KEY = "offdesk:sidebar-thread-view";
-export type SidebarThreadViewMode = "recent" | "project";
+import {
+  groupThreadsByProject,
+  resolveActiveThread,
+  SIDEBAR_THREAD_VIEW_STORAGE_KEY,
+  type SidebarThreadViewMode,
+  type ThreadProjectGroup,
+  type ThreadWorktreeBucket,
+} from "@/lib/precisionThreadGrouping";
 
-export interface ThreadWorktreeBucket {
-  key: string;
-  name: string | null;
-  cwd: string;
-  threads: LocalAgentTaskRecord[];
-}
-
-export interface ThreadProjectGroup {
-  key: string;
-  name: string;
-  cwd: string;
-  worktrees: ThreadWorktreeBucket[];
-  totalCount: number;
-}
-
-function parseProjectAndWorktree(rawCwd?: string | null): {
-  projectKey: string;
-  projectName: string;
-  projectCwd: string;
-  worktreeName: string | null;
-  worktreeCwd: string;
-} {
-  const trimmed = (rawCwd ?? "").trim();
-  if (!trimmed || trimmed === "~") {
-    return {
-      projectKey: "~",
-      projectName: "~",
-      projectCwd: "~",
-      worktreeName: null,
-      worktreeCwd: "~",
-    };
-  }
-  const normalized =
-    trimmed.length > 1 ? trimmed.replace(/[\\/]+$/, "") : trimmed;
-
-  // Match nested worktree paths: <project>/.worktrees/<branch> or <project>/worktrees/<branch>
-  const worktreeMatch = normalized.match(
-    /^(.+?)[\\/](?:\.worktrees|worktrees)[\\/](.+)$/,
-  );
-  if (worktreeMatch) {
-    const projectCwd = worktreeMatch[1] || "~";
-    const worktreeName = worktreeMatch[2] || "worktree";
-    const parts = projectCwd.split(/[\\/]/).filter(Boolean);
-    const projectName = parts[parts.length - 1] ?? projectCwd;
-    return {
-      projectKey: projectCwd,
-      projectName,
-      projectCwd,
-      worktreeName,
-      worktreeCwd: normalized,
-    };
-  }
-
-  const parts = normalized.split(/[\\/]/).filter(Boolean);
-  const projectName = parts[parts.length - 1] ?? normalized;
-  return {
-    projectKey: normalized,
-    projectName,
-    projectCwd: normalized,
-    worktreeName: null,
-    worktreeCwd: normalized,
-  };
-}
-
-/**
- * Group threads into collapsible `Project -> Worktree -> Session` buckets while
- * preserving the input recency order of projects, worktrees, and threads.
- */
-export function groupThreadsByProject(
-  threads: readonly LocalAgentTaskRecord[],
-): ThreadProjectGroup[] {
-  const projectMap = new Map<string, ThreadProjectGroup>();
-  const groups: ThreadProjectGroup[] = [];
-
-  for (const record of threads) {
-    const parsed = parseProjectAndWorktree(record.cwd);
-    let group = projectMap.get(parsed.projectKey);
-    if (!group) {
-      group = {
-        key: parsed.projectKey,
-        name: parsed.projectName,
-        cwd: parsed.projectCwd,
-        worktrees: [],
-        totalCount: 0,
-      };
-      projectMap.set(parsed.projectKey, group);
-      groups.push(group);
-    }
-
-    const wtKey = parsed.worktreeName
-      ? `${parsed.projectKey}::${parsed.worktreeName}`
-      : `${parsed.projectKey}::__main__`;
-    let bucket = group.worktrees.find((w) => w.key === wtKey);
-    if (!bucket) {
-      bucket = {
-        key: wtKey,
-        name: parsed.worktreeName,
-        cwd: parsed.worktreeCwd,
-        threads: [],
-      };
-      group.worktrees.push(bucket);
-    }
-    bucket.threads.push(record);
-    group.totalCount += 1;
-  }
-
-  return groups;
-}
-
-export function resolveActiveThread(
-  threads: readonly LocalAgentTaskRecord[],
-  activeThreadId: string | null,
-): LocalAgentTaskRecord | null {
-  if (threads.length === 0) return null;
-  if (activeThreadId) {
-    const matched = threads.find(
-      (rec) => rec.id === activeThreadId || rec.ref === activeThreadId,
-    );
-    if (matched) return matched;
-  }
-  return threads[0] ?? null;
-}
+export {
+  groupThreadsByProject,
+  resolveActiveThread,
+  SIDEBAR_THREAD_VIEW_STORAGE_KEY,
+  type SidebarThreadViewMode,
+  type ThreadProjectGroup,
+  type ThreadWorktreeBucket,
+};
 
 export interface PrecisionDesktopShellProps {
   /** Controlled active nav item; omit for uncontrolled internal state. */
