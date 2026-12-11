@@ -51,8 +51,16 @@
   --color-sidebar-ring: rgb(var(--color-fg-0) / 0.16);
 
   --font-display: system-ui, -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Hiragino Sans GB", "Segoe UI", Roboto, sans-serif;
+  --font-heading: system-ui, -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Hiragino Sans GB", "Segoe UI", Roboto, sans-serif;
   --font-sans: system-ui, -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Hiragino Sans GB", "Segoe UI", Roboto, sans-serif;
   --font-mono: "Geist Mono", "JetBrains Mono", "Offdesk Terminal Symbols", ui-monospace, monospace;
+  --animate-skeleton: skeleton 2s -1s infinite linear;
+
+  @keyframes skeleton {
+    to {
+      background-position: -200% 0;
+    }
+  }
 
   /* Exact Coss UI whisper-light shadow scale */
   --shadow-xs: 0 1px 2px 0 rgb(0 0 0 / 0.03);
@@ -301,7 +309,15 @@
   }
 
   /* Required by Tailwind CSS v4 + official Coss UI primitives:
-     bare `border` utility inherits currentColor (black) unless defaulted to --color-border. */
+     bare `border` utility inherits currentColor (black) unless defaulted to --color-border,
+     and scroll-fade/skeleton primitives read var(--background/--foreground/--card/--popover). */
+  :root {
+    --background: rgb(var(--color-bg-0));
+    --foreground: rgb(var(--color-fg-0));
+    --card: rgb(var(--color-bg-2));
+    --popover: rgb(var(--color-bg-2));
+  }
+
   *,
   ::after,
   ::before,
