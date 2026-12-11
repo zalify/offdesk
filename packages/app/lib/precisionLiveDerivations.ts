@@ -1,0 +1,353 @@
+import type {
+  BrowserStateSnapshot,
+  CloudTaskItem,
+  CloudTaskList,
+  LocalAgentTaskRecord,
+} from "@offdesk/shared";
+import type { DraftInfo, TodoInfo } from "@/lib/api";
+import {
+  mapTodoStatusToCloud,
+  resolveRelayStatus,
+  type RelayFailoverOverride,
+} from "@/lib/precisionSessionHelpers";
+import type { RelayFailoverController } from "@/lib/relayFailover";
+import type { TerminalBot } from "@/lib/terminalBotsApi";
+import type {
+  PrecisionAgentMember,
+  PrecisionRelayStatus,
+} from "@/components/PrecisionDesktopShell.web";
+import type {
+  FilesMachineOption,
+  PinnedFolderItem,
+  PrecisionFileNode,
+} from "@/components/PrecisionFilesView.web";
+import type { TaskDocData } from "@/components/TaskDocStage.web";
+
+export interface ResolvedMachine {
+  id: string;
+  name: string;
+  online: boolean;
+}
+
+export function resolveEffectiveActiveThread(
+  records: readonly LocalAgentTaskRecord[],
+  activeThreadId: string | null,
+): LocalAgentTaskRecord | null {
+  if (records.length === 0) return null;
+  if (activeThreadId) {
+    const found = records.find(
+      (r) => r.id === activeThreadId || r.ref === activeThreadId,
+    );
+    if (found) return found;
+  }
+  return records[0] ?? null;
+}
+
+export function deriveResolvedMachines(
+  hubSnapshot: BrowserStateSnapshot | null,
+  fallbackMachines: readonly ResolvedMachine[],
+): ResolvedMachine[] {
+  if (hubSnapshot && hubSnapshot.machines.length > 0) {
+    return hubSnapshot.machines.map((m) => ({
+      id: m.id,
+      name: m.name || m.id,
+      online: true,
+    }));
+  }
+  return [...fallbackMachines];
+}
+
+export function derivePrimaryMachine(
+  resolvedMachines: readonly ResolvedMachine[],
+): ResolvedMachine | null {
+  return resolvedMachines.find((m) => m.online) ?? resolvedMachines[0] ?? null;
+}
+
+export function deriveRelayStatus(params: {
+  relayOverride?: RelayFailoverOverride;
+  controller: RelayFailoverController;
+  effectiveHubConnected: boolean;
+  hubLatencyMs: number | null;
+  primaryMachineName?: string;
+  isZh: boolean;
+  activeHubUrl?: string | null;
+  isLocalHubUrl: (url: string | null | undefined) => boolean;
+}): PrecisionRelayStatus {
+  const {
+    relayOverride,
+    controller,
+    effectiveHubConnected,
+    hubLatencyMs,
+    primaryMachineName,
+    isZh,
+    activeHubUrl,
+    isLocalHubUrl,
+  } = params;
+
+  if (relayOverride) {
+    return resolveRelayStatus(relayOverride, true);
+  }
+
+  const activeRoute = controller.getActiveRoute();
+  const metrics = controller.getMetrics(activeRoute);
+  const liveLatency =
+    hubLatencyMs !== null
+      ? Math.round(hubLatencyMs)
+      : metrics.rttMs !== null
+        ? Math.round(metrics.rttMs)
+        : null;
+  const realIsLocal = activeHubUrl
+    ? isLocalHubUrl(activeHubUrl)
+    : activeRoute === "lan-p2p";
+
+  return resolveRelayStatus(
+    {
+      connected: effectiveHubConnected,
+      machineName: primaryMachineName ?? (isZh ? "未连接 Hub" : "No Hub"),
+      mode: effectiveHubConnected
+        ? realIsLocal
+          ? "direct"
+          : "encrypted"
+        : "offline",
+      latencyMs: effectiveHubConnected ? liveLatency : null,
+    },
+    effectiveHubConnected,
+  );
+}
+
+export function deriveFilesMachines(
+  resolvedMachines: readonly ResolvedMachine[],
+  relayMode: PrecisionRelayStatus["mode"],
+): FilesMachineOption[] | undefined {
+  if (resolvedMachines.length === 0) {
+    return undefined;
+  }
+  const effectiveRelayMode = relayMode === "encrypted" ? "encrypted" : "direct";
+  return resolvedMachines.map((m) => ({
+    id: m.id,
+    label: m.name,
+    host: m.id,
+    online: m.online,
+    relayMode: effectiveRelayMode,
+  }));
+}
+
+export function deriveFilesPinnedFolders(
+  records: readonly LocalAgentTaskRecord[],
+  defaultMachineId: string | null | undefined,
+): PinnedFolderItem[] {
+  if (!defaultMachineId) return [];
+  const seen = new Set<string>();
+  const items: PinnedFolderItem[] = [];
+  for (const rec of records) {
+    const cwd = rec.cwd?.trim();
+    const mId = rec.machineId || defaultMachineId;
+    if (!cwd || cwd === "~") continue;
+    const key = `${mId}::${cwd}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    const parts = cwd.replace(/[\\/]+$/, "").split(/[\\/]/).filter(Boolean);
+    const label = parts[parts.length - 1] ?? cwd;
+    items.push({
+      id: `pin-${items.length}-${label}`,
+      label,
+      path: cwd,
+      machineId: mId,
+    });
+    if (items.length >= 6) break;
+  }
+  return items;
+}
+
+export function deriveFilesTreesByMachine(params: {
+  machineId: string | null | undefined;
+  isLive: boolean;
+  entries: PrecisionFileNode[];
+}): Record<string, PrecisionFileNode[]> | undefined {
+  const { machineId, isLive, entries } = params;
+  if (!isLive || !machineId || entries.length === 0) {
+    return undefined;
+  }
+  return { [machineId]: entries };
+}
+
+export function deriveMergedListsAndTasks(params: {
+  hubTodos: readonly TodoInfo[];
+  cloudLists: readonly CloudTaskList[];
+  cloudTasks: readonly CloudTaskItem[];
+  recordsCount: number;
+  primaryMachineName?: string;
+  isZh: boolean;
+}): { mergedLists: CloudTaskList[]; mergedTasks: CloudTaskItem[] } {
+  const {
+    hubTodos,
+    cloudLists,
+    cloudTasks,
+    recordsCount,
+    primaryMachineName,
+    isZh,
+  } = params;
+
+  const hubTaskItems: CloudTaskItem[] = hubTodos.map((todo, idx) => ({
+    id: todo.id,
+    ref: `ODK-${idx + 1}`,
+    listKey: todo.project_group
+      ? todo.project_group.toUpperCase().slice(0, 6)
+      : "ODK",
+    title: todo.title,
+    status: mapTodoStatusToCloud(todo.status),
+    isLocalOnly: true,
+    machineName: primaryMachineName,
+  }));
+
+  const hubGroupLists = new Map<string, CloudTaskList>();
+  hubGroupLists.set("local-odk", {
+    id: "local-odk",
+    orgSlug: "local",
+    key: "ODK",
+    name: isZh ? "本机 & Hub 任务" : "Local & Hub Tasks",
+    kind: "personal",
+    openCount:
+      recordsCount +
+      hubTaskItems.filter((t) => t.listKey === "ODK" && t.status !== "done")
+        .length,
+  });
+
+  for (const todo of hubTodos) {
+    if (!todo.project_group) continue;
+    const listKey = todo.project_group.toUpperCase().slice(0, 6);
+    const listId = `hub:${todo.project_group}`;
+    const isOpen = todo.status !== "done";
+    const prev = hubGroupLists.get(listId);
+    if (prev) {
+      if (isOpen) prev.openCount += 1;
+    } else {
+      hubGroupLists.set(listId, {
+        id: listId,
+        orgSlug: "hub",
+        key: listKey,
+        name: todo.project_group,
+        kind: "personal",
+        openCount: isOpen ? 1 : 0,
+      });
+    }
+  }
+
+  const mergedLists: CloudTaskList[] = [
+    ...Array.from(hubGroupLists.values()),
+    ...cloudLists.filter((l) => l.id !== "local-odk"),
+  ];
+  const mergedTasks: CloudTaskItem[] = [...hubTaskItems, ...cloudTasks];
+  return { mergedLists, mergedTasks };
+}
+
+export function deriveActiveTaskDocData(params: {
+  hubDrafts: readonly DraftInfo[];
+  primaryMachineName?: string;
+  isZh: boolean;
+}): TaskDocData {
+  const { hubDrafts, primaryMachineName, isZh } = params;
+  const topDraft = hubDrafts[0];
+  if (topDraft) {
+    return {
+      ref: topDraft.project_group
+        ? topDraft.project_group.toUpperCase().slice(0, 6)
+        : "DOC",
+      title: topDraft.title || (isZh ? "未命名文档" : "Untitled Doc"),
+      status: "in-progress",
+      machineName: primaryMachineName,
+      specMarkdown: topDraft.content || "",
+      checklist: [],
+      comments: [],
+    };
+  }
+  return {
+    ref: "ODK",
+    title: isZh ? "暂无 Hub 文档" : "No Hub Docs Yet",
+    status: "not-started",
+    machineName: primaryMachineName,
+    specMarkdown: isZh
+      ? "当前连接的 Hub 中还没有文档草稿。你可以在 Agent 对话中生成或同步文档。"
+      : "No drafts found on the connected Hub yet. Create or sync docs from an Agent session.",
+    checklist: [],
+    comments: [],
+  };
+}
+
+export function deriveAgentMembers(
+  hubBots: readonly TerminalBot[],
+): PrecisionAgentMember[] {
+  return hubBots
+    .filter((b) => !b.archived_at)
+    .map((bot) => {
+      const status: PrecisionAgentMember["status"] =
+        bot.reachable === false
+          ? "offline"
+          : bot.run_status === "working" || bot.run_status === "starting"
+            ? "working"
+            : bot.run_status === "waiting"
+              ? "waiting"
+              : "idle";
+      return {
+        id: bot.id,
+        terminalId: bot.terminal_id,
+        machineId: bot.machine_id,
+        name: bot.name,
+        handle: bot.handle,
+        role: bot.role,
+        isManager: Boolean(bot.is_manager),
+        status,
+        unread: Boolean(bot.unread),
+        cwd: bot.cwd,
+      };
+    });
+}
+
+export function deriveRecentCwds(params: {
+  records: readonly LocalAgentTaskRecord[];
+  activeThreadId: string | null;
+  terminals?: BrowserStateSnapshot["terminals"];
+}): string[] {
+  const { records, activeThreadId, terminals } = params;
+  const out: string[] = [];
+  const activeRec = records.find((r) => r.id === activeThreadId);
+  if (activeRec?.cwd) out.push(activeRec.cwd);
+  for (const term of terminals ?? []) {
+    if (term.cwd) out.push(term.cwd);
+  }
+  for (const rec of records) {
+    if (rec.cwd) out.push(rec.cwd);
+  }
+  return out;
+}
+
+export interface TerminalSlotConfig {
+  machineId: string;
+  terminalId: string;
+  cols: number;
+  rows: number;
+  cwd: string;
+}
+
+export function resolveTerminalSlotConfig(
+  activeThread: LocalAgentTaskRecord,
+  terminals: BrowserStateSnapshot["terminals"] | undefined,
+  primaryMachineId?: string,
+): TerminalSlotConfig | null {
+  const matchedTerm = (terminals ?? []).find(
+    (term) => term.id === activeThread.id,
+  );
+  const machineId =
+    matchedTerm?.machine_id ?? activeThread.machineId ?? primaryMachineId ?? "";
+  const terminalId = matchedTerm?.id ?? activeThread.id;
+  if (!machineId || !terminalId) {
+    return null;
+  }
+  return {
+    machineId,
+    terminalId,
+    cols: matchedTerm?.cols ?? 120,
+    rows: matchedTerm?.rows ?? 36,
+    cwd: matchedTerm?.cwd ?? activeThread.cwd,
+  };
+}
