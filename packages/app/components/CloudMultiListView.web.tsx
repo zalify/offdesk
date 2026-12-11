@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from "react";
+import React, { useEffect, useMemo, useState } from "react";
 import {
   ArrowUpRight,
   Cloud,
@@ -305,6 +305,24 @@ export function CloudMultiListView({
   const [localQuery, setLocalQuery] = useState("");
   const [selectedTaskId, setSelectedTaskId] = useState<string | null>(null);
   const [promotingTaskId, setPromotingTaskId] = useState<string | null>(null);
+  const [isMobileViewport, setIsMobileViewport] = useState(() =>
+    typeof window !== "undefined" && typeof window.matchMedia === "function"
+      ? window.matchMedia("(max-width: 767px)").matches
+      : false,
+  );
+
+  useEffect(() => {
+    if (typeof window === "undefined" || typeof window.matchMedia !== "function") {
+      return;
+    }
+    const mq = window.matchMedia("(max-width: 767px)");
+    setIsMobileViewport(mq.matches);
+    const onChange = (event: MediaQueryListEvent) => {
+      setIsMobileViewport(event.matches);
+    };
+    mq.addEventListener("change", onChange);
+    return () => mq.removeEventListener("change", onChange);
+  }, []);
 
   const effectiveQuery = searchQuery ?? localQuery;
 
@@ -684,7 +702,7 @@ export function CloudMultiListView({
 
       {/* Mobile Task Detail Bottom Sheet (official Coss UI Sheet with slide motion) */}
       <Sheet
-        open={Boolean(selectedTask)}
+        open={isMobileViewport && Boolean(selectedTask)}
         onOpenChange={(open) => {
           if (!open) setSelectedTaskId(null);
         }}
