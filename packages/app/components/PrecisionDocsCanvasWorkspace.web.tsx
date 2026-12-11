@@ -438,14 +438,14 @@ export function PrecisionDocsCanvasWorkspace({
           <div className="text-sm font-medium text-foreground">
             {loading
               ? isZh
-                ? "正在同步 Artifacts…"
+                ? "正在同步产出…"
                 : "Syncing Artifacts…"
               : surface === "stage"
                 ? isZh
-                  ? `当前对话（${activeTaskRef}）暂无关联 Artifacts`
+                  ? `当前对话（${activeTaskRef}）暂无关联产出`
                   : `No Artifacts linked to ${activeTaskRef}`
                 : isZh
-                  ? "还没有 Artifacts"
+                  ? "还没有产出"
                   : "No Artifacts yet"}
           </div>
           <div className="max-w-xs text-xs leading-relaxed text-foreground-muted">
@@ -539,7 +539,7 @@ export function PrecisionDocsCanvasWorkspace({
         <div className="flex min-w-0 items-center gap-2">
           <FileText size={15} strokeWidth={1.8} className="text-foreground-secondary" />
           <span className="text-sm font-semibold text-foreground">
-            Artifacts
+            {isZh ? "产出" : "Artifacts"}
           </span>
           <Badge variant="mono">{drafts.length}</Badge>
         </div>
@@ -577,7 +577,7 @@ export function PrecisionDocsCanvasWorkspace({
             <SearchInput
               value={search}
               onChange={(e) => setSearch(e.target.value)}
-              placeholder={isZh ? "搜索 Artifacts…" : "Search Artifacts…"}
+              placeholder={isZh ? "搜索产出…" : "Search Artifacts…"}
             />
           </div>
 

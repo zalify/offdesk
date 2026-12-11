@@ -56,6 +56,7 @@ open = "5"
 
 [target.'cfg(target_os = "ios")'.dependencies]
 security-framework = "3.7"
+tauri-plugin-offdesk-ios-tabbar = { path = "../ios-tabbar" }
 [target.'cfg(target_os = "macos")'.dependencies]
 keyring = { version = "3.6.3", features = ["apple-native"] }
 [target.'cfg(target_os = "windows")'.dependencies]

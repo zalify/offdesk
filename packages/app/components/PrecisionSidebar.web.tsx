@@ -7,7 +7,6 @@ import {
   Folder,
   FolderTree,
   GitBranch,
-  Layers,
   List,
   MessageSquare,
   Moon,
@@ -15,6 +14,7 @@ import {
   Pencil,
   Plus,
   Settings,
+  Shapes,
   SlidersHorizontal,
   Sun,
   Trash2,
@@ -78,7 +78,7 @@ const NAV_ICONS: Record<
 > = {
   chat: MessageSquare,
   tasks: CheckSquare,
-  docs: Layers,
+  docs: Shapes,
   files: Folder,
 };
 
