@@ -16,7 +16,9 @@ import {
   FolderTree,
   GitBranch,
   List,
+  Maximize2,
   MessageSquare,
+  Minimize2,
   PanelRightClose,
   Plus,
   Settings,
@@ -522,6 +524,7 @@ export function PrecisionDesktopShell({
   const isZh = locale === "zh-CN";
 
   const [stageOpen, setStageOpen] = useState<boolean>(defaultStageOpen);
+  const [stageMaximized, setStageMaximized] = useState<boolean>(false);
   const [paletteOpen, setPaletteOpen] = useState<boolean>(false);
   const [threadViewMode, setThreadViewMode] = useState<SidebarThreadViewMode>(
     () => {
@@ -665,7 +668,10 @@ export function PrecisionDesktopShell({
   );
 
   const handleToggleStage = useCallback(() => {
-    setStageOpen((prev) => !prev);
+    setStageOpen((prev) => {
+      if (prev) setStageMaximized(false);
+      return !prev;
+    });
   }, []);
 
   const handleSelectThread = useCallback(
@@ -1285,9 +1291,11 @@ export function PrecisionDesktopShell({
             <section
               className={cn(
                 "box-border flex min-h-0 flex-col overflow-hidden bg-background",
-                stageOpen
-                  ? "w-[468px] shrink-0 border-r border-border-outline"
-                  : "odk-shell-chat--expanded w-auto flex-1 border-r-0",
+                stageOpen && stageMaximized
+                  ? "hidden"
+                  : stageOpen
+                    ? "w-[468px] shrink-0 border-r border-border-outline"
+                    : "odk-shell-chat--expanded w-auto flex-1 border-r-0",
               )}
               aria-label={t("nav.chat")}
               data-testid="precision-chat-column"
@@ -1376,6 +1384,36 @@ export function PrecisionDesktopShell({
                         {formatThreadDisplayRef(activeThread)}
                       </span>
                     ) : null}
+                    <Button
+                      variant="ghost"
+                      size="icon-xs"
+                      onClick={() => setStageMaximized((prev) => !prev)}
+                      aria-label={
+                        stageMaximized
+                          ? isZh
+                            ? "还原分屏"
+                            : "Restore split"
+                          : isZh
+                            ? "放大至全宽"
+                            : "Expand to full width"
+                      }
+                      title={
+                        stageMaximized
+                          ? isZh
+                            ? "还原分屏"
+                            : "Restore split"
+                          : isZh
+                            ? "放大至全宽"
+                            : "Expand to full width"
+                      }
+                      data-testid="precision-stage-maximize"
+                    >
+                      {stageMaximized ? (
+                        <Minimize2 size={14} strokeWidth={1.8} />
+                      ) : (
+                        <Maximize2 size={14} strokeWidth={1.8} />
+                      )}
+                    </Button>
                     <Button
                       variant="ghost"
                       size="icon-xs"

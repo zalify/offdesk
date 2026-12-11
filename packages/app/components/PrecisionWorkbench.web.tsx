@@ -92,7 +92,7 @@ export interface PrecisionWorkbenchProps {
   /** Optional chat column renderer for the split workspace. */
   renderChat?: PrecisionDesktopShellProps["renderChat"];
   /** Optional live terminal renderer for the secondary `Terminal` tab. */
-  renderTerminal?: () => ReactNode;
+  renderTerminal?: PrecisionDesktopShellProps["renderTerminal"];
   /** Optional command palette trigger (`⌘K`). */
   onOpenCommandPalette?: () => void;
   /** Optional live Cloud workspace controller shared with Settings Cloud Connect panel. */

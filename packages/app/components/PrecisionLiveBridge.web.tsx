@@ -28,6 +28,7 @@ import {
   listTodos,
   promoteLocalTaskRefApi,
   requestControl,
+  terminalWsUrl,
   type DraftInfo,
   type HubLocalTaskRefRecord,
   type TodoInfo,
@@ -114,10 +115,10 @@ export {
   type RelayFailoverOverride,
 };
 
-const LazyTerminalCanvas = lazy(() =>
+const LazyTerminalView = lazy(() =>
   lazyWithReload(() =>
-    import("./TerminalCanvas.web").then((module) => ({
-      default: module.TerminalCanvas,
+    import("./TerminalView.web").then((module) => ({
+      default: module.TerminalView,
     })),
   ),
 );
@@ -1092,17 +1093,70 @@ export function PrecisionLiveBridge({
   );
 
   const renderTerminal = useCallback(
-    () => (
-      <div
-        data-testid="precision-live-terminal-slot"
-        style={{ width: "100%", height: "100%", minHeight: 0 }}
-      >
-        <Suspense fallback={<BootScreen step="hub" />}>
-          <LazyTerminalCanvas embedded />
-        </Suspense>
-      </div>
-    ),
-    [],
+    ({ activeThread }: { activeThread: LocalAgentTaskRecord | null }) => {
+      if (!activeThread) {
+        return (
+          <div
+            data-testid="precision-live-terminal-slot"
+            className="flex h-full min-h-0 w-full items-center justify-center bg-surface p-6 font-mono text-xs text-foreground-muted"
+          >
+            {isZh ? "请先选择一个对话" : "Select a conversation first"}
+          </div>
+        );
+      }
+
+      const matchedTerm = (hubSnapshot?.terminals ?? []).find(
+        (term) => term.id === activeThread.id,
+      );
+      const machineId =
+        matchedTerm?.machine_id ??
+        activeThread.machineId ??
+        primaryMachine?.id ??
+        "";
+      const terminalId = matchedTerm?.id ?? activeThread.id;
+      const cols = matchedTerm?.cols ?? 120;
+      const rows = matchedTerm?.rows ?? 36;
+      const cwd = matchedTerm?.cwd ?? activeThread.cwd;
+
+      if (!machineId || !terminalId) {
+        return (
+          <div
+            data-testid="precision-live-terminal-slot"
+            className="flex h-full min-h-0 w-full items-center justify-center bg-surface p-6 font-mono text-xs text-foreground-muted"
+          >
+            {isZh ? "当前会话没有关联终端" : "No live terminal attached"}
+          </div>
+        );
+      }
+
+      const wsUrl = terminalWsUrl(machineId, terminalId, getDeviceId());
+
+      return (
+        <div
+          data-testid="precision-live-terminal-slot"
+          className="box-border flex h-full min-h-0 w-full flex-col overflow-hidden bg-[#111214] p-2"
+        >
+          <Suspense fallback={<BootScreen step="hub" />}>
+            <LazyTerminalView
+              key={`${machineId}:${terminalId}`}
+              machineId={machineId}
+              terminalId={terminalId}
+              wsUrl={wsUrl}
+              cols={cols}
+              rows={rows}
+              displayMode="immersive"
+              isController
+              isActive
+              canType
+              canResizeTerminal
+              cwd={cwd}
+              style={{ width: "100%", height: "100%" }}
+            />
+          </Suspense>
+        </div>
+      );
+    },
+    [hubSnapshot?.terminals, isZh, primaryMachine?.id],
   );
 
   return (
