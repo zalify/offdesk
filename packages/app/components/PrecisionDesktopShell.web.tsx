@@ -6,84 +6,22 @@ import React, {
   useSyncExternalStore,
   type ReactNode,
 } from "react";
-import {
-  CheckSquare,
-  ChevronDown,
-  ChevronRight,
-  Copy,
-  FileText,
-  Folder,
-  FolderTree,
-  GitBranch,
-  Layers,
-  List,
-  Maximize2,
-  MessageSquare,
-  Minimize2,
-  Moon,
-  Palette,
-  PanelRightClose,
-  Pencil,
-  Plus,
-  Settings,
-  SlidersHorizontal,
-  Sun,
-  Trash2,
-  UserPlus,
-} from "lucide-react";
+import { Maximize2, Minimize2, PanelRightClose } from "lucide-react";
 import type {
   LocalAgentTaskRecord,
   LocalAgentTaskStatus,
 } from "@offdesk/shared";
 import { useI18n, type MessageKey } from "@/lib/i18n";
-import {
-  ACCENT_DEFINITIONS,
-  ACCENT_PRESETS,
-  DEFAULT_ACCENT_PRESET,
-  type AccentPreset,
-} from "@/lib/themes";
+import { DEFAULT_ACCENT_PRESET, type AccentPreset } from "@/lib/themes";
 import {
   localTaskRefStore,
   type LocalTaskRefStore,
 } from "@/lib/localTaskRefs";
 import { detectOS, isTauri, isTauriMobile } from "@/lib/platform";
 import { cn } from "@/lib/cn";
-import { Logo } from "./Primitives.web";
-import {
-  ConversationAgentLogo,
-  cleanConversationTitle,
-  resolveConversationAgent,
-} from "./PrecisionAgentIcon.web";
 import { PrecisionCommandPalette } from "./PrecisionCommandPalette.web";
-import {
-  ActionChip,
-  BotAvatarTile,
-  Button,
-  Dialog,
-  DialogBody,
-  DialogFooter,
-  DialogHeader,
-  DialogTitle,
-  FloatingMenuItem,
-  FloatingMenuSurface,
-  IconButton,
-  Input,
-  Menu,
-  MenuGroup,
-  MenuGroupLabel,
-  MenuPopup,
-  MenuRadioGroup,
-  MenuRadioItem,
-  MenuSeparator,
-  MenuTrigger,
-  NavRow,
-  StatusDot,
-  Tabs,
-  TabsList,
-  TabsTab,
-  UnstyledAction,
-  type StatusDotTone,
-} from "@/components/odk-ui";
+import { PrecisionSidebar } from "./PrecisionSidebar.web";
+import { IconButton, Tabs, TabsList, TabsTab } from "@/components/odk-ui";
 
 export const PRECISION_SIDEBAR_WIDTH = 236;
 export const PRECISION_CHAT_COLUMN_WIDTH = 468;
@@ -393,26 +331,6 @@ const DEFAULT_RELAY_STATUS: PrecisionRelayStatus = {
   latencyMs: 12,
 };
 
-const NAV_ICONS: Record<
-  PrecisionNavItemId,
-  React.ComponentType<{ size?: number; strokeWidth?: number; className?: string }>
-> = {
-  chat: MessageSquare,
-  tasks: CheckSquare,
-  docs: Layers,
-  files: Folder,
-};
-
-const AGENT_PRESENCE_TONES: Record<
-  PrecisionAgentMember["status"],
-  StatusDotTone
-> = {
-  working: "run",
-  idle: "ok",
-  waiting: "wa",
-  offline: "offline",
-};
-
 const SLOT_EMPTY_CLASS =
   "flex flex-1 items-center justify-center p-6 font-mono text-xs text-foreground-muted";
 
@@ -458,52 +376,10 @@ export function PrecisionDesktopShell({
 }: PrecisionDesktopShellProps) {
   const { locale, t } = useI18n();
   const isZh = locale === "zh-CN";
-  const [accentMenuOpen, setAccentMenuOpen] = useState(false);
 
   const [stageOpen, setStageOpen] = useState<boolean>(defaultStageOpen);
   const [stageMaximized, setStageMaximized] = useState<boolean>(false);
   const [paletteOpen, setPaletteOpen] = useState<boolean>(false);
-  const [threadViewMode, setThreadViewMode] = useState<SidebarThreadViewMode>(
-    () => {
-      if (typeof window === "undefined") return "recent";
-      try {
-        const saved = window.localStorage.getItem(
-          SIDEBAR_THREAD_VIEW_STORAGE_KEY,
-        );
-        return saved === "project" ? "project" : "recent";
-      } catch {
-        return "recent";
-      }
-    },
-  );
-  const [collapsedProjects, setCollapsedProjects] = useState<
-    Record<string, boolean>
-  >({});
-  const handleChangeThreadViewMode = useCallback(
-    (mode: SidebarThreadViewMode) => {
-      setThreadViewMode(mode);
-      try {
-        window.localStorage.setItem(SIDEBAR_THREAD_VIEW_STORAGE_KEY, mode);
-      } catch {
-        // Ignore storage errors in private / SSR contexts.
-      }
-    },
-    [],
-  );
-  const toggleProjectCollapsed = useCallback((projectKey: string) => {
-    setCollapsedProjects((prev) => ({
-      ...prev,
-      [projectKey]: !prev[projectKey],
-    }));
-  }, []);
-  const [contextMenu, setContextMenu] = useState<
-    | { kind: "thread"; x: number; y: number; record: LocalAgentTaskRecord }
-    | { kind: "agent"; x: number; y: number; agent: PrecisionAgentMember }
-    | null
-  >(null);
-  const [renameTarget, setRenameTarget] =
-    useState<LocalAgentTaskRecord | null>(null);
-  const [renameDraft, setRenameDraft] = useState("");
 
   useEffect(() => {
     const onGlobalKeyDown = (e: KeyboardEvent) => {
@@ -519,22 +395,6 @@ export function PrecisionDesktopShell({
     window.addEventListener("keydown", onGlobalKeyDown);
     return () => window.removeEventListener("keydown", onGlobalKeyDown);
   }, [onOpenCommandPalette]);
-
-  useEffect(() => {
-    if (!contextMenu) return;
-    const close = () => setContextMenu(null);
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") close();
-    };
-    window.addEventListener("click", close);
-    window.addEventListener("contextmenu", close);
-    window.addEventListener("keydown", onKey);
-    return () => {
-      window.removeEventListener("click", close);
-      window.removeEventListener("contextmenu", close);
-      window.removeEventListener("keydown", onKey);
-    };
-  }, [contextMenu]);
 
   const [internalState, setInternalState] = useState<PrecisionDesktopShellState>(
     () =>
@@ -644,6 +504,49 @@ export function PrecisionDesktopShell({
     [controlledNav, controlledThreadId, handleSelectThread, onSelectNav, sortedThreads],
   );
 
+  const handleTriggerCommandPalette = useCallback(() => {
+    if (onOpenCommandPalette) {
+      onOpenCommandPalette();
+    } else {
+      setPaletteOpen(true);
+    }
+  }, [onOpenCommandPalette]);
+
+  const handleSelectAgentClick = useCallback(
+    (agent: PrecisionAgentMember) => {
+      if (onSelectAgent) {
+        onSelectAgent(agent);
+      } else {
+        handleOpenThreadById(agent.terminalId);
+      }
+      if (controlledNav === undefined) {
+        setInternalState((prev) => selectPrecisionNav(prev, "chat"));
+      }
+      onSelectNav?.("chat");
+    },
+    [controlledNav, handleOpenThreadById, onSelectAgent, onSelectNav],
+  );
+
+  const handleOpenAgentProfile = useCallback(
+    (agent: PrecisionAgentMember) => {
+      if (onSelectAgent) onSelectAgent(agent);
+      else handleOpenThreadById(agent.terminalId);
+      handleSelectStageTab("agent");
+    },
+    [handleOpenThreadById, handleSelectStageTab, onSelectAgent],
+  );
+
+  const handleDeleteThread = useCallback(
+    (record: LocalAgentTaskRecord) => {
+      if (onDeleteThread) {
+        onDeleteThread(record);
+      } else {
+        taskRefStore.remove(record.id);
+      }
+    },
+    [onDeleteThread, taskRefStore],
+  );
+
   const relayLabel = formatRelayStatusLabel(relay, t);
   const relayDotVariant = getRelayDotVariant(relay.mode);
   const splitMode = isSplitChatLayout(activeNav);
@@ -710,608 +613,38 @@ export function PrecisionDesktopShell({
       data-active-nav={activeNav}
       data-active-stage={activeStageTab}
     >
-      {/* 236px Inset Sidebar */}
-      <aside
-        className="box-border flex min-h-0 w-[236px] shrink-0 select-none flex-col gap-2.5 pt-2 pr-2.5 pb-1 pl-3"
-        aria-label="Primary navigation"
-        data-testid="precision-sidebar"
-      >
-        {isMacTauri ? (
-          <div
-            className="-mt-1 -mr-2.5 -mb-1 -ml-3 h-[18px] shrink-0"
-            style={{ WebkitAppRegion: "drag" } as React.CSSProperties}
-            data-tauri-drag-region
-            aria-hidden="true"
-          />
-        ) : null}
-
-        <div
-          className="flex min-h-8 items-center justify-between gap-2 px-1"
-          style={dragRegionStyle}
-          data-tauri-drag-region={tauriDesktop ? true : undefined}
-        >
-          <div className="inline-flex min-w-0 items-center gap-2">
-            <Logo size={22} title="ODK" />
-            <span className="whitespace-nowrap font-sans text-[15px] font-semibold tracking-[0.02em] text-foreground">
-              ODK
-            </span>
-          </div>
-          <Button
-            variant="outline"
-            size="xs"
-            className="h-[26px] gap-1 rounded-[7px] px-2 text-xs text-foreground-muted hover:border-border hover:bg-surface hover:text-foreground"
-            style={noDragRegionStyle}
-            onClick={() => {
-              if (onOpenCommandPalette) {
-                onOpenCommandPalette();
-              } else {
-                setPaletteOpen(true);
-              }
-            }}
-            aria-label={t("nav.searchPlaceholder")}
-            title={t("nav.searchPlaceholder")}
-            data-testid="precision-cmdk-trigger"
-          >
-            ⌘K
-          </Button>
-        </div>
-
-        {agents.length > 0 || onNewAgent ? (
-          <div
-            className="flex shrink-0 flex-col gap-1.5 pt-0.5 pb-1.5"
-            data-testid="precision-agents-list"
-          >
-            <div className="px-1 font-sans text-[11.5px] font-medium text-foreground-muted">
-              {`Bots (${agents.length})`}
-            </div>
-            <div
-              className="flex items-start gap-2 overflow-x-auto px-0.5 pt-0.5 pb-1 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
-              role="list"
-              aria-label="Bots"
-            >
-              {agents.map((agent) => {
-                const isActive = activeThread?.id === agent.terminalId;
-                const initial = (agent.name.trim()[0] ?? "A").toUpperCase();
-                return (
-                  <BotAvatarTile
-                    key={agent.id}
-                    role="listitem"
-                    label={agent.name}
-                    avatar={initial}
-                    active={isActive}
-                    className="w-[52px]"
-                    data-active={isActive ? "true" : "false"}
-                    data-testid={`precision-agent-${agent.id}`}
-                    statusIndicator={
-                      <>
-                        <StatusDot
-                          tone={AGENT_PRESENCE_TONES[agent.status]}
-                          size="sm"
-                          className="absolute -right-px -bottom-px h-[9px] w-[9px] border-2 border-background"
-                          data-state={agent.status}
-                        />
-                        {agent.unread ? (
-                          <span
-                            className="absolute -top-px -right-px h-2 w-2 rounded-full border-[1.5px] border-background bg-brand"
-                            aria-label="Unread"
-                          />
-                        ) : null}
-                      </>
-                    }
-                    onClick={() => {
-                      if (onSelectAgent) {
-                        onSelectAgent(agent);
-                      } else {
-                        handleOpenThreadById(agent.terminalId);
-                      }
-                      if (controlledNav === undefined) {
-                        setInternalState((prev) => selectPrecisionNav(prev, "chat"));
-                      }
-                      onSelectNav?.("chat");
-                    }}
-                    onContextMenu={(e) => {
-                      e.preventDefault();
-                      e.stopPropagation();
-                      setContextMenu({
-                        kind: "agent",
-                        x: e.clientX,
-                        y: e.clientY,
-                        agent,
-                      });
-                    }}
-                    title={agent.role ? `${agent.name} · ${agent.role}` : agent.name}
-                  />
-                );
-              })}
-              {onNewAgent ? (
-                <BotAvatarTile
-                  dashed
-                  role="listitem"
-                  label={isZh ? "添加" : "Add"}
-                  avatar={<Plus size={15} strokeWidth={2} />}
-                  data-testid="precision-add-agent-btn"
-                  onClick={onNewAgent}
-                  title={isZh ? "新建 Bot" : "New Bot"}
-                  aria-label={isZh ? "新建 Bot" : "New Bot"}
-                  className="w-[52px]"
-                />
-              ) : null}
-            </div>
-          </div>
-        ) : null}
-
-        {onNewChat ? (
-          <Button
-            variant="default"
-            size="sm"
-            className="w-full"
-            data-testid="precision-new-session-btn"
-            onClick={() => {
-              onNewChat();
-              handleSelectNav("chat");
-            }}
-            title={isZh ? "发起新对话" : "Start a new chat"}
-          >
-            <Plus size={15} strokeWidth={2} />
-            <span>{isZh ? "新对话" : "New chat"}</span>
-          </Button>
-        ) : null}
-
-        <nav className="flex shrink-0 flex-col gap-0.5" aria-label="Workflow">
-          {PRECISION_NAV_ITEMS.map(({ id, labelKey }) => {
-            const Icon = NAV_ICONS[id];
-            const isCurrent = activeNav === id;
-            return (
-              <NavRow
-                key={id}
-                active={isCurrent}
-                className="h-[34px] gap-[9px] text-sm font-medium"
-                aria-current={isCurrent ? "page" : undefined}
-                data-testid={`precision-nav-${id}`}
-                onClick={() => handleSelectNav(id)}
-                leading={
-                  <Icon
-                    size={15}
-                    strokeWidth={1.8}
-                    className={cn(
-                      "shrink-0",
-                      isCurrent ? "text-brand" : "text-foreground-muted",
-                    )}
-                  />
-                }
-              >
-                <span>{t(labelKey)}</span>
-              </NavRow>
-            );
-          })}
-        </nav>
-
-        {activeNav === "tasks" && renderTasksSidebar ? (
-          <div
-            className="-ml-3 -mr-2.5 flex min-h-0 flex-1 flex-col gap-0.5 overflow-y-auto border-t border-border-outline pt-2.5 pr-2.5 pl-3"
-            aria-label={isZh ? "任务清单" : "Task lists"}
-            data-testid="precision-tasks-sidebar"
-          >
-            {renderTasksSidebar()}
-          </div>
-        ) : (
-        <div
-          className="-ml-3 -mr-2.5 flex min-h-0 flex-1 flex-col gap-0.5 overflow-y-auto border-t border-border-outline pt-2.5 pr-2.5 pl-3"
-          role="list"
-          aria-label="Active threads"
-          data-testid="precision-threads-list"
-          data-thread-view={threadViewMode}
-        >
-          <div className="flex items-center justify-between gap-1 px-2.5 pb-1">
-            <span className="font-sans text-xs font-medium text-foreground-muted">
-              {isZh
-                ? `对话 (${regularThreads.length})`
-                : `Chats (${regularThreads.length})`}
-            </span>
-            <div
-              className="inline-flex items-center rounded-md border border-border-outline bg-background-secondary/70 p-0.5"
-              role="group"
-              aria-label={isZh ? "对话分组方式" : "Chat grouping"}
-            >
-              <IconButton
-                variant="ghost"
-                size="icon-xs"
-                active={threadViewMode === "recent"}
-                data-testid="precision-threads-view-recent"
-                aria-pressed={threadViewMode === "recent"}
-                aria-label={isZh ? "按最近平铺" : "Recent list"}
-                title={isZh ? "按最近平铺" : "Recent list"}
-                onClick={() => handleChangeThreadViewMode("recent")}
-                className={cn(
-                  "h-5 w-5 rounded-[5px]",
-                  threadViewMode === "recent"
-                    ? "bg-surface text-foreground shadow-xs"
-                    : "text-foreground-muted hover:text-foreground",
-                )}
-              >
-                <List size={12} strokeWidth={2} />
-              </IconButton>
-              <IconButton
-                variant="ghost"
-                size="icon-xs"
-                active={threadViewMode === "project"}
-                data-testid="precision-threads-view-project"
-                aria-pressed={threadViewMode === "project"}
-                aria-label={isZh ? "按项目与工作区分组" : "Group by project & worktree"}
-                title={isZh ? "按项目与工作区分组" : "Group by project & worktree"}
-                onClick={() => handleChangeThreadViewMode("project")}
-                className={cn(
-                  "h-5 w-5 rounded-[5px]",
-                  threadViewMode === "project"
-                    ? "bg-surface text-foreground shadow-xs"
-                    : "text-foreground-muted hover:text-foreground",
-                )}
-              >
-                <FolderTree size={12} strokeWidth={2} />
-              </IconButton>
-            </div>
-          </div>
-
-          {threadViewMode === "project"
-            ? groupThreadsByProject(regularThreads).map((group) => {
-                const isCollapsed = Boolean(collapsedProjects[group.key]);
-                const hasMultipleOrNamedWorktrees =
-                  group.worktrees.length > 1 ||
-                  group.worktrees.some((wt) => wt.name !== null);
-
-                return (
-                  <div
-                    key={group.key}
-                    className="mb-1 flex flex-col gap-0.5"
-                    data-testid={`precision-project-group-${group.name}`}
-                  >
-                    <div className="group/proj flex items-center gap-1 rounded-md px-1.5 py-1 hover:bg-surface-hover/50">
-                      <UnstyledAction
-                        onClick={() => toggleProjectCollapsed(group.key)}
-                        className="flex min-w-0 flex-1 items-center gap-1.5 text-left font-sans text-xs font-medium text-foreground-secondary hover:text-foreground"
-                        title={group.cwd}
-                      >
-                        {isCollapsed ? (
-                          <ChevronRight
-                            size={12}
-                            strokeWidth={2}
-                            className="shrink-0 text-foreground-muted"
-                          />
-                        ) : (
-                          <ChevronDown
-                            size={12}
-                            strokeWidth={2}
-                            className="shrink-0 text-foreground-muted"
-                          />
-                        )}
-                        <Folder
-                          size={12}
-                          strokeWidth={1.8}
-                          className="shrink-0 text-foreground-muted"
-                        />
-                        <span className="min-w-0 flex-1 truncate">
-                          {group.name}
-                        </span>
-                        <span className="shrink-0 font-mono text-[10px] text-foreground-muted">
-                          {group.totalCount}
-                        </span>
-                      </UnstyledAction>
-                      {onNewChatInCwd ? (
-                        <IconButton
-                          variant="ghost"
-                          size="icon-xs"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            onNewChatInCwd(group.cwd);
-                            handleSelectNav("chat");
-                          }}
-                          title={
-                            isZh
-                              ? `在 ${group.name} 新建对话`
-                              : `New chat in ${group.name}`
-                          }
-                          aria-label={
-                            isZh
-                              ? `在 ${group.name} 新建对话`
-                              : `New chat in ${group.name}`
-                          }
-                          data-testid={`precision-project-new-${group.name}`}
-                          className="h-5 w-5 shrink-0 rounded text-foreground-muted opacity-0 transition-opacity hover:bg-surface hover:text-foreground group-hover/proj:opacity-100 focus-visible:opacity-100"
-                        >
-                          <Plus size={12} strokeWidth={2} />
-                        </IconButton>
-                      ) : null}
-                    </div>
-
-                    {!isCollapsed ? (
-                      <div className="flex flex-col gap-0.5 pl-2">
-                        {group.worktrees.map((wt) => (
-                          <div key={wt.key} className="flex flex-col gap-0.5">
-                            {hasMultipleOrNamedWorktrees ? (
-                              <div className="group/wt flex items-center justify-between gap-1 px-2 pt-1 pb-0.5">
-                                <span
-                                  className="inline-flex min-w-0 items-center gap-1 font-mono text-[10.5px] font-medium text-foreground-muted"
-                                  title={wt.cwd}
-                                >
-                                  <GitBranch
-                                    size={11}
-                                    strokeWidth={1.8}
-                                    className="shrink-0"
-                                  />
-                                  <span className="truncate">
-                                    {wt.name ?? (isZh ? "主工作区" : "main")}
-                                  </span>
-                                </span>
-                                {onNewChatInCwd ? (
-                                  <IconButton
-                                    variant="ghost"
-                                    size="icon-xs"
-                                    onClick={(e) => {
-                                      e.stopPropagation();
-                                      onNewChatInCwd(wt.cwd);
-                                      handleSelectNav("chat");
-                                    }}
-                                    aria-label={
-                                      isZh
-                                        ? `在 ${wt.name ?? "主工作区"} 新建对话`
-                                        : `New chat in ${wt.name ?? "main"}`
-                                    }
-                                    title={
-                                      isZh
-                                        ? `在 ${wt.name ?? "主工作区"} 新建对话`
-                                        : `New chat in ${wt.name ?? "main"}`
-                                    }
-                                    className="h-4 w-4 shrink-0 rounded text-foreground-muted opacity-0 transition-opacity hover:bg-surface hover:text-foreground group-hover/wt:opacity-100 focus-visible:opacity-100"
-                                  >
-                                    <Plus size={11} strokeWidth={2} />
-                                  </IconButton>
-                                ) : null}
-                              </div>
-                            ) : null}
-
-                            {wt.threads.map((record) => {
-                              const isActive = activeThread?.id === record.id;
-                              const displayRef = formatThreadDisplayRef(record);
-                              const agentBrand = resolveConversationAgent(record);
-                              const cleanTitle = cleanConversationTitle(record.title);
-                              return (
-                                <NavRow
-                                  key={record.id}
-                                  role="listitem"
-                                  active={isActive}
-                                  className="px-2 text-[13px]"
-                                  data-active={isActive ? "true" : "false"}
-                                  data-testid={`precision-thread-${record.ref}`}
-                                  onClick={() => handleSelectThread(record)}
-                                  onContextMenu={(e) => {
-                                    e.preventDefault();
-                                    e.stopPropagation();
-                                    setContextMenu({
-                                      kind: "thread",
-                                      x: e.clientX,
-                                      y: e.clientY,
-                                      record,
-                                    });
-                                  }}
-                                  title={`${displayRef} · ${cleanTitle}`}
-                                  leading={
-                                    <ConversationAgentLogo
-                                      agent={agentBrand}
-                                      size={14}
-                                    />
-                                  }
-                                >
-                                  <span
-                                    className={cn(
-                                      "shrink-0 font-mono text-[11px] font-medium",
-                                      isActive
-                                        ? "text-brand"
-                                        : "text-foreground-muted",
-                                    )}
-                                  >
-                                    {displayRef}
-                                  </span>
-                                  <span className="min-w-0 flex-1 truncate">
-                                    {cleanTitle}
-                                  </span>
-                                </NavRow>
-                              );
-                            })}
-                          </div>
-                        ))}
-                      </div>
-                    ) : null}
-                  </div>
-                );
-              })
-            : regularThreads.map((record) => {
-                const isActive = activeThread?.id === record.id;
-                const displayRef = formatThreadDisplayRef(record);
-                const agentBrand = resolveConversationAgent(record);
-                const cleanTitle = cleanConversationTitle(record.title);
-                return (
-                  <NavRow
-                    key={record.id}
-                    role="listitem"
-                    active={isActive}
-                    className="text-[13px]"
-                    data-active={isActive ? "true" : "false"}
-                    data-testid={`precision-thread-${record.ref}`}
-                    onClick={() => handleSelectThread(record)}
-                    onContextMenu={(e) => {
-                      e.preventDefault();
-                      e.stopPropagation();
-                      setContextMenu({
-                        kind: "thread",
-                        x: e.clientX,
-                        y: e.clientY,
-                        record,
-                      });
-                    }}
-                    title={`${displayRef} · ${cleanTitle}`}
-                    leading={
-                      <ConversationAgentLogo agent={agentBrand} size={14} />
-                    }
-                  >
-                    <span
-                      className={cn(
-                        "shrink-0 font-mono text-[11px] font-medium",
-                        isActive ? "text-brand" : "text-foreground-muted",
-                      )}
-                    >
-                      {displayRef}
-                    </span>
-                    <span className="min-w-0 flex-1 truncate">{cleanTitle}</span>
-                  </NavRow>
-                );
-              })}
-        </div>
-        )}
-
-        <div className="relative flex shrink-0 items-center gap-1 border-t border-border-outline pt-2">
-          <ActionChip
-            className="box-border h-[30px] min-w-0 flex-1 gap-[7px] px-2.5 text-left font-mono text-[11px]"
-            onClick={onRelayClick}
-            title={relayLabel}
-            data-testid="precision-relay-pill"
-          >
-            <StatusDot tone={relayDotVariant} size="xs" />
-            <span className="min-w-0 truncate">{relayLabel}</span>
-          </ActionChip>
-
-          {onToggleTheme ? (
-            <IconButton
-              variant="ghost"
-              size="icon-xs"
-              className="h-[30px] w-[28px] shrink-0 rounded-[7px] border border-transparent text-foreground-muted hover:bg-surface-hover/60 hover:text-foreground"
-              aria-label={
-                resolvedTheme === "dark"
-                  ? isZh
-                    ? "切换为浅色模式"
-                    : "Switch to light mode"
-                  : isZh
-                    ? "切换为深色模式"
-                    : "Switch to dark mode"
-              }
-              title={
-                resolvedTheme === "dark"
-                  ? isZh
-                    ? "切换浅色模式"
-                    : "Light mode"
-                  : isZh
-                    ? "切换深色模式"
-                    : "Dark mode"
-              }
-              data-testid="precision-theme-toggle"
-              onClick={onToggleTheme}
-            >
-              {resolvedTheme === "dark" ? (
-                <Sun size={14} strokeWidth={1.8} />
-              ) : (
-                <Moon size={14} strokeWidth={1.8} />
-              )}
-            </IconButton>
-          ) : null}
-
-          {onSelectAccent ? (
-            <Menu open={accentMenuOpen} onOpenChange={setAccentMenuOpen}>
-              <MenuTrigger
-                render={
-                  <IconButton
-                    variant="ghost"
-                    size="icon-xs"
-                    active={accentMenuOpen}
-                    className={cn(
-                      "h-[30px] w-[28px] shrink-0 rounded-lg",
-                      accentMenuOpen
-                        ? "bg-surface-hover/80 text-foreground"
-                        : "text-foreground-muted hover:bg-surface-hover/60 hover:text-foreground",
-                    )}
-                    aria-label={isZh ? "切换主题配色" : "Switch accent color"}
-                    title={isZh ? "切换主题配色" : "Accent color"}
-                    data-testid="precision-accent-picker-trigger"
-                  />
-                }
-              >
-                <Palette size={14} strokeWidth={1.8} />
-              </MenuTrigger>
-              <MenuPopup
-                side="top"
-                align="end"
-                sideOffset={6}
-                aria-label={isZh ? "选择主题配色" : "Choose accent color"}
-                data-testid="precision-accent-popover"
-                className="w-44"
-              >
-                <MenuGroup>
-                  <MenuGroupLabel>
-                    {isZh ? "主题配色" : "Accent Color"}
-                  </MenuGroupLabel>
-                  <MenuRadioGroup
-                    value={accent}
-                    onValueChange={(value) => {
-                      onSelectAccent(value as AccentPreset);
-                      setAccentMenuOpen(false);
-                    }}
-                  >
-                    {ACCENT_PRESETS.map((presetId) => {
-                      const def = ACCENT_DEFINITIONS[presetId];
-                      const swatchColor =
-                        resolvedTheme === "dark" ? def.dark : def.light;
-                      const label = t(
-                        `settings.accent.${presetId}` as MessageKey,
-                      );
-                      return (
-                        <MenuRadioItem
-                          key={presetId}
-                          value={presetId}
-                          data-testid={`precision-accent-swatch-${presetId}`}
-                        >
-                          <span className="inline-flex min-w-0 items-center gap-2">
-                            <span
-                              aria-hidden="true"
-                              className="inline-block size-3 shrink-0 rounded-full ring-1 ring-inset ring-black/15 dark:ring-white/20"
-                              style={{
-                                background:
-                                  presetId === "monochrome"
-                                    ? "linear-gradient(135deg, #111318 50%, #F2F4F8 50%)"
-                                    : swatchColor,
-                              }}
-                            />
-                            <span className="truncate">{label}</span>
-                          </span>
-                        </MenuRadioItem>
-                      );
-                    })}
-                  </MenuRadioGroup>
-                </MenuGroup>
-              </MenuPopup>
-            </Menu>
-          ) : null}
-
-          <IconButton
-            variant="ghost"
-            size="icon-xs"
-            active={activeNav === "settings"}
-            className={cn(
-              "h-[30px] w-[28px] shrink-0 rounded-[7px] border",
-              activeNav === "settings"
-                ? "border-border-outline bg-surface text-brand hover:bg-surface hover:text-brand"
-                : "border-transparent text-foreground-muted hover:bg-surface-hover/60 hover:text-foreground",
-            )}
-            aria-label={t("nav.settings")}
-            title={t("nav.settings")}
-            aria-current={activeNav === "settings" ? "page" : undefined}
-            data-testid="precision-nav-settings"
-            onClick={() => {
-              setAccentMenuOpen(false);
-              handleSelectNav("settings");
-            }}
-          >
-            <Settings size={14} strokeWidth={1.8} />
-          </IconButton>
-        </div>
-      </aside>
+      <PrecisionSidebar
+        tauriDesktop={tauriDesktop}
+        isMacTauri={isMacTauri}
+        dragRegionStyle={dragRegionStyle}
+        noDragRegionStyle={noDragRegionStyle}
+        navItems={PRECISION_NAV_ITEMS}
+        activeNav={activeNav}
+        onSelectNav={handleSelectNav}
+        agents={agents}
+        activeThread={activeThread}
+        regularThreads={regularThreads}
+        formatThreadRef={formatThreadDisplayRef}
+        onTriggerCommandPalette={handleTriggerCommandPalette}
+        onSelectAgent={handleSelectAgentClick}
+        onOpenAgentProfile={handleOpenAgentProfile}
+        onNewAgent={onNewAgent}
+        onArchiveAgent={onArchiveAgent}
+        onNewChat={onNewChat}
+        onNewChatInCwd={onNewChatInCwd}
+        onSelectThread={handleSelectThread}
+        onRenameThread={onRenameThread}
+        onAdoptThread={onAdoptThread}
+        onDeleteThread={handleDeleteThread}
+        renderTasksSidebar={renderTasksSidebar}
+        relayLabel={relayLabel}
+        relayDotVariant={relayDotVariant}
+        onRelayClick={onRelayClick}
+        resolvedTheme={resolvedTheme}
+        onToggleTheme={onToggleTheme}
+        accent={accent}
+        onSelectAccent={onSelectAccent}
+      />
 
       {/* Rounded Main Panel (Coss UI surface elevation: distinct from recessed sidebar) */}
       <main
@@ -1497,171 +830,7 @@ export function PrecisionDesktopShell({
         )}
       </main>
 
-      {/* Official Coss UI Right-Click Context Menu (`coss.com/ui/r/menu.json`) */}
-      {contextMenu ? (
-        <FloatingMenuSurface
-          data-testid="precision-thread-context-menu"
-          onClick={(e) => e.stopPropagation()}
-          onContextMenu={(e) => e.preventDefault()}
-          className="fixed z-[1000] min-w-[180px]"
-          style={{
-            left: Math.min(contextMenu.x, typeof window !== "undefined" ? window.innerWidth - 196 : contextMenu.x),
-            top: Math.min(contextMenu.y, typeof window !== "undefined" ? window.innerHeight - 156 : contextMenu.y),
-          }}
-        >
-          {contextMenu.kind === "agent" ? (
-            <>
-              <FloatingMenuItem
-                onClick={() => {
-                  const target = contextMenu.agent;
-                  setContextMenu(null);
-                  if (onSelectAgent) onSelectAgent(target);
-                  else handleOpenThreadById(target.terminalId);
-                  handleSelectStageTab("agent");
-                }}
-              >
-                <SlidersHorizontal strokeWidth={1.75} />
-                <span>{isZh ? "调教与记忆" : "Profile & Memory"}</span>
-              </FloatingMenuItem>
-
-              {onArchiveAgent ? (
-                <>
-                  <MenuSeparator />
-                  <FloatingMenuItem
-                    variant="destructive"
-                    onClick={() => {
-                      const target = contextMenu.agent;
-                      setContextMenu(null);
-                      onArchiveAgent(target);
-                    }}
-                  >
-                    <Trash2 strokeWidth={1.75} />
-                    <span>{isZh ? "移出 Bots" : "Archive Bot"}</span>
-                  </FloatingMenuItem>
-                </>
-              ) : null}
-            </>
-          ) : (
-            <>
-              {onRenameThread ? (
-                <FloatingMenuItem
-                  data-testid="precision-context-rename-thread"
-                  onClick={() => {
-                    const target = contextMenu.record;
-                    setContextMenu(null);
-                    setRenameTarget(target);
-                    setRenameDraft(target.title);
-                  }}
-                >
-                  <Pencil strokeWidth={1.75} />
-                  <span>{isZh ? "修改标题" : "Rename"}</span>
-                </FloatingMenuItem>
-              ) : null}
-
-              {onAdoptThread ? (
-                <FloatingMenuItem
-                  data-testid="precision-context-adopt-thread"
-                  onClick={() => {
-                    const target = contextMenu.record;
-                    setContextMenu(null);
-                    onAdoptThread(target);
-                  }}
-                >
-                  <UserPlus strokeWidth={1.75} />
-                  <span>{isZh ? "升格为 Bot" : "Promote to Bot"}</span>
-                </FloatingMenuItem>
-              ) : null}
-
-              <FloatingMenuItem
-                onClick={() => {
-                  const refText = formatThreadDisplayRef(contextMenu.record);
-                  void navigator.clipboard?.writeText(refText).catch(() => {});
-                  setContextMenu(null);
-                }}
-              >
-                <Copy strokeWidth={1.75} />
-                <span>
-                  {isZh
-                    ? `复制编号 (${formatThreadDisplayRef(contextMenu.record)})`
-                    : `Copy ref (${formatThreadDisplayRef(contextMenu.record)})`}
-                </span>
-              </FloatingMenuItem>
-
-              <MenuSeparator />
-
-              <FloatingMenuItem
-                variant="destructive"
-                data-testid="precision-context-delete-thread"
-                onClick={() => {
-                  const target = contextMenu.record;
-                  setContextMenu(null);
-                  if (onDeleteThread) {
-                    onDeleteThread(target);
-                  } else {
-                    taskRefStore.remove(target.id);
-                  }
-                }}
-              >
-                <Trash2 strokeWidth={1.75} />
-                <span>{isZh ? "删除对话" : "Delete conversation"}</span>
-              </FloatingMenuItem>
-            </>
-          )}
-        </FloatingMenuSurface>
-      ) : null}
       {/* Coss UI Command Palette (⌘K) */}
-      <Dialog
-        open={Boolean(renameTarget)}
-        onOpenChange={(open) => {
-          if (!open) setRenameTarget(null);
-        }}
-        className="max-w-[400px]"
-      >
-        <form
-          onSubmit={(e) => {
-            e.preventDefault();
-            if (!renameTarget || !onRenameThread) return;
-            const next = renameDraft.trim();
-            if (!next) return;
-            onRenameThread(renameTarget, next);
-            setRenameTarget(null);
-          }}
-        >
-          <DialogHeader>
-            <DialogTitle>
-              {isZh ? "修改对话标题" : "Rename conversation"}
-            </DialogTitle>
-          </DialogHeader>
-          <DialogBody>
-            <Input
-              value={renameDraft}
-              onChange={(e) => setRenameDraft(e.target.value)}
-              placeholder={isZh ? "输入新标题…" : "Enter new title…"}
-              autoFocus
-              data-testid="precision-rename-dialog-input"
-            />
-          </DialogBody>
-          <DialogFooter>
-            <Button
-              type="button"
-              variant="outline"
-              size="sm"
-              onClick={() => setRenameTarget(null)}
-            >
-              {isZh ? "取消" : "Cancel"}
-            </Button>
-            <Button
-              type="submit"
-              variant="default"
-              size="sm"
-              disabled={!renameDraft.trim()}
-            >
-              {isZh ? "保存" : "Save"}
-            </Button>
-          </DialogFooter>
-        </form>
-      </Dialog>
-
       <PrecisionCommandPalette
         open={paletteOpen}
         onClose={() => setPaletteOpen(false)}

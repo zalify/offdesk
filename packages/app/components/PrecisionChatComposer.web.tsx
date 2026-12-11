@@ -1,0 +1,773 @@
+import React, {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from "react";
+import {
+  ArrowUp,
+  FileText,
+  Image as ImageIcon,
+  Loader2,
+  Paperclip,
+  RotateCcw,
+  Square,
+  Undo2,
+  X,
+} from "lucide-react";
+import {
+  uploadAbort,
+  uploadBegin,
+  uploadChunk,
+  uploadEnd,
+} from "@/lib/api";
+import {
+  ASSISTANT_UPLOAD_DIR,
+  extractClipboardImageFiles,
+} from "@/lib/assistantAttach";
+import { cn } from "@/lib/cn";
+import { isAbortError, uploadToDirectory } from "@/lib/fileManager";
+import {
+  composeMessageWithAttachments,
+  formatAttachmentSize,
+  getPersistedAttachmentsSnapshot,
+  MAX_ATTACHMENT_BYTES,
+  MAX_ATTACHMENTS,
+  persistedUploadMap,
+  sanitizeAttachFilename,
+  subscribePersistedAttachments,
+  updatePersistedAttachmentsForThread,
+  type StagedChatAttachment,
+} from "@/lib/precisionChatAttachments";
+import { useReloadBlocker } from "@/lib/reloadGuard";
+import {
+  Button,
+  Dialog,
+  DialogBody,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+  FileInput,
+  Textarea,
+  UnstyledAction,
+} from "@/components/odk-ui";
+
+export interface ChatAgentActivity {
+  busy: boolean;
+  phase: "thinking" | "tooling" | "waiting" | "idle";
+  startedAtMs?: number | null;
+}
+
+export interface ChatQueuedPrompt {
+  id: string;
+  body: string;
+  status: string;
+}
+
+export interface PrecisionChatComposerProps {
+  threadKey: string;
+  machineId: string;
+  displayRef: string;
+  isZh: boolean;
+  agentActivity?: ChatAgentActivity;
+  queuedPrompts: readonly ChatQueuedPrompt[];
+  onSteerQueuedPrompt?: (id: string, body: string) => void;
+  onRemoveQueuedPrompt?: (id: string) => void;
+  onInterrupt?: () => void;
+  composerValue: string;
+  onComposerChange: (next: string) => void;
+  onSend: (finalText: string) => void;
+  attachNotice: string | null;
+  onAttachNoticeChange: (next: string | null) => void;
+  onResize?: () => void;
+}
+
+export function PrecisionChatComposer({
+  threadKey,
+  machineId,
+  displayRef,
+  isZh,
+  agentActivity,
+  queuedPrompts,
+  onSteerQueuedPrompt,
+  onRemoveQueuedPrompt,
+  onInterrupt,
+  composerValue,
+  onComposerChange,
+  onSend,
+  attachNotice,
+  onAttachNoticeChange,
+  onResize,
+}: PrecisionChatComposerProps) {
+  const composerShellRef = useRef<HTMLDivElement | null>(null);
+  const textareaRef = useRef<HTMLTextAreaElement | null>(null);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const isComposingRef = useRef<boolean>(false);
+  const lastCompositionEndAtRef = useRef<number>(0);
+  const onResizeRef = useRef(onResize);
+  onResizeRef.current = onResize;
+
+  const [isDragging, setIsDragging] = useState(false);
+  const [previewAttachmentId, setPreviewAttachmentId] = useState<string | null>(
+    null,
+  );
+
+  // Staged attachments scoped per thread and persisted across nav switches
+  const attachmentsByThread = useSyncExternalStore(
+    subscribePersistedAttachments,
+    getPersistedAttachmentsSnapshot,
+    getPersistedAttachmentsSnapshot,
+  );
+  const attachments = attachmentsByThread[threadKey] ?? [];
+  const previewAttachment = useMemo(
+    () => attachments.find((a) => a.id === previewAttachmentId) ?? null,
+    [attachments, previewAttachmentId],
+  );
+  const updateAttachmentsForThread = useCallback(
+    (
+      targetKey: string,
+      updater:
+        | StagedChatAttachment[]
+        | ((prev: StagedChatAttachment[]) => StagedChatAttachment[]),
+    ) => {
+      updatePersistedAttachmentsForThread(targetKey, updater);
+    },
+    [],
+  );
+  const uploadMapRef = useRef(persistedUploadMap);
+
+  const patchAttachment = useCallback(
+    (
+      targetKey: string,
+      id: string,
+      patch: Partial<StagedChatAttachment>,
+    ) => {
+      updateAttachmentsForThread(targetKey, (prev) =>
+        prev.map((item) => (item.id === id ? { ...item, ...patch } : item)),
+      );
+    },
+    [updateAttachmentsForThread],
+  );
+
+  const uploadOne = useCallback(
+    async (targetKey: string, id: string, targetMachineId: string) => {
+      const entry = uploadMapRef.current.get(id);
+      if (!entry) return;
+      if (!targetMachineId) {
+        patchAttachment(targetKey, id, {
+          state: "error",
+          error: isZh ? "未连接机器" : "No machine connected",
+        });
+        return;
+      }
+      entry.abort = new AbortController();
+      patchAttachment(targetKey, id, { state: "uploading", error: undefined });
+      try {
+        const res = await uploadToDirectory({
+          machineId: targetMachineId,
+          destDir: ASSISTANT_UPLOAD_DIR,
+          file: entry.file,
+          onConflict: "keep_both",
+          signal: entry.abort.signal,
+          api: { uploadBegin, uploadChunk, uploadEnd, uploadAbort },
+        });
+        if (uploadMapRef.current.has(id)) {
+          patchAttachment(targetKey, id, { state: "done", remotePath: res.path });
+        }
+      } catch (err) {
+        if (isAbortError(err)) return;
+        const detail =
+          err instanceof Error && err.message ? err.message : "";
+        const msg = detail
+          ? isZh
+            ? `上传失败：${detail}`
+            : `Upload failed: ${detail}`
+          : isZh
+            ? "上传失败，点击重试"
+            : "Upload failed, retry";
+        patchAttachment(targetKey, id, {
+          state: "error",
+          error: msg,
+        });
+        onAttachNoticeChange(msg);
+      }
+    },
+    [isZh, onAttachNoticeChange, patchAttachment],
+  );
+
+  const addFiles = useCallback(
+    (picked: File[]) => {
+      if (picked.length === 0) return;
+      if (!machineId) {
+        onAttachNoticeChange(
+          isZh
+            ? "当前会话未连接机器，无法上传附件"
+            : "Connect a machine to attach files",
+        );
+        return;
+      }
+      const targetKey = threadKey;
+      const room = MAX_ATTACHMENTS - attachments.length;
+      if (room <= 0) {
+        onAttachNoticeChange(
+          isZh
+            ? `单次最多附加 ${MAX_ATTACHMENTS} 个文件`
+            : `Up to ${MAX_ATTACHMENTS} attachments per message`,
+        );
+        return;
+      }
+
+      const nextItems: StagedChatAttachment[] = [];
+      let warning: string | null = null;
+
+      for (const file of picked.slice(0, room)) {
+        if (file.size <= 0) {
+          warning = isZh ? "跳过空文件" : "Skipped empty file";
+          continue;
+        }
+        if (file.size > MAX_ATTACHMENT_BYTES) {
+          warning = isZh
+            ? "单个附件不能超过 25 MB"
+            : "Attachments must be under 25 MB";
+          continue;
+        }
+        const safeName = sanitizeAttachFilename(
+          file.name,
+          attachments.length + nextItems.length + 1,
+        );
+        const isImage = (file.type || "").toLowerCase().startsWith("image/");
+        const id = `att-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+        const renamed = new File([file], safeName, {
+          type: file.type || "application/octet-stream",
+        });
+        uploadMapRef.current.set(id, {
+          file: renamed,
+          abort: new AbortController(),
+        });
+        nextItems.push({
+          id,
+          name: file.name || safeName,
+          size: file.size,
+          isImage,
+          previewUrl: isImage ? URL.createObjectURL(file) : undefined,
+          state: "uploading",
+        });
+      }
+
+      onAttachNoticeChange(warning);
+      if (nextItems.length === 0) return;
+      updateAttachmentsForThread(targetKey, (prev) => [...prev, ...nextItems]);
+      for (const item of nextItems) {
+        void uploadOne(targetKey, item.id, machineId);
+      }
+    },
+    [
+      attachments.length,
+      isZh,
+      machineId,
+      onAttachNoticeChange,
+      threadKey,
+      updateAttachmentsForThread,
+      uploadOne,
+    ],
+  );
+
+  const removeAttachment = useCallback(
+    (id: string) => {
+      const entry = uploadMapRef.current.get(id);
+      entry?.abort.abort();
+      uploadMapRef.current.delete(id);
+      updateAttachmentsForThread(threadKey, (prev) => {
+        const target = prev.find((a) => a.id === id);
+        if (target?.previewUrl) URL.revokeObjectURL(target.previewUrl);
+        return prev.filter((a) => a.id !== id);
+      });
+    },
+    [threadKey, updateAttachmentsForThread],
+  );
+
+  // Auto-resize textarea height without disturbing chat scroll position
+  useEffect(() => {
+    const el = textareaRef.current;
+    if (!el) return;
+    const prevHeight = el.style.height;
+    el.style.height = "auto";
+    const nextHeight = `${Math.min(Math.max(el.scrollHeight, 44), 180)}px`;
+    el.style.height = nextHeight;
+    if (nextHeight !== prevHeight) {
+      onResizeRef.current?.();
+    }
+  }, [composerValue]);
+
+  // Keep chat stream pinned to bottom whenever composer grows/shrinks (e.g. multiline typing, attachment tray, queue strip)
+  useEffect(() => {
+    const shell = composerShellRef.current;
+    if (!shell || typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(() => {
+      onResizeRef.current?.();
+    });
+    observer.observe(shell);
+    return () => observer.disconnect();
+  }, []);
+
+  const hasUploading = attachments.some((a) => a.state === "uploading");
+  const doneAttachments = attachments.filter((a) => a.state === "done");
+  const canSend =
+    !hasUploading &&
+    (composerValue.trim().length > 0 || doneAttachments.length > 0);
+
+  const handleSubmit = useCallback(() => {
+    if (!canSend) return;
+    const finalText = composeMessageWithAttachments(
+      composerValue,
+      doneAttachments,
+      isZh,
+    );
+    if (!finalText) return;
+    for (const att of attachments) {
+      if (att.previewUrl) URL.revokeObjectURL(att.previewUrl);
+      uploadMapRef.current.delete(att.id);
+    }
+    updateAttachmentsForThread(threadKey, []);
+    onAttachNoticeChange(null);
+    onSend(finalText);
+  }, [
+    attachments,
+    canSend,
+    composerValue,
+    doneAttachments,
+    isZh,
+    onAttachNoticeChange,
+    onSend,
+    threadKey,
+    updateAttachmentsForThread,
+  ]);
+
+  useReloadBlocker("precision-chat-composer", composerValue.trim().length > 0);
+
+  const handleKeyDown = useCallback(
+    (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
+      // Guard against macOS WKWebView IME confirmation firing Enter right after compositionend
+      const recentlyEndedIme =
+        Date.now() - lastCompositionEndAtRef.current < 120;
+      if (
+        e.nativeEvent.isComposing ||
+        e.keyCode === 229 ||
+        isComposingRef.current ||
+        recentlyEndedIme
+      ) {
+        return;
+      }
+      if (e.key === "Enter" && !e.shiftKey) {
+        e.preventDefault();
+        handleSubmit();
+      }
+    },
+    [handleSubmit],
+  );
+
+  const handlePaste = useCallback(
+    (e: React.ClipboardEvent<HTMLTextAreaElement>) => {
+      const pastedImages = extractClipboardImageFiles(e.clipboardData);
+      if (pastedImages.length > 0) {
+        e.preventDefault();
+        addFiles(pastedImages);
+      }
+    },
+    [addFiles],
+  );
+
+  return (
+    <>
+      {/* Coss UI Floating Multi-line Composer with Queued Strip & Attachments */}
+      <div
+        ref={composerShellRef}
+        className="shrink-0 bg-surface px-3 pt-2 pb-2.5 sm:px-5 sm:pt-2.5 sm:pb-3.5"
+      >
+        <div className="mx-auto flex w-full max-w-[780px] flex-col gap-1.5">
+          {queuedPrompts.length > 0 ? (
+            <div
+              className="mb-1 flex flex-col overflow-hidden rounded-xl border border-border-outline bg-background"
+              data-testid="coss-queue-strip"
+            >
+              <div className="flex items-center justify-between gap-2 border-b border-border-outline px-3 py-1.5 text-xs font-medium text-foreground-muted">
+                <span className="inline-flex items-center gap-[7px]">
+                  <span
+                    className="inline-block h-1.5 w-1.5 shrink-0 rounded-full bg-brand"
+                    aria-hidden="true"
+                  />
+                  <span>
+                    {isZh
+                      ? `队列中 (${queuedPrompts.length}) · 当前步骤完成后自动发送`
+                      : `Queued (${queuedPrompts.length}) · will send automatically`}
+                  </span>
+                </span>
+              </div>
+              {queuedPrompts.map((item) => (
+                <div
+                  key={item.id}
+                  className="flex items-center justify-between gap-2 border-b border-border-outline bg-surface px-3 py-[7px] text-[13px] text-foreground last:border-b-0"
+                >
+                  <span className="min-w-0 flex-1 truncate" title={item.body}>
+                    {item.body}
+                  </span>
+                  <div className="inline-flex shrink-0 items-center gap-1">
+                    {onSteerQueuedPrompt ? (
+                      <Button
+                        variant="outline"
+                        size="xs"
+                        onClick={() => onSteerQueuedPrompt(item.id, item.body)}
+                        title={isZh ? "立即插队发送" : "Send immediately"}
+                      >
+                        {isZh ? "立即发送" : "Send now"}
+                      </Button>
+                    ) : null}
+                    {onRemoveQueuedPrompt ? (
+                      <Button
+                        variant="ghost"
+                        size="icon-xs"
+                        className="h-5 w-5 rounded-full text-foreground-muted hover:bg-surface-hover hover:text-foreground"
+                        onClick={() => {
+                          onRemoveQueuedPrompt(item.id);
+                          onComposerChange(
+                            composerValue.trim()
+                              ? `${item.body}\n${composerValue}`
+                              : item.body,
+                          );
+                          window.setTimeout(
+                            () => textareaRef.current?.focus(),
+                            0,
+                          );
+                        }}
+                        aria-label={isZh ? "撤回并重新编辑" : "Recall to edit"}
+                        title={isZh ? "撤回并重新编辑" : "Recall to edit"}
+                        data-testid="coss-queue-recall-btn"
+                      >
+                        <Undo2 size={12} />
+                      </Button>
+                    ) : null}
+                    {onRemoveQueuedPrompt ? (
+                      <Button
+                        variant="ghost"
+                        size="icon-xs"
+                        className="h-5 w-5 rounded-full text-foreground-muted hover:bg-surface-hover hover:text-foreground"
+                        onClick={() => onRemoveQueuedPrompt(item.id)}
+                        aria-label={isZh ? "取消排队" : "Cancel queued prompt"}
+                        title={isZh ? "取消排队" : "Cancel"}
+                      >
+                        <X size={13} />
+                      </Button>
+                    ) : null}
+                  </div>
+                </div>
+              ))}
+            </div>
+          ) : null}
+
+          <div
+            className={cn(
+              "flex flex-col rounded-2xl border bg-clip-padding shadow-sm transition-all duration-150 focus-within:border-foreground/30 focus-within:ring-[3px] focus-within:ring-foreground/[0.08]",
+              isDragging
+                ? "border-brand bg-brand-soft"
+                : "border-border bg-surface",
+            )}
+            onDragOver={(e) => {
+              e.preventDefault();
+              setIsDragging(true);
+            }}
+            onDragLeave={() => setIsDragging(false)}
+            onDrop={(e) => {
+              e.preventDefault();
+              setIsDragging(false);
+              const dropped = Array.from(e.dataTransfer.files ?? []);
+              if (dropped.length > 0) addFiles(dropped);
+            }}
+          >
+            {/* Staged Attachment Tray — crisp 56×56 squares, click to zoom with filename & size */}
+            {attachments.length > 0 ? (
+              <div
+                className="flex flex-wrap gap-2.5 px-3 pt-3 pb-1"
+                data-testid="coss-composer-attachments"
+              >
+                {attachments.map((att) => {
+                  const ext = att.name.includes(".")
+                    ? att.name.split(".").pop()?.slice(0, 5).toUpperCase() ??
+                      "FILE"
+                    : "FILE";
+                  return (
+                    <div
+                      key={att.id}
+                      className="group relative h-14 w-14 shrink-0"
+                    >
+                      <UnstyledAction
+                        onClick={() => setPreviewAttachmentId(att.id)}
+                        data-testid={`coss-attachment-tile-${att.id}`}
+                        title={
+                          isZh
+                            ? "点击查看大图与文件信息"
+                            : "Click to preview"
+                        }
+                        aria-label={att.name}
+                        className={cn(
+                          "relative flex h-14 w-14 flex-col items-center justify-center overflow-hidden rounded-xl border bg-background p-0 transition-all duration-150 hover:border-foreground/30",
+                          att.state === "error"
+                            ? "border-danger/60"
+                            : "border-border-outline",
+                        )}
+                      >
+                        {att.isImage && att.previewUrl ? (
+                          <img
+                            src={att.previewUrl}
+                            alt={att.name}
+                            className="h-full w-full object-cover"
+                          />
+                        ) : (
+                          <div className="flex flex-col items-center justify-center gap-0.5 text-foreground-muted">
+                            {att.isImage ? (
+                              <ImageIcon size={18} strokeWidth={1.7} />
+                            ) : (
+                              <FileText size={18} strokeWidth={1.7} />
+                            )}
+                            <span className="font-mono text-[9.5px] font-semibold tracking-tight text-foreground-secondary">
+                              {ext}
+                            </span>
+                          </div>
+                        )}
+                        {att.state === "uploading" ? (
+                          <span className="absolute inset-0 flex items-center justify-center bg-background/70">
+                            <Loader2
+                              size={16}
+                              className="animate-spin text-foreground"
+                            />
+                          </span>
+                        ) : att.state === "error" ? (
+                          <span className="absolute inset-0 flex items-center justify-center bg-danger/15 text-danger">
+                            <RotateCcw size={15} />
+                          </span>
+                        ) : null}
+                      </UnstyledAction>
+
+                      <UnstyledAction
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          if (previewAttachmentId === att.id) {
+                            setPreviewAttachmentId(null);
+                          }
+                          removeAttachment(att.id);
+                        }}
+                        aria-label={isZh ? "移除附件" : "Remove attachment"}
+                        className="absolute -top-1.5 -right-1.5 inline-flex h-5 w-5 items-center justify-center rounded-full border border-border-outline bg-surface text-foreground-muted shadow-xs transition-colors hover:bg-surface-hover hover:text-foreground"
+                      >
+                        <X size={11} strokeWidth={2.2} />
+                      </UnstyledAction>
+                    </div>
+                  );
+                })}
+              </div>
+            ) : null}
+
+            {/* Hidden file input */}
+            <FileInput
+              inputRef={fileInputRef}
+              multiple
+              onChange={(e) => {
+                const picked = Array.from(e.target.files ?? []);
+                if (picked.length > 0) addFiles(picked);
+                e.target.value = "";
+              }}
+            />
+
+            {/* Multi-line adaptive textarea */}
+            <Textarea
+              ref={textareaRef}
+              data-testid="precision-chat-composer"
+              unstyled
+              rows={1}
+              className="w-full [&_textarea]:box-border [&_textarea]:max-h-[180px] [&_textarea]:min-h-[44px] [&_textarea]:max-sm:min-h-[44px] [&_textarea]:w-full [&_textarea]:resize-none [&_textarea]:border-0 [&_textarea]:bg-transparent [&_textarea]:px-3.5 [&_textarea]:pt-3 [&_textarea]:pb-1.5 [&_textarea]:font-sans [&_textarea]:text-sm [&_textarea]:leading-normal [&_textarea]:text-foreground [&_textarea]:outline-none [&_textarea]:placeholder:text-foreground-muted"
+              value={composerValue}
+              onChange={(e) => onComposerChange(e.target.value)}
+              onCompositionStart={() => {
+                isComposingRef.current = true;
+              }}
+              onCompositionEnd={() => {
+                isComposingRef.current = false;
+                lastCompositionEndAtRef.current = Date.now();
+              }}
+              onKeyDown={handleKeyDown}
+              onPaste={handlePaste}
+              placeholder={
+                agentActivity?.busy
+                  ? isZh
+                    ? `排队发送给 ${displayRef}…`
+                    : `Queue message for ${displayRef}…`
+                  : isZh
+                    ? `给 ${displayRef} 发消息…`
+                    : `Message ${displayRef}…`
+              }
+              aria-label={isZh ? "发送消息" : "Send message"}
+            />
+
+            {/* Bottom action bar (Coss UI ComposerActions) */}
+            <div className="flex items-center justify-between gap-2 px-2.5 pt-1.5 pb-2">
+              <div className="inline-flex items-center gap-1">
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  className="h-[30px] gap-[5px] px-[9px] text-[13px] text-foreground-muted hover:bg-surface-hover/65 hover:text-foreground"
+                  data-testid="coss-composer-attach-btn"
+                  onClick={() => fileInputRef.current?.click()}
+                  title={
+                    isZh
+                      ? "添加图片或文件附件"
+                      : "Attach images or files"
+                  }
+                >
+                  <Paperclip size={15} strokeWidth={1.8} />
+                  <span>{isZh ? "附件" : "Attach"}</span>
+                </Button>
+              </div>
+
+              <div className="inline-flex items-center gap-1.5">
+                {agentActivity?.busy && onInterrupt ? (
+                  <Button
+                    variant="outline"
+                    size={canSend ? "icon-sm" : "sm"}
+                    className={cn(
+                      "rounded-full border-danger/35 bg-danger/10 text-danger hover:bg-danger/15 hover:text-danger",
+                      !canSend && "h-8 gap-1.5 px-3 text-xs font-medium",
+                    )}
+                    data-testid="coss-composer-stop-btn"
+                    onClick={onInterrupt}
+                    aria-label={isZh ? "停止生成" : "Stop generating"}
+                    title={
+                      isZh ? "停止生成 (发送 Esc 中断)" : "Stop generating (Esc)"
+                    }
+                  >
+                    <Square size={11} className="fill-current" />
+                    {!canSend ? (
+                      <span>{isZh ? "停止" : "Stop"}</span>
+                    ) : null}
+                  </Button>
+                ) : null}
+                {!(agentActivity?.busy && onInterrupt && !canSend) ? (
+                  <Button
+                    variant="default"
+                    size="icon-sm"
+                    className="rounded-full shadow-sm disabled:opacity-40 disabled:shadow-none"
+                    data-testid="coss-composer-send-btn"
+                    disabled={!canSend}
+                    onClick={handleSubmit}
+                    aria-label={isZh ? "发送" : "Send"}
+                    title={isZh ? "发送 (Enter)" : "Send (Enter)"}
+                  >
+                    <ArrowUp size={16} strokeWidth={2.2} />
+                  </Button>
+                ) : null}
+              </div>
+            </div>
+          </div>
+
+          <div
+            className={cn(
+              "items-center justify-between px-1 text-xs text-foreground-muted",
+              attachNotice ? "flex" : "hidden md:flex",
+            )}
+          >
+            <span>{attachNotice ?? ""}</span>
+            <span className="hidden md:inline">
+              {isZh
+                ? "Enter 发送 · Shift + Enter 换行 · ⌘V 粘贴截图"
+                : "Enter to send · Shift + Enter for new line · ⌘V paste screenshot"}
+            </span>
+          </div>
+        </div>
+      </div>
+
+      {/* Zoomed Attachment Preview Modal (shows full image + filename & file size) */}
+      <Dialog
+        open={Boolean(previewAttachment)}
+        onOpenChange={(nextOpen) => {
+          if (!nextOpen) setPreviewAttachmentId(null);
+        }}
+        className="max-w-xl"
+      >
+        {previewAttachment ? (
+          <>
+            <DialogHeader>
+              <DialogTitle className="break-all pr-6 text-sm">
+                {previewAttachment.name}
+              </DialogTitle>
+            </DialogHeader>
+            <DialogBody className="flex flex-col items-center gap-3">
+              {previewAttachment.isImage && previewAttachment.previewUrl ? (
+                <img
+                  src={previewAttachment.previewUrl}
+                  alt={previewAttachment.name}
+                  className="max-h-[65vh] w-full rounded-xl border border-border-outline bg-background object-contain"
+                />
+              ) : (
+                <div className="flex w-full flex-col items-center justify-center gap-2 rounded-xl border border-border-outline bg-background py-10 text-foreground-muted">
+                  <FileText size={32} strokeWidth={1.5} />
+                  <span className="break-all px-4 text-center text-sm font-medium text-foreground">
+                    {previewAttachment.name}
+                  </span>
+                </div>
+              )}
+              <div className="flex w-full items-center justify-between gap-2 text-xs text-foreground-muted">
+                <span className="font-mono">
+                  {formatAttachmentSize(previewAttachment.size)}
+                </span>
+                <span>
+                  {previewAttachment.state === "uploading"
+                    ? isZh
+                      ? "正在上传…"
+                      : "Uploading…"
+                    : previewAttachment.state === "error"
+                      ? previewAttachment.error ??
+                        (isZh ? "上传失败" : "Upload failed")
+                      : isZh
+                        ? "已就绪"
+                        : "Ready"}
+                </span>
+              </div>
+            </DialogBody>
+            <DialogFooter>
+              {previewAttachment.state === "error" ? (
+                <Button
+                  variant="outline"
+                  size="sm"
+                  onClick={() =>
+                    void uploadOne(threadKey, previewAttachment.id, machineId)
+                  }
+                >
+                  <RotateCcw size={13} />
+                  <span>{isZh ? "重试上传" : "Retry"}</span>
+                </Button>
+              ) : null}
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={() => {
+                  const id = previewAttachment.id;
+                  setPreviewAttachmentId(null);
+                  removeAttachment(id);
+                }}
+              >
+                {isZh ? "移除附件" : "Remove"}
+              </Button>
+              <Button
+                variant="default"
+                size="sm"
+                onClick={() => setPreviewAttachmentId(null)}
+              >
+                {isZh ? "关闭" : "Close"}
+              </Button>
+            </DialogFooter>
+          </>
+        ) : null}
+      </Dialog>
+    </>
+  );
+}
