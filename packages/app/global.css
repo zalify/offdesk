@@ -2,53 +2,53 @@
 @custom-variant dark (&:where(.dark, .dark *));
 
 @theme inline {
-  --color-background: rgb(var(--color-bg-2));
-  --color-background-secondary: rgb(var(--color-bg-1));
-  --color-surface: rgb(var(--color-bg-2));
-  --color-surface-hover: rgb(var(--color-bg-3));
-  --color-foreground: rgb(var(--color-fg-0));
-  --color-foreground-secondary: rgb(var(--color-fg-1));
-  --color-foreground-muted: rgb(var(--color-fg-2));
-  --color-danger: rgb(var(--color-err));
-  --color-warning: rgb(var(--color-warn));
-  --color-success: rgb(var(--color-ok));
-  --color-border: rgb(var(--color-line-soft));
+  /* 1:1 Official Coss UI palette (`coss.com/ui/docs/styling`) */
+  --color-background: var(--background);
+  --color-background-secondary: var(--sidebar);
+  --color-surface: var(--card);
+  --color-surface-hover: var(--accent);
+  --color-foreground: var(--foreground);
+  --color-foreground-secondary: var(--sidebar-foreground);
+  --color-foreground-muted: var(--muted-foreground);
+  --color-danger: var(--destructive);
+  --color-warning: var(--warning);
+  --color-success: var(--success);
+  --color-border: var(--border);
   --color-border-active: rgb(var(--color-brand-rgb));
   --color-on-accent: rgb(var(--color-on-accent));
   --color-brand: rgb(var(--color-brand-rgb));
   --color-on-brand: rgb(var(--color-on-brand-rgb));
   --color-brand-soft: rgb(var(--color-brand-rgb) / 0.10);
-  --color-border-outline: rgb(var(--color-line-soft));
+  --color-border-outline: var(--border);
 
-  /* Official Coss UI semantic tokens mapped to ODK Light/Dark + 11 Accent Presets */
   --color-primary: rgb(var(--color-brand-rgb));
   --color-primary-foreground: rgb(var(--color-on-brand-rgb));
   --color-on-primary: rgb(var(--color-on-brand-rgb));
-  --color-secondary: rgb(var(--color-bg-3) / 0.65);
-  --color-secondary-foreground: rgb(var(--color-fg-0));
-  --color-accent: rgb(var(--color-bg-3) / 0.72);
-  --color-accent-foreground: rgb(var(--color-fg-0));
+  --color-secondary: var(--secondary);
+  --color-secondary-foreground: var(--secondary-foreground);
+  --color-accent: var(--accent);
+  --color-accent-foreground: var(--accent-foreground);
   --color-accent-dim: rgb(var(--color-brand-rgb));
-  --color-muted: rgb(var(--color-bg-0));
-  --color-muted-foreground: rgb(var(--color-fg-2));
-  --color-popover: rgb(var(--color-bg-2));
-  --color-popover-foreground: rgb(var(--color-fg-0));
-  --color-card: rgb(var(--color-bg-2));
-  --color-card-foreground: rgb(var(--color-fg-0));
-  --color-destructive: rgb(var(--color-err));
-  --color-destructive-foreground: rgb(var(--color-err));
-  --color-info: rgb(var(--color-brand-rgb));
-  --color-info-foreground: rgb(var(--color-brand-rgb));
-  --color-success-foreground: rgb(var(--color-ok));
-  --color-warning-foreground: rgb(var(--color-warn));
-  --color-input: rgb(var(--color-line));
-  --color-ring: rgb(var(--color-fg-0) / 0.16);
-  --color-sidebar: rgb(var(--color-bg-0));
-  --color-sidebar-foreground: rgb(var(--color-fg-0));
-  --color-sidebar-accent: rgb(var(--color-bg-3) / 0.72);
-  --color-sidebar-accent-foreground: rgb(var(--color-fg-0));
-  --color-sidebar-border: rgb(var(--color-line-soft));
-  --color-sidebar-ring: rgb(var(--color-fg-0) / 0.16);
+  --color-muted: var(--muted);
+  --color-muted-foreground: var(--muted-foreground);
+  --color-popover: var(--popover);
+  --color-popover-foreground: var(--popover-foreground);
+  --color-card: var(--card);
+  --color-card-foreground: var(--card-foreground);
+  --color-destructive: var(--destructive);
+  --color-destructive-foreground: var(--destructive-foreground);
+  --color-info: var(--info);
+  --color-info-foreground: var(--info-foreground);
+  --color-success-foreground: var(--success-foreground);
+  --color-warning-foreground: var(--warning-foreground);
+  --color-input: var(--input);
+  --color-ring: var(--ring);
+  --color-sidebar: var(--sidebar);
+  --color-sidebar-foreground: var(--sidebar-foreground);
+  --color-sidebar-accent: var(--sidebar-accent);
+  --color-sidebar-accent-foreground: var(--sidebar-accent-foreground);
+  --color-sidebar-border: var(--sidebar-border);
+  --color-sidebar-ring: var(--sidebar-ring);
 
   --font-display: system-ui, -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Hiragino Sans GB", "Segoe UI", Roboto, sans-serif;
   --font-heading: system-ui, -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Hiragino Sans GB", "Segoe UI", Roboto, sans-serif;
@@ -308,14 +308,70 @@
     --color-on-brand-rgb: 17 19 24;
   }
 
-  /* Required by Tailwind CSS v4 + official Coss UI primitives:
-     bare `border` utility inherits currentColor (black) unless defaulted to --color-border,
-     and scroll-fade/skeleton primitives read var(--background/--foreground/--card/--popover). */
+  /* 1:1 Official Coss UI light & dark design tokens (`coss.com/ui/docs/styling`). */
   :root {
-    --background: rgb(var(--color-bg-2));
-    --foreground: rgb(var(--color-fg-0));
-    --card: rgb(var(--color-bg-2));
-    --popover: rgb(var(--color-bg-2));
+    --radius: 0.625rem;
+    --background: #ffffff;
+    --foreground: #262626;
+    --card: #ffffff;
+    --card-foreground: #262626;
+    --popover: #ffffff;
+    --popover-foreground: #262626;
+    --secondary: rgb(0 0 0 / 0.04);
+    --secondary-foreground: #262626;
+    --muted: rgb(0 0 0 / 0.04);
+    --muted-foreground: #6b6b6b;
+    --accent: rgb(0 0 0 / 0.04);
+    --accent-foreground: #262626;
+    --destructive: #ef4444;
+    --destructive-foreground: #b91c1c;
+    --info: #3b82f6;
+    --info-foreground: #1d4ed8;
+    --success: #10b981;
+    --success-foreground: #047857;
+    --warning: #f59e0b;
+    --warning-foreground: #b45309;
+    --border: rgb(0 0 0 / 0.08);
+    --input: rgb(0 0 0 / 0.10);
+    --ring: #a3a3a3;
+    --sidebar: #fafafa;
+    --sidebar-foreground: #525252;
+    --sidebar-accent: rgb(0 0 0 / 0.04);
+    --sidebar-accent-foreground: #262626;
+    --sidebar-border: rgb(0 0 0 / 0.06);
+    --sidebar-ring: #a3a3a3;
+  }
+
+  :root.dark {
+    --background: #141414;
+    --foreground: #f5f5f5;
+    --card: #181818;
+    --card-foreground: #f5f5f5;
+    --popover: #181818;
+    --popover-foreground: #f5f5f5;
+    --secondary: rgb(255 255 255 / 0.04);
+    --secondary-foreground: #f5f5f5;
+    --muted: rgb(255 255 255 / 0.04);
+    --muted-foreground: #858585;
+    --accent: rgb(255 255 255 / 0.04);
+    --accent-foreground: #f5f5f5;
+    --destructive: #f05252;
+    --destructive-foreground: #f87171;
+    --info: #3b82f6;
+    --info-foreground: #60a5fa;
+    --success: #10b981;
+    --success-foreground: #34d399;
+    --warning: #f59e0b;
+    --warning-foreground: #fbbf24;
+    --border: rgb(255 255 255 / 0.08);
+    --input: rgb(255 255 255 / 0.12);
+    --ring: #737373;
+    --sidebar: #141414;
+    --sidebar-foreground: #a3a3a3;
+    --sidebar-accent: rgb(255 255 255 / 0.04);
+    --sidebar-accent-foreground: #f5f5f5;
+    --sidebar-border: rgb(255 255 255 / 0.06);
+    --sidebar-ring: #737373;
   }
 
   *,
@@ -323,8 +379,8 @@
   ::before,
   ::backdrop,
   ::file-selector-button {
-    border-color: rgb(var(--color-line-soft));
-    outline-color: rgb(var(--color-fg-0) / 0.16);
+    border-color: var(--border);
+    outline-color: var(--ring);
   }
 }
 
