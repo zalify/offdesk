@@ -35,7 +35,10 @@ import {
   openExternalUrl,
 } from "@/lib/openExternalUrl";
 import { cn } from "@/lib/cn";
-import type { TerminalTranscriptMessage } from "@/lib/terminalTranscriptApi";
+import type {
+  TerminalPlanStep,
+  TerminalTranscriptMessage,
+} from "@/lib/terminalTranscriptApi";
 import type { HubChatMessage } from "@/lib/usePrecisionHubChat";
 import { Button, UnstyledAction } from "@/components/odk-ui";
 import {
@@ -43,6 +46,7 @@ import {
   type ChatAgentActivity,
   type ChatQueuedPrompt,
 } from "./PrecisionChatComposer.web";
+import { PrecisionChatStepsPanel } from "./PrecisionChatStepsPanel.web";
 import { PrecisionQuestionCard } from "./PrecisionQuestionCard.web";
 import "./PrecisionChatPane.css";
 
@@ -83,9 +87,36 @@ export function cleanToolDisplayText(
   return text.trim();
 }
 
+function isPlanOnlyToolMessage(msg: TerminalTranscriptMessage): boolean {
+  return (
+    msg.role === "tool" &&
+    Boolean(msg.plan && msg.plan.length > 0) &&
+    (!msg.questions || msg.questions.length === 0)
+  );
+}
+
+/**
+ * Extract the latest `update_steps` / `TodoWrite` plan snapshot for the active
+ * conversation so it can be docked in the live Steps rail instead of repeated
+ * inline in the chat transcript.
+ */
+export function extractLatestPlanSteps(
+  messages: readonly TerminalTranscriptMessage[],
+): readonly TerminalPlanStep[] {
+  for (let i = messages.length - 1; i >= 0; i--) {
+    const plan = messages[i]?.plan;
+    if (plan && plan.length > 0) {
+      return plan;
+    }
+  }
+  return [];
+}
+
 /**
  * Group consecutive pure-tool calls (without plan or interactive questions)
  * into collapsible blocks so long Bash/Read chains stay calm and scannable.
+ * Pure step/plan updates are omitted from the inline stream because they are
+ * rendered live in `PrecisionChatStepsPanel`.
  */
 export function groupTranscriptBlocks(
   messages: readonly TerminalTranscriptMessage[],
@@ -108,6 +139,9 @@ export function groupTranscriptBlocks(
   };
 
   for (const msg of messages) {
+    if (isPlanOnlyToolMessage(msg)) {
+      continue;
+    }
     const isCollapsibleTool =
       msg.role === "tool" &&
       (!msg.plan || msg.plan.length === 0) &&
@@ -217,6 +251,10 @@ export function PrecisionChatPane({
 
   const blocks = useMemo(
     () => groupTranscriptBlocks(transcriptMessages),
+    [transcriptMessages],
+  );
+  const latestPlanSteps = useMemo(
+    () => extractLatestPlanSteps(transcriptMessages),
     [transcriptMessages],
   );
 
@@ -546,34 +584,6 @@ export function PrecisionChatPane({
                       </div>
                     ) : null}
 
-                    {msg.plan && msg.plan.length > 0 ? (
-                      <div className="flex flex-col gap-1.5 rounded-xl border border-border-outline bg-background px-3.5 py-2.5">
-                        {msg.plan.map((step, sIdx) => (
-                          <div
-                            key={sIdx}
-                            className={cn(
-                              "flex items-center gap-2 text-[13.5px]",
-                              step.status === "completed"
-                                ? "text-foreground-muted line-through"
-                                : "text-foreground",
-                            )}
-                          >
-                            <span
-                              className={cn(
-                                "inline-block h-1.5 w-1.5 shrink-0 rounded-full",
-                                step.status === "completed"
-                                  ? "bg-success"
-                                  : step.status === "in_progress"
-                                    ? "bg-brand"
-                                    : "bg-foreground-muted/70",
-                              )}
-                            />
-                            <span>{step.title}</span>
-                          </div>
-                        ))}
-                      </div>
-                    ) : null}
-
                     {msg.questions && msg.questions.length > 0 ? (
                       <PrecisionQuestionCard
                         messageId={msg.id}
@@ -655,9 +665,18 @@ export function PrecisionChatPane({
   );
 
   return (
-    <div className="flex h-full min-h-0 flex-col bg-surface font-sans text-foreground">
-      {/* Scrollable conversation stream */}
-      <div className="relative flex min-h-0 flex-1 flex-col overflow-hidden">
+    <div className="flex h-full min-h-0 flex-row bg-surface font-sans text-foreground">
+      <div className="flex min-h-0 min-w-0 flex-1 flex-col">
+        {latestPlanSteps.length > 0 ? (
+          <PrecisionChatStepsPanel
+            steps={latestPlanSteps}
+            isZh={isZh}
+            variant="bar"
+          />
+        ) : null}
+
+        {/* Scrollable conversation stream */}
+        <div className="relative flex min-h-0 flex-1 flex-col overflow-hidden">
         <div
           ref={scrollRef}
           className="relative min-h-0 flex-1 overflow-x-hidden overflow-y-auto px-3.5 pt-4 pb-5 sm:px-5 sm:pt-5 sm:pb-7 [overflow-anchor:none]"
@@ -739,6 +758,15 @@ export function PrecisionChatPane({
         onAttachNoticeChange={setAttachNotice}
         onResize={handleComposerResize}
       />
+      </div>
+
+      {latestPlanSteps.length > 0 ? (
+        <PrecisionChatStepsPanel
+          steps={latestPlanSteps}
+          isZh={isZh}
+          variant="rail"
+        />
+      ) : null}
     </div>
   );
 }

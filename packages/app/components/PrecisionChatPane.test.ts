@@ -3,6 +3,7 @@ import {
   cleanToolDisplayText,
   composeMessageWithAttachments,
   extractAllAttachments,
+  extractLatestPlanSteps,
   formatAttachmentSize,
   groupTranscriptBlocks,
   isCompactionSummaryMessage,
@@ -14,32 +15,46 @@ import {
 import type { TerminalTranscriptMessage } from "@/lib/terminalTranscriptApi";
 
 describe("PrecisionChatPane helpers", () => {
-  it("groups consecutive plain tool calls while preserving plans and questions", () => {
+  it("groups consecutive plain tool calls, omits plan-only updates from stream, and extracts latest steps", () => {
     const msgs: TerminalTranscriptMessage[] = [
       { id: "1", role: "user", text: "Fix the bug" },
       { id: "2", role: "tool", tool_name: "Bash", text: "Bash: git status" },
+      {
+        id: "2b",
+        role: "tool",
+        tool_name: "update_steps",
+        text: "update_steps",
+        plan: [{ title: "Step 1", status: "in_progress" }],
+      },
       { id: "3", role: "tool", tool_name: "Read", text: "Read: src/app.ts" },
       { id: "4", role: "agent", text: "Found it." },
       {
         id: "5",
         role: "tool",
-        tool_name: "Plan",
-        text: "",
-        plan: [{ title: "Patch file", status: "in_progress" }],
+        tool_name: "update_steps",
+        text: "update_steps",
+        plan: [
+          { title: "Step 1", status: "completed" },
+          { title: "Patch file", status: "in_progress" },
+        ],
       },
       { id: "6", role: "tool", tool_name: "Bash", text: "Bash: pnpm test" },
     ];
 
     const blocks = groupTranscriptBlocks(msgs);
-    expect(blocks).toHaveLength(5);
+    expect(blocks).toHaveLength(4);
     expect(blocks[0]).toMatchObject({ kind: "message" });
     expect(blocks[1]).toMatchObject({ kind: "tool-group" });
     if (blocks[1].kind === "tool-group") {
-      expect(blocks[1].tools).toHaveLength(2);
+      expect(blocks[1].tools.map((t) => t.id)).toEqual(["2", "3"]);
     }
     expect(blocks[2]).toMatchObject({ kind: "message" });
     expect(blocks[3]).toMatchObject({ kind: "message" });
-    expect(blocks[4]).toMatchObject({ kind: "message" });
+
+    expect(extractLatestPlanSteps(msgs)).toEqual([
+      { title: "Step 1", status: "completed" },
+      { title: "Patch file", status: "in_progress" },
+    ]);
   });
 
   it("composes and extracts image and generic file attachments cleanly", () => {
