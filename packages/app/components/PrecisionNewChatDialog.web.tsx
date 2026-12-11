@@ -12,6 +12,7 @@ import { cn } from "@/lib/cn";
 import { useI18n } from "@/lib/i18n";
 import { listMachineAgents } from "@/lib/terminalBotsApi";
 import {
+  ActionChip,
   Badge,
   Button,
   Dialog,
@@ -21,7 +22,8 @@ import {
   DialogHeader,
   DialogTitle,
   Input,
-} from "./ui";
+  SelectableCard,
+} from "@/components/odk-ui";
 
 export type NewChatEngine = "antigravity" | "claude" | "codex";
 
@@ -224,7 +226,7 @@ export function PrecisionNewChatDialog({
       onOpenChange={(next) => {
         if (!submitting) onOpenChange(next);
       }}
-      testId="precision-new-chat-dialog"
+      data-testid="precision-new-chat-dialog"
       className="max-w-[480px]"
     >
       <DialogHeader>
@@ -260,12 +262,13 @@ export function PrecisionNewChatDialog({
               {selectableMachines.map((m) => {
                 const selected = machineId === m.id;
                 return (
-                  <button
+                  <ActionChip
                     key={m.id}
-                    type="button"
+                    active={selected}
+                    tone={selected ? "brand" : "default"}
                     onClick={() => setMachineId(m.id)}
                     className={cn(
-                      "inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-lg border px-2.5 text-[13px] font-medium outline-none transition-colors focus-visible:ring-[3px] focus-visible:ring-foreground/[0.08]",
+                      "h-8 rounded-lg px-2.5 text-[13px]",
                       selected
                         ? "border-brand bg-brand-soft text-brand"
                         : "border-border-outline bg-surface text-foreground-secondary hover:bg-background hover:text-foreground",
@@ -278,7 +281,7 @@ export function PrecisionNewChatDialog({
                       )}
                     />
                     <span>{m.name}</span>
-                  </button>
+                  </ActionChip>
                 );
               })}
             </div>
@@ -307,14 +310,14 @@ export function PrecisionNewChatDialog({
                 ? `v${(installed.version.match(/\d+\.\d+(?:\.\d+)?/)?.[0] ?? installed.version.replace(/^v/i, ""))}`
                 : opt.hint;
               return (
-                <button
+                <SelectableCard
                   key={opt.id}
-                  type="button"
+                  selected={selected}
                   onClick={() => setEngine(opt.id)}
                   className={cn(
-                    "flex min-w-0 cursor-pointer flex-col items-start gap-0.5 overflow-hidden rounded-xl border px-2.5 py-2 text-left outline-none transition-colors focus-visible:ring-[3px] focus-visible:ring-foreground/[0.08]",
+                    "min-w-0 flex-col items-start justify-start gap-0.5 overflow-hidden rounded-xl px-2.5 py-2",
                     selected
-                      ? "border-brand bg-brand-soft text-foreground"
+                      ? "border-brand bg-brand-soft text-foreground ring-0 shadow-none"
                       : "border-border-outline bg-background text-foreground-secondary hover:bg-surface-hover/50 hover:text-foreground",
                   )}
                 >
@@ -328,7 +331,7 @@ export function PrecisionNewChatDialog({
                   <span className="w-full truncate text-[11px] text-foreground-muted">
                     {shortVersion}
                   </span>
-                </button>
+                </SelectableCard>
               );
             })}
           </div>
@@ -341,7 +344,7 @@ export function PrecisionNewChatDialog({
             <span>{isZh ? "工作目录" : "Working directory"}</span>
           </label>
           <Input
-            inputSize="sm"
+            size="sm"
             value={cwd}
             onChange={(e) => setCwd(e.target.value)}
             onKeyDown={(e) => {
@@ -356,20 +359,21 @@ export function PrecisionNewChatDialog({
           {quickCwds.length > 0 ? (
             <div className="flex flex-wrap gap-1">
               {quickCwds.map((dir) => (
-                <button
+                <ActionChip
                   key={dir}
-                  type="button"
+                  active={cwd === dir}
+                  tone={cwd === dir ? "brand" : "default"}
                   onClick={() => setCwd(dir)}
                   title={dir}
                   className={cn(
-                    "max-w-full cursor-pointer truncate rounded-md border px-2 py-0.5 font-mono text-[11px] outline-none transition-colors focus-visible:ring-[3px] focus-visible:ring-foreground/[0.08] sm:max-w-[200px]",
+                    "max-w-full truncate rounded-md px-2 py-0.5 font-mono text-[11px] font-normal sm:max-w-[200px]",
                     cwd === dir
                       ? "border-brand bg-brand-soft text-brand"
                       : "border-border-outline bg-background text-foreground-muted hover:text-foreground",
                   )}
                 >
                   {dir.split("/").filter(Boolean).slice(-2).join("/") || dir}
-                </button>
+                </ActionChip>
               ))}
             </div>
           ) : null}
@@ -378,7 +382,7 @@ export function PrecisionNewChatDialog({
         {/* Optional title + toggles */}
         <div className="flex flex-col gap-2">
           <Input
-            inputSize="sm"
+            size="sm"
             value={label}
             onChange={(e) => setLabel(e.target.value)}
             placeholder={
@@ -389,11 +393,12 @@ export function PrecisionNewChatDialog({
           />
 
           <div className="flex flex-wrap items-center gap-2 pt-0.5">
-            <button
-              type="button"
+            <ActionChip
+              active={createAsAgent}
+              tone={createAsAgent ? "brand" : "default"}
               onClick={() => setCreateAsAgent((v) => !v)}
               className={cn(
-                "inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-lg border px-2.5 text-xs font-medium outline-none transition-colors focus-visible:ring-[3px] focus-visible:ring-foreground/[0.08]",
+                "h-7 rounded-lg px-2.5 text-xs",
                 createAsAgent
                   ? "border-brand bg-brand-soft text-brand"
                   : "border-border-outline bg-background text-foreground-secondary hover:text-foreground",
@@ -401,13 +406,14 @@ export function PrecisionNewChatDialog({
             >
               <Bot size={13} strokeWidth={1.8} />
               <span>{isZh ? "设为常驻 Bot" : "Pin as Bot"}</span>
-            </button>
+            </ActionChip>
 
-            <button
-              type="button"
+            <ActionChip
+              active={worktree}
+              tone={worktree ? "brand" : "default"}
               onClick={() => setWorktree((v) => !v)}
               className={cn(
-                "inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-lg border px-2.5 text-xs font-medium outline-none transition-colors focus-visible:ring-[3px] focus-visible:ring-foreground/[0.08]",
+                "h-7 rounded-lg px-2.5 text-xs",
                 worktree
                   ? "border-brand bg-brand-soft text-brand"
                   : "border-border-outline bg-background text-foreground-secondary hover:text-foreground",
@@ -415,7 +421,7 @@ export function PrecisionNewChatDialog({
             >
               <GitBranch size={13} strokeWidth={1.8} />
               <span>{isZh ? "独立 Git Worktree" : "Isolated Git Worktree"}</span>
-            </button>
+            </ActionChip>
           </div>
         </div>
 
@@ -426,16 +432,16 @@ export function PrecisionNewChatDialog({
               <span className="text-xs font-semibold text-foreground">
                 {isZh ? "Bot 身份信息" : "Bot identity"}
               </span>
-              <Badge variant="muted">{isZh ? "固定在左侧 Bots 横排" : "Pinned in Bots"}</Badge>
+              <Badge variant="neutral">{isZh ? "固定在左侧 Bots 横排" : "Pinned in Bots"}</Badge>
             </div>
             <Input
-              inputSize="sm"
+              size="sm"
               value={agentName}
               onChange={(e) => setAgentName(e.target.value)}
               placeholder={isZh ? "名称（例如：前端架构师 / 合同审阅）" : "Bot name"}
             />
             <Input
-              inputSize="sm"
+              size="sm"
               value={agentRole}
               onChange={(e) => setAgentRole(e.target.value)}
               placeholder={isZh ? "职责简介（可选）" : "Role summary (optional)"}

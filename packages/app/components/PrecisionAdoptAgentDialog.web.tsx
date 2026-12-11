@@ -10,7 +10,7 @@ import {
   DialogHeader,
   DialogTitle,
   Input,
-} from "./ui";
+} from "@/components/odk-ui";
 
 export interface AdoptAgentDialogState {
   record: LocalAgentTaskRecord;
@@ -42,7 +42,7 @@ export function PrecisionAdoptAgentDialog({
       onOpenChange={(open) => {
         if (!open && !state?.saving) onChangeState(() => null);
       }}
-      testId="precision-adopt-dialog"
+      data-testid="precision-adopt-dialog"
       className="max-w-[400px]"
     >
       {state ? (

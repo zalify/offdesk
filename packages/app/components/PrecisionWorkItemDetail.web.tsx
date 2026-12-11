@@ -21,7 +21,14 @@ import {
   type WorkItemDetail,
   type WorkItemStatus,
 } from "@/lib/terminalBotsApi";
-import { Badge, Button, Input, type BadgeProps } from "./ui";
+import {
+  Badge,
+  Button,
+  Input,
+  NavRow,
+  StatusDot,
+  type StatusDotTone,
+} from "@/components/odk-ui";
 
 export interface PrecisionWorkItemDetailProps {
   /** Specific work item number (e.g. `9` from `#9`) to open directly. */
@@ -34,7 +41,7 @@ export interface PrecisionWorkItemDetailProps {
 function getStatusMeta(
   status: WorkItemStatus,
   isZh: boolean,
-): { label: string; dot: NonNullable<BadgeProps["dot"]> } {
+): { label: string; dot: StatusDotTone } {
   switch (status) {
     case "working":
       return { label: isZh ? "进行中" : "Working", dot: "run" };
@@ -243,7 +250,8 @@ export function PrecisionWorkItemDetail({
               #{itemNumber}
             </span>
             {statusMeta ? (
-              <Badge dot={statusMeta.dot} variant="outline">
+              <Badge variant="outline">
+                <StatusDot tone={statusMeta.dot} size="xs" />
                 {statusMeta.label}
               </Badge>
             ) : null}
@@ -341,7 +349,7 @@ export function PrecisionWorkItemDetail({
                     {isZh ? "待验收操作" : "Review decision"}
                   </div>
                   <Input
-                    inputSize="sm"
+                    size="sm"
                     value={reviewNote}
                     onChange={(e) => setReviewNote(e.target.value)}
                     placeholder={
@@ -422,7 +430,7 @@ export function PrecisionWorkItemDetail({
         {detail ? (
           <div className="flex shrink-0 items-center gap-2 border-t border-border-outline bg-surface px-3.5 py-2.5">
             <Input
-              inputSize="sm"
+              size="sm"
               value={commentDraft}
               onChange={(e) => setCommentDraft(e.target.value)}
               onKeyDown={(e) => {
@@ -485,27 +493,28 @@ export function PrecisionWorkItemDetail({
           visibleList.map((item) => {
             const meta = getStatusMeta(item.status, isZh);
             return (
-              <button
+              <NavRow
                 key={item.id}
-                type="button"
+                density="comfortable"
                 onClick={() => onSelectItemNumber?.(item.number)}
+                trailing={
+                  <Badge variant="outline">
+                    <StatusDot tone={meta.dot} size="xs" />
+                    {meta.label}
+                  </Badge>
+                }
                 className={cn(
-                  "flex w-full cursor-pointer items-center justify-between gap-2.5 rounded-xl border border-transparent bg-background px-3 py-2.5 text-left transition-colors",
+                  "rounded-xl border-transparent bg-background px-3 py-2.5",
                   "hover:border-border-outline hover:bg-surface-hover/50",
                 )}
               >
-                <div className="flex min-w-0 flex-1 items-center gap-2">
-                  <span className="shrink-0 font-mono text-xs font-semibold text-brand">
-                    #{item.number}
-                  </span>
-                  <span className="truncate text-[13px] font-medium text-foreground">
-                    {item.title}
-                  </span>
-                </div>
-                <Badge dot={meta.dot} variant="outline">
-                  {meta.label}
-                </Badge>
-              </button>
+                <span className="shrink-0 font-mono text-xs font-semibold text-brand">
+                  #{item.number}
+                </span>
+                <span className="truncate text-[13px] font-medium text-foreground">
+                  {item.title}
+                </span>
+              </NavRow>
             );
           })
         )}

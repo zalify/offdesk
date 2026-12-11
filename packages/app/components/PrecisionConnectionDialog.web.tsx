@@ -28,7 +28,7 @@ import {
   DialogFooter,
   DialogHeader,
   DialogTitle,
-} from "./ui";
+} from "@/components/odk-ui";
 
 export interface PrecisionConnectionDialogProps {
   open: boolean;
@@ -240,7 +240,7 @@ export function PrecisionConnectionDialog({
                   </div>
 
                   {isCurrent ? (
-                    <Badge variant="muted" className="shrink-0 gap-1">
+                    <Badge variant="neutral" className="shrink-0 gap-1">
                       <Check size={11} strokeWidth={2.5} />
                       <span>{isZh ? "当前使用" : "Active"}</span>
                     </Badge>
@@ -283,7 +283,7 @@ export function PrecisionConnectionDialog({
       open={open}
       onOpenChange={onOpenChange}
       className="max-w-lg"
-      testId="precision-connection-dialog"
+      data-testid="precision-connection-dialog"
     >
       <DialogHeader>
         <div className="flex items-center justify-between gap-2">
@@ -321,7 +321,7 @@ export function PrecisionConnectionDialog({
               {activeUrl ? formatHost(activeUrl) : isZh ? "本地 Hub" : "Local Hub"}
             </span>
           </div>
-          <Badge variant="muted" className="shrink-0 gap-1.5">
+          <Badge variant="neutral" className="shrink-0 gap-1.5">
             <span className="h-1.5 w-1.5 rounded-full bg-success" />
             <span>
               {activeIsLocal

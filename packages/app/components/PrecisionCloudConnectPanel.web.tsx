@@ -30,7 +30,7 @@ import {
   CardFrameTitle,
   CardPanel,
   Input,
-} from "./ui";
+} from "@/components/odk-ui";
 
 export type CloudConnectValidationErrorKey = "invalidUrl" | "missingToken";
 

@@ -26,7 +26,8 @@ import {
   CardFrameHeader,
   CardFrameTitle,
   CardPanel,
-} from "./ui";
+  StatusDot,
+} from "@/components/odk-ui";
 
 interface PairingPayload {
   pairing_uri: string;
@@ -152,7 +153,8 @@ export function PrecisionPairMobileCard() {
               {isZh ? "配对手机 App（端到端加密）" : "Pair Mobile App (E2E Encrypted)"}
             </CardFrameTitle>
           </div>
-          <Badge variant="outline" dot="ok">
+          <Badge variant="outline">
+            <StatusDot tone="ok" size="xs" />
             offdesk://pair
           </Badge>
         </div>

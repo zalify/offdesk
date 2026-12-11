@@ -28,7 +28,14 @@ import {
   type CanvasArtboard,
 } from "./LiveCanvasStage.web";
 import { renderSafeMarkdownHtml } from "./PrecisionChatPane.web";
-import { Badge, Button, Input, Textarea } from "./ui";
+import {
+  ActionChip,
+  Badge,
+  Button,
+  IconButton,
+  Input,
+  Textarea,
+} from "@/components/odk-ui";
 
 export interface PrecisionDocsCanvasWorkspaceProps {
   /** `"nav"` = full-page 2-column Docs & Canvas workspace; `"stage"` = compact right-stage Doc editor. */
@@ -318,20 +325,20 @@ export function PrecisionDocsCanvasWorkspace({
             ).map(({ id, icon: Icon, label }) => {
               const active = viewMode === id;
               return (
-                <button
+                <ActionChip
                   key={id}
-                  type="button"
+                  active={active}
                   onClick={() => setViewMode(id)}
                   className={cn(
-                    "inline-flex h-6 cursor-pointer items-center gap-1 rounded-md border px-2 text-xs font-medium transition-colors",
+                    "h-6 gap-1 rounded-md px-2",
                     active
                       ? "border-border-outline bg-surface text-foreground shadow-xs"
-                      : "border-transparent bg-transparent text-foreground-secondary hover:text-foreground",
+                      : "border-transparent bg-transparent text-foreground-secondary hover:bg-transparent hover:text-foreground",
                   )}
                 >
                   <Icon size={12} strokeWidth={1.8} />
                   <span>{label}</span>
-                </button>
+                </ActionChip>
               );
             })}
           </div>
@@ -392,19 +399,19 @@ export function PrecisionDocsCanvasWorkspace({
           {drafts.slice(0, 8).map((doc) => {
             const active = doc.id === selectedId;
             return (
-              <button
+              <ActionChip
                 key={doc.id}
-                type="button"
+                active={active}
                 onClick={() => setSelectedId(doc.id)}
                 className={cn(
-                  "max-w-[160px] shrink-0 cursor-pointer truncate rounded-md border px-2 py-0.5 text-xs font-medium transition-colors",
+                  "max-w-[160px] shrink-0 truncate rounded-md px-2 py-0.5",
                   active
                     ? "border-border-outline bg-surface text-foreground shadow-xs"
-                    : "border-transparent bg-transparent text-foreground-muted hover:text-foreground",
+                    : "border-transparent bg-transparent text-foreground-muted hover:bg-transparent hover:text-foreground",
                 )}
               >
                 {doc.title || (isZh ? "未命名文档" : "Untitled")}
-              </button>
+              </ActionChip>
             );
           })}
         </div>
@@ -560,7 +567,7 @@ export function PrecisionDocsCanvasWorkspace({
                 className="pointer-events-none absolute top-1/2 left-2.5 -translate-y-1/2 text-foreground-muted"
               />
               <Input
-                inputSize="sm"
+                size="sm"
                 value={search}
                 onChange={(e) => setSearch(e.target.value)}
                 placeholder={isZh ? "搜索文档…" : "Search docs…"}
@@ -620,17 +627,19 @@ export function PrecisionDocsCanvasWorkspace({
                         <span>{formatShortDate(doc.updated_at)}</span>
                       </div>
                     </div>
-                    <button
-                      type="button"
+                    <IconButton
+                      variant="ghost"
+                      size="icon-xs"
+                      aria-label={isZh ? "删除文档" : "Delete doc"}
                       onClick={(e) => {
                         e.stopPropagation();
                         void handleDeleteDoc(doc.id);
                       }}
-                      className="inline-flex h-6 w-6 shrink-0 cursor-pointer items-center justify-center rounded-md border-0 bg-transparent text-foreground-muted opacity-0 transition-opacity hover:bg-danger/10 hover:text-danger group-hover:opacity-100"
+                      className="h-6 w-6 shrink-0 text-foreground-muted opacity-0 transition-opacity hover:bg-danger/10 hover:text-danger group-hover:opacity-100"
                       title={isZh ? "删除文档" : "Delete doc"}
                     >
                       <Trash2 size={12} />
-                    </button>
+                    </IconButton>
                   </div>
                 );
               })

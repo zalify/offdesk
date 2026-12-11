@@ -33,7 +33,16 @@ import { uploadToDirectory } from "@/lib/fileManager";
 import { useI18n } from "@/lib/i18n";
 import { fetchPrecisionRemoteEntries } from "@/lib/usePrecisionRemoteFiles";
 import { PrecisionRemoteFilePreview } from "./PrecisionRemoteFilePreview.web";
-import { Button, Input } from "./ui";
+import {
+  ActionChip,
+  Button,
+  FileInput,
+  IconButton,
+  Input,
+  NavRow,
+  StatusDot,
+  UnstyledAction,
+} from "@/components/odk-ui";
 
 export type PrecisionFilesMode = "full" | "inline" | "mobile";
 
@@ -477,8 +486,7 @@ export function PrecisionFilesView({
                 : "text-foreground-secondary hover:bg-surface-hover/60 hover:text-foreground",
             )}
           >
-            <button
-              type="button"
+            <UnstyledAction
               onClick={() =>
                 isDir ? handleToggleDirNode(node) : handleSelectFileNode(node)
               }
@@ -487,7 +495,7 @@ export function PrecisionFilesView({
               }}
               style={{ paddingLeft: 8 + depth * 14 }}
               className={cn(
-                "flex min-w-0 flex-1 cursor-pointer items-center gap-1.5 border-0 bg-transparent py-1.5 pr-1 text-left font-sans text-[12.5px]",
+                "flex min-w-0 flex-1 items-center gap-1.5 py-1.5 pr-1 text-left text-[12.5px]",
                 isSelected ? "font-medium text-foreground" : "text-inherit",
               )}
               title={node.path}
@@ -562,35 +570,39 @@ export function PrecisionFilesView({
                   {node.gitStatus}
                 </span>
               ) : null}
-            </button>
+            </UnstyledAction>
 
             {/* Hover quick actions */}
             <div className="flex shrink-0 items-center gap-0.5 opacity-0 transition-opacity group-hover/row:opacity-100">
               {!isDir && onReferenceInChat ? (
-                <button
-                  type="button"
+                <IconButton
+                  variant="ghost"
+                  size="icon-xs"
+                  aria-label={isZh ? "在对话中引用" : "Cite in chat"}
                   onClick={(e) => {
                     e.stopPropagation();
                     onReferenceInChat(node.path, machineId);
                   }}
                   title={isZh ? "在对话中引用" : "Cite in chat"}
-                  className="inline-flex h-5 w-5 cursor-pointer items-center justify-center rounded border-0 bg-transparent text-foreground-muted hover:bg-surface hover:text-foreground"
+                  className="h-5 w-5 text-foreground-muted hover:bg-surface hover:text-foreground"
                 >
                   <AtSign size={12} />
-                </button>
+                </IconButton>
               ) : null}
               {liveMode ? (
-                <button
-                  type="button"
+                <IconButton
+                  variant="ghost"
+                  size="icon-xs"
+                  aria-label={isZh ? "移至废纸篓" : "Move to trash"}
                   onClick={(e) => {
                     e.stopPropagation();
                     void handleTrashNode(node);
                   }}
                   title={isZh ? "移至废纸篓" : "Move to trash"}
-                  className="inline-flex h-5 w-5 cursor-pointer items-center justify-center rounded border-0 bg-transparent text-foreground-muted hover:bg-surface hover:text-danger"
+                  className="h-5 w-5 text-foreground-muted hover:bg-surface hover:text-danger"
                 >
                   <Trash2 size={12} />
-                </button>
+                </IconButton>
               ) : null}
             </div>
           </div>
@@ -613,11 +625,9 @@ export function PrecisionFilesView({
   };
 
   const hiddenUploadInput = (
-    <input
-      ref={fileInputRef}
-      type="file"
+    <FileInput
+      inputRef={fileInputRef}
       multiple
-      className="hidden"
       onChange={(e) => void handleUploadFiles(e.target.files)}
     />
   );
@@ -628,11 +638,12 @@ export function PrecisionFilesView({
       className="flex items-center gap-1.5 border-b border-border-outline bg-background px-2.5 py-2"
     >
       <Input
+        size="sm"
         value={newFolderName}
         onChange={(e) => setNewFolderName(e.target.value)}
         placeholder={isZh ? "输入新文件夹名称…" : "New folder name…"}
         autoFocus
-        className="h-7 flex-1 text-xs"
+        className="flex-1 text-xs"
       />
       <Button
         type="submit"
@@ -661,25 +672,24 @@ export function PrecisionFilesView({
       {errorMsg ? (
         <div className="flex items-center justify-between gap-2 border-b border-danger/25 bg-danger/10 px-3 py-1.5 text-xs text-danger">
           <span className="truncate">{errorMsg}</span>
-          <button
-            type="button"
+          <UnstyledAction
             onClick={() => setErrorMsg(null)}
-            className="shrink-0 cursor-pointer border-0 bg-transparent text-[11px] font-medium text-danger underline"
+            className="shrink-0 text-[11px] font-medium text-danger underline"
           >
             {isZh ? "关闭" : "Dismiss"}
-          </button>
+          </UnstyledAction>
         </div>
       ) : null}
       {noticeMsg && !errorMsg ? (
         <div className="flex items-center justify-between gap-2 border-b border-border-outline bg-background-secondary/60 px-3 py-1.5 text-xs text-foreground-secondary">
           <span className="truncate">{noticeMsg}</span>
-          <button
-            type="button"
+          <UnstyledAction
+            aria-label={isZh ? "关闭" : "Dismiss"}
             onClick={() => setNoticeMsg(null)}
-            className="shrink-0 cursor-pointer border-0 bg-transparent text-[11px] text-foreground-muted hover:text-foreground"
+            className="shrink-0 text-[11px] text-foreground-muted hover:text-foreground"
           >
             ✕
-          </button>
+          </UnstyledAction>
         </div>
       ) : null}
     </>
@@ -766,25 +776,19 @@ export function PrecisionFilesView({
             {machines.map((m) => {
               const active = m.id === machineId;
               return (
-                <button
+                <ActionChip
                   key={m.id}
-                  type="button"
+                  active={active}
                   onClick={() => handleNavigateDir("~", m.id)}
                   className={cn(
-                    "inline-flex h-7 shrink-0 items-center gap-1.5 rounded-full border px-2.5 text-xs font-medium transition-colors",
-                    active
-                      ? "border-border-outline bg-background text-foreground shadow-xs"
-                      : "border-transparent bg-transparent text-foreground-muted",
+                    "h-7 shrink-0 px-2.5",
+                    !active &&
+                      "border-transparent bg-transparent text-foreground-muted",
                   )}
                 >
-                  <span
-                    className={cn(
-                      "h-1.5 w-1.5 rounded-full",
-                      m.online ? "bg-success" : "bg-foreground-muted",
-                    )}
-                  />
+                  <StatusDot tone={m.online ? "online" : "offline"} size="xs" />
                   <span>{m.label}</span>
-                </button>
+                </ActionChip>
               );
             })}
           </div>
@@ -839,20 +843,19 @@ export function PrecisionFilesView({
               const active =
                 pin.machineId === machineId && currentPath === pin.path;
               return (
-                <button
+                <ActionChip
                   key={pin.id}
-                  type="button"
+                  active={active}
                   onClick={() => handleNavigateDir(pin.path, pin.machineId)}
                   className={cn(
-                    "inline-flex h-6 shrink-0 items-center gap-1 rounded-md border px-2 text-[11px] font-medium",
-                    active
-                      ? "border-border-outline bg-surface text-foreground shadow-xs"
-                      : "border-transparent bg-surface/50 text-foreground-muted",
+                    "h-6 shrink-0 gap-1 rounded-md px-2 text-[11px]",
+                    !active &&
+                      "border-transparent bg-surface/50 text-foreground-muted",
                   )}
                 >
                   <Pin size={10} />
                   <span>{pin.label}</span>
-                </button>
+                </ActionChip>
               );
             })}
           </div>
@@ -861,32 +864,32 @@ export function PrecisionFilesView({
         {/* Breadcrumb bar */}
         <div className="flex shrink-0 items-center gap-1 overflow-x-auto border-b border-border-outline bg-background px-3 py-1.5 font-mono text-[11.5px] text-foreground-muted">
           {parentPath ? (
-            <button
-              type="button"
+            <IconButton
+              variant="outline"
+              size="icon-xs"
               onClick={() => handleNavigateDir(parentPath)}
-              className="mr-1 inline-flex h-6 w-6 shrink-0 items-center justify-center rounded border border-border-outline bg-surface text-foreground"
+              className="mr-1 h-6 w-6 shrink-0"
               aria-label={isZh ? "上一级目录" : "Parent folder"}
             >
               <ArrowUp size={12} />
-            </button>
+            </IconButton>
           ) : null}
           {breadcrumbs.map((seg, idx) => (
             <React.Fragment key={seg.path}>
               {idx > 0 && seg.label !== "/" ? (
                 <span className="opacity-50">/</span>
               ) : null}
-              <button
-                type="button"
+              <UnstyledAction
                 onClick={() => handleNavigateDir(seg.path)}
                 className={cn(
-                  "shrink-0 rounded border-0 bg-transparent px-1 py-0.5 font-mono text-[11.5px]",
+                  "shrink-0 rounded px-1 py-0.5 font-mono text-[11.5px]",
                   idx === breadcrumbs.length - 1
                     ? "font-semibold text-foreground"
                     : "text-foreground-muted",
                 )}
               >
                 {seg.label}
-              </button>
+              </UnstyledAction>
             </React.Fragment>
           ))}
         </div>
@@ -926,15 +929,15 @@ export function PrecisionFilesView({
             filteredRootEntries.map((node) => {
               const isDir = node.kind === "dir";
               return (
-                <button
+                <NavRow
                   key={node.id}
-                  type="button"
+                  density="comfortable"
                   onClick={() =>
                     isDir
                       ? handleNavigateDir(node.path)
                       : handleSelectFileNode(node)
                   }
-                  className="flex min-h-[44px] w-full items-center gap-2.5 border-0 border-b border-border-outline/60 bg-transparent px-3.5 py-2 text-left text-[13.5px] text-foreground active:bg-surface-hover/60"
+                  className="min-h-[44px] gap-2.5 rounded-none border-0 border-b border-border-outline/60 px-3.5 py-2 text-[13.5px] text-foreground active:bg-surface-hover/60"
                 >
                   {isDir ? (
                     <Folder
@@ -977,7 +980,7 @@ export function PrecisionFilesView({
                       className="shrink-0 text-foreground-muted"
                     />
                   ) : null}
-                </button>
+                </NavRow>
               );
             })
           )}
@@ -1009,26 +1012,20 @@ export function PrecisionFilesView({
             {machines.map((m) => {
               const active = m.id === machineId;
               return (
-                <button
+                <ActionChip
                   key={m.id}
-                  type="button"
+                  active={active}
                   onClick={() => handleNavigateDir("~", m.id)}
                   className={cn(
-                    "inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-md border px-2 text-xs font-medium transition-colors",
-                    active
-                      ? "border-border-outline bg-surface text-foreground shadow-xs"
-                      : "border-transparent bg-transparent text-foreground-muted hover:bg-surface-hover/50 hover:text-foreground",
+                    "h-7 rounded-md px-2",
+                    !active &&
+                      "border-transparent bg-transparent text-foreground-muted hover:bg-surface-hover/50",
                   )}
                 >
                   <Laptop size={12} strokeWidth={1.8} />
                   <span className="max-w-[120px] truncate">{m.label}</span>
-                  <span
-                    className={cn(
-                      "h-1.5 w-1.5 rounded-full",
-                      m.online ? "bg-success" : "bg-foreground-muted",
-                    )}
-                  />
-                </button>
+                  <StatusDot tone={m.online ? "online" : "offline"} size="xs" />
+                </ActionChip>
               );
             })}
           </div>
@@ -1037,41 +1034,44 @@ export function PrecisionFilesView({
 
           {/* Up + Breadcrumbs */}
           <div className="flex min-w-0 flex-1 items-center gap-0.5 overflow-x-auto font-mono text-[11.5px] text-foreground-muted [scrollbar-width:none]">
-            <button
-              type="button"
+            <IconButton
+              variant="ghost"
+              size="icon-xs"
               onClick={() => handleNavigateDir("~")}
+              aria-label={isZh ? "主目录 (~)" : "Home (~)"}
               title={isZh ? "主目录 (~)" : "Home (~)"}
-              className="inline-flex h-6 w-6 shrink-0 cursor-pointer items-center justify-center rounded border-0 bg-transparent text-foreground-muted hover:bg-surface hover:text-foreground"
+              className="h-6 w-6 shrink-0 text-foreground-muted hover:bg-surface hover:text-foreground"
             >
               <Home size={12} />
-            </button>
+            </IconButton>
             {parentPath ? (
-              <button
-                type="button"
+              <IconButton
+                variant="ghost"
+                size="icon-xs"
                 onClick={() => handleNavigateDir(parentPath)}
+                aria-label={isZh ? "返回上一级" : "Up one level"}
                 title={isZh ? "返回上一级" : "Up one level"}
-                className="inline-flex h-6 w-6 shrink-0 cursor-pointer items-center justify-center rounded border-0 bg-transparent text-foreground-muted hover:bg-surface hover:text-foreground"
+                className="h-6 w-6 shrink-0 text-foreground-muted hover:bg-surface hover:text-foreground"
               >
                 <ArrowUp size={12} />
-              </button>
+              </IconButton>
             ) : null}
             {breadcrumbs.map((seg, idx) => (
               <React.Fragment key={seg.path}>
                 {idx > 0 && seg.label !== "/" ? (
                   <span className="px-0.5 opacity-45">/</span>
                 ) : null}
-                <button
-                  type="button"
+                <UnstyledAction
                   onClick={() => handleNavigateDir(seg.path)}
                   className={cn(
-                    "shrink-0 cursor-pointer rounded border-0 bg-transparent px-1 py-0.5 font-mono text-[11.5px] transition-colors hover:bg-surface hover:text-foreground",
+                    "shrink-0 rounded px-1 py-0.5 font-mono text-[11.5px] transition-colors hover:bg-surface hover:text-foreground",
                     idx === breadcrumbs.length - 1
                       ? "font-semibold text-foreground"
                       : "text-foreground-muted",
                   )}
                 >
                   {seg.label}
-                </button>
+                </UnstyledAction>
               </React.Fragment>
             ))}
           </div>
@@ -1185,23 +1185,19 @@ export function PrecisionFilesView({
                   const active =
                     pin.machineId === machineId && currentPath === pin.path;
                   return (
-                    <button
+                    <NavRow
                       key={pin.id}
-                      type="button"
+                      active={active}
+                      density="compact"
                       onClick={() => handleNavigateDir(pin.path, pin.machineId)}
                       title={pin.path}
-                      className={cn(
-                        "flex w-full cursor-pointer items-center gap-1.5 rounded-md border-0 px-2 py-1 text-left text-xs transition-colors",
-                        active
-                          ? "bg-surface font-medium text-foreground shadow-xs ring-1 ring-border-outline"
-                          : "bg-transparent text-foreground-muted hover:bg-surface-hover/50 hover:text-foreground",
-                      )}
+                      leading={<Pin size={11} className="shrink-0 opacity-70" />}
+                      className="min-h-0 rounded-md px-2 py-1 text-xs"
                     >
-                      <Pin size={11} className="shrink-0 opacity-70" />
                       <span className="min-w-0 flex-1 truncate">
                         {pin.label}
                       </span>
-                    </button>
+                    </NavRow>
                   );
                 })}
               </div>

@@ -45,6 +45,7 @@ import {
 import { PrecisionAppearancePanel } from "./PrecisionAppearancePanel.web";
 import { PrecisionCloudConnectPanel } from "./PrecisionCloudConnectPanel.web";
 import { PrecisionRemoteFilePreview } from "./PrecisionRemoteFilePreview.web";
+import { Button, NavRow } from "@/components/odk-ui";
 
 export interface PrecisionWorkbenchProps {
   /** Whether the user is signed in to offdesk.so (or a self-hosted server). */
@@ -375,30 +376,27 @@ export function PrecisionWorkbench({
           <div className="px-2.5 pb-1 font-sans text-xs font-medium text-foreground-muted">
             {isZh ? "任务清单" : "Task Lists"}
           </div>
-          <button
-            type="button"
+          <NavRow
+            active={selectedTaskListKey === "ALL"}
             onClick={() => setSelectedTaskListKey("ALL")}
-            className={cn(
-              "box-border flex min-h-8 w-full cursor-pointer items-center justify-between gap-2 rounded-lg border px-2.5 py-1.5 text-left font-sans text-[13px] transition-all duration-150",
-              selectedTaskListKey === "ALL"
-                ? "border-border-outline bg-surface font-medium text-foreground shadow-sm"
-                : "border-transparent bg-transparent text-foreground-muted hover:bg-surface-hover/60 hover:text-foreground",
-            )}
+            className="text-[13px]"
+            trailing={
+              <span className="shrink-0 font-mono text-[11px] text-foreground-muted">
+                {taskListCounts.ALL ?? 0}
+              </span>
+            }
           >
             <span className="truncate">{t("tasks.all")}</span>
-            <span className="shrink-0 font-mono text-[11px] text-foreground-muted">
-              {taskListCounts.ALL ?? 0}
-            </span>
-          </button>
-          <button
-            type="button"
+          </NavRow>
+          <NavRow
+            active={selectedTaskListKey === "ODK"}
             onClick={() => setSelectedTaskListKey("ODK")}
-            className={cn(
-              "box-border flex min-h-8 w-full cursor-pointer items-center justify-between gap-2 rounded-lg border px-2.5 py-1.5 text-left font-sans text-[13px] transition-all duration-150",
-              selectedTaskListKey === "ODK"
-                ? "border-border-outline bg-surface font-medium text-foreground shadow-sm"
-                : "border-transparent bg-transparent text-foreground-muted hover:bg-surface-hover/60 hover:text-foreground",
-            )}
+            className="text-[13px]"
+            trailing={
+              <span className="shrink-0 font-mono text-[11px] text-foreground-muted">
+                {taskListCounts.ODK ?? 0}
+              </span>
+            }
           >
             <span className="inline-flex min-w-0 items-center gap-1.5">
               <span className="shrink-0 font-mono text-[11px] text-foreground-muted">
@@ -406,10 +404,7 @@ export function PrecisionWorkbench({
               </span>
               <span className="truncate">{t("tasks.personalLocal")}</span>
             </span>
-            <span className="shrink-0 font-mono text-[11px] text-foreground-muted">
-              {taskListCounts.ODK ?? 0}
-            </span>
-          </button>
+          </NavRow>
         </div>
 
         {cloudTeamTaskLists.length > 0 ? (
@@ -420,16 +415,16 @@ export function PrecisionWorkbench({
             {cloudTeamTaskLists.map((list) => {
               const active = selectedTaskListKey === list.key;
               return (
-                <button
+                <NavRow
                   key={list.id}
-                  type="button"
+                  active={active}
                   onClick={() => setSelectedTaskListKey(list.key)}
-                  className={cn(
-                    "box-border flex min-h-8 w-full cursor-pointer items-center justify-between gap-2 rounded-lg border px-2.5 py-1.5 text-left font-sans text-[13px] transition-all duration-150",
-                    active
-                      ? "border-border-outline bg-surface font-medium text-foreground shadow-sm"
-                      : "border-transparent bg-transparent text-foreground-muted hover:bg-surface-hover/60 hover:text-foreground",
-                  )}
+                  className="text-[13px]"
+                  trailing={
+                    <span className="shrink-0 font-mono text-[11px] text-foreground-muted">
+                      {taskListCounts[list.key] ?? 0}
+                    </span>
+                  }
                 >
                   <span className="inline-flex min-w-0 items-center gap-1.5">
                     <span
@@ -442,10 +437,7 @@ export function PrecisionWorkbench({
                     </span>
                     <span className="truncate">{list.name}</span>
                   </span>
-                  <span className="shrink-0 font-mono text-[11px] text-foreground-muted">
-                    {taskListCounts[list.key] ?? 0}
-                  </span>
-                </button>
+                </NavRow>
               );
             })}
           </div>
@@ -478,13 +470,14 @@ export function PrecisionWorkbench({
                     {resolvedRelay.machineName}
                   </span>
                 </div>
-                <button
-                  type="button"
+                <Button
+                  variant="outline"
+                  size="sm"
                   onClick={onRelayClick}
-                  className="inline-flex h-8 shrink-0 cursor-pointer items-center rounded-lg border border-border-outline bg-background px-3 text-xs font-medium text-foreground shadow-xs transition-colors hover:bg-surface-hover/60"
+                  className="shrink-0 text-xs"
                 >
                   切换线路
-                </button>
+                </Button>
               </div>
             ) : null}
             <PrecisionPairMobileCard />

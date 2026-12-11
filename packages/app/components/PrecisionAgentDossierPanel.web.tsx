@@ -28,10 +28,15 @@ import {
   type RuleRow,
   type SoulRow,
 } from "@/lib/botDossierApi";
-import { cn } from "@/lib/cn";
 import { useI18n } from "@/lib/i18n";
 import { patchTerminalBot } from "@/lib/terminalBotsApi";
-import { Button, Input, Textarea } from "./ui";
+import {
+  Button,
+  Input,
+  SegmentedControl,
+  SegmentedControlItem,
+  Textarea,
+} from "@/components/odk-ui";
 import type { PrecisionAgentMember } from "./PrecisionDesktopShell.web";
 
 export interface PrecisionAgentDossierPanelProps {
@@ -176,7 +181,7 @@ export function PrecisionAgentDossierPanel({
         <div className="flex flex-col gap-2 rounded-xl border border-border-outline bg-background p-3">
           <div className="flex items-center gap-2">
             <Input
-              inputSize="sm"
+              size="sm"
               value={nameDraft}
               onChange={(e) => setNameDraft(e.target.value)}
               placeholder={isZh ? "Agent 名称" : "Agent name"}
@@ -193,7 +198,7 @@ export function PrecisionAgentDossierPanel({
             </Button>
           </div>
           <Input
-            inputSize="sm"
+            size="sm"
             value={roleDraft}
             onChange={(e) => setRoleDraft(e.target.value)}
             placeholder={
@@ -205,7 +210,7 @@ export function PrecisionAgentDossierPanel({
         </div>
 
         {/* Sub-tab switcher: Soul / Rules / Memory */}
-        <div className="inline-flex self-start gap-0.5 rounded-[9px] border border-border-outline bg-background p-[3px]">
+        <SegmentedControl size="sm" className="self-start">
           {(
             [
               { id: "soul", icon: Sparkles, label: isZh ? "人设" : "Soul" },
@@ -225,23 +230,18 @@ export function PrecisionAgentDossierPanel({
           ).map(({ id, icon: Icon, label }) => {
             const active = subTab === id;
             return (
-              <button
+              <SegmentedControlItem
                 key={id}
-                type="button"
+                data-checked={active ? "" : undefined}
                 onClick={() => setSubTab(id)}
-                className={cn(
-                  "inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-[7px] border px-2.5 text-[12.5px] font-medium transition-colors",
-                  active
-                    ? "border-border-outline bg-surface text-foreground shadow-sm"
-                    : "border-transparent bg-transparent text-foreground-secondary hover:text-foreground",
-                )}
+                className="text-[12.5px]"
               >
                 <Icon size={13} strokeWidth={1.8} />
                 <span>{label}</span>
-              </button>
+              </SegmentedControlItem>
             );
           })}
-        </div>
+        </SegmentedControl>
 
         {loading ? (
           <div className="flex items-center gap-2 px-1 py-4 text-[13px] text-foreground-muted">
@@ -317,7 +317,7 @@ export function PrecisionAgentDossierPanel({
           <div className="flex flex-col gap-2.5">
             <div className="flex items-center gap-2">
               <Input
-                inputSize="sm"
+                size="sm"
                 value={newRuleText}
                 onChange={(e) => setNewRuleText(e.target.value)}
                 onKeyDown={(e) => {

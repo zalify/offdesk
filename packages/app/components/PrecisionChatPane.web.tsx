@@ -50,7 +50,10 @@ import {
   DialogFooter,
   DialogHeader,
   DialogTitle,
-} from "./ui";
+  FileInput,
+  Textarea,
+  UnstyledAction,
+} from "@/components/odk-ui";
 import "./PrecisionChatPane.css";
 
 // ── Pure helpers (exported & unit-tested) ──────────────────────────────────
@@ -817,9 +820,8 @@ export function PrecisionChatPane({
                     key={block.id}
                     className="flex flex-col overflow-hidden rounded-[10px] border border-border-outline bg-background"
                   >
-                    <button
-                      type="button"
-                      className="flex w-full cursor-pointer items-center justify-between gap-2 border-0 bg-transparent px-3 py-[7px] text-left font-sans text-[13px] font-medium text-foreground-muted transition-colors duration-150 hover:bg-surface-hover/45 hover:text-foreground"
+                    <UnstyledAction
+                      className="flex w-full items-center justify-between gap-2 px-3 py-[7px] text-left text-[13px] font-medium text-foreground-muted transition-colors duration-150 hover:bg-surface-hover/45 hover:text-foreground"
                       onClick={() =>
                         setExpandedToolGroups((prev) => ({
                           ...prev,
@@ -848,7 +850,7 @@ export function PrecisionChatPane({
                       ) : (
                         <ChevronRight size={14} strokeWidth={1.75} />
                       )}
-                    </button>
+                    </UnstyledAction>
                     {open ? (
                       <div className="flex flex-col border-t border-border-outline bg-surface">
                         {block.tools.map((toolMsg) => {
@@ -891,9 +893,8 @@ export function PrecisionChatPane({
                       key={msg.id}
                       className="flex flex-col overflow-hidden rounded-[10px] border border-border-outline bg-background"
                     >
-                      <button
-                        type="button"
-                        className="flex w-full cursor-pointer items-center justify-between gap-2 border-0 bg-transparent px-3 py-[7px] text-left font-sans text-[13px] font-medium text-foreground-muted transition-colors duration-150 hover:bg-surface-hover/45 hover:text-foreground"
+                      <UnstyledAction
+                        className="flex w-full items-center justify-between gap-2 px-3 py-[7px] text-left text-[13px] font-medium text-foreground-muted transition-colors duration-150 hover:bg-surface-hover/45 hover:text-foreground"
                         onClick={() =>
                           setExpandedToolGroups((prev) => ({
                             ...prev,
@@ -922,7 +923,7 @@ export function PrecisionChatPane({
                         ) : (
                           <ChevronRight size={14} strokeWidth={1.75} />
                         )}
-                      </button>
+                      </UnstyledAction>
                       {open ? (
                         <div className="max-h-[280px] overflow-y-auto whitespace-pre-wrap break-words border-t border-border-outline bg-surface px-3 py-2.5 text-[12.5px] leading-[1.55] text-foreground-muted">
                           {msg.text}
@@ -961,15 +962,14 @@ export function PrecisionChatPane({
                               return <React.Fragment key={idx}>{part}</React.Fragment>;
                             }
                             return (
-                              <button
+                              <UnstyledAction
                                 key={idx}
-                                type="button"
                                 onClick={() => onOpenWorkItemRef.current?.(num)}
-                                className="mx-0.5 inline-flex cursor-pointer items-center rounded border border-border-outline bg-surface px-1.5 py-0 font-mono text-xs font-semibold text-brand align-baseline transition-colors hover:border-brand/50 hover:bg-brand-soft"
+                                className="mx-0.5 inline-flex items-center rounded border border-border-outline bg-surface px-1.5 py-0 font-mono text-xs font-semibold text-brand align-baseline transition-colors hover:border-brand/50 hover:bg-brand-soft"
                                 title={isZh ? `查看任务 #${num} 详情` : `Open work item #${num}`}
                               >
                                 #{num}
-                              </button>
+                              </UnstyledAction>
                             );
                           })}
                       </div>
@@ -1322,14 +1322,13 @@ export function PrecisionChatPane({
                       key={att.id}
                       className="group relative h-14 w-14 shrink-0"
                     >
-                      <button
-                        type="button"
+                      <UnstyledAction
                         onClick={() => setPreviewAttachmentId(att.id)}
                         data-testid={`coss-attachment-tile-${att.id}`}
                         title={isZh ? "点击查看大图与文件信息" : "Click to preview"}
                         aria-label={att.name}
                         className={cn(
-                          "relative flex h-14 w-14 cursor-pointer flex-col items-center justify-center overflow-hidden rounded-xl border bg-background p-0 transition-all duration-150 hover:border-foreground/30",
+                          "relative flex h-14 w-14 flex-col items-center justify-center overflow-hidden rounded-xl border bg-background p-0 transition-all duration-150 hover:border-foreground/30",
                           att.state === "error"
                             ? "border-danger/60"
                             : "border-border-outline",
@@ -1365,10 +1364,9 @@ export function PrecisionChatPane({
                             <RotateCcw size={15} />
                           </span>
                         ) : null}
-                      </button>
+                      </UnstyledAction>
 
-                      <button
-                        type="button"
+                      <UnstyledAction
                         onClick={(e) => {
                           e.stopPropagation();
                           if (previewAttachmentId === att.id) {
@@ -1377,10 +1375,10 @@ export function PrecisionChatPane({
                           removeAttachment(att.id);
                         }}
                         aria-label={isZh ? "移除附件" : "Remove attachment"}
-                        className="absolute -top-1.5 -right-1.5 inline-flex h-5 w-5 cursor-pointer items-center justify-center rounded-full border border-border-outline bg-surface text-foreground-muted shadow-xs transition-colors hover:bg-surface-hover hover:text-foreground"
+                        className="absolute -top-1.5 -right-1.5 inline-flex h-5 w-5 items-center justify-center rounded-full border border-border-outline bg-surface text-foreground-muted shadow-xs transition-colors hover:bg-surface-hover hover:text-foreground"
                       >
                         <X size={11} strokeWidth={2.2} />
-                      </button>
+                      </UnstyledAction>
                     </div>
                   );
                 })}
@@ -1388,11 +1386,9 @@ export function PrecisionChatPane({
             ) : null}
 
             {/* Hidden file input */}
-            <input
-              ref={fileInputRef}
-              type="file"
+            <FileInput
+              inputRef={fileInputRef}
               multiple
-              className="hidden"
               onChange={(e) => {
                 const picked = Array.from(e.target.files ?? []);
                 if (picked.length > 0) addFiles(picked);
@@ -1401,10 +1397,11 @@ export function PrecisionChatPane({
             />
 
             {/* Multi-line adaptive textarea */}
-            <textarea
+            <Textarea
               ref={textareaRef}
+              unstyled
               rows={1}
-              className="box-border max-h-[180px] min-h-[44px] w-full resize-none border-0 bg-transparent px-3.5 pt-3 pb-1.5 font-sans text-sm leading-normal text-foreground outline-none placeholder:text-foreground-muted"
+              className="w-full [&_textarea]:box-border [&_textarea]:max-h-[180px] [&_textarea]:min-h-[44px] [&_textarea]:max-sm:min-h-[44px] [&_textarea]:w-full [&_textarea]:resize-none [&_textarea]:border-0 [&_textarea]:bg-transparent [&_textarea]:px-3.5 [&_textarea]:pt-3 [&_textarea]:pb-1.5 [&_textarea]:font-sans [&_textarea]:text-sm [&_textarea]:leading-normal [&_textarea]:text-foreground [&_textarea]:outline-none [&_textarea]:placeholder:text-foreground-muted"
               value={composerValue}
               onChange={(e) => onComposerChange(e.target.value)}
               onCompositionStart={() => {

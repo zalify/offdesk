@@ -1,49 +1,30 @@
-import * as React from "react";
+"use client";
+
+import { Switch as SwitchPrimitive } from "@base-ui/react/switch";
+import type React from "react";
 import { cn } from "@/lib/cn";
 
-export interface SwitchProps
-  extends Omit<React.ButtonHTMLAttributes<HTMLButtonElement>, "onChange"> {
-  checked: boolean;
-  onCheckedChange: (checked: boolean) => void;
-}
-
-/**
- * Official Coss UI Switch primitive (`coss.com/ui/r/switch.json`):
- * - Compact `h-[18px] w-[30px]` desktop / `h-[22px] w-[38px]` touch track (`p-px rounded-full`)
- * - Crisp thumb with whisper-light shadow and smooth translate
- * - Full Dark + Monochrome contrast via `bg-brand` / `bg-on-brand`
- */
-export const Switch = React.forwardRef<HTMLButtonElement, SwitchProps>(
-  ({ checked, onCheckedChange, className, disabled, ...props }, ref) => (
-    <button
-      ref={ref}
-      type="button"
-      role="switch"
-      aria-checked={checked}
-      data-slot="switch"
-      data-checked={checked ? "" : undefined}
-      disabled={disabled}
-      onClick={() => onCheckedChange(!checked)}
+export function Switch({
+  className,
+  ...props
+}: SwitchPrimitive.Root.Props): React.ReactElement {
+  return (
+    <SwitchPrimitive.Root
       className={cn(
-        "inline-flex h-[22px] w-[38px] shrink-0 cursor-pointer items-center rounded-full border-0 p-[2px] outline-none transition-[background-color,box-shadow] duration-200 sm:h-[18px] sm:w-[30px]",
-        "focus-visible:ring-2 focus-visible:ring-foreground/20 focus-visible:ring-offset-1 focus-visible:ring-offset-background",
-        "disabled:cursor-not-allowed disabled:opacity-60",
-        checked ? "bg-brand" : "bg-border",
+        "inline-flex h-[calc(var(--thumb-size)+2px)] w-[calc(var(--thumb-size)*2-2px)] shrink-0 items-center rounded-full p-px outline-none transition-[background-color,box-shadow] duration-200 [--thumb-size:--spacing(5)] focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-1 focus-visible:ring-offset-background data-disabled:cursor-not-allowed data-checked:bg-primary data-unchecked:bg-input data-disabled:opacity-64 sm:[--thumb-size:--spacing(4)]",
         className,
       )}
+      data-slot="switch"
       {...props}
     >
-      <span
-        data-slot="switch-thumb"
-        aria-hidden="true"
+      <SwitchPrimitive.Thumb
         className={cn(
-          "pointer-events-none block aspect-square h-full rounded-full shadow-xs transition-transform duration-150 will-change-transform",
-          checked
-            ? "translate-x-[16px] bg-on-brand sm:translate-x-[12px]"
-            : "translate-x-0 bg-surface",
+          "pointer-events-none block aspect-square h-full origin-left in-[[role=switch]:active,[data-slot=label]:active,[data-slot=field-label]:active]:not-data-disabled:scale-x-110 in-[[role=switch]:active,[data-slot=label]:active,[data-slot=field-label]:active]:rounded-[var(--thumb-size)/calc(var(--thumb-size)*1.1)] rounded-(--thumb-size) bg-background shadow-sm/5 will-change-transform [transition:translate_.15s,border-radius_.15s,scale_.1s_.1s,transform-origin_.15s] data-checked:origin-[var(--thumb-size)_50%] data-checked:translate-x-[calc(var(--thumb-size)-4px)] rtl:origin-right rtl:data-checked:origin-left rtl:data-checked:-translate-x-[calc(var(--thumb-size)-4px)]",
         )}
+        data-slot="switch-thumb"
       />
-    </button>
-  ),
-);
-Switch.displayName = "Switch";
+    </SwitchPrimitive.Root>
+  );
+}
+
+export { SwitchPrimitive };

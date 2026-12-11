@@ -1,7 +1,6 @@
 import React, { useEffect, useState } from "react";
 import { PanelRight, Pencil, SlidersHorizontal, Terminal } from "lucide-react";
 import type { LocalAgentTaskRecord } from "@offdesk/shared";
-import { cn } from "@/lib/cn";
 import { useI18n } from "@/lib/i18n";
 import { isTauri, isTauriMobile } from "@/lib/platform";
 import type {
@@ -13,7 +12,13 @@ import {
   cleanConversationTitle,
   resolveConversationAgent,
 } from "./PrecisionAgentIcon.web";
-import { Button, Input } from "./ui";
+import {
+  Button,
+  IconButton,
+  Input,
+  StatusDot,
+  type StatusDotTone,
+} from "@/components/odk-ui";
 
 export interface PrecisionLiveChatHeaderProps {
   activeThread: LocalAgentTaskRecord | null;
@@ -27,12 +32,12 @@ export interface PrecisionLiveChatHeaderProps {
   onRenameThread?: (record: LocalAgentTaskRecord, nextTitle: string) => void;
 }
 
-const DOT_BG: Record<string, string> = {
-  run: "bg-brand",
-  wa: "bg-warning",
-  ok: "bg-success",
-  err: "bg-danger",
-  idle: "bg-foreground-muted",
+const DOT_TONE: Record<string, StatusDotTone> = {
+  run: "run",
+  wa: "wa",
+  ok: "ok",
+  err: "err",
+  idle: "idle",
 };
 
 /**
@@ -112,12 +117,9 @@ export function PrecisionLiveChatHeader({
                     size={15}
                   />
                 ) : (
-                  <span
-                    className={cn(
-                      "h-1.5 w-1.5 shrink-0 rounded-full",
-                      DOT_BG[dotVariant] ?? DOT_BG.idle,
-                    )}
-                    aria-hidden="true"
+                  <StatusDot
+                    tone={DOT_TONE[dotVariant] ?? "idle"}
+                    size="xs"
                   />
                 )}
                 <span className="shrink-0 font-mono text-xs font-semibold text-foreground-secondary">
@@ -169,16 +171,17 @@ export function PrecisionLiveChatHeader({
                           : "Start a new chat"}
                     </span>
                     {onRenameThread && activeThread ? (
-                      <button
-                        type="button"
+                      <IconButton
+                        variant="ghost"
+                        size="icon-xs"
                         onClick={startEditingTitle}
                         title={isZh ? "修改对话标题" : "Rename conversation"}
                         aria-label={isZh ? "修改对话标题" : "Rename conversation"}
                         data-testid="precision-header-rename-btn"
-                        className="inline-flex h-5 w-5 shrink-0 cursor-pointer items-center justify-center rounded border-0 bg-transparent text-foreground-muted opacity-0 transition-opacity hover:bg-surface-hover/60 hover:text-foreground group-hover/title:opacity-100 focus-visible:opacity-100"
+                        className="h-5 w-5 shrink-0 rounded text-foreground-muted opacity-0 transition-opacity hover:bg-surface-hover/60 hover:text-foreground group-hover/title:opacity-100 focus-visible:opacity-100"
                       >
                         <Pencil size={12} strokeWidth={1.8} />
-                      </button>
+                      </IconButton>
                     ) : null}
                   </div>
                 )}
@@ -207,7 +210,7 @@ export function PrecisionLiveChatHeader({
             ) : null}
 
             {activeThread ? (
-              <Button
+              <IconButton
                 variant="ghost"
                 size="icon-sm"
                 data-testid="precision-header-terminal-btn"
@@ -223,11 +226,11 @@ export function PrecisionLiveChatHeader({
                 style={{ WebkitAppRegion: "no-drag" } as React.CSSProperties}
               >
                 <Terminal size={15} strokeWidth={1.75} />
-              </Button>
+              </IconButton>
             ) : null}
 
             {!stageOpen ? (
-              <Button
+              <IconButton
                 variant="outline"
                 size="icon-sm"
                 data-testid="precision-stage-expand"
@@ -241,7 +244,7 @@ export function PrecisionLiveChatHeader({
                 style={{ WebkitAppRegion: "no-drag" } as React.CSSProperties}
               >
                 <PanelRight size={15} strokeWidth={1.75} />
-              </Button>
+              </IconButton>
             ) : null}
           </div>
         </div>

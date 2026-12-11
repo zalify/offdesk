@@ -16,7 +16,7 @@ import {
   fetchPrecisionRemotePreview,
   type RemoteFilePreview,
 } from "@/lib/usePrecisionRemoteFiles";
-import { Button } from "./ui";
+import { Button } from "@/components/odk-ui";
 
 export interface PrecisionRemoteFilePreviewProps {
   machineId: string;

@@ -2,6 +2,7 @@ import React, { type CSSProperties } from "react";
 import { colors } from "@/lib/colors";
 import { useI18n } from "@/lib/i18n";
 import { rem } from "@/lib/rem";
+import { Button } from "@/components/odk-ui";
 import "./Primitives.css";
 
 export interface PrecisionConfirmCardProps {
@@ -123,8 +124,9 @@ export function PrecisionConfirmCard({
 
       <footer className="odk-confirm-ft">
         {onAllowSession ? (
-          <button
-            type="button"
+          <Button
+            variant="ghost"
+            size="xs"
             disabled={disabled}
             onClick={onAllowSession}
             data-testid={`${testId}-allow-session`}
@@ -132,24 +134,21 @@ export function PrecisionConfirmCard({
               marginRight: "auto",
               height: 28,
               padding: "0 8px",
-              border: "none",
               borderRadius: 4,
-              background: "transparent",
               color: colors.fg2,
               fontFamily: "var(--font-sans)",
               fontSize: rem(12),
               fontWeight: 500,
-              cursor: disabled ? "default" : "pointer",
-              opacity: disabled ? 0.45 : 1,
               whiteSpace: "nowrap",
             }}
           >
             {t("confirm.allowSession")}
-          </button>
+          </Button>
         ) : null}
 
-        <button
-          type="button"
+        <Button
+          variant="outline"
+          size="xs"
           disabled={disabled}
           onClick={onDecline}
           data-testid={`${testId}-decline`}
@@ -163,16 +162,15 @@ export function PrecisionConfirmCard({
             fontFamily: "var(--font-sans)",
             fontSize: rem(12),
             fontWeight: 500,
-            cursor: disabled ? "default" : "pointer",
-            opacity: disabled ? 0.45 : 1,
             whiteSpace: "nowrap",
           }}
         >
           {t("confirm.decline")}
-        </button>
+        </Button>
 
-        <button
-          type="button"
+        <Button
+          variant="primary"
+          size="xs"
           disabled={disabled}
           onClick={onApprove}
           data-testid={`${testId}-approve`}
@@ -186,13 +184,11 @@ export function PrecisionConfirmCard({
             fontFamily: "var(--font-sans)",
             fontSize: rem(12),
             fontWeight: 600,
-            cursor: disabled ? "default" : "pointer",
-            opacity: disabled ? 0.45 : 1,
             whiteSpace: "nowrap",
           }}
         >
           {t("confirm.approve")}
-        </button>
+        </Button>
       </footer>
     </section>
   );

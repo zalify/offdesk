@@ -7,7 +7,6 @@ import React, {
   type ReactNode,
 } from "react";
 import {
-  Check,
   CheckSquare,
   ChevronDown,
   ChevronRight,
@@ -57,18 +56,34 @@ import {
 } from "./PrecisionAgentIcon.web";
 import { PrecisionCommandPalette } from "./PrecisionCommandPalette.web";
 import {
+  ActionChip,
+  BotAvatarTile,
   Button,
   Dialog,
   DialogBody,
   DialogFooter,
   DialogHeader,
   DialogTitle,
+  FloatingMenuItem,
+  FloatingMenuSurface,
+  IconButton,
   Input,
+  Menu,
+  MenuGroup,
   MenuGroupLabel,
-  MenuItemRow,
+  MenuPopup,
+  MenuRadioGroup,
+  MenuRadioItem,
   MenuSeparator,
-  MenuSurface,
-} from "./ui";
+  MenuTrigger,
+  NavRow,
+  StatusDot,
+  Tabs,
+  TabsList,
+  TabsTab,
+  UnstyledAction,
+  type StatusDotTone,
+} from "@/components/odk-ui";
 
 export const PRECISION_SIDEBAR_WIDTH = 236;
 export const PRECISION_CHAT_COLUMN_WIDTH = 468;
@@ -496,26 +511,14 @@ const NAV_ICONS: Record<
   files: Folder,
 };
 
-const DOT_VARIANT_CLASSES: Record<PrecisionDotVariant, string> = {
-  idle: "bg-foreground-muted/70",
-  run: "bg-brand",
-  wa: "bg-amber-600 dark:bg-amber-500",
-  ok: "bg-green-600 dark:bg-green-500",
-  err: "bg-danger",
-};
-
-function dotClass(variant: PrecisionDotVariant): string {
-  return cn(
-    "inline-block h-1.5 w-1.5 shrink-0 rounded-full",
-    DOT_VARIANT_CLASSES[variant],
-  );
-}
-
-const AGENT_PRESENCE_CLASSES: Record<PrecisionAgentMember["status"], string> = {
-  working: "bg-brand",
-  idle: "bg-success",
-  waiting: "bg-warning",
-  offline: "bg-foreground-muted",
+const AGENT_PRESENCE_TONES: Record<
+  PrecisionAgentMember["status"],
+  StatusDotTone
+> = {
+  working: "run",
+  idle: "ok",
+  waiting: "wa",
+  offline: "offline",
 };
 
 const SLOT_EMPTY_CLASS =
@@ -624,15 +627,6 @@ export function PrecisionDesktopShell({
     window.addEventListener("keydown", onGlobalKeyDown);
     return () => window.removeEventListener("keydown", onGlobalKeyDown);
   }, [onOpenCommandPalette]);
-
-  useEffect(() => {
-    if (!accentMenuOpen) return;
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape") setAccentMenuOpen(false);
-    };
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
-  }, [accentMenuOpen]);
 
   useEffect(() => {
     if (!contextMenu) return;
@@ -887,16 +881,31 @@ export function PrecisionDesktopShell({
                 const isActive = activeThread?.id === agent.terminalId;
                 const initial = (agent.name.trim()[0] ?? "A").toUpperCase();
                 return (
-                  <button
+                  <BotAvatarTile
                     key={agent.id}
-                    type="button"
                     role="listitem"
-                    className={cn(
-                      "box-border flex w-[52px] shrink-0 cursor-pointer flex-col items-center gap-1 rounded-[10px] border-0 bg-transparent px-0.5 py-1 font-sans transition-colors duration-150 hover:bg-surface-hover/50 hover:text-foreground",
-                      isActive ? "text-foreground" : "text-foreground-muted",
-                    )}
+                    label={agent.name}
+                    avatar={initial}
+                    active={isActive}
+                    className="w-[52px]"
                     data-active={isActive ? "true" : "false"}
                     data-testid={`precision-agent-${agent.id}`}
+                    statusIndicator={
+                      <>
+                        <StatusDot
+                          tone={AGENT_PRESENCE_TONES[agent.status]}
+                          size="sm"
+                          className="absolute -right-px -bottom-px h-[9px] w-[9px] border-2 border-background"
+                          data-state={agent.status}
+                        />
+                        {agent.unread ? (
+                          <span
+                            className="absolute -top-px -right-px h-2 w-2 rounded-full border-[1.5px] border-background bg-brand"
+                            aria-label="Unread"
+                          />
+                        ) : null}
+                      </>
+                    }
                     onClick={() => {
                       if (onSelectAgent) {
                         onSelectAgent(agent);
@@ -919,57 +928,21 @@ export function PrecisionDesktopShell({
                       });
                     }}
                     title={agent.role ? `${agent.name} · ${agent.role}` : agent.name}
-                  >
-                    <span
-                      className={cn(
-                        "relative inline-flex h-[34px] w-[34px] shrink-0 items-center justify-center rounded-full border text-[13.5px] font-semibold shadow-sm transition-all duration-150",
-                        isActive
-                          ? "border-brand bg-brand-soft text-brand ring-2 ring-foreground/[0.08]"
-                          : "border-border-outline bg-surface text-foreground",
-                      )}
-                      aria-hidden="true"
-                    >
-                      {initial}
-                      <span
-                        className={cn(
-                          "absolute -right-px -bottom-px h-[9px] w-[9px] rounded-full border-2 border-background",
-                          AGENT_PRESENCE_CLASSES[agent.status],
-                        )}
-                        data-state={agent.status}
-                      />
-                      {agent.unread ? (
-                        <span
-                          className="absolute -top-px -right-px h-2 w-2 rounded-full border-[1.5px] border-background bg-brand"
-                          aria-label="Unread"
-                        />
-                      ) : null}
-                    </span>
-                    <span className="w-full truncate text-center text-[11px] font-medium leading-[1.2]">
-                      {agent.name}
-                    </span>
-                  </button>
+                  />
                 );
               })}
               {onNewAgent ? (
-                <button
-                  type="button"
+                <BotAvatarTile
+                  dashed
                   role="listitem"
+                  label={isZh ? "添加" : "Add"}
+                  avatar={<Plus size={15} strokeWidth={2} />}
                   data-testid="precision-add-agent-btn"
                   onClick={onNewAgent}
                   title={isZh ? "新建 Bot" : "New Bot"}
                   aria-label={isZh ? "新建 Bot" : "New Bot"}
-                  className="box-border flex w-[52px] shrink-0 cursor-pointer flex-col items-center gap-1 rounded-[10px] border-0 bg-transparent px-0.5 py-1 font-sans text-foreground-muted transition-colors duration-150 hover:bg-surface-hover/50 hover:text-foreground"
-                >
-                  <span
-                    className="inline-flex h-[34px] w-[34px] shrink-0 items-center justify-center rounded-full border border-dashed border-border-outline bg-surface/60 text-foreground-muted transition-colors hover:border-foreground/30 hover:text-foreground"
-                    aria-hidden="true"
-                  >
-                    <Plus size={15} strokeWidth={2} />
-                  </span>
-                  <span className="w-full truncate text-center text-[11px] font-medium leading-[1.2]">
-                    {isZh ? "添加" : "Add"}
-                  </span>
-                </button>
+                  className="w-[52px]"
+                />
               ) : null}
             </div>
           </div>
@@ -997,29 +970,26 @@ export function PrecisionDesktopShell({
             const Icon = NAV_ICONS[id];
             const isCurrent = activeNav === id;
             return (
-              <button
+              <NavRow
                 key={id}
-                type="button"
-                className={cn(
-                  "box-border flex h-[34px] w-full cursor-pointer items-center gap-[9px] rounded-lg border px-2.5 text-left font-sans text-sm font-medium transition-all duration-150",
-                  isCurrent
-                    ? "border-border-outline bg-surface text-foreground shadow-sm"
-                    : "border-transparent bg-transparent text-foreground-muted hover:bg-surface-hover/60 hover:text-foreground",
-                )}
+                active={isCurrent}
+                className="h-[34px] gap-[9px] text-sm font-medium"
                 aria-current={isCurrent ? "page" : undefined}
                 data-testid={`precision-nav-${id}`}
                 onClick={() => handleSelectNav(id)}
+                leading={
+                  <Icon
+                    size={15}
+                    strokeWidth={1.8}
+                    className={cn(
+                      "shrink-0",
+                      isCurrent ? "text-brand" : "text-foreground-muted",
+                    )}
+                  />
+                }
               >
-                <Icon
-                  size={15}
-                  strokeWidth={1.8}
-                  className={cn(
-                    "shrink-0",
-                    isCurrent ? "text-brand" : "text-foreground-muted",
-                  )}
-                />
                 <span>{t(labelKey)}</span>
-              </button>
+              </NavRow>
             );
           })}
         </nav>
@@ -1051,36 +1021,42 @@ export function PrecisionDesktopShell({
               role="group"
               aria-label={isZh ? "对话分组方式" : "Chat grouping"}
             >
-              <button
-                type="button"
+              <IconButton
+                variant="ghost"
+                size="icon-xs"
+                active={threadViewMode === "recent"}
                 data-testid="precision-threads-view-recent"
                 aria-pressed={threadViewMode === "recent"}
+                aria-label={isZh ? "按最近平铺" : "Recent list"}
                 title={isZh ? "按最近平铺" : "Recent list"}
                 onClick={() => handleChangeThreadViewMode("recent")}
                 className={cn(
-                  "inline-flex h-5 w-5 cursor-pointer items-center justify-center rounded-[5px] border-0 transition-colors",
+                  "h-5 w-5 rounded-[5px]",
                   threadViewMode === "recent"
                     ? "bg-surface text-foreground shadow-xs"
-                    : "bg-transparent text-foreground-muted hover:text-foreground",
+                    : "text-foreground-muted hover:text-foreground",
                 )}
               >
                 <List size={12} strokeWidth={2} />
-              </button>
-              <button
-                type="button"
+              </IconButton>
+              <IconButton
+                variant="ghost"
+                size="icon-xs"
+                active={threadViewMode === "project"}
                 data-testid="precision-threads-view-project"
                 aria-pressed={threadViewMode === "project"}
+                aria-label={isZh ? "按项目与工作区分组" : "Group by project & worktree"}
                 title={isZh ? "按项目与工作区分组" : "Group by project & worktree"}
                 onClick={() => handleChangeThreadViewMode("project")}
                 className={cn(
-                  "inline-flex h-5 w-5 cursor-pointer items-center justify-center rounded-[5px] border-0 transition-colors",
+                  "h-5 w-5 rounded-[5px]",
                   threadViewMode === "project"
                     ? "bg-surface text-foreground shadow-xs"
-                    : "bg-transparent text-foreground-muted hover:text-foreground",
+                    : "text-foreground-muted hover:text-foreground",
                 )}
               >
                 <FolderTree size={12} strokeWidth={2} />
-              </button>
+              </IconButton>
             </div>
           </div>
 
@@ -1098,10 +1074,9 @@ export function PrecisionDesktopShell({
                     data-testid={`precision-project-group-${group.name}`}
                   >
                     <div className="group/proj flex items-center gap-1 rounded-md px-1.5 py-1 hover:bg-surface-hover/50">
-                      <button
-                        type="button"
+                      <UnstyledAction
                         onClick={() => toggleProjectCollapsed(group.key)}
-                        className="flex min-w-0 flex-1 cursor-pointer items-center gap-1.5 border-0 bg-transparent p-0 text-left font-sans text-xs font-medium text-foreground-secondary hover:text-foreground"
+                        className="flex min-w-0 flex-1 items-center gap-1.5 text-left font-sans text-xs font-medium text-foreground-secondary hover:text-foreground"
                         title={group.cwd}
                       >
                         {isCollapsed ? (
@@ -1128,10 +1103,11 @@ export function PrecisionDesktopShell({
                         <span className="shrink-0 font-mono text-[10px] text-foreground-muted">
                           {group.totalCount}
                         </span>
-                      </button>
+                      </UnstyledAction>
                       {onNewChatInCwd ? (
-                        <button
-                          type="button"
+                        <IconButton
+                          variant="ghost"
+                          size="icon-xs"
                           onClick={(e) => {
                             e.stopPropagation();
                             onNewChatInCwd(group.cwd);
@@ -1148,10 +1124,10 @@ export function PrecisionDesktopShell({
                               : `New chat in ${group.name}`
                           }
                           data-testid={`precision-project-new-${group.name}`}
-                          className="inline-flex h-5 w-5 shrink-0 cursor-pointer items-center justify-center rounded border-0 bg-transparent text-foreground-muted opacity-0 transition-opacity hover:bg-surface hover:text-foreground group-hover/proj:opacity-100 focus-visible:opacity-100"
+                          className="h-5 w-5 shrink-0 rounded text-foreground-muted opacity-0 transition-opacity hover:bg-surface hover:text-foreground group-hover/proj:opacity-100 focus-visible:opacity-100"
                         >
                           <Plus size={12} strokeWidth={2} />
-                        </button>
+                        </IconButton>
                       ) : null}
                     </div>
 
@@ -1175,22 +1151,28 @@ export function PrecisionDesktopShell({
                                   </span>
                                 </span>
                                 {onNewChatInCwd ? (
-                                  <button
-                                    type="button"
+                                  <IconButton
+                                    variant="ghost"
+                                    size="icon-xs"
                                     onClick={(e) => {
                                       e.stopPropagation();
                                       onNewChatInCwd(wt.cwd);
                                       handleSelectNav("chat");
                                     }}
+                                    aria-label={
+                                      isZh
+                                        ? `在 ${wt.name ?? "主工作区"} 新建对话`
+                                        : `New chat in ${wt.name ?? "main"}`
+                                    }
                                     title={
                                       isZh
                                         ? `在 ${wt.name ?? "主工作区"} 新建对话`
                                         : `New chat in ${wt.name ?? "main"}`
                                     }
-                                    className="inline-flex h-4 w-4 shrink-0 cursor-pointer items-center justify-center rounded border-0 bg-transparent text-foreground-muted opacity-0 transition-opacity hover:bg-surface hover:text-foreground group-hover/wt:opacity-100 focus-visible:opacity-100"
+                                    className="h-4 w-4 shrink-0 rounded text-foreground-muted opacity-0 transition-opacity hover:bg-surface hover:text-foreground group-hover/wt:opacity-100 focus-visible:opacity-100"
                                   >
                                     <Plus size={11} strokeWidth={2} />
-                                  </button>
+                                  </IconButton>
                                 ) : null}
                               </div>
                             ) : null}
@@ -1201,16 +1183,11 @@ export function PrecisionDesktopShell({
                               const agentBrand = resolveConversationAgent(record);
                               const cleanTitle = cleanConversationTitle(record.title);
                               return (
-                                <button
+                                <NavRow
                                   key={record.id}
-                                  type="button"
                                   role="listitem"
-                                  className={cn(
-                                    "box-border flex min-h-8 w-full cursor-pointer items-center gap-2 rounded-lg border px-2 py-1.5 text-left font-sans text-[13px] transition-all duration-150",
-                                    isActive
-                                      ? "border-border-outline bg-surface text-foreground shadow-sm"
-                                      : "border-transparent bg-transparent text-foreground-muted hover:bg-surface-hover/60 hover:text-foreground",
-                                  )}
+                                  active={isActive}
+                                  className="px-2 text-[13px]"
                                   data-active={isActive ? "true" : "false"}
                                   data-testid={`precision-thread-${record.ref}`}
                                   onClick={() => handleSelectThread(record)}
@@ -1225,8 +1202,13 @@ export function PrecisionDesktopShell({
                                     });
                                   }}
                                   title={`${displayRef} · ${cleanTitle}`}
+                                  leading={
+                                    <ConversationAgentLogo
+                                      agent={agentBrand}
+                                      size={14}
+                                    />
+                                  }
                                 >
-                                  <ConversationAgentLogo agent={agentBrand} size={14} />
                                   <span
                                     className={cn(
                                       "shrink-0 font-mono text-[11px] font-medium",
@@ -1240,7 +1222,7 @@ export function PrecisionDesktopShell({
                                   <span className="min-w-0 flex-1 truncate">
                                     {cleanTitle}
                                   </span>
-                                </button>
+                                </NavRow>
                               );
                             })}
                           </div>
@@ -1256,16 +1238,11 @@ export function PrecisionDesktopShell({
                 const agentBrand = resolveConversationAgent(record);
                 const cleanTitle = cleanConversationTitle(record.title);
                 return (
-                  <button
+                  <NavRow
                     key={record.id}
-                    type="button"
                     role="listitem"
-                    className={cn(
-                      "box-border flex min-h-8 w-full cursor-pointer items-center gap-2 rounded-lg border px-2.5 py-1.5 text-left font-sans text-[13px] transition-all duration-150",
-                      isActive
-                        ? "border-border-outline bg-surface text-foreground shadow-sm"
-                        : "border-transparent bg-transparent text-foreground-muted hover:bg-surface-hover/60 hover:text-foreground",
-                    )}
+                    active={isActive}
+                    className="text-[13px]"
                     data-active={isActive ? "true" : "false"}
                     data-testid={`precision-thread-${record.ref}`}
                     onClick={() => handleSelectThread(record)}
@@ -1280,8 +1257,10 @@ export function PrecisionDesktopShell({
                       });
                     }}
                     title={`${displayRef} · ${cleanTitle}`}
+                    leading={
+                      <ConversationAgentLogo agent={agentBrand} size={14} />
+                    }
                   >
-                    <ConversationAgentLogo agent={agentBrand} size={14} />
                     <span
                       className={cn(
                         "shrink-0 font-mono text-[11px] font-medium",
@@ -1291,26 +1270,25 @@ export function PrecisionDesktopShell({
                       {displayRef}
                     </span>
                     <span className="min-w-0 flex-1 truncate">{cleanTitle}</span>
-                  </button>
+                  </NavRow>
                 );
               })}
         </div>
         )}
 
         <div className="relative flex shrink-0 items-center gap-1 border-t border-border-outline pt-2">
-          <button
-            type="button"
-            className="box-border inline-flex h-[30px] min-w-0 flex-1 cursor-pointer items-center gap-[7px] rounded-full border border-border-outline bg-surface px-2.5 text-left font-mono text-[11px] font-medium text-foreground-secondary transition-colors duration-150 hover:border-border hover:bg-background-secondary"
+          <ActionChip
+            className="box-border h-[30px] min-w-0 flex-1 gap-[7px] px-2.5 text-left font-mono text-[11px]"
             onClick={onRelayClick}
             title={relayLabel}
             data-testid="precision-relay-pill"
           >
-            <span className={dotClass(relayDotVariant)} aria-hidden="true" />
+            <StatusDot tone={relayDotVariant} size="xs" />
             <span className="min-w-0 truncate">{relayLabel}</span>
-          </button>
+          </ActionChip>
 
           {onToggleTheme ? (
-            <Button
+            <IconButton
               variant="ghost"
               size="icon-xs"
               className="h-[30px] w-[28px] shrink-0 rounded-[7px] border border-transparent text-foreground-muted hover:bg-surface-hover/60 hover:text-foreground"
@@ -1340,33 +1318,89 @@ export function PrecisionDesktopShell({
               ) : (
                 <Moon size={14} strokeWidth={1.8} />
               )}
-            </Button>
+            </IconButton>
           ) : null}
 
           {onSelectAccent ? (
-            <Button
-              variant="ghost"
-              size="icon-xs"
-              className={cn(
-                "h-[30px] w-[28px] shrink-0 rounded-lg",
-                accentMenuOpen
-                  ? "bg-surface-hover/80 text-foreground"
-                  : "text-foreground-muted hover:bg-surface-hover/60 hover:text-foreground",
-              )}
-              aria-label={isZh ? "切换主题配色" : "Switch accent color"}
-              title={isZh ? "切换主题配色" : "Accent color"}
-              aria-haspopup="menu"
-              aria-expanded={accentMenuOpen}
-              data-testid="precision-accent-picker-trigger"
-              onClick={() => setAccentMenuOpen((prev) => !prev)}
-            >
-              <Palette size={14} strokeWidth={1.8} />
-            </Button>
+            <Menu open={accentMenuOpen} onOpenChange={setAccentMenuOpen}>
+              <MenuTrigger
+                render={
+                  <IconButton
+                    variant="ghost"
+                    size="icon-xs"
+                    active={accentMenuOpen}
+                    className={cn(
+                      "h-[30px] w-[28px] shrink-0 rounded-lg",
+                      accentMenuOpen
+                        ? "bg-surface-hover/80 text-foreground"
+                        : "text-foreground-muted hover:bg-surface-hover/60 hover:text-foreground",
+                    )}
+                    aria-label={isZh ? "切换主题配色" : "Switch accent color"}
+                    title={isZh ? "切换主题配色" : "Accent color"}
+                    data-testid="precision-accent-picker-trigger"
+                  />
+                }
+              >
+                <Palette size={14} strokeWidth={1.8} />
+              </MenuTrigger>
+              <MenuPopup
+                side="top"
+                align="end"
+                sideOffset={6}
+                aria-label={isZh ? "选择主题配色" : "Choose accent color"}
+                data-testid="precision-accent-popover"
+                className="w-44"
+              >
+                <MenuGroup>
+                  <MenuGroupLabel>
+                    {isZh ? "主题配色" : "Accent Color"}
+                  </MenuGroupLabel>
+                  <MenuRadioGroup
+                    value={accent}
+                    onValueChange={(value) => {
+                      onSelectAccent(value as AccentPreset);
+                      setAccentMenuOpen(false);
+                    }}
+                  >
+                    {ACCENT_PRESETS.map((presetId) => {
+                      const def = ACCENT_DEFINITIONS[presetId];
+                      const swatchColor =
+                        resolvedTheme === "dark" ? def.dark : def.light;
+                      const label = t(
+                        `settings.accent.${presetId}` as MessageKey,
+                      );
+                      return (
+                        <MenuRadioItem
+                          key={presetId}
+                          value={presetId}
+                          data-testid={`precision-accent-swatch-${presetId}`}
+                        >
+                          <span className="inline-flex min-w-0 items-center gap-2">
+                            <span
+                              aria-hidden="true"
+                              className="inline-block size-3 shrink-0 rounded-full ring-1 ring-inset ring-black/15 dark:ring-white/20"
+                              style={{
+                                background:
+                                  presetId === "monochrome"
+                                    ? "linear-gradient(135deg, #111318 50%, #F2F4F8 50%)"
+                                    : swatchColor,
+                              }}
+                            />
+                            <span className="truncate">{label}</span>
+                          </span>
+                        </MenuRadioItem>
+                      );
+                    })}
+                  </MenuRadioGroup>
+                </MenuGroup>
+              </MenuPopup>
+            </Menu>
           ) : null}
 
-          <Button
+          <IconButton
             variant="ghost"
             size="icon-xs"
+            active={activeNav === "settings"}
             className={cn(
               "h-[30px] w-[28px] shrink-0 rounded-[7px] border",
               activeNav === "settings"
@@ -1383,67 +1417,7 @@ export function PrecisionDesktopShell({
             }}
           >
             <Settings size={14} strokeWidth={1.8} />
-          </Button>
-
-          {accentMenuOpen ? (
-            <>
-              <div
-                className="fixed inset-0 z-[998]"
-                onClick={() => setAccentMenuOpen(false)}
-              />
-              <MenuSurface
-                aria-label={isZh ? "选择主题配色" : "Choose accent color"}
-                data-testid="precision-accent-popover"
-                className="absolute right-0 bottom-10 z-[999] max-h-80 w-44 overflow-y-auto"
-              >
-                <MenuGroupLabel>
-                  {isZh ? "主题配色" : "Accent Color"}
-                </MenuGroupLabel>
-                {ACCENT_PRESETS.map((presetId) => {
-                  const def = ACCENT_DEFINITIONS[presetId];
-                  const selected = accent === presetId;
-                  const swatchColor =
-                    resolvedTheme === "dark" ? def.dark : def.light;
-                  const label = t(`settings.accent.${presetId}` as MessageKey);
-                  return (
-                    <MenuItemRow
-                      key={presetId}
-                      role="menuitemradio"
-                      aria-checked={selected}
-                      data-testid={`precision-accent-swatch-${presetId}`}
-                      className="justify-between"
-                      onClick={() => {
-                        onSelectAccent?.(presetId);
-                        setAccentMenuOpen(false);
-                      }}
-                    >
-                      <span className="inline-flex min-w-0 items-center gap-2">
-                        <span
-                          aria-hidden="true"
-                          className="inline-block size-3 shrink-0 rounded-full ring-1 ring-inset ring-black/15 dark:ring-white/20"
-                          style={{
-                            background:
-                              presetId === "monochrome"
-                                ? "linear-gradient(135deg, #111318 50%, #F2F4F8 50%)"
-                                : swatchColor,
-                          }}
-                        />
-                        <span className="truncate">{label}</span>
-                      </span>
-                      {selected ? (
-                        <Check
-                          size={14}
-                          strokeWidth={2.2}
-                          className="shrink-0 opacity-80"
-                          aria-hidden="true"
-                        />
-                      ) : null}
-                    </MenuItemRow>
-                  );
-                })}
-              </MenuSurface>
-            </>
-          ) : null}
+          </IconButton>
         </div>
       </aside>
 
@@ -1493,54 +1467,42 @@ export function PrecisionDesktopShell({
                   style={dragRegionStyle}
                   data-tauri-drag-region={tauriDesktop ? true : undefined}
                 >
-                  <div
-                    className="inline-flex items-center gap-0.5 rounded-lg bg-surface-hover/70 p-0.5"
+                  <Tabs
+                    value={activeStageTab}
+                    onValueChange={(val) =>
+                      handleSelectStageTab(val as PrecisionStageTab)
+                    }
                     style={noDragRegionStyle}
-                    role="tablist"
-                    aria-label="Live stage views"
                   >
-                    {activeAgent && renderAgentDossier ? (
-                      <button
-                        key="agent"
-                        type="button"
-                        role="tab"
-                        aria-selected={activeStageTab === "agent"}
-                        className={cn(
-                          "box-border inline-flex h-7 cursor-pointer items-center justify-center whitespace-nowrap rounded-md border px-[11px] font-sans text-[13px] font-medium transition-all duration-150",
-                          activeStageTab === "agent"
-                            ? "border-border-outline bg-surface text-foreground shadow-sm"
-                            : "border-transparent bg-transparent text-foreground-muted hover:text-foreground",
-                        )}
-                        style={noDragRegionStyle}
-                        data-testid="precision-stage-tab-agent"
-                        onClick={() => handleSelectStageTab("agent")}
-                      >
-                        {isZh ? "调教" : "Profile"}
-                      </button>
-                    ) : null}
-                    {PRECISION_STAGE_TABS.map(({ id, labelKey }) => {
-                      const selected = activeStageTab === id;
-                      return (
-                        <button
+                    <TabsList
+                      size="sm"
+                      aria-label="Live stage views"
+                      style={noDragRegionStyle}
+                    >
+                      {activeAgent && renderAgentDossier ? (
+                        <TabsTab
+                          key="agent"
+                          value="agent"
+                          style={noDragRegionStyle}
+                          data-testid="precision-stage-tab-agent"
+                          className="h-7 px-[11px] text-[13px]"
+                        >
+                          {isZh ? "调教" : "Profile"}
+                        </TabsTab>
+                      ) : null}
+                      {PRECISION_STAGE_TABS.map(({ id, labelKey }) => (
+                        <TabsTab
                           key={id}
-                          type="button"
-                          role="tab"
-                          aria-selected={selected}
-                          className={cn(
-                            "box-border inline-flex h-7 cursor-pointer items-center justify-center whitespace-nowrap rounded-md border px-[11px] font-sans text-[13px] font-medium transition-all duration-150",
-                            selected
-                              ? "border-border-outline bg-surface text-foreground shadow-sm"
-                              : "border-transparent bg-transparent text-foreground-muted hover:text-foreground",
-                          )}
+                          value={id}
                           style={noDragRegionStyle}
                           data-testid={`precision-stage-tab-${id}`}
-                          onClick={() => handleSelectStageTab(id)}
+                          className="h-7 px-[11px] text-[13px]"
                         >
                           {t(labelKey)}
-                        </button>
-                      );
-                    })}
-                  </div>
+                        </TabsTab>
+                      ))}
+                    </TabsList>
+                  </Tabs>
                   <div
                     className="inline-flex min-w-0 items-center gap-2"
                     style={{ WebkitAppRegion: "no-drag" } as React.CSSProperties}
@@ -1553,7 +1515,7 @@ export function PrecisionDesktopShell({
                         {formatThreadDisplayRef(activeThread)}
                       </span>
                     ) : null}
-                    <Button
+                    <IconButton
                       variant="ghost"
                       size="icon-xs"
                       onClick={() => setStageMaximized((prev) => !prev)}
@@ -1582,8 +1544,8 @@ export function PrecisionDesktopShell({
                       ) : (
                         <Maximize2 size={14} strokeWidth={1.8} />
                       )}
-                    </Button>
-                    <Button
+                    </IconButton>
+                    <IconButton
                       variant="ghost"
                       size="icon-xs"
                       onClick={handleToggleStage}
@@ -1592,7 +1554,7 @@ export function PrecisionDesktopShell({
                       data-testid="precision-stage-collapse"
                     >
                       <PanelRightClose size={15} strokeWidth={1.75} />
-                    </Button>
+                    </IconButton>
                   </div>
                 </div>
 
@@ -1645,7 +1607,7 @@ export function PrecisionDesktopShell({
 
       {/* Official Coss UI Right-Click Context Menu (`coss.com/ui/r/menu.json`) */}
       {contextMenu ? (
-        <MenuSurface
+        <FloatingMenuSurface
           data-testid="precision-thread-context-menu"
           onClick={(e) => e.stopPropagation()}
           onContextMenu={(e) => e.preventDefault()}
@@ -1657,7 +1619,7 @@ export function PrecisionDesktopShell({
         >
           {contextMenu.kind === "agent" ? (
             <>
-              <MenuItemRow
+              <FloatingMenuItem
                 onClick={() => {
                   const target = contextMenu.agent;
                   setContextMenu(null);
@@ -1668,12 +1630,12 @@ export function PrecisionDesktopShell({
               >
                 <SlidersHorizontal strokeWidth={1.75} />
                 <span>{isZh ? "调教与记忆" : "Profile & Memory"}</span>
-              </MenuItemRow>
+              </FloatingMenuItem>
 
               {onArchiveAgent ? (
                 <>
                   <MenuSeparator />
-                  <MenuItemRow
+                  <FloatingMenuItem
                     variant="destructive"
                     onClick={() => {
                       const target = contextMenu.agent;
@@ -1683,14 +1645,14 @@ export function PrecisionDesktopShell({
                   >
                     <Trash2 strokeWidth={1.75} />
                     <span>{isZh ? "移出 Bots" : "Archive Bot"}</span>
-                  </MenuItemRow>
+                  </FloatingMenuItem>
                 </>
               ) : null}
             </>
           ) : (
             <>
               {onRenameThread ? (
-                <MenuItemRow
+                <FloatingMenuItem
                   data-testid="precision-context-rename-thread"
                   onClick={() => {
                     const target = contextMenu.record;
@@ -1701,11 +1663,11 @@ export function PrecisionDesktopShell({
                 >
                   <Pencil strokeWidth={1.75} />
                   <span>{isZh ? "修改标题" : "Rename"}</span>
-                </MenuItemRow>
+                </FloatingMenuItem>
               ) : null}
 
               {onAdoptThread ? (
-                <MenuItemRow
+                <FloatingMenuItem
                   data-testid="precision-context-adopt-thread"
                   onClick={() => {
                     const target = contextMenu.record;
@@ -1715,10 +1677,10 @@ export function PrecisionDesktopShell({
                 >
                   <UserPlus strokeWidth={1.75} />
                   <span>{isZh ? "升格为 Bot" : "Promote to Bot"}</span>
-                </MenuItemRow>
+                </FloatingMenuItem>
               ) : null}
 
-              <MenuItemRow
+              <FloatingMenuItem
                 onClick={() => {
                   const refText = formatThreadDisplayRef(contextMenu.record);
                   void navigator.clipboard?.writeText(refText).catch(() => {});
@@ -1731,11 +1693,11 @@ export function PrecisionDesktopShell({
                     ? `复制编号 (${formatThreadDisplayRef(contextMenu.record)})`
                     : `Copy ref (${formatThreadDisplayRef(contextMenu.record)})`}
                 </span>
-              </MenuItemRow>
+              </FloatingMenuItem>
 
               <MenuSeparator />
 
-              <MenuItemRow
+              <FloatingMenuItem
                 variant="destructive"
                 data-testid="precision-context-delete-thread"
                 onClick={() => {
@@ -1750,10 +1712,10 @@ export function PrecisionDesktopShell({
               >
                 <Trash2 strokeWidth={1.75} />
                 <span>{isZh ? "删除对话" : "Delete conversation"}</span>
-              </MenuItemRow>
+              </FloatingMenuItem>
             </>
           )}
-        </MenuSurface>
+        </FloatingMenuSurface>
       ) : null}
       {/* Coss UI Command Palette (⌘K) */}
       <Dialog

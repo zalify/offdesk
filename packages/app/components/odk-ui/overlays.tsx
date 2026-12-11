@@ -1,0 +1,317 @@
+"use client";
+
+import * as React from "react";
+import {
+  Dialog as CossDialog,
+  DialogBackdrop,
+  DialogClose,
+  DialogDescription as CossDialogDescription,
+  DialogFooter as CossDialogFooter,
+  DialogHeader as CossDialogHeader,
+  DialogPanel as CossDialogPanel,
+  DialogPopup,
+  DialogPortal,
+  DialogTitle as CossDialogTitle,
+  DialogTrigger,
+  DialogViewport,
+} from "@/components/ui/dialog";
+import {
+  Sheet,
+  SheetBackdrop,
+  SheetClose,
+  SheetDescription,
+  SheetFooter,
+  SheetHeader,
+  SheetPanel,
+  SheetPopup,
+  SheetPortal,
+  SheetTitle,
+  SheetTrigger,
+} from "@/components/ui/sheet";
+import {
+  Menu,
+  MenuCheckboxItem,
+  MenuGroup,
+  MenuGroupLabel,
+  MenuItem,
+  MenuLinkItem,
+  MenuPopup,
+  MenuPortal,
+  MenuRadioGroup,
+  MenuRadioItem,
+  MenuSeparator,
+  MenuShortcut,
+  MenuSub,
+  MenuSubPopup,
+  MenuSubTrigger,
+  MenuTrigger,
+} from "@/components/ui/menu";
+import {
+  ContextMenu,
+  ContextMenuCheckboxItem,
+  ContextMenuGroup,
+  ContextMenuGroupLabel,
+  ContextMenuItem,
+  ContextMenuPopup,
+  ContextMenuPortal,
+  ContextMenuRadioGroup,
+  ContextMenuRadioItem,
+  ContextMenuSeparator,
+  ContextMenuShortcut,
+  ContextMenuSub,
+  ContextMenuSubPopup,
+  ContextMenuSubTrigger,
+  ContextMenuTrigger,
+} from "@/components/ui/context-menu";
+import {
+  Popover,
+  PopoverClose,
+  PopoverDescription,
+  PopoverPopup,
+  PopoverTitle,
+  PopoverTrigger,
+} from "@/components/ui/popover";
+import {
+  Tabs,
+  TabsList,
+  TabsPanel,
+  TabsTab,
+} from "@/components/ui/tabs";
+import {
+  Select,
+  SelectGroup,
+  SelectGroupLabel,
+  SelectItem,
+  SelectPopup,
+  SelectSeparator,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select";
+import {
+  Tooltip,
+  TooltipPopup,
+  TooltipProvider,
+  TooltipTrigger,
+} from "@/components/ui/tooltip";
+import { cn } from "@/lib/cn";
+
+export interface DialogProps {
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+  children: React.ReactNode;
+  maxWidth?: "sm" | "md" | "lg" | "xl";
+  showCloseButton?: boolean;
+  className?: string;
+  "aria-label"?: string;
+  "data-testid"?: string;
+}
+
+const DIALOG_WIDTH: Record<NonNullable<DialogProps["maxWidth"]>, string> = {
+  sm: "max-w-[420px]",
+  md: "max-w-[520px]",
+  lg: "max-w-[680px]",
+  xl: "max-w-[820px]",
+};
+
+/**
+ * ODK Dialog — ergonomic controlled modal backed 100% by official Coss UI Dialog (`@base-ui/react/dialog`).
+ * Provides accessible portal, backdrop blur, Escape dismissal, and focus management automatically.
+ */
+export function Dialog({
+  open,
+  onOpenChange,
+  children,
+  maxWidth = "md",
+  showCloseButton = false,
+  className,
+  "aria-label": ariaLabel,
+  "data-testid": dataTestId,
+}: DialogProps): React.ReactElement | null {
+  if (!open) return null;
+  return (
+    <CossDialog open={open} onOpenChange={onOpenChange}>
+      <DialogPopup
+        aria-label={ariaLabel}
+        data-testid={dataTestId}
+        showCloseButton={showCloseButton}
+        className={cn(DIALOG_WIDTH[maxWidth], className)}
+      >
+        {children}
+      </DialogPopup>
+    </CossDialog>
+  );
+}
+
+export function DialogHeader({
+  className,
+  ...props
+}: React.ComponentProps<typeof CossDialogHeader>): React.ReactElement {
+  return (
+    <CossDialogHeader
+      className={cn("gap-1 px-5 pt-5 pb-3", className)}
+      {...props}
+    />
+  );
+}
+
+export function DialogTitle({
+  className,
+  ...props
+}: React.ComponentProps<typeof CossDialogTitle>): React.ReactElement {
+  return (
+    <CossDialogTitle
+      className={cn("text-base font-semibold leading-snug", className)}
+      {...props}
+    />
+  );
+}
+
+export const DialogDescription = CossDialogDescription;
+
+export function DialogBody({
+  className,
+  ...props
+}: React.ComponentProps<typeof CossDialogPanel>): React.ReactElement {
+  return (
+    <CossDialogPanel
+      className={cn("px-5 py-3", className)}
+      {...props}
+    />
+  );
+}
+
+export function DialogFooter({
+  className,
+  variant = "default",
+  ...props
+}: React.ComponentProps<typeof CossDialogFooter>): React.ReactElement {
+  return (
+    <CossDialogFooter
+      variant={variant}
+      className={cn("px-5 py-3", className)}
+      {...props}
+    />
+  );
+}
+
+/**
+ * Floating context-menu surface styled identically to official Coss UI MenuPopup,
+ * for coordinate-positioned right-click menus (`{ x, y }`).
+ */
+export const FloatingMenuSurface = React.forwardRef<
+  HTMLDivElement,
+  React.HTMLAttributes<HTMLDivElement>
+>(({ className, ...props }, ref) => (
+  <div
+    ref={ref}
+    role="menu"
+    data-slot="menu-popup"
+    className={cn(
+      "relative flex min-w-40 flex-col rounded-lg border border-border bg-popover p-1 font-sans text-popover-foreground shadow-lg/5 outline-none not-dark:bg-clip-padding before:pointer-events-none before:absolute before:inset-0 before:rounded-[calc(var(--radius-lg)-1px)] before:shadow-[0_1px_--theme(--color-black/4%)] dark:before:shadow-[0_-1px_--theme(--color-white/6%)]",
+      className,
+    )}
+    {...props}
+  />
+));
+FloatingMenuSurface.displayName = "FloatingMenuSurface";
+
+export interface FloatingMenuItemProps
+  extends React.ButtonHTMLAttributes<HTMLButtonElement> {
+  variant?: "default" | "destructive";
+}
+
+export const FloatingMenuItem = React.forwardRef<
+  HTMLButtonElement,
+  FloatingMenuItemProps
+>(({ className, variant = "default", type = "button", ...props }, ref) => (
+  <button
+    ref={ref}
+    type={type}
+    role="menuitem"
+    data-slot="menu-item"
+    data-variant={variant}
+    className={cn(
+      "flex min-h-8 w-full cursor-default select-none items-center gap-2 rounded-sm border-0 bg-transparent px-2 py-1 text-left font-sans text-sm font-normal outline-none transition-colors sm:min-h-7 [&>svg]:pointer-events-none [&>svg]:-mx-0.5 [&>svg]:size-4 [&>svg]:shrink-0 [&>svg]:opacity-80",
+      variant === "destructive"
+        ? "text-destructive-foreground hover:bg-destructive/10 focus-visible:bg-destructive/10"
+        : "text-foreground hover:bg-accent focus-visible:bg-accent",
+      className,
+    )}
+    {...props}
+  />
+));
+FloatingMenuItem.displayName = "FloatingMenuItem";
+
+export {
+  CossDialog as RawDialog,
+  DialogBackdrop,
+  DialogClose,
+  DialogPopup,
+  DialogPortal,
+  DialogTrigger,
+  DialogViewport,
+  Sheet,
+  SheetBackdrop,
+  SheetClose,
+  SheetDescription,
+  SheetFooter,
+  SheetHeader,
+  SheetPanel,
+  SheetPopup,
+  SheetPortal,
+  SheetTitle,
+  SheetTrigger,
+  Menu,
+  MenuCheckboxItem,
+  MenuGroup,
+  MenuGroupLabel,
+  MenuItem,
+  MenuLinkItem,
+  MenuPopup,
+  MenuPortal,
+  MenuRadioGroup,
+  MenuRadioItem,
+  MenuSeparator,
+  MenuShortcut,
+  MenuSub,
+  MenuSubPopup,
+  MenuSubTrigger,
+  MenuTrigger,
+  ContextMenu,
+  ContextMenuCheckboxItem,
+  ContextMenuGroup,
+  ContextMenuGroupLabel,
+  ContextMenuItem,
+  ContextMenuPopup,
+  ContextMenuPortal,
+  ContextMenuRadioGroup,
+  ContextMenuRadioItem,
+  ContextMenuSeparator,
+  ContextMenuShortcut,
+  ContextMenuSub,
+  ContextMenuSubPopup,
+  ContextMenuSubTrigger,
+  ContextMenuTrigger,
+  Popover,
+  PopoverClose,
+  PopoverDescription,
+  PopoverPopup,
+  PopoverTitle,
+  PopoverTrigger,
+  Tabs,
+  TabsList,
+  TabsPanel,
+  TabsTab,
+  Select,
+  SelectGroup,
+  SelectGroupLabel,
+  SelectItem,
+  SelectPopup,
+  SelectSeparator,
+  SelectTrigger,
+  SelectValue,
+  Tooltip,
+  TooltipPopup,
+  TooltipProvider,
+  TooltipTrigger,
+};

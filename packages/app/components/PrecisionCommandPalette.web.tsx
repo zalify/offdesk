@@ -11,7 +11,7 @@ import {
 import type { LocalAgentTaskRecord } from "@offdesk/shared";
 import { cn } from "@/lib/cn";
 import { useI18n } from "@/lib/i18n";
-import { Dialog } from "./ui";
+import { Dialog, Input, Kbd, NavRow } from "@/components/odk-ui";
 import {
   formatThreadDisplayRef,
   type PrecisionAgentMember,
@@ -207,14 +207,14 @@ export function PrecisionCommandPalette({
       onOpenChange={(next) => {
         if (!next) onClose();
       }}
-      align="top"
-      testId="precision-command-palette"
+      data-testid="precision-command-palette"
       className="max-w-[540px]"
     >
       <div className="flex items-center gap-2.5 border-b border-border-outline px-3.5 py-3">
         <Search size={16} strokeWidth={1.8} className="shrink-0 text-foreground-muted" />
-        <input
+        <Input
           ref={inputRef}
+          unstyled
           type="text"
           value={query}
           onChange={(e) => {
@@ -242,11 +242,9 @@ export function PrecisionCommandPalette({
               ? "搜索 Agent、ODK 对话或命令…"
               : "Search Agents, ODK chats, or commands…"
           }
-          className="min-w-0 flex-1 border-0 bg-transparent font-sans text-sm text-foreground outline-none placeholder:text-foreground-muted"
+          className="min-w-0 flex-1 [&_input]:h-auto [&_input]:px-0 [&_input]:font-sans [&_input]:text-sm [&_input]:leading-normal [&_input]:text-foreground [&_input]:placeholder:text-foreground-muted"
         />
-        <kbd className="rounded border border-border-outline bg-background px-1.5 py-0.5 font-mono text-[11px] text-foreground-muted">
-          ESC
-        </kbd>
+        <Kbd>ESC</Kbd>
       </div>
 
       <div className="flex max-h-[360px] flex-col gap-0.5 overflow-y-auto p-1.5">
@@ -260,33 +258,35 @@ export function PrecisionCommandPalette({
           items.map((item, idx) => {
             const selected = idx === activeIndex;
             return (
-              <button
+              <NavRow
                 key={item.id}
-                type="button"
+                active={selected}
                 onMouseEnter={() => setActiveIndex(idx)}
                 onClick={() => runSelected(item)}
+                leading={renderIcon(item)}
+                trailing={
+                  item.badge ? (
+                    <span className="shrink-0 font-mono text-[11px] text-foreground-muted">
+                      {item.badge}
+                    </span>
+                  ) : undefined
+                }
                 className={cn(
-                  "flex w-full cursor-pointer items-center justify-between gap-2.5 rounded-[9px] border-0 px-2.5 py-2 text-left font-sans text-[13.5px] text-foreground transition-colors",
-                  selected ? "bg-background" : "bg-transparent",
+                  "gap-2.5 rounded-[9px] border-0 px-2.5 py-2 text-[13.5px] text-foreground",
+                  selected
+                    ? "bg-background shadow-none"
+                    : "bg-transparent hover:bg-background/60",
                 )}
               >
-                <span className="flex min-w-0 flex-1 items-center gap-2.5">
-                  {renderIcon(item)}
-                  <span className="flex min-w-0 flex-1 flex-col">
-                    <span className="truncate font-medium">{item.label}</span>
-                    {item.subtitle ? (
-                      <span className="truncate text-xs text-foreground-muted">
-                        {item.subtitle}
-                      </span>
-                    ) : null}
-                  </span>
+                <span className="flex min-w-0 flex-1 flex-col">
+                  <span className="truncate font-medium">{item.label}</span>
+                  {item.subtitle ? (
+                    <span className="truncate text-xs text-foreground-muted">
+                      {item.subtitle}
+                    </span>
+                  ) : null}
                 </span>
-                {item.badge ? (
-                  <span className="shrink-0 font-mono text-[11px] text-foreground-muted">
-                    {item.badge}
-                  </span>
-                ) : null}
-              </button>
+              </NavRow>
             );
           })
         )}

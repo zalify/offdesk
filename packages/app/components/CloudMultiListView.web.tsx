@@ -23,6 +23,7 @@ import { MOCK_CLOUD_TASK_LISTS, MOCK_CLOUD_TASKS } from "@/lib/cloudMockData";
 import { cn } from "@/lib/cn";
 import { useI18n } from "@/lib/i18n";
 import {
+  ActionChip,
   Badge,
   Button,
   CardFrame,
@@ -31,7 +32,8 @@ import {
   CardFrameTitle,
   CardPanel,
   Input,
-} from "./ui";
+  UnstyledAction,
+} from "@/components/odk-ui";
 
 // ── Pure Types & Filtering / Grouping Helpers (tested in CloudMultiListView.test.ts) ──
 
@@ -394,7 +396,7 @@ export function CloudMultiListView({
               {task.title}
             </h3>
             <div className="flex flex-wrap items-center gap-1.5">
-              <Badge variant="muted" className="gap-1.5">
+              <Badge variant="secondary" className="gap-1.5">
                 <span
                   className={cn(
                     "h-1.5 w-1.5 rounded-full",
@@ -403,7 +405,7 @@ export function CloudMultiListView({
                 />
                 <span>{statusLabel(task.status, isZh)}</span>
               </Badge>
-              <Badge variant="muted">
+              <Badge variant="secondary">
                 {promotable
                   ? isZh
                     ? "本地 ODK"
@@ -504,29 +506,29 @@ export function CloudMultiListView({
             aria-label={isZh ? "任务清单" : "Task lists"}
             className="flex shrink-0 items-center gap-1.5 overflow-x-auto border-b border-border-outline bg-background px-3 py-2 md:hidden"
           >
-            <button
-              type="button"
+            <ActionChip
+              active={selectedListKey === "ALL"}
               onClick={() => setSelectedListKey("ALL")}
               className={cn(
-                "inline-flex h-7 shrink-0 items-center gap-1.5 rounded-lg border px-2.5 text-xs transition-colors",
+                "h-7 shrink-0 rounded-lg px-2.5",
                 selectedListKey === "ALL"
-                  ? "border-border-outline bg-surface font-semibold text-foreground shadow-xs"
-                  : "border-transparent bg-transparent font-medium text-foreground-secondary",
+                  ? "font-semibold"
+                  : "border-transparent bg-transparent",
               )}
             >
               <span>{t("tasks.all")}</span>
               <span className="font-mono text-[11px] text-foreground-muted">
                 {listCounts.ALL ?? 0}
               </span>
-            </button>
-            <button
-              type="button"
+            </ActionChip>
+            <ActionChip
+              active={selectedListKey === "ODK"}
               onClick={() => setSelectedListKey("ODK")}
               className={cn(
-                "inline-flex h-7 shrink-0 items-center gap-1.5 rounded-lg border px-2.5 text-xs transition-colors",
+                "h-7 shrink-0 rounded-lg px-2.5",
                 selectedListKey === "ODK"
-                  ? "border-border-outline bg-surface font-semibold text-foreground shadow-xs"
-                  : "border-transparent bg-transparent font-medium text-foreground-secondary",
+                  ? "font-semibold"
+                  : "border-transparent bg-transparent",
               )}
             >
               <span className="font-mono text-[10.5px] text-foreground-muted">
@@ -536,19 +538,19 @@ export function CloudMultiListView({
               <span className="font-mono text-[11px] text-foreground-muted">
                 {listCounts.ODK ?? 0}
               </span>
-            </button>
+            </ActionChip>
             {cloudTeamLists.map((list) => {
               const active = selectedListKey === list.key;
               return (
-                <button
+                <ActionChip
                   key={`mobile-${list.id}`}
-                  type="button"
+                  active={active}
                   onClick={() => setSelectedListKey(list.key)}
                   className={cn(
-                    "inline-flex h-7 shrink-0 items-center gap-1.5 rounded-lg border px-2.5 text-xs transition-colors",
+                    "h-7 shrink-0 rounded-lg px-2.5",
                     active
-                      ? "border-border-outline bg-surface font-semibold text-foreground shadow-xs"
-                      : "border-transparent bg-transparent font-medium text-foreground-secondary",
+                      ? "font-semibold"
+                      : "border-transparent bg-transparent",
                   )}
                 >
                   <span
@@ -563,7 +565,7 @@ export function CloudMultiListView({
                   <span className="font-mono text-[11px] text-foreground-muted">
                     {listCounts[list.key] ?? 0}
                   </span>
-                </button>
+                </ActionChip>
               );
             })}
           </div>
@@ -591,7 +593,7 @@ export function CloudMultiListView({
           {searchQuery === undefined ? (
             <Input
               type="search"
-              inputSize="sm"
+              size="sm"
               value={localQuery}
               onChange={(e) => setLocalQuery(e.target.value)}
               placeholder={t("nav.searchPlaceholder")}
@@ -619,9 +621,8 @@ export function CloudMultiListView({
                 selectedListKey === "ALL" && !isPromotableLocalTask(task);
 
               return (
-                <button
+                <UnstyledAction
                   key={task.id}
-                  type="button"
                   role="listitem"
                   data-testid={`task-row-${task.ref}`}
                   onClick={() => {
@@ -629,7 +630,7 @@ export function CloudMultiListView({
                     onSelectTask?.(task);
                   }}
                   className={cn(
-                    "flex w-full cursor-pointer items-center justify-between gap-3 border-0 border-b border-border-outline px-4 py-3 text-left transition-colors",
+                    "flex w-full items-center justify-between gap-3 border-b border-border-outline px-4 py-3 text-left transition-colors",
                     active
                       ? "bg-surface-hover/55 text-foreground"
                       : "bg-surface text-foreground hover:bg-surface-hover/35",
@@ -654,7 +655,7 @@ export function CloudMultiListView({
 
                   <div className="flex shrink-0 items-center gap-2">
                     {showOriginTag ? (
-                      <Badge variant="muted" className="text-[11px]">
+                      <Badge variant="secondary" className="text-[11px]">
                         {originList ? originList.name : task.listKey}
                       </Badge>
                     ) : null}
@@ -662,7 +663,7 @@ export function CloudMultiListView({
                       {statusLabel(task.status, isZh)}
                     </span>
                   </div>
-                </button>
+                </UnstyledAction>
               );
             })
           )}
@@ -893,7 +894,7 @@ export function NoHubDegradedView({
                 type="text"
                 inputMode="numeric"
                 maxLength={7}
-                inputSize="sm"
+                size="sm"
                 value={formatSixDigitCode(inputCode)}
                 onChange={(e) =>
                   setInputCode(e.target.value.replace(/\D/g, "").slice(0, 6))
@@ -1017,7 +1018,7 @@ export function LoggedOutCloudCard({
           >
             <Input
               type="url"
-              inputSize="sm"
+              size="sm"
               value={serverUrl}
               onChange={(e) => setServerUrl(e.target.value)}
               placeholder="https://offdesk.internal.company"

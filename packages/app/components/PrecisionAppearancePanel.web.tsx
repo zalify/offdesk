@@ -8,8 +8,11 @@ import {
   CardFrameHeader,
   CardFrameTitle,
   CardPanel,
+  SegmentedControl,
+  SegmentedControlItem,
+  SelectableCard,
   Switch,
-} from "./ui";
+} from "@/components/odk-ui";
 
 import type { AccentPreset } from "@/lib/themes";
 export type PrecisionAppearanceMode = "system" | "light" | "dark";
@@ -155,33 +158,28 @@ export function PrecisionAppearancePanel({
             <Globe size={13} strokeWidth={1.75} aria-hidden="true" />
             {t("settings.language")}
           </span>
-          <div
+          <SegmentedControl
             role="radiogroup"
             aria-labelledby="precision-language-label"
-            className="grid grid-cols-3 gap-1 rounded-lg border border-border-outline bg-background p-1"
+            className="grid w-full grid-cols-3"
           >
             {LOCALE_OPTIONS.map((option) => {
               const selected = localePreference === option.value;
               return (
-                <button
+                <SegmentedControlItem
                   key={option.value}
-                  type="button"
                   role="radio"
                   aria-checked={selected}
+                  data-checked={selected ? "" : undefined}
                   data-testid={`locale-option-${option.value}`}
                   onClick={() => setLocalePreference(option.value)}
-                  className={cn(
-                    "min-h-[34px] cursor-pointer truncate rounded-md border px-2.5 font-sans text-[12.5px] transition-colors focus-visible:outline-none focus-visible:ring-[3px] focus-visible:ring-foreground/[0.12]",
-                    selected
-                      ? "border-border-outline bg-surface font-semibold text-foreground shadow-sm"
-                      : "border-transparent bg-transparent font-medium text-foreground-secondary hover:text-foreground",
-                  )}
+                  className="min-h-[34px] truncate text-[12.5px]"
                 >
                   {t(option.labelKey)}
-                </button>
+                </SegmentedControlItem>
               );
             })}
-          </div>
+          </SegmentedControl>
         </div>
 
         {/* Appearance mode segmented switcher */}
@@ -192,34 +190,29 @@ export function PrecisionAppearancePanel({
           >
             {t("settings.appearanceMode")}
           </span>
-          <div
+          <SegmentedControl
             role="radiogroup"
             aria-labelledby="precision-appearance-mode-label"
-            className="grid grid-cols-3 gap-1 rounded-lg border border-border-outline bg-background p-1"
+            className="grid w-full grid-cols-3"
           >
             {APPEARANCE_OPTIONS.map(({ value, labelKey, Icon }) => {
               const selected = appearance === value;
               return (
-                <button
+                <SegmentedControlItem
                   key={value}
-                  type="button"
                   role="radio"
                   aria-checked={selected}
+                  data-checked={selected ? "" : undefined}
                   data-testid={`appearance-option-${value}`}
                   onClick={() => onAppearanceChange(value)}
-                  className={cn(
-                    "inline-flex min-h-[34px] cursor-pointer items-center justify-center gap-1.5 whitespace-nowrap rounded-md border px-2.5 font-sans text-[12.5px] transition-colors focus-visible:outline-none focus-visible:ring-[3px] focus-visible:ring-foreground/[0.12]",
-                    selected
-                      ? "border-border-outline bg-surface font-semibold text-foreground shadow-sm"
-                      : "border-transparent bg-transparent font-medium text-foreground-secondary hover:text-foreground",
-                  )}
+                  className="min-h-[34px] text-[12.5px]"
                 >
                   <Icon size={13} strokeWidth={1.8} />
                   <span>{t(labelKey)}</span>
-                </button>
+                </SegmentedControlItem>
               );
             })}
-          </div>
+          </SegmentedControl>
         </div>
 
         {/* 5 Accent Theme options */}
@@ -242,19 +235,14 @@ export function PrecisionAppearancePanel({
                 : `linear-gradient(135deg, ${option.swatch} 0%, ${option.swatchSecondary} 100%)`;
 
               return (
-                <button
+                <SelectableCard
                   key={option.id}
-                  type="button"
+                  selected={selected}
                   role="radio"
                   aria-checked={selected}
                   data-testid={`accent-card-${option.id}`}
                   onClick={() => onAccentChange(option.id)}
-                  className={cn(
-                    "relative flex min-h-[44px] cursor-pointer items-center justify-between gap-2 rounded-lg border px-2.5 py-2 text-left transition-colors focus-visible:outline-none focus-visible:ring-[3px] focus-visible:ring-foreground/[0.12]",
-                    selected
-                      ? "border-brand bg-surface text-foreground ring-1 ring-brand shadow-sm"
-                      : "border-transparent bg-background text-foreground-secondary hover:bg-surface-hover/70 hover:text-foreground",
-                  )}
+                  className="min-h-[44px]"
                 >
                   <span className="inline-flex min-w-0 items-center gap-2">
                     <span
@@ -279,7 +267,7 @@ export function PrecisionAppearancePanel({
                       aria-hidden="true"
                     />
                   ) : null}
-                </button>
+                </SelectableCard>
               );
             })}
           </div>

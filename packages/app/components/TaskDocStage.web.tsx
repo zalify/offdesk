@@ -17,7 +17,8 @@ import {
   CardFrameHeader,
   CardPanel,
   Input,
-} from "./ui";
+  UnstyledAction,
+} from "@/components/odk-ui";
 
 export interface TaskDocChecklistItem {
   id: string;
@@ -464,15 +465,14 @@ export function TaskDocStage({
 
             <CardPanel className="flex flex-col divide-y divide-border-outline overflow-hidden p-0">
               {checklist.map((item) => (
-                <button
+                <UnstyledAction
                   key={item.id}
-                  type="button"
                   role="checkbox"
                   aria-checked={item.checked}
                   data-testid={`task-doc-check-${item.id}`}
                   onClick={() => handleToggle(item)}
                   className={cn(
-                    "flex w-full cursor-pointer items-start gap-2.5 border-0 bg-transparent px-3 py-2.5 text-left font-sans text-[12.5px] leading-snug transition-colors hover:bg-surface-hover/50",
+                    "flex w-full items-start gap-2.5 px-3 py-2.5 text-left text-[12.5px] leading-snug transition-colors hover:bg-surface-hover/50",
                     item.checked
                       ? "text-foreground-muted line-through"
                       : "text-foreground",
@@ -492,7 +492,7 @@ export function TaskDocStage({
                     />
                   )}
                   <span>{item.label}</span>
-                </button>
+                </UnstyledAction>
               ))}
             </CardPanel>
           </CardFrame>
@@ -543,7 +543,7 @@ export function TaskDocStage({
         >
           <Input
             type="text"
-            inputSize="sm"
+            size="sm"
             value={draftComment}
             onChange={(e) => setDraftComment(e.target.value)}
             placeholder={isZh ? "添加评论或上下文备注…" : "Add a comment or context note…"}

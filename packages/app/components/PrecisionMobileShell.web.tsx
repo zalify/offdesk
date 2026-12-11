@@ -38,7 +38,18 @@ import {
   type PrecisionStageTab,
   type SidebarThreadViewMode,
 } from "./PrecisionDesktopShell.web";
-import { Button } from "./ui";
+import {
+  ActionChip,
+  BotAvatarTile,
+  Button,
+  IconButton,
+  NavRow,
+  StatusDot,
+  Tabs,
+  TabsList,
+  TabsTab,
+  UnstyledAction,
+} from "@/components/odk-ui";
 import { Logo } from "./Primitives.web";
 import {
   ConversationAgentLogo,
@@ -88,14 +99,6 @@ export interface PrecisionMobileShellProps {
   }) => ReactNode;
   renderSettings?: (ctx: { onClose: () => void }) => ReactNode;
 }
-
-const DOT_BG: Record<string, string> = {
-  run: "bg-brand",
-  wa: "bg-warning",
-  ok: "bg-success",
-  err: "bg-danger",
-  idle: "bg-foreground-muted",
-};
 
 /**
  * Live Coss UI mobile & foldable shell wired to real Hub Agents, Chats,
@@ -275,7 +278,7 @@ export function PrecisionMobileShell({
             <span className="text-[15px] font-semibold tracking-[0.01em]">ODK</span>
           </span>
           <div className="flex items-center gap-1">
-            <Button
+            <IconButton
               variant="ghost"
               size="icon-sm"
               onClick={() => {
@@ -285,15 +288,15 @@ export function PrecisionMobileShell({
               aria-label={isZh ? "设置" : "Settings"}
             >
               <Settings size={16} strokeWidth={1.8} />
-            </Button>
-            <Button
+            </IconButton>
+            <IconButton
               variant="ghost"
               size="icon-sm"
               onClick={() => setDrawerOpen(false)}
               aria-label={isZh ? "关闭" : "Close"}
             >
               <X size={16} strokeWidth={1.8} />
-            </Button>
+            </IconButton>
           </div>
         </div>
 
@@ -308,47 +311,40 @@ export function PrecisionMobileShell({
                 const active = activeThread?.id === agent.terminalId;
                 const initial = (agent.name.trim()[0] ?? "A").toUpperCase();
                 return (
-                  <button
+                  <BotAvatarTile
                     key={agent.id}
-                    type="button"
+                    label={agent.name}
+                    avatar={initial}
+                    active={active}
+                    className="w-[54px]"
+                    statusIndicator={
+                      <StatusDot
+                        tone={
+                          agent.status === "working"
+                            ? "run"
+                            : agent.status === "idle"
+                              ? "ok"
+                              : agent.status === "waiting"
+                                ? "wa"
+                                : "offline"
+                        }
+                        size="md"
+                        className="absolute right-0 bottom-0 border-2 border-background"
+                      />
+                    }
                     onClick={() => {
                       onSelectAgent?.(agent);
                       setActiveNav("chat");
                       setDrawerOpen(false);
                     }}
-                    className="flex w-[54px] shrink-0 flex-col items-center gap-1 rounded-xl border-0 bg-transparent p-1 text-center"
-                  >
-                    <span
-                      className={cn(
-                        "relative inline-flex h-10 w-10 items-center justify-center rounded-full border text-sm font-semibold shadow-xs",
-                        active
-                          ? "border-brand bg-brand-soft text-brand"
-                          : "border-border-outline bg-surface text-foreground",
-                      )}
-                    >
-                      {initial}
-                      <span
-                        className={cn(
-                          "absolute right-0 bottom-0 h-2.5 w-2.5 rounded-full border-2 border-background",
-                          agent.status === "working"
-                            ? "bg-brand"
-                            : agent.status === "idle"
-                              ? "bg-success"
-                              : agent.status === "waiting"
-                                ? "bg-warning"
-                                : "bg-foreground-muted",
-                        )}
-                      />
-                    </span>
-                    <span className="w-full truncate text-[11px] font-medium text-foreground-secondary">
-                      {agent.name}
-                    </span>
-                  </button>
+                  />
                 );
               })}
               {onNewAgent ? (
-                <button
-                  type="button"
+                <BotAvatarTile
+                  dashed
+                  label={isZh ? "添加" : "Add"}
+                  avatar={<Plus size={16} strokeWidth={2} />}
                   data-testid="precision-mobile-add-agent-btn"
                   onClick={() => {
                     setDrawerOpen(false);
@@ -356,18 +352,8 @@ export function PrecisionMobileShell({
                     setActiveNav("chat");
                   }}
                   aria-label={isZh ? "新建 Bot" : "New Bot"}
-                  className="flex w-[54px] shrink-0 flex-col items-center gap-1 rounded-xl border-0 bg-transparent p-1 text-center text-foreground-muted"
-                >
-                  <span
-                    className="inline-flex h-10 w-10 items-center justify-center rounded-full border border-dashed border-border-outline bg-surface/60 text-foreground-muted"
-                    aria-hidden="true"
-                  >
-                    <Plus size={16} strokeWidth={2} />
-                  </span>
-                  <span className="w-full truncate text-[11px] font-medium text-foreground-muted">
-                    {isZh ? "添加" : "Add"}
-                  </span>
-                </button>
+                  className="w-[54px]"
+                />
               ) : null}
             </div>
           </div>
@@ -405,34 +391,40 @@ export function PrecisionMobileShell({
               role="group"
               aria-label={isZh ? "对话分组方式" : "Chat grouping"}
             >
-              <button
-                type="button"
+              <IconButton
+                variant="ghost"
+                size="icon-xs"
+                active={threadViewMode === "recent"}
                 aria-pressed={threadViewMode === "recent"}
+                aria-label={isZh ? "按最近平铺" : "Recent list"}
                 title={isZh ? "按最近平铺" : "Recent list"}
                 onClick={() => handleChangeThreadViewMode("recent")}
                 className={cn(
-                  "inline-flex h-6 w-6 cursor-pointer items-center justify-center rounded-[5px] border-0 transition-colors",
+                  "h-6 w-6 rounded-[5px]",
                   threadViewMode === "recent"
                     ? "bg-surface text-foreground shadow-xs"
-                    : "bg-transparent text-foreground-muted",
+                    : "text-foreground-muted",
                 )}
               >
                 <List size={13} strokeWidth={2} />
-              </button>
-              <button
-                type="button"
+              </IconButton>
+              <IconButton
+                variant="ghost"
+                size="icon-xs"
+                active={threadViewMode === "project"}
                 aria-pressed={threadViewMode === "project"}
+                aria-label={isZh ? "按项目与工作区分组" : "Group by project & worktree"}
                 title={isZh ? "按项目与工作区分组" : "Group by project & worktree"}
                 onClick={() => handleChangeThreadViewMode("project")}
                 className={cn(
-                  "inline-flex h-6 w-6 cursor-pointer items-center justify-center rounded-[5px] border-0 transition-colors",
+                  "h-6 w-6 rounded-[5px]",
                   threadViewMode === "project"
                     ? "bg-surface text-foreground shadow-xs"
-                    : "bg-transparent text-foreground-muted",
+                    : "text-foreground-muted",
                 )}
               >
                 <FolderTree size={13} strokeWidth={2} />
-              </button>
+              </IconButton>
             </div>
           </div>
 
@@ -446,10 +438,9 @@ export function PrecisionMobileShell({
                 return (
                   <div key={group.key} className="mb-1 flex flex-col gap-0.5">
                     <div className="flex items-center gap-1 rounded-md px-1.5 py-1">
-                      <button
-                        type="button"
+                      <UnstyledAction
                         onClick={() => toggleProjectCollapsed(group.key)}
-                        className="flex min-w-0 flex-1 items-center gap-1.5 border-0 bg-transparent p-0 text-left text-xs font-medium text-foreground-secondary"
+                        className="flex min-w-0 flex-1 items-center gap-1.5 text-left text-xs font-medium text-foreground-secondary"
                       >
                         {isCollapsed ? (
                           <ChevronRight
@@ -475,10 +466,11 @@ export function PrecisionMobileShell({
                         <span className="shrink-0 font-mono text-[10px] text-foreground-muted">
                           {group.totalCount}
                         </span>
-                      </button>
+                      </UnstyledAction>
                       {onNewChatInCwd ? (
-                        <button
-                          type="button"
+                        <IconButton
+                          variant="ghost"
+                          size="icon-xs"
                           onClick={(e) => {
                             e.stopPropagation();
                             setDrawerOpen(false);
@@ -490,10 +482,10 @@ export function PrecisionMobileShell({
                               ? `在 ${group.name} 新建对话`
                               : `New chat in ${group.name}`
                           }
-                          className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded border-0 bg-transparent text-foreground-muted"
+                          className="h-6 w-6 shrink-0 text-foreground-muted"
                         >
                           <Plus size={13} strokeWidth={2} />
-                        </button>
+                        </IconButton>
                       ) : null}
                     </div>
 
@@ -514,18 +506,24 @@ export function PrecisionMobileShell({
                                   </span>
                                 </span>
                                 {onNewChatInCwd ? (
-                                  <button
-                                    type="button"
+                                  <IconButton
+                                    variant="ghost"
+                                    size="icon-xs"
                                     onClick={(e) => {
                                       e.stopPropagation();
                                       setDrawerOpen(false);
                                       onNewChatInCwd(wt.cwd);
                                       setActiveNav("chat");
                                     }}
-                                    className="inline-flex h-5 w-5 shrink-0 items-center justify-center rounded border-0 bg-transparent text-foreground-muted"
+                                    aria-label={
+                                      isZh
+                                        ? `在 ${wt.name ?? "主工作区"} 新建对话`
+                                        : `New chat in ${wt.name ?? "main"}`
+                                    }
+                                    className="h-5 w-5 shrink-0 text-foreground-muted"
                                   >
                                     <Plus size={12} strokeWidth={2} />
-                                  </button>
+                                  </IconButton>
                                 ) : null}
                               </div>
                             ) : null}
@@ -536,27 +534,27 @@ export function PrecisionMobileShell({
                               const agentBrand = resolveConversationAgent(rec);
                               const cleanTitle = cleanConversationTitle(rec.title);
                               return (
-                                <button
+                                <NavRow
                                   key={rec.id}
-                                  type="button"
+                                  active={active}
+                                  leading={
+                                    <ConversationAgentLogo
+                                      agent={agentBrand}
+                                      size={14}
+                                    />
+                                  }
                                   onClick={() => {
                                     onSelectThread(rec);
                                     setActiveNav("chat");
                                     setDrawerOpen(false);
                                   }}
-                                  className={cn(
-                                    "flex min-h-[38px] w-full shrink-0 items-center gap-2 rounded-lg border px-2 py-1.5 text-left text-[13px]",
-                                    active
-                                      ? "border-border-outline bg-surface font-medium text-foreground shadow-xs"
-                                      : "border-transparent bg-transparent text-foreground-secondary",
-                                  )}
+                                  className="min-h-[38px] shrink-0 px-2 text-[13px]"
                                 >
-                                  <ConversationAgentLogo agent={agentBrand} size={14} />
                                   <span className="shrink-0 font-mono text-[11px] font-semibold text-foreground-muted">
                                     {ref}
                                   </span>
                                   <span className="truncate">{cleanTitle}</span>
-                                </button>
+                                </NavRow>
                               );
                             })}
                           </div>
@@ -572,47 +570,41 @@ export function PrecisionMobileShell({
                 const agentBrand = resolveConversationAgent(rec);
                 const cleanTitle = cleanConversationTitle(rec.title);
                 return (
-                  <button
+                  <NavRow
                     key={rec.id}
-                    type="button"
+                    active={active}
+                    leading={
+                      <ConversationAgentLogo agent={agentBrand} size={14} />
+                    }
                     onClick={() => {
                       onSelectThread(rec);
                       setActiveNav("chat");
                       setDrawerOpen(false);
                     }}
-                    className={cn(
-                      "flex min-h-[38px] w-full shrink-0 items-center gap-2 rounded-lg border px-2.5 py-1.5 text-left text-[13px]",
-                      active
-                        ? "border-border-outline bg-surface font-medium text-foreground shadow-xs"
-                        : "border-transparent bg-transparent text-foreground-secondary",
-                    )}
+                    className="min-h-[38px] shrink-0 text-[13px]"
                   >
-                    <ConversationAgentLogo agent={agentBrand} size={14} />
                     <span className="shrink-0 font-mono text-[11px] font-semibold text-foreground-muted">
                       {ref}
                     </span>
                     <span className="truncate">{cleanTitle}</span>
-                  </button>
+                  </NavRow>
                 );
               })}
         </div>
 
         {/* Relay status footer — shows live WLAN Direct vs Cloud Relay & opens switcher */}
         {relay ? (
-          <button
-            type="button"
+          <ActionChip
             onClick={() => {
               setDrawerOpen(false);
               onRelayClick?.();
             }}
-            className="flex h-10 shrink-0 items-center justify-between gap-2 rounded-lg border border-border-outline bg-surface px-2.5 text-xs text-foreground-secondary shadow-xs"
+            className="flex h-10 w-full shrink-0 justify-between gap-2 rounded-lg px-2.5 text-xs shadow-xs"
           >
             <span className="inline-flex min-w-0 items-center gap-2">
-              <span
-                className={cn(
-                  "h-2 w-2 shrink-0 rounded-full",
-                  relay.mode === "offline" ? "bg-danger" : "bg-success",
-                )}
+              <StatusDot
+                tone={relay.mode === "offline" ? "err" : "ok"}
+                size="sm"
               />
               <span className="truncate font-medium text-foreground">
                 {relay.machineName}
@@ -631,7 +623,7 @@ export function PrecisionMobileShell({
                     ? "云端中继"
                     : "Relay"}
             </span>
-          </button>
+          </ActionChip>
         ) : null}
       </aside>
     </div>
@@ -659,53 +651,56 @@ export function PrecisionMobileShell({
           )}
         >
           <div className="flex flex-col items-center gap-2">
-            <Button
+            <IconButton
               variant="ghost"
               size="icon-sm"
               onClick={() => setDrawerOpen(true)}
               aria-label="Open drawer"
             >
               <Menu size={18} strokeWidth={1.8} />
-            </Button>
+            </IconButton>
             {onNewChat ? (
-              <Button
-                variant="default"
+              <IconButton
+                variant="primary"
                 size="icon-sm"
                 onClick={onNewChat}
                 aria-label={isZh ? "新对话" : "New chat"}
               >
                 <Plus size={16} strokeWidth={2} />
-              </Button>
+              </IconButton>
             ) : null}
             <div className="my-1 h-px w-6 bg-border-outline" />
             {navItems.map(({ id, label, icon: Icon }) => {
               const current = activeNav === id;
               return (
-                <button
+                <IconButton
                   key={id}
-                  type="button"
+                  variant="ghost"
+                  size="icon-lg"
+                  active={current}
                   onClick={() => setActiveNav(id)}
+                  aria-label={label}
                   title={label}
                   className={cn(
-                    "inline-flex h-10 w-10 items-center justify-center rounded-xl border transition-colors",
+                    "h-10 w-10 rounded-xl border",
                     current
                       ? "border-border-outline bg-surface text-brand shadow-xs"
-                      : "border-transparent bg-transparent text-foreground-muted",
+                      : "border-transparent text-foreground-muted",
                   )}
                 >
                   <Icon size={18} strokeWidth={1.8} />
-                </button>
+                </IconButton>
               );
             })}
           </div>
-          <Button
+          <IconButton
             variant="ghost"
             size="icon-sm"
             onClick={() => setActiveNav("settings")}
             aria-label={isZh ? "设置" : "Settings"}
           >
             <Settings size={17} strokeWidth={1.8} />
-          </Button>
+          </IconButton>
         </aside>
 
         {/* Main foldable body */}
@@ -731,31 +726,33 @@ export function PrecisionMobileShell({
                 <div style={{ width: split.hingeWidth }} className="shrink-0" aria-hidden="true" />
                 <section className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden rounded-2xl border border-border-outline bg-background shadow-xs">
                   <div className="flex h-12 shrink-0 items-center justify-between gap-1 px-2.5">
-                    <div className="flex min-w-0 items-center gap-1 overflow-x-auto">
-                      {stageTabs.map((tab) => (
-                        <button
-                          key={tab.id}
-                          type="button"
-                          onClick={() => setActiveStageTab(tab.id)}
-                          className={cn(
-                            "inline-flex h-7 shrink-0 items-center rounded-md border px-2.5 text-xs font-medium",
-                            activeStageTab === tab.id
-                              ? "border-border-outline bg-surface text-foreground shadow-xs"
-                              : "border-transparent bg-transparent text-foreground-secondary",
-                          )}
-                        >
-                          {tab.label}
-                        </button>
-                      ))}
-                    </div>
-                    <Button
+                    <Tabs
+                      value={activeStageTab}
+                      onValueChange={(val) =>
+                        setActiveStageTab(val as PrecisionStageTab)
+                      }
+                      className="min-w-0"
+                    >
+                      <TabsList size="sm" className="max-w-full overflow-x-auto">
+                        {stageTabs.map((tab) => (
+                          <TabsTab
+                            key={tab.id}
+                            value={tab.id}
+                            className="h-7 px-2.5 text-xs"
+                          >
+                            {tab.label}
+                          </TabsTab>
+                        ))}
+                      </TabsList>
+                    </Tabs>
+                    <IconButton
                       variant="ghost"
                       size="icon-xs"
                       onClick={() => setFoldableStageOpen(false)}
                       aria-label={isZh ? "收起右侧面板" : "Collapse stage"}
                     >
                       <X size={14} strokeWidth={1.8} />
-                    </Button>
+                    </IconButton>
                   </div>
                   <div className="-mx-px -mb-px min-h-0 flex-1 overflow-hidden rounded-t-xl border-t border-border-outline bg-surface">
                     {renderStageBody()}
@@ -802,7 +799,7 @@ export function PrecisionMobileShell({
         )}
       >
         <div className="flex min-w-0 items-center gap-2">
-          <Button
+          <IconButton
             variant="ghost"
             size="icon-sm"
             onClick={() => setDrawerOpen(true)}
@@ -810,7 +807,7 @@ export function PrecisionMobileShell({
             data-testid="precision-mobile-menu-btn"
           >
             <Menu size={18} strokeWidth={1.8} />
-          </Button>
+          </IconButton>
           <div className="flex min-w-0 items-center gap-1.5">
             {activeAgent ? (
               <span className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-brand-soft text-xs font-semibold text-brand">
@@ -841,24 +838,24 @@ export function PrecisionMobileShell({
 
         <div className="flex shrink-0 items-center gap-1">
           {activeNav === "chat" && activeAgent && renderAgentDossier ? (
-            <Button
+            <IconButton
               variant="outline"
               size="icon-sm"
               onClick={() => handleOpenStageTab("agent")}
               aria-label={isZh ? "调教与记忆" : "Profile"}
             >
               <SlidersHorizontal size={15} strokeWidth={1.8} />
-            </Button>
+            </IconButton>
           ) : null}
           {activeNav === "chat" ? (
-            <Button
+            <IconButton
               variant="outline"
               size="icon-sm"
               onClick={() => setStageSheetOpen(true)}
               aria-label={isZh ? "打开工具抽屉" : "Open stage"}
             >
               <PanelRight size={15} strokeWidth={1.8} />
-            </Button>
+            </IconButton>
           ) : null}
         </div>
       </header>
@@ -901,18 +898,17 @@ export function PrecisionMobileShell({
         {navItems.map(({ id, label, icon: Icon }) => {
           const active = activeNav === id;
           return (
-            <button
+            <UnstyledAction
               key={id}
-              type="button"
               onClick={() => setActiveNav(id)}
               className={cn(
-                "flex min-h-[44px] flex-col items-center justify-center gap-0.5 rounded-lg border-0 bg-transparent text-[11px] font-medium",
+                "flex min-h-[44px] flex-col items-center justify-center gap-0.5 rounded-lg text-[11px] font-medium",
                 active ? "text-brand" : "text-foreground-muted",
               )}
             >
               <Icon size={18} strokeWidth={active ? 2 : 1.75} />
               <span>{label}</span>
-            </button>
+            </UnstyledAction>
           );
         })}
       </nav>
@@ -932,31 +928,33 @@ export function PrecisionMobileShell({
             )}
           >
             <div className="flex h-12 shrink-0 items-center justify-between gap-2 border-b border-border-outline px-3">
-              <div className="flex items-center gap-1 overflow-x-auto">
-                {stageTabs.map((tab) => (
-                  <button
-                    key={tab.id}
-                    type="button"
-                    onClick={() => setActiveStageTab(tab.id)}
-                    className={cn(
-                      "inline-flex h-7 shrink-0 items-center rounded-md border px-2.5 text-xs font-medium",
-                      activeStageTab === tab.id
-                        ? "border-border-outline bg-surface text-foreground shadow-xs"
-                        : "border-transparent bg-transparent text-foreground-secondary",
-                    )}
-                  >
-                    {tab.label}
-                  </button>
-                ))}
-              </div>
-              <Button
+              <Tabs
+                value={activeStageTab}
+                onValueChange={(val) =>
+                  setActiveStageTab(val as PrecisionStageTab)
+                }
+                className="min-w-0"
+              >
+                <TabsList size="sm" className="max-w-full overflow-x-auto">
+                  {stageTabs.map((tab) => (
+                    <TabsTab
+                      key={tab.id}
+                      value={tab.id}
+                      className="h-7 px-2.5 text-xs"
+                    >
+                      {tab.label}
+                    </TabsTab>
+                  ))}
+                </TabsList>
+              </Tabs>
+              <IconButton
                 variant="ghost"
                 size="icon-xs"
                 onClick={() => setStageSheetOpen(false)}
                 aria-label={isZh ? "关闭" : "Close"}
               >
                 <X size={15} />
-              </Button>
+              </IconButton>
             </div>
             <div className="min-h-0 flex-1 overflow-hidden bg-surface">
               {renderStageBody()}

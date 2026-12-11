@@ -2,7 +2,7 @@ import React, { useMemo, useState } from "react";
 import { Layers, Maximize2, Monitor, Smartphone, Sparkles } from "lucide-react";
 import { cn } from "@/lib/cn";
 import { useI18n } from "@/lib/i18n";
-import { Badge, Button } from "./ui";
+import { ActionChip, Badge, Button } from "@/components/odk-ui";
 
 export type CanvasZoomLevel = 75 | 100 | 125;
 
@@ -199,21 +199,21 @@ export function LiveCanvasStage({
           {ZOOM_LEVELS.map((level) => {
             const active = currentZoom === level;
             return (
-              <button
+              <ActionChip
                 key={level}
-                type="button"
+                active={active}
                 data-testid={`canvas-zoom-${level}`}
                 aria-pressed={active}
                 onClick={() => handleZoom(level)}
                 className={cn(
-                  "cursor-pointer rounded border-0 px-2 py-0.5 font-mono text-[11px] transition-colors",
+                  "rounded border-0 px-2 py-0.5 font-mono text-[11px]",
                   active
                     ? "bg-surface font-semibold text-foreground shadow-sm ring-1 ring-inset ring-border"
-                    : "bg-transparent font-normal text-foreground-muted hover:text-foreground",
+                    : "bg-transparent font-normal text-foreground-muted hover:bg-transparent hover:text-foreground",
                 )}
               >
                 {level}%
-              </button>
+              </ActionChip>
             );
           })}
         </div>
