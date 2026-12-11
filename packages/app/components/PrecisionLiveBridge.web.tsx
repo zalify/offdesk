@@ -97,10 +97,8 @@ import {
   PrecisionAdoptAgentDialog,
   type AdoptAgentDialogState,
 } from "./PrecisionAdoptAgentDialog.web";
-import {
-  PrecisionLiveChatHeader,
-  PrecisionSessionContextStrip,
-} from "./PrecisionLiveChatHeader.web";
+import { resolveConversationAgent } from "./PrecisionAgentIcon.web";
+import { PrecisionLiveChatHeader } from "./PrecisionLiveChatHeader.web";
 
 export {
   UI_MODE_STORAGE_KEY,
@@ -201,6 +199,9 @@ export function PrecisionLiveBridge({
           const custom = term.custom_title?.trim();
           if (custom) customTitleById.set(term.id, custom);
         }
+        const existingById = new Map(
+          taskRefStore.list().map((r) => [r.id, r]),
+        );
         const liveItems: {
           id: string;
           title: string;
@@ -221,20 +222,36 @@ export function PrecisionLiveBridge({
                 status: mapAgentStatusToLocal(s.status),
                 createdAt: s.created_at_ms ?? 0,
               }))
-            : (snapshot.terminals ?? []).map((term) => ({
-                id: term.id,
-                title:
-                  term.custom_title?.trim() ||
-                  term.title ||
-                  term.cwd ||
-                  "Terminal",
-                cwd: term.cwd || "~",
-                machineId: term.machine_id,
-                agentKind: "terminal",
-                status: "in-progress" as const,
-                createdAt:
-                  (term as { created_at?: number }).created_at ?? 0,
-              }));
+            : (snapshot.terminals ?? []).map((term) => {
+                // Infer agent brand from the underlying PTY title (not custom_title),
+                // so renaming a conversation keeps its colorful agent logo.
+                const inferred = resolveConversationAgent({
+                  agentKind:
+                    (term as { agent_kind?: string }).agent_kind ?? "terminal",
+                  title: term.title,
+                });
+                const prevKind = existingById.get(term.id)?.agentKind;
+                const agentKind =
+                  inferred !== "terminal"
+                    ? inferred
+                    : prevKind && prevKind !== "terminal"
+                      ? prevKind
+                      : "terminal";
+                return {
+                  id: term.id,
+                  title:
+                    term.custom_title?.trim() ||
+                    term.title ||
+                    term.cwd ||
+                    "Terminal",
+                  cwd: term.cwd || "~",
+                  machineId: term.machine_id,
+                  agentKind,
+                  status: "in-progress" as const,
+                  createdAt:
+                    (term as { created_at?: number }).created_at ?? 0,
+                };
+              });
 
         // Deterministic chronological order so first-time Hub assignment & fallback match across all devices
         liveItems.sort((a, b) => {
@@ -641,15 +658,19 @@ export function PrecisionLiveBridge({
     async (record: LocalAgentTaskRecord, nextTitle: string) => {
       const trimmed = nextTitle.trim();
       if (!trimmed || trimmed === record.title) return;
-      taskRefStore.update(record.id, { title: trimmed });
+      const preservedAgentKind = resolveConversationAgent(record);
+      taskRefStore.update(record.id, {
+        title: trimmed,
+        ...(preservedAgentKind !== "terminal"
+          ? { agentKind: preservedAgentKind }
+          : null),
+      });
       setHubSnapshot((prev) =>
         prev
           ? {
               ...prev,
               terminals: (prev.terminals ?? []).map((t) =>
-                t.id === record.id
-                  ? { ...t, title: trimmed, custom_title: trimmed }
-                  : t,
+                t.id === record.id ? { ...t, custom_title: trimmed } : t,
               ),
               agent_sessions: (prev.agent_sessions ?? []).map((s) =>
                 s.id === record.id ? { ...s, title: trimmed } : s,
@@ -1073,13 +1094,6 @@ export function PrecisionLiveBridge({
                 "-mx-px -mb-px rounded-t-xl border-t border-border-outline shadow-xs",
             )}
           >
-            {activeThread ? (
-              <PrecisionSessionContextStrip
-                activeThread={activeThread}
-                onSelectStageTab={onSelectStageTab}
-              />
-            ) : null}
-
             <div className="flex min-h-0 flex-1 flex-col">
               <PrecisionChatPane
                 activeThread={activeThread}

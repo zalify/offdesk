@@ -206,6 +206,26 @@ export function PrecisionLiveChatHeader({
               </Button>
             ) : null}
 
+            {activeThread ? (
+              <Button
+                variant="ghost"
+                size="icon-sm"
+                data-testid="precision-header-terminal-btn"
+                onClick={() => onSelectStageTab("terminal")}
+                aria-label={isZh ? "打开终端" : "Open terminal"}
+                title={
+                  activeThread.cwd
+                    ? `${isZh ? "打开终端" : "Open terminal"} · ${activeThread.cwd}`
+                    : isZh
+                      ? "打开终端"
+                      : "Open terminal"
+                }
+                style={{ WebkitAppRegion: "no-drag" } as React.CSSProperties}
+              >
+                <Terminal size={15} strokeWidth={1.75} />
+              </Button>
+            ) : null}
+
             {!stageOpen ? (
               <Button
                 variant="outline"
@@ -215,8 +235,8 @@ export function PrecisionLiveChatHeader({
                 aria-label={isZh ? "展开右侧工具面板" : "Open stage panel"}
                 title={
                   isZh
-                    ? "展开画布 / 文档 / 文件 / 终端"
-                    : "Open Canvas / Doc / Files / Terminal"
+                    ? "展开 Artifacts / 任务 / 文件 / 终端"
+                    : "Open Artifacts / Tasks / Files / Terminal"
                 }
                 style={{ WebkitAppRegion: "no-drag" } as React.CSSProperties}
               >
@@ -227,40 +247,5 @@ export function PrecisionLiveChatHeader({
         </div>
       ) : null}
     </>
-  );
-}
-
-export function PrecisionSessionContextStrip({
-  activeThread,
-  onSelectStageTab,
-}: {
-  activeThread: LocalAgentTaskRecord;
-  onSelectStageTab: (tab: PrecisionStageTab) => void;
-}) {
-  const { locale } = useI18n();
-  const isZh = locale === "zh-CN";
-
-  return (
-    <div className="box-border flex h-10 shrink-0 items-center justify-between gap-2.5 border-b border-border-outline bg-surface px-4 text-[12.5px] leading-[18px] text-foreground-secondary">
-      <div className="flex min-w-0 items-center gap-2 overflow-hidden">
-        <span className="shrink-0 font-mono text-[11px] text-foreground-secondary">
-          {activeThread.agentKind}
-        </span>
-        <span className="shrink-0 text-foreground-muted">·</span>
-        <span className="min-w-0 truncate font-mono text-xs text-foreground-muted">
-          {activeThread.machineId}
-          {activeThread.cwd ? ` ${activeThread.cwd}` : ""}
-        </span>
-      </div>
-
-      <button
-        type="button"
-        onClick={() => onSelectStageTab("terminal")}
-        className="inline-flex shrink-0 cursor-pointer items-center gap-1 border-0 bg-transparent p-0 font-sans text-xs font-medium text-brand hover:underline"
-      >
-        <Terminal size={13} strokeWidth={1.8} />
-        <span>{isZh ? "终端" : "Terminal"}</span>
-      </button>
-    </div>
   );
 }
