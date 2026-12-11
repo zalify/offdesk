@@ -36,7 +36,7 @@ export function Dialog({
           <BaseDialog.Popup
             data-testid={testId}
             className={cn(
-              "pointer-events-auto flex w-full max-w-md flex-col overflow-hidden rounded-2xl border border-border-outline bg-surface font-sans text-foreground shadow-2xl outline-none",
+              "pointer-events-auto flex max-h-[88dvh] w-full max-w-md flex-col overflow-hidden rounded-2xl border border-border-outline bg-surface font-sans text-foreground shadow-2xl outline-none",
               className,
             )}
           >
@@ -96,7 +96,10 @@ export function DialogBody({
 }: React.HTMLAttributes<HTMLDivElement>) {
   return (
     <div
-      className={cn("flex flex-col gap-3 px-5 py-4", className)}
+      className={cn(
+        "flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto px-5 py-4",
+        className,
+      )}
       {...props}
     />
   );

@@ -265,7 +265,7 @@ export function PrecisionNewChatDialog({
                     type="button"
                     onClick={() => setMachineId(m.id)}
                     className={cn(
-                      "inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-lg border px-2.5 text-[13px] font-medium transition-colors",
+                      "inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-lg border px-2.5 text-[13px] font-medium outline-none transition-colors focus-visible:ring-[3px] focus-visible:ring-foreground/[0.08]",
                       selected
                         ? "border-brand bg-brand-soft text-brand"
                         : "border-border-outline bg-surface text-foreground-secondary hover:bg-background hover:text-foreground",
@@ -303,29 +303,30 @@ export function PrecisionNewChatDialog({
             {ENGINE_OPTIONS.map((opt) => {
               const selected = engine === opt.id;
               const installed = installedByEngine.get(opt.id);
+              const shortVersion = installed?.version
+                ? `v${(installed.version.match(/\d+\.\d+(?:\.\d+)?/)?.[0] ?? installed.version.replace(/^v/i, ""))}`
+                : opt.hint;
               return (
                 <button
                   key={opt.id}
                   type="button"
                   onClick={() => setEngine(opt.id)}
                   className={cn(
-                    "flex cursor-pointer flex-col items-start gap-0.5 rounded-xl border px-2.5 py-2 text-left transition-colors",
+                    "flex min-w-0 cursor-pointer flex-col items-start gap-0.5 overflow-hidden rounded-xl border px-2.5 py-2 text-left outline-none transition-colors focus-visible:ring-[3px] focus-visible:ring-foreground/[0.08]",
                     selected
                       ? "border-brand bg-brand-soft text-foreground"
                       : "border-border-outline bg-background text-foreground-secondary hover:bg-surface-hover/50 hover:text-foreground",
                   )}
                 >
-                  <span className="text-[12.5px] font-semibold leading-tight">
+                  <span className="w-full truncate text-[12.5px] font-semibold leading-tight">
                     {opt.id === "antigravity"
                       ? "Antigravity"
                       : opt.id === "claude"
                         ? "Claude"
                         : "Codex"}
                   </span>
-                  <span className="truncate text-[11px] text-foreground-muted">
-                    {installed?.version
-                      ? `v${installed.version.replace(/^v/i, "")}`
-                      : opt.hint}
+                  <span className="w-full truncate text-[11px] text-foreground-muted">
+                    {shortVersion}
                   </span>
                 </button>
               );
@@ -361,7 +362,7 @@ export function PrecisionNewChatDialog({
                   onClick={() => setCwd(dir)}
                   title={dir}
                   className={cn(
-                    "max-w-[200px] cursor-pointer truncate rounded-md border px-2 py-0.5 font-mono text-[11px] transition-colors",
+                    "max-w-full cursor-pointer truncate rounded-md border px-2 py-0.5 font-mono text-[11px] outline-none transition-colors focus-visible:ring-[3px] focus-visible:ring-foreground/[0.08] sm:max-w-[200px]",
                     cwd === dir
                       ? "border-brand bg-brand-soft text-brand"
                       : "border-border-outline bg-background text-foreground-muted hover:text-foreground",

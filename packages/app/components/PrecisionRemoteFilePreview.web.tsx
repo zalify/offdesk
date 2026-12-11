@@ -7,8 +7,10 @@ import {
   FileCode2,
   Loader2,
 } from "lucide-react";
+import { readFile as apiReadFile } from "@/lib/api";
 import { pathBasename } from "@/lib/assistantAttach";
-import { fetchRemoteFile } from "@/lib/fetchRemoteFile";
+import { describeFetchError } from "@/lib/fetchRemoteFile";
+import { saveDownloadedFile, type SavedDownload } from "@/lib/saveDownload";
 import { useI18n } from "@/lib/i18n";
 import {
   fetchPrecisionRemotePreview,
@@ -37,6 +39,10 @@ export function PrecisionRemoteFilePreview({
 
   const [loading, setLoading] = useState(true);
   const [downloading, setDownloading] = useState(false);
+  const [downloadResult, setDownloadResult] = useState<{
+    saved?: SavedDownload;
+    error?: string;
+  } | null>(null);
   const [preview, setPreview] = useState<RemoteFilePreview | null>(null);
   const [error, setError] = useState<string | null>(null);
 
@@ -45,18 +51,29 @@ export function PrecisionRemoteFilePreview({
     setLoading(true);
     setError(null);
     setPreview(null);
+    setDownloadResult(null);
 
     const ext = fileName.toLowerCase().split(".").pop() ?? "";
     const knownBinaryExts = new Set([
+      "apk",
+      "aab",
+      "ipa",
       "dmg",
       "pkg",
+      "deb",
+      "rpm",
       "zip",
       "tar",
       "gz",
+      "7z",
+      "rar",
       "exe",
       "msi",
       "app",
       "pdf",
+      "docx",
+      "xlsx",
+      "pptx",
       "png",
       "jpg",
       "jpeg",
@@ -64,9 +81,19 @@ export function PrecisionRemoteFilePreview({
       "webp",
       "ico",
       "icns",
+      "mp4",
+      "mov",
+      "mkv",
+      "mp3",
+      "wav",
       "woff",
       "woff2",
       "ttf",
+      "so",
+      "dylib",
+      "wasm",
+      "bin",
+      "iso",
     ]);
 
     if (knownBinaryExts.has(ext)) {
@@ -112,9 +139,24 @@ export function PrecisionRemoteFilePreview({
   const handleDownload = () => {
     if (downloading) return;
     setDownloading(true);
-    void fetchRemoteFile({ machineId, path, cwd }).finally(() => {
-      setDownloading(false);
-    });
+    setDownloadResult(null);
+    void apiReadFile(machineId, path, cwd)
+      .then((file) =>
+        saveDownloadedFile({
+          filename: file.name || fileName,
+          mime: file.mime || "application/octet-stream",
+          dataBase64: file.data_base64,
+        }),
+      )
+      .then((saved) => {
+        setDownloadResult({ saved });
+      })
+      .catch((err) => {
+        setDownloadResult({ error: describeFetchError(err, path) });
+      })
+      .finally(() => {
+        setDownloading(false);
+      });
   };
 
   const lines =
@@ -242,13 +284,14 @@ export function PrecisionRemoteFilePreview({
               size="default"
               disabled={downloading}
               onClick={handleDownload}
+              className="max-w-full"
             >
               {downloading ? (
-                <Loader2 size={15} className="animate-spin" />
+                <Loader2 size={15} className="shrink-0 animate-spin" />
               ) : (
-                <Download size={15} strokeWidth={2} />
+                <Download size={15} strokeWidth={2} className="shrink-0" />
               )}
-              <span>
+              <span className="truncate">
                 {downloading
                   ? isZh
                     ? "正在下载…"
@@ -258,6 +301,28 @@ export function PrecisionRemoteFilePreview({
                     : `Download ${fileName}`}
               </span>
             </Button>
+            {downloadResult?.saved ? (
+              <div className="flex max-w-[360px] flex-col items-center gap-2 rounded-xl border border-border-outline bg-background px-3.5 py-2.5 text-xs text-foreground">
+                <span className="break-all text-foreground-secondary">
+                  {isZh
+                    ? `已保存到 ${downloadResult.saved.location}`
+                    : `Saved to ${downloadResult.saved.location}`}
+                </span>
+                {downloadResult.saved.open ? (
+                  <Button
+                    variant="outline"
+                    size="xs"
+                    onClick={() => void downloadResult.saved?.open?.()}
+                  >
+                    {isZh ? "打开文件" : "Open file"}
+                  </Button>
+                ) : null}
+              </div>
+            ) : downloadResult?.error ? (
+              <div className="max-w-[360px] rounded-xl border border-danger/30 bg-danger/10 px-3 py-2 text-xs text-danger">
+                {downloadResult.error}
+              </div>
+            ) : null}
           </div>
         ) : lines ? (
           <pre className="m-0 py-3 font-mono text-xs leading-[19px] text-foreground [tab-size:2]">
