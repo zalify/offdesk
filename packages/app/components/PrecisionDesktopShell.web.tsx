@@ -8,9 +8,14 @@ import React, {
 } from "react";
 import {
   CheckSquare,
+  ChevronDown,
+  ChevronRight,
   Copy,
   FileText,
   Folder,
+  FolderTree,
+  GitBranch,
+  List,
   MessageSquare,
   PanelRightClose,
   Plus,
@@ -231,6 +236,118 @@ export function formatRelayStatusLabel(
   return `${relay.machineName} · ${modeLabel}`;
 }
 
+export const SIDEBAR_THREAD_VIEW_STORAGE_KEY = "offdesk:sidebar-thread-view";
+export type SidebarThreadViewMode = "recent" | "project";
+
+export interface ThreadWorktreeBucket {
+  key: string;
+  name: string | null;
+  cwd: string;
+  threads: LocalAgentTaskRecord[];
+}
+
+export interface ThreadProjectGroup {
+  key: string;
+  name: string;
+  cwd: string;
+  worktrees: ThreadWorktreeBucket[];
+  totalCount: number;
+}
+
+function parseProjectAndWorktree(rawCwd?: string | null): {
+  projectKey: string;
+  projectName: string;
+  projectCwd: string;
+  worktreeName: string | null;
+  worktreeCwd: string;
+} {
+  const trimmed = (rawCwd ?? "").trim();
+  if (!trimmed || trimmed === "~") {
+    return {
+      projectKey: "~",
+      projectName: "~",
+      projectCwd: "~",
+      worktreeName: null,
+      worktreeCwd: "~",
+    };
+  }
+  const normalized =
+    trimmed.length > 1 ? trimmed.replace(/[\\/]+$/, "") : trimmed;
+
+  // Match nested worktree paths: <project>/.worktrees/<branch> or <project>/worktrees/<branch>
+  const worktreeMatch = normalized.match(
+    /^(.+?)[\\/](?:\.worktrees|worktrees)[\\/](.+)$/,
+  );
+  if (worktreeMatch) {
+    const projectCwd = worktreeMatch[1] || "~";
+    const worktreeName = worktreeMatch[2] || "worktree";
+    const parts = projectCwd.split(/[\\/]/).filter(Boolean);
+    const projectName = parts[parts.length - 1] ?? projectCwd;
+    return {
+      projectKey: projectCwd,
+      projectName,
+      projectCwd,
+      worktreeName,
+      worktreeCwd: normalized,
+    };
+  }
+
+  const parts = normalized.split(/[\\/]/).filter(Boolean);
+  const projectName = parts[parts.length - 1] ?? normalized;
+  return {
+    projectKey: normalized,
+    projectName,
+    projectCwd: normalized,
+    worktreeName: null,
+    worktreeCwd: normalized,
+  };
+}
+
+/**
+ * Group threads into collapsible `Project -> Worktree -> Session` buckets while
+ * preserving the input recency order of projects, worktrees, and threads.
+ */
+export function groupThreadsByProject(
+  threads: readonly LocalAgentTaskRecord[],
+): ThreadProjectGroup[] {
+  const projectMap = new Map<string, ThreadProjectGroup>();
+  const groups: ThreadProjectGroup[] = [];
+
+  for (const record of threads) {
+    const parsed = parseProjectAndWorktree(record.cwd);
+    let group = projectMap.get(parsed.projectKey);
+    if (!group) {
+      group = {
+        key: parsed.projectKey,
+        name: parsed.projectName,
+        cwd: parsed.projectCwd,
+        worktrees: [],
+        totalCount: 0,
+      };
+      projectMap.set(parsed.projectKey, group);
+      groups.push(group);
+    }
+
+    const wtKey = parsed.worktreeName
+      ? `${parsed.projectKey}::${parsed.worktreeName}`
+      : `${parsed.projectKey}::__main__`;
+    let bucket = group.worktrees.find((w) => w.key === wtKey);
+    if (!bucket) {
+      bucket = {
+        key: wtKey,
+        name: parsed.worktreeName,
+        cwd: parsed.worktreeCwd,
+        threads: [],
+      };
+      group.worktrees.push(bucket);
+    }
+    bucket.threads.push(record);
+    group.totalCount += 1;
+  }
+
+  return groups;
+}
+
 export function resolveActiveThread(
   threads: readonly LocalAgentTaskRecord[],
   activeThreadId: string | null,
@@ -266,6 +383,8 @@ export interface PrecisionDesktopShellProps {
   onDeleteThread?: (record: LocalAgentTaskRecord) => void;
   /** Called when the user clicks "+ New chat" in the left sidebar. */
   onNewChat?: () => void;
+  /** Called when the user clicks the per-project/worktree `+` button in grouped view. */
+  onNewChatInCwd?: (cwd: string) => void;
   /** Called when the user clicks the circular `+` button at the end of the Agents strip. */
   onNewAgent?: () => void;
 
@@ -377,6 +496,7 @@ export function PrecisionDesktopShell({
   onSelectThread,
   onDeleteThread,
   onNewChat,
+  onNewChatInCwd,
   onNewAgent,
   agents = [],
   onSelectAgent,
@@ -403,6 +523,39 @@ export function PrecisionDesktopShell({
 
   const [stageOpen, setStageOpen] = useState<boolean>(defaultStageOpen);
   const [paletteOpen, setPaletteOpen] = useState<boolean>(false);
+  const [threadViewMode, setThreadViewMode] = useState<SidebarThreadViewMode>(
+    () => {
+      if (typeof window === "undefined") return "recent";
+      try {
+        const saved = window.localStorage.getItem(
+          SIDEBAR_THREAD_VIEW_STORAGE_KEY,
+        );
+        return saved === "project" ? "project" : "recent";
+      } catch {
+        return "recent";
+      }
+    },
+  );
+  const [collapsedProjects, setCollapsedProjects] = useState<
+    Record<string, boolean>
+  >({});
+  const handleChangeThreadViewMode = useCallback(
+    (mode: SidebarThreadViewMode) => {
+      setThreadViewMode(mode);
+      try {
+        window.localStorage.setItem(SIDEBAR_THREAD_VIEW_STORAGE_KEY, mode);
+      } catch {
+        // Ignore storage errors in private / SSR contexts.
+      }
+    },
+    [],
+  );
+  const toggleProjectCollapsed = useCallback((projectKey: string) => {
+    setCollapsedProjects((prev) => ({
+      ...prev,
+      [projectKey]: !prev[projectKey],
+    }));
+  }, []);
   const [contextMenu, setContextMenu] = useState<
     | { kind: "thread"; x: number; y: number; record: LocalAgentTaskRecord }
     | { kind: "agent"; x: number; y: number; agent: PrecisionAgentMember }
@@ -825,55 +978,265 @@ export function PrecisionDesktopShell({
           role="list"
           aria-label="Active threads"
           data-testid="precision-threads-list"
+          data-thread-view={threadViewMode}
         >
-          <div className="px-2.5 pb-1 font-sans text-xs font-medium text-foreground-muted">
-            {isZh
-              ? `对话 (${regularThreads.length})`
-              : `Chats (${regularThreads.length})`}
-          </div>
-          {regularThreads.map((record) => {
-            const isActive = activeThread?.id === record.id;
-            const displayRef = formatThreadDisplayRef(record);
-            const dotVariant = resolveThreadDotVariant(record.status);
-            return (
+          <div className="flex items-center justify-between gap-1 px-2.5 pb-1">
+            <span className="font-sans text-xs font-medium text-foreground-muted">
+              {isZh
+                ? `对话 (${regularThreads.length})`
+                : `Chats (${regularThreads.length})`}
+            </span>
+            <div
+              className="inline-flex items-center rounded-md border border-border-outline bg-background-secondary/70 p-0.5"
+              role="group"
+              aria-label={isZh ? "对话分组方式" : "Chat grouping"}
+            >
               <button
-                key={record.id}
                 type="button"
-                role="listitem"
+                data-testid="precision-threads-view-recent"
+                aria-pressed={threadViewMode === "recent"}
+                title={isZh ? "按最近平铺" : "Recent list"}
+                onClick={() => handleChangeThreadViewMode("recent")}
                 className={cn(
-                  "box-border flex min-h-8 w-full cursor-pointer items-center gap-2 rounded-lg border px-2.5 py-1.5 text-left font-sans text-[13px] transition-all duration-150",
-                  isActive
-                    ? "border-border-outline bg-surface text-foreground shadow-sm"
-                    : "border-transparent bg-transparent text-foreground-muted hover:bg-surface-hover/60 hover:text-foreground",
+                  "inline-flex h-5 w-5 cursor-pointer items-center justify-center rounded-[5px] border-0 transition-colors",
+                  threadViewMode === "recent"
+                    ? "bg-surface text-foreground shadow-xs"
+                    : "bg-transparent text-foreground-muted hover:text-foreground",
                 )}
-                data-active={isActive ? "true" : "false"}
-                data-testid={`precision-thread-${record.ref}`}
-                onClick={() => handleSelectThread(record)}
-                onContextMenu={(e) => {
-                  e.preventDefault();
-                  e.stopPropagation();
-                  setContextMenu({
-                    kind: "thread",
-                    x: e.clientX,
-                    y: e.clientY,
-                    record,
-                  });
-                }}
-                title={`${displayRef} · ${record.title}`}
               >
-                <span className={dotClass(dotVariant)} aria-hidden="true" />
-                <span
-                  className={cn(
-                    "shrink-0 font-mono text-[11px] font-medium",
-                    isActive ? "text-brand" : "text-foreground-muted",
-                  )}
-                >
-                  {displayRef}
-                </span>
-                <span className="min-w-0 flex-1 truncate">{record.title}</span>
+                <List size={12} strokeWidth={2} />
               </button>
-            );
-          })}
+              <button
+                type="button"
+                data-testid="precision-threads-view-project"
+                aria-pressed={threadViewMode === "project"}
+                title={isZh ? "按项目与工作区分组" : "Group by project & worktree"}
+                onClick={() => handleChangeThreadViewMode("project")}
+                className={cn(
+                  "inline-flex h-5 w-5 cursor-pointer items-center justify-center rounded-[5px] border-0 transition-colors",
+                  threadViewMode === "project"
+                    ? "bg-surface text-foreground shadow-xs"
+                    : "bg-transparent text-foreground-muted hover:text-foreground",
+                )}
+              >
+                <FolderTree size={12} strokeWidth={2} />
+              </button>
+            </div>
+          </div>
+
+          {threadViewMode === "project"
+            ? groupThreadsByProject(regularThreads).map((group) => {
+                const isCollapsed = Boolean(collapsedProjects[group.key]);
+                const hasMultipleOrNamedWorktrees =
+                  group.worktrees.length > 1 ||
+                  group.worktrees.some((wt) => wt.name !== null);
+
+                return (
+                  <div
+                    key={group.key}
+                    className="mb-1 flex flex-col gap-0.5"
+                    data-testid={`precision-project-group-${group.name}`}
+                  >
+                    <div className="group/proj flex items-center gap-1 rounded-md px-1.5 py-1 hover:bg-surface-hover/50">
+                      <button
+                        type="button"
+                        onClick={() => toggleProjectCollapsed(group.key)}
+                        className="flex min-w-0 flex-1 cursor-pointer items-center gap-1.5 border-0 bg-transparent p-0 text-left font-sans text-xs font-medium text-foreground-secondary hover:text-foreground"
+                        title={group.cwd}
+                      >
+                        {isCollapsed ? (
+                          <ChevronRight
+                            size={12}
+                            strokeWidth={2}
+                            className="shrink-0 text-foreground-muted"
+                          />
+                        ) : (
+                          <ChevronDown
+                            size={12}
+                            strokeWidth={2}
+                            className="shrink-0 text-foreground-muted"
+                          />
+                        )}
+                        <Folder
+                          size={12}
+                          strokeWidth={1.8}
+                          className="shrink-0 text-foreground-muted"
+                        />
+                        <span className="min-w-0 flex-1 truncate">
+                          {group.name}
+                        </span>
+                        <span className="shrink-0 font-mono text-[10px] text-foreground-muted">
+                          {group.totalCount}
+                        </span>
+                      </button>
+                      {onNewChatInCwd ? (
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            onNewChatInCwd(group.cwd);
+                            handleSelectNav("chat");
+                          }}
+                          title={
+                            isZh
+                              ? `在 ${group.name} 新建对话`
+                              : `New chat in ${group.name}`
+                          }
+                          aria-label={
+                            isZh
+                              ? `在 ${group.name} 新建对话`
+                              : `New chat in ${group.name}`
+                          }
+                          data-testid={`precision-project-new-${group.name}`}
+                          className="inline-flex h-5 w-5 shrink-0 cursor-pointer items-center justify-center rounded border-0 bg-transparent text-foreground-muted opacity-0 transition-opacity hover:bg-surface hover:text-foreground group-hover/proj:opacity-100 focus-visible:opacity-100"
+                        >
+                          <Plus size={12} strokeWidth={2} />
+                        </button>
+                      ) : null}
+                    </div>
+
+                    {!isCollapsed ? (
+                      <div className="flex flex-col gap-0.5 pl-2">
+                        {group.worktrees.map((wt) => (
+                          <div key={wt.key} className="flex flex-col gap-0.5">
+                            {hasMultipleOrNamedWorktrees ? (
+                              <div className="group/wt flex items-center justify-between gap-1 px-2 pt-1 pb-0.5">
+                                <span
+                                  className="inline-flex min-w-0 items-center gap-1 font-mono text-[10.5px] font-medium text-foreground-muted"
+                                  title={wt.cwd}
+                                >
+                                  <GitBranch
+                                    size={11}
+                                    strokeWidth={1.8}
+                                    className="shrink-0"
+                                  />
+                                  <span className="truncate">
+                                    {wt.name ?? (isZh ? "主工作区" : "main")}
+                                  </span>
+                                </span>
+                                {onNewChatInCwd ? (
+                                  <button
+                                    type="button"
+                                    onClick={(e) => {
+                                      e.stopPropagation();
+                                      onNewChatInCwd(wt.cwd);
+                                      handleSelectNav("chat");
+                                    }}
+                                    title={
+                                      isZh
+                                        ? `在 ${wt.name ?? "主工作区"} 新建对话`
+                                        : `New chat in ${wt.name ?? "main"}`
+                                    }
+                                    className="inline-flex h-4 w-4 shrink-0 cursor-pointer items-center justify-center rounded border-0 bg-transparent text-foreground-muted opacity-0 transition-opacity hover:bg-surface hover:text-foreground group-hover/wt:opacity-100 focus-visible:opacity-100"
+                                  >
+                                    <Plus size={11} strokeWidth={2} />
+                                  </button>
+                                ) : null}
+                              </div>
+                            ) : null}
+
+                            {wt.threads.map((record) => {
+                              const isActive = activeThread?.id === record.id;
+                              const displayRef = formatThreadDisplayRef(record);
+                              const dotVariant = resolveThreadDotVariant(
+                                record.status,
+                              );
+                              return (
+                                <button
+                                  key={record.id}
+                                  type="button"
+                                  role="listitem"
+                                  className={cn(
+                                    "box-border flex min-h-8 w-full cursor-pointer items-center gap-2 rounded-lg border px-2 py-1.5 text-left font-sans text-[13px] transition-all duration-150",
+                                    isActive
+                                      ? "border-border-outline bg-surface text-foreground shadow-sm"
+                                      : "border-transparent bg-transparent text-foreground-muted hover:bg-surface-hover/60 hover:text-foreground",
+                                  )}
+                                  data-active={isActive ? "true" : "false"}
+                                  data-testid={`precision-thread-${record.ref}`}
+                                  onClick={() => handleSelectThread(record)}
+                                  onContextMenu={(e) => {
+                                    e.preventDefault();
+                                    e.stopPropagation();
+                                    setContextMenu({
+                                      kind: "thread",
+                                      x: e.clientX,
+                                      y: e.clientY,
+                                      record,
+                                    });
+                                  }}
+                                  title={`${displayRef} · ${record.title}`}
+                                >
+                                  <span
+                                    className={dotClass(dotVariant)}
+                                    aria-hidden="true"
+                                  />
+                                  <span
+                                    className={cn(
+                                      "shrink-0 font-mono text-[11px] font-medium",
+                                      isActive
+                                        ? "text-brand"
+                                        : "text-foreground-muted",
+                                    )}
+                                  >
+                                    {displayRef}
+                                  </span>
+                                  <span className="min-w-0 flex-1 truncate">
+                                    {record.title}
+                                  </span>
+                                </button>
+                              );
+                            })}
+                          </div>
+                        ))}
+                      </div>
+                    ) : null}
+                  </div>
+                );
+              })
+            : regularThreads.map((record) => {
+                const isActive = activeThread?.id === record.id;
+                const displayRef = formatThreadDisplayRef(record);
+                const dotVariant = resolveThreadDotVariant(record.status);
+                return (
+                  <button
+                    key={record.id}
+                    type="button"
+                    role="listitem"
+                    className={cn(
+                      "box-border flex min-h-8 w-full cursor-pointer items-center gap-2 rounded-lg border px-2.5 py-1.5 text-left font-sans text-[13px] transition-all duration-150",
+                      isActive
+                        ? "border-border-outline bg-surface text-foreground shadow-sm"
+                        : "border-transparent bg-transparent text-foreground-muted hover:bg-surface-hover/60 hover:text-foreground",
+                    )}
+                    data-active={isActive ? "true" : "false"}
+                    data-testid={`precision-thread-${record.ref}`}
+                    onClick={() => handleSelectThread(record)}
+                    onContextMenu={(e) => {
+                      e.preventDefault();
+                      e.stopPropagation();
+                      setContextMenu({
+                        kind: "thread",
+                        x: e.clientX,
+                        y: e.clientY,
+                        record,
+                      });
+                    }}
+                    title={`${displayRef} · ${record.title}`}
+                  >
+                    <span className={dotClass(dotVariant)} aria-hidden="true" />
+                    <span
+                      className={cn(
+                        "shrink-0 font-mono text-[11px] font-medium",
+                        isActive ? "text-brand" : "text-foreground-muted",
+                      )}
+                    >
+                      {displayRef}
+                    </span>
+                    <span className="min-w-0 flex-1 truncate">{record.title}</span>
+                  </button>
+                );
+              })}
         </div>
         )}
 

@@ -18,6 +18,7 @@ import {
   formatRelayStatusLabel,
   formatThreadDisplayRef,
   getRelayDotVariant,
+  groupThreadsByProject,
   isSplitChatLayout,
   resolveActiveThread,
   resolveThreadDotVariant,
@@ -161,6 +162,59 @@ describe("PrecisionDesktopShell pure state & layout helpers", () => {
     expect(getRelayDotVariant("remoteApproval")).toBe("wa");
     expect(getRelayDotVariant("offline")).toBe("err");
   });
+
+  it("groups threads by project and nested worktree while preserving recency order", () => {
+    const t1 = makeRecord({
+      id: "s1",
+      ref: "ODK-10",
+      cwd: "/Users/dev/workspaces/offdesk.dev/.worktrees/feat-sidebar",
+      updatedAt: 5_000,
+    });
+    const t2 = makeRecord({
+      id: "s2",
+      ref: "ODK-9",
+      cwd: "/Users/dev/workspaces/zalify-web",
+      updatedAt: 4_000,
+    });
+    const t3 = makeRecord({
+      id: "s3",
+      ref: "ODK-8",
+      cwd: "/Users/dev/workspaces/offdesk.dev/",
+      updatedAt: 3_000,
+    });
+    const t4 = makeRecord({
+      id: "s4",
+      ref: "ODK-7",
+      cwd: "/Users/dev/workspaces/offdesk.dev/worktrees/fix-relay",
+      updatedAt: 2_000,
+    });
+    const t5 = makeRecord({
+      id: "s5",
+      ref: "ODK-6",
+      cwd: "",
+      updatedAt: 1_000,
+    });
+
+    const groups = groupThreadsByProject([t1, t2, t3, t4, t5]);
+    expect(groups.map((g) => g.name)).toEqual([
+      "offdesk.dev",
+      "zalify-web",
+      "~",
+    ]);
+    expect(groups[0].totalCount).toBe(3);
+    expect(groups[0].cwd).toBe("/Users/dev/workspaces/offdesk.dev");
+    expect(groups[0].worktrees.map((w) => w.name)).toEqual([
+      "feat-sidebar",
+      null,
+      "fix-relay",
+    ]);
+    expect(groups[0].worktrees[0].threads.map((r) => r.ref)).toEqual(["ODK-10"]);
+    expect(groups[0].worktrees[1].threads.map((r) => r.ref)).toEqual(["ODK-8"]);
+    expect(groups[0].worktrees[2].threads.map((r) => r.ref)).toEqual(["ODK-7"]);
+    expect(groups[1].worktrees).toHaveLength(1);
+    expect(groups[1].worktrees[0].name).toBeNull();
+    expect(groups[2].cwd).toBe("~");
+  });
 });
 
 describe("PrecisionDesktopShell SSR rendering", () => {
@@ -199,6 +253,8 @@ describe("PrecisionDesktopShell SSR rendering", () => {
     expect(html).toContain('data-testid="precision-nav-docs"');
     expect(html).toContain('data-testid="precision-nav-files"');
     expect(html).toContain('data-testid="precision-thread-ODK-1"');
+    expect(html).toContain('data-testid="precision-threads-view-recent"');
+    expect(html).toContain('data-testid="precision-threads-view-project"');
     expect(html).toContain("Mac Studio · Direct 12ms");
     expect(html).toContain('data-testid="precision-chat-split"');
     expect(html).toContain('data-slot="chat">ODK-1');

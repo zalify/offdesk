@@ -160,6 +160,9 @@ export function PrecisionLiveBridge({
   const [hubBots, setHubBots] = useState<TerminalBot[]>([]);
   const [newChatOpen, setNewChatOpen] = useState(false);
   const [newChatDefaultAgent, setNewChatDefaultAgent] = useState(false);
+  const [newChatDefaultCwd, setNewChatDefaultCwd] = useState<string | null>(
+    null,
+  );
   const [connectionDialogOpen, setConnectionDialogOpen] = useState(false);
   const secureConnection = useSecureConnectionStatus();
   const [adoptDialog, setAdoptDialog] = useState<AdoptAgentDialogState | null>(
@@ -1088,10 +1091,17 @@ export function PrecisionLiveBridge({
         onDeleteThread={handleDeleteThread}
         onNewChat={() => {
           setNewChatDefaultAgent(false);
+          setNewChatDefaultCwd(null);
+          setNewChatOpen(true);
+        }}
+        onNewChatInCwd={(cwd) => {
+          setNewChatDefaultAgent(false);
+          setNewChatDefaultCwd(cwd);
           setNewChatOpen(true);
         }}
         onNewAgent={() => {
           setNewChatDefaultAgent(true);
+          setNewChatDefaultCwd(null);
           setNewChatOpen(true);
         }}
         agents={agentMembers}
@@ -1141,7 +1151,7 @@ export function PrecisionLiveBridge({
         }))}
         recentCwds={recentCwds}
         defaultMachineId={primaryMachine?.id ?? null}
-        defaultCwd={recentCwds[0] ?? "~"}
+        defaultCwd={newChatDefaultCwd ?? recentCwds[0] ?? "~"}
         onLaunch={handleLaunchNewChat}
       />
 

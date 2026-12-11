@@ -1,8 +1,13 @@
-import React, { useMemo, useState, type ReactNode } from "react";
+import React, { useCallback, useMemo, useState, type ReactNode } from "react";
 import {
   CheckSquare,
+  ChevronDown,
+  ChevronRight,
   FileText,
   Folder,
+  FolderTree,
+  GitBranch,
+  List,
   Menu,
   MessageSquare,
   PanelRight,
@@ -23,12 +28,15 @@ import {
 } from "./FoldableWorkbench.web";
 import {
   formatThreadDisplayRef,
+  groupThreadsByProject,
   resolveThreadDotVariant,
+  SIDEBAR_THREAD_VIEW_STORAGE_KEY,
   sortActiveThreads,
   type PrecisionAgentMember,
   type PrecisionPrimaryView,
   type PrecisionRelayStatus,
   type PrecisionStageTab,
+  type SidebarThreadViewMode,
 } from "./PrecisionDesktopShell.web";
 import { Button } from "./ui";
 import { Logo } from "./Primitives.web";
@@ -40,6 +48,7 @@ export interface PrecisionMobileShellProps {
   activeThreadId: string | null;
   onSelectThread: (record: LocalAgentTaskRecord) => void;
   onNewChat?: () => void;
+  onNewChatInCwd?: (cwd: string) => void;
   onNewAgent?: () => void;
   agents?: readonly PrecisionAgentMember[];
   onSelectAgent?: (agent: PrecisionAgentMember) => void;
@@ -96,6 +105,7 @@ export function PrecisionMobileShell({
   activeThreadId,
   onSelectThread,
   onNewChat,
+  onNewChatInCwd,
   onNewAgent,
   agents = [],
   onSelectAgent,
@@ -120,6 +130,39 @@ export function PrecisionMobileShell({
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [stageSheetOpen, setStageSheetOpen] = useState(false);
   const [foldableStageOpen, setFoldableStageOpen] = useState(false);
+  const [threadViewMode, setThreadViewMode] = useState<SidebarThreadViewMode>(
+    () => {
+      if (typeof window === "undefined") return "recent";
+      try {
+        const saved = window.localStorage.getItem(
+          SIDEBAR_THREAD_VIEW_STORAGE_KEY,
+        );
+        return saved === "project" ? "project" : "recent";
+      } catch {
+        return "recent";
+      }
+    },
+  );
+  const [collapsedProjects, setCollapsedProjects] = useState<
+    Record<string, boolean>
+  >({});
+  const handleChangeThreadViewMode = useCallback(
+    (mode: SidebarThreadViewMode) => {
+      setThreadViewMode(mode);
+      try {
+        window.localStorage.setItem(SIDEBAR_THREAD_VIEW_STORAGE_KEY, mode);
+      } catch {
+        // Ignore storage errors.
+      }
+    },
+    [],
+  );
+  const toggleProjectCollapsed = useCallback((projectKey: string) => {
+    setCollapsedProjects((prev) => ({
+      ...prev,
+      [projectKey]: !prev[projectKey],
+    }));
+  }, []);
 
   // Android Tauri MainActivity already pads the content View by systemBars/cutout/IME.
   // Adding CSS env(safe-area-inset-*) on top would double-pad the top & bottom bars.
@@ -343,38 +386,219 @@ export function PrecisionMobileShell({
         ) : null}
 
         {/* Chats list */}
-        <div className="flex min-h-0 flex-1 flex-col gap-0.5 overflow-y-auto border-t border-border-outline pt-2">
-          <div className="px-2 pb-1 text-xs font-medium text-foreground-muted">
-            {isZh ? `对话 (${regularThreads.length})` : `Chats (${regularThreads.length})`}
-          </div>
-          {regularThreads.map((rec) => {
-            const active = activeThread?.id === rec.id;
-            const ref = formatThreadDisplayRef(rec);
-            const dot = resolveThreadDotVariant(rec.status);
-            return (
+        <div
+          className="flex min-h-0 flex-1 flex-col gap-0.5 overflow-y-auto border-t border-border-outline pt-2"
+          data-thread-view={threadViewMode}
+        >
+          <div className="flex items-center justify-between gap-1 px-2 pb-1">
+            <span className="text-xs font-medium text-foreground-muted">
+              {isZh
+                ? `对话 (${regularThreads.length})`
+                : `Chats (${regularThreads.length})`}
+            </span>
+            <div
+              className="inline-flex items-center rounded-md border border-border-outline bg-background-secondary/70 p-0.5"
+              role="group"
+              aria-label={isZh ? "对话分组方式" : "Chat grouping"}
+            >
               <button
-                key={rec.id}
                 type="button"
-                onClick={() => {
-                  onSelectThread(rec);
-                  setActiveNav("chat");
-                  setDrawerOpen(false);
-                }}
+                aria-pressed={threadViewMode === "recent"}
+                title={isZh ? "按最近平铺" : "Recent list"}
+                onClick={() => handleChangeThreadViewMode("recent")}
                 className={cn(
-                  "flex min-h-[38px] w-full shrink-0 items-center gap-2 rounded-lg border px-2.5 py-1.5 text-left text-[13px]",
-                  active
-                    ? "border-border-outline bg-surface font-medium text-foreground shadow-xs"
-                    : "border-transparent bg-transparent text-foreground-secondary",
+                  "inline-flex h-6 w-6 cursor-pointer items-center justify-center rounded-[5px] border-0 transition-colors",
+                  threadViewMode === "recent"
+                    ? "bg-surface text-foreground shadow-xs"
+                    : "bg-transparent text-foreground-muted",
                 )}
               >
-                <span className={cn("h-1.5 w-1.5 shrink-0 rounded-full", DOT_BG[dot])} />
-                <span className="shrink-0 font-mono text-[11px] font-semibold text-foreground-muted">
-                  {ref}
-                </span>
-                <span className="truncate">{rec.title}</span>
+                <List size={13} strokeWidth={2} />
               </button>
-            );
-          })}
+              <button
+                type="button"
+                aria-pressed={threadViewMode === "project"}
+                title={isZh ? "按项目与工作区分组" : "Group by project & worktree"}
+                onClick={() => handleChangeThreadViewMode("project")}
+                className={cn(
+                  "inline-flex h-6 w-6 cursor-pointer items-center justify-center rounded-[5px] border-0 transition-colors",
+                  threadViewMode === "project"
+                    ? "bg-surface text-foreground shadow-xs"
+                    : "bg-transparent text-foreground-muted",
+                )}
+              >
+                <FolderTree size={13} strokeWidth={2} />
+              </button>
+            </div>
+          </div>
+
+          {threadViewMode === "project"
+            ? groupThreadsByProject(regularThreads).map((group) => {
+                const isCollapsed = Boolean(collapsedProjects[group.key]);
+                const hasMultipleOrNamedWorktrees =
+                  group.worktrees.length > 1 ||
+                  group.worktrees.some((wt) => wt.name !== null);
+
+                return (
+                  <div key={group.key} className="mb-1 flex flex-col gap-0.5">
+                    <div className="flex items-center gap-1 rounded-md px-1.5 py-1">
+                      <button
+                        type="button"
+                        onClick={() => toggleProjectCollapsed(group.key)}
+                        className="flex min-w-0 flex-1 items-center gap-1.5 border-0 bg-transparent p-0 text-left text-xs font-medium text-foreground-secondary"
+                      >
+                        {isCollapsed ? (
+                          <ChevronRight
+                            size={13}
+                            strokeWidth={2}
+                            className="shrink-0 text-foreground-muted"
+                          />
+                        ) : (
+                          <ChevronDown
+                            size={13}
+                            strokeWidth={2}
+                            className="shrink-0 text-foreground-muted"
+                          />
+                        )}
+                        <Folder
+                          size={13}
+                          strokeWidth={1.8}
+                          className="shrink-0 text-foreground-muted"
+                        />
+                        <span className="min-w-0 flex-1 truncate">
+                          {group.name}
+                        </span>
+                        <span className="shrink-0 font-mono text-[10px] text-foreground-muted">
+                          {group.totalCount}
+                        </span>
+                      </button>
+                      {onNewChatInCwd ? (
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            setDrawerOpen(false);
+                            onNewChatInCwd(group.cwd);
+                            setActiveNav("chat");
+                          }}
+                          aria-label={
+                            isZh
+                              ? `在 ${group.name} 新建对话`
+                              : `New chat in ${group.name}`
+                          }
+                          className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded border-0 bg-transparent text-foreground-muted"
+                        >
+                          <Plus size={13} strokeWidth={2} />
+                        </button>
+                      ) : null}
+                    </div>
+
+                    {!isCollapsed ? (
+                      <div className="flex flex-col gap-0.5 pl-2">
+                        {group.worktrees.map((wt) => (
+                          <div key={wt.key} className="flex flex-col gap-0.5">
+                            {hasMultipleOrNamedWorktrees ? (
+                              <div className="flex items-center justify-between gap-1 px-2 pt-1 pb-0.5">
+                                <span className="inline-flex min-w-0 items-center gap-1 font-mono text-[10.5px] font-medium text-foreground-muted">
+                                  <GitBranch
+                                    size={11}
+                                    strokeWidth={1.8}
+                                    className="shrink-0"
+                                  />
+                                  <span className="truncate">
+                                    {wt.name ?? (isZh ? "主工作区" : "main")}
+                                  </span>
+                                </span>
+                                {onNewChatInCwd ? (
+                                  <button
+                                    type="button"
+                                    onClick={(e) => {
+                                      e.stopPropagation();
+                                      setDrawerOpen(false);
+                                      onNewChatInCwd(wt.cwd);
+                                      setActiveNav("chat");
+                                    }}
+                                    className="inline-flex h-5 w-5 shrink-0 items-center justify-center rounded border-0 bg-transparent text-foreground-muted"
+                                  >
+                                    <Plus size={12} strokeWidth={2} />
+                                  </button>
+                                ) : null}
+                              </div>
+                            ) : null}
+
+                            {wt.threads.map((rec) => {
+                              const active = activeThread?.id === rec.id;
+                              const ref = formatThreadDisplayRef(rec);
+                              const dot = resolveThreadDotVariant(rec.status);
+                              return (
+                                <button
+                                  key={rec.id}
+                                  type="button"
+                                  onClick={() => {
+                                    onSelectThread(rec);
+                                    setActiveNav("chat");
+                                    setDrawerOpen(false);
+                                  }}
+                                  className={cn(
+                                    "flex min-h-[38px] w-full shrink-0 items-center gap-2 rounded-lg border px-2 py-1.5 text-left text-[13px]",
+                                    active
+                                      ? "border-border-outline bg-surface font-medium text-foreground shadow-xs"
+                                      : "border-transparent bg-transparent text-foreground-secondary",
+                                  )}
+                                >
+                                  <span
+                                    className={cn(
+                                      "h-1.5 w-1.5 shrink-0 rounded-full",
+                                      DOT_BG[dot],
+                                    )}
+                                  />
+                                  <span className="shrink-0 font-mono text-[11px] font-semibold text-foreground-muted">
+                                    {ref}
+                                  </span>
+                                  <span className="truncate">{rec.title}</span>
+                                </button>
+                              );
+                            })}
+                          </div>
+                        ))}
+                      </div>
+                    ) : null}
+                  </div>
+                );
+              })
+            : regularThreads.map((rec) => {
+                const active = activeThread?.id === rec.id;
+                const ref = formatThreadDisplayRef(rec);
+                const dot = resolveThreadDotVariant(rec.status);
+                return (
+                  <button
+                    key={rec.id}
+                    type="button"
+                    onClick={() => {
+                      onSelectThread(rec);
+                      setActiveNav("chat");
+                      setDrawerOpen(false);
+                    }}
+                    className={cn(
+                      "flex min-h-[38px] w-full shrink-0 items-center gap-2 rounded-lg border px-2.5 py-1.5 text-left text-[13px]",
+                      active
+                        ? "border-border-outline bg-surface font-medium text-foreground shadow-xs"
+                        : "border-transparent bg-transparent text-foreground-secondary",
+                    )}
+                  >
+                    <span
+                      className={cn(
+                        "h-1.5 w-1.5 shrink-0 rounded-full",
+                        DOT_BG[dot],
+                      )}
+                    />
+                    <span className="shrink-0 font-mono text-[11px] font-semibold text-foreground-muted">
+                      {ref}
+                    </span>
+                    <span className="truncate">{rec.title}</span>
+                  </button>
+                );
+              })}
         </div>
 
         {/* Relay status footer — shows live WLAN Direct vs Cloud Relay & opens switcher */}

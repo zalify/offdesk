@@ -62,6 +62,8 @@ export interface PrecisionWorkbenchProps {
   onDeleteThread?: (record: LocalAgentTaskRecord) => void;
   /** Called when the user clicks "+ New chat" in the left sidebar. */
   onNewChat?: () => void;
+  /** Called when the user clicks the per-project/worktree `+` button in grouped view. */
+  onNewChatInCwd?: (cwd: string) => void;
   /** Called when the user clicks the circular `+` button at the end of the Agents strip. */
   onNewAgent?: () => void;
   /** Slack-style AI Members (Hub TerminalBots). */
@@ -162,6 +164,7 @@ export function PrecisionWorkbench({
   onSelectThread,
   onDeleteThread,
   onNewChat,
+  onNewChatInCwd,
   onNewAgent,
   agents,
   onSelectAgent,
@@ -484,6 +487,7 @@ export function PrecisionWorkbench({
         activeThreadId={activeThreadId ?? null}
         onSelectThread={(record) => onSelectThread?.(record)}
         onNewChat={onNewChat}
+        onNewChatInCwd={onNewChatInCwd}
         onNewAgent={onNewAgent}
         agents={agents}
         onSelectAgent={onSelectAgent}
@@ -502,6 +506,7 @@ export function PrecisionWorkbench({
       onSelectThread={onSelectThread}
       onDeleteThread={onDeleteThread}
       onNewChat={onNewChat}
+      onNewChatInCwd={onNewChatInCwd}
       onNewAgent={onNewAgent}
       agents={agents}
       onSelectAgent={onSelectAgent}
