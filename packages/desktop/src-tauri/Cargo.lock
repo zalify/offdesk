@@ -3128,7 +3128,7 @@ dependencies = [
 
 [[package]]
 name = "offdesk-secure"
-version = "0.49.0"
+version = "0.49.1"
 dependencies = [
  "base64 0.22.1",
  "futures",

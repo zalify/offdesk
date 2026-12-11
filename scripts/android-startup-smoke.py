@@ -95,12 +95,20 @@ def check_webview_input():
         # The first IME activation is asynchronous. Wait for the field to
         # remain focused before typing at human speed; an immediate adb burst
         # can race Gboard startup and drop characters on a busy CI emulator.
+        # If the first tap only focused the outer WebView container (common on
+        # fast first paint), re-tap the EditText using its latest bounds.
         for attempt in range(15):
             focused = hierarchy()
             if any(n.get("class") == "android.widget.EditText"
                    and n.get("focused") == "true" for n in focused.iter("node")):
                 time.sleep(2)
                 break
+            if attempt in (3, 7, 11):
+                cur_field = next((n for n in focused.iter("node")
+                                  if n.get("class") == "android.widget.EditText"), None)
+                if cur_field is not None:
+                    l, t, r, b = map(int, re.findall(r"\d+", cur_field.attrib["bounds"]))
+                    adb("shell", "input", "tap", str((l + r) // 2), str((t + b) // 2))
             time.sleep(1)
         else:
             raise AssertionError("WebView input did not receive focus")
