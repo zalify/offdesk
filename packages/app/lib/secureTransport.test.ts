@@ -1,11 +1,11 @@
 import { beforeEach, afterEach, describe, expect, it, vi } from "vitest";
-const mock = vi.hoisted(() => ({ invoke: vi.fn(), channels: [] as { onmessage: (message: unknown) => void }[], tauri: true }));
-vi.mock("./platform", () => ({ isTauri: () => mock.tauri, isBundledOrigin: () => true }));
+const mock = vi.hoisted(() => ({ invoke: vi.fn(), channels: [] as { onmessage: (message: unknown) => void }[], tauri: true, mobile: false }));
+vi.mock("./platform", () => ({ isTauri: () => mock.tauri, isBundledOrigin: () => true, isTauriMobile: () => mock.mobile }));
 vi.mock("@tauri-apps/api/core", () => ({ invoke: mock.invoke, Channel: class { onmessage = (_message: unknown) => {}; constructor() { mock.channels.push(this); } } }));
 const paired = { endpoint: { hub_url: "https://paired.example", public_key: "pinned" }, device_id: "phone" };
 const tick = () => new Promise(resolve => setTimeout(resolve,0));
 beforeEach(() => {
-  vi.resetModules(); mock.invoke.mockReset(); mock.channels.length = 0; mock.tauri = true;
+  vi.resetModules(); mock.invoke.mockReset(); mock.channels.length = 0; mock.tauri = true; mock.mobile = false;
   vi.stubGlobal("navigator", { userAgent: "iPhone" });
   vi.stubGlobal("localStorage", { removeItem: vi.fn() });
   vi.stubGlobal("CloseEvent", class extends Event { code: number; constructor(type: string, init: { code: number }) { super(type); this.code = init.code; } });
@@ -14,6 +14,59 @@ beforeEach(() => {
 afterEach(() => vi.unstubAllGlobals());
 
 describe("encrypted native transport", () => {
+  it("a phone asks native to choose the address at start and on coming to the front, and shows where it landed", async () => {
+    mock.mobile = true;
+    const lan = { ...paired, endpoint: { ...paired.endpoint, hub_url: "http://192.168.1.2:4317" } };
+    const page = { visibilityState: "hidden", shown: () => {}, addEventListener: (_type: string, listener: () => void) => { page.shown = listener; } };
+    vi.stubGlobal("document", page);
+    let landed: unknown = paired;
+    mock.invoke.mockImplementation(command => Promise.resolve(command === "secure_status" ? paired : command === "secure_auto_route" ? landed : undefined));
+    const transport = await import("./secureTransport");
+    let notified = 0;
+    transport.subscribeConnectionRoutes(() => { notified++; });
+    await transport.restoreSecureConnection();
+    await tick();
+    const asked = () => mock.invoke.mock.calls.filter(([command]) => command === "secure_auto_route").length;
+    expect(asked()).toBe(1);
+    expect(transport.secureConnectionStatus()?.endpoint.hub_url).toBe("https://paired.example");
+    expect(notified).toBe(0);
+    // Going to the background asks nothing; coming back finds the hub's Wi-Fi.
+    page.shown();
+    await tick();
+    expect(asked()).toBe(1);
+    landed = lan; page.visibilityState = "visible"; page.shown();
+    await tick();
+    expect(asked()).toBe(2);
+    expect(transport.secureConnectionStatus()?.endpoint.hub_url).toBe("http://192.168.1.2:4317");
+    expect(notified).toBe(1);
+    // A failed attempt changes nothing and is not an error to show.
+    mock.invoke.mockImplementation(command => command === "secure_auto_route" ? Promise.reject(new Error("busy")) : Promise.resolve());
+    page.shown();
+    await tick();
+    expect(transport.secureConnectionStatus()?.endpoint.hub_url).toBe("http://192.168.1.2:4317");
+    expect(transport.secureConnectionError()).toBeNull();
+  });
+  it("a desktop keeps the address it was given", async () => {
+    mock.invoke.mockImplementation(command => Promise.resolve(command === "secure_status" ? paired : undefined));
+    const transport = await import("./secureTransport");
+    await transport.restoreSecureConnection();
+    await tick();
+    expect(mock.invoke.mock.calls.map(([command]) => command)).toEqual(["secure_status"]);
+  });
+  it("does not restore a forgotten Hub from a delayed address choice", async () => {
+    mock.mobile = true;
+    vi.stubGlobal("document", { visibilityState: "visible", addEventListener: () => {} });
+    let choose: (value: unknown) => void = () => {};
+    mock.invoke.mockImplementation(command => command === "secure_status" ? Promise.resolve(paired) : command === "secure_auto_route" ? new Promise(resolve => { choose = resolve; }) : Promise.resolve());
+    const transport = await import("./secureTransport");
+    await transport.restoreSecureConnection();
+    await tick();
+    await transport.forgetSecureConnection();
+    choose({ ...paired, endpoint: { ...paired.endpoint, hub_url: "http://192.168.1.2:4317" } });
+    await tick();
+    expect(transport.secureConnectionStatus()).toBeNull();
+    expect(transport.isSecureConnection()).toBe(false);
+  });
   it("does not restore a forgotten Hub from a delayed discovery response", async () => {
     let resolveDiscovery: (value: unknown) => void = () => {};
     mock.invoke.mockImplementation(command => command === "secure_status" ? Promise.resolve(paired) : command === "secure_routes" ? new Promise(resolve => { resolveDiscovery = resolve; }) : Promise.resolve());

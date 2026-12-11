@@ -12,6 +12,7 @@ import { pathBasename } from "@/lib/assistantAttach";
 import { describeFetchError } from "@/lib/fetchRemoteFile";
 import { saveDownloadedFile, type SavedDownload } from "@/lib/saveDownload";
 import { useI18n } from "@/lib/i18n";
+import { useSecureConnectionStatus } from "@/lib/secureTransport";
 import {
   fetchPrecisionRemotePreview,
   type RemoteFilePreview,
@@ -35,6 +36,10 @@ export function PrecisionRemoteFilePreview({
 }: PrecisionRemoteFilePreviewProps) {
   const { locale } = useI18n();
   const isZh = locale === "zh-CN";
+  const secureStatus = useSecureConnectionStatus();
+  const activeRouteKind = secureStatus?.routes?.find(
+    (r) => r.hub_url === secureStatus.endpoint.hub_url,
+  )?.kind;
   const fileName = pathBasename(path);
 
   const [loading, setLoading] = useState(true);
@@ -256,9 +261,17 @@ export function PrecisionRemoteFilePreview({
                   ? isZh
                     ? "拉取完成，正在保存到本机…"
                     : "Saving to device…"
-                  : isZh
-                    ? "正在从远端拉取文件（大文件走中继可能需要 15–60 秒）…"
-                    : "Fetching from remote machine…"}
+                  : activeRouteKind === "local"
+                    ? isZh
+                      ? "正在通过局域网拉取文件…"
+                      : "Fetching over LAN…"
+                    : activeRouteKind === "remote"
+                      ? isZh
+                        ? "正在通过中继拉取文件…"
+                        : "Fetching via relay…"
+                      : isZh
+                        ? "正在拉取文件…"
+                        : "Fetching file…"}
               </span>
             </span>
           ) : downloadResult?.saved ? (
