@@ -299,6 +299,40 @@ function fixCjkEmphasisInHtml(html: string): string {
 }
 
 /**
+ * Prevent GFM autolinks from swallowing adjacent CJK punctuation or inline code
+ * backticks (e.g. `（https://example.com/123）：\`code\``) by explicitly wrapping
+ * bare HTTP(S) URLs outside code/link spans before passing to `marked`.
+ */
+function normalizeBareUrlsAroundCjk(markdown: string): string {
+  if (!/https?:\/\//i.test(markdown)) return markdown;
+  const segments = markdown.split(/(```[\s\S]*?```|`[^`\n]+`|\[[^\]]*\]\([^)]*\)|<https?:\/\/[^>\s]+>)/g);
+  return segments
+    .map((seg, idx) => {
+      if (idx % 2 === 1) return seg;
+      return seg.replace(
+        /https?:\/\/[A-Za-z0-9\-._~:/?#[\]@!$&'()*+,;=%]+/g,
+        (raw) => {
+          let url = raw;
+          let trail = "";
+          while (url.length > 0 && /[.,;:!?'"\]]$/.test(url)) {
+            trail = url.slice(-1) + trail;
+            url = url.slice(0, -1);
+          }
+          while (
+            url.endsWith(")") &&
+            (url.match(/\(/g)?.length ?? 0) < (url.match(/\)/g)?.length ?? 0)
+          ) {
+            trail = ")" + trail;
+            url = url.slice(0, -1);
+          }
+          return `[${url}](${url})${trail}`;
+        },
+      );
+    })
+    .join("");
+}
+
+/**
  * Render Agent Markdown safely into HTML using `marked` (escaping raw HTML blocks
  * without double-escaping characters inside inline/fenced code spans).
  */
@@ -306,7 +340,10 @@ export function renderSafeMarkdownHtml(markdown: string): string {
   if (!markdown.trim()) return "";
   const renderer = new marked.Renderer();
   renderer.html = ({ text }: { text: string }) => escapeHtml(text);
-  const rendered = marked.parse(linkifyTaskRefsInMarkdown(markdown), {
+  const preprocessed = normalizeBareUrlsAroundCjk(
+    linkifyTaskRefsInMarkdown(markdown),
+  );
+  const rendered = marked.parse(preprocessed, {
     gfm: true,
     breaks: true,
     async: false,
