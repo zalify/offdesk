@@ -373,23 +373,40 @@ export function PrecisionMobileShell({
           })}
         </div>
 
-        {/* Relay status footer */}
+        {/* Relay status footer — shows live WLAN Direct vs Cloud Relay & opens switcher */}
         {relay ? (
           <button
             type="button"
             onClick={() => {
-              onRelayClick?.();
               setDrawerOpen(false);
+              onRelayClick?.();
             }}
-            className="flex h-9 shrink-0 items-center gap-2 rounded-lg border border-border-outline bg-surface px-2.5 text-xs text-foreground-secondary shadow-xs"
+            className="flex h-10 shrink-0 items-center justify-between gap-2 rounded-lg border border-border-outline bg-surface px-2.5 text-xs text-foreground-secondary shadow-xs"
           >
-            <span
-              className={cn(
-                "h-2 w-2 shrink-0 rounded-full",
-                relay.mode === "offline" ? "bg-danger" : "bg-success",
-              )}
-            />
-            <span className="truncate">{relay.machineName}</span>
+            <span className="inline-flex min-w-0 items-center gap-2">
+              <span
+                className={cn(
+                  "h-2 w-2 shrink-0 rounded-full",
+                  relay.mode === "offline" ? "bg-danger" : "bg-success",
+                )}
+              />
+              <span className="truncate font-medium text-foreground">
+                {relay.machineName}
+              </span>
+            </span>
+            <span className="shrink-0 rounded-md bg-background px-1.5 py-0.5 text-[10.5px] font-medium text-foreground-muted">
+              {relay.mode === "offline"
+                ? isZh
+                  ? "离线"
+                  : "Offline"
+                : relay.mode === "direct"
+                  ? isZh
+                    ? "WLAN 直连"
+                    : "LAN"
+                  : isZh
+                    ? "云端中继"
+                    : "Relay"}
+            </span>
           </button>
         ) : null}
       </aside>

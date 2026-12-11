@@ -329,6 +329,29 @@ export function PrecisionWorkbench({
       ),
     renderSettings: () => (
       <div className="flex h-full w-full max-w-[820px] flex-col gap-5 overflow-y-auto p-3.5 sm:gap-6 sm:p-5">
+        {onRelayClick ? (
+          <div className="flex items-center justify-between gap-3 rounded-2xl border border-border-outline bg-background px-4 py-3 shadow-xs">
+            <div className="flex min-w-0 flex-col gap-0.5">
+              <span className="text-[13.5px] font-semibold text-foreground">
+                {resolvedRelay.mode === "direct"
+                  ? "Hub · WLAN / 局域网直连"
+                  : resolvedRelay.mode === "encrypted"
+                    ? "Hub · 云端加密中继 (Relay)"
+                    : "Hub · 未连接"}
+              </span>
+              <span className="truncate text-xs text-foreground-muted">
+                {resolvedRelay.machineName}
+              </span>
+            </div>
+            <button
+              type="button"
+              onClick={onRelayClick}
+              className="inline-flex h-8 shrink-0 cursor-pointer items-center rounded-lg border border-border-outline bg-surface px-3 text-xs font-medium text-foreground shadow-xs transition-colors hover:bg-surface-hover/60"
+            >
+              切换线路
+            </button>
+          </div>
+        ) : null}
         <PrecisionPairMobileCard />
         <PrecisionAppearancePanel
           appearance={appearance}

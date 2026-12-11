@@ -86,6 +86,11 @@ import {
 } from "./PrecisionChatPane.web";
 import { PrecisionWorkbench } from "./PrecisionWorkbench.web";
 import {
+  isLocalHubUrl,
+  PrecisionConnectionDialog,
+} from "./PrecisionConnectionDialog.web";
+import { useSecureConnectionStatus } from "@/lib/secureTransport";
+import {
   PrecisionNewChatDialog,
   type NewChatSubmitPayload,
 } from "./PrecisionNewChatDialog.web";
@@ -408,6 +413,8 @@ export function PrecisionLiveBridge({
   const [hubBots, setHubBots] = useState<TerminalBot[]>([]);
   const [newChatOpen, setNewChatOpen] = useState(false);
   const [newChatDefaultAgent, setNewChatDefaultAgent] = useState(false);
+  const [connectionDialogOpen, setConnectionDialogOpen] = useState(false);
+  const secureConnection = useSecureConnectionStatus();
   const [adoptDialog, setAdoptDialog] = useState<{
     record: LocalAgentTaskRecord;
     name: string;
@@ -793,12 +800,16 @@ export function PrecisionLiveBridge({
         : metrics.rttMs !== null
           ? Math.round(metrics.rttMs)
           : null;
+    const activeHubUrl = secureConnection?.endpoint.hub_url;
+    const realIsLocal = activeHubUrl
+      ? isLocalHubUrl(activeHubUrl)
+      : activeRoute === "lan-p2p";
     return resolveRelayStatus(
       {
         connected: effectiveHubConnected,
         machineName: primaryMachine?.name ?? (isZh ? "未连接 Hub" : "No Hub"),
         mode: effectiveHubConnected
-          ? activeRoute === "lan-p2p"
+          ? realIsLocal
             ? "direct"
             : "encrypted"
           : "offline",
@@ -812,6 +823,7 @@ export function PrecisionLiveBridge({
     isZh,
     primaryMachine?.name,
     relayOverride,
+    secureConnection?.endpoint.hub_url,
   ]);
 
   const messagesByThread = hubChat.messagesByThread;
@@ -1878,11 +1890,7 @@ export function PrecisionLiveBridge({
         onAgentUpdated={handleAgentUpdated}
         relay={relayStatus}
         onRelayClick={
-          relayOverride?.onClick ??
-          (() => {
-            void hubChat.refresh();
-            void syncFromRealHub();
-          })
+          relayOverride?.onClick ?? (() => setConnectionDialogOpen(true))
         }
         cloudLists={cloudLists}
         cloudTasks={cloudTasks}
@@ -1903,6 +1911,12 @@ export function PrecisionLiveBridge({
         onOpenCommandPalette={onOpenCommandPalette}
         onReferenceFileInChat={handleReferenceFileInChat}
         onStartAgentInFolder={handleStartAgentInFolder}
+      />
+
+      <PrecisionConnectionDialog
+        open={connectionDialogOpen}
+        onOpenChange={setConnectionDialogOpen}
+        machines={resolvedMachines}
       />
 
       <PrecisionNewChatDialog
