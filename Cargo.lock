@@ -2663,7 +2663,7 @@ dependencies = [
 
 [[package]]
 name = "offdesk-cli"
-version = "0.48.1"
+version = "0.48.2"
 dependencies = [
  "base64",
  "chrono",
@@ -2694,7 +2694,7 @@ dependencies = [
 
 [[package]]
 name = "offdesk-hub"
-version = "0.48.1"
+version = "0.48.2"
 dependencies = [
  "axum",
  "base64",
@@ -2741,7 +2741,7 @@ dependencies = [
 
 [[package]]
 name = "offdesk-machine"
-version = "0.48.1"
+version = "0.48.2"
 dependencies = [
  "alacritty_terminal",
  "base64",
@@ -2777,7 +2777,7 @@ dependencies = [
 
 [[package]]
 name = "offdesk-native"
-version = "0.48.1"
+version = "0.48.2"
 dependencies = [
  "arboard",
  "clap",
@@ -2793,7 +2793,7 @@ dependencies = [
 
 [[package]]
 name = "offdesk-native-term"
-version = "0.48.1"
+version = "0.48.2"
 dependencies = [
  "alacritty_terminal",
  "bytemuck",
@@ -2820,7 +2820,7 @@ dependencies = [
 
 [[package]]
 name = "offdesk-protocol"
-version = "0.48.1"
+version = "0.48.2"
 dependencies = [
  "bytes",
  "dirs",
@@ -2832,7 +2832,7 @@ dependencies = [
 
 [[package]]
 name = "offdesk-secure"
-version = "0.48.1"
+version = "0.48.2"
 dependencies = [
  "base64",
  "futures",
@@ -2850,7 +2850,7 @@ dependencies = [
 
 [[package]]
 name = "offdesk-term-wasm"
-version = "0.48.1"
+version = "0.48.2"
 dependencies = [
  "base64",
  "serde",
