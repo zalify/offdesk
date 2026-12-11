@@ -1295,9 +1295,9 @@ export function PrecisionDesktopShell({
         </div>
       </aside>
 
-      {/* Rounded Main Panel (Coss UI CardFrame: 16px outer frame + 12px inner card) */}
+      {/* Rounded Main Panel (Coss UI surface elevation: distinct from recessed sidebar) */}
       <main
-        className="box-border flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden rounded-2xl border border-border-outline bg-background bg-clip-padding shadow-sm"
+        className="box-border flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden rounded-2xl border border-border-outline bg-background-secondary bg-clip-padding shadow-sm"
         data-testid="precision-main-panel"
       >
         {splitMode ? (
@@ -1307,7 +1307,7 @@ export function PrecisionDesktopShell({
           >
             <section
               className={cn(
-                "box-border flex min-h-0 flex-col overflow-hidden bg-background",
+                "box-border flex min-h-0 flex-col overflow-hidden bg-background-secondary",
                 stageOpen && stageMaximized
                   ? "hidden"
                   : stageOpen
@@ -1332,7 +1332,7 @@ export function PrecisionDesktopShell({
 
             {stageOpen ? (
               <section
-                className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-background"
+                className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-background-secondary"
                 aria-label="Live stage"
                 data-testid="precision-live-stage"
               >

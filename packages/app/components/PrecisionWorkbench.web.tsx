@@ -453,40 +453,52 @@ export function PrecisionWorkbench({
       </div>
     ),
     renderSettings: () => (
-      <div className="flex h-full w-full max-w-[820px] flex-col gap-5 overflow-y-auto p-3.5 sm:gap-6 sm:p-5">
-        {onRelayClick ? (
-          <div className="flex items-center justify-between gap-3 rounded-2xl border border-border-outline bg-background px-4 py-3 shadow-xs">
-            <div className="flex min-w-0 flex-col gap-0.5">
-              <span className="text-[13.5px] font-semibold text-foreground">
-                {resolvedRelay.mode === "direct"
-                  ? "Hub · WLAN / 局域网直连"
-                  : resolvedRelay.mode === "encrypted"
-                    ? "Hub · 云端加密中继 (Relay)"
-                    : "Hub · 未连接"}
-              </span>
-              <span className="truncate text-xs text-foreground-muted">
-                {resolvedRelay.machineName}
-              </span>
-            </div>
-            <button
-              type="button"
-              onClick={onRelayClick}
-              className="inline-flex h-8 shrink-0 cursor-pointer items-center rounded-lg border border-border-outline bg-surface px-3 text-xs font-medium text-foreground shadow-xs transition-colors hover:bg-surface-hover/60"
-            >
-              切换线路
-            </button>
+      <div className="flex h-full min-h-0 w-full flex-col bg-background-secondary">
+        <div className="flex h-12 shrink-0 items-center justify-between border-b border-border-outline bg-background-secondary px-5">
+          <h1 className="m-0 font-sans text-sm font-semibold text-foreground">
+            {isZh ? "设置" : "Settings"}
+          </h1>
+          <span className="font-mono text-xs text-foreground-muted">
+            {resolvedRelay.machineName}
+          </span>
+        </div>
+        <div className="min-h-0 flex-1 overflow-y-auto">
+          <div className="mx-auto flex w-full max-w-[820px] flex-col gap-5 p-4 sm:gap-6 sm:p-6">
+            {onRelayClick ? (
+              <div className="flex items-center justify-between gap-3 rounded-2xl border border-border-outline bg-surface px-4 py-3.5 shadow-sm">
+                <div className="flex min-w-0 flex-col gap-0.5">
+                  <span className="text-[13.5px] font-semibold text-foreground">
+                    {resolvedRelay.mode === "direct"
+                      ? "Hub · WLAN / 局域网直连"
+                      : resolvedRelay.mode === "encrypted"
+                        ? "Hub · 云端加密中继 (Relay)"
+                        : "Hub · 未连接"}
+                  </span>
+                  <span className="truncate text-xs text-foreground-muted">
+                    {resolvedRelay.machineName}
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  onClick={onRelayClick}
+                  className="inline-flex h-8 shrink-0 cursor-pointer items-center rounded-lg border border-border-outline bg-background px-3 text-xs font-medium text-foreground shadow-xs transition-colors hover:bg-surface-hover/60"
+                >
+                  切换线路
+                </button>
+              </div>
+            ) : null}
+            <PrecisionPairMobileCard />
+            <PrecisionAppearancePanel
+              appearance={appearance}
+              onAppearanceChange={handleAppearanceChange}
+              accent={accent}
+              onAccentChange={setAccent}
+              terminalDark={terminalDark}
+              onTerminalDarkChange={handleTerminalDarkChange}
+            />
+            <PrecisionCloudConnectPanel workspace={cloudWorkspace} />
           </div>
-        ) : null}
-        <PrecisionPairMobileCard />
-        <PrecisionAppearancePanel
-          appearance={appearance}
-          onAppearanceChange={handleAppearanceChange}
-          accent={accent}
-          onAccentChange={setAccent}
-          terminalDark={terminalDark}
-          onTerminalDarkChange={handleTerminalDarkChange}
-        />
-        <PrecisionCloudConnectPanel workspace={cloudWorkspace} />
+        </div>
       </div>
     ),
   };

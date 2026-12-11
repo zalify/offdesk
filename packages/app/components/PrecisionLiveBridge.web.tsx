@@ -1029,7 +1029,7 @@ export function PrecisionLiveBridge({
         <div
           data-testid="precision-live-chat"
           data-theme-mode={isDark ? "dark" : "light"}
-          className="flex h-full min-h-0 flex-col bg-background text-foreground"
+          className="flex h-full min-h-0 flex-col bg-background-secondary text-foreground"
         >
           <PrecisionLiveChatHeader
             activeThread={activeThread}
