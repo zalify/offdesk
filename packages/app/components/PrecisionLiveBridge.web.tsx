@@ -1434,6 +1434,47 @@ export function PrecisionLiveBridge({
     [hubChat, pollActiveTranscript, resolveThreadAgentActivity],
   );
 
+  // Auto-drain queued prompts for CLI agents without Hub agent_run completion hooks (e.g. agy)
+  // the moment the active thread finishes thinking and returns to idle.
+  const autoDrainedIdsRef = useRef<Set<string>>(new Set());
+  const activeAgentActivity = resolveThreadAgentActivity(effectiveActiveThread);
+  const activeQueued = effectiveActiveThread
+    ? (queuedByThread[effectiveActiveThread.id] ?? [])
+    : [];
+
+  useEffect(() => {
+    if (
+      !effectiveActiveThread ||
+      activeAgentActivity.busy ||
+      activeQueued.length === 0
+    ) {
+      return;
+    }
+    const head = activeQueued[0];
+    if (!head || autoDrainedIdsRef.current.has(head.id)) return;
+    autoDrainedIdsRef.current.add(head.id);
+
+    setQueuedByThread((prev) => ({
+      ...prev,
+      [effectiveActiveThread.id]: (prev[effectiveActiveThread.id] ?? []).filter(
+        (it) => it.id !== head.id,
+      ),
+    }));
+    if (!head.id.startsWith("local-queue-")) {
+      void removeQueuedTerminalPrompt(effectiveActiveThread.id, head.id).catch(
+        () => {},
+      );
+    }
+    void sendPromptToLiveTerminal(effectiveActiveThread, head.body, {
+      forceSteer: true,
+    });
+  }, [
+    activeAgentActivity.busy,
+    activeQueued,
+    effectiveActiveThread,
+    sendPromptToLiveTerminal,
+  ]);
+
   const handleSendMessage = useCallback(
     (thread: LocalAgentTaskRecord | null, overrideText?: string) => {
       const threadKey = thread?.id ?? activeDraftKey;
