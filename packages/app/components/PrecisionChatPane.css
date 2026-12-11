@@ -2,9 +2,12 @@
 
 .coss-chat-prose {
   width: 100%;
+  min-width: 0;
+  max-width: 100%;
   font-size: 0.875rem;
   line-height: 1.65;
   color: rgb(var(--color-fg-0));
+  overflow-wrap: anywhere;
   word-break: break-word;
 }
 
@@ -108,7 +111,10 @@
 }
 
 .coss-chat-prose table {
+  display: block;
   width: 100%;
+  max-width: 100%;
+  overflow-x: auto;
   border-collapse: collapse;
   margin: 10px 0;
   font-size: 0.8125rem;
@@ -140,11 +146,14 @@
   border-radius: 5px;
   background: rgb(var(--color-bg-3) / 0.55);
   color: rgb(var(--color-fg-0));
+  overflow-wrap: anywhere;
+  word-break: break-word;
 }
 
 .coss-chat-prose pre {
   margin: 10px 0;
   padding: 12px 14px;
+  max-width: 100%;
   border-radius: 10px;
   border: 1px solid rgb(var(--color-line-soft));
   background: rgb(var(--color-bg-0));
@@ -156,6 +165,8 @@
   background: transparent;
   font-size: 0.78125rem;
   line-height: 1.55;
+  overflow-wrap: normal;
+  word-break: normal;
 }
 
 .coss-chat-prose a {
@@ -163,6 +174,8 @@
   text-decoration: underline;
   text-decoration-color: rgb(var(--color-brand-rgb, 79 70 229) / 0.45);
   text-underline-offset: 2px;
+  overflow-wrap: anywhere;
+  word-break: break-word;
 }
 
 .coss-chat-prose a:hover {

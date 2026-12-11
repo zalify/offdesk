@@ -349,7 +349,7 @@ async fn dispatch(
             };
             let request = HttpRequest::builder()
                 .method(method.as_str())
-                .uri(path)
+                .uri(&path)
                 .header("authorization", format!("Bearer {token}"))
                 .header("content-type", "application/json")
                 .body(Body::from(body.unwrap_or_default()));
@@ -359,9 +359,15 @@ async fn dispatch(
             };
             let router = state.inner.clone();
             let out = out.clone();
+            let is_file_transfer = path.contains("/file") || path.contains("/upload");
+            let request_timeout = if is_file_transfer {
+                Duration::from_secs(120)
+            } else {
+                Duration::from_secs(30)
+            };
             tasks.spawn(async move {
                 let response =
-                    tokio::time::timeout(Duration::from_secs(30), router.oneshot(request)).await;
+                    tokio::time::timeout(request_timeout, router.oneshot(request)).await;
                 let answer = match response {
                     Ok(Ok(response)) => {
                         let status = response.status().as_u16();

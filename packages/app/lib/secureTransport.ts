@@ -1,5 +1,5 @@
 import { useSyncExternalStore } from "react";
-import { isBundledOrigin, isTauri } from "./platform";
+import { isBundledOrigin, isTauri, isTauriMobile } from "./platform";
 
 export interface SecureStatus {
   endpoint: { hub_url: string; public_key: string };
@@ -65,6 +65,54 @@ export async function switchConnectionRoute(url: string): Promise<void> {
   notifyRoutes();
 }
 
+/** Phone apps: let native choose the address again, a LAN one that answers within 200ms, else the
+ * fastest relay (secure_auto_route). Asked at start and each time the app comes to the front,
+ * where the network may have changed. Sockets on a replaced session close and reconnect by themselves. */
+let autoRoute: Promise<void> | null = null;
+export function autoSelectConnectionRoute(): Promise<void> {
+  if (!enabled || changingHub || routeRefresh || !status) return Promise.resolve();
+  const checked = status.endpoint.public_key;
+  return autoRoute ??= import("@tauri-apps/api/core")
+    // Not through invoke(): a failed attempt here is not an error to show anyone.
+    .then(({ invoke }) => invoke<SecureStatus | null>("secure_auto_route"))
+    .then(updated => {
+      if (!updated || !enabled || changingHub || status?.endpoint.public_key !== checked || updated.endpoint.public_key !== checked) return;
+      if (updated.endpoint.hub_url === status.endpoint.hub_url) return;
+      status = updated;
+      initialization = Promise.resolve(updated);
+      if (routeReport) routeReport = { ...routeReport, status: updated };
+      notifyRoutes();
+    })
+    .catch(async (err) => {
+      // Fallback for mobile shells built before native `secure_auto_route` (e.g. 0.48.2):
+      // probe saved routes and switch to the fastest reachable LAN address automatically.
+      const msg = detail(err);
+      if (!isTauriMobile() || !/not found|unknown command/i.test(msg)) return;
+      if (!enabled || changingHub || !status || status.endpoint.public_key !== checked) return;
+      const currentKind = status.routes?.find(r => r.hub_url === status?.endpoint.hub_url)?.kind;
+      if (currentKind === "local") return;
+      try {
+        const report = await refreshConnectionRoutes();
+        const locals = report.routes
+          .filter(r => r.kind === "local" && r.available)
+          .sort((a, b) => (a.latency_ms ?? Infinity) - (b.latency_ms ?? Infinity));
+        const bestLocal = locals[0];
+        if (bestLocal && status?.endpoint.public_key === checked && bestLocal.hub_url !== status.endpoint.hub_url) {
+          await switchConnectionRoute(bestLocal.hub_url);
+        }
+      } catch { /* silent: auto-route must never surface an error */ }
+    })
+    .finally(() => { autoRoute = null; });
+}
+let watchingForeground = false;
+function autoSelectOnEntering(): void {
+  if (!isTauriMobile() || !enabled) return;
+  void autoSelectConnectionRoute();
+  if (watchingForeground || typeof document === "undefined") return;
+  watchingForeground = true;
+  document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible") void autoSelectConnectionRoute(); });
+}
+
 type WireResponse = { type: string; id: string; data?: string; status?: number; body?: string; message?: string };
 let changingHub = false;
 let enabled = false;
@@ -92,6 +140,7 @@ export function restoreSecureConnection(): Promise<SecureStatus | null> {
     status = saved;
     socketOrigin = saved?.endpoint.hub_url ?? null;
     enabled = saved !== null;
+    autoSelectOnEntering();
     return saved;
   }).catch((error) => {
     // A damaged marker or locked credential store must never select ordinary
@@ -114,6 +163,7 @@ export async function pairSecureConnection(uri: string): Promise<SecureStatus> {
   routeReport = null;
   lastError = restoreError = null;
   initialization = Promise.resolve(paired);
+  autoSelectOnEntering();
   return paired;
 }
 export async function forgetSecureConnection(): Promise<void> {
