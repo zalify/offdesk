@@ -34,6 +34,7 @@ import {
   Button,
   IconButton,
   Input,
+  SearchInput,
   Textarea,
 } from "@/components/odk-ui";
 
@@ -577,22 +578,13 @@ export function PrecisionDocsCanvasWorkspace({
       {/* Flush inner rounded-t-xl pure white CardPanel */}
       <div className="-mx-px -mb-px flex min-h-0 flex-1 overflow-hidden rounded-t-xl border-t border-border-outline bg-surface">
         {/* Left docs list column (responsive 200px on foldable, 252px on desktop) */}
-        <aside className="flex w-[200px] shrink-0 flex-col border-r border-border-outline bg-background/40 lg:w-[252px]">
+        <aside className="flex w-[200px] shrink-0 flex-col border-r border-border-outline bg-sidebar lg:w-[252px]">
           <div className="border-b border-border-outline p-2.5">
-            <div className="relative">
-              <Search
-                size={13}
-                strokeWidth={1.8}
-                className="pointer-events-none absolute top-1/2 left-2.5 -translate-y-1/2 text-foreground-muted"
-              />
-              <Input
-                size="sm"
-                value={search}
-                onChange={(e) => setSearch(e.target.value)}
-                placeholder={isZh ? "搜索文档…" : "Search docs…"}
-                className="pl-7"
-              />
-            </div>
+            <SearchInput
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+              placeholder={isZh ? "搜索 Artifacts…" : "Search Artifacts…"}
+            />
           </div>
 
           <div className="flex min-h-0 flex-1 flex-col gap-1 overflow-y-auto p-2">

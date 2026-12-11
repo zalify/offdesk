@@ -1,6 +1,7 @@
 "use client";
 
 import * as React from "react";
+import { Search } from "lucide-react";
 import {
   Button as CossButton,
   buttonVariants,
@@ -10,6 +11,11 @@ import {
   Input as CossInput,
   type InputProps as CossInputProps,
 } from "@/components/ui/input";
+import {
+  InputGroup as CossInputGroup,
+  InputGroupAddon as CossInputGroupAddon,
+  InputGroupInput as CossInputGroupInput,
+} from "@/components/ui/input-group";
 import {
   Textarea as CossTextarea,
   type TextareaProps as CossTextareaProps,
@@ -94,6 +100,34 @@ export type InputProps = CossInputProps;
  */
 export function Input(props: InputProps): React.ReactElement {
   return <CossInput {...props} />;
+}
+
+export const InputGroup = CossInputGroup;
+export const InputGroupAddon = CossInputGroupAddon;
+export const InputGroupInput = CossInputGroupInput;
+
+export interface SearchInputProps extends Omit<CossInputProps, "type"> {
+  groupClassName?: string;
+}
+
+/**
+ * ODK SearchInput — standardized search field backed by official Coss UI
+ * `InputGroup` + `InputGroupAddon` + `InputGroupInput`.
+ * Replaces all hand-positioned `<Search className="absolute" /> + <Input />` hacks.
+ */
+export function SearchInput({
+  size = "sm",
+  groupClassName,
+  ...props
+}: SearchInputProps): React.ReactElement {
+  return (
+    <CossInputGroup className={groupClassName}>
+      <CossInputGroupAddon align="inline-start" className="text-muted-foreground">
+        <Search className="size-3.5" strokeWidth={1.8} />
+      </CossInputGroupAddon>
+      <CossInputGroupInput type="search" size={size} {...props} />
+    </CossInputGroup>
+  );
 }
 
 export type TextareaProps = CossTextareaProps;

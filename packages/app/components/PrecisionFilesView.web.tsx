@@ -40,6 +40,7 @@ import {
   IconButton,
   Input,
   NavRow,
+  SearchInput,
   StatusDot,
   UnstyledAction,
 } from "@/components/odk-ui";
@@ -895,20 +896,12 @@ export function PrecisionFilesView({
         </div>
 
         {/* Search input */}
-        <div className="shrink-0 border-b border-border-outline bg-background px-3 py-2">
-          <div className="relative flex items-center">
-            <Search
-              size={14}
-              className="pointer-events-none absolute left-2.5 text-foreground-muted"
-            />
-            <Input
-              type="search"
-              value={filterQuery}
-              onChange={(e) => setFilterQuery(e.target.value)}
-              placeholder={t("files.filterPlaceholder")}
-              className="h-9 pl-8 text-xs"
-            />
-          </div>
+        <div className="shrink-0 border-b border-border-outline bg-sidebar px-3 py-2">
+          <SearchInput
+            value={filterQuery}
+            onChange={(e) => setFilterQuery(e.target.value)}
+            placeholder={t("files.filterPlaceholder")}
+          />
         </div>
 
         {createFolderBar}
@@ -1153,25 +1146,17 @@ export function PrecisionFilesView({
         <div
           data-testid={isInline ? "precision-files-inline-tree" : "precision-files-tree"}
           className={cn(
-            "flex min-h-0 shrink-0 flex-col border-r border-border-outline bg-background",
-            isInline ? "w-[220px]" : "w-[272px]",
+            "flex min-h-0 shrink-0 flex-col border-r border-border-outline bg-sidebar",
+            isInline ? "w-[224px]" : "w-[272px]",
           )}
         >
           {/* Search filter */}
           <div className="shrink-0 border-b border-border-outline p-2">
-            <div className="relative flex items-center">
-              <Search
-                size={13}
-                className="pointer-events-none absolute left-2.5 text-foreground-muted"
-              />
-              <Input
-                type="search"
-                value={filterQuery}
-                onChange={(e) => setFilterQuery(e.target.value)}
-                placeholder={t("files.filterPlaceholder")}
-                className="h-7.5 pl-7.5 text-xs"
-              />
-            </div>
+            <SearchInput
+              value={filterQuery}
+              onChange={(e) => setFilterQuery(e.target.value)}
+              placeholder={t("files.filterPlaceholder")}
+            />
           </div>
 
           {/* Real pinned project shortcuts */}
