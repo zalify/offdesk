@@ -217,41 +217,35 @@ export function PrecisionAppearancePanel({
                   data-testid={`accent-card-${option.id}`}
                   onClick={() => onAccentChange(option.id)}
                   className={cn(
-                    "relative flex min-h-[44px] cursor-pointer items-center gap-2 rounded-lg border px-2.5 py-2 text-left transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand/30",
+                    "relative flex min-h-[44px] cursor-pointer items-center justify-between gap-2 rounded-lg border px-2.5 py-2 text-left transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand/30",
                     selected
-                      ? "bg-surface text-foreground shadow-sm"
+                      ? "border-brand bg-surface text-foreground ring-1 ring-brand shadow-sm"
                       : "border-transparent bg-background text-foreground-secondary hover:bg-surface-hover/70 hover:text-foreground",
                   )}
-                  style={
-                    selected
-                      ? {
-                          borderColor: option.swatch,
-                          boxShadow: `0 0 0 1px ${option.swatch}`,
-                        }
-                      : undefined
-                  }
                 >
-                  <span
-                    aria-hidden="true"
-                    className="inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-full border border-border-outline text-white"
-                    style={{ background: swatchBg }}
-                  >
-                    {selected && (
-                      <Check
-                        size={12}
-                        strokeWidth={2.75}
-                        className="text-white drop-shadow-sm"
-                      />
-                    )}
+                  <span className="inline-flex min-w-0 items-center gap-2">
+                    <span
+                      aria-hidden="true"
+                      className="inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-full border border-border-outline"
+                      style={{ background: swatchBg }}
+                    />
+                    <span
+                      className={cn(
+                        "truncate font-sans text-[12.5px]",
+                        selected ? "font-semibold" : "font-medium",
+                      )}
+                    >
+                      {t(option.labelKey)}
+                    </span>
                   </span>
-                  <span
-                    className={cn(
-                      "truncate font-sans text-[12.5px]",
-                      selected ? "font-semibold" : "font-medium",
-                    )}
-                  >
-                    {t(option.labelKey)}
-                  </span>
+                  {selected ? (
+                    <Check
+                      size={14}
+                      strokeWidth={2.5}
+                      className="shrink-0 text-brand"
+                      aria-hidden="true"
+                    />
+                  ) : null}
                 </button>
               );
             })}
@@ -298,7 +292,9 @@ export function PrecisionAppearancePanel({
               aria-hidden="true"
               className={cn(
                 "absolute top-0.5 h-[18px] w-[18px] rounded-full shadow-sm transition-all duration-150",
-                terminalDark ? "left-5 bg-white" : "left-0.5 bg-surface",
+                terminalDark
+                  ? "left-5 bg-on-brand"
+                  : "left-0.5 bg-foreground-muted/70",
               )}
             />
           </button>
