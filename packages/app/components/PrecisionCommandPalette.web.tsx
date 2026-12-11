@@ -91,7 +91,7 @@ export function PrecisionCommandPalette({
       {
         id: "action:docs",
         group: "actions",
-        label: isZh ? "文档与画布" : "Docs & Canvas",
+        label: "Artifacts",
         icon: "docs",
         onSelect: () => onSelectNav("docs"),
       },

@@ -4,14 +4,14 @@ export const enUS: LocaleMessages = {
   // Primary navigation
   "nav.chat": "Chat",
   "nav.tasks": "Tasks",
-  "nav.docsCanvas": "Docs & Canvas",
+  "nav.docsCanvas": "Artifacts",
   "nav.files": "Files",
   "nav.settings": "Settings",
   "nav.searchPlaceholder": "Search chats, tasks, files, or commands…",
 
   // Stage tabs
   "stage.canvas": "Canvas",
-  "stage.doc": "Doc",
+  "stage.doc": "Artifacts",
   "stage.task": "Task",
   "stage.files": "Files",
   "stage.terminal": "Terminal",

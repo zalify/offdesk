@@ -202,7 +202,7 @@ const COPY: Record<Locale, CloudConnectCopy> = {
   "zh-CN": {
     title: "offdesk.so 云端连接",
     subtitle:
-      "连接 offdesk.so 或自托管工作区，同步多列表任务、文档与画布。",
+      "连接 offdesk.so 或自托管工作区，同步多列表任务与 Artifacts。",
     statusConnectedDefault: "已连接 offdesk.so",
     statusConnectedSelfHosted: "自托管 · 已连接",
     statusLoggedOut: "未登录 · 本地 ODK-* 正常运行",

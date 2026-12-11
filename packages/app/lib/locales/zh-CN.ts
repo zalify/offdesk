@@ -2,14 +2,14 @@ export const zhCN = {
   // Primary navigation
   "nav.chat": "对话",
   "nav.tasks": "任务",
-  "nav.docsCanvas": "文档与画布",
+  "nav.docsCanvas": "Artifacts",
   "nav.files": "文件",
   "nav.settings": "设置",
   "nav.searchPlaceholder": "搜索对话、任务、文件或命令…",
 
   // Stage tabs
   "stage.canvas": "画布",
-  "stage.doc": "文档",
+  "stage.doc": "Artifacts",
   "stage.task": "任务",
   "stage.files": "文件",
   "stage.terminal": "终端",

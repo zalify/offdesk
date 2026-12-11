@@ -54,7 +54,6 @@ describe("PrecisionDesktopShell pure state & layout helpers", () => {
       "files",
     ]);
     expect(PRECISION_STAGE_TABS.map((tab) => tab.id)).toEqual([
-      "canvas",
       "doc",
       "task",
       "files",
@@ -66,14 +65,14 @@ describe("PrecisionDesktopShell pure state & layout helpers", () => {
     const initial = createPrecisionShellState();
     expect(initial).toEqual({
       activeNav: "chat",
-      activeStageTab: "canvas",
+      activeStageTab: "doc",
       activeThreadId: null,
     });
     expect(isSplitChatLayout(initial.activeNav)).toBe(true);
 
     const onTasks = selectPrecisionNav(initial, "tasks");
     expect(onTasks.activeNav).toBe("tasks");
-    expect(onTasks.activeStageTab).toBe("canvas");
+    expect(onTasks.activeStageTab).toBe("doc");
     expect(isSplitChatLayout(onTasks.activeNav)).toBe(false);
     expect(selectPrecisionNav(onTasks, "tasks")).toBe(onTasks);
 

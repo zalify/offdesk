@@ -16,6 +16,7 @@ import {
   Folder,
   FolderTree,
   GitBranch,
+  Layers,
   List,
   Maximize2,
   MessageSquare,
@@ -123,7 +124,6 @@ export const PRECISION_STAGE_TABS: readonly {
   id: PrecisionStageTab;
   labelKey: MessageKey;
 }[] = [
-  { id: "canvas", labelKey: "stage.canvas" },
   { id: "doc", labelKey: "stage.doc" },
   { id: "task", labelKey: "stage.task" },
   { id: "files", labelKey: "stage.files" },
@@ -135,7 +135,7 @@ export function createPrecisionShellState(
 ): PrecisionDesktopShellState {
   return {
     activeNav: initial?.activeNav ?? "chat",
-    activeStageTab: initial?.activeStageTab ?? "canvas",
+    activeStageTab: initial?.activeStageTab ?? "doc",
     activeThreadId: initial?.activeThreadId ?? null,
   };
 }
@@ -488,7 +488,7 @@ const NAV_ICONS: Record<
 > = {
   chat: MessageSquare,
   tasks: CheckSquare,
-  docs: FileText,
+  docs: Layers,
   files: Folder,
 };
 
@@ -522,7 +522,7 @@ export function PrecisionDesktopShell({
   defaultNav = "chat",
   onSelectNav,
   activeStageTab: controlledStageTab,
-  defaultStageTab = "canvas",
+  defaultStageTab = "doc",
   onSelectStageTab,
   defaultStageOpen = false,
   activeThreadId: controlledThreadId,

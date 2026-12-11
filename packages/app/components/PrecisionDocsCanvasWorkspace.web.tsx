@@ -518,7 +518,7 @@ export function PrecisionDocsCanvasWorkspace({
         <div className="flex min-w-0 items-center gap-2">
           <FileText size={15} strokeWidth={1.8} className="text-foreground-secondary" />
           <span className="text-sm font-semibold text-foreground">
-            {isZh ? "文档与画布" : "Docs & Canvas"}
+            Artifacts
           </span>
           <Badge variant="mono">{drafts.length}</Badge>
         </div>

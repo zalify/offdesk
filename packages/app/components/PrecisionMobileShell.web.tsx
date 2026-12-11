@@ -238,9 +238,8 @@ export function PrecisionMobileShell({
       ? [{ id: "agent" as const, label: isZh ? "调教" : "Profile" }]
       : []),
     { id: "task", label: isZh ? "任务" : "Task" },
-    { id: "doc", label: isZh ? "文档" : "Doc" },
+    { id: "doc", label: "Artifacts" },
     { id: "files", label: isZh ? "文件" : "Files" },
-    { id: "canvas", label: isZh ? "画布" : "Canvas" },
     { id: "terminal", label: isZh ? "终端" : "Terminal" },
   ];
 
@@ -251,7 +250,7 @@ export function PrecisionMobileShell({
   }[] = [
     { id: "chat", label: isZh ? "对话" : "Chat", icon: MessageSquare },
     { id: "tasks", label: isZh ? "任务" : "Tasks", icon: CheckSquare },
-    { id: "docs", label: isZh ? "文档" : "Docs", icon: FileText },
+    { id: "docs", label: "Artifacts", icon: FileText },
     { id: "files", label: isZh ? "文件" : "Files", icon: Folder },
   ];
 
@@ -827,7 +826,7 @@ export function PrecisionMobileShell({
                     : "Tasks"
                   : activeNav === "docs"
                     ? isZh
-                      ? "文档与画布"
+                      ? "Artifacts"
                       : "Docs & Canvas"
                     : activeNav === "files"
                       ? isZh
