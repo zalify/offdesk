@@ -61,6 +61,8 @@ export interface PrecisionWorkbenchProps {
   onSelectThread?: (record: LocalAgentTaskRecord) => void;
   /** Called when the user deletes a thread from the sidebar context menu. */
   onDeleteThread?: (record: LocalAgentTaskRecord) => void;
+  /** Called when the user renames a conversation title. */
+  onRenameThread?: (record: LocalAgentTaskRecord, nextTitle: string) => void;
   /** Called when the user clicks "+ New chat" in the left sidebar. */
   onNewChat?: () => void;
   /** Called when the user clicks the per-project/worktree `+` button in grouped view. */
@@ -166,6 +168,7 @@ export function PrecisionWorkbench({
   activeThreadId,
   onSelectThread,
   onDeleteThread,
+  onRenameThread,
   onNewChat,
   onNewChatInCwd,
   onNewAgent,
@@ -515,6 +518,7 @@ export function PrecisionWorkbench({
       activeThreadId={activeThreadId}
       onSelectThread={onSelectThread}
       onDeleteThread={onDeleteThread}
+      onRenameThread={onRenameThread}
       onNewChat={onNewChat}
       onNewChatInCwd={onNewChatInCwd}
       onNewAgent={onNewAgent}

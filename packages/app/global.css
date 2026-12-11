@@ -273,28 +273,6 @@ body {
   color: rgb(var(--color-fg-0));
 }
 
-::-webkit-scrollbar {
-  width: 10px;
-  height: 10px;
-}
-::-webkit-scrollbar-track {
-  background: transparent;
-}
-::-webkit-scrollbar-thumb {
-  background: rgb(var(--color-line));
-  border-radius: 3px;
-  border: 2px solid transparent;
-  background-clip: content-box;
-}
-::-webkit-scrollbar-thumb:hover {
-  background: rgb(var(--color-fg-3));
-  background-clip: content-box;
-  border: 2px solid transparent;
-}
-::-webkit-scrollbar-corner {
-  background: transparent;
-}
-
 .scrollbar-hidden::-webkit-scrollbar { display: none; }
 .scrollbar-hidden {
   scrollbar-width: none;

@@ -27,6 +27,7 @@ import {
   listLocalTaskRefs,
   listTodos,
   promoteLocalTaskRefApi,
+  renameTerminal,
   requestControl,
   terminalWsUrl,
   type DraftInfo,
@@ -625,6 +626,35 @@ export function PrecisionLiveBridge({
     [taskRefStore],
   );
 
+  const handleRenameThread = useCallback(
+    async (record: LocalAgentTaskRecord, nextTitle: string) => {
+      const trimmed = nextTitle.trim();
+      if (!trimmed || trimmed === record.title) return;
+      taskRefStore.update(record.id, { title: trimmed });
+      setHubSnapshot((prev) =>
+        prev
+          ? {
+              ...prev,
+              terminals: (prev.terminals ?? []).map((t) =>
+                t.id === record.id ? { ...t, title: trimmed } : t,
+              ),
+              agent_sessions: (prev.agent_sessions ?? []).map((s) =>
+                s.id === record.id ? { ...s, title: trimmed } : s,
+              ),
+            }
+          : prev,
+      );
+      const targetMachineId = record.machineId || primaryMachine?.id;
+      if (targetMachineId) {
+        await renameTerminal(targetMachineId, record.id, trimmed).catch(
+          () => {},
+        );
+      }
+      await assignLocalTaskRef(record.id, trimmed).catch(() => {});
+    },
+    [primaryMachine?.id, taskRefStore],
+  );
+
   const handleDeleteThread = useCallback(
     (record: LocalAgentTaskRecord) => {
       taskRefStore.remove(record.id);
@@ -1009,6 +1039,7 @@ export function PrecisionLiveBridge({
             hideHeader={hideHeader}
             onSelectStageTab={onSelectStageTab}
             onToggleStage={onToggleStage}
+            onRenameThread={handleRenameThread}
           />
 
           <div
@@ -1078,6 +1109,7 @@ export function PrecisionLiveBridge({
       agentMembers,
       answeredQuestions,
       composerDraftsByThread,
+      handleRenameThread,
       handleSendMessage,
       isDark,
       isZh,
@@ -1169,6 +1201,7 @@ export function PrecisionLiveBridge({
         activeThreadId={activeThreadId}
         onSelectThread={(record) => setActiveThreadId(record.id)}
         onDeleteThread={handleDeleteThread}
+        onRenameThread={handleRenameThread}
         onNewChat={() => {
           setNewChatDefaultAgent(false);
           setNewChatDefaultCwd(null);

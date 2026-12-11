@@ -20,6 +20,7 @@ import {
   MessageSquare,
   Minimize2,
   PanelRightClose,
+  Pencil,
   Plus,
   Settings,
   SlidersHorizontal,
@@ -39,7 +40,15 @@ import { detectOS, isTauri, isTauriMobile } from "@/lib/platform";
 import { cn } from "@/lib/cn";
 import { Logo } from "./Primitives.web";
 import { PrecisionCommandPalette } from "./PrecisionCommandPalette.web";
-import { Button } from "./ui";
+import {
+  Button,
+  Dialog,
+  DialogBody,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+  Input,
+} from "./ui";
 
 export const PRECISION_SIDEBAR_WIDTH = 236;
 export const PRECISION_CHAT_COLUMN_WIDTH = 468;
@@ -383,6 +392,8 @@ export interface PrecisionDesktopShellProps {
   onSelectThread?: (record: LocalAgentTaskRecord) => void;
   /** Called when the user deletes a conversation from the sidebar context menu. */
   onDeleteThread?: (record: LocalAgentTaskRecord) => void;
+  /** Called when the user renames a conversation title. */
+  onRenameThread?: (record: LocalAgentTaskRecord, nextTitle: string) => void;
   /** Called when the user clicks "+ New chat" in the left sidebar. */
   onNewChat?: () => void;
   /** Called when the user clicks the per-project/worktree `+` button in grouped view. */
@@ -497,6 +508,7 @@ export function PrecisionDesktopShell({
   defaultThreadId = null,
   onSelectThread,
   onDeleteThread,
+  onRenameThread,
   onNewChat,
   onNewChatInCwd,
   onNewAgent,
@@ -564,6 +576,9 @@ export function PrecisionDesktopShell({
     | { kind: "agent"; x: number; y: number; agent: PrecisionAgentMember }
     | null
   >(null);
+  const [renameTarget, setRenameTarget] =
+    useState<LocalAgentTaskRecord | null>(null);
+  const [renameDraft, setRenameDraft] = useState("");
 
   useEffect(() => {
     const onGlobalKeyDown = (e: KeyboardEvent) => {
@@ -1526,6 +1541,24 @@ export function PrecisionDesktopShell({
             </>
           ) : (
             <>
+              {onRenameThread ? (
+                <button
+                  type="button"
+                  role="menuitem"
+                  data-testid="precision-context-rename-thread"
+                  onClick={() => {
+                    const target = contextMenu.record;
+                    setContextMenu(null);
+                    setRenameTarget(target);
+                    setRenameDraft(target.title);
+                  }}
+                  className="flex w-full cursor-pointer items-center gap-2 rounded-lg border-0 bg-transparent px-2.5 py-[7px] text-left font-sans text-[13px] font-medium text-foreground transition-colors hover:bg-surface-hover/60"
+                >
+                  <Pencil size={14} strokeWidth={1.75} className="text-foreground-secondary" />
+                  <span>{isZh ? "修改标题" : "Rename"}</span>
+                </button>
+              ) : null}
+
               {onAdoptThread ? (
                 <button
                   type="button"
@@ -1586,6 +1619,58 @@ export function PrecisionDesktopShell({
         </div>
       ) : null}
       {/* Coss UI Command Palette (⌘K) */}
+      <Dialog
+        open={Boolean(renameTarget)}
+        onOpenChange={(open) => {
+          if (!open) setRenameTarget(null);
+        }}
+        className="max-w-[400px]"
+      >
+        <form
+          onSubmit={(e) => {
+            e.preventDefault();
+            if (!renameTarget || !onRenameThread) return;
+            const next = renameDraft.trim();
+            if (!next) return;
+            onRenameThread(renameTarget, next);
+            setRenameTarget(null);
+          }}
+        >
+          <DialogHeader>
+            <DialogTitle>
+              {isZh ? "修改对话标题" : "Rename conversation"}
+            </DialogTitle>
+          </DialogHeader>
+          <DialogBody>
+            <Input
+              value={renameDraft}
+              onChange={(e) => setRenameDraft(e.target.value)}
+              placeholder={isZh ? "输入新标题…" : "Enter new title…"}
+              autoFocus
+              data-testid="precision-rename-dialog-input"
+            />
+          </DialogBody>
+          <DialogFooter>
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              onClick={() => setRenameTarget(null)}
+            >
+              {isZh ? "取消" : "Cancel"}
+            </Button>
+            <Button
+              type="submit"
+              variant="default"
+              size="sm"
+              disabled={!renameDraft.trim()}
+            >
+              {isZh ? "保存" : "Save"}
+            </Button>
+          </DialogFooter>
+        </form>
+      </Dialog>
+
       <PrecisionCommandPalette
         open={paletteOpen}
         onClose={() => setPaletteOpen(false)}

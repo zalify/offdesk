@@ -1,5 +1,5 @@
-import React from "react";
-import { PanelRight, SlidersHorizontal, Terminal } from "lucide-react";
+import React, { useEffect, useState } from "react";
+import { PanelRight, Pencil, SlidersHorizontal, Terminal } from "lucide-react";
 import type { LocalAgentTaskRecord } from "@offdesk/shared";
 import { cn } from "@/lib/cn";
 import { useI18n } from "@/lib/i18n";
@@ -8,7 +8,7 @@ import type {
   PrecisionAgentMember,
   PrecisionStageTab,
 } from "./PrecisionDesktopShell.web";
-import { Button } from "./ui";
+import { Button, Input } from "./ui";
 
 export interface PrecisionLiveChatHeaderProps {
   activeThread: LocalAgentTaskRecord | null;
@@ -19,6 +19,7 @@ export interface PrecisionLiveChatHeaderProps {
   hideHeader: boolean;
   onSelectStageTab: (tab: PrecisionStageTab) => void;
   onToggleStage: () => void;
+  onRenameThread?: (record: LocalAgentTaskRecord, nextTitle: string) => void;
 }
 
 const DOT_BG: Record<string, string> = {
@@ -41,10 +42,35 @@ export function PrecisionLiveChatHeader({
   hideHeader,
   onSelectStageTab,
   onToggleStage,
+  onRenameThread,
 }: PrecisionLiveChatHeaderProps) {
   const { locale } = useI18n();
   const isZh = locale === "zh-CN";
   const tauriDesktop = isTauri() && !isTauriMobile();
+  const [editingTitle, setEditingTitle] = useState(false);
+  const [titleDraft, setTitleDraft] = useState("");
+
+  useEffect(() => {
+    setEditingTitle(false);
+  }, [activeThread?.id]);
+
+  const startEditingTitle = () => {
+    if (!activeThread || !onRenameThread) return;
+    setTitleDraft(activeThread.title);
+    setEditingTitle(true);
+  };
+
+  const commitTitle = () => {
+    if (!activeThread || !onRenameThread) {
+      setEditingTitle(false);
+      return;
+    }
+    const next = titleDraft.trim();
+    setEditingTitle(false);
+    if (next && next !== activeThread.title) {
+      onRenameThread(activeThread, next);
+    }
+  };
 
   return (
     <>
@@ -85,10 +111,62 @@ export function PrecisionLiveChatHeader({
                 <span className="shrink-0 font-mono text-xs font-semibold text-foreground-secondary">
                   {displayRef}
                 </span>
-                <span className="truncate text-sm font-semibold text-foreground">
-                  {activeThread?.title ??
-                    (isZh ? "新建对话" : "Start a new chat")}
-                </span>
+                {editingTitle && activeThread ? (
+                  <Input
+                    value={titleDraft}
+                    onChange={(e) => setTitleDraft(e.target.value)}
+                    onBlur={commitTitle}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter" && !e.nativeEvent.isComposing) {
+                        e.preventDefault();
+                        commitTitle();
+                      } else if (e.key === "Escape") {
+                        e.preventDefault();
+                        setEditingTitle(false);
+                      }
+                    }}
+                    autoFocus
+                    style={{ WebkitAppRegion: "no-drag" } as React.CSSProperties}
+                    className="h-7 max-w-[260px] text-sm font-semibold"
+                    data-testid="precision-header-rename-input"
+                  />
+                ) : (
+                  <div
+                    className="group/title flex min-w-0 items-center gap-1.5"
+                    style={
+                      onRenameThread && activeThread
+                        ? ({ WebkitAppRegion: "no-drag" } as React.CSSProperties)
+                        : undefined
+                    }
+                  >
+                    <span
+                      onDoubleClick={startEditingTitle}
+                      title={
+                        onRenameThread && activeThread
+                          ? isZh
+                            ? "双击修改对话标题"
+                            : "Double-click to rename"
+                          : activeThread?.title
+                      }
+                      className="truncate text-sm font-semibold text-foreground"
+                    >
+                      {activeThread?.title ??
+                        (isZh ? "新建对话" : "Start a new chat")}
+                    </span>
+                    {onRenameThread && activeThread ? (
+                      <button
+                        type="button"
+                        onClick={startEditingTitle}
+                        title={isZh ? "修改对话标题" : "Rename conversation"}
+                        aria-label={isZh ? "修改对话标题" : "Rename conversation"}
+                        data-testid="precision-header-rename-btn"
+                        className="inline-flex h-5 w-5 shrink-0 cursor-pointer items-center justify-center rounded border-0 bg-transparent text-foreground-muted opacity-0 transition-opacity hover:bg-surface-hover/60 hover:text-foreground group-hover/title:opacity-100 focus-visible:opacity-100"
+                      >
+                        <Pencil size={12} strokeWidth={1.8} />
+                      </button>
+                    ) : null}
+                  </div>
+                )}
               </>
             )}
           </div>
