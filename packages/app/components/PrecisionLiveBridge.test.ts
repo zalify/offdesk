@@ -18,40 +18,12 @@ import {
   createMemoryStorage,
 } from "../lib/localTaskRefs";
 import {
-  UI_MODE_STORAGE_KEY,
   bindCloudTaskToLocalSession,
   createLocalSessionRecord,
   promoteLocalSessionToCloud,
   resolveRelayStatus,
-  resolveUiMode,
   seedDefaultLocalSessions,
 } from "./PrecisionLiveBridge.web";
-
-describe("resolveUiMode", () => {
-  it("defaults to precision when neither URL nor storage requests legacy", () => {
-    expect(resolveUiMode("", null)).toBe("precision");
-    expect(resolveUiMode("?foo=bar", null)).toBe("precision");
-    expect(resolveUiMode("", "precision")).toBe("precision");
-    expect(resolveUiMode("", "unknown")).toBe("precision");
-  });
-
-  it("returns legacy for ?legacy=1, ?legacy=true, or ?ui=legacy", () => {
-    expect(resolveUiMode("?legacy=1", null)).toBe("legacy");
-    expect(resolveUiMode("legacy=1", null)).toBe("legacy");
-    expect(resolveUiMode("?legacy=true", null)).toBe("legacy");
-    expect(resolveUiMode("?ui=legacy", null)).toBe("legacy");
-    expect(resolveUiMode("?foo=1&ui=LEGACY", null)).toBe("legacy");
-  });
-
-  it("returns legacy when storedMode is legacy unless overridden by ?ui=precision or ?legacy=0", () => {
-    expect(UI_MODE_STORAGE_KEY).toBe("offdesk:ui-mode");
-    expect(resolveUiMode("", "legacy")).toBe("legacy");
-    expect(resolveUiMode("?foo=bar", "legacy")).toBe("legacy");
-    expect(resolveUiMode("?ui=precision", "legacy")).toBe("precision");
-    expect(resolveUiMode("?legacy=0", "legacy")).toBe("precision");
-    expect(resolveUiMode("?legacy=false", "legacy")).toBe("precision");
-  });
-});
 
 describe("session-to-ODK-* binding helpers", () => {
   it("seeds default local ODK-* sessions once and stays idempotent", () => {

@@ -15,65 +15,6 @@ import type {
   PrecisionRelayStatus,
 } from "@/components/PrecisionDesktopShell.web";
 
-export const UI_MODE_STORAGE_KEY = "offdesk:ui-mode";
-export type UiMode = "precision" | "legacy";
-
-function readStoredUiMode(): string | null {
-  if (typeof window === "undefined") return null;
-  try {
-    return window.localStorage.getItem(UI_MODE_STORAGE_KEY);
-  } catch {
-    return null;
-  }
-}
-
-/**
- * Resolve whether the live web entrypoint should render the Precision v3
- * workbench (`"precision"`, default) or the legacy `TerminalCanvas` (`"legacy"`).
- *
- * Precedence:
- * 1. Explicit URL opt-in: `?ui=precision` or `?legacy=0` -> `"precision"`
- * 2. Explicit URL opt-out: `?legacy=1`, `?legacy=true`, or `?ui=legacy` -> `"legacy"`
- * 3. Persisted preference: `localStorage("offdesk:ui-mode") === "legacy"` -> `"legacy"`
- * 4. Default: `"precision"`
- */
-export function resolveUiMode(
-  search?: string,
-  storedMode?: string | null,
-): UiMode {
-  const rawSearch =
-    search !== undefined
-      ? search
-      : typeof window !== "undefined"
-        ? window.location.search
-        : "";
-
-  const normalizedSearch = rawSearch.startsWith("?")
-    ? rawSearch.slice(1)
-    : rawSearch;
-
-  if (normalizedSearch) {
-    const params = new URLSearchParams(normalizedSearch);
-    const uiParam = params.get("ui")?.trim().toLowerCase();
-    const legacyParam = params.get("legacy")?.trim().toLowerCase();
-
-    if (uiParam === "precision" || legacyParam === "0" || legacyParam === "false") {
-      return "precision";
-    }
-    if (uiParam === "legacy" || legacyParam === "1" || legacyParam === "true") {
-      return "legacy";
-    }
-  }
-
-  const effectiveStored =
-    storedMode !== undefined ? storedMode : readStoredUiMode();
-  if (effectiveStored?.trim().toLowerCase() === "legacy") {
-    return "legacy";
-  }
-
-  return "precision";
-}
-
 export interface CreateLocalSessionInput {
   sessionId?: string;
   title?: string;
