@@ -267,7 +267,7 @@ export function PrecisionMobileShell({
       <aside
         onClick={(e) => e.stopPropagation()}
         className={cn(
-          "flex h-full w-[min(82vw,300px)] flex-col gap-3 border-r border-border-outline bg-background p-3 font-sans text-foreground shadow-lg",
+          "flex h-full w-[min(82vw,300px)] flex-col gap-3 border-r border-border-outline bg-sidebar p-3 font-sans text-foreground shadow-lg",
           !nativeSafeAreaHandled &&
             "pt-[max(12px,env(safe-area-inset-top))] pb-[max(12px,env(safe-area-inset-bottom))]",
         )}
@@ -639,13 +639,13 @@ export function PrecisionMobileShell({
     return (
       <div
         data-testid="precision-mobile-foldable"
-        className="flex h-[100dvh] w-screen overflow-hidden bg-background font-sans text-foreground"
+        className="flex h-[100dvh] w-screen overflow-hidden bg-sidebar font-sans text-foreground"
       >
         {/* 56px thumb rail */}
         <aside
           style={{ width: split.railWidth }}
           className={cn(
-            "flex shrink-0 flex-col items-center justify-between border-r border-border-outline bg-background py-3",
+            "flex shrink-0 flex-col items-center justify-between border-r border-border-outline bg-sidebar py-3",
             !nativeSafeAreaHandled &&
               "pt-[max(12px,env(safe-area-inset-top))] pb-[max(12px,env(safe-area-inset-bottom))]",
           )}

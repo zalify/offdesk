@@ -2,7 +2,7 @@
 @custom-variant dark (&:where(.dark, .dark *));
 
 @theme inline {
-  --color-background: rgb(var(--color-bg-0));
+  --color-background: rgb(var(--color-bg-2));
   --color-background-secondary: rgb(var(--color-bg-1));
   --color-surface: rgb(var(--color-bg-2));
   --color-surface-hover: rgb(var(--color-bg-3));
@@ -312,7 +312,7 @@
      bare `border` utility inherits currentColor (black) unless defaulted to --color-border,
      and scroll-fade/skeleton primitives read var(--background/--foreground/--card/--popover). */
   :root {
-    --background: rgb(var(--color-bg-0));
+    --background: rgb(var(--color-bg-2));
     --foreground: rgb(var(--color-fg-0));
     --card: rgb(var(--color-bg-2));
     --popover: rgb(var(--color-bg-2));

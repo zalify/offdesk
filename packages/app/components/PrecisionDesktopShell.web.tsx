@@ -811,7 +811,7 @@ export function PrecisionDesktopShell({
   return (
     <div
       className={cn(
-        "box-border flex h-full min-h-0 w-full overflow-hidden bg-background py-2 pr-2 pl-0 font-sans text-foreground",
+        "box-border flex h-full min-h-0 w-full overflow-hidden bg-sidebar py-2 pr-2 pl-0 font-sans text-foreground",
         className,
       )}
       data-testid="precision-desktop-shell"

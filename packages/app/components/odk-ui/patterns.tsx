@@ -77,7 +77,7 @@ export const SelectableCard = React.forwardRef<
       "relative flex cursor-pointer items-center justify-between gap-2 rounded-lg border px-2.5 py-2 text-left font-sans outline-none transition-colors focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-1 focus-visible:ring-offset-background disabled:pointer-events-none disabled:opacity-50",
       selected
         ? "border-primary bg-card text-foreground ring-1 ring-primary shadow-xs/5"
-        : "border-border bg-background text-foreground-secondary hover:bg-accent hover:text-foreground",
+        : "border-border bg-muted/60 text-foreground-secondary hover:bg-accent hover:text-foreground",
       className,
     )}
     {...props}
