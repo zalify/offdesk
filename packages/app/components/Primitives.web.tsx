@@ -436,13 +436,13 @@ export function Logo({ size = 28, title }: { size?: number; title?: string }) {
   );
 }
 
-/** The `offdesk/dev` lockup. */
+/** The `ODK` brand lockup. */
 export function Wordmark({ size = 18 }: { size?: number }) {
   return (
-    <div style={{ display: "flex", alignItems: "center", gap: 10 }} role="img" aria-label="Offdesk Dev">
-      <Logo size={Math.round(size * 2)} />
-      <span aria-hidden="true" style={{ fontFamily: fontDisplay, fontSize: size, fontWeight: 600, letterSpacing: "-0.02em", color: colors.fg0 }}>
-        offdesk<span className="odk-wordmark-dev">/dev</span>
+    <div style={{ display: "flex", alignItems: "center", gap: 10 }} role="img" aria-label="ODK">
+      <Logo size={Math.round(size * 1.6)} title="ODK" />
+      <span aria-hidden="true" style={{ fontFamily: fontDisplay, fontSize: size, fontWeight: 600, letterSpacing: "0.02em", color: colors.fg0 }}>
+        ODK
       </span>
     </div>
   );

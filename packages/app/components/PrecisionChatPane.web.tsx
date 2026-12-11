@@ -336,6 +336,8 @@ export interface ChatQueuedPrompt {
 export interface PrecisionChatPaneProps {
   activeThread: LocalAgentTaskRecord | null;
   displayRef: string;
+  /** Optional Bot display name when chatting with a pinned Bot (e.g. "销售"). */
+  activeBotName?: string | null;
   transcriptMessages: readonly TerminalTranscriptMessage[];
   fallbackMessages: readonly HubChatMessage[];
   isLoadingTranscript: boolean;
@@ -361,6 +363,7 @@ export interface PrecisionChatPaneProps {
 export function PrecisionChatPane({
   activeThread,
   displayRef,
+  activeBotName,
   transcriptMessages,
   fallbackMessages,
   isLoadingTranscript,
@@ -1163,11 +1166,11 @@ export function PrecisionChatPane({
                 <span>
                   {agentActivity.phase === "tooling"
                     ? isZh
-                      ? "Agent 正在执行工具…"
-                      : "Agent is running tools…"
+                      ? `${activeBotName ? `${activeBotName} ` : ""}正在执行工具…`
+                      : `${activeBotName ? `${activeBotName} is running` : "Running"} tools…`
                     : isZh
-                      ? "Agent 正在思考…"
-                      : "Agent is thinking…"}
+                      ? `${activeBotName ? `${activeBotName} ` : ""}正在思考…`
+                      : `${activeBotName ? `${activeBotName} is thinking…` : "Thinking…"}`}
                 </span>
                 {agentActivity.startedAtMs ? (
                   <span className="font-mono text-[11.5px] text-foreground-muted">
@@ -1218,8 +1221,8 @@ export function PrecisionChatPane({
                   />
                   <span>
                     {isZh
-                      ? `队列中 (${queuedPrompts.length}) · Agent 完成当前步骤后自动发送`
-                      : `Queued (${queuedPrompts.length}) · will send when Agent finishes`}
+                      ? `队列中 (${queuedPrompts.length}) · 当前步骤完成后自动发送`
+                      : `Queued (${queuedPrompts.length}) · will send automatically`}
                   </span>
                 </span>
               </div>
@@ -1391,8 +1394,8 @@ export function PrecisionChatPane({
               placeholder={
                 agentActivity?.busy
                   ? isZh
-                    ? `Agent 正在思考，向 ${displayRef} 发送将自动加入队列…`
-                    : `Agent is thinking — message ${displayRef} to queue…`
+                    ? `${activeBotName ? `${activeBotName} ` : ""}正在思考，向 ${displayRef} 发送将自动加入队列…`
+                    : `${activeBotName ? `${activeBotName} is thinking` : "Thinking"} — message ${displayRef} to queue…`
                   : isZh
                     ? `向 ${displayRef} 发送指令，支持粘贴截图或拖入文件…`
                     : `Message ${displayRef} — paste screenshots or drop files…`

@@ -31,6 +31,7 @@ import {
   type PrecisionStageTab,
 } from "./PrecisionDesktopShell.web";
 import { Button } from "./ui";
+import { Logo } from "./Primitives.web";
 
 export interface PrecisionMobileShellProps {
   viewportWidth: number;
@@ -222,7 +223,10 @@ export function PrecisionMobileShell({
         )}
       >
         <div className="flex items-center justify-between px-1">
-          <span className="text-[15px] font-semibold tracking-tight">offdesk</span>
+          <span className="inline-flex items-center gap-2">
+            <Logo size={20} title="ODK" />
+            <span className="text-[15px] font-semibold tracking-[0.01em]">ODK</span>
+          </span>
           <div className="flex items-center gap-1">
             <Button
               variant="ghost"
@@ -246,11 +250,11 @@ export function PrecisionMobileShell({
           </div>
         </div>
 
-        {/* Horizontal circular Agents bar */}
+        {/* Horizontal circular Bots bar */}
         {agents.length > 0 || onNewAgent ? (
           <div className="flex shrink-0 flex-col gap-1.5">
             <div className="px-1 text-[11.5px] font-medium text-foreground-muted">
-              {`Agents (${agents.length})`}
+              {`Bots (${agents.length})`}
             </div>
             <div className="flex items-start gap-2 overflow-x-auto pb-1">
               {agents.map((agent) => {
@@ -304,7 +308,7 @@ export function PrecisionMobileShell({
                     onNewAgent();
                     setActiveNav("chat");
                   }}
-                  aria-label={isZh ? "新建 Agent" : "New Agent"}
+                  aria-label={isZh ? "新建 Bot" : "New Bot"}
                   className="flex w-[54px] shrink-0 flex-col items-center gap-1 rounded-xl border-0 bg-transparent p-1 text-center text-foreground-muted"
                 >
                   <span
@@ -595,7 +599,7 @@ export function PrecisionMobileShell({
             ) : null}
             <span className="truncate text-sm font-semibold text-foreground">
               {activeNav === "chat"
-                ? activeAgent?.name ?? activeThread?.title ?? "offdesk"
+                ? activeAgent?.name ?? activeThread?.title ?? "ODK"
                 : activeNav === "tasks"
                   ? isZh
                     ? "任务"

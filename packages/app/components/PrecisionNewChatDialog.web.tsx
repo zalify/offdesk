@@ -231,8 +231,8 @@ export function PrecisionNewChatDialog({
         <DialogTitle>
           {createAsAgent
             ? isZh
-              ? "新建 Agent"
-              : "New Agent"
+              ? "新建 Bot"
+              : "New Bot"
             : isZh
               ? "发起新对话"
               : "New chat"}
@@ -400,7 +400,7 @@ export function PrecisionNewChatDialog({
               )}
             >
               <Bot size={13} strokeWidth={1.8} />
-              <span>{isZh ? "设为常驻 Agent" : "Pin as Agent"}</span>
+              <span>{isZh ? "设为常驻 Bot" : "Pin as Bot"}</span>
             </button>
 
             <button
@@ -424,15 +424,15 @@ export function PrecisionNewChatDialog({
           <div className="flex flex-col gap-2 rounded-xl bg-background p-3">
             <div className="flex items-center justify-between">
               <span className="text-xs font-semibold text-foreground">
-                {isZh ? "Agent 身份信息" : "Agent identity"}
+                {isZh ? "Bot 身份信息" : "Bot identity"}
               </span>
-              <Badge variant="muted">{isZh ? "固定在左侧 Agents 横排" : "Pinned in Agents"}</Badge>
+              <Badge variant="muted">{isZh ? "固定在左侧 Bots 横排" : "Pinned in Bots"}</Badge>
             </div>
             <Input
               inputSize="sm"
               value={agentName}
               onChange={(e) => setAgentName(e.target.value)}
-              placeholder={isZh ? "名称（例如：前端架构师 / 合同审阅）" : "Agent name"}
+              placeholder={isZh ? "名称（例如：前端架构师 / 合同审阅）" : "Bot name"}
             />
             <Input
               inputSize="sm"
@@ -475,8 +475,8 @@ export function PrecisionNewChatDialog({
             <span>
               {createAsAgent
                 ? isZh
-                  ? "创建并启动 Agent"
-                  : "Create & Start Agent"
+                  ? "创建并启动 Bot"
+                  : "Create & Start Bot"
                 : isZh
                   ? "启动新对话"
                   : "Start chat"}

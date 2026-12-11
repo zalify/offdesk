@@ -630,9 +630,9 @@ export function PrecisionDesktopShell({
           data-tauri-drag-region={tauriDesktop ? true : undefined}
         >
           <div className="inline-flex min-w-0 items-center gap-2">
-            <Logo size={22} title="Offdesk" />
-            <span className="whitespace-nowrap font-sans text-[15px] font-semibold tracking-[-0.02em] text-foreground">
-              offdesk
+            <Logo size={22} title="ODK" />
+            <span className="whitespace-nowrap font-sans text-[15px] font-semibold tracking-[0.02em] text-foreground">
+              ODK
             </span>
           </div>
           <Button
@@ -661,12 +661,12 @@ export function PrecisionDesktopShell({
             data-testid="precision-agents-list"
           >
             <div className="px-1 font-sans text-[11.5px] font-medium text-foreground-muted">
-              {`Agents (${agents.length})`}
+              {`Bots (${agents.length})`}
             </div>
             <div
               className="flex items-start gap-2 overflow-x-auto px-0.5 pt-0.5 pb-1 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
               role="list"
-              aria-label="Agents"
+              aria-label="Bots"
             >
               {agents.map((agent) => {
                 const isActive = activeThread?.id === agent.terminalId;
@@ -741,8 +741,8 @@ export function PrecisionDesktopShell({
                   role="listitem"
                   data-testid="precision-add-agent-btn"
                   onClick={onNewAgent}
-                  title={isZh ? "新建 Agent" : "New Agent"}
-                  aria-label={isZh ? "新建 Agent" : "New Agent"}
+                  title={isZh ? "新建 Bot" : "New Bot"}
+                  aria-label={isZh ? "新建 Bot" : "New Bot"}
                   className="box-border flex w-[52px] shrink-0 cursor-pointer flex-col items-center gap-1 rounded-[10px] border-0 bg-transparent px-0.5 py-1 font-sans text-foreground-muted transition-colors duration-150 hover:bg-surface-hover/50 hover:text-foreground"
                 >
                   <span
@@ -1106,7 +1106,7 @@ export function PrecisionDesktopShell({
                     className="flex w-full cursor-pointer items-center gap-2 rounded-lg border-0 bg-transparent px-2.5 py-[7px] text-left font-sans text-[13px] font-medium text-danger transition-colors hover:bg-danger/10"
                   >
                     <Trash2 size={14} strokeWidth={1.75} />
-                    <span>{isZh ? "移出 Agents" : "Archive Agent"}</span>
+                    <span>{isZh ? "移出 Bots" : "Archive Bot"}</span>
                   </button>
                 </>
               ) : null}
@@ -1126,7 +1126,7 @@ export function PrecisionDesktopShell({
                   className="flex w-full cursor-pointer items-center gap-2 rounded-lg border-0 bg-transparent px-2.5 py-[7px] text-left font-sans text-[13px] font-medium text-foreground transition-colors hover:bg-surface-hover/60"
                 >
                   <UserPlus size={14} strokeWidth={1.75} className="text-brand" />
-                  <span>{isZh ? "升格为 Agent" : "Promote to Agent"}</span>
+                  <span>{isZh ? "升格为 Bot" : "Promote to Bot"}</span>
                 </button>
               ) : null}
 

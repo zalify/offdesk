@@ -999,6 +999,7 @@ export function PrecisionLiveBridge({
               <PrecisionChatPane
                 activeThread={activeThread}
                 displayRef={displayRef}
+                activeBotName={activeAgent?.name ?? null}
                 transcriptMessages={transcriptMessages}
                 fallbackMessages={threadMessages}
                 isLoadingTranscript={isLoadingTranscript}
