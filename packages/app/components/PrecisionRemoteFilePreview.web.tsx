@@ -38,7 +38,10 @@ export function PrecisionRemoteFilePreview({
   const fileName = pathBasename(path);
 
   const [loading, setLoading] = useState(true);
-  const [downloading, setDownloading] = useState(false);
+  const [downloadPhase, setDownloadPhase] = useState<
+    "idle" | "fetching" | "saving"
+  >("idle");
+  const downloading = downloadPhase !== "idle";
   const [downloadResult, setDownloadResult] = useState<{
     saved?: SavedDownload;
     error?: string;
@@ -138,16 +141,17 @@ export function PrecisionRemoteFilePreview({
 
   const handleDownload = () => {
     if (downloading) return;
-    setDownloading(true);
+    setDownloadPhase("fetching");
     setDownloadResult(null);
     void apiReadFile(machineId, path, cwd)
-      .then((file) =>
-        saveDownloadedFile({
+      .then((file) => {
+        setDownloadPhase("saving");
+        return saveDownloadedFile({
           filename: file.name || fileName,
           mime: file.mime || "application/octet-stream",
           dataBase64: file.data_base64,
-        }),
-      )
+        });
+      })
       .then((saved) => {
         setDownloadResult({ saved });
       })
@@ -155,7 +159,7 @@ export function PrecisionRemoteFilePreview({
         setDownloadResult({ error: describeFetchError(err, path) });
       })
       .finally(() => {
-        setDownloading(false);
+        setDownloadPhase("idle");
       });
   };
 
@@ -238,6 +242,47 @@ export function PrecisionRemoteFilePreview({
       >
         {path}
       </div>
+
+      {/* Inline download progress / result banner (visible for all file types) */}
+      {downloading || downloadResult ? (
+        <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-border-outline bg-background px-3.5 py-2 text-xs">
+          {downloading ? (
+            <span className="inline-flex items-center gap-2 text-foreground-secondary">
+              <Loader2 size={13} className="shrink-0 animate-spin" />
+              <span>
+                {downloadPhase === "saving"
+                  ? isZh
+                    ? "拉取完成，正在保存到本机…"
+                    : "Saving to device…"
+                  : isZh
+                    ? "正在从远端拉取文件（大文件走中继可能需要 15–60 秒）…"
+                    : "Fetching from remote machine…"}
+              </span>
+            </span>
+          ) : downloadResult?.saved ? (
+            <>
+              <span className="min-w-0 flex-1 break-all text-foreground-secondary">
+                {isZh
+                  ? `已保存到 ${downloadResult.saved.location}`
+                  : `Saved to ${downloadResult.saved.location}`}
+              </span>
+              {downloadResult.saved.open ? (
+                <Button
+                  variant="outline"
+                  size="xs"
+                  onClick={() => void downloadResult.saved?.open?.()}
+                >
+                  {isZh ? "打开文件" : "Open file"}
+                </Button>
+              ) : null}
+            </>
+          ) : downloadResult?.error ? (
+            <span className="min-w-0 flex-1 break-all text-danger">
+              {downloadResult.error}
+            </span>
+          ) : null}
+        </div>
+      ) : null}
 
       {/* Preview body */}
       <div className="min-h-0 flex-1 overflow-auto bg-surface">

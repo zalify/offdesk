@@ -479,10 +479,20 @@ export function PrecisionChatPane({
         }
       } catch (err) {
         if (isAbortError(err)) return;
+        const detail =
+          err instanceof Error && err.message ? err.message : "";
+        const msg = detail
+          ? isZh
+            ? `上传失败：${detail}`
+            : `Upload failed: ${detail}`
+          : isZh
+            ? "上传失败，点击重试"
+            : "Upload failed, retry";
         patchAttachment(targetKey, id, {
           state: "error",
-          error: isZh ? "上传失败，点击重试" : "Upload failed, retry",
+          error: msg,
         });
+        setAttachNotice(msg);
       }
     },
     [isZh, patchAttachment],
