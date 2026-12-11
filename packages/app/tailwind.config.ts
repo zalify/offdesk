@@ -28,6 +28,7 @@ export default {
         primary: colorVar("--color-primary"),
         "on-primary": colorVar("--color-on-primary"),
         brand: colorVar("--color-brand-rgb"),
+        "on-brand": colorVar("--color-on-brand-rgb"),
         "brand-soft": "rgb(var(--color-brand-rgb) / 0.10)",
         "border-outline": colorVar("--color-line-soft"),
         white: "#ffffff",

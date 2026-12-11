@@ -19,7 +19,7 @@ export const buttonVariants = cva(
     variants: {
       variant: {
         default:
-          "border-transparent bg-brand text-white shadow-sm hover:brightness-105 active:translate-y-[0.5px]",
+          "border-transparent bg-brand text-on-brand shadow-sm hover:opacity-90 active:translate-y-[0.5px]",
         outline:
           "border-border-outline bg-surface text-foreground shadow-sm hover:bg-background-secondary",
         secondary:
