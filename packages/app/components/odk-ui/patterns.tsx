@@ -36,7 +36,7 @@ export const NavRow = React.forwardRef<HTMLButtonElement, NavRowProps>(
       data-slot="odk-nav-row"
       data-active={active ? "" : undefined}
       className={cn(
-        "group relative flex w-full cursor-pointer items-center gap-2 rounded-lg border text-left font-sans outline-none transition-colors focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-1 focus-visible:ring-offset-background disabled:pointer-events-none disabled:opacity-50",
+        "group relative flex w-full shrink-0 cursor-pointer items-center gap-2 rounded-lg border text-left font-sans outline-none transition-colors focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-1 focus-visible:ring-offset-background disabled:pointer-events-none disabled:opacity-50",
         density === "compact" && "min-h-7 px-2 py-1 text-[13px]",
         density === "default" && "min-h-8 px-2.5 py-1.5 text-[13.5px]",
         density === "comfortable" && "min-h-10 px-3 py-2 text-sm",
