@@ -24,13 +24,11 @@
     "mammoth": "1.13.0",
     "marked": "18.1.0",
     "mermaid": "^12.3.0",
-    "nativewind": "^4.2.3",
     "pdfjs-dist": "5.4.149",
     "qrcode": "^1.5.4",
     "react": "^19.2.0",
     "react-dom": "^19.2.0",
     "react-native": "^0.83.2",
-    "react-native-css-interop": "0.2.3",
     "react-native-safe-area-context": "^5.6.2",
     "react-native-screens": "^4.23.0",
     "react-native-web": "~0.21.2",
@@ -41,6 +39,7 @@
     "@babel/core": "^7.25.0",
     "@babel/plugin-transform-react-jsx": "^7.28.6",
     "@expo/config-plugins": "55.0.8",
+    "@tailwindcss/postcss": "^4.1.18",
     "@tauri-apps/api": "^2",
     "@tauri-apps/plugin-clipboard-manager": "^2",
     "@tauri-apps/plugin-process": "^2",
@@ -49,8 +48,9 @@
     "@types/react": "^19.0.0",
     "@types/react-dom": "^19.2.3",
     "babel-preset-expo": "~55.0.12",
+    "postcss": "^8.5.6",
     "react-native-worklets": "0.8.1",
-    "tailwindcss": "^3.4.19",
+    "tailwindcss": "^4.1.18",
     "typescript": "~5.8.3"
   }
 }

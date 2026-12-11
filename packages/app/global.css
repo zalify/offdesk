@@ -1,6 +1,41 @@
-@tailwind base;
-@tailwind components;
-@tailwind utilities;
+@import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
+
+@theme inline {
+  --color-background: rgb(var(--color-bg-0));
+  --color-background-secondary: rgb(var(--color-bg-1));
+  --color-surface: rgb(var(--color-bg-2));
+  --color-surface-hover: rgb(var(--color-bg-3));
+  --color-foreground: rgb(var(--color-fg-0));
+  --color-foreground-secondary: rgb(var(--color-fg-1));
+  --color-foreground-muted: rgb(var(--color-fg-2));
+  --color-accent: rgb(var(--color-accent));
+  --color-accent-dim: rgb(var(--color-accent));
+  --color-danger: rgb(var(--color-err));
+  --color-warning: rgb(var(--color-warn));
+  --color-success: rgb(var(--color-ok));
+  --color-border: rgb(var(--color-line));
+  --color-border-active: rgb(var(--color-accent));
+  --color-on-accent: rgb(var(--color-on-accent));
+  --color-primary: rgb(var(--color-primary));
+  --color-on-primary: rgb(var(--color-on-primary));
+  --color-brand: rgb(var(--color-brand-rgb));
+  --color-on-brand: rgb(var(--color-on-brand-rgb));
+  --color-brand-soft: rgb(var(--color-brand-rgb) / 0.10);
+  --color-border-outline: rgb(var(--color-line-soft));
+
+  --font-display: system-ui, -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Hiragino Sans GB", "Segoe UI", Roboto, sans-serif;
+  --font-sans: system-ui, -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Hiragino Sans GB", "Segoe UI", Roboto, sans-serif;
+  --font-mono: "Geist Mono", "JetBrains Mono", "Offdesk Terminal Symbols", ui-monospace, monospace;
+
+  /* Exact Coss UI whisper-light shadow scale */
+  --shadow-xs: 0 1px 2px 0 rgb(0 0 0 / 0.03);
+  --shadow-sm: 0 1px 2px 0 rgb(0 0 0 / 0.04);
+  --shadow-md: 0 4px 12px -2px rgb(0 0 0 / 0.06), 0 1px 2px 0 rgb(0 0 0 / 0.03);
+  --shadow-lg: 0 10px 24px -4px rgb(0 0 0 / 0.08), 0 2px 6px -2px rgb(0 0 0 / 0.04);
+  --shadow-xl: 0 16px 36px -6px rgb(0 0 0 / 0.12), 0 4px 10px -4px rgb(0 0 0 / 0.05);
+  --shadow-2xl: 0 24px 56px -8px rgb(0 0 0 / 0.16), 0 4px 12px -4px rgb(0 0 0 / 0.06);
+}
 
 @layer base {
   /* Direction B, "terminal": a dark desk, monospace chrome, one lime accent.
