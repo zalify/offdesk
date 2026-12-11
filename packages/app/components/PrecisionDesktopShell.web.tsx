@@ -64,6 +64,9 @@ import {
   DialogHeader,
   DialogTitle,
   Input,
+  MenuItemRow,
+  MenuSeparator,
+  MenuSurface,
 } from "./ui";
 
 export const PRECISION_SIDEBAR_WIDTH = 236;
@@ -1646,24 +1649,21 @@ export function PrecisionDesktopShell({
         )}
       </main>
 
-      {/* Coss UI Right-Click Context Menu for Sidebar Agents & Conversations */}
+      {/* Official Coss UI Right-Click Context Menu (`coss.com/ui/r/menu.json`) */}
       {contextMenu ? (
-        <div
-          role="menu"
+        <MenuSurface
           data-testid="precision-thread-context-menu"
           onClick={(e) => e.stopPropagation()}
           onContextMenu={(e) => e.preventDefault()}
-          className="fixed z-[1000] flex min-w-[188px] flex-col gap-0.5 rounded-xl border border-border-outline bg-surface p-1 font-sans shadow-xl"
+          className="fixed z-[1000] min-w-[180px]"
           style={{
-            left: Math.min(contextMenu.x, typeof window !== "undefined" ? window.innerWidth - 204 : contextMenu.x),
-            top: Math.min(contextMenu.y, typeof window !== "undefined" ? window.innerHeight - 150 : contextMenu.y),
+            left: Math.min(contextMenu.x, typeof window !== "undefined" ? window.innerWidth - 196 : contextMenu.x),
+            top: Math.min(contextMenu.y, typeof window !== "undefined" ? window.innerHeight - 156 : contextMenu.y),
           }}
         >
           {contextMenu.kind === "agent" ? (
             <>
-              <button
-                type="button"
-                role="menuitem"
+              <MenuItemRow
                 onClick={() => {
                   const target = contextMenu.agent;
                   setContextMenu(null);
@@ -1671,37 +1671,32 @@ export function PrecisionDesktopShell({
                   else handleOpenThreadById(target.terminalId);
                   handleSelectStageTab("agent");
                 }}
-                className="flex w-full cursor-pointer items-center gap-2 rounded-lg border-0 bg-transparent px-2.5 py-[7px] text-left font-sans text-[13px] font-medium text-foreground transition-colors hover:bg-surface-hover/60"
               >
-                <SlidersHorizontal size={14} strokeWidth={1.75} className="text-foreground-secondary" />
+                <SlidersHorizontal strokeWidth={1.75} />
                 <span>{isZh ? "调教与记忆" : "Profile & Memory"}</span>
-              </button>
+              </MenuItemRow>
 
               {onArchiveAgent ? (
                 <>
-                  <div className="mx-1.5 my-0.5 h-px bg-border-outline" />
-                  <button
-                    type="button"
-                    role="menuitem"
+                  <MenuSeparator />
+                  <MenuItemRow
+                    variant="destructive"
                     onClick={() => {
                       const target = contextMenu.agent;
                       setContextMenu(null);
                       onArchiveAgent(target);
                     }}
-                    className="flex w-full cursor-pointer items-center gap-2 rounded-lg border-0 bg-transparent px-2.5 py-[7px] text-left font-sans text-[13px] font-medium text-danger transition-colors hover:bg-danger/10"
                   >
-                    <Trash2 size={14} strokeWidth={1.75} />
+                    <Trash2 strokeWidth={1.75} />
                     <span>{isZh ? "移出 Bots" : "Archive Bot"}</span>
-                  </button>
+                  </MenuItemRow>
                 </>
               ) : null}
             </>
           ) : (
             <>
               {onRenameThread ? (
-                <button
-                  type="button"
-                  role="menuitem"
+                <MenuItemRow
                   data-testid="precision-context-rename-thread"
                   onClick={() => {
                     const target = contextMenu.record;
@@ -1709,53 +1704,45 @@ export function PrecisionDesktopShell({
                     setRenameTarget(target);
                     setRenameDraft(target.title);
                   }}
-                  className="flex w-full cursor-pointer items-center gap-2 rounded-lg border-0 bg-transparent px-2.5 py-[7px] text-left font-sans text-[13px] font-medium text-foreground transition-colors hover:bg-surface-hover/60"
                 >
-                  <Pencil size={14} strokeWidth={1.75} className="text-foreground-secondary" />
+                  <Pencil strokeWidth={1.75} />
                   <span>{isZh ? "修改标题" : "Rename"}</span>
-                </button>
+                </MenuItemRow>
               ) : null}
 
               {onAdoptThread ? (
-                <button
-                  type="button"
-                  role="menuitem"
+                <MenuItemRow
                   data-testid="precision-context-adopt-thread"
                   onClick={() => {
                     const target = contextMenu.record;
                     setContextMenu(null);
                     onAdoptThread(target);
                   }}
-                  className="flex w-full cursor-pointer items-center gap-2 rounded-lg border-0 bg-transparent px-2.5 py-[7px] text-left font-sans text-[13px] font-medium text-foreground transition-colors hover:bg-surface-hover/60"
                 >
-                  <UserPlus size={14} strokeWidth={1.75} className="text-brand" />
+                  <UserPlus strokeWidth={1.75} />
                   <span>{isZh ? "升格为 Bot" : "Promote to Bot"}</span>
-                </button>
+                </MenuItemRow>
               ) : null}
 
-              <button
-                type="button"
-                role="menuitem"
+              <MenuItemRow
                 onClick={() => {
                   const refText = formatThreadDisplayRef(contextMenu.record);
                   void navigator.clipboard?.writeText(refText).catch(() => {});
                   setContextMenu(null);
                 }}
-                className="flex w-full cursor-pointer items-center gap-2 rounded-lg border-0 bg-transparent px-2.5 py-[7px] text-left font-sans text-[13px] font-medium text-foreground transition-colors hover:bg-surface-hover/60"
               >
-                <Copy size={14} strokeWidth={1.75} className="text-foreground-secondary" />
+                <Copy strokeWidth={1.75} />
                 <span>
                   {isZh
                     ? `复制编号 (${formatThreadDisplayRef(contextMenu.record)})`
                     : `Copy ref (${formatThreadDisplayRef(contextMenu.record)})`}
                 </span>
-              </button>
+              </MenuItemRow>
 
-              <div className="mx-1.5 my-0.5 h-px bg-border-outline" />
+              <MenuSeparator />
 
-              <button
-                type="button"
-                role="menuitem"
+              <MenuItemRow
+                variant="destructive"
                 data-testid="precision-context-delete-thread"
                 onClick={() => {
                   const target = contextMenu.record;
@@ -1766,14 +1753,13 @@ export function PrecisionDesktopShell({
                     taskRefStore.remove(target.id);
                   }
                 }}
-                className="flex w-full cursor-pointer items-center gap-2 rounded-lg border-0 bg-transparent px-2.5 py-[7px] text-left font-sans text-[13px] font-medium text-danger transition-colors hover:bg-danger/10"
               >
-                <Trash2 size={14} strokeWidth={1.75} />
+                <Trash2 strokeWidth={1.75} />
                 <span>{isZh ? "删除对话" : "Delete conversation"}</span>
-              </button>
+              </MenuItemRow>
             </>
           )}
-        </div>
+        </MenuSurface>
       ) : null}
       {/* Coss UI Command Palette (⌘K) */}
       <Dialog

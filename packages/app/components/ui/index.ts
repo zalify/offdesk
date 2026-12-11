@@ -25,3 +25,9 @@ export {
 } from "./dialog";
 export { Tabs, TabsList, TabsTab, TabsPanel } from "./tabs";
 export { Badge, badgeVariants, type BadgeProps } from "./badge";
+export {
+  MenuSurface,
+  MenuItemRow,
+  MenuSeparator,
+  type MenuItemRowProps,
+} from "./menu";
