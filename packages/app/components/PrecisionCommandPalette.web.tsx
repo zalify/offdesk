@@ -218,6 +218,7 @@ export function PrecisionCommandPalette({
       onOpenChange={(next) => {
         if (!next) onClose();
       }}
+      showCloseButton={false}
       data-testid="precision-command-palette"
       className="max-w-[540px] overflow-hidden"
     >

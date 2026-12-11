@@ -122,7 +122,7 @@ export function Dialog({
   onOpenChange,
   children,
   maxWidth = "md",
-  showCloseButton = false,
+  showCloseButton = true,
   className,
   "aria-label": ariaLabel,
   "data-testid": dataTestId,
@@ -148,7 +148,7 @@ export function DialogHeader({
 }: React.ComponentProps<typeof CossDialogHeader>): React.ReactElement {
   return (
     <CossDialogHeader
-      className={cn("gap-1 px-5 pt-5 pb-3", className)}
+      className={cn("gap-1.5 px-6 pt-6 pb-4", className)}
       {...props}
     />
   );
@@ -160,23 +160,36 @@ export function DialogTitle({
 }: React.ComponentProps<typeof CossDialogTitle>): React.ReactElement {
   return (
     <CossDialogTitle
-      className={cn("text-base font-semibold leading-snug", className)}
+      className={cn(
+        "text-base font-semibold leading-snug tracking-[-0.01em] text-foreground",
+        className,
+      )}
       {...props}
     />
   );
 }
 
-export const DialogDescription = CossDialogDescription;
+export function DialogDescription({
+  className,
+  ...props
+}: React.ComponentProps<typeof CossDialogDescription>): React.ReactElement {
+  return (
+    <CossDialogDescription
+      className={cn("text-xs leading-relaxed text-muted-foreground", className)}
+      {...props}
+    />
+  );
+}
 
 export function DialogBody({
   className,
+  children,
   ...props
 }: React.ComponentProps<typeof CossDialogPanel>): React.ReactElement {
   return (
-    <CossDialogPanel
-      className={cn("px-5 py-3", className)}
-      {...props}
-    />
+    <CossDialogPanel className="px-6 pt-1 pb-5" {...props}>
+      <div className={cn("flex flex-col gap-4", className)}>{children}</div>
+    </CossDialogPanel>
   );
 }
 
@@ -188,7 +201,7 @@ export function DialogFooter({
   return (
     <CossDialogFooter
       variant={variant}
-      className={cn("px-5 py-3", className)}
+      className={cn("px-6 py-3.5", className)}
       {...props}
     />
   );

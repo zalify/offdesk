@@ -227,7 +227,7 @@ export function PrecisionNewChatDialog({
         if (!submitting) onOpenChange(next);
       }}
       data-testid="precision-new-chat-dialog"
-      className="max-w-[480px]"
+      maxWidth="md"
     >
       <DialogHeader>
         <DialogTitle>
@@ -246,7 +246,7 @@ export function PrecisionNewChatDialog({
         </DialogDescription>
       </DialogHeader>
 
-      <DialogBody className="gap-3.5">
+      <DialogBody>
         {/* Machine selector */}
         <div className="flex flex-col gap-1.5">
           <label className="flex items-center gap-1.5 text-xs font-medium text-foreground-secondary">
@@ -372,7 +372,9 @@ export function PrecisionNewChatDialog({
                       : "border-border-outline bg-background text-foreground-muted hover:text-foreground",
                   )}
                 >
-                  {dir.split("/").filter(Boolean).slice(-2).join("/") || dir}
+                  <span className="truncate">
+                    {dir.split("/").filter(Boolean).slice(-2).join("/") || dir}
+                  </span>
                 </ActionChip>
               ))}
             </div>
