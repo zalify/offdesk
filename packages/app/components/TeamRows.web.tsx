@@ -11,7 +11,7 @@ import { colors } from "@/lib/colors";
 import { describeBotError } from "@/lib/botErrors";
 import { botStatus, scopeFor, splitTeam, type BotStatusKey } from "@/lib/botsModel";
 import { openBotDialog, refreshBots, useTerminalBots } from "@/lib/botsStore";
-import { patchTerminalBot, type TerminalBot } from "@/lib/terminalBotsApi";
+import { hibernateBot, patchTerminalBot, wakeBot, type TerminalBot } from "@/lib/terminalBotsApi";
 import { rem } from "@/lib/rem";
 import { BotAvatar } from "./BotAvatar.web";
 import { DispatcherCard } from "./DispatcherCard.web";
@@ -22,6 +22,9 @@ const TOUCH_MIN = 44;
 
 const STATUS_COLOR: Record<BotStatusKey, string> = {
   disconnected: colors.danger,
+  waking: colors.info,
+  hibernated: colors.fg3,
+  wake_failed: colors.warn,
   stuck: colors.warn,
   offline: colors.fg3,
   waiting: colors.warn,
@@ -87,9 +90,47 @@ export function TeamRows({
     openBotDialog({ kind: "dossier", bot });
   };
 
+  const switchRuntime = (bot: TerminalBot) => {
+    setMenuFor(null);
+    openBotDialog({ kind: "switch_runtime", bot });
+  };
+
   const cancelBot = (bot: TerminalBot) => {
     setMenuFor(null);
     openBotDialog({ kind: "archive", bot });
+  };
+
+  const hibernateRowBot = async (bot: TerminalBot) => {
+    setMenuFor(null);
+    try {
+      await hibernateBot(bot.id);
+      await refreshBots();
+      setError(null);
+    } catch (err) {
+      setError(describeBotError(err, "休眠失败").message);
+    }
+  };
+
+  const wakeRowBot = async (bot: TerminalBot) => {
+    setMenuFor(null);
+    try {
+      await wakeBot(bot.id);
+      await refreshBots();
+      setError(null);
+    } catch (err) {
+      setError(describeBotError(err, "唤醒失败").message);
+    }
+  };
+
+  const toggleKeepAwake = async (bot: TerminalBot) => {
+    setMenuFor(null);
+    try {
+      await patchTerminalBot(bot.id, { keep_awake: !bot.keep_awake });
+      await refreshBots();
+      setError(null);
+    } catch (err) {
+      setError(describeBotError(err, "设置保持常驻失败").message);
+    }
   };
 
   const row = (bot: TerminalBot, isManager: boolean) => (
@@ -103,6 +144,10 @@ export function TeamRows({
       onOpen={() => onOpenBot(bot)}
       onMakeManager={() => void makeManager(bot)}
       onDossier={() => openDossier(bot)}
+      onSwitchRuntime={() => switchRuntime(bot)}
+      onHibernate={() => void hibernateRowBot(bot)}
+      onWake={() => void wakeRowBot(bot)}
+      onToggleKeepAwake={() => void toggleKeepAwake(bot)}
       onCancel={() => cancelBot(bot)}
     />
   );
@@ -146,7 +191,15 @@ export function TeamRows({
  * The 「…」 menu in the Team header: 新建 Bot (manual Bots; the dispatcher is never created by
  * hand). Opens a small panel under the button; a click anywhere else closes it.
  */
-export function TeamHeaderMenu({ touch = false, onNewBot }: { touch?: boolean; onNewBot: () => void }) {
+export function TeamHeaderMenu({
+  touch = false,
+  onNewBot,
+  onImportTerminal,
+}: {
+  touch?: boolean;
+  onNewBot: () => void;
+  onImportTerminal?: () => void;
+}) {
   const [open, setOpen] = useState(false);
   useEffect(() => {
     if (!open) return;
@@ -187,8 +240,11 @@ export function TeamHeaderMenu({ touch = false, onNewBot }: { touch?: boolean; o
               right: 0,
               marginTop: 4,
               zIndex: 71,
-              minWidth: 140,
+              minWidth: 164,
               padding: 4,
+              display: "flex",
+              flexDirection: "column",
+              gap: 4,
               background: colors.bg1,
               border: `1px solid ${colors.line}`,
               borderRadius: 8,
@@ -208,6 +264,21 @@ export function TeamHeaderMenu({ touch = false, onNewBot }: { touch?: boolean; o
             >
               新建 Bot
             </button>
+            {onImportTerminal ? (
+              <button
+                type="button"
+                role="menuitem"
+                data-testid="team-import-terminal"
+                className="odk-btn odk-btn--secondary odk-btn--sm"
+                style={{ width: "100%", justifyContent: "flex-start", textTransform: "none", ...(touch ? { minHeight: TOUCH_MIN } : null) }}
+                onClick={() => {
+                  setOpen(false);
+                  onImportTerminal();
+                }}
+              >
+                从已有终端导入…
+              </button>
+            ) : null}
           </div>
         </>
       ) : null}
@@ -230,7 +301,7 @@ function SectionLabel({ children, padX }: { children: string; padX: number }) {
   );
 }
 
-function TeamRow({
+export function TeamRow({
   bot,
   isManager,
   touch,
@@ -239,6 +310,10 @@ function TeamRow({
   onOpen,
   onMakeManager,
   onDossier,
+  onSwitchRuntime,
+  onHibernate,
+  onWake,
+  onToggleKeepAwake,
   onCancel,
 }: {
   bot: TerminalBot;
@@ -249,9 +324,18 @@ function TeamRow({
   onOpen: () => void;
   onMakeManager: () => void;
   onDossier: () => void;
+  onSwitchRuntime?: () => void;
+  onHibernate: () => void;
+  onWake: () => void;
+  onToggleKeepAwake: () => void;
   onCancel: () => void;
 }) {
   const status = botStatus(bot);
+  const sleepState = bot.sleep_state ?? "active";
+  const machineOnline = bot.machine_online !== false;
+  const canHibernate = machineOnline && sleepState === "active" && bot.reachable !== false;
+  const canWake = machineOnline && (sleepState === "hibernated" || sleepState === "wake_failed");
+  const canSwitchRuntime = machineOnline && sleepState !== "waking" && sleepState !== "hibernating";
   const asks = bot.open_asks ?? 0;
   const items = bot.open_items ?? 0;
   const reviews = bot.open_reviews ?? 0;
@@ -395,6 +479,49 @@ function TeamRow({
             onClick={onDossier}
           >
             档案
+          </button>
+          {canSwitchRuntime && onSwitchRuntime ? (
+            <button
+              type="button"
+              data-testid="team-switch-runtime"
+              className="odk-btn odk-btn--secondary odk-btn--sm"
+              style={actionBtn}
+              onClick={onSwitchRuntime}
+            >
+              切换引擎…
+            </button>
+          ) : null}
+          {canHibernate ? (
+            <button
+              type="button"
+              data-testid="team-hibernate-bot"
+              className="odk-btn odk-btn--secondary odk-btn--sm"
+              style={actionBtn}
+              onClick={onHibernate}
+            >
+              休眠
+            </button>
+          ) : null}
+          {canWake ? (
+            <button
+              type="button"
+              data-testid="team-wake-bot"
+              className="odk-btn odk-btn--secondary odk-btn--sm"
+              style={actionBtn}
+              onClick={onWake}
+            >
+              唤醒
+            </button>
+          ) : null}
+          <button
+            type="button"
+            data-testid="team-keep-awake"
+            aria-pressed={Boolean(bot.keep_awake)}
+            className="odk-btn odk-btn--secondary odk-btn--sm"
+            style={actionBtn}
+            onClick={onToggleKeepAwake}
+          >
+            {bot.keep_awake ? "保持常驻 ✓" : "保持常驻"}
           </button>
           <button
             type="button"

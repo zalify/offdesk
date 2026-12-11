@@ -132,25 +132,6 @@ async function closeDossier(page: Page, mobile: boolean): Promise<void> {
   await closeBots(page, mobile);
 }
 
-/** Open Needs-you: the status-line popover on desktop, the full-screen panel on the phone. */
-async function openNeedsYou(page: Page, mobile: boolean): Promise<Locator> {
-  if (mobile) {
-    await page.getByTestId("mobile-needs-you-open").click();
-    const panel = page.getByTestId("mobile-needs-you-panel");
-    await expect(panel).toBeVisible();
-    return panel;
-  }
-  await page.getByTestId("status-needs-you").click();
-  const popover = page.getByTestId("needs-you-popover");
-  await expect(popover).toBeVisible();
-  return popover;
-}
-
-async function closeNeedsYou(page: Page, mobile: boolean): Promise<void> {
-  if (mobile) await page.getByTestId("mobile-needs-you-back").click();
-  else await page.keyboard.press("Escape");
-}
-
 for (const profile of PROFILES) {
   test.describe(`bots dossier acceptance: ${profile.name}`, () => {
     test.use(profile.use);
@@ -266,7 +247,7 @@ for (const profile of PROFILES) {
       expect(afterPrompt.indexOf(`FAKE-CLAUDEGOT:${line}`)).toBeGreaterThan(notice);
       await shot("terminal-injected-context");
 
-      // d. The Bot proposes a rule (what `offdesk rule propose` sends) -> a Needs-you card -> 确认.
+      // d. The Bot adds a rule (what `offdesk rule propose` sends) -> active immediately, no confirmation card.
       const asBot = { ...headers, "X-Offdesk-Terminal-Id": managerTerminal };
       const proposedRule = "每天八点写日报";
       const proposed = await page.request.post("/api/terminal-bots/me/rules/propose", {
@@ -274,46 +255,37 @@ for (const profile of PROFILES) {
         data: { text: proposedRule },
       });
       expect(proposed.ok(), await proposed.text()).toBeTruthy();
-
-      let surface = await openNeedsYou(page, mobile);
-      const ruleCard = surface.getByTestId("needs-you-bot-rule");
-      await expect(ruleCard).toBeVisible({ timeout: 20_000 });
-      await expect(ruleCard.getByTestId("needs-you-proposal-title")).toHaveText("调度 想加一条规矩");
-      await expect(ruleCard.getByTestId("needs-you-proposal-text")).toHaveText(proposedRule);
-      await expect(ruleCard.getByTestId("needs-you-option-confirm")).toHaveText("确认");
-      await expect(ruleCard.getByTestId("needs-you-option-reject")).toHaveText("不要");
-      if (mobile) {
-        const box = await ruleCard.getByTestId("needs-you-option-confirm").boundingBox();
-        expect(box!.height).toBeGreaterThanOrEqual(44);
-      }
-      await shot("needs-you-rule-card");
-      await ruleCard.getByTestId("needs-you-option-confirm").click();
-      await expect(surface.getByTestId("needs-you-bot-rule")).toHaveCount(0, { timeout: 15_000 });
+      const proposedJson = (await proposed.json()) as { status: string; text: string };
+      expect(proposedJson.status).toBe("active");
+      expect(proposedJson.text).toBe(proposedRule);
 
       const dossierText = async () => {
         const res = await page.request.get(`/api/terminal-bots/${managerId}/dossier`, { headers });
         expect(res.ok(), await res.text()).toBeTruthy();
         return ((await res.json()) as { text: string }).text;
       };
-      const afterConfirm = await dossierText();
-      expect(afterConfirm).toContain(proposedRule);
-      expect(afterConfirm).toContain(ruleText);
+      const afterRule = await dossierText();
+      expect(afterRule).toContain(proposedRule);
+      expect(afterRule).toContain(ruleText);
 
-      // e. The Bot drafts its SOUL -> a card -> 采纳 -> the SOUL tab shows it.
+      // e. The Bot writes its SOUL -> applied immediately, no confirmation card -> Dossier dialog shows both.
       const soulText = "我是调度，负责统筹这个项目，先问清楚再动手。";
       const soulProposal = await page.request.post("/api/terminal-bots/me/soul/propose", {
         headers: asBot,
         data: { text: soulText },
       });
       expect(soulProposal.ok(), await soulProposal.text()).toBeTruthy();
-      surface = page.getByTestId(mobile ? "mobile-needs-you-panel" : "needs-you-popover");
-      const soulCard = surface.getByTestId("needs-you-bot-soul");
-      await expect(soulCard).toBeVisible({ timeout: 20_000 });
-      await expect(soulCard.getByTestId("needs-you-proposal-title")).toHaveText("调度 起草了自己的身份（SOUL）");
-      await expect(soulCard.getByTestId("needs-you-proposal-text")).toHaveText(soulText);
-      await soulCard.getByTestId("needs-you-option-accept").click();
-      await expect(surface.getByTestId("needs-you-bot-soul")).toHaveCount(0, { timeout: 15_000 });
-      await closeNeedsYou(page, mobile);
+      const soulJson = (await soulProposal.json()) as { text: string; proposed_text: string | null };
+      expect(soulJson.text).toBe(soulText);
+      expect(soulJson.proposed_text).toBeNull();
+      expect(await dossierText()).toContain(soulText);
+
+      const needsRes = await page.request.get("/api/needs-you", { headers });
+      expect(needsRes.ok(), await needsRes.text()).toBeTruthy();
+      const needsItems = (await needsRes.json()) as Array<{ kind: string; bot_id?: string | null }>;
+      expect(
+        needsItems.filter((item) => item.bot_id === managerId && (item.kind === "bot_rule" || item.kind === "bot_soul")),
+      ).toHaveLength(0);
 
       // f. Memory: the secret is redacted; 忘掉 hides it, 显示已忘掉 -> 恢复 brings it back.
       const memory = await page.request.post("/api/terminal-bots/me/memories", {

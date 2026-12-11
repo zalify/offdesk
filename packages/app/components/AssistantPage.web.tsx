@@ -19,10 +19,12 @@ import {
   ArrowLeft,
   ArrowRightLeft,
   ArrowUp,
+  Bot,
   CheckSquare,
   ChevronDown,
   ChevronRight,
   Info,
+  MessageCircle,
   PanelRight,
   Paperclip,
   Plus,
@@ -34,8 +36,15 @@ import {
   DISPATCHER_EMPTY_PREVIEW,
   DISPATCHER_ROLE_LINE,
   buildAssistantRows,
+  buildAssistantSections,
+  type AssistantSection,
   buildThreadItems,
+  composerBlock,
+  composerPlaceholder,
+  dispatcherMenuState,
+  type DispatcherMenuState,
   matchDeliveredSends,
+  transcriptFetchMode,
   listPreview,
   liveRowActivity,
   mergeArtifactRefs,
@@ -60,12 +69,14 @@ import {
 } from "@/lib/assistantAttach";
 import { lastMentionCards } from "@/lib/assistantDrafts";
 import { botStatus } from "@/lib/botsModel";
-import { refreshBots, useTerminalBots } from "@/lib/botsStore";
+import { openBotDialog, refreshBots, useTerminalBots } from "@/lib/botsStore";
 import type { NeedsYouItem } from "@/lib/orchestrationApi";
 import {
   markBotSeen,
   sendToBot,
   sendToDispatcher,
+  wakeBot,
+  type BotSleepState,
   type TerminalBot,
 } from "@/lib/terminalBotsApi";
 import {
@@ -186,6 +197,9 @@ export function AssistantPage({
   const { bots } = useTerminalBots();
   const spaceKey = activeSpaceId ?? "default";
   const rows = useMemo(() => buildAssistantRows(bots, activeSpaceId), [bots, activeSpaceId]);
+  // 全部 Space: the list spans every Space. Local to this page (it never moves the app's active Space);
+  // the phone opens on it every time, desktop keeps the active Space.
+  const [allSpaces, setAllSpaces] = useState(phone);
 
   const [selected, setSelectedState] = useState<string>(() => lastSelected.get(spaceKey) ?? DISPATCHER);
   const setSelected = useCallback(
@@ -207,16 +221,26 @@ export function AssistantPage({
     setPhoneView("list");
   }, [spaceKey]);
 
+  // A Bot from another Space (全部 Space) is found by id among all live Bots.
   const bot: TerminalBot | null =
-    selected === DISPATCHER ? rows.dispatcher : (rows.members.find((b) => b.id === selected) ?? null);
-  const isDispatcher = selected === DISPATCHER || (selected === rows.dispatcher?.id);
+    selected === DISPATCHER
+      ? rows.dispatcher
+      : (rows.members.find((b) => b.id === selected) ??
+        bots.find((b) => b.id === selected && !b.archived_at) ??
+        null);
+  const isDispatcher = selected === DISPATCHER || bot?.is_manager === true;
   const threadKey = bot?.id ?? `${DISPATCHER}:${spaceKey}`;
   // A Bot that left (archived, moved) falls back to the dispatcher row.
   useEffect(() => {
-    if (selected !== DISPATCHER && !rows.members.some((b) => b.id === selected) && selected !== rows.dispatcher?.id) {
+    if (
+      selected !== DISPATCHER &&
+      !rows.members.some((b) => b.id === selected) &&
+      selected !== rows.dispatcher?.id &&
+      !bots.some((b) => b.id === selected && !b.archived_at)
+    ) {
       setSelectedState(DISPATCHER);
     }
-  }, [selected, rows]);
+  }, [selected, rows, bots]);
 
   // Wide: the rail sits beside the thread and the device remembers it. Narrow: a sheet, closed until asked.
   const wideScreen = useRailWide();
@@ -280,20 +304,22 @@ export function AssistantPage({
     refreshedLive.current = stamp;
     void refreshBots();
   }, [bot, live]);
-  const listRows = useMemo(
+  const listBots = useMemo(
     () =>
-      buildAssistantRows(
-        bots.map((b) => {
-          const shown =
-            bot && live && b.id === bot.id
-              ? { ...b, last_text: live.text, last_role: "assistant" as const, last_at: live.atMs }
-              : b;
-          // A hand-off line names the dispatcher by its auto-generated handle; show its name.
-          return shown.last_text ? { ...shown, last_text: replaceHandles(shown.last_text, bots) } : shown;
-        }),
-        activeSpaceId,
-      ),
-    [bots, bot, live, activeSpaceId],
+      bots.map((b) => {
+        const shown =
+          bot && live && b.id === bot.id
+            ? { ...b, last_text: live.text, last_role: "assistant" as const, last_at: live.atMs }
+            : b;
+        // A hand-off line names the dispatcher by its auto-generated handle; show its name.
+        return shown.last_text ? { ...shown, last_text: replaceHandles(shown.last_text, bots) } : shown;
+      }),
+    [bots, bot, live],
+  );
+  const listRows = useMemo(() => buildAssistantRows(listBots, activeSpaceId), [listBots, activeSpaceId]);
+  const sections = useMemo(
+    () => (allSpaces ? buildAssistantSections(listBots, spaces, activeSpaceId) : null),
+    [allSpaces, listBots, spaces, activeSpaceId],
   );
   const [pending, setPending] = useState<PendingSend[]>([]);
   const [composerError, setComposerError] = useState<string | null>(null);
@@ -312,7 +338,10 @@ export function AssistantPage({
   }, [bot?.id, bot?.unread, bot?.last_at, view]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // Asks: this Bot's open `offdesk ask` cards, plus a line for each one answered here.
-  const needs = useNeedsYou({ terminals, deviceId, activeSpaceId });
+  const needs = useNeedsYou({ terminals, deviceId, activeSpaceId, allSpacesInitial: allSpaces });
+  // A thread opened from another Space still needs that Bot's asks: follow the list's scope.
+  const setNeedsAllSpaces = needs.setAllSpaces;
+  useEffect(() => setNeedsAllSpaces(allSpaces), [allSpaces, setNeedsAllSpaces]);
   const [answered, setAnswered] = useState<AnsweredAsk[]>([]);
   const openAsks = useMemo(
     () =>
@@ -355,6 +384,37 @@ export function AssistantPage({
 
   const hasMachine = machineIds.length > 0;
   const block = composerBlock(bot, hasMachine);
+  const [retryWakeBusy, setRetryWakeBusy] = useState(false);
+
+  const handleRetryWake = useCallback(async () => {
+    if (!bot || retryWakeBusy) return;
+    setRetryWakeBusy(true);
+    setComposerError(null);
+    try {
+      await wakeBot(bot.id);
+      void refreshBots();
+      transcript.pollSoon();
+    } catch (err) {
+      setComposerError(describeBotError(err, "唤醒失败").message);
+    } finally {
+      setRetryWakeBusy(false);
+    }
+  }, [bot, retryWakeBusy, transcript]);
+
+  const openBotTerminal = useCallback(
+    (target: TerminalBot) => {
+      if (
+        (target.sleep_state === "hibernated" || target.sleep_state === "wake_failed") &&
+        target.machine_online !== false
+      ) {
+        void wakeBot(target.id)
+          .then(() => refreshBots())
+          .catch(() => undefined);
+      }
+      onOpenTerminal(target);
+    },
+    [onOpenTerminal],
+  );
 
   const send = useCallback(
     async (text: string, uploaded: { path: string; image: SentImage }[] = []): Promise<boolean> => {
@@ -380,12 +440,12 @@ export function AssistantPage({
       try {
         if (isDispatcher) {
           let machineId: string | undefined;
-          if (!rows.dispatcher) {
+          if (!bot) {
             machineId = machineIds[0];
             if (!machineId) throw new Error("没有在线的电脑，暂时没法启动调度。");
             await ensureControl(machineId);
           }
-          const result = await sendToDispatcher(activeSpaceId, trimmed, machineId, deviceId ?? undefined);
+          const result = await sendToDispatcher(bot ? (bot.space_id ?? null) : activeSpaceId, trimmed, machineId, deviceId ?? undefined);
           if (result.created) {
             setPending((prev) => prev.map((p) => (p.id === entry.id ? { ...p, key: result.bot.id } : p)));
           }
@@ -401,7 +461,7 @@ export function AssistantPage({
         return false;
       }
     },
-    [activeSpaceId, bot, deviceId, ensureControl, isDispatcher, machineIds, rows.dispatcher, threadKey, transcript],
+    [activeSpaceId, bot, deviceId, ensureControl, isDispatcher, machineIds, threadKey, transcript],
   );
 
   const newConversation = useCallback(() => {
@@ -409,6 +469,18 @@ export function AssistantPage({
     setPhoneView("thread");
     setFocusNonce((n) => n + 1);
   }, [setSelected]);
+  const newBot = useCallback(() => {
+    openBotDialog({ kind: "create", isManager: false });
+  }, []);
+  const importTerminal = useCallback(() => {
+    openBotDialog({ kind: "import", defaultSpaceId: activeSpaceId });
+  }, [activeSpaceId]);
+  const onActiveDispatcher =
+    selected === DISPATCHER || (rows.dispatcher !== null && selected === rows.dispatcher.id);
+  const dispatcherAction = useMemo(
+    () => dispatcherMenuState(rows.dispatcher, { onActiveDispatcher, hasMachine }),
+    [rows.dispatcher, onActiveDispatcher, hasMachine],
+  );
   const openRow = useCallback(
     (id: string) => {
       setSelected(id);
@@ -429,12 +501,18 @@ export function AssistantPage({
         spaces={spaces}
         activeSpaceId={activeSpaceId}
         onSelectSpace={onSelectSpace}
+        allSpaces={allSpaces}
+        onAllSpaces={setAllSpaces}
+        sections={sections}
         dispatcher={listRows.dispatcher}
         members={listRows.members}
-        selected={phone ? "" : isDispatcher ? DISPATCHER : selected}
+        selected={phone ? "" : allSpaces ? (bot?.id ?? "") : isDispatcher ? DISPATCHER : selected}
         phone={phone}
         onSelect={openRow}
         onNew={newConversation}
+        onNewBot={newBot}
+        onImportTerminal={importTerminal}
+        dispatcherAction={dispatcherAction}
         onOpenWorkbench={onOpenWorkbench}
         onOpenSettings={onOpenSettings}
         onOpenTodos={onOpenTodos}
@@ -470,19 +548,26 @@ export function AssistantPage({
           askError={needs.error}
           onAskDraft={needs.setDraft}
           onAskReply={answerAsk}
-          onOpenTerminal={bot ? () => onOpenTerminal(bot) : undefined}
+          onOpenTerminal={bot ? () => openBotTerminal(bot) : undefined}
           onOpenArtifact={setPreviewing}
         />
         <AssistantComposer
           key={threadKey}
           name={bot?.name ?? "调度"}
+          sleepState={bot?.sleep_state}
           block={block}
           error={composerError}
           focusNonce={focusNonce}
           onSubmit={send}
           machineId={bot?.machine_id ?? machineIds[0] ?? ""}
           phone={phone}
-          onOpenTerminal={bot ? () => onOpenTerminal(bot) : undefined}
+          onOpenTerminal={bot ? () => openBotTerminal(bot) : undefined}
+          onRetryWake={
+            bot && bot.sleep_state === "wake_failed" && bot.machine_online !== false
+              ? () => void handleRetryWake()
+              : undefined
+          }
+          retryWakeBusy={retryWakeBusy}
         />
       </section>
       {railOpen && !wide && (
@@ -498,7 +583,7 @@ export function AssistantPage({
             library={library}
             machineName={bot ? (machineNames[bot.machine_id] ?? null) : null}
             onOpenArtifact={setPreviewing}
-            onOpenTerminal={onOpenTerminal}
+            onOpenTerminal={openBotTerminal}
           />
         </aside>
       )}
@@ -511,15 +596,6 @@ export function AssistantPage({
       )}
     </div>
   );
-}
-
-// --- composer rules ------------------------------------------------------------------------
-
-function composerBlock(bot: TerminalBot | null, hasMachine: boolean): string | null {
-  if (!bot) return hasMachine ? null : "没有在线的电脑，暂时没法启动调度。";
-  if (bot.machine_online === false) return "这台电脑断线了，消息暂时发不出去。";
-  if (bot.reachable === false) return "它的终端已经离线，消息发不出去。";
-  return null;
 }
 
 // --- transcript polling (the terminal chat view's data layer) --------------------------------
@@ -535,7 +611,7 @@ function useBotTranscript(bot: TerminalBot | null) {
 
   const terminalId = bot?.terminal_id ?? null;
   const machineId = bot?.machine_id ?? null;
-  const reachable = bot ? bot.reachable !== false && bot.machine_online !== false : false;
+  const fetchMode = transcriptFetchMode(bot);
 
   useEffect(() => {
     setMessages([]);
@@ -545,7 +621,7 @@ function useBotTranscript(bot: TerminalBot | null) {
   }, [terminalId, machineId]);
 
   useEffect(() => {
-    if (!terminalId || !machineId || !reachable) return;
+    if (!terminalId || !machineId || fetchMode === "none") return;
     let cancelled = false;
     let inFlight = false;
     let controller: AbortController | null = null;
@@ -577,13 +653,13 @@ function useBotTranscript(bot: TerminalBot | null) {
       }
     };
     void poll();
-    const interval = window.setInterval(poll, POLL_MS);
+    const interval = fetchMode === "poll" ? window.setInterval(poll, POLL_MS) : null;
     return () => {
       cancelled = true;
-      window.clearInterval(interval);
+      if (interval !== null) window.clearInterval(interval);
       controller?.abort();
     };
-  }, [terminalId, machineId, reachable, tick]);
+  }, [terminalId, machineId, fetchMode, tick]);
 
   const pollSoon = useCallback(() => {
     window.setTimeout(() => setTick((t) => t + 1), 350);
@@ -602,15 +678,60 @@ function useBotTranscript(bot: TerminalBot | null) {
 
 // --- list column -----------------------------------------------------------------------------
 
-function AssistantList({
+export function AssistantNewMenu({
+  dispatcherAction,
+  onNewBot,
+  onImportTerminal,
+  onNewDispatcher,
+}: {
+  dispatcherAction: DispatcherMenuState;
+  onNewBot: () => void;
+  onImportTerminal?: () => void;
+  onNewDispatcher: () => void;
+}) {
+  return (
+    <div className="odk-as-menu odk-as-menu--end" role="menu" data-testid="assistant-new-menu">
+      <button type="button" role="menuitem" data-testid="assistant-new-bot" onClick={onNewBot}>
+        <Bot size={15} aria-hidden />
+        <span>新建 Bot</span>
+      </button>
+      {onImportTerminal && (
+        <button type="button" role="menuitem" data-testid="assistant-import-terminal" onClick={onImportTerminal}>
+          <SquareTerminal size={15} aria-hidden />
+          <span>从已有终端导入…</span>
+        </button>
+      )}
+      <button
+        type="button"
+        role="menuitem"
+        data-testid="assistant-new-dispatcher"
+        disabled={dispatcherAction.disabled}
+        title={dispatcherAction.reason ?? undefined}
+        onClick={onNewDispatcher}
+      >
+        <MessageCircle size={15} aria-hidden />
+        <span>找调度</span>
+        {dispatcherAction.meta && <span className="odk-as-menu-meta">{dispatcherAction.meta}</span>}
+      </button>
+    </div>
+  );
+}
+
+export function AssistantList({
   spaces,
   activeSpaceId,
   onSelectSpace,
+  allSpaces,
+  onAllSpaces,
+  sections,
   dispatcher,
   members,
   selected,
   onSelect,
   onNew,
+  onNewBot,
+  onImportTerminal,
+  dispatcherAction,
   onOpenWorkbench,
   onOpenSettings,
   onOpenTodos,
@@ -625,23 +746,30 @@ function AssistantList({
   spaces: SpaceInfo[];
   activeSpaceId: string | null;
   onSelectSpace: (spaceId: string | null) => void;
+  allSpaces: boolean;
+  onAllSpaces: (all: boolean) => void;
+  /** Set in 全部 Space: one section per Space, replacing dispatcher/members. */
+  sections: AssistantSection[] | null;
   dispatcher: TerminalBot | null;
   members: TerminalBot[];
   selected: string;
   onSelect: (id: string) => void;
   onNew: () => void;
+  onNewBot: () => void;
+  onImportTerminal?: () => void;
+  dispatcherAction: DispatcherMenuState;
   onOpenWorkbench: () => void;
   onOpenSettings: () => void;
 }) {
-  const [menuOpen, setMenuOpen] = useState(false);
+  const [openMenu, setOpenMenu] = useState<"space" | "new" | null>(null);
   const headRef = useRef<HTMLDivElement | null>(null);
   useEffect(() => {
-    if (!menuOpen) return;
+    if (!openMenu) return;
     const close = (event: MouseEvent) => {
-      if (!headRef.current?.contains(event.target as Node)) setMenuOpen(false);
+      if (!headRef.current?.contains(event.target as Node)) setOpenMenu(null);
     };
     const esc = (event: globalThis.KeyboardEvent) => {
-      if (event.key === "Escape") setMenuOpen(false);
+      if (event.key === "Escape") setOpenMenu(null);
     };
     document.addEventListener("mousedown", close);
     document.addEventListener("keydown", esc);
@@ -649,7 +777,10 @@ function AssistantList({
       document.removeEventListener("mousedown", close);
       document.removeEventListener("keydown", esc);
     };
-  }, [menuOpen]);
+  }, [openMenu]);
+  useEffect(() => {
+    if (phone && openMenu === "new") setOpenMenu(null);
+  }, [phone, openMenu]);
 
   return (
     <nav className="odk-as-list" data-testid="assistant-list" aria-label="助理">
@@ -659,10 +790,10 @@ function AssistantList({
           className="odk-as-space"
           data-testid="assistant-space-switcher"
           aria-haspopup="menu"
-          aria-expanded={menuOpen}
-          onClick={() => setMenuOpen((open) => !open)}
+          aria-expanded={openMenu === "space"}
+          onClick={() => setOpenMenu((m) => (m === "space" ? null : "space"))}
         >
-          <span>{spaceTitle(spaces, activeSpaceId)}</span>
+          <span>{allSpaces ? "全部 Space" : spaceTitle(spaces, activeSpaceId)}</span>
           <ChevronDown size={14} aria-hidden />
         </button>
         <span style={{ flex: 1 }} />
@@ -679,27 +810,55 @@ function AssistantList({
             <TodoCountBadge testId="assistant-todos-badge" count={todosCount} overdue={todosOverdue} />
           </button>
         )}
+        {phone && (
+          // The Team panel is gone from the phone; this is where a worker Bot is created in one tap.
+          <button
+            type="button"
+            className="odk-as-textbtn"
+            data-testid="assistant-new-bot"
+            aria-label="新建 Bot"
+            title="新建 Bot"
+            onClick={onNewBot}
+          >
+            新建 Bot
+          </button>
+        )}
         <button
           type="button"
           className="odk-as-icon"
           data-testid="assistant-new"
-          aria-label="新对话"
-          title="新对话"
-          onClick={onNew}
+          aria-label={phone ? "新对话" : "新建"}
+          title={phone ? "新对话" : "新建"}
+          aria-haspopup={phone ? undefined : "menu"}
+          aria-expanded={phone ? undefined : openMenu === "new"}
+          onClick={phone ? onNew : () => setOpenMenu((m) => (m === "new" ? null : "new"))}
         >
           <Plus size={phone ? 22 : 18} aria-hidden />
         </button>
-        {menuOpen && (
+        {openMenu === "space" && (
           <div className="odk-as-menu" role="menu" data-testid="assistant-space-menu">
+            <button
+              type="button"
+              role="menuitemradio"
+              data-testid="assistant-space-all"
+              aria-checked={allSpaces}
+              onClick={() => {
+                setOpenMenu(null);
+                onAllSpaces(true);
+              }}
+            >
+              全部 Space
+            </button>
             {[{ id: null as string | null, name: "Default" }, ...spaces.map((s) => ({ id: s.id as string | null, name: s.name }))].map(
               (space) => (
                 <button
                   key={space.id ?? "default"}
                   type="button"
                   role="menuitemradio"
-                  aria-checked={space.id === activeSpaceId}
+                  aria-checked={!allSpaces && space.id === activeSpaceId}
                   onClick={() => {
-                    setMenuOpen(false);
+                    setOpenMenu(null);
+                    onAllSpaces(false);
                     onSelectSpace(space.id);
                   }}
                 >
@@ -709,32 +868,110 @@ function AssistantList({
             )}
           </div>
         )}
+        {!phone && openMenu === "new" && (
+          <AssistantNewMenu
+            dispatcherAction={dispatcherAction}
+            onNewBot={() => {
+              setOpenMenu(null);
+              onNewBot();
+            }}
+            onImportTerminal={
+              onImportTerminal
+                ? () => {
+                    setOpenMenu(null);
+                    onImportTerminal();
+                  }
+                : undefined
+            }
+            onNewDispatcher={() => {
+              setOpenMenu(null);
+              onNew();
+            }}
+          />
+        )}
       </div>
 
       <div className="odk-as-rows">
-        <ListRow
-          testId="assistant-row-dispatcher"
-          id={dispatcher?.id ?? "dispatcher"}
-          name={dispatcher?.name ?? "调度"}
-          bot={dispatcher}
-          isDispatcher
-          phone={phone}
-          selected={selected === DISPATCHER}
-          onClick={() => onSelect(DISPATCHER)}
-        />
-        {members.map((member) => (
-          <ListRow
-            key={member.id}
-            testId={`assistant-row-${member.name}`}
-            id={member.id}
-            name={member.name}
-            bot={member}
-            isDispatcher={false}
-            phone={phone}
-            selected={selected === member.id}
-            onClick={() => onSelect(member.id)}
-          />
-        ))}
+        {sections ? (
+          <>
+            {sections.map((section) => {
+              const key = section.spaceId ?? "default";
+              return (
+                <div key={key} className="odk-as-section" data-testid={`assistant-section-${key}`}>
+                  <div className="odk-as-section-head" data-testid="assistant-section-head">
+                    <span>{section.name}</span>
+                    {section.waiting > 0 && <span className="odk-as-section-wait">{section.waiting} 等你</span>}
+                  </div>
+                  {section.spaceId === activeSpaceId ? (
+                    // The active Space always has its dispatcher row (a ghost starts one), as in the single-Space list.
+                    <ListRow
+                      testId="assistant-row-dispatcher"
+                      id={section.dispatcher?.id ?? "dispatcher"}
+                      name={section.dispatcher?.name ?? "调度"}
+                      bot={section.dispatcher}
+                      isDispatcher
+                      phone={phone}
+                      selected={selected === DISPATCHER || (!!section.dispatcher && selected === section.dispatcher.id)}
+                      onClick={() => onSelect(DISPATCHER)}
+                    />
+                  ) : (
+                    section.dispatcher && (
+                      <ListRow
+                        testId={`assistant-row-dispatcher-${key}`}
+                        id={section.dispatcher.id}
+                        name={section.dispatcher.name}
+                        bot={section.dispatcher}
+                        isDispatcher
+                        phone={phone}
+                        selected={selected === section.dispatcher.id}
+                        onClick={() => onSelect(section.dispatcher!.id)}
+                      />
+                    )
+                  )}
+                  {section.members.map((member) => (
+                    <ListRow
+                      key={member.id}
+                      testId={`assistant-row-${member.name}`}
+                      id={member.id}
+                      name={member.name}
+                      bot={member}
+                      isDispatcher={false}
+                      phone={phone}
+                      selected={selected === member.id}
+                      onClick={() => onSelect(member.id)}
+                    />
+                  ))}
+                </div>
+              );
+            })}
+          </>
+        ) : (
+          <>
+            <ListRow
+              testId="assistant-row-dispatcher"
+              id={dispatcher?.id ?? "dispatcher"}
+              name={dispatcher?.name ?? "调度"}
+              bot={dispatcher}
+              isDispatcher
+              phone={phone}
+              selected={selected === DISPATCHER}
+              onClick={() => onSelect(DISPATCHER)}
+            />
+            {members.map((member) => (
+              <ListRow
+                key={member.id}
+                testId={`assistant-row-${member.name}`}
+                id={member.id}
+                name={member.name}
+                bot={member}
+                isDispatcher={false}
+                phone={phone}
+                selected={selected === member.id}
+                onClick={() => onSelect(member.id)}
+              />
+            ))}
+          </>
+        )}
       </div>
 
       <div className="odk-as-list-foot">
@@ -1000,7 +1237,7 @@ function ThreadBody({
                 )}
               </>
             ) : (
-              <span>{found === null && bot?.reachable !== false ? "正在读取对话…" : "还没有消息。"}</span>
+              <span>{found === null && transcriptFetchMode(bot) !== "none" ? "正在读取对话…" : "还没有消息。"}</span>
             )}
           </div>
         )}
@@ -1388,22 +1625,28 @@ function ProposalCard({
 
 // --- composer ----------------------------------------------------------------------------------
 
-function AssistantComposer({
+export function AssistantComposer({
   name,
+  sleepState,
   block,
   error,
   focusNonce,
   onSubmit,
   onOpenTerminal,
+  onRetryWake,
+  retryWakeBusy = false,
   machineId,
   phone,
 }: {
   name: string;
+  sleepState?: BotSleepState;
   block: string | null;
   error: string | null;
   focusNonce: number;
   onSubmit: (text: string, uploaded?: { path: string; image: SentImage }[]) => Promise<boolean>;
   onOpenTerminal?: () => void;
+  onRetryWake?: () => void;
+  retryWakeBusy?: boolean;
   /** Where attached images are uploaded: the Bot's machine, or the one a new dispatcher will start on. */
   machineId: string;
   phone: boolean;
@@ -1489,11 +1732,28 @@ function AssistantComposer({
       {block && (
         <div className="odk-as-reason" data-testid="assistant-composer-reason">
           <span>{block}</span>
+          {onRetryWake && (
+            <button
+              type="button"
+              className="odk-as-link"
+              data-testid="assistant-composer-retry-wake"
+              disabled={retryWakeBusy}
+              onClick={onRetryWake}
+            >
+              {retryWakeBusy ? "正在唤醒…" : "重试唤醒"}
+            </button>
+          )}
           {onOpenTerminal && (
             <button type="button" className="odk-as-link" data-testid="assistant-composer-terminal" onClick={onOpenTerminal}>
               查看终端
             </button>
           )}
+        </div>
+      )}
+      {!block && sleepState === "waking" && (
+        <div className="odk-as-reason odk-as-reason--waking" data-testid="assistant-composer-waking" role="status">
+          <WorkingDots />
+          <span>正在唤醒 {name}，消息将在就绪后送达…</span>
         </div>
       )}
       {shownError && (
@@ -1532,7 +1792,7 @@ function AssistantComposer({
             rows={1}
             data-testid="assistant-input"
             aria-label={`跟 ${name} 说`}
-            placeholder={`跟 ${name} 说…`}
+            placeholder={composerPlaceholder(name, sleepState)}
             value={draft}
             disabled={disabled}
             onChange={(e) => setDraft(e.target.value)}

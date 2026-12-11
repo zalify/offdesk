@@ -18,6 +18,7 @@ export function MobileTeamPanel({
   activeSpaceId,
   onOpenBot,
   onNewBot,
+  onImportTerminal,
   onClose,
   home = false,
 }: {
@@ -25,6 +26,7 @@ export function MobileTeamPanel({
   activeSpaceId: string | null;
   onOpenBot: (bot: TerminalBot) => void;
   onNewBot: () => void;
+  onImportTerminal?: () => void;
   onClose: () => void;
   /** Home view: fills the terminal area (title bar stays) instead of covering the screen. */
   home?: boolean;
@@ -97,6 +99,14 @@ export function MobileTeamPanel({
             onClose();
             onNewBot();
           }}
+          onImportTerminal={
+            onImportTerminal
+              ? () => {
+                  onClose();
+                  onImportTerminal();
+                }
+              : undefined
+          }
         />
       </div>
 

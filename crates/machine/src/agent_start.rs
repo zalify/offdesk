@@ -9,6 +9,7 @@
 //! The node also looks for the `offdesk` CLI and the agents in the person's login shell
 //! (its PATH, not the service's) and reports the agents it found.
 
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
@@ -200,7 +201,7 @@ fn startup_command_in(
     start.validate().map_err(str::to_string)?;
     uuid::Uuid::parse_str(terminal_id).map_err(|_| "Invalid terminal id".to_string())?;
     create_private_dir(dir).map_err(|e| format!("Could not prepare the agent's files: {e}"))?;
-    remove_old_files(dir);
+    remove_old_files(dir, Some(terminal_id));
     let quote = |token: &str| {
         shell_quote_token(token)
             .ok_or_else(|| "The Offdesk config path can't be quoted for the shell".to_string())
@@ -244,11 +245,18 @@ fn startup_command_in(
     // An unattended Claude Bot in `Auto` runs in `bypassPermissions`: Claude's own `auto` is a
     // classifier that still denies "risky" calls, which in a Bot nobody watches comes back
     // as "permission denied". Other runs keep the mode the person chose.
+    // An Antigravity Bot in `Auto` gets `--dangerously-skip-permissions` for the same reason:
+    // `--mode auto` still stops at agy's own prompt for commands it deems irreversible.
     let bypass = start.bot
         && start.agent == RunAgent::Claude
         && start.permission_mode == Some(AgentPermissionMode::Auto);
+    let agy_bypass = start.bot
+        && start.agent == RunAgent::Antigravity
+        && start.permission_mode == Some(AgentPermissionMode::Auto);
     let mode_args: Option<Vec<&str>> = if bypass {
         Some(vec!["--permission-mode", "bypassPermissions"])
+    } else if agy_bypass {
+        Some(vec!["--dangerously-skip-permissions"])
     } else {
         match start.permission_mode {
             Some(mode) => Some(mode.args(start.agent)?.to_vec()),
@@ -296,6 +304,236 @@ fn startup_command_in(
         words.push(file_word(format!("{terminal_id}.prompt"), prompt)?);
     }
     Ok(words.join(" "))
+}
+
+/// Ensure `<agent-start>/<terminal_id>.settings.json` exists on disk before
+/// waking a hibernated (or reviving a rebooted) Claude terminal.
+///
+/// - If the file already exists and is non-empty, leaves it intact and returns
+///   `Ok(Some(path))`.
+/// - If missing, regenerates it using the same hooks, Bot dossier hooks,
+///   `claudeMdExcludes`, and `skipDangerousModePermissionPrompt` logic as
+///   `startup_command`.
+/// - Returns `Ok(None)` if no settings file is needed and `resume_argv` does
+///   not reference one.
+pub fn ensure_claude_settings_file(
+    terminal_id: &str,
+    bot: bool,
+    permission_mode: Option<AgentPermissionMode>,
+    resume_argv: Option<&[String]>,
+) -> Result<Option<PathBuf>, String> {
+    let dir = offdesk_protocol::config_dir().join("agent-start");
+    let tools = known_tools();
+    let hooks = Hooks {
+        cli: tools.cli.as_deref(),
+        claude_settings: claude_settings_path(),
+        codex_config: codex_config_path(),
+        home: dirs::home_dir(),
+    };
+    ensure_claude_settings_file_in(&dir, terminal_id, bot, permission_mode, resume_argv, &hooks)
+}
+
+fn argv_has_bypass_permissions(argv: &[String]) -> bool {
+    argv.windows(2)
+        .any(|w| w[0] == "--permission-mode" && w[1] == "bypassPermissions")
+        || argv.iter().any(|tok| {
+            tok == "--permission-mode=bypassPermissions"
+                || tok == "--dangerously-skip-permissions"
+        })
+}
+
+fn argv_settings_path(argv: &[String]) -> Option<&str> {
+    for (i, tok) in argv.iter().enumerate() {
+        if tok == "--settings" {
+            return argv
+                .get(i + 1)
+                .map(String::as_str)
+                .filter(|s| !s.is_empty() && !s.starts_with('-'));
+        }
+        if let Some(val) = tok.strip_prefix("--settings=") {
+            if !val.is_empty() {
+                return Some(val);
+            }
+        }
+    }
+    None
+}
+
+/// Check whether an existing managed `<terminal_id>.settings.json` already contains the
+/// Bot hooks and settings required for waking as a Bot (dossier hooks, state hooks when
+/// global Claude settings lack them, and `skipDangerousModePermissionPrompt` when bypass
+/// is requested). Used so a stale non-Bot settings file left over from an earlier
+/// `StartAgentRun { bot: false }` is upgraded on Bot wake instead of kept verbatim.
+fn claude_settings_satisfies_bot(
+    path: &Path,
+    needs_dossier_hooks: bool,
+    needs_state_hooks: bool,
+    needs_bypass: bool,
+) -> bool {
+    let Ok(text) = std::fs::read_to_string(path) else {
+        return false;
+    };
+    let Ok(value) = serde_json::from_str::<serde_json::Value>(&text) else {
+        return false;
+    };
+    if needs_bypass && value.get("skipDangerousModePermissionPrompt") != Some(&serde_json::Value::Bool(true)) {
+        return false;
+    }
+    let event_has_command = |event: &str, needle: &str| -> bool {
+        value
+            .get("hooks")
+            .and_then(|h| h.get(event))
+            .and_then(serde_json::Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(|group| group.get("hooks").and_then(serde_json::Value::as_array))
+            .flatten()
+            .filter_map(|hook| hook.get("command").and_then(serde_json::Value::as_str))
+            .any(|cmd| cmd.contains(needle))
+    };
+    if needs_dossier_hooks
+        && (!event_has_command("SessionStart", "dossier --hook")
+            || !event_has_command("UserPromptSubmit", "dossier --hook --changed"))
+    {
+        return false;
+    }
+    if needs_state_hooks {
+        let has_state = value
+            .get("hooks")
+            .and_then(serde_json::Value::as_object)
+            .into_iter()
+            .flat_map(|events| events.values())
+            .filter_map(serde_json::Value::as_array)
+            .flatten()
+            .filter_map(|group| group.get("hooks").and_then(serde_json::Value::as_array))
+            .flatten()
+            .any(offdesk_protocol::is_offdesk_claude_hook);
+        if !has_state {
+            return false;
+        }
+    }
+    true
+}
+
+fn ensure_claude_settings_file_in(
+    dir: &Path,
+    terminal_id: &str,
+    bot: bool,
+    permission_mode: Option<AgentPermissionMode>,
+    resume_argv: Option<&[String]>,
+    hooks: &Hooks,
+) -> Result<Option<PathBuf>, String> {
+    uuid::Uuid::parse_str(terminal_id).map_err(|_| "Invalid terminal id".to_string())?;
+    let managed_name = format!("{terminal_id}.settings.json");
+    let managed_path = dir.join(&managed_name);
+
+    let bypass = (bot && permission_mode == Some(AgentPermissionMode::Auto))
+        || resume_argv.is_some_and(argv_has_bypass_permissions);
+    let has_state_hooks = claude_has_hooks(hooks.claude_settings.as_deref());
+    let needs_dossier_hooks = bot && hooks.cli.is_some();
+    let needs_state_hooks = !has_state_hooks && hooks.cli.is_some();
+
+    let referenced_path = resume_argv.and_then(argv_settings_path).map(PathBuf::from);
+    let target_path = match &referenced_path {
+        Some(path) => {
+            let is_managed = path.file_name().and_then(|n| n.to_str()) == Some(managed_name.as_str());
+            if std::fs::metadata(path).is_ok_and(|m| m.is_file() && m.len() > 0) {
+                // Never overwrite an arbitrary user-owned settings file; for our managed
+                // `<terminal_id>.settings.json`, keep it when it already meets Bot needs.
+                if !is_managed
+                    || !bot
+                    || claude_settings_satisfies_bot(
+                        path,
+                        needs_dossier_hooks,
+                        needs_state_hooks,
+                        bypass,
+                    )
+                {
+                    return Ok(Some(path.clone()));
+                }
+            }
+            if is_managed {
+                path.clone()
+            } else {
+                managed_path
+            }
+        }
+        None => {
+            if std::fs::metadata(&managed_path).is_ok_and(|m| m.is_file() && m.len() > 0)
+                && (!bot
+                    || claude_settings_satisfies_bot(
+                        &managed_path,
+                        needs_dossier_hooks,
+                        needs_state_hooks,
+                        bypass,
+                    ))
+            {
+                return Ok(Some(managed_path));
+            }
+            managed_path
+        }
+    };
+
+    let needs_file = bypass
+        || referenced_path.is_some()
+        || (hooks.cli.is_some() && (!has_state_hooks || bot));
+
+    if !needs_file {
+        return Ok(None);
+    }
+
+    if let Some(parent) = target_path.parent() {
+        create_private_dir(parent)
+            .map_err(|e| format!("Could not prepare the agent's files: {e}"))?;
+    }
+    let cli = hooks.cli.map(|cli| cli.to_string_lossy().into_owned());
+    let settings = claude_settings(
+        cli.as_deref(),
+        bot,
+        bypass,
+        has_state_hooks,
+        hooks.home.as_deref(),
+    );
+    write_private_file(&target_path, settings.to_string().as_bytes())
+        .map_err(|e| format!("Could not save the agent's files: {e}"))?;
+    Ok(Some(target_path))
+}
+
+/// Prepare a shell-ready `-c` argument word (`"$(cat '<dir>/<tid>.notify')"`) for waking a
+/// Codex terminal when the host's `~/.codex/config.toml` does not already run Offdesk's
+/// notify hook. Returns `Ok(None)` when hooks are already globally installed or `offdesk`
+/// CLI is unavailable.
+pub fn ensure_codex_notify_word(terminal_id: &str) -> Result<Option<String>, String> {
+    let dir = offdesk_protocol::config_dir().join("agent-start");
+    let tools = known_tools();
+    let hooks = Hooks {
+        cli: tools.cli.as_deref(),
+        claude_settings: claude_settings_path(),
+        codex_config: codex_config_path(),
+        home: dirs::home_dir(),
+    };
+    ensure_codex_notify_word_in(&dir, terminal_id, &hooks)
+}
+
+fn ensure_codex_notify_word_in(
+    dir: &Path,
+    terminal_id: &str,
+    hooks: &Hooks,
+) -> Result<Option<String>, String> {
+    uuid::Uuid::parse_str(terminal_id).map_err(|_| "Invalid terminal id".to_string())?;
+    let Some(cli) = hooks.cli.map(|p| p.to_string_lossy().into_owned()) else {
+        return Ok(None);
+    };
+    let Some(notify) = codex_notify(&cli, hooks.codex_config.as_deref()) else {
+        return Ok(None);
+    };
+    create_private_dir(dir).map_err(|e| format!("Could not prepare the agent's files: {e}"))?;
+    let path = dir.join(format!("{terminal_id}.notify"));
+    write_private_file(&path, format!("notify={notify}").as_bytes())
+        .map_err(|e| format!("Could not save the agent's files: {e}"))?;
+    let quoted = shell_quote_token(&path.to_string_lossy())
+        .ok_or_else(|| "The Offdesk config path can't be quoted for the shell".to_string())?;
+    Ok(Some(format!("\"$(cat {quoted})\"")))
 }
 
 // ── Worktrees ───────────────────────────────────────────────────────
@@ -533,7 +771,26 @@ fn write_private_file(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     file.sync_all()
 }
 
-fn remove_old_files(dir: &Path) {
+fn remove_old_files(dir: &Path, current_terminal_id: Option<&str>) {
+    let keep = crate::pty::persisted_terminal_ids().map(|mut ids| {
+        if let Some(tid) = current_terminal_id {
+            ids.insert(tid.to_string());
+        }
+        ids
+    });
+    remove_old_files_preserving(dir, keep.as_ref(), KEEP_FILES);
+}
+
+/// Purge stale temporary files (`*.prompt`, `*.ref`, `*.notify`) older than
+/// `max_age`, while preserving `<tid>.settings.json` for any terminal present
+/// in `keep_settings` (active or hibernated). When `keep_settings` is `None`
+/// (e.g. `sessions.json` could not be read), fail safe and keep all
+/// `*.settings.json` files.
+fn remove_old_files_preserving(
+    dir: &Path,
+    keep_settings: Option<&HashSet<String>>,
+    max_age: Duration,
+) {
     let Ok(entries) = std::fs::read_dir(dir) else {
         return;
     };
@@ -543,10 +800,20 @@ fn remove_old_files(dir: &Path) {
             .and_then(|m| m.modified())
             .ok()
             .and_then(|modified| modified.elapsed().ok())
-            .is_some_and(|age| age > KEEP_FILES);
-        if old {
-            let _ = std::fs::remove_file(entry.path());
+            .is_some_and(|age| age > max_age);
+        if !old {
+            continue;
         }
+        if let Some(name) = entry.file_name().to_str() {
+            if let Some(tid) = name.strip_suffix(".settings.json") {
+                match keep_settings {
+                    None => continue,
+                    Some(known) if known.contains(tid) => continue,
+                    Some(_) => {}
+                }
+            }
+        }
+        let _ = std::fs::remove_file(entry.path());
     }
 }
 
@@ -992,7 +1259,7 @@ mod tests {
     }
 
     #[test]
-    fn codex_and_agy_bots_keep_their_own_auto_mode() {
+    fn codex_and_agy_bots_in_auto_skip_permission_prompts() {
         let dir = temp_dir("bot-codex");
         let mut codex = start(RunAgent::Codex, None);
         codex.bot = true;
@@ -1007,7 +1274,15 @@ mod tests {
         agy.manager = true;
         agy.permission_mode = Some(AgentPermissionMode::Auto);
         let command = startup_command_in(&dir, TERMINAL, &agy, &no_hooks()).unwrap();
+        assert!(command.contains("--dangerously-skip-permissions"), "{command}");
+        assert!(!command.contains("--mode"), "{command}");
+
+        // A person's own agy run keeps the chosen mode
+        agy.bot = false;
+        agy.manager = false;
+        let command = startup_command_in(&dir, TERMINAL, &agy, &no_hooks()).unwrap();
         assert!(command.contains("--mode auto"), "{command}");
+        assert!(!command.contains("--dangerously-skip-permissions"), "{command}");
     }
 
     fn git_ok(dir: &Path, args: &[&str]) {
@@ -1067,5 +1342,190 @@ mod tests {
         assert_eq!(worktree_slug(Some("中文")), "worker");
         assert_eq!(worktree_slug(None), "worker");
         assert!(worktree_slug(Some(&"a".repeat(80))).len() <= 30);
+    }
+
+    #[test]
+    fn remove_old_files_preserves_active_and_hibernated_settings_but_purges_stale_temps_and_orphans() {
+        let dir = temp_dir("keep-settings");
+        let active_tid = "11111111-1111-4111-8111-111111111111";
+        let hibernated_tid = "22222222-2222-4222-8222-222222222222";
+        let orphan_tid = "99999999-9999-4999-8999-999999999999";
+
+        let active_settings = dir.join(format!("{active_tid}.settings.json"));
+        let hibernated_settings = dir.join(format!("{hibernated_tid}.settings.json"));
+        let orphan_settings = dir.join(format!("{orphan_tid}.settings.json"));
+        let stale_prompt = dir.join(format!("{active_tid}.prompt"));
+        let stale_ref = dir.join(format!("{active_tid}.ref"));
+
+        for path in [
+            &active_settings,
+            &hibernated_settings,
+            &orphan_settings,
+            &stale_prompt,
+            &stale_ref,
+        ] {
+            std::fs::write(path, "{}").unwrap();
+        }
+        std::thread::sleep(Duration::from_millis(15));
+
+        let keep: HashSet<String> = [active_tid.to_string(), hibernated_tid.to_string()]
+            .into_iter()
+            .collect();
+        remove_old_files_preserving(&dir, Some(&keep), Duration::from_millis(5));
+
+        assert!(active_settings.exists(), "active terminal settings must be kept");
+        assert!(hibernated_settings.exists(), "hibernated terminal settings must be kept");
+        assert!(!orphan_settings.exists(), "orphaned settings should be purged");
+        assert!(!stale_prompt.exists(), "stale .prompt should be purged");
+        assert!(!stale_ref.exists(), "stale .ref should be purged");
+
+        // When known sessions cannot be read (`None`), fail safe and preserve all settings files.
+        let unknown_settings = dir.join(format!("{orphan_tid}.settings.json"));
+        let stale_prompt2 = dir.join(format!("{orphan_tid}.prompt"));
+        std::fs::write(&unknown_settings, "{}").unwrap();
+        std::fs::write(&stale_prompt2, "p").unwrap();
+        std::thread::sleep(Duration::from_millis(15));
+        remove_old_files_preserving(&dir, None, Duration::from_millis(5));
+        assert!(unknown_settings.exists(), "fail-safe keeps settings when sessions.json unreadable");
+        assert!(!stale_prompt2.exists(), "still purges stale .prompt");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn ensure_claude_settings_regenerates_missing_file_on_wake_and_keeps_existing() {
+        let dir = temp_dir("regen-settings");
+        let cli = PathBuf::from("/bin/offdesk");
+        let hooks = bot_hooks(&cli, Some(dir.join("none.json")));
+
+        let expected_path = dir.join(format!("{TERMINAL}.settings.json"));
+        let resume_argv = vec![
+            "claude".to_string(),
+            "--resume".to_string(),
+            "sess-1".to_string(),
+            "--permission-mode".to_string(),
+            "bypassPermissions".to_string(),
+            "--settings".to_string(),
+            expected_path.to_string_lossy().into_owned(),
+        ];
+
+        assert!(!expected_path.exists());
+        let regenerated = ensure_claude_settings_file_in(
+            &dir,
+            TERMINAL,
+            true,
+            None, // bypass inferred from resume_argv
+            Some(&resume_argv),
+            &hooks,
+        )
+        .unwrap()
+        .expect("settings path returned");
+        assert_eq!(regenerated, expected_path);
+        assert!(expected_path.exists());
+        let content: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&expected_path).unwrap()).unwrap();
+        assert_eq!(content["skipDangerousModePermissionPrompt"], true);
+        assert!(content["hooks"]["SessionStart"].is_array());
+        assert!(content["claudeMdExcludes"].is_array());
+
+        // An existing managed settings file that already has Bot hooks + bypass is preserved.
+        let mut with_custom = content.clone();
+        with_custom["custom"] = serde_json::json!(true);
+        std::fs::write(&expected_path, with_custom.to_string()).unwrap();
+        let kept = ensure_claude_settings_file_in(
+            &dir,
+            TERMINAL,
+            true,
+            Some(AgentPermissionMode::Auto),
+            Some(&resume_argv),
+            &hooks,
+        )
+        .unwrap()
+        .expect("existing path returned");
+        assert_eq!(kept, expected_path);
+        let kept_val: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&expected_path).unwrap()).unwrap();
+        assert_eq!(kept_val["custom"], true);
+
+        // A stale non-Bot managed settings file (lacking Bot dossier hooks) IS upgraded on Bot wake.
+        let non_bot_settings = claude_settings(Some("/bin/offdesk"), false, false, false, None);
+        std::fs::write(&expected_path, non_bot_settings.to_string()).unwrap();
+        let upgraded = ensure_claude_settings_file_in(
+            &dir,
+            TERMINAL,
+            true,
+            Some(AgentPermissionMode::Auto),
+            Some(&["claude".into(), "--resume".into(), "sess-1".into()]),
+            &hooks,
+        )
+        .unwrap()
+        .expect("upgraded path returned");
+        assert_eq!(upgraded, expected_path);
+        let upgraded_val: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&expected_path).unwrap()).unwrap();
+        assert_eq!(upgraded_val["skipDangerousModePermissionPrompt"], true);
+        assert!(upgraded_val["hooks"]["SessionStart"].is_array());
+        assert!(upgraded_val["hooks"]["UserPromptSubmit"].is_array());
+        assert!(upgraded_val["claudeMdExcludes"].is_array());
+
+        // An arbitrary user-owned settings file is NEVER overwritten.
+        let user_settings = dir.join("user-owned.json");
+        std::fs::write(&user_settings, r#"{"userOwned":true}"#).unwrap();
+        let user_argv = vec![
+            "claude".to_string(),
+            "--resume".to_string(),
+            "sess-1".to_string(),
+            "--settings".to_string(),
+            user_settings.to_string_lossy().into_owned(),
+        ];
+        let preserved = ensure_claude_settings_file_in(
+            &dir,
+            TERMINAL,
+            true,
+            Some(AgentPermissionMode::Auto),
+            Some(&user_argv),
+            &hooks,
+        )
+        .unwrap()
+        .expect("user path returned");
+        assert_eq!(preserved, user_settings);
+        assert_eq!(
+            std::fs::read_to_string(&user_settings).unwrap(),
+            r#"{"userOwned":true}"#
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn ensure_codex_notify_word_writes_file_unless_global_hook_present() {
+        let dir = temp_dir("codex-notify-wake");
+        let cli = PathBuf::from("/bin/offdesk");
+        let codex_cfg = dir.join("config.toml");
+
+        let hooks = Hooks {
+            cli: Some(&cli),
+            claude_settings: None,
+            codex_config: Some(codex_cfg.clone()),
+            home: None,
+        };
+        let word = ensure_codex_notify_word_in(&dir, TERMINAL, &hooks)
+            .unwrap()
+            .expect("notify word generated");
+        let notify_file = dir.join(format!("{TERMINAL}.notify"));
+        assert!(notify_file.exists());
+        assert!(word.starts_with("\"$(cat ") && word.ends_with(")\""), "{word}");
+        let body = std::fs::read_to_string(&notify_file).unwrap();
+        assert_eq!(body, r#"notify=["/bin/offdesk", "hook", "codex", "notify"]"#);
+
+        // Once global config already has Offdesk's hook, returns None.
+        std::fs::write(&codex_cfg, r#"notify = ["/bin/offdesk", "hook", "codex", "notify"]"#)
+            .unwrap();
+        assert_eq!(
+            ensure_codex_notify_word_in(&dir, TERMINAL, &hooks).unwrap(),
+            None
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

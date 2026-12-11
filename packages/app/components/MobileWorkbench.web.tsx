@@ -9,6 +9,7 @@ import { MobileNeedsYouPanel } from "./MobileNeedsYouPanel.web";
 import { MobileTeamPanel } from "./MobileTeamPanel.web";
 import { BotAvatar } from "./BotAvatar.web";
 import { botForTerminal, openBotDialog, useTerminalBots } from "@/lib/botsStore";
+import { ownerAttention } from "@/lib/botsModel";
 import { requestTerminalViewMode } from "@/lib/terminalViewMode";
 import { useNeedsYou } from "@/lib/useNeedsYou";
 // Mobile workbench shell (P1). Rendered when the viewport is below 768px.
@@ -172,7 +173,8 @@ interface MobileWorkbenchProps {
   children: React.ReactNode;
 }
 
-const TITLE_BAR_NOTES_MIN_WIDTH = 360;
+// 助理 and Todos are on the title bar at every width; Notes (390px) and Files (400px) give way below.
+const TITLE_BAR_NOTES_MIN_WIDTH = 390;
 const TITLE_BAR_FILES_BUTTON_MIN_WIDTH = 400;
 
 function getGroupSpaceId(group: WorkspaceGroup): string | null {
@@ -257,14 +259,16 @@ function MobileWorkbenchComponent(props: MobileWorkbenchProps) {
   // own instance (it has a Space toggle); this one only counts.
   const { items: needsYouItems } = useNeedsYou({ terminals, deviceId, activeSpaceId });
   const { bots: terminalBots } = useTerminalBots();
+  // Title-bar 助理 badge: Bots across every Space that need the owner, else a dot for unread.
+  const botAttention = useMemo(() => ownerAttention(terminalBots), [terminalBots]);
   const [appearanceOpen, setAppearanceOpen] = useState(false);
   // P03: node and hub versions, asked when the sheet opens. Null on hubs from
   // before 0.23, and then the sheet looks as it always did.
   const { versions: sheetVersions, hubName } = useSheetVersions(hostSheetOpen);
   const [updateCopy, setUpdateCopy] = useState<"copied" | "failed" | null>(null);
   useEffect(() => { if (!hostSheetOpen) setUpdateCopy(null); }, [hostSheetOpen]);
-  // Todos is on the title bar at every width. Notes needs 360px and Files 400px,
-  // so the terminal label keeps some room; the Machines sheet offers Files always.
+  // 助理 and Todos are on the title bar at every width. Notes needs 390px and Files 400px,
+  // so the terminal label keeps some room; the Machines sheet offers both always.
   const showTitleBarNotes = useMinViewportWidth(TITLE_BAR_NOTES_MIN_WIDTH);
   const showTitleBarFiles = useMinViewportWidth(TITLE_BAR_FILES_BUTTON_MIN_WIDTH);
   const isFoldableWide = () => {
@@ -809,6 +813,54 @@ function MobileWorkbenchComponent(props: MobileWorkbenchProps) {
           </button>
         )}
 
+        {onOpenAssistant && (
+          <span
+            onClick={(event) => event.stopPropagation()}
+            onTouchStart={(event) => event.stopPropagation()}
+            onTouchMove={(event) => event.stopPropagation()}
+            onTouchEnd={(event) => event.stopPropagation()}
+            data-title-bar-swipe="ignore"
+            style={{ display: "flex", flexShrink: 0, position: "relative" }}
+          >
+            <button
+              type="button"
+              className="odk-text-btn odk-text-btn--square"
+              data-testid="mobile-title-bar-assistant"
+              aria-label={
+                botAttention.waiting > 0
+                  ? `助理（${botAttention.waiting} 等你）`
+                  : botAttention.unread > 0
+                    ? "助理（有新消息）"
+                    : "助理"
+              }
+              title="助理"
+              onClick={onOpenAssistant}
+              style={titleBarButton}
+            >
+              <Bot size={17} aria-hidden />
+            </button>
+            {botAttention.waiting > 0 ? (
+              <TodoCountBadge testId="mobile-title-bar-assistant-badge" count={botAttention.waiting} overdue />
+            ) : botAttention.unread > 0 ? (
+              <span
+                data-testid="mobile-title-bar-assistant-badge"
+                data-kind="unread"
+                aria-hidden="true"
+                style={{
+                  position: "absolute",
+                  top: 7,
+                  right: 6,
+                  width: 8,
+                  height: 8,
+                  borderRadius: 999,
+                  background: colors.accent,
+                  pointerEvents: "none",
+                }}
+              />
+            ) : null}
+          </span>
+        )}
+
         {onOpenTodos && (
           <span
             onClick={(event) => event.stopPropagation()}
@@ -1264,6 +1316,7 @@ function MobileWorkbenchComponent(props: MobileWorkbenchProps) {
             activeSpaceId={activeSpaceId}
             onClose={dismissTeamHome}
             onNewBot={() => openBotDialog({ kind: "create", isManager: false })}
+            onImportTerminal={() => openBotDialog({ kind: "import", defaultSpaceId: activeSpaceId })}
             onOpenBot={(bot) => {
               // A Bot is a terminal: its card, in chat view (a mounted card is told by event).
               requestTerminalViewMode(bot.terminal_id, "chat");
@@ -1827,11 +1880,61 @@ function MobileWorkbenchComponent(props: MobileWorkbenchProps) {
       {appearanceOpen && <AppearanceSheet onClose={() => setAppearanceOpen(false)} />}
 
       {/* Chip long-press sheet */}
-      {chipSheet && (
+      {chipSheet && (() => {
+        const chipBot = botForTerminal(terminalBots, chipSheet.terminal.id);
+        return (
         <Sheet
           title={`${chipSheet.group.label} · ${displayTerminalTitle(chipSheet.terminal)}`}
           onClose={() => setChipSheet(null)}
         >
+          {chipBot ? (
+            <>
+              <MenuRow
+                icon={<Bot size={17} />}
+                label="编辑 Bot…"
+                testid="mobile-chip-edit-bot"
+                onClick={() => {
+                  setChipSheet(null);
+                  openBotDialog({ kind: "edit", bot: chipBot });
+                }}
+              />
+              <MenuRow
+                icon={<FileText size={17} />}
+                label="档案"
+                testid="mobile-chip-bot-dossier"
+                onClick={() => {
+                  setChipSheet(null);
+                  openBotDialog({ kind: "dossier", bot: chipBot });
+                }}
+              />
+              <MenuRow
+                icon={<Bot size={17} />}
+                label="取消 Bot"
+                danger
+                testid="mobile-chip-archive-bot"
+                onClick={() => {
+                  setChipSheet(null);
+                  openBotDialog({ kind: "archive", bot: chipBot });
+                }}
+              />
+            </>
+          ) : (
+            <MenuRow
+              icon={<Bot size={17} />}
+              label="设为 Bot…"
+              testid="mobile-chip-adopt-bot"
+              onClick={() => {
+                const { terminal, group } = chipSheet;
+                setChipSheet(null);
+                openBotDialog({
+                  kind: "adopt",
+                  terminalId: terminal.id,
+                  defaultName: displayTerminalTitle(terminal),
+                  defaultSpaceId: group.spaceId ?? null,
+                });
+              }}
+            />
+          )}
           {onRenameTerminal && (
             <MenuRow
               label="Rename terminal"
@@ -1889,7 +1992,8 @@ function MobileWorkbenchComponent(props: MobileWorkbenchProps) {
               />
             ))}
         </Sheet>
-      )}
+        );
+      })()}
 
       {renameTarget && (
         <Sheet

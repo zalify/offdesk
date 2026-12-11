@@ -312,6 +312,13 @@ check "names the variable" said BGTEST_MULTI
 check "does not print its value" test -z "$(grep -F 'line two' "$OUT")"
 check "leaves the old env file" grep -qxF "JWT_SECRET=$SECRET" "$WORK/hub.env"
 docker rm bgtest-multiline >/dev/null
+docker create --name bgtest-multiline -e DATABASE_PATH=/app/data/elsewhere.db -e "JWT_SECRET=$SECRET" "$GOOD" >/dev/null
+run init --force --from bgtest-multiline
+check "never writes DATABASE_PATH" test -z "$(grep -E '^DATABASE_PATH=' "$WORK/hub.env")"
+docker rm bgtest-multiline >/dev/null
+run init --force
+# As written by an earlier version: the slots then carry DATABASE_PATH twice.
+echo "DATABASE_PATH=/app/data/offdesk.db" >>"$WORK/hub.env"
 chmod 644 "$WORK/hub.env"
 run deploy --no-pull "$GOOD"
 check "refuses a readable env file" said "chmod 600"

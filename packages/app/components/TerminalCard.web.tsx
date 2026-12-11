@@ -2,7 +2,8 @@ import { createPortal } from "react-dom";
 import { useOpenDirectory } from "./OpenDirectoryContext";
 import { lazy, memo, Suspense, useContext, useRef, useCallback, useEffect, useState, forwardRef, useImperativeHandle } from "react";
 import type { TerminalInfo } from "@offdesk/shared";
-import { MessageSquare, Terminal as TerminalIcon, X } from "lucide-react";
+import { Bot, MessageSquare, Terminal as TerminalIcon, X } from "lucide-react";
+import { botForTerminal, openBotDialog, useTerminalBots } from "@/lib/botsStore";
 import type { TerminalViewRef, SelectionSnapshot } from "./TerminalView.types";
 import { ExtendedKeyBar } from "./ExtendedKeyBar";
 import { TerminalChatOverlay } from "./TerminalChatOverlay.web";
@@ -198,6 +199,8 @@ const TerminalCardComponent = forwardRef<TerminalCardRef, TerminalCardProps>(fun
   const isViewModeControlled = controlledViewMode !== undefined;
   const viewMode = controlledViewMode ?? uncontrolledViewMode;
   const isTab = displayMode === "tab";
+  const { bots } = useTerminalBots();
+  const cardBot = !isTab ? botForTerminal(bots, terminal.id) : null;
   const keyBarSlot = useKeyBarSlot();
 
   useEffect(() => {
@@ -679,6 +682,37 @@ const TerminalCardComponent = forwardRef<TerminalCardRef, TerminalCardProps>(fun
               {displayTerminalTitle(terminal)}
             </span>
           </div>
+          <button
+            type="button"
+            data-testid={`card-action-bot-${terminal.id}`}
+            aria-label={cardBot ? "编辑 Bot…" : "设为 Bot…"}
+            aria-pressed={Boolean(cardBot)}
+            title={cardBot ? `Bot：${cardBot.name}（点击编辑）` : "设为 Bot…"}
+            onClick={(e) => {
+              e.stopPropagation();
+              if (cardBot) {
+                openBotDialog({ kind: "edit", bot: cardBot });
+              } else {
+                openBotDialog({
+                  kind: "adopt",
+                  terminalId: terminal.id,
+                  defaultName: displayTerminalTitle(terminal),
+                });
+              }
+            }}
+            style={{
+              background: "none",
+              border: "none",
+              color: cardBot ? colors.accent : colors.foregroundMuted,
+              cursor: "pointer",
+              padding: isCompact ? "10px 12px" : "2px 4px",
+              display: "flex",
+              alignItems: "center",
+              flexShrink: 0,
+            }}
+          >
+            <Bot size={13} aria-hidden />
+          </button>
         </div>
       )}
 

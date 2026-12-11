@@ -7,12 +7,16 @@ import {
   adoptTerminalBot,
   dispatcherPath,
   getDispatcher,
+  hibernateBot,
   sendToDispatcher,
   listMachineAgents,
   markBotSeen,
   sendToBot,
   patchTerminalBot,
   startAgentRun,
+  switchBotRuntime,
+  upgradeBotHooks,
+  wakeBot,
 } from "./terminalBotsApi";
 
 const request = vi.mocked(orchRequest);
@@ -42,6 +46,60 @@ describe("patchTerminalBot", () => {
   it("passes is_manager through, including false (clear)", async () => {
     await patchTerminalBot("b 1", { is_manager: false });
     expect(request).toHaveBeenLastCalledWith("PATCH", "/api/terminal-bots/b%201", { is_manager: false });
+  });
+
+  it("passes keep_awake and idle_ttl_minutes through", async () => {
+    await patchTerminalBot("b1", { keep_awake: true, idle_ttl_minutes: 60 });
+    expect(request).toHaveBeenLastCalledWith("PATCH", "/api/terminal-bots/b1", {
+      keep_awake: true,
+      idle_ttl_minutes: 60,
+    });
+    await patchTerminalBot("b1", { keep_awake: false, idle_ttl_minutes: null });
+    expect(request).toHaveBeenLastCalledWith("PATCH", "/api/terminal-bots/b1", {
+      keep_awake: false,
+      idle_ttl_minutes: null,
+    });
+  });
+});
+
+describe("hibernateBot / wakeBot", () => {
+  it("posts to /hibernate and unwraps the bot view", async () => {
+    request.mockResolvedValueOnce({ bot: { id: "b/1", sleep_state: "hibernated" } });
+    await expect(hibernateBot("b/1")).resolves.toEqual({ id: "b/1", sleep_state: "hibernated" });
+    expect(request).toHaveBeenLastCalledWith("POST", "/api/terminal-bots/b%2F1/hibernate");
+  });
+
+  it("posts to /wake and unwraps the bot view", async () => {
+    request.mockResolvedValueOnce({ bot: { id: "b/1", sleep_state: "waking" } });
+    await expect(wakeBot("b/1")).resolves.toEqual({ id: "b/1", sleep_state: "waking" });
+    expect(request).toHaveBeenLastCalledWith("POST", "/api/terminal-bots/b%2F1/wake");
+  });
+});
+
+describe("switchBotRuntime / upgradeBotHooks", () => {
+  it("posts to /switch-runtime with only defined optional flags", async () => {
+    request.mockResolvedValueOnce({ bot: { id: "b/1", engine: "codex" }, carried_messages: 6 });
+    await expect(
+      switchBotRuntime("b/1", { agent: "codex", carry_context: true, wake: false }),
+    ).resolves.toEqual({ bot: { id: "b/1", engine: "codex" }, carried_messages: 6 });
+    expect(request).toHaveBeenLastCalledWith("POST", "/api/terminal-bots/b%2F1/switch-runtime", {
+      agent: "codex",
+      carry_context: true,
+      wake: false,
+    });
+
+    request.mockResolvedValueOnce({ bot: { id: "b1", engine: "claude" }, carried_messages: 0 });
+    await switchBotRuntime("b1", { agent: "claude", force: true });
+    expect(request).toHaveBeenLastCalledWith("POST", "/api/terminal-bots/b1/switch-runtime", {
+      agent: "claude",
+      force: true,
+    });
+  });
+
+  it("posts to /upgrade-hooks and unwraps the bot view", async () => {
+    request.mockResolvedValueOnce({ bot: { id: "b/1", sleep_state: "waking" } });
+    await expect(upgradeBotHooks("b/1")).resolves.toEqual({ id: "b/1", sleep_state: "waking" });
+    expect(request).toHaveBeenLastCalledWith("POST", "/api/terminal-bots/b%2F1/upgrade-hooks");
   });
 });
 

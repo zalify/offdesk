@@ -6,8 +6,13 @@ import {
   avatarFill,
   avatarInitial,
   buildAssistantRows,
+  buildAssistantSections,
   buildThreadItems,
+  composerBlock,
+  composerPlaceholder,
   deliveredOwnerTexts,
+  dispatcherMenuState,
+  transcriptFetchMode,
   liveRowActivity,
   replaceHandles,
   stripCliHint,
@@ -599,5 +604,181 @@ describe("matchDeliveredSends", () => {
     const messages = [m("a", "user", "[Offdesk] 主人：第一行 第二行", 1000)];
     const r = matchDeliveredSends(messages, [send("p1", "第一行\n第二行", 900)]);
     expect(r.delivered).toEqual(["p1"]);
+  });
+});
+
+describe("buildAssistantSections", () => {
+  const spaces = [
+    { id: "s1", name: "建站v3" },
+    { id: "s2", name: "建站运营" },
+  ];
+  it("groups by Space: waiting Spaces first, then latest activity; dispatcher leads", () => {
+    const sections = buildAssistantSections(
+      [
+        bot({ id: "a", name: "A", space_id: "s1", last_at: 100 }),
+        bot({ id: "d1", name: "调度", space_id: "s1", is_manager: true, last_at: 50 }),
+        bot({ id: "b", name: "B", space_id: "s2", last_at: 900 }),
+        bot({ id: "c", name: "C", space_id: null, last_at: 10, open_asks: 1 }),
+        bot({ id: "x", name: "X", space_id: "s2", archived_at: 5 }),
+      ],
+      spaces,
+    );
+    expect(sections.map((s) => s.name)).toEqual(["Default", "建站运营", "建站v3"]);
+    expect(sections[0].waiting).toBe(1);
+    expect(sections[2].dispatcher?.id).toBe("d1");
+    expect(sections[2].members.map((m) => m.id)).toEqual(["a"]);
+    expect(sections[1].members.map((m) => m.id)).toEqual(["b"]);
+  });
+  it("keeps an empty section for the Space it was asked to always show, last", () => {
+    const sections = buildAssistantSections([bot({ id: "a", name: "A", space_id: "s1", last_at: 5 })], spaces, "s2");
+    expect(sections.map((x) => x.spaceId)).toEqual(["s1", "s2"]);
+    expect(sections[1].dispatcher).toBeNull();
+    expect(sections[1].members).toEqual([]);
+  });
+  it("is empty without Bots and names unknown Spaces neutrally", () => {
+    expect(buildAssistantSections([], spaces)).toEqual([]);
+    expect(buildAssistantSections([bot({ id: "z", name: "Z", space_id: "gone" })], spaces)[0].name).toBe("未命名 Space");
+  });
+});
+
+describe("composerBlock", () => {
+  it("allows sending to an online Bot or a not-yet-started dispatcher when a machine is online", () => {
+    expect(composerBlock(null, true)).toBeNull();
+    expect(composerBlock(bot({ id: "d", name: "调度", reachable: true, machine_online: true }), true)).toBeNull();
+  });
+
+  it("blocks with the right reason when no machine is online, machine is disconnected, or terminal is offline", () => {
+    expect(composerBlock(null, false)).toBe("没有在线的电脑，暂时没法启动调度。");
+    expect(composerBlock(bot({ id: "d", name: "调度", machine_online: false, reachable: false }), true)).toBe(
+      "这台电脑断线了，消息暂时发不出去。",
+    );
+    expect(composerBlock(bot({ id: "d", name: "调度", machine_online: true, reachable: false }), true)).toBe(
+      "它的终端已经离线，消息发不出去。",
+    );
+    expect(
+      composerBlock(bot({ id: "d", name: "调度", machine_online: true, reachable: false, sleep_state: "wake_failed" }), true),
+    ).toBe("自动唤醒失败，点击重试唤醒或查看终端。");
+  });
+
+  it("never blocks hibernated or waking Bots when their machine is online, but still blocks when machine is offline", () => {
+    expect(
+      composerBlock(bot({ id: "d", name: "调度", machine_online: true, reachable: false, sleep_state: "hibernated" }), true),
+    ).toBeNull();
+    expect(
+      composerBlock(bot({ id: "d", name: "调度", machine_online: true, reachable: false, sleep_state: "hibernating" }), true),
+    ).toBeNull();
+    expect(
+      composerBlock(bot({ id: "d", name: "调度", machine_online: true, reachable: false, sleep_state: "waking" }), true),
+    ).toBeNull();
+    expect(
+      composerBlock(bot({ id: "d", name: "调度", machine_online: false, reachable: false, sleep_state: "hibernated" }), true),
+    ).toBe("这台电脑断线了，消息暂时发不出去。");
+  });
+});
+
+describe("composerPlaceholder / transcriptFetchMode / rowMark", () => {
+  it("hints auto-wake in the placeholder only when hibernated", () => {
+    expect(composerPlaceholder("调度", "hibernated")).toBe("给 调度 发消息（将自动唤醒）…");
+    expect(composerPlaceholder("调度", "waking")).toBe("跟 调度 说…");
+    expect(composerPlaceholder("调度", "active")).toBe("跟 调度 说…");
+    expect(composerPlaceholder("调度", undefined)).toBe("跟 调度 说…");
+  });
+
+  it("fetches transcript once when hibernated/wake_failed, polls when waking/active, and skips when disconnected/offline", () => {
+    expect(transcriptFetchMode(null)).toBe("none");
+    expect(transcriptFetchMode(bot({ id: "b", name: "ann", machine_online: false, sleep_state: "hibernated" }))).toBe("none");
+    expect(transcriptFetchMode(bot({ id: "b", name: "ann", machine_online: true, reachable: false, sleep_state: "hibernated" }))).toBe("once");
+    expect(transcriptFetchMode(bot({ id: "b", name: "ann", machine_online: true, reachable: false, sleep_state: "wake_failed" }))).toBe("once");
+    expect(transcriptFetchMode(bot({ id: "b", name: "ann", machine_online: true, reachable: false, sleep_state: "waking" }))).toBe("poll");
+    expect(transcriptFetchMode(bot({ id: "b", name: "ann", machine_online: true, reachable: true, sleep_state: "active" }))).toBe("poll");
+    expect(transcriptFetchMode(bot({ id: "b", name: "ann", machine_online: true, reachable: false, sleep_state: "active" }))).toBe("none");
+  });
+
+  it("shows working dots in the list row while waking", () => {
+    expect(rowMark("waking", false)).toBe("working");
+    expect(rowMark("hibernated", false)).toBe("none");
+    expect(rowMark("hibernated", true)).toBe("unread");
+  });
+});
+
+describe("dispatcherMenuState", () => {
+  it("stays enabled with no meta when dispatcher can receive messages", () => {
+    expect(dispatcherMenuState(null, { onActiveDispatcher: true, hasMachine: true })).toEqual({
+      disabled: false,
+      meta: null,
+      reason: null,
+    });
+    expect(
+      dispatcherMenuState(bot({ id: "d", name: "调度", reachable: true, machine_online: true }), {
+        onActiveDispatcher: true,
+        hasMachine: true,
+      }),
+    ).toEqual({ disabled: false, meta: null, reason: null });
+  });
+
+  it("disables 「找调度」 with a status tag when already viewing a blocked dispatcher", () => {
+    expect(
+      dispatcherMenuState(bot({ id: "d", name: "调度", reachable: false, machine_online: true }), {
+        onActiveDispatcher: true,
+        hasMachine: true,
+      }),
+    ).toEqual({
+      disabled: true,
+      meta: "离线",
+      reason: "它的终端已经离线，消息发不出去。",
+    });
+    expect(
+      dispatcherMenuState(bot({ id: "d", name: "调度", reachable: false, machine_online: false }), {
+        onActiveDispatcher: true,
+        hasMachine: true,
+      }),
+    ).toEqual({
+      disabled: true,
+      meta: "断线",
+      reason: "这台电脑断线了，消息暂时发不出去。",
+    });
+    expect(dispatcherMenuState(null, { onActiveDispatcher: true, hasMachine: false })).toEqual({
+      disabled: true,
+      meta: "无电脑",
+      reason: "没有在线的电脑，暂时没法启动调度。",
+    });
+  });
+
+  it("keeps 「找调度」 enabled (with status tag) when viewing another Bot so the owner can jump back", () => {
+    expect(
+      dispatcherMenuState(bot({ id: "d", name: "调度", reachable: false, machine_online: true }), {
+        onActiveDispatcher: false,
+        hasMachine: true,
+      }),
+    ).toEqual({
+      disabled: false,
+      meta: "离线",
+      reason: "它的终端已经离线，消息发不出去。",
+    });
+  });
+
+  it("keeps 「找调度」 enabled with 休眠/唤醒中 meta when dispatcher is hibernated or waking", () => {
+    expect(
+      dispatcherMenuState(bot({ id: "d", name: "调度", reachable: false, machine_online: true, sleep_state: "hibernated" }), {
+        onActiveDispatcher: true,
+        hasMachine: true,
+      }),
+    ).toEqual({ disabled: false, meta: "休眠", reason: null });
+    expect(
+      dispatcherMenuState(bot({ id: "d", name: "调度", reachable: false, machine_online: true, sleep_state: "waking" }), {
+        onActiveDispatcher: true,
+        hasMachine: true,
+      }),
+    ).toEqual({ disabled: false, meta: "唤醒中", reason: null });
+    expect(
+      dispatcherMenuState(bot({ id: "d", name: "调度", reachable: false, machine_online: true, sleep_state: "wake_failed" }), {
+        onActiveDispatcher: true,
+        hasMachine: true,
+      }),
+    ).toEqual({
+      disabled: true,
+      meta: "唤醒失败",
+      reason: "自动唤醒失败，点击重试唤醒或查看终端。",
+    });
   });
 });

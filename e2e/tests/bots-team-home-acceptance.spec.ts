@@ -283,7 +283,9 @@ for (const profile of PROFILES) {
       const assistant = page.getByTestId("assistant-page");
       await expect(assistant).toBeVisible({ timeout: 20_000 });
       await expect(assistant).toHaveAttribute("data-view", "list");
-      await expect(page.getByTestId("assistant-space-switcher")).toContainText("团队首页验收");
+      // The phone opens the list on 全部 Space; ann sits under her own Space header.
+      await expect(page.getByTestId("assistant-space-switcher")).toContainText("全部 Space");
+      await expect(page.getByTestId("assistant-section-head").filter({ hasText: "团队首页验收" })).toBeVisible();
       const annAssistantRow = page.getByTestId("assistant-row-ann");
       await expect(annAssistantRow).toHaveAttribute("data-mark", "waiting", { timeout: 30_000 });
       await expect(annAssistantRow.getByTestId("assistant-waiting-mark")).toHaveText("等你");

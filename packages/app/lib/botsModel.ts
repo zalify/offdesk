@@ -66,7 +66,19 @@ export function botInitial(name: string): string {
 
 // --- team status -------------------------------------------------------------------------
 
-export type BotStatusKey = "disconnected" | "stuck" | "offline" | "waiting" | "working" | "idle" | "starting" | "running" | "no_agent";
+export type BotStatusKey =
+  | "disconnected"
+  | "waking"
+  | "hibernated"
+  | "wake_failed"
+  | "stuck"
+  | "offline"
+  | "waiting"
+  | "working"
+  | "idle"
+  | "starting"
+  | "running"
+  | "no_agent";
 
 export interface BotStatus {
   key: BotStatusKey;
@@ -90,6 +102,7 @@ export function botStatus(
     TerminalBot,
     | "reachable"
     | "machine_online"
+    | "sleep_state"
     | "stuck_reason"
     | "open_asks"
     | "run_status"
@@ -97,8 +110,17 @@ export function botStatus(
     | "agent_present"
   >,
 ): BotStatus | null {
-  // Priority: 断线 (machine down) -> 离线 (terminal gone) -> 等你 -> 卡住 -> the rest.
+  // Priority: 断线 -> 唤醒中 -> 休眠 -> 唤醒失败 -> 离线 -> 等你 -> 卡住 -> the rest.
   if (bot.machine_online === false) return { key: "disconnected", label: "断线" };
+  if (bot.sleep_state === "waking") {
+    return { key: "waking", label: "唤醒中", detail: "正在恢复终端与会话…" };
+  }
+  if (bot.sleep_state === "hibernated" || bot.sleep_state === "hibernating") {
+    return { key: "hibernated", label: "休眠", detail: "空闲休眠中，发消息或打开终端自动唤醒" };
+  }
+  if (bot.sleep_state === "wake_failed") {
+    return { key: "wake_failed", label: "唤醒失败", detail: "自动唤醒超时，点击重试或查看终端" };
+  }
   if (bot.reachable === false) return { key: "offline", label: "离线" };
   if ((bot.open_asks ?? 0) > 0 || bot.run_status === "waiting") {
     return { key: "waiting", label: "等你" };
@@ -138,6 +160,7 @@ const UNDELIVERED = new Set([
   "held_typing",
   "held_no_agent",
   "held_confirmation",
+  "held_waking",
   "failed",
 ]);
 
@@ -158,6 +181,8 @@ export function deliveryStatusCopy(status?: string | null): string | null {
       return "已回答，终端正在等你确认，确认后送达";
     case "held_no_agent":
       return "终端里没有 agent，暂未送达";
+    case "held_waking":
+      return "正在唤醒 Bot，就绪后自动送达";
     case "failed":
       return "送达失败，请到终端里直接告诉它";
     default:
@@ -373,4 +398,21 @@ export function reviewDecisionNote(action: "accept" | "reject", input: string): 
   const text = input.trim();
   if (text) return text;
   return action === "accept" ? DEFAULT_ACCEPT_NOTE : null;
+}
+
+/**
+ * What the phone title-bar 助理 badge shows, over Bots of every Space: how many need the owner
+ * (an open ask, or a run waiting on them), and how many only have something unread.
+ */
+export function ownerAttention(
+  bots: Array<Pick<TerminalBot, "archived_at" | "open_asks" | "run_status" | "unread">>,
+): { waiting: number; unread: number } {
+  let waiting = 0;
+  let unread = 0;
+  for (const bot of bots) {
+    if (bot.archived_at) continue;
+    if ((bot.open_asks ?? 0) > 0 || bot.run_status === "waiting") waiting += 1;
+    else if (bot.unread) unread += 1;
+  }
+  return { waiting, unread };
 }

@@ -220,4 +220,121 @@ mod tests {
             .unwrap();
         assert_eq!(response.status(), StatusCode::NOT_FOUND);
     }
+
+    #[tokio::test]
+    async fn hibernated_bot_transcript_uses_local_session_transcript_with_zero_wake() {
+        use offdesk_protocol::{
+            BotSleepState, RunAgent, LOCAL_SESSIONS_CAPABILITY, TERMINAL_HIBERNATE_CAPABILITY,
+        };
+
+        let (state, token) = test_state();
+        let (_, mut rx) = state
+            .manager
+            .register_machine_with_capabilities(
+                MachineInfo {
+                    id: "machine-1".into(),
+                    name: "devbox".into(),
+                    os: "linux".into(),
+                    home_dir: "/home/alice".into(),
+                    production: false,
+                },
+                Some("user-1".into()),
+                vec![
+                    LOCAL_SESSIONS_CAPABILITY.into(),
+                    TERMINAL_HIBERNATE_CAPABILITY.into(),
+                ],
+            )
+            .await;
+
+        let bot_id = {
+            let conn = state.db.get().unwrap();
+            crate::db::terminal_sessions::insert(&conn, "term-hib", "machine-1", "t", "/work", 120, 36).unwrap();
+            let bot = crate::db::terminal_bots::adopt_terminal(
+                &conn,
+                "user-1",
+                &crate::db::terminal_bots::AdoptRequest {
+                    terminal_id: "term-hib",
+                    name: "Sleeper",
+                    role: None,
+                    handle: None,
+                    space_id: None,
+                    is_manager: false,
+                },
+            )
+            .unwrap();
+            crate::db::terminal_sessions::mark_hibernated(&conn, "term-hib", crate::db::now_ms(), "/work", 120, 36).unwrap();
+            crate::db::terminal_bots::mark_hibernated(
+                &conn,
+                &bot.id,
+                crate::db::now_ms(),
+                r#"{"agent":"antigravity","argv":["agy","--conversation","conv-99"],"cwd":"/work","cols":120,"rows":36,"bot":true,"manager":false}"#,
+                Some("conv-99"),
+                Some("antigravity"),
+            )
+            .unwrap();
+            bot.id
+        };
+
+        let app = router().with_state(state.clone());
+        let manager = state.manager.clone();
+        let responder = tokio::spawn(async move {
+            let Some(HubToMachine::LocalSessionTranscript {
+                request_id,
+                agent,
+                session_id,
+                after,
+                limit,
+            }) = rx.recv().await
+            else {
+                panic!("expected LocalSessionTranscript (zero wake)");
+            };
+            assert_eq!(agent, RunAgent::Antigravity);
+            assert_eq!(session_id, "conv-99");
+            assert_eq!(after, None);
+            assert_eq!(limit, 100);
+            manager
+                .handle_machine_message(
+                    "machine-1",
+                    MachineToHub::AgentTranscriptResult {
+                        request_id,
+                        found: true,
+                        messages: vec![AgentMessage {
+                            id: "1:0".into(),
+                            role: AgentMessageRole::Agent,
+                            text: "Sleeping history".into(),
+                            at_ms: Some(1_700_000_000_000),
+                            tool_name: None,
+                            questions: None,
+                            plan: None,
+                        }],
+                    },
+                )
+                .await;
+            // Verify no WakeTerminal follows.
+            assert!(rx.try_recv().is_err());
+        });
+
+        let response = app
+            .oneshot(
+                Request::builder()
+                    .uri("/api/machines/machine-1/terminals/term-hib/transcript")
+                    .header("authorization", format!("Bearer {token}"))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        responder.await.unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let body = response.into_body().collect().await.unwrap().to_bytes();
+        let conv: AgentConversation = serde_json::from_slice(&body).unwrap();
+        assert!(conv.found);
+        assert_eq!(conv.messages.len(), 1);
+        assert_eq!(conv.messages[0].text, "Sleeping history");
+
+        // Bot stayed Hibernated!
+        let conn = state.db.get().unwrap();
+        let bot = crate::db::terminal_bots::find_bot_by_id(&conn, &bot_id).unwrap().unwrap();
+        assert_eq!(bot.sleep_state, BotSleepState::Hibernated);
+    }
 }

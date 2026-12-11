@@ -640,7 +640,9 @@ fn execute(conn: &Connection, routine: &RoutineRow, run_id: &str) -> rusqlite::R
                 return failed("the Bot is archived or gone, nothing was run");
             };
             let cwd = match terminal_sessions::find_by_id(conn, &bot.terminal_id)? {
-                Some(t) if t.destroyed_at.is_none() => t.cwd,
+                // Headless patrol/tidy runs on the node using cwd; accept hibernated
+                // terminals (`hibernated_at IS NOT NULL`) without waking their PTY.
+                Some(t) if t.destroyed_at.is_none() || t.hibernated_at.is_some() => t.cwd,
                 _ => return failed("the Bot's terminal is gone, so there is no directory to run in"),
             };
             let tidy = kind == "tidy";

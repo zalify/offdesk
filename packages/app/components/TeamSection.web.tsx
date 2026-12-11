@@ -66,6 +66,7 @@ export function TeamSection({
   }, [setCollapsed]);
 
   const newBot = () => openBotDialog({ kind: "create", isManager: false });
+  const importTerminal = () => openBotDialog({ kind: "import", defaultSpaceId: activeSpaceId });
 
   return (
     <section
@@ -134,7 +135,7 @@ export function TeamSection({
         ) : (
           <span style={{ flex: 1 }} />
         )}
-        <TeamHeaderMenu onNewBot={newBot} />
+        <TeamHeaderMenu onNewBot={newBot} onImportTerminal={importTerminal} />
       </div>
       {collapsed ? null : (
         <div style={{ maxHeight: "40vh", overflowY: "auto", paddingBottom: 4 }}>

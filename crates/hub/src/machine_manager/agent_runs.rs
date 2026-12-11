@@ -565,8 +565,9 @@ impl MachineManager {
             .await
     }
 
-    /// Read the live coding-agent conversation for any terminal directly by
-    /// `(machine_id, terminal_id)` — works even without an `agent_run` row or across `/resume`.
+    /// Read the coding-agent conversation for any terminal directly by
+    /// `(machine_id, terminal_id)` — works even without an `agent_run` row, across `/resume`,
+    /// and offline for hibernated Bots via `HubToMachine::LocalSessionTranscript` with zero wake.
     pub async fn terminal_transcript(
         &self,
         user_id: &str,
@@ -578,6 +579,76 @@ impl MachineManager {
         if !self.user_can_access_machine(user_id, machine_id).await {
             return Err(AnswerError::Unavailable("The machine is offline"));
         }
+
+        // If the terminal is hibernated (not live in `conn.terminals`) and we have a stored
+        // `(agent, agent_session_ref)` on its Bot, serve its transcript directly from disk
+        // via `LocalSessionTranscript` without waking the Bot.
+        let is_live = {
+            let machines = self.machines.lock().await;
+            machines
+                .get(machine_id)
+                .is_some_and(|conn| conn.terminals.contains_key(terminal_id))
+        };
+        if !is_live {
+            let offline_ref = self.db.get().ok().and_then(|db| {
+                let bot = crate::db::terminal_bots::find_bot_for_terminal(&db, user_id, terminal_id)
+                    .ok()
+                    .flatten()?;
+                let session_hibernated = crate::db::terminal_sessions::is_hibernated(&db, terminal_id)
+                    .unwrap_or(false);
+                if !session_hibernated
+                    && !matches!(
+                        bot.sleep_state,
+                        offdesk_protocol::BotSleepState::Hibernated
+                            | offdesk_protocol::BotSleepState::WakeFailed
+                            | offdesk_protocol::BotSleepState::Waking
+                    )
+                {
+                    return None;
+                }
+                let session_id = bot
+                    .agent_session_ref
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty() && offdesk_protocol::is_session_id(s))
+                    .map(str::to_string);
+                let agent = bot
+                    .parsed_resume()
+                    .and_then(|s| s.agent)
+                    .or_else(|| bot.engine.as_deref().map(RunAgent::from_name))
+                    .or_else(|| {
+                        agent_runs::latest_for_terminal(&db, terminal_id)
+                            .ok()
+                            .flatten()
+                            .map(|r| r.agent)
+                    });
+                Some((agent, session_id))
+            });
+            if let Some((agent, session_id)) = offline_ref {
+                if let (Some(agent), Some(session_id)) = (agent, session_id) {
+                    if self
+                        .machine_supports(machine_id, LOCAL_SESSIONS_CAPABILITY)
+                        .await
+                    {
+                        return self
+                            .local_session_conversation(
+                                user_id,
+                                machine_id,
+                                agent,
+                                &session_id,
+                                after,
+                                limit,
+                            )
+                            .await;
+                    }
+                } else {
+                    // Zero-turn hibernated Bot with no saved session id yet: return empty
+                    // transcript cleanly without waking or failing.
+                    return Ok(offdesk_protocol::AgentConversation::default());
+                }
+            }
+        }
+
         if !self
             .machine_supports(machine_id, AGENT_TRANSCRIPT_CAPABILITY)
             .await
@@ -1011,12 +1082,26 @@ impl MachineManager {
 
     /// A terminal closed (or its machine says it no longer exists): its open run is Gone.
     pub(super) fn end_terminal_runs(&self, user_id: Option<String>, terminal_id: &str) {
+        self.end_terminal_runs_with_status(user_id, terminal_id, AgentRunStatus::Gone);
+    }
+
+    /// A terminal hibernated cleanly: end its open run as Done (not Gone/Error).
+    pub(super) fn end_terminal_runs_cleanly(&self, user_id: Option<String>, terminal_id: &str) {
+        self.end_terminal_runs_with_status(user_id, terminal_id, AgentRunStatus::Done);
+    }
+
+    fn end_terminal_runs_with_status(
+        &self,
+        user_id: Option<String>,
+        terminal_id: &str,
+        status: AgentRunStatus,
+    ) {
         let Ok(db) = self.db.get() else { return };
         let result = (|| -> rusqlite::Result<Vec<AgentRunRow>> {
             match agent_runs::latest_for_terminal(&db, terminal_id)?
                 .filter(|run| run.ended_at.is_none())
             {
-                Some(run) => Ok(agent_runs::set_status(&db, &run.id, AgentRunStatus::Gone)?
+                Some(run) => Ok(agent_runs::set_status(&db, &run.id, status)?
                     .into_iter()
                     .collect()),
                 None => Ok(Vec::new()),

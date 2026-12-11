@@ -6,6 +6,7 @@ import {
   botAvatarColor,
   botInitial,
   botStatus,
+  ownerAttention,
   splitTeam,
   buildStatusPatch,
   deliveryStatusCopy,
@@ -87,6 +88,7 @@ describe("delivery status copy", () => {
     expect(deliveryStatusCopy("held_typing")).toBe("已回答，等终端空闲后送达");
     expect(deliveryStatusCopy("pending")).toBe("已回答，等终端空闲后送达");
     expect(deliveryStatusCopy("held_no_agent")).toBe("终端里没有 agent，暂未送达");
+    expect(deliveryStatusCopy("held_waking")).toBe("正在唤醒 Bot，就绪后自动送达");
     expect(deliveryStatusCopy("held_confirmation")).toContain("确认");
     expect(deliveryStatusCopy("failed")).toContain("送达失败");
   });
@@ -95,6 +97,7 @@ describe("delivery status copy", () => {
     expect(deliveryStatusCopy("delivered")).toBeNull();
     expect(deliveryStatusCopy(null)).toBeNull();
     expect(isUndelivered("held_no_agent")).toBe(true);
+    expect(isUndelivered("held_waking")).toBe(true);
     expect(isUndelivered("delivered")).toBe(false);
     expect(isUndelivered(undefined)).toBe(false);
   });
@@ -245,6 +248,29 @@ describe("botStatus", () => {
   it("is not stuck when stuck_reason is null", () => {
     expect(botStatus({ stuck_reason: null, run_reporting: true, run_status: "idle" })?.key).toBe("idle");
   });
+  it("orders hibernation states between disconnected and offline", () => {
+    expect(
+      botStatus({ machine_online: false, reachable: false, sleep_state: "hibernated" })?.key,
+    ).toBe("disconnected");
+    expect(
+      botStatus({ machine_online: false, reachable: false, sleep_state: "waking" })?.key,
+    ).toBe("disconnected");
+    expect(
+      botStatus({ machine_online: true, reachable: false, sleep_state: "waking", open_asks: 1 }),
+    ).toEqual({ key: "waking", label: "唤醒中", detail: "正在恢复终端与会话…" });
+    expect(
+      botStatus({ machine_online: true, reachable: false, sleep_state: "hibernated", open_asks: 1 }),
+    ).toEqual({ key: "hibernated", label: "休眠", detail: "空闲休眠中，发消息或打开终端自动唤醒" });
+    expect(
+      botStatus({ machine_online: true, reachable: true, sleep_state: "hibernating" })?.key,
+    ).toBe("hibernated");
+    expect(
+      botStatus({ machine_online: true, reachable: false, sleep_state: "wake_failed" }),
+    ).toEqual({ key: "wake_failed", label: "唤醒失败", detail: "自动唤醒超时，点击重试或查看终端" });
+    expect(
+      botStatus({ machine_online: true, reachable: false, sleep_state: "active" })?.key,
+    ).toBe("offline");
+  });
 });
 
 describe("splitTeam", () => {
@@ -294,5 +320,20 @@ describe("delegation review", () => {
     expect(reviewDecisionNote("accept", " ok ")).toBe("ok");
     expect(reviewDecisionNote("reject", " ")).toBeNull();
     expect(reviewDecisionNote("reject", "add a test")).toBe("add a test");
+  });
+});
+
+describe("ownerAttention", () => {
+  it("counts Bots that need the owner, then unread ones, across Spaces; skips archived", () => {
+    expect(
+      ownerAttention([
+        { open_asks: 2 },
+        { run_status: "waiting", unread: true },
+        { unread: true },
+        { open_asks: 1, archived_at: 9 },
+        {},
+      ]),
+    ).toEqual({ waiting: 2, unread: 1 });
+    expect(ownerAttention([])).toEqual({ waiting: 0, unread: 0 });
   });
 });

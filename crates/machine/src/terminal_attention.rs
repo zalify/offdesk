@@ -78,11 +78,54 @@ pub fn agent_working(screen: &str) -> bool {
     spinner || interrupt
 }
 
+/// A numbered menu option without its marker ("> 1. Yes, run" → Some("Yes, run")), with
+/// whether it is the highlighted one. Antigravity highlights with `>`.
+fn numbered_option(line: &str) -> Option<(bool, &str)> {
+    let line = line.trim();
+    let rest = line.trim_start_matches(['❯', '›', '>']);
+    let marked = rest.len() != line.len();
+    let rest = rest.trim_start();
+    let digits = rest.bytes().take_while(u8::is_ascii_digit).count();
+    let text = rest[digits..].strip_prefix(". ")?;
+    (digits > 0).then_some((marked, text.trim_start()))
+}
+
+/// Antigravity's live permission prompt: its footer in the last two lines, a capitalised
+/// question near the bottom, a highlighted "Yes" option and a later "No" option.
+fn agy_confirmation(lines: &[&str]) -> bool {
+    let footer = lines.iter().rev().take(2).any(|line| line.to_ascii_lowercase().contains("esc to cancel"));
+    let recent = &lines[lines.len().saturating_sub(25)..];
+    let question = recent
+        .iter()
+        .any(|line| line.ends_with('?') && line.chars().next().is_some_and(char::is_uppercase));
+    // Wherever the person moved the highlight, the prompt still waits
+    let highlighted = recent.iter().any(|line| numbered_option(line).is_some_and(|(marked, _)| marked));
+    let yes = lines
+        .iter()
+        .rposition(|line| numbered_option(line).is_some_and(|(_, text)| text.starts_with("Yes")))
+        .filter(|_| highlighted);
+    // The last "No" option sits right above the hint and footer; a prompt that scrolled
+    // up behind later output (the turn works on) doesn't count
+    let no = |from: usize| {
+        lines.iter().rposition(|line| numbered_option(line).is_some_and(|(_, text)| text.starts_with("No")))
+            .is_some_and(|i| i > from && i + 4 >= lines.len())
+    };
+    footer && question && yes.is_some_and(no)
+}
+
+fn non_empty_lines(screen: &str) -> Vec<&str> {
+    screen.lines().map(str::trim).filter(|s| !s.is_empty()).collect()
+}
+
 /// Command-aware turn-in-progress check. Antigravity (`agy`) replaces its
 /// idle footer (`? for shortcuts`) with `esc to cancel` at the bottom edge
 /// while a turn is running.
 pub fn agent_working_for(command: Option<&str>, screen: &str) -> bool {
     if matches!(command, Some("agy" | "agy.exe")) {
+        // Its permission prompt also ends with `esc to cancel`, but the turn waits for the person
+        if agy_confirmation(&non_empty_lines(screen)) {
+            return false;
+        }
         let agy_working = screen
             .lines()
             .rev()
@@ -103,11 +146,10 @@ pub fn detect(command: Option<&str>, screen: &str) -> Option<TerminalAttention> 
     if !supports_command(command) {
         return None;
     }
-    let lines: Vec<_> = screen
-        .lines()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .collect();
+    let lines = non_empty_lines(screen);
+    if matches!(command, Some("agy" | "agy.exe")) {
+        return agy_confirmation(&lines).then_some(TerminalAttention::Confirmation);
+    }
     if folder_trust(&lines) {
         return Some(TerminalAttention::FolderTrust);
     }
@@ -317,5 +359,32 @@ mod tests {
         // Claude's confirmation footer ("Esc to cancel · Tab to amend") must not count as working.
         assert!(!agent_working_for(Some("claude"), CLAUDE));
         assert!(!agent_working_for(Some("agy"), CLAUDE));
+    }
+
+    const AGY_PROMPT: &str = "● Ran (node --input-type=module -e ' import { readFileSync } from \"node:fs\"; …) (ctrl+o to expand)\n\nCommand\n────────────────────────────\n\nReason: `offdesk item review 4` submits the item for review …\nRequesting permission for:\n   node --input-type=module -e '\n   import { readFileSync } from \"node:fs\";\n\n   … (45 lines hidden)\n\nRun this command?\n> 1. Yes, run command\n  2. Yes, and always allow in this conversation for commands that start with 'node --input-type=module -e '\nimport { readFileSync } from \"node:fs\";\nimport { e...'\n  3. Yes, and always allow for commands that start with 'node …' (Persist to settings.json)\n  4. No, cancel\n\n  ↑/↓ Navigate · tab Amend · ctrl+g edit/expand command\nesc to cancel                                                    auto · Gemini 4 Neon · high\n";
+
+    #[test]
+    fn antigravity_permission_prompt_is_a_confirmation_not_work() {
+        assert_eq!(detect(Some("agy"), AGY_PROMPT), Some(TerminalAttention::Confirmation));
+        assert!(!agent_working_for(Some("agy"), AGY_PROMPT));
+        // The highlight can move
+        let moved = AGY_PROMPT.replace("> 1.", "  1.").replace("  4. No", "> 4. No");
+        assert_eq!(detect(Some("agy"), &moved), Some(TerminalAttention::Confirmation));
+        assert!(!agent_working_for(Some("agy"), &moved));
+        let unmarked = AGY_PROMPT.replace("> 1.", "  1.");
+        assert_eq!(detect(Some("agy"), &unmarked), None, "needs a highlighted option");
+        let second = AGY_PROMPT.replace("> 1. Yes, run command", "1. Yes, run command").replace("  2. Yes, and always allow in", "> 2. Yes, and always allow in");
+        assert_eq!(detect(Some("agy"), &second), Some(TerminalAttention::Confirmation));
+        // Prompt gone: idle footer, or a later working screen
+        let idle = format!("{AGY_PROMPT}● Done\n────────\n>\n────────\n? for shortcuts      auto · Gemini 4 Neon · high\n");
+        assert_eq!(detect(Some("agy"), &idle), None);
+        assert!(!agent_working_for(Some("agy"), &idle));
+        let working = format!("{AGY_PROMPT}⣯  1/5 steps · Running command...\n────────\n>\n────────\nesc to cancel      auto · Gemini 4 Neon · high\n");
+        assert_eq!(detect(Some("agy"), &working), None);
+        assert!(agent_working_for(Some("agy"), &working));
+        // Not for other commands, and not without its parts
+        assert_eq!(detect(Some("zsh"), AGY_PROMPT), None);
+        assert_eq!(detect(Some("agy"), &AGY_PROMPT.replace("Run this command?", "run this command")), None);
+        assert_eq!(detect(Some("agy"), &AGY_PROMPT.replace("4. No, cancel", "4. Cancel")), None);
     }
 }

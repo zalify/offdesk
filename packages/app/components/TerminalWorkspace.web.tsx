@@ -19,7 +19,8 @@ import type {
   WorkspaceLayoutInfo,
   WorkspaceLayoutNode,
 } from "@offdesk/shared";
-import { Columns2, Maximize2, Minimize2, Pin, Plus, X } from "lucide-react";
+import { Bot, Columns2, Maximize2, Minimize2, Pin, Plus, X } from "lucide-react";
+import { botForTerminal, openBotDialog, useTerminalBots } from "@/lib/botsStore";
 import { ContextMenu, type ContextMenuEntry } from "./ContextMenu";
 import { AgentMarker, Button } from "./Primitives.web";
 import { displayTerminalTitle, shortenCwd } from "@/lib/displayTerminalTitle";
@@ -2176,6 +2177,8 @@ const PaneHeader = memo(function PaneHeader({
 }) {
   const opener = terminal.opened_by;
   const title = displayTerminalTitle(terminal);
+  const { bots } = useTerminalBots();
+  const bot = botForTerminal(bots, terminal.id);
   // Pinning is a preference of this device, so it needs no machine control.
   const pin = pinAction(usePinnedTerminals(), terminal);
   const canPin = !isTouch && !isTauriMobile();
@@ -2221,8 +2224,32 @@ const PaneHeader = memo(function PaneHeader({
             testId={`pane-opener-${terminal.id}`}
           />
         )}
-        {!isTouch && (isController || canPin) && (
+        {!isTouch && (
           <span className="odk-pane-actions">
+            <button
+              type="button"
+              className="odk-pane-action-btn"
+              data-testid={`pane-action-bot-${terminal.id}`}
+              aria-label={bot ? "编辑 Bot…" : "设为 Bot…"}
+              aria-pressed={Boolean(bot)}
+              title={bot ? `Bot：${bot.name}（点击编辑）` : "设为 Bot…"}
+              style={bot ? { color: colors.accent } : undefined}
+              onMouseDown={(e) => e.stopPropagation()}
+              onClick={(e) => {
+                e.stopPropagation();
+                if (bot) {
+                  openBotDialog({ kind: "edit", bot });
+                } else {
+                  openBotDialog({
+                    kind: "adopt",
+                    terminalId: terminal.id,
+                    defaultName: title,
+                  });
+                }
+              }}
+            >
+              <Bot size={12} aria-hidden />
+            </button>
             {canPin && (
               <button
                 type="button"

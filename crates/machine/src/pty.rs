@@ -124,20 +124,38 @@ pub struct PaneInfo {
 }
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
-struct PersistedSession {
-    title: String,
-    cwd: String,
-    cols: u16,
-    rows: u16,
+pub(crate) struct PersistedSession {
+    pub(crate) title: String,
+    pub(crate) cwd: String,
+    pub(crate) cols: u16,
+    pub(crate) rows: u16,
     /// Boot id of the machine when this entry was last written. A mismatch
     /// at startup proves the machine rebooted and the tmux session died
     /// with it, making the entry a revive candidate.
     #[serde(default)]
-    boot_id: Option<String>,
+    pub(crate) boot_id: Option<String>,
+    /// True when the terminal was intentionally hibernated (process tree torn
+    /// down to free memory while keeping its `terminal_id` and resume state).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) hibernated: bool,
     /// Sanitized resume command for the agent that was running in this
     /// pane, refreshed by the periodic pane poll.
     #[serde(default)]
-    resume: Option<crate::revive::ResumeCommand>,
+    pub(crate) resume: Option<crate::revive::ResumeCommand>,
+}
+
+/// Metadata retained in memory for an intentionally hibernated terminal so
+/// `SessionWatcher` does not treat it as unexpectedly dead and offline
+/// transcript reads / reboots preserve its resume state.
+#[derive(Debug, Clone)]
+pub struct HibernatedSession {
+    pub title: String,
+    pub cwd: String,
+    pub cols: u16,
+    pub rows: u16,
+    pub resume: Option<crate::revive::ResumeCommand>,
+    pub session_id: Option<String>,
+    pub agent: Option<offdesk_protocol::RunAgent>,
 }
 
 /// Lightweight metadata holder for tmux-backed terminals.
@@ -149,10 +167,14 @@ struct PersistedSession {
 pub struct PtyManager {
     codex_titles: crate::codex_title::SessionTitles,
     sessions: Arc<Mutex<HashMap<String, SessionInfo>>>,
+    /// Intentionally hibernated terminals, keyed by terminal id.
+    hibernated_sessions: Arc<Mutex<HashMap<String, HibernatedSession>>>,
     /// Resume commands captured by the periodic pane poll, keyed by terminal
     /// id. Persisted alongside the session metadata so a revived entry keeps
     /// its resume command across the rewrite.
     resume_commands: Mutex<HashMap<String, crate::revive::ResumeCommand>>,
+    /// Per-terminal previous CPU tick sample for pre-flight idle checks.
+    cpu_tick_samples: Mutex<HashMap<String, (u64, std::time::Instant)>>,
 }
 
 impl PtyManager {
@@ -167,7 +189,9 @@ impl PtyManager {
             return Self {
                 codex_titles: Default::default(),
                 sessions: Arc::new(Mutex::new(HashMap::new())),
+                hibernated_sessions: Arc::new(Mutex::new(HashMap::new())),
                 resume_commands: Mutex::new(HashMap::new()),
+                cpu_tick_samples: Mutex::new(HashMap::new()),
             };
         }
         if !check_tmux_available() {
@@ -181,7 +205,9 @@ impl PtyManager {
         Self {
             codex_titles: Default::default(),
             sessions: Arc::new(Mutex::new(HashMap::new())),
+            hibernated_sessions: Arc::new(Mutex::new(HashMap::new())),
             resume_commands: Mutex::new(HashMap::new()),
+            cpu_tick_samples: Mutex::new(HashMap::new()),
         }
     }
 
@@ -341,15 +367,24 @@ impl PtyManager {
             .lock()
             .map_err(|e| format!("Lock poisoned: {}", e))?
             .remove(id);
+        let removed_hibernated = self
+            .hibernated_sessions
+            .lock()
+            .map_err(|e| format!("Lock poisoned: {}", e))?
+            .remove(id);
         if removed.is_some() {
             #[cfg(unix)]
             if use_native_pty_backend() {
-                let _ = crate::pty_daemon::destroy_session(id);
+                let _ = crate::pty_daemon::destroy_session_graceful(id, 3_000);
             } else {
                 tmux_kill_session(id);
             }
             #[cfg(not(unix))]
             tmux_kill_session(id);
+            self.resume_commands.lock().unwrap().remove(id);
+            self.persist();
+            Ok(())
+        } else if removed_hibernated.is_some() {
             self.resume_commands.lock().unwrap().remove(id);
             self.persist();
             Ok(())
@@ -698,32 +733,68 @@ impl PtyManager {
         after: Option<&str>,
         limit: usize,
     ) -> Result<Option<Vec<offdesk_protocol::AgentMessage>>, String> {
-        let pane_pid = {
+        let pane_pid: Option<u32> = {
             #[cfg(unix)]
             if use_native_pty_backend() {
                 let sessions = crate::pty_daemon::list_sessions();
-                let Some(session) = sessions.into_iter().find(|s| s.id == id) else {
-                    return Err(format!("no terminal {id}"));
-                };
-                match session.pid {
-                    Some(pid) => pid,
-                    None => return Ok(None),
-                }
+                sessions.into_iter().find(|s| s.id == id).and_then(|s| s.pid)
             } else {
-                self.tmux_pane_pid(id)?
+                self.tmux_pane_pid(id).ok()
             }
             #[cfg(not(unix))]
             {
-                self.tmux_pane_pid(id)?
+                self.tmux_pane_pid(id).ok()
             }
         };
-        let processes = crate::codex_title::snapshot_processes();
-        let Some((format, path)) = crate::agent_transcript::locate(pane_pid, &processes) else {
-            return Ok(None);
-        };
-        crate::agent_transcript::read(format, &path, after, limit)
-            .map(Some)
-            .map_err(|e| e.to_string())
+        if let Some(pane_pid) = pane_pid {
+            let processes = crate::codex_title::snapshot_processes();
+            let Some((format, path)) = crate::agent_transcript::locate(pane_pid, &processes) else {
+                return Ok(None);
+            };
+            return crate::agent_transcript::read(format, &path, after, limit)
+                .map(Some)
+                .map_err(|e| e.to_string());
+        }
+
+        // Zero-wake offline transcript fallback for hibernated terminals.
+        if let Some(hibernated) = self.get_hibernated_session(id) {
+            let agent = hibernated
+                .agent
+                .or_else(|| hibernated.resume.as_ref().map(|r| agent_kind_to_run_agent(r.agent)));
+            let session_id = hibernated.session_id.clone().or_else(|| {
+                hibernated
+                    .resume
+                    .as_ref()
+                    .and_then(|r| r.session_id().map(str::to_string))
+            });
+            return match (agent, session_id) {
+                (Some(agent), Some(session_id)) => {
+                    crate::local_sessions::read(agent, &session_id, after, limit)
+                }
+                _ => Ok(None),
+            };
+        }
+
+        // Live terminal with no PID yet returns Ok(None); completely unknown id errors.
+        if self.has_live_session(id) {
+            Ok(None)
+        } else {
+            Err(format!("no terminal {id}"))
+        }
+    }
+
+    pub fn has_live_session(&self, id: &str) -> bool {
+        self.sessions
+            .lock()
+            .map(|s| s.contains_key(id))
+            .unwrap_or(false)
+    }
+
+    pub fn get_hibernated_session(&self, id: &str) -> Option<HibernatedSession> {
+        self.hibernated_sessions
+            .lock()
+            .ok()
+            .and_then(|map| map.get(id).cloned())
     }
 
     fn tmux_pane_pid(&self, id: &str) -> Result<u32, String> {
@@ -948,7 +1019,40 @@ impl PtyManager {
             return vec![];
         }
 
-        let alive = tmux_list_sessions();
+        let alive = {
+            let mut attempt = 0;
+            loop {
+                match try_tmux_list_sessions() {
+                    Ok(list) => break list,
+                    Err(err) => {
+                        // A fresh boot leaves no daemon/tmux server listening
+                        // (`No such file or directory` / `Connection refused`);
+                        // retry briefly only on transient failures (like RPC
+                        // timeouts under heavy load) so we don't drop live
+                        // sessions on a transient stall.
+                        let server_absent = err.contains("Connection refused")
+                            || err.contains("No such file or directory");
+                        attempt += 1;
+                        if server_absent || attempt >= 3 {
+                            if !server_absent {
+                                tracing::warn!(
+                                    "Failed to list live sessions during recovery after {} attempts: {}",
+                                    attempt,
+                                    err
+                                );
+                            }
+                            break vec![];
+                        }
+                        tracing::warn!(
+                            "Transient error listing live sessions during recovery (attempt {}): {}",
+                            attempt,
+                            err
+                        );
+                        std::thread::sleep(std::time::Duration::from_millis(500));
+                    }
+                }
+            }
+        };
         let current_boot = crate::revive::current_boot_id();
         let mut recovered = vec![];
         let mut resume_plan: Vec<(String, Option<crate::revive::ResumeCommand>)> = vec![];
@@ -957,6 +1061,7 @@ impl PtyManager {
             let tmux_name = tmux_session_name(id);
             match crate::revive::decide_recover(
                 alive.contains(&tmux_name),
+                meta.hibernated,
                 meta.boot_id.as_deref(),
                 current_boot.as_deref(),
                 restore_on_reboot,
@@ -981,6 +1086,35 @@ impl PtyManager {
                     }
                     recovered.push(info);
                     tracing::info!("Recovered terminal {} (tmux {})", id, tmux_name);
+                }
+                crate::revive::RecoverDecision::KeepHibernated => {
+                    let agent = meta.resume.as_ref().map(|r| agent_kind_to_run_agent(r.agent));
+                    let session_id = meta
+                        .resume
+                        .as_ref()
+                        .and_then(|r| r.session_id().map(str::to_string));
+                    self.hibernated_sessions.lock().unwrap().insert(
+                        id.clone(),
+                        HibernatedSession {
+                            title: meta.title.clone(),
+                            cwd: meta.cwd.clone(),
+                            cols: meta.cols,
+                            rows: meta.rows,
+                            resume: meta.resume.clone(),
+                            session_id,
+                            agent,
+                        },
+                    );
+                    if let Some(command) = &meta.resume {
+                        self.resume_commands
+                            .lock()
+                            .unwrap()
+                            .insert(id.clone(), command.clone());
+                    }
+                    tracing::info!(
+                        "Kept hibernated terminal {} dormant across startup",
+                        id
+                    );
                 }
                 crate::revive::RecoverDecision::Drop => {
                     tracing::info!(
@@ -1065,9 +1199,10 @@ impl PtyManager {
 
     fn persist(&self) {
         let sessions = self.sessions.lock().unwrap();
+        let hibernated = self.hibernated_sessions.lock().unwrap();
         let boot_id = crate::revive::current_boot_id();
         let resume_commands = self.resume_commands.lock().unwrap();
-        let map: HashMap<String, PersistedSession> = sessions
+        let mut map: HashMap<String, PersistedSession> = sessions
             .iter()
             .map(|(id, info)| {
                 (
@@ -1078,12 +1213,25 @@ impl PtyManager {
                         cols: info.cols,
                         rows: info.rows,
                         boot_id: boot_id.clone(),
+                        hibernated: false,
                         resume: resume_commands.get(id).cloned(),
                     },
                 )
             })
             .collect();
+        for (id, h) in hibernated.iter() {
+            map.entry(id.clone()).or_insert_with(|| PersistedSession {
+                title: h.title.clone(),
+                cwd: h.cwd.clone(),
+                cols: h.cols,
+                rows: h.rows,
+                boot_id: boot_id.clone(),
+                hibernated: true,
+                resume: h.resume.clone().or_else(|| resume_commands.get(id).cloned()),
+            });
+        }
         drop(resume_commands);
+        drop(hibernated);
         drop(sessions);
 
         let path = sessions_file_path();
@@ -1098,6 +1246,1019 @@ impl PtyManager {
                 let _ = std::fs::rename(&tmp, &path);
             }
         }
+    }
+
+    /// Pre-flight check + atomic `sessions.json` hibernation persistence +
+    /// graceful process-tree teardown. Moves the terminal out of live
+    /// `self.sessions` into `self.hibernated_sessions` BEFORE killing the PTY
+    /// so `SessionWatcher` never emits a spurious `TerminalDied`.
+    pub fn hibernate_terminal(
+        &self,
+        id: &str,
+        require_idle: bool,
+        attach_subscribers: usize,
+        last_human_input_ms: Option<i64>,
+    ) -> Result<HibernateOutcome, String> {
+        // Idempotent if already hibernated.
+        if !self.has_live_session(id) {
+            if let Some(h) = self.get_hibernated_session(id) {
+                return Ok(HibernateOutcome {
+                    resume_argv: h.resume.as_ref().map(|r| r.argv.clone()).unwrap_or_default(),
+                    agent: h.agent,
+                    session_id: h.session_id,
+                    cwd: h.cwd,
+                    cols: h.cols,
+                    rows: h.rows,
+                    freed_bytes: 0,
+                });
+            }
+            return Err("terminal_not_found".to_string());
+        }
+
+        let stored_info = self
+            .sessions
+            .lock()
+            .unwrap()
+            .get(id)
+            .cloned()
+            .ok_or_else(|| "terminal_not_found".to_string())?;
+
+        // Snapshot live backend metadata (PID, cwd, cols/rows, last_output_at, subscribers).
+        let (shell_pid, live_cwd, live_cols, live_rows, current_command, last_output_at_ms, daemon_subscribers, screen) =
+            self.snapshot_for_hibernate(id)?;
+
+        let cwd = live_cwd.unwrap_or_else(|| stored_info.cwd.clone());
+        let cols = live_cols.filter(|&c| c > 0).unwrap_or(stored_info.cols);
+        let rows = live_rows.filter(|&r| r > 0).unwrap_or(stored_info.rows);
+
+        let now_ms = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_millis() as i64)
+            .unwrap_or_default();
+
+        let processes = crate::codex_title::snapshot_processes();
+        let detected_agent = crate::agent_detect::agent_for_pane(
+            current_command.as_deref(),
+            shell_pid,
+            &processes,
+        );
+
+        // Freshly resolve the agent's resume command from the live process tree
+        // (catches `/clear` session rotations or first-turn `agy` locks).
+        let single_pane = HashMap::from([(
+            id.to_string(),
+            PaneInfo {
+                pid: shell_pid,
+                title: Some(stored_info.title.clone()),
+                cwd: Some(cwd.clone()),
+                current_command: current_command.clone(),
+                activity_ms: last_output_at_ms,
+            },
+        )]);
+        let fresh_resume = crate::revive::resolve_resume_commands(&single_pane)
+            .remove(id)
+            .flatten();
+        let cached_resume = self.resume_commands.lock().unwrap().get(id).cloned();
+        let resume = fresh_resume.or_else(|| {
+            // Only reuse cached resume if the same agent is still running.
+            cached_resume.filter(|r| Some(agent_kind_to_run_agent(r.agent)) == detected_agent)
+        });
+
+        let attention = screen
+            .as_deref()
+            .and_then(|s| crate::terminal_attention::detect(current_command.as_deref(), s));
+        let agent_working = screen.as_deref().is_some_and(|s| {
+            crate::terminal_attention::agent_working_for(current_command.as_deref(), s)
+        });
+
+        let has_non_benign_children = shell_pid
+            .map(crate::pty_daemon::has_active_non_benign_children)
+            .unwrap_or(false);
+
+        // Locate transcript file (if any) for mtime silence + active history check.
+        let transcript_path = shell_pid
+            .and_then(|pid| crate::agent_transcript::locate(pid, &processes))
+            .map(|(_, path)| path);
+        let (transcript_mtime_ms, has_active_transcript_history) = match &transcript_path {
+            Some(path) => {
+                let meta = std::fs::metadata(path).ok();
+                let mtime = meta
+                    .as_ref()
+                    .and_then(|m| m.modified().ok())
+                    .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                    .and_then(|d| i64::try_from(d.as_millis()).ok());
+                let non_empty = meta.as_ref().is_some_and(|m| m.len() > 0);
+                (mtime, non_empty)
+            }
+            None => (None, false),
+        };
+
+        // Process-tree CPU delta check when `require_idle` is set.
+        let cpu_percent = if require_idle {
+            shell_pid.and_then(|pid| self.measure_cpu_percent(id, pid))
+        } else {
+            None
+        };
+
+        let preflight = HibernatePreFlightInput {
+            require_idle,
+            attach_subscribers,
+            daemon_subscribers,
+            now_ms,
+            last_human_input_ms,
+            last_output_at_ms,
+            transcript_mtime_ms,
+            attention,
+            agent_working,
+            has_non_benign_children,
+            cpu_percent,
+            has_resume_command: resume.is_some(),
+            has_active_transcript_history,
+        };
+        if let Err(reason) = check_hibernate_preflight(&preflight) {
+            return Err(reason.to_string());
+        }
+
+        // Snapshot memory footprint before tearing down the process tree.
+        let freed_bytes = shell_pid
+            .map(|pid| crate::pty_daemon::process_tree_memory(pid, Some(id)).total_footprint_bytes())
+            .unwrap_or(0);
+
+        let agent = resume
+            .as_ref()
+            .map(|r| agent_kind_to_run_agent(r.agent))
+            .or(detected_agent);
+        let session_id = resume
+            .as_ref()
+            .and_then(|r| r.session_id().map(str::to_string));
+        let resume_argv = resume.as_ref().map(|r| r.argv.clone()).unwrap_or_default();
+
+        // CRITICAL ORDER: Move into `hibernated_sessions`, remove from live
+        // `sessions`, and atomically persist `sessions.json` (`hibernated: true`)
+        // BEFORE killing the PTY so `SessionWatcher` never emits `TerminalDied`
+        // and a mid-kill crash preserves resume metadata.
+        {
+            let mut sessions = self.sessions.lock().unwrap();
+            let mut hibernated = self.hibernated_sessions.lock().unwrap();
+            sessions.remove(id);
+            hibernated.insert(
+                id.to_string(),
+                HibernatedSession {
+                    title: stored_info.title.clone(),
+                    cwd: cwd.clone(),
+                    cols,
+                    rows,
+                    resume: resume.clone(),
+                    session_id: session_id.clone(),
+                    agent,
+                },
+            );
+        }
+        if let Some(cmd) = &resume {
+            self.resume_commands
+                .lock()
+                .unwrap()
+                .insert(id.to_string(), cmd.clone());
+        }
+        self.cpu_tick_samples.lock().unwrap().remove(id);
+        self.persist();
+
+        // Graceful process-tree teardown (SIGTERM -> 3s wait -> SIGKILL stragglers).
+        #[cfg(unix)]
+        if use_native_pty_backend() {
+            if let Err(err) = crate::pty_daemon::destroy_session_graceful(id, 3_000) {
+                tracing::warn!("graceful destroy for hibernated terminal {id}: {err}");
+            }
+        } else {
+            crate::pty_daemon::graceful_teardown_process_tree(shell_pid, id, 3_000, None);
+            tmux_kill_session(id);
+        }
+        #[cfg(not(unix))]
+        tmux_kill_session(id);
+
+        Ok(HibernateOutcome {
+            resume_argv,
+            agent,
+            session_id,
+            cwd,
+            cols,
+            rows,
+            freed_bytes,
+        })
+    }
+
+    fn snapshot_for_hibernate(
+        &self,
+        id: &str,
+    ) -> Result<
+        (
+            Option<u32>,
+            Option<String>,
+            Option<u16>,
+            Option<u16>,
+            Option<String>,
+            Option<i64>,
+            Option<u32>,
+            Option<String>,
+        ),
+        String,
+    > {
+        #[cfg(unix)]
+        if use_native_pty_backend() {
+            let sessions = crate::pty_daemon::try_list_sessions()
+                .map_err(|e| format!("pty_daemon_error: {e}"))?;
+            let snap = sessions
+                .into_iter()
+                .find(|s| s.id == id)
+                .ok_or_else(|| "session_not_running".to_string())?;
+            let current_command = snap
+                .current_command
+                .clone()
+                .filter(|c| !c.is_empty() && !is_shell_name(c));
+            let last_output_at = snap.effective_last_output_at();
+            let screen = crate::pty_daemon::capture_screen(id);
+            return Ok((
+                snap.pid,
+                (!snap.cwd.is_empty()).then_some(snap.cwd),
+                Some(snap.cols),
+                Some(snap.rows),
+                current_command,
+                (last_output_at > 0).then_some(last_output_at),
+                snap.subscriber_count,
+                screen,
+            ));
+        }
+
+        let panes = self.pane_infos();
+        let pane = panes
+            .get(id)
+            .ok_or_else(|| "session_not_running".to_string())?;
+        let target = format!("{}:0.0", tmux_session_name(id));
+        let screen = tmux_cmd()
+            .args(["-L", tmux_socket(), "capture-pane", "-p", "-J", "-t", &target])
+            .output()
+            .ok()
+            .filter(|o| o.status.success())
+            .map(|o| String::from_utf8_lossy(&o.stdout).into_owned());
+        let (cols, rows) = tmux_window_size(id)
+            .map(|(c, r)| (Some(c), Some(r)))
+            .unwrap_or((None, None));
+        Ok((
+            pane.pid,
+            pane.cwd.clone(),
+            cols,
+            rows,
+            pane.current_command.clone(),
+            pane.activity_ms,
+            None,
+            screen,
+        ))
+    }
+
+    fn measure_cpu_percent(&self, id: &str, shell_pid: u32) -> Option<f64> {
+        let hz = crate::pty_daemon::cpu_ticks_per_second();
+        let now_ticks = crate::pty_daemon::process_tree_cpu_ticks(shell_pid)?;
+        let now_instant = std::time::Instant::now();
+
+        let prev = self.cpu_tick_samples.lock().unwrap().get(id).copied();
+        if let Some((prev_ticks, prev_instant)) = prev {
+            let elapsed_ms = now_instant.saturating_duration_since(prev_instant).as_millis() as u64;
+            if (1_000..=60_000).contains(&elapsed_ms) {
+                self.cpu_tick_samples
+                    .lock()
+                    .unwrap()
+                    .insert(id.to_string(), (now_ticks, now_instant));
+                return Some(crate::pty_daemon::cpu_percent_from_tick_delta(
+                    prev_ticks, now_ticks, elapsed_ms, hz,
+                ));
+            }
+        }
+
+        // No recent baseline sample: take a short 400ms two-point check.
+        std::thread::sleep(std::time::Duration::from_millis(400));
+        let second_ticks = crate::pty_daemon::process_tree_cpu_ticks(shell_pid)?;
+        let second_instant = std::time::Instant::now();
+        let elapsed_ms = second_instant
+            .saturating_duration_since(now_instant)
+            .as_millis() as u64;
+        self.cpu_tick_samples
+            .lock()
+            .unwrap()
+            .insert(id.to_string(), (second_ticks, second_instant));
+        Some(crate::pty_daemon::cpu_percent_from_tick_delta(
+            now_ticks,
+            second_ticks,
+            elapsed_ms,
+            hz,
+        ))
+    }
+
+    /// Wake a hibernated terminal with its exact original `terminal_id`,
+    /// regenerating `<tid>.settings.json` if missing and building the resume or
+    /// zero-turn fresh-launch command.
+    #[allow(clippy::too_many_arguments)]
+    pub fn wake_terminal(
+        &self,
+        id: &str,
+        cwd: &str,
+        cols: u16,
+        rows: u16,
+        resume_argv: &[String],
+        agent: Option<offdesk_protocol::RunAgent>,
+        bot: bool,
+        manager: bool,
+        permission_mode: Option<offdesk_protocol::AgentPermissionMode>,
+        bot_name: Option<String>,
+        bot_handle: Option<String>,
+    ) -> Result<WakePlan, String> {
+        let hibernated = self.get_hibernated_session(id);
+        let (effective_argv, effective_agent) =
+            resolve_wake_target(resume_argv, agent, hibernated.as_ref());
+
+        // If already live, return idempotently without re-launching the agent.
+        if self.has_live_session(id) {
+            return Ok(WakePlan {
+                launch_command: None,
+                expected_agent: effective_agent,
+            });
+        }
+
+        let effective_cwd = if !cwd.is_empty() {
+            revive_cwd(cwd)
+        } else if let Some(h) = &hibernated {
+            revive_cwd(&h.cwd)
+        } else {
+            revive_cwd("")
+        };
+        let effective_cols = if cols > 0 {
+            cols
+        } else {
+            hibernated.as_ref().map(|h| h.cols).filter(|&c| c > 0).unwrap_or(120)
+        };
+        let effective_rows = if rows > 0 {
+            rows
+        } else {
+            hibernated.as_ref().map(|h| h.rows).filter(|&r| r > 0).unwrap_or(40)
+        };
+
+        let launch_command = build_wake_launch_command(
+            id,
+            &effective_argv,
+            effective_agent,
+            bot,
+            manager,
+            permission_mode,
+            bot_name,
+            bot_handle,
+        )?;
+
+        self.create_terminal(id, &effective_cwd, effective_cols, effective_rows)?;
+
+        // Restore title, clear hibernated record, preserve resume_commands, persist.
+        if let Some(h) = hibernated {
+            if !h.title.is_empty() {
+                if let Some(live) = self.sessions.lock().unwrap().get_mut(id) {
+                    live.title = h.title;
+                }
+            }
+        }
+        self.hibernated_sessions.lock().unwrap().remove(id);
+        if !effective_argv.is_empty() {
+            if let Some(kind) = effective_agent.and_then(run_agent_to_agent_kind) {
+                self.resume_commands.lock().unwrap().insert(
+                    id.to_string(),
+                    crate::revive::ResumeCommand {
+                        agent: kind,
+                        argv: effective_argv,
+                    },
+                );
+            } else {
+                self.resume_commands.lock().unwrap().remove(id);
+            }
+        } else {
+            // Runtime switch or zero-turn fresh launch: drop any stale resume
+            // command from the previous engine so `sessions.json` never keeps it.
+            self.resume_commands.lock().unwrap().remove(id);
+        }
+        self.persist();
+
+        Ok(WakePlan {
+            launch_command,
+            expected_agent: effective_agent,
+        })
+    }
+
+    /// Take one live sample of a waking terminal for `PromptReadyGate`.
+    pub fn sample_prompt_ready(
+        &self,
+        id: &str,
+        saw_hook_idle: bool,
+    ) -> Option<PromptReadySample> {
+        if !self.has_live_session(id) {
+            return None;
+        }
+        let (shell_pid, current_command, screen) = {
+            #[cfg(unix)]
+            if use_native_pty_backend() {
+                let snap = crate::pty_daemon::try_list_sessions()
+                    .ok()?
+                    .into_iter()
+                    .find(|s| s.id == id)?;
+                let cmd = snap
+                    .current_command
+                    .filter(|c| !c.is_empty() && !is_shell_name(c));
+                let screen = crate::pty_daemon::capture_screen(id);
+                (snap.pid, cmd, screen)
+            } else {
+                let panes = self.pane_infos();
+                let pane = panes.get(id)?;
+                let target = format!("{}:0.0", tmux_session_name(id));
+                let screen = tmux_cmd()
+                    .args(["-L", tmux_socket(), "capture-pane", "-p", "-J", "-t", &target])
+                    .output()
+                    .ok()
+                    .filter(|o| o.status.success())
+                    .map(|o| String::from_utf8_lossy(&o.stdout).into_owned());
+                (pane.pid, pane.current_command.clone(), screen)
+            }
+            #[cfg(not(unix))]
+            {
+                let panes = self.pane_infos();
+                let pane = panes.get(id)?;
+                let target = format!("{}:0.0", tmux_session_name(id));
+                let screen = tmux_cmd()
+                    .args(["-L", tmux_socket(), "capture-pane", "-p", "-J", "-t", &target])
+                    .output()
+                    .ok()
+                    .filter(|o| o.status.success())
+                    .map(|o| String::from_utf8_lossy(&o.stdout).into_owned());
+                (pane.pid, pane.current_command.clone(), screen)
+            }
+        };
+
+        let processes = crate::codex_title::snapshot_processes();
+        let detected_agent = crate::agent_detect::agent_for_pane(
+            current_command.as_deref(),
+            shell_pid,
+            &processes,
+        );
+        let attention = screen
+            .as_deref()
+            .and_then(|s| crate::terminal_attention::detect(current_command.as_deref(), s));
+        let agent_working = screen.as_deref().is_some_and(|s| {
+            crate::terminal_attention::agent_working_for(current_command.as_deref(), s)
+        });
+        let has_open_session = shell_pid.is_some_and(|pid| {
+            let single = HashMap::from([(
+                id.to_string(),
+                PaneInfo {
+                    pid: Some(pid),
+                    current_command: current_command.clone(),
+                    ..Default::default()
+                },
+            )]);
+            crate::revive::resolve_resume_commands(&single)
+                .get(id)
+                .and_then(|v| v.as_ref())
+                .is_some()
+        });
+
+        Some(PromptReadySample {
+            detected_agent,
+            screen,
+            attention,
+            agent_working,
+            saw_hook_idle,
+            has_open_session,
+        })
+    }
+}
+
+pub const HIBERNATE_MIN_PTY_QUIET_MS: i64 = 15_000;
+pub const HIBERNATE_HUMAN_INPUT_GRACE_MS: i64 = 5 * 60 * 1000;
+pub const HIBERNATE_MAX_CPU_PERCENT: f64 = 1.0;
+
+#[derive(Debug, Clone)]
+pub struct HibernateOutcome {
+    pub resume_argv: Vec<String>,
+    pub agent: Option<offdesk_protocol::RunAgent>,
+    pub session_id: Option<String>,
+    pub cwd: String,
+    pub cols: u16,
+    pub rows: u16,
+    pub freed_bytes: u64,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct HibernatePreFlightInput {
+    pub require_idle: bool,
+    pub attach_subscribers: usize,
+    pub daemon_subscribers: Option<u32>,
+    pub now_ms: i64,
+    pub last_human_input_ms: Option<i64>,
+    pub last_output_at_ms: Option<i64>,
+    pub transcript_mtime_ms: Option<i64>,
+    pub attention: Option<offdesk_protocol::TerminalAttention>,
+    pub agent_working: bool,
+    pub has_non_benign_children: bool,
+    pub cpu_percent: Option<f64>,
+    pub has_resume_command: bool,
+    pub has_active_transcript_history: bool,
+}
+
+/// Pure pre-flight idle & safety check before hibernating a terminal.
+pub fn check_hibernate_preflight(input: &HibernatePreFlightInput) -> Result<(), &'static str> {
+    // Design 3.1 #7: never destroy a session with active history if no resume
+    // command/session id could be resolved.
+    if !input.has_resume_command && input.has_active_transcript_history {
+        return Err("no_session_id");
+    }
+    if !input.require_idle {
+        return Ok(());
+    }
+    if input.attach_subscribers > 0 || input.daemon_subscribers.unwrap_or(0) > 0 {
+        return Err("active_viewer");
+    }
+    if let Some(typed_ms) = input.last_human_input_ms {
+        if input.now_ms.saturating_sub(typed_ms) < HIBERNATE_HUMAN_INPUT_GRACE_MS {
+            return Err("recent_human_input");
+        }
+    }
+    if input.attention.is_some() {
+        return Err("pending_attention");
+    }
+    if input.agent_working {
+        return Err("agent_working");
+    }
+    if input.has_non_benign_children {
+        return Err("active_child_process");
+    }
+    if let Some(last_out) = input.last_output_at_ms {
+        if last_out > 0 && input.now_ms.saturating_sub(last_out) < HIBERNATE_MIN_PTY_QUIET_MS {
+            return Err("recent_pty_output");
+        }
+    }
+    if let Some(mtime) = input.transcript_mtime_ms {
+        if mtime > 0 && input.now_ms.saturating_sub(mtime) < HIBERNATE_MIN_PTY_QUIET_MS {
+            return Err("recent_transcript_activity");
+        }
+    }
+    if let Some(cpu) = input.cpu_percent {
+        if cpu > HIBERNATE_MAX_CPU_PERCENT {
+            return Err("agent_cpu_active");
+        }
+    }
+    Ok(())
+}
+
+#[derive(Debug, Clone)]
+pub struct WakePlan {
+    pub launch_command: Option<String>,
+    pub expected_agent: Option<offdesk_protocol::RunAgent>,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct PromptReadySample {
+    pub detected_agent: Option<offdesk_protocol::RunAgent>,
+    pub screen: Option<String>,
+    pub attention: Option<offdesk_protocol::TerminalAttention>,
+    pub agent_working: bool,
+    pub saw_hook_idle: bool,
+    pub has_open_session: bool,
+}
+
+/// Stateful gate run after `WakeTerminal` (polled every ~500ms) to determine
+/// when the resumed or freshly switched agent is ready to accept queued
+/// messages without dropping keystrokes.
+#[derive(Debug, Default)]
+pub struct PromptReadyGate {
+    ready_streak: u32,
+    detected_idle_streak: u32,
+}
+
+impl PromptReadyGate {
+    /// Fallback idle polls (~5.0s at 500ms/poll) once the expected agent process
+    /// is running with no attention prompt and not working, in case a freshly
+    /// launched agent has not opened a session file yet and changed its TUI text.
+    const DETECTED_IDLE_FALLBACK_POLLS: u32 = 10;
+
+    pub fn new() -> Self {
+        Self {
+            ready_streak: 0,
+            detected_idle_streak: 0,
+        }
+    }
+
+    pub fn poll(
+        &mut self,
+        expected_agent: Option<offdesk_protocol::RunAgent>,
+        sample: &PromptReadySample,
+    ) -> bool {
+        let Some(agent) = expected_agent else {
+            self.ready_streak += 1;
+            return self.ready_streak >= 1;
+        };
+        if sample.attention.is_some() || sample.agent_working {
+            self.ready_streak = 0;
+            self.detected_idle_streak = 0;
+            return false;
+        }
+        if sample.detected_agent == Some(agent) {
+            self.detected_idle_streak += 1;
+        } else {
+            self.detected_idle_streak = 0;
+        }
+        match agent {
+            offdesk_protocol::RunAgent::Claude => {
+                if sample.saw_hook_idle {
+                    self.ready_streak += 1;
+                    self.ready_streak >= 1
+                } else if sample.detected_agent == Some(offdesk_protocol::RunAgent::Claude)
+                    && sample
+                        .screen
+                        .as_deref()
+                        .is_some_and(screen_has_claude_prompt)
+                {
+                    self.ready_streak += 1;
+                    self.ready_streak >= 4
+                } else {
+                    self.ready_streak = 0;
+                    self.detected_idle_streak >= Self::DETECTED_IDLE_FALLBACK_POLLS
+                }
+            }
+            offdesk_protocol::RunAgent::Antigravity => {
+                if sample.detected_agent == Some(offdesk_protocol::RunAgent::Antigravity)
+                    && (sample.has_open_session
+                        || sample
+                            .screen
+                            .as_deref()
+                            .is_some_and(screen_has_agy_ready_ui))
+                {
+                    self.ready_streak += 1;
+                    self.ready_streak >= 3
+                } else {
+                    self.ready_streak = 0;
+                    self.detected_idle_streak >= Self::DETECTED_IDLE_FALLBACK_POLLS
+                }
+            }
+            offdesk_protocol::RunAgent::Codex => {
+                if sample.detected_agent == Some(offdesk_protocol::RunAgent::Codex)
+                    && (sample.has_open_session
+                        || sample
+                            .screen
+                            .as_deref()
+                            .is_some_and(screen_has_codex_ready_ui))
+                {
+                    self.ready_streak += 1;
+                    self.ready_streak >= 3
+                } else {
+                    self.ready_streak = 0;
+                    self.detected_idle_streak >= Self::DETECTED_IDLE_FALLBACK_POLLS
+                }
+            }
+            offdesk_protocol::RunAgent::Other => {
+                if sample.detected_agent.is_some() {
+                    self.ready_streak += 1;
+                    self.ready_streak >= 3
+                } else {
+                    self.ready_streak = 0;
+                    false
+                }
+            }
+        }
+    }
+}
+
+/// Resolve the effective `(resume_argv, agent)` for `wake_terminal`.
+///
+/// Crucially, when the caller requests a specific `agent` (e.g. during a
+/// runtime switch `agy -> codex` where `requested_argv` is empty), never fall
+/// back to a `hibernated_sessions` resume command belonging to a DIFFERENT
+/// engine — return empty `argv` so `build_wake_launch_command` fresh-launches
+/// the target runtime via `agent_start::startup_command`.
+fn resolve_wake_target(
+    requested_argv: &[String],
+    requested_agent: Option<offdesk_protocol::RunAgent>,
+    hibernated: Option<&HibernatedSession>,
+) -> (Vec<String>, Option<offdesk_protocol::RunAgent>) {
+    if !requested_argv.is_empty() {
+        let argv = requested_argv.to_vec();
+        let inferred = infer_agent_from_argv(&argv);
+        if let (Some(req), Some(inf)) = (requested_agent, inferred) {
+            if req != inf {
+                return (Vec::new(), Some(req));
+            }
+        }
+        let agent = requested_agent
+            .or(inferred)
+            .or_else(|| hibernated.and_then(|h| h.agent));
+        return (argv, agent);
+    }
+
+    if let Some(target_agent) = requested_agent {
+        let compatible_argv = hibernated
+            .and_then(|h| h.resume.as_ref())
+            .filter(|r| agent_kind_to_run_agent(r.agent) == target_agent)
+            .map(|r| r.argv.clone())
+            .unwrap_or_default();
+        return (compatible_argv, Some(target_agent));
+    }
+
+    let argv = hibernated
+        .and_then(|h| h.resume.as_ref())
+        .map(|r| r.argv.clone())
+        .unwrap_or_default();
+    let agent = hibernated
+        .and_then(|h| h.agent)
+        .or_else(|| infer_agent_from_argv(&argv));
+    (argv, agent)
+}
+
+fn screen_has_claude_prompt(screen: &str) -> bool {
+    screen
+        .lines()
+        .rev()
+        .map(str::trim)
+        .filter(|l| !l.is_empty() && !l.contains("OFFDESK_RUN_ID="))
+        .take(10)
+        .any(|line| line.starts_with('❯') || line.starts_with('›') || line.starts_with('>'))
+}
+
+fn screen_has_agy_ready_ui(screen: &str) -> bool {
+    screen
+        .lines()
+        .rev()
+        .map(str::trim)
+        .filter(|l| !l.is_empty() && !l.contains("OFFDESK_RUN_ID="))
+        .take(8)
+        .any(|line| {
+            let lc = line.to_ascii_lowercase();
+            lc.contains("? for shortcuts")
+                || line.starts_with('❯')
+                || line.starts_with('›')
+                || line.starts_with('>')
+        })
+}
+
+fn screen_has_codex_ready_ui(screen: &str) -> bool {
+    screen
+        .lines()
+        .rev()
+        .map(str::trim)
+        .filter(|l| !l.is_empty() && !l.contains("OFFDESK_RUN_ID="))
+        .take(10)
+        .any(|line| {
+            let lc = line.to_ascii_lowercase();
+            line.starts_with('›')
+                || line.starts_with('❯')
+                || lc.contains("? for shortcuts")
+                || lc.contains("context left")
+                || lc.contains("openai codex")
+        })
+}
+
+fn infer_agent_from_argv(argv: &[String]) -> Option<offdesk_protocol::RunAgent> {
+    let first = argv.first()?;
+    let base = std::path::Path::new(first)
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or(first.as_str());
+    match base {
+        "claude" => Some(offdesk_protocol::RunAgent::Claude),
+        "codex" => Some(offdesk_protocol::RunAgent::Codex),
+        "agy" => Some(offdesk_protocol::RunAgent::Antigravity),
+        _ => None,
+    }
+}
+
+fn run_agent_to_agent_kind(agent: offdesk_protocol::RunAgent) -> Option<crate::revive::AgentKind> {
+    match agent {
+        offdesk_protocol::RunAgent::Claude => Some(crate::revive::AgentKind::Claude),
+        offdesk_protocol::RunAgent::Codex => Some(crate::revive::AgentKind::Codex),
+        offdesk_protocol::RunAgent::Antigravity => Some(crate::revive::AgentKind::Antigravity),
+        offdesk_protocol::RunAgent::Other => None,
+    }
+}
+
+fn argv_has_claude_permission_flag(argv: &[String]) -> bool {
+    argv.iter().any(|tok| {
+        tok == "--permission-mode"
+            || tok.starts_with("--permission-mode=")
+            || tok == "--dangerously-skip-permissions"
+    })
+}
+
+fn argv_has_agy_permission_flag(argv: &[String]) -> bool {
+    for (i, tok) in argv.iter().enumerate() {
+        if tok == "--dangerously-skip-permissions"
+            || tok == "--mode"
+            || tok.starts_with("--mode=")
+        {
+            return true;
+        }
+        if tok == "--settings"
+            && argv
+                .get(i + 1)
+                .is_some_and(|v| v.contains("agentMode"))
+        {
+            return true;
+        }
+        if let Some(val) = tok.strip_prefix("--settings=") {
+            if val.contains("agentMode") {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+fn argv_has_codex_permission_flag(argv: &[String]) -> bool {
+    argv.iter().any(|tok| {
+        tok == "--yolo"
+            || tok == "--dangerously-bypass-approvals-and-sandbox"
+            || tok == "-a"
+            || tok == "--ask-for-approval"
+            || tok.starts_with("--ask-for-approval=")
+            || tok == "-s"
+            || tok == "--sandbox"
+            || tok.starts_with("--sandbox=")
+    })
+}
+
+fn codex_config_is_notify(val: &str) -> bool {
+    let trimmed = val.trim_start();
+    trimmed
+        .strip_prefix("notify")
+        .is_some_and(|rest| rest.trim_start().starts_with('='))
+}
+
+fn argv_has_codex_notify_flag(argv: &[String]) -> bool {
+    for (i, tok) in argv.iter().enumerate() {
+        if (tok == "-c" || tok == "--config")
+            && argv.get(i + 1).is_some_and(|v| codex_config_is_notify(v))
+        {
+            return true;
+        }
+        if let Some(val) = tok
+            .strip_prefix("-c=")
+            .or_else(|| tok.strip_prefix("--config="))
+        {
+            if codex_config_is_notify(val) {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+#[allow(clippy::too_many_arguments)]
+fn build_wake_launch_command(
+    terminal_id: &str,
+    resume_argv: &[String],
+    agent: Option<offdesk_protocol::RunAgent>,
+    bot: bool,
+    manager: bool,
+    permission_mode: Option<offdesk_protocol::AgentPermissionMode>,
+    bot_name: Option<String>,
+    bot_handle: Option<String>,
+) -> Result<Option<String>, String> {
+    build_wake_launch_command_with(
+        terminal_id,
+        resume_argv,
+        agent,
+        bot,
+        manager,
+        permission_mode,
+        bot_name,
+        bot_handle,
+        crate::agent_start::ensure_claude_settings_file,
+        crate::agent_start::ensure_codex_notify_word,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn build_wake_launch_command_with<FClaude, FCodex>(
+    terminal_id: &str,
+    resume_argv: &[String],
+    agent: Option<offdesk_protocol::RunAgent>,
+    bot: bool,
+    manager: bool,
+    permission_mode: Option<offdesk_protocol::AgentPermissionMode>,
+    bot_name: Option<String>,
+    bot_handle: Option<String>,
+    ensure_claude_settings: FClaude,
+    ensure_codex_notify: FCodex,
+) -> Result<Option<String>, String>
+where
+    FClaude: FnOnce(
+        &str,
+        bool,
+        Option<offdesk_protocol::AgentPermissionMode>,
+        Option<&[String]>,
+    ) -> Result<Option<std::path::PathBuf>, String>,
+    FCodex: FnOnce(&str) -> Result<Option<String>, String>,
+{
+    if !resume_argv.is_empty() {
+        let mut argv = resume_argv.to_vec();
+        let effective_agent = agent.or_else(|| infer_agent_from_argv(&argv));
+
+        // Ensure Bot permission/bypass flags are applied when missing from an adopted
+        // terminal's original command line.
+        if let (Some(run_agent), Some(mode)) = (effective_agent, permission_mode) {
+            match run_agent {
+                offdesk_protocol::RunAgent::Claude if !argv_has_claude_permission_flag(&argv) => {
+                    if bot && mode == offdesk_protocol::AgentPermissionMode::Auto {
+                        argv.push("--permission-mode".to_string());
+                        argv.push("bypassPermissions".to_string());
+                    } else if let Ok(args) = mode.args(run_agent) {
+                        argv.extend(args.iter().map(|s| (*s).to_string()));
+                    }
+                }
+                offdesk_protocol::RunAgent::Antigravity
+                    if !argv_has_agy_permission_flag(&argv) =>
+                {
+                    if bot && mode == offdesk_protocol::AgentPermissionMode::Auto {
+                        argv.push("--dangerously-skip-permissions".to_string());
+                    } else if let Ok(args) = mode.args(run_agent) {
+                        argv.extend(args.iter().map(|s| (*s).to_string()));
+                    }
+                }
+                offdesk_protocol::RunAgent::Codex if !argv_has_codex_permission_flag(&argv) => {
+                    if let Ok(args) = mode.args(run_agent) {
+                        argv.extend(args.iter().map(|s| (*s).to_string()));
+                    }
+                }
+                _ => {}
+            }
+        }
+
+        if effective_agent == Some(offdesk_protocol::RunAgent::Claude) {
+            if let Some(settings_path) = ensure_claude_settings(
+                terminal_id,
+                bot,
+                permission_mode,
+                Some(&argv),
+            )? {
+                let has_settings_flag = argv
+                    .iter()
+                    .any(|tok| tok == "--settings" || tok.starts_with("--settings="));
+                if !has_settings_flag {
+                    argv.push("--settings".to_string());
+                    argv.push(settings_path.to_string_lossy().into_owned());
+                }
+            }
+        }
+
+        let mut line = crate::revive::join_shell_command(&argv)
+            .ok_or_else(|| "resume argv contains an unquotable token".to_string())?;
+
+        if effective_agent == Some(offdesk_protocol::RunAgent::Codex)
+            && !argv_has_codex_notify_flag(&argv)
+        {
+            if let Some(notify_word) = ensure_codex_notify(terminal_id)? {
+                line.push_str(" -c ");
+                line.push_str(&notify_word);
+            }
+        }
+
+        return Ok(Some(line));
+    }
+
+    // Zero-turn fallback (e.g. an idle `agy` Bot that never ran a turn yet):
+    // fresh-launch via `agent_start::startup_command`.
+    if let Some(run_agent) = agent {
+        if matches!(
+            run_agent,
+            offdesk_protocol::RunAgent::Claude
+                | offdesk_protocol::RunAgent::Codex
+                | offdesk_protocol::RunAgent::Antigravity
+        ) {
+            let start = offdesk_protocol::AgentStart {
+                run_id: uuid::Uuid::new_v4().to_string(),
+                agent: run_agent,
+                prompt: None,
+                permission_mode,
+                external_ref: None,
+                allowed_dirs: None,
+                resume: None,
+                bot,
+                worktree: false,
+                manager,
+                label: bot_name.or(bot_handle),
+            };
+            let cmd = crate::agent_start::startup_command(terminal_id, &start)?;
+            return Ok(Some(cmd));
+        }
+    }
+
+    Ok(None)
+}
+
+pub(crate) fn agent_kind_to_run_agent(kind: crate::revive::AgentKind) -> offdesk_protocol::RunAgent {
+    match kind {
+        crate::revive::AgentKind::Claude => offdesk_protocol::RunAgent::Claude,
+        crate::revive::AgentKind::Codex => offdesk_protocol::RunAgent::Codex,
+        crate::revive::AgentKind::Antigravity => offdesk_protocol::RunAgent::Antigravity,
     }
 }
 
@@ -1449,37 +2610,80 @@ fn load_sessions_file() -> HashMap<String, PersistedSession> {
         .unwrap_or_default()
 }
 
-pub fn tmux_list_sessions() -> Vec<String> {
+/// Terminal IDs currently persisted in `sessions.json` (both live and
+/// hibernated). Returns `Some(empty)` if `sessions.json` does not exist yet,
+/// or `None` if it exists but could not be read/parsed (so callers like
+/// `agent_start::remove_old_files` fail safe and do not delete settings files).
+pub(crate) fn persisted_terminal_ids() -> Option<std::collections::HashSet<String>> {
+    persisted_terminal_ids_from(&sessions_file_path())
+}
+
+fn persisted_terminal_ids_from(path: &std::path::Path) -> Option<std::collections::HashSet<String>> {
+    match std::fs::read_to_string(path) {
+        Ok(text) => serde_json::from_str::<HashMap<String, PersistedSession>>(&text)
+            .ok()
+            .map(|map| map.into_keys().collect()),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+            Some(std::collections::HashSet::new())
+        }
+        Err(_) => None,
+    }
+}
+
+/// List live session names, propagating transport/command errors instead of
+/// collapsing them into an empty list. Callers that act destructively on
+/// missing sessions (like `SessionWatcher`) MUST use this so a transient RPC
+/// timeout or OOM stall never looks like "every terminal died".
+pub fn try_tmux_list_sessions() -> Result<Vec<String>, String> {
     #[cfg(unix)]
     if use_native_pty_backend() {
-        return crate::pty_daemon::list_sessions()
-            .into_iter()
-            .map(|s| tmux_session_name(&s.id))
-            .collect();
+        return crate::pty_daemon::try_list_sessions().map(|sessions| {
+            sessions
+                .into_iter()
+                .map(|s| tmux_session_name(&s.id))
+                .collect()
+        });
     }
-    sessions_on_socket(tmux_socket())
+    try_sessions_on_socket(tmux_socket())
 }
 
 /// List sessions on a named socket without consulting `tmux_naming()` —
 /// this is what `tmux_naming()` itself uses to probe both sockets.
 fn sessions_on_socket(socket: &str) -> Vec<String> {
-    tmux_cmd()
+    try_sessions_on_socket(socket).unwrap_or_default()
+}
+
+fn is_tmux_no_server_stderr(stderr: &str) -> bool {
+    stderr.contains("no server running")
+        || stderr.contains("No such file or directory")
+        || stderr.contains("failed to connect to server")
+}
+
+fn try_sessions_on_socket(socket: &str) -> Result<Vec<String>, String> {
+    let output = tmux_cmd()
         .args(["-L", socket, "list-sessions", "-F", "#{session_name}"])
         .output()
-        .ok()
-        .and_then(|o| {
-            if o.status.success() {
-                Some(
-                    String::from_utf8_lossy(&o.stdout)
-                        .lines()
-                        .map(|s| s.to_string())
-                        .collect(),
-                )
-            } else {
-                None
-            }
-        })
-        .unwrap_or_default()
+        .map_err(|e| format!("tmux list-sessions failed to execute: {}", e))?;
+
+    if output.status.success() {
+        return Ok(String::from_utf8_lossy(&output.stdout)
+            .lines()
+            .map(|s| s.to_string())
+            .collect());
+    }
+
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    // tmux exits 1 with one of these messages when the server genuinely has no
+    // sessions running on this socket.
+    if is_tmux_no_server_stderr(&stderr) {
+        return Ok(Vec::new());
+    }
+
+    Err(format!(
+        "tmux list-sessions exited {}: {}",
+        output.status,
+        stderr.trim()
+    ))
 }
 
 /// Type one command line into a tmux session and press Enter. Literal
@@ -2116,5 +3320,714 @@ mod tests {
         assert!(message.starts_with("tmux not found on this node's PATH ("), "{message}");
         let denied = std::io::Error::from(std::io::ErrorKind::PermissionDenied);
         assert!(tmux_run_error("tmux send-keys", &denied).starts_with("Failed to run tmux send-keys: "));
+    }
+
+    #[test]
+    fn tmux_no_server_stderr_only_matches_genuine_absence() {
+        assert!(is_tmux_no_server_stderr("no server running on /tmp/tmux-1000/offdesk\n"));
+        assert!(is_tmux_no_server_stderr(
+            "error connecting to /tmp/tmux-1000/offdesk (No such file or directory)\n"
+        ));
+        assert!(is_tmux_no_server_stderr("failed to connect to server\n"));
+        assert!(!is_tmux_no_server_stderr("cannot allocate memory\n"));
+        assert!(!is_tmux_no_server_stderr(""));
+    }
+
+    #[test]
+    fn persisted_sessions_round_trip_hibernated_flag_and_list_ids() {
+        let dir = std::env::temp_dir().join(format!("offdesk-sessions-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("sessions.json");
+
+        // Missing file -> Some(empty)
+        assert_eq!(persisted_terminal_ids_from(&path), Some(Default::default()));
+
+        // Legacy entry without `hibernated` + new hibernated entry
+        let json = r#"{
+            "live-1": {"title":"a","cwd":"/tmp","cols":80,"rows":24},
+            "sleep-2": {"title":"b","cwd":"/tmp","cols":120,"rows":40,"hibernated":true}
+        }"#;
+        std::fs::write(&path, json).unwrap();
+        let parsed: HashMap<String, PersistedSession> =
+            serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        assert!(!parsed["live-1"].hibernated);
+        assert!(parsed["sleep-2"].hibernated);
+
+        let ids = persisted_terminal_ids_from(&path).unwrap();
+        assert!(ids.contains("live-1"));
+        assert!(ids.contains("sleep-2"));
+
+        // Corrupt file -> None (fail safe)
+        std::fs::write(&path, "not json").unwrap();
+        assert!(persisted_terminal_ids_from(&path).is_none());
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn hibernate_preflight_enforces_all_safety_and_idle_exclusions() {
+        let base = HibernatePreFlightInput {
+            require_idle: true,
+            attach_subscribers: 0,
+            daemon_subscribers: Some(0),
+            now_ms: 1_000_000,
+            last_human_input_ms: Some(1_000_000 - HIBERNATE_HUMAN_INPUT_GRACE_MS - 1),
+            last_output_at_ms: Some(1_000_000 - HIBERNATE_MIN_PTY_QUIET_MS - 1),
+            transcript_mtime_ms: Some(1_000_000 - HIBERNATE_MIN_PTY_QUIET_MS - 1),
+            attention: None,
+            agent_working: false,
+            has_non_benign_children: false,
+            cpu_percent: Some(0.2),
+            has_resume_command: true,
+            has_active_transcript_history: true,
+        };
+        assert_eq!(check_hibernate_preflight(&base), Ok(()));
+
+        // Active viewer via AttachManager or pty-daemon -> rejected
+        let mut with_viewer = base.clone();
+        with_viewer.attach_subscribers = 1;
+        assert_eq!(check_hibernate_preflight(&with_viewer), Err("active_viewer"));
+        let mut with_daemon_sub = base.clone();
+        with_daemon_sub.daemon_subscribers = Some(1);
+        assert_eq!(check_hibernate_preflight(&with_daemon_sub), Err("active_viewer"));
+
+        // Recent human input (<5 min) -> rejected
+        let mut recent_human = base.clone();
+        recent_human.last_human_input_ms = Some(1_000_000 - 60_000);
+        assert_eq!(check_hibernate_preflight(&recent_human), Err("recent_human_input"));
+
+        // Active attention -> rejected
+        let mut attn = base.clone();
+        attn.attention = Some(offdesk_protocol::TerminalAttention::Confirmation);
+        assert_eq!(check_hibernate_preflight(&attn), Err("pending_attention"));
+
+        // Agent working -> rejected
+        let mut working = base.clone();
+        working.agent_working = true;
+        assert_eq!(check_hibernate_preflight(&working), Err("agent_working"));
+
+        // Non-benign child -> rejected
+        let mut child = base.clone();
+        child.has_non_benign_children = true;
+        assert_eq!(check_hibernate_preflight(&child), Err("active_child_process"));
+
+        // Recent PTY output -> rejected
+        let mut pty_out = base.clone();
+        pty_out.last_output_at_ms = Some(1_000_000 - 2_000);
+        assert_eq!(check_hibernate_preflight(&pty_out), Err("recent_pty_output"));
+
+        // Recent transcript mtime -> rejected
+        let mut tr = base.clone();
+        tr.transcript_mtime_ms = Some(1_000_000 - 2_000);
+        assert_eq!(check_hibernate_preflight(&tr), Err("recent_transcript_activity"));
+
+        // High CPU -> rejected
+        let mut cpu = base.clone();
+        cpu.cpu_percent = Some(5.0);
+        assert_eq!(check_hibernate_preflight(&cpu), Err("agent_cpu_active"));
+
+        // Unresumable session WITH active transcript history -> rejected even on manual hibernate!
+        let mut unresumable = base.clone();
+        unresumable.require_idle = false;
+        unresumable.has_resume_command = false;
+        unresumable.has_active_transcript_history = true;
+        assert_eq!(check_hibernate_preflight(&unresumable), Err("no_session_id"));
+
+        // Zero-turn session (no resume AND no history) -> allowed!
+        let mut zero_turn = base.clone();
+        zero_turn.has_resume_command = false;
+        zero_turn.has_active_transcript_history = false;
+        assert_eq!(check_hibernate_preflight(&zero_turn), Ok(()));
+
+        // Manual hibernate (`require_idle = false`) bypasses idle/viewer guards when resumable.
+        let mut manual = with_viewer;
+        manual.require_idle = false;
+        manual.agent_working = true;
+        assert_eq!(check_hibernate_preflight(&manual), Ok(()));
+    }
+
+    #[test]
+    fn prompt_ready_gate_handles_claude_hooked_unhooked_agy_codex_and_folder_trust() {
+        use offdesk_protocol::{RunAgent, TerminalAttention};
+
+        // Claude with SessionStart/Idle hook -> ready immediately once no attention/working
+        let mut gate = PromptReadyGate::new();
+        let folder_trust = PromptReadySample {
+            detected_agent: Some(RunAgent::Claude),
+            attention: Some(TerminalAttention::FolderTrust),
+            saw_hook_idle: true,
+            ..Default::default()
+        };
+        assert!(!gate.poll(Some(RunAgent::Claude), &folder_trust));
+        let hooked_ready = PromptReadySample {
+            detected_agent: Some(RunAgent::Claude),
+            saw_hook_idle: true,
+            ..Default::default()
+        };
+        assert!(gate.poll(Some(RunAgent::Claude), &hooked_ready));
+
+        // Claude unhooked -> needs 4 consecutive idle polls with prompt visible
+        let mut unhooked = PromptReadyGate::new();
+        let prompt_sample = PromptReadySample {
+            detected_agent: Some(RunAgent::Claude),
+            screen: Some("Welcome\n❯ ".into()),
+            ..Default::default()
+        };
+        assert!(!unhooked.poll(Some(RunAgent::Claude), &prompt_sample));
+        assert!(!unhooked.poll(Some(RunAgent::Claude), &prompt_sample));
+        assert!(!unhooked.poll(Some(RunAgent::Claude), &prompt_sample));
+        assert!(unhooked.poll(Some(RunAgent::Claude), &prompt_sample));
+
+        // Antigravity -> needs 3 consecutive idle polls with open session or idle footer
+        let mut agy_gate = PromptReadyGate::new();
+        let agy_sample = PromptReadySample {
+            detected_agent: Some(RunAgent::Antigravity),
+            screen: Some("Ready\n? for shortcuts".into()),
+            has_open_session: false,
+            ..Default::default()
+        };
+        assert!(!agy_gate.poll(Some(RunAgent::Antigravity), &agy_sample));
+        assert!(!agy_gate.poll(Some(RunAgent::Antigravity), &agy_sample));
+        assert!(agy_gate.poll(Some(RunAgent::Antigravity), &agy_sample));
+
+        // Codex -> needs 3 consecutive idle polls with rollout open
+        let mut codex_gate = PromptReadyGate::new();
+        let codex_sample = PromptReadySample {
+            detected_agent: Some(RunAgent::Codex),
+            has_open_session: true,
+            ..Default::default()
+        };
+        assert!(!codex_gate.poll(Some(RunAgent::Codex), &codex_sample));
+        assert!(!codex_gate.poll(Some(RunAgent::Codex), &codex_sample));
+        assert!(codex_gate.poll(Some(RunAgent::Codex), &codex_sample));
+
+        // Bare shell -> ready in 1 poll
+        let mut shell_gate = PromptReadyGate::new();
+        assert!(shell_gate.poll(None, &PromptReadySample::default()));
+    }
+
+    #[test]
+    fn build_wake_launch_command_handles_resume_zero_turn_and_unquotable() {
+        use offdesk_protocol::{AgentPermissionMode, RunAgent};
+
+        let tid = "55555555-5555-4555-8555-555555555555";
+
+        // Antigravity resume argv joins cleanly
+        let agy_cmd = build_wake_launch_command(
+            tid,
+            &[
+                "agy".into(),
+                "--conversation".into(),
+                "4ae4329b-951b-4cd5-bc68-4dbe50a5e81c".into(),
+                "--dangerously-skip-permissions".into(),
+            ],
+            Some(RunAgent::Antigravity),
+            true,
+            false,
+            Some(AgentPermissionMode::Auto),
+            None,
+            None,
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(
+            agy_cmd,
+            "agy --conversation 4ae4329b-951b-4cd5-bc68-4dbe50a5e81c --dangerously-skip-permissions"
+        );
+
+        // Zero-turn Antigravity Bot (empty resume_argv) falls back to fresh startup_command
+        let zero_turn_cmd = build_wake_launch_command(
+            tid,
+            &[],
+            Some(RunAgent::Antigravity),
+            true,
+            false,
+            Some(AgentPermissionMode::Auto),
+            Some("machine-arch".into()),
+            None,
+        )
+        .unwrap()
+        .unwrap();
+        assert!(zero_turn_cmd.contains("agy --dangerously-skip-permissions"), "{zero_turn_cmd}");
+
+        // Bare shell (empty resume_argv and no agent) -> None
+        assert_eq!(
+            build_wake_launch_command(tid, &[], None, false, false, None, None, None).unwrap(),
+            None
+        );
+
+        // Unquotable token in resume_argv -> Err
+        assert!(build_wake_launch_command(
+            tid,
+            &["agy".into(), "it's".into()],
+            Some(RunAgent::Antigravity),
+            true,
+            false,
+            None,
+            None,
+            None,
+        )
+        .is_err());
+    }
+
+    #[test]
+    fn build_wake_launch_command_upgrades_adopted_claude_agy_and_codex_flags_and_hooks() {
+        use offdesk_protocol::{AgentPermissionMode, RunAgent};
+
+        let tid = "66666666-6666-4666-8666-666666666666";
+        let fake_settings = |_: &str,
+                             _: bool,
+                             _: Option<AgentPermissionMode>,
+                             _: Option<&[String]>| {
+            Ok(Some(std::path::PathBuf::from(format!(
+                "/tmp/{tid}.settings.json"
+            ))))
+        };
+        let no_codex = |_: &str| Ok(None);
+        let fake_codex = |t: &str| Ok(Some(format!("\"$(cat '/tmp/{t}.notify')\"")));
+
+        // 1. Adopted Claude without bypass/settings gets both injected.
+        let claude_plain = build_wake_launch_command_with(
+            tid,
+            &["claude".into(), "--resume".into(), "sess-1".into()],
+            Some(RunAgent::Claude),
+            true,
+            false,
+            Some(AgentPermissionMode::Auto),
+            None,
+            None,
+            fake_settings,
+            no_codex,
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(
+            claude_plain,
+            format!(
+                "claude --resume sess-1 --permission-mode bypassPermissions --settings /tmp/{tid}.settings.json"
+            )
+        );
+
+        // 2. Adopted Claude with only `--allow-dangerously-skip-permissions` still gets bypassPermissions.
+        let claude_allow_only = build_wake_launch_command_with(
+            tid,
+            &[
+                "claude".into(),
+                "--resume".into(),
+                "sess-2".into(),
+                "--allow-dangerously-skip-permissions".into(),
+            ],
+            Some(RunAgent::Claude),
+            true,
+            false,
+            Some(AgentPermissionMode::Auto),
+            None,
+            None,
+            fake_settings,
+            no_codex,
+        )
+        .unwrap()
+        .unwrap();
+        assert!(
+            claude_allow_only.contains("--permission-mode bypassPermissions"),
+            "{claude_allow_only}"
+        );
+
+        // 3. Adopted Claude that already has `--dangerously-skip-permissions` or `--permission-mode` keeps it.
+        let claude_existing = build_wake_launch_command_with(
+            tid,
+            &[
+                "claude".into(),
+                "--resume".into(),
+                "sess-3".into(),
+                "--dangerously-skip-permissions".into(),
+            ],
+            Some(RunAgent::Claude),
+            true,
+            false,
+            Some(AgentPermissionMode::Auto),
+            None,
+            None,
+            fake_settings,
+            no_codex,
+        )
+        .unwrap()
+        .unwrap();
+        assert!(
+            !claude_existing.contains("--permission-mode"),
+            "{claude_existing}"
+        );
+        assert!(
+            claude_existing.contains(&format!("--settings /tmp/{tid}.settings.json")),
+            "{claude_existing}"
+        );
+
+        // 4. Adopted Antigravity without bypass gets `--dangerously-skip-permissions`; with `--mode plan` keeps it.
+        let agy_plain = build_wake_launch_command_with(
+            tid,
+            &["agy".into(), "--conversation".into(), "conv-1".into()],
+            Some(RunAgent::Antigravity),
+            true,
+            false,
+            Some(AgentPermissionMode::Auto),
+            None,
+            None,
+            fake_settings,
+            no_codex,
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(
+            agy_plain,
+            "agy --conversation conv-1 --dangerously-skip-permissions"
+        );
+
+        let agy_plan = build_wake_launch_command_with(
+            tid,
+            &[
+                "agy".into(),
+                "--conversation".into(),
+                "conv-2".into(),
+                "--mode".into(),
+                "plan".into(),
+            ],
+            Some(RunAgent::Antigravity),
+            true,
+            false,
+            Some(AgentPermissionMode::Auto),
+            None,
+            None,
+            fake_settings,
+            no_codex,
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(agy_plan, "agy --conversation conv-2 --mode plan");
+
+        // 5. Adopted Codex without `--yolo` / `-c notify=...` gets both injected.
+        let codex_plain = build_wake_launch_command_with(
+            tid,
+            &["codex".into(), "resume".into(), "thread-1".into()],
+            Some(RunAgent::Codex),
+            true,
+            false,
+            Some(AgentPermissionMode::Auto),
+            None,
+            None,
+            fake_settings,
+            fake_codex,
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(
+            codex_plain,
+            format!("codex resume thread-1 --yolo -c \"$(cat '/tmp/{tid}.notify')\"")
+        );
+
+        // 6. Codex that already has `-c notify=...` and `--sandbox` does not get duplicated.
+        let codex_existing = build_wake_launch_command_with(
+            tid,
+            &[
+                "codex".into(),
+                "resume".into(),
+                "thread-2".into(),
+                "--sandbox".into(),
+                "workspace-write".into(),
+                "-c".into(),
+                r#"notify=["offdesk","hook","codex","notify"]"#.into(),
+            ],
+            Some(RunAgent::Codex),
+            true,
+            false,
+            Some(AgentPermissionMode::Auto),
+            None,
+            None,
+            fake_settings,
+            fake_codex,
+        )
+        .unwrap()
+        .unwrap();
+        assert!(!codex_existing.contains("--yolo"), "{codex_existing}");
+        assert!(!codex_existing.contains(".notify"), "{codex_existing}");
+    }
+
+    #[test]
+    fn hibernate_terminal_is_idempotent_for_hibernated_and_rejects_unknown() {
+        let pty = PtyManager {
+            codex_titles: Default::default(),
+            sessions: Arc::new(Mutex::new(HashMap::new())),
+            hibernated_sessions: Arc::new(Mutex::new(HashMap::new())),
+            resume_commands: Mutex::new(HashMap::new()),
+            cpu_tick_samples: Mutex::new(HashMap::new()),
+        };
+
+        assert_eq!(
+            pty.hibernate_terminal("unknown-id", true, 0, None)
+                .unwrap_err(),
+            "terminal_not_found"
+        );
+
+        // Pre-populate a hibernated session with a nonexistent UUID and verify
+        // idempotent hibernate + offline transcript fallback.
+        let tid = "66666666-6666-4666-8666-666666666666";
+        let nonexistent_session = "00000000-0000-4000-8000-000000000000";
+        pty.hibernated_sessions.lock().unwrap().insert(
+            tid.to_string(),
+            HibernatedSession {
+                title: "v3-dispatcher".into(),
+                cwd: "/tmp".into(),
+                cols: 120,
+                rows: 40,
+                resume: Some(crate::revive::ResumeCommand {
+                    agent: crate::revive::AgentKind::Antigravity,
+                    argv: vec![
+                        "agy".into(),
+                        "--conversation".into(),
+                        nonexistent_session.into(),
+                    ],
+                }),
+                session_id: Some(nonexistent_session.into()),
+                agent: Some(offdesk_protocol::RunAgent::Antigravity),
+            },
+        );
+        // Unknown live terminal still errors on agent_transcript
+        assert!(pty.agent_transcript("missing-id", None, 20).is_err());
+        // Hibernated session with nonexistent transcript file returns Ok(None) (not Err!)
+        assert_eq!(pty.agent_transcript(tid, None, 20).unwrap(), None);
+
+        let outcome = pty.hibernate_terminal(tid, true, 0, None).unwrap();
+        assert_eq!(outcome.freed_bytes, 0);
+        assert_eq!(outcome.agent, Some(offdesk_protocol::RunAgent::Antigravity));
+        assert_eq!(outcome.session_id.as_deref(), Some(nonexistent_session));
+        assert_eq!(outcome.cols, 120);
+        assert_eq!(outcome.rows, 40);
+    }
+
+    #[test]
+    fn resolve_wake_target_never_reuses_incompatible_hibernated_resume_on_runtime_switch() {
+        use crate::revive::{AgentKind, ResumeCommand};
+        use offdesk_protocol::RunAgent;
+
+        let hib_agy = HibernatedSession {
+            title: "bot".into(),
+            cwd: "/tmp".into(),
+            cols: 120,
+            rows: 40,
+            resume: Some(ResumeCommand {
+                agent: AgentKind::Antigravity,
+                argv: vec![
+                    "agy".into(),
+                    "--conversation".into(),
+                    "4ae4329b-951b-4cd5-bc68-4dbe50a5e81c".into(),
+                    "--dangerously-skip-permissions".into(),
+                ],
+            }),
+            session_id: Some("4ae4329b-951b-4cd5-bc68-4dbe50a5e81c".into()),
+            agent: Some(RunAgent::Antigravity),
+        };
+        let hib_claude = HibernatedSession {
+            title: "bot".into(),
+            cwd: "/tmp".into(),
+            cols: 120,
+            rows: 40,
+            resume: Some(ResumeCommand {
+                agent: AgentKind::Claude,
+                argv: vec!["claude".into(), "--resume".into(), "sess-1".into()],
+            }),
+            session_id: Some("sess-1".into()),
+            agent: Some(RunAgent::Claude),
+        };
+        let hib_codex = HibernatedSession {
+            title: "bot".into(),
+            cwd: "/tmp".into(),
+            cols: 120,
+            rows: 40,
+            resume: Some(ResumeCommand {
+                agent: AgentKind::Codex,
+                argv: vec!["codex".into(), "resume".into(), "thread-1".into()],
+            }),
+            session_id: Some("thread-1".into()),
+            agent: Some(RunAgent::Codex),
+        };
+
+        // 1. agy -> codex with empty resume_argv must NOT inherit old agy resume!
+        let (argv, agent) = resolve_wake_target(&[], Some(RunAgent::Codex), Some(&hib_agy));
+        assert!(argv.is_empty(), "expected fresh launch, got {argv:?}");
+        assert_eq!(agent, Some(RunAgent::Codex));
+
+        // 2. claude -> agy with empty resume_argv must NOT inherit old claude resume!
+        let (argv, agent) =
+            resolve_wake_target(&[], Some(RunAgent::Antigravity), Some(&hib_claude));
+        assert!(argv.is_empty(), "expected fresh launch, got {argv:?}");
+        assert_eq!(agent, Some(RunAgent::Antigravity));
+
+        // 3. codex -> claude with empty resume_argv must NOT inherit old codex resume!
+        let (argv, agent) = resolve_wake_target(&[], Some(RunAgent::Claude), Some(&hib_codex));
+        assert!(argv.is_empty(), "expected fresh launch, got {argv:?}");
+        assert_eq!(agent, Some(RunAgent::Claude));
+
+        // 4. Same-agent fallback still works when requested_argv is empty and agent matches.
+        let (argv, agent) =
+            resolve_wake_target(&[], Some(RunAgent::Antigravity), Some(&hib_agy));
+        assert_eq!(argv.first().map(String::as_str), Some("agy"));
+        assert_eq!(agent, Some(RunAgent::Antigravity));
+
+        // 5. Explicit mismatched requested_argv vs requested_agent prefers target agent fresh launch.
+        let stale_agy = vec!["agy".into(), "--conversation".into(), "old".into()];
+        let (argv, agent) = resolve_wake_target(&stale_agy, Some(RunAgent::Codex), Some(&hib_agy));
+        assert!(argv.is_empty(), "mismatched stale argv must be dropped: {argv:?}");
+        assert_eq!(agent, Some(RunAgent::Codex));
+
+        // 6. No requested agent & no requested argv -> falls back to hibernated session.
+        let (argv, agent) = resolve_wake_target(&[], None, Some(&hib_claude));
+        assert_eq!(argv, vec!["claude", "--resume", "sess-1"]);
+        assert_eq!(agent, Some(RunAgent::Claude));
+    }
+
+    #[test]
+    fn runtime_switch_builds_fresh_bot_startup_commands_for_codex_agy_and_claude() {
+        use offdesk_protocol::{AgentPermissionMode, RunAgent};
+
+        let tid = "77777777-7777-4777-8777-777777777777";
+        let no_settings = |_: &str,
+                           _: bool,
+                           _: Option<AgentPermissionMode>,
+                           _: Option<&[String]>|
+         -> Result<Option<PathBuf>, String> { Ok(None) };
+        let no_codex = |_: &str| -> Result<Option<String>, String> { Ok(None) };
+
+        // agy -> codex (fresh launch with Bot Auto -> --yolo)
+        let codex_cmd = build_wake_launch_command_with(
+            tid,
+            &[],
+            Some(RunAgent::Codex),
+            true,
+            false,
+            Some(AgentPermissionMode::Auto),
+            Some("v3-worker".into()),
+            None,
+            no_settings,
+            no_codex,
+        )
+        .unwrap()
+        .unwrap();
+        assert!(codex_cmd.contains("OFFDESK_RUN_ID="), "{codex_cmd}");
+        assert!(codex_cmd.contains(" codex --yolo"), "{codex_cmd}");
+        assert!(!codex_cmd.contains("agy"), "{codex_cmd}");
+
+        // claude -> agy (fresh launch with Bot Auto -> --dangerously-skip-permissions)
+        let agy_cmd = build_wake_launch_command_with(
+            tid,
+            &[],
+            Some(RunAgent::Antigravity),
+            true,
+            true,
+            Some(AgentPermissionMode::Auto),
+            Some("v3-dispatcher".into()),
+            None,
+            no_settings,
+            no_codex,
+        )
+        .unwrap()
+        .unwrap();
+        assert!(agy_cmd.contains("OFFDESK_RUN_ID="), "{agy_cmd}");
+        assert!(
+            agy_cmd.contains(" agy --dangerously-skip-permissions"),
+            "{agy_cmd}"
+        );
+        assert!(!agy_cmd.contains("claude"), "{agy_cmd}");
+
+        // codex -> claude (fresh launch with Bot Auto -> bypassPermissions + --settings)
+        let claude_cmd = build_wake_launch_command_with(
+            tid,
+            &[],
+            Some(RunAgent::Claude),
+            true,
+            false,
+            Some(AgentPermissionMode::Auto),
+            Some("v3-worker".into()),
+            None,
+            no_settings,
+            no_codex,
+        )
+        .unwrap()
+        .unwrap();
+        assert!(claude_cmd.contains("OFFDESK_RUN_ID="), "{claude_cmd}");
+        assert!(
+            claude_cmd.contains(" claude --permission-mode bypassPermissions --settings "),
+            "{claude_cmd}"
+        );
+        assert!(!claude_cmd.contains("codex"), "{claude_cmd}");
+    }
+
+    #[test]
+    fn prompt_ready_gate_handles_fresh_codex_claude_and_agy_after_runtime_switch() {
+        use offdesk_protocol::RunAgent;
+
+        // Fresh Codex: bare shell echo of startup command must NOT pass prematurely.
+        let mut codex_gate = PromptReadyGate::new();
+        let shell_echo = PromptReadySample {
+            detected_agent: Some(RunAgent::Codex),
+            screen: Some("> env OFFDESK_RUN_ID=123 codex --yolo\n".into()),
+            has_open_session: false,
+            ..Default::default()
+        };
+        assert!(!codex_gate.poll(Some(RunAgent::Codex), &shell_echo));
+        assert!(!codex_gate.poll(Some(RunAgent::Codex), &shell_echo));
+        assert!(!codex_gate.poll(Some(RunAgent::Codex), &shell_echo));
+
+        // Once Codex TUI renders its prompt/footer, passes after 3 polls (1.5s).
+        let codex_tui = PromptReadySample {
+            detected_agent: Some(RunAgent::Codex),
+            screen: Some("OpenAI Codex\n› \n? for shortcuts   100% context left".into()),
+            has_open_session: false,
+            ..Default::default()
+        };
+        assert!(!codex_gate.poll(Some(RunAgent::Codex), &codex_tui));
+        assert!(!codex_gate.poll(Some(RunAgent::Codex), &codex_tui));
+        assert!(codex_gate.poll(Some(RunAgent::Codex), &codex_tui));
+
+        // Unknown future Codex TUI still passes via 10-poll (5s) idle safety net.
+        let mut fallback_gate = PromptReadyGate::new();
+        let unknown_tui = PromptReadySample {
+            detected_agent: Some(RunAgent::Codex),
+            screen: Some("custom minimal banner".into()),
+            has_open_session: false,
+            ..Default::default()
+        };
+        for _ in 0..9 {
+            assert!(!fallback_gate.poll(Some(RunAgent::Codex), &unknown_tui));
+        }
+        assert!(fallback_gate.poll(Some(RunAgent::Codex), &unknown_tui));
+
+        // Fresh Claude: shell echo of `OFFDESK_RUN_ID=...` must NOT count as Claude prompt.
+        let mut claude_gate = PromptReadyGate::new();
+        let claude_echo = PromptReadySample {
+            detected_agent: Some(RunAgent::Claude),
+            screen: Some("> env OFFDESK_RUN_ID=123 claude --permission-mode bypassPermissions".into()),
+            ..Default::default()
+        };
+        for _ in 0..4 {
+            assert!(!claude_gate.poll(Some(RunAgent::Claude), &claude_echo));
+        }
+        // SessionStart hook firing immediately unblocks fresh Claude.
+        let claude_hooked = PromptReadySample {
+            detected_agent: Some(RunAgent::Claude),
+            saw_hook_idle: true,
+            ..Default::default()
+        };
+        assert!(claude_gate.poll(Some(RunAgent::Claude), &claude_hooked));
+
+        // Fresh Antigravity: zero-turn agy with `? for shortcuts` footer passes in 3 polls.
+        let mut agy_gate = PromptReadyGate::new();
+        let agy_fresh = PromptReadySample {
+            detected_agent: Some(RunAgent::Antigravity),
+            screen: Some("Antigravity\n? for shortcuts".into()),
+            has_open_session: false,
+            ..Default::default()
+        };
+        assert!(!agy_gate.poll(Some(RunAgent::Antigravity), &agy_fresh));
+        assert!(!agy_gate.poll(Some(RunAgent::Antigravity), &agy_fresh));
+        assert!(agy_gate.poll(Some(RunAgent::Antigravity), &agy_fresh));
     }
 }

@@ -35,7 +35,7 @@ pub const DELIVERY_GIVE_UP_MS: i64 = 24 * 3_600_000;
 /// re-sent, to keep the at-most-once promise.
 pub const SENDING_STALE_MS: i64 = 60_000;
 /// Delivery states that may still be retried.
-pub const RETRYABLE: &[&str] = &["pending", "held_typing", "held_no_agent", "held_confirmation"];
+pub const RETRYABLE: &[&str] = &["pending", "held_typing", "held_no_agent", "held_confirmation", "held_waking"];
 /// Characters of a message's free text that go into the typed line (the node accepts about
 /// 2000 characters per line).
 const LINE_CLIP: usize = 1_200;
@@ -64,7 +64,10 @@ pub fn init_schema(conn: &Connection) -> rusqlite::Result<()> {
         );
         CREATE INDEX IF NOT EXISTS idx_bot_messages_due
             ON bot_messages(delivery_status, created_at)
-            WHERE delivery_status IN ('pending', 'held_typing', 'held_no_agent', 'held_confirmation', 'sending');
+            WHERE delivery_status IN ('pending', 'held_typing', 'held_no_agent', 'held_confirmation', 'held_waking', 'sending');
+        CREATE INDEX IF NOT EXISTS idx_bot_messages_waking
+            ON bot_messages(delivery_status, created_at)
+            WHERE delivery_status = 'held_waking';
         CREATE INDEX IF NOT EXISTS idx_bot_messages_target ON bot_messages(to_bot_id, created_at DESC);
         CREATE INDEX IF NOT EXISTS idx_bot_messages_user ON bot_messages(user_id, created_at DESC);
         ",
@@ -480,6 +483,28 @@ pub fn queue_line_notice(conn: &Connection, user_id: &str, to_bot_id: &str, text
 
 /// `queue_line_notice` that returns the queued message's id.
 pub fn queue_line_notice_id(conn: &Connection, user_id: &str, to_bot_id: &str, text: &str) -> rusqlite::Result<Option<String>> {
+    queue_line_with_kind(conn, user_id, to_bot_id, "notice", text)
+}
+
+/// Queue a runtime-switch context handoff line (`kind = "context_handoff"`). Unlike regular
+/// notices, the background delivery loop will not auto-wake an intentionally hibernated Bot
+/// for a `context_handoff`; it is delivered once the Bot wakes into its new runtime.
+pub fn queue_context_handoff_id(
+    conn: &Connection,
+    user_id: &str,
+    to_bot_id: &str,
+    text: &str,
+) -> rusqlite::Result<Option<String>> {
+    queue_line_with_kind(conn, user_id, to_bot_id, "context_handoff", text)
+}
+
+fn queue_line_with_kind(
+    conn: &Connection,
+    user_id: &str,
+    to_bot_id: &str,
+    kind: &str,
+    text: &str,
+) -> rusqlite::Result<Option<String>> {
     let Some(target) = get_bot(conn, user_id, to_bot_id)?.filter(|b| b.archived_at.is_none()) else {
         return Ok(None);
     };
@@ -489,8 +514,8 @@ pub fn queue_line_notice_id(conn: &Connection, user_id: &str, to_bot_id: &str, t
         "INSERT INTO bot_messages
             (id, user_id, space_id, from_bot_id, to_bot_id, kind, item_id, text, delivery_status,
              delivery_updated_at, created_at)
-         VALUES (?1, ?2, ?3, NULL, ?4, 'notice', NULL, ?5, 'pending', ?6, ?6)",
-        params![id, user_id, target.space_id, target.id, text, now],
+         VALUES (?1, ?2, ?3, NULL, ?4, ?5, NULL, ?6, 'pending', ?7, ?7)",
+        params![id, user_id, target.space_id, target.id, kind, text, now],
     )?;
     Ok(Some(id))
 }

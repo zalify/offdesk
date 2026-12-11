@@ -92,6 +92,15 @@ impl HubRouter {
             .insert(attach_id, (machine_id, terminal_id));
     }
 
+    /// Whether any full-view (non-preview) browser viewer is attached to this terminal.
+    pub fn has_viewers(&self, machine_id: &str, terminal_id: &str) -> bool {
+        let inner = self.inner.read().unwrap();
+        inner
+            .attach_to_terminal
+            .iter()
+            .any(|(id, (m, t))| m == machine_id && t == terminal_id && !inner.previews.contains(id))
+    }
+
     /// Every full-view attach of a terminal — a desk, a phone, a second tab —
     /// and not its thumbnails. With `window-size manual` the window follows
     /// the controller's resize alone; these are the clients that must be
