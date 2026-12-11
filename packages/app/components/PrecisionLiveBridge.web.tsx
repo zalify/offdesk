@@ -196,6 +196,11 @@ export function PrecisionLiveBridge({
       if (snapshot) {
         setHubSnapshot(snapshot);
         const sessions = snapshot.agent_sessions ?? [];
+        const customTitleById = new Map<string, string>();
+        for (const term of snapshot.terminals ?? []) {
+          const custom = term.custom_title?.trim();
+          if (custom) customTitleById.set(term.id, custom);
+        }
         const liveItems: {
           id: string;
           title: string;
@@ -208,7 +213,8 @@ export function PrecisionLiveBridge({
           sessions.length > 0
             ? sessions.map((s) => ({
                 id: s.id,
-                title: s.title || s.cwd || s.agent_kind,
+                title:
+                  customTitleById.get(s.id) || s.title || s.cwd || s.agent_kind,
                 cwd: s.cwd || "~",
                 machineId: s.machine_id,
                 agentKind: s.agent_kind,
@@ -217,7 +223,11 @@ export function PrecisionLiveBridge({
               }))
             : (snapshot.terminals ?? []).map((term) => ({
                 id: term.id,
-                title: term.title || term.cwd || "Terminal",
+                title:
+                  term.custom_title?.trim() ||
+                  term.title ||
+                  term.cwd ||
+                  "Terminal",
                 cwd: term.cwd || "~",
                 machineId: term.machine_id,
                 agentKind: "terminal",
@@ -637,7 +647,9 @@ export function PrecisionLiveBridge({
           ? {
               ...prev,
               terminals: (prev.terminals ?? []).map((t) =>
-                t.id === record.id ? { ...t, title: trimmed } : t,
+                t.id === record.id
+                  ? { ...t, title: trimmed, custom_title: trimmed }
+                  : t,
               ),
               agent_sessions: (prev.agent_sessions ?? []).map((s) =>
                 s.id === record.id ? { ...s, title: trimmed } : s,
@@ -677,8 +689,19 @@ export function PrecisionLiveBridge({
               }
             : prev,
         );
-        if (record.machineId) {
-          void destroyTerminal(record.machineId, record.id).catch(() => {});
+        const targetMachineId = record.machineId || primaryMachine?.id;
+        if (targetMachineId) {
+          const deviceId = getDeviceId();
+          void (async () => {
+            try {
+              await requestControl(targetMachineId, deviceId);
+            } catch {
+              // Best-effort control acquisition before destroy
+            }
+            await destroyTerminal(targetMachineId, record.id, deviceId).catch(
+              () => {},
+            );
+          })();
         }
       }
     },
