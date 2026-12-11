@@ -10,6 +10,7 @@ import {
   ShieldCheck,
   Terminal,
   Wifi,
+  X,
 } from "lucide-react";
 import {
   isOdkRef,
@@ -258,6 +259,10 @@ export interface CloudMultiListViewProps {
   localRecords?: readonly LocalAgentTaskRecord[];
   /** Optional initial selected list key (`ALL`, `ODK`, `OFF`, `ZAL`, `MKT`). */
   initialListKey?: TaskListFilter;
+  /** Controlled selected list key (when task lists live in the outer left sidebar). */
+  selectedListKey?: TaskListFilter;
+  /** Callback when switching list key from mobile horizontal strip. */
+  onSelectListKey?: (key: TaskListFilter) => void;
   /** Optional initial status tab. */
   initialStatusTab?: TaskStatusTab;
   /** Optional search query controlled from parent. */
@@ -276,7 +281,8 @@ export function CloudMultiListView({
   tasks = MOCK_CLOUD_TASKS,
   localRecords,
   initialListKey = "ALL",
-  initialStatusTab = "all",
+  selectedListKey: controlledListKey,
+  onSelectListKey,
   searchQuery,
   onMoveToCloud,
   onOpenChat,
@@ -286,9 +292,14 @@ export function CloudMultiListView({
   const { locale, t } = useI18n();
   const isZh = locale === "zh-CN";
 
-  const [selectedListKey, setSelectedListKey] = useState<TaskListFilter>(initialListKey);
-  const [statusTab, setStatusTab] = useState<TaskStatusTab>(initialStatusTab);
+  const [internalListKey, setInternalListKey] = useState<TaskListFilter>(initialListKey);
+  const selectedListKey = controlledListKey ?? internalListKey;
+  const setSelectedListKey = (next: TaskListFilter) => {
+    setInternalListKey(next);
+    onSelectListKey?.(next);
+  };
   const [localQuery, setLocalQuery] = useState("");
+  const [selectedTaskId, setSelectedTaskId] = useState<string | null>(null);
   const [promotingTaskId, setPromotingTaskId] = useState<string | null>(null);
 
   const effectiveQuery = searchQuery ?? localQuery;
@@ -303,7 +314,7 @@ export function CloudMultiListView({
     [allTasks, lists],
   );
 
-  const tasksInSelectedList = useMemo(
+  const visibleTasks = useMemo(
     () =>
       filterCloudTasks(allTasks, {
         listKey: selectedListKey,
@@ -313,19 +324,14 @@ export function CloudMultiListView({
     [allTasks, selectedListKey, effectiveQuery],
   );
 
-  const statusCounts = useMemo(
-    () => countTasksByStatusTab(tasksInSelectedList),
-    [tasksInSelectedList],
-  );
-
-  const visibleTasks = useMemo(
+  const selectedTask = useMemo(
     () =>
-      filterCloudTasks(allTasks, {
-        listKey: selectedListKey,
-        statusTab,
-        query: effectiveQuery,
-      }),
-    [allTasks, selectedListKey, statusTab, effectiveQuery],
+      selectedTaskId
+        ? (visibleTasks.find((item) => item.id === selectedTaskId) ??
+          allTasks.find((item) => item.id === selectedTaskId) ??
+          null)
+        : null,
+    [allTasks, selectedTaskId, visibleTasks],
   );
 
   const cloudTeamLists = useMemo(
@@ -346,16 +352,139 @@ export function CloudMultiListView({
     return map;
   }, [lists]);
 
-  const statusTabs: readonly { id: TaskStatusTab; label: string }[] = [
-    { id: "all", label: isZh ? "全部" : "All" },
-    { id: "mine", label: isZh ? "与我相关" : "Mine" },
-    { id: "in-progress", label: isZh ? "进行中" : "In Progress" },
-    { id: "in-review", label: isZh ? "评审中" : "In Review" },
-  ];
-
   const handlePromoteSelect = (task: CloudTaskItem, targetListKey: string) => {
     setPromotingTaskId(null);
     onMoveToCloud?.(task, targetListKey);
+  };
+
+  const renderTaskDetail = (task: CloudTaskItem) => {
+    const promotable = isPromotableLocalTask(task);
+    const originList = listMap.get(task.listKey);
+    const showPromotePicker = promotingTaskId === task.id;
+
+    return (
+      <div className="flex h-full min-h-0 flex-col bg-background text-foreground">
+        {/* Detail Header */}
+        <div className="flex h-12 shrink-0 items-center justify-between gap-2 px-4">
+          <div className="flex min-w-0 items-center gap-2">
+            <span
+              className={cn(
+                "h-2 w-2 shrink-0 rounded-full",
+                statusDotClass(task.status),
+              )}
+            />
+            <span className="font-mono text-xs font-semibold text-foreground-secondary">
+              {task.ref}
+            </span>
+          </div>
+          <Button
+            variant="ghost"
+            size="icon-xs"
+            onClick={() => setSelectedTaskId(null)}
+            aria-label={isZh ? "关闭详情" : "Close detail"}
+          >
+            <X size={15} strokeWidth={1.8} />
+          </Button>
+        </div>
+
+        {/* Inner White CardPanel */}
+        <div className="-mx-px -mb-px flex min-h-0 flex-1 flex-col gap-5 overflow-y-auto rounded-t-xl border-t border-border-outline bg-surface p-4">
+          <div className="flex flex-col gap-2.5">
+            <h3 className="m-0 font-sans text-[15px] font-semibold leading-snug text-foreground">
+              {task.title}
+            </h3>
+            <div className="flex flex-wrap items-center gap-1.5">
+              <Badge variant="muted" className="gap-1.5">
+                <span
+                  className={cn(
+                    "h-1.5 w-1.5 rounded-full",
+                    statusDotClass(task.status),
+                  )}
+                />
+                <span>{statusLabel(task.status, isZh)}</span>
+              </Badge>
+              <Badge variant="muted">
+                {promotable
+                  ? isZh
+                    ? "本地 ODK"
+                    : "Local ODK"
+                  : `${task.listKey}${originList ? ` · ${originList.name}` : ""}`}
+              </Badge>
+              {task.machineName ? (
+                <Badge variant="mono">{task.machineName}</Badge>
+              ) : null}
+            </div>
+          </div>
+
+          {/* Actions section */}
+          <div className="flex flex-col gap-2.5 border-t border-border-outline pt-4">
+            <span className="font-sans text-[11.5px] font-medium text-foreground-muted">
+              {isZh ? "操作" : "Actions"}
+            </span>
+            <div className="flex flex-wrap items-center gap-2">
+              <Button
+                type="button"
+                variant="default"
+                size="sm"
+                data-testid={`chat-action-${task.ref}`}
+                onClick={() => onOpenChat?.(task)}
+              >
+                <MessageSquare size={14} strokeWidth={1.8} />
+                <span>{t("tasks.openChat")}</span>
+              </Button>
+
+              {promotable && cloudTeamLists.length > 0 ? (
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  data-testid={`move-to-cloud-${task.ref}`}
+                  onClick={() => {
+                    if (cloudTeamLists.length === 1 && cloudTeamLists[0]) {
+                      handlePromoteSelect(task, cloudTeamLists[0].key);
+                    } else {
+                      setPromotingTaskId((prev) =>
+                        prev === task.id ? null : task.id,
+                      );
+                    }
+                  }}
+                >
+                  <ArrowUpRight size={14} strokeWidth={1.8} />
+                  <span>{t("tasks.moveToCloud")}</span>
+                </Button>
+              ) : null}
+            </div>
+
+            {promotable && showPromotePicker && cloudTeamLists.length > 0 ? (
+              <div
+                data-testid={`promote-picker-${task.ref}`}
+                className="flex flex-col gap-2 rounded-xl border border-border-outline bg-background p-3"
+              >
+                <span className="font-sans text-xs text-foreground-secondary">
+                  {isZh ? "选择目标云端清单：" : "Select destination Cloud list:"}
+                </span>
+                <div className="flex flex-wrap items-center gap-1.5">
+                  {cloudTeamLists.map((dest) => (
+                    <Button
+                      key={dest.id}
+                      type="button"
+                      variant="outline"
+                      size="xs"
+                      onClick={() => handlePromoteSelect(task, dest.key)}
+                    >
+                      <Plus size={11} strokeWidth={1.75} />
+                      <span>
+                        {dest.key} · {dest.name}
+                      </span>
+                    </Button>
+                  ))}
+                </div>
+              </div>
+            ) : null}
+          </div>
+        </div>
+      </div>
+    );
   };
 
   return (
@@ -363,145 +492,65 @@ export function CloudMultiListView({
       data-testid="cloud-multi-list-view"
       aria-label={t("nav.tasks")}
       className={cn(
-        "flex h-full min-h-0 flex-col overflow-hidden bg-background text-foreground md:grid md:grid-cols-[minmax(196px,232px)_minmax(0,1fr)]",
+        "relative flex h-full min-h-0 overflow-hidden bg-background text-foreground",
         className,
       )}
     >
-      {/* Mobile / narrow horizontal list switcher strip */}
-      <div
-        aria-label={isZh ? "任务清单" : "Task lists"}
-        className="flex shrink-0 items-center gap-1.5 overflow-x-auto border-b border-border-outline bg-background px-3 py-2 md:hidden"
-      >
-        <button
-          type="button"
-          onClick={() => setSelectedListKey("ALL")}
-          className={cn(
-            "inline-flex h-7 shrink-0 items-center gap-1.5 rounded-lg border px-2.5 text-xs transition-colors",
-            selectedListKey === "ALL"
-              ? "border-border-outline bg-surface font-semibold text-foreground shadow-xs"
-              : "border-transparent bg-transparent font-medium text-foreground-secondary",
-          )}
-        >
-          <span>{t("tasks.all")}</span>
-          <span className="font-mono text-[11px] text-foreground-muted">
-            {listCounts.ALL ?? 0}
-          </span>
-        </button>
-        <button
-          type="button"
-          onClick={() => setSelectedListKey("ODK")}
-          className={cn(
-            "inline-flex h-7 shrink-0 items-center gap-1.5 rounded-lg border px-2.5 text-xs transition-colors",
-            selectedListKey === "ODK"
-              ? "border-border-outline bg-surface font-semibold text-foreground shadow-xs"
-              : "border-transparent bg-transparent font-medium text-foreground-secondary",
-          )}
-        >
-          <span className="font-mono text-[10.5px] text-foreground-muted">
-            {personalList?.key ?? "ODK"}
-          </span>
-          <span>{t("tasks.personalLocal")}</span>
-          <span className="font-mono text-[11px] text-foreground-muted">
-            {listCounts.ODK ?? 0}
-          </span>
-        </button>
-        {cloudTeamLists.map((list) => {
-          const active = selectedListKey === list.key;
-          return (
+      {/* Main full-width task list pane (no inner left sidebar, no status tabs) */}
+      <div className="flex min-h-0 min-w-0 flex-1 flex-col">
+        {/* Mobile-only list switcher strip (only shown when Cloud team lists exist) */}
+        {cloudTeamLists.length > 0 ? (
+          <div
+            aria-label={isZh ? "任务清单" : "Task lists"}
+            className="flex shrink-0 items-center gap-1.5 overflow-x-auto border-b border-border-outline bg-background px-3 py-2 md:hidden"
+          >
             <button
-              key={`mobile-${list.id}`}
               type="button"
-              onClick={() => setSelectedListKey(list.key)}
+              onClick={() => setSelectedListKey("ALL")}
               className={cn(
                 "inline-flex h-7 shrink-0 items-center gap-1.5 rounded-lg border px-2.5 text-xs transition-colors",
-                active
+                selectedListKey === "ALL"
                   ? "border-border-outline bg-surface font-semibold text-foreground shadow-xs"
                   : "border-transparent bg-transparent font-medium text-foreground-secondary",
               )}
             >
-              <span className={cn("font-mono text-[10.5px]", active ? "text-brand" : "text-foreground-muted")}>
-                {list.key}
-              </span>
-              <span>{list.name}</span>
+              <span>{t("tasks.all")}</span>
               <span className="font-mono text-[11px] text-foreground-muted">
-                {listCounts[list.key] ?? 0}
+                {listCounts.ALL ?? 0}
               </span>
             </button>
-          );
-        })}
-      </div>
-
-      {/* Desktop left list switcher rail */}
-      <aside
-        aria-label={isZh ? "任务清单" : "Task lists"}
-        className="hidden flex-col gap-3.5 overflow-y-auto border-r border-border-outline bg-background-secondary px-2.5 py-3 md:flex"
-      >
-        <div className="flex flex-col gap-1">
-          <button
-            type="button"
-            data-testid="list-switch-ALL"
-            aria-current={selectedListKey === "ALL" ? "page" : undefined}
-            onClick={() => setSelectedListKey("ALL")}
-            className={cn(
-              "flex w-full cursor-pointer items-center justify-between gap-2 rounded-md border px-2.5 py-1.5 text-left font-sans text-[12.5px] transition-colors",
-              selectedListKey === "ALL"
-                ? "border-border-outline bg-surface font-semibold text-foreground shadow-sm"
-                : "border-transparent bg-transparent font-medium text-foreground-secondary hover:bg-surface-hover/60 hover:text-foreground",
-            )}
-          >
-            <span>{t("tasks.all")}</span>
-            <span className="font-mono text-[11px] text-foreground-muted">
-              {listCounts.ALL ?? 0}
-            </span>
-          </button>
-
-          <button
-            type="button"
-            data-testid="list-switch-ODK"
-            aria-current={selectedListKey === "ODK" ? "page" : undefined}
-            onClick={() => setSelectedListKey("ODK")}
-            className={cn(
-              "flex w-full cursor-pointer items-center justify-between gap-2 rounded-md border px-2.5 py-1.5 text-left font-sans text-[12.5px] transition-colors",
-              selectedListKey === "ODK"
-                ? "border-border-outline bg-surface font-semibold text-foreground shadow-sm"
-                : "border-transparent bg-transparent font-medium text-foreground-secondary hover:bg-surface-hover/60 hover:text-foreground",
-            )}
-          >
-            <span className="inline-flex min-w-0 items-center gap-1.5">
+            <button
+              type="button"
+              onClick={() => setSelectedListKey("ODK")}
+              className={cn(
+                "inline-flex h-7 shrink-0 items-center gap-1.5 rounded-lg border px-2.5 text-xs transition-colors",
+                selectedListKey === "ODK"
+                  ? "border-border-outline bg-surface font-semibold text-foreground shadow-xs"
+                  : "border-transparent bg-transparent font-medium text-foreground-secondary",
+              )}
+            >
               <span className="font-mono text-[10.5px] text-foreground-muted">
                 {personalList?.key ?? "ODK"}
               </span>
-              <span className="truncate">{t("tasks.personalLocal")}</span>
-            </span>
-            <span className="font-mono text-[11px] text-foreground-muted">
-              {listCounts.ODK ?? 0}
-            </span>
-          </button>
-        </div>
-
-        {/* Cloud team lists */}
-        <div className="flex flex-col gap-1">
-          <div className="px-2.5 font-sans text-[10.5px] font-semibold tracking-wide text-foreground-muted">
-            {isZh ? "云端团队清单" : "Cloud Team Lists"}
-          </div>
-
-          {cloudTeamLists.map((list) => {
-            const active = selectedListKey === list.key;
-            return (
-              <button
-                key={list.id}
-                type="button"
-                data-testid={`list-switch-${list.key}`}
-                aria-current={active ? "page" : undefined}
-                onClick={() => setSelectedListKey(list.key)}
-                className={cn(
-                  "flex w-full cursor-pointer items-center justify-between gap-2 rounded-md border px-2.5 py-1.5 text-left font-sans text-[12.5px] transition-colors",
-                  active
-                    ? "border-border-outline bg-surface font-semibold text-foreground shadow-sm"
-                    : "border-transparent bg-transparent font-medium text-foreground-secondary hover:bg-surface-hover/60 hover:text-foreground",
-                )}
-              >
-                <span className="inline-flex min-w-0 items-center gap-1.5">
+              <span>{t("tasks.personalLocal")}</span>
+              <span className="font-mono text-[11px] text-foreground-muted">
+                {listCounts.ODK ?? 0}
+              </span>
+            </button>
+            {cloudTeamLists.map((list) => {
+              const active = selectedListKey === list.key;
+              return (
+                <button
+                  key={`mobile-${list.id}`}
+                  type="button"
+                  onClick={() => setSelectedListKey(list.key)}
+                  className={cn(
+                    "inline-flex h-7 shrink-0 items-center gap-1.5 rounded-lg border px-2.5 text-xs transition-colors",
+                    active
+                      ? "border-border-outline bg-surface font-semibold text-foreground shadow-xs"
+                      : "border-transparent bg-transparent font-medium text-foreground-secondary",
+                  )}
+                >
                   <span
                     className={cn(
                       "font-mono text-[10.5px]",
@@ -510,83 +559,47 @@ export function CloudMultiListView({
                   >
                     {list.key}
                   </span>
-                  <span className="truncate">{list.name}</span>
-                </span>
-                <span className="font-mono text-[11px] text-foreground-muted">
-                  {listCounts[list.key] ?? 0}
-                </span>
-              </button>
-            );
-          })}
-        </div>
-      </aside>
-
-      {/* Main task list pane */}
-      <div className="flex min-h-0 min-w-0 flex-1 flex-col">
-        {/* Header + status tabs on Coss muted surface */}
-        <header className="flex flex-col bg-transparent">
-          <div
-            data-tauri-drag-region
-            className="flex flex-wrap items-center justify-between gap-2 px-3 pb-1.5 pt-2.5 sm:px-4 sm:pt-3"
-            style={{ WebkitAppRegion: "drag" } as React.CSSProperties}
-          >
-            <div className="flex min-w-0 items-center gap-2">
-              <h2 className="m-0 truncate font-sans text-[15px] font-semibold text-foreground">
-                {selectedListKey === "ALL"
-                  ? t("tasks.all")
-                  : selectedListKey === "ODK"
-                    ? t("tasks.personalLocal")
-                    : (listMap.get(selectedListKey)?.name ?? selectedListKey)}
-              </h2>
-              <Badge variant="mono" className="shrink-0">
-                {t("tasks.count", { count: visibleTasks.length })}
-              </Badge>
-            </div>
-
-            {searchQuery === undefined ? (
-              <Input
-                type="search"
-                inputSize="sm"
-                value={localQuery}
-                onChange={(e) => setLocalQuery(e.target.value)}
-                placeholder={t("nav.searchPlaceholder")}
-                aria-label={t("nav.searchPlaceholder")}
-                className="w-full sm:w-60"
-                style={{ WebkitAppRegion: "no-drag" } as React.CSSProperties}
-              />
-            ) : null}
-          </div>
-
-          <div
-            role="tablist"
-            aria-label={isZh ? "任务状态筛选" : "Task status filter"}
-            className="flex min-h-[34px] items-center gap-0.5 overflow-x-auto px-2"
-          >
-            {statusTabs.map((tab) => {
-              const selected = statusTab === tab.id;
-              return (
-                <button
-                  key={tab.id}
-                  type="button"
-                  role="tab"
-                  aria-selected={selected}
-                  data-testid={`status-tab-${tab.id}`}
-                  onClick={() => setStatusTab(tab.id)}
-                  className={cn(
-                    "inline-flex h-[34px] shrink-0 cursor-pointer items-center gap-1.5 border-b-2 px-2.5 font-sans text-[13px] transition-colors",
-                    selected
-                      ? "border-brand font-semibold text-foreground"
-                      : "border-transparent font-medium text-foreground-secondary hover:text-foreground",
-                  )}
-                >
-                  <span>{tab.label}</span>
+                  <span>{list.name}</span>
                   <span className="font-mono text-[11px] text-foreground-muted">
-                    {statusCounts[tab.id]}
+                    {listCounts[list.key] ?? 0}
                   </span>
                 </button>
               );
             })}
           </div>
+        ) : null}
+
+        {/* Clean 48px Coss muted header (title + count + search) */}
+        <header
+          data-tauri-drag-region
+          className="flex min-h-12 shrink-0 flex-wrap items-center justify-between gap-2 px-4 py-2"
+          style={{ WebkitAppRegion: "drag" } as React.CSSProperties}
+        >
+          <div className="flex min-w-0 items-center gap-2">
+            <h2 className="m-0 truncate font-sans text-[15px] font-semibold text-foreground">
+              {selectedListKey === "ALL"
+                ? t("tasks.all")
+                : selectedListKey === "ODK"
+                  ? t("tasks.personalLocal")
+                  : (listMap.get(selectedListKey)?.name ?? selectedListKey)}
+            </h2>
+            <Badge variant="mono" className="shrink-0">
+              {t("tasks.count", { count: visibleTasks.length })}
+            </Badge>
+          </div>
+
+          {searchQuery === undefined ? (
+            <Input
+              type="search"
+              inputSize="sm"
+              value={localQuery}
+              onChange={(e) => setLocalQuery(e.target.value)}
+              placeholder={t("nav.searchPlaceholder")}
+              aria-label={t("nav.searchPlaceholder")}
+              className="w-full sm:w-60"
+              style={{ WebkitAppRegion: "no-drag" } as React.CSSProperties}
+            />
+          ) : null}
         </header>
 
         {/* Coss UI Inner White CardPanel (rounded-t-xl) */}
@@ -600,130 +613,86 @@ export function CloudMultiListView({
             </div>
           ) : (
             visibleTasks.map((task) => {
-              const promotable = isPromotableLocalTask(task);
-              const hasActiveChat = Boolean(task.agentName);
+              const active = selectedTask?.id === task.id;
               const originList = listMap.get(task.listKey);
-              const showPromotePicker = promotingTaskId === task.id;
+              const showOriginTag =
+                selectedListKey === "ALL" && !isPromotableLocalTask(task);
 
               return (
-                <div
+                <button
                   key={task.id}
+                  type="button"
                   role="listitem"
                   data-testid={`task-row-${task.ref}`}
-                  className="flex flex-col gap-2 border-b border-border-outline bg-surface px-3.5 py-2.5"
+                  onClick={() => {
+                    setSelectedTaskId(task.id);
+                    onSelectTask?.(task);
+                  }}
+                  className={cn(
+                    "flex w-full cursor-pointer items-center justify-between gap-3 border-0 border-b border-border-outline px-4 py-3 text-left transition-colors",
+                    active
+                      ? "bg-surface-hover/55 text-foreground"
+                      : "bg-surface text-foreground hover:bg-surface-hover/35",
+                  )}
                 >
-                  <div className="flex flex-wrap items-center justify-between gap-3">
-                    {/* Left: status dot + monospace ref + title + quiet origin tag */}
-                    <div
-                      onClick={() => onSelectTask?.(task)}
+                  <div className="flex min-w-0 flex-1 items-center gap-2.5">
+                    <span
                       className={cn(
-                        "flex min-w-0 flex-1 items-center gap-2",
-                        onSelectTask ? "cursor-pointer" : "cursor-default",
+                        "h-1.5 w-1.5 shrink-0 rounded-full",
+                        statusDotClass(task.status),
                       )}
-                    >
-                      <span
-                        className={cn(
-                          "h-1.5 w-1.5 shrink-0 rounded-full",
-                          statusDotClass(task.status),
-                        )}
-                        title={statusLabel(task.status, isZh)}
-                        aria-label={statusLabel(task.status, isZh)}
-                      />
-                      <span className="shrink-0 font-mono text-[11.5px] font-semibold text-foreground-secondary">
-                        {task.ref}
-                      </span>
-                      <span className="truncate font-sans text-[13px] font-medium text-foreground">
-                        {task.title}
-                      </span>
-                      <Badge variant="muted" className="shrink-0 text-[11px]">
-                        {promotable
-                          ? isZh
-                            ? "本地 ODK"
-                            : "Local ODK"
-                          : `${task.listKey}${originList ? ` · ${originList.name}` : ""}`}
-                      </Badge>
-                    </div>
-
-                    {/* Right: active Agent status dot + Move to Cloud + Open/Start Chat */}
-                    <div className="inline-flex shrink-0 flex-wrap items-center gap-2">
-                      {task.agentName || task.machineName ? (
-                        <Badge
-                          variant="mono"
-                          dot={task.agentName ? "run" : "idle"}
-                        >
-                          {task.agentName ?? task.machineName}
-                        </Badge>
-                      ) : null}
-
-                      {promotable ? (
-                        <Button
-                          type="button"
-                          variant="secondary"
-                          size="xs"
-                          data-testid={`move-to-cloud-${task.ref}`}
-                          onClick={() => {
-                            if (cloudTeamLists.length === 1 && cloudTeamLists[0]) {
-                              handlePromoteSelect(task, cloudTeamLists[0].key);
-                            } else {
-                              setPromotingTaskId((prev) =>
-                                prev === task.id ? null : task.id,
-                              );
-                            }
-                          }}
-                        >
-                          <ArrowUpRight size={12} strokeWidth={1.75} />
-                          <span>{t("tasks.moveToCloud")}</span>
-                        </Button>
-                      ) : null}
-
-                      <Button
-                        type="button"
-                        variant="outline"
-                        size="xs"
-                        data-testid={`chat-action-${task.ref}`}
-                        onClick={() => onOpenChat?.(task)}
-                      >
-                        <MessageSquare size={12} strokeWidth={1.75} />
-                        <span>
-                          {hasActiveChat ? t("tasks.openChat") : t("tasks.startChat")}
-                        </span>
-                      </Button>
-                    </div>
+                      title={statusLabel(task.status, isZh)}
+                      aria-label={statusLabel(task.status, isZh)}
+                    />
+                    <span className="shrink-0 font-mono text-xs font-semibold text-foreground-secondary">
+                      {task.ref}
+                    </span>
+                    <span className="min-w-0 flex-1 truncate font-sans text-[13.5px] font-medium text-foreground">
+                      {task.title}
+                    </span>
                   </div>
 
-                  {/* Inline target Cloud list picker when promoting an ODK-* task */}
-                  {promotable && showPromotePicker && cloudTeamLists.length > 0 ? (
-                    <div
-                      data-testid={`promote-picker-${task.ref}`}
-                      className="flex flex-wrap items-center justify-between gap-2 rounded-lg bg-background px-2.5 py-2"
-                    >
-                      <span className="font-sans text-[11.5px] text-foreground-secondary">
-                        {isZh ? "选择目标云端清单：" : "Select destination Cloud list:"}
-                      </span>
-                      <div className="inline-flex flex-wrap items-center gap-1.5">
-                        {cloudTeamLists.map((dest) => (
-                          <Button
-                            key={dest.id}
-                            type="button"
-                            variant="outline"
-                            size="xs"
-                            onClick={() => handlePromoteSelect(task, dest.key)}
-                          >
-                            <Plus size={11} strokeWidth={1.75} />
-                            <span>
-                              {dest.key} · {dest.name}
-                            </span>
-                          </Button>
-                        ))}
-                      </div>
-                    </div>
-                  ) : null}
-                </div>
+                  <div className="flex shrink-0 items-center gap-2">
+                    {showOriginTag ? (
+                      <Badge variant="muted" className="text-[11px]">
+                        {originList ? originList.name : task.listKey}
+                      </Badge>
+                    ) : null}
+                    <span className="text-xs text-foreground-muted">
+                      {statusLabel(task.status, isZh)}
+                    </span>
+                  </div>
+                </button>
               );
             })
           )}
         </div>
       </div>
+
+      {/* Desktop Right Task Detail Panel */}
+      {selectedTask ? (
+        <aside
+          data-testid="task-detail-panel"
+          className="hidden w-[340px] shrink-0 flex-col overflow-hidden border-l border-border-outline bg-background md:flex lg:w-[380px]"
+        >
+          {renderTaskDetail(selectedTask)}
+        </aside>
+      ) : null}
+
+      {/* Mobile Task Detail Bottom Sheet */}
+      {selectedTask ? (
+        <div
+          className="fixed inset-0 z-[1100] flex flex-col justify-end bg-black/35 backdrop-blur-[1px] md:hidden"
+          onClick={() => setSelectedTaskId(null)}
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="flex h-[70dvh] w-full flex-col overflow-hidden rounded-t-2xl border-t border-border-outline bg-background shadow-2xl"
+          >
+            {renderTaskDetail(selectedTask)}
+          </div>
+        </div>
+      ) : null}
     </section>
   );
 }

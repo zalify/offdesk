@@ -23,9 +23,15 @@ import { LiveCanvasStage } from "./LiveCanvasStage.web";
 import { TaskDocStage, type TaskDocData } from "./TaskDocStage.web";
 import {
   CloudMultiListView,
+  countTasksByList,
   LoggedOutCloudCard,
+  mergeLocalTasksWithCloudTasks,
   NoHubDegradedView,
+  type TaskListFilter,
 } from "./CloudMultiListView.web";
+import { MOCK_CLOUD_TASK_LISTS, MOCK_CLOUD_TASKS } from "@/lib/cloudMockData";
+import { cn } from "@/lib/cn";
+import { useI18n } from "@/lib/i18n";
 import {
   PrecisionFilesView,
   type FilesMachineOption,
@@ -187,7 +193,25 @@ export function PrecisionWorkbench({
   const { width, height } = useViewportSize();
   const formFactor = resolveMobileFormFactor(width, height);
   const { theme, setTheme, accent, setAccent } = useTheme();
+  const { locale, t } = useI18n();
+  const isZh = locale === "zh-CN";
   const [terminalDark, setTerminalDark] = useState<boolean>(readTerminalDark);
+  const [selectedTaskListKey, setSelectedTaskListKey] =
+    useState<TaskListFilter>("ALL");
+
+  const effectiveTaskLists = cloudLists ?? MOCK_CLOUD_TASK_LISTS;
+  const effectiveMergedTasks = mergeLocalTasksWithCloudTasks(
+    threads ?? [],
+    cloudTasks ?? MOCK_CLOUD_TASKS,
+  );
+  const taskListCounts = countTasksByList(
+    effectiveMergedTasks,
+    effectiveTaskLists,
+    false,
+  );
+  const cloudTeamTaskLists = effectiveTaskLists.filter(
+    (l) => l.kind === "team",
+  );
 
   const appearance =
     theme === "system" ? "system" : theme === "paper" ? "light" : "dark";
@@ -318,6 +342,8 @@ export function PrecisionWorkbench({
           lists={cloudLists}
           tasks={cloudTasks}
           localRecords={threads}
+          selectedListKey={selectedTaskListKey}
+          onSelectListKey={setSelectedTaskListKey}
           onMoveToCloud={onMoveToCloud}
           onOpenChat={(task) => {
             onOpenTaskChat?.(task);
@@ -327,6 +353,89 @@ export function PrecisionWorkbench({
       ) : (
         <LoggedOutCloudCard />
       ),
+    renderTasksSidebar: () => (
+      <div className="flex flex-col gap-3">
+        <div className="flex flex-col gap-0.5">
+          <div className="px-2.5 pb-1 font-sans text-xs font-medium text-foreground-muted">
+            {isZh ? "任务清单" : "Task Lists"}
+          </div>
+          <button
+            type="button"
+            onClick={() => setSelectedTaskListKey("ALL")}
+            className={cn(
+              "box-border flex min-h-8 w-full cursor-pointer items-center justify-between gap-2 rounded-lg border px-2.5 py-1.5 text-left font-sans text-[13px] transition-all duration-150",
+              selectedTaskListKey === "ALL"
+                ? "border-border-outline bg-surface font-medium text-foreground shadow-sm"
+                : "border-transparent bg-transparent text-foreground-muted hover:bg-surface-hover/60 hover:text-foreground",
+            )}
+          >
+            <span className="truncate">{t("tasks.all")}</span>
+            <span className="shrink-0 font-mono text-[11px] text-foreground-muted">
+              {taskListCounts.ALL ?? 0}
+            </span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setSelectedTaskListKey("ODK")}
+            className={cn(
+              "box-border flex min-h-8 w-full cursor-pointer items-center justify-between gap-2 rounded-lg border px-2.5 py-1.5 text-left font-sans text-[13px] transition-all duration-150",
+              selectedTaskListKey === "ODK"
+                ? "border-border-outline bg-surface font-medium text-foreground shadow-sm"
+                : "border-transparent bg-transparent text-foreground-muted hover:bg-surface-hover/60 hover:text-foreground",
+            )}
+          >
+            <span className="inline-flex min-w-0 items-center gap-1.5">
+              <span className="shrink-0 font-mono text-[11px] text-foreground-muted">
+                ODK
+              </span>
+              <span className="truncate">{t("tasks.personalLocal")}</span>
+            </span>
+            <span className="shrink-0 font-mono text-[11px] text-foreground-muted">
+              {taskListCounts.ODK ?? 0}
+            </span>
+          </button>
+        </div>
+
+        {cloudTeamTaskLists.length > 0 ? (
+          <div className="flex flex-col gap-0.5">
+            <div className="px-2.5 pb-1 font-sans text-[11px] font-medium text-foreground-muted">
+              {isZh ? "云端团队清单" : "Cloud Team Lists"}
+            </div>
+            {cloudTeamTaskLists.map((list) => {
+              const active = selectedTaskListKey === list.key;
+              return (
+                <button
+                  key={list.id}
+                  type="button"
+                  onClick={() => setSelectedTaskListKey(list.key)}
+                  className={cn(
+                    "box-border flex min-h-8 w-full cursor-pointer items-center justify-between gap-2 rounded-lg border px-2.5 py-1.5 text-left font-sans text-[13px] transition-all duration-150",
+                    active
+                      ? "border-border-outline bg-surface font-medium text-foreground shadow-sm"
+                      : "border-transparent bg-transparent text-foreground-muted hover:bg-surface-hover/60 hover:text-foreground",
+                  )}
+                >
+                  <span className="inline-flex min-w-0 items-center gap-1.5">
+                    <span
+                      className={cn(
+                        "shrink-0 font-mono text-[11px]",
+                        active ? "text-brand" : "text-foreground-muted",
+                      )}
+                    >
+                      {list.key}
+                    </span>
+                    <span className="truncate">{list.name}</span>
+                  </span>
+                  <span className="shrink-0 font-mono text-[11px] text-foreground-muted">
+                    {taskListCounts[list.key] ?? 0}
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+        ) : null}
+      </div>
+    ),
     renderSettings: () => (
       <div className="flex h-full w-full max-w-[820px] flex-col gap-5 overflow-y-auto p-3.5 sm:gap-6 sm:p-5">
         {onRelayClick ? (

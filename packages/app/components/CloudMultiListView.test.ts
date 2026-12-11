@@ -198,19 +198,14 @@ describe("OFF-167 stage & degraded view SSR smoke tests", () => {
       createElement(I18nProvider, { initialPreference: "en-US", children: node }),
     );
 
-  it("renders CloudMultiListView (D5) with list switcher, status tabs, ODK move action, and chat actions", () => {
+  it("renders CloudMultiListView (D5) with clean clickable task rows and no status tabs or inline row clutter", () => {
     const html = wrapEn(createElement(CloudMultiListView));
     expect(html).toContain('data-testid="cloud-multi-list-view"');
-    expect(html).toContain('data-testid="list-switch-ALL"');
-    expect(html).toContain('data-testid="list-switch-ODK"');
-    expect(html).toContain('data-testid="list-switch-OFF"');
-    expect(html).toContain('data-testid="list-switch-ZAL"');
-    expect(html).toContain('data-testid="list-switch-MKT"');
-    expect(html).toContain('data-testid="status-tab-in-progress"');
-    expect(html).toContain('data-testid="move-to-cloud-ODK-1"');
-    expect(html).not.toContain('data-testid="move-to-cloud-OFF-159"');
-    expect(html).toContain("Open Chat");
-    expect(html).toContain("Start Chat");
+    expect(html).toContain('data-testid="task-row-ODK-1"');
+    expect(html).toContain('data-testid="task-row-OFF-159"');
+    expect(html).not.toContain('data-testid="status-tab-in-progress"');
+    expect(html).not.toContain('data-testid="move-to-cloud-ODK-1"');
+    expect(html).not.toContain('data-testid="chat-action-ODK-1"');
   });
 
   it("renders NoHubDegradedView (D6) and LoggedOutCloudCard (D7)", () => {

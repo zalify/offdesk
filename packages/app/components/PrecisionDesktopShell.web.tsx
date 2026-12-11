@@ -317,6 +317,7 @@ export interface PrecisionDesktopShellProps {
     activeThread: LocalAgentTaskRecord | null;
     onOpenThread: (threadId: string) => void;
   }) => ReactNode;
+  renderTasksSidebar?: () => ReactNode;
   renderSettings?: (ctx: { onClose: () => void }) => ReactNode;
 
   className?: string;
@@ -393,6 +394,7 @@ export function PrecisionDesktopShell({
   renderFiles,
   renderTerminal,
   renderMultiList,
+  renderTasksSidebar,
   renderSettings,
   className,
 }: PrecisionDesktopShellProps) {
@@ -809,6 +811,15 @@ export function PrecisionDesktopShell({
           })}
         </nav>
 
+        {activeNav === "tasks" && renderTasksSidebar ? (
+          <div
+            className="flex min-h-0 flex-1 flex-col gap-0.5 overflow-y-auto border-t border-border-outline pt-2.5"
+            aria-label={isZh ? "任务清单" : "Task lists"}
+            data-testid="precision-tasks-sidebar"
+          >
+            {renderTasksSidebar()}
+          </div>
+        ) : (
         <div
           className="flex min-h-0 flex-1 flex-col gap-0.5 overflow-y-auto border-t border-border-outline pt-2.5"
           role="list"
@@ -864,6 +875,7 @@ export function PrecisionDesktopShell({
             );
           })}
         </div>
+        )}
 
         <div className="flex shrink-0 items-center gap-1.5 border-t border-border-outline pt-2">
           <button
