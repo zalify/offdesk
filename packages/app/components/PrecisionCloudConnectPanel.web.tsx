@@ -202,7 +202,7 @@ const COPY: Record<Locale, CloudConnectCopy> = {
   "zh-CN": {
     title: "offdesk.so 云端连接",
     subtitle:
-      "连接 offdesk.so 或自托管工作区，同步多列表任务与 Artifacts。",
+      "连接 offdesk.so 或自托管工作区，同步多列表任务与产出。",
     statusConnectedDefault: "已连接 offdesk.so",
     statusConnectedSelfHosted: "自托管 · 已连接",
     statusLoggedOut: "未登录 · 本地 ODK-* 正常运行",
@@ -375,8 +375,8 @@ function PrecisionCloudConnectPanelContent({
       aria-label={copy.title}
       className={cn("text-foreground", className)}
     >
-      <CardFrameHeader className="flex-row flex-wrap items-start justify-between gap-2.5">
-        <div className="flex min-w-0 flex-col gap-0.5">
+      <CardFrameHeader className="flex-row flex-wrap items-center justify-between gap-2.5">
+        <div className="flex min-w-0 flex-1 flex-col gap-0.5">
           <div className="flex items-center gap-2">
             <Cloud
               size={15}
@@ -393,7 +393,7 @@ function PrecisionCloudConnectPanelContent({
         <Badge
           variant="outline"
           data-testid="cloud-connect-status"
-          className="h-7 rounded-lg px-2.5 text-[12.5px]"
+          className="h-6 shrink-0 rounded-full px-2.5 text-[11.5px]"
         >
           <span
             className={cn("h-1.5 w-1.5 shrink-0 rounded-full", dotToneClass(dotTone))}
@@ -405,9 +405,9 @@ function PrecisionCloudConnectPanelContent({
         </Badge>
       </CardFrameHeader>
 
-      <CardPanel className="flex flex-col gap-4">
-        {/* Sync summary strip (flat muted surface, zero nested bordered cards) */}
-        <div className="grid grid-cols-[repeat(auto-fit,minmax(140px,1fr))] gap-2.5 rounded-lg bg-background px-3 py-2.5">
+      <CardPanel className="flex flex-col gap-3.5">
+        {/* Sync summary strip (subtle inset surface inside white CardPanel) */}
+        <div className="grid grid-cols-3 gap-2.5 rounded-xl border border-border-outline bg-background-secondary/70 px-3.5 py-2.5 max-sm:grid-cols-1">
           <div className="flex min-w-0 flex-col gap-0.5">
             <span className="font-sans text-[11px] text-foreground-muted">
               {copy.endpointLabel}
@@ -462,6 +462,7 @@ function PrecisionCloudConnectPanelContent({
             <Input
               id="precision-cloud-url-input"
               data-testid="cloud-url-input"
+              size="sm"
               type="text"
               inputMode="url"
               autoComplete="url"
@@ -487,6 +488,7 @@ function PrecisionCloudConnectPanelContent({
               <Input
                 id="precision-cloud-token-input"
                 data-testid="cloud-token-input"
+                size="sm"
                 type={showToken ? "text" : "password"}
                 autoComplete="off"
                 spellCheck={false}
@@ -555,7 +557,7 @@ function PrecisionCloudConnectPanelContent({
           ) : null}
 
           {/* Actions */}
-          <div className="flex flex-wrap items-center gap-2 pt-0.5">
+          <div className="flex flex-wrap items-center gap-2 pt-1">
             <Button
               type="submit"
               variant="default"
