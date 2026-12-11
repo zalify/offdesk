@@ -33,8 +33,10 @@ import {
 export interface PrecisionWorkItemDetailProps {
   /** Specific work item number (e.g. `9` from `#9`) to open directly. */
   itemNumber?: number | null;
-  /** Optional Agent/Bot id to scope the list view when no specific item is selected. */
+  /** Optional Agent/Bot id to scope the list view to the active Bot conversation. */
   botId?: string | null;
+  /** Active conversation reference (e.g. `ODK-27`) so stage tasks stay scoped to this thread. */
+  threadRef?: string | null;
   onSelectItemNumber?: (num: number | null) => void;
 }
 
@@ -104,6 +106,7 @@ function describeEvent(
 export function PrecisionWorkItemDetail({
   itemNumber,
   botId,
+  threadRef,
   onSelectItemNumber,
 }: PrecisionWorkItemDetailProps) {
   const { locale } = useI18n();
@@ -218,12 +221,25 @@ export function PrecisionWorkItemDetail({
     }
   };
 
-  // Filtered list for overview when no specific itemNumber is active
+  // Scoped list for overview when no specific itemNumber is active:
+  // never dump unrelated global Hub tasks inside a conversation stage.
+  const isThreadScoped = Boolean(botId || threadRef);
   const visibleList = useMemo(() => {
-    const base = botId ? items.filter((it) => it.bot_id === botId) : items;
-    const list = base.length > 0 ? base : items;
+    let list: WorkItem[];
+    if (botId) {
+      list = items.filter((it) => it.bot_id === botId);
+    } else if (threadRef) {
+      const needle = threadRef.trim().toLowerCase();
+      list = items.filter(
+        (it) =>
+          it.title.toLowerCase().includes(needle) ||
+          it.body.toLowerCase().includes(needle),
+      );
+    } else {
+      list = items;
+    }
     return [...list].sort((a, b) => b.updated_at - a.updated_at);
-  }, [botId, items]);
+  }, [botId, items, threadRef]);
 
   // ── Detail view when itemNumber is selected ──────────────────────────────
   if (typeof itemNumber === "number") {
@@ -465,7 +481,13 @@ export function PrecisionWorkItemDetail({
     >
       <div className="box-border flex h-10 shrink-0 items-center justify-between gap-2 border-b border-border-outline bg-surface px-3.5">
         <span className="text-[13px] font-semibold text-foreground">
-          {isZh ? `Hub 任务 (${visibleList.length})` : `Work Items (${visibleList.length})`}
+          {isThreadScoped
+            ? isZh
+              ? `关联任务 (${visibleList.length})`
+              : `Linked Tasks (${visibleList.length})`
+            : isZh
+              ? `Hub 任务 (${visibleList.length})`
+              : `Work Items (${visibleList.length})`}
         </span>
         <Button
           variant="ghost"
@@ -481,13 +503,17 @@ export function PrecisionWorkItemDetail({
         {listLoading ? (
           <div className="flex items-center gap-2 px-1 py-4 text-[13px] text-foreground-muted">
             <Loader2 size={14} className="animate-spin" />
-            <span>{isZh ? "正在加载 Hub 任务…" : "Loading Hub work items…"}</span>
+            <span>{isZh ? "正在加载任务…" : "Loading tasks…"}</span>
           </div>
         ) : visibleList.length === 0 ? (
           <div className="rounded-xl bg-background p-4 text-[13px] text-foreground-muted">
-            {isZh
-              ? "当前 Hub 还没有工作任务。点击对话中的 #编号 即可直接打开对应任务详情。"
-              : "No Hub work items yet. Click any #number reference in chat to open its details."}
+            {isThreadScoped
+              ? isZh
+                ? `当前对话${threadRef ? `（${threadRef}）` : ""}暂无关联任务。点击对话中的任务链接即可直接查看详情。`
+                : `No tasks linked to this conversation${threadRef ? ` (${threadRef})` : ""} yet. Click a task link in chat to inspect it.`
+              : isZh
+                ? "当前 Hub 还没有工作任务。点击对话中的 #编号 即可直接打开对应任务详情。"
+                : "No Hub work items yet. Click any #number reference in chat to open its details."}
           </div>
         ) : (
           visibleList.map((item) => {

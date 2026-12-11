@@ -277,16 +277,31 @@ export function PrecisionWorkbench({
     }) =>
       mode === "task" ? (
         <PrecisionWorkItemDetail
+          key={
+            surface === "stage"
+              ? `stage-task:${activeThread?.id ?? "none"}`
+              : "nav-task"
+          }
           itemNumber={focusedWorkItemNumber}
           botId={
             activeThread
               ? (agents?.find((a) => a.terminalId === activeThread.id)?.id ?? null)
               : null
           }
+          threadRef={
+            surface === "stage"
+              ? (activeThread?.cloudBinding?.cloudRef ?? activeThread?.ref ?? null)
+              : null
+          }
           onSelectItemNumber={onSelectWorkItemNumber}
         />
       ) : hubConnected ? (
         <PrecisionDocsCanvasWorkspace
+          key={
+            (surface ?? "stage") === "stage"
+              ? `stage-doc:${activeThread?.id ?? "none"}`
+              : "nav-doc"
+          }
           surface={surface ?? "stage"}
           initialDrafts={hubDrafts}
           sourceTerminalId={activeThread?.id ?? null}
@@ -314,6 +329,11 @@ export function PrecisionWorkbench({
           />
         ) : (
           <PrecisionFilesView
+            key={
+              opts.surface === "stage"
+                ? `stage-files:${opts.activeThread?.id ?? "none"}:${opts.activeThread?.cwd ?? "~"}`
+                : "nav-files"
+            }
             mode={
               formFactor === "phone"
                 ? "mobile"

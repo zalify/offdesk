@@ -136,6 +136,13 @@ export function PrecisionDocsCanvasWorkspace({
   const [savedAt, setSavedAt] = useState<number | null>(null);
   const [error, setError] = useState<string | null>(null);
 
+  const scopedDrafts = useMemo(() => {
+    if (surface === "stage" && sourceTerminalId) {
+      return drafts.filter((d) => d.source_terminal_id === sourceTerminalId);
+    }
+    return drafts;
+  }, [drafts, sourceTerminalId, surface]);
+
   const syncDrafts = useCallback(
     async (keepSelection = true) => {
       setLoading(true);
@@ -145,11 +152,15 @@ export function PrecisionDocsCanvasWorkspace({
         const sorted = [...list].sort((a, b) => b.updated_at - a.updated_at);
         setDrafts(sorted);
         onDraftsChanged?.(sorted);
+        const visible =
+          surface === "stage" && sourceTerminalId
+            ? sorted.filter((d) => d.source_terminal_id === sourceTerminalId)
+            : sorted;
         setSelectedId((prev) => {
-          if (keepSelection && prev && sorted.some((d) => d.id === prev)) {
+          if (keepSelection && prev && visible.some((d) => d.id === prev)) {
             return prev;
           }
-          return sorted[0]?.id ?? null;
+          return visible[0]?.id ?? null;
         });
       } catch (err) {
         setError(
@@ -163,7 +174,7 @@ export function PrecisionDocsCanvasWorkspace({
         setLoading(false);
       }
     },
-    [isZh, onDraftsChanged],
+    [isZh, onDraftsChanged, sourceTerminalId, surface],
   );
 
   useEffect(() => {
@@ -171,8 +182,8 @@ export function PrecisionDocsCanvasWorkspace({
   }, [syncDrafts]);
 
   const selectedDoc = useMemo(
-    () => drafts.find((d) => d.id === selectedId) ?? null,
-    [drafts, selectedId],
+    () => scopedDrafts.find((d) => d.id === selectedId) ?? null,
+    [scopedDrafts, selectedId],
   );
 
   // Sync editor buffers when switching selected doc
@@ -287,14 +298,14 @@ export function PrecisionDocsCanvasWorkspace({
 
   const filteredDrafts = useMemo(() => {
     const q = search.trim().toLowerCase();
-    if (!q) return drafts;
-    return drafts.filter(
+    if (!q) return scopedDrafts;
+    return scopedDrafts.filter(
       (d) =>
         d.title.toLowerCase().includes(q) ||
         d.content.toLowerCase().includes(q) ||
         (d.project_group || "").toLowerCase().includes(q),
     );
-  }, [drafts, search]);
+  }, [scopedDrafts, search]);
 
   const previewHtml = useMemo(
     () => renderSafeMarkdownHtml(contentDraft),
@@ -394,9 +405,9 @@ export function PrecisionDocsCanvasWorkspace({
       </div>
 
       {/* Compact doc switcher strip when in `stage` mode */}
-      {surface === "stage" && drafts.length > 0 ? (
+      {surface === "stage" && scopedDrafts.length > 0 ? (
         <div className="flex shrink-0 items-center gap-1 overflow-x-auto border-b border-border-outline bg-background px-3 py-1.5">
-          {drafts.slice(0, 8).map((doc) => {
+          {scopedDrafts.slice(0, 8).map((doc) => {
             const active = doc.id === selectedId;
             return (
               <ActionChip
@@ -432,21 +443,29 @@ export function PrecisionDocsCanvasWorkspace({
           <div className="text-sm font-medium text-foreground">
             {loading
               ? isZh
-                ? "正在同步 Hub 文档…"
-                : "Syncing Hub docs…"
-              : isZh
-                ? "还没有文档"
-                : "No docs yet"}
+                ? "正在同步 Artifacts…"
+                : "Syncing Artifacts…"
+              : surface === "stage"
+                ? isZh
+                  ? `当前对话（${activeTaskRef}）暂无关联 Artifacts`
+                  : `No Artifacts linked to ${activeTaskRef}`
+                : isZh
+                  ? "还没有 Artifacts"
+                  : "No Artifacts yet"}
           </div>
           <div className="max-w-xs text-xs leading-relaxed text-foreground-muted">
-            {isZh
-              ? "创建一个 Markdown 文档记录方案、规格或会议纪要，并可随时切到画布视图预览结构。"
-              : "Create a Markdown doc for specs, plans, or notes, and switch to Canvas anytime to inspect its structure."}
+            {surface === "stage"
+              ? isZh
+                ? "为当前对话新建文档或方案，它会自动关联到此对话。"
+                : "Create a doc or spec here and it will stay linked to this conversation."
+              : isZh
+                ? "创建一个 Markdown 文档记录方案、规格或会议纪要，并可随时切到画布视图预览结构。"
+                : "Create a Markdown doc for specs, plans, or notes, and switch to Canvas anytime to inspect its structure."}
           </div>
           {!loading ? (
             <Button variant="default" size="sm" onClick={() => void handleCreateDoc()}>
               <Plus size={14} strokeWidth={2} />
-              <span>{isZh ? "新建文档" : "New doc"}</span>
+              <span>{isZh ? "新建 Artifact" : "New Artifact"}</span>
             </Button>
           ) : null}
         </div>
