@@ -359,7 +359,11 @@ async fn dispatch(
             };
             let router = state.inner.clone();
             let out = out.clone();
-            let is_file_transfer = path.contains("/file") || path.contains("/upload");
+            let is_file_transfer = path.contains("/fs/read")
+                || path.contains("/fs/upload")
+                || path.contains("/fs/zip")
+                || path.contains("/file")
+                || path.contains("/upload");
             let request_timeout = if is_file_transfer {
                 Duration::from_secs(120)
             } else {

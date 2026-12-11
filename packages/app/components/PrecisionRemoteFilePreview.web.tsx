@@ -7,9 +7,10 @@ import {
   FileCode2,
   Loader2,
 } from "lucide-react";
-import { readFile as apiReadFile } from "@/lib/api";
+import { readFile as apiReadFile, readRange as apiReadRange } from "@/lib/api";
 import { pathBasename } from "@/lib/assistantAttach";
 import { describeFetchError } from "@/lib/fetchRemoteFile";
+import { blobToBase64, downloadRemote } from "@/lib/fileManager";
 import { saveDownloadedFile, type SavedDownload } from "@/lib/saveDownload";
 import { useI18n } from "@/lib/i18n";
 import { useSecureConnectionStatus } from "@/lib/secureTransport";
@@ -46,7 +47,12 @@ export function PrecisionRemoteFilePreview({
   const [downloadPhase, setDownloadPhase] = useState<
     "idle" | "fetching" | "saving"
   >("idle");
+  const [downloadProgress, setDownloadProgress] = useState<{
+    done: number;
+    total: number;
+  } | null>(null);
   const downloading = downloadPhase !== "idle";
+  const formatMb = (bytes: number) => `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
   const [downloadResult, setDownloadResult] = useState<{
     saved?: SavedDownload;
     error?: string;
@@ -147,16 +153,46 @@ export function PrecisionRemoteFilePreview({
   const handleDownload = () => {
     if (downloading) return;
     setDownloadPhase("fetching");
+    setDownloadProgress(null);
     setDownloadResult(null);
-    void apiReadFile(machineId, path, cwd)
-      .then((file) => {
+
+    const runDownload = async (): Promise<SavedDownload> => {
+      // Prefer chunked range download (`fs/read_range`): streams in small chunks
+      // with real byte progress, no 20 MB single-frame limit, and resilient over Relay.
+      try {
+        const blob = await downloadRemote({
+          machineId,
+          path,
+          size: 0,
+          api: { readRange: apiReadRange },
+          onProgress: (done, total) => {
+            setDownloadProgress({ done, total });
+          },
+        });
         setDownloadPhase("saving");
-        return saveDownloadedFile({
+        const dataBase64 = await blobToBase64(blob);
+        return await saveDownloadedFile({
+          filename: fileName,
+          mime: "application/octet-stream",
+          dataBase64,
+        });
+      } catch (rangeErr) {
+        const msg =
+          rangeErr instanceof Error ? rangeErr.message : String(rangeErr);
+        const canFallback = /404|501|outdated|not supported|unknown/i.test(msg);
+        if (!canFallback) throw rangeErr;
+
+        const file = await apiReadFile(machineId, path, cwd);
+        setDownloadPhase("saving");
+        return await saveDownloadedFile({
           filename: file.name || fileName,
           mime: file.mime || "application/octet-stream",
           dataBase64: file.data_base64,
         });
-      })
+      }
+    };
+
+    void runDownload()
       .then((saved) => {
         setDownloadResult({ saved });
       })
@@ -165,6 +201,7 @@ export function PrecisionRemoteFilePreview({
       })
       .finally(() => {
         setDownloadPhase("idle");
+        setDownloadProgress(null);
       });
   };
 
@@ -254,26 +291,57 @@ export function PrecisionRemoteFilePreview({
       {downloading || downloadResult ? (
         <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-border-outline bg-background px-3.5 py-2 text-xs">
           {downloading ? (
-            <span className="inline-flex items-center gap-2 text-foreground-secondary">
-              <Loader2 size={13} className="shrink-0 animate-spin" />
-              <span>
-                {downloadPhase === "saving"
-                  ? isZh
-                    ? "拉取完成，正在保存到本机…"
-                    : "Saving to device…"
-                  : activeRouteKind === "local"
+            <div className="flex w-full flex-col gap-1.5">
+              <span className="inline-flex items-center gap-2 text-foreground-secondary">
+                <Loader2 size={13} className="shrink-0 animate-spin" />
+                <span>
+                  {downloadPhase === "saving"
                     ? isZh
-                      ? "正在通过局域网拉取文件…"
-                      : "Fetching over LAN…"
-                    : activeRouteKind === "remote"
-                      ? isZh
-                        ? "正在通过中继拉取文件…"
-                        : "Fetching via relay…"
-                      : isZh
-                        ? "正在拉取文件…"
-                        : "Fetching file…"}
+                      ? "拉取完成，正在保存到本机…"
+                      : "Saving to device…"
+                    : (() => {
+                        const pct =
+                          downloadProgress && downloadProgress.total > 0
+                            ? Math.min(
+                                100,
+                                Math.round(
+                                  (downloadProgress.done /
+                                    downloadProgress.total) *
+                                    100,
+                                ),
+                              )
+                            : null;
+                        const detail =
+                          pct !== null && downloadProgress
+                            ? ` ${pct}% (${formatMb(downloadProgress.done)} / ${formatMb(downloadProgress.total)})`
+                            : "";
+                        if (activeRouteKind === "local") {
+                          return isZh
+                            ? `正在通过局域网拉取文件${detail}…`
+                            : `Fetching over LAN${detail}…`;
+                        }
+                        if (activeRouteKind === "remote") {
+                          return isZh
+                            ? `正在通过中继拉取文件${detail}…`
+                            : `Fetching via relay${detail}…`;
+                        }
+                        return isZh
+                          ? `正在拉取文件${detail}…`
+                          : `Fetching file${detail}…`;
+                      })()}
+                </span>
               </span>
-            </span>
+              {downloadProgress && downloadProgress.total > 0 ? (
+                <div className="h-1.5 w-full overflow-hidden rounded-full bg-border-outline">
+                  <div
+                    className="h-full rounded-full bg-brand transition-[width] duration-150 ease-out"
+                    style={{
+                      width: `${Math.min(100, Math.round((downloadProgress.done / downloadProgress.total) * 100))}%`,
+                    }}
+                  />
+                </div>
+              ) : null}
+            </div>
           ) : downloadResult?.saved ? (
             <>
               <span className="min-w-0 flex-1 break-all text-foreground-secondary">
