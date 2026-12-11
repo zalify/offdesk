@@ -1,6 +1,6 @@
 {
   "productName": "ODK",
-  "version": "0.48.0",
+  "version": "0.48.1",
   "identifier": "dev.offdesk.desktop",
   "build": {
     "frontendDist": "../../app/dist",
