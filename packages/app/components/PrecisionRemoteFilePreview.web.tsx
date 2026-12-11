@@ -22,7 +22,7 @@ export interface PrecisionRemoteFilePreviewProps {
   machineId: string;
   path: string;
   cwd?: string;
-  onBackToTree: () => void;
+  onBackToTree?: () => void;
   onReferenceInChat?: (path: string) => void;
 }
 
@@ -176,15 +176,17 @@ export function PrecisionRemoteFilePreview({
       {/* 40px flush header matching Chat sub-header */}
       <div className="box-border flex h-10 shrink-0 items-center justify-between gap-2.5 border-b border-border-outline bg-surface px-3">
         <div className="flex min-w-0 items-center gap-2 overflow-hidden">
-          <Button
-            variant="ghost"
-            size="icon-xs"
-            onClick={onBackToTree}
-            title={isZh ? "返回文件目录" : "Back to files"}
-            className="h-6 w-6"
-          >
-            <ArrowLeft size={14} strokeWidth={1.8} />
-          </Button>
+          {onBackToTree ? (
+            <Button
+              variant="ghost"
+              size="icon-xs"
+              onClick={onBackToTree}
+              title={isZh ? "返回文件目录" : "Back to files"}
+              className="h-6 w-6"
+            >
+              <ArrowLeft size={14} strokeWidth={1.8} />
+            </Button>
+          ) : null}
           <FileCode2
             size={14}
             strokeWidth={1.75}

@@ -77,6 +77,7 @@ import {
 } from "./PrecisionDesktopShell.web";
 import type {
   FilesMachineOption,
+  PinnedFolderItem,
   PrecisionFileNode,
 } from "./PrecisionFilesView.web";
 import type { TaskDocData } from "./TaskDocStage.web";
@@ -474,6 +475,31 @@ export function PrecisionLiveBridge({
       relayMode,
     }));
   }, [relayStatus.mode, resolvedMachines]);
+
+  const filesPinnedFolders = useMemo<PinnedFolderItem[]>(() => {
+    const defaultMachineId = primaryMachine?.id ?? hubChat.hubStatus.machineId;
+    if (!defaultMachineId) return [];
+    const seen = new Set<string>();
+    const items: PinnedFolderItem[] = [];
+    for (const rec of records) {
+      const cwd = rec.cwd?.trim();
+      const mId = rec.machineId || defaultMachineId;
+      if (!cwd || cwd === "~") continue;
+      const key = `${mId}::${cwd}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      const parts = cwd.replace(/[\\/]+$/, "").split(/[\\/]/).filter(Boolean);
+      const label = parts[parts.length - 1] ?? cwd;
+      items.push({
+        id: `pin-${items.length}-${label}`,
+        label,
+        path: cwd,
+        machineId: mId,
+      });
+      if (items.length >= 6) break;
+    }
+    return items;
+  }, [hubChat.hubStatus.machineId, primaryMachine?.id, records]);
 
   const filesTreesByMachine = useMemo<
     Record<string, PrecisionFileNode[]> | undefined
@@ -1117,6 +1143,7 @@ export function PrecisionLiveBridge({
         cloudTasks={cloudTasks}
         cloudWorkspace={cloudWorkspace}
         filesMachines={filesMachines}
+        filesPinnedFolders={filesPinnedFolders}
         filesTreesByMachine={filesTreesByMachine}
         focusedFileTarget={focusedFileTarget}
         onClearFocusedFile={() => setFocusedFileTarget(null)}

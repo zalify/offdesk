@@ -35,6 +35,7 @@ import { useI18n } from "@/lib/i18n";
 import {
   PrecisionFilesView,
   type FilesMachineOption,
+  type PinnedFolderItem,
   type PrecisionFileNode,
 } from "./PrecisionFilesView.web";
 import {
@@ -98,6 +99,8 @@ export interface PrecisionWorkbenchProps {
   cloudWorkspace?: CloudWorkspaceState;
   /** Optional live remote machines list for the Files workspace. */
   filesMachines?: FilesMachineOption[];
+  /** Optional live pinned project folders derived from active Hub sessions. */
+  filesPinnedFolders?: PinnedFolderItem[];
   /** Optional live remote file trees keyed by machine id. */
   filesTreesByMachine?: Record<string, PrecisionFileNode[]>;
   /** Optional focused remote file to preview directly in the Files stage (e.g. clicked from chat). */
@@ -182,6 +185,7 @@ export function PrecisionWorkbench({
   onOpenCommandPalette,
   cloudWorkspace,
   filesMachines,
+  filesPinnedFolders,
   filesTreesByMachine,
   focusedFileTarget,
   onClearFocusedFile,
@@ -313,7 +317,13 @@ export function PrecisionWorkbench({
                   ? "inline"
                   : "full"
             }
+            liveMode={Boolean(filesMachines && filesMachines.length > 0)}
             machines={filesMachines}
+            initialMachineId={
+              opts.activeThread?.machineId ?? filesMachines?.[0]?.id
+            }
+            initialRootPath={opts.activeThread?.cwd || "~"}
+            pinnedFolders={filesPinnedFolders}
             treesByMachine={filesTreesByMachine}
             onReferenceInChat={onReferenceFileInChat}
             onStartAgentHere={(dirPath, machineId) =>

@@ -1,23 +1,39 @@
-import React, { useMemo, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
+  ArrowUp,
   AtSign,
   ChevronDown,
   ChevronRight,
+  Eye,
+  EyeOff,
   FileCode2,
   FileText,
   Folder,
   FolderOpen,
+  FolderPlus,
+  Home,
   Laptop,
+  Loader2,
   Pin,
+  RefreshCw,
   Search,
-  Server,
   Sparkles,
-  Terminal,
+  Trash2,
   Upload,
-  ArrowLeft,
 } from "lucide-react";
-import { useI18n } from "../lib/i18n";
-import "./Primitives.css";
+import {
+  fsOp,
+  uploadAbort,
+  uploadBegin,
+  uploadChunk,
+  uploadEnd,
+} from "@/lib/api";
+import { cn } from "@/lib/cn";
+import { uploadToDirectory } from "@/lib/fileManager";
+import { useI18n } from "@/lib/i18n";
+import { fetchPrecisionRemoteEntries } from "@/lib/usePrecisionRemoteFiles";
+import { PrecisionRemoteFilePreview } from "./PrecisionRemoteFilePreview.web";
+import { Button, Input } from "./ui";
 
 export type PrecisionFilesMode = "full" | "inline" | "mobile";
 
@@ -53,8 +69,11 @@ export interface PrecisionFileNode {
 
 export interface PrecisionFilesViewProps {
   mode: PrecisionFilesMode;
+  /** When true, fetches real directories, file previews, uploads, and fsOps from the Hub. */
+  liveMode?: boolean;
   machines?: FilesMachineOption[];
   initialMachineId?: string;
+  initialRootPath?: string;
   pinnedFolders?: PinnedFolderItem[];
   treesByMachine?: Record<string, PrecisionFileNode[]>;
   initialSelectedPath?: string;
@@ -74,841 +93,797 @@ export const DEFAULT_FILES_MACHINES: FilesMachineOption[] = [
     online: true,
     relayMode: "direct",
   },
-  {
-    id: "linux-dev-01",
-    label: "Linux Dev",
-    host: "linux-dev-01.zalify.internal",
-    online: true,
-    relayMode: "encrypted",
-  },
 ];
 
-export const DEFAULT_PINNED_FOLDERS: PinnedFolderItem[] = [
-  {
-    id: "pin-app",
-    label: "packages/app",
-    path: "offdesk.dev/packages/app",
-    machineId: "mac-studio-m3",
-  },
-  {
-    id: "pin-shared",
-    label: "packages/shared",
-    path: "offdesk.dev/packages/shared",
-    machineId: "mac-studio-m3",
-  },
-  {
-    id: "pin-docs",
-    label: "docs/specs",
-    path: "offdesk.dev/docs/specs",
-    machineId: "mac-studio-m3",
-  },
-  {
-    id: "pin-linux-worker",
-    label: "services/relay-worker",
-    path: "zalify-infra/services/relay-worker",
-    machineId: "linux-dev-01",
-  },
-];
+export const DEFAULT_PINNED_FOLDERS: PinnedFolderItem[] = [];
 
-const MAC_STUDIO_TREE: PrecisionFileNode[] = [
-  {
-    id: "dir-root",
-    name: "offdesk.dev",
-    path: "offdesk.dev",
-    kind: "dir",
-    children: [
-      {
-        id: "dir-packages",
-        name: "packages",
-        path: "offdesk.dev/packages",
-        kind: "dir",
-        children: [
-          {
-            id: "dir-app",
-            name: "app",
-            path: "offdesk.dev/packages/app",
-            kind: "dir",
-            children: [
-              {
-                id: "dir-components",
-                name: "components",
-                path: "offdesk.dev/packages/app/components",
-                kind: "dir",
-                children: [
-                  {
-                    id: "file-precision-files",
-                    name: "PrecisionFilesView.web.tsx",
-                    path: "offdesk.dev/packages/app/components/PrecisionFilesView.web.tsx",
-                    kind: "file",
-                    gitStatus: "A",
-                    sizeLabel: "14.2 KB",
-                    updatedLabel: "2m ago",
-                    language: "tsx",
-                    content: `import React, { useMemo, useState } from "react";
-import { useI18n } from "../lib/i18n";
+export const DEFAULT_TREES_BY_MACHINE: Record<string, PrecisionFileNode[]> = {};
 
-export type PrecisionFilesMode = "full" | "inline" | "mobile";
-
-export function PrecisionFilesView({ mode }: { mode: PrecisionFilesMode }) {
-  const { t } = useI18n();
-  // Cross-machine tree + line-numbered code preview
-  return <section data-mode={mode}>{t("nav.files")}</section>;
-}`,
-                  },
-                  {
-                    id: "file-foldable-wb",
-                    name: "FoldableWorkbench.web.tsx",
-                    path: "offdesk.dev/packages/app/components/FoldableWorkbench.web.tsx",
-                    kind: "file",
-                    gitStatus: "A",
-                    sizeLabel: "18.6 KB",
-                    updatedLabel: "5m ago",
-                    language: "tsx",
-                    content: `export type MobileFormFactor = "phone" | "foldable" | "desktop";
-
-export function resolveMobileFormFactor(
-  width: number,
-  _height: number,
-): MobileFormFactor {
-  if (!Number.isFinite(width) || width < 680) return "phone";
-  if (width <= 1024) return "foldable";
-  return "desktop";
-}`,
-                  },
-                  {
-                    id: "file-primitives-css",
-                    name: "Primitives.css",
-                    path: "offdesk.dev/packages/app/components/Primitives.css",
-                    kind: "file",
-                    gitStatus: "M",
-                    sizeLabel: "9.8 KB",
-                    updatedLabel: "18m ago",
-                    language: "css",
-                    content: `.odk-dot {
-  display: inline-block;
-  width: 6px;
-  height: 6px;
-  border-radius: 9999px;
-}
-.odk-dot.run { background: var(--color-brand, #4F46E5); }
-.odk-dot.ok  { background: #16A34A; }
-.odk-dot.wa  { background: #D97706; }`,
-                  },
-                ],
-              },
-              {
-                id: "dir-lib",
-                name: "lib",
-                path: "offdesk.dev/packages/app/lib",
-                kind: "dir",
-                children: [
-                  {
-                    id: "file-cloud-mock",
-                    name: "cloudMockData.ts",
-                    path: "offdesk.dev/packages/app/lib/cloudMockData.ts",
-                    kind: "file",
-                    gitStatus: "M",
-                    sizeLabel: "7.4 KB",
-                    updatedLabel: "34m ago",
-                    language: "ts",
-                    content: `export const MOCK_CLOUD_TASK_LISTS = [
-  { id: "list-odk-personal", key: "ODK", name: "Personal Local", kind: "personal", openCount: 3 },
-  { id: "list-off-team", key: "OFF", name: "OffDesk Core", kind: "team", openCount: 4 },
-  { id: "list-zal-team", key: "ZAL", name: "Zalify Platform", kind: "team", openCount: 3 },
-  { id: "list-mkt-team", key: "MKT", name: "Growth & Launch", kind: "team", openCount: 2 },
-];`,
-                  },
-                ],
-              },
-            ],
-          },
-          {
-            id: "dir-shared",
-            name: "shared",
-            path: "offdesk.dev/packages/shared",
-            kind: "dir",
-            children: [
-              {
-                id: "file-contracts",
-                name: "offdeskContracts.ts",
-                path: "offdesk.dev/packages/shared/src/offdeskContracts.ts",
-                kind: "file",
-                sizeLabel: "3.1 KB",
-                updatedLabel: "1h ago",
-                language: "ts",
-                content: `export type AccentThemeId =
-  | "indigo"
-  | "teal"
-  | "crimson"
-  | "ultramarine"
-  | "monochrome";
-
-export type LocalTaskRef = \`ODK-\${number}\`;
-export type CloudTaskStatus = "not-started" | "in-progress" | "in-review" | "done";`,
-              },
-            ],
-          },
-        ],
-      },
-      {
-        id: "dir-docs",
-        name: "docs",
-        path: "offdesk.dev/docs",
-        kind: "dir",
-        children: [
-          {
-            id: "dir-specs",
-            name: "specs",
-            path: "offdesk.dev/docs/specs",
-            kind: "dir",
-            children: [
-              {
-                id: "file-off159-md",
-                name: "OFF-159-precision-v3.md",
-                path: "offdesk.dev/docs/specs/OFF-159-precision-v3.md",
-                kind: "file",
-                gitStatus: "M",
-                sizeLabel: "4.6 KB",
-                updatedLabel: "12m ago",
-                language: "markdown",
-                content: `# OFF-159 Precision v3 Workspace Spec
-
-## Layout Principles
-- Neutral hairline surfaces without colored left borders.
-- 6px status dots (.odk-dot) instead of pastel badge soup.
-- Dark high-contrast terminal surface preserved in Light mode.
-
-## Deliverables
-- D9 / D10: Cross-machine Files Workspace (full + inline split)
-- M1–M6: Phone 390px chat-first layout & bottom sheet
-- F1–F3: Foldable 800px unfolded dual-pane with 10px hinge spine`,
-              },
-            ],
-          },
-        ],
-      },
-    ],
-  },
-];
-
-const LINUX_DEV_TREE: PrecisionFileNode[] = [
-  {
-    id: "linux-root",
-    name: "zalify-infra",
-    path: "zalify-infra",
-    kind: "dir",
-    children: [
-      {
-        id: "linux-services",
-        name: "services",
-        path: "zalify-infra/services",
-        kind: "dir",
-        children: [
-          {
-            id: "linux-relay",
-            name: "relay-worker",
-            path: "zalify-infra/services/relay-worker",
-            kind: "dir",
-            children: [
-              {
-                id: "linux-relay-ts",
-                name: "tunnelSession.ts",
-                path: "zalify-infra/services/relay-worker/tunnelSession.ts",
-                kind: "file",
-                gitStatus: "M",
-                sizeLabel: "6.2 KB",
-                updatedLabel: "9m ago",
-                language: "ts",
-                content: `export interface RelayTunnelMetrics {
-  mode: "direct" | "encrypted";
-  rttMs: number;
-  activeStreams: number;
+export function joinRemotePath(dir: string, name: string): string {
+  const cleanName = name.replace(/^[/\\]+/, "");
+  if (!dir || dir === "/") return `/${cleanName}`;
+  return `${dir.replace(/[/\\]+$/, "")}/${cleanName}`;
 }
 
-export function negotiateRelayRoute(directReachable: boolean): RelayTunnelMetrics {
-  return {
-    mode: directReachable ? "direct" : "encrypted",
-    rttMs: directReachable ? 4 : 28,
-    activeStreams: 3,
-  };
-}`,
-              },
-              {
-                id: "linux-readme",
-                name: "RUNBOOK.md",
-                path: "zalify-infra/services/relay-worker/RUNBOOK.md",
-                kind: "file",
-                gitStatus: "A",
-                sizeLabel: "2.3 KB",
-                updatedLabel: "41m ago",
-                language: "markdown",
-                content: `# Relay Worker Runbook
+export function getParentRemotePath(path: string): string | null {
+  const trimmed = path.trim();
+  if (!trimmed || trimmed === "/" || trimmed === "~") return null;
+  const normalized = trimmed.replace(/[/\\]+$/, "");
+  const idx = normalized.lastIndexOf("/");
+  if (idx < 0) return "~";
+  if (idx === 0) return "/";
+  return normalized.slice(0, idx);
+}
 
-## Health Checks
-- Verify TLS termination on edge gateway
-- Confirm automatic direct-to-encrypted failover < 350ms
-- Inspect active agent terminal leases via \`offdesk relay status\``,
-              },
-            ],
-          },
-        ],
-      },
-    ],
-  },
-];
+export function buildBreadcrumbSegments(
+  rawPath: string,
+): { label: string; path: string }[] {
+  const trimmed = rawPath.trim() || "~";
+  if (trimmed === "~") return [{ label: "~", path: "~" }];
+  if (trimmed === "/") return [{ label: "/", path: "/" }];
 
-export const DEFAULT_TREES_BY_MACHINE: Record<string, PrecisionFileNode[]> = {
-  "mac-studio-m3": MAC_STUDIO_TREE,
-  "linux-dev-01": LINUX_DEV_TREE,
-};
+  const isAbs = trimmed.startsWith("/");
+  const isTilde = trimmed.startsWith("~/");
+  const stripped = isAbs
+    ? trimmed.slice(1)
+    : isTilde
+      ? trimmed.slice(2)
+      : trimmed;
+  const parts = stripped.split("/").filter(Boolean);
 
-function flattenFiles(nodes: readonly PrecisionFileNode[]): PrecisionFileNode[] {
-  const result: PrecisionFileNode[] = [];
-  for (const node of nodes) {
-    if (node.kind === "file") {
-      result.push(node);
-    } else if (node.children) {
-      result.push(...flattenFiles(node.children));
-    }
+  const segs: { label: string; path: string }[] = [];
+  if (isTilde) {
+    segs.push({ label: "~", path: "~" });
+  } else if (isAbs) {
+    segs.push({ label: "/", path: "/" });
   }
-  return result;
-}
-
-function findNodeByPath(
-  nodes: readonly PrecisionFileNode[],
-  targetPath: string,
-): PrecisionFileNode | undefined {
-  for (const node of nodes) {
-    if (node.path === targetPath) return node;
-    if (node.children) {
-      const found = findNodeByPath(node.children, targetPath);
-      if (found) return found;
-    }
+  let acc = isTilde ? "~" : isAbs ? "" : "";
+  for (const part of parts) {
+    acc = acc === "" ? (isAbs ? `/${part}` : part) : `${acc}/${part}`;
+    segs.push({ label: part, path: acc });
   }
-  return undefined;
+  return segs;
 }
 
-function filterTree(
-  nodes: readonly PrecisionFileNode[],
-  query: string,
-): PrecisionFileNode[] {
-  const trimmed = query.trim().toLowerCase();
-  if (!trimmed) return [...nodes];
-
-  const out: PrecisionFileNode[] = [];
-  for (const node of nodes) {
-    const matchesSelf =
-      node.name.toLowerCase().includes(trimmed) ||
-      node.path.toLowerCase().includes(trimmed);
-    if (node.kind === "file") {
-      if (matchesSelf) out.push(node);
-    } else {
-      const filteredChildren = filterTree(node.children ?? [], trimmed);
-      if (matchesSelf || filteredChildren.length > 0) {
-        out.push({
-          ...node,
-          children: filteredChildren.length > 0 ? filteredChildren : node.children,
-        });
-      }
-    }
+function gitBadgeClass(status: GitFileMarker): string {
+  switch (status) {
+    case "M":
+      return "text-amber-600 dark:text-amber-400";
+    case "A":
+      return "text-emerald-600 dark:text-emerald-400";
+    case "D":
+      return "text-danger";
+    case "U":
+    default:
+      return "text-foreground-muted";
   }
-  return out;
 }
 
-function parentDirOf(path: string): string {
-  const idx = path.lastIndexOf("/");
-  return idx > 0 ? path.slice(0, idx) : path;
-}
-
-function ancestorDirsOf(path: string): string[] {
-  const parts = path.split("/").filter(Boolean);
-  const dirs: string[] = [];
-  let acc = "";
-  for (let i = 0; i < parts.length; i += 1) {
-    acc = i === 0 ? parts[i] : `${acc}/${parts[i]}`;
-    dirs.push(acc);
-  }
-  return dirs;
-}
-
-function gitDotClass(marker?: GitFileMarker): string {
-  if (marker === "M") return "odk-dot wa";
-  if (marker === "A") return "odk-dot ok";
-  if (marker === "D") return "odk-dot err";
-  return "odk-dot";
-}
-
-function gitMarkerColor(marker?: GitFileMarker): string {
-  if (marker === "M") return "rgb(var(--color-warn))";
-  if (marker === "A") return "rgb(var(--color-ok))";
-  if (marker === "D") return "rgb(var(--color-err))";
-  return "rgb(var(--color-fg-3))";
-}
-
-function isMarkdownFile(file: PrecisionFileNode | undefined): boolean {
-  if (!file) return false;
-  return file.language === "markdown" || file.name.toLowerCase().endsWith(".md");
-}
-
-function renderCodeWithLineNumbers(content: string): React.ReactNode {
-  const lines = content.split("\n");
+function isMarkdownNode(node: PrecisionFileNode): boolean {
   return (
-    <div
-      style={{
-        fontFamily: "var(--font-mono)",
-        fontSize: "0.75rem",
-        lineHeight: 1.6,
-        overflowX: "auto",
-        padding: "10px 0",
-      }}
-    >
-      {lines.map((line, index) => (
-        <div
-          key={index}
-          style={{
-            display: "flex",
-            padding: "0 14px",
-            minWidth: "max-content",
-          }}
-        >
-          <span
-            aria-hidden="true"
-            style={{
-              width: 36,
-              flexShrink: 0,
-              paddingRight: 12,
-              textAlign: "right",
-              userSelect: "none",
-              color: "rgb(var(--color-fg-3))",
-              fontVariantNumeric: "tabular-nums",
-            }}
-          >
-            {index + 1}
-          </span>
-          <span
-            style={{
-              color: "rgb(var(--color-fg-0))",
-              whiteSpace: "pre",
-            }}
-          >
-            {line || " "}
-          </span>
-        </div>
-      ))}
-    </div>
+    node.language === "markdown" || node.name.toLowerCase().endsWith(".md")
   );
 }
 
-function renderMarkdownPreview(content: string): React.ReactNode {
-  const lines = content.split("\n");
-  return (
-    <div
-      style={{
-        padding: "16px 20px",
-        fontFamily: "var(--font-sans)",
-        fontSize: "0.84rem",
-        lineHeight: 1.65,
-        color: "rgb(var(--color-fg-1))",
-        display: "flex",
-        flexDirection: "column",
-        gap: 8,
-      }}
-    >
-      {lines.map((line, idx) => {
-        if (line.startsWith("# ")) {
-          return (
-            <h2
-              key={idx}
-              style={{
-                margin: "4px 0 2px",
-                fontFamily: "var(--font-display)",
-                fontSize: "1rem",
-                fontWeight: 600,
-                color: "rgb(var(--color-fg-0))",
-              }}
-            >
-              {line.slice(2)}
-            </h2>
-          );
-        }
-        if (line.startsWith("## ")) {
-          return (
-            <h3
-              key={idx}
-              style={{
-                margin: "8px 0 0",
-                fontFamily: "var(--font-display)",
-                fontSize: "0.85rem",
-                fontWeight: 600,
-                color: "rgb(var(--color-fg-0))",
-              }}
-            >
-              {line.slice(3)}
-            </h3>
-          );
-        }
-        if (line.startsWith("- ")) {
-          return (
-            <div key={idx} style={{ display: "flex", gap: 8, paddingLeft: 6 }}>
-              <span style={{ color: "rgb(var(--color-fg-3))" }}>•</span>
-              <span>{line.slice(2)}</span>
-            </div>
-          );
-        }
-        if (!line.trim()) {
-          return <div key={idx} style={{ height: 4 }} />;
-        }
-        return (
-          <p key={idx} style={{ margin: 0 }}>
-            {line}
-          </p>
-        );
-      })}
-    </div>
-  );
+function cacheKeyOf(machineId: string, showHidden: boolean, path: string): string {
+  return `${machineId}::${showHidden ? "1" : "0"}::${path}`;
 }
 
 export function PrecisionFilesView({
   mode,
+  liveMode = false,
   machines = DEFAULT_FILES_MACHINES,
   initialMachineId,
+  initialRootPath,
   pinnedFolders = DEFAULT_PINNED_FOLDERS,
   treesByMachine = DEFAULT_TREES_BY_MACHINE,
   initialSelectedPath,
   onSelectFile,
   onReferenceInChat,
-  onOpenInTerminal,
   onStartAgentHere,
   onUpload,
   className,
 }: PrecisionFilesViewProps) {
-  const { t } = useI18n();
+  const { locale, t } = useI18n();
+  const isZh = locale === "zh-CN";
 
   const [machineId, setMachineId] = useState<string>(
-    () => initialMachineId ?? machines[0]?.id ?? "mac-studio-m3",
+    () => initialMachineId ?? machines[0]?.id ?? "",
   );
+  const [currentPath, setCurrentPath] = useState<string>(
+    () => (initialRootPath?.trim() ? initialRootPath.trim() : "~"),
+  );
+  const [showHidden, setShowHidden] = useState(false);
   const [filterQuery, setFilterQuery] = useState("");
-  const [markdownRendered, setMarkdownRendered] = useState(false);
-  const [statusNotice, setStatusNotice] = useState<string | null>(null);
-
-  const activeTree = useMemo(
-    () => treesByMachine[machineId] ?? MAC_STUDIO_TREE,
-    [treesByMachine, machineId],
-  );
-
-  const allFiles = useMemo(() => flattenFiles(activeTree), [activeTree]);
-
-  const [selectedPathByMachine, setSelectedPathByMachine] = useState<Record<string, string>>(
-    () => (initialSelectedPath ? { [machineId]: initialSelectedPath } : {}),
-  );
-
-  const selectedPath =
-    selectedPathByMachine[machineId] ?? allFiles[0]?.path ?? activeTree[0]?.path ?? "";
-
-  const selectedFile = useMemo(() => {
-    const found = findNodeByPath(activeTree, selectedPath);
-    if (found && found.kind === "file") return found;
-    return allFiles[0];
-  }, [activeTree, selectedPath, allFiles]);
-
-  const [expandedDirs, setExpandedDirs] = useState<Record<string, boolean>>(() => {
-    const initial: Record<string, boolean> = {};
-    for (const dir of ancestorDirsOf(selectedFile?.path ?? activeTree[0]?.path ?? "")) {
-      initial[dir] = true;
-    }
-    return initial;
-  });
-
-  // Mobile current directory drill-down state
-  const [mobileDirPath, setMobileDirPath] = useState<string>(
-    () => activeTree[0]?.path ?? "offdesk.dev",
+  const [selectedFile, setSelectedFile] = useState<PrecisionFileNode | null>(
+    () =>
+      initialSelectedPath
+        ? {
+            id: `file:${initialSelectedPath}`,
+            name: initialSelectedPath.split("/").pop() ?? initialSelectedPath,
+            path: initialSelectedPath,
+            kind: "file",
+          }
+        : null,
   );
   const [mobilePreviewOpen, setMobilePreviewOpen] = useState(false);
 
+  // Live directory cache keyed by `${machineId}::${showHidden}::${dirPath}`
+  const [dirCache, setDirCache] = useState<Record<string, PrecisionFileNode[]>>(
+    {},
+  );
+  const [loadingDirs, setLoadingDirs] = useState<Record<string, boolean>>({});
+  const [expandedDirs, setExpandedDirs] = useState<Record<string, boolean>>({});
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [noticeMsg, setNoticeMsg] = useState<string | null>(null);
+
+  // New folder inline form state
+  const [creatingFolder, setCreatingFolder] = useState(false);
+  const [newFolderName, setNewFolderName] = useState("");
+  const [busyAction, setBusyAction] = useState(false);
+
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const loadedKeysRef = useRef<Set<string>>(new Set());
+
+  // Sync machineId when real machines arrive asynchronously
+  useEffect(() => {
+    if (machines.length === 0) return;
+    if (!machineId || !machines.some((m) => m.id === machineId)) {
+      setMachineId(machines[0].id);
+    }
+  }, [machines, machineId]);
+
   const activeMachine = useMemo(
-    () => machines.find((m) => m.id === machineId) ?? machines[0],
+    () => machines.find((m) => m.id === machineId) ?? machines[0] ?? null,
     [machines, machineId],
   );
 
-  const filteredTree = useMemo(
-    () => filterTree(activeTree, filterQuery),
-    [activeTree, filterQuery],
+  const loadDirectory = useCallback(
+    async (
+      targetMachineId: string,
+      dirPath: string,
+      opts?: { force?: boolean; hidden?: boolean },
+    ) => {
+      if (!liveMode || !targetMachineId) return;
+      const hidden = opts?.hidden ?? showHidden;
+      const key = cacheKeyOf(targetMachineId, hidden, dirPath);
+      if (!opts?.force && loadedKeysRef.current.has(key)) return;
+
+      setLoadingDirs((prev) => ({ ...prev, [key]: true }));
+      setErrorMsg(null);
+      const res = await fetchPrecisionRemoteEntries({
+        machineId: targetMachineId,
+        path: dirPath,
+        enabled: true,
+        showHidden: hidden,
+      });
+
+      setLoadingDirs((prev) => ({ ...prev, [key]: false }));
+      if (res.error) {
+        setErrorMsg(res.error);
+        return;
+      }
+      loadedKeysRef.current.add(key);
+      setDirCache((prev) => ({ ...prev, [key]: res.entries }));
+    },
+    [liveMode, showHidden],
   );
 
-  const currentDirPath =
-    mode === "mobile"
-      ? mobileDirPath
-      : selectedFile
-        ? parentDirOf(selectedFile.path)
-        : activeTree[0]?.path ?? "";
+  // Load currentPath whenever machineId, currentPath, showHidden, or liveMode changes
+  useEffect(() => {
+    if (!liveMode || !machineId) return;
+    void loadDirectory(machineId, currentPath);
+  }, [liveMode, machineId, currentPath, showHidden, loadDirectory]);
 
-  const breadcrumbSegments = useMemo(() => {
-    const path = mode === "mobile" ? mobileDirPath : selectedFile?.path ?? currentDirPath;
-    const parts = path.split("/").filter(Boolean);
-    return parts.map((label, idx) => ({
-      label,
-      path: parts.slice(0, idx + 1).join("/"),
-    }));
-  }, [mode, mobileDirPath, selectedFile, currentDirPath]);
-
-  const handleSwitchMachine = (nextId: string) => {
-    setMachineId(nextId);
-    const nextTree = treesByMachine[nextId] ?? MAC_STUDIO_TREE;
-    const nextRoot = nextTree[0]?.path ?? "";
-    const firstFile = flattenFiles(nextTree)[0];
-    setMobileDirPath(nextRoot);
-    setMobilePreviewOpen(false);
-    setExpandedDirs((prev) => {
-      const next = { ...prev };
-      for (const dir of ancestorDirsOf(firstFile?.path ?? nextRoot)) {
-        next[dir] = true;
-      }
-      return next;
-    });
-  };
-
-  const handleSelectFileNode = (file: PrecisionFileNode) => {
-    setSelectedPathByMachine((prev) => ({ ...prev, [machineId]: file.path }));
-    setMarkdownRendered(false);
-    onSelectFile?.(file);
-  };
-
-  const handleToggleDir = (dirPath: string) => {
-    setExpandedDirs((prev) => ({ ...prev, [dirPath]: !prev[dirPath] }));
-  };
-
-  const handleSelectPinned = (pin: PinnedFolderItem) => {
-    if (pin.machineId !== machineId) {
-      handleSwitchMachine(pin.machineId);
+  const rootEntries: PrecisionFileNode[] = useMemo(() => {
+    if (liveMode) {
+      const key = cacheKeyOf(machineId, showHidden, currentPath);
+      return dirCache[key] ?? [];
     }
-    setExpandedDirs((prev) => {
-      const next = { ...prev };
-      for (const dir of ancestorDirsOf(pin.path)) {
-        next[dir] = true;
+    return treesByMachine[machineId] ?? [];
+  }, [liveMode, machineId, showHidden, currentPath, dirCache, treesByMachine]);
+
+  const isRootLoading = liveMode
+    ? Boolean(loadingDirs[cacheKeyOf(machineId, showHidden, currentPath)])
+    : false;
+
+  const filteredRootEntries = useMemo(() => {
+    const q = filterQuery.trim().toLowerCase();
+    if (!q) return rootEntries;
+    return rootEntries.filter(
+      (n) =>
+        n.name.toLowerCase().includes(q) || n.path.toLowerCase().includes(q),
+    );
+  }, [rootEntries, filterQuery]);
+
+  const breadcrumbs = useMemo(
+    () => buildBreadcrumbSegments(currentPath),
+    [currentPath],
+  );
+
+  const parentPath = useMemo(
+    () => getParentRemotePath(currentPath),
+    [currentPath],
+  );
+
+  const handleNavigateDir = useCallback(
+    (nextPath: string, nextMachineId?: string) => {
+      const targetMachine = nextMachineId ?? machineId;
+      if (nextMachineId && nextMachineId !== machineId) {
+        setMachineId(nextMachineId);
       }
-      return next;
-    });
-    const targetTree = treesByMachine[pin.machineId] ?? MAC_STUDIO_TREE;
-    const folderNode = findNodeByPath(targetTree, pin.path);
-    if (folderNode) {
-      const firstNested = flattenFiles([folderNode])[0];
-      if (firstNested) {
-        setSelectedPathByMachine((prev) => ({ ...prev, [pin.machineId]: firstNested.path }));
-        onSelectFile?.(firstNested);
+      setCurrentPath(nextPath);
+      setFilterQuery("");
+      setExpandedDirs({});
+      setMobilePreviewOpen(false);
+      setErrorMsg(null);
+      if (liveMode && targetMachine) {
+        void loadDirectory(targetMachine, nextPath);
       }
+    },
+    [liveMode, loadDirectory, machineId],
+  );
+
+  const handleRefresh = useCallback(() => {
+    if (!liveMode || !machineId) return;
+    // Clear cached entries for this machine so expanded folders refresh cleanly too
+    const prefix = `${machineId}::`;
+    for (const k of Array.from(loadedKeysRef.current)) {
+      if (k.startsWith(prefix)) loadedKeysRef.current.delete(k);
+    }
+    void loadDirectory(machineId, currentPath, { force: true });
+    for (const [dirPath, open] of Object.entries(expandedDirs)) {
+      if (open) {
+        void loadDirectory(machineId, dirPath, { force: true });
+      }
+    }
+  }, [liveMode, machineId, currentPath, expandedDirs, loadDirectory]);
+
+  const handleToggleDirNode = useCallback(
+    (node: PrecisionFileNode) => {
+      if (mode === "mobile") {
+        handleNavigateDir(node.path);
+        return;
+      }
+      const nextOpen = !expandedDirs[node.path];
+      setExpandedDirs((prev) => ({ ...prev, [node.path]: nextOpen }));
+      if (nextOpen && liveMode && machineId) {
+        void loadDirectory(machineId, node.path);
+      }
+    },
+    [mode, expandedDirs, handleNavigateDir, liveMode, machineId, loadDirectory],
+  );
+
+  const handleSelectFileNode = useCallback(
+    (node: PrecisionFileNode) => {
+      setSelectedFile(node);
+      if (mode === "mobile") {
+        setMobilePreviewOpen(true);
+      }
+      onSelectFile?.(node);
+    },
+    [mode, onSelectFile],
+  );
+
+  const handleCreateFolder = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const name = newFolderName.trim();
+    if (!name || !machineId || !liveMode) return;
+    setBusyAction(true);
+    setErrorMsg(null);
+    try {
+      await fsOp(machineId, {
+        op: "mkdir",
+        path: joinRemotePath(currentPath, name),
+      });
+      setNewFolderName("");
+      setCreatingFolder(false);
+      setNoticeMsg(isZh ? `已创建文件夹 ${name}` : `Created folder ${name}`);
+      await loadDirectory(machineId, currentPath, { force: true });
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : String(err));
+    } finally {
+      setBusyAction(false);
     }
   };
 
-  const triggerAction = (label: string, fn?: () => void) => {
-    fn?.();
-    setStatusNotice(label);
+  const handleTrashNode = async (node: PrecisionFileNode) => {
+    if (!machineId || !liveMode) return;
+    const confirmed =
+      typeof window === "undefined"
+        ? true
+        : window.confirm(
+            isZh
+              ? `确定将「${node.name}」移至废纸篓吗？`
+              : `Move "${node.name}" to trash?`,
+          );
+    if (!confirmed) return;
+    setBusyAction(true);
+    setErrorMsg(null);
+    try {
+      await fsOp(machineId, { op: "trash", paths: [node.path] });
+      if (selectedFile?.path === node.path) {
+        setSelectedFile(null);
+        setMobilePreviewOpen(false);
+      }
+      setNoticeMsg(isZh ? `已移至废纸篓：${node.name}` : `Trashed ${node.name}`);
+      await loadDirectory(machineId, currentPath, { force: true });
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : String(err));
+    } finally {
+      setBusyAction(false);
+    }
   };
 
-  const renderTreeNodes = (nodes: readonly PrecisionFileNode[], depth = 0): React.ReactNode => {
+  const handleUploadFiles = async (files: FileList | null) => {
+    if (!files || files.length === 0 || !machineId) return;
+    if (!liveMode) {
+      onUpload?.(currentPath, machineId);
+      return;
+    }
+    setBusyAction(true);
+    setErrorMsg(null);
+    let uploadedCount = 0;
+    try {
+      for (const file of Array.from(files)) {
+        setNoticeMsg(
+          isZh ? `正在上传 ${file.name}…` : `Uploading ${file.name}…`,
+        );
+        await uploadToDirectory({
+          machineId,
+          destDir: currentPath,
+          file,
+          onConflict: "keep_both",
+          api: { uploadBegin, uploadChunk, uploadEnd, uploadAbort },
+        });
+        uploadedCount += 1;
+      }
+      setNoticeMsg(
+        isZh
+          ? `已上传 ${uploadedCount} 个文件到当前目录`
+          : `Uploaded ${uploadedCount} file(s)`,
+      );
+      await loadDirectory(machineId, currentPath, { force: true });
+    } catch (err) {
+      setErrorMsg(
+        err instanceof Error ? err.message : String(err || "Upload failed"),
+      );
+    } finally {
+      setBusyAction(false);
+      if (fileInputRef.current) fileInputRef.current.value = "";
+    }
+  };
+
+  // Recursive tree renderer for desktop & inline modes
+  const renderTreeNodes = (
+    nodes: readonly PrecisionFileNode[],
+    depth = 0,
+  ): React.ReactNode => {
     return nodes.map((node) => {
       const isDir = node.kind === "dir";
-      const isExpanded = filterQuery.trim().length > 0 || Boolean(expandedDirs[node.path]);
+      const isExpanded = Boolean(expandedDirs[node.path]);
       const isSelected = !isDir && selectedFile?.path === node.path;
+      const childKey = cacheKeyOf(machineId, showHidden, node.path);
+      const children = liveMode ? (dirCache[childKey] ?? []) : (node.children ?? []);
+      const isChildLoading = liveMode && Boolean(loadingDirs[childKey]);
 
       return (
         <div key={node.id}>
-          <button
-            type="button"
-            onClick={() => {
-              if (isDir) {
-                handleToggleDir(node.path);
-              } else {
-                handleSelectFileNode(node);
-              }
-            }}
-            style={{
-              width: "100%",
-              display: "flex",
-              alignItems: "center",
-              gap: 6,
-              padding: mode === "inline" ? "5px 8px" : "6px 10px",
-              paddingLeft: (mode === "inline" ? 8 : 10) + depth * 12,
-              border: 0,
-              borderRadius: 4,
-              background: isSelected ? "rgb(var(--color-bg-3))" : "transparent",
-              color: isSelected ? "rgb(var(--color-fg-0))" : "rgb(var(--color-fg-2))",
-              fontFamily: "var(--font-display)",
-              fontSize: "0.75rem",
-              fontWeight: isSelected ? 500 : 400,
-              textAlign: "left",
-              cursor: "pointer",
-              minWidth: 0,
-            }}
+          <div
+            className={cn(
+              "group/row flex items-center gap-1 rounded-md pr-1 transition-colors",
+              isSelected
+                ? "bg-surface text-foreground shadow-xs ring-1 ring-border-outline"
+                : "text-foreground-secondary hover:bg-surface-hover/60 hover:text-foreground",
+            )}
           >
-            {isDir ? (
-              <>
-                {isExpanded ? (
-                  <ChevronDown size={12} style={{ flexShrink: 0, opacity: 0.7 }} />
-                ) : (
-                  <ChevronRight size={12} style={{ flexShrink: 0, opacity: 0.7 }} />
-                )}
-                {isExpanded ? (
-                  <FolderOpen size={13} style={{ flexShrink: 0, color: "rgb(var(--color-fg-3))" }} />
-                ) : (
-                  <Folder size={13} style={{ flexShrink: 0, color: "rgb(var(--color-fg-3))" }} />
-                )}
-              </>
-            ) : (
-              <>
-                <span style={{ width: 12, flexShrink: 0 }} />
-                {isMarkdownFile(node) ? (
-                  <FileText size={13} style={{ flexShrink: 0, color: "rgb(var(--color-fg-3))" }} />
-                ) : (
-                  <FileCode2 size={13} style={{ flexShrink: 0, color: "rgb(var(--color-fg-3))" }} />
-                )}
-              </>
-            )}
-
-            <span
-              style={{
-                flex: 1,
-                minWidth: 0,
-                overflow: "hidden",
-                textOverflow: "ellipsis",
-                whiteSpace: "nowrap",
+            <button
+              type="button"
+              onClick={() =>
+                isDir ? handleToggleDirNode(node) : handleSelectFileNode(node)
+              }
+              onDoubleClick={() => {
+                if (isDir) handleNavigateDir(node.path);
               }}
+              style={{ paddingLeft: 8 + depth * 14 }}
+              className={cn(
+                "flex min-w-0 flex-1 cursor-pointer items-center gap-1.5 border-0 bg-transparent py-1.5 pr-1 text-left font-sans text-[12.5px]",
+                isSelected ? "font-medium text-foreground" : "text-inherit",
+              )}
+              title={node.path}
             >
-              {node.name}
-            </span>
+              {isDir ? (
+                <>
+                  {isChildLoading ? (
+                    <Loader2
+                      size={12}
+                      className="shrink-0 animate-spin text-foreground-muted"
+                    />
+                  ) : isExpanded ? (
+                    <ChevronDown
+                      size={12}
+                      className="shrink-0 text-foreground-muted"
+                    />
+                  ) : (
+                    <ChevronRight
+                      size={12}
+                      className="shrink-0 text-foreground-muted"
+                    />
+                  )}
+                  {isExpanded ? (
+                    <FolderOpen
+                      size={14}
+                      strokeWidth={1.75}
+                      className="shrink-0 text-brand"
+                    />
+                  ) : (
+                    <Folder
+                      size={14}
+                      strokeWidth={1.75}
+                      className="shrink-0 text-foreground-muted"
+                    />
+                  )}
+                </>
+              ) : (
+                <>
+                  <span className="w-3 shrink-0" />
+                  {isMarkdownNode(node) ? (
+                    <FileText
+                      size={14}
+                      strokeWidth={1.75}
+                      className="shrink-0 text-foreground-muted"
+                    />
+                  ) : (
+                    <FileCode2
+                      size={14}
+                      strokeWidth={1.75}
+                      className="shrink-0 text-foreground-muted"
+                    />
+                  )}
+                </>
+              )}
 
-            {node.gitStatus && (
-              <span
-                title={`Git ${node.gitStatus}`}
-                style={{
-                  flexShrink: 0,
-                  fontFamily: "var(--font-mono)",
-                  fontSize: "0.6875rem",
-                  fontWeight: 600,
-                  color: gitMarkerColor(node.gitStatus),
-                }}
+              <span className="min-w-0 flex-1 truncate">{node.name}</span>
+
+              {node.sizeLabel && !isDir ? (
+                <span className="hidden shrink-0 font-mono text-[10.5px] text-foreground-muted sm:inline">
+                  {node.sizeLabel}
+                </span>
+              ) : null}
+
+              {node.gitStatus ? (
+                <span
+                  title={`Git ${node.gitStatus}`}
+                  className={cn(
+                    "shrink-0 font-mono text-[10.5px] font-semibold",
+                    gitBadgeClass(node.gitStatus),
+                  )}
+                >
+                  {node.gitStatus}
+                </span>
+              ) : null}
+            </button>
+
+            {/* Hover quick actions */}
+            <div className="flex shrink-0 items-center gap-0.5 opacity-0 transition-opacity group-hover/row:opacity-100">
+              {!isDir && onReferenceInChat ? (
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    onReferenceInChat(node.path, machineId);
+                  }}
+                  title={isZh ? "在对话中引用" : "Cite in chat"}
+                  className="inline-flex h-5 w-5 cursor-pointer items-center justify-center rounded border-0 bg-transparent text-foreground-muted hover:bg-surface hover:text-foreground"
+                >
+                  <AtSign size={12} />
+                </button>
+              ) : null}
+              {liveMode ? (
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    void handleTrashNode(node);
+                  }}
+                  title={isZh ? "移至废纸篓" : "Move to trash"}
+                  className="inline-flex h-5 w-5 cursor-pointer items-center justify-center rounded border-0 bg-transparent text-foreground-muted hover:bg-surface hover:text-danger"
+                >
+                  <Trash2 size={12} />
+                </button>
+              ) : null}
+            </div>
+          </div>
+
+          {isDir && isExpanded ? (
+            children.length > 0 ? (
+              <div>{renderTreeNodes(children, depth + 1)}</div>
+            ) : !isChildLoading ? (
+              <div
+                style={{ paddingLeft: 24 + (depth + 1) * 14 }}
+                className="py-1 font-sans text-[11px] text-foreground-muted"
               >
-                {node.gitStatus}
-              </span>
-            )}
-          </button>
-
-          {isDir && isExpanded && node.children && node.children.length > 0 && (
-            <div>{renderTreeNodes(node.children, depth + 1)}</div>
-          )}
+                {isZh ? "空文件夹" : "Empty folder"}
+              </div>
+            ) : null
+          ) : null}
         </div>
       );
     });
   };
 
-  // ── MOBILE MODE (M5) ────────────────────────────────────────────────
+  const hiddenUploadInput = (
+    <input
+      ref={fileInputRef}
+      type="file"
+      multiple
+      className="hidden"
+      onChange={(e) => void handleUploadFiles(e.target.files)}
+    />
+  );
+
+  const createFolderBar = creatingFolder ? (
+    <form
+      onSubmit={(e) => void handleCreateFolder(e)}
+      className="flex items-center gap-1.5 border-b border-border-outline bg-background px-2.5 py-2"
+    >
+      <Input
+        value={newFolderName}
+        onChange={(e) => setNewFolderName(e.target.value)}
+        placeholder={isZh ? "输入新文件夹名称…" : "New folder name…"}
+        autoFocus
+        className="h-7 flex-1 text-xs"
+      />
+      <Button
+        type="submit"
+        variant="default"
+        size="xs"
+        disabled={busyAction || !newFolderName.trim()}
+      >
+        {isZh ? "创建" : "Create"}
+      </Button>
+      <Button
+        type="button"
+        variant="ghost"
+        size="xs"
+        onClick={() => {
+          setCreatingFolder(false);
+          setNewFolderName("");
+        }}
+      >
+        {isZh ? "取消" : "Cancel"}
+      </Button>
+    </form>
+  ) : null;
+
+  const statusBanners = (
+    <>
+      {errorMsg ? (
+        <div className="flex items-center justify-between gap-2 border-b border-danger/25 bg-danger/10 px-3 py-1.5 text-xs text-danger">
+          <span className="truncate">{errorMsg}</span>
+          <button
+            type="button"
+            onClick={() => setErrorMsg(null)}
+            className="shrink-0 cursor-pointer border-0 bg-transparent text-[11px] font-medium text-danger underline"
+          >
+            {isZh ? "关闭" : "Dismiss"}
+          </button>
+        </div>
+      ) : null}
+      {noticeMsg && !errorMsg ? (
+        <div className="flex items-center justify-between gap-2 border-b border-border-outline bg-background-secondary/60 px-3 py-1.5 text-xs text-foreground-secondary">
+          <span className="truncate">{noticeMsg}</span>
+          <button
+            type="button"
+            onClick={() => setNoticeMsg(null)}
+            className="shrink-0 cursor-pointer border-0 bg-transparent text-[11px] text-foreground-muted hover:text-foreground"
+          >
+            ✕
+          </button>
+        </div>
+      ) : null}
+    </>
+  );
+
+  const renderPreviewPane = (withBackButton = false) => {
+    if (!selectedFile) {
+      return (
+        <div className="flex flex-1 flex-col items-center justify-center gap-2 p-8 text-center text-foreground-muted">
+          <FileCode2 size={28} strokeWidth={1.5} className="opacity-50" />
+          <div className="text-[13px] font-medium text-foreground-secondary">
+            {isZh ? "选择一个文件预览内容" : "Select a file to preview"}
+          </div>
+          <div className="max-w-[260px] text-xs">
+            {isZh
+              ? "支持实时查看代码、Markdown、下载二进制文件，或一键 @ 引用到当前对话。"
+              : "Inspect code, Markdown, download binaries, or @ cite directly in chat."}
+          </div>
+        </div>
+      );
+    }
+
+    if (liveMode && machineId) {
+      return (
+        <PrecisionRemoteFilePreview
+          machineId={machineId}
+          path={selectedFile.path}
+          cwd={currentPath}
+          onBackToTree={
+            withBackButton ? () => setMobilePreviewOpen(false) : undefined
+          }
+          onReferenceInChat={
+            onReferenceInChat
+              ? (p) => onReferenceInChat(p, machineId)
+              : undefined
+          }
+        />
+      );
+    }
+
+    // Static fallback (unit tests / non-live preview)
+    return (
+      <div className="flex flex-1 flex-col overflow-auto p-4 font-mono text-xs text-foreground">
+        <div className="mb-2 font-sans text-sm font-semibold">
+          {selectedFile.name}
+        </div>
+        <pre className="m-0 whitespace-pre-wrap">
+          {selectedFile.content ?? ""}
+        </pre>
+      </div>
+    );
+  };
+
+  // ── MOBILE MODE ───────────────────────────────────────────────────────
   if (mode === "mobile") {
-    const activeDirNode = findNodeByPath(activeTree, mobileDirPath) ?? activeTree[0];
-    const dirEntries: PrecisionFileNode[] = filterQuery.trim()
-      ? allFiles.filter(
-          (f) =>
-            f.name.toLowerCase().includes(filterQuery.trim().toLowerCase()) ||
-            f.path.toLowerCase().includes(filterQuery.trim().toLowerCase()),
-        )
-      : activeDirNode?.children ?? activeTree;
+    if (mobilePreviewOpen && selectedFile) {
+      return (
+        <section
+          data-testid="precision-files-mobile"
+          className={cn(
+            "flex h-full min-h-0 flex-col bg-surface text-foreground",
+            className,
+          )}
+        >
+          {hiddenUploadInput}
+          {renderPreviewPane(true)}
+        </section>
+      );
+    }
 
     return (
       <section
         data-testid="precision-files-mobile"
-        className={className}
-        style={{
-          display: "flex",
-          flexDirection: "column",
-          height: "100%",
-          minHeight: 0,
-          background: "rgb(var(--color-bg-0))",
-          color: "rgb(var(--color-fg-0))",
-        }}
+        className={cn(
+          "flex h-full min-h-0 flex-col bg-background text-foreground",
+          className,
+        )}
       >
-        {/* Top machine + relay bar */}
-        <div
-          style={{
-            display: "flex",
-            alignItems: "center",
-            justifyContent: "space-between",
-            gap: 8,
-            padding: "10px 12px",
-            background: "rgb(var(--color-bg-1))",
-            borderBottom: "1px solid rgb(var(--color-line-soft))",
-          }}
-        >
-          <div style={{ display: "flex", alignItems: "center", gap: 6, overflowX: "auto" }}>
-            {machines.map((machine) => {
-              const active = machine.id === machineId;
+        {hiddenUploadInput}
+
+        {/* Machine chips + toolbar */}
+        <div className="flex shrink-0 items-center justify-between gap-2 border-b border-border-outline bg-surface px-3 py-2">
+          <div className="flex min-w-0 items-center gap-1.5 overflow-x-auto">
+            {machines.map((m) => {
+              const active = m.id === machineId;
               return (
                 <button
-                  key={machine.id}
+                  key={m.id}
                   type="button"
-                  onClick={() => handleSwitchMachine(machine.id)}
-                  className="odk-chip"
-                  style={{
-                    height: 28,
-                    padding: "0 10px",
-                    cursor: "pointer",
-                    background: active ? "rgb(var(--color-bg-3))" : "transparent",
-                    color: active ? "rgb(var(--color-fg-0))" : "rgb(var(--color-fg-2))",
-                    borderColor: active ? "rgb(var(--color-line))" : "rgb(var(--color-line-soft))",
-                  }}
+                  onClick={() => handleNavigateDir("~", m.id)}
+                  className={cn(
+                    "inline-flex h-7 shrink-0 items-center gap-1.5 rounded-full border px-2.5 text-xs font-medium transition-colors",
+                    active
+                      ? "border-border-outline bg-background text-foreground shadow-xs"
+                      : "border-transparent bg-transparent text-foreground-muted",
+                  )}
                 >
-                  <span className={machine.online ? "odk-dot ok" : "odk-dot"} />
-                  <span>{machine.label}</span>
+                  <span
+                    className={cn(
+                      "h-1.5 w-1.5 rounded-full",
+                      m.online ? "bg-success" : "bg-foreground-muted",
+                    )}
+                  />
+                  <span>{m.label}</span>
                 </button>
               );
             })}
           </div>
-          {activeMachine && (
-            <span className="odk-chip" style={{ flexShrink: 0 }}>
-              <span className="odk-dot ok" />
-              {activeMachine.relayMode === "direct" ? t("relay.direct") : t("relay.encrypted")}
-            </span>
-          )}
+          <div className="flex shrink-0 items-center gap-1">
+            <Button
+              variant="ghost"
+              size="icon-xs"
+              onClick={() => setShowHidden((v) => !v)}
+              title={isZh ? "显示/隐藏点文件" : "Toggle hidden files"}
+            >
+              {showHidden ? <Eye size={14} /> : <EyeOff size={14} />}
+            </Button>
+            {liveMode ? (
+              <>
+                <Button
+                  variant="ghost"
+                  size="icon-xs"
+                  onClick={() => setCreatingFolder((v) => !v)}
+                  title={isZh ? "新建文件夹" : "New folder"}
+                >
+                  <FolderPlus size={14} />
+                </Button>
+                <Button
+                  variant="ghost"
+                  size="icon-xs"
+                  disabled={busyAction}
+                  onClick={() => fileInputRef.current?.click()}
+                  title={isZh ? "上传文件" : "Upload file"}
+                >
+                  <Upload size={14} />
+                </Button>
+              </>
+            ) : null}
+            <Button
+              variant="ghost"
+              size="icon-xs"
+              onClick={handleRefresh}
+              title={isZh ? "刷新" : "Refresh"}
+            >
+              <RefreshCw
+                size={14}
+                className={isRootLoading ? "animate-spin" : undefined}
+              />
+            </Button>
+          </div>
         </div>
 
-        {/* Breadcrumb strip */}
-        <div
-          style={{
-            display: "flex",
-            alignItems: "center",
-            gap: 4,
-            padding: "8px 12px",
-            background: "rgb(var(--color-bg-1))",
-            borderBottom: "1px solid rgb(var(--color-line-soft))",
-            overflowX: "auto",
-            fontFamily: "var(--font-mono)",
-            fontSize: "0.75rem",
-            color: "rgb(var(--color-fg-2))",
-          }}
-        >
-          {breadcrumbSegments.map((seg, idx) => (
+        {/* Pinned project shortcuts */}
+        {pinnedFolders.length > 0 ? (
+          <div className="flex shrink-0 items-center gap-1.5 overflow-x-auto border-b border-border-outline bg-background px-3 py-1.5">
+            {pinnedFolders.map((pin) => {
+              const active =
+                pin.machineId === machineId && currentPath === pin.path;
+              return (
+                <button
+                  key={pin.id}
+                  type="button"
+                  onClick={() => handleNavigateDir(pin.path, pin.machineId)}
+                  className={cn(
+                    "inline-flex h-6 shrink-0 items-center gap-1 rounded-md border px-2 text-[11px] font-medium",
+                    active
+                      ? "border-border-outline bg-surface text-foreground shadow-xs"
+                      : "border-transparent bg-surface/50 text-foreground-muted",
+                  )}
+                >
+                  <Pin size={10} />
+                  <span>{pin.label}</span>
+                </button>
+              );
+            })}
+          </div>
+        ) : null}
+
+        {/* Breadcrumb bar */}
+        <div className="flex shrink-0 items-center gap-1 overflow-x-auto border-b border-border-outline bg-background px-3 py-1.5 font-mono text-[11.5px] text-foreground-muted">
+          {parentPath ? (
+            <button
+              type="button"
+              onClick={() => handleNavigateDir(parentPath)}
+              className="mr-1 inline-flex h-6 w-6 shrink-0 items-center justify-center rounded border border-border-outline bg-surface text-foreground"
+              aria-label={isZh ? "上一级目录" : "Parent folder"}
+            >
+              <ArrowUp size={12} />
+            </button>
+          ) : null}
+          {breadcrumbs.map((seg, idx) => (
             <React.Fragment key={seg.path}>
-              {idx > 0 && <span style={{ color: "rgb(var(--color-fg-3))" }}>/</span>}
+              {idx > 0 && seg.label !== "/" ? (
+                <span className="opacity-50">/</span>
+              ) : null}
               <button
                 type="button"
-                onClick={() => {
-                  const target = findNodeByPath(activeTree, seg.path);
-                  if (target && target.kind === "dir") {
-                    setMobileDirPath(target.path);
-                    setMobilePreviewOpen(false);
-                  }
-                }}
-                style={{
-                  border: 0,
-                  background: "transparent",
-                  padding: "2px 4px",
-                  borderRadius: 3,
-                  color:
-                    idx === breadcrumbSegments.length - 1
-                      ? "rgb(var(--color-fg-0))"
-                      : "rgb(var(--color-fg-2))",
-                  fontFamily: "inherit",
-                  fontSize: "inherit",
-                  cursor: "pointer",
-                  whiteSpace: "nowrap",
-                }}
+                onClick={() => handleNavigateDir(seg.path)}
+                className={cn(
+                  "shrink-0 rounded border-0 bg-transparent px-1 py-0.5 font-mono text-[11.5px]",
+                  idx === breadcrumbs.length - 1
+                    ? "font-semibold text-foreground"
+                    : "text-foreground-muted",
+                )}
               >
                 {seg.label}
               </button>
@@ -917,749 +892,352 @@ export function PrecisionFilesView({
         </div>
 
         {/* Search input */}
-        <div
-          style={{
-            padding: "10px 12px",
-            background: "rgb(var(--color-bg-0))",
-            borderBottom: "1px solid rgb(var(--color-line-soft))",
-          }}
-        >
-          <div style={{ position: "relative", display: "flex", alignItems: "center" }}>
+        <div className="shrink-0 border-b border-border-outline bg-background px-3 py-2">
+          <div className="relative flex items-center">
             <Search
               size={14}
-              style={{
-                position: "absolute",
-                left: 12,
-                color: "rgb(var(--color-fg-3))",
-                pointerEvents: "none",
-              }}
+              className="pointer-events-none absolute left-2.5 text-foreground-muted"
             />
-            <input
+            <Input
               type="search"
               value={filterQuery}
               onChange={(e) => setFilterQuery(e.target.value)}
               placeholder={t("files.filterPlaceholder")}
-              aria-label={t("files.filterPlaceholder")}
-              className="odk-input"
-              style={{ paddingLeft: 34, minHeight: 40 }}
+              className="h-9 pl-8 text-xs"
             />
           </div>
         </div>
 
-        {/* Folder list OR inline mobile file preview */}
-        <div style={{ flex: 1, minHeight: 0, overflowY: "auto" }}>
-          {mobilePreviewOpen && selectedFile ? (
-            <div style={{ display: "flex", flexDirection: "column", height: "100%" }}>
-              <div
-                style={{
-                  display: "flex",
-                  alignItems: "center",
-                  justifyContent: "space-between",
-                  gap: 8,
-                  padding: "8px 12px",
-                  background: "rgb(var(--color-bg-2))",
-                  borderBottom: "1px solid rgb(var(--color-line-soft))",
-                }}
-              >
-                <button
-                  type="button"
-                  className="odk-btn odk-btn--xs odk-btn--ghost"
-                  onClick={() => setMobilePreviewOpen(false)}
-                >
-                  <ArrowLeft size={13} />
-                  <span>{selectedFile.name}</span>
-                </button>
-                <button
-                  type="button"
-                  className="odk-btn odk-btn--xs"
-                  onClick={() =>
-                    triggerAction(`@${selectedFile.path}`, () =>
-                      onReferenceInChat?.(selectedFile.path, machineId),
-                    )
-                  }
-                >
-                  <AtSign size={12} />
-                  <span>{t("files.referenceInChat")}</span>
-                </button>
-              </div>
-              <div style={{ flex: 1, overflow: "auto", background: "rgb(var(--color-bg-1))" }}>
-                {renderCodeWithLineNumbers(selectedFile.content ?? "")}
-              </div>
+        {createFolderBar}
+        {statusBanners}
+
+        {/* Entries list */}
+        <div className="min-h-0 flex-1 overflow-y-auto bg-surface">
+          {isRootLoading && filteredRootEntries.length === 0 ? (
+            <div className="flex items-center justify-center gap-2 p-8 text-xs text-foreground-muted">
+              <Loader2 size={15} className="animate-spin" />
+              <span>{isZh ? "正在读取目录…" : "Loading directory…"}</span>
+            </div>
+          ) : filteredRootEntries.length === 0 ? (
+            <div className="p-8 text-center text-xs text-foreground-muted">
+              {isZh ? "当前目录为空" : "Directory is empty"}
             </div>
           ) : (
-            <div style={{ display: "flex", flexDirection: "column" }}>
-              {dirEntries.map((entry) => (
-                <button
-                  key={entry.id}
-                  type="button"
-                  onClick={() => {
-                    if (entry.kind === "dir") {
-                      setMobileDirPath(entry.path);
-                    } else {
-                      handleSelectFileNode(entry);
-                      setMobilePreviewOpen(true);
-                    }
-                  }}
-                  style={{
-                    display: "flex",
-                    alignItems: "center",
-                    gap: 10,
-                    minHeight: 48,
-                    padding: "10px 14px",
-                    border: 0,
-                    borderBottom: "1px solid rgb(var(--color-line-soft))",
-                    background: "rgb(var(--color-bg-1))",
-                    color: "rgb(var(--color-fg-0))",
-                    fontFamily: "var(--font-display)",
-                    fontSize: "0.8125rem",
-                    textAlign: "left",
-                    cursor: "pointer",
-                  }}
-                >
-                  {entry.kind === "dir" ? (
-                    <Folder size={16} style={{ flexShrink: 0, color: "rgb(var(--color-fg-3))" }} />
-                  ) : (
-                    <FileCode2 size={16} style={{ flexShrink: 0, color: "rgb(var(--color-fg-3))" }} />
-                  )}
-                  <div style={{ flex: 1, minWidth: 0 }}>
-                    <div
-                      style={{
-                        overflow: "hidden",
-                        textOverflow: "ellipsis",
-                        whiteSpace: "nowrap",
-                      }}
-                    >
-                      {entry.name}
-                    </div>
-                    {entry.sizeLabel && (
-                      <div
-                        style={{
-                          fontSize: "0.6875rem",
-                          color: "rgb(var(--color-fg-3))",
-                          marginTop: 2,
-                        }}
-                      >
-                        {entry.sizeLabel} · {entry.updatedLabel ?? ""}
-                      </div>
-                    )}
-                  </div>
-                  {entry.gitStatus && (
-                    <span style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
-                      <span className={gitDotClass(entry.gitStatus)} />
-                      <span
-                        style={{
-                          fontFamily: "var(--font-mono)",
-                          fontSize: "0.75rem",
-                          color: gitMarkerColor(entry.gitStatus),
-                        }}
-                      >
-                        {entry.gitStatus}
-                      </span>
-                    </span>
-                  )}
-                  {entry.kind === "dir" && (
-                    <ChevronRight size={14} style={{ color: "rgb(var(--color-fg-3))" }} />
-                  )}
-                </button>
-              ))}
-            </div>
-          )}
-        </div>
-
-        {/* Sticky bottom Upload + Start Agent in Folder bar */}
-        <div
-          style={{
-            display: "grid",
-            gridTemplateColumns: "1fr 1.4fr",
-            gap: 8,
-            padding: "10px 12px",
-            background: "rgb(var(--color-bg-2))",
-            borderTop: "1px solid rgb(var(--color-line-soft))",
-          }}
-        >
-          <button
-            type="button"
-            className="odk-btn odk-btn--sm"
-            onClick={() =>
-              triggerAction(`Upload to ${currentDirPath}`, () =>
-                onUpload?.(currentDirPath, machineId),
-              )
-            }
-          >
-            <Upload size={14} />
-            <span>Upload</span>
-          </button>
-          <button
-            type="button"
-            className="odk-btn odk-btn--sm"
-            style={{
-              background: "var(--color-brand, #4F46E5)",
-              color: "var(--color-on-brand, #FFFFFF)",
-              borderColor: "transparent",
-              fontWeight: 600,
-            }}
-            onClick={() =>
-              triggerAction(`Agent started in ${currentDirPath}`, () =>
-                onStartAgentHere?.(currentDirPath, machineId),
-              )
-            }
-          >
-            <Sparkles size={14} />
-            <span>Start Agent in Folder</span>
-          </button>
-        </div>
-      </section>
-    );
-  }
-
-  // ── INLINE MODE (D10) ───────────────────────────────────────────────
-  if (mode === "inline") {
-    return (
-      <section
-        data-testid="precision-files-inline"
-        className={className}
-        style={{
-          display: "flex",
-          height: "100%",
-          minHeight: 0,
-          background: "rgb(var(--color-bg-1))",
-          color: "rgb(var(--color-fg-0))",
-          overflow: "hidden",
-        }}
-      >
-        {/* Compact 210px folder tree */}
-        <aside
-          data-testid="precision-files-inline-tree"
-          style={{
-            width: 210,
-            flexShrink: 0,
-            display: "flex",
-            flexDirection: "column",
-            background: "rgb(var(--color-bg-0))",
-            borderRight: "1px solid rgb(var(--color-line-soft))",
-            minHeight: 0,
-          }}
-        >
-          <div
-            style={{
-              padding: "8px",
-              borderBottom: "1px solid rgb(var(--color-line-soft))",
-            }}
-          >
-            <input
-              type="search"
-              value={filterQuery}
-              onChange={(e) => setFilterQuery(e.target.value)}
-              placeholder={t("files.filterPlaceholder")}
-              aria-label={t("files.filterPlaceholder")}
-              className="odk-input"
-              style={{ height: 30, fontSize: "0.75rem", padding: "0 8px" }}
-            />
-          </div>
-          <div style={{ flex: 1, overflowY: "auto", padding: "6px 4px" }}>
-            {renderTreeNodes(filteredTree)}
-          </div>
-        </aside>
-
-        {/* Compact code preview */}
-        <div
-          style={{
-            flex: 1,
-            minWidth: 0,
-            display: "flex",
-            flexDirection: "column",
-            minHeight: 0,
-            background: "rgb(var(--color-bg-1))",
-          }}
-        >
-          <div
-            style={{
-              display: "flex",
-              alignItems: "center",
-              justifyContent: "space-between",
-              gap: 8,
-              padding: "7px 12px",
-              background: "rgb(var(--color-bg-2))",
-              borderBottom: "1px solid rgb(var(--color-line-soft))",
-            }}
-          >
-            <div
-              style={{
-                display: "flex",
-                alignItems: "center",
-                gap: 6,
-                minWidth: 0,
-                fontFamily: "var(--font-mono)",
-                fontSize: "0.75rem",
-                color: "rgb(var(--color-fg-1))",
-              }}
-            >
-              <span
-                style={{
-                  overflow: "hidden",
-                  textOverflow: "ellipsis",
-                  whiteSpace: "nowrap",
-                }}
-              >
-                {selectedFile?.name ?? t("nav.files")}
-              </span>
-              {selectedFile?.gitStatus && (
-                <span
-                  style={{
-                    fontFamily: "var(--font-mono)",
-                    fontSize: "0.6875rem",
-                    fontWeight: 600,
-                    color: gitMarkerColor(selectedFile.gitStatus),
-                  }}
-                >
-                  {selectedFile.gitStatus}
-                </span>
-              )}
-            </div>
-            <div style={{ display: "flex", alignItems: "center", gap: 6, flexShrink: 0 }}>
-              {selectedFile && (
-                <button
-                  type="button"
-                  className="odk-btn odk-btn--xs"
-                  onClick={() =>
-                    triggerAction(`@${selectedFile.path}`, () =>
-                      onReferenceInChat?.(selectedFile.path, machineId),
-                    )
-                  }
-                >
-                  <AtSign size={12} />
-                  <span>{t("files.referenceInChat")}</span>
-                </button>
-              )}
-              <button
-                type="button"
-                className="odk-btn odk-btn--xs odk-btn--ghost"
-                title={t("files.openInTerminal")}
-                onClick={() =>
-                  triggerAction(`Terminal @ ${currentDirPath}`, () =>
-                    onOpenInTerminal?.(currentDirPath, machineId),
-                  )
-                }
-              >
-                <Terminal size={12} />
-              </button>
-            </div>
-          </div>
-
-          <div style={{ flex: 1, overflow: "auto", minHeight: 0 }}>
-            {selectedFile ? (
-              renderCodeWithLineNumbers(selectedFile.content ?? "")
-            ) : (
-              <div
-                style={{
-                  padding: 20,
-                  fontSize: "0.75rem",
-                  color: "rgb(var(--color-fg-3))",
-                }}
-              >
-                {t("files.filterPlaceholder")}
-              </div>
-            )}
-          </div>
-        </div>
-      </section>
-    );
-  }
-
-  // ── FULL MODE (D9) ──────────────────────────────────────────────────
-  return (
-    <section
-      data-testid="precision-files-full"
-      className={className}
-      style={{
-        display: "flex",
-        flexDirection: "column",
-        height: "100%",
-        minHeight: 0,
-        background: "rgb(var(--color-bg-0))",
-        color: "rgb(var(--color-fg-0))",
-      }}
-    >
-      {/* Top toolbar: cross-machine switcher + breadcrumbs + actions */}
-      <header
-        style={{
-          display: "flex",
-          flexWrap: "wrap",
-          alignItems: "center",
-          justifyContent: "space-between",
-          gap: 10,
-          padding: "10px 14px",
-          background: "rgb(var(--color-bg-2))",
-          borderBottom: "1px solid rgb(var(--color-line-soft))",
-        }}
-      >
-        <div style={{ display: "flex", alignItems: "center", gap: 10, minWidth: 0, flexWrap: "wrap" }}>
-          {/* Cross-machine switcher */}
-          <div
-            role="tablist"
-            aria-label="Machines"
-            style={{
-              display: "inline-flex",
-              alignItems: "center",
-              gap: 4,
-              padding: 2,
-              background: "rgb(var(--color-bg-0))",
-              border: "1px solid rgb(var(--color-line-soft))",
-              borderRadius: 4,
-            }}
-          >
-            {machines.map((machine) => {
-              const active = machine.id === machineId;
+            filteredRootEntries.map((node) => {
+              const isDir = node.kind === "dir";
               return (
                 <button
-                  key={machine.id}
+                  key={node.id}
                   type="button"
-                  role="tab"
-                  aria-selected={active}
-                  onClick={() => handleSwitchMachine(machine.id)}
-                  style={{
-                    display: "inline-flex",
-                    alignItems: "center",
-                    gap: 6,
-                    height: 26,
-                    padding: "0 10px",
-                    border: 0,
-                    borderRadius: 3,
-                    background: active ? "rgb(var(--color-bg-2))" : "transparent",
-                    color: active ? "rgb(var(--color-fg-0))" : "rgb(var(--color-fg-2))",
-                    fontFamily: "var(--font-display)",
-                    fontSize: "0.75rem",
-                    fontWeight: active ? 500 : 400,
-                    cursor: "pointer",
-                  }}
+                  onClick={() =>
+                    isDir
+                      ? handleNavigateDir(node.path)
+                      : handleSelectFileNode(node)
+                  }
+                  className="flex min-h-[44px] w-full items-center gap-2.5 border-0 border-b border-border-outline/60 bg-transparent px-3.5 py-2 text-left text-[13.5px] text-foreground active:bg-surface-hover/60"
                 >
-                  {machine.id.startsWith("mac") ? <Laptop size={12} /> : <Server size={12} />}
-                  <span>{machine.label}</span>
-                  <span className={machine.online ? "odk-dot ok" : "odk-dot"} />
+                  {isDir ? (
+                    <Folder
+                      size={16}
+                      strokeWidth={1.75}
+                      className="shrink-0 text-brand"
+                    />
+                  ) : isMarkdownNode(node) ? (
+                    <FileText
+                      size={16}
+                      strokeWidth={1.75}
+                      className="shrink-0 text-foreground-muted"
+                    />
+                  ) : (
+                    <FileCode2
+                      size={16}
+                      strokeWidth={1.75}
+                      className="shrink-0 text-foreground-muted"
+                    />
+                  )}
+                  <span className="min-w-0 flex-1 truncate">{node.name}</span>
+                  {node.sizeLabel && !isDir ? (
+                    <span className="shrink-0 font-mono text-[11px] text-foreground-muted">
+                      {node.sizeLabel}
+                    </span>
+                  ) : null}
+                  {node.gitStatus ? (
+                    <span
+                      className={cn(
+                        "shrink-0 font-mono text-[11px] font-semibold",
+                        gitBadgeClass(node.gitStatus),
+                      )}
+                    >
+                      {node.gitStatus}
+                    </span>
+                  ) : null}
+                  {isDir ? (
+                    <ChevronRight
+                      size={14}
+                      className="shrink-0 text-foreground-muted"
+                    />
+                  ) : null}
+                </button>
+              );
+            })
+          )}
+        </div>
+      </section>
+    );
+  }
+
+  // ── INLINE (STAGE) & FULL (DESKTOP) MODES ────────────────────────────
+  const isInline = mode === "inline";
+
+  return (
+    <section
+      data-testid={
+        isInline ? "precision-files-inline" : "precision-files-full"
+      }
+      className={cn(
+        "flex h-full min-h-0 w-full flex-col overflow-hidden bg-surface text-foreground",
+        className,
+      )}
+    >
+      {hiddenUploadInput}
+
+      {/* Top toolbar: Machine pills + Breadcrumbs + Actions */}
+      <div className="flex h-11 shrink-0 items-center justify-between gap-2 border-b border-border-outline bg-background px-3">
+        <div className="flex min-w-0 flex-1 items-center gap-2 overflow-hidden">
+          {/* Machine selector */}
+          <div className="flex shrink-0 items-center gap-1">
+            {machines.map((m) => {
+              const active = m.id === machineId;
+              return (
+                <button
+                  key={m.id}
+                  type="button"
+                  onClick={() => handleNavigateDir("~", m.id)}
+                  className={cn(
+                    "inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-md border px-2 text-xs font-medium transition-colors",
+                    active
+                      ? "border-border-outline bg-surface text-foreground shadow-xs"
+                      : "border-transparent bg-transparent text-foreground-muted hover:bg-surface-hover/50 hover:text-foreground",
+                  )}
+                >
+                  <Laptop size={12} strokeWidth={1.8} />
+                  <span className="max-w-[120px] truncate">{m.label}</span>
+                  <span
+                    className={cn(
+                      "h-1.5 w-1.5 rounded-full",
+                      m.online ? "bg-success" : "bg-foreground-muted",
+                    )}
+                  />
                 </button>
               );
             })}
           </div>
 
-          {/* Breadcrumb path */}
-          <nav
-            aria-label="Breadcrumb"
-            style={{
-              display: "flex",
-              alignItems: "center",
-              gap: 4,
-              fontFamily: "var(--font-mono)",
-              fontSize: "0.75rem",
-              color: "rgb(var(--color-fg-2))",
-              overflow: "hidden",
-            }}
-          >
-            {breadcrumbSegments.map((seg, idx) => (
+          <span className="h-4 w-px shrink-0 bg-border-outline" />
+
+          {/* Up + Breadcrumbs */}
+          <div className="flex min-w-0 flex-1 items-center gap-0.5 overflow-x-auto font-mono text-[11.5px] text-foreground-muted [scrollbar-width:none]">
+            <button
+              type="button"
+              onClick={() => handleNavigateDir("~")}
+              title={isZh ? "主目录 (~)" : "Home (~)"}
+              className="inline-flex h-6 w-6 shrink-0 cursor-pointer items-center justify-center rounded border-0 bg-transparent text-foreground-muted hover:bg-surface hover:text-foreground"
+            >
+              <Home size={12} />
+            </button>
+            {parentPath ? (
+              <button
+                type="button"
+                onClick={() => handleNavigateDir(parentPath)}
+                title={isZh ? "返回上一级" : "Up one level"}
+                className="inline-flex h-6 w-6 shrink-0 cursor-pointer items-center justify-center rounded border-0 bg-transparent text-foreground-muted hover:bg-surface hover:text-foreground"
+              >
+                <ArrowUp size={12} />
+              </button>
+            ) : null}
+            {breadcrumbs.map((seg, idx) => (
               <React.Fragment key={seg.path}>
-                {idx > 0 && <span style={{ color: "rgb(var(--color-fg-3))" }}>/</span>}
+                {idx > 0 && seg.label !== "/" ? (
+                  <span className="px-0.5 opacity-45">/</span>
+                ) : null}
                 <button
                   type="button"
-                  onClick={() => {
-                    const node = findNodeByPath(activeTree, seg.path);
-                    if (node?.kind === "dir") {
-                      setExpandedDirs((prev) => ({ ...prev, [node.path]: true }));
-                    }
-                  }}
-                  style={{
-                    border: 0,
-                    background: "transparent",
-                    padding: "2px 4px",
-                    borderRadius: 3,
-                    color:
-                      idx === breadcrumbSegments.length - 1
-                        ? "rgb(var(--color-fg-0))"
-                        : "rgb(var(--color-fg-2))",
-                    fontFamily: "inherit",
-                    fontSize: "inherit",
-                    cursor: "pointer",
-                    whiteSpace: "nowrap",
-                  }}
+                  onClick={() => handleNavigateDir(seg.path)}
+                  className={cn(
+                    "shrink-0 cursor-pointer rounded border-0 bg-transparent px-1 py-0.5 font-mono text-[11.5px] transition-colors hover:bg-surface hover:text-foreground",
+                    idx === breadcrumbs.length - 1
+                      ? "font-semibold text-foreground"
+                      : "text-foreground-muted",
+                  )}
                 >
                   {seg.label}
                 </button>
               </React.Fragment>
             ))}
-          </nav>
-        </div>
-
-        {/* Actions */}
-        <div style={{ display: "flex", alignItems: "center", gap: 6, flexShrink: 0 }}>
-          {selectedFile && (
-            <button
-              type="button"
-              className="odk-btn odk-btn--xs"
-              onClick={() =>
-                triggerAction(`@${selectedFile.path}`, () =>
-                  onReferenceInChat?.(selectedFile.path, machineId),
-                )
-              }
-            >
-              <AtSign size={12} />
-              <span>{t("files.referenceInChat")}</span>
-            </button>
-          )}
-          <button
-            type="button"
-            className="odk-btn odk-btn--xs"
-            onClick={() =>
-              triggerAction(`Terminal @ ${currentDirPath}`, () =>
-                onOpenInTerminal?.(currentDirPath, machineId),
-              )
-            }
-          >
-            <Terminal size={12} />
-            <span>{t("files.openInTerminal")}</span>
-          </button>
-          <button
-            type="button"
-            className="odk-btn odk-btn--xs"
-            style={{
-              background: "var(--color-brand, #4F46E5)",
-              color: "var(--color-on-brand, #FFFFFF)",
-              borderColor: "transparent",
-              fontWeight: 600,
-            }}
-            onClick={() =>
-              triggerAction(`Agent started in ${currentDirPath}`, () =>
-                onStartAgentHere?.(currentDirPath, machineId),
-              )
-            }
-          >
-            <Sparkles size={12} />
-            <span>{t("files.startAgentHere")}</span>
-          </button>
-        </div>
-      </header>
-
-      {/* Main split: Pinned + Tree (left) | Code / Markdown preview (right) */}
-      <div style={{ flex: 1, minHeight: 0, display: "flex" }}>
-        <aside
-          style={{
-            width: 260,
-            flexShrink: 0,
-            display: "flex",
-            flexDirection: "column",
-            minHeight: 0,
-            background: "rgb(var(--color-bg-1))",
-            borderRight: "1px solid rgb(var(--color-line-soft))",
-          }}
-        >
-          {/* Pinned folders */}
-          <div
-            style={{
-              padding: "10px 10px 8px",
-              borderBottom: "1px solid rgb(var(--color-line-soft))",
-            }}
-          >
-            <div
-              style={{
-                display: "flex",
-                alignItems: "center",
-                gap: 6,
-                marginBottom: 6,
-                fontSize: "0.6875rem",
-                fontWeight: 600,
-                textTransform: "uppercase",
-                letterSpacing: "0.04em",
-                color: "rgb(var(--color-fg-3))",
-              }}
-            >
-              <Pin size={11} />
-              <span>Pinned</span>
-            </div>
-            <div style={{ display: "flex", flexDirection: "column", gap: 2 }}>
-              {pinnedFolders.map((pin) => {
-                const isActivePin = currentDirPath.startsWith(pin.path);
-                return (
-                  <button
-                    key={pin.id}
-                    type="button"
-                    onClick={() => handleSelectPinned(pin)}
-                    style={{
-                      display: "flex",
-                      alignItems: "center",
-                      justifyContent: "space-between",
-                      gap: 6,
-                      padding: "5px 8px",
-                      border: 0,
-                      borderRadius: 4,
-                      background: isActivePin ? "rgb(var(--color-bg-3))" : "transparent",
-                      color: isActivePin ? "rgb(var(--color-fg-0))" : "rgb(var(--color-fg-2))",
-                      fontFamily: "var(--font-display)",
-                      fontSize: "0.75rem",
-                      textAlign: "left",
-                      cursor: "pointer",
-                    }}
-                  >
-                    <span
-                      style={{
-                        overflow: "hidden",
-                        textOverflow: "ellipsis",
-                        whiteSpace: "nowrap",
-                      }}
-                    >
-                      {pin.label}
-                    </span>
-                    <span
-                      style={{
-                        fontFamily: "var(--font-mono)",
-                        fontSize: "0.625rem",
-                        color: "rgb(var(--color-fg-3))",
-                      }}
-                    >
-                      {pin.machineId === "mac-studio-m3" ? "mac" : "linux"}
-                    </span>
-                  </button>
-                );
-              })}
-            </div>
           </div>
+        </div>
 
-          {/* Filter input */}
-          <div
-            style={{
-              padding: "8px 10px",
-              borderBottom: "1px solid rgb(var(--color-line-soft))",
-            }}
+        {/* Right toolbar actions */}
+        <div className="flex shrink-0 items-center gap-1">
+          {onStartAgentHere && activeMachine ? (
+            <Button
+              variant="outline"
+              size="xs"
+              onClick={() => onStartAgentHere(currentPath, activeMachine.id)}
+              title={isZh ? "在此目录发起新对话" : "New chat in this folder"}
+            >
+              <Sparkles size={12} strokeWidth={1.8} />
+              {!isInline ? (
+                <span>{isZh ? "在此对话" : "Chat here"}</span>
+              ) : null}
+            </Button>
+          ) : null}
+          {liveMode ? (
+            <>
+              <Button
+                variant="outline"
+                size="xs"
+                onClick={() => setCreatingFolder((v) => !v)}
+                title={isZh ? "新建文件夹" : "New folder"}
+              >
+                <FolderPlus size={12} strokeWidth={1.8} />
+              </Button>
+              <Button
+                variant="outline"
+                size="xs"
+                disabled={busyAction}
+                onClick={() => fileInputRef.current?.click()}
+                title={isZh ? "上传文件到当前目录" : "Upload file"}
+              >
+                <Upload size={12} strokeWidth={1.8} />
+                {!isInline ? <span>{isZh ? "上传" : "Upload"}</span> : null}
+              </Button>
+            </>
+          ) : null}
+          <Button
+            variant="ghost"
+            size="icon-xs"
+            onClick={() => setShowHidden((v) => !v)}
+            title={
+              showHidden
+                ? isZh
+                  ? "隐藏点文件"
+                  : "Hide dotfiles"
+                : isZh
+                  ? "显示隐藏文件"
+                  : "Show dotfiles"
+            }
           >
-            <div style={{ position: "relative", display: "flex", alignItems: "center" }}>
+            {showHidden ? <Eye size={13} /> : <EyeOff size={13} />}
+          </Button>
+          <Button
+            variant="ghost"
+            size="icon-xs"
+            onClick={handleRefresh}
+            title={isZh ? "刷新目录" : "Refresh"}
+          >
+            <RefreshCw
+              size={13}
+              className={isRootLoading ? "animate-spin" : undefined}
+            />
+          </Button>
+        </div>
+      </div>
+
+      {createFolderBar}
+      {statusBanners}
+
+      {/* Main split body: Left directory tree + Right live file preview */}
+      <div className="flex min-h-0 flex-1 overflow-hidden">
+        {/* Left pane: Pinned folders + Filter + Tree */}
+        <div
+          data-testid={isInline ? "precision-files-inline-tree" : "precision-files-tree"}
+          className={cn(
+            "flex min-h-0 shrink-0 flex-col border-r border-border-outline bg-background",
+            isInline ? "w-[220px]" : "w-[272px]",
+          )}
+        >
+          {/* Search filter */}
+          <div className="shrink-0 border-b border-border-outline p-2">
+            <div className="relative flex items-center">
               <Search
                 size={13}
-                style={{
-                  position: "absolute",
-                  left: 10,
-                  color: "rgb(var(--color-fg-3))",
-                  pointerEvents: "none",
-                }}
+                className="pointer-events-none absolute left-2.5 text-foreground-muted"
               />
-              <input
+              <Input
                 type="search"
                 value={filterQuery}
                 onChange={(e) => setFilterQuery(e.target.value)}
                 placeholder={t("files.filterPlaceholder")}
-                aria-label={t("files.filterPlaceholder")}
-                className="odk-input"
-                style={{ height: 32, paddingLeft: 30, fontSize: "0.75rem" }}
+                className="h-7.5 pl-7.5 text-xs"
               />
             </div>
           </div>
 
-          {/* Filterable file tree */}
-          <div style={{ flex: 1, overflowY: "auto", padding: "6px" }}>
-            {renderTreeNodes(filteredTree)}
-          </div>
-        </aside>
-
-        {/* Preview pane */}
-        <main
-          style={{
-            flex: 1,
-            minWidth: 0,
-            display: "flex",
-            flexDirection: "column",
-            minHeight: 0,
-            background: "rgb(var(--color-bg-1))",
-          }}
-        >
-          {selectedFile && (
-            <div
-              style={{
-                display: "flex",
-                alignItems: "center",
-                justifyContent: "space-between",
-                gap: 8,
-                padding: "8px 14px",
-                background: "rgb(var(--color-bg-2))",
-                borderBottom: "1px solid rgb(var(--color-line-soft))",
-              }}
-            >
-              <div style={{ display: "flex", alignItems: "center", gap: 8, minWidth: 0 }}>
-                <span
-                  style={{
-                    fontFamily: "var(--font-mono)",
-                    fontSize: "0.75rem",
-                    fontWeight: 500,
-                    color: "rgb(var(--color-fg-0))",
-                    overflow: "hidden",
-                    textOverflow: "ellipsis",
-                    whiteSpace: "nowrap",
-                  }}
-                >
-                  {selectedFile.name}
-                </span>
-                {selectedFile.language && (
-                  <span className="odk-chip">{selectedFile.language}</span>
-                )}
-                {selectedFile.gitStatus && (
-                  <span
-                    className="odk-chip"
-                    style={{
-                      fontFamily: "var(--font-mono)",
-                      color: gitMarkerColor(selectedFile.gitStatus),
-                    }}
-                  >
-                    <span className={gitDotClass(selectedFile.gitStatus)} />
-                    {selectedFile.gitStatus}
-                  </span>
-                )}
-                {selectedFile.sizeLabel && (
-                  <span style={{ fontSize: "0.6875rem", color: "rgb(var(--color-fg-3))" }}>
-                    {selectedFile.sizeLabel}
-                  </span>
-                )}
+          {/* Real pinned project shortcuts */}
+          {pinnedFolders.length > 0 ? (
+            <div className="shrink-0 border-b border-border-outline px-2 py-2">
+              <div className="mb-1 px-1.5 text-[10.5px] font-medium text-foreground-muted">
+                {isZh ? "项目目录" : "Project Folders"}
               </div>
-
-              <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
-                {statusNotice && (
-                  <span
-                    style={{
-                      fontFamily: "var(--font-mono)",
-                      fontSize: "0.6875rem",
-                      color: "rgb(var(--color-fg-3))",
-                    }}
-                  >
-                    {statusNotice}
-                  </span>
-                )}
-                {isMarkdownFile(selectedFile) && (
-                  <button
-                    type="button"
-                    className="odk-btn odk-btn--xs odk-btn--ghost"
-                    onClick={() => setMarkdownRendered((v) => !v)}
-                  >
-                    {markdownRendered ? "Source" : "Preview"}
-                  </button>
-                )}
+              <div className="flex flex-col gap-0.5">
+                {pinnedFolders.map((pin) => {
+                  const active =
+                    pin.machineId === machineId && currentPath === pin.path;
+                  return (
+                    <button
+                      key={pin.id}
+                      type="button"
+                      onClick={() => handleNavigateDir(pin.path, pin.machineId)}
+                      title={pin.path}
+                      className={cn(
+                        "flex w-full cursor-pointer items-center gap-1.5 rounded-md border-0 px-2 py-1 text-left text-xs transition-colors",
+                        active
+                          ? "bg-surface font-medium text-foreground shadow-xs ring-1 ring-border-outline"
+                          : "bg-transparent text-foreground-muted hover:bg-surface-hover/50 hover:text-foreground",
+                      )}
+                    >
+                      <Pin size={11} className="shrink-0 opacity-70" />
+                      <span className="min-w-0 flex-1 truncate">
+                        {pin.label}
+                      </span>
+                    </button>
+                  );
+                })}
               </div>
             </div>
-          )}
+          ) : null}
 
-          <div style={{ flex: 1, overflow: "auto", minHeight: 0 }}>
-            {selectedFile ? (
-              isMarkdownFile(selectedFile) && markdownRendered ? (
-                renderMarkdownPreview(selectedFile.content ?? "")
-              ) : (
-                renderCodeWithLineNumbers(selectedFile.content ?? "")
-              )
-            ) : (
-              <div
-                style={{
-                  padding: 24,
-                  fontSize: "0.8125rem",
-                  color: "rgb(var(--color-fg-3))",
-                }}
-              >
-                {t("files.filterPlaceholder")}
+          {/* Directory tree */}
+          <div className="min-h-0 flex-1 overflow-y-auto p-1.5">
+            {isRootLoading && filteredRootEntries.length === 0 ? (
+              <div className="flex items-center justify-center gap-2 p-6 text-xs text-foreground-muted">
+                <Loader2 size={14} className="animate-spin" />
+                <span>{isZh ? "读取目录…" : "Loading…"}</span>
               </div>
+            ) : filteredRootEntries.length === 0 ? (
+              <div className="p-6 text-center text-xs text-foreground-muted">
+                {filterQuery.trim()
+                  ? isZh
+                    ? "无匹配文件"
+                    : "No matching files"
+                  : isZh
+                    ? "当前目录为空"
+                    : "Empty directory"}
+              </div>
+            ) : (
+              renderTreeNodes(filteredRootEntries, 0)
             )}
           </div>
-        </main>
+        </div>
+
+        {/* Right pane: Live file preview */}
+        <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-surface">
+          {renderPreviewPane(false)}
+        </div>
       </div>
     </section>
   );
 }
+
+export default PrecisionFilesView;
