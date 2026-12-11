@@ -25,7 +25,7 @@ android {
         // there is. What crosses a LAN in the clear is the user's choice
         // to make, and the setup guide says so plainly.
         manifestPlaceholders["usesCleartextTraffic"] = "true"
-        applicationId = "dev.offdesk.odk"
+        applicationId = "dev.offdesk.desktop"
         minSdk = 24
         targetSdk = 36
         versionCode = tauriProperties.getProperty("tauri.android.versionCode", "1").toInt()

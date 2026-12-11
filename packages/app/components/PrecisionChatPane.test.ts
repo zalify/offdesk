@@ -121,4 +121,13 @@ describe("PrecisionChatPane helpers", () => {
     expect(html).toContain("<strong>最后讲测试和账怎么算（第 2-3 页）。</strong>USD");
     expect(html).toContain("<code>**not bold**</code>");
   });
+
+  it("stops bare URLs before CJK punctuation and preserves adjacent inline code spans", () => {
+    const html = renderSafeMarkdownHtml(
+      "流水线（https://github.com/zalify/offdesk/actions/runs/48746487836）：`Prepare the draft release` 已绿",
+    );
+    expect(html).toContain(
+      '<a href="https://github.com/zalify/offdesk/actions/runs/48746487836">https://github.com/zalify/offdesk/actions/runs/48746487836</a>）：<code>Prepare the draft release</code>',
+    );
+  });
 });

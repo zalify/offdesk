@@ -1,24 +1,15 @@
-import { useLayoutEffect, useRef, useState, type CSSProperties } from "react";
-import { colors } from "@/lib/colors";
-import { fontDisplay, Logo } from "./Primitives.web";
-import { BOOT_STEPS, pickBootTips, type BootStep } from "@/lib/bootScreen";
-import { rem } from "@/lib/rem";
-
-const WORDMARK = "offdesk/dev";
-// The wordmark types itself out once per page load, then holds.
-const TYPE_START_MS = 120;
-const TYPE_MS = 440;
-// A tip only for a wait long enough to read one; a second one for a long wait.
-const FIRST_TIP_MS = 2000;
-const SECOND_TIP_MS = 8000;
-const TIP_FADE_MS = 240;
+import { useLayoutEffect, useRef, useState } from "react";
+import { useI18n } from "@/lib/i18n";
+import { cn } from "@/lib/cn";
+import { type BootStep } from "@/lib/bootScreen";
+import { Logo } from "./Primitives.web";
 
 /**
- * One loading screen from launch to the first terminal: sign-in, the Hub's
- * first answer and the terminal's first paint each mount their own copy, so
- * every animation is timed from page start rather than from mount, and the
- * tips are drawn once per page load. Handing over between copies is
- * invisible: the typing, the dots and the tip carry on where they were.
+ * ODK Plan 1 Minimal Breathing BootScreen:
+ * - Centered 48px Plan B squircle ODK Logo with subtle breathing pulse
+ * - Clean `ODK` wordmark
+ * - 112px sleek indeterminate scanning progress bar
+ * - Single muted status line
  */
 export function BootScreen({
   step,
@@ -29,27 +20,28 @@ export function BootScreen({
 }: {
   step: BootStep;
   detail?: string;
-  /** Fade out (an overlay lifting off the terminal it waited for). */
+  /** Fade out (an overlay lifting off the view it waited for). */
   leaving?: boolean;
   onLeft?: () => void;
-  /** Cover the terminal area (its parent) rather than fill the screen. */
+  /** Cover the parent area rather than fill the screen. */
   overlay?: boolean;
 }) {
-  // Over the terminal area the content keeps the place it had full screen,
-  // so the wordmark stays put while the title bar appears above it.
+  const { locale } = useI18n();
+  const isZh = locale === "zh-CN";
   const rootRef = useRef<HTMLDivElement>(null);
   const [shift, setShift] = useState(0);
+
   useLayoutEffect(() => {
     if (!overlay || !rootRef.current) return;
     const rect = rootRef.current.getBoundingClientRect();
-    setShift(document.documentElement.clientHeight / 2 - (rect.top + rect.height / 2));
+    setShift(
+      document.documentElement.clientHeight / 2 - (rect.top + rect.height / 2),
+    );
   }, [overlay]);
-  // Read once per mount: CSS delays below are offset by it, so a remount
-  // continues each animation instead of restarting it.
-  const [elapsed] = useState(() => Math.round(performance.now()));
-  const [tips] = useState(pickBootTips);
-  const after = (ms: number) => `${ms - elapsed}ms`;
-  const current = BOOT_STEPS.indexOf(step);
+
+  const statusText =
+    detail ??
+    (isZh ? STEP_LABEL_ZH[step] : STEP_LABEL_EN[step]);
 
   return (
     <div
@@ -61,135 +53,68 @@ export function BootScreen({
       onAnimationEnd={(event) => {
         if (leaving && event.target === event.currentTarget) onLeft?.();
       }}
+      className={cn(
+        "flex items-center justify-center overflow-hidden bg-sidebar font-sans text-foreground select-none",
+        overlay ? "absolute inset-0 z-20" : "min-h-0 w-full flex-1",
+      )}
       style={{
-        ...(overlay
-          ? { position: "absolute", inset: 0, zIndex: 20 }
-          : { flex: 1, width: "100%", minHeight: 0 }),
-        display: "flex",
-        alignItems: "center",
-        justifyContent: "center",
-        overflow: "hidden",
-        background: colors.bg0,
-        fontFamily: fontDisplay,
         animation: leaving ? "offdeskFadeOut 200ms ease-out both" : undefined,
       }}
     >
       <div
+        className="flex w-full flex-col items-center px-6"
         style={{
-          width: "100%",
-          display: "flex",
-          flexDirection: "column",
-          alignItems: "center",
-          gap: 22,
-          padding: "0 24px",
-          boxSizing: "border-box",
           transform: shift ? `translateY(${shift}px)` : undefined,
         }}
       >
-      <div
-        aria-label="ODK"
-        role="img"
-        style={{
-          display: "flex",
-          alignItems: "center",
-          gap: 12,
-          color: colors.fg0,
-        }}
-      >
-        <Logo size={34} title="ODK" />
-        <span
-          aria-hidden="true"
-          style={{
-            fontSize: rem(24),
-            fontWeight: 600,
-            letterSpacing: "0.02em",
-            lineHeight: 1,
-          }}
+        <div
+          aria-label="ODK"
+          role="img"
+          className="flex flex-col items-center gap-3.5"
         >
-          ODK
-        </span>
-      </div>
-
-      <div aria-hidden="true" style={{ display: "flex", gap: 10, alignItems: "center", height: 6 }}>
-        {BOOT_STEPS.map((name, index) => (
+          <div
+            style={{
+              animation: "odkBootBreath 2.2s ease-in-out infinite",
+            }}
+          >
+            <Logo size={48} title="ODK" />
+          </div>
           <span
-            key={name}
-            className={index === current ? "odk-boot-anim" : undefined}
-            style={dotStyle(index < current ? "done" : index === current ? "active" : "todo")}
-          />
-        ))}
-      </div>
-
-      <div style={{ fontSize: rem(11), color: colors.fg3, minHeight: 16, textAlign: "center" }}>
-        {detail ?? STEP_LABEL[step]}
-      </div>
-
-      <div
-        data-testid="boot-tips"
-        className="odk-boot-anim"
-        style={{
-          position: "relative",
-          width: "100%",
-          maxWidth: 320,
-          minHeight: 92,
-          marginTop: 12,
-          boxSizing: "border-box",
-          border: `1px solid ${colors.line}`,
-          borderRadius: 12,
-          background: colors.bg1,
-          padding: 16,
-          animation: `offdeskSlideUp 320ms ease-out ${after(FIRST_TIP_MS)} both`,
-        }}
-      >
-        <div style={{ fontSize: rem(10), letterSpacing: "0.08em", color: colors.fg3, marginBottom: 8 }}>TIP</div>
-        <div style={{ position: "relative" }}>
-          <p
-            className="odk-boot-anim"
-            style={{
-              ...TIP_TEXT,
-              animation: `offdeskFadeOut ${TIP_FADE_MS}ms ease-in ${after(SECOND_TIP_MS)} forwards`,
-            }}
+            aria-hidden="true"
+            className="font-heading text-[17px] leading-none font-bold tracking-[0.06em] text-foreground"
           >
-            {tips[0]}
-          </p>
-          <p
-            className="odk-boot-anim"
-            style={{
-              ...TIP_TEXT,
-              position: "absolute",
-              inset: 0,
-              animation: `offdeskFadeIn ${TIP_FADE_MS}ms ease-out ${after(SECOND_TIP_MS + TIP_FADE_MS)} both`,
-            }}
-          >
-            {tips[1]}
-          </p>
+            ODK
+          </span>
         </div>
-      </div>
+
+        <div
+          aria-hidden="true"
+          className="relative mt-4 h-[2.5px] w-28 overflow-hidden rounded-full bg-border"
+        >
+          <span
+            className="absolute inset-y-0 left-0 w-11 rounded-full bg-foreground/85"
+            style={{
+              animation: "odkBootScan 1.35s cubic-bezier(0.4, 0, 0.2, 1) infinite",
+            }}
+          />
+        </div>
+
+        <div className="mt-3 min-h-4 text-center text-xs text-muted-foreground">
+          {statusText}
+        </div>
       </div>
     </div>
   );
 }
 
-const STEP_LABEL: Record<BootStep, string> = {
-  signin: "signing in",
-  hub: "connecting to your Hub",
-  terminal: "opening your terminal",
+const STEP_LABEL_ZH: Record<BootStep, string> = {
+  signin: "正在验证身份…",
+  hub: "正在连接 Hub…",
+  terminal: "正在打开工作区…",
 };
 
-const TIP_TEXT: CSSProperties = {
-  margin: 0,
-  fontFamily: "var(--font-sans)",
-  fontSize: rem(13),
-  lineHeight: 1.5,
-  color: colors.fg1,
+const STEP_LABEL_EN: Record<BootStep, string> = {
+  signin: "Signing in…",
+  hub: "Connecting to Hub…",
+  terminal: "Opening workspace…",
 };
-
-function dotStyle(state: "done" | "active" | "todo"): CSSProperties {
-  return {
-    width: state === "active" ? 18 : 6,
-    height: 6,
-    borderRadius: 3,
-    background: state === "todo" ? colors.line : colors.accent,
-    animation: state === "active" ? "offdeskBootPulse 1.2s ease-in-out infinite" : undefined,
-  };
-}

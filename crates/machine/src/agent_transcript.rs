@@ -390,7 +390,15 @@ fn extract_questions(name: &str, input: &Value) -> Option<Vec<TranscriptQuestion
     if !matches!(name, "AskUserQuestion" | "ask_question") {
         return None;
     }
-    let raw = input.get("questions").and_then(Value::as_array)?;
+    let parsed_array: Vec<Value>;
+    let raw = match input.get("questions") {
+        Some(Value::Array(arr)) => arr.as_slice(),
+        Some(Value::String(s)) => {
+            parsed_array = serde_json::from_str::<Vec<Value>>(s).ok()?;
+            parsed_array.as_slice()
+        }
+        _ => return None,
+    };
     let questions: Vec<TranscriptQuestion> = raw
         .iter()
         .filter_map(|q| {
