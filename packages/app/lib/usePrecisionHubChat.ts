@@ -15,6 +15,43 @@ import {
   localTaskRefStore,
   type LocalTaskRefStore,
 } from "./localTaskRefs";
+import { openSocket } from "./secureTransport";
+
+const HUB_STATE_SYNC_EVENT_TYPES = new Set([
+  "terminal_bots_changed",
+  "bot_sleep_state_changed",
+  "terminal_created",
+  "terminal_updated",
+  "terminal_destroyed",
+  "terminal_reachable_changed",
+  "agent_session_created",
+  "agent_session_updated",
+  "agent_session_destroyed",
+  "agent_run_updated",
+  "todo_created",
+  "todo_updated",
+  "todo_deleted",
+  "draft_created",
+  "draft_updated",
+  "draft_deleted",
+  "machine_online",
+  "machine_offline",
+  "machine_removed",
+]);
+
+/** Returns true when a `/ws/events` frame represents a Hub roster/state change. */
+export function isHubStateSyncEvent(raw: Record<string, unknown>): boolean {
+  const directType = typeof raw.type === "string" ? raw.type : null;
+  if (directType && HUB_STATE_SYNC_EVENT_TYPES.has(directType)) return true;
+  const nested = raw.event;
+  if (nested && typeof nested === "object") {
+    const nestedType = (nested as Record<string, unknown>).type;
+    if (typeof nestedType === "string" && HUB_STATE_SYNC_EVENT_TYPES.has(nestedType)) {
+      return true;
+    }
+  }
+  return false;
+}
 
 // ── Public Types ──────────────────────────────────────────────────────────────
 
@@ -159,6 +196,8 @@ export interface UsePrecisionHubChatOptions {
   webSocketFactory?: (url: string) => WebSocket;
   /** Whether to open `/ws/events` automatically when Hub is connected. Default `true`. */
   autoConnectWs?: boolean;
+  /** Optional listener invoked for every JSON frame received on `/ws/events`. */
+  onHubEvent?: (rawEvent: Record<string, unknown>) => void;
 }
 
 export interface UsePrecisionHubChatResult {
@@ -812,7 +851,11 @@ export function usePrecisionHubChat(
     fetchImpl,
     webSocketFactory,
     autoConnectWs = true,
+    onHubEvent,
   } = options;
+
+  const onHubEventRef = useRef(onHubEvent);
+  onHubEventRef.current = onHubEvent;
 
   const [hubStatus, setHubStatus] = useState<PrecisionHubStatus>(
     DEFAULT_OFFLINE_STATUS,
@@ -955,7 +998,6 @@ export function usePrecisionHubChat(
     let ws: WebSocket | null = null;
     let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
     let attempt = 0;
-    const MAX_RECONNECT_ATTEMPTS = 5;
 
     const buildWsUrl = (): string => {
       if (baseUrl !== undefined) {
@@ -978,7 +1020,7 @@ export function usePrecisionHubChat(
       if (!url || !/^wss?:\/\//.test(url)) return;
 
       try {
-        ws = webSocketFactory ? webSocketFactory(url) : new WebSocket(url);
+        ws = webSocketFactory ? webSocketFactory(url) : openSocket(url);
       } catch {
         return;
       }
@@ -989,6 +1031,16 @@ export function usePrecisionHubChat(
 
       ws.onmessage = (event) => {
         if (disposed || typeof event.data !== "string") return;
+        if (onHubEventRef.current) {
+          try {
+            const raw = JSON.parse(event.data) as unknown;
+            if (raw && typeof raw === "object") {
+              onHubEventRef.current(raw as Record<string, unknown>);
+            }
+          } catch {
+            // Ignore malformed JSON frames
+          }
+        }
         const parsed = parseHubWsEvent(event.data);
         if (parsed) {
           ingestWsEvent(parsed);
@@ -997,17 +1049,34 @@ export function usePrecisionHubChat(
 
       ws.onclose = () => {
         if (disposed) return;
-        if (attempt >= MAX_RECONNECT_ATTEMPTS) return;
-        attempt += 1;
+        attempt = Math.min(attempt + 1, 5);
         const delayMs = Math.min(15_000, 1000 * 2 ** (attempt - 1));
         reconnectTimer = setTimeout(connect, delayMs);
       };
     };
 
+    const handleOnline = () => {
+      if (disposed) return;
+      if (!ws || ws.readyState === WebSocket.CLOSED) {
+        if (reconnectTimer !== null) {
+          clearTimeout(reconnectTimer);
+          reconnectTimer = null;
+        }
+        attempt = 0;
+        connect();
+      }
+    };
+    if (typeof window !== "undefined") {
+      window.addEventListener("online", handleOnline);
+    }
+
     connect();
 
     return () => {
       disposed = true;
+      if (typeof window !== "undefined") {
+        window.removeEventListener("online", handleOnline);
+      }
       if (reconnectTimer !== null) {
         clearTimeout(reconnectTimer);
       }

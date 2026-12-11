@@ -135,6 +135,13 @@ async fn adopt_bot(
     )
     .map_err(bot_err)?;
     drop(conn);
+    state.manager.send_event(
+        Some(auth_user.user_id.clone()),
+        offdesk_protocol::BrowserEvent::TerminalBotsChanged {
+            bot_id: bot.id.clone(),
+            action: "created".to_string(),
+        },
+    );
     let view = view_one(&state, &auth_user.user_id, bot).await?;
     Ok((StatusCode::CREATED, Json(view)))
 }
@@ -303,6 +310,13 @@ async fn patch_bot(
     )
     .map_err(bot_err)?;
     drop(conn);
+    state.manager.send_event(
+        Some(auth_user.user_id.clone()),
+        offdesk_protocol::BrowserEvent::TerminalBotsChanged {
+            bot_id: bot.id.clone(),
+            action: "updated".to_string(),
+        },
+    );
     Ok(Json(view_one(&state, &auth_user.user_id, bot).await?))
 }
 
@@ -317,6 +331,14 @@ async fn archive_bot(
     let actor = actor_from_headers(&conn, &auth_user.user_id, &headers)?;
     require_self_or_owner(&actor, &id)?;
     let bot = terminal_bots::archive_bot(&conn, &auth_user.user_id, &id).map_err(bot_err)?;
+    drop(conn);
+    state.manager.send_event(
+        Some(auth_user.user_id.clone()),
+        offdesk_protocol::BrowserEvent::TerminalBotsChanged {
+            bot_id: bot.id.clone(),
+            action: "archived".to_string(),
+        },
+    );
     Ok(Json(bot))
 }
 

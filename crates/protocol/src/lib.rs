@@ -2977,6 +2977,13 @@ pub enum BrowserEvent {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         hibernated_at: Option<i64>,
     },
+    /// A Terminal Bot was created, updated, or archived; clients refresh their
+    /// Bot roster immediately over `/ws/events`.
+    #[serde(rename = "terminal_bots_changed")]
+    TerminalBotsChanged {
+        bot_id: String,
+        action: String,
+    },
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

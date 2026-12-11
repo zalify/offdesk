@@ -2,7 +2,9 @@ import React, {
   lazy,
   Suspense,
   useCallback,
+  useEffect,
   useMemo,
+  useRef,
   useState,
   useSyncExternalStore,
 } from "react";
@@ -42,7 +44,10 @@ import {
 } from "@/lib/precisionSessionHelpers";
 import { useSecureConnectionStatus } from "@/lib/secureTransport";
 import { useTheme } from "@/lib/theme";
-import { usePrecisionHubChat } from "@/lib/usePrecisionHubChat";
+import {
+  isHubStateSyncEvent,
+  usePrecisionHubChat,
+} from "@/lib/usePrecisionHubChat";
 import {
   promoteTaskToCloudList,
   usePrecisionComposerDrafts,
@@ -134,6 +139,7 @@ export function PrecisionLiveBridge({
     hubBots,
     adoptDialog,
     setAdoptDialog,
+    syncFromRealHub,
     renameThread,
     deleteThread,
     selectAgent,
@@ -170,7 +176,31 @@ export function PrecisionLiveBridge({
   );
 
   const cloudWorkspace = useCloudWorkspace({ fallbackToMock: false });
-  const hubChat = usePrecisionHubChat({ taskRefStore });
+  const wsSyncTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  useEffect(() => {
+    return () => {
+      if (wsSyncTimerRef.current !== null) {
+        clearTimeout(wsSyncTimerRef.current);
+      }
+    };
+  }, []);
+  const handleHubWsEvent = useCallback(
+    (rawEvent: Record<string, unknown>) => {
+      if (!isHubStateSyncEvent(rawEvent)) return;
+      if (wsSyncTimerRef.current !== null) {
+        clearTimeout(wsSyncTimerRef.current);
+      }
+      wsSyncTimerRef.current = setTimeout(() => {
+        wsSyncTimerRef.current = null;
+        void syncFromRealHub();
+      }, 200);
+    },
+    [syncFromRealHub],
+  );
+  const hubChat = usePrecisionHubChat({
+    taskRefStore,
+    onHubEvent: handleHubWsEvent,
+  });
 
   const {
     transcriptsByThread,
