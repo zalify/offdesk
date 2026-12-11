@@ -323,8 +323,8 @@
   ::before,
   ::backdrop,
   ::file-selector-button {
-    border-color: var(--color-border);
-    outline-color: var(--color-ring);
+    border-color: rgb(var(--color-line-soft));
+    outline-color: rgb(var(--color-fg-0) / 0.16);
   }
 }
 
