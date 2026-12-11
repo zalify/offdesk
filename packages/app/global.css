@@ -300,6 +300,16 @@
     --color-on-brand-rgb: 17 19 24;
   }
 
+  /* Required by Tailwind CSS v4 + official Coss UI primitives:
+     bare `border` utility inherits currentColor (black) unless defaulted to --color-border. */
+  *,
+  ::after,
+  ::before,
+  ::backdrop,
+  ::file-selector-button {
+    border-color: var(--color-border);
+    outline-color: var(--color-ring);
+  }
 }
 
 /* Bundled under the adjacent SIL OFL licenses (Geist-OFL.txt,

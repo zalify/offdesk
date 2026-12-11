@@ -208,7 +208,7 @@ export function PrecisionCommandPalette({
         if (!next) onClose();
       }}
       data-testid="precision-command-palette"
-      className="max-w-[540px]"
+      className="max-w-[540px] overflow-hidden"
     >
       <div className="flex items-center gap-2.5 border-b border-border-outline px-3.5 py-3">
         <Search size={16} strokeWidth={1.8} className="shrink-0 text-foreground-muted" />
@@ -239,8 +239,8 @@ export function PrecisionCommandPalette({
           }}
           placeholder={
             isZh
-              ? "搜索 Agent、ODK 对话或命令…"
-              : "Search Agents, ODK chats, or commands…"
+              ? "搜索 Bot、ODK 对话或命令…"
+              : "Search Bots, ODK chats, or commands…"
           }
           className="min-w-0 flex-1 [&_input]:h-auto [&_input]:px-0 [&_input]:font-sans [&_input]:text-sm [&_input]:leading-normal [&_input]:text-foreground [&_input]:placeholder:text-foreground-muted"
         />
@@ -272,10 +272,10 @@ export function PrecisionCommandPalette({
                   ) : undefined
                 }
                 className={cn(
-                  "gap-2.5 rounded-[9px] border-0 px-2.5 py-2 text-[13.5px] text-foreground",
+                  "gap-2.5 rounded-lg border-0 px-2.5 py-2 text-[13.5px] text-foreground",
                   selected
-                    ? "bg-background shadow-none"
-                    : "bg-transparent hover:bg-background/60",
+                    ? "bg-accent shadow-none"
+                    : "bg-transparent hover:bg-accent/60",
                 )}
               >
                 <span className="flex min-w-0 flex-1 flex-col">
