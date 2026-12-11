@@ -35,13 +35,10 @@ import {
   createLocalSessionRecord,
   promoteLocalSessionToCloud,
   resolveRelayStatus,
-  resolveUiMode,
   seedDefaultLocalSessions,
-  UI_MODE_STORAGE_KEY,
   type CloudWorkspaceOverride,
   type CreateLocalSessionInput,
   type RelayFailoverOverride,
-  type UiMode,
 } from "@/lib/precisionSessionHelpers";
 import { useSecureConnectionStatus } from "@/lib/secureTransport";
 import { useTheme } from "@/lib/theme";
@@ -70,14 +67,11 @@ import { PrecisionNewChatDialog } from "./PrecisionNewChatDialog.web";
 import { PrecisionWorkbench } from "./PrecisionWorkbench.web";
 
 export {
-  UI_MODE_STORAGE_KEY,
-  resolveUiMode,
   seedDefaultLocalSessions,
   createLocalSessionRecord,
   bindCloudTaskToLocalSession,
   promoteLocalSessionToCloud,
   resolveRelayStatus,
-  type UiMode,
   type CreateLocalSessionInput,
   type CloudWorkspaceOverride,
   type RelayFailoverOverride,

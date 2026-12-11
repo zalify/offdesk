@@ -26,22 +26,13 @@ async function authenticate(page: Page): Promise<void> {
 }
 
 /**
- * Open the app, authenticate, and wait for the new workbench shell to be
- * ready. Works for both desktop (TabBar + workspace) and mobile
- * (MobileWorkbench) layouts.
+ * Open the app, authenticate, and wait for the ODK workbench shell to be ready
+ * across desktop, phone, and foldable viewports.
  */
 export async function openApp(page: Page): Promise<void> {
   await authenticate(page);
   await page.goto("/");
   await Promise.race([
-    page.getByTestId("tab-bar").waitFor({
-      state: "visible",
-      timeout: 20_000,
-    }),
-    page.getByTestId("mobile-workbench").waitFor({
-      state: "visible",
-      timeout: 20_000,
-    }),
     page.getByTestId("precision-desktop-shell").waitFor({
       state: "visible",
       timeout: 20_000,
