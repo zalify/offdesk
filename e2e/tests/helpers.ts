@@ -42,6 +42,18 @@ export async function openApp(page: Page): Promise<void> {
       state: "visible",
       timeout: 20_000,
     }),
+    page.getByTestId("precision-desktop-shell").waitFor({
+      state: "visible",
+      timeout: 20_000,
+    }),
+    page.getByTestId("precision-mobile-phone").waitFor({
+      state: "visible",
+      timeout: 20_000,
+    }),
+    page.getByTestId("precision-mobile-foldable").waitFor({
+      state: "visible",
+      timeout: 20_000,
+    }),
   ]);
 }
 

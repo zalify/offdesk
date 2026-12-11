@@ -127,12 +127,18 @@ test('UI updates stage without reloading the active page', async ({ page }) => {
   expect(await page.evaluate(() => (window as any).__uiUpdatesTest.calls)).not.toContain('ui_recover');
 });
 
+async function openSettings(page: Page) {
+  const mobileMenuBtn = page.getByTestId('precision-mobile-menu-btn');
+  if (await mobileMenuBtn.isVisible().catch(() => false)) {
+    await mobileMenuBtn.click();
+  }
+  await page.getByTestId('precision-nav-settings').click();
+}
+
 test('UI updates offer manual checks and retain the current version on failure', async ({ page }) => {
   await bridge(page, null);
   await openApp(page);
-  await page.getByTestId('mobile-title-bar-label').click();
-  await page.getByTestId('mobile-host-button').click();
-  await page.getByRole('button', { name: 'Settings', exact: true }).click();
+  await openSettings(page);
   await expect(page.getByText('Interface: rc-current · rc')).toBeVisible();
   await page.evaluate(() => {
     (window as any).__uiUpdatesTest.fail = true;
@@ -255,10 +261,8 @@ test('UI updates allow cancelling auto-reload and reloading manually from Settin
   await page.waitForTimeout(1500);
   expect(await page.evaluate(() => (window as any).__uiUpdatesTest.calls)).not.toContain('ui_apply');
 
-  // Open Settings -> About and click reload now
-  await page.getByTestId('mobile-title-bar-label').click();
-  await page.getByTestId('mobile-host-button').click();
-  await page.getByRole('button', { name: 'Settings', exact: true }).click();
+  // Open Settings and click reload now
+  await openSettings(page);
   await expect(page.getByText('Interface rc-next is ready to reload.')).toBeVisible();
   await page.getByTestId('ui-update-reload-now').click();
 
@@ -276,12 +280,8 @@ test('UI updates defer auto-reload while editing an unsaved note and resume once
     'plugin:event|listen',
   );
 
-  // Open Notes drawer via mobile host menu and type unsaved text in Quick Composer
-  await page.getByTestId('mobile-title-bar-label').click();
-  await page.getByTestId('mobile-host-button').click();
-  await page.getByTestId('mobile-menu-drafts').click();
-
-  const composer = page.getByTestId('draft-quick-composer-input');
+  // Type unsaved text in ODK chat composer
+  const composer = page.getByTestId('precision-chat-composer');
   await expect(composer).toBeVisible();
   await composer.fill('unsaved note in progress');
 

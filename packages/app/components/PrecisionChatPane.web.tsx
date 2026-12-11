@@ -37,6 +37,7 @@ import {
 import { fetchRemoteFile } from "@/lib/fetchRemoteFile";
 import { isAbortError, uploadToDirectory } from "@/lib/fileManager";
 import { useI18n } from "@/lib/i18n";
+import { useReloadBlocker } from "@/lib/reloadGuard";
 import {
   isExternalNavigableUrl,
   openExternalUrl,
@@ -779,6 +780,8 @@ export function PrecisionChatPane({
     updateAttachmentsForThread,
   ]);
 
+  useReloadBlocker("precision-chat-composer", composerValue.trim().length > 0);
+
   const handleKeyDown = useCallback(
     (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
       // Guard against macOS WKWebView IME confirmation firing Enter right after compositionend
@@ -1472,6 +1475,7 @@ export function PrecisionChatPane({
             {/* Multi-line adaptive textarea */}
             <Textarea
               ref={textareaRef}
+              data-testid="precision-chat-composer"
               unstyled
               rows={1}
               className="w-full [&_textarea]:box-border [&_textarea]:max-h-[180px] [&_textarea]:min-h-[44px] [&_textarea]:max-sm:min-h-[44px] [&_textarea]:w-full [&_textarea]:resize-none [&_textarea]:border-0 [&_textarea]:bg-transparent [&_textarea]:px-3.5 [&_textarea]:pt-3 [&_textarea]:pb-1.5 [&_textarea]:font-sans [&_textarea]:text-sm [&_textarea]:leading-normal [&_textarea]:text-foreground [&_textarea]:outline-none [&_textarea]:placeholder:text-foreground-muted"
