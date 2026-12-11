@@ -239,33 +239,35 @@ export function parseFileHrefPath(href: string): string | null {
 }
 
 /**
- * Extract a work-item number from an internal `odk-item://9` href.
+ * Extract a work-item number from an explicit `odk://item/9` (or legacy `odk-item://9`) href.
  */
 export function parseWorkItemHref(href: string): number | null {
-  const m = /^odk-item:\/\/(\d{1,6})$/i.exec(href.trim());
+  const m = /^(?:odk:\/\/item\/|odk-item:\/\/)(\d{1,6})$/i.exec(href.trim());
   if (!m) return null;
   const num = Number.parseInt(m[1], 10);
   return Number.isFinite(num) && num > 0 ? num : null;
 }
 
-const WORK_ITEM_REF_RE = /(^|[\s([（【「，。：,:])#(\d{1,5})(?![\w-])/g;
+const EXPLICIT_ODK_ITEM_URI_RE =
+  /(^|[\s([（【「，。：,:])((?:odk:\/\/item\/|odk-item:\/\/)(\d{1,6}))(?![\w-])/gi;
 
 /**
- * Turn standalone `#9` work-item references in Markdown text into clickable
- * `[#9](odk-item://9)` links, skipping fenced code blocks, inline code spans,
- * and existing Markdown links.
+ * Turn bare explicit `odk://item/<n>` protocol URIs in Markdown text into clickable
+ * `[#<n>](odk://item/<n>)` links, skipping fenced code blocks, inline code spans,
+ * and existing Markdown links. Bare `#10` (e.g. `[Image #10]` or `PR #412`) is
+ * deliberately NOT auto-linkified to prevent false positives.
  */
 export function linkifyTaskRefsInMarkdown(markdown: string): string {
-  if (!markdown.includes("#")) return markdown;
+  if (!/odk(?:-item)?:\/\//i.test(markdown)) return markdown;
   const segments = markdown.split(/(```[\s\S]*?```|`[^`\n]+`|\[[^\]]*\]\([^)]*\))/g);
   return segments
     .map((seg, idx) => {
       // Odd indices are protected code/link segments
       if (idx % 2 === 1) return seg;
       return seg.replace(
-        WORK_ITEM_REF_RE,
-        (_match, lead: string, digits: string) =>
-          `${lead}[#${digits}](odk-item://${digits})`,
+        EXPLICIT_ODK_ITEM_URI_RE,
+        (_match, lead: string, _uri: string, digits: string) =>
+          `${lead}[#${digits}](odk://item/${digits})`,
       );
     })
     .join("");
@@ -944,22 +946,25 @@ export function PrecisionChatPane({
                     ) : null}
                     {cleanText ? (
                       <div className="max-w-[min(82%,600px)] whitespace-pre-wrap break-words rounded-[16px_6px_16px_16px] bg-surface-hover/65 px-3.5 py-2.5 text-sm leading-[1.55] text-foreground">
-                        {cleanText.split(/(#\d{1,5})(?![\w-])/g).map((part, idx) => {
-                          const m = /^#(\d{1,5})$/.exec(part);
-                          if (!m) return <React.Fragment key={idx}>{part}</React.Fragment>;
-                          const num = Number.parseInt(m[1], 10);
-                          return (
-                            <button
-                              key={idx}
-                              type="button"
-                              onClick={() => onOpenWorkItemRef.current?.(num)}
-                              className="mx-0.5 inline-flex cursor-pointer items-center rounded border border-border-outline bg-surface px-1.5 py-0 font-mono text-xs font-semibold text-brand align-baseline transition-colors hover:border-brand/50 hover:bg-brand-soft"
-                              title={isZh ? `查看任务 #${num} 详情` : `Open work item #${num}`}
-                            >
-                              #{num}
-                            </button>
-                          );
-                        })}
+                        {cleanText
+                          .split(/((?:odk:\/\/item\/|odk-item:\/\/)\d{1,6})(?![\w-])/gi)
+                          .map((part, idx) => {
+                            const num = parseWorkItemHref(part);
+                            if (num === null) {
+                              return <React.Fragment key={idx}>{part}</React.Fragment>;
+                            }
+                            return (
+                              <button
+                                key={idx}
+                                type="button"
+                                onClick={() => onOpenWorkItemRef.current?.(num)}
+                                className="mx-0.5 inline-flex cursor-pointer items-center rounded border border-border-outline bg-surface px-1.5 py-0 font-mono text-xs font-semibold text-brand align-baseline transition-colors hover:border-brand/50 hover:bg-brand-soft"
+                                title={isZh ? `查看任务 #${num} 详情` : `Open work item #${num}`}
+                              >
+                                #{num}
+                              </button>
+                            );
+                          })}
                       </div>
                     ) : null}
                     {timeStr ? (

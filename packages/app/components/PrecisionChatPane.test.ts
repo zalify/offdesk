@@ -98,13 +98,17 @@ describe("PrecisionChatPane helpers", () => {
     );
   });
 
-  it("linkifies #N work-item references while skipping code spans and existing links", () => {
-    expect(linkifyTaskRefsInMarkdown("好的，#9 已验收，请看 #12")).toBe(
-      "好的，[#9](odk-item://9) 已验收，请看 [#12](odk-item://12)",
+  it("only linkifies explicit odk://item/<n> protocol URIs and never falsely matches [Image #10] or bare #N", () => {
+    expect(linkifyTaskRefsInMarkdown("[Image #10] [Image #11] 看看 #9")).toBe(
+      "[Image #10] [Image #11] 看看 #9",
+    );
+    expect(linkifyTaskRefsInMarkdown("请查看 odk://item/9 和 odk-item://12")).toBe(
+      "请查看 [#9](odk://item/9) 和 [#12](odk://item/12)",
     );
     expect(
-      linkifyTaskRefsInMarkdown("Keep `#9` in code and [file](file:///a.ts#L10)"),
-    ).toBe("Keep `#9` in code and [file](file:///a.ts#L10)");
+      linkifyTaskRefsInMarkdown("Keep `odk://item/9` in code and [方案](odk://item/9)"),
+    ).toBe("Keep `odk://item/9` in code and [方案](odk://item/9)");
+    expect(parseWorkItemHref("odk://item/9")).toBe(9);
     expect(parseWorkItemHref("odk-item://9")).toBe(9);
     expect(parseWorkItemHref("https://example.com")).toBeNull();
   });
