@@ -40,6 +40,11 @@ import {
 } from "./PrecisionDesktopShell.web";
 import { Button } from "./ui";
 import { Logo } from "./Primitives.web";
+import {
+  ConversationAgentLogo,
+  cleanConversationTitle,
+  resolveConversationAgent,
+} from "./PrecisionAgentIcon.web";
 
 export interface PrecisionMobileShellProps {
   viewportWidth: number;
@@ -529,7 +534,8 @@ export function PrecisionMobileShell({
                             {wt.threads.map((rec) => {
                               const active = activeThread?.id === rec.id;
                               const ref = formatThreadDisplayRef(rec);
-                              const dot = resolveThreadDotVariant(rec.status);
+                              const agentBrand = resolveConversationAgent(rec);
+                              const cleanTitle = cleanConversationTitle(rec.title);
                               return (
                                 <button
                                   key={rec.id}
@@ -546,16 +552,11 @@ export function PrecisionMobileShell({
                                       : "border-transparent bg-transparent text-foreground-secondary",
                                   )}
                                 >
-                                  <span
-                                    className={cn(
-                                      "h-1.5 w-1.5 shrink-0 rounded-full",
-                                      DOT_BG[dot],
-                                    )}
-                                  />
+                                  <ConversationAgentLogo agent={agentBrand} size={14} />
                                   <span className="shrink-0 font-mono text-[11px] font-semibold text-foreground-muted">
                                     {ref}
                                   </span>
-                                  <span className="truncate">{rec.title}</span>
+                                  <span className="truncate">{cleanTitle}</span>
                                 </button>
                               );
                             })}
@@ -569,7 +570,8 @@ export function PrecisionMobileShell({
             : regularThreads.map((rec) => {
                 const active = activeThread?.id === rec.id;
                 const ref = formatThreadDisplayRef(rec);
-                const dot = resolveThreadDotVariant(rec.status);
+                const agentBrand = resolveConversationAgent(rec);
+                const cleanTitle = cleanConversationTitle(rec.title);
                 return (
                   <button
                     key={rec.id}
@@ -586,16 +588,11 @@ export function PrecisionMobileShell({
                         : "border-transparent bg-transparent text-foreground-secondary",
                     )}
                   >
-                    <span
-                      className={cn(
-                        "h-1.5 w-1.5 shrink-0 rounded-full",
-                        DOT_BG[dot],
-                      )}
-                    />
+                    <ConversationAgentLogo agent={agentBrand} size={14} />
                     <span className="shrink-0 font-mono text-[11px] font-semibold text-foreground-muted">
                       {ref}
                     </span>
-                    <span className="truncate">{rec.title}</span>
+                    <span className="truncate">{cleanTitle}</span>
                   </button>
                 );
               })}

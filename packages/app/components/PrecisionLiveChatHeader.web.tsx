@@ -8,6 +8,11 @@ import type {
   PrecisionAgentMember,
   PrecisionStageTab,
 } from "./PrecisionDesktopShell.web";
+import {
+  ConversationAgentLogo,
+  cleanConversationTitle,
+  resolveConversationAgent,
+} from "./PrecisionAgentIcon.web";
 import { Button, Input } from "./ui";
 
 export interface PrecisionLiveChatHeaderProps {
@@ -101,13 +106,20 @@ export function PrecisionLiveChatHeader({
               </>
             ) : (
               <>
-                <span
-                  className={cn(
-                    "h-1.5 w-1.5 shrink-0 rounded-full",
-                    DOT_BG[dotVariant] ?? DOT_BG.idle,
-                  )}
-                  aria-hidden="true"
-                />
+                {activeThread ? (
+                  <ConversationAgentLogo
+                    agent={resolveConversationAgent(activeThread)}
+                    size={15}
+                  />
+                ) : (
+                  <span
+                    className={cn(
+                      "h-1.5 w-1.5 shrink-0 rounded-full",
+                      DOT_BG[dotVariant] ?? DOT_BG.idle,
+                    )}
+                    aria-hidden="true"
+                  />
+                )}
                 <span className="shrink-0 font-mono text-xs font-semibold text-foreground-secondary">
                   {displayRef}
                 </span>
@@ -150,8 +162,11 @@ export function PrecisionLiveChatHeader({
                       }
                       className="truncate text-sm font-semibold text-foreground"
                     >
-                      {activeThread?.title ??
-                        (isZh ? "新建对话" : "Start a new chat")}
+                      {activeThread
+                        ? cleanConversationTitle(activeThread.title)
+                        : isZh
+                          ? "新建对话"
+                          : "Start a new chat"}
                     </span>
                     {onRenameThread && activeThread ? (
                       <button

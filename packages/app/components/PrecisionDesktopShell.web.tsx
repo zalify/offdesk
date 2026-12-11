@@ -39,6 +39,11 @@ import {
 import { detectOS, isTauri, isTauriMobile } from "@/lib/platform";
 import { cn } from "@/lib/cn";
 import { Logo } from "./Primitives.web";
+import {
+  ConversationAgentLogo,
+  cleanConversationTitle,
+  resolveConversationAgent,
+} from "./PrecisionAgentIcon.web";
 import { PrecisionCommandPalette } from "./PrecisionCommandPalette.web";
 import {
   Button,
@@ -1159,9 +1164,8 @@ export function PrecisionDesktopShell({
                             {wt.threads.map((record) => {
                               const isActive = activeThread?.id === record.id;
                               const displayRef = formatThreadDisplayRef(record);
-                              const dotVariant = resolveThreadDotVariant(
-                                record.status,
-                              );
+                              const agentBrand = resolveConversationAgent(record);
+                              const cleanTitle = cleanConversationTitle(record.title);
                               return (
                                 <button
                                   key={record.id}
@@ -1186,12 +1190,9 @@ export function PrecisionDesktopShell({
                                       record,
                                     });
                                   }}
-                                  title={`${displayRef} · ${record.title}`}
+                                  title={`${displayRef} · ${cleanTitle}`}
                                 >
-                                  <span
-                                    className={dotClass(dotVariant)}
-                                    aria-hidden="true"
-                                  />
+                                  <ConversationAgentLogo agent={agentBrand} size={14} />
                                   <span
                                     className={cn(
                                       "shrink-0 font-mono text-[11px] font-medium",
@@ -1203,7 +1204,7 @@ export function PrecisionDesktopShell({
                                     {displayRef}
                                   </span>
                                   <span className="min-w-0 flex-1 truncate">
-                                    {record.title}
+                                    {cleanTitle}
                                   </span>
                                 </button>
                               );
@@ -1218,7 +1219,8 @@ export function PrecisionDesktopShell({
             : regularThreads.map((record) => {
                 const isActive = activeThread?.id === record.id;
                 const displayRef = formatThreadDisplayRef(record);
-                const dotVariant = resolveThreadDotVariant(record.status);
+                const agentBrand = resolveConversationAgent(record);
+                const cleanTitle = cleanConversationTitle(record.title);
                 return (
                   <button
                     key={record.id}
@@ -1243,9 +1245,9 @@ export function PrecisionDesktopShell({
                         record,
                       });
                     }}
-                    title={`${displayRef} · ${record.title}`}
+                    title={`${displayRef} · ${cleanTitle}`}
                   >
-                    <span className={dotClass(dotVariant)} aria-hidden="true" />
+                    <ConversationAgentLogo agent={agentBrand} size={14} />
                     <span
                       className={cn(
                         "shrink-0 font-mono text-[11px] font-medium",
@@ -1254,7 +1256,7 @@ export function PrecisionDesktopShell({
                     >
                       {displayRef}
                     </span>
-                    <span className="min-w-0 flex-1 truncate">{record.title}</span>
+                    <span className="min-w-0 flex-1 truncate">{cleanTitle}</span>
                   </button>
                 );
               })}
