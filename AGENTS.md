@@ -11,3 +11,10 @@
 
 - Keep the browser runtime defined in `e2e/Dockerfile.runner`.
 - Keep the default E2E path aligned across local use, CI, and documentation. If one of them changes, update all of them in the same change.
+
+## ODK UI Design System (`Coss UI -> odk-ui -> Screens`)
+
+- **`packages/app/components/ui/`** holds official Coss UI primitives pulled from `coss.com/ui/r/`. Do **not** customize layout or typography inside `components/ui/`; keep them 1:1 with upstream Coss UI.
+- **`packages/app/components/odk-ui/`** is the single ODK design-system layer wrapping `components/ui/`. Any ODK-specific visual standards, slot-based components (e.g. `SectionCard`, `CardFrame*`, `NavRow`, `SelectableCard`, `BotAvatarTile`), or future layout/typography adjustments must be made in `components/odk-ui/`.
+- **Screen / feature files (`Precision*.web.tsx`, `CloudMultiListView.web.tsx`, `TaskDocStage.web.tsx`, `LiveCanvasStage.web.tsx`)** must import UI primitives **exclusively** from `@/components/odk-ui`, fill component slots without custom card chrome/typography overrides, and emit zero raw `<button>`, `<input>`, `<textarea>`, or `<select>` tags (enforced by `packages/app/components/odk-ui-architecture.test.ts`).
+- **CSS Tokens (`packages/app/global.css`)** follow official Coss UI's neutral light/dark palette (`--background`, `--card`, `--popover`, `--muted`, `--accent`, `--border`, `--input`, `--ring`, `--sidebar`) with `--primary` wired to the active ODK accent preset.

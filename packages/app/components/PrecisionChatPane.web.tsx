@@ -4,6 +4,7 @@ import React, {
   useMemo,
   useRef,
   useState,
+  useSyncExternalStore,
 } from "react";
 import {
   ArrowDown,
@@ -338,6 +339,47 @@ export interface ChatQueuedPrompt {
   status: string;
 }
 
+// Module-level attachment store so staged images/files survive nav switches
+// (e.g. Chat -> Settings -> Chat) just like text drafts, while staying isolated per thread.
+let persistedAttachmentsByThread: Record<string, StagedChatAttachment[]> = {};
+const persistedAttachmentListeners = new Set<() => void>();
+const persistedUploadMap = new Map<
+  string,
+  { file: File; abort: AbortController }
+>();
+
+function subscribePersistedAttachments(listener: () => void): () => void {
+  persistedAttachmentListeners.add(listener);
+  return () => {
+    persistedAttachmentListeners.delete(listener);
+  };
+}
+
+function getPersistedAttachmentsSnapshot(): Record<
+  string,
+  StagedChatAttachment[]
+> {
+  return persistedAttachmentsByThread;
+}
+
+function updatePersistedAttachmentsForThread(
+  targetKey: string,
+  updater:
+    | StagedChatAttachment[]
+    | ((prev: StagedChatAttachment[]) => StagedChatAttachment[]),
+): void {
+  const current = persistedAttachmentsByThread[targetKey] ?? [];
+  const next = typeof updater === "function" ? updater(current) : updater;
+  if (next === current) return;
+  persistedAttachmentsByThread = {
+    ...persistedAttachmentsByThread,
+    [targetKey]: next,
+  };
+  for (const listener of persistedAttachmentListeners) {
+    listener();
+  }
+}
+
 export interface PrecisionChatPaneProps {
   activeThread: LocalAgentTaskRecord | null;
   displayRef: string;
@@ -417,11 +459,13 @@ export function PrecisionChatPane({
     return () => window.clearInterval(id);
   }, [agentActivity?.busy]);
 
-  // Staged attachments scoped per thread so switching conversations never leaks drafts
+  // Staged attachments scoped per thread and persisted across nav switches
   const threadKey = activeThread?.id ?? "__new__";
-  const [attachmentsByThread, setAttachmentsByThread] = useState<
-    Record<string, StagedChatAttachment[]>
-  >({});
+  const attachmentsByThread = useSyncExternalStore(
+    subscribePersistedAttachments,
+    getPersistedAttachmentsSnapshot,
+    getPersistedAttachmentsSnapshot,
+  );
   const attachments = attachmentsByThread[threadKey] ?? [];
   const previewAttachment = useMemo(
     () => attachments.find((a) => a.id === previewAttachmentId) ?? null,
@@ -434,20 +478,12 @@ export function PrecisionChatPane({
         | StagedChatAttachment[]
         | ((prev: StagedChatAttachment[]) => StagedChatAttachment[]),
     ) => {
-      setAttachmentsByThread((prevMap) => {
-        const current = prevMap[targetKey] ?? [];
-        const next =
-          typeof updater === "function" ? updater(current) : updater;
-        if (next === current) return prevMap;
-        return { ...prevMap, [targetKey]: next };
-      });
+      updatePersistedAttachmentsForThread(targetKey, updater);
     },
     [],
   );
   const [attachNotice, setAttachNotice] = useState<string | null>(null);
-  const uploadMapRef = useRef(
-    new Map<string, { file: File; abort: AbortController }>(),
-  );
+  const uploadMapRef = useRef(persistedUploadMap);
 
   const machineId = activeThread?.machineId || "";
 

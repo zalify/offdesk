@@ -146,14 +146,115 @@ export function StatusDot({
 }
 
 /**
- * ODK CardFrame family — backed 1:1 by official Coss UI Frame (`@/components/ui/frame`).
+ * ODK CardFrame family — backed 1:1 by official Coss UI Frame (`@/components/ui/frame`),
+ * with ODK's standardized typography scale (15px semibold title, 12px muted description & footer).
+ * Screen files should fill these slots without customizing card typography or chrome.
  */
 export const CardFrame = Frame;
-export const CardFrameHeader = FrameHeader;
-export const CardFrameTitle = FrameTitle;
-export const CardFrameDescription = FrameDescription;
+
+export function CardFrameHeader({
+  className,
+  ...props
+}: React.ComponentProps<typeof FrameHeader>): React.ReactElement {
+  return (
+    <FrameHeader
+      className={cn("gap-1 px-5 py-3.5", className)}
+      {...props}
+    />
+  );
+}
+
+export function CardFrameTitle({
+  className,
+  ...props
+}: React.ComponentProps<typeof FrameTitle>): React.ReactElement {
+  return (
+    <FrameTitle
+      className={cn(
+        "text-[15px] font-semibold leading-snug tracking-[-0.01em] text-foreground",
+        className,
+      )}
+      {...props}
+    />
+  );
+}
+
+export function CardFrameDescription({
+  className,
+  ...props
+}: React.ComponentProps<typeof FrameDescription>): React.ReactElement {
+  return (
+    <FrameDescription
+      className={cn("text-xs leading-relaxed text-muted-foreground", className)}
+      {...props}
+    />
+  );
+}
+
 export const CardPanel = FramePanel;
-export const CardFrameFooter = FrameFooter;
+
+export function CardFrameFooter({
+  className,
+  ...props
+}: React.ComponentProps<typeof FrameFooter>): React.ReactElement {
+  return (
+    <FrameFooter
+      className={cn(
+        "px-5 py-3 text-xs leading-relaxed text-muted-foreground",
+        className,
+      )}
+      {...props}
+    />
+  );
+}
+
+export interface SectionCardProps {
+  title: React.ReactNode;
+  description?: React.ReactNode;
+  icon?: React.ReactNode;
+  action?: React.ReactNode;
+  footer?: React.ReactNode;
+  children: React.ReactNode;
+  className?: string;
+  panelClassName?: string;
+  "data-testid"?: string;
+}
+
+/**
+ * ODK SectionCard — strict slot-based card container built on CardFrame.
+ * Pages pass `title`, `description`, `icon`, `action`, `footer`, and `children`
+ * without hand-styling card chrome or typography.
+ */
+export function SectionCard({
+  title,
+  description,
+  icon,
+  action,
+  footer,
+  children,
+  className,
+  panelClassName,
+  "data-testid": dataTestId,
+}: SectionCardProps): React.ReactElement {
+  return (
+    <CardFrame className={className} data-testid={dataTestId}>
+      <CardFrameHeader className="flex-row items-start justify-between gap-3">
+        <div className="flex min-w-0 flex-col gap-0.5">
+          <CardFrameTitle className="flex items-center gap-2">
+            {icon}
+            <span>{title}</span>
+          </CardFrameTitle>
+          {description ? (
+            <CardFrameDescription>{description}</CardFrameDescription>
+          ) : null}
+        </div>
+        {action ? <div className="shrink-0">{action}</div> : null}
+      </CardFrameHeader>
+      <CardPanel className={panelClassName}>{children}</CardPanel>
+      {footer ? <CardFrameFooter>{footer}</CardFrameFooter> : null}
+    </CardFrame>
+  );
+}
 
 export {
   badgeVariants,
