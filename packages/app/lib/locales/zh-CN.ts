@@ -58,11 +58,17 @@ export const zhCN = {
   "settings.accentTheme": "强调色主题",
   "settings.terminalAlwaysDark": "终端始终使用深色表面",
   "settings.terminalAlwaysDarkHint": "在浅色外观下仍保持终端深色高对比显示",
+  "settings.accent.monochrome": "黑白",
   "settings.accent.indigo": "靛蓝",
-  "settings.accent.teal": "青碧",
-  "settings.accent.crimson": "绯红",
+  "settings.accent.blue": "经典蓝",
   "settings.accent.ultramarine": "群青",
-  "settings.accent.monochrome": "单色",
+  "settings.accent.sky": "晴空蓝",
+  "settings.accent.teal": "青碧",
+  "settings.accent.emerald": "翡翠绿",
+  "settings.accent.amber": "琥珀金",
+  "settings.accent.orange": "活力橙",
+  "settings.accent.crimson": "绯红",
+  "settings.accent.violet": "紫罗兰",
 } as const;
 
 export type MessageKey = keyof typeof zhCN;

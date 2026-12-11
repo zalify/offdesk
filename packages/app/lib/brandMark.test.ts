@@ -64,8 +64,8 @@ describe("Offset O brand mark (Direction A)", () => {
       "M130.5 37.5L108.5 59.5C114.1 65.8 117.5 74 117.5 83C117.5 99.3 104.3 112.5 88 112.5C79 112.5 70.8 109.1 64.5 103.5L42.5 125.5C54.5 136.5 70.4 143 88 143C121.1 143 148 116.1 148 83C148 65.4 141.5 49.5 130.5 37.5Z",
     );
     expect(MARK_UPPER_FILL).toBe("currentColor");
-    expect(MARK_LOWER_FILL).toBe("var(--color-brand, #4F46E5)");
-    expect(MARK_DEFAULT_BRAND_HEX).toBe("#4F46E5");
+    expect(MARK_LOWER_FILL).toBe("var(--color-brand, #111318)");
+    expect(MARK_DEFAULT_BRAND_HEX).toBe("#111318");
   });
 
   it("renders a valid standalone SVG with explicit brand hex by default", () => {
@@ -73,7 +73,7 @@ describe("Offset O brand mark (Direction A)", () => {
     expect(svg).toContain('viewBox="0 0 160 160"');
     expect(svg).toContain('width="32" height="32"');
     expect(svg).toContain(`d="${MARK_UPPER_ARC}" fill="currentColor"`);
-    expect(svg).toContain(`d="${MARK_LOWER_ARC}" fill="#4F46E5"`);
+    expect(svg).toContain(`d="${MARK_LOWER_ARC}" fill="#111318"`);
 
     const custom = brandMarkSvg({ upperFill: "#111318", lowerFill: "#0D9488" });
     expect(custom).toContain('fill="#111318"');

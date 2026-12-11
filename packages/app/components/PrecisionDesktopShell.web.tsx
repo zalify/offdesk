@@ -7,6 +7,7 @@ import React, {
   type ReactNode,
 } from "react";
 import {
+  Check,
   CheckSquare,
   ChevronDown,
   ChevronRight,
@@ -19,11 +20,14 @@ import {
   Maximize2,
   MessageSquare,
   Minimize2,
+  Moon,
+  Palette,
   PanelRightClose,
   Pencil,
   Plus,
   Settings,
   SlidersHorizontal,
+  Sun,
   Trash2,
   UserPlus,
 } from "lucide-react";
@@ -32,6 +36,12 @@ import type {
   LocalAgentTaskStatus,
 } from "@offdesk/shared";
 import { useI18n, type MessageKey } from "@/lib/i18n";
+import {
+  ACCENT_DEFINITIONS,
+  ACCENT_PRESETS,
+  DEFAULT_ACCENT_PRESET,
+  type AccentPreset,
+} from "@/lib/themes";
 import {
   localTaskRefStore,
   type LocalTaskRefStore,
@@ -428,6 +438,12 @@ export interface PrecisionDesktopShellProps {
   relay?: PrecisionRelayStatus;
   onRelayClick?: () => void;
 
+  /** Quick Light/Dark & Accent controls in the bottom-left sidebar footer. */
+  resolvedTheme?: "light" | "dark";
+  onToggleTheme?: () => void;
+  accent?: AccentPreset;
+  onSelectAccent?: (accent: AccentPreset) => void;
+
   /** Command palette (`⌘K`) trigger callback. */
   onOpenCommandPalette?: () => void;
 
@@ -526,6 +542,10 @@ export function PrecisionDesktopShell({
   taskRefStore = localTaskRefStore,
   relay = DEFAULT_RELAY_STATUS,
   onRelayClick,
+  resolvedTheme = "light",
+  onToggleTheme,
+  accent = DEFAULT_ACCENT_PRESET,
+  onSelectAccent,
   onOpenCommandPalette,
   renderChat,
   renderCanvas,
@@ -539,6 +559,7 @@ export function PrecisionDesktopShell({
 }: PrecisionDesktopShellProps) {
   const { locale, t } = useI18n();
   const isZh = locale === "zh-CN";
+  const [accentMenuOpen, setAccentMenuOpen] = useState(false);
 
   const [stageOpen, setStageOpen] = useState<boolean>(defaultStageOpen);
   const [stageMaximized, setStageMaximized] = useState<boolean>(false);
@@ -1263,7 +1284,7 @@ export function PrecisionDesktopShell({
         </div>
         )}
 
-        <div className="flex shrink-0 items-center gap-1.5 border-t border-border-outline pt-2">
+        <div className="relative flex shrink-0 items-center gap-1 border-t border-border-outline pt-2">
           <button
             type="button"
             className="box-border inline-flex h-[30px] min-w-0 flex-1 cursor-pointer items-center gap-[7px] rounded-full border border-border-outline bg-surface px-2.5 text-left font-mono text-[11px] font-medium text-foreground-secondary transition-colors duration-150 hover:border-border hover:bg-background-secondary"
@@ -1275,11 +1296,65 @@ export function PrecisionDesktopShell({
             <span className="min-w-0 truncate">{relayLabel}</span>
           </button>
 
+          {onToggleTheme ? (
+            <Button
+              variant="ghost"
+              size="icon-xs"
+              className="h-[30px] w-[28px] shrink-0 rounded-[7px] border border-transparent text-foreground-muted hover:bg-surface-hover/60 hover:text-foreground"
+              aria-label={
+                resolvedTheme === "dark"
+                  ? isZh
+                    ? "切换为浅色模式"
+                    : "Switch to light mode"
+                  : isZh
+                    ? "切换为深色模式"
+                    : "Switch to dark mode"
+              }
+              title={
+                resolvedTheme === "dark"
+                  ? isZh
+                    ? "切换浅色模式"
+                    : "Light mode"
+                  : isZh
+                    ? "切换深色模式"
+                    : "Dark mode"
+              }
+              data-testid="precision-theme-toggle"
+              onClick={onToggleTheme}
+            >
+              {resolvedTheme === "dark" ? (
+                <Sun size={14} strokeWidth={1.8} />
+              ) : (
+                <Moon size={14} strokeWidth={1.8} />
+              )}
+            </Button>
+          ) : null}
+
+          {onSelectAccent ? (
+            <Button
+              variant="ghost"
+              size="icon-xs"
+              className={cn(
+                "h-[30px] w-[28px] shrink-0 rounded-[7px] border",
+                accentMenuOpen
+                  ? "border-border-outline bg-surface text-foreground"
+                  : "border-transparent text-foreground-muted hover:bg-surface-hover/60 hover:text-foreground",
+              )}
+              aria-label={isZh ? "切换主题配色" : "Switch accent color"}
+              title={isZh ? "切换主题配色" : "Accent color"}
+              aria-expanded={accentMenuOpen}
+              data-testid="precision-accent-picker-trigger"
+              onClick={() => setAccentMenuOpen((prev) => !prev)}
+            >
+              <Palette size={14} strokeWidth={1.8} />
+            </Button>
+          ) : null}
+
           <Button
             variant="ghost"
             size="icon-xs"
             className={cn(
-              "h-[30px] w-[30px] rounded-[7px] border",
+              "h-[30px] w-[28px] shrink-0 rounded-[7px] border",
               activeNav === "settings"
                 ? "border-border-outline bg-surface text-brand hover:bg-surface hover:text-brand"
                 : "border-transparent text-foreground-muted hover:bg-surface-hover/60 hover:text-foreground",
@@ -1288,10 +1363,90 @@ export function PrecisionDesktopShell({
             title={t("nav.settings")}
             aria-current={activeNav === "settings" ? "page" : undefined}
             data-testid="precision-nav-settings"
-            onClick={() => handleSelectNav("settings")}
+            onClick={() => {
+              setAccentMenuOpen(false);
+              handleSelectNav("settings");
+            }}
           >
-            <Settings size={15} strokeWidth={1.8} />
+            <Settings size={14} strokeWidth={1.8} />
           </Button>
+
+          {accentMenuOpen ? (
+            <>
+              <div
+                className="fixed inset-0 z-[998]"
+                onClick={() => setAccentMenuOpen(false)}
+              />
+              <div
+                role="dialog"
+                aria-label={isZh ? "选择主题配色" : "Choose accent color"}
+                data-testid="precision-accent-popover"
+                className="absolute right-0 bottom-10 z-[999] w-[212px] rounded-xl border border-border-outline bg-surface p-2.5 shadow-xl"
+              >
+                <div className="mb-2 flex items-center justify-between px-0.5">
+                  <span className="text-[11px] font-semibold text-foreground-muted">
+                    {isZh ? "主题配色" : "Accent Color"}
+                  </span>
+                  <span className="font-mono text-[10.5px] text-foreground-muted">
+                    {t(`settings.accent.${accent}` as MessageKey)}
+                  </span>
+                </div>
+                <div className="grid grid-cols-6 gap-1.5">
+                  {ACCENT_PRESETS.map((presetId) => {
+                    const def = ACCENT_DEFINITIONS[presetId];
+                    const selected = accent === presetId;
+                    const swatchColor =
+                      resolvedTheme === "dark" ? def.dark : def.light;
+                    const checkColor =
+                      resolvedTheme === "dark" ? def.onDark : def.onLight;
+                    return (
+                      <button
+                        key={presetId}
+                        type="button"
+                        onClick={() => {
+                          onSelectAccent?.(presetId);
+                          setAccentMenuOpen(false);
+                        }}
+                        title={t(`settings.accent.${presetId}` as MessageKey)}
+                        aria-label={t(
+                          `settings.accent.${presetId}` as MessageKey,
+                        )}
+                        aria-pressed={selected}
+                        data-testid={`precision-accent-swatch-${presetId}`}
+                        className={cn(
+                          "inline-flex h-7 w-7 cursor-pointer items-center justify-center rounded-full border transition-transform hover:scale-110",
+                          selected
+                            ? "border-foreground ring-2 ring-foreground/20"
+                            : "border-border-outline",
+                        )}
+                        style={{
+                          background:
+                            presetId === "monochrome"
+                              ? "linear-gradient(135deg, #111318 50%, #F2F4F8 50%)"
+                              : swatchColor,
+                        }}
+                      >
+                        {selected ? (
+                          <Check
+                            size={12}
+                            strokeWidth={2.8}
+                            style={{
+                              color:
+                                presetId === "monochrome"
+                                  ? resolvedTheme === "dark"
+                                    ? "#111318"
+                                    : "#FFFFFF"
+                                  : checkColor,
+                            }}
+                          />
+                        ) : null}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            </>
+          ) : null}
         </div>
       </aside>
 

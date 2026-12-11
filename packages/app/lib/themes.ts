@@ -439,15 +439,21 @@ export function resolveThemeId(theme: Theme, system: ThemeScheme, pair: SystemTh
 // Offdesk Precision v3 customizable brand accent presets (applied via
 // `data-accent` on <html> and consumed via `--color-brand` / `--color-brand-rgb`).
 export const ACCENT_PRESETS = [
-  "indigo",
-  "teal",
-  "crimson",
-  "ultramarine",
   "monochrome",
+  "indigo",
+  "blue",
+  "ultramarine",
+  "sky",
+  "teal",
+  "emerald",
+  "amber",
+  "orange",
+  "crimson",
+  "violet",
 ] as const;
 export type AccentPreset = (typeof ACCENT_PRESETS)[number];
 
-export const DEFAULT_ACCENT_PRESET: AccentPreset = "indigo";
+export const DEFAULT_ACCENT_PRESET: AccentPreset = "monochrome";
 
 export interface AccentDefinition {
   id: AccentPreset;
@@ -459,6 +465,14 @@ export interface AccentDefinition {
 }
 
 export const ACCENT_DEFINITIONS: Record<AccentPreset, AccentDefinition> = {
+  monochrome: {
+    id: "monochrome",
+    name: "Monochrome",
+    light: "#111318",
+    dark: "#F2F4F8",
+    onLight: "#FFFFFF",
+    onDark: "#111318",
+  },
   indigo: {
     id: "indigo",
     name: "Indigo",
@@ -467,19 +481,11 @@ export const ACCENT_DEFINITIONS: Record<AccentPreset, AccentDefinition> = {
     onLight: "#FFFFFF",
     onDark: "#FFFFFF",
   },
-  teal: {
-    id: "teal",
-    name: "Teal",
-    light: "#0D9488",
-    dark: "#2DD4BF",
-    onLight: "#FFFFFF",
-    onDark: "#0B1114",
-  },
-  crimson: {
-    id: "crimson",
-    name: "Crimson",
-    light: "#E11D48",
-    dark: "#F43F5E",
+  blue: {
+    id: "blue",
+    name: "Blue",
+    light: "#2563EB",
+    dark: "#3B82F6",
     onLight: "#FFFFFF",
     onDark: "#FFFFFF",
   },
@@ -491,11 +497,59 @@ export const ACCENT_DEFINITIONS: Record<AccentPreset, AccentDefinition> = {
     onLight: "#FFFFFF",
     onDark: "#FFFFFF",
   },
-  monochrome: {
-    id: "monochrome",
-    name: "Monochrome",
-    light: "#111318",
-    dark: "#F2F4F8",
+  sky: {
+    id: "sky",
+    name: "Sky",
+    light: "#0284C7",
+    dark: "#38BDF8",
+    onLight: "#FFFFFF",
+    onDark: "#0B1114",
+  },
+  teal: {
+    id: "teal",
+    name: "Teal",
+    light: "#0D9488",
+    dark: "#2DD4BF",
+    onLight: "#FFFFFF",
+    onDark: "#0B1114",
+  },
+  emerald: {
+    id: "emerald",
+    name: "Emerald",
+    light: "#059669",
+    dark: "#34D399",
+    onLight: "#FFFFFF",
+    onDark: "#0B1114",
+  },
+  amber: {
+    id: "amber",
+    name: "Amber",
+    light: "#D97706",
+    dark: "#F59E0B",
+    onLight: "#FFFFFF",
+    onDark: "#111318",
+  },
+  orange: {
+    id: "orange",
+    name: "Orange",
+    light: "#EA580C",
+    dark: "#FB923C",
+    onLight: "#FFFFFF",
+    onDark: "#111318",
+  },
+  crimson: {
+    id: "crimson",
+    name: "Crimson",
+    light: "#E11D48",
+    dark: "#F43F5E",
+    onLight: "#FFFFFF",
+    onDark: "#FFFFFF",
+  },
+  violet: {
+    id: "violet",
+    name: "Violet",
+    light: "#7C3AED",
+    dark: "#A78BFA",
     onLight: "#FFFFFF",
     onDark: "#111318",
   },

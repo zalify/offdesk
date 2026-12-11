@@ -117,10 +117,23 @@ describe("customizable brand accent presets", () => {
     return css.slice(start, css.indexOf("\n  }", start));
   };
 
-  it("provides 5 presets defaulting to Electric Indigo", () => {
-    expect(ACCENT_PRESETS).toEqual(["indigo", "teal", "crimson", "ultramarine", "monochrome"]);
-    expect(DEFAULT_ACCENT_PRESET).toBe("indigo");
-    expect(ACCENT_DEFINITIONS.indigo.light).toBe("#4F46E5");
+  it("provides 11 presets defaulting to Monochrome", () => {
+    expect(ACCENT_PRESETS).toEqual([
+      "monochrome",
+      "indigo",
+      "blue",
+      "ultramarine",
+      "sky",
+      "teal",
+      "emerald",
+      "amber",
+      "orange",
+      "crimson",
+      "violet",
+    ]);
+    expect(DEFAULT_ACCENT_PRESET).toBe("monochrome");
+    expect(ACCENT_DEFINITIONS.monochrome.light).toBe("#111318");
+    expect(ACCENT_DEFINITIONS.monochrome.dark).toBe("#F2F4F8");
     expect(ACCENT_DEFINITIONS.indigo.dark).toBe("#6366F1");
     expect(ACCENT_DEFINITIONS.teal.light).toBe("#0D9488");
     expect(ACCENT_DEFINITIONS.teal.dark).toBe("#2DD4BF");
@@ -138,14 +151,14 @@ describe("customizable brand accent presets", () => {
       expect(parseAccentPreset(preset)).toBe(preset);
     }
     expect(isAccentPreset("neon")).toBe(false);
-    expect(parseAccentPreset("neon")).toBe("indigo");
-    expect(parseAccentPreset(null)).toBe("indigo");
-    expect(parseAccentPreset(undefined)).toBe("indigo");
+    expect(parseAccentPreset("neon")).toBe("monochrome");
+    expect(parseAccentPreset(null)).toBe("monochrome");
+    expect(parseAccentPreset(undefined)).toBe("monochrome");
   });
 
-  it("wires all 5 [data-accent] light and dark presets in global.css", () => {
-    expect(block(":root")).toContain("--color-brand: #4F46E5;");
-    expect(block(":root.dark")).toContain("--color-brand: #6366F1;");
+  it("wires all [data-accent] light and dark presets in global.css", () => {
+    expect(block(":root")).toContain("--color-brand: #111318;");
+    expect(block(":root.dark")).toContain("--color-brand: #F2F4F8;");
     for (const preset of ACCENT_PRESETS) {
       const def = ACCENT_DEFINITIONS[preset];
       expect(def.light).toMatch(HEX_RE);

@@ -1,11 +1,17 @@
 // ── OffDesk Redesign Contracts (OFF-161 / OFF-162) ──
 
 export type AccentThemeId =
-  | 'indigo'
-  | 'teal'
-  | 'crimson'
-  | 'ultramarine'
   | 'monochrome'
+  | 'indigo'
+  | 'blue'
+  | 'ultramarine'
+  | 'sky'
+  | 'teal'
+  | 'emerald'
+  | 'amber'
+  | 'orange'
+  | 'crimson'
+  | 'violet'
 
 export type AppearanceMode = 'system' | 'light' | 'dark'
 

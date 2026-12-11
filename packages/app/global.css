@@ -102,9 +102,9 @@
     --color-border: var(--color-line);
     --color-border-active: var(--color-accent);
 
-    /* Offdesk Precision v3 brand accent (default: Electric Indigo). */
-    --color-brand: #4F46E5;
-    --color-brand-rgb: 79 70 229;
+    /* ODK default brand accent (Monochrome). */
+    --color-brand: #111318;
+    --color-brand-rgb: 17 19 24;
     --color-brand-soft: rgb(var(--color-brand-rgb) / 0.10);
     --color-on-brand: #FFFFFF;
     --color-on-brand-rgb: 255 255 255;
@@ -132,13 +132,26 @@
     --color-on-err: 25 25 23;
     --color-info: 185 211 95;
     --color-violet: 162 159 152;
-    --color-brand: #6366F1;
-    --color-brand-rgb: 99 102 241;
-    --color-on-brand: #FFFFFF;
-    --color-on-brand-rgb: 255 255 255;
+    --color-brand: #F2F4F8;
+    --color-brand-rgb: 242 244 248;
+    --color-on-brand: #111318;
+    --color-on-brand-rgb: 17 19 24;
   }
 
   /* Customizable brand accent presets via `data-accent` on <html>. */
+  :root[data-accent="monochrome"] {
+    --color-brand: #111318;
+    --color-brand-rgb: 17 19 24;
+    --color-brand-soft: rgb(var(--color-brand-rgb) / 0.10);
+    --color-on-brand: #FFFFFF;
+    --color-on-brand-rgb: 255 255 255;
+  }
+  :root.dark[data-accent="monochrome"] {
+    --color-brand: #F2F4F8;
+    --color-brand-rgb: 242 244 248;
+    --color-on-brand: #111318;
+    --color-on-brand-rgb: 17 19 24;
+  }
   :root[data-accent="indigo"] {
     --color-brand: #4F46E5;
     --color-brand-rgb: 79 70 229;
@@ -152,27 +165,15 @@
     --color-on-brand: #FFFFFF;
     --color-on-brand-rgb: 255 255 255;
   }
-  :root[data-accent="teal"] {
-    --color-brand: #0D9488;
-    --color-brand-rgb: 13 148 136;
+  :root[data-accent="blue"] {
+    --color-brand: #2563EB;
+    --color-brand-rgb: 37 99 235;
     --color-on-brand: #FFFFFF;
     --color-on-brand-rgb: 255 255 255;
   }
-  :root.dark[data-accent="teal"] {
-    --color-brand: #2DD4BF;
-    --color-brand-rgb: 45 212 191;
-    --color-on-brand: #0B1114;
-    --color-on-brand-rgb: 11 17 20;
-  }
-  :root[data-accent="crimson"] {
-    --color-brand: #E11D48;
-    --color-brand-rgb: 225 29 72;
-    --color-on-brand: #FFFFFF;
-    --color-on-brand-rgb: 255 255 255;
-  }
-  :root.dark[data-accent="crimson"] {
-    --color-brand: #F43F5E;
-    --color-brand-rgb: 244 63 94;
+  :root.dark[data-accent="blue"] {
+    --color-brand: #3B82F6;
+    --color-brand-rgb: 59 130 246;
     --color-on-brand: #FFFFFF;
     --color-on-brand-rgb: 255 255 255;
   }
@@ -188,15 +189,87 @@
     --color-on-brand: #FFFFFF;
     --color-on-brand-rgb: 255 255 255;
   }
-  :root[data-accent="monochrome"] {
-    --color-brand: #111318;
-    --color-brand-rgb: 17 19 24;
+  :root[data-accent="sky"] {
+    --color-brand: #0284C7;
+    --color-brand-rgb: 2 132 199;
     --color-on-brand: #FFFFFF;
     --color-on-brand-rgb: 255 255 255;
   }
-  :root.dark[data-accent="monochrome"] {
-    --color-brand: #F2F4F8;
-    --color-brand-rgb: 242 244 248;
+  :root.dark[data-accent="sky"] {
+    --color-brand: #38BDF8;
+    --color-brand-rgb: 56 189 248;
+    --color-on-brand: #0B1114;
+    --color-on-brand-rgb: 11 17 20;
+  }
+  :root[data-accent="teal"] {
+    --color-brand: #0D9488;
+    --color-brand-rgb: 13 148 136;
+    --color-on-brand: #FFFFFF;
+    --color-on-brand-rgb: 255 255 255;
+  }
+  :root.dark[data-accent="teal"] {
+    --color-brand: #2DD4BF;
+    --color-brand-rgb: 45 212 191;
+    --color-on-brand: #0B1114;
+    --color-on-brand-rgb: 11 17 20;
+  }
+  :root[data-accent="emerald"] {
+    --color-brand: #059669;
+    --color-brand-rgb: 5 150 105;
+    --color-on-brand: #FFFFFF;
+    --color-on-brand-rgb: 255 255 255;
+  }
+  :root.dark[data-accent="emerald"] {
+    --color-brand: #34D399;
+    --color-brand-rgb: 52 211 153;
+    --color-on-brand: #0B1114;
+    --color-on-brand-rgb: 11 17 20;
+  }
+  :root[data-accent="amber"] {
+    --color-brand: #D97706;
+    --color-brand-rgb: 217 119 6;
+    --color-on-brand: #FFFFFF;
+    --color-on-brand-rgb: 255 255 255;
+  }
+  :root.dark[data-accent="amber"] {
+    --color-brand: #F59E0B;
+    --color-brand-rgb: 245 158 11;
+    --color-on-brand: #111318;
+    --color-on-brand-rgb: 17 19 24;
+  }
+  :root[data-accent="orange"] {
+    --color-brand: #EA580C;
+    --color-brand-rgb: 234 88 12;
+    --color-on-brand: #FFFFFF;
+    --color-on-brand-rgb: 255 255 255;
+  }
+  :root.dark[data-accent="orange"] {
+    --color-brand: #FB923C;
+    --color-brand-rgb: 251 146 60;
+    --color-on-brand: #111318;
+    --color-on-brand-rgb: 17 19 24;
+  }
+  :root[data-accent="crimson"] {
+    --color-brand: #E11D48;
+    --color-brand-rgb: 225 29 72;
+    --color-on-brand: #FFFFFF;
+    --color-on-brand-rgb: 255 255 255;
+  }
+  :root.dark[data-accent="crimson"] {
+    --color-brand: #F43F5E;
+    --color-brand-rgb: 244 63 94;
+    --color-on-brand: #FFFFFF;
+    --color-on-brand-rgb: 255 255 255;
+  }
+  :root[data-accent="violet"] {
+    --color-brand: #7C3AED;
+    --color-brand-rgb: 124 58 237;
+    --color-on-brand: #FFFFFF;
+    --color-on-brand-rgb: 255 255 255;
+  }
+  :root.dark[data-accent="violet"] {
+    --color-brand: #A78BFA;
+    --color-brand-rgb: 167 139 250;
     --color-on-brand: #111318;
     --color-on-brand-rgb: 17 19 24;
   }

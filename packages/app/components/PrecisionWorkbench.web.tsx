@@ -202,7 +202,7 @@ export function PrecisionWorkbench({
 }: PrecisionWorkbenchProps) {
   const { width, height } = useViewportSize();
   const formFactor = resolveMobileFormFactor(width, height);
-  const { theme, setTheme, accent, setAccent } = useTheme();
+  const { theme, resolvedTheme, setTheme, accent, setAccent } = useTheme();
   const { locale, t } = useI18n();
   const isZh = locale === "zh-CN";
   const [terminalDark, setTerminalDark] = useState<boolean>(readTerminalDark);
@@ -540,6 +540,12 @@ export function PrecisionWorkbench({
       onArchiveAgent={onArchiveAgent}
       relay={resolvedRelay}
       onRelayClick={onRelayClick}
+      resolvedTheme={resolvedTheme}
+      onToggleTheme={() =>
+        setTheme(resolvedTheme === "dark" ? "paper" : "graphite")
+      }
+      accent={accent}
+      onSelectAccent={setAccent}
       onOpenCommandPalette={onOpenCommandPalette}
       {...sharedSlots}
     />

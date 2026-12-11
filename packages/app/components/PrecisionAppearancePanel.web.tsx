@@ -10,13 +10,9 @@ import {
   CardPanel,
 } from "./ui";
 
+import type { AccentPreset } from "@/lib/themes";
 export type PrecisionAppearanceMode = "system" | "light" | "dark";
-export type PrecisionAccentId =
-  | "indigo"
-  | "teal"
-  | "crimson"
-  | "ultramarine"
-  | "monochrome";
+export type PrecisionAccentId = AccentPreset;
 
 export interface PrecisionAppearancePanelProps {
   appearance: PrecisionAppearanceMode;
@@ -38,10 +34,35 @@ interface AccentOption {
 
 const ACCENT_OPTIONS: readonly AccentOption[] = [
   {
+    id: "monochrome",
+    labelKey: "settings.accent.monochrome",
+    swatch: "#111318",
+    swatchSecondary: "#F2F4F8",
+    duotone: true,
+  },
+  {
     id: "indigo",
     labelKey: "settings.accent.indigo",
     swatch: "#4F46E5",
-    swatchSecondary: "#818CF8",
+    swatchSecondary: "#6366F1",
+  },
+  {
+    id: "blue",
+    labelKey: "settings.accent.blue",
+    swatch: "#2563EB",
+    swatchSecondary: "#3B82F6",
+  },
+  {
+    id: "ultramarine",
+    labelKey: "settings.accent.ultramarine",
+    swatch: "#2452FF",
+    swatchSecondary: "#4D73FF",
+  },
+  {
+    id: "sky",
+    labelKey: "settings.accent.sky",
+    swatch: "#0284C7",
+    swatchSecondary: "#38BDF8",
   },
   {
     id: "teal",
@@ -50,23 +71,34 @@ const ACCENT_OPTIONS: readonly AccentOption[] = [
     swatchSecondary: "#2DD4BF",
   },
   {
+    id: "emerald",
+    labelKey: "settings.accent.emerald",
+    swatch: "#059669",
+    swatchSecondary: "#34D399",
+  },
+  {
+    id: "amber",
+    labelKey: "settings.accent.amber",
+    swatch: "#D97706",
+    swatchSecondary: "#F59E0B",
+  },
+  {
+    id: "orange",
+    labelKey: "settings.accent.orange",
+    swatch: "#EA580C",
+    swatchSecondary: "#FB923C",
+  },
+  {
     id: "crimson",
     labelKey: "settings.accent.crimson",
-    swatch: "#DC2626",
-    swatchSecondary: "#F87171",
+    swatch: "#E11D48",
+    swatchSecondary: "#F43F5E",
   },
   {
-    id: "ultramarine",
-    labelKey: "settings.accent.ultramarine",
-    swatch: "#1D4ED8",
-    swatchSecondary: "#60A5FA",
-  },
-  {
-    id: "monochrome",
-    labelKey: "settings.accent.monochrome",
-    swatch: "#18181B",
-    swatchSecondary: "#E4E4E7",
-    duotone: true,
+    id: "violet",
+    labelKey: "settings.accent.violet",
+    swatch: "#7C3AED",
+    swatchSecondary: "#A78BFA",
   },
 ];
 

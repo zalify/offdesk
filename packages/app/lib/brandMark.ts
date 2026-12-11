@@ -9,8 +9,8 @@ export const MARK_UPPER_ARC =
 export const MARK_LOWER_ARC =
   "M130.5 37.5L108.5 59.5C114.1 65.8 117.5 74 117.5 83C117.5 99.3 104.3 112.5 88 112.5C79 112.5 70.8 109.1 64.5 103.5L42.5 125.5C54.5 136.5 70.4 143 88 143C121.1 143 148 116.1 148 83C148 65.4 141.5 49.5 130.5 37.5Z";
 export const MARK_UPPER_FILL = "currentColor";
-export const MARK_LOWER_FILL = "var(--color-brand, #4F46E5)";
-export const MARK_DEFAULT_BRAND_HEX = "#4F46E5";
+export const MARK_LOWER_FILL = "var(--color-brand, #111318)";
+export const MARK_DEFAULT_BRAND_HEX = "#111318";
 
 /**
  * Standalone SVG export for the Offset O (Direction A) mark.
