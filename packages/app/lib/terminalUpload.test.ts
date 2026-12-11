@@ -113,7 +113,7 @@ describe("uploadFileChunked", () => {
 
   it("sends upload_abort when reading a chunk locally fails", async () => {
     const hub = makeHub();
-    const brokenFile = Object.assign(new Blob([bytesOf(10)]), {
+    const brokenFile = Object.assign(new Blob([bytesOf(10) as BlobPart]), {
       name: "broken.xlsx",
       slice: () => ({ arrayBuffer: () => Promise.reject(new Error("Read failed")) }) as unknown as Blob,
     });
