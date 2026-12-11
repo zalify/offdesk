@@ -1,0 +1,670 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  formatOdkRef,
+  isOdkRef,
+  type BrowserStateSnapshot,
+  type CloudTaskItem,
+  type CloudTaskList,
+  type LocalAgentTaskRecord,
+  type LocalAgentTaskStatus,
+} from "@offdesk/shared";
+import {
+  assignLocalTaskRef,
+  destroyTerminal,
+  getBootstrap,
+  getDeviceId,
+  listDrafts,
+  listLocalTaskRefs,
+  listTodos,
+  promoteLocalTaskRefApi,
+  renameTerminal,
+  requestControl,
+  type DraftInfo,
+  type HubLocalTaskRefRecord,
+  type TodoInfo,
+} from "@/lib/api";
+import type { LocalTaskRefStore } from "@/lib/localTaskRefs";
+import {
+  mapAgentStatusToLocal,
+  promoteLocalSessionToCloud,
+  purgeStaleMockSeedRecords,
+  seedDefaultLocalSessions,
+  type CloudWorkspaceOverride,
+  type RelayFailoverOverride,
+} from "@/lib/precisionSessionHelpers";
+import { deriveRelayStatus } from "@/lib/precisionLiveDerivations";
+import { RelayFailoverController } from "@/lib/relayFailover";
+import {
+  adoptTerminalBot,
+  archiveTerminalBot,
+  listTerminalBots,
+  startAgentRun,
+  type TerminalBot,
+} from "@/lib/terminalBotsApi";
+import type { AdoptAgentDialogState } from "@/components/PrecisionAdoptAgentDialog.web";
+import { resolveConversationAgent } from "@/components/PrecisionAgentIcon.web";
+import type { PrecisionAgentMember } from "@/components/PrecisionDesktopShell.web";
+import type { NewChatSubmitPayload } from "@/components/PrecisionNewChatDialog.web";
+
+export interface UsePrecisionHubStateOptions {
+  taskRefStore: LocalTaskRefStore;
+  seedIfEmpty: boolean;
+  isZh: boolean;
+  setActiveThreadId: (id: string | null) => void;
+}
+
+export function usePrecisionHubState({
+  taskRefStore,
+  seedIfEmpty,
+  isZh,
+  setActiveThreadId,
+}: UsePrecisionHubStateOptions) {
+  const [hubSnapshot, setHubSnapshot] = useState<BrowserStateSnapshot | null>(
+    null,
+  );
+  const [hubTodos, setHubTodos] = useState<TodoInfo[]>([]);
+  const [hubDrafts, setHubDrafts] = useState<DraftInfo[]>([]);
+  const [hubBots, setHubBots] = useState<TerminalBot[]>([]);
+  const [adoptDialog, setAdoptDialog] = useState<AdoptAgentDialogState | null>(
+    null,
+  );
+
+  useEffect(() => {
+    if (seedIfEmpty) {
+      if (taskRefStore.list().length === 0) {
+        seedDefaultLocalSessions(taskRefStore);
+      }
+      return;
+    }
+    purgeStaleMockSeedRecords(taskRefStore);
+  }, [seedIfEmpty, taskRefStore]);
+
+  // Hydrate real data from the connected Mac mini / remote Hub via authenticated api.ts
+  const syncFromRealHub = useCallback(async () => {
+    try {
+      const [snapshot, todos, drafts, bots, hubRefs] = await Promise.all([
+        getBootstrap(getDeviceId()).catch(() => null),
+        listTodos().catch(() => [] as TodoInfo[]),
+        listDrafts().catch(() => [] as DraftInfo[]),
+        listTerminalBots({ kind: "all" }).catch(() => [] as TerminalBot[]),
+        listLocalTaskRefs().catch(() => null as HubLocalTaskRefRecord[] | null),
+      ]);
+
+      if (snapshot) {
+        setHubSnapshot(snapshot);
+        const sessions = snapshot.agent_sessions ?? [];
+        const customTitleById = new Map<string, string>();
+        for (const term of snapshot.terminals ?? []) {
+          const custom = term.custom_title?.trim();
+          if (custom) customTitleById.set(term.id, custom);
+        }
+        const existingById = new Map(
+          taskRefStore.list().map((r) => [r.id, r]),
+        );
+        const liveItems: {
+          id: string;
+          title: string;
+          cwd: string;
+          machineId: string;
+          agentKind: string;
+          status: LocalAgentTaskStatus;
+          createdAt: number;
+        }[] =
+          sessions.length > 0
+            ? sessions.map((s) => ({
+                id: s.id,
+                title:
+                  customTitleById.get(s.id) || s.title || s.cwd || s.agent_kind,
+                cwd: s.cwd || "~",
+                machineId: s.machine_id,
+                agentKind: s.agent_kind,
+                status: mapAgentStatusToLocal(s.status),
+                createdAt: s.created_at_ms ?? 0,
+              }))
+            : (snapshot.terminals ?? []).map((term) => {
+                // Infer agent brand from the underlying PTY title (not custom_title),
+                // so renaming a conversation keeps its colorful agent logo.
+                const inferred = resolveConversationAgent({
+                  agentKind:
+                    (term as { agent_kind?: string }).agent_kind ?? "terminal",
+                  title: term.title,
+                });
+                const prevKind = existingById.get(term.id)?.agentKind;
+                const agentKind =
+                  inferred !== "terminal"
+                    ? inferred
+                    : prevKind && prevKind !== "terminal"
+                      ? prevKind
+                      : "terminal";
+                return {
+                  id: term.id,
+                  title:
+                    term.custom_title?.trim() ||
+                    term.title ||
+                    term.cwd ||
+                    "Terminal",
+                  cwd: term.cwd || "~",
+                  machineId: term.machine_id,
+                  agentKind,
+                  status: "in-progress" as const,
+                  createdAt:
+                    (term as { created_at?: number }).created_at ?? 0,
+                };
+              });
+
+        // Deterministic chronological order so first-time Hub assignment & fallback match across all devices
+        liveItems.sort((a, b) => {
+          if (a.createdAt !== b.createdAt) return a.createdAt - b.createdAt;
+          return a.id.localeCompare(b.id);
+        });
+
+        if (hubRefs !== null) {
+          const refBySession = new Map<string, HubLocalTaskRefRecord>();
+          for (const r of hubRefs) {
+            refBySession.set(r.session_id, r);
+          }
+
+          // Assign permanent Hub-side ODK-* refs for any newly created sessions
+          for (const item of liveItems) {
+            if (!refBySession.has(item.id)) {
+              const assigned = await assignLocalTaskRef(
+                item.id,
+                item.title,
+              ).catch(() => null);
+              if (assigned) {
+                refBySession.set(assigned.session_id, assigned);
+              }
+            }
+          }
+
+          const nowMs = Date.now();
+          const reconciled: LocalAgentTaskRecord[] = [];
+          for (const item of liveItems) {
+            const hubRec = refBySession.get(item.id);
+            if (!hubRec || !isOdkRef(hubRec.local_ref)) continue;
+            reconciled.push({
+              id: item.id,
+              ref: hubRec.local_ref,
+              title: item.title || hubRec.title,
+              cwd: item.cwd,
+              machineId: item.machineId,
+              agentKind: item.agentKind,
+              status: item.status,
+              createdAt: hubRec.created_at || item.createdAt || nowMs,
+              updatedAt: hubRec.updated_at || nowMs,
+              ...(hubRec.promoted_cloud_ref && hubRec.promoted_list_id
+                ? {
+                    cloudBinding: {
+                      cloudRef: hubRec.promoted_cloud_ref,
+                      listKey: hubRec.promoted_list_id,
+                      taskId: item.id,
+                    },
+                  }
+                : null),
+            });
+          }
+          taskRefStore.reconcile(reconciled);
+        } else if (liveItems.length > 0) {
+          // Fallback for older Hubs without /api/local-task-refs: deterministic order across devices
+          const nowMs = Date.now();
+          const fallback: LocalAgentTaskRecord[] = liveItems.map(
+            (item, idx) => ({
+              id: item.id,
+              ref: formatOdkRef(idx + 1),
+              title: item.title,
+              cwd: item.cwd,
+              machineId: item.machineId,
+              agentKind: item.agentKind,
+              status: item.status,
+              createdAt: item.createdAt || nowMs,
+              updatedAt: nowMs,
+            }),
+          );
+          taskRefStore.reconcile(fallback);
+        }
+      }
+
+      if (Array.isArray(todos)) {
+        setHubTodos(todos);
+      }
+      if (Array.isArray(drafts)) {
+        setHubDrafts(drafts);
+      }
+      if (Array.isArray(bots)) {
+        setHubBots(bots.filter((b) => !b.archived_at));
+      }
+    } catch {
+      // Non-fatal: Hub may be offline or not configured yet
+    }
+  }, [taskRefStore]);
+
+  useEffect(() => {
+    void syncFromRealHub();
+  }, [syncFromRealHub]);
+
+  const renameThread = useCallback(
+    async (
+      record: LocalAgentTaskRecord,
+      nextTitle: string,
+      fallbackMachineId?: string,
+    ) => {
+      const trimmed = nextTitle.trim();
+      if (!trimmed || trimmed === record.title) return;
+      const preservedAgentKind = resolveConversationAgent(record);
+      taskRefStore.update(record.id, {
+        title: trimmed,
+        ...(preservedAgentKind !== "terminal"
+          ? { agentKind: preservedAgentKind }
+          : null),
+      });
+      setHubSnapshot((prev) =>
+        prev
+          ? {
+              ...prev,
+              terminals: (prev.terminals ?? []).map((t) =>
+                t.id === record.id ? { ...t, custom_title: trimmed } : t,
+              ),
+              agent_sessions: (prev.agent_sessions ?? []).map((s) =>
+                s.id === record.id ? { ...s, title: trimmed } : s,
+              ),
+            }
+          : prev,
+      );
+      const targetMachineId = record.machineId || fallbackMachineId;
+      if (targetMachineId) {
+        await renameTerminal(targetMachineId, record.id, trimmed).catch(
+          () => {},
+        );
+      }
+      await assignLocalTaskRef(record.id, trimmed).catch(() => {});
+    },
+    [taskRefStore],
+  );
+
+  const deleteThread = useCallback(
+    (
+      record: LocalAgentTaskRecord,
+      options: {
+        activeThreadId: string | null;
+        fallbackMachineId?: string;
+        clearThreadTranscript: (threadId: string) => void;
+      },
+    ) => {
+      taskRefStore.remove(record.id);
+      options.clearThreadTranscript(record.id);
+      if (
+        options.activeThreadId === record.id ||
+        options.activeThreadId === record.ref
+      ) {
+        const remaining = taskRefStore.list();
+        setActiveThreadId(remaining[0]?.id ?? null);
+      }
+      // If backed by a live Hub terminal, also destroy it on the Hub so it does not reappear
+      const isLiveTerminal =
+        record.agentKind === "terminal" ||
+        Boolean(hubSnapshot?.terminals?.some((t) => t.id === record.id));
+      if (isLiveTerminal) {
+        setHubSnapshot((prev) =>
+          prev
+            ? {
+                ...prev,
+                terminals: prev.terminals.filter((t) => t.id !== record.id),
+              }
+            : prev,
+        );
+        const targetMachineId = record.machineId || options.fallbackMachineId;
+        if (targetMachineId) {
+          const deviceId = getDeviceId();
+          void (async () => {
+            try {
+              await requestControl(targetMachineId, deviceId);
+            } catch {
+              // Best-effort control acquisition before destroy
+            }
+            await destroyTerminal(targetMachineId, record.id, deviceId).catch(
+              () => {},
+            );
+          })();
+        }
+      }
+    },
+    [hubSnapshot?.terminals, setActiveThreadId, taskRefStore],
+  );
+
+  const selectAgent = useCallback(
+    (agent: PrecisionAgentMember) => {
+      if (!taskRefStore.getBySessionId(agent.terminalId)) {
+        taskRefStore.allocate({
+          sessionId: agent.terminalId,
+          title: agent.name,
+          cwd: agent.cwd || "~",
+          machineId: agent.machineId,
+          agentKind: "terminal",
+          status: agent.status === "working" ? "in-progress" : "not-started",
+        });
+      }
+      setActiveThreadId(agent.terminalId);
+    },
+    [setActiveThreadId, taskRefStore],
+  );
+
+  const openAdoptThread = useCallback((record: LocalAgentTaskRecord) => {
+    setAdoptDialog({
+      record,
+      name:
+        record.title.replace(/^[^\w\u4e00-\u9fa5]+/, "").slice(0, 32) ||
+        record.ref,
+      role: "",
+      saving: false,
+      error: null,
+    });
+  }, []);
+
+  const submitAdoptThread = useCallback(async () => {
+    if (!adoptDialog || adoptDialog.saving) return;
+    const trimmedName = adoptDialog.name.trim();
+    if (!trimmedName) return;
+    setAdoptDialog((prev) =>
+      prev ? { ...prev, saving: true, error: null } : null,
+    );
+    try {
+      const created = await adoptTerminalBot({
+        terminal_id: adoptDialog.record.id,
+        name: trimmedName,
+        role: adoptDialog.role.trim() || undefined,
+      });
+      setHubBots((prev) => [
+        created,
+        ...prev.filter(
+          (b) => b.id !== created.id && b.terminal_id !== created.terminal_id,
+        ),
+      ]);
+      setActiveThreadId(created.terminal_id);
+      setAdoptDialog(null);
+    } catch (err) {
+      setAdoptDialog((prev) =>
+        prev
+          ? {
+              ...prev,
+              saving: false,
+              error:
+                err instanceof Error
+                  ? err.message
+                  : isZh
+                    ? "升格失败，请确认当前对话已绑定远端终端"
+                    : "Failed to promote conversation",
+            }
+          : null,
+      );
+    }
+  }, [adoptDialog, isZh, setActiveThreadId]);
+
+  const archiveAgent = useCallback(async (agent: PrecisionAgentMember) => {
+    setHubBots((prev) => prev.filter((b) => b.id !== agent.id));
+    try {
+      await archiveTerminalBot(agent.id);
+    } catch {
+      // ignore if already archived
+    }
+  }, []);
+
+  const updateAgent = useCallback(
+    (agentId: string, patch: { name: string; role: string }) => {
+      setHubBots((prev) =>
+        prev.map((b) =>
+          b.id === agentId ? { ...b, name: patch.name, role: patch.role } : b,
+        ),
+      );
+    },
+    [],
+  );
+
+  const launchNewChat = useCallback(
+    async (payload: NewChatSubmitPayload) => {
+      const deviceId = getDeviceId();
+      try {
+        await requestControl(payload.machineId, deviceId);
+      } catch {
+        // Best-effort: Hub may already grant control lease to this device
+      }
+
+      const started = await startAgentRun({
+        machine_id: payload.machineId,
+        agent: payload.engine,
+        cwd: payload.cwd,
+        label: payload.asAgent?.name || payload.label,
+        device_id: deviceId,
+        bot: Boolean(payload.asAgent),
+        worktree: payload.worktree,
+      });
+
+      const term = started.terminal;
+      const run = started.run;
+      const title =
+        payload.asAgent?.name ||
+        payload.label ||
+        term.title ||
+        payload.cwd.split("/").filter(Boolean).pop() ||
+        payload.engine;
+
+      if (!taskRefStore.getBySessionId(term.id)) {
+        taskRefStore.allocate({
+          sessionId: term.id,
+          title,
+          cwd: term.cwd || payload.cwd,
+          machineId: term.machine_id || payload.machineId,
+          agentKind: "terminal",
+          status: "in-progress",
+        });
+      }
+
+      setHubSnapshot((prev) =>
+        prev
+          ? {
+              ...prev,
+              terminals: [
+                term,
+                ...(prev.terminals ?? []).filter((t) => t.id !== term.id),
+              ],
+              agent_runs: [
+                run,
+                ...(prev.agent_runs ?? []).filter((r) => r.id !== run.id),
+              ],
+            }
+          : prev,
+      );
+
+      if (payload.asAgent) {
+        try {
+          const createdBot = await adoptTerminalBot({
+            terminal_id: term.id,
+            name: payload.asAgent.name,
+            role: payload.asAgent.role,
+          });
+          setHubBots((prev) => [
+            createdBot,
+            ...prev.filter(
+              (b) =>
+                b.id !== createdBot.id &&
+                b.terminal_id !== createdBot.terminal_id,
+            ),
+          ]);
+        } catch {
+          // Terminal is already live; refresh bots in background
+          void syncFromRealHub();
+        }
+      }
+
+      setActiveThreadId(term.id);
+    },
+    [setActiveThreadId, syncFromRealHub, taskRefStore],
+  );
+
+  return {
+    hubSnapshot,
+    setHubSnapshot,
+    hubTodos,
+    hubDrafts,
+    setHubDrafts,
+    hubBots,
+    adoptDialog,
+    setAdoptDialog,
+    syncFromRealHub,
+    renameThread,
+    deleteThread,
+    selectAgent,
+    openAdoptThread,
+    submitAdoptThread,
+    archiveAgent,
+    updateAgent,
+    launchNewChat,
+  };
+}
+
+export function usePrecisionRelayStatus(params: {
+  relayOverride?: RelayFailoverOverride;
+  effectiveHubConnected: boolean;
+  hubChatConnected: boolean;
+  hubLatencyMs: number | null;
+  primaryMachineName?: string;
+  isZh: boolean;
+  activeHubUrl?: string | null;
+  isLocalHubUrl: (url: string | null | undefined) => boolean;
+}) {
+  const {
+    relayOverride,
+    effectiveHubConnected,
+    hubChatConnected,
+    hubLatencyMs,
+    primaryMachineName,
+    isZh,
+    activeHubUrl,
+    isLocalHubUrl,
+  } = params;
+
+  const relayControllerRef = useRef<RelayFailoverController | null>(null);
+  if (!relayControllerRef.current) {
+    const controller = new RelayFailoverController();
+    controller.recordProbeSuccess("lan-p2p", 12);
+    controller.recordProbeSuccess("cloud-relay", 46);
+    relayControllerRef.current = controller;
+  }
+
+  useEffect(() => {
+    const controller = relayControllerRef.current;
+    if (!controller) return;
+    if (hubChatConnected && hubLatencyMs !== null) {
+      controller.recordProbeSuccess("lan-p2p", hubLatencyMs);
+    }
+  }, [hubChatConnected, hubLatencyMs]);
+
+  return useMemo(
+    () =>
+      deriveRelayStatus({
+        relayOverride,
+        controller: relayControllerRef.current!,
+        effectiveHubConnected,
+        hubLatencyMs,
+        primaryMachineName,
+        isZh,
+        activeHubUrl,
+        isLocalHubUrl,
+      }),
+    [
+      activeHubUrl,
+      effectiveHubConnected,
+      hubLatencyMs,
+      isLocalHubUrl,
+      isZh,
+      primaryMachineName,
+      relayOverride,
+    ],
+  );
+}
+
+export function usePrecisionComposerDrafts(activeThreadId: string | null) {
+  const [composerDraftsByThread, setComposerDraftsByThread] = useState<
+    Record<string, string>
+  >({});
+  const activeDraftKey = activeThreadId ?? "__new__";
+
+  const setComposerValueForThread = useCallback(
+    (threadKey: string, next: string | ((prev: string) => string)) => {
+      setComposerDraftsByThread((prevMap) => {
+        const cur = prevMap[threadKey] ?? "";
+        const resolved = typeof next === "function" ? next(cur) : next;
+        if (resolved === cur) return prevMap;
+        return { ...prevMap, [threadKey]: resolved };
+      });
+    },
+    [],
+  );
+
+  const appendFileReference = useCallback(
+    (path: string) => {
+      setComposerValueForThread(activeDraftKey, (prev) => {
+        const prefix = prev.trim().length > 0 ? `${prev.trim()} ` : "";
+        return `${prefix}@${path} `;
+      });
+    },
+    [activeDraftKey, setComposerValueForThread],
+  );
+
+  return {
+    composerDraftsByThread,
+    activeDraftKey,
+    setComposerValueForThread,
+    appendFileReference,
+  };
+}
+
+export function promoteTaskToCloudList(params: {
+  task: CloudTaskItem;
+  targetListKey: string;
+  taskRefStore: LocalTaskRefStore;
+  cloudOverride?: CloudWorkspaceOverride;
+  cloudWorkspace: {
+    status: string;
+    lists: readonly CloudTaskList[];
+    promoteLocalTask: (input: {
+      localRef: string;
+      title: string;
+      targetListId: string;
+    }) => Promise<{ cloudRef: string; taskId: string }>;
+  };
+}): void {
+  const { task, targetListKey, taskRefStore, cloudOverride, cloudWorkspace } =
+    params;
+  if (cloudOverride?.onMoveToCloud) {
+    void cloudOverride.onMoveToCloud(task, targetListKey);
+    return;
+  }
+  if (cloudWorkspace.status === "connected" && isOdkRef(task.ref)) {
+    const targetList = cloudWorkspace.lists.find(
+      (l) => l.key.toUpperCase() === targetListKey.toUpperCase(),
+    );
+    void cloudWorkspace
+      .promoteLocalTask({
+        localRef: task.ref,
+        title: task.title,
+        targetListId: targetList?.id ?? targetListKey,
+      })
+      .then((res) => {
+        taskRefStore.promoteToCloud(task.ref, {
+          listKey: targetListKey.toUpperCase(),
+          cloudRef: res.cloudRef,
+          taskId: res.taskId,
+        });
+        void promoteLocalTaskRefApi(
+          task.ref,
+          res.cloudRef,
+          targetListKey.toUpperCase(),
+        ).catch(() => {});
+      })
+      .catch(() => {
+        promoteLocalSessionToCloud(taskRefStore, task, targetListKey);
+      });
+    return;
+  }
+  promoteLocalSessionToCloud(taskRefStore, task, targetListKey);
+}
