@@ -51,13 +51,18 @@ export async function uploadFileChunked(options: UploadOptions): Promise<{ path:
       if (item instanceof UploadError) w.reject(item); else w.resolve(item);
     } else queue.push(item);
   };
+  let serverRejected = false;
+  let begun = false;
   const unsubscribe = subscribe((text) => {
     let msg: { type?: string; upload_id?: string; received?: number; path?: string; size?: number; code?: string; message?: string };
     try { msg = JSON.parse(text); } catch { return; }
     if (!msg || msg.upload_id !== uploadId) return;
     if (msg.type === "upload_progress") deliver({ type: "upload_progress", received: Number(msg.received) || 0 });
     else if (msg.type === "upload_result") deliver({ type: "upload_result", path: String(msg.path ?? ""), size: Number(msg.size) || 0 });
-    else if (msg.type === "upload_error") deliver(new UploadError(msg.code ?? "io", msg.message || "Upload failed."));
+    else if (msg.type === "upload_error") {
+      serverRejected = true;
+      deliver(new UploadError(msg.code ?? "io", msg.message || "Upload failed."));
+    }
   });
 
   const next = (timeoutMs: number, timeoutCode: string): Promise<Reply> => new Promise((resolve, reject) => {
@@ -79,6 +84,7 @@ export async function uploadFileChunked(options: UploadOptions): Promise<{ path:
   try {
     const mime = file.type || "application/octet-stream";
     const ext = mime.includes("/") ? `.${mime.split("/")[1]}` : "";
+    begun = true;
     post({ type: "upload_begin", filename: safeFilename(file.name ?? "", ext), mime, size: total });
     let reply = await next(beginTimeoutMs, "no_reply");
     if (reply.type === "upload_progress") onProgress?.(reply.received, total);
@@ -98,7 +104,10 @@ export async function uploadFileChunked(options: UploadOptions): Promise<{ path:
       if (reply.type === "upload_result") return { path: reply.path, size: reply.size };
     }
   } catch (error) {
-    if (error instanceof UploadError && error.code === "reply_timeout") {
+    // Always abort on the node unless the server already rejected (and cleaned
+    // up) the upload. Covers `no_reply` over a slow relay, `reply_timeout`, and
+    // local Blob read failures; old hubs ignore unknown upload_abort frames.
+    if (begun && !serverRejected) {
       try { post({ type: "upload_abort" }); } catch { /* socket already gone */ }
     }
     throw error;

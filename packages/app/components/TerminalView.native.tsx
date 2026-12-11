@@ -2201,35 +2201,43 @@ export const TerminalView = forwardRef<TerminalViewRef, TerminalViewProps>(
         focus: () => inputRef.current?.focus(),
         blur: () => inputRef.current?.blur(),
         sendImageFile: async (file, onProgress) => {
-          const ws = await waitForWsOpen(() => wsRef.current, 5000);
-          if (!ws) throw new Error("Terminal socket is not open");
+          if (uploadLockRef.current) {
+            throw new UploadError("busy", "Another upload is already in progress on this terminal.");
+          }
+          uploadLockRef.current = true;
           try {
-            await uploadFileChunked({
-              file,
-              onProgress,
-              subscribe: subscribeControl,
-              send: (text) => {
-                if (ws.readyState !== WebSocket.OPEN) {
-                  throw new UploadError("disconnected", "Connection lost during upload.");
+            const ws = await waitForWsOpen(() => wsRef.current, 5000);
+            if (!ws) throw new Error("Terminal socket is not open");
+            try {
+              await uploadFileChunked({
+                file,
+                onProgress,
+                subscribe: subscribeControl,
+                send: (text) => {
+                  if (ws.readyState !== WebSocket.OPEN) {
+                    throw new UploadError("disconnected", "Connection lost during upload.");
+                  }
+                  ws.send(text);
+                },
+              });
+            } catch (error) {
+              if (uploadFallsBackToLegacy(error, file.size)) {
+                if (file.size > MAX_IMAGE_PASTE_BYTES) {
+                  throw new Error("File exceeds maximum paste size");
                 }
-                ws.send(text);
-              },
-            });
-          } catch (error) {
-            if (uploadFallsBackToLegacy(error, file.size)) {
-              if (file.size > MAX_IMAGE_PASTE_BYTES) {
-                throw new Error("File exceeds maximum paste size");
+                const { base64, mime } = await readFileAsBase64(file);
+                const ext = mime.includes("/") ? `.${mime.split("/")[1]}` : ".png";
+                ws.send(
+                  JSON.stringify(
+                    buildImagePasteMessage(base64, mime, safeFilename(file.name ?? "", ext)),
+                  ),
+                );
+                return;
               }
-              const { base64, mime } = await readFileAsBase64(file);
-              const ext = mime.includes("/") ? `.${mime.split("/")[1]}` : ".png";
-              ws.send(
-                JSON.stringify(
-                  buildImagePasteMessage(base64, mime, safeFilename(file.name ?? "", ext)),
-                ),
-              );
-              return;
+              throw error;
             }
-            throw error;
+          } finally {
+            uploadLockRef.current = false;
           }
         },
         setMouseTrackingEnabled: () => {},
