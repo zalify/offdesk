@@ -371,6 +371,7 @@ export function PrecisionLiveBridge({
     sendPromptToLiveTerminal,
     steerQueuedItem,
     removeQueuedItem,
+    interruptThread,
     answerQuestion,
     clearThreadTranscript,
   } = usePrecisionTranscripts({
@@ -1074,6 +1075,9 @@ export function PrecisionLiveBridge({
                 onRemoveQueuedPrompt={(itemId) => {
                   if (activeThread) removeQueuedItem(activeThread, itemId);
                 }}
+                onInterrupt={() => {
+                  if (activeThread) void interruptThread(activeThread);
+                }}
                 composerValue={
                   composerDraftsByThread[activeThread?.id ?? "__new__"] ?? ""
                 }
@@ -1111,6 +1115,7 @@ export function PrecisionLiveBridge({
       composerDraftsByThread,
       handleRenameThread,
       handleSendMessage,
+      interruptThread,
       isDark,
       isZh,
       messagesByThread,

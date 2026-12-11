@@ -15,6 +15,8 @@ import {
   Loader2,
   Paperclip,
   RotateCcw,
+  Square,
+  Undo2,
   X,
 } from "lucide-react";
 import { marked } from "marked";
@@ -345,6 +347,7 @@ export interface PrecisionChatPaneProps {
   queuedPrompts?: readonly ChatQueuedPrompt[];
   onSteerQueuedPrompt?: (id: string, body: string) => void;
   onRemoveQueuedPrompt?: (id: string) => void;
+  onInterrupt?: () => void;
   composerValue: string;
   onComposerChange: (next: string) => void;
   onSend: (finalText: string) => void;
@@ -371,6 +374,7 @@ export function PrecisionChatPane({
   queuedPrompts = [],
   onSteerQueuedPrompt,
   onRemoveQueuedPrompt,
+  onInterrupt,
   composerValue,
   onComposerChange,
   onSend,
@@ -1250,6 +1254,27 @@ export function PrecisionChatPane({
                         variant="ghost"
                         size="icon-xs"
                         className="h-5 w-5 rounded-full text-foreground-muted hover:bg-surface-hover hover:text-foreground"
+                        onClick={() => {
+                          onRemoveQueuedPrompt(item.id);
+                          onComposerChange(
+                            composerValue.trim()
+                              ? `${item.body}\n${composerValue}`
+                              : item.body,
+                          );
+                          window.setTimeout(() => textareaRef.current?.focus(), 0);
+                        }}
+                        aria-label={isZh ? "撤回并重新编辑" : "Recall to edit"}
+                        title={isZh ? "撤回并重新编辑" : "Recall to edit"}
+                        data-testid="coss-queue-recall-btn"
+                      >
+                        <Undo2 size={12} />
+                      </Button>
+                    ) : null}
+                    {onRemoveQueuedPrompt ? (
+                      <Button
+                        variant="ghost"
+                        size="icon-xs"
+                        className="h-5 w-5 rounded-full text-foreground-muted hover:bg-surface-hover hover:text-foreground"
                         onClick={() => onRemoveQueuedPrompt(item.id)}
                         aria-label={isZh ? "取消排队" : "Cancel queued prompt"}
                         title={isZh ? "取消排队" : "Cancel"}
@@ -1423,19 +1448,40 @@ export function PrecisionChatPane({
                 </Button>
               </div>
 
-              <div className="inline-flex items-center gap-1">
-                <Button
-                  variant="default"
-                  size="icon-sm"
-                  className="rounded-full shadow-sm disabled:opacity-40 disabled:shadow-none"
-                  data-testid="coss-composer-send-btn"
-                  disabled={!canSend}
-                  onClick={handleSubmit}
-                  aria-label={isZh ? "发送" : "Send"}
-                  title={isZh ? "发送 (Enter)" : "Send (Enter)"}
-                >
-                  <ArrowUp size={16} strokeWidth={2.2} />
-                </Button>
+              <div className="inline-flex items-center gap-1.5">
+                {agentActivity?.busy && onInterrupt ? (
+                  <Button
+                    variant="outline"
+                    size={canSend ? "icon-sm" : "sm"}
+                    className={cn(
+                      "rounded-full border-danger/35 bg-danger/10 text-danger hover:bg-danger/15 hover:text-danger",
+                      !canSend && "h-8 gap-1.5 px-3 text-xs font-medium",
+                    )}
+                    data-testid="coss-composer-stop-btn"
+                    onClick={onInterrupt}
+                    aria-label={isZh ? "停止生成" : "Stop generating"}
+                    title={isZh ? "停止生成 (发送 Esc 中断)" : "Stop generating (Esc)"}
+                  >
+                    <Square size={11} className="fill-current" />
+                    {!canSend ? (
+                      <span>{isZh ? "停止" : "Stop"}</span>
+                    ) : null}
+                  </Button>
+                ) : null}
+                {!(agentActivity?.busy && onInterrupt && !canSend) ? (
+                  <Button
+                    variant="default"
+                    size="icon-sm"
+                    className="rounded-full shadow-sm disabled:opacity-40 disabled:shadow-none"
+                    data-testid="coss-composer-send-btn"
+                    disabled={!canSend}
+                    onClick={handleSubmit}
+                    aria-label={isZh ? "发送" : "Send"}
+                    title={isZh ? "发送 (Enter)" : "Send (Enter)"}
+                  >
+                    <ArrowUp size={16} strokeWidth={2.2} />
+                  </Button>
+                ) : null}
               </div>
             </div>
           </div>

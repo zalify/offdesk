@@ -3,7 +3,14 @@ import type {
   BrowserStateSnapshot,
   LocalAgentTaskRecord,
 } from "@offdesk/shared";
-import { getBootstrap, getDeviceId, requestControl } from "@/lib/api";
+import {
+  cancelBotSession,
+  getBootstrap,
+  getDeviceId,
+  requestControl,
+  terminalWsUrl,
+} from "@/lib/api";
+import { openSocket } from "@/lib/secureTransport";
 import {
   enqueueTerminalPrompt,
   getTerminalPromptQueue,
@@ -377,6 +384,98 @@ export function usePrecisionTranscripts({
     [],
   );
 
+  const interruptThread = useCallback(
+    async (thread: LocalAgentTaskRecord) => {
+      // Clear local pending-turn timer immediately so UI reflects stopping.
+      setPendingTurnSinceByThread((prev) => {
+        if (!(thread.id in prev)) return prev;
+        const next = { ...prev };
+        delete next[thread.id];
+        return next;
+      });
+
+      const deviceId = getDeviceId();
+      const machineId = thread.machineId;
+
+      if (machineId) {
+        // 1. If this thread is an agent_session, call its cancel API as well.
+        const isAgentSession = (hubSnapshot?.agent_sessions ?? []).some(
+          (s) => s.id === thread.id,
+        );
+        if (isAgentSession) {
+          void cancelBotSession(machineId, thread.id, deviceId).catch(() => {});
+        }
+
+        // 2. Send Escape (\x1b) over a one-shot terminal WS to cleanly cancel CLI agents (agy/claude/codex).
+        try {
+          await requestControl(machineId, deviceId).catch(() => {});
+          await new Promise<void>((resolve) => {
+            const ws = openSocket(terminalWsUrl(machineId, thread.id, deviceId));
+            ws.binaryType = "arraybuffer";
+            let sent = false;
+            let done = false;
+            let drain: ReturnType<typeof setInterval> | undefined;
+            let drainedAt: number | null = null;
+            const finish = () => {
+              if (done) return;
+              done = true;
+              clearTimeout(timer);
+              clearInterval(drain);
+              ws.onmessage = ws.onerror = ws.onclose = null;
+              try {
+                ws.close();
+              } catch {
+                // Ignore close errors.
+              }
+              resolve();
+            };
+            const sendEsc = () => {
+              if (sent || done) return;
+              sent = true;
+              try {
+                ws.send(JSON.stringify({ type: "input", data: "\x1b" }));
+              } catch {
+                finish();
+                return;
+              }
+              drain = setInterval(() => {
+                if (ws.bufferedAmount !== 0) {
+                  drainedAt = null;
+                  return;
+                }
+                drainedAt ??= Date.now();
+                if (Date.now() - drainedAt >= 180) finish();
+              }, 25);
+            };
+            const timer = setTimeout(() => {
+              if (!sent && ws.readyState === WebSocket.OPEN) {
+                sendEsc();
+                setTimeout(finish, 250);
+              } else {
+                finish();
+              }
+            }, 3500);
+            ws.onerror = ws.onclose = finish;
+            ws.onmessage = (event) => {
+              if (typeof event.data === "string") return;
+              sendEsc();
+            };
+          });
+        } catch {
+          // Best-effort interrupt.
+        }
+      }
+
+      window.setTimeout(() => {
+        void pollActiveTranscript(thread, { initial: false });
+      }, 450);
+      window.setTimeout(() => {
+        void pollActiveTranscript(thread, { initial: false });
+      }, 1300);
+    },
+    [hubSnapshot?.agent_sessions, pollActiveTranscript],
+  );
+
   const answerQuestion = useCallback(
     (
       thread: LocalAgentTaskRecord,
@@ -412,6 +511,7 @@ export function usePrecisionTranscripts({
     sendPromptToLiveTerminal,
     steerQueuedItem,
     removeQueuedItem,
+    interruptThread,
     answerQuestion,
     clearThreadTranscript,
   };
