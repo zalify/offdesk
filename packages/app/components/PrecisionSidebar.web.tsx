@@ -284,7 +284,7 @@ export function PrecisionSidebar({
             <Plus size={15} strokeWidth={2} />
             <span>{isZh ? "新建 Bot" : "New Bot"}</span>
           </Button>
-        ) : onNewChat ? (
+        ) : activeNav === "chat" && onNewChat ? (
           <Button
             variant="default"
             size="sm"
@@ -452,7 +452,7 @@ export function PrecisionSidebar({
           >
             {renderTasksSidebar()}
           </div>
-        ) : (
+        ) : activeNav === "chat" ? (
           <div
             className="-ml-3 -mr-2.5 flex min-h-0 flex-1 flex-col gap-0.5 overflow-y-auto border-t border-border-outline pt-2.5 pr-2.5 pl-3"
             role="list"
@@ -724,6 +724,8 @@ export function PrecisionSidebar({
                   );
                 })}
           </div>
+        ) : (
+          <div className="min-h-0 flex-1" />
         )}
 
         <div className="relative flex shrink-0 items-center gap-1 border-t border-border-outline pt-2">

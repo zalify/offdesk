@@ -356,69 +356,34 @@ export function PrecisionMobileShell({
         </div>
 
         {activeNav === "bots" && onNewAgent ? (
-          <div className="flex items-center gap-1.5">
-            <Button
-              variant="default"
-              size="sm"
-              className="flex-1"
-              data-testid="precision-mobile-add-agent-btn"
-              onClick={() => {
-                setDrawerOpen(false);
-                onNewAgent();
-                setActiveNav("bots");
-              }}
-            >
-              <Plus size={15} strokeWidth={2} />
-              <span>{isZh ? "新建 Bot" : "New Bot"}</span>
-            </Button>
-            {onNewChat ? (
-              <Button
-                variant="outline"
-                size="sm"
-                className="shrink-0 px-2.5"
-                onClick={() => {
-                  setDrawerOpen(false);
-                  onNewChat();
-                  setActiveNav("chat");
-                }}
-              >
-                <Plus size={14} strokeWidth={2} />
-                <span>{isZh ? "对话" : "Chat"}</span>
-              </Button>
-            ) : null}
-          </div>
-        ) : onNewChat ? (
-          <div className="flex items-center gap-1.5">
-            <Button
-              variant="default"
-              size="sm"
-              className="flex-1"
-              onClick={() => {
-                setDrawerOpen(false);
-                onNewChat();
-                setActiveNav("chat");
-              }}
-            >
-              <Plus size={15} strokeWidth={2} />
-              <span>{isZh ? "新对话" : "New chat"}</span>
-            </Button>
-            {onNewAgent ? (
-              <Button
-                variant="outline"
-                size="sm"
-                className="shrink-0 px-2.5"
-                data-testid="precision-mobile-add-agent-btn"
-                onClick={() => {
-                  setDrawerOpen(false);
-                  onNewAgent();
-                  setActiveNav("bots");
-                }}
-              >
-                <Bot size={14} strokeWidth={1.8} />
-                <span>{isZh ? "新建 Bot" : "New Bot"}</span>
-              </Button>
-            ) : null}
-          </div>
+          <Button
+            variant="default"
+            size="sm"
+            className="w-full"
+            data-testid="precision-mobile-add-agent-btn"
+            onClick={() => {
+              setDrawerOpen(false);
+              onNewAgent();
+              setActiveNav("bots");
+            }}
+          >
+            <Plus size={15} strokeWidth={2} />
+            <span>{isZh ? "新建 Bot" : "New Bot"}</span>
+          </Button>
+        ) : activeNav === "chat" && onNewChat ? (
+          <Button
+            variant="default"
+            size="sm"
+            className="w-full"
+            onClick={() => {
+              setDrawerOpen(false);
+              onNewChat();
+              setActiveNav("chat");
+            }}
+          >
+            <Plus size={15} strokeWidth={2} />
+            <span>{isZh ? "新对话" : "New chat"}</span>
+          </Button>
         ) : null}
 
         {activeNav === "bots" ? (
@@ -499,7 +464,7 @@ export function PrecisionMobileShell({
               })
             )}
           </div>
-        ) : (
+        ) : activeNav === "chat" ? (
           /* Chats list */
           <div
             className="flex min-h-0 flex-1 flex-col gap-0.5 overflow-y-auto border-t border-border-outline pt-2"
@@ -715,6 +680,26 @@ export function PrecisionMobileShell({
                   </NavRow>
                 );
               })}
+          </div>
+        ) : (
+          <div className="flex min-h-0 flex-1 flex-col gap-1 border-t border-border-outline pt-2">
+            {navItems.map(({ id, label, icon: Icon }) => {
+              const current = activeNav === id;
+              return (
+                <NavRow
+                  key={id}
+                  active={current}
+                  leading={<Icon size={15} strokeWidth={1.8} />}
+                  onClick={() => {
+                    handleSelectNav(id);
+                    setDrawerOpen(false);
+                  }}
+                  className="min-h-[38px] text-[13.5px] font-medium"
+                >
+                  <span>{label}</span>
+                </NavRow>
+              );
+            })}
           </div>
         )}
 
