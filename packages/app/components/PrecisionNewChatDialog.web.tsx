@@ -1,6 +1,5 @@
 import React, { useEffect, useMemo, useState } from "react";
 import {
-  Bot,
   FolderOpen,
   GitBranch,
   Laptop,
@@ -233,8 +232,8 @@ export function PrecisionNewChatDialog({
         <DialogTitle>
           {createAsAgent
             ? isZh
-              ? "新建 Bot"
-              : "New Bot"
+              ? "新建智能体"
+              : "New Agent"
             : isZh
               ? "发起新对话"
               : "New chat"}
@@ -406,8 +405,8 @@ export function PrecisionNewChatDialog({
                   : "border-border-outline bg-background text-foreground-secondary hover:text-foreground",
               )}
             >
-              <Bot size={13} strokeWidth={1.8} />
-              <span>{isZh ? "设为常驻 Bot" : "Pin as Bot"}</span>
+              <Sparkles size={13} strokeWidth={1.8} />
+              <span>{isZh ? "设为常驻智能体" : "Pin as Agent"}</span>
             </ActionChip>
 
             <ActionChip
@@ -432,15 +431,15 @@ export function PrecisionNewChatDialog({
           <div className="flex flex-col gap-2 rounded-xl bg-background p-3">
             <div className="flex items-center justify-between">
               <span className="text-xs font-semibold text-foreground">
-                {isZh ? "Bot 身份信息" : "Bot identity"}
+                {isZh ? "智能体身份信息" : "Agent identity"}
               </span>
-              <Badge variant="neutral">{isZh ? "固定在 Bots 列表" : "Pinned in Bots"}</Badge>
+              <Badge variant="neutral">{isZh ? "固定在智能体列表" : "Pinned in Agents"}</Badge>
             </div>
             <Input
               size="sm"
               value={agentName}
               onChange={(e) => setAgentName(e.target.value)}
-              placeholder={isZh ? "名称（例如：前端架构师 / 合同审阅）" : "Bot name"}
+              placeholder={isZh ? "名称（例如：前端架构师 / 合同审阅）" : "Agent name"}
             />
             <Input
               size="sm"
@@ -483,8 +482,8 @@ export function PrecisionNewChatDialog({
             <span>
               {createAsAgent
                 ? isZh
-                  ? "创建并启动 Bot"
-                  : "Create & Start Bot"
+                  ? "创建并启动智能体"
+                  : "Create & Start Agent"
                 : isZh
                   ? "启动新对话"
                   : "Start chat"}

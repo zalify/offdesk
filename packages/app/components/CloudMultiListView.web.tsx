@@ -1,7 +1,6 @@
 import React, { useEffect, useMemo, useState } from "react";
 import {
   ArrowUpRight,
-  Bot,
   Check,
   Cloud,
   KeyRound,
@@ -12,6 +11,7 @@ import {
   Save,
   Server,
   ShieldCheck,
+  Sparkles,
   Terminal,
   Trash2,
   Wifi,
@@ -613,8 +613,8 @@ export function CloudMultiListView({
           {agents && agents.length > 0 && onAssignTaskToBot ? (
             <div className="flex flex-col gap-2 border-t border-border-outline pt-4">
               <span className="inline-flex items-center gap-1.5 font-sans text-[11.5px] font-medium text-foreground-muted">
-                <Bot size={12} strokeWidth={1.8} />
-                <span>{isZh ? "指派给 Bot 执行" : "Assign to Bot"}</span>
+                <Sparkles size={12} strokeWidth={1.8} />
+                <span>{isZh ? "指派给智能体执行" : "Assign to Agent"}</span>
               </span>
               <div className="flex flex-wrap items-center gap-1.5">
                 {agents.map((agent) => (

@@ -153,7 +153,7 @@ export function PrecisionAgentDossierPanel({
             {agent.role?.trim()
               ? agent.role
               : isZh
-                ? "暂未设置职责简介，可通过对话让 Bot 自动补充。"
+                ? "暂未设置职责简介，可通过对话让智能体自动补充。"
                 : "No role summary yet — refine it through chat."}
           </p>
         </div>
@@ -204,7 +204,7 @@ export function PrecisionAgentDossierPanel({
             {soul?.proposed_text ? (
               <div className="flex flex-col gap-2 rounded-xl border border-border-outline bg-background p-3.5">
                 <div className="text-[12.5px] font-semibold">
-                  {isZh ? "Bot 提议更新人设" : "Proposed Soul Update"}
+                  {isZh ? "智能体提议更新人设" : "Proposed Soul Update"}
                 </div>
                 <div className="whitespace-pre-wrap text-[13px] leading-relaxed text-foreground-secondary">
                   {soul.proposed_text}
@@ -259,8 +259,8 @@ export function PrecisionAgentDossierPanel({
               <div className="flex flex-col items-start gap-3 rounded-xl border border-dashed border-border-outline bg-background/60 p-4">
                 <p className="text-[13px] leading-relaxed text-foreground-muted">
                   {isZh
-                    ? "这位 Bot 还没有人设（SOUL）。无需手动填表，点击下方让它通过对话向你提问并自动写入档案。"
-                    : "This Bot has no Soul yet. Let it interview you in chat and populate its profile automatically."}
+                    ? "这位智能体还没有人设（SOUL）。无需手动填表，点击下方让它通过对话向你提问并自动写入档案。"
+                    : "This Agent has no Soul yet. Let it interview you in chat and populate its profile automatically."}
                 </p>
                 <Button
                   variant="default"
@@ -281,8 +281,8 @@ export function PrecisionAgentDossierPanel({
               <div className="flex flex-col items-start gap-3 rounded-xl border border-dashed border-border-outline bg-background/60 p-4">
                 <p className="text-[13px] leading-relaxed text-foreground-muted">
                   {isZh
-                    ? "暂无长期规则。你可以在对话中直接告诉 Bot 你的偏好与要求，它会通过 CLI 自动沉淀到这里。"
-                    : "No standing rules yet. Tell this Bot your preferences in chat and it will record them automatically."}
+                    ? "暂无长期规则。你可以在对话中直接告诉智能体你的偏好与要求，它会通过 CLI 自动沉淀到这里。"
+                    : "No standing rules yet. Tell this Agent your preferences in chat and it will record them automatically."}
                 </p>
                 <Button
                   variant="outline"
@@ -383,7 +383,7 @@ export function PrecisionAgentDossierPanel({
             {activeMemories.length === 0 ? (
               <div className="rounded-xl border border-dashed border-border-outline bg-background/60 p-4 text-[13px] leading-relaxed text-foreground-muted">
                 {isZh
-                  ? "这位 Bot 还没有持久记忆。随着你们私聊和协作，它会自动沉淀关键事实。"
+                  ? "这位智能体还没有持久记忆。随着你们私聊和协作，它会自动沉淀关键事实。"
                   : "No persistent memories yet. They accumulate as you collaborate."}
               </div>
             ) : (
