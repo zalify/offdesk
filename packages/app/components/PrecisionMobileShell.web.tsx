@@ -368,7 +368,7 @@ export function PrecisionMobileShell({
             }}
           >
             <Plus size={15} strokeWidth={2} />
-            <span>{isZh ? "新建 Bot" : "New Bot"}</span>
+            <span>{isZh ? "新建智能体" : "New Agent"}</span>
           </Button>
         ) : activeNav === "chat" && onNewChat ? (
           <Button
@@ -399,7 +399,7 @@ export function PrecisionMobileShell({
             {agents.length === 0 ? (
               <div className="px-2 py-4 text-xs leading-relaxed text-foreground-muted">
                 {isZh
-                  ? "还没有 AI 同事。点击上方「新建 Bot」开始创建。"
+                  ? "还没有智能体。点击上方「新建智能体」开始创建。"
                   : "No Agents yet. Tap New above to create one."}
               </div>
             ) : (
@@ -992,7 +992,7 @@ export function PrecisionMobileShell({
               onClick={onNewAgent}
             >
               <Plus size={13} strokeWidth={2} />
-              <span>{isZh ? "新建 Bot" : "New Bot"}</span>
+              <span>{isZh ? "新建智能体" : "New Agent"}</span>
             </Button>
           ) : null}
           {showingConversation && activeAgent && renderAgentDossier ? (
@@ -1055,7 +1055,7 @@ export function PrecisionMobileShell({
                     onClick={onNewAgent}
                   >
                     <Plus size={15} strokeWidth={2} />
-                    <span>{isZh ? "新建 Bot" : "New Bot"}</span>
+                    <span>{isZh ? "新建智能体" : "New Agent"}</span>
                   </Button>
                 ) : null}
               </div>

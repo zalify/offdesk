@@ -49,12 +49,12 @@ export function PrecisionAdoptAgentDialog({
         <>
           <DialogHeader>
             <DialogTitle>
-              {isZh ? "升格为 Bot" : "Promote to Bot"}
+              {isZh ? "升格为智能体" : "Promote to Agent"}
             </DialogTitle>
             <DialogDescription>
               {isZh
-                ? "给这位 Bot 起个名字和职责，之后会以圆形头像固定显示在左侧「Bots」横排中，并拥有独立的人设、规则和长期记忆。"
-                : "Give this Bot a name and role. It will be pinned in your Bots bar with its own Soul, Rules, and Memory."}
+                ? "给这位智能体起个名字和职责，之后会固定显示在「智能体」列表中，并拥有独立的人设、规则和长期记忆。"
+                : "Give this Agent a name and role. It will be pinned in your Agents list with its own Soul, Rules, and Memory."}
             </DialogDescription>
           </DialogHeader>
           <DialogBody>

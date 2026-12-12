@@ -279,10 +279,10 @@ export function PrecisionSidebar({
             className="w-full"
             data-testid="precision-add-agent-btn"
             onClick={onNewAgent}
-            title={isZh ? "新建 Bot" : "New Bot"}
+            title={isZh ? "新建智能体" : "New Agent"}
           >
             <Plus size={15} strokeWidth={2} />
-            <span>{isZh ? "新建 Bot" : "New Bot"}</span>
+            <span>{isZh ? "新建智能体" : "New Agent"}</span>
           </Button>
         ) : activeNav === "chat" && onNewChat ? (
           <Button
@@ -363,8 +363,8 @@ export function PrecisionSidebar({
                   variant="ghost"
                   size="icon-xs"
                   onClick={onNewAgent}
-                  aria-label={isZh ? "新建 Bot" : "New Bot"}
-                  title={isZh ? "新建 Bot" : "New Bot"}
+                  aria-label={isZh ? "新建智能体" : "New Agent"}
+                  title={isZh ? "新建智能体" : "New Agent"}
                   className="h-5 w-5 rounded-[5px] text-foreground-muted hover:text-foreground"
                 >
                   <Plus size={12} strokeWidth={2} />
@@ -375,7 +375,7 @@ export function PrecisionSidebar({
             {agents.length === 0 ? (
               <div className="px-2.5 py-4 text-xs leading-relaxed text-foreground-muted">
                 {isZh
-                  ? "还没有 AI 同事。点击上方「新建 Bot」，或在临时对话上右键选择「升格为 Bot」。"
+                  ? "还没有智能体。点击上方「新建智能体」，或在临时对话上右键选择「升格为智能体」。"
                   : "No Agents yet. Click New above, or right-click a chat to promote it."}
               </div>
             ) : (
@@ -945,7 +945,7 @@ export function PrecisionSidebar({
                   }}
                 >
                   <UserPlus strokeWidth={1.75} />
-                  <span>{isZh ? "升格为 Bot" : "Promote to Bot"}</span>
+                  <span>{isZh ? "升格为智能体" : "Promote to Agent"}</span>
                 </FloatingMenuItem>
               ) : null}
 
