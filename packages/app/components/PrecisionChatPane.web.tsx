@@ -311,19 +311,39 @@ export function PrecisionChatPane({
     return () => observer.disconnect();
   }, [scrollToBottom]);
 
-  // On iOS WKWebView foreground resume, restore bottom pin if we were pinned.
+  // On iOS WKWebView foreground resume or soft-keyboard viewport animation,
+  // keep bottom pin intact once the keyboard finishes sliding in/out.
   useEffect(() => {
+    const timers: number[] = [];
+    const scheduleSnap = () => {
+      if (!pinnedToBottomRef.current || isUserTouchingRef.current) return;
+      requestAnimationFrame(() => scrollToBottom());
+      timers.push(window.setTimeout(() => {
+        if (pinnedToBottomRef.current && !isUserTouchingRef.current) {
+          scrollToBottom();
+        }
+      }, 120));
+      timers.push(window.setTimeout(() => {
+        if (pinnedToBottomRef.current && !isUserTouchingRef.current) {
+          scrollToBottom();
+        }
+      }, 320));
+    };
     const onVisibility = () => {
-      if (
-        document.visibilityState === "visible" &&
-        pinnedToBottomRef.current &&
-        !isUserTouchingRef.current
-      ) {
-        requestAnimationFrame(() => scrollToBottom());
+      if (document.visibilityState === "visible") {
+        scheduleSnap();
       }
     };
+    const vv = typeof window !== "undefined" ? window.visualViewport : null;
     document.addEventListener("visibilitychange", onVisibility);
-    return () => document.removeEventListener("visibilitychange", onVisibility);
+    window.addEventListener("offdesk:keyboard-visibility", scheduleSnap);
+    vv?.addEventListener("resize", scheduleSnap);
+    return () => {
+      document.removeEventListener("visibilitychange", onVisibility);
+      window.removeEventListener("offdesk:keyboard-visibility", scheduleSnap);
+      vv?.removeEventListener("resize", scheduleSnap);
+      for (const t of timers) window.clearTimeout(t);
+    };
   }, [scrollToBottom]);
 
   // Always jump straight to the bottom when opening a thread (once its messages load),
@@ -916,6 +936,8 @@ export function PrecisionChatPane({
               variant="outline"
               size="xs"
               className="pointer-events-auto h-[30px] rounded-full bg-surface/95 px-3 text-xs shadow-md backdrop-blur-md transition-transform hover:-translate-y-px"
+              onMouseDown={(e) => e.preventDefault()}
+              onPointerDown={(e) => e.preventDefault()}
               onClick={() => {
                 pinnedToBottomRef.current = true;
                 scrollToBottom();

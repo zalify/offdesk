@@ -116,17 +116,24 @@ jobs:
             [[ "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "Invalid release tag" >&2; exit 1; }
             version="${RELEASE_TAG#v}"
           else
-            version="0.1.0"
+            version=$(node -p "require('./packages/desktop/src-tauri/tauri.conf.json').version")
+            [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "Invalid tauri.conf.json version: $version" >&2; exit 1; }
           fi
           echo "version=$version" >> "$GITHUB_OUTPUT"
-          # An internal RC may already use the marketing version as its
-          # CFBundleVersion. Give each CI upload (including retries) a new
-          # build number, independently of the public app version.
+          # Give every CI upload (both release.yml and manual mobile-ios.yml runs)
+          # a strictly monotonic CFBundleVersion higher than prior builds in the
+          # same marketing version train so TestFlight always surfaces it on top.
           if (( GITHUB_RUN_NUMBER < 1 || GITHUB_RUN_NUMBER > 9999 || GITHUB_RUN_ATTEMPT < 1 || GITHUB_RUN_ATTEMPT > 99 )); then
             echo "Run identity exceeds Apple's numeric build-number fields" >&2
             exit 1
           fi
-          echo "build_number=${GITHUB_RUN_NUMBER}.${GITHUB_RUN_ATTEMPT}" >> "$GITHUB_OUTPUT"
+          if [ -n "$RELEASE_TAG" ]; then
+            build_number="${GITHUB_RUN_NUMBER}.${GITHUB_RUN_ATTEMPT}"
+          else
+            build_number="$(date -u +%Y%m%d).${GITHUB_RUN_NUMBER}.${GITHUB_RUN_ATTEMPT}"
+          fi
+          echo "build_number=$build_number" >> "$GITHUB_OUTPUT"
+          echo "Resolved iOS version=$version build_number=$build_number"
 
       - name: Check signing secrets
         env:

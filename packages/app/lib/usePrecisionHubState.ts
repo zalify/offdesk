@@ -106,15 +106,18 @@ export function usePrecisionHubState({
 
   // Hydrate real data from the connected Mac mini / remote Hub via authenticated api.ts
   const syncInFlightRef = useRef(false);
+  const retryTimerRef = useRef<number | null>(null);
   const syncFromRealHub = useCallback(async () => {
     if (syncInFlightRef.current) return;
     syncInFlightRef.current = true;
     try {
       const [snapshot, todos, drafts, bots, hubRefs] = await Promise.all([
         getBootstrap(getDeviceId()).catch(() => null),
-        listTodos({ view: "all" }).catch(() => [] as TodoInfo[]),
-        listDrafts().catch(() => [] as DraftInfo[]),
-        listTerminalBots({ kind: "all" }).catch(() => [] as TerminalBot[]),
+        listTodos({ view: "all" }).catch(() => null as TodoInfo[] | null),
+        listDrafts().catch(() => null as DraftInfo[] | null),
+        listTerminalBots({ kind: "all" }).catch(
+          () => null as TerminalBot[] | null,
+        ),
         listLocalTaskRefs().catch(() => null as HubLocalTaskRefRecord[] | null),
       ]);
 
@@ -252,14 +255,27 @@ export function usePrecisionHubState({
         }
       }
 
-      if (Array.isArray(todos)) {
+      if (todos !== null && Array.isArray(todos)) {
         setHubTodos(todos);
       }
-      if (Array.isArray(drafts)) {
+      if (drafts !== null && Array.isArray(drafts)) {
         setHubDrafts(drafts);
       }
-      if (Array.isArray(bots)) {
+      if (bots !== null && Array.isArray(bots)) {
         setHubBots(bots.filter((b) => !b.archived_at));
+      }
+      // If any core Hub query failed transiently (e.g. during WLAN/Relay switch
+      // or app resume before encrypted transport finishes re-handshaking), retry
+      // quickly instead of leaving stale/empty lists for 30s.
+      if (
+        (snapshot === null || bots === null) &&
+        typeof window !== "undefined" &&
+        !retryTimerRef.current
+      ) {
+        retryTimerRef.current = window.setTimeout(() => {
+          retryTimerRef.current = null;
+          void syncFromRealHub();
+        }, 2_500);
       }
     } catch {
       // Non-fatal: Hub may be offline or not configured yet
@@ -292,6 +308,10 @@ export function usePrecisionHubState({
     }
     return () => {
       window.clearInterval(pollId);
+      if (retryTimerRef.current !== null) {
+        window.clearTimeout(retryTimerRef.current);
+        retryTimerRef.current = null;
+      }
       window.removeEventListener("focus", onFocusOrOnline);
       window.removeEventListener("online", onFocusOrOnline);
       if (typeof document !== "undefined") {
