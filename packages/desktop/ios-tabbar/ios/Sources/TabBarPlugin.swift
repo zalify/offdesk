@@ -268,8 +268,8 @@ final class OffdeskTabBarPlugin: Plugin, UITabBarDelegate {
       )
     case "bots":
       return (
-        UIImage(systemName: "person.2", withConfiguration: config),
-        UIImage(systemName: "person.2.fill", withConfiguration: selectedConfig)
+        UIImage(systemName: "sparkles", withConfiguration: config),
+        UIImage(systemName: "sparkles", withConfiguration: selectedConfig)
       )
     case "tasks":
       return (
@@ -278,8 +278,10 @@ final class OffdeskTabBarPlugin: Plugin, UITabBarDelegate {
       )
     case "shapes":
       return (
-        Self.renderShapesIcon(filled: false),
-        Self.renderShapesIcon(filled: true)
+        UIImage(systemName: "sparkles.rectangle.stack", withConfiguration: config)
+          ?? UIImage(systemName: "square.stack.3d.up", withConfiguration: config),
+        UIImage(systemName: "sparkles.rectangle.stack.fill", withConfiguration: selectedConfig)
+          ?? UIImage(systemName: "square.stack.3d.up.fill", withConfiguration: selectedConfig)
       )
     case "files":
       return (
