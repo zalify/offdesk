@@ -1135,7 +1135,10 @@ pub async fn add(client: &HubClient, opts: AddOptions) -> Result<(), CliError> {
         Some(q) => Some(resolve_space_id(client, q).await?),
         None => None,
     };
-    let source_terminal_id = std::env::var("OFFDESK_TERMINAL_ID").ok();
+    let source_terminal_id = std::env::var("OFFDESK_TERMINAL_ID")
+        .or_else(|_| std::env::var("OFFDESK_SESSION"))
+        .ok()
+        .filter(|s| !s.trim().is_empty());
     let source_machine_id = crate::local_machine::read_local_machine(
         &crate::local_machine::local_machine_path(),
     )
@@ -1211,7 +1214,10 @@ pub async fn write(
         Some(q) => Some(resolve_space_id(client, q).await?),
         None => None,
     };
-    let source_terminal_id = std::env::var("OFFDESK_TERMINAL_ID").ok();
+    let source_terminal_id = std::env::var("OFFDESK_TERMINAL_ID")
+        .or_else(|_| std::env::var("OFFDESK_SESSION"))
+        .ok()
+        .filter(|s| !s.trim().is_empty());
     let source_machine_id = crate::local_machine::read_local_machine(
         &crate::local_machine::local_machine_path(),
     )

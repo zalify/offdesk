@@ -1,14 +1,19 @@
 import React, { useEffect, useMemo, useState } from "react";
 import {
   ArrowUpRight,
+  Bot,
+  Check,
   Cloud,
   KeyRound,
   Laptop,
+  Loader2,
   MessageSquare,
   Plus,
+  Save,
   Server,
   ShieldCheck,
   Terminal,
+  Trash2,
   Wifi,
   X,
 } from "lucide-react";
@@ -19,9 +24,11 @@ import {
   type CloudTaskStatus,
   type LocalAgentTaskRecord,
 } from "@offdesk/shared";
+import type { TodoInfo } from "@/lib/api";
 import { MOCK_CLOUD_TASK_LISTS, MOCK_CLOUD_TASKS } from "@/lib/cloudMockData";
 import { cn } from "@/lib/cn";
 import { useI18n } from "@/lib/i18n";
+import type { PrecisionAgentMember } from "./PrecisionDesktopShell.web";
 import {
   ActionChip,
   Badge,
@@ -34,6 +41,8 @@ import {
   Input,
   Sheet,
   SheetPopup,
+  StatusDot,
+  Textarea,
   UnstyledAction,
 } from "@/components/odk-ui";
 
@@ -261,6 +270,10 @@ export interface CloudMultiListViewProps {
   tasks?: CloudTaskItem[];
   /** Optional local `ODK-*` records to merge alongside Cloud tasks. */
   localRecords?: readonly LocalAgentTaskRecord[];
+  /** Optional raw Hub personal todos (enables local CRUD + notes editing). */
+  hubTodos?: readonly TodoInfo[];
+  /** Optional local Bots list so tasks can be dispatched to a Bot in one tap. */
+  agents?: readonly PrecisionAgentMember[];
   /** Optional initial selected list key (`ALL`, `ODK`, `OFF`, `ZAL`, `MKT`). */
   initialListKey?: TaskListFilter;
   /** Controlled selected list key (when task lists live in the outer left sidebar). */
@@ -271,6 +284,21 @@ export interface CloudMultiListViewProps {
   initialStatusTab?: TaskStatusTab;
   /** Optional search query controlled from parent. */
   searchQuery?: string;
+  /** Called when the user creates a new local Hub personal task. */
+  onCreateLocalTask?: (input: {
+    title: string;
+    notes?: string;
+    projectGroup?: string;
+  }) => Promise<void> | void;
+  /** Called when the user updates a local Hub personal task. */
+  onUpdateLocalTask?: (
+    taskId: string,
+    patch: { title?: string; notes?: string; status?: CloudTaskStatus },
+  ) => Promise<void> | void;
+  /** Called when the user deletes a local Hub personal task. */
+  onDeleteLocalTask?: (taskId: string) => Promise<void> | void;
+  /** Called when the user dispatches a task to a specific Bot. */
+  onAssignTaskToBot?: (task: CloudTaskItem, agent: PrecisionAgentMember) => void;
   /** Called when the user promotes a local `ODK-*` task to a Cloud team list. */
   onMoveToCloud?: (task: CloudTaskItem, targetListKey: string) => void;
   /** Called when the user clicks `Open Chat` or `Start Chat` on a task row. */
@@ -284,10 +312,16 @@ export function CloudMultiListView({
   lists = MOCK_CLOUD_TASK_LISTS,
   tasks = MOCK_CLOUD_TASKS,
   localRecords,
+  hubTodos,
+  agents,
   initialListKey = "ALL",
   selectedListKey: controlledListKey,
   onSelectListKey,
   searchQuery,
+  onCreateLocalTask,
+  onUpdateLocalTask,
+  onDeleteLocalTask,
+  onAssignTaskToBot,
   onMoveToCloud,
   onOpenChat,
   onSelectTask,
@@ -305,6 +339,14 @@ export function CloudMultiListView({
   const [localQuery, setLocalQuery] = useState("");
   const [selectedTaskId, setSelectedTaskId] = useState<string | null>(null);
   const [promotingTaskId, setPromotingTaskId] = useState<string | null>(null);
+  const [createOpen, setCreateOpen] = useState(false);
+  const [newTitle, setNewTitle] = useState("");
+  const [newNotes, setNewNotes] = useState("");
+  const [creating, setCreating] = useState(false);
+  const [editTitle, setEditTitle] = useState("");
+  const [editNotes, setEditNotes] = useState("");
+  const [savingEdit, setSavingEdit] = useState(false);
+  const [deletingId, setDeletingId] = useState<string | null>(null);
   const [isMobileViewport, setIsMobileViewport] = useState(() =>
     typeof window !== "undefined" && typeof window.matchMedia === "function"
       ? window.matchMedia("(max-width: 767px)").matches
@@ -374,6 +416,50 @@ export function CloudMultiListView({
     return map;
   }, [lists]);
 
+  const hubTodoById = useMemo(() => {
+    const map = new Map<string, TodoInfo>();
+    for (const todo of hubTodos ?? []) {
+      map.set(todo.id, todo);
+    }
+    return map;
+  }, [hubTodos]);
+
+  const selectedHubTodo = selectedTask
+    ? (hubTodoById.get(selectedTask.id) ?? null)
+    : null;
+
+  useEffect(() => {
+    if (!selectedHubTodo) {
+      setEditTitle("");
+      setEditNotes("");
+      return;
+    }
+    setEditTitle(selectedHubTodo.title);
+    setEditNotes(selectedHubTodo.notes ?? "");
+  }, [selectedHubTodo?.id, selectedHubTodo?.title, selectedHubTodo?.notes]);
+
+  const handleCreateSubmit = async () => {
+    const title = newTitle.trim();
+    if (!title || !onCreateLocalTask || creating) return;
+    setCreating(true);
+    try {
+      const projectGroup =
+        selectedListKey !== "ALL" && selectedListKey !== "ODK"
+          ? (listMap.get(selectedListKey)?.name ?? selectedListKey)
+          : undefined;
+      await onCreateLocalTask({
+        title,
+        notes: newNotes.trim() || undefined,
+        projectGroup,
+      });
+      setNewTitle("");
+      setNewNotes("");
+      setCreateOpen(false);
+    } finally {
+      setCreating(false);
+    }
+  };
+
   const handlePromoteSelect = (task: CloudTaskItem, targetListKey: string) => {
     setPromotingTaskId(null);
     onMoveToCloud?.(task, targetListKey);
@@ -383,6 +469,11 @@ export function CloudMultiListView({
     const promotable = isPromotableLocalTask(task);
     const originList = listMap.get(task.listKey);
     const showPromotePicker = promotingTaskId === task.id;
+    const localTodo = hubTodoById.get(task.id) ?? null;
+    const isEditDirty =
+      Boolean(localTodo) &&
+      (editTitle.trim() !== localTodo!.title ||
+        editNotes !== (localTodo!.notes ?? ""));
 
     return (
       <div className="flex h-full min-h-0 flex-col bg-background text-foreground">
@@ -412,24 +503,104 @@ export function CloudMultiListView({
         {/* Inner White CardPanel */}
         <div className="-mx-px -mb-px flex min-h-0 flex-1 flex-col gap-5 overflow-y-auto rounded-t-xl border-t border-border-outline bg-surface p-4">
           <div className="flex flex-col gap-2.5">
-            <h3 className="m-0 font-sans text-[15px] font-semibold leading-snug text-foreground">
-              {task.title}
-            </h3>
-            <div className="flex flex-wrap items-center gap-1.5">
-              <Badge variant="secondary" className="gap-1.5">
-                <span
-                  className={cn(
-                    "h-1.5 w-1.5 rounded-full",
-                    statusDotClass(task.status),
-                  )}
+            {localTodo && onUpdateLocalTask ? (
+              <>
+                <Input
+                  size="sm"
+                  value={editTitle}
+                  onChange={(e) => setEditTitle(e.target.value)}
+                  placeholder={isZh ? "任务标题" : "Task title"}
+                  className="font-sans text-[14px] font-semibold"
                 />
-                <span>{statusLabel(task.status, isZh)}</span>
-              </Badge>
+                <Textarea
+                  rows={4}
+                  value={editNotes}
+                  onChange={(e) => setEditNotes(e.target.value)}
+                  placeholder={
+                    isZh
+                      ? "补充描述、上下文或验收标准（支持 Markdown）..."
+                      : "Add description, context, or acceptance criteria (Markdown)..."
+                  }
+                  className="text-xs leading-relaxed"
+                />
+                {isEditDirty ? (
+                  <div className="flex justify-end">
+                    <Button
+                      type="button"
+                      variant="default"
+                      size="xs"
+                      disabled={savingEdit || !editTitle.trim()}
+                      onClick={async () => {
+                        if (!editTitle.trim()) return;
+                        setSavingEdit(true);
+                        try {
+                          await onUpdateLocalTask(localTodo.id, {
+                            title: editTitle.trim(),
+                            notes: editNotes,
+                          });
+                        } finally {
+                          setSavingEdit(false);
+                        }
+                      }}
+                    >
+                      {savingEdit ? (
+                        <Loader2 size={12} className="animate-spin" />
+                      ) : (
+                        <Save size={12} strokeWidth={1.8} />
+                      )}
+                      <span>{isZh ? "保存修改" : "Save changes"}</span>
+                    </Button>
+                  </div>
+                ) : null}
+              </>
+            ) : (
+              <h3 className="m-0 font-sans text-[15px] font-semibold leading-snug text-foreground">
+                {task.title}
+              </h3>
+            )}
+
+            <div className="flex flex-wrap items-center gap-1.5">
+              {localTodo && onUpdateLocalTask ? (
+                <>
+                  <ActionChip
+                    active={task.status !== "done"}
+                    onClick={() =>
+                      void onUpdateLocalTask(localTodo.id, {
+                        status: "not-started",
+                      })
+                    }
+                    className="rounded-md px-2 py-0.5 text-[11px]"
+                  >
+                    <span className="h-1.5 w-1.5 rounded-full bg-brand" />
+                    <span>{isZh ? "待办" : "Open"}</span>
+                  </ActionChip>
+                  <ActionChip
+                    active={task.status === "done"}
+                    onClick={() =>
+                      void onUpdateLocalTask(localTodo.id, { status: "done" })
+                    }
+                    className="rounded-md px-2 py-0.5 text-[11px]"
+                  >
+                    <Check size={11} className="text-success" />
+                    <span>{isZh ? "已完成" : "Done"}</span>
+                  </ActionChip>
+                </>
+              ) : (
+                <Badge variant="secondary" className="gap-1.5">
+                  <span
+                    className={cn(
+                      "h-1.5 w-1.5 rounded-full",
+                      statusDotClass(task.status),
+                    )}
+                  />
+                  <span>{statusLabel(task.status, isZh)}</span>
+                </Badge>
+              )}
               <Badge variant="secondary">
                 {promotable
                   ? isZh
-                    ? "本地 ODK"
-                    : "Local ODK"
+                    ? "本地任务"
+                    : "Local Task"
                   : `${task.listKey}${originList ? ` · ${originList.name}` : ""}`}
               </Badge>
               {task.machineName ? (
@@ -437,6 +608,39 @@ export function CloudMultiListView({
               ) : null}
             </div>
           </div>
+
+          {/* Assign to Bot section */}
+          {agents && agents.length > 0 && onAssignTaskToBot ? (
+            <div className="flex flex-col gap-2 border-t border-border-outline pt-4">
+              <span className="inline-flex items-center gap-1.5 font-sans text-[11.5px] font-medium text-foreground-muted">
+                <Bot size={12} strokeWidth={1.8} />
+                <span>{isZh ? "指派给 Bot 执行" : "Assign to Bot"}</span>
+              </span>
+              <div className="flex flex-wrap items-center gap-1.5">
+                {agents.map((agent) => (
+                  <ActionChip
+                    key={agent.id}
+                    onClick={() => onAssignTaskToBot(task, agent)}
+                    className="rounded-md px-2.5 py-1 text-xs"
+                  >
+                    <StatusDot
+                      tone={
+                        agent.status === "working"
+                          ? "run"
+                          : agent.status === "idle"
+                            ? "ok"
+                            : agent.status === "waiting"
+                              ? "wa"
+                              : "offline"
+                      }
+                      size="sm"
+                    />
+                    <span>{agent.name}</span>
+                  </ActionChip>
+                ))}
+              </div>
+            </div>
+          ) : null}
 
           {/* Actions section */}
           <div className="flex flex-col gap-2.5 border-t border-border-outline pt-4">
@@ -473,6 +677,27 @@ export function CloudMultiListView({
                 >
                   <ArrowUpRight size={14} strokeWidth={1.8} />
                   <span>{t("tasks.moveToCloud")}</span>
+                </Button>
+              ) : null}
+
+              {localTodo && onDeleteLocalTask ? (
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="sm"
+                  disabled={deletingId === localTodo.id}
+                  onClick={async () => {
+                    setDeletingId(localTodo.id);
+                    try {
+                      await onDeleteLocalTask(localTodo.id);
+                      setSelectedTaskId(null);
+                    } finally {
+                      setDeletingId(null);
+                    }
+                  }}
+                >
+                  <Trash2 size={14} strokeWidth={1.8} />
+                  <span>{isZh ? "删除" : "Delete"}</span>
                 </Button>
               ) : null}
             </div>
@@ -610,18 +835,33 @@ export function CloudMultiListView({
             </Badge>
           </div>
 
-          {searchQuery === undefined ? (
-            <Input
-              type="search"
-              size="sm"
-              value={localQuery}
-              onChange={(e) => setLocalQuery(e.target.value)}
-              placeholder={t("nav.searchPlaceholder")}
-              aria-label={t("nav.searchPlaceholder")}
-              className="w-full sm:w-60"
-              style={{ WebkitAppRegion: "no-drag" } as React.CSSProperties}
-            />
-          ) : null}
+          <div
+            className="flex items-center gap-2"
+            style={{ WebkitAppRegion: "no-drag" } as React.CSSProperties}
+          >
+            {searchQuery === undefined ? (
+              <Input
+                type="search"
+                size="sm"
+                value={localQuery}
+                onChange={(e) => setLocalQuery(e.target.value)}
+                placeholder={t("nav.searchPlaceholder")}
+                aria-label={t("nav.searchPlaceholder")}
+                className="w-40 sm:w-56"
+              />
+            ) : null}
+            {onCreateLocalTask ? (
+              <Button
+                type="button"
+                variant={createOpen ? "outline" : "default"}
+                size="sm"
+                onClick={() => setCreateOpen((prev) => !prev)}
+              >
+                <Plus size={14} strokeWidth={1.9} />
+                <span>{isZh ? "新建任务" : "New Task"}</span>
+              </Button>
+            ) : null}
+          </div>
         </header>
 
         {/* Coss UI Inner White CardPanel (rounded-t-xl) */}
@@ -629,6 +869,63 @@ export function CloudMultiListView({
           role="list"
           className="-mb-px -mr-px flex min-h-0 flex-1 flex-col overflow-y-auto rounded-t-xl border-t border-border-outline bg-surface shadow-sm"
         >
+          {createOpen && onCreateLocalTask ? (
+            <div className="flex flex-col gap-2.5 border-b border-border-outline bg-background/60 px-4 py-3">
+              <Input
+                size="sm"
+                value={newTitle}
+                onChange={(e) => setNewTitle(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter" && !e.shiftKey) {
+                    e.preventDefault();
+                    void handleCreateSubmit();
+                  }
+                }}
+                placeholder={
+                  isZh ? "输入任务标题，按回车创建..." : "Task title, press Enter..."
+                }
+              />
+              <Textarea
+                rows={2}
+                value={newNotes}
+                onChange={(e) => setNewNotes(e.target.value)}
+                placeholder={
+                  isZh
+                    ? "补充描述或验收标准（可选）..."
+                    : "Description or acceptance criteria (optional)..."
+                }
+                className="text-xs"
+              />
+              <div className="flex items-center justify-end gap-1.5">
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="xs"
+                  onClick={() => {
+                    setCreateOpen(false);
+                    setNewTitle("");
+                    setNewNotes("");
+                  }}
+                >
+                  {isZh ? "取消" : "Cancel"}
+                </Button>
+                <Button
+                  type="button"
+                  variant="default"
+                  size="xs"
+                  disabled={!newTitle.trim() || creating}
+                  onClick={() => void handleCreateSubmit()}
+                >
+                  {creating ? (
+                    <Loader2 size={12} className="animate-spin" />
+                  ) : (
+                    <Plus size={12} strokeWidth={2} />
+                  )}
+                  <span>{isZh ? "创建" : "Create"}</span>
+                </Button>
+              </div>
+            </div>
+          ) : null}
           {visibleTasks.length === 0 ? (
             <div className="px-4 py-8 text-center font-sans text-[12.5px] text-foreground-muted">
               {isZh ? "当前筛选条件下暂无任务" : "No tasks match the current filter."}

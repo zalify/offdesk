@@ -104,6 +104,7 @@ export function PrecisionDocsCanvasWorkspace({
     initialDrafts?.[0]?.id ?? null,
   );
   const [viewMode, setViewMode] = useState<DocViewMode>("edit");
+  const [stageScope, setStageScope] = useState<"thread" | "all">("thread");
 
   // Editor state for the active draft
   const [titleDraft, setTitleDraft] = useState("");
@@ -112,15 +113,17 @@ export function PrecisionDocsCanvasWorkspace({
   const [savedAt, setSavedAt] = useState<number | null>(null);
   const [error, setError] = useState<string | null>(null);
 
+  const threadDrafts = useMemo(() => {
+    if (!sourceTerminalId) return [];
+    return drafts.filter((d) => d.source_terminal_id === sourceTerminalId);
+  }, [drafts, sourceTerminalId]);
+
   const scopedDrafts = useMemo(() => {
-    if (surface === "stage" && sourceTerminalId) {
-      const matched = drafts.filter(
-        (d) => d.source_terminal_id === sourceTerminalId,
-      );
-      return matched.length > 0 ? matched : drafts;
+    if (surface === "stage" && sourceTerminalId && stageScope === "thread") {
+      return threadDrafts.length > 0 ? threadDrafts : drafts;
     }
     return drafts;
-  }, [drafts, sourceTerminalId, surface]);
+  }, [drafts, sourceTerminalId, stageScope, surface, threadDrafts]);
 
   // Keep local drafts in sync when live Hub drafts arrive over /ws/events.
   useEffect(() => {
@@ -131,7 +134,7 @@ export function PrecisionDocsCanvasWorkspace({
     setDrafts(sorted);
     setSelectedId((prev) => {
       const visible =
-        surface === "stage" && sourceTerminalId
+        surface === "stage" && sourceTerminalId && stageScope === "thread"
           ? (() => {
               const matched = sorted.filter(
                 (d) => d.source_terminal_id === sourceTerminalId,
@@ -142,7 +145,7 @@ export function PrecisionDocsCanvasWorkspace({
       if (prev && visible.some((d) => d.id === prev)) return prev;
       return visible[0]?.id ?? null;
     });
-  }, [initialDrafts, sourceTerminalId, surface]);
+  }, [initialDrafts, sourceTerminalId, stageScope, surface]);
 
   const syncDrafts = useCallback(
     async (keepSelection = true) => {
@@ -154,8 +157,13 @@ export function PrecisionDocsCanvasWorkspace({
         setDrafts(sorted);
         onDraftsChanged?.(sorted);
         const visible =
-          surface === "stage" && sourceTerminalId
-            ? sorted.filter((d) => d.source_terminal_id === sourceTerminalId)
+          surface === "stage" && sourceTerminalId && stageScope === "thread"
+            ? (() => {
+                const matched = sorted.filter(
+                  (d) => d.source_terminal_id === sourceTerminalId,
+                );
+                return matched.length > 0 ? matched : sorted;
+              })()
             : sorted;
         setSelectedId((prev) => {
           if (keepSelection && prev && visible.some((d) => d.id === prev)) {
@@ -175,7 +183,7 @@ export function PrecisionDocsCanvasWorkspace({
         setLoading(false);
       }
     },
-    [isZh, onDraftsChanged, sourceTerminalId, surface],
+    [isZh, onDraftsChanged, sourceTerminalId, stageScope, surface],
   );
 
   useEffect(() => {
@@ -400,6 +408,30 @@ export function PrecisionDocsCanvasWorkspace({
       {/* Compact doc switcher strip when in `stage` mode */}
       {surface === "stage" && scopedDrafts.length > 0 ? (
         <div className="flex shrink-0 items-center gap-1 overflow-x-auto border-b border-border-outline bg-background px-3 py-1.5">
+          {sourceTerminalId &&
+          threadDrafts.length > 0 &&
+          drafts.length > threadDrafts.length ? (
+            <ActionChip
+              active={stageScope === "all"}
+              onClick={() => {
+                const nextScope = stageScope === "thread" ? "all" : "thread";
+                setStageScope(nextScope);
+                const nextList = nextScope === "all" ? drafts : threadDrafts;
+                if (!nextList.some((d) => d.id === selectedId)) {
+                  setSelectedId(nextList[0]?.id ?? null);
+                }
+              }}
+              className="shrink-0 rounded-md px-2 py-0.5 text-[11px]"
+            >
+              {stageScope === "all"
+                ? isZh
+                  ? `仅当前 (${threadDrafts.length})`
+                  : `Thread (${threadDrafts.length})`
+                : isZh
+                  ? `全部 (${drafts.length})`
+                  : `All (${drafts.length})`}
+            </ActionChip>
+          ) : null}
           {scopedDrafts.slice(0, 8).map((doc) => {
             const active = doc.id === selectedId;
             return (

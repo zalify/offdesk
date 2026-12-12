@@ -129,11 +129,6 @@ export function PrecisionAgentDossierPanel({
               @{agent.handle}
             </span>
           ) : null}
-          {agent.isManager ? (
-            <Badge variant="outline" size="sm" className="px-1.5 text-[10px]">
-              PM
-            </Badge>
-          ) : null}
         </div>
         {notice ? (
           <span className="shrink-0 text-xs font-medium text-brand">
