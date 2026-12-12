@@ -8,9 +8,21 @@ import React, {
   useState,
   useSyncExternalStore,
 } from "react";
-import type { CloudTaskItem, LocalAgentTaskRecord } from "@offdesk/shared";
+import type {
+  CloudTaskItem,
+  CloudTaskStatus,
+  LocalAgentTaskRecord,
+} from "@offdesk/shared";
 import { BootScreen } from "@/components/BootScreen.web";
-import { getDeviceId, terminalWsUrl } from "@/lib/api";
+import {
+  completeTodo,
+  createTodo,
+  deleteTodo,
+  getDeviceId,
+  patchTodo,
+  reopenTodo,
+  terminalWsUrl,
+} from "@/lib/api";
 import { useCloudWorkspace } from "@/lib/cloudClient";
 import { cn } from "@/lib/cn";
 import { useI18n } from "@/lib/i18n";
@@ -69,6 +81,7 @@ import {
 } from "./PrecisionConnectionDialog.web";
 import { PrecisionLiveChatHeader } from "./PrecisionLiveChatHeader.web";
 import { PrecisionNewChatDialog } from "./PrecisionNewChatDialog.web";
+import type { PrecisionAgentMember } from "./PrecisionDesktopShell.web";
 import { PrecisionWorkbench } from "./PrecisionWorkbench.web";
 
 export {
@@ -380,6 +393,47 @@ export function PrecisionLiveBridge({
     [cloudOverride, cloudWorkspace, taskRefStore],
   );
 
+  const handleCreateLocalTask = useCallback(
+    async (input: { title: string; notes?: string; projectGroup?: string }) => {
+      await createTodo({
+        title: input.title,
+        notes: input.notes,
+        project_group: input.projectGroup,
+      });
+      await syncFromRealHub();
+    },
+    [syncFromRealHub],
+  );
+
+  const handleUpdateLocalTask = useCallback(
+    async (
+      taskId: string,
+      patch: { title?: string; notes?: string; status?: CloudTaskStatus },
+    ) => {
+      if (patch.title !== undefined || patch.notes !== undefined) {
+        await patchTodo(taskId, {
+          title: patch.title,
+          notes: patch.notes,
+        });
+      }
+      if (patch.status === "done") {
+        await completeTodo(taskId);
+      } else if (patch.status !== undefined) {
+        await reopenTodo(taskId);
+      }
+      await syncFromRealHub();
+    },
+    [syncFromRealHub],
+  );
+
+  const handleDeleteLocalTask = useCallback(
+    async (taskId: string) => {
+      await deleteTodo(taskId);
+      await syncFromRealHub();
+    },
+    [syncFromRealHub],
+  );
+
   const handleStartAgentInFolder = useCallback(
     (machineId: string, folderPath: string) => {
       void hubChat
@@ -568,6 +622,28 @@ export function PrecisionLiveBridge({
     ],
   );
 
+  const handleAssignTaskToBot = useCallback(
+    (task: CloudTaskItem, agent: PrecisionAgentMember) => {
+      selectAgent(agent);
+      const todo = hubTodos.find((item) => item.id === task.id);
+      const notesBlock = todo?.notes?.trim()
+        ? `\n\n${todo.notes.trim()}`
+        : "";
+      const prompt = isZh
+        ? `请处理任务 ${task.ref}：${task.title}${notesBlock}`
+        : `Please work on task ${task.ref}: ${task.title}${notesBlock}`;
+      const botThread = agent.terminalId
+        ? records.find((r) => r.id === agent.terminalId) ?? null
+        : null;
+      if (botThread) {
+        handleSendMessage(botThread, prompt);
+      } else if (agent.terminalId) {
+        setComposerValueForThread(agent.terminalId, prompt);
+      }
+    },
+    [handleSendMessage, hubTodos, isZh, records, selectAgent, setComposerValueForThread],
+  );
+
   const renderTerminal = useCallback(
     ({ activeThread }: { activeThread: LocalAgentTaskRecord | null }) => {
       if (!activeThread) {
@@ -665,6 +741,11 @@ export function PrecisionLiveBridge({
         }
         cloudLists={cloudLists}
         cloudTasks={cloudTasks}
+        hubTodos={hubTodos}
+        onCreateLocalTask={handleCreateLocalTask}
+        onUpdateLocalTask={handleUpdateLocalTask}
+        onDeleteLocalTask={handleDeleteLocalTask}
+        onAssignTaskToBot={handleAssignTaskToBot}
         cloudWorkspace={cloudWorkspace}
         filesMachines={filesMachines}
         filesPinnedFolders={filesPinnedFolders}

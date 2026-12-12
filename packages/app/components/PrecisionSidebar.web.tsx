@@ -414,19 +414,12 @@ export function PrecisionSidebar({
                       </span>
                     }
                     trailing={
-                      <span className="inline-flex shrink-0 items-center gap-1.5">
-                        {agent.isManager ? (
-                          <Badge variant="outline" size="sm" className="px-1.5 text-[10px]">
-                            PM
-                          </Badge>
-                        ) : null}
-                        {agent.unread ? (
-                          <span
-                            className="h-1.5 w-1.5 rounded-full bg-brand"
-                            aria-label="Unread"
-                          />
-                        ) : null}
-                      </span>
+                      agent.unread ? (
+                        <span
+                          className="h-1.5 w-1.5 shrink-0 rounded-full bg-brand"
+                          aria-label="Unread"
+                        />
+                      ) : undefined
                     }
                   >
                     <span className="flex min-w-0 flex-col">

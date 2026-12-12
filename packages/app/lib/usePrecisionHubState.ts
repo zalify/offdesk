@@ -112,7 +112,7 @@ export function usePrecisionHubState({
     try {
       const [snapshot, todos, drafts, bots, hubRefs] = await Promise.all([
         getBootstrap(getDeviceId()).catch(() => null),
-        listTodos().catch(() => [] as TodoInfo[]),
+        listTodos({ view: "all" }).catch(() => [] as TodoInfo[]),
         listDrafts().catch(() => [] as DraftInfo[]),
         listTerminalBots({ kind: "all" }).catch(() => [] as TerminalBot[]),
         listLocalTaskRefs().catch(() => null as HubLocalTaskRefRecord[] | null),

@@ -274,7 +274,10 @@ async fn push_once(
     let resolved_title = infer_artifact_title(title, file_path);
     let project_group = project.unwrap_or_else(infer_project_group);
     let tags = ensure_artifact_tag(raw_tags);
-    let source_terminal_id = std::env::var("OFFDESK_TERMINAL_ID").ok();
+    let source_terminal_id = std::env::var("OFFDESK_TERMINAL_ID")
+        .or_else(|_| std::env::var("OFFDESK_SESSION"))
+        .ok()
+        .filter(|s| !s.trim().is_empty());
     let source_machine_id = crate::local_machine::read_local_machine(
         &crate::local_machine::local_machine_path(),
     )

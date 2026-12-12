@@ -437,16 +437,9 @@ export function PrecisionMobileShell({
                       </span>
                     }
                     trailing={
-                      <span className="inline-flex shrink-0 items-center gap-1.5">
-                        {agent.isManager ? (
-                          <Badge variant="outline" size="sm" className="px-1.5 text-[10px]">
-                            PM
-                          </Badge>
-                        ) : null}
-                        {agent.unread ? (
-                          <span className="h-1.5 w-1.5 rounded-full bg-brand" />
-                        ) : null}
-                      </span>
+                      agent.unread ? (
+                        <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-brand" />
+                      ) : undefined
                     }
                   >
                     <span className="flex min-w-0 flex-col">
@@ -1123,11 +1116,6 @@ export function PrecisionMobileShell({
                           <span className="truncate text-[14px] font-semibold text-foreground">
                             {agent.name}
                           </span>
-                          {agent.isManager ? (
-                            <Badge variant="outline" size="sm" className="px-1.5 text-[10px]">
-                              PM
-                            </Badge>
-                          ) : null}
                           {agent.unread ? (
                             <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-brand" />
                           ) : null}

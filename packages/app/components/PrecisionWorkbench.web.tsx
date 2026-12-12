@@ -2,6 +2,7 @@ import React, { useEffect, useState, type ReactNode } from "react";
 import type {
   CloudTaskItem,
   CloudTaskList,
+  CloudTaskStatus,
   LocalAgentTaskRecord,
 } from "@offdesk/shared";
 import type { CloudWorkspaceState } from "@/lib/cloudClient";
@@ -13,7 +14,7 @@ import {
   type PrecisionDesktopShellProps,
   type PrecisionRelayStatus,
 } from "./PrecisionDesktopShell.web";
-import type { DraftInfo } from "@/lib/api";
+import type { DraftInfo, TodoInfo } from "@/lib/api";
 import { PrecisionAgentDossierPanel } from "./PrecisionAgentDossierPanel.web";
 import { PrecisionDocsCanvasWorkspace } from "./PrecisionDocsCanvasWorkspace.web";
 import { PrecisionMobileShell } from "./PrecisionMobileShell.web";
@@ -24,7 +25,6 @@ import { TaskDocStage, type TaskDocData } from "./TaskDocStage.web";
 import {
   CloudMultiListView,
   countTasksByList,
-  LoggedOutCloudCard,
   mergeLocalTasksWithCloudTasks,
   NoHubDegradedView,
   type TaskListFilter,
@@ -86,6 +86,23 @@ export interface PrecisionWorkbenchProps {
   cloudLists?: CloudTaskList[];
   /** Optional Cloud tasks override. */
   cloudTasks?: CloudTaskItem[];
+  /** Optional raw Hub personal todos (enables local CRUD + notes editing). */
+  hubTodos?: readonly TodoInfo[];
+  /** Create a new local Hub personal task. */
+  onCreateLocalTask?: (input: {
+    title: string;
+    notes?: string;
+    projectGroup?: string;
+  }) => Promise<void> | void;
+  /** Update a local Hub personal task. */
+  onUpdateLocalTask?: (
+    taskId: string,
+    patch: { title?: string; notes?: string; status?: CloudTaskStatus },
+  ) => Promise<void> | void;
+  /** Delete a local Hub personal task. */
+  onDeleteLocalTask?: (taskId: string) => Promise<void> | void;
+  /** Dispatch a task to a specific Bot. */
+  onAssignTaskToBot?: (task: CloudTaskItem, agent: PrecisionAgentMember) => void;
   /** Called when the user promotes a local `ODK-*` task to a Cloud list. */
   onMoveToCloud?: (task: CloudTaskItem, targetListKey: string) => void;
   /** Called when the user clicks Open/Start Chat on a Cloud or local task. */
@@ -182,6 +199,11 @@ export function PrecisionWorkbench({
   onRelayClick,
   cloudLists,
   cloudTasks,
+  hubTodos,
+  onCreateLocalTask,
+  onUpdateLocalTask,
+  onDeleteLocalTask,
+  onAssignTaskToBot,
   onMoveToCloud,
   onOpenTaskChat,
   renderChat,
@@ -373,23 +395,31 @@ export function PrecisionWorkbench({
     }: {
       activeThread: LocalAgentTaskRecord | null;
       onOpenThread: (threadId: string) => void;
-    }) =>
-      cloudSignedIn ? (
-        <CloudMultiListView
-          lists={cloudLists}
-          tasks={cloudTasks}
-          localRecords={threads}
-          selectedListKey={selectedTaskListKey}
-          onSelectListKey={setSelectedTaskListKey}
-          onMoveToCloud={onMoveToCloud}
-          onOpenChat={(task) => {
-            onOpenTaskChat?.(task);
-            onOpenThread(task.id);
-          }}
-        />
-      ) : (
-        <LoggedOutCloudCard />
-      ),
+    }) => (
+      <CloudMultiListView
+        lists={cloudLists}
+        tasks={cloudTasks}
+        localRecords={threads}
+        hubTodos={hubTodos}
+        agents={agents}
+        selectedListKey={selectedTaskListKey}
+        onSelectListKey={setSelectedTaskListKey}
+        onCreateLocalTask={onCreateLocalTask}
+        onUpdateLocalTask={onUpdateLocalTask}
+        onDeleteLocalTask={onDeleteLocalTask}
+        onAssignTaskToBot={(task, agent) => {
+          onAssignTaskToBot?.(task, agent);
+          if (agent.terminalId) {
+            onOpenThread(agent.terminalId);
+          }
+        }}
+        onMoveToCloud={onMoveToCloud}
+        onOpenChat={(task) => {
+          onOpenTaskChat?.(task);
+          onOpenThread(task.id);
+        }}
+      />
+    ),
     renderTasksSidebar: () => (
       <div className="flex flex-col gap-3">
         <div className="flex flex-col gap-0.5">

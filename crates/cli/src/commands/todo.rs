@@ -741,7 +741,10 @@ pub async fn add(client: &HubClient, opts: AddOptions) -> Result<(), CliError> {
     let source_terminal_id = if opts.no_space {
         None
     } else {
-        std::env::var("OFFDESK_TERMINAL_ID").ok()
+        std::env::var("OFFDESK_TERMINAL_ID")
+            .or_else(|_| std::env::var("OFFDESK_SESSION"))
+            .ok()
+            .filter(|s| !s.trim().is_empty())
     };
     let draft_id = match opts.draft.as_deref() {
         Some(q) => Some(resolve_draft_full(client, q).await?.id),
@@ -1078,7 +1081,11 @@ pub async fn from_draft(
             project_group: Some(project_group),
             space_id: draft.space_id.as_deref(),
             draft_id: Some(&draft.id),
-            source_terminal_id: std::env::var("OFFDESK_TERMINAL_ID").ok().as_deref(),
+            source_terminal_id: std::env::var("OFFDESK_TERMINAL_ID")
+                .or_else(|_| std::env::var("OFFDESK_SESSION"))
+                .ok()
+                .filter(|s| !s.trim().is_empty())
+                .as_deref(),
         })
         .await?;
 
