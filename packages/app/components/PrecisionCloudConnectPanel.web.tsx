@@ -375,8 +375,8 @@ function PrecisionCloudConnectPanelContent({
       aria-label={copy.title}
       className={cn("text-foreground", className)}
     >
-      <CardFrameHeader className="flex-row flex-wrap items-center justify-between gap-2.5">
-        <div className="flex min-w-0 flex-1 flex-col gap-0.5">
+      <CardFrameHeader className="flex-col items-start gap-2 sm:flex-row sm:items-center sm:justify-between sm:gap-2.5">
+        <div className="flex w-full min-w-0 flex-1 flex-col gap-0.5 sm:w-auto">
           <div className="flex items-center gap-2">
             <Cloud
               size={15}
