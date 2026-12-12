@@ -1,6 +1,5 @@
 import React, { useCallback, useEffect, useState, type ReactNode } from "react";
 import {
-  Bot,
   CheckSquare,
   ChevronDown,
   ChevronRight,
@@ -17,6 +16,7 @@ import {
   Settings,
   Shapes,
   SlidersHorizontal,
+  Sparkles,
   Sun,
   Trash2,
   UserPlus,
@@ -78,7 +78,7 @@ const NAV_ICONS: Record<
   React.ComponentType<{ size?: number; strokeWidth?: number; className?: string }>
 > = {
   chat: MessageSquare,
-  bots: Bot,
+  bots: Sparkles,
   tasks: CheckSquare,
   docs: Shapes,
   files: Folder,
@@ -351,12 +351,12 @@ export function PrecisionSidebar({
           <div
             className="-ml-3 -mr-2.5 flex min-h-0 flex-1 flex-col gap-0.5 overflow-y-auto border-t border-border-outline pt-2.5 pr-2.5 pl-3"
             role="list"
-            aria-label="Bots"
+            aria-label={isZh ? "智能体" : "Agents"}
             data-testid="precision-agents-list"
           >
             <div className="flex items-center justify-between gap-1 px-2.5 pb-1">
               <span className="font-sans text-xs font-medium text-foreground-muted">
-                {`Bots (${agents.length})`}
+                {isZh ? `智能体 (${agents.length})` : `Agents (${agents.length})`}
               </span>
               {onNewAgent ? (
                 <IconButton
@@ -376,7 +376,7 @@ export function PrecisionSidebar({
               <div className="px-2.5 py-4 text-xs leading-relaxed text-foreground-muted">
                 {isZh
                   ? "还没有 AI 同事。点击上方「新建 Bot」，或在临时对话上右键选择「升格为 Bot」。"
-                  : "No Bots yet. Click New Bot above, or right-click a chat to promote it."}
+                  : "No Agents yet. Click New above, or right-click a chat to promote it."}
               </div>
             ) : (
               agents.map((agent) => {
@@ -913,7 +913,7 @@ export function PrecisionSidebar({
                     }}
                   >
                     <Trash2 strokeWidth={1.75} />
-                    <span>{isZh ? "移出 Bots" : "Archive Bot"}</span>
+                    <span>{isZh ? "移出智能体" : "Archive Agent"}</span>
                   </FloatingMenuItem>
                 </>
               ) : null}
