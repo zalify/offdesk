@@ -3,6 +3,7 @@ import {
   Bot,
   CheckSquare,
   ChevronDown,
+  ChevronLeft,
   ChevronRight,
   Folder,
   FolderTree,
@@ -19,6 +20,7 @@ import {
 } from "lucide-react";
 import type { LocalAgentTaskRecord } from "@offdesk/shared";
 import { cn } from "@/lib/cn";
+import { useVisualViewport } from "@/lib/hooks";
 import { useI18n } from "@/lib/i18n";
 import { useNativeIosTabBar, type NativeIosTabItem } from "@/lib/iosTabBar";
 import { isTauriMobile } from "@/lib/platform";
@@ -145,6 +147,8 @@ export function PrecisionMobileShell({
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [stageSheetOpen, setStageSheetOpen] = useState(false);
   const [foldableStageOpen, setFoldableStageOpen] = useState(false);
+  const [botChatOpen, setBotChatOpen] = useState(false);
+  const visualViewport = useVisualViewport();
 
   const iosTabItems = useMemo<NativeIosTabItem[]>(
     () => [
@@ -277,13 +281,21 @@ export function PrecisionMobileShell({
   const handleSelectNav = useCallback(
     (nav: PrecisionPrimaryView) => {
       setActiveNav(nav);
-      if (nav === "bots" && !activeAgent && agents.length > 0) {
-        onSelectAgent?.(agents[0]);
-      } else if (nav === "chat" && activeAgent && regularThreads.length > 0) {
-        onSelectThread(regularThreads[0]);
+      if (nav === "bots") {
+        // On phone, tapping the Bots tab always opens (or pops back to) the Bots roster.
+        if (!isFoldable) {
+          setBotChatOpen(false);
+        } else if (!activeAgent && agents.length > 0) {
+          onSelectAgent?.(agents[0]);
+        }
+      } else {
+        setBotChatOpen(false);
+        if (nav === "chat" && activeAgent && regularThreads.length > 0) {
+          onSelectThread(regularThreads[0]);
+        }
       }
     },
-    [activeAgent, agents, onSelectAgent, onSelectThread, regularThreads],
+    [activeAgent, agents, isFoldable, onSelectAgent, onSelectThread, regularThreads],
   );
 
   const navItems: {
@@ -344,34 +356,69 @@ export function PrecisionMobileShell({
         </div>
 
         {activeNav === "bots" && onNewAgent ? (
-          <Button
-            variant="default"
-            size="sm"
-            className="w-full"
-            data-testid="precision-mobile-add-agent-btn"
-            onClick={() => {
-              setDrawerOpen(false);
-              onNewAgent();
-              setActiveNav("bots");
-            }}
-          >
-            <Plus size={15} strokeWidth={2} />
-            <span>{isZh ? "新建 Bot" : "New Bot"}</span>
-          </Button>
+          <div className="flex items-center gap-1.5">
+            <Button
+              variant="default"
+              size="sm"
+              className="flex-1"
+              data-testid="precision-mobile-add-agent-btn"
+              onClick={() => {
+                setDrawerOpen(false);
+                onNewAgent();
+                setActiveNav("bots");
+              }}
+            >
+              <Plus size={15} strokeWidth={2} />
+              <span>{isZh ? "新建 Bot" : "New Bot"}</span>
+            </Button>
+            {onNewChat ? (
+              <Button
+                variant="outline"
+                size="sm"
+                className="shrink-0 px-2.5"
+                onClick={() => {
+                  setDrawerOpen(false);
+                  onNewChat();
+                  setActiveNav("chat");
+                }}
+              >
+                <Plus size={14} strokeWidth={2} />
+                <span>{isZh ? "对话" : "Chat"}</span>
+              </Button>
+            ) : null}
+          </div>
         ) : onNewChat ? (
-          <Button
-            variant="default"
-            size="sm"
-            className="w-full"
-            onClick={() => {
-              setDrawerOpen(false);
-              onNewChat();
-              setActiveNav("chat");
-            }}
-          >
-            <Plus size={15} strokeWidth={2} />
-            <span>{isZh ? "新对话" : "New chat"}</span>
-          </Button>
+          <div className="flex items-center gap-1.5">
+            <Button
+              variant="default"
+              size="sm"
+              className="flex-1"
+              onClick={() => {
+                setDrawerOpen(false);
+                onNewChat();
+                setActiveNav("chat");
+              }}
+            >
+              <Plus size={15} strokeWidth={2} />
+              <span>{isZh ? "新对话" : "New chat"}</span>
+            </Button>
+            {onNewAgent ? (
+              <Button
+                variant="outline"
+                size="sm"
+                className="shrink-0 px-2.5"
+                data-testid="precision-mobile-add-agent-btn"
+                onClick={() => {
+                  setDrawerOpen(false);
+                  onNewAgent();
+                  setActiveNav("bots");
+                }}
+              >
+                <Bot size={14} strokeWidth={1.8} />
+                <span>{isZh ? "新建 Bot" : "New Bot"}</span>
+              </Button>
+            ) : null}
+          </div>
         ) : null}
 
         {activeNav === "bots" ? (
@@ -403,6 +450,7 @@ export function PrecisionMobileShell({
                     onClick={() => {
                       onSelectAgent?.(agent);
                       setActiveNav("bots");
+                      setBotChatOpen(true);
                       setDrawerOpen(false);
                     }}
                     leading={
@@ -865,10 +913,30 @@ export function PrecisionMobileShell({
     );
   }
 
-  // ── Phone layout (< 680px): Top bar + active view + 4-tab bottom bar ─────
+  // ── Phone layout (< 680px): Top bar + active view + 5-tab bottom bar ─────
+  const showingBotsRoster = activeNav === "bots" && !botChatOpen;
+  const showingConversation =
+    activeNav === "chat" || (activeNav === "bots" && botChatOpen);
+
+  // On iOS WKWebView / mobile Safari, `100dvh` does not shrink when the soft
+  // keyboard opens; instead iOS pans the visual viewport, pushing the header
+  // behind the status bar. Binding the shell to `visualViewport` keeps the
+  // header pinned under the status bar and the composer flush above the keyboard.
+  const phoneViewportStyle =
+    !nativeSafeAreaHandled && visualViewport && visualViewport.height > 0
+      ? ({
+          position: "fixed",
+          left: 0,
+          right: 0,
+          top: visualViewport.offsetTop,
+          height: visualViewport.height,
+        } as const)
+      : undefined;
+
   return (
     <div
       data-testid="precision-mobile-phone"
+      style={phoneViewportStyle}
       className="flex h-[100dvh] w-screen flex-col overflow-hidden bg-surface font-sans text-foreground"
     >
       {/* Safe-area top bar */}
@@ -879,47 +947,77 @@ export function PrecisionMobileShell({
         )}
       >
         <div className="flex min-w-0 items-center gap-2">
-          <IconButton
-            variant="ghost"
-            size="icon-sm"
-            onClick={() => setDrawerOpen(true)}
-            aria-label={isZh ? "打开侧边栏" : "Open menu"}
-            data-testid="precision-mobile-menu-btn"
-          >
-            <Menu size={18} strokeWidth={1.8} />
-          </IconButton>
+          {activeNav === "bots" && botChatOpen ? (
+            <IconButton
+              variant="ghost"
+              size="icon-sm"
+              onClick={() => setBotChatOpen(false)}
+              aria-label={isZh ? "返回 Bots 列表" : "Back to Bots"}
+              data-testid="precision-mobile-bots-back-btn"
+            >
+              <ChevronLeft size={19} strokeWidth={2} />
+            </IconButton>
+          ) : (
+            <IconButton
+              variant="ghost"
+              size="icon-sm"
+              onClick={() => setDrawerOpen(true)}
+              aria-label={isZh ? "打开侧边栏" : "Open menu"}
+              data-testid="precision-mobile-menu-btn"
+            >
+              <Menu size={18} strokeWidth={1.8} />
+            </IconButton>
+          )}
           <div className="flex min-w-0 items-center gap-1.5">
-            {activeAgent ? (
+            {showingConversation && activeAgent ? (
               <span className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-brand-soft text-xs font-semibold text-brand">
                 {(activeAgent.name.trim()[0] ?? "A").toUpperCase()}
               </span>
             ) : null}
             <span className="truncate text-sm font-semibold text-foreground">
-              {activeNav === "chat" || activeNav === "bots"
-                ? activeAgent?.name ?? activeThread?.title ?? (activeNav === "bots" ? "Bots" : "ODK")
-                : activeNav === "tasks"
-                  ? isZh
-                    ? "任务"
-                    : "Tasks"
-                  : activeNav === "docs"
+              {showingBotsRoster
+                ? `Bots${agents.length > 0 ? ` (${agents.length})` : ""}`
+                : showingConversation
+                  ? activeAgent?.name ??
+                    (activeThread
+                      ? cleanConversationTitle(
+                          activeThread.title,
+                          formatThreadDisplayRef(activeThread),
+                        )
+                      : "ODK")
+                  : activeNav === "tasks"
                     ? isZh
-                      ? "产出"
-                      : "Artifacts"
-                    : activeNav === "files"
+                      ? "任务"
+                      : "Tasks"
+                    : activeNav === "docs"
                       ? isZh
-                        ? "文件"
-                        : "Files"
-                      : isZh
-                        ? "设置"
-                        : "Settings"}
+                        ? "产出"
+                        : "Artifacts"
+                      : activeNav === "files"
+                        ? isZh
+                          ? "文件"
+                          : "Files"
+                        : isZh
+                          ? "设置"
+                          : "Settings"}
             </span>
           </div>
         </div>
 
         <div className="flex shrink-0 items-center gap-1">
-          {(activeNav === "chat" || activeNav === "bots") &&
-          activeAgent &&
-          renderAgentDossier ? (
+          {showingBotsRoster && onNewAgent ? (
+            <Button
+              variant="outline"
+              size="xs"
+              className="h-7 gap-1 px-2.5 text-xs"
+              data-testid="precision-mobile-bots-header-new-btn"
+              onClick={onNewAgent}
+            >
+              <Plus size={13} strokeWidth={2} />
+              <span>{isZh ? "新建 Bot" : "New Bot"}</span>
+            </Button>
+          ) : null}
+          {showingConversation && activeAgent && renderAgentDossier ? (
             <IconButton
               variant="outline"
               size="icon-sm"
@@ -929,7 +1027,7 @@ export function PrecisionMobileShell({
               <SlidersHorizontal size={15} strokeWidth={1.8} />
             </IconButton>
           ) : null}
-          {activeNav === "chat" || activeNav === "bots" ? (
+          {showingConversation ? (
             <IconButton
               variant="outline"
               size="icon-sm"
@@ -951,7 +1049,120 @@ export function PrecisionMobileShell({
             : undefined
         }
       >
-        {activeNav === "chat" || activeNav === "bots"
+        {showingBotsRoster ? (
+          <div
+            className="flex min-h-0 flex-1 flex-col overflow-y-auto bg-surface px-3 py-3"
+            data-testid="precision-mobile-bots-page"
+          >
+            {agents.length === 0 ? (
+              <div className="flex flex-1 flex-col items-center justify-center gap-3 px-6 text-center">
+                <span className="inline-flex h-12 w-12 items-center justify-center rounded-2xl border border-border-outline bg-background text-foreground-muted">
+                  <Bot size={22} strokeWidth={1.7} />
+                </span>
+                <div className="flex flex-col gap-1">
+                  <div className="text-sm font-semibold text-foreground">
+                    {isZh ? "还没有常驻 Bot" : "No Bots yet"}
+                  </div>
+                  <div className="text-xs leading-relaxed text-foreground-muted">
+                    {isZh
+                      ? "创建一个常驻 AI 同事，拥有独立档案、记忆与工作区。"
+                      : "Create a persistent AI teammate with its own profile, memory, and workspace."}
+                  </div>
+                </div>
+                {onNewAgent ? (
+                  <Button
+                    variant="default"
+                    size="sm"
+                    className="mt-1"
+                    onClick={onNewAgent}
+                  >
+                    <Plus size={15} strokeWidth={2} />
+                    <span>{isZh ? "新建 Bot" : "New Bot"}</span>
+                  </Button>
+                ) : null}
+              </div>
+            ) : (
+              <div className="flex flex-col gap-1.5" role="list" aria-label="Bots">
+                {agents.map((agent) => {
+                  const active = activeThread?.id === agent.terminalId;
+                  const initial = (agent.name.trim()[0] ?? "B").toUpperCase();
+                  const statusLabel =
+                    agent.status === "working"
+                      ? isZh
+                        ? "运行中"
+                        : "Working"
+                      : agent.status === "idle"
+                        ? isZh
+                          ? "在线"
+                          : "Idle"
+                        : agent.status === "waiting"
+                          ? isZh
+                            ? "等待输入"
+                            : "Waiting"
+                          : isZh
+                            ? "离线"
+                            : "Offline";
+                  return (
+                    <UnstyledAction
+                      key={agent.id}
+                      role="listitem"
+                      onClick={() => {
+                        onSelectAgent?.(agent);
+                        setBotChatOpen(true);
+                      }}
+                      className={cn(
+                        "flex w-full items-center gap-3 rounded-xl border px-3 py-2.5 text-left transition-colors active:bg-surface-hover",
+                        active
+                          ? "border-brand/40 bg-brand-soft/35"
+                          : "border-border-outline bg-background hover:bg-surface-hover/50",
+                      )}
+                    >
+                      <span className="relative inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-full border border-border-outline bg-surface text-sm font-semibold text-foreground">
+                        {initial}
+                        <StatusDot
+                          tone={
+                            agent.status === "working"
+                              ? "run"
+                              : agent.status === "idle"
+                                ? "ok"
+                                : agent.status === "waiting"
+                                  ? "wa"
+                                  : "offline"
+                          }
+                          size="sm"
+                          className="absolute -right-0.5 -bottom-0.5 h-[9px] w-[9px] border-[1.5px] border-background"
+                        />
+                      </span>
+                      <span className="flex min-w-0 flex-1 flex-col gap-0.5">
+                        <span className="flex items-center gap-1.5">
+                          <span className="truncate text-[14px] font-semibold text-foreground">
+                            {agent.name}
+                          </span>
+                          {agent.isManager ? (
+                            <Badge variant="outline" size="sm" className="px-1.5 text-[10px]">
+                              PM
+                            </Badge>
+                          ) : null}
+                          {agent.unread ? (
+                            <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-brand" />
+                          ) : null}
+                        </span>
+                        <span className="truncate text-xs text-foreground-muted">
+                          {agent.role ? `${agent.role} · ${statusLabel}` : statusLabel}
+                        </span>
+                      </span>
+                      <ChevronRight
+                        size={16}
+                        strokeWidth={1.8}
+                        className="shrink-0 text-foreground-muted"
+                      />
+                    </UnstyledAction>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+        ) : showingConversation
           ? renderChat?.({
               activeThread,
               activeStageTab,

@@ -7,17 +7,28 @@ export type ConversationAgentBrand =
   | "gemini"
   | "terminal";
 
+const RAW_ENV_LAUNCH_RE = /^env(?:\s+[A-Z0-9_]+=\S+)+(?:\s+(.*))?$/i;
+
 /**
  * Strip leading Claude Code status/brand glyphs (e.g. `✳ `, `✴ `, `* `,
- * braille spinners `⠋ `) from a conversation title now that the colorful
- * agent logo carries that visual identity.
+ * braille spinners `⠋ `) and raw `env OFFDESK_RUN_ID=...` launch wrappers
+ * from a conversation title now that the colorful agent logo carries identity.
  */
-export function cleanConversationTitle(title: string): string {
-  if (!title) return "";
-  const cleaned = title
+export function cleanConversationTitle(title: string, fallback = ""): string {
+  if (!title) return fallback;
+  const trimmed = title.trim();
+  const envMatch = RAW_ENV_LAUNCH_RE.exec(trimmed);
+  if (envMatch) {
+    const cmd = (envMatch[1] ?? "").trim();
+    if (!cmd || /^(claude|codex|gemini|agy|antigravity)(\s+--.*)?$/i.test(cmd)) {
+      return fallback;
+    }
+    return cmd;
+  }
+  const cleaned = trimmed
     .replace(/^[\s✳✴✶✻✽✦✧*•\u2800-\u28FF]+/, "")
     .trim();
-  return cleaned || title.trim();
+  return cleaned || fallback || trimmed;
 }
 
 /**
@@ -29,7 +40,9 @@ export function resolveConversationAgent(input: {
   title?: string | null;
 }): ConversationAgentBrand {
   const kind = (input.agentKind ?? "").trim().toLowerCase();
-  const title = (input.title ?? "").trim();
+  const rawTitle = (input.title ?? "").trim();
+  const envMatch = RAW_ENV_LAUNCH_RE.exec(rawTitle);
+  const title = (envMatch?.[1] ?? rawTitle).trim();
   const lowerTitle = title.toLowerCase();
 
   if (kind.includes("claude")) return "claude";

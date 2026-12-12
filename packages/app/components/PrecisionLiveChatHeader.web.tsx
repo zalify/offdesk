@@ -165,7 +165,10 @@ export function PrecisionLiveChatHeader({
                       className="truncate text-sm font-semibold text-foreground"
                     >
                       {activeThread
-                        ? cleanConversationTitle(activeThread.title)
+                        ? cleanConversationTitle(
+                            activeThread.title,
+                            isZh ? "新对话" : "New chat",
+                          )
                         : isZh
                           ? "新建对话"
                           : "Start a new chat"}

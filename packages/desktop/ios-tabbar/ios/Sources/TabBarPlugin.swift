@@ -54,6 +54,7 @@ final class OffdeskTabBarPlugin: Plugin, UITabBarDelegate {
       guard let self = self else { return }
       self.keyboardVisible = true
       self.applyVisibility(animated: true)
+      self.notifyKeyboardAndMetrics(keyboardVisible: true)
     }
   }
 
@@ -62,7 +63,18 @@ final class OffdeskTabBarPlugin: Plugin, UITabBarDelegate {
       guard let self = self else { return }
       self.keyboardVisible = false
       self.applyVisibility(animated: true)
+      self.notifyKeyboardAndMetrics(keyboardVisible: false)
     }
+  }
+
+  private func notifyKeyboardAndMetrics(keyboardVisible: Bool) {
+    let metrics = self.currentMetrics()
+    let kbBool = keyboardVisible ? "true" : "false"
+    let visibleBool = metrics.visible ? "true" : "false"
+    let script =
+      "window.dispatchEvent(new CustomEvent('offdesk:keyboard-visibility',{detail:\(kbBool)}));"
+      + "window.dispatchEvent(new CustomEvent('offdesk:ios-tab-metrics',{detail:{height:\(metrics.height),visible:\(visibleBool)}}));"
+    self.webView?.evaluateJavaScript(script, completionHandler: nil)
   }
 
   @objc public func setState(_ invoke: Invoke) {
