@@ -233,6 +233,7 @@ export function PrecisionChatPane({
   const lastScrollHeightRef = useRef<number>(0);
   const lastClientHeightRef = useRef<number>(0);
   const isUserTouchingRef = useRef<boolean>(false);
+  const lastUserScrollGestureAtRef = useRef<number>(0);
   const programmaticScrollUntilRef = useRef<number>(0);
 
   const [expandedToolGroups, setExpandedToolGroups] = useState<
@@ -410,21 +411,39 @@ export function PrecisionChatPane({
     lastScrollHeightRef.current = el.scrollHeight;
     lastClientHeightRef.current = el.clientHeight;
 
-    if (dimensionsChanged && !isUserTouchingRef.current) {
+    const distFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
+    if (distFromBottom <= 80) {
+      pinnedToBottomRef.current = true;
+      setShowJumpLatest(false);
       return;
     }
 
-    const distFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
-    pinnedToBottomRef.current = distFromBottom <= 80;
+    // Only unpin if the user genuinely interacted with the scroll container
+    // recently (touch, pointer, or wheel). Synthetic WKWebView scroll events
+    // after keyboard dismiss or DOM updates must NEVER unpin a pinned chat.
+    const recentUserGesture =
+      isUserTouchingRef.current ||
+      Date.now() - lastUserScrollGestureAtRef.current < 1200;
+    if (dimensionsChanged && !isUserTouchingRef.current) {
+      return;
+    }
+    if (pinnedToBottomRef.current && !recentUserGesture) {
+      return;
+    }
+
+    pinnedToBottomRef.current = false;
     setShowJumpLatest(distFromBottom > 180);
   }, []);
 
   const handleComposerSend = useCallback(
     (finalText: string) => {
       forceScrollBottomRef.current = true;
+      pinnedToBottomRef.current = true;
+      lastUserScrollGestureAtRef.current = 0;
+      scrollToBottom();
       onSend(finalText);
     },
-    [onSend],
+    [onSend, scrollToBottom],
   );
 
   const onOpenFileLinkRef = useRef(onOpenFileLink);
@@ -872,21 +891,31 @@ export function PrecisionChatPane({
           style={{ overflowAnchor: "none" }}
           onTouchStart={() => {
             isUserTouchingRef.current = true;
+            lastUserScrollGestureAtRef.current = Date.now();
+          }}
+          onTouchMove={() => {
+            lastUserScrollGestureAtRef.current = Date.now();
           }}
           onTouchEnd={() => {
             isUserTouchingRef.current = false;
+            lastUserScrollGestureAtRef.current = Date.now();
           }}
           onTouchCancel={() => {
             isUserTouchingRef.current = false;
           }}
           onPointerDown={() => {
             isUserTouchingRef.current = true;
+            lastUserScrollGestureAtRef.current = Date.now();
           }}
           onPointerUp={() => {
             isUserTouchingRef.current = false;
+            lastUserScrollGestureAtRef.current = Date.now();
           }}
           onPointerCancel={() => {
             isUserTouchingRef.current = false;
+          }}
+          onWheel={() => {
+            lastUserScrollGestureAtRef.current = Date.now();
           }}
           onScroll={handleScroll}
         >
