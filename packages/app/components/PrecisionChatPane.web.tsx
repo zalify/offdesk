@@ -230,7 +230,9 @@ export function PrecisionChatPane({
   const lastScrolledThreadIdRef = useRef<string | null>(null);
   const forceScrollBottomRef = useRef<boolean>(false);
   const pinnedToBottomRef = useRef<boolean>(true);
-  const lastScrollTopRef = useRef<number>(0);
+  const lastScrollHeightRef = useRef<number>(0);
+  const lastClientHeightRef = useRef<number>(0);
+  const isUserTouchingRef = useRef<boolean>(false);
   const programmaticScrollUntilRef = useRef<number>(0);
 
   const [expandedToolGroups, setExpandedToolGroups] = useState<
@@ -255,12 +257,13 @@ export function PrecisionChatPane({
     if (!el) return;
     programmaticScrollUntilRef.current = Date.now() + 180;
     el.scrollTop = el.scrollHeight;
-    lastScrollTopRef.current = el.scrollTop;
+    lastScrollHeightRef.current = el.scrollHeight;
+    lastClientHeightRef.current = el.clientHeight;
     setShowJumpLatest(false);
   }, []);
 
   const handleComposerResize = useCallback(() => {
-    if (pinnedToBottomRef.current) {
+    if (pinnedToBottomRef.current && !isUserTouchingRef.current) {
       scrollToBottom();
     }
   }, [scrollToBottom]);
@@ -287,7 +290,8 @@ export function PrecisionChatPane({
 
   // Keep pinned to bottom whenever message content grows (streaming text,
   // markdown/image decode, transcript hydration) OR viewport resizes (iOS
-  // keyboard, native tabbar show/hide, orientation change).
+  // keyboard, native tabbar show/hide, orientation change), as long as the
+  // user is not actively touching/dragging the list.
   useEffect(() => {
     const scrollEl = scrollRef.current;
     const contentEl = contentRef.current;
@@ -295,8 +299,11 @@ export function PrecisionChatPane({
       return;
     }
     const observer = new ResizeObserver(() => {
-      if (pinnedToBottomRef.current) {
+      if (pinnedToBottomRef.current && !isUserTouchingRef.current) {
         scrollToBottom();
+      } else {
+        lastScrollHeightRef.current = scrollEl.scrollHeight;
+        lastClientHeightRef.current = scrollEl.clientHeight;
       }
     });
     observer.observe(scrollEl);
@@ -307,7 +314,11 @@ export function PrecisionChatPane({
   // On iOS WKWebView foreground resume, restore bottom pin if we were pinned.
   useEffect(() => {
     const onVisibility = () => {
-      if (document.visibilityState === "visible" && pinnedToBottomRef.current) {
+      if (
+        document.visibilityState === "visible" &&
+        pinnedToBottomRef.current &&
+        !isUserTouchingRef.current
+      ) {
         requestAnimationFrame(() => scrollToBottom());
       }
     };
@@ -346,7 +357,10 @@ export function PrecisionChatPane({
     }
 
     const distFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
-    if (pinnedToBottomRef.current || distFromBottom < 160) {
+    if (
+      !isUserTouchingRef.current &&
+      (pinnedToBottomRef.current || distFromBottom < 160)
+    ) {
       pinnedToBottomRef.current = true;
       scrollToBottom();
     }
@@ -360,31 +374,30 @@ export function PrecisionChatPane({
   const handleScroll = useCallback(() => {
     const el = scrollRef.current;
     if (!el) return;
-    const prevTop = lastScrollTopRef.current;
-    const nextTop = el.scrollTop;
-    lastScrollTopRef.current = nextTop;
 
-    // Ignore scroll events triggered by our own programmatic scrollToBottom
-    // or layout growth (where scrollTop didn't actually move upward).
+    // Never fight user scroll — only observe. Ignore programmatic snaps and
+    // layout-induced scroll events where scrollHeight/clientHeight changed
+    // without the user touching the list.
     if (Date.now() < programmaticScrollUntilRef.current) {
+      lastScrollHeightRef.current = el.scrollHeight;
+      lastClientHeightRef.current = el.clientHeight;
       return;
     }
 
-    const distFromBottom = el.scrollHeight - nextTop - el.clientHeight;
-    if (distFromBottom <= 80) {
-      pinnedToBottomRef.current = true;
-      setShowJumpLatest(false);
-    } else if (nextTop < prevTop - 6) {
-      // Only unpin when the user intentionally scrolls upward.
-      pinnedToBottomRef.current = false;
-      setShowJumpLatest(distFromBottom > 180);
-    } else if (pinnedToBottomRef.current) {
-      // Content grew or viewport shrank while pinned — keep glued to bottom.
-      scrollToBottom();
-    } else {
-      setShowJumpLatest(distFromBottom > 180);
+    const dimensionsChanged =
+      el.scrollHeight !== lastScrollHeightRef.current ||
+      el.clientHeight !== lastClientHeightRef.current;
+    lastScrollHeightRef.current = el.scrollHeight;
+    lastClientHeightRef.current = el.clientHeight;
+
+    if (dimensionsChanged && !isUserTouchingRef.current) {
+      return;
     }
-  }, [scrollToBottom]);
+
+    const distFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
+    pinnedToBottomRef.current = distFromBottom <= 80;
+    setShowJumpLatest(distFromBottom > 180);
+  }, []);
 
   const handleComposerSend = useCallback(
     (finalText: string) => {
@@ -837,6 +850,24 @@ export function PrecisionChatPane({
           ref={scrollRef}
           className="relative min-h-0 flex-1 overflow-x-hidden overflow-y-auto px-3.5 pt-4 pb-5 sm:px-5 sm:pt-5 sm:pb-7 [overflow-anchor:none]"
           style={{ overflowAnchor: "none" }}
+          onTouchStart={() => {
+            isUserTouchingRef.current = true;
+          }}
+          onTouchEnd={() => {
+            isUserTouchingRef.current = false;
+          }}
+          onTouchCancel={() => {
+            isUserTouchingRef.current = false;
+          }}
+          onPointerDown={() => {
+            isUserTouchingRef.current = true;
+          }}
+          onPointerUp={() => {
+            isUserTouchingRef.current = false;
+          }}
+          onPointerCancel={() => {
+            isUserTouchingRef.current = false;
+          }}
           onScroll={handleScroll}
         >
           <div
