@@ -254,10 +254,7 @@ export function PrecisionWorkbench({
   const sharedSlots = {
     renderChat,
     renderAgentDossier: ({ agent }: { agent: PrecisionAgentMember }) => (
-      <PrecisionAgentDossierPanel
-        agent={agent}
-        onAgentUpdated={(patch) => onAgentUpdated?.(agent.id, patch)}
-      />
+      <PrecisionAgentDossierPanel agent={agent} />
     ),
     renderCanvas: ({ activeThread }: { activeThread: LocalAgentTaskRecord | null }) => (
       <LiveCanvasStage

@@ -39,6 +39,7 @@ import {
   archiveTerminalBot,
   listTerminalBots,
   patchTerminalBot,
+  sendToBot,
   startAgentRun,
   type TerminalBot,
 } from "@/lib/terminalBotsApi";
@@ -52,6 +53,29 @@ export interface UsePrecisionHubStateOptions {
   seedIfEmpty: boolean;
   isZh: boolean;
   setActiveThreadId: (id: string | null) => void;
+}
+
+function buildBotOnboardingPrompt(
+  name: string,
+  role: string | undefined,
+  isZh: boolean,
+): string {
+  const roleHint = role?.trim() ? (isZh ? `（职责：${role.trim()}）` : ` (Role: ${role.trim()})`) : "";
+  if (isZh) {
+    return (
+      `你刚刚作为 Bot「${name}」${roleHint}入职。` +
+      `请先运行 \`offdesk dossier\` 读取当前档案；如果人设（SOUL）或规则还是空的，` +
+      `请用简洁友好的对话或 \`offdesk ask\` 引导我回答 2–3 个关键问题` +
+      `（职责边界、工作风格与偏好、交付标准/常用工具），` +
+      `拿到我的回复后，直接用 \`offdesk soul propose\` 和 \`offdesk rule propose\` 帮我完善档案。`
+    );
+  }
+  return (
+    `You were just onboarded as Bot "${name}"${roleHint}. ` +
+    `Run \`offdesk dossier\` first; if your Soul or standing rules are empty, ` +
+    `guide me with 2–3 concise questions (via chat or \`offdesk ask\`) about your scope, working style, and delivery standards, ` +
+    `then populate your profile using \`offdesk soul propose\` and \`offdesk rule propose\`.`
+  );
 }
 
 export function usePrecisionHubState({
@@ -415,6 +439,10 @@ export function usePrecisionHubState({
       ]);
       setActiveThreadId(created.terminal_id);
       setAdoptDialog(null);
+      void sendToBot(
+        created.id,
+        buildBotOnboardingPrompt(created.name, created.role, isZh),
+      ).catch(() => {});
     } catch (err) {
       setAdoptDialog((prev) =>
         prev
@@ -535,6 +563,10 @@ export function usePrecisionHubState({
                 b.terminal_id !== createdBot.terminal_id,
             ),
           ]);
+          void sendToBot(
+            createdBot.id,
+            buildBotOnboardingPrompt(createdBot.name, createdBot.role, isZh),
+          ).catch(() => {});
         } catch {
           // Terminal is already live; refresh bots in background
           void syncFromRealHub();
