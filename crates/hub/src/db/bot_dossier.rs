@@ -1007,7 +1007,10 @@ pub fn render_dossier(input: &DossierInput<'_>) -> String {
 
     out.push_str("\n## 你是谁\n");
     if input.soul.trim().is_empty() {
-        out.push_str("你还没有 SOUL。用 `offdesk soul propose` 写一份，立即生效。\n");
+        out.push_str(
+            "你还没有 SOUL。用 `offdesk soul propose` 写一份，立即生效。\n\
+             如果这是你刚入职，先用 2–3 个简洁问题（可用 `offdesk ask` 或直接对话）向主人了解你的职责边界、工作风格与交付标准，拿到回复后再用 `offdesk soul propose` 和 `offdesk rule propose` 帮主人写入档案，不要让主人手填表单。\n",
+        );
     } else {
         out.push_str(input.soul.trim());
         out.push('\n');
