@@ -62,16 +62,92 @@ export function PrecisionRemoteFilePreview({
     error?: string;
   } | null>(null);
   const [preview, setPreview] = useState<RemoteFilePreview | null>(null);
+  const [inlineMedia, setInlineMedia] = useState<{
+    blobUrl: string;
+    mime: string;
+  } | null>(null);
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
     let cancelled = false;
+    let createdBlobUrl: string | null = null;
     setLoading(true);
     setError(null);
     setPreview(null);
+    setInlineMedia(null);
     setDownloadResult(null);
 
     const ext = fileName.toLowerCase().split(".").pop() ?? "";
+    const inlineMediaExts = new Set([
+      "png",
+      "jpg",
+      "jpeg",
+      "gif",
+      "webp",
+      "svg",
+      "ico",
+      "pdf",
+    ]);
+
+    if (inlineMediaExts.has(ext)) {
+      const resolvedMime = inferMimeFromFilename(fileName);
+      const loadInline = async (): Promise<Blob> => {
+        try {
+          return await downloadRemote({
+            machineId,
+            path,
+            size: 0,
+            api: { readRange: apiReadRange },
+          });
+        } catch {
+          const file = await apiReadFile(machineId, path, cwd);
+          const binary = atob(file.data_base64);
+          const bytes = new Uint8Array(binary.length);
+          for (let i = 0; i < binary.length; i += 1) {
+            bytes[i] = binary.charCodeAt(i);
+          }
+          return new Blob([bytes], { type: resolvedMime });
+        }
+      };
+
+      void loadInline()
+        .then((rawBlob) => {
+          if (cancelled) return;
+          const typedBlob =
+            rawBlob.type === resolvedMime
+              ? rawBlob
+              : new Blob([rawBlob], { type: resolvedMime });
+          createdBlobUrl = URL.createObjectURL(typedBlob);
+          setInlineMedia({ blobUrl: createdBlobUrl, mime: resolvedMime });
+          setPreview({
+            path,
+            name: fileName,
+            mime: resolvedMime,
+            content: "",
+            isBinary: true,
+            size: typedBlob.size,
+          });
+          setLoading(false);
+        })
+        .catch(() => {
+          if (cancelled) return;
+          setPreview({
+            path,
+            name: fileName,
+            mime: resolvedMime,
+            content: "",
+            isBinary: true,
+            size: 0,
+          });
+          setLoading(false);
+        });
+
+      return () => {
+        cancelled = true;
+        if (createdBlobUrl) URL.revokeObjectURL(createdBlobUrl);
+      };
+    }
+
     const knownBinaryExts = new Set([
       "apk",
       "aab",
@@ -88,16 +164,9 @@ export function PrecisionRemoteFilePreview({
       "exe",
       "msi",
       "app",
-      "pdf",
       "docx",
       "xlsx",
       "pptx",
-      "png",
-      "jpg",
-      "jpeg",
-      "gif",
-      "webp",
-      "ico",
       "icns",
       "mp4",
       "mov",
@@ -118,7 +187,7 @@ export function PrecisionRemoteFilePreview({
       setPreview({
         path,
         name: fileName,
-        mime: "application/octet-stream",
+        mime: inferMimeFromFilename(fileName),
         content: "",
         isBinary: true,
         size: 0,
@@ -396,22 +465,24 @@ export function PrecisionRemoteFilePreview({
               <span>{isZh ? "下载到本地" : "Download file"}</span>
             </Button>
           </div>
-        ) : preview?.isBinary &&
-          downloadResult?.saved?.blobUrl &&
-          downloadResult.saved.mime === "application/pdf" ? (
+        ) : (inlineMedia?.mime === "application/pdf" && inlineMedia.blobUrl) ||
+          (preview?.isBinary &&
+            downloadResult?.saved?.blobUrl &&
+            downloadResult.saved.mime === "application/pdf") ? (
           <iframe
             title={fileName}
-            src={downloadResult.saved.blobUrl}
+            src={inlineMedia?.blobUrl ?? downloadResult?.saved?.blobUrl}
             className="h-full min-h-[70vh] w-full border-0 bg-white"
           />
-        ) : preview?.isBinary &&
-          downloadResult?.saved?.blobUrl &&
-          downloadResult.saved.mime?.startsWith("image/") ? (
-          <div className="flex h-full items-center justify-center p-4">
+        ) : (inlineMedia?.mime.startsWith("image/") && inlineMedia.blobUrl) ||
+          (preview?.isBinary &&
+            downloadResult?.saved?.blobUrl &&
+            downloadResult.saved.mime?.startsWith("image/")) ? (
+          <div className="flex min-h-full items-start justify-center p-3">
             <img
-              src={downloadResult.saved.blobUrl}
+              src={inlineMedia?.blobUrl ?? downloadResult?.saved?.blobUrl}
               alt={fileName}
-              className="max-h-full max-w-full rounded-lg object-contain"
+              className="h-auto max-w-full rounded-lg object-contain"
             />
           </div>
         ) : preview?.isBinary ? (
