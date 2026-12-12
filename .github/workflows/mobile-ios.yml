@@ -268,6 +268,19 @@ jobs:
             --apiKey "$APP_STORE_CONNECT_KEY_ID" \
             --apiIssuer "$APP_STORE_CONNECT_ISSUER_ID"
 
+      - name: Enable internal TestFlight testing
+        if: github.event_name == 'workflow_dispatch' && env.RELEASE_TAG == ''
+        env:
+          APP_STORE_CONNECT_KEY_ID: ${{ secrets.APP_STORE_CONNECT_KEY_ID }}
+          APP_STORE_CONNECT_ISSUER_ID: ${{ secrets.APP_STORE_CONNECT_ISSUER_ID }}
+          APP_STORE_CONNECT_API_KEY: ${{ secrets.APP_STORE_CONNECT_API_KEY }}
+        run: |
+          if [ -z "$APP_STORE_CONNECT_KEY_ID" ] || [ -z "$APP_STORE_CONNECT_ISSUER_ID" ] || [ -z "$APP_STORE_CONNECT_API_KEY" ]; then
+            exit 0
+          fi
+          printf '%s' "${{ steps.version.outputs.build_number }}" > "$RUNNER_TEMP/build-number.txt"
+          ruby scripts/testflight-internal.rb "$RUNNER_TEMP/build-number.txt"
+
       - name: Upload to the release
         if: env.RELEASE_TAG != ''
         env:

@@ -68,10 +68,20 @@ elsif previous['attributes']['usesNonExemptEncryption'] == false
 else
   raise 'Previous encryption classification unavailable; complete compliance in App Store Connect'
 end
-detail = api('get', "/v1/builds/#{build['id']}/buildBetaDetail")['data']['attributes']
-puts JSON.generate(internalBuildState: detail['internalBuildState'], hasAccessToAllBuilds: group['attributes']['hasAccessToAllBuilds'])
+detail = nil
+12.times do
+  detail = api('get', "/v1/builds/#{build['id']}/buildBetaDetail")['data']['attributes']
+  puts JSON.generate(internalBuildState: detail['internalBuildState'], hasAccessToAllBuilds: group['attributes']['hasAccessToAllBuilds'])
+  break if detail['internalBuildState'] == 'IN_BETA_TESTING'
+  break unless group['attributes']['hasAccessToAllBuilds'] && detail['internalBuildState'] == 'READY_FOR_BETA_TESTING'
+  sleep 5
+end
 # Apple's public API rejects assigning builds to internal groups. Existing
-# automatic internal distribution can already make this candidate available;
+# automatic internal distribution (`hasAccessToAllBuilds: true`) transitions
+# READY_FOR_BETA_TESTING -> IN_BETA_TESTING automatically after compliance is set;
 # otherwise an administrator must add it through App Store Connect's UI.
-raise 'Add this processed build to the internal group in App Store Connect' unless detail['internalBuildState'] == 'IN_BETA_TESTING'
+unless detail['internalBuildState'] == 'IN_BETA_TESTING' ||
+       (group['attributes']['hasAccessToAllBuilds'] && detail['internalBuildState'] == 'READY_FOR_BETA_TESTING')
+  raise 'Add this processed build to the internal group in App Store Connect'
+end
 puts JSON.generate(build: number, internalBuildState: detail['internalBuildState'], externalBuildState: detail['externalBuildState'])
