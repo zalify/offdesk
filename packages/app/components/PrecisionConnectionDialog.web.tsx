@@ -286,23 +286,7 @@ export function PrecisionConnectionDialog({
       data-testid="precision-connection-dialog"
     >
       <DialogHeader>
-        <div className="flex items-center justify-between gap-2">
-          <DialogTitle>{isZh ? "Hub 连接与线路切换" : "Hub Connection & Routes"}</DialogTitle>
-          {secure ? (
-            <Button
-              variant="outline"
-              size="xs"
-              disabled={checking}
-              onClick={() => void handleCheck()}
-            >
-              <RefreshCw
-                size={12}
-                className={cn(checking && "animate-spin")}
-              />
-              <span>{isZh ? "重新测速" : "Re-check"}</span>
-            </Button>
-          ) : null}
-        </div>
+        <DialogTitle>{isZh ? "Hub 连接与线路切换" : "Hub Connection & Routes"}</DialogTitle>
         <DialogDescription>
           {isZh
             ? "在同局域网 Wi-Fi 下推荐切到 WLAN 直连，传大文件速度更快、延迟更低。"
@@ -383,6 +367,20 @@ export function PrecisionConnectionDialog({
       </DialogBody>
 
       <DialogFooter>
+        {secure ? (
+          <Button
+            variant="outline"
+            size="sm"
+            disabled={checking}
+            onClick={() => void handleCheck()}
+          >
+            <RefreshCw
+              size={13}
+              className={cn(checking && "animate-spin")}
+            />
+            <span>{isZh ? "重新测速" : "Re-check"}</span>
+          </Button>
+        ) : null}
         <Button variant="default" size="sm" onClick={() => onOpenChange(false)}>
           {isZh ? "完成" : "Done"}
         </Button>

@@ -180,7 +180,7 @@ export function DialogHeader({
 }: React.ComponentProps<typeof CossDialogHeader>): React.ReactElement {
   return (
     <CossDialogHeader
-      className={cn("gap-1.5 px-6 pt-6 pb-4 max-sm:px-4 max-sm:pt-5 max-sm:pb-3", className)}
+      className={cn("gap-1.5 ps-6 pe-12 pt-6 pb-4 max-sm:ps-4 max-sm:pe-12 max-sm:pt-5 max-sm:pb-3", className)}
       {...props}
     />
   );

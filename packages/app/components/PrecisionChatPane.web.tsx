@@ -50,6 +50,7 @@ import {
   type ChatAgentActivity,
   type ChatQueuedPrompt,
 } from "./PrecisionChatComposer.web";
+import { deriveThreadRecap } from "@/lib/threadTitleAndRecap";
 import { PrecisionChatStepsPanel } from "./PrecisionChatStepsPanel.web";
 import { PrecisionQuestionCard } from "./PrecisionQuestionCard.web";
 import "./PrecisionChatPane.css";
@@ -272,6 +273,17 @@ export function PrecisionChatPane({
     () => extractLatestPlanSteps(transcriptMessages),
     [transcriptMessages],
   );
+  const threadRecap = useMemo(
+    () =>
+      deriveThreadRecap(
+        transcriptMessages,
+        fallbackMessages,
+        latestPlanSteps,
+        isZh,
+      ),
+    [fallbackMessages, isZh, latestPlanSteps, transcriptMessages],
+  );
+  const showStepsOrRecap = latestPlanSteps.length > 0 || Boolean(threadRecap);
 
   // Keep pinned to bottom whenever message content grows (streaming text,
   // markdown/image decode, transcript hydration) OR viewport resizes (iOS
@@ -810,9 +822,10 @@ export function PrecisionChatPane({
   return (
     <div className="@container flex h-full min-h-0 flex-row bg-surface font-sans text-foreground">
       <div className="flex min-h-0 min-w-0 flex-1 flex-col">
-        {latestPlanSteps.length > 0 ? (
+        {showStepsOrRecap ? (
           <PrecisionChatStepsPanel
             steps={latestPlanSteps}
+            recap={threadRecap}
             isZh={isZh}
             variant="bar"
           />
@@ -903,9 +916,10 @@ export function PrecisionChatPane({
       />
       </div>
 
-      {latestPlanSteps.length > 0 ? (
+      {showStepsOrRecap ? (
         <PrecisionChatStepsPanel
           steps={latestPlanSteps}
+          recap={threadRecap}
           isZh={isZh}
           variant="rail"
         />
