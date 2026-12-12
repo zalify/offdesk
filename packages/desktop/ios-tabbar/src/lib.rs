@@ -37,6 +37,40 @@ pub struct TabBarMetrics {
     pub visible: bool,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct IosCapabilities {
+    pub tab_bar: bool,
+    pub composer: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OpenComposerPayload {
+    pub placeholder: String,
+    pub text: Option<String>,
+    pub allow_images: bool,
+    pub theme: String,
+    pub tint_hex: Option<String>,
+    pub busy: Option<bool>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ComposerImagePayload {
+    pub name: String,
+    pub mime: String,
+    pub data: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OpenComposerResult {
+    pub cancelled: bool,
+    pub text: String,
+    pub images: Vec<ComposerImagePayload>,
+}
+
 #[tauri::command]
 async fn set_state<R: Runtime>(
     app: tauri::AppHandle<R>,
@@ -86,9 +120,64 @@ async fn get_metrics<R: Runtime>(app: tauri::AppHandle<R>) -> Result<TabBarMetri
     }
 }
 
+#[tauri::command]
+async fn get_capabilities<R: Runtime>(app: tauri::AppHandle<R>) -> Result<IosCapabilities, String> {
+    #[cfg(target_os = "ios")]
+    {
+        let handle = app.state::<IosTabBar<R>>().0.clone();
+        tauri::async_runtime::spawn_blocking(move || {
+            handle
+                .run_mobile_plugin("getCapabilities", serde_json::json!({}))
+                .map_err(|e| e.to_string())
+        })
+        .await
+        .map_err(|e| e.to_string())?
+    }
+    #[cfg(not(target_os = "ios"))]
+    {
+        let _ = app;
+        Ok(IosCapabilities {
+            tab_bar: false,
+            composer: false,
+        })
+    }
+}
+
+#[tauri::command]
+async fn open_composer<R: Runtime>(
+    app: tauri::AppHandle<R>,
+    payload: OpenComposerPayload,
+) -> Result<OpenComposerResult, String> {
+    #[cfg(target_os = "ios")]
+    {
+        let handle = app.state::<IosTabBar<R>>().0.clone();
+        tauri::async_runtime::spawn_blocking(move || {
+            handle
+                .run_mobile_plugin("openComposer", payload)
+                .map_err(|e| e.to_string())
+        })
+        .await
+        .map_err(|e| e.to_string())?
+    }
+    #[cfg(not(target_os = "ios"))]
+    {
+        let _ = (app, payload);
+        Ok(OpenComposerResult {
+            cancelled: true,
+            text: String::new(),
+            images: Vec::new(),
+        })
+    }
+}
+
 pub fn init<R: Runtime>() -> TauriPlugin<R> {
     Builder::new("offdesk-ios-tabbar")
-        .invoke_handler(tauri::generate_handler![set_state, get_metrics])
+        .invoke_handler(tauri::generate_handler![
+            set_state,
+            get_metrics,
+            get_capabilities,
+            open_composer
+        ])
         .setup(|app, api| {
             #[cfg(target_os = "ios")]
             {

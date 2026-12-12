@@ -6,6 +6,8 @@ Default permissions for the native iOS UITabBar plugin
 
 - `allow-set-state`
 - `allow-get-metrics`
+- `allow-get-capabilities`
+- `allow-open-composer`
 
 ## Permission Table
 
@@ -15,6 +17,32 @@ Default permissions for the native iOS UITabBar plugin
 <th>Description</th>
 </tr>
 
+
+<tr>
+<td>
+
+`offdesk-ios-tabbar:allow-get-capabilities`
+
+</td>
+<td>
+
+Enables the get_capabilities command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`offdesk-ios-tabbar:deny-get-capabilities`
+
+</td>
+<td>
+
+Denies the get_capabilities command without any pre-configured scope.
+
+</td>
+</tr>
 
 <tr>
 <td>
@@ -38,6 +66,32 @@ Enables the get_metrics command without any pre-configured scope.
 <td>
 
 Denies the get_metrics command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`offdesk-ios-tabbar:allow-open-composer`
+
+</td>
+<td>
+
+Enables the open_composer command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`offdesk-ios-tabbar:deny-open-composer`
+
+</td>
+<td>
+
+Denies the open_composer command without any pre-configured scope.
 
 </td>
 </tr>
