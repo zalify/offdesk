@@ -1,6 +1,5 @@
 import React, { useCallback, useMemo, useState, type ReactNode } from "react";
 import {
-  Bot,
   CheckSquare,
   ChevronDown,
   ChevronLeft,
@@ -16,6 +15,7 @@ import {
   Settings,
   Shapes,
   SlidersHorizontal,
+  Sparkles,
   X,
 } from "lucide-react";
 import type { LocalAgentTaskRecord } from "@offdesk/shared";
@@ -153,7 +153,7 @@ export function PrecisionMobileShell({
   const iosTabItems = useMemo<NativeIosTabItem[]>(
     () => [
       { id: "chat", title: isZh ? "对话" : "Chat", icon: "chat" },
-      { id: "bots", title: "Bots", icon: "bots" },
+      { id: "bots", title: isZh ? "智能体" : "Agents", icon: "bots" },
       { id: "tasks", title: isZh ? "任务" : "Tasks", icon: "tasks" },
       { id: "docs", title: isZh ? "产出" : "Artifacts", icon: "shapes" },
       { id: "files", title: isZh ? "文件" : "Files", icon: "files" },
@@ -304,7 +304,7 @@ export function PrecisionMobileShell({
     icon: React.ComponentType<{ size?: number; strokeWidth?: number }>;
   }[] = [
     { id: "chat", label: isZh ? "对话" : "Chat", icon: MessageSquare },
-    { id: "bots", label: "Bots", icon: Bot },
+    { id: "bots", label: isZh ? "智能体" : "Agents", icon: Sparkles },
     { id: "tasks", label: isZh ? "任务" : "Tasks", icon: CheckSquare },
     { id: "docs", label: isZh ? "产出" : "Artifacts", icon: Shapes },
     { id: "files", label: isZh ? "文件" : "Files", icon: Folder },
@@ -390,17 +390,17 @@ export function PrecisionMobileShell({
           <div
             className="flex min-h-0 flex-1 flex-col gap-0.5 overflow-y-auto border-t border-border-outline pt-2"
             role="list"
-            aria-label="Bots"
+            aria-label={isZh ? "智能体" : "Agents"}
             data-testid="precision-mobile-agents-list"
           >
             <div className="px-2 pb-1 text-xs font-medium text-foreground-muted">
-              {`Bots (${agents.length})`}
+              {isZh ? `智能体 (${agents.length})` : `Agents (${agents.length})`}
             </div>
             {agents.length === 0 ? (
               <div className="px-2 py-4 text-xs leading-relaxed text-foreground-muted">
                 {isZh
                   ? "还没有 AI 同事。点击上方「新建 Bot」开始创建。"
-                  : "No Bots yet. Tap New Bot above to create one."}
+                  : "No Agents yet. Tap New above to create one."}
               </div>
             ) : (
               agents.map((agent) => {
@@ -930,7 +930,7 @@ export function PrecisionMobileShell({
               variant="ghost"
               size="icon-sm"
               onClick={() => setBotChatOpen(false)}
-              aria-label={isZh ? "返回 Bots 列表" : "Back to Bots"}
+              aria-label={isZh ? "返回智能体列表" : "Back to Agents"}
               data-testid="precision-mobile-bots-back-btn"
             >
               <ChevronLeft size={19} strokeWidth={2} />
@@ -954,7 +954,7 @@ export function PrecisionMobileShell({
             ) : null}
             <span className="truncate text-sm font-semibold text-foreground">
               {showingBotsRoster
-                ? `Bots${agents.length > 0 ? ` (${agents.length})` : ""}`
+                ? `${isZh ? "智能体" : "Agents"}${agents.length > 0 ? ` (${agents.length})` : ""}`
                 : showingConversation
                   ? activeAgent?.name ??
                     (activeThread
@@ -1035,11 +1035,11 @@ export function PrecisionMobileShell({
             {agents.length === 0 ? (
               <div className="flex flex-1 flex-col items-center justify-center gap-3 px-6 text-center">
                 <span className="inline-flex h-12 w-12 items-center justify-center rounded-2xl border border-border-outline bg-background text-foreground-muted">
-                  <Bot size={22} strokeWidth={1.7} />
+                  <Sparkles size={22} strokeWidth={1.7} />
                 </span>
                 <div className="flex flex-col gap-1">
                   <div className="text-sm font-semibold text-foreground">
-                    {isZh ? "还没有常驻 Bot" : "No Bots yet"}
+                    {isZh ? "还没有智能体" : "No Agents yet"}
                   </div>
                   <div className="text-xs leading-relaxed text-foreground-muted">
                     {isZh
@@ -1060,7 +1060,7 @@ export function PrecisionMobileShell({
                 ) : null}
               </div>
             ) : (
-              <div className="flex flex-col gap-1.5" role="list" aria-label="Bots">
+              <div className="flex flex-col gap-1.5" role="list" aria-label={isZh ? "智能体" : "Agents"}>
                 {agents.map((agent) => {
                   const active = activeThread?.id === agent.terminalId;
                   const initial = (agent.name.trim()[0] ?? "B").toUpperCase();

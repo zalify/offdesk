@@ -1,7 +1,7 @@
 export const zhCN = {
   // Primary navigation
   "nav.chat": "对话",
-  "nav.bots": "Bots",
+  "nav.bots": "智能体",
   "nav.tasks": "任务",
   "nav.docsCanvas": "产出",
   "nav.files": "文件",
