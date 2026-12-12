@@ -40,7 +40,11 @@ import type {
   TerminalTranscriptMessage,
 } from "@/lib/terminalTranscriptApi";
 import type { HubChatMessage } from "@/lib/usePrecisionHubChat";
-import { Button, UnstyledAction } from "@/components/odk-ui";
+import { ActionChip, Badge, Button, UnstyledAction } from "@/components/odk-ui";
+import {
+  ConversationAgentLogo,
+  resolveConversationAgent,
+} from "./PrecisionAgentIcon.web";
 import {
   PrecisionChatComposer,
   type ChatAgentActivity,
@@ -647,20 +651,99 @@ export function PrecisionChatPane({
               ),
             )
           ) : (
-            <div className="px-0.5 py-4 text-sm leading-[22px] text-foreground-muted">
-              {t("tasks.defaultRefHint")}
+            <div
+              className="flex min-h-[46vh] flex-col items-center justify-center gap-4 px-4 py-10 text-center"
+              data-testid="precision-chat-empty-state"
+            >
+              <div className="flex h-11 w-11 items-center justify-center rounded-2xl border border-border-outline bg-background shadow-xs">
+                {activeBotName ? (
+                  <span className="text-base font-semibold text-foreground">
+                    {(activeBotName.trim()[0] ?? "B").toUpperCase()}
+                  </span>
+                ) : (
+                  <ConversationAgentLogo
+                    agent={resolveConversationAgent({
+                      agentKind: activeThread?.agentKind,
+                      title: activeThread?.title,
+                    })}
+                    size={22}
+                  />
+                )}
+              </div>
+
+              <div className="flex max-w-[360px] flex-col items-center gap-1.5">
+                <h3 className="text-[15px] font-semibold tracking-tight text-foreground">
+                  {activeBotName
+                    ? isZh
+                      ? `向 ${activeBotName} 发起对话`
+                      : `Message ${activeBotName}`
+                    : isZh
+                      ? "开始新对话"
+                      : "Start a new chat"}
+                </h3>
+                <div className="flex flex-wrap items-center justify-center gap-1.5">
+                  <Badge variant="outline" size="sm" className="font-mono">
+                    {displayRef}
+                  </Badge>
+                  {activeThread?.cwd ? (
+                    <span className="max-w-[240px] truncate rounded-md border border-border-outline bg-background px-2 py-0.5 font-mono text-[11px] text-foreground-muted">
+                      {activeThread.cwd.replace(/^\/Users\/[^/]+/, "~")}
+                    </span>
+                  ) : null}
+                </div>
+              </div>
+
+              <div className="flex max-w-[440px] flex-wrap items-center justify-center gap-2 pt-1">
+                {(activeBotName
+                  ? isZh
+                    ? [
+                        "汇报一下当前进展",
+                        "梳理接下来的待办",
+                        "帮我起草一份方案",
+                      ]
+                    : [
+                        "Give me a status update",
+                        "Review open tasks",
+                        "Draft a plan",
+                      ]
+                  : isZh
+                    ? [
+                        "概览当前目录结构",
+                        "查看最近代码改动",
+                        "帮我排查一个问题",
+                      ]
+                    : [
+                        "Explore this workspace",
+                        "Review recent git changes",
+                        "Help me debug an issue",
+                      ]
+                ).map((prompt) => (
+                  <ActionChip
+                    key={prompt}
+                    onClick={() => handleComposerSend(prompt)}
+                    className="h-auto rounded-full px-3 py-1.5 text-xs font-normal text-foreground-secondary hover:text-foreground"
+                  >
+                    {prompt}
+                  </ActionChip>
+                ))}
+              </div>
             </div>
           ),
     [
+      activeBotName,
+      activeThread?.agentKind,
+      activeThread?.cwd,
+      activeThread?.title,
       answeredQuestions,
       blocks,
+      displayRef,
       expandedToolGroups,
       fallbackMessages,
       handleAnswerQuestionStable,
+      handleComposerSend,
       handleProseClick,
       isLoadingTranscript,
       isZh,
-      t,
     ],
   );
 

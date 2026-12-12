@@ -978,7 +978,13 @@ export function PrecisionMobileShell({
               {showingBotsRoster
                 ? `Bots${agents.length > 0 ? ` (${agents.length})` : ""}`
                 : showingConversation
-                  ? activeAgent?.name ?? activeThread?.title ?? "ODK"
+                  ? activeAgent?.name ??
+                    (activeThread
+                      ? cleanConversationTitle(
+                          activeThread.title,
+                          formatThreadDisplayRef(activeThread),
+                        )
+                      : "ODK")
                   : activeNav === "tasks"
                     ? isZh
                       ? "任务"
