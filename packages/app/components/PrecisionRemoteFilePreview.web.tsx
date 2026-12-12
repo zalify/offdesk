@@ -11,7 +11,11 @@ import { readFile as apiReadFile, readRange as apiReadRange } from "@/lib/api";
 import { pathBasename } from "@/lib/assistantAttach";
 import { describeFetchError } from "@/lib/fetchRemoteFile";
 import { blobToBase64, downloadRemote } from "@/lib/fileManager";
-import { saveDownloadedFile, type SavedDownload } from "@/lib/saveDownload";
+import {
+  inferMimeFromFilename,
+  saveDownloadedFile,
+  type SavedDownload,
+} from "@/lib/saveDownload";
 import { useI18n } from "@/lib/i18n";
 import { useSecureConnectionStatus } from "@/lib/secureTransport";
 import {
@@ -173,7 +177,7 @@ export function PrecisionRemoteFilePreview({
         const dataBase64 = await blobToBase64(blob);
         return await saveDownloadedFile({
           filename: fileName,
-          mime: "application/octet-stream",
+          mime: inferMimeFromFilename(fileName),
           dataBase64,
         });
       } catch (rangeErr) {
@@ -351,11 +355,11 @@ export function PrecisionRemoteFilePreview({
               </span>
               {downloadResult.saved.open ? (
                 <Button
-                  variant="outline"
+                  variant="default"
                   size="xs"
                   onClick={() => void downloadResult.saved?.open?.()}
                 >
-                  {isZh ? "打开文件" : "Open file"}
+                  {isZh ? "用其他 App 打开" : "Open / Share"}
                 </Button>
               ) : null}
             </>
@@ -391,6 +395,24 @@ export function PrecisionRemoteFilePreview({
               <Download size={14} strokeWidth={2} />
               <span>{isZh ? "下载到本地" : "Download file"}</span>
             </Button>
+          </div>
+        ) : preview?.isBinary &&
+          downloadResult?.saved?.blobUrl &&
+          downloadResult.saved.mime === "application/pdf" ? (
+          <iframe
+            title={fileName}
+            src={downloadResult.saved.blobUrl}
+            className="h-full min-h-[70vh] w-full border-0 bg-white"
+          />
+        ) : preview?.isBinary &&
+          downloadResult?.saved?.blobUrl &&
+          downloadResult.saved.mime?.startsWith("image/") ? (
+          <div className="flex h-full items-center justify-center p-4">
+            <img
+              src={downloadResult.saved.blobUrl}
+              alt={fileName}
+              className="max-h-full max-w-full rounded-lg object-contain"
+            />
           </div>
         ) : preview?.isBinary ? (
           <div className="flex h-full flex-col items-center justify-center gap-3 p-6 text-center">
@@ -438,11 +460,11 @@ export function PrecisionRemoteFilePreview({
                 </span>
                 {downloadResult.saved.open ? (
                   <Button
-                    variant="outline"
-                    size="xs"
+                    variant="default"
+                    size="sm"
                     onClick={() => void downloadResult.saved?.open?.()}
                   >
-                    {isZh ? "打开文件" : "Open file"}
+                    {isZh ? "用其他 App 打开 / 存到文件" : "Open / Save to Files"}
                   </Button>
                 ) : null}
               </div>
