@@ -238,8 +238,8 @@ export function SectionCard({
 }: SectionCardProps): React.ReactElement {
   return (
     <CardFrame className={className} data-testid={dataTestId}>
-      <CardFrameHeader className="flex-row items-start justify-between gap-3">
-        <div className="flex min-w-0 flex-col gap-0.5">
+      <CardFrameHeader className="flex-col items-start gap-2 sm:flex-row sm:items-start sm:justify-between sm:gap-3">
+        <div className="flex w-full min-w-0 flex-col gap-0.5 sm:w-auto">
           <CardFrameTitle className="flex items-center gap-2">
             {icon}
             <span>{title}</span>
