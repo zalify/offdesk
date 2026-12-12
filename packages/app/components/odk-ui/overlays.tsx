@@ -4,7 +4,7 @@ import * as React from "react";
 import {
   Command,
   CommandCollection,
-  CommandDialog,
+  CommandDialog as CossCommandDialog,
   CommandDialogPopup,
   CommandEmpty,
   CommandFooter,
@@ -32,7 +32,7 @@ import {
   DialogViewport,
 } from "@/components/ui/dialog";
 import {
-  Sheet,
+  Sheet as CossSheet,
   SheetBackdrop,
   SheetClose,
   SheetDescription,
@@ -110,6 +110,7 @@ import {
   TooltipTrigger,
 } from "@/components/ui/tooltip";
 import { cn } from "@/lib/cn";
+import { useSuppressNativeIosTabBar } from "@/lib/iosTabBar";
 
 export interface DialogProps {
   open: boolean;
@@ -143,6 +144,8 @@ export function Dialog({
   "aria-label": ariaLabel,
   "data-testid": dataTestId,
 }: DialogProps): React.ReactElement {
+  useSuppressNativeIosTabBar(open);
+
   return (
     <CossDialog open={open} onOpenChange={onOpenChange}>
       <DialogPopup
@@ -157,13 +160,27 @@ export function Dialog({
   );
 }
 
+export function Sheet(
+  props: React.ComponentProps<typeof CossSheet>,
+): React.ReactElement {
+  useSuppressNativeIosTabBar(Boolean(props.open));
+  return <CossSheet {...props} />;
+}
+
+export function CommandDialog(
+  props: React.ComponentProps<typeof CossCommandDialog>,
+): React.ReactElement {
+  useSuppressNativeIosTabBar(Boolean(props.open));
+  return <CossCommandDialog {...props} />;
+}
+
 export function DialogHeader({
   className,
   ...props
 }: React.ComponentProps<typeof CossDialogHeader>): React.ReactElement {
   return (
     <CossDialogHeader
-      className={cn("gap-1.5 px-6 pt-6 pb-4", className)}
+      className={cn("gap-1.5 px-6 pt-6 pb-4 max-sm:px-4 max-sm:pt-5 max-sm:pb-3", className)}
       {...props}
     />
   );
@@ -202,8 +219,8 @@ export function DialogBody({
   ...props
 }: React.ComponentProps<typeof CossDialogPanel>): React.ReactElement {
   return (
-    <CossDialogPanel className="px-6 pt-1 pb-5" {...props}>
-      <div className={cn("flex flex-col gap-4", className)}>{children}</div>
+    <CossDialogPanel className="px-6 pt-1 pb-5 max-sm:px-4 max-sm:pb-4" {...props}>
+      <div className={cn("flex flex-col gap-4 max-sm:gap-3.5", className)}>{children}</div>
     </CossDialogPanel>
   );
 }
@@ -216,7 +233,10 @@ export function DialogFooter({
   return (
     <CossDialogFooter
       variant={variant}
-      className={cn("px-6 py-3.5", className)}
+      className={cn(
+        "px-6 py-3.5 max-sm:px-4 max-sm:pt-3 max-sm:pb-[max(16px,env(safe-area-inset-bottom))]",
+        className,
+      )}
       {...props}
     />
   );
@@ -273,7 +293,6 @@ FloatingMenuItem.displayName = "FloatingMenuItem";
 export {
   Command,
   CommandCollection,
-  CommandDialog,
   CommandDialogPopup,
   CommandEmpty,
   CommandFooter,
@@ -292,7 +311,6 @@ export {
   DialogPortal,
   DialogTrigger,
   DialogViewport,
-  Sheet,
   SheetBackdrop,
   SheetClose,
   SheetDescription,

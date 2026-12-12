@@ -434,7 +434,7 @@ export function PrecisionNewChatDialog({
               <span className="text-xs font-semibold text-foreground">
                 {isZh ? "Bot 身份信息" : "Bot identity"}
               </span>
-              <Badge variant="neutral">{isZh ? "固定在左侧 Bots 横排" : "Pinned in Bots"}</Badge>
+              <Badge variant="neutral">{isZh ? "固定在 Bots 列表" : "Pinned in Bots"}</Badge>
             </div>
             <Input
               size="sm"
