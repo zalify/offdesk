@@ -25,6 +25,11 @@ import {
 } from "@/lib/api";
 import { useCloudWorkspace } from "@/lib/cloudClient";
 import { cn } from "@/lib/cn";
+import {
+  deriveThreadTitleFromMessages,
+  deriveThreadTitleFromText,
+  isGenericThreadTitle,
+} from "@/lib/threadTitleAndRecap";
 import { useI18n } from "@/lib/i18n";
 import { lazyWithReload } from "@/lib/lazyWithReload";
 import {
@@ -353,11 +358,43 @@ export function PrecisionLiveBridge({
     [taskRefStore],
   );
 
+  const autoTitledRef = useRef<Map<string, string>>(new Map());
+
   const handleRenameThread = useCallback(
     (record: LocalAgentTaskRecord, nextTitle: string) =>
       renameThread(record, nextTitle, primaryMachine?.id),
     [primaryMachine?.id, renameThread],
   );
+
+  // Auto-update generic placeholder titles (e.g. "ODK-36", folder name, "Terminal")
+  // as the conversation progresses with the AI, without ever overwriting user-set titles
+  // or pinned Bot names.
+  useEffect(() => {
+    const thread = effectiveActiveThread;
+    if (!thread) return;
+    if (agentMembers.some((a) => a.terminalId === thread.id)) return;
+    if (!isGenericThreadTitle(thread.title, thread)) return;
+
+    const transcript = transcriptsByThread[thread.id] ?? [];
+    const fallback = messagesByThread[thread.id] ?? [];
+    const source =
+      transcript.length > 0
+        ? transcript.map((m) => ({ role: m.role, text: m.text }))
+        : fallback.map((m) => ({ role: m.role, text: m.text }));
+    if (source.length === 0) return;
+
+    const derived = deriveThreadTitleFromMessages(source);
+    if (!derived) return;
+    if (autoTitledRef.current.get(thread.id) === derived) return;
+    autoTitledRef.current.set(thread.id, derived);
+    void handleRenameThread(thread, derived);
+  }, [
+    agentMembers,
+    effectiveActiveThread,
+    handleRenameThread,
+    messagesByThread,
+    transcriptsByThread,
+  ]);
 
   const handleDeleteThread = useCallback(
     (record: LocalAgentTaskRecord) => {
@@ -462,6 +499,20 @@ export function PrecisionLiveBridge({
         });
 
       setComposerValueForThread(threadKey, "");
+
+      // Immediately replace a generic placeholder title (e.g. "ODK-36" or cwd name)
+      // on the first substantive prompt sent in a non-Bot conversation.
+      if (
+        !agentMembers.some((a) => a.terminalId === targetThread.id) &&
+        isGenericThreadTitle(targetThread.title, targetThread)
+      ) {
+        const autoTitle = deriveThreadTitleFromText(text);
+        if (autoTitle && autoTitledRef.current.get(targetThread.id) !== autoTitle) {
+          autoTitledRef.current.set(targetThread.id, autoTitle);
+          void handleRenameThread(targetThread, autoTitle);
+        }
+      }
+
       const isLiveTerminal =
         targetThread.agentKind === "terminal" ||
         Boolean(hubSnapshot?.terminals?.some((t) => t.id === targetThread.id));
@@ -473,8 +524,10 @@ export function PrecisionLiveBridge({
     },
     [
       activeDraftKey,
+      agentMembers,
       composerDraftsByThread,
       handleCreateSession,
+      handleRenameThread,
       hubChat,
       hubSnapshot?.terminals,
       primaryMachine?.id,

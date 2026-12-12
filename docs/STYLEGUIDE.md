@@ -56,4 +56,5 @@ Before merging any UI PR, verify:
 2. **1–2 click workflows**: starter prompts send immediately; common actions require no unnecessary modal/confirmation.
 3. **Copy quality**: concise, direct verbs and concrete nouns; never overclaim actions not backed by real state.
 4. **Alignment & breathing room**: consistent left grid, right-aligned counts/timestamps, no jammed toolbars.
-5. **Cross-platform**: respect macOS traffic-light gutter (`top: 36px` on desktop Tauri), `⌘` on Mac vs `Ctrl+` elsewhere, and clean mobile/compact responsiveness.
+5. **Dialog header close-button clearance**: `Dialog` renders a floating top-right `×` button (`showCloseButton = true`). Keep `DialogHeader` limited to title + description (with its built-in `pe-12` trailing gutter) and never place right-aligned action buttons in `DialogHeader` — move secondary actions (e.g. Refresh / Re-check) to `DialogFooter` or `DialogBody`, or disable `showCloseButton` if supplying a custom header bar.
+6. **Cross-platform**: respect macOS traffic-light gutter (`top: 36px` on desktop Tauri), `⌘` on Mac vs `Ctrl+` elsewhere, and clean mobile/compact responsiveness.
