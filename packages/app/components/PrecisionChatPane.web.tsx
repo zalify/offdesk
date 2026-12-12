@@ -224,10 +224,13 @@ export function PrecisionChatPane({
   const isZh = locale === "zh-CN";
 
   const scrollRef = useRef<HTMLDivElement | null>(null);
+  const contentRef = useRef<HTMLDivElement | null>(null);
   const endRef = useRef<HTMLDivElement | null>(null);
   const lastScrolledThreadIdRef = useRef<string | null>(null);
   const forceScrollBottomRef = useRef<boolean>(false);
   const pinnedToBottomRef = useRef<boolean>(true);
+  const lastScrollTopRef = useRef<number>(0);
+  const programmaticScrollUntilRef = useRef<number>(0);
 
   const [expandedToolGroups, setExpandedToolGroups] = useState<
     Record<string, boolean>
@@ -246,12 +249,20 @@ export function PrecisionChatPane({
   const threadKey = activeThread?.id ?? "__new__";
   const machineId = activeThread?.machineId || "";
 
-  const handleComposerResize = useCallback(() => {
-    if (pinnedToBottomRef.current && scrollRef.current) {
-      scrollRef.current.scrollTop = scrollRef.current.scrollHeight;
-      setShowJumpLatest(false);
-    }
+  const scrollToBottom = useCallback(() => {
+    const el = scrollRef.current;
+    if (!el) return;
+    programmaticScrollUntilRef.current = Date.now() + 180;
+    el.scrollTop = el.scrollHeight;
+    lastScrollTopRef.current = el.scrollTop;
+    setShowJumpLatest(false);
   }, []);
+
+  const handleComposerResize = useCallback(() => {
+    if (pinnedToBottomRef.current) {
+      scrollToBottom();
+    }
+  }, [scrollToBottom]);
 
   const blocks = useMemo(
     () => groupTranscriptBlocks(transcriptMessages),
@@ -261,6 +272,36 @@ export function PrecisionChatPane({
     () => extractLatestPlanSteps(transcriptMessages),
     [transcriptMessages],
   );
+
+  // Keep pinned to bottom whenever message content grows (streaming text,
+  // markdown/image decode, transcript hydration) OR viewport resizes (iOS
+  // keyboard, native tabbar show/hide, orientation change).
+  useEffect(() => {
+    const scrollEl = scrollRef.current;
+    const contentEl = contentRef.current;
+    if (!scrollEl || !contentEl || typeof ResizeObserver === "undefined") {
+      return;
+    }
+    const observer = new ResizeObserver(() => {
+      if (pinnedToBottomRef.current) {
+        scrollToBottom();
+      }
+    });
+    observer.observe(scrollEl);
+    observer.observe(contentEl);
+    return () => observer.disconnect();
+  }, [scrollToBottom]);
+
+  // On iOS WKWebView foreground resume, restore bottom pin if we were pinned.
+  useEffect(() => {
+    const onVisibility = () => {
+      if (document.visibilityState === "visible" && pinnedToBottomRef.current) {
+        requestAnimationFrame(() => scrollToBottom());
+      }
+    };
+    document.addEventListener("visibilitychange", onVisibility);
+    return () => document.removeEventListener("visibilitychange", onVisibility);
+  }, [scrollToBottom]);
 
   // Always jump straight to the bottom when opening a thread (once its messages load),
   // or when the user just sent a message, or when already pinned near the bottom.
@@ -278,10 +319,7 @@ export function PrecisionChatPane({
       forceScrollBottomRef.current = false;
       pinnedToBottomRef.current = true;
       requestAnimationFrame(() => {
-        if (scrollRef.current) {
-          scrollRef.current.scrollTop = scrollRef.current.scrollHeight;
-        }
-        setShowJumpLatest(false);
+        scrollToBottom();
       });
       return;
     }
@@ -290,10 +328,7 @@ export function PrecisionChatPane({
       forceScrollBottomRef.current = false;
       pinnedToBottomRef.current = true;
       requestAnimationFrame(() => {
-        if (scrollRef.current) {
-          scrollRef.current.scrollTop = scrollRef.current.scrollHeight;
-        }
-        setShowJumpLatest(false);
+        scrollToBottom();
       });
       return;
     }
@@ -301,18 +336,43 @@ export function PrecisionChatPane({
     const distFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
     if (pinnedToBottomRef.current || distFromBottom < 160) {
       pinnedToBottomRef.current = true;
-      el.scrollTop = el.scrollHeight;
-      setShowJumpLatest(false);
+      scrollToBottom();
     }
-  }, [activeThread?.id, transcriptMessages.length, fallbackMessages.length]);
+  }, [
+    activeThread?.id,
+    transcriptMessages.length,
+    fallbackMessages.length,
+    scrollToBottom,
+  ]);
 
   const handleScroll = useCallback(() => {
     const el = scrollRef.current;
     if (!el) return;
-    const distFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
-    pinnedToBottomRef.current = distFromBottom <= 80;
-    setShowJumpLatest(distFromBottom > 180);
-  }, []);
+    const prevTop = lastScrollTopRef.current;
+    const nextTop = el.scrollTop;
+    lastScrollTopRef.current = nextTop;
+
+    // Ignore scroll events triggered by our own programmatic scrollToBottom
+    // or layout growth (where scrollTop didn't actually move upward).
+    if (Date.now() < programmaticScrollUntilRef.current) {
+      return;
+    }
+
+    const distFromBottom = el.scrollHeight - nextTop - el.clientHeight;
+    if (distFromBottom <= 80) {
+      pinnedToBottomRef.current = true;
+      setShowJumpLatest(false);
+    } else if (nextTop < prevTop - 6) {
+      // Only unpin when the user intentionally scrolls upward.
+      pinnedToBottomRef.current = false;
+      setShowJumpLatest(distFromBottom > 180);
+    } else if (pinnedToBottomRef.current) {
+      // Content grew or viewport shrank while pinned — keep glued to bottom.
+      scrollToBottom();
+    } else {
+      setShowJumpLatest(distFromBottom > 180);
+    }
+  }, [scrollToBottom]);
 
   const handleComposerSend = useCallback(
     (finalText: string) => {
@@ -766,7 +826,10 @@ export function PrecisionChatPane({
           style={{ overflowAnchor: "none" }}
           onScroll={handleScroll}
         >
-          <div className="mx-auto flex w-full min-w-0 max-w-[780px] flex-col gap-4">
+          <div
+            ref={contentRef}
+            className="mx-auto flex w-full min-w-0 max-w-[780px] flex-col gap-4"
+          >
             {renderedMessages}
 
             {agentActivity?.busy ? (
@@ -811,10 +874,7 @@ export function PrecisionChatPane({
               className="pointer-events-auto h-[30px] rounded-full bg-surface/95 px-3 text-xs shadow-md backdrop-blur-md transition-transform hover:-translate-y-px"
               onClick={() => {
                 pinnedToBottomRef.current = true;
-                setShowJumpLatest(false);
-                if (scrollRef.current) {
-                  scrollRef.current.scrollTop = scrollRef.current.scrollHeight;
-                }
+                scrollToBottom();
               }}
             >
               <ArrowDown size={13} strokeWidth={2} />
