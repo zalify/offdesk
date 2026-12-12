@@ -119,7 +119,21 @@ export function PrecisionChatComposer({
     null,
   );
   const [nativeSending, setNativeSending] = useState(false);
+  const [stopping, setStopping] = useState(false);
   const nativeComposerSupported = useNativeIosComposerSupported();
+
+  useEffect(() => {
+    if (!agentActivity?.busy) {
+      setStopping(false);
+    }
+  }, [agentActivity?.busy]);
+
+  const handleStopClick = useCallback(() => {
+    if (!onInterrupt || stopping) return;
+    setStopping(true);
+    onInterrupt();
+    window.setTimeout(() => setStopping(false), 2500);
+  }, [onInterrupt, stopping]);
 
   // Staged attachments scoped per thread and persisted across nav switches
   const attachmentsByThread = useSyncExternalStore(
@@ -612,11 +626,24 @@ export function PrecisionChatComposer({
                   size="sm"
                   className="h-8 shrink-0 gap-1.5 rounded-full border-danger/35 bg-danger/10 px-3 text-xs font-medium text-danger hover:bg-danger/15 hover:text-danger"
                   data-testid="coss-composer-stop-btn"
-                  onClick={onInterrupt}
+                  disabled={stopping}
+                  onClick={handleStopClick}
                   aria-label={isZh ? "停止生成" : "Stop generating"}
                 >
-                  <Square size={11} className="fill-current" />
-                  <span>{isZh ? "停止" : "Stop"}</span>
+                  {stopping ? (
+                    <Loader2 size={12} className="animate-spin" />
+                  ) : (
+                    <Square size={11} className="fill-current" />
+                  )}
+                  <span>
+                    {stopping
+                      ? isZh
+                        ? "停止中…"
+                        : "Stopping…"
+                      : isZh
+                        ? "停止"
+                        : "Stop"}
+                  </span>
                 </Button>
               ) : (
                 <Button
@@ -797,15 +824,28 @@ export function PrecisionChatComposer({
                       !canSend && "h-8 gap-1.5 px-3 text-xs font-medium",
                     )}
                     data-testid="coss-composer-stop-btn"
-                    onClick={onInterrupt}
+                    disabled={stopping}
+                    onClick={handleStopClick}
                     aria-label={isZh ? "停止生成" : "Stop generating"}
                     title={
                       isZh ? "停止生成 (发送 Esc 中断)" : "Stop generating (Esc)"
                     }
                   >
-                    <Square size={11} className="fill-current" />
+                    {stopping ? (
+                      <Loader2 size={12} className="animate-spin" />
+                    ) : (
+                      <Square size={11} className="fill-current" />
+                    )}
                     {!canSend ? (
-                      <span>{isZh ? "停止" : "Stop"}</span>
+                      <span>
+                        {stopping
+                          ? isZh
+                            ? "停止中…"
+                            : "Stopping…"
+                          : isZh
+                            ? "停止"
+                            : "Stop"}
+                      </span>
                     ) : null}
                   </Button>
                 ) : null}

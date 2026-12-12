@@ -430,7 +430,10 @@ export function usePrecisionTranscripts({
       });
 
       const deviceId = getDeviceId();
-      const machineId = thread.machineId;
+      const liveTerm = (hubSnapshot?.terminals ?? []).find(
+        (t) => t.id === thread.id,
+      );
+      const machineId = thread.machineId || liveTerm?.machine_id || "";
 
       if (machineId) {
         // 1. If this thread is an agent_session, call its cancel API as well.
@@ -442,6 +445,7 @@ export function usePrecisionTranscripts({
         }
 
         // 2. Send Escape (\x1b) over a one-shot terminal WS to cleanly cancel CLI agents (agy/claude/codex).
+        // Send promptly after attach opens (and repeat once 150ms later so tmux escape-time never eats it).
         try {
           await requestControl(machineId, deviceId).catch(() => {});
           await new Promise<void>((resolve) => {
@@ -449,14 +453,17 @@ export function usePrecisionTranscripts({
             ws.binaryType = "arraybuffer";
             let sent = false;
             let done = false;
-            let drain: ReturnType<typeof setInterval> | undefined;
-            let drainedAt: number | null = null;
+            let openDelay: ReturnType<typeof setTimeout> | undefined;
+            let secondEsc: ReturnType<typeof setTimeout> | undefined;
+            let closeDelay: ReturnType<typeof setTimeout> | undefined;
             const finish = () => {
               if (done) return;
               done = true;
-              clearTimeout(timer);
-              clearInterval(drain);
-              ws.onmessage = ws.onerror = ws.onclose = null;
+              clearTimeout(hardTimer);
+              if (openDelay) clearTimeout(openDelay);
+              if (secondEsc) clearTimeout(secondEsc);
+              if (closeDelay) clearTimeout(closeDelay);
+              ws.onopen = ws.onmessage = ws.onerror = ws.onclose = null;
               try {
                 ws.close();
               } catch {
@@ -473,26 +480,22 @@ export function usePrecisionTranscripts({
                 finish();
                 return;
               }
-              drain = setInterval(() => {
-                if (ws.bufferedAmount !== 0) {
-                  drainedAt = null;
-                  return;
+              secondEsc = setTimeout(() => {
+                if (done) return;
+                try {
+                  ws.send(JSON.stringify({ type: "input", data: "\x1b" }));
+                } catch {
+                  // Ignore if already closed
                 }
-                drainedAt ??= Date.now();
-                if (Date.now() - drainedAt >= 180) finish();
-              }, 25);
+                closeDelay = setTimeout(finish, 260);
+              }, 160);
             };
-            const timer = setTimeout(() => {
-              if (!sent && ws.readyState === WebSocket.OPEN) {
-                sendEsc();
-                setTimeout(finish, 250);
-              } else {
-                finish();
-              }
-            }, 3500);
+            const hardTimer = setTimeout(finish, 4000);
             ws.onerror = ws.onclose = finish;
-            ws.onmessage = (event) => {
-              if (typeof event.data === "string") return;
+            ws.onopen = () => {
+              openDelay = setTimeout(sendEsc, 150);
+            };
+            ws.onmessage = () => {
               sendEsc();
             };
           });
