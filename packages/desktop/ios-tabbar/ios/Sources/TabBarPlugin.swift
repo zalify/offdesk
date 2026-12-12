@@ -21,6 +21,11 @@ private struct TabBarMetricsResult: Encodable {
   let visible: Bool
 }
 
+private struct IosCapabilitiesResult: Encodable {
+  let tabBar: Bool
+  let composer: Bool
+}
+
 final class OffdeskTabBarPlugin: Plugin, UITabBarDelegate {
   private weak var webView: WKWebView?
   private var tabBar: UITabBar?
@@ -28,6 +33,7 @@ final class OffdeskTabBarPlugin: Plugin, UITabBarDelegate {
   private var desiredVisible: Bool = false
   private var keyboardVisible: Bool = false
   private var lastSignature: String = ""
+  private var activeComposer: AnyObject?
 
   override func load(webview: WKWebView) {
     self.webView = webview
@@ -134,6 +140,47 @@ final class OffdeskTabBarPlugin: Plugin, UITabBarDelegate {
         return
       }
       invoke.resolve(self.currentMetrics())
+    }
+  }
+
+  @objc public func getCapabilities(_ invoke: Invoke) {
+    let supportsComposer: Bool
+    if #available(iOS 16.0, *) {
+      supportsComposer = true
+    } else {
+      supportsComposer = false
+    }
+    invoke.resolve(IosCapabilitiesResult(tabBar: true, composer: supportsComposer))
+  }
+
+  @objc public func openComposer(_ invoke: Invoke) {
+    guard let args = try? invoke.parseArgs(ChatComposerArgs.self) else {
+      invoke.reject("Invalid openComposer arguments")
+      return
+    }
+    DispatchQueue.main.async { [weak self] in
+      guard let self = self else {
+        invoke.resolve(ChatComposerResult(cancelled: true, text: args.text ?? "", images: []))
+        return
+      }
+      guard #available(iOS 16.0, *),
+            let root = self.webView?.window?.rootViewController
+      else {
+        invoke.reject("Native composer requires iOS 16+")
+        return
+      }
+      let accentColor: UIColor
+      if let hex = args.tintHex, let parsed = Self.parseHexColor(hex) {
+        accentColor = parsed
+      } else {
+        accentColor = args.theme == "dark" ? .white : .label
+      }
+      let sheet = ChatComposerSheet(args: args, accentColor: accentColor) { [weak self] result in
+        self?.activeComposer = nil
+        invoke.resolve(result)
+      }
+      self.activeComposer = sheet
+      sheet.present(from: root)
     }
   }
 
