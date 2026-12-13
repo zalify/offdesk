@@ -536,7 +536,7 @@ export function LiveCanvasStage({
       <Dialog
         open={fullscreenOpen}
         onOpenChange={setFullscreenOpen}
-        className="max-w-5xl"
+        className="w-[96vw] max-w-[96vw]"
         data-testid="canvas-fullscreen-dialog"
       >
         <DialogHeader>
@@ -546,7 +546,7 @@ export function LiveCanvasStage({
             {taskRef ? <Badge variant="mono">{taskRef}</Badge> : null}
           </DialogTitle>
         </DialogHeader>
-        <DialogBody className="flex h-[75vh] flex-col gap-3 overflow-hidden">
+        <DialogBody className="flex h-[85vh] flex-col gap-3 overflow-hidden">
           {artboards.length > 1 ? (
             <div className="flex shrink-0 items-center gap-1.5 overflow-x-auto pb-1">
               {artboards.map((board) => {

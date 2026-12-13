@@ -6,6 +6,8 @@ import {
   FileText,
   Layers,
   Loader2,
+  Maximize2,
+  Minimize2,
   Pencil,
   Plus,
   RotateCcw,
@@ -33,6 +35,10 @@ import {
   ActionChip,
   Badge,
   Button,
+  Dialog,
+  DialogBody,
+  DialogHeader,
+  DialogTitle,
   IconButton,
   Input,
   SearchInput,
@@ -105,6 +111,7 @@ export function PrecisionDocsCanvasWorkspace({
   );
   const [viewMode, setViewMode] = useState<DocViewMode>("edit");
   const [stageScope, setStageScope] = useState<"thread" | "all">("thread");
+  const [fullscreen, setFullscreen] = useState(false);
 
   // Editor state for the active draft
   const [titleDraft, setTitleDraft] = useState("");
@@ -195,7 +202,7 @@ export function PrecisionDocsCanvasWorkspace({
     [scopedDrafts, selectedId],
   );
 
-  // Sync editor buffers when switching selected doc
+  // Sync editor buffers when switching selected doc; auto-open Canvas for wireframe docs
   useEffect(() => {
     if (!selectedDoc) {
       setTitleDraft("");
@@ -205,6 +212,13 @@ export function PrecisionDocsCanvasWorkspace({
     setTitleDraft(selectedDoc.title);
     setContentDraft(selectedDoc.content);
     setSavedAt(null);
+    const hasArtboards =
+      buildArtboardFromDoc(selectedDoc.title, selectedDoc.content).length > 0;
+    if (hasArtboards) {
+      setViewMode("canvas");
+    } else if (selectedDoc.content.trim().length > 0) {
+      setViewMode((prev) => (prev === "canvas" ? "preview" : prev));
+    }
   }, [selectedDoc?.id]);
 
   const isDirty =
@@ -327,6 +341,7 @@ export function PrecisionDocsCanvasWorkspace({
   );
 
   // ── Editor + Preview + Canvas pane (shared by both `nav` and `stage`) ────
+  const showCanvasTab = surface === "nav" || canvasArtboards.length > 0;
   const editorPane = (
     <div className="flex min-h-0 min-w-0 flex-1 flex-col bg-surface">
       {/* 40px flush action bar */}
@@ -338,7 +353,7 @@ export function PrecisionDocsCanvasWorkspace({
               [
                 { id: "edit", icon: Pencil, label: isZh ? "编辑" : "Edit" },
                 { id: "preview", icon: Eye, label: isZh ? "预览" : "Preview" },
-                ...(surface === "nav"
+                ...(showCanvasTab
                   ? ([{ id: "canvas", icon: Layers, label: isZh ? "画布" : "Canvas" }] as const)
                   : []),
               ] as const
@@ -385,6 +400,39 @@ export function PrecisionDocsCanvasWorkspace({
               <AtSign size={12} />
               <span>{isZh ? "引用" : "Cite"}</span>
             </Button>
+          ) : null}
+
+          {selectedDoc ? (
+            <IconButton
+              variant="ghost"
+              size="icon-xs"
+              data-testid="docs-workspace-fullscreen-btn"
+              onClick={() => setFullscreen((prev) => !prev)}
+              aria-label={
+                fullscreen
+                  ? isZh
+                    ? "退出全屏"
+                    : "Exit fullscreen"
+                  : isZh
+                    ? "全屏查看"
+                    : "Fullscreen"
+              }
+              title={
+                fullscreen
+                  ? isZh
+                    ? "退出全屏 (Esc)"
+                    : "Exit fullscreen (Esc)"
+                  : isZh
+                    ? "全屏查看"
+                    : "Fullscreen"
+              }
+            >
+              {fullscreen ? (
+                <Minimize2 size={13} strokeWidth={1.8} />
+              ) : (
+                <Maximize2 size={13} strokeWidth={1.8} />
+              )}
+            </IconButton>
           ) : null}
 
           {selectedDoc ? (
@@ -536,6 +584,44 @@ export function PrecisionDocsCanvasWorkspace({
           />
         </div>
       )}
+      {/* Fullscreen review dialog (accessible from both stage and nav modes) */}
+      <Dialog
+        open={fullscreen}
+        onOpenChange={setFullscreen}
+        className="w-[96vw] max-w-[96vw]"
+        data-testid="docs-workspace-fullscreen-dialog"
+      >
+        <DialogHeader>
+          <DialogTitle className="flex items-center gap-2">
+            {viewMode === "canvas" ? (
+              <Layers size={15} strokeWidth={1.75} className="text-foreground-muted" />
+            ) : (
+              <FileText size={15} strokeWidth={1.75} className="text-foreground-muted" />
+            )}
+            <span className="truncate">
+              {titleDraft || selectedDoc?.title || (isZh ? "未命名文档" : "Untitled Doc")}
+            </span>
+          </DialogTitle>
+        </DialogHeader>
+        <DialogBody className="flex h-[85vh] flex-col overflow-hidden p-0">
+          {viewMode === "canvas" ? (
+            <LiveCanvasStage
+              title={titleDraft || selectedDoc?.title || (isZh ? "线稿画布" : "Wireframe Canvas")}
+              taskRef={activeTaskRef}
+              artboards={canvasArtboards}
+              onSendInstruction={onSendCanvasInstruction}
+              className="h-full"
+            />
+          ) : (
+            <div className="h-full overflow-y-auto px-6 py-5">
+              <div
+                className="prose prose-sm dark:prose-invert max-w-none"
+                dangerouslySetInnerHTML={{ __html: previewHtml }}
+              />
+            </div>
+          )}
+        </DialogBody>
+      </Dialog>
     </div>
   );
 
