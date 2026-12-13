@@ -30,6 +30,10 @@ export interface UsePrecisionTranscriptsOptions {
   hubSnapshot: BrowserStateSnapshot | null;
   onHubSnapshot: (snap: BrowserStateSnapshot) => void;
   onFallbackSend: (thread: LocalAgentTaskRecord, text: string) => void;
+  /** Sends a JSON frame over the active `/ws/events` socket (returns true if sent). */
+  sendHubWsMessage?: (payload: Record<string, unknown>) => boolean;
+  /** Incremented each time `/ws/events` opens/reconnects so we re-subscribe with latest cursor. */
+  wsOpenGen?: number;
 }
 
 /**
@@ -42,6 +46,8 @@ export function usePrecisionTranscripts({
   hubSnapshot,
   onHubSnapshot,
   onFallbackSend,
+  sendHubWsMessage,
+  wsOpenGen = 0,
 }: UsePrecisionTranscriptsOptions) {
   const [transcriptsByThread, setTranscriptsByThread] = useState<
     Record<string, TerminalTranscriptMessage[]>
@@ -58,6 +64,12 @@ export function usePrecisionTranscripts({
   const [pendingTurnSinceByThread, setPendingTurnSinceByThread] = useState<
     Record<string, number>
   >({});
+  const [sendingByThread, setSendingByThread] = useState<
+    Record<string, boolean>
+  >({});
+  const [sendErrorByThread, setSendErrorByThread] = useState<
+    Record<string, string | null>
+  >({});
   const [stoppingByThread, setStoppingByThread] = useState<
     Record<string, boolean>
   >({});
@@ -67,6 +79,40 @@ export function usePrecisionTranscripts({
 
   const transcriptTailRef = useRef<Record<string, string>>({});
   const autoDrainedIdsRef = useRef<Set<string>>(new Set());
+  const wsLiveThreadsRef = useRef<Set<string>>(new Set());
+
+  const ingestTranscriptDelta = useCallback(
+    (terminalId: string, incoming: TerminalTranscriptMessage[]) => {
+      if (!terminalId) return;
+      wsLiveThreadsRef.current.add(terminalId);
+      setTranscriptLoadingId((cur) => (cur === terminalId ? null : cur));
+      if (incoming.length === 0) return;
+      setTranscriptsByThread((prev) => {
+        const merged = mergeTranscriptMessages(
+          prev[terminalId] ?? [],
+          incoming,
+          1200,
+        );
+        if (merged === prev[terminalId]) {
+          return prev;
+        }
+        const last = merged[merged.length - 1];
+        if (last && !last.id.startsWith("optimistic-")) {
+          transcriptTailRef.current[terminalId] = last.id;
+        }
+        if (last && last.role === "agent") {
+          setPendingTurnSinceByThread((p) => {
+            if (!(terminalId in p)) return p;
+            const next = { ...p };
+            delete next[terminalId];
+            return next;
+          });
+        }
+        return { ...prev, [terminalId]: merged };
+      });
+    },
+    [],
+  );
 
   const pollActiveTranscript = useCallback(
     async (
@@ -91,8 +137,11 @@ export function usePrecisionTranscripts({
             const merged = mergeTranscriptMessages(
               prev[thread.id] ?? [],
               res.messages,
-              400,
+              1200,
             );
+            if (merged === prev[thread.id]) {
+              return prev;
+            }
             const last = merged[merged.length - 1];
             if (last && !last.id.startsWith("optimistic-")) {
               transcriptTailRef.current[thread.id] = last.id;
@@ -138,10 +187,24 @@ export function usePrecisionTranscripts({
           const pendingItems = (queueSnap.items ?? []).filter(
             (item) => item.status === "queued",
           );
-          setQueuedByThread((prev) => ({
-            ...prev,
-            [thread.id]: pendingItems,
-          }));
+          setQueuedByThread((prev) => {
+            const cur = prev[thread.id] ?? [];
+            if (
+              cur.length === pendingItems.length &&
+              cur.every(
+                (item, idx) =>
+                  item.id === pendingItems[idx]?.id &&
+                  item.body === pendingItems[idx]?.body &&
+                  item.status === pendingItems[idx]?.status,
+              )
+            ) {
+              return prev;
+            }
+            return {
+              ...prev,
+              [thread.id]: pendingItems,
+            };
+          });
         }
       } catch {
         // Terminal may not have a JSONL agent transcript yet (plain shell)
@@ -154,6 +217,29 @@ export function usePrecisionTranscripts({
     [onHubSnapshot],
   );
 
+  // Subscribe to live WS `transcript_delta` push on `/ws/events` with SSE-style `after` cursor.
+  useEffect(() => {
+    if (!activeThread?.id || !activeThread.machineId || !sendHubWsMessage || wsOpenGen === 0) {
+      return;
+    }
+    const machineId = activeThread.machineId;
+    const terminalId = activeThread.id;
+    const after = transcriptTailRef.current[terminalId];
+    sendHubWsMessage({
+      type: "subscribe_transcript",
+      machine_id: machineId,
+      terminal_id: terminalId,
+      ...(after ? { after } : {}),
+    });
+    return () => {
+      sendHubWsMessage({
+        type: "unsubscribe_transcript",
+        machine_id: machineId,
+        terminal_id: terminalId,
+      });
+    };
+  }, [activeThread?.id, activeThread?.machineId, sendHubWsMessage, wsOpenGen]);
+
   useEffect(() => {
     if (!activeThread) return;
     const controller = new AbortController();
@@ -163,7 +249,14 @@ export function usePrecisionTranscripts({
       initial: !hasExisting,
       signal: controller.signal,
     });
+    let tick = 0;
     const timer = window.setInterval(() => {
+      tick += 1;
+      // When live WS `transcript_delta` push is active for this thread, only run
+      // a low-frequency 25s safety-net reconciliation instead of polling every 2.5s.
+      if (wsLiveThreadsRef.current.has(activeThread.id) && tick % 10 !== 0) {
+        return;
+      }
       void pollActiveTranscript(activeThread, {
         initial: false,
         signal: controller.signal,
@@ -181,8 +274,20 @@ export function usePrecisionTranscripts({
       const msgs = transcriptsByThread[thread.id] ?? [];
       const lastMsg = msgs[msgs.length - 1];
       const pendingSince = pendingTurnSinceByThread[thread.id] ?? null;
+      const isSending = Boolean(sendingByThread[thread.id]);
+      const sendError = sendErrorByThread[thread.id] ?? null;
       const isStopping = Boolean(stoppingByThread[thread.id]);
       const interruptedAt = interruptedAtByThread[thread.id] ?? null;
+
+      if (isSending) {
+        return {
+          busy: true,
+          phase: "thinking",
+          startedAtMs: null,
+          sending: true,
+          sendError: null,
+        };
+      }
 
       if (isStopping) {
         return {
@@ -190,6 +295,7 @@ export function usePrecisionTranscripts({
           phase: lastMsg?.role === "tool" ? "tooling" : "thinking",
           startedAtMs: pendingSince ?? lastMsg?.at_ms ?? null,
           stopping: true,
+          sendError,
         };
       }
 
@@ -205,6 +311,7 @@ export function usePrecisionTranscripts({
           phase: "idle",
           startedAtMs: null,
           interruptedAtMs: interruptedAt,
+          sendError,
         };
       }
 
@@ -214,10 +321,28 @@ export function usePrecisionTranscripts({
           typeof lastMsg.at_ms === "number" &&
           lastMsg.at_ms >= pendingSince - 1000;
         if (!lastAgentAfterSend && Date.now() - pendingSince < 180_000) {
+          // Wait until the user's own message (or a newer tool call) has actually
+          // appeared in the transcript before switching from "Sending…" to
+          // "Thinking…", so "Thinking…" never appears above/before the user bubble.
+          const userBubbleLanded =
+            lastMsg !== undefined &&
+            lastMsg.role !== "agent" &&
+            (typeof lastMsg.at_ms !== "number" ||
+              lastMsg.at_ms >= pendingSince - 2000);
+          if (!userBubbleLanded && Date.now() - pendingSince < 6_000) {
+            return {
+              busy: true,
+              phase: "thinking",
+              sending: true,
+              startedAtMs: null,
+              sendError,
+            };
+          }
           return {
             busy: true,
             phase: lastMsg?.role === "tool" ? "tooling" : "thinking",
             startedAtMs: pendingSince,
+            sendError,
           };
         }
       }
@@ -251,11 +376,13 @@ export function usePrecisionTranscripts({
       // A brand-new conversation with zero messages and no pending user turn
       // is idle and ready for the first message — never show "thinking" or
       // queue the user's first prompt just because the CLI process is booting.
-      return { busy: false, phase: "idle", startedAtMs: null };
+      return { busy: false, phase: "idle", startedAtMs: null, sendError };
     },
     [
       interruptedAtByThread,
       pendingTurnSinceByThread,
+      sendErrorByThread,
+      sendingByThread,
       stoppingByThread,
       transcriptsByThread,
     ],
@@ -266,10 +393,15 @@ export function usePrecisionTranscripts({
       targetThread: LocalAgentTaskRecord,
       text: string,
       opts?: { forceSteer?: boolean },
-    ) => {
-      const now = Date.now();
+    ): Promise<boolean> => {
       setInterruptedAtByThread((prev) => {
         if (!(targetThread.id in prev)) return prev;
+        const next = { ...prev };
+        delete next[targetThread.id];
+        return next;
+      });
+      setSendErrorByThread((prev) => {
+        if (!prev[targetThread.id]) return prev;
         const next = { ...prev };
         delete next[targetThread.id];
         return next;
@@ -279,28 +411,13 @@ export function usePrecisionTranscripts({
         (transcriptsByThread[targetThread.id]?.length ?? 0) > 0;
       const shouldQueue =
         activity.busy &&
+        !activity.sending &&
         !opts?.forceSteer &&
         (hasAnyMessages || pendingTurnSinceByThread[targetThread.id] != null);
 
-      if (shouldQueue) {
-        const tempId = `local-queue-${now}`;
-        setQueuedByThread((prev) => ({
-          ...prev,
-          [targetThread.id]: [
-            ...(prev[targetThread.id] ?? []),
-            {
-              id: tempId,
-              terminal_id: targetThread.id,
-              machine_id: targetThread.machineId,
-              body: text,
-              position: (prev[targetThread.id]?.length ?? 0) + 1,
-              status: "queued",
-              created_at: now,
-              updated_at: now,
-            },
-          ],
-        }));
-        try {
+      setSendingByThread((prev) => ({ ...prev, [targetThread.id]: true }));
+      try {
+        if (shouldQueue) {
           const snap = await enqueueTerminalPrompt(targetThread.id, text);
           setQueuedByThread((prev) => ({
             ...prev,
@@ -308,27 +425,9 @@ export function usePrecisionTranscripts({
               (item) => item.status === "queued",
             ),
           }));
-        } catch {
-          // Keep optimistic queued entry visible until next poll
+          return true;
         }
-        return;
-      }
 
-      const optimisticMsg: TerminalTranscriptMessage = {
-        id: `optimistic-${now}`,
-        role: "user",
-        text,
-        at_ms: now,
-      };
-      setTranscriptsByThread((prev) => ({
-        ...prev,
-        [targetThread.id]: [...(prev[targetThread.id] ?? []), optimisticMsg],
-      }));
-      setPendingTurnSinceByThread((prev) => ({
-        ...prev,
-        [targetThread.id]: now,
-      }));
-      try {
         if (targetThread.machineId) {
           try {
             await requestControl(targetThread.machineId, getDeviceId());
@@ -336,15 +435,15 @@ export function usePrecisionTranscripts({
             // Best-effort
           }
         }
-        await steerTerminalPrompt(targetThread.id, text, getDeviceId());
-      } catch (err) {
-        // Only fall back to enqueueing when the server explicitly says the
-        // terminal is busy (409/429) — never blindly re-enqueue after a network
-        // timeout/route switch where the prompt may already have been delivered.
-        const msg = err instanceof Error ? err.message : String(err);
-        const isExplicitBusy = /\b(409|429|busy|running|queued)\b/i.test(msg);
-        if (isExplicitBusy) {
-          try {
+        try {
+          await steerTerminalPrompt(targetThread.id, text, getDeviceId());
+        } catch (err) {
+          // Only fall back to enqueueing when the server explicitly says the
+          // terminal is busy (409/429) — never blindly re-enqueue after a network
+          // timeout/route switch where the prompt may already have been delivered.
+          const msg = err instanceof Error ? err.message : String(err);
+          const isExplicitBusy = /\b(409|429|busy|running|queued)\b/i.test(msg);
+          if (isExplicitBusy) {
             const snap = await enqueueTerminalPrompt(targetThread.id, text);
             setQueuedByThread((prev) => ({
               ...prev,
@@ -352,20 +451,50 @@ export function usePrecisionTranscripts({
                 (item) => item.status === "queued",
               ),
             }));
-          } catch {
-            onFallbackSend(targetThread, text);
-            return;
+            return true;
           }
+          throw err;
         }
+
+        setPendingTurnSinceByThread((prev) => ({
+          ...prev,
+          [targetThread.id]: Date.now(),
+        }));
+        window.setTimeout(() => {
+          void pollActiveTranscript(targetThread, { initial: false });
+        }, 200);
+        window.setTimeout(() => {
+          void pollActiveTranscript(targetThread, { initial: false });
+        }, 550);
+        window.setTimeout(() => {
+          void pollActiveTranscript(targetThread, { initial: false });
+        }, 1100);
+        window.setTimeout(() => {
+          void pollActiveTranscript(targetThread, { initial: false });
+        }, 1900);
+        return true;
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        setSendErrorByThread((prev) => ({
+          ...prev,
+          [targetThread.id]: msg || "Failed to send message",
+        }));
+        return false;
+      } finally {
+        setSendingByThread((prev) => {
+          if (!(targetThread.id in prev)) return prev;
+          const next = { ...prev };
+          delete next[targetThread.id];
+          return next;
+        });
       }
-      window.setTimeout(() => {
-        void pollActiveTranscript(targetThread, { initial: false });
-      }, 650);
-      window.setTimeout(() => {
-        void pollActiveTranscript(targetThread, { initial: false });
-      }, 1800);
     },
-    [onFallbackSend, pollActiveTranscript, resolveThreadAgentActivity],
+    [
+      pendingTurnSinceByThread,
+      pollActiveTranscript,
+      resolveThreadAgentActivity,
+      transcriptsByThread,
+    ],
   );
 
   // Auto-drain queued prompts for CLI agents without Hub agent_run completion hooks (e.g. agy)
@@ -411,9 +540,23 @@ export function usePrecisionTranscripts({
       );
       if (alreadyDelivered) return;
 
-      await sendPromptToLiveTerminal(activeThread, head.body, {
+      const ok = await sendPromptToLiveTerminal(activeThread, head.body, {
         forceSteer: true,
       });
+      if (!ok) {
+        // Re-enqueue so a transient Hub/relay failure during auto-drain never silently drops the message.
+        try {
+          const snap = await enqueueTerminalPrompt(activeThread.id, head.body);
+          setQueuedByThread((prev) => ({
+            ...prev,
+            [activeThread.id]: (snap.items ?? []).filter(
+              (item) => item.status === "queued",
+            ),
+          }));
+        } catch {
+          // Error is already surfaced via sendErrorByThread
+        }
+      }
     })();
   }, [
     activeAgentActivity.busy,
@@ -602,5 +745,6 @@ export function usePrecisionTranscripts({
     interruptThread,
     answerQuestion,
     clearThreadTranscript,
+    ingestTranscriptDelta,
   };
 }

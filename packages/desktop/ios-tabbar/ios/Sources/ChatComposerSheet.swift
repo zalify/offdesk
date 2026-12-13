@@ -1,6 +1,8 @@
+import AVFoundation
 import PhotosUI
 import SwiftUI
 import UIKit
+import UniformTypeIdentifiers
 
 struct ChatComposerArgs: Decodable {
   let placeholder: String
@@ -23,8 +25,9 @@ struct ChatComposerResult: Encodable {
   let images: [ChatComposerImage]
 }
 
-private let maxComposerImages = 5
+private let maxComposerAttachments = 5
 private let maxImageLongSide: CGFloat = 2048
+private let maxAttachmentBytes = 25 * 1024 * 1024
 
 @available(iOS 16.0, *)
 final class ChatComposerSheet: NSObject, UISheetPresentationControllerDelegate {
@@ -125,9 +128,10 @@ final class ChatComposerSheet: NSObject, UISheetPresentationControllerDelegate {
 }
 
 @available(iOS 16.0, *)
-private struct PickedComposerImage: Identifiable {
+private struct PickedComposerAttachment: Identifiable {
   let id = UUID()
-  let thumbnail: UIImage
+  let thumbnail: UIImage?
+  let isVideo: Bool
   let payload: ChatComposerImage
 }
 
@@ -135,6 +139,41 @@ private struct ComposerHeightKey: PreferenceKey {
   static var defaultValue: CGFloat = 180
   static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) {
     value = nextValue()
+  }
+}
+
+@available(iOS 16.0, *)
+private struct MediaPickerSheet: UIViewControllerRepresentable {
+  let selectionLimit: Int
+  let onPick: ([PHPickerResult]) -> Void
+
+  func makeCoordinator() -> Coordinator {
+    Coordinator(onPick: onPick)
+  }
+
+  func makeUIViewController(context: Context) -> PHPickerViewController {
+    var config = PHPickerConfiguration(photoLibrary: .shared())
+    config.selectionLimit = max(1, selectionLimit)
+    config.filter = .any(of: [.images, .videos])
+    config.preferredAssetRepresentationMode = .current
+    let picker = PHPickerViewController(configuration: config)
+    picker.delegate = context.coordinator
+    return picker
+  }
+
+  func updateUIViewController(_ uiViewController: PHPickerViewController, context: Context) {}
+
+  final class Coordinator: NSObject, PHPickerViewControllerDelegate {
+    let onPick: ([PHPickerResult]) -> Void
+
+    init(onPick: @escaping ([PHPickerResult]) -> Void) {
+      self.onPick = onPick
+    }
+
+    func picker(_ picker: PHPickerViewController, didFinishPicking results: [PHPickerResult]) {
+      picker.dismiss(animated: true)
+      onPick(results)
+    }
   }
 }
 
@@ -149,9 +188,11 @@ private struct ChatComposerView: View {
   let onSubmit: (String, [ChatComposerImage]) -> Void
 
   @State private var text: String
-  @State private var selection: [PhotosPickerItem] = []
-  @State private var picked: [PickedComposerImage] = []
-  @State private var loadingImages = false
+  @State private var picked: [PickedComposerAttachment] = []
+  @State private var loadingAttachments = false
+  @State private var showMediaPicker = false
+  @State private var showFileImporter = false
+  @State private var attachNotice: String?
   @FocusState private var focused: Bool
   @ScaledMetric(relativeTo: .body) private var minInputHeight: CGFloat = 44
 
@@ -180,7 +221,7 @@ private struct ChatComposerView: View {
   }
 
   private var canSend: Bool {
-    !loadingImages && (!trimmed.isEmpty || !picked.isEmpty)
+    !loadingAttachments && (!trimmed.isEmpty || !picked.isEmpty)
   }
 
   var body: some View {
@@ -199,24 +240,54 @@ private struct ChatComposerView: View {
         ScrollView(.horizontal, showsIndicators: false) {
           HStack(spacing: 10) {
             ForEach(picked) { item in
-              Image(uiImage: item.thumbnail)
-                .resizable()
-                .scaledToFill()
-                .frame(width: 60, height: 60)
-                .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
-                .overlay(alignment: .topTrailing) {
-                  Button {
-                    picked.removeAll { $0.id == item.id }
-                  } label: {
-                    Image(systemName: "xmark")
-                      .font(.caption2.weight(.bold))
-                      .foregroundStyle(.white)
-                      .frame(width: 20, height: 20)
-                      .background(Color.black.opacity(0.65), in: Circle())
+              ZStack {
+                if let thumb = item.thumbnail {
+                  Image(uiImage: thumb)
+                    .resizable()
+                    .scaledToFill()
+                    .frame(width: 60, height: 60)
+                    .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                    .overlay {
+                      if item.isVideo {
+                        Image(systemName: "play.fill")
+                          .font(.caption.weight(.bold))
+                          .foregroundStyle(.white)
+                          .padding(6)
+                          .background(Color.black.opacity(0.55), in: Circle())
+                      }
+                    }
+                } else {
+                  VStack(spacing: 4) {
+                    Image(systemName: item.isVideo ? "film" : "doc.fill")
+                      .font(.body)
+                      .foregroundStyle(.secondary)
+                    Text(item.payload.name)
+                      .font(.caption2)
+                      .foregroundStyle(.secondary)
+                      .lineLimit(1)
+                      .truncationMode(.middle)
+                      .padding(.horizontal, 4)
                   }
-                  .offset(x: 5, y: -5)
-                  .accessibilityLabel("Remove image")
+                  .frame(width: 68, height: 60)
+                  .background(
+                    Color(uiColor: .secondarySystemFill),
+                    in: RoundedRectangle(cornerRadius: 10, style: .continuous)
+                  )
                 }
+              }
+              .overlay(alignment: .topTrailing) {
+                Button {
+                  picked.removeAll { $0.id == item.id }
+                } label: {
+                  Image(systemName: "xmark")
+                    .font(.caption2.weight(.bold))
+                    .foregroundStyle(.white)
+                    .frame(width: 20, height: 20)
+                    .background(Color.black.opacity(0.65), in: Circle())
+                }
+                .offset(x: 5, y: -5)
+                .accessibilityLabel("Remove attachment")
+              }
             }
           }
           .padding(.top, 6)
@@ -224,22 +295,38 @@ private struct ChatComposerView: View {
         }
       }
 
+      if let attachNotice {
+        Text(attachNotice)
+          .font(.caption)
+          .foregroundStyle(.red)
+      }
+
       HStack(spacing: 10) {
         if allowImages {
-          PhotosPicker(
-            selection: $selection,
-            maxSelectionCount: max(1, maxComposerImages - picked.count),
-            matching: .images
-          ) {
+          Menu {
+            Button {
+              attachNotice = nil
+              showMediaPicker = true
+            } label: {
+              Label("照片与视频", systemImage: "photo.on.rectangle.angled")
+            }
+
+            Button {
+              attachNotice = nil
+              showFileImporter = true
+            } label: {
+              Label("选择文件", systemImage: "doc")
+            }
+          } label: {
             HStack(spacing: 5) {
-              if loadingImages {
+              if loadingAttachments {
                 ProgressView()
                   .controlSize(.small)
               } else {
                 Image(systemName: "paperclip")
                   .font(.subheadline.weight(.medium))
               }
-              Text("\(picked.count > 0 ? "\(picked.count)/\(maxComposerImages)" : "")")
+              Text("\(picked.count > 0 ? "\(picked.count)/\(maxComposerAttachments)" : "")")
                 .font(.caption)
             }
             .foregroundStyle(.secondary)
@@ -247,7 +334,7 @@ private struct ChatComposerView: View {
             .padding(.vertical, 6)
             .background(Color(uiColor: .secondarySystemFill), in: Capsule())
           }
-          .disabled(picked.count >= maxComposerImages || loadingImages)
+          .disabled(picked.count >= maxComposerAttachments || loadingAttachments)
         }
 
         if busy {
@@ -288,27 +375,188 @@ private struct ChatComposerView: View {
         focused = true
       }
     }
-    .onChange(of: selection) { items in
-      guard !items.isEmpty else { return }
-      loadingImages = true
-      Task {
-        var added: [PickedComposerImage] = []
-        for (idx, item) in items.enumerated() {
-          if let data = try? await item.loadTransferable(type: Data.self),
-             let uiImage = UIImage(data: data),
-             let encoded = encodeComposerJpeg(uiImage, index: picked.count + idx + 1)
-          {
-            added.append(PickedComposerImage(thumbnail: uiImage, payload: encoded))
-          }
-        }
-        await MainActor.run {
-          picked.append(contentsOf: added.prefix(max(0, maxComposerImages - picked.count)))
-          selection = []
-          loadingImages = false
-        }
+    .sheet(isPresented: $showMediaPicker) {
+      MediaPickerSheet(
+        selectionLimit: max(1, maxComposerAttachments - picked.count)
+      ) { results in
+        handlePickedMedia(results)
+      }
+    }
+    .fileImporter(
+      isPresented: $showFileImporter,
+      allowedContentTypes: [.item],
+      allowsMultipleSelection: true
+    ) { result in
+      switch result {
+      case .success(let urls):
+        handlePickedFiles(urls)
+      case .failure:
+        break
       }
     }
   }
+
+  private func handlePickedMedia(_ results: [PHPickerResult]) {
+    guard !results.isEmpty else { return }
+    let startIndex = picked.count
+    let room = max(0, maxComposerAttachments - startIndex)
+    guard room > 0 else { return }
+    loadingAttachments = true
+    attachNotice = nil
+    Task {
+      var added: [PickedComposerAttachment] = []
+      var oversizedCount = 0
+      for (idx, result) in results.prefix(room).enumerated() {
+        let provider = result.itemProvider
+        let seq = startIndex + idx + 1
+        if provider.hasItemConformingToTypeIdentifier(UTType.movie.identifier) {
+          switch await loadPickedVideo(provider: provider, index: seq) {
+          case .loaded(let attachment):
+            added.append(attachment)
+          case .tooLarge:
+            oversizedCount += 1
+          case .failed:
+            break
+          }
+        } else if provider.hasItemConformingToTypeIdentifier(UTType.image.identifier) {
+          if let data = await loadProviderData(provider: provider, typeIdentifier: UTType.image.identifier),
+             let uiImage = UIImage(data: data),
+             let encoded = encodeComposerJpeg(uiImage, index: seq)
+          {
+            added.append(PickedComposerAttachment(thumbnail: uiImage, isVideo: false, payload: encoded))
+          }
+        }
+      }
+      await MainActor.run {
+        picked.append(contentsOf: added.prefix(max(0, maxComposerAttachments - picked.count)))
+        if oversizedCount > 0 {
+          attachNotice = "部分附件超过 25 MB 上限，已跳过"
+        }
+        loadingAttachments = false
+      }
+    }
+  }
+
+  private func handlePickedFiles(_ urls: [URL]) {
+    guard !urls.isEmpty else { return }
+    let startIndex = picked.count
+    let room = max(0, maxComposerAttachments - startIndex)
+    guard room > 0 else { return }
+    loadingAttachments = true
+    attachNotice = nil
+    Task {
+      var added: [PickedComposerAttachment] = []
+      var oversizedCount = 0
+      for (idx, url) in urls.prefix(room).enumerated() {
+        let scoped = url.startAccessingSecurityScopedResource()
+        defer {
+          if scoped {
+            url.stopAccessingSecurityScopedResource()
+          }
+        }
+        if let values = try? url.resourceValues(forKeys: [.fileSizeKey]),
+           let size = values.fileSize,
+           size > maxAttachmentBytes
+        {
+          oversizedCount += 1
+          continue
+        }
+        guard let data = try? Data(contentsOf: url) else { continue }
+        if data.count > maxAttachmentBytes {
+          oversizedCount += 1
+          continue
+        }
+        let filename = url.lastPathComponent.isEmpty ? "file-\(startIndex + idx + 1)" : url.lastPathComponent
+        let ext = url.pathExtension
+        let utType = UTType(filenameExtension: ext)
+        let mime = utType?.preferredMIMEType ?? "application/octet-stream"
+        let isVideo = utType?.conforms(to: .movie) == true || mime.hasPrefix("video/")
+        if let uiImage = UIImage(data: data),
+           (utType?.conforms(to: .image) == true || mime.hasPrefix("image/")),
+           let encoded = encodeComposerJpeg(uiImage, index: startIndex + idx + 1)
+        {
+          added.append(PickedComposerAttachment(thumbnail: uiImage, isVideo: false, payload: encoded))
+        } else {
+          let thumb = isVideo ? generateVideoThumbnail(url: url) : nil
+          let payload = ChatComposerImage(
+            name: filename,
+            mime: mime,
+            data: data.base64EncodedString()
+          )
+          added.append(PickedComposerAttachment(thumbnail: thumb, isVideo: isVideo, payload: payload))
+        }
+      }
+      await MainActor.run {
+        picked.append(contentsOf: added.prefix(max(0, maxComposerAttachments - picked.count)))
+        if oversizedCount > 0 {
+          attachNotice = "部分附件超过 25 MB 上限，已跳过"
+        }
+        loadingAttachments = false
+      }
+    }
+  }
+}
+
+@available(iOS 16.0, *)
+private enum LoadedAttachmentResult {
+  case loaded(PickedComposerAttachment)
+  case tooLarge
+  case failed
+}
+
+private func loadProviderData(provider: NSItemProvider, typeIdentifier: String) async -> Data? {
+  await withCheckedContinuation { continuation in
+    provider.loadDataRepresentation(forTypeIdentifier: typeIdentifier) { data, _ in
+      continuation.resume(returning: data)
+    }
+  }
+}
+
+@available(iOS 16.0, *)
+private func loadPickedVideo(provider: NSItemProvider, index: Int) async -> LoadedAttachmentResult {
+  await withCheckedContinuation { continuation in
+    provider.loadFileRepresentation(forTypeIdentifier: UTType.movie.identifier) { url, _ in
+      guard let url else {
+        continuation.resume(returning: .failed)
+        return
+      }
+      if let values = try? url.resourceValues(forKeys: [.fileSizeKey]),
+         let size = values.fileSize,
+         size > maxAttachmentBytes
+      {
+        continuation.resume(returning: .tooLarge)
+        return
+      }
+      guard let data = try? Data(contentsOf: url) else {
+        continuation.resume(returning: .failed)
+        return
+      }
+      if data.count > maxAttachmentBytes {
+        continuation.resume(returning: .tooLarge)
+        return
+      }
+      let ext = url.pathExtension.isEmpty ? "mov" : url.pathExtension
+      let mime = UTType(filenameExtension: ext)?.preferredMIMEType ?? "video/quicktime"
+      let thumb = generateVideoThumbnail(url: url)
+      let payload = ChatComposerImage(
+        name: "video-\(index).\(ext)",
+        mime: mime,
+        data: data.base64EncodedString()
+      )
+      continuation.resume(returning: .loaded(PickedComposerAttachment(thumbnail: thumb, isVideo: true, payload: payload)))
+    }
+  }
+}
+
+private func generateVideoThumbnail(url: URL) -> UIImage? {
+  let asset = AVURLAsset(url: url)
+  let generator = AVAssetImageGenerator(asset: asset)
+  generator.appliesPreferredTrackTransform = true
+  generator.maximumSize = CGSize(width: 240, height: 240)
+  guard let cgImage = try? generator.copyCGImage(at: .zero, actualTime: nil) else {
+    return nil
+  }
+  return UIImage(cgImage: cgImage)
 }
 
 private func encodeComposerJpeg(_ image: UIImage, index: Int) -> ChatComposerImage? {

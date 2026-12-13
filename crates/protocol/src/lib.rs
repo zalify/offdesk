@@ -2411,6 +2411,18 @@ pub enum HubToMachine {
         after: Option<String>,
         limit: u32,
     },
+    /// Subscribe to live incremental transcript updates for a terminal.
+    /// Answered with an initial `AgentTranscriptDelta` catch-up (after `after`)
+    /// followed by push deltas whenever the session JSONL file grows.
+    #[serde(rename = "subscribe_transcript")]
+    SubscribeTranscript {
+        terminal_id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        after: Option<String>,
+    },
+    /// Stop pushing live transcript deltas for a terminal.
+    #[serde(rename = "unsubscribe_transcript")]
+    UnsubscribeTranscript { terminal_id: String },
     /// The person's recent agent sessions on the machine that no Offdesk terminal runs
     /// (nodes with LOCAL_SESSIONS_CAPABILITY). Answered by `LocalSessionsResult` or
     /// `LocalSessionsError`.
@@ -2622,6 +2634,13 @@ pub enum MachineToHub {
     },
     #[serde(rename = "agent_transcript_error")]
     AgentTranscriptError { request_id: String, error: String },
+    /// Live incremental transcript push triggered by `SubscribeTranscript`.
+    #[serde(rename = "agent_transcript_delta")]
+    AgentTranscriptDelta {
+        terminal_id: String,
+        messages: Vec<AgentMessage>,
+        found: bool,
+    },
     /// The end of a `RunRoutine`: `output` is the final answer (at most 16 KB) or, when
     /// `ok` is false, why it failed.
     #[serde(rename = "routine_result")]
@@ -2997,12 +3016,35 @@ pub struct BrowserEventEnvelope {
 pub enum BrowserEventsClientMessage {
     #[serde(rename = "ping")]
     Ping { t: u64 },
+    /// Subscribe to live incremental transcript deltas for a terminal (SSE `Last-Event-ID` semantics via `after`).
+    #[serde(rename = "subscribe_transcript")]
+    SubscribeTranscript {
+        machine_id: String,
+        terminal_id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        after: Option<String>,
+    },
+    /// Stop receiving live transcript deltas for a terminal.
+    #[serde(rename = "unsubscribe_transcript")]
+    UnsubscribeTranscript {
+        machine_id: String,
+        terminal_id: String,
+    },
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(tag = "type", rename = "pong")]
 pub struct BrowserEventsPong {
     pub t: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(tag = "type", rename = "transcript_delta")]
+pub struct BrowserTranscriptDelta {
+    pub machine_id: String,
+    pub terminal_id: String,
+    pub messages: Vec<AgentMessage>,
+    pub found: bool,
 }
 
 /// Magic byte at the head of every per-attach binary frame. Originally

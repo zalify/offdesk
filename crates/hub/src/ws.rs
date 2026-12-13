@@ -1468,17 +1468,26 @@ async fn handle_events(
     let lag_device_id = device_id.clone();
     let (event_out_tx, mut event_out_rx) = mpsc::channel::<Message>(64);
     let (pong_out_tx, mut pong_out_rx) = mpsc::channel::<Message>(16);
+    let (transcript_out_tx, mut transcript_out_rx) = mpsc::channel::<String>(32);
 
     let mut writer_task = tokio::spawn(async move {
         let mut events_open = true;
         let mut pongs_open = true;
-        while events_open || pongs_open {
+        let mut transcripts_open = true;
+        while events_open || pongs_open || transcripts_open {
             let next = tokio::select! {
                 biased;
                 msg = pong_out_rx.recv(), if pongs_open => match msg {
                     Some(message) => Some(message),
                     None => {
                         pongs_open = false;
+                        None
+                    }
+                },
+                msg = transcript_out_rx.recv(), if transcripts_open => match msg {
+                    Some(json) => Some(Message::Text(json.into())),
+                    None => {
+                        transcripts_open = false;
                         None
                     }
                 },
@@ -1541,19 +1550,91 @@ async fn handle_events(
         }
     });
 
-    // Task: respond to per-connection pings (prioritized over queued events) and detect client disconnect.
+    // Task: respond to per-connection pings, handle transcript subscriptions, and detect client disconnect.
+    let active_transcript_subs: std::sync::Arc<tokio::sync::Mutex<Vec<(String, String, u64)>>> =
+        std::sync::Arc::new(tokio::sync::Mutex::new(Vec::new()));
+    let recv_subs = active_transcript_subs.clone();
+    let recv_manager = state.manager.clone();
+    let recv_user_id = session_user_id.clone();
     let mut recv_task = tokio::spawn(async move {
         while let Some(Ok(msg)) = receiver.next().await {
             match msg {
                 Message::Text(text) => {
-                    let Ok(BrowserEventsClientMessage::Ping { t }) =
+                    let Ok(client_msg) =
                         serde_json::from_str::<BrowserEventsClientMessage>(&text)
                     else {
                         continue;
                     };
-                    let pong = serde_json::to_string(&BrowserEventsPong { t }).unwrap();
-                    if pong_out_tx.send(Message::Text(pong.into())).await.is_err() {
-                        break;
+                    match client_msg {
+                        BrowserEventsClientMessage::Ping { t } => {
+                            let pong = serde_json::to_string(&BrowserEventsPong { t }).unwrap();
+                            if pong_out_tx.send(Message::Text(pong.into())).await.is_err() {
+                                break;
+                            }
+                        }
+                        BrowserEventsClientMessage::SubscribeTranscript {
+                            machine_id,
+                            terminal_id,
+                            after,
+                        } => {
+                            // Replace any existing subscription for this exact (machine_id, terminal_id)
+                            let prev_ids: Vec<u64> = {
+                                let mut subs = recv_subs.lock().await;
+                                let mut removed = Vec::new();
+                                subs.retain(|(m, t, id)| {
+                                    if m == &machine_id && t == &terminal_id {
+                                        removed.push(*id);
+                                        false
+                                    } else {
+                                        true
+                                    }
+                                });
+                                removed
+                            };
+                            for old_id in prev_ids {
+                                recv_manager
+                                    .unsubscribe_transcript(&machine_id, &terminal_id, old_id)
+                                    .await;
+                            }
+                            if let Some(sub_id) = recv_manager
+                                .subscribe_transcript(
+                                    recv_user_id.as_deref(),
+                                    &machine_id,
+                                    &terminal_id,
+                                    after,
+                                    transcript_out_tx.clone(),
+                                )
+                                .await
+                            {
+                                recv_subs
+                                    .lock()
+                                    .await
+                                    .push((machine_id, terminal_id, sub_id));
+                            }
+                        }
+                        BrowserEventsClientMessage::UnsubscribeTranscript {
+                            machine_id,
+                            terminal_id,
+                        } => {
+                            let removed: Vec<u64> = {
+                                let mut subs = recv_subs.lock().await;
+                                let mut ids = Vec::new();
+                                subs.retain(|(m, t, id)| {
+                                    if m == &machine_id && t == &terminal_id {
+                                        ids.push(*id);
+                                        false
+                                    } else {
+                                        true
+                                    }
+                                });
+                                ids
+                            };
+                            for id in removed {
+                                recv_manager
+                                    .unsubscribe_transcript(&machine_id, &terminal_id, id)
+                                    .await;
+                            }
+                        }
                     }
                 }
                 Message::Close(_) => break,
@@ -1570,6 +1651,13 @@ async fn handle_events(
     writer_task.abort();
     send_task.abort();
     recv_task.abort();
+
+    for (machine_id, terminal_id, sub_id) in active_transcript_subs.lock().await.drain(..) {
+        state
+            .manager
+            .unsubscribe_transcript(&machine_id, &terminal_id, sub_id)
+            .await;
+    }
 
     schedule_device_disconnect_cleanup(&state, session_user_id.as_deref(), &device_id);
 }

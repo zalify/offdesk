@@ -646,17 +646,37 @@ impl PtyManager {
                 after_text = false;
                 continue;
             }
+            if after_text && matches!(key, AgentKey::Enter) {
+                std::thread::sleep(std::time::Duration::from_millis(150));
+            }
+            if let AgentKey::Text(text) = key {
+                // Deliver prompt text via tmux load-buffer + paste-buffer -p so
+                // TUI agents with bracketed paste enabled (agy, claude, codex)
+                // receive the full string atomically wrapped in ESC[200~...ESC[201~
+                // instead of rapid unbracketed keystrokes that can drop prefixes
+                // (e.g. when sending attachment markers like [Attached image: ...]).
+                if let Err(paste_err) = tmux_paste_text(&target, text) {
+                    tracing::warn!(
+                        "tmux paste-buffer failed for {target} ({paste_err}); falling back to send-keys -l"
+                    );
+                    let status = tmux_cmd()
+                        .args(["-L", tmux_socket(), "send-keys", "-t", &target, "-l", "--", text])
+                        .status()
+                        .map_err(|e| e.to_string())?;
+                    if !status.success() {
+                        return Err(format!("tmux send-keys failed: {status}"));
+                    }
+                }
+                after_text = true;
+                continue;
+            }
             let (literal, value) = match key {
-                AgentKey::Text(text) => (true, text.clone()),
                 AgentKey::Digit(digit) => (true, digit.to_string()),
                 AgentKey::Enter => (false, "Enter".to_string()),
                 AgentKey::Escape => (false, "Escape".to_string()),
                 AgentKey::CtrlC => (false, "C-c".to_string()),
-                AgentKey::Choose(_) => unreachable!(),
+                AgentKey::Text(_) | AgentKey::Choose(_) => unreachable!(),
             };
-            if after_text && matches!(key, AgentKey::Enter) {
-                std::thread::sleep(std::time::Duration::from_millis(150));
-            }
             let mut args = vec!["-L", tmux_socket(), "send-keys", "-t", &target];
             if literal {
                 args.extend(["-l", "--"]);
@@ -666,7 +686,7 @@ impl PtyManager {
             if !status.success() {
                 return Err(format!("tmux send-keys failed: {status}"));
             }
-            after_text = matches!(key, AgentKey::Text(_));
+            after_text = false;
         }
         Ok(())
     }
@@ -725,6 +745,28 @@ impl PtyManager {
                     .collect()
             })
             .unwrap_or_default()
+    }
+
+    pub fn locate_agent_transcript(
+        &self,
+        id: &str,
+    ) -> Option<(crate::agent_transcript::Format, PathBuf)> {
+        let pane_pid: Option<u32> = {
+            #[cfg(unix)]
+            if use_native_pty_backend() {
+                let sessions = crate::pty_daemon::list_sessions();
+                sessions.into_iter().find(|s| s.id == id).and_then(|s| s.pid)
+            } else {
+                self.tmux_pane_pid(id).ok()
+            }
+            #[cfg(not(unix))]
+            {
+                self.tmux_pane_pid(id).ok()
+            }
+        };
+        let pane_pid = pane_pid?;
+        let processes = crate::codex_title::snapshot_processes();
+        crate::agent_transcript::locate(pane_pid, &processes)
     }
 
     pub fn agent_transcript(
@@ -2684,6 +2726,63 @@ fn try_sessions_on_socket(socket: &str) -> Result<Vec<String>, String> {
         output.status,
         stderr.trim()
     ))
+}
+
+/// Deliver text into a tmux pane using `load-buffer` + `paste-buffer -d -p -r`.
+/// With `-p`, tmux automatically wraps the payload in bracketed paste
+/// (`\x1b[200~...\x1b[201~`) whenever the running TUI has enabled bracketed
+/// paste mode, and writes raw bytes otherwise. Using a unique buffer name
+/// prevents races across concurrent sends and avoids polluting the user's
+/// default paste buffer stack.
+fn tmux_paste_text(target: &str, text: &str) -> Result<(), String> {
+    use std::process::Stdio;
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    static PASTE_BUF_SEQ: AtomicU64 = AtomicU64::new(1);
+    let seq = PASTE_BUF_SEQ.fetch_add(1, Ordering::Relaxed);
+    let buf_name = format!("odk-ak-{}-{seq}", std::process::id());
+
+    let mut loader = tmux_cmd()
+        .args(["-L", tmux_socket(), "load-buffer", "-b", &buf_name, "-"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(|e| format!("spawn tmux load-buffer: {e}"))?;
+    if let Some(mut stdin) = loader.stdin.take() {
+        stdin
+            .write_all(text.as_bytes())
+            .map_err(|e| format!("write tmux load-buffer stdin: {e}"))?;
+    }
+    let load_status = loader
+        .wait()
+        .map_err(|e| format!("wait tmux load-buffer: {e}"))?;
+    if !load_status.success() {
+        return Err(format!("tmux load-buffer failed: {load_status}"));
+    }
+
+    let paste_status = tmux_cmd()
+        .args([
+            "-L",
+            tmux_socket(),
+            "paste-buffer",
+            "-d",
+            "-p",
+            "-r",
+            "-b",
+            &buf_name,
+            "-t",
+            target,
+        ])
+        .status()
+        .map_err(|e| format!("run tmux paste-buffer: {e}"))?;
+    if !paste_status.success() {
+        let _ = tmux_cmd()
+            .args(["-L", tmux_socket(), "delete-buffer", "-b", &buf_name])
+            .status();
+        return Err(format!("tmux paste-buffer failed: {paste_status}"));
+    }
+    Ok(())
 }
 
 /// Type one command line into a tmux session and press Enter. Literal

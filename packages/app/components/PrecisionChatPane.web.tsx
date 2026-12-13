@@ -171,6 +171,23 @@ function formatClock(ms?: number): string {
   });
 }
 
+const MarkdownBubble = React.memo(function MarkdownBubble({
+  text,
+  onClick,
+}: {
+  text: string;
+  onClick: (e: React.MouseEvent<HTMLDivElement>) => void;
+}) {
+  const html = useMemo(() => renderSafeMarkdownHtml(text), [text]);
+  return (
+    <div
+      className="coss-chat-prose"
+      onClick={onClick}
+      dangerouslySetInnerHTML={{ __html: html }}
+    />
+  );
+});
+
 // ── Component ──────────────────────────────────────────────────────────────
 
 export interface PrecisionChatPaneProps {
@@ -225,16 +242,9 @@ export function PrecisionChatPane({
   const isZh = locale === "zh-CN";
 
   const scrollRef = useRef<HTMLDivElement | null>(null);
-  const contentRef = useRef<HTMLDivElement | null>(null);
   const endRef = useRef<HTMLDivElement | null>(null);
   const lastScrolledThreadIdRef = useRef<string | null>(null);
   const forceScrollBottomRef = useRef<boolean>(false);
-  const pinnedToBottomRef = useRef<boolean>(true);
-  const lastScrollHeightRef = useRef<number>(0);
-  const lastClientHeightRef = useRef<number>(0);
-  const isUserTouchingRef = useRef<boolean>(false);
-  const lastUserScrollGestureAtRef = useRef<number>(0);
-  const programmaticScrollUntilRef = useRef<number>(0);
 
   const [expandedToolGroups, setExpandedToolGroups] = useState<
     Record<string, boolean>
@@ -256,18 +266,9 @@ export function PrecisionChatPane({
   const scrollToBottom = useCallback(() => {
     const el = scrollRef.current;
     if (!el) return;
-    programmaticScrollUntilRef.current = Date.now() + 180;
     el.scrollTop = el.scrollHeight;
-    lastScrollHeightRef.current = el.scrollHeight;
-    lastClientHeightRef.current = el.clientHeight;
     setShowJumpLatest(false);
   }, []);
-
-  const handleComposerResize = useCallback(() => {
-    if (pinnedToBottomRef.current && !isUserTouchingRef.current) {
-      scrollToBottom();
-    }
-  }, [scrollToBottom]);
 
   const blocks = useMemo(
     () => groupTranscriptBlocks(transcriptMessages),
@@ -289,66 +290,9 @@ export function PrecisionChatPane({
   );
   const showStepsOrRecap = latestPlanSteps.length > 0 || Boolean(threadRecap);
 
-  // Keep pinned to bottom whenever message content grows (streaming text,
-  // markdown/image decode, transcript hydration) OR viewport resizes (iOS
-  // keyboard, native tabbar show/hide, orientation change), as long as the
-  // user is not actively touching/dragging the list.
-  useEffect(() => {
-    const scrollEl = scrollRef.current;
-    const contentEl = contentRef.current;
-    if (!scrollEl || !contentEl || typeof ResizeObserver === "undefined") {
-      return;
-    }
-    const observer = new ResizeObserver(() => {
-      if (pinnedToBottomRef.current && !isUserTouchingRef.current) {
-        scrollToBottom();
-      } else {
-        lastScrollHeightRef.current = scrollEl.scrollHeight;
-        lastClientHeightRef.current = scrollEl.clientHeight;
-      }
-    });
-    observer.observe(scrollEl);
-    observer.observe(contentEl);
-    return () => observer.disconnect();
-  }, [scrollToBottom]);
-
-  // On iOS WKWebView foreground resume or soft-keyboard viewport animation,
-  // keep bottom pin intact once the keyboard finishes sliding in/out.
-  useEffect(() => {
-    const timers: number[] = [];
-    const scheduleSnap = () => {
-      if (!pinnedToBottomRef.current || isUserTouchingRef.current) return;
-      requestAnimationFrame(() => scrollToBottom());
-      timers.push(window.setTimeout(() => {
-        if (pinnedToBottomRef.current && !isUserTouchingRef.current) {
-          scrollToBottom();
-        }
-      }, 120));
-      timers.push(window.setTimeout(() => {
-        if (pinnedToBottomRef.current && !isUserTouchingRef.current) {
-          scrollToBottom();
-        }
-      }, 320));
-    };
-    const onVisibility = () => {
-      if (document.visibilityState === "visible") {
-        scheduleSnap();
-      }
-    };
-    const vv = typeof window !== "undefined" ? window.visualViewport : null;
-    document.addEventListener("visibilitychange", onVisibility);
-    window.addEventListener("offdesk:keyboard-visibility", scheduleSnap);
-    vv?.addEventListener("resize", scheduleSnap);
-    return () => {
-      document.removeEventListener("visibilitychange", onVisibility);
-      window.removeEventListener("offdesk:keyboard-visibility", scheduleSnap);
-      vv?.removeEventListener("resize", scheduleSnap);
-      for (const t of timers) window.clearTimeout(t);
-    };
-  }, [scrollToBottom]);
-
-  // Always jump straight to the bottom when opening a thread (once its messages load),
-  // or when the user just sent a message, or when already pinned near the bottom.
+  // Only scroll to bottom once when opening a thread (after messages load)
+  // or immediately after the user sends a message. Never fight native scroll
+  // with ResizeObserver / visualViewport / touch-gesture pinning listeners.
   useEffect(() => {
     const el = scrollRef.current;
     if (!el) return;
@@ -361,7 +305,6 @@ export function PrecisionChatPane({
     if (isNewThread && hasMessages) {
       lastScrolledThreadIdRef.current = threadId;
       forceScrollBottomRef.current = false;
-      pinnedToBottomRef.current = true;
       requestAnimationFrame(() => {
         scrollToBottom();
       });
@@ -370,20 +313,9 @@ export function PrecisionChatPane({
 
     if (forceScrollBottomRef.current) {
       forceScrollBottomRef.current = false;
-      pinnedToBottomRef.current = true;
       requestAnimationFrame(() => {
         scrollToBottom();
       });
-      return;
-    }
-
-    const distFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
-    if (
-      !isUserTouchingRef.current &&
-      (pinnedToBottomRef.current || distFromBottom < 160)
-    ) {
-      pinnedToBottomRef.current = true;
-      scrollToBottom();
     }
   }, [
     activeThread?.id,
@@ -395,51 +327,13 @@ export function PrecisionChatPane({
   const handleScroll = useCallback(() => {
     const el = scrollRef.current;
     if (!el) return;
-
-    // Never fight user scroll — only observe. Ignore programmatic snaps and
-    // layout-induced scroll events where scrollHeight/clientHeight changed
-    // without the user touching the list.
-    if (Date.now() < programmaticScrollUntilRef.current) {
-      lastScrollHeightRef.current = el.scrollHeight;
-      lastClientHeightRef.current = el.clientHeight;
-      return;
-    }
-
-    const dimensionsChanged =
-      el.scrollHeight !== lastScrollHeightRef.current ||
-      el.clientHeight !== lastClientHeightRef.current;
-    lastScrollHeightRef.current = el.scrollHeight;
-    lastClientHeightRef.current = el.clientHeight;
-
     const distFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
-    if (distFromBottom <= 80) {
-      pinnedToBottomRef.current = true;
-      setShowJumpLatest(false);
-      return;
-    }
-
-    // Only unpin if the user genuinely interacted with the scroll container
-    // recently (touch, pointer, or wheel). Synthetic WKWebView scroll events
-    // after keyboard dismiss or DOM updates must NEVER unpin a pinned chat.
-    const recentUserGesture =
-      isUserTouchingRef.current ||
-      Date.now() - lastUserScrollGestureAtRef.current < 1200;
-    if (dimensionsChanged && !isUserTouchingRef.current) {
-      return;
-    }
-    if (pinnedToBottomRef.current && !recentUserGesture) {
-      return;
-    }
-
-    pinnedToBottomRef.current = false;
-    setShowJumpLatest(distFromBottom > 180);
+    setShowJumpLatest(distFromBottom > 240);
   }, []);
 
   const handleComposerSend = useCallback(
     (finalText: string) => {
       forceScrollBottomRef.current = true;
-      pinnedToBottomRef.current = true;
-      lastUserScrollGestureAtRef.current = 0;
       scrollToBottom();
       onSend(finalText);
     },
@@ -542,7 +436,7 @@ export function PrecisionChatPane({
                           className="inline-block h-1.5 w-1.5 shrink-0 rounded-full bg-foreground-muted/70"
                           aria-hidden="true"
                         />
-                        <span>
+                        <span className="shrink-0 whitespace-nowrap">
                           {isZh
                             ? `${block.tools.length} 次工具调用`
                             : `${block.tools.length} tool calls`}
@@ -730,13 +624,7 @@ export function PrecisionChatPane({
                   key={msg.id}
                   className="flex w-full flex-col items-start gap-1"
                 >
-                  <div
-                    className="coss-chat-prose"
-                    onClick={handleProseClick}
-                    dangerouslySetInnerHTML={{
-                      __html: renderSafeMarkdownHtml(msg.text),
-                    }}
-                  />
+                  <MarkdownBubble text={msg.text} onClick={handleProseClick} />
                   {timeStr ? (
                     <span className="px-0.5 font-mono text-[11px] text-foreground-muted">
                       {timeStr}
@@ -761,13 +649,7 @@ export function PrecisionChatPane({
                   key={msg.id}
                   className="flex w-full flex-col items-start gap-1"
                 >
-                  <div
-                    className="coss-chat-prose"
-                    onClick={handleProseClick}
-                    dangerouslySetInnerHTML={{
-                      __html: renderSafeMarkdownHtml(msg.text),
-                    }}
-                  />
+                  <MarkdownBubble text={msg.text} onClick={handleProseClick} />
                   <span className="px-0.5 font-mono text-[11px] text-foreground-muted">
                     {msg.timestamp}
                   </span>
@@ -889,40 +771,9 @@ export function PrecisionChatPane({
           ref={scrollRef}
           className="relative min-h-0 flex-1 overflow-x-hidden overflow-y-auto px-3.5 pt-4 pb-5 sm:px-5 sm:pt-5 sm:pb-7 [overflow-anchor:none]"
           style={{ overflowAnchor: "none" }}
-          onTouchStart={() => {
-            isUserTouchingRef.current = true;
-            lastUserScrollGestureAtRef.current = Date.now();
-          }}
-          onTouchMove={() => {
-            lastUserScrollGestureAtRef.current = Date.now();
-          }}
-          onTouchEnd={() => {
-            isUserTouchingRef.current = false;
-            lastUserScrollGestureAtRef.current = Date.now();
-          }}
-          onTouchCancel={() => {
-            isUserTouchingRef.current = false;
-          }}
-          onPointerDown={() => {
-            isUserTouchingRef.current = true;
-            lastUserScrollGestureAtRef.current = Date.now();
-          }}
-          onPointerUp={() => {
-            isUserTouchingRef.current = false;
-            lastUserScrollGestureAtRef.current = Date.now();
-          }}
-          onPointerCancel={() => {
-            isUserTouchingRef.current = false;
-          }}
-          onWheel={() => {
-            lastUserScrollGestureAtRef.current = Date.now();
-          }}
           onScroll={handleScroll}
         >
-          <div
-            ref={contentRef}
-            className="mx-auto flex w-full min-w-0 max-w-[780px] flex-col gap-4"
-          >
+          <div className="mx-auto flex w-full min-w-0 max-w-[780px] flex-col gap-4">
             {renderedMessages}
 
             {agentActivity?.busy ? (
@@ -954,19 +805,25 @@ export function PrecisionChatPane({
                   />
                 </span>
                 <span>
-                  {agentActivity.stopping
+                  {agentActivity.sending
                     ? isZh
-                      ? "正在发送停止信号…"
-                      : "Stopping…"
-                    : agentActivity.phase === "tooling"
+                      ? "正在发送消息…"
+                      : "Sending…"
+                    : agentActivity.stopping
                       ? isZh
-                        ? `${activeBotName ? `${activeBotName} ` : ""}正在执行工具…`
-                        : `${activeBotName ? `${activeBotName} is running` : "Running"} tools…`
-                      : isZh
-                        ? `${activeBotName ? `${activeBotName} ` : ""}正在思考…`
-                        : `${activeBotName ? `${activeBotName} is thinking…` : "Thinking…"}`}
+                        ? "正在发送停止信号…"
+                        : "Stopping…"
+                      : agentActivity.phase === "tooling"
+                        ? isZh
+                          ? `${activeBotName ? `${activeBotName} ` : ""}正在执行工具…`
+                          : `${activeBotName ? `${activeBotName} is running` : "Running"} tools…`
+                        : isZh
+                          ? `${activeBotName ? `${activeBotName} ` : ""}正在思考…`
+                          : `${activeBotName ? `${activeBotName} is thinking…` : "Thinking…"}`}
                 </span>
-                {!agentActivity.stopping && agentActivity.startedAtMs ? (
+                {!agentActivity.sending &&
+                !agentActivity.stopping &&
+                agentActivity.startedAtMs ? (
                   <span className="font-mono text-[11.5px] text-foreground-muted">
                     {Math.max(1, Math.floor((nowTick - agentActivity.startedAtMs) / 1000))}s
                   </span>
@@ -1002,10 +859,7 @@ export function PrecisionChatPane({
               className="pointer-events-auto h-[30px] rounded-full bg-surface/95 px-3 text-xs shadow-md backdrop-blur-md transition-transform hover:-translate-y-px"
               onMouseDown={(e) => e.preventDefault()}
               onPointerDown={(e) => e.preventDefault()}
-              onClick={() => {
-                pinnedToBottomRef.current = true;
-                scrollToBottom();
-              }}
+              onClick={scrollToBottom}
             >
               <ArrowDown size={13} strokeWidth={2} />
               <span>{isZh ? "跳至最新" : "Jump to latest"}</span>
@@ -1029,7 +883,6 @@ export function PrecisionChatPane({
         onSend={handleComposerSend}
         attachNotice={attachNotice}
         onAttachNoticeChange={setAttachNotice}
-        onResize={handleComposerResize}
       />
       </div>
 

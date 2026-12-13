@@ -79,6 +79,9 @@ export function isGenericThreadTitle(
     return true;
   }
 
+  // Raw launch wrapper commands like "env OFFDESK_RUN_ID=... codex -c"
+  if (/^env\s+OFFDESK_/i.test(cleaned)) return true;
+
   // Raw path or folder name matching cwd
   if (cleaned === "~" || cleaned.startsWith("/") || cleaned.startsWith("~/")) {
     return true;
@@ -316,21 +319,8 @@ export function deriveThreadRecap(
     }
   }
 
-  // 2. No agent reply yet — summarize the latest user goal
-  for (let i = source.length - 1; i >= 0; i--) {
-    const msg = source[i];
-    if (msg.role !== "user") continue;
-    const goal = deriveThreadTitleFromText(msg.text);
-    if (goal) {
-      return {
-        summary: isZh ? `当前目标：${goal}` : `Goal: ${goal}`,
-        highlights: [],
-        turns,
-      };
-    }
-  }
-
-  // 3. Fallback when only steps exist
+  // 2. Fallback when only steps exist (avoid showing a noisy recap bar that
+  // merely echoes the user's latest prompt before any AI reply or steps exist)
   if (steps.length > 0) {
     const done = steps.filter((s) => s.status === "completed").length;
     const active = steps.find((s) => s.status === "in_progress");

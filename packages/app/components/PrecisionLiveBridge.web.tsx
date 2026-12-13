@@ -30,6 +30,7 @@ import {
   deriveThreadTitleFromText,
   isGenericThreadTitle,
 } from "@/lib/threadTitleAndRecap";
+import type { TerminalTranscriptMessage } from "@/lib/terminalTranscriptApi";
 import { useI18n } from "@/lib/i18n";
 import { lazyWithReload } from "@/lib/lazyWithReload";
 import {
@@ -121,6 +122,10 @@ export interface PrecisionLiveBridgeProps {
   onOpenCommandPalette?: () => void;
 }
 
+const EMPTY_TRANSCRIPT_MESSAGES: readonly never[] = [];
+const EMPTY_FALLBACK_MESSAGES: readonly never[] = [];
+const EMPTY_QUEUED_PROMPTS: readonly never[] = [];
+
 export function PrecisionLiveBridge({
   taskRefStore = localTaskRefStore,
   cloudOverride,
@@ -195,6 +200,9 @@ export function PrecisionLiveBridge({
 
   const cloudWorkspace = useCloudWorkspace({ fallbackToMock: false });
   const wsSyncTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const ingestTranscriptDeltaRef = useRef<
+    ((terminalId: string, messages: TerminalTranscriptMessage[]) => void) | null
+  >(null);
   useEffect(() => {
     return () => {
       if (wsSyncTimerRef.current !== null) {
@@ -204,6 +212,17 @@ export function PrecisionLiveBridge({
   }, []);
   const handleHubWsEvent = useCallback(
     (rawEvent: Record<string, unknown>) => {
+      if (
+        rawEvent.type === "transcript_delta" &&
+        typeof rawEvent.terminal_id === "string" &&
+        Array.isArray(rawEvent.messages)
+      ) {
+        ingestTranscriptDeltaRef.current?.(
+          rawEvent.terminal_id,
+          rawEvent.messages as TerminalTranscriptMessage[],
+        );
+        return;
+      }
       if (!isHubStateSyncEvent(rawEvent)) return;
       if (wsSyncTimerRef.current !== null) {
         clearTimeout(wsSyncTimerRef.current);
@@ -232,6 +251,7 @@ export function PrecisionLiveBridge({
     interruptThread,
     answerQuestion,
     clearThreadTranscript,
+    ingestTranscriptDelta,
   } = usePrecisionTranscripts({
     activeThread: effectiveActiveThread,
     hubSnapshot,
@@ -239,7 +259,10 @@ export function PrecisionLiveBridge({
     onFallbackSend: (thread, text) => {
       void hubChat.sendMessage(thread, text);
     },
+    sendHubWsMessage: hubChat.sendWsMessage,
+    wsOpenGen: hubChat.wsOpenGen,
   });
+  ingestTranscriptDeltaRef.current = ingestTranscriptDelta;
 
   const resolvedMachines = useMemo(
     () => deriveResolvedMachines(hubSnapshot, hubChat.hubStatus.machines),
@@ -498,8 +521,6 @@ export function PrecisionLiveBridge({
             relayStatus.machineName,
         });
 
-      setComposerValueForThread(threadKey, "");
-
       // Immediately replace a generic placeholder title (e.g. "ODK-36" or cwd name)
       // on the first substantive prompt sent in a non-Bot conversation.
       if (
@@ -517,8 +538,13 @@ export function PrecisionLiveBridge({
         targetThread.agentKind === "terminal" ||
         Boolean(hubSnapshot?.terminals?.some((t) => t.id === targetThread.id));
       if (isLiveTerminal) {
-        void sendPromptToLiveTerminal(targetThread, text);
+        void sendPromptToLiveTerminal(targetThread, text).then((ok) => {
+          if (ok) {
+            setComposerValueForThread(threadKey, "");
+          }
+        });
       } else {
+        setComposerValueForThread(threadKey, "");
         void hubChat.sendMessage(targetThread, text);
       }
     },
@@ -567,11 +593,11 @@ export function PrecisionLiveBridge({
         ? resolveThreadDotVariant(activeThread.status)
         : "idle";
       const threadMessages = activeThread
-        ? (messagesByThread[activeThread.id] ?? [])
-        : [];
+        ? (messagesByThread[activeThread.id] ?? EMPTY_FALLBACK_MESSAGES)
+        : EMPTY_FALLBACK_MESSAGES;
       const transcriptMessages = activeThread
-        ? (transcriptsByThread[activeThread.id] ?? [])
-        : [];
+        ? (transcriptsByThread[activeThread.id] ?? EMPTY_TRANSCRIPT_MESSAGES)
+        : EMPTY_TRANSCRIPT_MESSAGES;
       const isLoadingTranscript =
         Boolean(activeThread) && transcriptLoadingId === activeThread?.id;
       const activeAgent = activeThread
@@ -613,7 +639,9 @@ export function PrecisionLiveBridge({
                 isLoadingTranscript={isLoadingTranscript}
                 agentActivity={resolveThreadAgentActivity(activeThread)}
                 queuedPrompts={
-                  activeThread ? (queuedByThread[activeThread.id] ?? []) : []
+                  activeThread
+                    ? (queuedByThread[activeThread.id] ?? EMPTY_QUEUED_PROMPTS)
+                    : EMPTY_QUEUED_PROMPTS
                 }
                 onSteerQueuedPrompt={(itemId, body) => {
                   if (activeThread) steerQueuedItem(activeThread, itemId, body);
