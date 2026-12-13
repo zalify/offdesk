@@ -55,6 +55,9 @@ export function usePrecisionTranscripts({
   const [transcriptLoadingId, setTranscriptLoadingId] = useState<string | null>(
     null,
   );
+  const [transcriptLoadedByThread, setTranscriptLoadedByThread] = useState<
+    Record<string, boolean>
+  >({});
   const [answeredQuestions, setAnsweredQuestions] = useState<
     Record<string, string>
   >({});
@@ -84,9 +87,12 @@ export function usePrecisionTranscripts({
   const ingestTranscriptDelta = useCallback(
     (terminalId: string, incoming: TerminalTranscriptMessage[]) => {
       if (!terminalId) return;
-      wsLiveThreadsRef.current.add(terminalId);
-      setTranscriptLoadingId((cur) => (cur === terminalId ? null : cur));
       if (incoming.length === 0) return;
+      wsLiveThreadsRef.current.add(terminalId);
+      setTranscriptLoadedByThread((prev) =>
+        prev[terminalId] ? prev : { ...prev, [terminalId]: true },
+      );
+      setTranscriptLoadingId((cur) => (cur === terminalId ? null : cur));
       setTranscriptsByThread((prev) => {
         const merged = mergeTranscriptMessages(
           prev[terminalId] ?? [],
@@ -117,21 +123,27 @@ export function usePrecisionTranscripts({
   const pollActiveTranscript = useCallback(
     async (
       thread: LocalAgentTaskRecord,
-      opts?: { initial?: boolean; signal?: AbortSignal },
+      opts?: { initial?: boolean; signal?: AbortSignal; machineIdOverride?: string },
     ) => {
-      if (!thread.machineId || !thread.id) return;
+      const targetMachineId = opts?.machineIdOverride || thread.machineId;
+      if (!targetMachineId || !thread.id) return;
       const after = opts?.initial
         ? undefined
         : transcriptTailRef.current[thread.id];
       if (opts?.initial) {
         setTranscriptLoadingId(thread.id);
       }
+      let fetchedOk = false;
       try {
-        const res = await getTerminalTranscript(thread.machineId, thread.id, {
+        const res = await getTerminalTranscript(targetMachineId, thread.id, {
           after,
           limit: 200,
           signal: opts?.signal,
         });
+        fetchedOk = true;
+        setTranscriptLoadedByThread((prev) =>
+          prev[thread.id] ? prev : { ...prev, [thread.id]: true },
+        );
         if (res.messages.length > 0) {
           setTranscriptsByThread((prev) => {
             const merged = mergeTranscriptMessages(
@@ -207,9 +219,10 @@ export function usePrecisionTranscripts({
           });
         }
       } catch {
-        // Terminal may not have a JSONL agent transcript yet (plain shell)
+        // Terminal may not have a JSONL agent transcript yet, or Hub/Relay
+        // transport is still reconnecting right after an OTA reload.
       } finally {
-        if (opts?.initial) {
+        if (opts?.initial && fetchedOk) {
           setTranscriptLoadingId((cur) => (cur === thread.id ? null : cur));
         }
       }
@@ -217,12 +230,20 @@ export function usePrecisionTranscripts({
     [onHubSnapshot],
   );
 
+  const hasHubSnapshot = Boolean(hubSnapshot);
+  const resolvedActiveMachineId =
+    activeThread?.machineId ||
+    (activeThread?.id
+      ? (hubSnapshot?.terminals?.find((t) => t.id === activeThread.id)
+          ?.machine_id ?? "")
+      : "");
+
   // Subscribe to live WS `transcript_delta` push on `/ws/events` with SSE-style `after` cursor.
   useEffect(() => {
-    if (!activeThread?.id || !activeThread.machineId || !sendHubWsMessage || wsOpenGen === 0) {
+    if (!activeThread?.id || !resolvedActiveMachineId || !sendHubWsMessage || wsOpenGen === 0) {
       return;
     }
-    const machineId = activeThread.machineId;
+    const machineId = resolvedActiveMachineId;
     const terminalId = activeThread.id;
     const after = transcriptTailRef.current[terminalId];
     sendHubWsMessage({
@@ -238,17 +259,38 @@ export function usePrecisionTranscripts({
         terminal_id: terminalId,
       });
     };
-  }, [activeThread?.id, activeThread?.machineId, sendHubWsMessage, wsOpenGen]);
+  }, [activeThread?.id, resolvedActiveMachineId, sendHubWsMessage, wsOpenGen]);
 
   useEffect(() => {
     if (!activeThread) return;
     const controller = new AbortController();
     const hasExisting =
       (transcriptsByThread[activeThread.id]?.length ?? 0) > 0;
+    const alreadyLoaded = Boolean(transcriptLoadedByThread[activeThread.id]);
+    const needsInitial = !hasExisting && !alreadyLoaded;
+
+    if (needsInitial) {
+      setTranscriptLoadingId(activeThread.id);
+    }
+
+    // Re-poll immediately whenever the active thread changes OR when Hub/WS
+    // finishes reconnecting after an OTA reload.
     void pollActiveTranscript(activeThread, {
-      initial: !hasExisting,
+      initial: needsInitial,
       signal: controller.signal,
+      machineIdOverride: resolvedActiveMachineId || undefined,
     });
+
+    // Safety timeout: never leave the loading indicator stuck forever if a
+    // brand-new plain shell genuinely has no transcript endpoint.
+    const loadingFallbackTimer = needsInitial
+      ? window.setTimeout(() => {
+          setTranscriptLoadingId((cur) =>
+            cur === activeThread.id ? null : cur,
+          );
+        }, 6000)
+      : null;
+
     let tick = 0;
     const timer = window.setInterval(() => {
       tick += 1;
@@ -257,16 +299,29 @@ export function usePrecisionTranscripts({
       if (wsLiveThreadsRef.current.has(activeThread.id) && tick % 10 !== 0) {
         return;
       }
+      const stillUnloaded =
+        (transcriptsByThread[activeThread.id]?.length ?? 0) === 0 &&
+        !transcriptLoadedByThread[activeThread.id];
       void pollActiveTranscript(activeThread, {
-        initial: false,
+        initial: stillUnloaded,
         signal: controller.signal,
+        machineIdOverride: resolvedActiveMachineId || undefined,
       });
     }, 2500);
     return () => {
       controller.abort();
+      if (loadingFallbackTimer !== null) {
+        window.clearTimeout(loadingFallbackTimer);
+      }
       window.clearInterval(timer);
     };
-  }, [activeThread?.id, activeThread?.machineId, pollActiveTranscript]);
+  }, [
+    activeThread?.id,
+    resolvedActiveMachineId,
+    hasHubSnapshot,
+    wsOpenGen,
+    pollActiveTranscript,
+  ]);
 
   const resolveThreadAgentActivity = useCallback(
     (thread: LocalAgentTaskRecord | null): ChatAgentActivity => {
