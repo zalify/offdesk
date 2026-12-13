@@ -805,6 +805,10 @@ impl HubConnection {
         let upload_mgr_recv = upload_mgr.clone();
         let acp_manager_recv = acp_manager.clone();
         let agent_signals_recv = self.agent_signals.clone();
+        let transcript_watchers: Arc<
+            tokio::sync::Mutex<std::collections::HashMap<String, tokio::task::JoinHandle<()>>>,
+        > = Arc::new(tokio::sync::Mutex::new(std::collections::HashMap::new()));
+        let transcript_watchers_recv = transcript_watchers.clone();
         let mut recv_task = tokio::spawn(async move {
             loop {
                 match tokio::time::timeout(Duration::from_secs(90), ws_rx.next()).await {
@@ -820,6 +824,7 @@ impl HubConnection {
                                     &agent_browser_recv,
                                     &upload_mgr_recv,
                                     &agent_signals_recv,
+                                    &transcript_watchers_recv,
                                 )
                                 .await;
                             }
@@ -860,6 +865,9 @@ impl HubConnection {
         agent_browser_task.abort();
         agent_signal_task.abort();
         upload_reap_task.abort();
+        for (_, handle) in transcript_watchers.lock().await.drain() {
+            handle.abort();
+        }
         // Nobody is watching once the hub connection is gone.
         self.agent_browser.stop_all_screencasts().await;
 
@@ -900,6 +908,9 @@ async fn handle_hub_message(
     agent_browser: &Arc<AgentBrowserManager>,
     upload_mgr: &Arc<UploadManager>,
     agent_signals: &tokio::sync::broadcast::Sender<MachineToHub>,
+    transcript_watchers: &Arc<
+        tokio::sync::Mutex<std::collections::HashMap<String, tokio::task::JoinHandle<()>>>,
+    >,
 ) {
     match msg {
         HubToMachine::OpenPreviewStream { .. } => {}, // handled by connection-owned JoinSet
@@ -1094,6 +1105,127 @@ async fn handle_hub_message(
                 };
                 let _ = send_tx.send(OutboundHubMessage::Json(reply)).await;
             });
+        }
+        HubToMachine::SubscribeTranscript { terminal_id, after } => {
+            let pty = pty.clone();
+            let send_tx = send_tx.clone();
+            let tid = terminal_id.clone();
+            let handle = tokio::spawn(async move {
+                let mut cursor = after;
+                let mut cached_loc: Option<(crate::agent_transcript::Format, std::path::PathBuf)> =
+                    None;
+                let mut last_len: Option<u64> = None;
+
+                // Initial catch-up read (always emits one delta so the client knows WS push is live)
+                let pty_init = pty.clone();
+                let tid_init = tid.clone();
+                let after_init = cursor.clone();
+                let init_res = tokio::task::spawn_blocking(move || {
+                    let loc = pty_init.locate_agent_transcript(&tid_init);
+                    let read = pty_init.agent_transcript(&tid_init, after_init.as_deref(), 200);
+                    (loc, read)
+                })
+                .await;
+                if let Ok((loc, Ok(found_msgs))) = init_res {
+                    if let Some((fmt, path)) = loc {
+                        last_len = std::fs::metadata(&path).ok().map(|m| m.len());
+                        cached_loc = Some((fmt, path));
+                    }
+                    let found = found_msgs.is_some();
+                    let messages = found_msgs.unwrap_or_default();
+                    if let Some(last) = messages.last() {
+                        cursor = Some(last.id.clone());
+                    }
+                    if send_tx
+                        .send(OutboundHubMessage::Json(
+                            MachineToHub::AgentTranscriptDelta {
+                                terminal_id: tid.clone(),
+                                found,
+                                messages,
+                            },
+                        ))
+                        .await
+                        .is_err()
+                    {
+                        return;
+                    }
+                }
+
+                let mut interval = tokio::time::interval(Duration::from_millis(200));
+                interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+                let mut ticks: u32 = 0;
+                loop {
+                    interval.tick().await;
+                    ticks = ticks.wrapping_add(1);
+
+                    // Re-locate every ~2s if no session file was open yet (e.g. booting CLI)
+                    if cached_loc.is_none() && ticks % 10 == 0 {
+                        let pty_loc = pty.clone();
+                        let tid_loc = tid.clone();
+                        if let Ok(Some((fmt, path))) =
+                            tokio::task::spawn_blocking(move || {
+                                pty_loc.locate_agent_transcript(&tid_loc)
+                            })
+                            .await
+                        {
+                            cached_loc = Some((fmt, path));
+                            last_len = None;
+                        }
+                    }
+
+                    let Some((fmt, ref path)) = cached_loc else {
+                        continue;
+                    };
+                    let cur_len = match std::fs::metadata(path) {
+                        Ok(m) => m.len(),
+                        Err(_) => {
+                            cached_loc = None;
+                            last_len = None;
+                            continue;
+                        }
+                    };
+                    if last_len == Some(cur_len) {
+                        continue;
+                    }
+                    last_len = Some(cur_len);
+
+                    let path_clone = path.clone();
+                    let cursor_clone = cursor.clone();
+                    let read_res = tokio::task::spawn_blocking(move || {
+                        crate::agent_transcript::read(fmt, &path_clone, cursor_clone.as_deref(), 200)
+                    })
+                    .await;
+                    if let Ok(Ok(messages)) = read_res {
+                        if !messages.is_empty() {
+                            if let Some(last) = messages.last() {
+                                cursor = Some(last.id.clone());
+                            }
+                            if send_tx
+                                .send(OutboundHubMessage::Json(
+                                    MachineToHub::AgentTranscriptDelta {
+                                        terminal_id: tid.clone(),
+                                        found: true,
+                                        messages,
+                                    },
+                                ))
+                                .await
+                                .is_err()
+                            {
+                                break;
+                            }
+                        }
+                    }
+                }
+            });
+            let mut watchers = transcript_watchers.lock().await;
+            if let Some(prev) = watchers.insert(terminal_id, handle) {
+                prev.abort();
+            }
+        }
+        HubToMachine::UnsubscribeTranscript { terminal_id } => {
+            if let Some(prev) = transcript_watchers.lock().await.remove(&terminal_id) {
+                prev.abort();
+            }
         }
         HubToMachine::LocalSessions {
             request_id,

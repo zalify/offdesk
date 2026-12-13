@@ -411,6 +411,9 @@ pub struct MachineManager {
     pub(crate) db: crate::db::DbPool,
     /// Persisted terminals loaded at startup, consumed during machine reconnect reconciliation
     persisted_terminals: Arc<Mutex<HashMap<String, Vec<TerminalInfo>>>>,
+    /// Per-`(machine_id, terminal_id)` live transcript subscribers on `/ws/events`.
+    transcript_subs: Arc<std::sync::Mutex<HashMap<(String, String), Vec<(u64, mpsc::Sender<String>)>>>>,
+    next_transcript_sub_id: Arc<AtomicU64>,
     /// Who asked for each terminal still being created, by request id, so
     /// the terminal carries it from the moment the machine reports it.
     pending_openers: Arc<std::sync::Mutex<HashMap<String, TerminalOpener>>>,
@@ -520,6 +523,8 @@ impl MachineManager {
             mode: Arc::new(std::sync::Mutex::new(HashMap::new())),
             db,
             persisted_terminals: Arc::new(Mutex::new(persisted_terminals)),
+            transcript_subs: Arc::new(std::sync::Mutex::new(HashMap::new())),
+            next_transcript_sub_id: Arc::new(AtomicU64::new(1)),
             pending_openers: Arc::new(std::sync::Mutex::new(HashMap::new())),
             pending_channel_replies: Arc::new(std::sync::Mutex::new(HashMap::new())),
             bot_routing_guard: Arc::new(std::sync::Mutex::new(
@@ -545,6 +550,78 @@ impl MachineManager {
     /// Wire the HubRouter so background tasks (e.g. idle Bot hibernation) can see active viewers.
     pub fn set_attach_router(&self, router: Arc<crate::attach_router::HubRouter>) {
         let _ = self.attach_router.set(router);
+    }
+
+    /// Subscribe a `/ws/events` client to live transcript deltas for `(machine_id, terminal_id)`.
+    /// Returns the subscription id if the caller owns the machine, else `None`.
+    pub async fn subscribe_transcript(
+        &self,
+        user_id: Option<&str>,
+        machine_id: &str,
+        terminal_id: &str,
+        after: Option<String>,
+        tx: mpsc::Sender<String>,
+    ) -> Option<u64> {
+        if let Some(uid) = user_id {
+            let owned = self.machines.lock().await.get(machine_id).is_some_and(|m| {
+                m.user_id.as_deref() == Some(uid)
+            });
+            if !owned {
+                return None;
+            }
+        }
+        let sub_id = self.next_transcript_sub_id.fetch_add(1, Ordering::Relaxed);
+        {
+            let mut subs = self.transcript_subs.lock().unwrap();
+            subs.entry((machine_id.to_string(), terminal_id.to_string()))
+                .or_default()
+                .push((sub_id, tx));
+        }
+        let _ = self
+            .send_to_machine(
+                machine_id,
+                HubToMachine::SubscribeTranscript {
+                    terminal_id: terminal_id.to_string(),
+                    after,
+                },
+            )
+            .await;
+        Some(sub_id)
+    }
+
+    /// Unsubscribe a `/ws/events` client; sends `UnsubscribeTranscript` to the machine
+    /// when the last subscriber for `(machine_id, terminal_id)` leaves.
+    pub async fn unsubscribe_transcript(
+        &self,
+        machine_id: &str,
+        terminal_id: &str,
+        sub_id: u64,
+    ) {
+        let now_empty = {
+            let mut subs = self.transcript_subs.lock().unwrap();
+            let key = (machine_id.to_string(), terminal_id.to_string());
+            if let Some(list) = subs.get_mut(&key) {
+                list.retain(|(id, _)| *id != sub_id);
+                if list.is_empty() {
+                    subs.remove(&key);
+                    true
+                } else {
+                    false
+                }
+            } else {
+                false
+            }
+        };
+        if now_empty {
+            let _ = self
+                .send_to_machine(
+                    machine_id,
+                    HubToMachine::UnsubscribeTranscript {
+                        terminal_id: terminal_id.to_string(),
+                    },
+                )
+                .await;
+        }
     }
 
     /// Record interactive human typing into `terminal_id` so automatic
@@ -3436,6 +3513,32 @@ impl MachineManager {
             MachineToHub::AgentTranscriptError { request_id, error } => {
                 if let Some(tx) = self.pending.lock().await.remove(&request_id) {
                     let _ = tx.send(Err(error));
+                }
+            }
+            MachineToHub::AgentTranscriptDelta {
+                terminal_id,
+                messages,
+                found,
+            } => {
+                let payload = offdesk_protocol::BrowserTranscriptDelta {
+                    machine_id: machine_id.to_string(),
+                    terminal_id: terminal_id.clone(),
+                    messages,
+                    found,
+                };
+                if let Ok(json) = serde_json::to_string(&payload) {
+                    let mut subs = self.transcript_subs.lock().unwrap();
+                    let key = (machine_id.to_string(), terminal_id);
+                    if let Some(list) = subs.get_mut(&key) {
+                        list.retain(|(_, tx)| match tx.try_send(json.clone()) {
+                            Ok(()) => true,
+                            Err(mpsc::error::TrySendError::Full(_)) => true,
+                            Err(mpsc::error::TrySendError::Closed(_)) => false,
+                        });
+                        if list.is_empty() {
+                            subs.remove(&key);
+                        }
+                    }
                 }
             }
             MachineToHub::LocalSessionsResult {

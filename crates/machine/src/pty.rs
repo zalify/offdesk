@@ -727,6 +727,28 @@ impl PtyManager {
             .unwrap_or_default()
     }
 
+    pub fn locate_agent_transcript(
+        &self,
+        id: &str,
+    ) -> Option<(crate::agent_transcript::Format, PathBuf)> {
+        let pane_pid: Option<u32> = {
+            #[cfg(unix)]
+            if use_native_pty_backend() {
+                let sessions = crate::pty_daemon::list_sessions();
+                sessions.into_iter().find(|s| s.id == id).and_then(|s| s.pid)
+            } else {
+                self.tmux_pane_pid(id).ok()
+            }
+            #[cfg(not(unix))]
+            {
+                self.tmux_pane_pid(id).ok()
+            }
+        };
+        let pane_pid = pane_pid?;
+        let processes = crate::codex_title::snapshot_processes();
+        crate::agent_transcript::locate(pane_pid, &processes)
+    }
+
     pub fn agent_transcript(
         &self,
         id: &str,

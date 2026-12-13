@@ -204,6 +204,10 @@ export interface UsePrecisionHubChatResult {
   hubStatus: PrecisionHubStatus;
   messagesByThread: Record<string, HubChatMessage[]>;
   sendingThreadId: string | null;
+  /** Incremented every time `/ws/events` connects/reconnects. */
+  wsOpenGen: number;
+  /** Sends a JSON frame over the active `/ws/events` socket. */
+  sendWsMessage: (payload: Record<string, unknown>) => boolean;
   refresh: () => Promise<ProbeHubMachinesResult>;
   sendMessage: (
     thread: string | HubChatThreadTarget,
@@ -985,6 +989,20 @@ export function usePrecisionHubChat(
     };
   }, [enabled, taskRefStore]);
 
+  const wsRef = useRef<WebSocket | null>(null);
+  const [wsOpenGen, setWsOpenGen] = useState(0);
+
+  const sendWsMessage = useCallback((payload: Record<string, unknown>): boolean => {
+    const socket = wsRef.current;
+    if (!socket || socket.readyState !== WebSocket.OPEN) return false;
+    try {
+      socket.send(JSON.stringify(payload));
+      return true;
+    } catch {
+      return false;
+    }
+  }, []);
+
   // Subscribe to `/ws/events` when connected, with bounded reconnect backoff and clean unmount.
   useEffect(() => {
     if (!enabled || !autoConnectWs || !hubStatus.connected) {
@@ -1021,12 +1039,16 @@ export function usePrecisionHubChat(
 
       try {
         ws = webSocketFactory ? webSocketFactory(url) : openSocket(url);
+        wsRef.current = ws;
       } catch {
         return;
       }
 
       ws.onopen = () => {
         attempt = 0;
+        if (!disposed) {
+          setWsOpenGen((g) => g + 1);
+        }
       };
 
       ws.onmessage = (event) => {
@@ -1048,6 +1070,9 @@ export function usePrecisionHubChat(
       };
 
       ws.onclose = () => {
+        if (wsRef.current === ws) {
+          wsRef.current = null;
+        }
         if (disposed) return;
         attempt = Math.min(attempt + 1, 5);
         const delayMs = Math.min(15_000, 1000 * 2 ** (attempt - 1));
@@ -1081,6 +1106,9 @@ export function usePrecisionHubChat(
         clearTimeout(reconnectTimer);
       }
       if (ws) {
+        if (wsRef.current === ws) {
+          wsRef.current = null;
+        }
         ws.onopen = null;
         ws.onmessage = null;
         ws.onclose = null;
@@ -1264,6 +1292,8 @@ export function usePrecisionHubChat(
     hubStatus,
     messagesByThread,
     sendingThreadId,
+    wsOpenGen,
+    sendWsMessage,
     refresh,
     sendMessage,
     startSessionInFolder,

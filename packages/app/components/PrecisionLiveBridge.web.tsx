@@ -30,6 +30,7 @@ import {
   deriveThreadTitleFromText,
   isGenericThreadTitle,
 } from "@/lib/threadTitleAndRecap";
+import type { TerminalTranscriptMessage } from "@/lib/terminalTranscriptApi";
 import { useI18n } from "@/lib/i18n";
 import { lazyWithReload } from "@/lib/lazyWithReload";
 import {
@@ -199,6 +200,9 @@ export function PrecisionLiveBridge({
 
   const cloudWorkspace = useCloudWorkspace({ fallbackToMock: false });
   const wsSyncTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const ingestTranscriptDeltaRef = useRef<
+    ((terminalId: string, messages: TerminalTranscriptMessage[]) => void) | null
+  >(null);
   useEffect(() => {
     return () => {
       if (wsSyncTimerRef.current !== null) {
@@ -208,6 +212,17 @@ export function PrecisionLiveBridge({
   }, []);
   const handleHubWsEvent = useCallback(
     (rawEvent: Record<string, unknown>) => {
+      if (
+        rawEvent.type === "transcript_delta" &&
+        typeof rawEvent.terminal_id === "string" &&
+        Array.isArray(rawEvent.messages)
+      ) {
+        ingestTranscriptDeltaRef.current?.(
+          rawEvent.terminal_id,
+          rawEvent.messages as TerminalTranscriptMessage[],
+        );
+        return;
+      }
       if (!isHubStateSyncEvent(rawEvent)) return;
       if (wsSyncTimerRef.current !== null) {
         clearTimeout(wsSyncTimerRef.current);
@@ -236,6 +251,7 @@ export function PrecisionLiveBridge({
     interruptThread,
     answerQuestion,
     clearThreadTranscript,
+    ingestTranscriptDelta,
   } = usePrecisionTranscripts({
     activeThread: effectiveActiveThread,
     hubSnapshot,
@@ -243,7 +259,10 @@ export function PrecisionLiveBridge({
     onFallbackSend: (thread, text) => {
       void hubChat.sendMessage(thread, text);
     },
+    sendHubWsMessage: hubChat.sendWsMessage,
+    wsOpenGen: hubChat.wsOpenGen,
   });
+  ingestTranscriptDeltaRef.current = ingestTranscriptDelta;
 
   const resolvedMachines = useMemo(
     () => deriveResolvedMachines(hubSnapshot, hubChat.hubStatus.machines),

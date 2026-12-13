@@ -30,6 +30,10 @@ export interface UsePrecisionTranscriptsOptions {
   hubSnapshot: BrowserStateSnapshot | null;
   onHubSnapshot: (snap: BrowserStateSnapshot) => void;
   onFallbackSend: (thread: LocalAgentTaskRecord, text: string) => void;
+  /** Sends a JSON frame over the active `/ws/events` socket (returns true if sent). */
+  sendHubWsMessage?: (payload: Record<string, unknown>) => boolean;
+  /** Incremented each time `/ws/events` opens/reconnects so we re-subscribe with latest cursor. */
+  wsOpenGen?: number;
 }
 
 /**
@@ -42,6 +46,8 @@ export function usePrecisionTranscripts({
   hubSnapshot,
   onHubSnapshot,
   onFallbackSend,
+  sendHubWsMessage,
+  wsOpenGen = 0,
 }: UsePrecisionTranscriptsOptions) {
   const [transcriptsByThread, setTranscriptsByThread] = useState<
     Record<string, TerminalTranscriptMessage[]>
@@ -73,6 +79,40 @@ export function usePrecisionTranscripts({
 
   const transcriptTailRef = useRef<Record<string, string>>({});
   const autoDrainedIdsRef = useRef<Set<string>>(new Set());
+  const wsLiveThreadsRef = useRef<Set<string>>(new Set());
+
+  const ingestTranscriptDelta = useCallback(
+    (terminalId: string, incoming: TerminalTranscriptMessage[]) => {
+      if (!terminalId) return;
+      wsLiveThreadsRef.current.add(terminalId);
+      setTranscriptLoadingId((cur) => (cur === terminalId ? null : cur));
+      if (incoming.length === 0) return;
+      setTranscriptsByThread((prev) => {
+        const merged = mergeTranscriptMessages(
+          prev[terminalId] ?? [],
+          incoming,
+          1200,
+        );
+        if (merged === prev[terminalId]) {
+          return prev;
+        }
+        const last = merged[merged.length - 1];
+        if (last && !last.id.startsWith("optimistic-")) {
+          transcriptTailRef.current[terminalId] = last.id;
+        }
+        if (last && last.role === "agent") {
+          setPendingTurnSinceByThread((p) => {
+            if (!(terminalId in p)) return p;
+            const next = { ...p };
+            delete next[terminalId];
+            return next;
+          });
+        }
+        return { ...prev, [terminalId]: merged };
+      });
+    },
+    [],
+  );
 
   const pollActiveTranscript = useCallback(
     async (
@@ -177,6 +217,29 @@ export function usePrecisionTranscripts({
     [onHubSnapshot],
   );
 
+  // Subscribe to live WS `transcript_delta` push on `/ws/events` with SSE-style `after` cursor.
+  useEffect(() => {
+    if (!activeThread?.id || !activeThread.machineId || !sendHubWsMessage || wsOpenGen === 0) {
+      return;
+    }
+    const machineId = activeThread.machineId;
+    const terminalId = activeThread.id;
+    const after = transcriptTailRef.current[terminalId];
+    sendHubWsMessage({
+      type: "subscribe_transcript",
+      machine_id: machineId,
+      terminal_id: terminalId,
+      ...(after ? { after } : {}),
+    });
+    return () => {
+      sendHubWsMessage({
+        type: "unsubscribe_transcript",
+        machine_id: machineId,
+        terminal_id: terminalId,
+      });
+    };
+  }, [activeThread?.id, activeThread?.machineId, sendHubWsMessage, wsOpenGen]);
+
   useEffect(() => {
     if (!activeThread) return;
     const controller = new AbortController();
@@ -186,7 +249,14 @@ export function usePrecisionTranscripts({
       initial: !hasExisting,
       signal: controller.signal,
     });
+    let tick = 0;
     const timer = window.setInterval(() => {
+      tick += 1;
+      // When live WS `transcript_delta` push is active for this thread, only run
+      // a low-frequency 25s safety-net reconciliation instead of polling every 2.5s.
+      if (wsLiveThreadsRef.current.has(activeThread.id) && tick % 10 !== 0) {
+        return;
+      }
       void pollActiveTranscript(activeThread, {
         initial: false,
         signal: controller.signal,
@@ -661,5 +731,6 @@ export function usePrecisionTranscripts({
     interruptThread,
     answerQuestion,
     clearThreadTranscript,
+    ingestTranscriptDelta,
   };
 }
