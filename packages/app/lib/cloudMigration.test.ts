@@ -1,0 +1,143 @@
+import { describe, expect, it, vi } from "vitest";
+import type { DraftInfo, TodoInfo } from "./api";
+import { migrateLocalDataToCloud } from "./cloudMigration";
+
+function makeDraft(overrides: Partial<DraftInfo> = {}): DraftInfo {
+  return {
+    id: "d1",
+    user_id: "u1",
+    title: "Design Doc",
+    content: "# Design Doc\n\nBody",
+    project_group: "~",
+    source_terminal_id: null,
+    pinned: false,
+    archived: false,
+    created_at: 1000,
+    updated_at: 2000,
+    tags: ["spec"],
+    inline_tags: [],
+    cloud_id: null,
+    cloud_ref: null,
+    cloud_synced_at: null,
+    ...overrides,
+  };
+}
+
+function makeTodo(overrides: Partial<TodoInfo> = {}): TodoInfo {
+  return {
+    id: "t1",
+    user_id: "u1",
+    title: "Implement feature",
+    notes: "Follow spec",
+    status: "in-progress",
+    priority: 2,
+    start_date: "2026-12-14",
+    due_date: "2026-12-20",
+    tags: ["eng"],
+    inline_tags: [],
+    project_group: "~",
+    space_id: null,
+    draft_id: "d1",
+    source_terminal_id: null,
+    attachments: [],
+    completed_at: null,
+    archived_at: null,
+    cloud_id: null,
+    cloud_ref: null,
+    cloud_synced_at: null,
+    created_at: 1000,
+    updated_at: 2000,
+    ...overrides,
+  };
+}
+
+describe("migrateLocalDataToCloud", () => {
+  it("migrates un-migrated drafts first, links todo sourceId, stamps cloud anchors, and skips already-migrated items", async () => {
+    const requests: Array<{ url: string; method: string; team: string | null; body: Record<string, unknown> }> = [];
+    let seq = 100;
+    const fetchImpl = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      const headers = (init?.headers ?? {}) as Record<string, string>;
+      const body = init?.body ? (JSON.parse(String(init.body)) as Record<string, unknown>) : {};
+      requests.push({
+        url,
+        method: init?.method ?? "GET",
+        team: headers["X-Offdesk-Team"] ?? null,
+        body,
+      });
+      seq += 1;
+      return new Response(
+        JSON.stringify({
+          id: `cloud-${seq}`,
+          ref: `OFF-${seq}`,
+          kind: body.kind ?? "task",
+          name: body.name ?? "",
+          description: body.description ?? null,
+          version: 1,
+          status: body.status ?? "not-started",
+          tags: body.tags ?? [],
+          startDate: body.startDate ?? null,
+          dueDate: body.dueDate ?? null,
+          dueHasTime: false,
+          assignee: null,
+          team: null,
+          path: `/OFF-${seq}`,
+          commentCount: 0,
+          attachmentCount: 0,
+          publicToken: null,
+          source: null,
+          doneAt: null,
+          archivedAt: null,
+          createdAt: "2026-12-14T00:00:00.000Z",
+          updatedAt: "2026-12-14T00:00:00.000Z",
+        }),
+        { status: 201, headers: { "Content-Type": "application/json" } },
+      );
+    }) as unknown as typeof fetch;
+
+    const stampedDrafts: Array<{ id: string; cloud_id: string; cloud_ref: string }> = [];
+    const stampedTodos: Array<{ id: string; cloud_id: string; cloud_ref: string }> = [];
+
+    const result = await migrateLocalDataToCloud({
+      cloud: {
+        baseUrl: "https://cloud.offdesk.dev",
+        token: "tok-123",
+        teamId: "team-offdesk",
+        fetchImpl,
+      },
+      drafts: [
+        makeDraft({ id: "d1" }),
+        makeDraft({ id: "d2", cloud_id: "cloud-existing", cloud_ref: "OFF-9" }),
+      ],
+      todos: [
+        makeTodo({ id: "t1", draft_id: "d1" }),
+        makeTodo({ id: "t2", cloud_id: "cloud-t-existing", cloud_ref: "OFF-10" }),
+      ],
+      hubAdapters: {
+        stampDraft: async (id, anchor) => {
+          stampedDrafts.push({ id, cloud_id: anchor.cloud_id, cloud_ref: anchor.cloud_ref });
+        },
+        stampTodo: async (id, anchor) => {
+          stampedTodos.push({ id, cloud_id: anchor.cloud_id, cloud_ref: anchor.cloud_ref });
+        },
+      },
+    });
+
+    expect(result.migratedDrafts).toBe(1);
+    expect(result.migratedTodos).toBe(1);
+    expect(result.skippedDrafts).toBe(1);
+    expect(result.skippedTodos).toBe(1);
+    expect(result.errors).toEqual([]);
+
+    expect(requests).toHaveLength(2);
+    expect(requests[0].team).toBe("team-offdesk");
+    expect(requests[0].body.kind).toBe("doc");
+    expect(requests[1].body.kind).toBe("task");
+    expect(requests[1].body.status).toBe("in-progress");
+    expect(requests[1].body.tags).toEqual(["eng", "p2"]);
+    expect(requests[1].body.sourceId).toBe("cloud-101");
+
+    expect(stampedDrafts).toEqual([{ id: "d1", cloud_id: "cloud-101", cloud_ref: "OFF-101" }]);
+    expect(stampedTodos).toEqual([{ id: "t1", cloud_id: "cloud-102", cloud_ref: "OFF-102" }]);
+  });
+});

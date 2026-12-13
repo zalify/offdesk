@@ -1,11 +1,12 @@
-import React, { useEffect, useState, type ReactNode } from "react";
+import React, { useEffect, useMemo, useState, type ReactNode } from "react";
 import type {
   CloudTaskItem,
   CloudTaskList,
   CloudTaskStatus,
   LocalAgentTaskRecord,
 } from "@offdesk/shared";
-import type { CloudWorkspaceState } from "@/lib/cloudClient";
+import { loadCloudConfig, type CloudWorkspaceState } from "@/lib/cloudClient";
+import { CloudMigrationBanner } from "./CloudMigrationBanner.web";
 import type { LocalTaskRefStore } from "@/lib/localTaskRefs";
 import { useTheme } from "@/lib/theme";
 import {
@@ -115,6 +116,8 @@ export interface PrecisionWorkbenchProps {
   onOpenCommandPalette?: () => void;
   /** Optional live Cloud workspace controller shared with Settings Cloud Connect panel. */
   cloudWorkspace?: CloudWorkspaceState;
+  /** Called after one-click migration finishes so Hub & Cloud states refresh. */
+  onCloudMigrated?: () => void;
   /** Optional live remote machines list for the Files workspace. */
   filesMachines?: FilesMachineOption[];
   /** Optional live pinned project folders derived from active Hub sessions. */
@@ -210,6 +213,7 @@ export function PrecisionWorkbench({
   renderTerminal,
   onOpenCommandPalette,
   cloudWorkspace,
+  onCloudMigrated,
   filesMachines,
   filesPinnedFolders,
   filesTreesByMachine,
@@ -232,6 +236,16 @@ export function PrecisionWorkbench({
   const [terminalDark, setTerminalDark] = useState<boolean>(readTerminalDark);
   const [selectedTaskListKey, setSelectedTaskListKey] =
     useState<TaskListFilter>("ALL");
+
+  const cloudMigrationAuth = useMemo(() => {
+    if (cloudWorkspace?.status !== "connected") return null;
+    const persisted = loadCloudConfig();
+    if (!persisted?.token) return null;
+    return {
+      baseUrl: cloudWorkspace.baseUrl || persisted.baseUrl,
+      token: persisted.token,
+    };
+  }, [cloudWorkspace?.baseUrl, cloudWorkspace?.status]);
 
   const effectiveTaskLists = cloudLists ?? MOCK_CLOUD_TASK_LISTS;
   const effectiveMergedTasks = mergeLocalTasksWithCloudTasks(
@@ -317,22 +331,37 @@ export function PrecisionWorkbench({
           onSelectItemNumber={onSelectWorkItemNumber}
         />
       ) : hubConnected ? (
-        <PrecisionDocsCanvasWorkspace
-          key={
-            (surface ?? "stage") === "stage"
-              ? `stage-doc:${activeThread?.id ?? "none"}`
-              : "nav-doc"
-          }
-          surface={surface ?? "stage"}
-          initialDrafts={hubDrafts}
-          sourceTerminalId={activeThread?.id ?? null}
-          activeTaskRef={
-            activeThread?.cloudBinding?.cloudRef ?? activeThread?.ref ?? "ODK"
-          }
-          onDraftsChanged={onDraftsChanged}
-          onReferenceDocInChat={onReferenceFileInChat}
-          onSendCanvasInstruction={onSendCanvasInstruction}
-        />
+        <div className="flex h-full min-h-0 flex-col">
+          {(surface ?? "stage") === "nav" && cloudMigrationAuth ? (
+            <div className="shrink-0 px-4 pt-3">
+              <CloudMigrationBanner
+                cloudBaseUrl={cloudMigrationAuth.baseUrl}
+                cloudToken={cloudMigrationAuth.token}
+                todos={hubTodos ?? []}
+                drafts={hubDrafts ?? []}
+                onMigrated={() => onCloudMigrated?.()}
+              />
+            </div>
+          ) : null}
+          <div className="min-h-0 flex-1">
+            <PrecisionDocsCanvasWorkspace
+              key={
+                (surface ?? "stage") === "stage"
+                  ? `stage-doc:${activeThread?.id ?? "none"}`
+                  : "nav-doc"
+              }
+              surface={surface ?? "stage"}
+              initialDrafts={hubDrafts}
+              sourceTerminalId={activeThread?.id ?? null}
+              activeTaskRef={
+                activeThread?.cloudBinding?.cloudRef ?? activeThread?.ref ?? "ODK"
+              }
+              onDraftsChanged={onDraftsChanged}
+              onReferenceDocInChat={onReferenceFileInChat}
+              onSendCanvasInstruction={onSendCanvasInstruction}
+            />
+          </div>
+        </div>
       ) : (
         <TaskDocStage task={taskDocData} />
       ),
@@ -396,29 +425,44 @@ export function PrecisionWorkbench({
       activeThread: LocalAgentTaskRecord | null;
       onOpenThread: (threadId: string) => void;
     }) => (
-      <CloudMultiListView
-        lists={cloudLists}
-        tasks={cloudTasks}
-        localRecords={threads}
-        hubTodos={hubTodos}
-        agents={agents}
-        selectedListKey={selectedTaskListKey}
-        onSelectListKey={setSelectedTaskListKey}
-        onCreateLocalTask={onCreateLocalTask}
-        onUpdateLocalTask={onUpdateLocalTask}
-        onDeleteLocalTask={onDeleteLocalTask}
-        onAssignTaskToBot={(task, agent) => {
-          onAssignTaskToBot?.(task, agent);
-          if (agent.terminalId) {
-            onOpenThread(agent.terminalId);
-          }
-        }}
-        onMoveToCloud={onMoveToCloud}
-        onOpenChat={(task) => {
-          onOpenTaskChat?.(task);
-          onOpenThread(task.id);
-        }}
-      />
+      <div className="flex h-full min-h-0 flex-col">
+        {cloudMigrationAuth ? (
+          <div className="shrink-0 px-4 pt-3">
+            <CloudMigrationBanner
+              cloudBaseUrl={cloudMigrationAuth.baseUrl}
+              cloudToken={cloudMigrationAuth.token}
+              todos={hubTodos ?? []}
+              drafts={hubDrafts ?? []}
+              onMigrated={() => onCloudMigrated?.()}
+            />
+          </div>
+        ) : null}
+        <div className="min-h-0 flex-1">
+          <CloudMultiListView
+            lists={cloudLists}
+            tasks={cloudTasks}
+            localRecords={threads}
+            hubTodos={hubTodos}
+            agents={agents}
+            selectedListKey={selectedTaskListKey}
+            onSelectListKey={setSelectedTaskListKey}
+            onCreateLocalTask={onCreateLocalTask}
+            onUpdateLocalTask={onUpdateLocalTask}
+            onDeleteLocalTask={onDeleteLocalTask}
+            onAssignTaskToBot={(task, agent) => {
+              onAssignTaskToBot?.(task, agent);
+              if (agent.terminalId) {
+                onOpenThread(agent.terminalId);
+              }
+            }}
+            onMoveToCloud={onMoveToCloud}
+            onOpenChat={(task) => {
+              onOpenTaskChat?.(task);
+              onOpenThread(task.id);
+            }}
+          />
+        </div>
+      </div>
     ),
     renderTasksSidebar: () => (
       <div className="flex flex-col gap-3">
