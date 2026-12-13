@@ -63,6 +63,10 @@ export interface ChatAgentActivity {
   busy: boolean;
   phase: "thinking" | "tooling" | "waiting" | "idle";
   startedAtMs?: number | null;
+  /** True while an interrupt (Esc / cancel) signal is actively being delivered. */
+  stopping?: boolean;
+  /** Timestamp when the user interrupted the latest turn (cleared on next prompt or reply). */
+  interruptedAtMs?: number | null;
 }
 
 export interface ChatQueuedPrompt {
@@ -122,18 +126,20 @@ export function PrecisionChatComposer({
   const [stopping, setStopping] = useState(false);
   const nativeComposerSupported = useNativeIosComposerSupported();
 
+  const isStopping = stopping || Boolean(agentActivity?.stopping);
+
   useEffect(() => {
-    if (!agentActivity?.busy) {
+    if (!agentActivity?.busy && !agentActivity?.stopping) {
       setStopping(false);
     }
-  }, [agentActivity?.busy]);
+  }, [agentActivity?.busy, agentActivity?.stopping]);
 
   const handleStopClick = useCallback(() => {
-    if (!onInterrupt || stopping) return;
+    if (!onInterrupt || isStopping) return;
     setStopping(true);
     onInterrupt();
-    window.setTimeout(() => setStopping(false), 2500);
-  }, [onInterrupt, stopping]);
+    window.setTimeout(() => setStopping(false), 4500);
+  }, [isStopping, onInterrupt]);
 
   // Staged attachments scoped per thread and persisted across nav switches
   const attachmentsByThread = useSyncExternalStore(
@@ -626,17 +632,17 @@ export function PrecisionChatComposer({
                   size="sm"
                   className="h-8 shrink-0 gap-1.5 rounded-full border-danger/35 bg-danger/10 px-3 text-xs font-medium text-danger hover:bg-danger/15 hover:text-danger"
                   data-testid="coss-composer-stop-btn"
-                  disabled={stopping}
+                  disabled={isStopping}
                   onClick={handleStopClick}
                   aria-label={isZh ? "停止生成" : "Stop generating"}
                 >
-                  {stopping ? (
+                  {isStopping ? (
                     <Loader2 size={12} className="animate-spin" />
                   ) : (
                     <Square size={11} className="fill-current" />
                   )}
                   <span>
-                    {stopping
+                    {isStopping
                       ? isZh
                         ? "停止中…"
                         : "Stopping…"
@@ -824,21 +830,21 @@ export function PrecisionChatComposer({
                       !canSend && "h-8 gap-1.5 px-3 text-xs font-medium",
                     )}
                     data-testid="coss-composer-stop-btn"
-                    disabled={stopping}
+                    disabled={isStopping}
                     onClick={handleStopClick}
                     aria-label={isZh ? "停止生成" : "Stop generating"}
                     title={
                       isZh ? "停止生成 (发送 Esc 中断)" : "Stop generating (Esc)"
                     }
                   >
-                    {stopping ? (
+                    {isStopping ? (
                       <Loader2 size={12} className="animate-spin" />
                     ) : (
                       <Square size={11} className="fill-current" />
                     )}
                     {!canSend ? (
                       <span>
-                        {stopping
+                        {isStopping
                           ? isZh
                             ? "停止中…"
                             : "Stopping…"
