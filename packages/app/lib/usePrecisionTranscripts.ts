@@ -178,9 +178,6 @@ export function usePrecisionTranscripts({
   const resolveThreadAgentActivity = useCallback(
     (thread: LocalAgentTaskRecord | null): ChatAgentActivity => {
       if (!thread) return { busy: false, phase: "idle", startedAtMs: null };
-      const liveRun = hubSnapshot?.agent_runs?.find(
-        (r) => r.terminal_id === thread.id || r.id === thread.id,
-      );
       const msgs = transcriptsByThread[thread.id] ?? [];
       const lastMsg = msgs[msgs.length - 1];
       const pendingSince = pendingTurnSinceByThread[thread.id] ?? null;
@@ -251,22 +248,12 @@ export function usePrecisionTranscripts({
         }
       }
 
-      if (
-        msgs.length === 0 &&
-        liveRun &&
-        (liveRun.status === "working" || liveRun.status === "starting")
-      ) {
-        return {
-          busy: true,
-          phase: "thinking",
-          startedAtMs: null,
-        };
-      }
-
+      // A brand-new conversation with zero messages and no pending user turn
+      // is idle and ready for the first message — never show "thinking" or
+      // queue the user's first prompt just because the CLI process is booting.
       return { busy: false, phase: "idle", startedAtMs: null };
     },
     [
-      hubSnapshot?.agent_runs,
       interruptedAtByThread,
       pendingTurnSinceByThread,
       stoppingByThread,
@@ -288,8 +275,14 @@ export function usePrecisionTranscripts({
         return next;
       });
       const activity = resolveThreadAgentActivity(targetThread);
+      const hasAnyMessages =
+        (transcriptsByThread[targetThread.id]?.length ?? 0) > 0;
+      const shouldQueue =
+        activity.busy &&
+        !opts?.forceSteer &&
+        (hasAnyMessages || pendingTurnSinceByThread[targetThread.id] != null);
 
-      if (activity.busy && !opts?.forceSteer) {
+      if (shouldQueue) {
         const tempId = `local-queue-${now}`;
         setQueuedByThread((prev) => ({
           ...prev,
