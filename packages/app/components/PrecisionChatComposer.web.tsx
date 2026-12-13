@@ -454,13 +454,17 @@ export function PrecisionChatComposer({
         setNativeSending(true);
         onAttachNoticeChange(
           isZh
-            ? `正在上传 ${pickedImages.length} 张图片…`
-            : `Uploading ${pickedImages.length} image(s)…`,
+            ? `正在上传 ${pickedImages.length} 个附件…`
+            : `Uploading ${pickedImages.length} attachment(s)…`,
         );
         try {
           const uploaded: StagedChatAttachment[] = await Promise.all(
             pickedImages.map(async (img, idx) => {
-              const file = nativeComposerImageToFile(img);
+              const rawFile = nativeComposerImageToFile(img);
+              const safeName = sanitizeAttachFilename(rawFile.name, idx + 1);
+              const file = new File([rawFile], safeName, {
+                type: rawFile.type || "application/octet-stream",
+              });
               const res = await uploadToDirectory({
                 machineId,
                 destDir: ASSISTANT_UPLOAD_DIR,
@@ -470,15 +474,21 @@ export function PrecisionChatComposer({
               });
               return {
                 id: `native-${Date.now()}-${idx}`,
-                name: file.name,
+                name: rawFile.name,
                 size: file.size,
-                isImage: true,
+                isImage:
+                  file.type.startsWith("image/") ||
+                  /\.(png|jpe?g|gif|webp|bmp|svg|heic|heif)$/i.test(rawFile.name),
                 state: "done",
                 remotePath: res.path,
               };
             }),
           );
-          const finalText = composeMessageWithAttachments(trimmedText, uploaded);
+          const finalText = composeMessageWithAttachments(
+            trimmedText,
+            uploaded,
+            isZh,
+          );
           onAttachNoticeChange(null);
           onComposerChange("");
           onSend(finalText);
