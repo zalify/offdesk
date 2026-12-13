@@ -171,6 +171,23 @@ function formatClock(ms?: number): string {
   });
 }
 
+const MarkdownBubble = React.memo(function MarkdownBubble({
+  text,
+  onClick,
+}: {
+  text: string;
+  onClick: (e: React.MouseEvent<HTMLDivElement>) => void;
+}) {
+  const html = useMemo(() => renderSafeMarkdownHtml(text), [text]);
+  return (
+    <div
+      className="coss-chat-prose"
+      onClick={onClick}
+      dangerouslySetInnerHTML={{ __html: html }}
+    />
+  );
+});
+
 // ── Component ──────────────────────────────────────────────────────────────
 
 export interface PrecisionChatPaneProps {
@@ -419,7 +436,7 @@ export function PrecisionChatPane({
                           className="inline-block h-1.5 w-1.5 shrink-0 rounded-full bg-foreground-muted/70"
                           aria-hidden="true"
                         />
-                        <span>
+                        <span className="shrink-0 whitespace-nowrap">
                           {isZh
                             ? `${block.tools.length} 次工具调用`
                             : `${block.tools.length} tool calls`}
@@ -607,13 +624,7 @@ export function PrecisionChatPane({
                   key={msg.id}
                   className="flex w-full flex-col items-start gap-1"
                 >
-                  <div
-                    className="coss-chat-prose"
-                    onClick={handleProseClick}
-                    dangerouslySetInnerHTML={{
-                      __html: renderSafeMarkdownHtml(msg.text),
-                    }}
-                  />
+                  <MarkdownBubble text={msg.text} onClick={handleProseClick} />
                   {timeStr ? (
                     <span className="px-0.5 font-mono text-[11px] text-foreground-muted">
                       {timeStr}
@@ -638,13 +649,7 @@ export function PrecisionChatPane({
                   key={msg.id}
                   className="flex w-full flex-col items-start gap-1"
                 >
-                  <div
-                    className="coss-chat-prose"
-                    onClick={handleProseClick}
-                    dangerouslySetInnerHTML={{
-                      __html: renderSafeMarkdownHtml(msg.text),
-                    }}
-                  />
+                  <MarkdownBubble text={msg.text} onClick={handleProseClick} />
                   <span className="px-0.5 font-mono text-[11px] text-foreground-muted">
                     {msg.timestamp}
                   </span>
@@ -764,7 +769,8 @@ export function PrecisionChatPane({
         <div className="relative flex min-h-0 flex-1 flex-col overflow-hidden">
         <div
           ref={scrollRef}
-          className="relative min-h-0 flex-1 overflow-x-hidden overflow-y-auto px-3.5 pt-4 pb-5 sm:px-5 sm:pt-5 sm:pb-7"
+          className="relative min-h-0 flex-1 overflow-x-hidden overflow-y-auto px-3.5 pt-4 pb-5 sm:px-5 sm:pt-5 sm:pb-7 [overflow-anchor:none]"
+          style={{ overflowAnchor: "none" }}
           onScroll={handleScroll}
         >
           <div className="mx-auto flex w-full min-w-0 max-w-[780px] flex-col gap-4">

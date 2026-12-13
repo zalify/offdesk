@@ -121,6 +121,10 @@ export interface PrecisionLiveBridgeProps {
   onOpenCommandPalette?: () => void;
 }
 
+const EMPTY_TRANSCRIPT_MESSAGES: readonly never[] = [];
+const EMPTY_FALLBACK_MESSAGES: readonly never[] = [];
+const EMPTY_QUEUED_PROMPTS: readonly never[] = [];
+
 export function PrecisionLiveBridge({
   taskRefStore = localTaskRefStore,
   cloudOverride,
@@ -570,11 +574,11 @@ export function PrecisionLiveBridge({
         ? resolveThreadDotVariant(activeThread.status)
         : "idle";
       const threadMessages = activeThread
-        ? (messagesByThread[activeThread.id] ?? [])
-        : [];
+        ? (messagesByThread[activeThread.id] ?? EMPTY_FALLBACK_MESSAGES)
+        : EMPTY_FALLBACK_MESSAGES;
       const transcriptMessages = activeThread
-        ? (transcriptsByThread[activeThread.id] ?? [])
-        : [];
+        ? (transcriptsByThread[activeThread.id] ?? EMPTY_TRANSCRIPT_MESSAGES)
+        : EMPTY_TRANSCRIPT_MESSAGES;
       const isLoadingTranscript =
         Boolean(activeThread) && transcriptLoadingId === activeThread?.id;
       const activeAgent = activeThread
@@ -616,7 +620,9 @@ export function PrecisionLiveBridge({
                 isLoadingTranscript={isLoadingTranscript}
                 agentActivity={resolveThreadAgentActivity(activeThread)}
                 queuedPrompts={
-                  activeThread ? (queuedByThread[activeThread.id] ?? []) : []
+                  activeThread
+                    ? (queuedByThread[activeThread.id] ?? EMPTY_QUEUED_PROMPTS)
+                    : EMPTY_QUEUED_PROMPTS
                 }
                 onSteerQueuedPrompt={(itemId, body) => {
                   if (activeThread) steerQueuedItem(activeThread, itemId, body);

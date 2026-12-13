@@ -97,8 +97,11 @@ export function usePrecisionTranscripts({
             const merged = mergeTranscriptMessages(
               prev[thread.id] ?? [],
               res.messages,
-              400,
+              1200,
             );
+            if (merged === prev[thread.id]) {
+              return prev;
+            }
             const last = merged[merged.length - 1];
             if (last && !last.id.startsWith("optimistic-")) {
               transcriptTailRef.current[thread.id] = last.id;
@@ -144,10 +147,24 @@ export function usePrecisionTranscripts({
           const pendingItems = (queueSnap.items ?? []).filter(
             (item) => item.status === "queued",
           );
-          setQueuedByThread((prev) => ({
-            ...prev,
-            [thread.id]: pendingItems,
-          }));
+          setQueuedByThread((prev) => {
+            const cur = prev[thread.id] ?? [];
+            if (
+              cur.length === pendingItems.length &&
+              cur.every(
+                (item, idx) =>
+                  item.id === pendingItems[idx]?.id &&
+                  item.body === pendingItems[idx]?.body &&
+                  item.status === pendingItems[idx]?.status,
+              )
+            ) {
+              return prev;
+            }
+            return {
+              ...prev,
+              [thread.id]: pendingItems,
+            };
+          });
         }
       } catch {
         // Terminal may not have a JSONL agent transcript yet (plain shell)
