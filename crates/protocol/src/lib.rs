@@ -370,6 +370,12 @@ pub struct DraftInfo {
     pub inline_tags: Vec<String>,
     #[serde(default)]
     pub space_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cloud_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cloud_ref: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cloud_synced_at: Option<i64>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -380,6 +386,8 @@ pub struct TodoAttachmentInfo {
     pub mime: String,
     pub size_bytes: i64,
     pub created_at: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cloud_attachment_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -390,6 +398,8 @@ pub struct TodoInfo {
     pub notes: String,
     pub status: String,
     pub priority: u8,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub start_date: Option<String>,
     pub due_date: Option<String>,
     #[serde(default)]
     pub tags: Vec<String>,
@@ -406,6 +416,14 @@ pub struct TodoInfo {
     pub attachments: Vec<TodoAttachmentInfo>,
     #[serde(default)]
     pub completed_at: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub archived_at: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cloud_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cloud_ref: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cloud_synced_at: Option<i64>,
     pub created_at: i64,
     pub updated_at: i64,
 }
@@ -3905,6 +3923,9 @@ mod tests {
             tags: vec!["cafe".into()],
             inline_tags: vec!["cafe".into()],
             space_id: Some("sp1".into()),
+            cloud_id: None,
+            cloud_ref: None,
+            cloud_synced_at: None,
         };
 
         let created = serde_json::to_value(BrowserEvent::DraftCreated {
@@ -3981,6 +4002,7 @@ mod tests {
             notes: "Keep it clean".into(),
             status: "open".into(),
             priority: 3,
+            start_date: None,
             due_date: Some("2026-12-01".into()),
             tags: vec!["urgent".into(), "work/v1".into()],
             inline_tags: vec!["work/v1".into()],
@@ -3990,6 +4012,10 @@ mod tests {
             source_terminal_id: Some("t1".into()),
             attachments: vec![],
             completed_at: None,
+            archived_at: None,
+            cloud_id: None,
+            cloud_ref: None,
+            cloud_synced_at: None,
             created_at: 100,
             updated_at: 200,
         };

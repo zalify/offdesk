@@ -89,6 +89,9 @@ export interface DraftInfo {
   tags?: string[];
   /** Subset of `tags` that only comes from `#tag` in the body. */
   inline_tags?: string[];
+  cloud_id?: string | null;
+  cloud_ref?: string | null;
+  cloud_synced_at?: number | null;
 }
 
 export interface DraftStatsDaily {
@@ -175,6 +178,9 @@ export const updateDraft = (
     archived?: boolean;
     /** Replaces the EXPLICIT tag set; omit to leave tags unchanged. */
     tags?: string[];
+    cloud_id?: string | null;
+    cloud_ref?: string | null;
+    cloud_synced_at?: number | null;
     /** When true, Hub broadcasts present: true so connected clients auto-open/focus Artifact Stage. */
     present?: boolean;
   },
@@ -217,7 +223,7 @@ export const deleteDraft = (draftId: string) =>
   request<void>("DELETE", `/api/drafts/${encodeURIComponent(draftId)}`);
 
 // Todos (Less Is More)
-export type TodoStatus = "open" | "done";
+export type TodoStatus = "open" | "not-started" | "in-progress" | "in-review" | "done";
 export type TodoPriority = 0 | 1 | 2 | 3;
 export type TodoView = "inbox" | "today" | "upcoming" | "open" | "done" | "all";
 
@@ -228,6 +234,7 @@ export interface TodoAttachmentInfo {
   mime: string;
   size_bytes: number;
   created_at: number;
+  cloud_attachment_id?: string | null;
 }
 
 export interface TodoAttachmentData extends TodoAttachmentInfo {
@@ -241,6 +248,7 @@ export interface TodoInfo {
   notes: string;
   status: TodoStatus;
   priority: TodoPriority;
+  start_date?: string | null;
   due_date: string | null;
   tags: string[];
   inline_tags: string[];
@@ -250,6 +258,10 @@ export interface TodoInfo {
   source_terminal_id: string | null;
   attachments?: TodoAttachmentInfo[];
   completed_at: number | null;
+  archived_at?: number | null;
+  cloud_id?: string | null;
+  cloud_ref?: string | null;
+  cloud_synced_at?: number | null;
   created_at: number;
   updated_at: number;
 }
@@ -340,11 +352,16 @@ export const patchTodo = (
     notes?: string;
     status?: TodoStatus;
     priority?: TodoPriority;
+    start_date?: string | null;
     due_date?: string | null;
     tags?: string[];
     project_group?: string;
     space_id?: string | null;
     draft_id?: string | null;
+    archived_at?: number | null;
+    cloud_id?: string | null;
+    cloud_ref?: string | null;
+    cloud_synced_at?: number | null;
   },
 ) => request<TodoInfo>("PATCH", `/api/todos/${encodeURIComponent(todoId)}`, patch);
 

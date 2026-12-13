@@ -87,11 +87,20 @@ pub fn validate_priority(p: i64) -> Result<u8, String> {
     }
 }
 
+pub fn is_open_status(status: &str) -> bool {
+    status != "done"
+}
+
 pub fn validate_status(raw: &str) -> Result<&'static str, String> {
     match raw.trim().to_ascii_lowercase().as_str() {
         "open" => Ok("open"),
+        "not-started" => Ok("not-started"),
+        "in-progress" => Ok("in-progress"),
+        "in-review" => Ok("in-review"),
         "done" => Ok("done"),
-        other => Err(format!("invalid status '{other}' (expected open or done)")),
+        other => Err(format!(
+            "invalid status '{other}' (expected open, not-started, in-progress, in-review, or done)"
+        )),
     }
 }
 
@@ -109,6 +118,7 @@ fn map_todo_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<TodoInfo> {
         notes,
         status: row.get(4)?,
         priority: priority_i.clamp(0, 3) as u8,
+        start_date: row.get(15)?,
         due_date: row.get(6)?,
         tags,
         inline_tags,
@@ -118,6 +128,10 @@ fn map_todo_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<TodoInfo> {
         source_terminal_id: row.get(11)?,
         attachments: Vec::new(),
         completed_at: row.get(12)?,
+        archived_at: row.get(16)?,
+        cloud_id: row.get(17)?,
+        cloud_ref: row.get(18)?,
+        cloud_synced_at: row.get(19)?,
         created_at: row.get(13)?,
         updated_at: row.get(14)?,
     })
@@ -131,6 +145,7 @@ fn map_attachment_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<TodoAttachmen
         mime: row.get(3)?,
         size_bytes: row.get(4)?,
         created_at: row.get(5)?,
+        cloud_attachment_id: row.get(6)?,
     })
 }
 
@@ -140,7 +155,7 @@ fn list_attachments_for_todo(
     todo_id: &str,
 ) -> rusqlite::Result<Vec<TodoAttachmentInfo>> {
     let mut stmt = conn.prepare(
-        "SELECT id, todo_id, filename, mime, size_bytes, created_at
+        "SELECT id, todo_id, filename, mime, size_bytes, created_at, cloud_attachment_id
          FROM todo_attachments
          WHERE todo_id = ?1 AND user_id = ?2
          ORDER BY created_at ASC, id ASC",
@@ -158,7 +173,7 @@ fn attach_todo_attachments(
         return Ok(());
     }
     let mut stmt = conn.prepare(
-        "SELECT id, todo_id, filename, mime, size_bytes, created_at
+        "SELECT id, todo_id, filename, mime, size_bytes, created_at, cloud_attachment_id
          FROM todo_attachments
          WHERE user_id = ?1
          ORDER BY created_at ASC, id ASC",
@@ -178,7 +193,8 @@ fn attach_todo_attachments(
 }
 
 const TODO_SELECT: &str = "id, user_id, title, notes, status, priority, due_date, tags,
-    project_group, space_id, draft_id, source_terminal_id, completed_at, created_at, updated_at";
+    project_group, space_id, draft_id, source_terminal_id, completed_at, created_at, updated_at,
+    start_date, archived_at, cloud_id, cloud_ref, cloud_synced_at";
 
 pub fn get_todo(
     conn: &Connection,
@@ -291,11 +307,16 @@ pub struct TodoPatch<'a> {
     pub notes: Option<&'a str>,
     pub status: Option<&'a str>,
     pub priority: Option<i64>,
+    pub start_date: Option<Option<&'a str>>,
     pub due_date: Option<Option<&'a str>>,
     pub tags: Option<&'a [String]>,
     pub project_group: Option<&'a str>,
     pub space_id: Option<Option<&'a str>>,
     pub draft_id: Option<Option<&'a str>>,
+    pub archived_at: Option<Option<i64>>,
+    pub cloud_id: Option<Option<&'a str>>,
+    pub cloud_ref: Option<Option<&'a str>>,
+    pub cloud_synced_at: Option<Option<i64>>,
 }
 
 pub fn update_todo(
@@ -331,6 +352,13 @@ pub fn update_todo(
         Some(p) => validate_priority(p).map_err(TodoWriteError::BadRequest)?,
         None => existing.priority,
     };
+    let next_start_date: Option<String> = match patch.start_date {
+        Some(Some(raw)) if !raw.trim().is_empty() => {
+            Some(validate_due_date(raw).map_err(TodoWriteError::BadRequest)?)
+        }
+        Some(_) => None,
+        None => existing.start_date.clone(),
+    };
     let next_due_date: Option<String> = match patch.due_date {
         Some(Some(raw)) if !raw.trim().is_empty() => {
             Some(validate_due_date(raw).map_err(TodoWriteError::BadRequest)?)
@@ -357,11 +385,27 @@ pub fn update_todo(
         Some(v) => v.map(str::trim).filter(|s| !s.is_empty()).map(str::to_string),
         None => existing.draft_id.clone(),
     };
+    let next_archived_at: Option<i64> = match patch.archived_at {
+        Some(v) => v,
+        None => existing.archived_at,
+    };
+    let next_cloud_id: Option<String> = match patch.cloud_id {
+        Some(v) => v.map(str::trim).filter(|s| !s.is_empty()).map(str::to_string),
+        None => existing.cloud_id.clone(),
+    };
+    let next_cloud_ref: Option<String> = match patch.cloud_ref {
+        Some(v) => v.map(str::trim).filter(|s| !s.is_empty()).map(str::to_string),
+        None => existing.cloud_ref.clone(),
+    };
+    let next_cloud_synced_at: Option<i64> = match patch.cloud_synced_at {
+        Some(v) => v,
+        None => existing.cloud_synced_at,
+    };
 
     let now = now_ms();
-    let next_completed_at = match (existing.status.as_str(), next_status) {
-        ("open", "done") => Some(now),
-        ("done", "open") => None,
+    let next_completed_at = match (is_open_status(existing.status.as_str()), is_open_status(next_status)) {
+        (true, false) => Some(now),
+        (false, true) => None,
         _ => existing.completed_at,
     };
 
@@ -369,8 +413,10 @@ pub fn update_todo(
         "UPDATE todos
          SET title = ?1, notes = ?2, status = ?3, priority = ?4, due_date = ?5,
              tags = COALESCE(?6, tags), project_group = ?7, space_id = ?8,
-             draft_id = ?9, completed_at = ?10, updated_at = ?11
-         WHERE id = ?12 AND user_id = ?13",
+             draft_id = ?9, completed_at = ?10, updated_at = ?11,
+             start_date = ?12, archived_at = ?13, cloud_id = ?14,
+             cloud_ref = ?15, cloud_synced_at = ?16
+         WHERE id = ?17 AND user_id = ?18",
         params![
             next_title,
             next_notes,
@@ -383,6 +429,11 @@ pub fn update_todo(
             next_draft_id,
             next_completed_at,
             now,
+            next_start_date,
+            next_archived_at,
+            next_cloud_id,
+            next_cloud_ref,
+            next_cloud_synced_at,
             todo_id,
             user_id,
         ],
@@ -501,6 +552,7 @@ pub fn create_todo_attachment(
         mime: mime.to_string(),
         size_bytes,
         created_at: now,
+        cloud_attachment_id: None,
     };
     let Some(todo) = get_todo(conn, user_id, todo_id)? else {
         return Ok(None);
@@ -516,13 +568,13 @@ pub fn get_todo_attachment(
     attachment_id: &str,
 ) -> rusqlite::Result<Option<(TodoAttachmentInfo, Vec<u8>)>> {
     conn.query_row(
-        "SELECT id, todo_id, filename, mime, size_bytes, created_at, bytes
+        "SELECT id, todo_id, filename, mime, size_bytes, created_at, cloud_attachment_id, bytes
          FROM todo_attachments
          WHERE id = ?1 AND todo_id = ?2 AND user_id = ?3",
         params![attachment_id, todo_id, user_id],
         |row| {
             let info = map_attachment_row(row)?;
-            let bytes: Vec<u8> = row.get(6)?;
+            let bytes: Vec<u8> = row.get(7)?;
             Ok((info, bytes))
         },
     )
@@ -623,14 +675,14 @@ pub fn list_todos(
     let view = filter.view.unwrap_or(TodoView::Open);
     let today = filter.today;
     match view {
-        TodoView::Inbox => rows.retain(|t| t.status == "open" && t.due_date.is_none()),
+        TodoView::Inbox => rows.retain(|t| is_open_status(&t.status) && t.archived_at.is_none() && t.due_date.is_none()),
         TodoView::Today => {
-            rows.retain(|t| t.status == "open" && t.due_date.as_deref().is_some_and(|d| d <= today))
+            rows.retain(|t| is_open_status(&t.status) && t.archived_at.is_none() && t.due_date.as_deref().is_some_and(|d| d <= today))
         }
         TodoView::Upcoming => {
-            rows.retain(|t| t.status == "open" && t.due_date.as_deref().is_some_and(|d| d > today))
+            rows.retain(|t| is_open_status(&t.status) && t.archived_at.is_none() && t.due_date.as_deref().is_some_and(|d| d > today))
         }
-        TodoView::Open => rows.retain(|t| t.status == "open"),
+        TodoView::Open => rows.retain(|t| is_open_status(&t.status) && t.archived_at.is_none()),
         TodoView::Done => rows.retain(|t| t.status == "done"),
         TodoView::All => {}
     }
@@ -686,9 +738,9 @@ pub fn list_todos(
         }
         TodoView::Inbox | TodoView::Today | TodoView::Open | TodoView::All => {
             rows.sort_by(|a, b| {
-                let status_rank = |t: &TodoInfo| if t.status == "open" { 0u8 } else { 1u8 };
+                let status_rank = |t: &TodoInfo| if is_open_status(&t.status) { 0u8 } else { 1u8 };
                 let overdue_rank = |t: &TodoInfo| {
-                    if t.status == "open" && t.due_date.as_deref().is_some_and(|d| d < today) {
+                    if is_open_status(&t.status) && t.due_date.as_deref().is_some_and(|d| d < today) {
                         0u8
                     } else {
                         1u8
@@ -745,7 +797,7 @@ pub fn counts(
     };
 
     for t in &rows {
-        if t.status == "open" {
+        if is_open_status(&t.status) && t.archived_at.is_none() {
             out.open += 1;
             match t.due_date.as_deref() {
                 None => out.inbox += 1,

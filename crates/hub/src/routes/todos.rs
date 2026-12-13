@@ -80,6 +80,8 @@ struct UpdateTodoRequest {
     status: Option<String>,
     priority: Option<i64>,
     #[serde(default, deserialize_with = "deserialize_double_option")]
+    start_date: Option<Option<String>>,
+    #[serde(default, deserialize_with = "deserialize_double_option")]
     due_date: Option<Option<String>>,
     #[serde(default)]
     tags: Option<Vec<String>>,
@@ -88,6 +90,14 @@ struct UpdateTodoRequest {
     space_id: Option<Option<String>>,
     #[serde(default, deserialize_with = "deserialize_double_option")]
     draft_id: Option<Option<String>>,
+    #[serde(default, deserialize_with = "deserialize_double_option")]
+    archived_at: Option<Option<i64>>,
+    #[serde(default, deserialize_with = "deserialize_double_option")]
+    cloud_id: Option<Option<String>>,
+    #[serde(default, deserialize_with = "deserialize_double_option")]
+    cloud_ref: Option<Option<String>>,
+    #[serde(default, deserialize_with = "deserialize_double_option")]
+    cloud_synced_at: Option<Option<i64>>,
 }
 
 type ApiErr = (StatusCode, Json<serde_json::Value>);
@@ -269,11 +279,16 @@ async fn update_todo(
             notes: req.notes.as_deref(),
             status: req.status.as_deref(),
             priority: req.priority,
+            start_date: req.start_date.as_ref().map(|v| v.as_deref()),
             due_date: req.due_date.as_ref().map(|v| v.as_deref()),
             tags: req.tags.as_deref(),
             project_group: req.project_group.as_deref(),
             space_id: req.space_id.as_ref().map(|v| v.as_deref()),
             draft_id: req.draft_id.as_ref().map(|v| v.as_deref()),
+            archived_at: req.archived_at,
+            cloud_id: req.cloud_id.as_ref().map(|v| v.as_deref()),
+            cloud_ref: req.cloud_ref.as_ref().map(|v| v.as_deref()),
+            cloud_synced_at: req.cloud_synced_at,
         },
     )
     .map_err(|e| match e {

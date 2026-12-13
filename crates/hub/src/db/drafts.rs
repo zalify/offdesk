@@ -32,6 +32,12 @@ pub struct DraftRow {
     pub inline_tags: Vec<String>,
     #[serde(default)]
     pub space_id: Option<String>,
+    #[serde(default)]
+    pub cloud_id: Option<String>,
+    #[serde(default)]
+    pub cloud_ref: Option<String>,
+    #[serde(default)]
+    pub cloud_synced_at: Option<i64>,
 }
 
 impl DraftRow {
@@ -51,6 +57,9 @@ impl DraftRow {
             tags: self.tags.clone(),
             inline_tags: self.inline_tags.clone(),
             space_id: self.space_id.clone(),
+            cloud_id: self.cloud_id.clone(),
+            cloud_ref: self.cloud_ref.clone(),
+            cloud_synced_at: self.cloud_synced_at,
         }
     }
 }
@@ -128,6 +137,9 @@ fn map_draft_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<DraftRow> {
     };
     let space_id: Option<String> = row.get(12)?;
     let source_machine_id: Option<String> = row.get(13)?;
+    let cloud_id: Option<String> = row.get(14)?;
+    let cloud_ref: Option<String> = row.get(15)?;
+    let cloud_synced_at: Option<i64> = row.get(16)?;
     Ok(DraftRow {
         id: row.get(0)?,
         user_id: row.get(1)?,
@@ -143,6 +155,9 @@ fn map_draft_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<DraftRow> {
         tags,
         inline_tags,
         space_id,
+        cloud_id,
+        cloud_ref,
+        cloud_synced_at,
     })
 }
 
@@ -224,7 +239,8 @@ pub fn list_drafts_filtered(
                 COALESCE(
                     drafts.source_machine_id,
                     (SELECT machine_id FROM terminal_sessions WHERE id = drafts.source_terminal_id LIMIT 1)
-                )
+                ),
+                cloud_id, cloud_ref, cloud_synced_at
          FROM drafts
          WHERE user_id = ?1
            AND database_id IS NULL
@@ -392,7 +408,8 @@ pub fn get_draft(
                 COALESCE(
                     drafts.source_machine_id,
                     (SELECT machine_id FROM terminal_sessions WHERE id = drafts.source_terminal_id LIMIT 1)
-                )
+                ),
+                cloud_id, cloud_ref, cloud_synced_at
          FROM drafts
          WHERE id = ?1 AND user_id = ?2",
         params![draft_id, user_id],
@@ -646,6 +663,9 @@ pub struct DraftPatch<'a> {
     pub tags: Option<&'a [String]>,
     /// `None` leaves space_id unchanged; `Some(None)` clears it to NULL; `Some(Some(id))` sets it.
     pub space_id: Option<Option<&'a str>>,
+    pub cloud_id: Option<Option<&'a str>>,
+    pub cloud_ref: Option<Option<&'a str>>,
+    pub cloud_synced_at: Option<Option<i64>>,
 }
 
 pub fn update_draft(
@@ -695,6 +715,18 @@ pub fn update_draft_checked(
         Some(v) => v.map(str::trim).filter(|s| !s.is_empty()).map(str::to_string),
         None => existing.space_id.clone(),
     };
+    let next_cloud_id: Option<String> = match patch.cloud_id {
+        Some(v) => v.map(str::trim).filter(|s| !s.is_empty()).map(str::to_string),
+        None => existing.cloud_id.clone(),
+    };
+    let next_cloud_ref: Option<String> = match patch.cloud_ref {
+        Some(v) => v.map(str::trim).filter(|s| !s.is_empty()).map(str::to_string),
+        None => existing.cloud_ref.clone(),
+    };
+    let next_cloud_synced_at: Option<i64> = match patch.cloud_synced_at {
+        Some(v) => v,
+        None => existing.cloud_synced_at,
+    };
     let now = now_ms();
     // Tags are not part of versions: a tag-only change records none (below).
     let is_db_row: bool = conn.query_row(
@@ -723,7 +755,10 @@ pub fn update_draft_checked(
          SET title = ?1, content = ?2, project_group = ?3,
              archived = ?4, updated_at = ?5,
              tags = COALESCE(?8, tags),
-             space_id = ?9
+             space_id = ?9,
+             cloud_id = ?10,
+             cloud_ref = ?11,
+             cloud_synced_at = ?12
          WHERE id = ?6 AND user_id = ?7",
         params![
             next_title,
@@ -735,6 +770,9 @@ pub fn update_draft_checked(
             user_id,
             new_tags,
             next_space_id,
+            next_cloud_id,
+            next_cloud_ref,
+            next_cloud_synced_at,
         ],
     )?;
     let out = get_draft(conn, user_id, draft_id)?;

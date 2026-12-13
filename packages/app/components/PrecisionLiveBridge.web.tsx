@@ -470,21 +470,25 @@ export function PrecisionLiveBridge({
       taskId: string,
       patch: { title?: string; notes?: string; status?: CloudTaskStatus },
     ) => {
-      if (patch.title !== undefined || patch.notes !== undefined) {
+      if (
+        patch.title !== undefined ||
+        patch.notes !== undefined ||
+        patch.status !== undefined
+      ) {
         await patchTodo(taskId, {
-          title: patch.title,
-          notes: patch.notes,
+          ...(patch.title !== undefined ? { title: patch.title } : {}),
+          ...(patch.notes !== undefined ? { notes: patch.notes } : {}),
+          ...(patch.status !== undefined ? { status: patch.status } : {}),
         });
-      }
-      if (patch.status === "done") {
-        await completeTodo(taskId);
-      } else if (patch.status !== undefined) {
-        await reopenTodo(taskId);
       }
       await syncFromRealHub();
     },
     [syncFromRealHub],
   );
+
+  const handleCloudMigrated = useCallback(() => {
+    void Promise.all([syncFromRealHub(), cloudWorkspace.refresh()]);
+  }, [cloudWorkspace, syncFromRealHub]);
 
   const handleDeleteLocalTask = useCallback(
     async (taskId: string) => {
@@ -828,6 +832,7 @@ export function PrecisionLiveBridge({
         onDeleteLocalTask={handleDeleteLocalTask}
         onAssignTaskToBot={handleAssignTaskToBot}
         cloudWorkspace={cloudWorkspace}
+        onCloudMigrated={handleCloudMigrated}
         filesMachines={filesMachines}
         filesPinnedFolders={filesPinnedFolders}
         filesTreesByMachine={filesTreesByMachine}
