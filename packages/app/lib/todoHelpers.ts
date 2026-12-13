@@ -215,8 +215,10 @@ export function sortTodos(
   return copy.sort((a, b) => {
     const statusDiff = (a.status === "done" ? 1 : 0) - (b.status === "done" ? 1 : 0);
     if (statusDiff !== 0) return statusDiff;
-    const aOverdue = a.status === "open" && a.due_date !== null && a.due_date < today ? 0 : 1;
-    const bOverdue = b.status === "open" && b.due_date !== null && b.due_date < today ? 0 : 1;
+    const aOpen = a.status !== "done" && !a.archived_at;
+    const bOpen = b.status !== "done" && !b.archived_at;
+    const aOverdue = aOpen && a.due_date !== null && a.due_date < today ? 0 : 1;
+    const bOverdue = bOpen && b.due_date !== null && b.due_date < today ? 0 : 1;
     if (aOverdue !== bOverdue) return aOverdue - bOverdue;
     const da = a.due_date ?? "9999-99-99";
     const db = b.due_date ?? "9999-99-99";
@@ -227,15 +229,16 @@ export function sortTodos(
 }
 
 export function matchesTodoView(todo: TodoInfo, view: TodoSmartView, today: string): boolean {
+  const isOpen = todo.status !== "done" && !todo.archived_at;
   switch (view) {
     case "inbox":
-      return todo.status === "open" && todo.due_date === null;
+      return isOpen && todo.due_date === null;
     case "today":
-      return todo.status === "open" && todo.due_date !== null && todo.due_date <= today;
+      return isOpen && todo.due_date !== null && todo.due_date <= today;
     case "upcoming":
-      return todo.status === "open" && todo.due_date !== null && todo.due_date > today;
+      return isOpen && todo.due_date !== null && todo.due_date > today;
     case "open":
-      return todo.status === "open";
+      return isOpen;
     case "done":
       return todo.status === "done";
   }
@@ -283,7 +286,7 @@ export function computeLocalTodoCounts(todos: TodoInfo[], today: string): TodoCo
   let doneToday = 0;
 
   for (const t of todos) {
-    if (t.status === "open") {
+    if (t.status !== "done" && !t.archived_at) {
       open += 1;
       if (t.due_date === null) {
         inbox += 1;

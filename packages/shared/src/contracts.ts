@@ -72,6 +72,9 @@ export interface DraftInfo {
   tags?: string[]
   inline_tags?: string[]
   space_id?: string | null
+  cloud_id?: string | null
+  cloud_ref?: string | null
+  cloud_synced_at?: number | null
 }
 
 export interface DraftStatsDaily {
@@ -90,7 +93,7 @@ export interface DraftStats {
   daily: DraftStatsDaily[]
 }
 
-export type TodoStatus = 'open' | 'done'
+export type TodoStatus = 'open' | 'not-started' | 'in-progress' | 'in-review' | 'done'
 export type TodoPriority = 0 | 1 | 2 | 3
 
 export interface TodoAttachmentInfo {
@@ -100,6 +103,7 @@ export interface TodoAttachmentInfo {
   mime: string
   size_bytes: number
   created_at: number
+  cloud_attachment_id?: string | null
 }
 
 export interface TodoAttachmentData extends TodoAttachmentInfo {
@@ -113,6 +117,7 @@ export interface TodoInfo {
   notes: string
   status: TodoStatus
   priority: TodoPriority
+  start_date?: string | null
   due_date: string | null
   tags: string[]
   inline_tags: string[]
@@ -122,6 +127,10 @@ export interface TodoInfo {
   source_terminal_id: string | null
   attachments?: TodoAttachmentInfo[]
   completed_at: number | null
+  archived_at?: number | null
+  cloud_id?: string | null
+  cloud_ref?: string | null
+  cloud_synced_at?: number | null
   created_at: number
   updated_at: number
 }

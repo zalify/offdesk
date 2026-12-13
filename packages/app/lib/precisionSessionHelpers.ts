@@ -193,8 +193,18 @@ export function mapAgentStatusToLocal(
 export function mapTodoStatusToCloud(
   status: TodoInfo["status"],
 ): CloudTaskStatus {
-  if (status === "done") return "done";
-  return "not-started";
+  switch (status) {
+    case "done":
+      return "done";
+    case "in-progress":
+      return "in-progress";
+    case "in-review":
+      return "in-review";
+    case "not-started":
+    case "open":
+    default:
+      return "not-started";
+  }
 }
 
 export function purgeStaleMockSeedRecords(store: LocalTaskRefStore): void {

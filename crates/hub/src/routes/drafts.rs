@@ -82,6 +82,12 @@ struct UpdateDraftRequest {
     tags: Option<Vec<String>>,
     #[serde(default, deserialize_with = "deserialize_double_option")]
     space_id: Option<Option<String>>,
+    #[serde(default, deserialize_with = "deserialize_double_option")]
+    cloud_id: Option<Option<String>>,
+    #[serde(default, deserialize_with = "deserialize_double_option")]
+    cloud_ref: Option<Option<String>>,
+    #[serde(default, deserialize_with = "deserialize_double_option")]
+    cloud_synced_at: Option<Option<i64>>,
     #[serde(default)]
     present: bool,
 }
@@ -277,7 +283,10 @@ async fn update_draft(
         || req.project_group.is_some()
         || req.archived.is_some()
         || req.tags.is_some()
-        || req.space_id.is_some();
+        || req.space_id.is_some()
+        || req.cloud_id.is_some()
+        || req.cloud_ref.is_some()
+        || req.cloud_synced_at.is_some();
 
     let conn = state.db.get().map_err(db_err)?;
 
@@ -317,6 +326,9 @@ async fn update_draft(
             archived: req.archived,
             tags: tags.as_deref(),
             space_id: req.space_id.as_ref().map(|v| v.as_deref()),
+            cloud_id: req.cloud_id.as_ref().map(|v| v.as_deref()),
+            cloud_ref: req.cloud_ref.as_ref().map(|v| v.as_deref()),
+            cloud_synced_at: req.cloud_synced_at,
         },
     )
     .map_err(|e| match e {

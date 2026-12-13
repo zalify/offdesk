@@ -732,6 +732,48 @@ pub fn init_db(conn: &Connection) -> rusqlite::Result<()> {
         ",
     )?;
 
+    // Cloud-alignment & one-way migration anchors for todos, todo_attachments, and drafts.
+    // Purely additive: local-only hubs keep working identically; when a user signs into
+    // Offdesk Cloud, un-migrated local rows (cloud_id IS NULL) can be pushed idempotently.
+    if !column_exists(conn, "todos", "start_date")? {
+        conn.execute("ALTER TABLE todos ADD COLUMN start_date TEXT", [])?;
+    }
+    if !column_exists(conn, "todos", "archived_at")? {
+        conn.execute("ALTER TABLE todos ADD COLUMN archived_at INTEGER", [])?;
+    }
+    if !column_exists(conn, "todos", "cloud_id")? {
+        conn.execute("ALTER TABLE todos ADD COLUMN cloud_id TEXT", [])?;
+    }
+    if !column_exists(conn, "todos", "cloud_ref")? {
+        conn.execute("ALTER TABLE todos ADD COLUMN cloud_ref TEXT", [])?;
+    }
+    if !column_exists(conn, "todos", "cloud_synced_at")? {
+        conn.execute("ALTER TABLE todos ADD COLUMN cloud_synced_at INTEGER", [])?;
+    }
+    if !column_exists(conn, "todo_attachments", "cloud_attachment_id")? {
+        conn.execute(
+            "ALTER TABLE todo_attachments ADD COLUMN cloud_attachment_id TEXT",
+            [],
+        )?;
+    }
+    if !column_exists(conn, "drafts", "cloud_id")? {
+        conn.execute("ALTER TABLE drafts ADD COLUMN cloud_id TEXT", [])?;
+    }
+    if !column_exists(conn, "drafts", "cloud_ref")? {
+        conn.execute("ALTER TABLE drafts ADD COLUMN cloud_ref TEXT", [])?;
+    }
+    if !column_exists(conn, "drafts", "cloud_synced_at")? {
+        conn.execute("ALTER TABLE drafts ADD COLUMN cloud_synced_at INTEGER", [])?;
+    }
+    conn.execute_batch(
+        "
+        CREATE INDEX IF NOT EXISTS idx_todos_cloud_id
+            ON todos(user_id, cloud_id) WHERE cloud_id IS NOT NULL;
+        CREATE INDEX IF NOT EXISTS idx_drafts_cloud_id
+            ON drafts(user_id, cloud_id) WHERE cloud_id IS NOT NULL;
+        ",
+    )?;
+
     migrate_scrollable_workspace_layouts(conn)?;
     migrate_ungrouped_terminals_into_tabs(conn)?;
     delete_empty_auto_tabs(conn)?;
