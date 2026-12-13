@@ -934,24 +934,59 @@ export function PrecisionChatPane({
                   className="inline-flex items-center gap-1"
                   aria-hidden="true"
                 >
-                  <span className="h-[5px] w-[5px] rounded-full bg-brand animate-[coss-thinking-pulse_1.3s_infinite_ease-in-out]" />
-                  <span className="h-[5px] w-[5px] rounded-full bg-brand animate-[coss-thinking-pulse_1.3s_infinite_ease-in-out] [animation-delay:0.16s]" />
-                  <span className="h-[5px] w-[5px] rounded-full bg-brand animate-[coss-thinking-pulse_1.3s_infinite_ease-in-out] [animation-delay:0.32s]" />
+                  <span
+                    className={cn(
+                      "h-[5px] w-[5px] rounded-full animate-[coss-thinking-pulse_1.3s_infinite_ease-in-out]",
+                      agentActivity.stopping ? "bg-danger" : "bg-brand",
+                    )}
+                  />
+                  <span
+                    className={cn(
+                      "h-[5px] w-[5px] rounded-full animate-[coss-thinking-pulse_1.3s_infinite_ease-in-out] [animation-delay:0.16s]",
+                      agentActivity.stopping ? "bg-danger" : "bg-brand",
+                    )}
+                  />
+                  <span
+                    className={cn(
+                      "h-[5px] w-[5px] rounded-full animate-[coss-thinking-pulse_1.3s_infinite_ease-in-out] [animation-delay:0.32s]",
+                      agentActivity.stopping ? "bg-danger" : "bg-brand",
+                    )}
+                  />
                 </span>
                 <span>
-                  {agentActivity.phase === "tooling"
+                  {agentActivity.stopping
                     ? isZh
-                      ? `${activeBotName ? `${activeBotName} ` : ""}正在执行工具…`
-                      : `${activeBotName ? `${activeBotName} is running` : "Running"} tools…`
-                    : isZh
-                      ? `${activeBotName ? `${activeBotName} ` : ""}正在思考…`
-                      : `${activeBotName ? `${activeBotName} is thinking…` : "Thinking…"}`}
+                      ? "正在发送停止信号…"
+                      : "Stopping…"
+                    : agentActivity.phase === "tooling"
+                      ? isZh
+                        ? `${activeBotName ? `${activeBotName} ` : ""}正在执行工具…`
+                        : `${activeBotName ? `${activeBotName} is running` : "Running"} tools…`
+                      : isZh
+                        ? `${activeBotName ? `${activeBotName} ` : ""}正在思考…`
+                        : `${activeBotName ? `${activeBotName} is thinking…` : "Thinking…"}`}
                 </span>
-                {agentActivity.startedAtMs ? (
+                {!agentActivity.stopping && agentActivity.startedAtMs ? (
                   <span className="font-mono text-[11.5px] text-foreground-muted">
                     {Math.max(1, Math.floor((nowTick - agentActivity.startedAtMs) / 1000))}s
                   </span>
                 ) : null}
+              </div>
+            ) : agentActivity?.interruptedAtMs ? (
+              <div
+                className="inline-flex w-fit items-center gap-2 rounded-xl border border-border-outline bg-background px-3 py-1.5 text-xs font-medium text-foreground-muted"
+                data-testid="coss-agent-stopped"
+              >
+                <span
+                  className="inline-block h-2 w-2 shrink-0 rounded-[2px] bg-foreground-muted/70"
+                  aria-hidden="true"
+                />
+                <span>
+                  {isZh ? "已发送停止信号，回复已中断" : "Stopped generating"}
+                </span>
+                <span className="font-mono text-[11px] text-foreground-muted/80">
+                  {formatClock(agentActivity.interruptedAtMs)}
+                </span>
               </div>
             ) : null}
 

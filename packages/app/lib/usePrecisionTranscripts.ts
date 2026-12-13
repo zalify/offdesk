@@ -58,6 +58,12 @@ export function usePrecisionTranscripts({
   const [pendingTurnSinceByThread, setPendingTurnSinceByThread] = useState<
     Record<string, number>
   >({});
+  const [stoppingByThread, setStoppingByThread] = useState<
+    Record<string, boolean>
+  >({});
+  const [interruptedAtByThread, setInterruptedAtByThread] = useState<
+    Record<string, number>
+  >({});
 
   const transcriptTailRef = useRef<Record<string, string>>({});
   const autoDrainedIdsRef = useRef<Set<string>>(new Set());
@@ -178,6 +184,32 @@ export function usePrecisionTranscripts({
       const msgs = transcriptsByThread[thread.id] ?? [];
       const lastMsg = msgs[msgs.length - 1];
       const pendingSince = pendingTurnSinceByThread[thread.id] ?? null;
+      const isStopping = Boolean(stoppingByThread[thread.id]);
+      const interruptedAt = interruptedAtByThread[thread.id] ?? null;
+
+      if (isStopping) {
+        return {
+          busy: true,
+          phase: lastMsg?.role === "tool" ? "tooling" : "thinking",
+          startedAtMs: pendingSince ?? lastMsg?.at_ms ?? null,
+          stopping: true,
+        };
+      }
+
+      const lastMsgAt = typeof lastMsg?.at_ms === "number" ? lastMsg.at_ms : 0;
+      const recentlyInterrupted =
+        interruptedAt !== null &&
+        (pendingSince === null || pendingSince < interruptedAt) &&
+        !(lastMsg?.role === "agent" && lastMsgAt >= interruptedAt - 1000);
+
+      if (recentlyInterrupted) {
+        return {
+          busy: false,
+          phase: "idle",
+          startedAtMs: null,
+          interruptedAtMs: interruptedAt,
+        };
+      }
 
       if (pendingSince !== null) {
         const lastAgentAfterSend =
@@ -233,7 +265,13 @@ export function usePrecisionTranscripts({
 
       return { busy: false, phase: "idle", startedAtMs: null };
     },
-    [hubSnapshot?.agent_runs, pendingTurnSinceByThread, transcriptsByThread],
+    [
+      hubSnapshot?.agent_runs,
+      interruptedAtByThread,
+      pendingTurnSinceByThread,
+      stoppingByThread,
+      transcriptsByThread,
+    ],
   );
 
   const sendPromptToLiveTerminal = useCallback(
@@ -243,6 +281,12 @@ export function usePrecisionTranscripts({
       opts?: { forceSteer?: boolean },
     ) => {
       const now = Date.now();
+      setInterruptedAtByThread((prev) => {
+        if (!(targetThread.id in prev)) return prev;
+        const next = { ...prev };
+        delete next[targetThread.id];
+        return next;
+      });
       const activity = resolveThreadAgentActivity(targetThread);
 
       if (activity.busy && !opts?.forceSteer) {
@@ -421,7 +465,9 @@ export function usePrecisionTranscripts({
 
   const interruptThread = useCallback(
     async (thread: LocalAgentTaskRecord) => {
-      // Clear local pending-turn timer immediately so UI reflects stopping.
+      // Keep the Stop button + inline pill visibly in "Stopping…" state while
+      // the Esc / cancel signal is actively delivered over WS.
+      setStoppingByThread((prev) => ({ ...prev, [thread.id]: true }));
       setPendingTurnSinceByThread((prev) => {
         if (!(thread.id in prev)) return prev;
         const next = { ...prev };
@@ -503,6 +549,17 @@ export function usePrecisionTranscripts({
           // Best-effort interrupt.
         }
       }
+
+      setStoppingByThread((prev) => {
+        if (!(thread.id in prev)) return prev;
+        const next = { ...prev };
+        delete next[thread.id];
+        return next;
+      });
+      setInterruptedAtByThread((prev) => ({
+        ...prev,
+        [thread.id]: Date.now(),
+      }));
 
       window.setTimeout(() => {
         void pollActiveTranscript(thread, { initial: false });
