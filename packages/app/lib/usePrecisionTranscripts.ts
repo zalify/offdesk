@@ -540,9 +540,23 @@ export function usePrecisionTranscripts({
       );
       if (alreadyDelivered) return;
 
-      await sendPromptToLiveTerminal(activeThread, head.body, {
+      const ok = await sendPromptToLiveTerminal(activeThread, head.body, {
         forceSteer: true,
       });
+      if (!ok) {
+        // Re-enqueue so a transient Hub/relay failure during auto-drain never silently drops the message.
+        try {
+          const snap = await enqueueTerminalPrompt(activeThread.id, head.body);
+          setQueuedByThread((prev) => ({
+            ...prev,
+            [activeThread.id]: (snap.items ?? []).filter(
+              (item) => item.status === "queued",
+            ),
+          }));
+        } catch {
+          // Error is already surfaced via sendErrorByThread
+        }
+      }
     })();
   }, [
     activeAgentActivity.busy,
