@@ -799,19 +799,25 @@ export function PrecisionChatPane({
                   />
                 </span>
                 <span>
-                  {agentActivity.stopping
+                  {agentActivity.sending
                     ? isZh
-                      ? "正在发送停止信号…"
-                      : "Stopping…"
-                    : agentActivity.phase === "tooling"
+                      ? "正在发送消息…"
+                      : "Sending…"
+                    : agentActivity.stopping
                       ? isZh
-                        ? `${activeBotName ? `${activeBotName} ` : ""}正在执行工具…`
-                        : `${activeBotName ? `${activeBotName} is running` : "Running"} tools…`
-                      : isZh
-                        ? `${activeBotName ? `${activeBotName} ` : ""}正在思考…`
-                        : `${activeBotName ? `${activeBotName} is thinking…` : "Thinking…"}`}
+                        ? "正在发送停止信号…"
+                        : "Stopping…"
+                      : agentActivity.phase === "tooling"
+                        ? isZh
+                          ? `${activeBotName ? `${activeBotName} ` : ""}正在执行工具…`
+                          : `${activeBotName ? `${activeBotName} is running` : "Running"} tools…`
+                        : isZh
+                          ? `${activeBotName ? `${activeBotName} ` : ""}正在思考…`
+                          : `${activeBotName ? `${activeBotName} is thinking…` : "Thinking…"}`}
                 </span>
-                {!agentActivity.stopping && agentActivity.startedAtMs ? (
+                {!agentActivity.sending &&
+                !agentActivity.stopping &&
+                agentActivity.startedAtMs ? (
                   <span className="font-mono text-[11.5px] text-foreground-muted">
                     {Math.max(1, Math.floor((nowTick - agentActivity.startedAtMs) / 1000))}s
                   </span>

@@ -63,6 +63,10 @@ export interface ChatAgentActivity {
   busy: boolean;
   phase: "thinking" | "tooling" | "waiting" | "idle";
   startedAtMs?: number | null;
+  /** True while a prompt is actively being sent to the Hub (awaiting server ACK). */
+  sending?: boolean;
+  /** Error message from the most recent failed send attempt on this thread. */
+  sendError?: string | null;
   /** True while an interrupt (Esc / cancel) signal is actively being delivered. */
   stopping?: boolean;
   /** Timestamp when the user interrupted the latest turn (cleared on next prompt or reply). */
@@ -341,7 +345,9 @@ export function PrecisionChatComposer({
 
   const hasUploading = attachments.some((a) => a.state === "uploading");
   const doneAttachments = attachments.filter((a) => a.state === "done");
+  const isSending = Boolean(agentActivity?.sending);
   const canSend =
+    !isSending &&
     !hasUploading &&
     (composerValue.trim().length > 0 || doneAttachments.length > 0);
 
@@ -855,7 +861,7 @@ export function PrecisionChatComposer({
                     ) : null}
                   </Button>
                 ) : null}
-                {!(agentActivity?.busy && onInterrupt && !canSend) ? (
+                {!(agentActivity?.busy && !isSending && onInterrupt && !canSend) ? (
                   <Button
                     variant="default"
                     size="icon-sm"
@@ -863,10 +869,14 @@ export function PrecisionChatComposer({
                     data-testid="coss-composer-send-btn"
                     disabled={!canSend}
                     onClick={handleSubmit}
-                    aria-label={isZh ? "发送" : "Send"}
-                    title={isZh ? "发送 (Enter)" : "Send (Enter)"}
+                    aria-label={isSending ? (isZh ? "发送中…" : "Sending…") : isZh ? "发送" : "Send"}
+                    title={isSending ? (isZh ? "发送中…" : "Sending…") : isZh ? "发送 (Enter)" : "Send (Enter)"}
                   >
-                    <ArrowUp size={16} strokeWidth={2.2} />
+                    {isSending ? (
+                      <Loader2 size={15} className="animate-spin" />
+                    ) : (
+                      <ArrowUp size={16} strokeWidth={2.2} />
+                    )}
                   </Button>
                 ) : null}
               </div>
@@ -877,10 +887,12 @@ export function PrecisionChatComposer({
           <div
             className={cn(
               "items-center justify-between px-1 text-xs text-foreground-muted",
-              attachNotice ? "flex" : "hidden md:flex",
+              attachNotice || agentActivity?.sendError ? "flex" : "hidden md:flex",
             )}
           >
-            <span>{attachNotice ?? ""}</span>
+            <span className={cn(agentActivity?.sendError && !attachNotice && "text-danger")}>
+              {attachNotice ?? agentActivity?.sendError ?? ""}
+            </span>
             <span className="hidden md:inline">
               {isZh
                 ? "Enter 发送 · Shift + Enter 换行 · ⌘V 粘贴截图"

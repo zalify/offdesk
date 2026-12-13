@@ -58,6 +58,12 @@ export function usePrecisionTranscripts({
   const [pendingTurnSinceByThread, setPendingTurnSinceByThread] = useState<
     Record<string, number>
   >({});
+  const [sendingByThread, setSendingByThread] = useState<
+    Record<string, boolean>
+  >({});
+  const [sendErrorByThread, setSendErrorByThread] = useState<
+    Record<string, string | null>
+  >({});
   const [stoppingByThread, setStoppingByThread] = useState<
     Record<string, boolean>
   >({});
@@ -181,8 +187,20 @@ export function usePrecisionTranscripts({
       const msgs = transcriptsByThread[thread.id] ?? [];
       const lastMsg = msgs[msgs.length - 1];
       const pendingSince = pendingTurnSinceByThread[thread.id] ?? null;
+      const isSending = Boolean(sendingByThread[thread.id]);
+      const sendError = sendErrorByThread[thread.id] ?? null;
       const isStopping = Boolean(stoppingByThread[thread.id]);
       const interruptedAt = interruptedAtByThread[thread.id] ?? null;
+
+      if (isSending) {
+        return {
+          busy: true,
+          phase: "thinking",
+          startedAtMs: null,
+          sending: true,
+          sendError: null,
+        };
+      }
 
       if (isStopping) {
         return {
@@ -190,6 +208,7 @@ export function usePrecisionTranscripts({
           phase: lastMsg?.role === "tool" ? "tooling" : "thinking",
           startedAtMs: pendingSince ?? lastMsg?.at_ms ?? null,
           stopping: true,
+          sendError,
         };
       }
 
@@ -205,6 +224,7 @@ export function usePrecisionTranscripts({
           phase: "idle",
           startedAtMs: null,
           interruptedAtMs: interruptedAt,
+          sendError,
         };
       }
 
@@ -251,11 +271,13 @@ export function usePrecisionTranscripts({
       // A brand-new conversation with zero messages and no pending user turn
       // is idle and ready for the first message — never show "thinking" or
       // queue the user's first prompt just because the CLI process is booting.
-      return { busy: false, phase: "idle", startedAtMs: null };
+      return { busy: false, phase: "idle", startedAtMs: null, sendError };
     },
     [
       interruptedAtByThread,
       pendingTurnSinceByThread,
+      sendErrorByThread,
+      sendingByThread,
       stoppingByThread,
       transcriptsByThread,
     ],
@@ -266,10 +288,15 @@ export function usePrecisionTranscripts({
       targetThread: LocalAgentTaskRecord,
       text: string,
       opts?: { forceSteer?: boolean },
-    ) => {
-      const now = Date.now();
+    ): Promise<boolean> => {
       setInterruptedAtByThread((prev) => {
         if (!(targetThread.id in prev)) return prev;
+        const next = { ...prev };
+        delete next[targetThread.id];
+        return next;
+      });
+      setSendErrorByThread((prev) => {
+        if (!prev[targetThread.id]) return prev;
         const next = { ...prev };
         delete next[targetThread.id];
         return next;
@@ -279,28 +306,13 @@ export function usePrecisionTranscripts({
         (transcriptsByThread[targetThread.id]?.length ?? 0) > 0;
       const shouldQueue =
         activity.busy &&
+        !activity.sending &&
         !opts?.forceSteer &&
         (hasAnyMessages || pendingTurnSinceByThread[targetThread.id] != null);
 
-      if (shouldQueue) {
-        const tempId = `local-queue-${now}`;
-        setQueuedByThread((prev) => ({
-          ...prev,
-          [targetThread.id]: [
-            ...(prev[targetThread.id] ?? []),
-            {
-              id: tempId,
-              terminal_id: targetThread.id,
-              machine_id: targetThread.machineId,
-              body: text,
-              position: (prev[targetThread.id]?.length ?? 0) + 1,
-              status: "queued",
-              created_at: now,
-              updated_at: now,
-            },
-          ],
-        }));
-        try {
+      setSendingByThread((prev) => ({ ...prev, [targetThread.id]: true }));
+      try {
+        if (shouldQueue) {
           const snap = await enqueueTerminalPrompt(targetThread.id, text);
           setQueuedByThread((prev) => ({
             ...prev,
@@ -308,27 +320,9 @@ export function usePrecisionTranscripts({
               (item) => item.status === "queued",
             ),
           }));
-        } catch {
-          // Keep optimistic queued entry visible until next poll
+          return true;
         }
-        return;
-      }
 
-      const optimisticMsg: TerminalTranscriptMessage = {
-        id: `optimistic-${now}`,
-        role: "user",
-        text,
-        at_ms: now,
-      };
-      setTranscriptsByThread((prev) => ({
-        ...prev,
-        [targetThread.id]: [...(prev[targetThread.id] ?? []), optimisticMsg],
-      }));
-      setPendingTurnSinceByThread((prev) => ({
-        ...prev,
-        [targetThread.id]: now,
-      }));
-      try {
         if (targetThread.machineId) {
           try {
             await requestControl(targetThread.machineId, getDeviceId());
@@ -336,15 +330,15 @@ export function usePrecisionTranscripts({
             // Best-effort
           }
         }
-        await steerTerminalPrompt(targetThread.id, text, getDeviceId());
-      } catch (err) {
-        // Only fall back to enqueueing when the server explicitly says the
-        // terminal is busy (409/429) — never blindly re-enqueue after a network
-        // timeout/route switch where the prompt may already have been delivered.
-        const msg = err instanceof Error ? err.message : String(err);
-        const isExplicitBusy = /\b(409|429|busy|running|queued)\b/i.test(msg);
-        if (isExplicitBusy) {
-          try {
+        try {
+          await steerTerminalPrompt(targetThread.id, text, getDeviceId());
+        } catch (err) {
+          // Only fall back to enqueueing when the server explicitly says the
+          // terminal is busy (409/429) — never blindly re-enqueue after a network
+          // timeout/route switch where the prompt may already have been delivered.
+          const msg = err instanceof Error ? err.message : String(err);
+          const isExplicitBusy = /\b(409|429|busy|running|queued)\b/i.test(msg);
+          if (isExplicitBusy) {
             const snap = await enqueueTerminalPrompt(targetThread.id, text);
             setQueuedByThread((prev) => ({
               ...prev,
@@ -352,20 +346,47 @@ export function usePrecisionTranscripts({
                 (item) => item.status === "queued",
               ),
             }));
-          } catch {
-            onFallbackSend(targetThread, text);
-            return;
+            return true;
           }
+          throw err;
         }
+
+        setPendingTurnSinceByThread((prev) => ({
+          ...prev,
+          [targetThread.id]: Date.now(),
+        }));
+        window.setTimeout(() => {
+          void pollActiveTranscript(targetThread, { initial: false });
+        }, 150);
+        window.setTimeout(() => {
+          void pollActiveTranscript(targetThread, { initial: false });
+        }, 650);
+        window.setTimeout(() => {
+          void pollActiveTranscript(targetThread, { initial: false });
+        }, 1800);
+        return true;
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        setSendErrorByThread((prev) => ({
+          ...prev,
+          [targetThread.id]: msg || "Failed to send message",
+        }));
+        return false;
+      } finally {
+        setSendingByThread((prev) => {
+          if (!(targetThread.id in prev)) return prev;
+          const next = { ...prev };
+          delete next[targetThread.id];
+          return next;
+        });
       }
-      window.setTimeout(() => {
-        void pollActiveTranscript(targetThread, { initial: false });
-      }, 650);
-      window.setTimeout(() => {
-        void pollActiveTranscript(targetThread, { initial: false });
-      }, 1800);
     },
-    [onFallbackSend, pollActiveTranscript, resolveThreadAgentActivity],
+    [
+      pendingTurnSinceByThread,
+      pollActiveTranscript,
+      resolveThreadAgentActivity,
+      transcriptsByThread,
+    ],
   );
 
   // Auto-drain queued prompts for CLI agents without Hub agent_run completion hooks (e.g. agy)

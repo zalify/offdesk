@@ -498,8 +498,6 @@ export function PrecisionLiveBridge({
             relayStatus.machineName,
         });
 
-      setComposerValueForThread(threadKey, "");
-
       // Immediately replace a generic placeholder title (e.g. "ODK-36" or cwd name)
       // on the first substantive prompt sent in a non-Bot conversation.
       if (
@@ -517,8 +515,13 @@ export function PrecisionLiveBridge({
         targetThread.agentKind === "terminal" ||
         Boolean(hubSnapshot?.terminals?.some((t) => t.id === targetThread.id));
       if (isLiveTerminal) {
-        void sendPromptToLiveTerminal(targetThread, text);
+        void sendPromptToLiveTerminal(targetThread, text).then((ok) => {
+          if (ok) {
+            setComposerValueForThread(threadKey, "");
+          }
+        });
       } else {
+        setComposerValueForThread(threadKey, "");
         void hubChat.sendMessage(targetThread, text);
       }
     },
