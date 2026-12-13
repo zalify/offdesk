@@ -37,6 +37,31 @@ pub fn resolve(panes: &HashMap<String, PaneInfo>) -> HashMap<String, String> {
     resolve_with(panes, &snapshot_processes(), open_files)
 }
 
+/// Normalize a process's display name so versioned Claude Code native binaries
+/// (e.g. `~/.local/share/claude/versions/2.1.346`, whose macOS `p.name()` is
+/// `"2.1.346"` while `argv[0]` is `"claude"`) are still recognized as `"claude"`.
+fn normalized_process_name(p: &sysinfo::Process) -> String {
+    let raw = p.name().to_string_lossy().into_owned();
+    if raw == "claude" || raw == "codex" || raw == "agy" {
+        return raw;
+    }
+    if let Some(arg0) = p.cmd().first().and_then(|s| s.to_str()) {
+        let base = Path::new(arg0)
+            .file_name()
+            .and_then(|s| s.to_str())
+            .unwrap_or(arg0);
+        if matches!(base, "claude" | "codex" | "agy") {
+            return base.to_string();
+        }
+    }
+    if let Some(exe) = p.exe().and_then(|e| e.to_str()) {
+        if exe.contains("/claude/versions/") || exe.contains("\\claude\\versions\\") {
+            return "claude".to_string();
+        }
+    }
+    raw
+}
+
 /// One sysinfo process snapshot, shared by the title poll and the revive
 /// resolver.
 pub(crate) fn snapshot_processes() -> Vec<Process> {
@@ -44,7 +69,9 @@ pub(crate) fn snapshot_processes() -> Vec<Process> {
     system.refresh_processes_specifics(
         sysinfo::ProcessesToUpdate::All,
         true,
-        sysinfo::ProcessRefreshKind::nothing(),
+        sysinfo::ProcessRefreshKind::nothing()
+            .with_cmd(sysinfo::UpdateKind::OnlyIfNotSet)
+            .with_exe(sysinfo::UpdateKind::OnlyIfNotSet),
     );
     system
         .processes()
@@ -52,7 +79,7 @@ pub(crate) fn snapshot_processes() -> Vec<Process> {
         .map(|p| Process {
             pid: p.pid().as_u32(),
             parent: p.parent().map(|pid| pid.as_u32()),
-            name: p.name().to_string_lossy().into_owned(),
+            name: normalized_process_name(p),
         })
         .collect()
 }
