@@ -455,6 +455,13 @@ export function PrecisionLiveBridge({
 
   const handleCreateLocalTask = useCallback(
     async (input: { title: string; notes?: string; projectGroup?: string }) => {
+      if (cloudWorkspace.status === "connected") {
+        await cloudWorkspace.createTask({
+          title: input.title,
+          description: input.notes ?? null,
+        });
+        return;
+      }
       await createTodo({
         title: input.title,
         notes: input.notes,
@@ -462,7 +469,7 @@ export function PrecisionLiveBridge({
       });
       await syncFromRealHub();
     },
-    [syncFromRealHub],
+    [cloudWorkspace, syncFromRealHub],
   );
 
   const handleUpdateLocalTask = useCallback(
@@ -470,6 +477,15 @@ export function PrecisionLiveBridge({
       taskId: string,
       patch: { title?: string; notes?: string; status?: CloudTaskStatus },
     ) => {
+      const isLocalTodo = hubTodos.some((item) => item.id === taskId);
+      if (cloudWorkspace.status === "connected" && !isLocalTodo) {
+        await cloudWorkspace.updateTask(taskId, {
+          ...(patch.title !== undefined ? { title: patch.title } : {}),
+          ...(patch.notes !== undefined ? { description: patch.notes } : {}),
+          ...(patch.status !== undefined ? { status: patch.status } : {}),
+        });
+        return;
+      }
       if (
         patch.title !== undefined ||
         patch.notes !== undefined ||
@@ -483,7 +499,7 @@ export function PrecisionLiveBridge({
       }
       await syncFromRealHub();
     },
-    [syncFromRealHub],
+    [cloudWorkspace, hubTodos, syncFromRealHub],
   );
 
   const handleCloudMigrated = useCallback(() => {
@@ -492,10 +508,15 @@ export function PrecisionLiveBridge({
 
   const handleDeleteLocalTask = useCallback(
     async (taskId: string) => {
+      const isLocalTodo = hubTodos.some((item) => item.id === taskId);
+      if (cloudWorkspace.status === "connected" && !isLocalTodo) {
+        await cloudWorkspace.deleteTask(taskId);
+        return;
+      }
       await deleteTodo(taskId);
       await syncFromRealHub();
     },
-    [syncFromRealHub],
+    [cloudWorkspace, hubTodos, syncFromRealHub],
   );
 
   const handleStartAgentInFolder = useCallback(
