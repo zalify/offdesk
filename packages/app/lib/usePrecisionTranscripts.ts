@@ -251,10 +251,28 @@ export function usePrecisionTranscripts({
           typeof lastMsg.at_ms === "number" &&
           lastMsg.at_ms >= pendingSince - 1000;
         if (!lastAgentAfterSend && Date.now() - pendingSince < 180_000) {
+          // Wait until the user's own message (or a newer tool call) has actually
+          // appeared in the transcript before switching from "Sending…" to
+          // "Thinking…", so "Thinking…" never appears above/before the user bubble.
+          const userBubbleLanded =
+            lastMsg !== undefined &&
+            lastMsg.role !== "agent" &&
+            (typeof lastMsg.at_ms !== "number" ||
+              lastMsg.at_ms >= pendingSince - 2000);
+          if (!userBubbleLanded && Date.now() - pendingSince < 6_000) {
+            return {
+              busy: true,
+              phase: "thinking",
+              sending: true,
+              startedAtMs: null,
+              sendError,
+            };
+          }
           return {
             busy: true,
             phase: lastMsg?.role === "tool" ? "tooling" : "thinking",
             startedAtMs: pendingSince,
+            sendError,
           };
         }
       }
@@ -374,13 +392,16 @@ export function usePrecisionTranscripts({
         }));
         window.setTimeout(() => {
           void pollActiveTranscript(targetThread, { initial: false });
-        }, 150);
+        }, 200);
         window.setTimeout(() => {
           void pollActiveTranscript(targetThread, { initial: false });
-        }, 650);
+        }, 550);
         window.setTimeout(() => {
           void pollActiveTranscript(targetThread, { initial: false });
-        }, 1800);
+        }, 1100);
+        window.setTimeout(() => {
+          void pollActiveTranscript(targetThread, { initial: false });
+        }, 1900);
         return true;
       } catch (err) {
         const msg = err instanceof Error ? err.message : String(err);
