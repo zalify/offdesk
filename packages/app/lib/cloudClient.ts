@@ -13,6 +13,12 @@ import {
   MOCK_CLOUD_TASKS,
 } from './cloudMockData'
 import type { StorageAdapter } from './localTaskRefs'
+import { refreshCloudAccessToken } from './cloudOAuth'
+import {
+  mapCloudTaskToUnifiedTask,
+  type CloudTaskRecord,
+  type UnifiedTaskStatus,
+} from './cloudDataSource'
 
 export const DEFAULT_CLOUD_BASE_URL = 'https://offdesk.so'
 export const CLOUD_CONFIG_STORAGE_KEY = 'offdesk:cloud:config'
@@ -22,12 +28,36 @@ export type CloudFetch = (input: string, init?: RequestInit) => Promise<Response
 export interface CloudClientConfig {
   baseUrl?: string
   token?: string | null
+  refreshToken?: string | null
+  expiresAt?: number | null
   fetchImpl?: CloudFetch
 }
 
 export interface PersistedCloudConfig {
   baseUrl: string
   token?: string
+  refreshToken?: string
+  expiresAt?: number
+}
+
+export interface CloudCreateTaskInput {
+  title: string
+  description?: string | null
+  status?: UnifiedTaskStatus
+  teamId?: string | null
+  tags?: string[]
+  startDate?: string | null
+  dueDate?: string | null
+}
+
+export interface CloudUpdateTaskInput {
+  title?: string
+  description?: string | null
+  status?: UnifiedTaskStatus
+  teamId?: string | null
+  tags?: string[]
+  startDate?: string | null
+  dueDate?: string | null
 }
 
 export interface PromoteLocalTaskParams {
@@ -81,6 +111,9 @@ export interface CloudWorkspaceState extends CloudWorkspaceSnapshot {
   disconnect(): void
   refresh(): Promise<void>
   promoteLocalTask(params: PromoteLocalTaskParams): Promise<PromoteLocalTaskResult>
+  createTask(input: CloudCreateTaskInput): Promise<CloudTaskItem>
+  updateTask(taskId: string, patch: CloudUpdateTaskInput): Promise<CloudTaskItem>
+  deleteTask(taskId: string, teamId?: string | null): Promise<void>
 }
 
 export class CloudApiError extends Error {
@@ -167,8 +200,21 @@ export function loadCloudConfig(storage?: StorageAdapter): PersistedCloudConfig 
       typeof parsed.token === 'string' && parsed.token.trim().length > 0
         ? parsed.token.trim()
         : undefined
+    const refreshToken =
+      typeof parsed.refreshToken === 'string' && parsed.refreshToken.trim().length > 0
+        ? parsed.refreshToken.trim()
+        : undefined
+    const expiresAt =
+      typeof parsed.expiresAt === 'number' && Number.isFinite(parsed.expiresAt)
+        ? parsed.expiresAt
+        : undefined
 
-    return token ? { baseUrl, token } : { baseUrl }
+    return {
+      baseUrl,
+      ...(token ? { token } : {}),
+      ...(refreshToken ? { refreshToken } : {}),
+      ...(expiresAt ? { expiresAt } : {}),
+    }
   } catch {
     return null
   }
@@ -181,6 +227,12 @@ export function saveCloudConfig(
   const normalized: PersistedCloudConfig = {
     baseUrl: normalizeCloudBaseUrl(config.baseUrl),
     ...(config.token && config.token.trim().length > 0 ? { token: config.token.trim() } : {}),
+    ...(config.refreshToken && config.refreshToken.trim().length > 0
+      ? { refreshToken: config.refreshToken.trim() }
+      : {}),
+    ...(typeof config.expiresAt === 'number' && Number.isFinite(config.expiresAt)
+      ? { expiresAt: config.expiresAt }
+      : {}),
   }
 
   const store = storage ?? getBrowserLocalStorage()
@@ -341,30 +393,223 @@ export class CloudClient {
     return parsedBody as T
   }
 
+  private buildDirectApiUrl(path: string, query?: Record<string, string | undefined>): string {
+    const normalizedPath = path.startsWith('/') ? path : `/${path}`
+    const url = new URL(`${this.baseUrl}/api${normalizedPath}`)
+    if (query) {
+      for (const [key, value] of Object.entries(query)) {
+        if (value !== undefined && value !== '') {
+          url.searchParams.set(key, value)
+        }
+      }
+    }
+    return url.toString()
+  }
+
+  private async requestDirectJson<T>(
+    method: 'GET' | 'POST' | 'PATCH' | 'DELETE',
+    path: string,
+    options: {
+      query?: Record<string, string | undefined>
+      body?: unknown
+      teamId?: string | null
+    } = {},
+  ): Promise<T> {
+    const url = this.buildDirectApiUrl(path, options.query)
+    const hasBody = options.body !== undefined
+    const headers = this.buildHeaders(hasBody)
+    if (options.teamId) {
+      headers['X-Offdesk-Team'] = options.teamId
+    }
+    let response: Response
+    try {
+      response = await this.fetchImpl(url, {
+        method,
+        headers,
+        ...(hasBody ? { body: JSON.stringify(options.body) } : {}),
+      })
+    } catch (err) {
+      const message = err instanceof Error ? err.message : 'Network request failed'
+      throw new CloudApiError(`Cloud request failed (${url}): ${message}`, {
+        isNetworkError: true,
+        cause: err,
+      })
+    }
+    let parsedBody: unknown = null
+    try {
+      const text = await response.text()
+      parsedBody = text ? JSON.parse(text) : null
+    } catch {
+      parsedBody = null
+    }
+    if (!response.ok) {
+      const errObj =
+        parsedBody && typeof parsedBody === 'object'
+          ? (parsedBody as Record<string, unknown>)
+          : null
+      const serverMessage =
+        typeof errObj?.message === 'string'
+          ? errObj.message
+          : typeof errObj?.error === 'string'
+            ? errObj.error
+            : response.statusText || `HTTP ${response.status}`
+      throw new CloudApiError(serverMessage, {
+        status: response.status,
+        code: typeof errObj?.code === 'string' ? errObj.code : undefined,
+        isNetworkError: false,
+      })
+    }
+    return parsedBody as T
+  }
+
   async fetchTeamsAndLists(): Promise<CloudTaskList[]> {
-    const payload = await this.requestJson<unknown>('GET', '/lists')
-    return extractArrayPayload<CloudTaskList>(payload, 'lists')
+    try {
+      const payload = await this.requestJson<unknown>('GET', '/lists')
+      return extractArrayPayload<CloudTaskList>(payload, 'lists')
+    } catch (err) {
+      if (!(err instanceof CloudApiError) || err.status !== 404) throw err
+      const payload = await this.requestDirectJson<{
+        teams?: Array<{ id: string; name: string; slug?: string; key?: string }>
+      }>('GET', '/teams')
+      const teams = Array.isArray(payload?.teams) ? payload.teams : []
+      return [
+        {
+          id: 'personal',
+          key: 'ME',
+          name: 'Personal',
+          orgSlug: 'me',
+          openCount: 0,
+          kind: 'personal',
+        },
+        ...teams.map((team) => ({
+          id: team.id,
+          key: (team.key || team.name.slice(0, 3)).toUpperCase(),
+          name: team.name,
+          orgSlug: team.slug || team.id,
+          openCount: 0,
+          kind: 'team' as const,
+        })),
+      ]
+    }
   }
 
   async fetchTasks(listId?: string): Promise<CloudTaskItem[]> {
-    const payload = await this.requestJson<unknown>('GET', '/tasks', {
-      query: { listId },
-    })
-    return extractArrayPayload<CloudTaskItem>(payload, 'tasks')
+    try {
+      const payload = await this.requestJson<unknown>('GET', '/tasks', {
+        query: { listId },
+      })
+      return extractArrayPayload<CloudTaskItem>(payload, 'tasks')
+    } catch (err) {
+      if (!(err instanceof CloudApiError) || err.status !== 404) throw err
+      const payload = await this.requestDirectJson<unknown>('GET', '/tasks', {
+        query: { kind: 'task' },
+        teamId: listId && listId !== 'personal' ? listId : null,
+      })
+      const records = extractArrayPayload<CloudTaskRecord>(payload, 'tasks')
+      return records.map((rec) => {
+        const unified = mapCloudTaskToUnifiedTask(rec)
+        return {
+          id: unified.id,
+          ref: unified.ref ?? unified.id,
+          listKey: rec.ref.split('-')[0] || 'ME',
+          title: unified.title,
+          status: unified.status,
+          isLocalOnly: false,
+        }
+      })
+    }
   }
 
   async fetchDocs(teamId?: string): Promise<CloudDocSummary[]> {
-    const payload = await this.requestJson<unknown>('GET', '/docs', {
-      query: { teamId },
+    try {
+      const payload = await this.requestJson<unknown>('GET', '/docs', {
+        query: { teamId },
+      })
+      return extractArrayPayload<CloudDocSummary>(payload, 'docs')
+    } catch (err) {
+      if (!(err instanceof CloudApiError) || err.status !== 404) throw err
+      const payload = await this.requestDirectJson<unknown>('GET', '/tasks', {
+        query: { kind: 'doc' },
+        teamId: teamId && teamId !== 'personal' ? teamId : null,
+      })
+      const records = extractArrayPayload<CloudTaskRecord>(payload, 'tasks')
+      return records.map((rec) => ({
+        id: rec.id,
+        title: rec.name,
+        listKey: rec.ref.split('-')[0] || 'ME',
+        updatedAt: Date.parse(rec.updatedAt) || Date.now(),
+        excerpt: rec.description?.slice(0, 200) ?? '',
+      }))
+    }
+  }
+
+  async createTask(input: CloudCreateTaskInput): Promise<CloudTaskItem> {
+    const rec = await this.requestDirectJson<CloudTaskRecord>('POST', '/tasks', {
+      teamId: input.teamId ?? null,
+      body: {
+        kind: 'task',
+        name: input.title,
+        description: input.description ?? null,
+        status: input.status ?? 'not-started',
+        tags: input.tags ?? [],
+        startDate: input.startDate ?? null,
+        dueDate: input.dueDate ?? null,
+      },
     })
-    return extractArrayPayload<CloudDocSummary>(payload, 'docs')
+    return {
+      id: rec.id,
+      ref: rec.ref,
+      listKey: rec.ref.split('-')[0] || 'ME',
+      title: rec.name,
+      status: rec.status,
+      isLocalOnly: false,
+    }
+  }
+
+  async updateTask(taskId: string, patch: CloudUpdateTaskInput): Promise<CloudTaskItem> {
+    const rec = await this.requestDirectJson<CloudTaskRecord>(
+      'PATCH',
+      `/tasks/${encodeURIComponent(taskId)}`,
+      {
+        teamId: patch.teamId ?? null,
+        body: {
+          ...(patch.title !== undefined ? { name: patch.title } : {}),
+          ...(patch.description !== undefined ? { description: patch.description } : {}),
+          ...(patch.status !== undefined ? { status: patch.status } : {}),
+          ...(patch.tags !== undefined ? { tags: patch.tags } : {}),
+          ...(patch.startDate !== undefined ? { startDate: patch.startDate } : {}),
+          ...(patch.dueDate !== undefined ? { dueDate: patch.dueDate } : {}),
+        },
+      },
+    )
+    return {
+      id: rec.id,
+      ref: rec.ref,
+      listKey: rec.ref.split('-')[0] || 'ME',
+      title: rec.name,
+      status: rec.status,
+      isLocalOnly: false,
+    }
+  }
+
+  async deleteTask(taskId: string, teamId?: string | null): Promise<void> {
+    await this.requestDirectJson<void>('DELETE', `/tasks/${encodeURIComponent(taskId)}`, {
+      teamId: teamId ?? null,
+    })
   }
 
   async fetchCanvases(docId?: string): Promise<CloudCanvasSummary[]> {
-    const payload = await this.requestJson<unknown>('GET', '/canvases', {
-      query: { docId },
-    })
-    return extractArrayPayload<CloudCanvasSummary>(payload, 'canvases')
+    try {
+      const payload = await this.requestJson<unknown>('GET', '/canvases', {
+        query: { docId },
+      })
+      return extractArrayPayload<CloudCanvasSummary>(payload, 'canvases')
+    } catch (err) {
+      if (err instanceof CloudApiError && err.status === 404) {
+        return []
+      }
+      throw err
+    }
   }
 
   async promoteLocalTask(params: PromoteLocalTaskParams): Promise<PromoteLocalTaskResult> {
@@ -457,6 +702,9 @@ export interface CloudWorkspaceController {
   disconnect(): void
   refresh(): Promise<void>
   promoteLocalTask(params: PromoteLocalTaskParams): Promise<PromoteLocalTaskResult>
+  createTask(input: CloudCreateTaskInput): Promise<CloudTaskItem>
+  updateTask(taskId: string, patch: CloudUpdateTaskInput): Promise<CloudTaskItem>
+  deleteTask(taskId: string, teamId?: string | null): Promise<void>
 }
 
 function buildLoggedOutSnapshot(
@@ -504,6 +752,37 @@ export function createCloudWorkspaceController(
   let activeConfig: PersistedCloudConfig = {
     baseUrl: normalizeCloudBaseUrl(initialPersisted?.baseUrl),
     ...(initialPersisted?.token ? { token: initialPersisted.token } : {}),
+    ...(initialPersisted?.refreshToken ? { refreshToken: initialPersisted.refreshToken } : {}),
+    ...(typeof initialPersisted?.expiresAt === 'number'
+      ? { expiresAt: initialPersisted.expiresAt }
+      : {}),
+  }
+
+  async function ensureFreshToken(): Promise<void> {
+    if (!activeConfig.refreshToken) return
+    const needsRefresh =
+      !activeConfig.token ||
+      (typeof activeConfig.expiresAt === 'number' &&
+        activeConfig.expiresAt - Date.now() < 60_000)
+    if (!needsRefresh) return
+    try {
+      const refreshed = await refreshCloudAccessToken({
+        baseUrl: activeConfig.baseUrl,
+        refreshToken: activeConfig.refreshToken,
+        fetchImpl: fetchImpl as unknown as typeof fetch | undefined,
+      })
+      activeConfig = saveCloudConfig(
+        {
+          baseUrl: activeConfig.baseUrl,
+          token: refreshed.accessToken,
+          refreshToken: refreshed.refreshToken ?? activeConfig.refreshToken,
+          expiresAt: refreshed.expiresAt,
+        },
+        storage,
+      )
+    } catch {
+      // Fall through and let the API call report 401 if token is truly expired
+    }
   }
 
   let snapshot: CloudWorkspaceSnapshot = buildLoggedOutSnapshot(
@@ -531,6 +810,7 @@ export function createCloudWorkspaceController(
   async function refresh(): Promise<void> {
     const epoch = ++requestEpoch
 
+    await ensureFreshToken()
     if (!activeConfig.token) {
       setSnapshot(buildLoggedOutSnapshot(activeConfig.baseUrl, fallbackToMock))
       return
@@ -623,6 +903,7 @@ export function createCloudWorkspaceController(
   async function promoteLocalTask(
     params: PromoteLocalTaskParams,
   ): Promise<PromoteLocalTaskResult> {
+    await ensureFreshToken()
     if (!activeConfig.token) {
       throw new CloudApiError('Cannot promote local task while logged out of Cloud', {
         status: 401,
@@ -631,6 +912,47 @@ export function createCloudWorkspaceController(
     }
     const client = createActiveClient()
     return client.promoteLocalTask(params)
+  }
+
+  async function createTask(input: CloudCreateTaskInput): Promise<CloudTaskItem> {
+    await ensureFreshToken()
+    if (!activeConfig.token) {
+      throw new CloudApiError('Cannot create Cloud task while logged out', {
+        status: 401,
+        code: 'UNAUTHENTICATED',
+      })
+    }
+    const created = await createActiveClient().createTask(input)
+    await refresh()
+    return created
+  }
+
+  async function updateTask(
+    taskId: string,
+    patch: CloudUpdateTaskInput,
+  ): Promise<CloudTaskItem> {
+    await ensureFreshToken()
+    if (!activeConfig.token) {
+      throw new CloudApiError('Cannot update Cloud task while logged out', {
+        status: 401,
+        code: 'UNAUTHENTICATED',
+      })
+    }
+    const updated = await createActiveClient().updateTask(taskId, patch)
+    await refresh()
+    return updated
+  }
+
+  async function deleteTask(taskId: string, teamId?: string | null): Promise<void> {
+    await ensureFreshToken()
+    if (!activeConfig.token) {
+      throw new CloudApiError('Cannot delete Cloud task while logged out', {
+        status: 401,
+        code: 'UNAUTHENTICATED',
+      })
+    }
+    await createActiveClient().deleteTask(taskId, teamId)
+    await refresh()
   }
 
   return {
@@ -645,6 +967,9 @@ export function createCloudWorkspaceController(
     disconnect,
     refresh,
     promoteLocalTask,
+    createTask,
+    updateTask,
+    deleteTask,
   }
 }
 
@@ -677,6 +1002,18 @@ export function useCloudWorkspace(
     (params: PromoteLocalTaskParams) => controller.promoteLocalTask(params),
     [controller],
   )
+  const createTask = useCallback(
+    (input: CloudCreateTaskInput) => controller.createTask(input),
+    [controller],
+  )
+  const updateTask = useCallback(
+    (taskId: string, patch: CloudUpdateTaskInput) => controller.updateTask(taskId, patch),
+    [controller],
+  )
+  const deleteTask = useCallback(
+    (taskId: string, teamId?: string | null) => controller.deleteTask(taskId, teamId),
+    [controller],
+  )
 
   return {
     ...snapshot,
@@ -684,5 +1021,8 @@ export function useCloudWorkspace(
     disconnect,
     refresh,
     promoteLocalTask,
+    createTask,
+    updateTask,
+    deleteTask,
   }
 }

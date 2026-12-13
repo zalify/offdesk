@@ -18,6 +18,16 @@ import {
   type CloudWorkspaceState,
   type CloudWorkspaceStatus,
 } from "@/lib/cloudClient";
+import {
+  buildCloudAuthorizeUrl,
+  clearPendingPkce,
+  exchangeCloudOAuthCode,
+  loadPendingPkce,
+  parseCloudOAuthCallback,
+  resolveCloudOAuthRedirectUri,
+  savePendingPkce,
+} from "@/lib/cloudOAuth";
+import { isTauriIos } from "@/lib/iosTabBar";
 import { cn } from "@/lib/cn";
 import { useI18n, type Locale } from "@/lib/i18n";
 import {
@@ -309,6 +319,42 @@ function PrecisionCloudConnectPanelContent({
     }
   })();
 
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const cb = parseCloudOAuthCallback(window.location.href);
+    if (!cb) return;
+    const pending = loadPendingPkce();
+    if (!pending || (cb.state && pending.state !== cb.state)) return;
+    clearPendingPkce();
+    void exchangeCloudOAuthCode({
+      baseUrl: pending.baseUrl,
+      code: cb.code,
+      verifier: pending.verifier,
+      redirectUri: pending.redirectUri,
+    })
+      .then((tokens) =>
+        workspace.connect({
+          baseUrl: pending.baseUrl,
+          token: tokens.accessToken,
+          refreshToken: tokens.refreshToken,
+          expiresAt: tokens.expiresAt,
+        }),
+      )
+      .then(() => {
+        try {
+          const clean = new URL(window.location.href);
+          clean.searchParams.delete("code");
+          clean.searchParams.delete("state");
+          window.history.replaceState({}, "", clean.toString());
+        } catch {
+          // Ignore URL cleanup failures
+        }
+      })
+      .catch(() => {
+        // Error surfaces via workspace state on retry
+      });
+  }, [workspace]);
+
   const handleConnect = useCallback(
     async (event: React.FormEvent<HTMLFormElement>) => {
       event.preventDefault();
@@ -443,6 +489,53 @@ function PrecisionCloudConnectPanelContent({
               {formatLastSynced(workspace.lastSyncedAt, locale, copy.neverSynced)}
             </span>
           </div>
+        </div>
+
+        {/* OAuth one-click sign-in */}
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border-outline bg-surface-muted/40 px-3 py-2.5">
+          <div className="min-w-0 flex-1">
+            <p className="font-sans text-xs font-medium text-foreground">
+              {locale === "zh-CN"
+                ? "使用 Offdesk 账号一键登录"
+                : "Sign in with Offdesk Account"}
+            </p>
+            <p className="font-sans text-[11px] text-foreground-muted">
+              {locale === "zh-CN"
+                ? "登录后任务与产出将自动切到 Cloud，并支持一键迁移本地数据"
+                : "Switches tasks & outputs to Cloud and enables one-click local migration"}
+            </p>
+          </div>
+          <Button
+            type="button"
+            size="sm"
+            variant="default"
+            data-testid="cloud-oauth-signin-btn"
+            onClick={() => {
+              void (async () => {
+                const origin = normalizeCloudBaseUrl(baseUrlInput);
+                const redirectUri = resolveCloudOAuthRedirectUri({
+                  isIos: isTauriIos(),
+                });
+                const built = await buildCloudAuthorizeUrl({
+                  baseUrl: origin,
+                  redirectUri,
+                });
+                savePendingPkce({
+                  baseUrl: origin,
+                  verifier: built.verifier,
+                  state: built.state,
+                  redirectUri: built.redirectUri,
+                  createdAt: Date.now(),
+                });
+                window.open(built.url, "_blank", "noopener,noreferrer");
+              })();
+            }}
+          >
+            <Cloud size={13} />
+            <span>
+              {locale === "zh-CN" ? "登录 Offdesk Cloud" : "Sign in to Cloud"}
+            </span>
+          </Button>
         </div>
 
         {/* Connection form */}
