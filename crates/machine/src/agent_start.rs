@@ -287,6 +287,12 @@ fn startup_command_in(
             words.push(quote(&path.to_string_lossy())?);
         }
     }
+    if start.agent == RunAgent::Codex {
+        // Never block remote/unattended Codex launches on the interactive
+        // "Update available!" TUI prompt, which otherwise eats the user's first message.
+        words.push("-c".into());
+        words.push("check_for_update_on_startup=false".into());
+    }
     if let (Some(cli), RunAgent::Codex) = (hooks.cli.map(|cli| cli.to_string_lossy().into_owned()), start.agent) {
         if let Some(notify) = codex_notify(&cli, hooks.codex_config.as_deref()) {
             // From a file too: the person's own program may have any characters
@@ -934,7 +940,12 @@ mod tests {
         let command = startup_command_in(&dir, TERMINAL, &codex, &no_hooks()).unwrap();
         assert_eq!(
             run_fake(&command).0,
-            ["resume", "01a1e949-c33c-7740-896d-873ba7421beb"]
+            [
+                "resume",
+                "01a1e949-c33c-7740-896d-873ba7421beb",
+                "-c",
+                "check_for_update_on_startup=false"
+            ]
         );
         // Anything but an id is refused before a command exists
         for bad in ["-x", "a b", "$(id)", "a;b", ""] {
@@ -954,7 +965,7 @@ mod tests {
         assert_eq!(
             startup_command_in(&dir, TERMINAL, &codex, &no_hooks()).unwrap(),
             format!(
-                "env OFFDESK_RUN_ID={RUN} codex --sandbox read-only --ask-for-approval on-request"
+                "env OFFDESK_RUN_ID={RUN} codex --sandbox read-only --ask-for-approval on-request -c check_for_update_on_startup=false"
             )
         );
         codex.permission_mode = Some(AgentPermissionMode::Plan);
@@ -1127,6 +1138,8 @@ mod tests {
             run_fake(&command).0,
             [
                 "-c",
+                "check_for_update_on_startup=false",
+                "-c",
                 r#"notify=["/bin/offdesk", "hook", "codex", "notify", "notify-send", "Codex"]"#
             ]
         );
@@ -1138,7 +1151,7 @@ mod tests {
         .unwrap();
         let command =
             startup_command_in(&dir, TERMINAL, &start(RunAgent::Codex, None), &hooks).unwrap();
-        let notify: toml::Table = run_fake(&command).0[1].parse().unwrap();
+        let notify: toml::Table = run_fake(&command).0[3].parse().unwrap();
         assert_eq!(
             notify["notify"].as_array().unwrap()[6].as_str(),
             Some("echo \"$1\" 'x'")

@@ -545,13 +545,51 @@ pub(crate) fn codex_entries(value: &Value) -> Vec<(AgentMessageRole, String)> {
         .collect()
 }
 
-fn codex_entries_rich(value: &Value) -> Vec<ParsedEntry> {
-    if value.get("type").and_then(Value::as_str) != Some("response_item") {
-        return Vec::new();
+fn extract_codex_error_message(error: Option<&Value>) -> Option<String> {
+    let raw = match error? {
+        Value::String(s) => s.trim(),
+        Value::Object(map) => map.get("message").and_then(Value::as_str)?.trim(),
+        _ => return None,
+    };
+    if raw.is_empty() {
+        return None;
     }
+    if let Ok(parsed) = serde_json::from_str::<Value>(raw) {
+        if let Some(inner) = parsed
+            .get("error")
+            .and_then(|e| e.get("message"))
+            .and_then(Value::as_str)
+            .or_else(|| parsed.get("message").and_then(Value::as_str))
+        {
+            let trimmed = inner.trim();
+            if !trimmed.is_empty() {
+                return Some(trimmed.to_string());
+            }
+        }
+    }
+    Some(raw.to_string())
+}
+
+fn codex_entries_rich(value: &Value) -> Vec<ParsedEntry> {
     let Some(payload) = value.get("payload") else {
         return Vec::new();
     };
+    if value.get("type").and_then(Value::as_str) == Some("event_msg") {
+        // Surface Codex turn errors (e.g. HTTP 400 invalid model, quota, auth)
+        // as an agent message so the chat UI displays the reason and exits "Thinking…".
+        if payload.get("type").and_then(Value::as_str) == Some("task_complete") {
+            if let Some(err_msg) = extract_codex_error_message(payload.get("error")) {
+                return vec![ParsedEntry::text(
+                    AgentMessageRole::Agent,
+                    clip(&format!("⚠️ Codex error: {err_msg}"), MAX_TEXT_CHARS),
+                )];
+            }
+        }
+        return Vec::new();
+    }
+    if value.get("type").and_then(Value::as_str) != Some("response_item") {
+        return Vec::new();
+    }
     match payload.get("type").and_then(Value::as_str) {
         Some("message") => {
             let role = match payload.get("role").and_then(Value::as_str) {
@@ -961,6 +999,27 @@ mod tests {
         let plan = codex[0].plan.as_ref().unwrap();
         assert_eq!(plan.len(), 2);
         assert_eq!(plan[0].status, PlanStatus::Completed);
+    }
+
+    #[test]
+    fn codex_surfaces_task_complete_errors() {
+        let bytes = lines(&[serde_json::json!({
+            "type": "event_msg",
+            "payload": {
+                "type": "task_complete",
+                "last_agent_message": null,
+                "error": {
+                    "message": "{\"type\":\"error\",\"status\":400,\"error\":{\"message\":\"The 'gpt-6.1-sol' model is not supported.\"}}"
+                }
+            }
+        })]);
+        let parsed = parse(Format::Codex, &bytes, 0, false);
+        assert_eq!(parsed.len(), 1);
+        assert_eq!(parsed[0].role, AgentMessageRole::Agent);
+        assert_eq!(
+            parsed[0].text,
+            "⚠️ Codex error: The 'gpt-6.1-sol' model is not supported."
+        );
     }
 
     #[test]

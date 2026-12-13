@@ -13,6 +13,7 @@ describe("threadTitleAndRecap", () => {
     expect(isGenericThreadTitle("✳ Claude Code", { ref: "ODK-12", cwd: "/tmp/a", agentKind: "claude" })).toBe(true);
     expect(isGenericThreadTitle("Terminal", { ref: "ODK-12", cwd: "~", agentKind: "terminal" })).toBe(true);
     expect(isGenericThreadTitle("/Users/me/Zalify", { ref: "ODK-36", cwd: "/Users/me/Zalify", agentKind: "claude" })).toBe(true);
+    expect(isGenericThreadTitle("env OFFDESK_RUN_ID=abc codex -c", { ref: "ODK-37", cwd: "/Users/me/Zalify", agentKind: "codex" })).toBe(true);
     expect(isGenericThreadTitle("iOS 导航栏与弹窗修复", { ref: "ODK-36", cwd: "/Users/me/Zalify", agentKind: "antigravity" })).toBe(false);
     expect(isGenericThreadTitle("Fix Stripe webhook retry", { ref: "ODK-36", cwd: "/Users/me/Zalify", agentKind: "claude" })).toBe(false);
   });
@@ -77,5 +78,15 @@ describe("threadTitleAndRecap", () => {
       "键盘弹出底部空隙",
       "Bots Tab 列表页",
     ]);
+
+    // Do not show a noisy recap bar before any AI reply or steps exist
+    expect(
+      deriveThreadRecap(
+        [{ id: "1", role: "user", text: "你怎么不回复我" }],
+        [],
+        [],
+        true,
+      ),
+    ).toBeNull();
   });
 });
