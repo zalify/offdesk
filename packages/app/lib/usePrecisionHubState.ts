@@ -324,12 +324,8 @@ export function usePrecisionHubState({
   useEffect(() => {
     void syncFromRealHub();
     if (typeof window === "undefined") return;
-    const pollId = window.setInterval(() => {
-      if (typeof document !== "undefined" && document.visibilityState === "hidden") {
-        return;
-      }
-      void syncFromRealHub();
-    }, 30_000);
+    // Event-driven revalidation only (WS `/ws/events` handles live updates;
+    // refocus / visibility / online revalidates stale client cache without timer polling).
     const onFocusOrOnline = () => {
       void syncFromRealHub();
     };
@@ -344,7 +340,6 @@ export function usePrecisionHubState({
       document.addEventListener("visibilitychange", onVisibility);
     }
     return () => {
-      window.clearInterval(pollId);
       if (retryTimerRef.current !== null) {
         window.clearTimeout(retryTimerRef.current);
         retryTimerRef.current = null;

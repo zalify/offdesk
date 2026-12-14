@@ -1,8 +1,10 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import { useQuery } from "@tanstack/react-query";
 import type {
   BrowserStateSnapshot,
   LocalAgentTaskRecord,
 } from "@offdesk/shared";
+import { odkQueryClient, odkQueryKeys } from "@/lib/queryClient";
 import {
   cancelBotSession,
   getBootstrap,
@@ -278,69 +280,65 @@ export function usePrecisionTranscripts({
     };
   }, [activeThread?.id, resolvedActiveMachineId, sendHubWsMessage, wsOpenGen]);
 
+  // Client-side SWR cache powered by TanStack Query:
+  // - Instant cache hits when switching threads (staleTime: 15s, gcTime: 10m)
+  // - Revalidates from network on window refocus & reconnect (zero 2.5s setInterval polling!)
+  // - Live updates arrive via WS `transcript_delta` push above
+  const activeThreadRef = useRef(activeThread);
+  activeThreadRef.current = activeThread;
+
+  const transcriptQuery = useQuery(
+    {
+      queryKey: odkQueryKeys.transcript(
+        resolvedActiveMachineId || "__none__",
+        activeThread?.id || "__none__",
+      ),
+      enabled: Boolean(activeThread?.id && resolvedActiveMachineId),
+      staleTime: 15_000,
+      gcTime: 10 * 60_000,
+      refetchOnWindowFocus: true,
+      refetchOnReconnect: true,
+      refetchInterval: false,
+      retry: false,
+      queryFn: async ({ signal }) => {
+        const thread = activeThreadRef.current;
+        if (!thread) return null;
+        await pollActiveTranscript(thread, {
+          initial: false,
+          signal,
+          machineIdOverride: resolvedActiveMachineId || undefined,
+        });
+        return Date.now();
+      },
+    },
+    odkQueryClient,
+  );
+
+  // When WS reconnects (e.g. after OTA reload or sleep/wake), invalidate the active
+  // transcript query once so any missed messages are fetched cleanly.
+  const prevWsOpenGenRef = useRef(wsOpenGen);
   useEffect(() => {
-    if (!activeThread) return;
-    const controller = new AbortController();
-    const hasExisting =
-      (transcriptsByThread[activeThread.id]?.length ?? 0) > 0;
-    const alreadyLoaded =
-      Boolean(transcriptLoadedByThread[activeThread.id]) ||
-      transcriptLoadedRef.current.has(activeThread.id);
-    const needsInitial = !hasExisting && !alreadyLoaded;
-
-    if (needsInitial) {
-      setTranscriptLoadingId(activeThread.id);
-    }
-
-    // Re-poll immediately whenever the active thread changes OR when Hub/WS
-    // finishes reconnecting after an OTA reload.
-    void pollActiveTranscript(activeThread, {
-      initial: needsInitial,
-      signal: controller.signal,
-      machineIdOverride: resolvedActiveMachineId || undefined,
+    if (wsOpenGen === prevWsOpenGenRef.current) return;
+    prevWsOpenGenRef.current = wsOpenGen;
+    if (!activeThread?.id || !resolvedActiveMachineId) return;
+    void odkQueryClient.invalidateQueries({
+      queryKey: odkQueryKeys.transcript(
+        resolvedActiveMachineId,
+        activeThread.id,
+      ),
     });
+  }, [activeThread?.id, resolvedActiveMachineId, wsOpenGen]);
 
-    // Safety timeout: never leave the loading indicator stuck forever if a
-    // brand-new plain shell genuinely has no transcript endpoint.
-    const loadingFallbackTimer = needsInitial
-      ? window.setTimeout(() => {
-          setTranscriptLoadingId((cur) =>
-            cur === activeThread.id ? null : cur,
-          );
-        }, 6000)
-      : null;
-
-    let tick = 0;
-    const timer = window.setInterval(() => {
-      tick += 1;
-      // When live WS `transcript_delta` push is active for this thread, only run
-      // a low-frequency 25s safety-net reconciliation instead of polling every 2.5s.
-      if (wsLiveThreadsRef.current.has(activeThread.id) && tick % 10 !== 0) {
-        return;
-      }
-      // Never pass `initial: true` from background polling — flipping
-      // `transcriptLoadingId` on every 2.5s tick caused empty new chats to
-      // visibly flash between the loading indicator and empty state.
-      void pollActiveTranscript(activeThread, {
-        initial: false,
-        signal: controller.signal,
-        machineIdOverride: resolvedActiveMachineId || undefined,
-      });
-    }, 2500);
-    return () => {
-      controller.abort();
-      if (loadingFallbackTimer !== null) {
-        window.clearTimeout(loadingFallbackTimer);
-      }
-      window.clearInterval(timer);
-    };
-  }, [
-    activeThread?.id,
-    resolvedActiveMachineId,
-    hasHubSnapshot,
-    wsOpenGen,
-    pollActiveTranscript,
-  ]);
+  // Also ensure `transcriptLoadingId` mirrors TanStack Query's true initial-pending
+  // state (only when no cached data exists yet — never flashes during background refocus!).
+  const effectiveTranscriptLoadingId =
+    activeThread &&
+    resolvedActiveMachineId &&
+    transcriptQuery.isPending &&
+    (transcriptsByThread[activeThread.id]?.length ?? 0) === 0 &&
+    !transcriptLoadedRef.current.has(activeThread.id)
+      ? activeThread.id
+      : transcriptLoadingId;
 
   const resolveThreadAgentActivity = useCallback(
     (thread: LocalAgentTaskRecord | null): ChatAgentActivity => {
@@ -831,11 +829,19 @@ export function usePrecisionTranscripts({
       return next;
     });
     delete transcriptTailRef.current[threadId];
+    transcriptLoadedRef.current.delete(threadId);
+    odkQueryClient.removeQueries({
+      predicate: (q) =>
+        Array.isArray(q.queryKey) &&
+        q.queryKey[0] === "odk" &&
+        q.queryKey[1] === "transcript" &&
+        q.queryKey[3] === threadId,
+    });
   }, []);
 
   return {
     transcriptsByThread,
-    transcriptLoadingId,
+    transcriptLoadingId: effectiveTranscriptLoadingId,
     usageByThread,
     answeredQuestions,
     queuedByThread,

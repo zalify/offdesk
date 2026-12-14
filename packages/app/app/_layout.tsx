@@ -9,6 +9,8 @@ import { applyUiFontPreferences, subscribeFontPreferences } from "../lib/fontPre
 import { preventIosFocusZoom } from "../lib/iosFocusZoom";
 import { Slot } from "expo-router";
 import { SafeAreaProvider } from "react-native-safe-area-context";
+import { QueryClientProvider } from "@tanstack/react-query";
+import { odkQueryClient } from "../lib/queryClient";
 import { AuthProvider, useAuth } from "../lib/auth";
 import { isDesktopShell } from "../lib/desktopHub";
 import { ThemeProvider } from "../lib/theme";
@@ -130,18 +132,20 @@ export default function RootLayout() {
   }, []);
   return (
     <AppErrorBoundary>
-      <SafeAreaProvider>
-        <I18nProvider>
-          <ThemeProvider>
-            <AuthProvider>
-              <AuthGate />
-              <AndroidUpdateNotification />
-              <IosUpdateNotification />
-              <UiUpdateLifecycle />
-            </AuthProvider>
-          </ThemeProvider>
-        </I18nProvider>
-      </SafeAreaProvider>
+      <QueryClientProvider client={odkQueryClient}>
+        <SafeAreaProvider>
+          <I18nProvider>
+            <ThemeProvider>
+              <AuthProvider>
+                <AuthGate />
+                <AndroidUpdateNotification />
+                <IosUpdateNotification />
+                <UiUpdateLifecycle />
+              </AuthProvider>
+            </ThemeProvider>
+          </I18nProvider>
+        </SafeAreaProvider>
+      </QueryClientProvider>
     </AppErrorBoundary>
   );
 }
