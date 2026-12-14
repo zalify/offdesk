@@ -839,6 +839,46 @@ export function usePrecisionTranscripts({
     [sendPromptToLiveTerminal],
   );
 
+  const seedOptimisticTurn = useCallback(
+    (threadId: string, promptText: string) => {
+      const trimmed = promptText.trim();
+      if (!threadId || !trimmed) return;
+      const now = Date.now();
+      const optimisticMsg: TerminalTranscriptMessage = {
+        id: `optimistic-assign-${now}`,
+        role: "user",
+        text: trimmed,
+        at_ms: now,
+      };
+      transcriptLoadedRef.current.add(threadId);
+      setTranscriptLoadedByThread((prev) =>
+        prev[threadId] ? prev : { ...prev, [threadId]: true },
+      );
+      setTranscriptLoadingId((cur) => (cur === threadId ? null : cur));
+      setTranscriptsByThread((prev) => {
+        const existing = prev[threadId] ?? [];
+        if (
+          existing.some(
+            (m) =>
+              m.role === "user" &&
+              (m.text.trim() === trimmed || m.text.trim().startsWith(trimmed)),
+          )
+        ) {
+          return prev;
+        }
+        return {
+          ...prev,
+          [threadId]: [...existing, optimisticMsg],
+        };
+      });
+      setPendingTurnSinceByThread((prev) => ({
+        ...prev,
+        [threadId]: now,
+      }));
+    },
+    [],
+  );
+
   const clearThreadTranscript = useCallback((threadId: string) => {
     setTranscriptsByThread((prev) => {
       if (!(threadId in prev)) return prev;
@@ -870,6 +910,7 @@ export function usePrecisionTranscripts({
     removeQueuedItem,
     interruptThread,
     answerQuestion,
+    seedOptimisticTurn,
     clearThreadTranscript,
     ingestTranscriptDelta,
   };

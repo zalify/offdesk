@@ -111,6 +111,8 @@ export interface PrecisionSidebarProps {
 
   agents: readonly PrecisionAgentMember[];
   selectedAgentId?: string | null;
+  isPixelOfficeOpen?: boolean;
+  onOpenPixelOffice?: () => void;
   agentByTerminalId?: ReadonlyMap<string, PrecisionAgentMember>;
   activeThread: LocalAgentTaskRecord | null;
   regularThreads: readonly LocalAgentTaskRecord[];
@@ -151,6 +153,8 @@ export function PrecisionSidebar({
   onSelectNav,
   agents,
   selectedAgentId,
+  isPixelOfficeOpen = false,
+  onOpenPixelOffice,
   agentByTerminalId,
   activeThread,
   regularThreads,
@@ -404,6 +408,25 @@ export function PrecisionSidebar({
             aria-label={isZh ? "智能体" : "Agents"}
             data-testid="precision-agents-list"
           >
+            {onOpenPixelOffice ? (
+              <NavRow
+                role="listitem"
+                active={isPixelOfficeOpen}
+                className="mb-1 h-[34px] gap-2 text-xs font-medium"
+                data-testid="precision-pixel-office-nav"
+                onClick={onOpenPixelOffice}
+                leading={
+                  <Sparkles
+                    size={14}
+                    strokeWidth={1.85}
+                    className="shrink-0 text-brand"
+                  />
+                }
+              >
+                <span>{isZh ? "像素办公室" : "Pixel Office"}</span>
+              </NavRow>
+            ) : null}
+
             <div className="flex items-center justify-between gap-1 px-2.5 pb-1">
               <span className="font-sans text-xs font-medium text-foreground-muted">
                 {isZh ? `智能体 (${agents.length})` : `Agents (${agents.length})`}
