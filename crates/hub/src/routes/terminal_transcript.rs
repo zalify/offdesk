@@ -5,18 +5,26 @@ use axum::{
     routing::get,
     Router,
 };
-use offdesk_protocol::AgentConversation;
-use serde::Deserialize;
+use offdesk_protocol::{
+    AgentConversation, AgentMessage, AgentMessageRole, AgentRunInfo, AgentRunStatus,
+    QueuedPromptInfo, SessionUsageSummary,
+};
+use serde::{Deserialize, Serialize};
 
 use crate::auth::AuthUser;
 use crate::machine_manager::AnswerError;
 use crate::AppState;
 
 pub fn router() -> Router<AppState> {
-    Router::new().route(
-        "/api/machines/{machine_id}/terminals/{terminal_id}/transcript",
-        get(get_terminal_transcript),
-    )
+    Router::new()
+        .route(
+            "/api/machines/{machine_id}/terminals/{terminal_id}/transcript",
+            get(get_terminal_transcript),
+        )
+        .route(
+            "/api/machines/{machine_id}/terminals/{terminal_id}/session-view",
+            get(get_terminal_session_view),
+        )
 }
 
 #[derive(Deserialize)]
@@ -63,6 +71,134 @@ async fn get_terminal_transcript(
             Err((StatusCode::INTERNAL_SERVER_ERROR, "Internal error").into_response())
         }
     }
+}
+
+#[derive(Debug, Serialize)]
+pub struct SessionViewResponse {
+    pub terminal_id: String,
+    pub machine_id: String,
+    pub found: bool,
+    pub messages: Vec<AgentMessage>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub usage: Option<SessionUsageSummary>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub active_run: Option<AgentRunInfo>,
+    pub queued_prompts: Vec<QueuedPromptInfo>,
+    pub activity: &'static str,
+    pub revision_ms: i64,
+}
+
+pub fn derive_session_activity(
+    active_run: Option<&AgentRunInfo>,
+    messages: &[AgentMessage],
+) -> &'static str {
+    if let Some(run) = active_run {
+        if run.ended_at_ms.is_none() {
+            let has_open_request = run
+                .request
+                .as_ref()
+                .is_some_and(|req| req.answer_sent_at_ms.is_none());
+            if matches!(run.status, AgentRunStatus::Waiting) || has_open_request {
+                return "waiting_user";
+            }
+            if matches!(
+                run.status,
+                AgentRunStatus::Working | AgentRunStatus::Starting
+            ) {
+                if messages
+                    .last()
+                    .is_some_and(|m| matches!(m.role, AgentMessageRole::Tool))
+                {
+                    return "tooling";
+                }
+                return "thinking";
+            }
+        }
+    }
+    if let Some(last) = messages.last() {
+        if matches!(last.role, AgentMessageRole::Tool)
+            && last.questions.as_ref().is_some_and(|q| !q.is_empty())
+        {
+            return "waiting_user";
+        }
+    }
+    "idle"
+}
+
+/// Unified single-session projection combining live transcript messages, active
+/// agent run (including open user-question/approval requests), queued prompts,
+/// and authoritative activity phase in one atomic Hub response.
+async fn get_terminal_session_view(
+    State(state): State<AppState>,
+    auth_user: AuthUser,
+    Path((machine_id, terminal_id)): Path<(String, String)>,
+    Query(query): Query<TranscriptQuery>,
+) -> Result<Json<SessionViewResponse>, Response> {
+    if !state
+        .manager
+        .user_can_access_machine(&auth_user.user_id, &machine_id)
+        .await
+    {
+        return Err((StatusCode::NOT_FOUND, "Machine not found or offline").into_response());
+    }
+
+    let limit = query.limit.unwrap_or(100).clamp(1, 200);
+    let conversation = match state
+        .manager
+        .terminal_transcript(
+            &auth_user.user_id,
+            &machine_id,
+            &terminal_id,
+            query.after,
+            limit,
+        )
+        .await
+    {
+        Ok(conv) => conv,
+        Err(AnswerError::NotFound) => AgentConversation {
+            found: false,
+            messages: Vec::new(),
+            usage: None,
+        },
+        Err(AnswerError::BadRequest(msg)) => return Err((StatusCode::BAD_REQUEST, msg).into_response()),
+        Err(AnswerError::Conflict(msg)) => return Err((StatusCode::CONFLICT, msg).into_response()),
+        Err(AnswerError::Unavailable(msg)) => {
+            return Err((StatusCode::SERVICE_UNAVAILABLE, msg).into_response())
+        }
+        Err(AnswerError::Internal) => {
+            return Err((StatusCode::INTERNAL_SERVER_ERROR, "Internal error").into_response())
+        }
+    };
+
+    let (active_run, queued_prompts) = match state.db.get() {
+        Ok(conn) => {
+            let run = crate::db::agent_runs::latest_for_terminal(&conn, &terminal_id)
+                .ok()
+                .flatten()
+                .filter(|r| r.machine_id == machine_id)
+                .and_then(|r| crate::db::agent_runs::to_info(&conn, &r).ok());
+            let queued =
+                crate::db::prompt_queue::list_queued(&conn, &auth_user.user_id, &terminal_id)
+                    .unwrap_or_default();
+            (run, queued)
+        }
+        Err(_) => (None, Vec::new()),
+    };
+
+    let activity = derive_session_activity(active_run.as_ref(), &conversation.messages);
+    let revision_ms = chrono::Utc::now().timestamp_millis();
+
+    Ok(Json(SessionViewResponse {
+        terminal_id,
+        machine_id,
+        found: conversation.found,
+        messages: conversation.messages,
+        usage: conversation.usage,
+        active_run,
+        queued_prompts,
+        activity,
+        revision_ms,
+    }))
 }
 
 #[cfg(test)]
@@ -338,5 +474,98 @@ mod tests {
         let conn = state.db.get().unwrap();
         let bot = crate::db::terminal_bots::find_bot_by_id(&conn, &bot_id).unwrap().unwrap();
         assert_eq!(bot.sleep_state, BotSleepState::Hibernated);
+    }
+
+    #[tokio::test]
+    async fn terminal_session_view_returns_unified_projection() {
+        let (state, token) = test_state();
+        let (_, mut rx) = state
+            .manager
+            .register_machine_with_capabilities(
+                MachineInfo {
+                    id: "machine-1".into(),
+                    name: "devbox".into(),
+                    os: "linux".into(),
+                    home_dir: "/home/alice".into(),
+                    production: false,
+                },
+                Some("user-1".into()),
+                vec![AGENT_TRANSCRIPT_CAPABILITY.to_string()],
+            )
+            .await;
+
+        {
+            let conn = state.db.get().unwrap();
+            crate::db::prompt_queue::enqueue(
+                &conn,
+                "user-1",
+                "machine-1",
+                "term-99",
+                "follow-up check",
+            )
+            .unwrap();
+        }
+
+        let app = router().with_state(state.clone());
+        let manager = state.manager.clone();
+        let responder = tokio::spawn(async move {
+            let Some(HubToMachine::AgentTranscript {
+                request_id,
+                terminal_id,
+                ..
+            }) = rx.recv().await
+            else {
+                panic!("expected AgentTranscript command");
+            };
+            assert_eq!(terminal_id, "term-99");
+            manager
+                .handle_machine_message(
+                    "machine-1",
+                    MachineToHub::AgentTranscriptResult {
+                        request_id,
+                        found: true,
+                        usage: None,
+                        messages: vec![AgentMessage {
+                            id: "30:0".into(),
+                            role: AgentMessageRole::Tool,
+                            text: "AskUserQuestion: Deploy?".into(),
+                            at_ms: Some(1700000000000),
+                            tool_name: Some("AskUserQuestion".into()),
+                            questions: Some(vec![TranscriptQuestion {
+                                question: "Deploy?".into(),
+                                header: None,
+                                multi_select: false,
+                                options: vec![TranscriptQuestionOption {
+                                    label: "Yes".into(),
+                                    description: None,
+                                }],
+                            }]),
+                            plan: None,
+                        }],
+                    },
+                )
+                .await;
+        });
+
+        let response = app
+            .oneshot(
+                Request::builder()
+                    .uri("/api/machines/machine-1/terminals/term-99/session-view")
+                    .header("authorization", format!("Bearer {token}"))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        responder.await.unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let body = response.into_body().collect().await.unwrap().to_bytes();
+        let json: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(json["terminal_id"], "term-99");
+        assert_eq!(json["found"], true);
+        assert_eq!(json["activity"], "waiting_user");
+        assert_eq!(json["messages"].as_array().unwrap().len(), 1);
+        assert_eq!(json["queued_prompts"].as_array().unwrap().len(), 1);
+        assert!(json["revision_ms"].as_i64().unwrap() > 0);
     }
 }
