@@ -980,7 +980,7 @@ export function PrecisionMobileShell({
                       className="gap-1 px-1.5 font-semibold text-foreground-secondary hover:text-foreground"
                     >
                       <ChevronLeft size={14} />
-                      <span>{isZh ? "像素办公室" : "Pixel Office"}</span>
+                      <span>{isZh ? "像素空间" : "Pixel Space"}</span>
                     </Button>
                     <span className="truncate text-xs font-medium text-foreground-muted">
                       {workspaceAgent.name}

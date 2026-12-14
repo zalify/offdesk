@@ -423,7 +423,7 @@ export function PrecisionSidebar({
                   />
                 }
               >
-                <span>{isZh ? "像素办公室" : "Pixel Office"}</span>
+                <span>{isZh ? "像素空间" : "Pixel Space"}</span>
               </NavRow>
             ) : null}
 
