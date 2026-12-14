@@ -92,6 +92,7 @@ export interface MachineModelUsagePanelProps {
   snapshots: readonly MachineModelUsageSnapshot[];
   loading?: boolean;
   refreshing?: boolean;
+  error?: string | null;
   onRefresh?: (machineId?: string) => void | Promise<void>;
   locale?: "zh" | "en";
   compact?: boolean;
@@ -201,6 +202,7 @@ export function MachineModelUsagePanel({
   snapshots,
   loading = false,
   refreshing = false,
+  error = null,
   onRefresh,
   locale = "zh",
   compact = false,
@@ -218,6 +220,21 @@ export function MachineModelUsagePanel({
       >
         <Spinner className="size-3.5" />
         <span>{isZh ? "正在读取各机器大模型剩余配额…" : "Loading model usage…"}</span>
+      </div>
+    );
+  }
+
+  if (error && snapshots.length === 0) {
+    const isOldHub = /\b(404|405)\b|method not allowed/i.test(error);
+    return (
+      <div className={cn("py-3 text-xs text-foreground-muted", className)}>
+        {isOldHub
+          ? isZh
+            ? "当前 Hub 版本过旧（需升级至 v0.49.5+），暂不支持大模型剩余配额上报。"
+            : "Current Hub is outdated (upgrade to v0.49.5+) and does not support model usage reporting yet."
+          : isZh
+            ? `读取配额失败：${error}`
+            : `Failed to load model usage: ${error}`}
       </div>
     );
   }
