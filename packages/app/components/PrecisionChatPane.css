@@ -34,15 +34,20 @@
 }
 
 .coss-chat-prose h1 {
-  font-size: 1.0625rem;
+  font-size: 1.25rem;
+  margin: 18px 0 10px;
 }
 
 .coss-chat-prose h2 {
-  font-size: 0.96875rem;
+  font-size: 1.0625rem;
+  margin: 18px 0 8px;
+  padding-bottom: 4px;
+  border-bottom: 1px solid rgb(var(--color-line-soft));
 }
 
 .coss-chat-prose h3 {
-  font-size: 0.9rem;
+  font-size: 0.9375rem;
+  margin: 14px 0 6px;
 }
 
 .coss-chat-prose ul,
@@ -183,9 +188,11 @@
 }
 
 .coss-chat-prose blockquote {
-  margin: 8px 0;
-  padding: 2px 12px;
-  border-left: 2px solid rgb(var(--color-line));
+  margin: 10px 0;
+  padding: 8px 14px;
+  border-left: 3px solid var(--color-brand, #4f46e5);
+  border-radius: 0 8px 8px 0;
+  background: rgb(var(--color-bg-0));
   color: rgb(var(--color-fg-2));
 }
 

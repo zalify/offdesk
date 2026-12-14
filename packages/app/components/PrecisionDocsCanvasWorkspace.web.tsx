@@ -46,6 +46,7 @@ import {
   type CanvasArtboard,
 } from "./LiveCanvasStage.web";
 import { renderSafeMarkdownHtml } from "./PrecisionChatPane.web";
+import "./PrecisionChatPane.css";
 import {
   ActionChip,
   Badge,
@@ -135,7 +136,7 @@ export function PrecisionDocsCanvasWorkspace({
   const [selectedId, setSelectedId] = useState<string | null>(
     initialDrafts?.[0]?.id ?? null,
   );
-  const [viewMode, setViewMode] = useState<DocViewMode>("edit");
+  const [viewMode, setViewMode] = useState<DocViewMode>("preview");
   const [stageScope, setStageScope] = useState<"thread" | "all">("thread");
   const [fullscreen, setFullscreen] = useState(false);
 
@@ -528,15 +529,15 @@ export function PrecisionDocsCanvasWorkspace({
   const showCanvasTab = surface === "nav" || canvasArtboards.length > 0;
   const editorPane = (
     <div className="flex min-h-0 min-w-0 flex-1 flex-col bg-surface">
-      {/* 40px flush action bar (responsive: never collides on narrow phones) */}
-      <div className="box-border flex h-10 shrink-0 items-center justify-between gap-1.5 border-b border-border-outline bg-surface px-2.5 sm:px-3">
-        <div className="flex min-w-0 items-center gap-1 overflow-x-auto">
-          {/* Native Coss UI SegmentedControl for Edit / Preview / Canvas */}
+      {/* Responsive action bar (wraps cleanly on narrow foldable/phone split panes) */}
+      <div className="box-border flex min-h-10 shrink-0 flex-wrap items-center justify-between gap-1.5 border-b border-border-outline bg-surface px-2.5 py-1.5 sm:px-3">
+        <div className="flex shrink-0 items-center gap-1">
+          {/* Native Coss UI SegmentedControl for Preview / Edit / Canvas */}
           <SegmentedControl size="sm" className="shrink-0">
             {(
               [
-                { id: "edit", icon: Pencil, label: isZh ? "编辑" : "Edit" },
                 { id: "preview", icon: Eye, label: isZh ? "预览" : "Preview" },
+                { id: "edit", icon: Pencil, label: isZh ? "编辑" : "Edit" },
                 ...(showCanvasTab
                   ? ([{ id: "canvas", icon: Layers, label: isZh ? "画布" : "Canvas" }] as const)
                   : []),
@@ -558,7 +559,10 @@ export function PrecisionDocsCanvasWorkspace({
             <IconButton
               variant="ghost"
               size="icon-xs"
-              onClick={() => void handleCreateDoc()}
+              onClick={() => {
+                setViewMode("edit");
+                void handleCreateDoc();
+              }}
               aria-label={isZh ? "新建文档" : "New doc"}
               title={isZh ? "新建文档" : "New doc"}
               className="shrink-0"
@@ -848,9 +852,9 @@ export function PrecisionDocsCanvasWorkspace({
               className="h-full"
             />
           ) : (
-            <div className="h-full overflow-y-auto px-6 py-5">
+            <div className="h-full overflow-y-auto px-5 py-5 sm:px-8 sm:py-6">
               <div
-                className="prose prose-sm dark:prose-invert max-w-none"
+                className="coss-chat-prose mx-auto max-w-[780px]"
                 dangerouslySetInnerHTML={{ __html: previewHtml }}
               />
             </div>
