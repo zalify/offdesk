@@ -358,6 +358,8 @@ struct MachineConnection {
     pub version: Option<String>,
     /// The coding agent CLIs the node found (`MachineToHub::InstalledAgents`).
     pub installed_agents: Vec<offdesk_protocol::InstalledAgent>,
+    /// Latest LLM remaining usage snapshot reported by this machine.
+    pub latest_model_usage: Option<offdesk_protocol::MachineModelUsage>,
 }
 
 /// Maximum automated Bot→Bot handoff hops in a `#channel` group chat to
@@ -968,6 +970,7 @@ impl MachineManager {
             agent_browsers: HashMap::new(),
             version: None,
             installed_agents: Vec::new(),
+            latest_model_usage: None,
         };
 
         {
@@ -3828,6 +3831,20 @@ impl MachineManager {
                         BrowserEvent::MachineStats {
                             machine_id: machine_id.to_string(),
                             stats,
+                        },
+                    );
+                }
+            }
+            MachineToHub::ModelUsage { usage } => {
+                let mut machines = self.machines.lock().await;
+                if let Some(conn) = machines.get_mut(machine_id) {
+                    let target_user_id = conn.user_id.clone();
+                    conn.latest_model_usage = Some(usage.clone());
+                    self.send_event(
+                        target_user_id,
+                        BrowserEvent::MachineModelUsage {
+                            machine_id: machine_id.to_string(),
+                            usage,
                         },
                     );
                 }

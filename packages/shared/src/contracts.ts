@@ -426,6 +426,43 @@ export interface InstalledAgent {
   version?: string
 }
 
+/** One rate-limit / quota window for a coding agent's LLM account. */
+export interface ModelUsageBucket {
+  id: string
+  label: string
+  remaining_percent: number
+  group?: string
+  window?: string
+  resets_at?: string
+}
+
+/** Remaining LLM quota snapshot for one coding agent CLI on a machine. */
+export interface ProviderModelUsage {
+  agent: RunAgent
+  account?: string
+  plan?: string
+  buckets: ModelUsageBucket[]
+  credits_balance?: string
+  source?: string
+  error?: string
+  updated_at_ms?: number
+}
+
+/** Aggregated LLM remaining usage snapshot reported by one machine. */
+export interface MachineModelUsage {
+  providers: ProviderModelUsage[]
+  collected_at_ms: number
+}
+
+/** `GET /api/machines/usage`: per-machine remaining LLM usage snapshot. */
+export interface MachineModelUsageSnapshot {
+  machine_id: string
+  machine_name: string
+  online: boolean
+  node_version?: string
+  usage?: MachineModelUsage
+}
+
 // ── Agent sessions (ACP) — mirrors crates/protocol/src/lib.rs ──
 
 export type AgentKind = "claude" | "codex" | "grok" | "kimi"
@@ -661,6 +698,7 @@ export type BrowserEvent =
   | BrowserEvent.SpaceDeleted
   | BrowserEvent.WorkspaceLayoutUpdated
   | BrowserEvent.MachineStats
+  | BrowserEvent.MachineModelUsage
   | BrowserEvent.ModeChanged
   | BrowserEvent.AgentSessionCreated
   | BrowserEvent.AgentSessionUpdated
@@ -763,6 +801,12 @@ export namespace BrowserEvent {
     type: 'machine_stats'
     machine_id: string
     stats: ResourceStats
+  }
+
+  export interface MachineModelUsage {
+    type: 'machine_model_usage'
+    machine_id: string
+    usage: import('./contracts').MachineModelUsage
   }
 
   export interface ModeChanged {

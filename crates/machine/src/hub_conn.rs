@@ -414,6 +414,23 @@ impl HubConnection {
 
         report_installed_agents(send_tx.clone());
 
+        // Task: periodically report remaining LLM usage for installed coding agents
+        let send_tx_usage = send_tx.clone();
+        let mut model_usage_task = tokio::spawn(async move {
+            let mut interval = tokio::time::interval(crate::model_usage::MODEL_USAGE_POLL_INTERVAL);
+            loop {
+                interval.tick().await;
+                let usage = crate::model_usage::collect_all().await;
+                if send_tx_usage
+                    .send(OutboundHubMessage::Json(MachineToHub::ModelUsage { usage }))
+                    .await
+                    .is_err()
+                {
+                    break;
+                }
+            }
+        });
+
         // Agent browsers: subscribe before listing so nothing falls in
         // between, report the full list (like ExistingTerminals), then
         // forward live events and screencast frames.
@@ -849,6 +866,7 @@ impl HubConnection {
             _ = &mut send_task => {},
             _ = &mut recv_task => {},
             _ = &mut stats_task => {},
+            _ = &mut model_usage_task => {},
             _ = &mut title_fallback_task => {},
             _ = &mut acp_forward_task => {},
             _ = &mut agent_browser_task => {},
@@ -860,6 +878,7 @@ impl HubConnection {
         send_task.abort();
         recv_task.abort();
         stats_task.abort();
+        model_usage_task.abort();
         title_fallback_task.abort();
         acp_forward_task.abort();
         agent_browser_task.abort();
@@ -899,6 +918,15 @@ fn report_installed_agents(send_tx: mpsc::Sender<OutboundHubMessage>) {
     });
 }
 
+fn report_model_usage(send_tx: mpsc::Sender<OutboundHubMessage>) {
+    tokio::spawn(async move {
+        let usage = crate::model_usage::collect_all().await;
+        let _ = send_tx
+            .send(OutboundHubMessage::Json(MachineToHub::ModelUsage { usage }))
+            .await;
+    });
+}
+
 async fn handle_hub_message(
     msg: HubToMachine,
     pty: &Arc<PtyManager>,
@@ -915,6 +943,7 @@ async fn handle_hub_message(
     match msg {
         HubToMachine::OpenPreviewStream { .. } => {}, // handled by connection-owned JoinSet
         HubToMachine::ProbeAgents => report_installed_agents(send_tx.clone()),
+        HubToMachine::ProbeModelUsage => report_model_usage(send_tx.clone()),
         HubToMachine::CreateTerminal {
             request_id,
             cwd,

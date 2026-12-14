@@ -28,7 +28,9 @@ import {
   DialogFooter,
   DialogHeader,
   DialogTitle,
+  MachineModelUsagePanel,
 } from "@/components/odk-ui";
+import { useMachineModelUsage } from "@/lib/useMachineModelUsage";
 
 export interface PrecisionConnectionDialogProps {
   open: boolean;
@@ -89,6 +91,7 @@ export function PrecisionConnectionDialog({
 
   const [checking, setChecking] = useState(false);
   const [switchingUrl, setSwitchingUrl] = useState<string | null>(null);
+  const modelUsage = useMachineModelUsage(open);
   const [error, setError] = useState<string | null>(null);
 
   const activeUrl =
@@ -338,30 +341,57 @@ export function PrecisionConnectionDialog({
           </div>
         )}
 
-        {/* Connected machines */}
-        {machines.length > 0 ? (
-          <div className="flex flex-col gap-1.5 border-t border-border-outline pt-3">
-            <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-foreground-secondary">
-              <Laptop size={13} strokeWidth={1.8} />
-              <span>
-                {isZh
-                  ? `在线机器 (${machines.filter((m) => m.online).length})`
-                  : `Machines (${machines.filter((m) => m.online).length})`}
+        {/* Connected machines & LLM remaining usage */}
+        {modelUsage.snapshots.length > 0 || machines.length > 0 ? (
+          <div className="flex flex-col gap-2 border-t border-border-outline pt-3">
+            <div className="flex items-center justify-between gap-2">
+              <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-foreground-secondary">
+                <Laptop size={13} strokeWidth={1.8} />
+                <span>
+                  {isZh
+                    ? `机器与模型余量 (${(modelUsage.snapshots.length > 0 ? modelUsage.snapshots : machines).filter((m) => m.online).length})`
+                    : `Machines & Model Quota (${(modelUsage.snapshots.length > 0 ? modelUsage.snapshots : machines).filter((m) => m.online).length})`}
+                </span>
               </span>
-            </span>
-            <div className="flex flex-wrap gap-1.5">
-              {machines.map((m) => (
-                <Badge key={m.id} variant="mono" className="gap-1.5">
-                  <span
-                    className={cn(
-                      "h-1.5 w-1.5 rounded-full",
-                      m.online ? "bg-success" : "bg-foreground-muted",
-                    )}
+              {modelUsage.snapshots.some((m) => m.online) ? (
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  disabled={modelUsage.refreshing}
+                  onClick={() => void modelUsage.refresh()}
+                >
+                  <RefreshCw
+                    size={12}
+                    className={cn(modelUsage.refreshing && "animate-spin")}
                   />
-                  <span>{m.name}</span>
-                </Badge>
-              ))}
+                  <span>{isZh ? "刷新余量" : "Refresh quota"}</span>
+                </Button>
+              ) : null}
             </div>
+            {modelUsage.snapshots.length > 0 ? (
+              <MachineModelUsagePanel
+                snapshots={modelUsage.snapshots}
+                loading={modelUsage.loading}
+                refreshing={modelUsage.refreshing}
+                onRefresh={modelUsage.refresh}
+                locale={isZh ? "zh" : "en"}
+                compact
+              />
+            ) : (
+              <div className="flex flex-wrap gap-1.5">
+                {machines.map((m) => (
+                  <Badge key={m.id} variant="mono" className="gap-1.5">
+                    <span
+                      className={cn(
+                        "h-1.5 w-1.5 rounded-full",
+                        m.online ? "bg-success" : "bg-foreground-muted",
+                      )}
+                    />
+                    <span>{m.name}</span>
+                  </Badge>
+                ))}
+              </div>
+            )}
           </div>
         ) : null}
       </DialogBody>

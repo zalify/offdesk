@@ -44,8 +44,16 @@ import { resolveMobileFormFactor } from "@/lib/mobileFormFactor";
 import { PrecisionAppearancePanel } from "./PrecisionAppearancePanel.web";
 import { PrecisionCloudConnectPanel } from "./PrecisionCloudConnectPanel.web";
 import { PrecisionRemoteFilePreview } from "./PrecisionRemoteFilePreview.web";
+import { RefreshCw } from "lucide-react";
 import { PrecisionUiUpdateCard } from "./PrecisionUiUpdateCard.web";
-import { Button, CardFrame, CardPanel, NavRow } from "@/components/odk-ui";
+import {
+  Button,
+  CardFrame,
+  CardPanel,
+  MachineModelUsagePanel,
+  NavRow,
+} from "@/components/odk-ui";
+import { useMachineModelUsage } from "@/lib/useMachineModelUsage";
 
 export interface PrecisionWorkbenchProps {
   /** Whether the user is signed in to offdesk.so (or a self-hosted server). */
@@ -255,6 +263,7 @@ export function PrecisionWorkbench({
   const { theme, resolvedTheme, setTheme, accent, setAccent } = useTheme();
   const { locale, t } = useI18n();
   const isZh = locale === "zh-CN";
+  const modelUsage = useMachineModelUsage(Boolean(hubConnected));
   const [terminalDark, setTerminalDark] = useState<boolean>(readTerminalDark);
   const [selectedTaskListKey, setSelectedTaskListKey] =
     useState<TaskListFilter>("ALL");
@@ -646,6 +655,44 @@ export function PrecisionWorkbench({
                   >
                     {isZh ? "切换线路" : "Switch route"}
                   </Button>
+                </CardPanel>
+              </CardFrame>
+            ) : null}
+            {hubConnected ? (
+              <CardFrame>
+                <CardPanel className="flex flex-col gap-3 py-4">
+                  <div className="flex items-center justify-between gap-3">
+                    <div className="flex min-w-0 flex-col gap-0.5">
+                      <span className="text-[14px] font-semibold text-foreground">
+                        {isZh ? "机器与大模型剩余配额" : "Machines & Model Usage"}
+                      </span>
+                      <span className="text-xs text-muted-foreground">
+                        {isZh
+                          ? "各节点自动上报本机 Claude Code、Codex 与 Antigravity 剩余可用额度。"
+                          : "Remaining Claude Code, Codex, and Antigravity quota reported by each node."}
+                      </span>
+                    </div>
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      disabled={modelUsage.refreshing}
+                      onClick={() => void modelUsage.refresh()}
+                      className="shrink-0"
+                    >
+                      <RefreshCw
+                        size={13}
+                        className={cn(modelUsage.refreshing && "animate-spin")}
+                      />
+                      <span>{isZh ? "全部刷新" : "Refresh all"}</span>
+                    </Button>
+                  </div>
+                  <MachineModelUsagePanel
+                    snapshots={modelUsage.snapshots}
+                    loading={modelUsage.loading}
+                    refreshing={modelUsage.refreshing}
+                    onRefresh={modelUsage.refresh}
+                    locale={isZh ? "zh" : "en"}
+                  />
                 </CardPanel>
               </CardFrame>
             ) : null}

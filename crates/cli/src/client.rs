@@ -1046,6 +1046,29 @@ impl HubClient {
         self.get("/machines?include_offline=true").await
     }
 
+    pub async fn machines_usage(
+        &self,
+    ) -> Result<Vec<offdesk_protocol::MachineModelUsageSnapshot>, CliError> {
+        self.get("/machines/usage").await
+    }
+
+    pub async fn refresh_machines_usage(&self) -> Result<(), CliError> {
+        let response = self
+            .http
+            .post(self.url("/machines/usage/refresh"))
+            .send()
+            .await
+            .map_err(network_error)?;
+        if response.status().is_success() {
+            Ok(())
+        } else {
+            Err(CliError::Usage(format!(
+                "hub returned HTTP {} for /machines/usage/refresh",
+                response.status()
+            )))
+        }
+    }
+
     /// GET that treats 404 and 405 as "this hub is too old to have it" (an
     /// older hub routes `/machines/versions` to `/machines/{id}`, which has
     /// no GET).

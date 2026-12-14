@@ -751,6 +751,83 @@ async fn refresh_machine_agents(
     }
 }
 
+/// Aggregated remaining LLM usage across all machines owned by the caller.
+async fn list_machines_usage(
+    State(state): State<AppState>,
+    auth_user: AuthUser,
+) -> Json<Vec<offdesk_protocol::MachineModelUsageSnapshot>> {
+    let snapshots = state
+        .manager
+        .model_usage_snapshots_for_user(&auth_user.user_id)
+        .await;
+    let filtered = match &auth_user.access {
+        Some(access) => {
+            let known = state
+                .manager
+                .list_known_machines_for_user(&auth_user.user_id)
+                .await;
+            let prod_map: std::collections::HashMap<String, bool> =
+                known.into_iter().map(|m| (m.id, m.production)).collect();
+            snapshots
+                .into_iter()
+                .filter(|s| {
+                    let prod = prod_map.get(&s.machine_id).copied().unwrap_or(false);
+                    access.allows_machine(&s.machine_id, prod)
+                })
+                .collect()
+        }
+        None => snapshots,
+    };
+    Json(filtered)
+}
+
+/// Asks a single machine to re-collect its remaining LLM usage immediately.
+async fn refresh_machine_usage(
+    State(state): State<AppState>,
+    auth_user: AuthUser,
+    Path(machine_id): Path<String>,
+) -> Response {
+    if !state
+        .manager
+        .user_can_access_machine(&auth_user.user_id, &machine_id)
+        .await
+        || !auth_user.may_reach_machine(&state.db, &machine_id)
+    {
+        return (StatusCode::NOT_FOUND, "Machine not found").into_response();
+    }
+    match state
+        .manager
+        .send_to_machine(&machine_id, HubToMachine::ProbeModelUsage)
+        .await
+    {
+        Ok(()) => StatusCode::ACCEPTED.into_response(),
+        Err(_) => (StatusCode::NOT_FOUND, "Machine not found").into_response(),
+    }
+}
+
+/// Asks every online machine owned by the caller to re-collect its remaining LLM usage.
+async fn refresh_all_machines_usage(
+    State(state): State<AppState>,
+    auth_user: AuthUser,
+) -> StatusCode {
+    let machines = state
+        .manager
+        .list_machines_for_user(&auth_user.user_id)
+        .await;
+    for m in machines {
+        if let Some(access) = &auth_user.access {
+            if !access.allows_machine(&m.id, m.production) {
+                continue;
+            }
+        }
+        let _ = state
+            .manager
+            .send_to_machine(&m.id, HubToMachine::ProbeModelUsage)
+            .await;
+    }
+    StatusCode::ACCEPTED
+}
+
 fn internal(error: impl std::fmt::Display) -> Response {
     tracing::warn!("agent runs: {}", error);
     (StatusCode::INTERNAL_SERVER_ERROR, "Internal error").into_response()
@@ -761,6 +838,9 @@ pub fn router() -> Router<AppState> {
         .route("/api/agent-runs", get(list_runs).post(start_run))
         .route("/api/machines/{machine_id}/agents", get(machine_agents))
         .route("/api/machines/{machine_id}/agents/refresh", post(refresh_machine_agents))
+        .route("/api/machines/usage", get(list_machines_usage))
+        .route("/api/machines/usage/refresh", post(refresh_all_machines_usage))
+        .route("/api/machines/{machine_id}/usage/refresh", post(refresh_machine_usage))
         .route("/api/agent-runs/{run_id}", get(get_run))
         .route("/api/agent-runs/{run_id}/events", get(run_events))
         .route("/api/agent-runs/{run_id}/answer", post(answer_run))
