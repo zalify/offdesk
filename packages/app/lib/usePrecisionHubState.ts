@@ -23,7 +23,10 @@ import {
   type HubLocalTaskRefRecord,
   type TodoInfo,
 } from "@/lib/api";
-import type { LocalTaskRefStore } from "@/lib/localTaskRefs";
+import {
+  readLocalTaskStatusOverride,
+  type LocalTaskRefStore,
+} from "@/lib/localTaskRefs";
 import {
   mapAgentStatusToLocal,
   promoteLocalSessionToCloud,
@@ -228,7 +231,7 @@ export function usePrecisionHubState({
               cwd: item.cwd,
               machineId: item.machineId,
               agentKind: item.agentKind,
-              status: item.status,
+              status: readLocalTaskStatusOverride(item.id) ?? item.status,
               createdAt: hubRec.created_at || item.createdAt || nowMs,
               updatedAt: hubRec.updated_at || nowMs,
               ...(hubRec.promoted_cloud_ref && hubRec.promoted_list_id
@@ -254,7 +257,7 @@ export function usePrecisionHubState({
               cwd: item.cwd,
               machineId: item.machineId,
               agentKind: item.agentKind,
-              status: item.status,
+              status: readLocalTaskStatusOverride(item.id) ?? item.status,
               createdAt: item.createdAt || nowMs,
               updatedAt: nowMs,
             }),

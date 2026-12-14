@@ -444,3 +444,44 @@ export function createLocalTaskRefStore(
 
 /** Shared default local task ref store instance. */
 export const localTaskRefStore = createLocalTaskRefStore()
+
+const LOCAL_TASK_STATUS_OVERRIDES_KEY = 'offdesk:local-task-status-overrides'
+
+function readAllStatusOverrides(): Record<string, LocalAgentTaskStatus> {
+  if (typeof window === 'undefined' || !window.localStorage) return {}
+  try {
+    const raw = window.localStorage.getItem(LOCAL_TASK_STATUS_OVERRIDES_KEY)
+    if (!raw) return {}
+    const parsed = JSON.parse(raw) as Record<string, unknown> | null
+    if (!parsed || typeof parsed !== 'object') return {}
+    const out: Record<string, LocalAgentTaskStatus> = {}
+    for (const [k, v] of Object.entries(parsed)) {
+      if (v === 'not-started' || v === 'in-progress' || v === 'in-review' || v === 'done') {
+        out[k] = v
+      }
+    }
+    return out
+  } catch {
+    return {}
+  }
+}
+
+export function readLocalTaskStatusOverride(
+  sessionId: string,
+): LocalAgentTaskStatus | undefined {
+  return readAllStatusOverrides()[sessionId]
+}
+
+export function setLocalTaskStatusOverride(
+  sessionId: string,
+  status: LocalAgentTaskStatus,
+): void {
+  if (typeof window === 'undefined' || !window.localStorage) return
+  try {
+    const next = readAllStatusOverrides()
+    next[sessionId] = status
+    window.localStorage.setItem(LOCAL_TASK_STATUS_OVERRIDES_KEY, JSON.stringify(next))
+  } catch {
+    // Best-effort persistence
+  }
+}

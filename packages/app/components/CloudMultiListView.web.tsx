@@ -564,6 +564,9 @@ export function CloudMultiListView({
     const map = new Map<string, TodoInfo>();
     for (const todo of hubTodos ?? []) {
       map.set(todo.id, todo);
+      if (todo.source_terminal_id && !map.has(todo.source_terminal_id)) {
+        map.set(todo.source_terminal_id, todo);
+      }
     }
     return map;
   }, [hubTodos]);
