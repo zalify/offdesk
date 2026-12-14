@@ -59,6 +59,7 @@ export function usePrecisionTranscripts({
   const [transcriptLoadedByThread, setTranscriptLoadedByThread] = useState<
     Record<string, boolean>
   >({});
+  const transcriptLoadedRef = useRef<Set<string>>(new Set());
   const [usageByThread, setUsageByThread] = useState<
     Record<string, SessionUsageSummary>
   >({});
@@ -93,6 +94,7 @@ export function usePrecisionTranscripts({
       if (!terminalId) return;
       if (incoming.length === 0) return;
       wsLiveThreadsRef.current.add(terminalId);
+      transcriptLoadedRef.current.add(terminalId);
       setTranscriptLoadedByThread((prev) =>
         prev[terminalId] ? prev : { ...prev, [terminalId]: true },
       );
@@ -145,6 +147,7 @@ export function usePrecisionTranscripts({
           signal: opts?.signal,
         });
         fetchedOk = true;
+        transcriptLoadedRef.current.add(thread.id);
         setTranscriptLoadedByThread((prev) =>
           prev[thread.id] ? prev : { ...prev, [thread.id]: true },
         );
@@ -280,7 +283,9 @@ export function usePrecisionTranscripts({
     const controller = new AbortController();
     const hasExisting =
       (transcriptsByThread[activeThread.id]?.length ?? 0) > 0;
-    const alreadyLoaded = Boolean(transcriptLoadedByThread[activeThread.id]);
+    const alreadyLoaded =
+      Boolean(transcriptLoadedByThread[activeThread.id]) ||
+      transcriptLoadedRef.current.has(activeThread.id);
     const needsInitial = !hasExisting && !alreadyLoaded;
 
     if (needsInitial) {
@@ -313,11 +318,11 @@ export function usePrecisionTranscripts({
       if (wsLiveThreadsRef.current.has(activeThread.id) && tick % 10 !== 0) {
         return;
       }
-      const stillUnloaded =
-        (transcriptsByThread[activeThread.id]?.length ?? 0) === 0 &&
-        !transcriptLoadedByThread[activeThread.id];
+      // Never pass `initial: true` from background polling — flipping
+      // `transcriptLoadingId` on every 2.5s tick caused empty new chats to
+      // visibly flash between the loading indicator and empty state.
       void pollActiveTranscript(activeThread, {
-        initial: stillUnloaded,
+        initial: false,
         signal: controller.signal,
         machineIdOverride: resolvedActiveMachineId || undefined,
       });
