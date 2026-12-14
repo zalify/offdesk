@@ -13,7 +13,9 @@ import {
   MessageSquare,
   Pencil,
   Plus,
+  Repeat,
   Save,
+  Send,
   Server,
   ShieldCheck,
   Sparkles,
@@ -30,7 +32,14 @@ import {
   type CloudTaskStatus,
   type LocalAgentTaskRecord,
 } from "@offdesk/shared";
-import type { TodoInfo } from "@/lib/api";
+import {
+  addItemComment,
+  deleteItemComment,
+  listItemComments,
+  type ItemCommentInfo,
+  type TodoInfo,
+} from "@/lib/api";
+import type { CloudWorkspaceState } from "@/lib/cloudClient";
 import { MOCK_CLOUD_TASK_LISTS, MOCK_CLOUD_TASKS } from "@/lib/cloudMockData";
 import { cn } from "@/lib/cn";
 import { useI18n } from "@/lib/i18n";
@@ -388,9 +397,12 @@ export interface CloudMultiListViewProps {
       status?: CloudTaskStatus;
       startDate?: string | null;
       dueDate?: string | null;
+      recurrence?: string | null;
       tags?: string[];
     },
   ) => Promise<void> | void;
+  /** Optional live Offdesk Cloud workspace for Cloud task comments & sync. */
+  cloudWorkspace?: CloudWorkspaceState;
   /** Called when the user deletes a local Hub personal task. */
   onDeleteLocalTask?: (taskId: string) => Promise<void> | void;
   /** Called when the user dispatches a task to a specific Bot. */
@@ -416,6 +428,7 @@ export function CloudMultiListView({
   searchQuery,
   onCreateLocalTask,
   onUpdateLocalTask,
+  cloudWorkspace,
   onDeleteLocalTask,
   onAssignTaskToBot,
   onMoveToCloud,
@@ -446,8 +459,12 @@ export function CloudMultiListView({
   const [editNotes, setEditNotes] = useState("");
   const [editStartDate, setEditStartDate] = useState("");
   const [editDueDate, setEditDueDate] = useState("");
+  const [editRecurrence, setEditRecurrence] = useState<string>("");
   const [editTags, setEditTags] = useState<string[]>([]);
   const [newTagInput, setNewTagInput] = useState("");
+  const [taskComments, setTaskComments] = useState<ItemCommentInfo[]>([]);
+  const [commentDraft, setCommentDraft] = useState("");
+  const [commentBusy, setCommentBusy] = useState(false);
   const [descMode, setDescMode] = useState<"preview" | "edit">("preview");
   const [savingEdit, setSavingEdit] = useState(false);
   const [deletingId, setDeletingId] = useState<string | null>(null);
@@ -581,8 +598,10 @@ export function CloudMultiListView({
       setEditNotes("");
       setEditStartDate("");
       setEditDueDate("");
+      setEditRecurrence("");
       setEditTags([]);
       setNewTagInput("");
+      setTaskComments([]);
       return;
     }
     const nextNotes = selectedHubTodo?.notes ?? "";
@@ -590,6 +609,7 @@ export function CloudMultiListView({
     setEditNotes(nextNotes);
     setEditStartDate(selectedHubTodo?.start_date ?? "");
     setEditDueDate(selectedHubTodo?.due_date ?? "");
+    setEditRecurrence(selectedHubTodo?.recurrence ?? "");
     setEditTags(selectedHubTodo?.tags ?? []);
     setNewTagInput("");
     setDescMode(nextNotes.trim().length > 0 ? "preview" : "edit");
@@ -598,6 +618,7 @@ export function CloudMultiListView({
     selectedTask?.title,
     selectedHubTodo?.id,
     selectedHubTodo?.title,
+    selectedHubTodo?.recurrence,
     selectedHubTodo?.notes,
     selectedHubTodo?.start_date,
     selectedHubTodo?.due_date,
@@ -643,6 +664,98 @@ export function CloudMultiListView({
       setCreateOpen(false);
     } finally {
       setCreating(false);
+    }
+  };
+
+  // Hydrate task comments (Cloud API when connected & cloud task; local Hub SQLite otherwise)
+  useEffect(() => {
+    if (!selectedTask) {
+      setTaskComments([]);
+      return;
+    }
+    let cancelled = false;
+    const isCloudTask =
+      !selectedHubTodo &&
+      !isPromotableLocalTask(selectedTask) &&
+      cloudWorkspace?.status === "connected";
+    if (isCloudTask && cloudWorkspace) {
+      void cloudWorkspace
+        .listComments(selectedTask.id)
+        .then((rows) => {
+          if (cancelled) return;
+          setTaskComments(
+            rows.map((r) => ({
+              id: r.id,
+              target_kind: "todo",
+              target_id: selectedTask.id,
+              body: r.body,
+              author_name: r.authorName,
+              via: r.via,
+              created_at: r.createdAt,
+            })),
+          );
+        })
+        .catch(() => {});
+    } else {
+      void listItemComments("todo", selectedTask.id)
+        .then((rows) => {
+          if (!cancelled) setTaskComments(rows);
+        })
+        .catch(() => {});
+    }
+    return () => {
+      cancelled = true;
+    };
+  }, [cloudWorkspace, selectedHubTodo, selectedTask?.id]);
+
+  const handleSubmitTaskComment = async (task: CloudTaskItem) => {
+    const trimmed = commentDraft.trim();
+    if (!trimmed || commentBusy) return;
+    setCommentBusy(true);
+    const localTodo = hubTodoById.get(task.id) ?? null;
+    const isCloudTask =
+      !localTodo &&
+      !isPromotableLocalTask(task) &&
+      cloudWorkspace?.status === "connected";
+    try {
+      if (isCloudTask && cloudWorkspace) {
+        const created = await cloudWorkspace.addComment(task.id, trimmed);
+        setTaskComments((prev) => [
+          ...prev,
+          {
+            id: created.id,
+            target_kind: "todo",
+            target_id: task.id,
+            body: created.body,
+            author_name: created.authorName,
+            via: created.via,
+            created_at: created.createdAt,
+          },
+        ]);
+      } else {
+        const created = await addItemComment("todo", task.id, { body: trimmed });
+        setTaskComments((prev) => [...prev, created]);
+      }
+      setCommentDraft("");
+    } finally {
+      setCommentBusy(false);
+    }
+  };
+
+  const handleDeleteTaskComment = async (
+    task: CloudTaskItem,
+    commentId: string,
+  ) => {
+    const localTodo = hubTodoById.get(task.id) ?? null;
+    const isCloudTask =
+      !localTodo &&
+      !isPromotableLocalTask(task) &&
+      cloudWorkspace?.status === "connected";
+    setTaskComments((prev) => prev.filter((c) => c.id !== commentId));
+    if (isCloudTask && cloudWorkspace) {
+      await cloudWorkspace.deleteComment(task.id, commentId).catch(() => {});
+    } else {
+      await deleteItemComment("todo", task.id, commentId).catch(() => {});
     }
   };
 
@@ -832,6 +945,42 @@ export function CloudMultiListView({
                   aria-label={isZh ? "截止日期" : "Due date"}
                   className="w-[136px]"
                 />
+              </div>
+
+              <span className="inline-flex items-center gap-1 text-foreground-muted">
+                <Repeat size={11} />
+                <span>{isZh ? "重复" : "Repeat"}</span>
+              </span>
+              <div>
+                <Select
+                  value={editRecurrence || "none"}
+                  disabled={!canEdit}
+                  onValueChange={(val) => {
+                    const next = val === "none" ? "" : (val ?? "");
+                    setEditRecurrence(next);
+                    void onUpdateLocalTask?.(task.id, {
+                      recurrence: next || null,
+                    });
+                  }}
+                >
+                  <SelectTrigger size="sm" className="w-[152px]">
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectPopup>
+                    <SelectItem value="none">
+                      {isZh ? "不重复" : "Does not repeat"}
+                    </SelectItem>
+                    <SelectItem value="FREQ=DAILY">
+                      {isZh ? "每天" : "Daily"}
+                    </SelectItem>
+                    <SelectItem value="FREQ=WEEKLY">
+                      {isZh ? "每周" : "Weekly"}
+                    </SelectItem>
+                    <SelectItem value="FREQ=MONTHLY">
+                      {isZh ? "每月" : "Monthly"}
+                    </SelectItem>
+                  </SelectPopup>
+                </Select>
               </div>
 
               <span className="inline-flex items-center gap-1 text-foreground-muted">
@@ -1029,6 +1178,73 @@ export function CloudMultiListView({
                 {isZh ? "点击添加描述或验收标准…" : "Click to add description…"}
               </UnstyledAction>
             )}
+          </div>
+
+          {/* Comments section (local Hub SQLite offline; Cloud API when connected) */}
+          <div className="flex flex-col gap-2 border-t border-border-outline pt-4">
+            <div className="flex items-center justify-between text-xs font-medium text-foreground-secondary">
+              <span className="inline-flex items-center gap-1.5">
+                <MessageSquare size={12} />
+                <span>
+                  {isZh
+                    ? `评论 (${taskComments.length})`
+                    : `Comments (${taskComments.length})`}
+                </span>
+              </span>
+            </div>
+            {taskComments.length > 0 ? (
+              <div className="flex flex-col gap-1.5">
+                {taskComments.map((c) => (
+                  <div
+                    key={c.id}
+                    className="flex items-start justify-between gap-2 rounded-lg border border-border-outline bg-background/60 px-2.5 py-2 text-xs"
+                  >
+                    <div className="min-w-0 flex-1">
+                      <span className="font-medium text-foreground">
+                        {c.author_name || (isZh ? "我" : "Me")}
+                      </span>
+                      <p className="mt-0.5 whitespace-pre-wrap text-foreground-secondary">
+                        {c.body}
+                      </p>
+                    </div>
+                    <UnstyledAction
+                      onClick={() => void handleDeleteTaskComment(task, c.id)}
+                      aria-label={isZh ? "删除评论" : "Delete comment"}
+                      className="text-foreground-muted hover:text-danger"
+                    >
+                      <Trash2 size={11} />
+                    </UnstyledAction>
+                  </div>
+                ))}
+              </div>
+            ) : null}
+            <div className="flex items-center gap-2">
+              <div className="min-w-0 flex-1">
+                <Input
+                  size="sm"
+                  value={commentDraft}
+                  onChange={(e) => setCommentDraft(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter" && !e.shiftKey) {
+                      e.preventDefault();
+                      void handleSubmitTaskComment(task);
+                    }
+                  }}
+                  placeholder={
+                    isZh ? "写一条评论，回车发送…" : "Add a comment…"
+                  }
+                />
+              </div>
+              <Button
+                type="button"
+                variant="default"
+                size="xs"
+                disabled={commentBusy || !commentDraft.trim()}
+                onClick={() => void handleSubmitTaskComment(task)}
+              >
+                <Send size={11} />
+              </Button>
+            </div>
           </div>
 
           {/* Actions section */}

@@ -406,6 +406,76 @@ async fn delete_draft(
     Ok(StatusCode::NO_CONTENT)
 }
 
+#[derive(Deserialize)]
+struct CreateDraftCommentRequest {
+    body: String,
+    #[serde(default)]
+    author_name: String,
+    #[serde(default)]
+    via: String,
+}
+
+async fn list_draft_comments(
+    State(state): State<AppState>,
+    auth_user: AuthUser,
+    Path(draft_id): Path<String>,
+) -> Result<Json<Vec<offdesk_protocol::ItemCommentInfo>>, ApiErr> {
+    let conn = state.db.get().map_err(db_err)?;
+    let comments =
+        db::todos::list_item_comments(&conn, &auth_user.user_id, "draft", &draft_id)
+            .map_err(db_err)?;
+    Ok(Json(comments))
+}
+
+async fn add_draft_comment(
+    State(state): State<AppState>,
+    auth_user: AuthUser,
+    Path(draft_id): Path<String>,
+    Json(req): Json<CreateDraftCommentRequest>,
+) -> Result<(StatusCode, Json<offdesk_protocol::ItemCommentInfo>), ApiErr> {
+    let conn = state.db.get().map_err(db_err)?;
+    let comment = db::todos::add_item_comment(
+        &conn,
+        &auth_user.user_id,
+        "draft",
+        &draft_id,
+        &req.body,
+        &req.author_name,
+        &req.via,
+    )
+    .map_err(|e| match e {
+        db::todos::TodoWriteError::BadRequest(msg) => (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({ "error": msg })),
+        ),
+        db::todos::TodoWriteError::Db(err) => db_err(err),
+    })?;
+    Ok((StatusCode::CREATED, Json(comment)))
+}
+
+async fn delete_draft_comment(
+    State(state): State<AppState>,
+    auth_user: AuthUser,
+    Path((draft_id, comment_id)): Path<(String, String)>,
+) -> Result<StatusCode, ApiErr> {
+    let conn = state.db.get().map_err(db_err)?;
+    let deleted = db::todos::delete_item_comment(
+        &conn,
+        &auth_user.user_id,
+        "draft",
+        &draft_id,
+        &comment_id,
+    )
+    .map_err(db_err)?;
+    if !deleted {
+        return Err((
+            StatusCode::NOT_FOUND,
+            Json(serde_json::json!({ "error": "comment not found" })),
+        ));
+    }
+    Ok(StatusCode::NO_CONTENT)
+}
+
 pub fn router() -> Router<AppState> {
     Router::new()
         .route("/api/drafts", get(list_drafts).post(create_or_upsert_draft))
@@ -415,6 +485,14 @@ pub fn router() -> Router<AppState> {
             get(get_draft).patch(update_draft).delete(delete_draft),
         )
         .route("/api/drafts/{draft_id}/append", post(append_draft))
+        .route(
+            "/api/drafts/{draft_id}/comments",
+            get(list_draft_comments).post(add_draft_comment),
+        )
+        .route(
+            "/api/drafts/{draft_id}/comments/{comment_id}",
+            axum::routing::delete(delete_draft_comment),
+        )
 }
 
 #[cfg(test)]

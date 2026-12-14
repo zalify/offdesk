@@ -114,6 +114,7 @@ export interface PrecisionWorkbenchProps {
       status?: CloudTaskStatus;
       startDate?: string | null;
       dueDate?: string | null;
+      recurrence?: string | null;
       tags?: string[];
     },
   ) => Promise<void> | void;
@@ -417,6 +418,17 @@ export function PrecisionWorkbench({
               onDraftsChanged={onDraftsChanged}
               onReferenceDocInChat={onReferenceFileInChat}
               onSendCanvasInstruction={onSendCanvasInstruction}
+              cloudWorkspace={cloudWorkspace}
+              onSpawnTaskFromDoc={
+                onCreateLocalTask
+                  ? async (input) => {
+                      await onCreateLocalTask({
+                        title: input.title,
+                        notes: input.notes,
+                      });
+                    }
+                  : undefined
+              }
             />
           </div>
         </div>
@@ -506,6 +518,7 @@ export function PrecisionWorkbench({
             onSelectListKey={setSelectedTaskListKey}
             onCreateLocalTask={onCreateLocalTask}
             onUpdateLocalTask={onUpdateLocalTask}
+            cloudWorkspace={cloudWorkspace}
             onDeleteLocalTask={onDeleteLocalTask}
             onAssignTaskToBot={(task, agent) => {
               onAssignTaskToBot?.(task, agent);

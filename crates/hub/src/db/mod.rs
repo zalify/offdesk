@@ -750,6 +750,37 @@ pub fn init_db(conn: &Connection) -> rusqlite::Result<()> {
     if !column_exists(conn, "todos", "cloud_synced_at")? {
         conn.execute("ALTER TABLE todos ADD COLUMN cloud_synced_at INTEGER", [])?;
     }
+    if !column_exists(conn, "todos", "version")? {
+        conn.execute("ALTER TABLE todos ADD COLUMN version INTEGER NOT NULL DEFAULT 0", [])?;
+    }
+    if !column_exists(conn, "todos", "due_has_time")? {
+        conn.execute("ALTER TABLE todos ADD COLUMN due_has_time INTEGER NOT NULL DEFAULT 0", [])?;
+    }
+    if !column_exists(conn, "todos", "reminder_minutes")? {
+        conn.execute("ALTER TABLE todos ADD COLUMN reminder_minutes INTEGER", [])?;
+    }
+    if !column_exists(conn, "todos", "recurrence")? {
+        conn.execute("ALTER TABLE todos ADD COLUMN recurrence TEXT", [])?;
+    }
+    if !column_exists(conn, "todos", "agent_id")? {
+        conn.execute("ALTER TABLE todos ADD COLUMN agent_id TEXT", [])?;
+    }
+    conn.execute_batch(
+        "
+        CREATE TABLE IF NOT EXISTS item_comments (
+            id TEXT PRIMARY KEY,
+            user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+            target_kind TEXT NOT NULL CHECK (target_kind IN ('todo', 'draft')),
+            target_id TEXT NOT NULL,
+            body TEXT NOT NULL,
+            author_name TEXT NOT NULL DEFAULT '',
+            via TEXT NOT NULL DEFAULT 'app',
+            created_at INTEGER NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_item_comments_target
+            ON item_comments(user_id, target_kind, target_id, created_at ASC);
+        ",
+    )?;
     if !column_exists(conn, "todo_attachments", "cloud_attachment_id")? {
         conn.execute(
             "ALTER TABLE todo_attachments ADD COLUMN cloud_attachment_id TEXT",

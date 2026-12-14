@@ -391,6 +391,19 @@ pub struct TodoAttachmentInfo {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct ItemCommentInfo {
+    pub id: String,
+    pub target_kind: String,
+    pub target_id: String,
+    pub body: String,
+    #[serde(default)]
+    pub author_name: String,
+    #[serde(default)]
+    pub via: String,
+    pub created_at: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct TodoInfo {
     pub id: String,
     pub user_id: String,
@@ -398,9 +411,21 @@ pub struct TodoInfo {
     pub notes: String,
     pub status: String,
     pub priority: u8,
+    #[serde(default)]
+    pub version: i64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub start_date: Option<String>,
     pub due_date: Option<String>,
+    #[serde(default)]
+    pub due_has_time: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reminder_minutes: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recurrence: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent_id: Option<String>,
+    #[serde(default)]
+    pub comment_count: i64,
     #[serde(default)]
     pub tags: Vec<String>,
     #[serde(default)]

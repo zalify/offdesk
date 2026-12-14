@@ -48,6 +48,10 @@ export interface CloudCreateTaskInput {
   tags?: string[]
   startDate?: string | null
   dueDate?: string | null
+  dueHasTime?: boolean
+  reminderMinutes?: number | null
+  recurrence?: string | null
+  sourceId?: string | null
 }
 
 export interface CloudUpdateTaskInput {
@@ -58,6 +62,29 @@ export interface CloudUpdateTaskInput {
   tags?: string[]
   startDate?: string | null
   dueDate?: string | null
+  dueHasTime?: boolean
+  reminderMinutes?: number | null
+  recurrence?: string | null
+}
+
+export interface CloudCommentItem {
+  id: string
+  body: string
+  authorName: string
+  via: string
+  createdAt: number
+}
+
+export interface CloudFullDoc {
+  id: string
+  ref: string
+  title: string
+  content: string
+  tags: string[]
+  updatedAt: number
+  createdAt: number
+  teamId?: string | null
+  publicToken?: string | null
 }
 
 export interface PromoteLocalTaskParams {
@@ -114,6 +141,13 @@ export interface CloudWorkspaceState extends CloudWorkspaceSnapshot {
   createTask(input: CloudCreateTaskInput): Promise<CloudTaskItem>
   updateTask(taskId: string, patch: CloudUpdateTaskInput): Promise<CloudTaskItem>
   deleteTask(taskId: string, teamId?: string | null): Promise<void>
+  fetchFullDoc(docId: string): Promise<CloudFullDoc>
+  createDoc(input: { title: string; content: string; tags?: string[]; teamId?: string | null }): Promise<CloudFullDoc>
+  updateDoc(docId: string, patch: { title?: string; content?: string; tags?: string[]; teamId?: string | null }): Promise<CloudFullDoc>
+  deleteDoc(docId: string, teamId?: string | null): Promise<void>
+  listComments(taskOrDocId: string): Promise<CloudCommentItem[]>
+  addComment(taskOrDocId: string, body: string): Promise<CloudCommentItem>
+  deleteComment(taskOrDocId: string, commentId: string): Promise<void>
 }
 
 export class CloudApiError extends Error {
@@ -407,7 +441,7 @@ export class CloudClient {
   }
 
   private async requestDirectJson<T>(
-    method: 'GET' | 'POST' | 'PATCH' | 'DELETE',
+    method: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE',
     path: string,
     options: {
       query?: Record<string, string | undefined>
@@ -554,6 +588,10 @@ export class CloudClient {
         tags: input.tags ?? [],
         startDate: input.startDate ?? null,
         dueDate: input.dueDate ?? null,
+        ...(input.dueHasTime !== undefined ? { dueHasTime: input.dueHasTime } : {}),
+        ...(input.reminderMinutes !== undefined ? { reminderMinutes: input.reminderMinutes } : {}),
+        ...(input.recurrence !== undefined ? { recurrence: input.recurrence } : {}),
+        ...(input.sourceId ? { sourceId: input.sourceId } : {}),
       },
     })
     return {
@@ -567,21 +605,34 @@ export class CloudClient {
   }
 
   async updateTask(taskId: string, patch: CloudUpdateTaskInput): Promise<CloudTaskItem> {
-    const rec = await this.requestDirectJson<CloudTaskRecord>(
-      'PATCH',
-      `/tasks/${encodeURIComponent(taskId)}`,
-      {
+    const body = {
+      ...(patch.title !== undefined ? { name: patch.title } : {}),
+      ...(patch.description !== undefined ? { description: patch.description } : {}),
+      ...(patch.status !== undefined ? { status: patch.status } : {}),
+      ...(patch.tags !== undefined ? { tags: patch.tags } : {}),
+      ...(patch.startDate !== undefined ? { startDate: patch.startDate } : {}),
+      ...(patch.dueDate !== undefined ? { dueDate: patch.dueDate } : {}),
+      ...(patch.dueHasTime !== undefined ? { dueHasTime: patch.dueHasTime } : {}),
+      ...(patch.reminderMinutes !== undefined ? { reminderMinutes: patch.reminderMinutes } : {}),
+      ...(patch.recurrence !== undefined ? { recurrence: patch.recurrence } : {}),
+    }
+    let rec: CloudTaskRecord
+    try {
+      rec = await this.requestDirectJson<CloudTaskRecord>(
+        'PATCH',
+        `/tasks/${encodeURIComponent(taskId)}`,
+        { teamId: patch.teamId ?? null, body },
+      )
+    } catch (err) {
+      if (!(err instanceof CloudApiError) || (err.status !== 404 && err.status !== 405)) {
+        throw err
+      }
+      // Offdesk Cloud app route uses `PUT /api/tasks` with `{ id, ... }`.
+      rec = await this.requestDirectJson<CloudTaskRecord>('PUT', '/tasks', {
         teamId: patch.teamId ?? null,
-        body: {
-          ...(patch.title !== undefined ? { name: patch.title } : {}),
-          ...(patch.description !== undefined ? { description: patch.description } : {}),
-          ...(patch.status !== undefined ? { status: patch.status } : {}),
-          ...(patch.tags !== undefined ? { tags: patch.tags } : {}),
-          ...(patch.startDate !== undefined ? { startDate: patch.startDate } : {}),
-          ...(patch.dueDate !== undefined ? { dueDate: patch.dueDate } : {}),
-        },
-      },
-    )
+        body: { id: taskId, ...body },
+      })
+    }
     return {
       id: rec.id,
       ref: rec.ref,
@@ -593,9 +644,142 @@ export class CloudClient {
   }
 
   async deleteTask(taskId: string, teamId?: string | null): Promise<void> {
-    await this.requestDirectJson<void>('DELETE', `/tasks/${encodeURIComponent(taskId)}`, {
-      teamId: teamId ?? null,
+    try {
+      await this.requestDirectJson<void>('DELETE', `/tasks/${encodeURIComponent(taskId)}`, {
+        teamId: teamId ?? null,
+      })
+    } catch (err) {
+      if (!(err instanceof CloudApiError) || (err.status !== 404 && err.status !== 405)) {
+        throw err
+      }
+      // Offdesk Cloud app route uses `DELETE /api/tasks?id=<id>`.
+      await this.requestDirectJson<void>('DELETE', '/tasks', {
+        teamId: teamId ?? null,
+        query: { id: taskId },
+      })
+    }
+  }
+
+  async fetchFullDoc(docId: string): Promise<CloudFullDoc> {
+    const rec = await this.requestDirectJson<CloudTaskRecord>(
+      'GET',
+      `/tasks/${encodeURIComponent(docId)}`,
+    )
+    return {
+      id: rec.id,
+      ref: rec.ref,
+      title: rec.name,
+      content: rec.description ?? '',
+      tags: rec.tags ?? [],
+      createdAt: Date.parse(rec.createdAt) || Date.now(),
+      updatedAt: Date.parse(rec.updatedAt) || Date.now(),
+      teamId: rec.team?.id ?? null,
+      publicToken: rec.publicToken ?? null,
+    }
+  }
+
+  async createDoc(input: {
+    title: string
+    content: string
+    tags?: string[]
+    teamId?: string | null
+  }): Promise<CloudFullDoc> {
+    const rec = await this.requestDirectJson<CloudTaskRecord>('POST', '/tasks', {
+      teamId: input.teamId ?? null,
+      body: {
+        kind: 'doc',
+        name: input.title,
+        description: input.content,
+        tags: input.tags ?? [],
+      },
     })
+    return {
+      id: rec.id,
+      ref: rec.ref,
+      title: rec.name,
+      content: rec.description ?? '',
+      tags: rec.tags ?? [],
+      createdAt: Date.parse(rec.createdAt) || Date.now(),
+      updatedAt: Date.parse(rec.updatedAt) || Date.now(),
+      teamId: rec.team?.id ?? null,
+      publicToken: rec.publicToken ?? null,
+    }
+  }
+
+  async updateDoc(
+    docId: string,
+    patch: { title?: string; content?: string; tags?: string[]; teamId?: string | null },
+  ): Promise<CloudFullDoc> {
+    const body = {
+      id: docId,
+      ...(patch.title !== undefined ? { name: patch.title } : {}),
+      ...(patch.content !== undefined ? { description: patch.content } : {}),
+      ...(patch.tags !== undefined ? { tags: patch.tags } : {}),
+    }
+    const rec = await this.requestDirectJson<CloudTaskRecord>('PUT', '/tasks', {
+      teamId: patch.teamId ?? null,
+      body,
+    })
+    return {
+      id: rec.id,
+      ref: rec.ref,
+      title: rec.name,
+      content: rec.description ?? '',
+      tags: rec.tags ?? [],
+      createdAt: Date.parse(rec.createdAt) || Date.now(),
+      updatedAt: Date.parse(rec.updatedAt) || Date.now(),
+      teamId: rec.team?.id ?? null,
+      publicToken: rec.publicToken ?? null,
+    }
+  }
+
+  async deleteDoc(docId: string, teamId?: string | null): Promise<void> {
+    await this.deleteTask(docId, teamId)
+  }
+
+  async listComments(taskOrDocId: string): Promise<CloudCommentItem[]> {
+    const rows = await this.requestDirectJson<
+      Array<{
+        id: string
+        body: string
+        via?: string
+        createdAt: string
+        author?: { name?: string } | null
+      }>
+    >('GET', `/tasks/${encodeURIComponent(taskOrDocId)}/comments`)
+    return (Array.isArray(rows) ? rows : []).map((row) => ({
+      id: row.id,
+      body: row.body,
+      authorName: row.author?.name ?? '',
+      via: row.via ?? 'app',
+      createdAt: Date.parse(row.createdAt) || Date.now(),
+    }))
+  }
+
+  async addComment(taskOrDocId: string, body: string): Promise<CloudCommentItem> {
+    const row = await this.requestDirectJson<{
+      id: string
+      body: string
+      via?: string
+      createdAt: string
+      author?: { name?: string } | null
+    }>('POST', `/tasks/${encodeURIComponent(taskOrDocId)}/comments`, {
+      body: { body },
+    })
+    return {
+      id: row.id,
+      body: row.body,
+      authorName: row.author?.name ?? '',
+      via: row.via ?? 'app',
+      createdAt: Date.parse(row.createdAt) || Date.now(),
+    }
+  }
+
+  async deleteComment(taskOrDocId: string, commentId: string): Promise<void> {
+    await this.requestDirectJson<void>(
+      'DELETE',
+      `/tasks/${encodeURIComponent(taskOrDocId)}/comments/${encodeURIComponent(commentId)}`,
+    )
   }
 
   async fetchCanvases(docId?: string): Promise<CloudCanvasSummary[]> {
@@ -705,6 +889,13 @@ export interface CloudWorkspaceController {
   createTask(input: CloudCreateTaskInput): Promise<CloudTaskItem>
   updateTask(taskId: string, patch: CloudUpdateTaskInput): Promise<CloudTaskItem>
   deleteTask(taskId: string, teamId?: string | null): Promise<void>
+  fetchFullDoc(docId: string): Promise<CloudFullDoc>
+  createDoc(input: { title: string; content: string; tags?: string[]; teamId?: string | null }): Promise<CloudFullDoc>
+  updateDoc(docId: string, patch: { title?: string; content?: string; tags?: string[]; teamId?: string | null }): Promise<CloudFullDoc>
+  deleteDoc(docId: string, teamId?: string | null): Promise<void>
+  listComments(taskOrDocId: string): Promise<CloudCommentItem[]>
+  addComment(taskOrDocId: string, body: string): Promise<CloudCommentItem>
+  deleteComment(taskOrDocId: string, commentId: string): Promise<void>
 }
 
 function buildLoggedOutSnapshot(
@@ -955,6 +1146,54 @@ export function createCloudWorkspaceController(
     await refresh()
   }
 
+  async function fetchFullDoc(docId: string): Promise<CloudFullDoc> {
+    await ensureFreshToken()
+    return createActiveClient().fetchFullDoc(docId)
+  }
+
+  async function createDoc(input: {
+    title: string
+    content: string
+    tags?: string[]
+    teamId?: string | null
+  }): Promise<CloudFullDoc> {
+    await ensureFreshToken()
+    const created = await createActiveClient().createDoc(input)
+    await refresh()
+    return created
+  }
+
+  async function updateDoc(
+    docId: string,
+    patch: { title?: string; content?: string; tags?: string[]; teamId?: string | null },
+  ): Promise<CloudFullDoc> {
+    await ensureFreshToken()
+    const updated = await createActiveClient().updateDoc(docId, patch)
+    await refresh()
+    return updated
+  }
+
+  async function deleteDoc(docId: string, teamId?: string | null): Promise<void> {
+    await ensureFreshToken()
+    await createActiveClient().deleteDoc(docId, teamId)
+    await refresh()
+  }
+
+  async function listComments(taskOrDocId: string): Promise<CloudCommentItem[]> {
+    await ensureFreshToken()
+    return createActiveClient().listComments(taskOrDocId)
+  }
+
+  async function addComment(taskOrDocId: string, body: string): Promise<CloudCommentItem> {
+    await ensureFreshToken()
+    return createActiveClient().addComment(taskOrDocId, body)
+  }
+
+  async function deleteComment(taskOrDocId: string, commentId: string): Promise<void> {
+    await ensureFreshToken()
+    return createActiveClient().deleteComment(taskOrDocId, commentId)
+  }
+
   return {
     getSnapshot: () => snapshot,
     subscribe(listener: () => void): () => void {
@@ -970,6 +1209,13 @@ export function createCloudWorkspaceController(
     createTask,
     updateTask,
     deleteTask,
+    fetchFullDoc,
+    createDoc,
+    updateDoc,
+    deleteDoc,
+    listComments,
+    addComment,
+    deleteComment,
   }
 }
 
@@ -1014,6 +1260,38 @@ export function useCloudWorkspace(
     (taskId: string, teamId?: string | null) => controller.deleteTask(taskId, teamId),
     [controller],
   )
+  const fetchFullDoc = useCallback(
+    (docId: string) => controller.fetchFullDoc(docId),
+    [controller],
+  )
+  const createDoc = useCallback(
+    (input: { title: string; content: string; tags?: string[]; teamId?: string | null }) =>
+      controller.createDoc(input),
+    [controller],
+  )
+  const updateDoc = useCallback(
+    (
+      docId: string,
+      patch: { title?: string; content?: string; tags?: string[]; teamId?: string | null },
+    ) => controller.updateDoc(docId, patch),
+    [controller],
+  )
+  const deleteDoc = useCallback(
+    (docId: string, teamId?: string | null) => controller.deleteDoc(docId, teamId),
+    [controller],
+  )
+  const listComments = useCallback(
+    (taskOrDocId: string) => controller.listComments(taskOrDocId),
+    [controller],
+  )
+  const addComment = useCallback(
+    (taskOrDocId: string, body: string) => controller.addComment(taskOrDocId, body),
+    [controller],
+  )
+  const deleteComment = useCallback(
+    (taskOrDocId: string, commentId: string) => controller.deleteComment(taskOrDocId, commentId),
+    [controller],
+  )
 
   return {
     ...snapshot,
@@ -1024,5 +1302,12 @@ export function useCloudWorkspace(
     createTask,
     updateTask,
     deleteTask,
+    fetchFullDoc,
+    createDoc,
+    updateDoc,
+    deleteDoc,
+    listComments,
+    addComment,
+    deleteComment,
   }
 }
