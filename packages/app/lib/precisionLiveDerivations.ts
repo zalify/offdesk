@@ -319,16 +319,23 @@ export function deriveAgentMembers(
         }
       }
       let runningCount = 0;
+      let waitingCount = 0;
       let anyWorking = false;
       let anyWaiting = false;
+      const sessionStatuses: Record<string, "working" | "waiting" | "idle"> = {};
       for (const tid of sessionIds) {
         const rs = activeRunStatusByTerminal.get(tid);
         if (rs === "working" || rs === "starting") {
           runningCount += 1;
           anyWorking = true;
+          sessionStatuses[tid] = "working";
         } else if (rs === "waiting") {
           runningCount += 1;
+          waitingCount += 1;
           anyWaiting = true;
+          sessionStatuses[tid] = "waiting";
+        } else {
+          sessionStatuses[tid] = "idle";
         }
       }
       if (
@@ -338,12 +345,20 @@ export function deriveAgentMembers(
           bot.run_status === "waiting")
       ) {
         runningCount = 1;
+        if (bot.run_status === "waiting") {
+          waitingCount = 1;
+          anyWaiting = true;
+          if (bot.terminal_id) sessionStatuses[bot.terminal_id] = "waiting";
+        } else {
+          anyWorking = true;
+          if (bot.terminal_id) sessionStatuses[bot.terminal_id] = "working";
+        }
       }
       const status: PrecisionAgentMember["status"] =
-        anyWorking || bot.run_status === "working" || bot.run_status === "starting"
-          ? "working"
-          : anyWaiting || bot.run_status === "waiting"
-            ? "waiting"
+        anyWaiting
+          ? "waiting"
+          : anyWorking || bot.run_status === "working" || bot.run_status === "starting"
+            ? "working"
             : bot.reachable === false && sessionIds.length <= 1
               ? "offline"
               : "idle";
@@ -361,7 +376,9 @@ export function deriveAgentMembers(
         cwd: bot.cwd,
         sessionIds,
         sessionTaskRefs,
+        sessionStatuses,
         runningCount,
+        waitingCount,
       };
     });
 }

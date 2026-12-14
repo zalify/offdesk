@@ -497,13 +497,23 @@ export function PrecisionChatComposer({
     [addFiles],
   );
 
+  const targetLabel = displayRef?.trim() || "";
+
   const composerPlaceholder = agentActivity?.busy
-    ? isZh
-      ? `排队发送给 ${displayRef}…`
-      : `Queue message for ${displayRef}…`
-    : isZh
-      ? `给 ${displayRef} 发消息…`
-      : `Message ${displayRef}…`;
+    ? targetLabel
+      ? isZh
+        ? `排队发送给 ${targetLabel}…`
+        : `Queue message for ${targetLabel}…`
+      : isZh
+        ? "排队发送消息…"
+        : "Queue message…"
+    : targetLabel
+      ? isZh
+        ? `给 ${targetLabel} 发消息…`
+        : `Message ${targetLabel}…`
+      : isZh
+        ? "输入消息…"
+        : "Type a message…";
 
   const handleOpenNativeComposer = useCallback(async () => {
     if (nativeSending) return;
