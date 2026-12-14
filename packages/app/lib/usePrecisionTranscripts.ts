@@ -88,6 +88,8 @@ export function usePrecisionTranscripts({
   >({});
 
   const transcriptTailRef = useRef<Record<string, string>>({});
+  /** Threads whose initial full tail history (`after: undefined`) has been fetched via HTTP. */
+  const fullHistoryFetchedRef = useRef<Set<string>>(new Set());
   const autoDrainedIdsRef = useRef<Set<string>>(new Set());
   const wsLiveThreadsRef = useRef<Set<string>>(new Set());
 
@@ -135,7 +137,9 @@ export function usePrecisionTranscripts({
     ) => {
       const targetMachineId = opts?.machineIdOverride || thread.machineId;
       if (!targetMachineId || !thread.id) return;
-      const after = opts?.initial
+      const needsFullHistory =
+        Boolean(opts?.initial) || !fullHistoryFetchedRef.current.has(thread.id);
+      const after = needsFullHistory
         ? undefined
         : transcriptTailRef.current[thread.id];
       if (opts?.initial) {
@@ -149,6 +153,9 @@ export function usePrecisionTranscripts({
           signal: opts?.signal,
         });
         fetchedOk = true;
+        if (needsFullHistory) {
+          fullHistoryFetchedRef.current.add(thread.id);
+        }
         transcriptLoadedRef.current.add(thread.id);
         setTranscriptLoadedByThread((prev) =>
           prev[thread.id] ? prev : { ...prev, [thread.id]: true },
@@ -829,6 +836,7 @@ export function usePrecisionTranscripts({
       return next;
     });
     delete transcriptTailRef.current[threadId];
+    fullHistoryFetchedRef.current.delete(threadId);
     transcriptLoadedRef.current.delete(threadId);
     odkQueryClient.removeQueries({
       predicate: (q) =>
