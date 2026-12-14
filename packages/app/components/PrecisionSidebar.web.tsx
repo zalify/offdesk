@@ -344,7 +344,7 @@ export function PrecisionSidebar({
               onNewChat();
               onSelectNav("chat");
             }}
-            title={isZh ? "发起新对话" : "Start a new chat"}
+            title={isZh ? "发起新对话 (⌘N)" : "Start a new chat (⌘N)"}
           >
             <Plus size={15} strokeWidth={2} />
             <span>{isZh ? "新对话" : "New chat"}</span>

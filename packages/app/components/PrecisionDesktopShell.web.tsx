@@ -151,6 +151,62 @@ export function isSplitChatLayout(activeNav: PrecisionPrimaryView): boolean {
   return activeNav === "chat" || activeNav === "bots";
 }
 
+export type PrecisionGlobalShortcutAction =
+  | "command-palette"
+  | "new-chat"
+  | "new-task";
+
+function isTerminalKeyboardTarget(target: EventTarget | null | undefined): boolean {
+  if (!target || typeof target !== "object") return false;
+  const el = target as {
+    classList?: { contains?: (cls: string) => boolean };
+    closest?: (selector: string) => unknown;
+  };
+  if (el.classList?.contains?.("xterm-helper-textarea")) return true;
+  if (
+    typeof el.closest === "function" &&
+    Boolean(el.closest(".xterm, [data-terminal-surface]"))
+  ) {
+    return true;
+  }
+  return false;
+}
+
+/**
+ * Matches global desktop workbench shortcuts:
+ * - `⌘K` / `Ctrl+K` → Command Palette
+ * - `⌘N` / `Ctrl+N` → New Chat (`Ctrl+N` yields inside terminal surfaces for readline)
+ * - `⌘T` / `Ctrl+T` → New Task (`Ctrl+T` yields inside terminal surfaces for readline)
+ */
+export function matchPrecisionGlobalShortcut(
+  event: Pick<
+    KeyboardEvent,
+    "key" | "metaKey" | "ctrlKey" | "altKey" | "shiftKey"
+  > & {
+    repeat?: boolean;
+    isComposing?: boolean;
+    target?: EventTarget | null;
+  },
+): PrecisionGlobalShortcutAction | null {
+  if (event.isComposing || event.repeat) return null;
+  if (event.altKey || event.shiftKey) return null;
+  const usesMeta = event.metaKey && !event.ctrlKey;
+  const usesCtrl = event.ctrlKey && !event.metaKey;
+  if (!usesMeta && !usesCtrl) return null;
+
+  const key = event.key.toLowerCase();
+  if (key === "k") return "command-palette";
+  if (key === "n") {
+    if (usesCtrl && isTerminalKeyboardTarget(event.target)) return null;
+    return "new-chat";
+  }
+  if (key === "t") {
+    if (usesCtrl && isTerminalKeyboardTarget(event.target)) return null;
+    return "new-task";
+  }
+  return null;
+}
+
 export type PrecisionDotVariant = "run" | "wa" | "ok" | "err" | "idle";
 
 export function resolveThreadDotVariant(
@@ -261,10 +317,12 @@ export interface PrecisionDesktopShellProps {
   onDeleteThread?: (record: LocalAgentTaskRecord) => void;
   /** Called when the user renames a conversation title. */
   onRenameThread?: (record: LocalAgentTaskRecord, nextTitle: string) => void;
-  /** Called when the user clicks "+ New chat" in the left sidebar. */
+  /** Called when the user clicks "+ New chat" in the left sidebar or presses `⌘N`. */
   onNewChat?: () => void;
   /** Called when the user clicks the per-project/worktree `+` button in grouped view. */
   onNewChatInCwd?: (cwd: string) => void;
+  /** Called when the user triggers New Task (`⌘T` or Command Palette). */
+  onNewTask?: () => void;
   /** Called when the user clicks the circular `+` button at the end of the Agents strip. */
   onNewAgent?: () => void;
 
@@ -359,6 +417,7 @@ export function PrecisionDesktopShell({
   onRenameThread,
   onNewChat,
   onNewChatInCwd,
+  onNewTask,
   onNewAgent,
   agents = [],
   onSelectAgent,
@@ -398,21 +457,6 @@ export function PrecisionDesktopShell({
   const [agentWorkspaceInitialTab, setAgentWorkspaceInitialTab] = useState<
     "sessions" | "tasks" | "dossier" | "artifacts"
   >("sessions");
-
-  useEffect(() => {
-    const onGlobalKeyDown = (e: KeyboardEvent) => {
-      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
-        e.preventDefault();
-        if (onOpenCommandPalette) {
-          onOpenCommandPalette();
-        } else {
-          setPaletteOpen((prev) => !prev);
-        }
-      }
-    };
-    window.addEventListener("keydown", onGlobalKeyDown);
-    return () => window.removeEventListener("keydown", onGlobalKeyDown);
-  }, [onOpenCommandPalette]);
 
   const [internalState, setInternalState] = useState<PrecisionDesktopShellState>(
     () =>
@@ -501,6 +545,40 @@ export function PrecisionDesktopShell({
     },
     [activeAgent, agents, controlledNav, onSelectNav, selectedAgentId],
   );
+
+  useEffect(() => {
+    const onGlobalKeyDown = (e: KeyboardEvent) => {
+      const action = matchPrecisionGlobalShortcut(e);
+      if (!action) return;
+      if (action === "command-palette") {
+        e.preventDefault();
+        if (onOpenCommandPalette) {
+          onOpenCommandPalette();
+        } else {
+          setPaletteOpen((prev) => !prev);
+        }
+        return;
+      }
+      if (action === "new-chat" && onNewChat) {
+        e.preventDefault();
+        setPaletteOpen(false);
+        onNewChat();
+        handleSelectNav("chat");
+        return;
+      }
+      if (action === "new-task") {
+        e.preventDefault();
+        setPaletteOpen(false);
+        if (onNewTask) {
+          onNewTask();
+        } else {
+          handleSelectNav("tasks");
+        }
+      }
+    };
+    window.addEventListener("keydown", onGlobalKeyDown);
+    return () => window.removeEventListener("keydown", onGlobalKeyDown);
+  }, [handleSelectNav, onNewChat, onNewTask, onOpenCommandPalette]);
 
   const handleSelectStageTab = useCallback(
     (tab: PrecisionStageTab) => {
@@ -979,6 +1057,7 @@ export function PrecisionDesktopShell({
         onSelectAgent={handleSelectAgentClick}
         onSelectThread={handleSelectThread}
         onNewChat={() => onNewChat?.()}
+        onNewTask={onNewTask}
         onSelectNav={handleSelectNav}
       />
     </div>

@@ -74,10 +74,12 @@ export interface PrecisionWorkbenchProps {
   onDeleteThread?: (record: LocalAgentTaskRecord) => void;
   /** Called when the user renames a conversation title. */
   onRenameThread?: (record: LocalAgentTaskRecord, nextTitle: string) => void;
-  /** Called when the user clicks "+ New chat" in the left sidebar. */
+  /** Called when the user clicks "+ New chat" in the left sidebar or presses `⌘N`. */
   onNewChat?: () => void;
   /** Called when the user clicks the per-project/worktree `+` button in grouped view. */
   onNewChatInCwd?: (cwd: string) => void;
+  /** Called when the user triggers New Task (`⌘T` or Command Palette). */
+  onNewTask?: () => void;
   /** Called when the user clicks the circular `+` button at the end of the Agents strip. */
   onNewAgent?: () => void;
   /** Slack-style AI Members (Hub TerminalBots). */
@@ -223,6 +225,7 @@ export function PrecisionWorkbench({
   onRenameThread,
   onNewChat,
   onNewChatInCwd,
+  onNewTask,
   onNewAgent,
   agents,
   onSelectAgent,
@@ -796,6 +799,7 @@ export function PrecisionWorkbench({
       onRenameThread={onRenameThread}
       onNewChat={onNewChat}
       onNewChatInCwd={onNewChatInCwd}
+      onNewTask={onNewTask}
       onNewAgent={onNewAgent}
       agents={agents}
       onSelectAgent={onSelectAgent}
