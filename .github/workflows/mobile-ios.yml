@@ -51,10 +51,10 @@ jobs:
       contents: write
     env:
       # Baked in at compile time so the app only loads Web UI bundles signed
-      # with this key (docs/web-ui-updates.md). Releases follow the stable
-      # channel; manual builds rc.
+      # with this key (docs/web-ui-updates.md). Default all builds to stable
+      # so TestFlight / manual builds never get stranded on an unmaintained rc pointer.
       OFFDESK_UI_PUBLIC_KEY: ${{ vars.OFFDESK_UI_PUBLIC_KEY }}
-      OFFDESK_UI_CHANNEL: ${{ inputs.tag && 'stable' || 'rc' }}
+      OFFDESK_UI_CHANNEL: stable
       RELEASE_TAG: ${{ inputs.tag }}
     steps:
       - uses: actions/checkout@v6
