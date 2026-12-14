@@ -23,6 +23,7 @@ export interface EngineSlashCommand {
 
 export interface ComposerEngineSpec {
   engine: Exclude<ConversationAgentBrand, "terminal">;
+  engineLabel: string;
   models: readonly EngineModelOption[];
   efforts: readonly EngineEffortOption[];
   slashCommands: readonly EngineSlashCommand[];
@@ -50,6 +51,7 @@ export interface SessionUsageSummary {
 
 const CLAUDE_SPEC: ComposerEngineSpec = {
   engine: "claude",
+  engineLabel: "Claude Code",
   models: [
     { id: "default", label: "Default", shortLabel: "Default" },
     { id: "opus", label: "Claude Opus", shortLabel: "Opus" },
@@ -110,6 +112,7 @@ const CLAUDE_SPEC: ComposerEngineSpec = {
 
 const CODEX_SPEC: ComposerEngineSpec = {
   engine: "codex",
+  engineLabel: "Codex",
   models: [
     { id: "gpt-5.4", label: "GPT-5.4", shortLabel: "GPT-5.4" },
     { id: "gpt-5.3-codex", label: "GPT-5.3 Codex", shortLabel: "5.3 Codex" },
@@ -161,6 +164,7 @@ const CODEX_SPEC: ComposerEngineSpec = {
 
 const ANTIGRAVITY_SPEC: ComposerEngineSpec = {
   engine: "antigravity",
+  engineLabel: "Antigravity",
   models: [
     { id: "gemini-3.1-pro", label: "Gemini 3.1 Pro", shortLabel: "3.1 Pro" },
     { id: "gemini-3-flash", label: "Gemini 3 Flash", shortLabel: "3 Flash" },
@@ -209,6 +213,7 @@ const ANTIGRAVITY_SPEC: ComposerEngineSpec = {
 const GEMINI_SPEC: ComposerEngineSpec = {
   ...ANTIGRAVITY_SPEC,
   engine: "gemini",
+  engineLabel: "Gemini",
 };
 
 export function getComposerEngineSpec(

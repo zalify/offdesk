@@ -129,6 +129,12 @@ export function usePrecisionHubState({
           const custom = term.custom_title?.trim();
           if (custom) customTitleById.set(term.id, custom);
         }
+        const runAgentByTerminalId = new Map<string, string>();
+        for (const run of snapshot.agent_runs ?? []) {
+          if (run.terminal_id && run.agent && run.agent !== "other") {
+            runAgentByTerminalId.set(run.terminal_id, run.agent);
+          }
+        }
         const existingById = new Map(
           taskRefStore.list().map((r) => [r.id, r]),
         );
@@ -153,11 +159,13 @@ export function usePrecisionHubState({
                 createdAt: s.created_at_ms ?? 0,
               }))
             : (snapshot.terminals ?? []).map((term) => {
-                // Infer agent brand from the underlying PTY title (not custom_title),
-                // so renaming a conversation keeps its colorful agent logo.
+                const runAgent = runAgentByTerminalId.get(term.id);
+                // Prefer authoritative `agent_runs` engine kind, then infer from underlying PTY title.
                 const inferred = resolveConversationAgent({
                   agentKind:
-                    (term as { agent_kind?: string }).agent_kind ?? "terminal",
+                    runAgent ??
+                    (term as { agent_kind?: string }).agent_kind ??
+                    "terminal",
                   title: term.title,
                 });
                 const prevKind = existingById.get(term.id)?.agentKind;
@@ -547,7 +555,7 @@ export function usePrecisionHubState({
           title,
           cwd: term.cwd || payload.cwd,
           machineId: term.machine_id || payload.machineId,
-          agentKind: "terminal",
+          agentKind: payload.engine || "terminal",
           status: "in-progress",
         });
       }

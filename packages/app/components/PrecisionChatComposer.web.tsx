@@ -966,6 +966,7 @@ export function PrecisionChatComposer({
                     selectedModel={enginePrefs.model}
                     selectedEffort={enginePrefs.effort}
                     sessionUsage={sessionUsage}
+                    busy={agentActivity?.busy}
                     disabled={nativeSending}
                     onSelectModel={handleSelectModel}
                     onSelectEffort={handleSelectEffort}

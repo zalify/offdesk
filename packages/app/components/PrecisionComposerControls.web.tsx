@@ -35,6 +35,7 @@ export interface PrecisionComposerControlsProps {
   selectedModel?: string;
   selectedEffort?: string;
   sessionUsage?: SessionUsageSummary | null;
+  busy?: boolean;
   disabled?: boolean;
   onSelectModel: (modelId: string) => void;
   onSelectEffort: (effortId: string) => void;
@@ -85,13 +86,25 @@ export function PrecisionComposerControls({
   selectedModel,
   selectedEffort,
   sessionUsage,
+  busy = false,
   disabled,
   onSelectModel,
   onSelectEffort,
   onRunSlashCommand,
 }: PrecisionComposerControlsProps) {
-  const activeModelId = selectedModel || "";
+  const inferredLiveModelId = (() => {
+    const raw = (sessionUsage?.model ?? "").toLowerCase();
+    if (!raw) return "";
+    const exact = spec.models.find((m) => m.id.toLowerCase() === raw);
+    if (exact) return exact.id;
+    const partial = spec.models.find(
+      (m) => m.id !== "default" && raw.includes(m.id.toLowerCase()),
+    );
+    return partial?.id ?? "";
+  })();
+  const activeModelId = selectedModel || inferredLiveModelId;
   const activeEffortId = selectedEffort || "";
+  const switchDisabled = Boolean(disabled || busy);
 
   const matchedModel = spec.models.find((m) => m.id === activeModelId);
   const modelDisplay =
@@ -126,10 +139,18 @@ export function PrecisionComposerControls({
             <Button
               variant="ghost"
               size="sm"
-              disabled={disabled}
+              disabled={switchDisabled}
               data-testid="composer-model-trigger"
-              className="h-[28px] max-w-[120px] gap-1 px-2 text-xs text-foreground-muted hover:bg-surface-hover/65 hover:text-foreground"
-              title={isZh ? "切换模型" : "Switch model"}
+              className="h-[28px] max-w-[120px] gap-1 px-2 text-xs text-foreground-muted hover:bg-surface-hover/65 hover:text-foreground disabled:opacity-50"
+              title={
+                busy
+                  ? isZh
+                    ? "当前正在回复，完成后可切换模型"
+                    : "Wait for reply to finish before switching model"
+                  : isZh
+                    ? `切换 ${spec.engineLabel} 模型`
+                    : `Switch ${spec.engineLabel} model`
+              }
             />
           }
         >
@@ -137,10 +158,12 @@ export function PrecisionComposerControls({
           <span className="truncate">{modelDisplay}</span>
           <ChevronDown size={11} strokeWidth={1.8} className="shrink-0 opacity-65" />
         </MenuTrigger>
-        <MenuPopup align="start" side="top" sideOffset={6} className="min-w-[176px]">
+        <MenuPopup align="start" side="top" sideOffset={6} className="min-w-[186px]">
           <MenuGroup>
             <MenuGroupLabel>
-              {isZh ? "选择模型" : "Select Model"}
+              {isZh
+                ? `${spec.engineLabel} · 切换模型`
+                : `${spec.engineLabel} · Model`}
             </MenuGroupLabel>
             <MenuRadioGroup
               value={activeModelId}
@@ -168,10 +191,18 @@ export function PrecisionComposerControls({
               <Button
                 variant="ghost"
                 size="sm"
-                disabled={disabled}
+                disabled={switchDisabled}
                 data-testid="composer-effort-trigger"
-                className="h-[28px] gap-1 px-2 text-xs text-foreground-muted hover:bg-surface-hover/65 hover:text-foreground"
-                title={isZh ? "调整思考强度 (Effort)" : "Adjust reasoning effort"}
+                className="h-[28px] gap-1 px-2 text-xs text-foreground-muted hover:bg-surface-hover/65 hover:text-foreground disabled:opacity-50"
+                title={
+                  busy
+                    ? isZh
+                      ? "当前正在回复，完成后可调整强度"
+                      : "Wait for reply to finish before changing effort"
+                    : isZh
+                      ? `调整 ${spec.engineLabel} 思考强度`
+                      : `Adjust ${spec.engineLabel} reasoning effort`
+                }
               />
             }
           >
@@ -179,10 +210,12 @@ export function PrecisionComposerControls({
             <span>{effortDisplay}</span>
             <ChevronDown size={11} strokeWidth={1.8} className="shrink-0 opacity-65" />
           </MenuTrigger>
-          <MenuPopup align="start" side="top" sideOffset={6} className="min-w-[152px]">
+          <MenuPopup align="start" side="top" sideOffset={6} className="min-w-[168px]">
             <MenuGroup>
               <MenuGroupLabel>
-                {isZh ? "思考强度 (Effort)" : "Reasoning Effort"}
+                {isZh
+                  ? `${spec.engineLabel} · 思考强度`
+                  : `${spec.engineLabel} · Effort`}
               </MenuGroupLabel>
               <MenuRadioGroup
                 value={activeEffortId}
