@@ -28,6 +28,29 @@ import {
 import type { SessionUsageSummary } from "@/lib/composerEngineControls";
 import type { ChatAgentActivity } from "@/components/PrecisionChatPane.web";
 
+export interface TranscriptRefetchIntervalInput {
+  active: boolean;
+  inFlight: boolean;
+  hasWaitingRun?: boolean;
+}
+
+/**
+ * Determines the foreground TanStack Query refetch interval for the active
+ * chat transcript. Uses an incremental `?after=` cursor and disables
+ * background-tab polling (`refetchIntervalInBackground: false`) so staying on
+ * a chat detail screen always receives new user questions and replies without
+ * needing to switch away and back.
+ */
+export function resolveTranscriptRefetchInterval({
+  active,
+  inFlight,
+  hasWaitingRun = false,
+}: TranscriptRefetchIntervalInput): number | false {
+  if (!active) return false;
+  if (inFlight || hasWaitingRun) return 2_000;
+  return 4_000;
+}
+
 export interface UsePrecisionTranscriptsOptions {
   activeThread: LocalAgentTaskRecord | null;
   hubSnapshot: BrowserStateSnapshot | null;
@@ -295,15 +318,39 @@ export function usePrecisionTranscripts({
   const activeThreadRef = useRef(activeThread);
   activeThreadRef.current = activeThread;
 
+  const activeThreadMsgs = activeThread?.id
+    ? (transcriptsByThread[activeThread.id] ?? [])
+    : [];
+  const lastActiveMsg = activeThreadMsgs[activeThreadMsgs.length - 1];
+
   const isActiveTurnInFlight = Boolean(
     activeThread?.id &&
       (pendingTurnSinceByThread[activeThread.id] != null ||
+        lastActiveMsg?.role === "tool" ||
+        lastActiveMsg?.role === "user" ||
         hubSnapshot?.agent_runs?.some(
           (r) =>
             r.terminal_id === activeThread.id &&
             (r.status === "working" || r.status === "starting"),
         )),
   );
+
+  const hasActiveWaitingRun = Boolean(
+    activeThread?.id &&
+      hubSnapshot?.agent_runs?.some(
+        (r) =>
+          r.terminal_id === activeThread.id &&
+          !r.ended_at_ms &&
+          (r.status === "waiting" ||
+            Boolean(r.request && !r.request.answer_sent_at_ms)),
+      ),
+  );
+
+  const transcriptRefetchInterval = resolveTranscriptRefetchInterval({
+    active: Boolean(activeThread?.id && resolvedActiveMachineId),
+    inFlight: isActiveTurnInFlight,
+    hasWaitingRun: hasActiveWaitingRun,
+  });
 
   const transcriptQuery = useQuery(
     {
@@ -316,7 +363,8 @@ export function usePrecisionTranscripts({
       gcTime: 10 * 60_000,
       refetchOnWindowFocus: true,
       refetchOnReconnect: true,
-      refetchInterval: isActiveTurnInFlight ? 3_000 : false,
+      refetchInterval: transcriptRefetchInterval,
+      refetchIntervalInBackground: false,
       retry: false,
       queryFn: async ({ signal }) => {
         const thread = activeThreadRef.current;

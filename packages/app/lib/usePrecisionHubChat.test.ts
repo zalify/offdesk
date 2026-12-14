@@ -452,7 +452,37 @@ describe("isHubStateSyncEvent", () => {
     expect(isHubStateSyncEvent({ type: "terminal_created", terminal: { id: "t1" } })).toBe(true);
     expect(isHubStateSyncEvent({ seq: 42, event: { type: "terminal_bots_changed", bot_id: "b1", action: "updated" } })).toBe(true);
     expect(isHubStateSyncEvent({ seq: 43, event: { type: "agent_run_updated" } })).toBe(true);
+    expect(isHubStateSyncEvent({ seq: 44, event: { type: "bot_ask_created" } })).toBe(true);
+    expect(isHubStateSyncEvent({ type: "agent_transcript_delta" })).toBe(true);
     expect(isHubStateSyncEvent({ type: "pong", t: 123 })).toBe(false);
     expect(isHubStateSyncEvent({ type: "machine_stats" })).toBe(false);
+  });
+});
+
+describe("resolveTranscriptRefetchInterval", () => {
+  it("keeps foreground chat threads live even when idle, and accelerates when in-flight or waiting", async () => {
+    const { resolveTranscriptRefetchInterval } = await import(
+      "./usePrecisionTranscripts"
+    );
+    expect(
+      resolveTranscriptRefetchInterval({ active: false, inFlight: false }),
+    ).toBe(false);
+    expect(
+      resolveTranscriptRefetchInterval({ active: true, inFlight: true }),
+    ).toBe(2_000);
+    expect(
+      resolveTranscriptRefetchInterval({
+        active: true,
+        inFlight: false,
+        hasWaitingRun: true,
+      }),
+    ).toBe(2_000);
+    expect(
+      resolveTranscriptRefetchInterval({
+        active: true,
+        inFlight: false,
+        hasWaitingRun: false,
+      }),
+    ).toBe(4_000);
   });
 });
