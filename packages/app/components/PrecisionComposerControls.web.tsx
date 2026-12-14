@@ -1,0 +1,389 @@
+import React from "react";
+import {
+  ChevronDown,
+  Gauge,
+  Minimize2,
+  Slash,
+  Sparkles,
+  Zap,
+} from "lucide-react";
+import { cn } from "@/lib/cn";
+import {
+  formatCompactTokens,
+  formatShortModelLabel,
+  type ComposerEngineSpec,
+  type SessionUsageSummary,
+} from "@/lib/composerEngineControls";
+import {
+  Button,
+  Menu,
+  MenuGroup,
+  MenuGroupLabel,
+  MenuItem,
+  MenuPopup,
+  MenuRadioGroup,
+  MenuRadioItem,
+  MenuTrigger,
+  Popover,
+  PopoverPopup,
+  PopoverTrigger,
+} from "@/components/odk-ui";
+
+export interface PrecisionComposerControlsProps {
+  spec: ComposerEngineSpec;
+  isZh: boolean;
+  selectedModel?: string;
+  selectedEffort?: string;
+  sessionUsage?: SessionUsageSummary | null;
+  disabled?: boolean;
+  onSelectModel: (modelId: string) => void;
+  onSelectEffort: (effortId: string) => void;
+  onRunSlashCommand: (command: string) => void;
+}
+
+function UsageRing({ percent }: { percent: number }) {
+  const clamped = Math.max(0, Math.min(100, Math.round(percent)));
+  const r = 5.5;
+  const c = 2 * Math.PI * r;
+  const dashOffset = c * (1 - clamped / 100);
+  const strokeClass =
+    clamped >= 80
+      ? "stroke-danger"
+      : clamped >= 60
+        ? "stroke-warning"
+        : "stroke-foreground-muted";
+
+  return (
+    <svg width={14} height={14} viewBox="0 0 16 16" aria-hidden="true">
+      <circle
+        cx={8}
+        cy={8}
+        r={r}
+        fill="none"
+        strokeWidth={1.8}
+        className="stroke-border-outline"
+      />
+      <circle
+        cx={8}
+        cy={8}
+        r={r}
+        fill="none"
+        strokeWidth={1.8}
+        strokeLinecap="round"
+        strokeDasharray={c}
+        strokeDashoffset={dashOffset}
+        transform="rotate(-90 8 8)"
+        className={strokeClass}
+      />
+    </svg>
+  );
+}
+
+export function PrecisionComposerControls({
+  spec,
+  isZh,
+  selectedModel,
+  selectedEffort,
+  sessionUsage,
+  disabled,
+  onSelectModel,
+  onSelectEffort,
+  onRunSlashCommand,
+}: PrecisionComposerControlsProps) {
+  const activeModelId = selectedModel || "";
+  const activeEffortId = selectedEffort || "";
+
+  const matchedModel = spec.models.find((m) => m.id === activeModelId);
+  const modelDisplay =
+    matchedModel?.shortLabel ||
+    formatShortModelLabel(sessionUsage?.model) ||
+    formatShortModelLabel(activeModelId) ||
+    (isZh ? "模型" : "Model");
+
+  const matchedEffort = spec.efforts.find((e) => e.id === activeEffortId);
+  const effortDisplay =
+    matchedEffort?.shortLabel || (isZh ? "强度" : "Effort");
+
+  const contextPct =
+    typeof sessionUsage?.contextPercent === "number" &&
+    Number.isFinite(sessionUsage.contextPercent)
+      ? Math.max(0, Math.min(100, Math.round(sessionUsage.contextPercent)))
+      : null;
+
+  const hasUsageDetails = Boolean(
+    contextPct !== null ||
+      (sessionUsage?.totalInputTokens ?? 0) > 0 ||
+      (sessionUsage?.totalOutputTokens ?? 0) > 0 ||
+      sessionUsage?.rateLimitPrimaryPercent != null,
+  );
+
+  return (
+    <div className="inline-flex min-w-0 items-center gap-1">
+      {/* Model selector */}
+      <Menu>
+        <MenuTrigger
+          render={
+            <Button
+              variant="ghost"
+              size="sm"
+              disabled={disabled}
+              data-testid="composer-model-trigger"
+              className="h-[28px] max-w-[120px] gap-1 px-2 text-xs text-foreground-muted hover:bg-surface-hover/65 hover:text-foreground"
+              title={isZh ? "切换模型" : "Switch model"}
+            />
+          }
+        >
+          <Sparkles size={12} strokeWidth={1.8} className="shrink-0" />
+          <span className="truncate">{modelDisplay}</span>
+          <ChevronDown size={11} strokeWidth={1.8} className="shrink-0 opacity-65" />
+        </MenuTrigger>
+        <MenuPopup align="start" side="top" sideOffset={6} className="min-w-[176px]">
+          <MenuGroup>
+            <MenuGroupLabel>
+              {isZh ? "选择模型" : "Select Model"}
+            </MenuGroupLabel>
+            <MenuRadioGroup
+              value={activeModelId}
+              onValueChange={(next) => {
+                if (typeof next === "string" && next) {
+                  onSelectModel(next);
+                }
+              }}
+            >
+              {spec.models.map((item) => (
+                <MenuRadioItem key={item.id} value={item.id}>
+                  <span className="text-xs font-medium">{item.label}</span>
+                </MenuRadioItem>
+              ))}
+            </MenuRadioGroup>
+          </MenuGroup>
+        </MenuPopup>
+      </Menu>
+
+      {/* Effort selector */}
+      {spec.efforts.length > 0 ? (
+        <Menu>
+          <MenuTrigger
+            render={
+              <Button
+                variant="ghost"
+                size="sm"
+                disabled={disabled}
+                data-testid="composer-effort-trigger"
+                className="h-[28px] gap-1 px-2 text-xs text-foreground-muted hover:bg-surface-hover/65 hover:text-foreground"
+                title={isZh ? "调整思考强度 (Effort)" : "Adjust reasoning effort"}
+              />
+            }
+          >
+            <Zap size={12} strokeWidth={1.8} className="shrink-0" />
+            <span>{effortDisplay}</span>
+            <ChevronDown size={11} strokeWidth={1.8} className="shrink-0 opacity-65" />
+          </MenuTrigger>
+          <MenuPopup align="start" side="top" sideOffset={6} className="min-w-[152px]">
+            <MenuGroup>
+              <MenuGroupLabel>
+                {isZh ? "思考强度 (Effort)" : "Reasoning Effort"}
+              </MenuGroupLabel>
+              <MenuRadioGroup
+                value={activeEffortId}
+                onValueChange={(next) => {
+                  if (typeof next === "string" && next) {
+                    onSelectEffort(next);
+                  }
+                }}
+              >
+                {spec.efforts.map((item) => (
+                  <MenuRadioItem key={item.id} value={item.id}>
+                    <span className="text-xs font-medium">{item.label}</span>
+                  </MenuRadioItem>
+                ))}
+              </MenuRadioGroup>
+            </MenuGroup>
+          </MenuPopup>
+        </Menu>
+      ) : null}
+
+      {/* Slash commands menu */}
+      {spec.slashCommands.length > 0 ? (
+        <Menu>
+          <MenuTrigger
+            render={
+              <Button
+                variant="ghost"
+                size="sm"
+                disabled={disabled}
+                data-testid="composer-slash-trigger"
+                className="h-[28px] gap-1 px-2 text-xs text-foreground-muted hover:bg-surface-hover/65 hover:text-foreground"
+                title={isZh ? "快捷指令" : "Quick commands"}
+              />
+            }
+          >
+            <Slash size={12} strokeWidth={1.9} className="shrink-0" />
+            <span className="hidden sm:inline">{isZh ? "指令" : "Cmd"}</span>
+          </MenuTrigger>
+          <MenuPopup align="start" side="top" sideOffset={6} className="min-w-[230px]">
+            <MenuGroup>
+              <MenuGroupLabel>
+                {isZh ? "快捷指令" : "Quick Commands"}
+              </MenuGroupLabel>
+              {spec.slashCommands.map((cmd) => (
+                <MenuItem
+                  key={cmd.id}
+                  onClick={() => onRunSlashCommand(cmd.command)}
+                >
+                  <div className="flex min-w-0 flex-col gap-0.5 py-0.5">
+                    <div className="flex items-center gap-1.5">
+                      <span className="font-mono text-xs font-semibold text-foreground">
+                        {cmd.command}
+                      </span>
+                      <span className="text-xs text-foreground-secondary">
+                        {isZh ? cmd.labelZh : cmd.labelEn}
+                      </span>
+                    </div>
+                    <span className="text-[11px] text-foreground-muted">
+                      {isZh ? cmd.descZh : cmd.descEn}
+                    </span>
+                  </div>
+                </MenuItem>
+              ))}
+            </MenuGroup>
+          </MenuPopup>
+        </Menu>
+      ) : null}
+
+      {/* Live Context & Usage Ring Popover */}
+      {hasUsageDetails ? (
+        <Popover>
+          <PopoverTrigger
+            render={
+              <Button
+                variant="ghost"
+                size="sm"
+                data-testid="composer-usage-trigger"
+                className={cn(
+                  "h-[28px] gap-1 px-2 font-mono text-[11.5px] hover:bg-surface-hover/65",
+                  contextPct !== null && contextPct >= 80
+                    ? "text-danger"
+                    : contextPct !== null && contextPct >= 60
+                      ? "text-warning"
+                      : "text-foreground-muted hover:text-foreground",
+                )}
+                title={isZh ? "查看上下文与用量" : "View context & usage"}
+              />
+            }
+          >
+            {contextPct !== null ? (
+              <>
+                <UsageRing percent={contextPct} />
+                <span>{contextPct}%</span>
+              </>
+            ) : (
+              <>
+                <Gauge size={13} strokeWidth={1.8} />
+                <span>{formatCompactTokens(sessionUsage?.totalInputTokens)}</span>
+              </>
+            )}
+          </PopoverTrigger>
+          <PopoverPopup side="top" align="end" sideOffset={8} className="w-[264px] p-3">
+            <div className="flex flex-col gap-2.5 text-xs">
+              <div className="flex items-center justify-between gap-2">
+                <span className="font-semibold text-foreground">
+                  {isZh ? "上下文与用量" : "Context & Usage"}
+                </span>
+                {sessionUsage?.model ? (
+                  <span className="truncate font-mono text-[11px] text-foreground-muted">
+                    {formatShortModelLabel(sessionUsage.model)}
+                  </span>
+                ) : null}
+              </div>
+
+              {contextPct !== null ? (
+                <div className="flex flex-col gap-1">
+                  <div className="flex items-center justify-between text-[11.5px] text-foreground-secondary">
+                    <span>{isZh ? "上下文窗口" : "Context window"}</span>
+                    <span className="font-mono">
+                      {formatCompactTokens(sessionUsage?.contextTokens)} /{" "}
+                      {formatCompactTokens(sessionUsage?.contextWindow)} ({contextPct}%)
+                    </span>
+                  </div>
+                  <div className="h-1.5 w-full overflow-hidden rounded-full bg-border-outline">
+                    <div
+                      className={cn(
+                        "h-full rounded-full transition-[width]",
+                        contextPct >= 80
+                          ? "bg-danger"
+                          : contextPct >= 60
+                            ? "bg-warning"
+                            : "bg-brand",
+                      )}
+                      style={{ width: `${contextPct}%` }}
+                    />
+                  </div>
+                </div>
+              ) : null}
+
+              {((sessionUsage?.totalInputTokens ?? 0) > 0 ||
+                (sessionUsage?.totalOutputTokens ?? 0) > 0) ? (
+                <div className="grid grid-cols-3 gap-1.5 rounded-lg border border-border-outline bg-background px-2.5 py-2 font-mono text-[11px]">
+                  <div className="flex flex-col">
+                    <span className="font-sans text-[10px] text-foreground-muted">
+                      {isZh ? "输入" : "Input"}
+                    </span>
+                    <span className="text-foreground">
+                      {formatCompactTokens(sessionUsage?.totalInputTokens)}
+                    </span>
+                  </div>
+                  <div className="flex flex-col">
+                    <span className="font-sans text-[10px] text-foreground-muted">
+                      {isZh ? "缓存" : "Cache"}
+                    </span>
+                    <span className="text-foreground">
+                      {formatCompactTokens(sessionUsage?.cacheReadTokens)}
+                    </span>
+                  </div>
+                  <div className="flex flex-col">
+                    <span className="font-sans text-[10px] text-foreground-muted">
+                      {isZh ? "输出" : "Output"}
+                    </span>
+                    <span className="text-foreground">
+                      {formatCompactTokens(sessionUsage?.totalOutputTokens)}
+                    </span>
+                  </div>
+                </div>
+              ) : null}
+
+              {sessionUsage?.rateLimitPrimaryPercent != null ? (
+                <div className="flex flex-col gap-1 border-t border-border-outline pt-2 text-[11px] text-foreground-secondary">
+                  <div className="flex items-center justify-between">
+                    <span>{isZh ? "5h 额度已用" : "5h quota used"}</span>
+                    <span className="font-mono">
+                      {Math.round(sessionUsage.rateLimitPrimaryPercent)}%
+                    </span>
+                  </div>
+                  {sessionUsage.rateLimitSecondaryPercent != null ? (
+                    <div className="flex items-center justify-between">
+                      <span>{isZh ? "7d 额度已用" : "7d quota used"}</span>
+                      <span className="font-mono">
+                        {Math.round(sessionUsage.rateLimitSecondaryPercent)}%
+                      </span>
+                    </div>
+                  ) : null}
+                </div>
+              ) : null}
+
+              <Button
+                variant="outline"
+                size="xs"
+                className="w-full justify-center gap-1.5"
+                onClick={() => onRunSlashCommand("/compact")}
+              >
+                <Minimize2 size={12} strokeWidth={1.8} />
+                <span>{isZh ? "一键压缩上下文 (/compact)" : "Compact context (/compact)"}</span>
+              </Button>
+            </div>
+          </PopoverPopup>
+        </Popover>
+      ) : null}
+    </div>
+  );
+}

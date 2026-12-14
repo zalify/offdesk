@@ -28,7 +28,16 @@ import {
   extractClipboardImageFiles,
 } from "@/lib/assistantAttach";
 import { cn } from "@/lib/cn";
+import {
+  formatShortModelLabel,
+  getComposerEngineSpec,
+  readThreadComposerPrefs,
+  writeThreadComposerPrefs,
+  type SessionUsageSummary,
+} from "@/lib/composerEngineControls";
 import { isAbortError, uploadToDirectory } from "@/lib/fileManager";
+import type { ConversationAgentBrand } from "./PrecisionAgentIcon.web";
+import { PrecisionComposerControls } from "./PrecisionComposerControls.web";
 import {
   nativeComposerImageToFile,
   openNativeIosComposer,
@@ -84,6 +93,8 @@ export interface PrecisionChatComposerProps {
   machineId: string;
   displayRef: string;
   isZh: boolean;
+  agentBrand?: ConversationAgentBrand;
+  sessionUsage?: SessionUsageSummary | null;
   agentActivity?: ChatAgentActivity;
   queuedPrompts: readonly ChatQueuedPrompt[];
   onSteerQueuedPrompt?: (id: string, body: string) => void;
@@ -92,6 +103,9 @@ export interface PrecisionChatComposerProps {
   composerValue: string;
   onComposerChange: (next: string) => void;
   onSend: (finalText: string) => void;
+  onSwitchModel?: (modelId: string, command: string) => void;
+  onSwitchEffort?: (effortId: string, command: string) => void;
+  onRunSlashCommand?: (command: string) => void;
   attachNotice: string | null;
   onAttachNoticeChange: (next: string | null) => void;
   onResize?: () => void;
@@ -102,6 +116,8 @@ export function PrecisionChatComposer({
   machineId,
   displayRef,
   isZh,
+  agentBrand = "terminal",
+  sessionUsage,
   agentActivity,
   queuedPrompts,
   onSteerQueuedPrompt,
@@ -110,6 +126,9 @@ export function PrecisionChatComposer({
   composerValue,
   onComposerChange,
   onSend,
+  onSwitchModel,
+  onSwitchEffort,
+  onRunSlashCommand,
   attachNotice,
   onAttachNoticeChange,
   onResize,
@@ -128,7 +147,73 @@ export function PrecisionChatComposer({
   );
   const [nativeSending, setNativeSending] = useState(false);
   const [stopping, setStopping] = useState(false);
+  const [enginePrefs, setEnginePrefs] = useState(() =>
+    readThreadComposerPrefs(threadKey),
+  );
   const nativeComposerSupported = useNativeIosComposerSupported();
+  const engineSpec = useMemo(
+    () => getComposerEngineSpec(agentBrand),
+    [agentBrand],
+  );
+
+  useEffect(() => {
+    setEnginePrefs(readThreadComposerPrefs(threadKey));
+  }, [threadKey]);
+
+  const handleSelectModel = useCallback(
+    (modelId: string) => {
+      if (!engineSpec) return;
+      const next = writeThreadComposerPrefs(threadKey, { model: modelId });
+      setEnginePrefs(next);
+      const command = engineSpec.formatModelCommand(modelId);
+      const label =
+        engineSpec.models.find((m) => m.id === modelId)?.shortLabel ||
+        formatShortModelLabel(modelId) ||
+        modelId;
+      onAttachNoticeChange(
+        isZh ? `已切换模型：${label}` : `Switched model: ${label}`,
+      );
+      window.setTimeout(() => onAttachNoticeChange(null), 2200);
+      if (onSwitchModel) {
+        onSwitchModel(modelId, command);
+      } else {
+        onSend(command);
+      }
+    },
+    [engineSpec, isZh, onAttachNoticeChange, onSend, onSwitchModel, threadKey],
+  );
+
+  const handleSelectEffort = useCallback(
+    (effortId: string) => {
+      if (!engineSpec) return;
+      const next = writeThreadComposerPrefs(threadKey, { effort: effortId });
+      setEnginePrefs(next);
+      const command = engineSpec.formatEffortCommand(effortId);
+      const label =
+        engineSpec.efforts.find((e) => e.id === effortId)?.label || effortId;
+      onAttachNoticeChange(
+        isZh ? `已切换思考强度：${label}` : `Switched effort: ${label}`,
+      );
+      window.setTimeout(() => onAttachNoticeChange(null), 2200);
+      if (onSwitchEffort) {
+        onSwitchEffort(effortId, command);
+      } else {
+        onSend(command);
+      }
+    },
+    [engineSpec, isZh, onAttachNoticeChange, onSend, onSwitchEffort, threadKey],
+  );
+
+  const handleSlashCommand = useCallback(
+    (command: string) => {
+      if (onRunSlashCommand) {
+        onRunSlashCommand(command);
+      } else {
+        onSend(command);
+      }
+    },
+    [onRunSlashCommand, onSend],
+  );
 
   const isStopping = stopping || Boolean(agentActivity?.stopping);
 
@@ -434,6 +519,11 @@ export function PrecisionChatComposer({
             .trim() || undefined
         : undefined;
     try {
+      const usageLabel =
+        typeof sessionUsage?.contextPercent === "number" &&
+        Number.isFinite(sessionUsage.contextPercent)
+          ? `${Math.round(sessionUsage.contextPercent)}%`
+          : undefined;
       const result = await openNativeIosComposer({
         placeholder: composerPlaceholder,
         text: composerValue,
@@ -441,7 +531,35 @@ export function PrecisionChatComposer({
         theme,
         tintHex,
         busy: agentActivity?.busy,
+        models: engineSpec?.models.map((m) => ({
+          id: m.id,
+          label: m.label,
+          shortLabel: m.shortLabel,
+        })),
+        selectedModel: enginePrefs.model,
+        efforts: engineSpec?.efforts.map((e) => ({
+          id: e.id,
+          label: e.label,
+          shortLabel: e.shortLabel,
+        })),
+        selectedEffort: enginePrefs.effort,
+        slashCommands: engineSpec?.slashCommands.map((c) => ({
+          id: c.id,
+          command: c.command,
+          label: isZh ? c.labelZh : c.labelEn,
+        })),
+        usageLabel,
       });
+      if (result.selectedModel && result.selectedModel !== enginePrefs.model) {
+        handleSelectModel(result.selectedModel);
+      }
+      if (result.selectedEffort && result.selectedEffort !== enginePrefs.effort) {
+        handleSelectEffort(result.selectedEffort);
+      }
+      if (result.slashCommand) {
+        handleSlashCommand(result.slashCommand);
+        return;
+      }
       if (result.cancelled) {
         onComposerChange(result.text);
         return;
@@ -514,12 +632,19 @@ export function PrecisionChatComposer({
     agentActivity?.busy,
     composerPlaceholder,
     composerValue,
+    enginePrefs.effort,
+    enginePrefs.model,
+    engineSpec,
+    handleSelectEffort,
+    handleSelectModel,
+    handleSlashCommand,
     isZh,
     machineId,
     nativeSending,
     onAttachNoticeChange,
     onComposerChange,
     onSend,
+    sessionUsage?.contextPercent,
   ]);
 
   return (
@@ -818,11 +943,11 @@ export function PrecisionChatComposer({
 
             {/* Bottom action bar (Coss UI ComposerActions) */}
             <div className="flex items-center justify-between gap-2 px-2.5 pt-1.5 pb-2">
-              <div className="inline-flex items-center gap-1">
+              <div className="inline-flex min-w-0 flex-1 items-center gap-0.5 overflow-x-auto">
                 <Button
                   variant="ghost"
                   size="sm"
-                  className="h-[30px] gap-[5px] px-[9px] text-[13px] text-foreground-muted hover:bg-surface-hover/65 hover:text-foreground"
+                  className="h-[28px] shrink-0 gap-1 px-2 text-xs text-foreground-muted hover:bg-surface-hover/65 hover:text-foreground"
                   data-testid="coss-composer-attach-btn"
                   onClick={() => fileInputRef.current?.click()}
                   title={
@@ -831,9 +956,22 @@ export function PrecisionChatComposer({
                       : "Attach images or files"
                   }
                 >
-                  <Paperclip size={15} strokeWidth={1.8} />
-                  <span>{isZh ? "附件" : "Attach"}</span>
+                  <Paperclip size={14} strokeWidth={1.8} />
+                  <span className="hidden sm:inline">{isZh ? "附件" : "Attach"}</span>
                 </Button>
+                {engineSpec ? (
+                  <PrecisionComposerControls
+                    spec={engineSpec}
+                    isZh={isZh}
+                    selectedModel={enginePrefs.model}
+                    selectedEffort={enginePrefs.effort}
+                    sessionUsage={sessionUsage}
+                    disabled={nativeSending}
+                    onSelectModel={handleSelectModel}
+                    onSelectEffort={handleSelectEffort}
+                    onRunSlashCommand={handleSlashCommand}
+                  />
+                ) : null}
               </div>
 
               <div className="inline-flex items-center gap-1.5">

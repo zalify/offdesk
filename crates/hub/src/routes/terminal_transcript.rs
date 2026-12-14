@@ -159,6 +159,7 @@ mod tests {
                     MachineToHub::AgentTranscriptResult {
                         request_id,
                         found: true,
+                        usage: None,
                         messages: vec![AgentMessage {
                             id: "20:0".into(),
                             role: AgentMessageRole::Tool,
@@ -298,6 +299,7 @@ mod tests {
                     MachineToHub::AgentTranscriptResult {
                         request_id,
                         found: true,
+                        usage: None,
                         messages: vec![AgentMessage {
                             id: "1:0".into(),
                             role: AgentMessageRole::Agent,

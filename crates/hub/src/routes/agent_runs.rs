@@ -1237,6 +1237,7 @@ mod tests {
                     request_id,
                     messages: vec![said],
                     found: true,
+                    usage: None,
                 },
             )
             .await;
@@ -1389,6 +1390,7 @@ mod tests {
                     request_id,
                     messages: vec![said],
                     found: true,
+                    usage: None,
                 },
             )
             .await;

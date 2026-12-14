@@ -775,6 +775,22 @@ impl PtyManager {
         after: Option<&str>,
         limit: usize,
     ) -> Result<Option<Vec<offdesk_protocol::AgentMessage>>, String> {
+        self.agent_transcript_with_usage(id, after, limit)
+            .map(|opt| opt.map(|(msgs, _)| msgs))
+    }
+
+    pub fn agent_transcript_with_usage(
+        &self,
+        id: &str,
+        after: Option<&str>,
+        limit: usize,
+    ) -> Result<
+        Option<(
+            Vec<offdesk_protocol::AgentMessage>,
+            Option<offdesk_protocol::SessionUsageSummary>,
+        )>,
+        String,
+    > {
         let pane_pid: Option<u32> = {
             #[cfg(unix)]
             if use_native_pty_backend() {
@@ -793,7 +809,7 @@ impl PtyManager {
             let Some((format, path)) = crate::agent_transcript::locate(pane_pid, &processes) else {
                 return Ok(None);
             };
-            return crate::agent_transcript::read(format, &path, after, limit)
+            return crate::agent_transcript::read_with_usage(format, &path, after, limit)
                 .map(Some)
                 .map_err(|e| e.to_string());
         }
@@ -812,6 +828,7 @@ impl PtyManager {
             return match (agent, session_id) {
                 (Some(agent), Some(session_id)) => {
                     crate::local_sessions::read(agent, &session_id, after, limit)
+                        .map(|opt| opt.map(|msgs| (msgs, None)))
                 }
                 _ => Ok(None),
             };

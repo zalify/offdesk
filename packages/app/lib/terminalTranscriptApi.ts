@@ -1,4 +1,5 @@
 import { ApiError, eventsWsUrl, getBaseUrl } from "./api";
+import type { SessionUsageSummary } from "./composerEngineControls";
 import { isSecureConnection, secureFetch } from "./secureTransport";
 
 export type TerminalTranscriptRole = "user" | "agent" | "tool";
@@ -36,6 +37,7 @@ export interface TerminalTranscriptMessage {
 export interface TerminalTranscriptResponse {
   messages: TerminalTranscriptMessage[];
   found: boolean;
+  usage?: SessionUsageSummary | null;
 }
 
 export interface GetTerminalTranscriptOptions {

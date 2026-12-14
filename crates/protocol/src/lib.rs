@@ -984,6 +984,33 @@ pub struct AgentMessage {
     pub plan: Option<Vec<PlanStep>>,
 }
 
+/// Token usage, context window occupancy, and rate-limit summary parsed from
+/// the agent's local JSONL transcript (Claude Code, Codex CLI, Antigravity).
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct SessionUsageSummary {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub context_tokens: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub context_window: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub context_percent: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub total_input_tokens: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub total_output_tokens: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cache_read_tokens: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rate_limit_primary_percent: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rate_limit_secondary_percent: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rate_limit_reset_at: Option<i64>,
+}
+
 /// A run's conversation as the hub serves it (`GET /api/agent-runs/{id}/messages`).
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
 pub struct AgentConversation {
@@ -991,6 +1018,9 @@ pub struct AgentConversation {
     pub messages: Vec<AgentMessage>,
     /// Whether the node found the agent's session file at all.
     pub found: bool,
+    /// Optional live model / context window / token usage summary.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub usage: Option<SessionUsageSummary>,
 }
 
 /// A message for a running agent (`POST /api/agent-runs/{id}/message`): typed into its
@@ -2649,6 +2679,8 @@ pub enum MachineToHub {
         request_id: String,
         messages: Vec<AgentMessage>,
         found: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        usage: Option<SessionUsageSummary>,
     },
     #[serde(rename = "agent_transcript_error")]
     AgentTranscriptError { request_id: String, error: String },

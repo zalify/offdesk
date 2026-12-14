@@ -23,6 +23,7 @@ import {
   mergeTranscriptMessages,
   type TerminalTranscriptMessage,
 } from "@/lib/terminalTranscriptApi";
+import type { SessionUsageSummary } from "@/lib/composerEngineControls";
 import type { ChatAgentActivity } from "@/components/PrecisionChatPane.web";
 
 export interface UsePrecisionTranscriptsOptions {
@@ -57,6 +58,9 @@ export function usePrecisionTranscripts({
   );
   const [transcriptLoadedByThread, setTranscriptLoadedByThread] = useState<
     Record<string, boolean>
+  >({});
+  const [usageByThread, setUsageByThread] = useState<
+    Record<string, SessionUsageSummary>
   >({});
   const [answeredQuestions, setAnsweredQuestions] = useState<
     Record<string, string>
@@ -144,6 +148,16 @@ export function usePrecisionTranscripts({
         setTranscriptLoadedByThread((prev) =>
           prev[thread.id] ? prev : { ...prev, [thread.id]: true },
         );
+        if (res.usage) {
+          const nextUsage = res.usage;
+          setUsageByThread((prev) => ({
+            ...prev,
+            [thread.id]: {
+              ...prev[thread.id],
+              ...nextUsage,
+            },
+          }));
+        }
         if (res.messages.length > 0) {
           setTranscriptsByThread((prev) => {
             const merged = mergeTranscriptMessages(
@@ -791,6 +805,7 @@ export function usePrecisionTranscripts({
   return {
     transcriptsByThread,
     transcriptLoadingId,
+    usageByThread,
     answeredQuestions,
     queuedByThread,
     resolveThreadAgentActivity,

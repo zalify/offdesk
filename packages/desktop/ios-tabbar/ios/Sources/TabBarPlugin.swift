@@ -160,7 +160,16 @@ final class OffdeskTabBarPlugin: Plugin, UITabBarDelegate {
     }
     DispatchQueue.main.async { [weak self] in
       guard let self = self else {
-        invoke.resolve(ChatComposerResult(cancelled: true, text: args.text ?? "", images: []))
+        invoke.resolve(
+          ChatComposerResult(
+            cancelled: true,
+            text: args.text ?? "",
+            images: [],
+            selectedModel: args.selectedModel,
+            selectedEffort: args.selectedEffort,
+            slashCommand: nil
+          )
+        )
         return
       }
       guard #available(iOS 16.0, *),
