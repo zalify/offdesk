@@ -71,9 +71,9 @@ import {
 import { useSecureConnectionStatus } from "@/lib/secureTransport";
 import { useTheme } from "@/lib/theme";
 import {
-  isHubStateSyncEvent,
   usePrecisionHubChat,
 } from "@/lib/usePrecisionHubChat";
+import { HubSeqTracker, routeHubWsEvent } from "@/lib/hubEventRouter";
 import {
   promoteTaskToCloudList,
   usePrecisionComposerDrafts,
@@ -259,6 +259,8 @@ export function PrecisionLiveBridge({
       .catch(() => {});
   }, [cloudWorkspace, hubDrafts, hubTodos, syncFromRealHub]);
   const wsSyncTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const wsSyncTranscriptRef = useRef<boolean>(false);
+  const hubSeqTrackerRef = useRef<HubSeqTracker>(new HubSeqTracker());
   const ingestTranscriptDeltaRef = useRef<
     ((terminalId: string, messages: TerminalTranscriptMessage[]) => void) | null
   >(null);
@@ -269,46 +271,48 @@ export function PrecisionLiveBridge({
       }
     };
   }, []);
-  const handleHubWsEvent = useCallback(
-    (rawEvent: Record<string, unknown>) => {
-      const nestedEvent =
-        rawEvent.event && typeof rawEvent.event === "object"
-          ? (rawEvent.event as Record<string, unknown>)
-          : null;
-      const deltaPayload =
-        rawEvent.type === "transcript_delta"
-          ? rawEvent
-          : nestedEvent?.type === "transcript_delta"
-            ? nestedEvent
-            : null;
-      if (
-        deltaPayload &&
-        typeof deltaPayload.terminal_id === "string" &&
-        Array.isArray(deltaPayload.messages)
-      ) {
-        ingestTranscriptDeltaRef.current?.(
-          deltaPayload.terminal_id,
-          deltaPayload.messages as TerminalTranscriptMessage[],
-        );
-        return;
+  const scheduleHubSync = useCallback(
+    (includeTranscript: boolean) => {
+      if (includeTranscript) {
+        wsSyncTranscriptRef.current = true;
       }
-      if (!isHubStateSyncEvent(rawEvent)) return;
       if (wsSyncTimerRef.current !== null) {
         clearTimeout(wsSyncTimerRef.current);
       }
       wsSyncTimerRef.current = setTimeout(() => {
+        const shouldInvalidateTranscript = wsSyncTranscriptRef.current;
         wsSyncTimerRef.current = null;
+        wsSyncTranscriptRef.current = false;
         void syncFromRealHub();
-        // Invalidate active transcript queries whenever Hub reports a live run/terminal
-        // state transition (e.g. working -> waiting/idle) so user questions and replies
-        // appear immediately without switching threads.
-        void odkQueryClient.invalidateQueries({
-          queryKey: ["odk", "transcript"],
-          refetchType: "active",
-        });
+        if (shouldInvalidateTranscript) {
+          void odkQueryClient.invalidateQueries({
+            queryKey: ["odk", "transcript"],
+            refetchType: "active",
+          });
+        }
       }, 120);
     },
     [syncFromRealHub],
+  );
+  const handleHubWsEvent = useCallback(
+    (rawEvent: Record<string, unknown>) => {
+      const routed = routeHubWsEvent(rawEvent);
+      const seqCheck = hubSeqTrackerRef.current.observe(routed.seq);
+      if (seqCheck.gapDetected || seqCheck.resetDetected) {
+        scheduleHubSync(true);
+      }
+      if (routed.kind === "transcript-delta") {
+        ingestTranscriptDeltaRef.current?.(routed.terminalId, routed.messages);
+        if (routed.syncHubState) {
+          scheduleHubSync(false);
+        }
+        return;
+      }
+      if (routed.kind === "state-sync") {
+        scheduleHubSync(routed.domains.includes("transcript"));
+      }
+    },
+    [scheduleHubSync],
   );
   const hubChat = usePrecisionHubChat({
     taskRefStore,

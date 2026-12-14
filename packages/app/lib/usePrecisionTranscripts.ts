@@ -28,6 +28,57 @@ import {
 import type { SessionUsageSummary } from "@/lib/composerEngineControls";
 import type { ChatAgentActivity } from "@/components/PrecisionChatPane.web";
 
+const OPTIMISTIC_TURNS_STORAGE_KEY = "odk:pending-optimistic-turns:v1";
+const OPTIMISTIC_TURN_TTL_MS = 90_000;
+
+interface StoredOptimisticTurn {
+  id: string;
+  text: string;
+  at_ms: number;
+}
+
+function readStoredOptimisticTurns(): Record<string, StoredOptimisticTurn> {
+  if (typeof window === "undefined" || !window.sessionStorage) return {};
+  try {
+    const raw = window.sessionStorage.getItem(OPTIMISTIC_TURNS_STORAGE_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw) as Record<string, StoredOptimisticTurn>;
+    const now = Date.now();
+    const fresh: Record<string, StoredOptimisticTurn> = {};
+    for (const [tid, item] of Object.entries(parsed)) {
+      if (
+        item &&
+        typeof item.text === "string" &&
+        typeof item.at_ms === "number" &&
+        now - item.at_ms < OPTIMISTIC_TURN_TTL_MS
+      ) {
+        fresh[tid] = item;
+      }
+    }
+    return fresh;
+  } catch {
+    return {};
+  }
+}
+
+function persistOptimisticTurn(threadId: string, item: StoredOptimisticTurn | null): void {
+  if (typeof window === "undefined" || !window.sessionStorage) return;
+  try {
+    const current = readStoredOptimisticTurns();
+    if (item) {
+      current[threadId] = item;
+    } else {
+      delete current[threadId];
+    }
+    window.sessionStorage.setItem(
+      OPTIMISTIC_TURNS_STORAGE_KEY,
+      JSON.stringify(current),
+    );
+  } catch {
+    // Ignore storage quota / private-mode errors
+  }
+}
+
 export interface TranscriptRefetchIntervalInput {
   active: boolean;
   inFlight: boolean;
@@ -77,7 +128,21 @@ export function usePrecisionTranscripts({
 }: UsePrecisionTranscriptsOptions) {
   const [transcriptsByThread, setTranscriptsByThread] = useState<
     Record<string, TerminalTranscriptMessage[]>
-  >({});
+  >(() => {
+    const stored = readStoredOptimisticTurns();
+    const initial: Record<string, TerminalTranscriptMessage[]> = {};
+    for (const [tid, item] of Object.entries(stored)) {
+      initial[tid] = [
+        {
+          id: item.id,
+          role: "user",
+          text: item.text,
+          at_ms: item.at_ms,
+        },
+      ];
+    }
+    return initial;
+  });
   const [transcriptLoadingId, setTranscriptLoadingId] = useState<string | null>(
     null,
   );
@@ -96,7 +161,14 @@ export function usePrecisionTranscripts({
   >({});
   const [pendingTurnSinceByThread, setPendingTurnSinceByThread] = useState<
     Record<string, number>
-  >({});
+  >(() => {
+    const stored = readStoredOptimisticTurns();
+    const initial: Record<string, number> = {};
+    for (const [tid, item] of Object.entries(stored)) {
+      initial[tid] = item.at_ms;
+    }
+    return initial;
+  });
   const [sendingByThread, setSendingByThread] = useState<
     Record<string, boolean>
   >({});
@@ -138,6 +210,7 @@ export function usePrecisionTranscripts({
         const last = merged[merged.length - 1];
         if (last && !last.id.startsWith("optimistic-")) {
           transcriptTailRef.current[terminalId] = last.id;
+          persistOptimisticTurn(terminalId, null);
         }
         if (last && last.role === "agent") {
           setPendingTurnSinceByThread((p) => {
@@ -206,6 +279,7 @@ export function usePrecisionTranscripts({
             const last = merged[merged.length - 1];
             if (last && !last.id.startsWith("optimistic-")) {
               transcriptTailRef.current[thread.id] = last.id;
+              persistOptimisticTurn(thread.id, null);
             }
             if (last && last.role === "agent") {
               setPendingTurnSinceByThread((p) => {
@@ -620,9 +694,35 @@ export function usePrecisionTranscripts({
           throw err;
         }
 
+        const sentAt = Date.now();
+        const trimmedSent = text.trim();
+        if (trimmedSent) {
+          const optMsg: TerminalTranscriptMessage = {
+            id: `optimistic-send-${sentAt}`,
+            role: "user",
+            text: trimmedSent,
+            at_ms: sentAt,
+          };
+          persistOptimisticTurn(targetThread.id, {
+            id: optMsg.id,
+            text: trimmedSent,
+            at_ms: sentAt,
+          });
+          setTranscriptsByThread((prev) => {
+            const existing = prev[targetThread.id] ?? [];
+            const tail = existing[existing.length - 1];
+            if (tail?.role === "user" && tail.text.trim() === trimmedSent) {
+              return prev;
+            }
+            return {
+              ...prev,
+              [targetThread.id]: [...existing, optMsg],
+            };
+          });
+        }
         setPendingTurnSinceByThread((prev) => ({
           ...prev,
-          [targetThread.id]: Date.now(),
+          [targetThread.id]: sentAt,
         }));
         window.setTimeout(() => {
           void pollActiveTranscript(targetThread, { initial: false });
@@ -898,6 +998,11 @@ export function usePrecisionTranscripts({
         text: trimmed,
         at_ms: now,
       };
+      persistOptimisticTurn(threadId, {
+        id: optimisticMsg.id,
+        text: trimmed,
+        at_ms: now,
+      });
       transcriptLoadedRef.current.add(threadId);
       setTranscriptLoadedByThread((prev) =>
         prev[threadId] ? prev : { ...prev, [threadId]: true },

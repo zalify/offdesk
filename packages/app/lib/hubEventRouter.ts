@@ -1,0 +1,224 @@
+import type { TerminalTranscriptMessage } from "./terminalTranscriptApi";
+
+export type HubSyncDomain = "hub" | "transcript";
+
+export interface UnwrappedHubEvent {
+  seq: number | null;
+  eventType: string | null;
+  payload: Record<string, unknown>;
+}
+
+export type RoutedHubEvent =
+  | {
+      kind: "ignore";
+      seq: number | null;
+      eventType: string | null;
+    }
+  | {
+      kind: "transcript-delta";
+      seq: number | null;
+      terminalId: string;
+      messages: TerminalTranscriptMessage[];
+      /** True when the delta contains interactive questions/prompts that may also update Hub run state. */
+      syncHubState: boolean;
+    }
+  | {
+      kind: "state-sync";
+      seq: number | null;
+      eventType: string;
+      domains: readonly HubSyncDomain[];
+      /** Optional targeted terminal_id when the event scopes to a single conversation. */
+      terminalId: string | null;
+    };
+
+const IGNORED_EVENT_TYPES = new Set([
+  "ping",
+  "pong",
+  "heartbeat",
+  "machine_stats",
+  "terminal_output",
+  "terminal_preview",
+  "terminal_resized",
+]);
+
+const TRANSCRIPT_RELEVANT_PREFIXES = [
+  "terminal_",
+  "agent_",
+  "bot_",
+  "session_",
+  "prompt_queue_",
+  "run_",
+  "orchestration_",
+] as const;
+
+const HUB_ONLY_PREFIXES = [
+  "todo_",
+  "draft_",
+  "space_",
+  "machine_",
+  "workspace_",
+  "file_",
+  "cloud_",
+] as const;
+
+/**
+ * Unwraps both direct `{ type, ... }` and sequenced envelope
+ * `{ seq, event: { type, ... } }` frames from `/ws/events`.
+ */
+export function unwrapHubWsFrame(
+  raw: Record<string, unknown>,
+): UnwrappedHubEvent {
+  const seq =
+    typeof raw.seq === "number" && Number.isFinite(raw.seq) ? raw.seq : null;
+  const nested =
+    raw.event && typeof raw.event === "object" && !Array.isArray(raw.event)
+      ? (raw.event as Record<string, unknown>)
+      : null;
+
+  if (nested && typeof nested.type === "string") {
+    return { seq, eventType: nested.type, payload: nested };
+  }
+  const directType = typeof raw.type === "string" ? raw.type : null;
+  return { seq, eventType: directType, payload: raw };
+}
+
+function extractTerminalId(payload: Record<string, unknown>): string | null {
+  if (typeof payload.terminal_id === "string" && payload.terminal_id) {
+    return payload.terminal_id;
+  }
+  const term = payload.terminal;
+  if (term && typeof term === "object") {
+    const id = (term as Record<string, unknown>).id;
+    if (typeof id === "string" && id) return id;
+  }
+  const run = payload.run;
+  if (run && typeof run === "object") {
+    const tid = (run as Record<string, unknown>).terminal_id;
+    if (typeof tid === "string" && tid) return tid;
+  }
+  return null;
+}
+
+/**
+ * Routes any `/ws/events` frame by domain prefix instead of a fragile hardcoded
+ * allowlist, so newly added Hub events automatically sync UI caches.
+ */
+export function routeHubWsEvent(raw: Record<string, unknown>): RoutedHubEvent {
+  const { seq, eventType, payload } = unwrapHubWsFrame(raw);
+  if (!eventType || IGNORED_EVENT_TYPES.has(eventType)) {
+    return { kind: "ignore", seq, eventType };
+  }
+
+  if (
+    eventType === "transcript_delta" &&
+    typeof payload.terminal_id === "string" &&
+    Array.isArray(payload.messages)
+  ) {
+    const messages = payload.messages as TerminalTranscriptMessage[];
+    const syncHubState = messages.some(
+      (m) =>
+        m.role === "tool" &&
+        Array.isArray(m.questions) &&
+        m.questions.length > 0,
+    );
+    return {
+      kind: "transcript-delta",
+      seq,
+      terminalId: payload.terminal_id,
+      messages,
+      syncHubState,
+    };
+  }
+
+  if (TRANSCRIPT_RELEVANT_PREFIXES.some((p) => eventType.startsWith(p))) {
+    return {
+      kind: "state-sync",
+      seq,
+      eventType,
+      domains: ["hub", "transcript"],
+      terminalId: extractTerminalId(payload),
+    };
+  }
+
+  if (HUB_ONLY_PREFIXES.some((p) => eventType.startsWith(p))) {
+    return {
+      kind: "state-sync",
+      seq,
+      eventType,
+      domains: ["hub"],
+      terminalId: extractTerminalId(payload),
+    };
+  }
+
+  return { kind: "ignore", seq, eventType };
+}
+
+export interface SeqCheckResult {
+  gapDetected: boolean;
+  resetDetected: boolean;
+  missedCount: number;
+  lastSeq: number | null;
+}
+
+/**
+ * Tracks monotonic `/ws/events` sequence numbers to detect dropped frames
+ * (sleep/wake, Relay failover, OTA reload) or Hub restarts and trigger
+ * automatic catch-up reconciliation.
+ */
+export class HubSeqTracker {
+  private lastSeq: number | null = null;
+
+  observe(seq: number | null): SeqCheckResult {
+    if (seq === null || !Number.isFinite(seq)) {
+      return {
+        gapDetected: false,
+        resetDetected: false,
+        missedCount: 0,
+        lastSeq: this.lastSeq,
+      };
+    }
+    if (this.lastSeq === null) {
+      this.lastSeq = seq;
+      return {
+        gapDetected: false,
+        resetDetected: false,
+        missedCount: 0,
+        lastSeq: seq,
+      };
+    }
+    if (seq < this.lastSeq) {
+      this.lastSeq = seq;
+      return {
+        gapDetected: false,
+        resetDetected: true,
+        missedCount: 0,
+        lastSeq: seq,
+      };
+    }
+    if (seq > this.lastSeq + 1) {
+      const missedCount = seq - this.lastSeq - 1;
+      this.lastSeq = seq;
+      return {
+        gapDetected: true,
+        resetDetected: false,
+        missedCount,
+        lastSeq: seq,
+      };
+    }
+    this.lastSeq = seq;
+    return {
+      gapDetected: false,
+      resetDetected: false,
+      missedCount: 0,
+      lastSeq: seq,
+    };
+  }
+
+  reset(): void {
+    this.lastSeq = null;
+  }
+
+  current(): number | null {
+    return this.lastSeq;
+  }
+}

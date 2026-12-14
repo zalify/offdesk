@@ -1,0 +1,121 @@
+import { describe, expect, it } from "vitest";
+import {
+  HubSeqTracker,
+  routeHubWsEvent,
+  unwrapHubWsFrame,
+} from "./hubEventRouter";
+
+describe("unwrapHubWsFrame & routeHubWsEvent", () => {
+  it("unwraps both direct and enveloped sequenced frames", () => {
+    expect(
+      unwrapHubWsFrame({ type: "agent_run_updated", terminal_id: "t1" }),
+    ).toEqual({
+      seq: null,
+      eventType: "agent_run_updated",
+      payload: { type: "agent_run_updated", terminal_id: "t1" },
+    });
+
+    expect(
+      unwrapHubWsFrame({
+        seq: 42,
+        event: { type: "bot_ask_created", terminal_id: "t2" },
+      }),
+    ).toEqual({
+      seq: 42,
+      eventType: "bot_ask_created",
+      payload: { type: "bot_ask_created", terminal_id: "t2" },
+    });
+  });
+
+  it("routes enveloped transcript_delta and flags interactive questions for hub sync", () => {
+    const routed = routeHubWsEvent({
+      seq: 10,
+      event: {
+        type: "transcript_delta",
+        terminal_id: "term-1",
+        messages: [
+          {
+            id: "100:0",
+            role: "tool",
+            text: "ask_question",
+            questions: [{ question: "Proceed?", options: [] }],
+          },
+        ],
+      },
+    });
+
+    expect(routed).toMatchObject({
+      kind: "transcript-delta",
+      seq: 10,
+      terminalId: "term-1",
+      syncHubState: true,
+    });
+  });
+
+  it("routes by domain prefix without a hardcoded allowlist", () => {
+    expect(
+      routeHubWsEvent({ seq: 11, event: { type: "bot_future_event", terminal_id: "t9" } }),
+    ).toEqual({
+      kind: "state-sync",
+      seq: 11,
+      eventType: "bot_future_event",
+      domains: ["hub", "transcript"],
+      terminalId: "t9",
+    });
+
+    expect(
+      routeHubWsEvent({ seq: 12, event: { type: "session_view_updated", terminal_id: "t3" } }),
+    ).toEqual({
+      kind: "state-sync",
+      seq: 12,
+      eventType: "session_view_updated",
+      domains: ["hub", "transcript"],
+      terminalId: "t3",
+    });
+
+    expect(
+      routeHubWsEvent({ seq: 13, event: { type: "space_created" } }),
+    ).toEqual({
+      kind: "state-sync",
+      seq: 13,
+      eventType: "space_created",
+      domains: ["hub"],
+      terminalId: null,
+    });
+  });
+
+  it("ignores high-frequency non-state frames", () => {
+    expect(routeHubWsEvent({ type: "pong", t: 123 }).kind).toBe("ignore");
+    expect(routeHubWsEvent({ type: "machine_stats" }).kind).toBe("ignore");
+    expect(routeHubWsEvent({ type: "terminal_output" }).kind).toBe("ignore");
+  });
+});
+
+describe("HubSeqTracker", () => {
+  it("detects monotonic progression, dropped-frame gaps, and Hub seq resets", () => {
+    const tracker = new HubSeqTracker();
+
+    expect(tracker.observe(10)).toMatchObject({
+      gapDetected: false,
+      resetDetected: false,
+      lastSeq: 10,
+    });
+    expect(tracker.observe(11)).toMatchObject({
+      gapDetected: false,
+      resetDetected: false,
+      lastSeq: 11,
+    });
+    expect(tracker.observe(15)).toEqual({
+      gapDetected: true,
+      resetDetected: false,
+      missedCount: 3,
+      lastSeq: 15,
+    });
+    expect(tracker.observe(1)).toEqual({
+      gapDetected: false,
+      resetDetected: true,
+      missedCount: 0,
+      lastSeq: 1,
+    });
+  });
+});
