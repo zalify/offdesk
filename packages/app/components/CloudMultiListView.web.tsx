@@ -1,17 +1,23 @@
 import React, { useEffect, useMemo, useState } from "react";
 import {
   ArrowUpRight,
+  Calendar,
   Check,
+  ChevronDown,
+  ChevronRight,
   Cloud,
+  Eye,
   KeyRound,
   Laptop,
   Loader2,
   MessageSquare,
+  Pencil,
   Plus,
   Save,
   Server,
   ShieldCheck,
   Sparkles,
+  Tag,
   Terminal,
   Trash2,
   Wifi,
@@ -29,6 +35,7 @@ import { MOCK_CLOUD_TASK_LISTS, MOCK_CLOUD_TASKS } from "@/lib/cloudMockData";
 import { cn } from "@/lib/cn";
 import { useI18n } from "@/lib/i18n";
 import type { PrecisionAgentMember } from "./PrecisionDesktopShell.web";
+import { renderSafeMarkdownHtml } from "./PrecisionChatPane.web";
 import {
   ActionChip,
   Badge,
@@ -39,6 +46,17 @@ import {
   CardFrameTitle,
   CardPanel,
   Input,
+  Menu,
+  MenuItem,
+  MenuPopup,
+  MenuTrigger,
+  SegmentedControl,
+  SegmentedControlItem,
+  Select,
+  SelectItem,
+  SelectPopup,
+  SelectTrigger,
+  SelectValue,
   Sheet,
   SheetPopup,
   StatusDot,
@@ -263,6 +281,54 @@ function statusLabel(status: CloudTaskStatus, isZh: boolean): string {
   }
 }
 
+const ALL_TASK_STATUSES: readonly CloudTaskStatus[] = [
+  "in-progress",
+  "in-review",
+  "not-started",
+  "done",
+];
+
+function parseQuickAddInput(raw: string): { title: string; tags: string[] } {
+  const tags: string[] = [];
+  const cleaned = raw
+    .replace(/(?:^|\s)#([^\s#]+)/g, (_m, tag: string) => {
+      const normalized = tag.trim();
+      if (normalized && !tags.includes(normalized)) tags.push(normalized);
+      return " ";
+    })
+    .replace(/\s+/g, " ")
+    .trim();
+  return { title: cleaned || raw.trim(), tags };
+}
+
+function statusGlyph(status: CloudTaskStatus): string {
+  switch (status) {
+    case "in-progress":
+      return "◐";
+    case "in-review":
+      return "◉";
+    case "done":
+      return "✓";
+    case "not-started":
+    default:
+      return "○";
+  }
+}
+
+function statusBadgeToneClass(status: CloudTaskStatus): string {
+  switch (status) {
+    case "in-progress":
+      return "border-brand/40 bg-brand/10 text-brand";
+    case "in-review":
+      return "border-warning/45 bg-warning/10 text-warning";
+    case "done":
+      return "border-success/40 bg-success/10 text-success";
+    case "not-started":
+    default:
+      return "border-border bg-surface-muted/60 text-foreground-muted";
+  }
+}
+
 // ── D5: CloudMultiListView ────────────────────────────────────────────
 
 export interface CloudMultiListViewProps {
@@ -284,16 +350,27 @@ export interface CloudMultiListViewProps {
   initialStatusTab?: TaskStatusTab;
   /** Optional search query controlled from parent. */
   searchQuery?: string;
-  /** Called when the user creates a new local Hub personal task. */
+  /** Called when the user creates a new local Hub or Cloud task. */
   onCreateLocalTask?: (input: {
     title: string;
     notes?: string;
     projectGroup?: string;
+    tags?: string[];
+    startDate?: string | null;
+    dueDate?: string | null;
+    status?: CloudTaskStatus;
   }) => Promise<void> | void;
-  /** Called when the user updates a local Hub personal task. */
+  /** Called when the user updates a local Hub or Cloud task. */
   onUpdateLocalTask?: (
     taskId: string,
-    patch: { title?: string; notes?: string; status?: CloudTaskStatus },
+    patch: {
+      title?: string;
+      notes?: string;
+      status?: CloudTaskStatus;
+      startDate?: string | null;
+      dueDate?: string | null;
+      tags?: string[];
+    },
   ) => Promise<void> | void;
   /** Called when the user deletes a local Hub personal task. */
   onDeleteLocalTask?: (taskId: string) => Promise<void> | void;
@@ -340,11 +417,19 @@ export function CloudMultiListView({
   const [selectedTaskId, setSelectedTaskId] = useState<string | null>(null);
   const [promotingTaskId, setPromotingTaskId] = useState<string | null>(null);
   const [createOpen, setCreateOpen] = useState(false);
+  const [quickAddValue, setQuickAddValue] = useState("");
+  const [quickAdding, setQuickAdding] = useState(false);
+  const [doneExpanded, setDoneExpanded] = useState(false);
   const [newTitle, setNewTitle] = useState("");
   const [newNotes, setNewNotes] = useState("");
   const [creating, setCreating] = useState(false);
   const [editTitle, setEditTitle] = useState("");
   const [editNotes, setEditNotes] = useState("");
+  const [editStartDate, setEditStartDate] = useState("");
+  const [editDueDate, setEditDueDate] = useState("");
+  const [editTags, setEditTags] = useState<string[]>([]);
+  const [newTagInput, setNewTagInput] = useState("");
+  const [descMode, setDescMode] = useState<"preview" | "edit">("preview");
   const [savingEdit, setSavingEdit] = useState(false);
   const [deletingId, setDeletingId] = useState<string | null>(null);
   const [isMobileViewport, setIsMobileViewport] = useState(() =>
@@ -429,18 +514,56 @@ export function CloudMultiListView({
     : null;
 
   useEffect(() => {
-    if (!selectedHubTodo) {
+    if (!selectedTask) {
       setEditTitle("");
       setEditNotes("");
+      setEditStartDate("");
+      setEditDueDate("");
+      setEditTags([]);
+      setNewTagInput("");
       return;
     }
-    setEditTitle(selectedHubTodo.title);
-    setEditNotes(selectedHubTodo.notes ?? "");
-  }, [selectedHubTodo?.id, selectedHubTodo?.title, selectedHubTodo?.notes]);
+    const nextNotes = selectedHubTodo?.notes ?? "";
+    setEditTitle(selectedHubTodo?.title ?? selectedTask.title);
+    setEditNotes(nextNotes);
+    setEditStartDate(selectedHubTodo?.start_date ?? "");
+    setEditDueDate(selectedHubTodo?.due_date ?? "");
+    setEditTags(selectedHubTodo?.tags ?? []);
+    setNewTagInput("");
+    setDescMode(nextNotes.trim().length > 0 ? "preview" : "edit");
+  }, [
+    selectedTask?.id,
+    selectedTask?.title,
+    selectedHubTodo?.id,
+    selectedHubTodo?.title,
+    selectedHubTodo?.notes,
+    selectedHubTodo?.start_date,
+    selectedHubTodo?.due_date,
+  ]);
+
+  const handleQuickAddSubmit = async () => {
+    const parsed = parseQuickAddInput(quickAddValue);
+    if (!parsed.title || !onCreateLocalTask || quickAdding) return;
+    setQuickAdding(true);
+    try {
+      const projectGroup =
+        selectedListKey !== "ALL" && selectedListKey !== "ODK"
+          ? (listMap.get(selectedListKey)?.name ?? selectedListKey)
+          : undefined;
+      await onCreateLocalTask({
+        title: parsed.title,
+        tags: parsed.tags.length > 0 ? parsed.tags : undefined,
+        projectGroup,
+      });
+      setQuickAddValue("");
+    } finally {
+      setQuickAdding(false);
+    }
+  };
 
   const handleCreateSubmit = async () => {
-    const title = newTitle.trim();
-    if (!title || !onCreateLocalTask || creating) return;
+    const parsed = parseQuickAddInput(newTitle);
+    if (!parsed.title || !onCreateLocalTask || creating) return;
     setCreating(true);
     try {
       const projectGroup =
@@ -448,8 +571,9 @@ export function CloudMultiListView({
           ? (listMap.get(selectedListKey)?.name ?? selectedListKey)
           : undefined;
       await onCreateLocalTask({
-        title,
+        title: parsed.title,
         notes: newNotes.trim() || undefined,
+        tags: parsed.tags.length > 0 ? parsed.tags : undefined,
         projectGroup,
       });
       setNewTitle("");
@@ -470,25 +594,67 @@ export function CloudMultiListView({
     const originList = listMap.get(task.listKey);
     const showPromotePicker = promotingTaskId === task.id;
     const localTodo = hubTodoById.get(task.id) ?? null;
+    const canEdit = Boolean(onUpdateLocalTask);
+    const baselineTitle = localTodo?.title ?? task.title;
+    const baselineNotes = localTodo?.notes ?? "";
     const isEditDirty =
-      Boolean(localTodo) &&
-      (editTitle.trim() !== localTodo!.title ||
-        editNotes !== (localTodo!.notes ?? ""));
+      canEdit &&
+      (editTitle.trim() !== baselineTitle || editNotes !== baselineNotes);
+    const matchedAgent =
+      (agents ?? []).find(
+        (a) =>
+          (task.agentName &&
+            a.name.toLowerCase() === task.agentName.toLowerCase()) ||
+          (localTodo?.source_terminal_id &&
+            a.terminalId === localTodo.source_terminal_id),
+      ) ?? null;
+
+    const handleAddTag = () => {
+      const cleaned = newTagInput.trim().replace(/^#+/, "");
+      if (!cleaned || !onUpdateLocalTask) return;
+      if (editTags.includes(cleaned)) {
+        setNewTagInput("");
+        return;
+      }
+      const next = [...editTags, cleaned];
+      setEditTags(next);
+      setNewTagInput("");
+      void onUpdateLocalTask(task.id, { tags: next });
+    };
+
+    const handleRemoveTag = (tagToRemove: string) => {
+      if (!onUpdateLocalTask) return;
+      const next = editTags.filter((t) => t !== tagToRemove);
+      setEditTags(next);
+      void onUpdateLocalTask(task.id, { tags: next });
+    };
 
     return (
       <div className="flex h-full min-h-0 flex-col bg-background text-foreground">
-        {/* Detail Header */}
+        {/* Section 1A: Detail Header */}
         <div className="flex h-12 shrink-0 items-center justify-between gap-2 px-4">
           <div className="flex min-w-0 items-center gap-2">
-            <span
-              className={cn(
-                "h-2 w-2 shrink-0 rounded-full",
-                statusDotClass(task.status),
-              )}
-            />
-            <span className="font-mono text-xs font-semibold text-foreground-secondary">
+            <span className="font-mono text-xs font-semibold text-foreground">
               {task.ref}
             </span>
+            <span className="text-foreground-muted">·</span>
+            <Badge variant="secondary" className="text-[11px]">
+              {promotable
+                ? isZh
+                  ? "本地"
+                  : "Local"
+                : originList
+                  ? originList.name
+                  : task.listKey}
+            </Badge>
+            {!promotable ? (
+              <Badge
+                variant="secondary"
+                className="border-brand/25 bg-brand/10 text-[10.5px] text-brand"
+              >
+                Cloud
+              </Badge>
+            ) : null}
           </div>
           <Button
             variant="ghost"
@@ -500,128 +666,202 @@ export function CloudMultiListView({
           </Button>
         </div>
 
-        {/* Inner White CardPanel */}
-        <div className="-mx-px -mb-px flex min-h-0 flex-1 flex-col gap-5 overflow-y-auto rounded-t-xl border-t border-border-outline bg-surface p-4">
-          <div className="flex flex-col gap-2.5">
-            {localTodo && onUpdateLocalTask ? (
-              <>
-                <Input
-                  size="sm"
-                  value={editTitle}
-                  onChange={(e) => setEditTitle(e.target.value)}
-                  placeholder={isZh ? "任务标题" : "Task title"}
-                  className="font-sans text-[14px] font-semibold"
-                />
-                <Textarea
-                  rows={4}
-                  value={editNotes}
-                  onChange={(e) => setEditNotes(e.target.value)}
-                  placeholder={
-                    isZh
-                      ? "补充描述、上下文或验收标准（支持 Markdown）..."
-                      : "Add description, context, or acceptance criteria (Markdown)..."
+        {/* Inner White CardPanel — Wireframe 3-Section Inspector */}
+        <div className="-mx-px -mb-px flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto rounded-t-xl border-t border-border-outline bg-surface p-4 pb-[max(1rem,env(safe-area-inset-bottom))]">
+          {/* Section 1B: Inline-Editable Title + Compact Metadata Grid */}
+          <div className="flex flex-col gap-3">
+            {canEdit ? (
+              <Input
+                size="sm"
+                value={editTitle}
+                onChange={(e) => setEditTitle(e.target.value)}
+                onBlur={() => {
+                  const trimmed = editTitle.trim();
+                  if (trimmed && trimmed !== baselineTitle && onUpdateLocalTask) {
+                    void onUpdateLocalTask(task.id, { title: trimmed });
                   }
-                  className="text-xs leading-relaxed"
-                />
-                {isEditDirty ? (
-                  <div className="flex justify-end">
-                    <Button
-                      type="button"
-                      variant="default"
-                      size="xs"
-                      disabled={savingEdit || !editTitle.trim()}
-                      onClick={async () => {
-                        if (!editTitle.trim()) return;
-                        setSavingEdit(true);
-                        try {
-                          await onUpdateLocalTask(localTodo.id, {
-                            title: editTitle.trim(),
-                            notes: editNotes,
-                          });
-                        } finally {
-                          setSavingEdit(false);
-                        }
-                      }}
-                    >
-                      {savingEdit ? (
-                        <Loader2 size={12} className="animate-spin" />
-                      ) : (
-                        <Save size={12} strokeWidth={1.8} />
-                      )}
-                      <span>{isZh ? "保存修改" : "Save changes"}</span>
-                    </Button>
-                  </div>
-                ) : null}
-              </>
+                }}
+                placeholder={isZh ? "任务标题" : "Task title"}
+                className="font-sans text-[15px] font-semibold"
+              />
             ) : (
               <h3 className="m-0 font-sans text-[15px] font-semibold leading-snug text-foreground">
                 {task.title}
               </h3>
             )}
 
-            <div className="flex flex-wrap items-center gap-1.5">
-              {localTodo && onUpdateLocalTask ? (
-                <>
-                  <ActionChip
-                    active={task.status !== "done"}
-                    onClick={() =>
-                      void onUpdateLocalTask(localTodo.id, {
-                        status: "not-started",
-                      })
-                    }
-                    className="rounded-md px-2 py-0.5 text-[11px]"
+            {/* Compact 2-column Metadata Grid */}
+            <div className="grid grid-cols-[60px_1fr] items-center gap-x-2.5 gap-y-2 rounded-xl border border-border-outline bg-background/70 px-3 py-2.5 text-xs">
+              <span className="text-foreground-muted">
+                {isZh ? "状态" : "Status"}
+              </span>
+              <div>
+                {canEdit && onUpdateLocalTask ? (
+                  <Select
+                    value={task.status}
+                    onValueChange={(value) => {
+                      if (typeof value === "string") {
+                        void onUpdateLocalTask(task.id, {
+                          status: value as CloudTaskStatus,
+                        });
+                      }
+                    }}
                   >
-                    <span className="h-1.5 w-1.5 rounded-full bg-brand" />
-                    <span>{isZh ? "待办" : "Open"}</span>
-                  </ActionChip>
-                  <ActionChip
-                    active={task.status === "done"}
-                    onClick={() =>
-                      void onUpdateLocalTask(localTodo.id, { status: "done" })
-                    }
-                    className="rounded-md px-2 py-0.5 text-[11px]"
+                    <SelectTrigger
+                      size="sm"
+                      className={cn(
+                        "h-7 w-auto min-w-[112px] text-xs font-medium",
+                        statusBadgeToneClass(task.status),
+                      )}
+                      data-testid="task-detail-status-select"
+                    >
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectPopup>
+                      {ALL_TASK_STATUSES.map((st) => (
+                        <SelectItem key={st} value={st}>
+                          {statusGlyph(st)} {statusLabel(st, isZh)}
+                        </SelectItem>
+                      ))}
+                    </SelectPopup>
+                  </Select>
+                ) : (
+                  <Badge
+                    variant="secondary"
+                    className={cn("gap-1.5", statusBadgeToneClass(task.status))}
                   >
-                    <Check size={11} className="text-success" />
-                    <span>{isZh ? "已完成" : "Done"}</span>
-                  </ActionChip>
-                </>
-              ) : (
-                <Badge variant="secondary" className="gap-1.5">
-                  <span
-                    className={cn(
-                      "h-1.5 w-1.5 rounded-full",
-                      statusDotClass(task.status),
-                    )}
+                    <span>{statusGlyph(task.status)}</span>
+                    <span>{statusLabel(task.status, isZh)}</span>
+                  </Badge>
+                )}
+              </div>
+
+              <span className="inline-flex items-center gap-1 text-foreground-muted">
+                <Calendar size={11} />
+                <span>{isZh ? "排期" : "Dates"}</span>
+              </span>
+              <div className="flex flex-wrap items-center gap-1.5">
+                <Input
+                  size="sm"
+                  type="date"
+                  value={editStartDate}
+                  disabled={!canEdit}
+                  onChange={(e) => {
+                    const next = e.target.value;
+                    setEditStartDate(next);
+                    void onUpdateLocalTask?.(task.id, {
+                      startDate: next || null,
+                    });
+                  }}
+                  aria-label={isZh ? "开始日期" : "Start date"}
+                  className="h-7 w-[124px] font-mono text-[11px]"
+                />
+                <span className="text-foreground-muted">→</span>
+                <Input
+                  size="sm"
+                  type="date"
+                  value={editDueDate}
+                  disabled={!canEdit}
+                  onChange={(e) => {
+                    const next = e.target.value;
+                    setEditDueDate(next);
+                    void onUpdateLocalTask?.(task.id, {
+                      dueDate: next || null,
+                    });
+                  }}
+                  aria-label={isZh ? "截止日期" : "Due date"}
+                  className="h-7 w-[124px] font-mono text-[11px]"
+                />
+              </div>
+
+              <span className="inline-flex items-center gap-1 text-foreground-muted">
+                <Tag size={11} />
+                <span>{isZh ? "标签" : "Tags"}</span>
+              </span>
+              <div className="flex flex-wrap items-center gap-1.5">
+                {editTags.map((tag) => (
+                  <Badge
+                    key={tag}
+                    variant="secondary"
+                    className="gap-1 py-0.5 text-[11px]"
+                  >
+                    <span>#{tag}</span>
+                    {canEdit ? (
+                      <UnstyledAction
+                        onClick={() => handleRemoveTag(tag)}
+                        aria-label={`Remove ${tag}`}
+                        className="text-foreground-muted hover:text-foreground"
+                      >
+                        <X size={10} />
+                      </UnstyledAction>
+                    ) : null}
+                  </Badge>
+                ))}
+                {canEdit ? (
+                  <Input
+                    size="sm"
+                    value={newTagInput}
+                    onChange={(e) => setNewTagInput(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter") {
+                        e.preventDefault();
+                        handleAddTag();
+                      }
+                    }}
+                    placeholder={isZh ? "+ 标签" : "+ tag"}
+                    className="h-6 w-20 text-[11px]"
                   />
-                  <span>{statusLabel(task.status, isZh)}</span>
-                </Badge>
-              )}
-              <Badge variant="secondary">
-                {promotable
-                  ? isZh
-                    ? "本地任务"
-                    : "Local Task"
-                  : `${task.listKey}${originList ? ` · ${originList.name}` : ""}`}
-              </Badge>
-              {task.machineName ? (
-                <Badge variant="mono">{task.machineName}</Badge>
-              ) : null}
+                ) : null}
+              </div>
             </div>
           </div>
 
-          {/* Assign to Bot section */}
-          {agents && agents.length > 0 && onAssignTaskToBot ? (
-            <div className="flex flex-col gap-2 border-t border-border-outline pt-4">
-              <span className="inline-flex items-center gap-1.5 font-sans text-[11.5px] font-medium text-foreground-muted">
-                <Sparkles size={12} strokeWidth={1.8} />
-                <span>{isZh ? "指派给智能体执行" : "Assign to Agent"}</span>
-              </span>
+          {/* Section 2: Bot Execution Handoff Card */}
+          <div className="flex flex-col gap-2.5 rounded-xl border border-brand/25 bg-brand/5 p-3">
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex min-w-0 items-center gap-2">
+                <StatusDot
+                  tone={
+                    matchedAgent?.status === "working"
+                      ? "run"
+                      : matchedAgent?.status === "waiting"
+                        ? "wa"
+                        : matchedAgent?.status === "idle"
+                          ? "ok"
+                          : "offline"
+                  }
+                  size="sm"
+                />
+                <span className="truncate font-sans text-xs font-semibold text-foreground">
+                  {matchedAgent
+                    ? `${matchedAgent.name}${task.machineName ? ` · ${task.machineName}` : ""}`
+                    : task.agentName
+                      ? `${task.agentName}${task.machineName ? ` · ${task.machineName}` : ""}`
+                      : isZh
+                        ? "交给 Bot 执行"
+                        : "Hand off to a Bot"}
+                </span>
+              </div>
+              {onOpenChat && (matchedAgent || task.agentName) ? (
+                <Button
+                  size="xs"
+                  variant="default"
+                  onClick={() => onOpenChat(task)}
+                  className="shrink-0 gap-1"
+                >
+                  <MessageSquare size={12} />
+                  <span>{isZh ? "打开对话 →" : "Open Chat →"}</span>
+                </Button>
+              ) : null}
+            </div>
+
+            {agents && agents.length > 0 && onAssignTaskToBot ? (
               <div className="flex flex-wrap items-center gap-1.5">
                 {agents.map((agent) => (
                   <ActionChip
                     key={agent.id}
                     onClick={() => onAssignTaskToBot(task, agent)}
-                    className="rounded-md px-2.5 py-1 text-xs"
+                    className="rounded-md bg-surface px-2 py-0.5 text-[11.5px]"
                   >
                     <StatusDot
                       tone={
@@ -639,8 +879,97 @@ export function CloudMultiListView({
                   </ActionChip>
                 ))}
               </div>
+            ) : null}
+          </div>
+
+          {/* Section 3: Markdown Description (Preview | Edit) */}
+          <div className="flex flex-col gap-2">
+            <div className="flex items-center justify-between gap-2">
+              <span className="font-sans text-xs font-semibold text-foreground-secondary">
+                {isZh ? "描述" : "Description"}
+              </span>
+              {canEdit ? (
+                <SegmentedControl size="sm">
+                  <SegmentedControlItem
+                    aria-pressed={descMode === "preview"}
+                    onClick={() => setDescMode("preview")}
+                    className="gap-1 px-2 text-[11px]"
+                  >
+                    <Eye size={11} />
+                    <span>{isZh ? "预览" : "Preview"}</span>
+                  </SegmentedControlItem>
+                  <SegmentedControlItem
+                    aria-pressed={descMode === "edit"}
+                    onClick={() => setDescMode("edit")}
+                    className="gap-1 px-2 text-[11px]"
+                  >
+                    <Pencil size={11} />
+                    <span>{isZh ? "编辑" : "Edit"}</span>
+                  </SegmentedControlItem>
+                </SegmentedControl>
+              ) : null}
             </div>
-          ) : null}
+
+            {descMode === "edit" && canEdit ? (
+              <div className="flex flex-col gap-2">
+                <Textarea
+                  rows={5}
+                  value={editNotes}
+                  onChange={(e) => setEditNotes(e.target.value)}
+                  placeholder={
+                    isZh
+                      ? "补充描述、上下文或验收标准（支持 Markdown）..."
+                      : "Add description, context, or acceptance criteria (Markdown)..."
+                  }
+                  className="text-xs leading-relaxed"
+                />
+                {isEditDirty ? (
+                  <div className="flex justify-end">
+                    <Button
+                      type="button"
+                      variant="default"
+                      size="xs"
+                      disabled={savingEdit || !editTitle.trim()}
+                      onClick={async () => {
+                        if (!editTitle.trim() || !onUpdateLocalTask) return;
+                        setSavingEdit(true);
+                        try {
+                          await onUpdateLocalTask(task.id, {
+                            title: editTitle.trim(),
+                            notes: editNotes,
+                          });
+                          setDescMode("preview");
+                        } finally {
+                          setSavingEdit(false);
+                        }
+                      }}
+                    >
+                      {savingEdit ? (
+                        <Loader2 size={12} className="animate-spin" />
+                      ) : (
+                        <Save size={12} strokeWidth={1.8} />
+                      )}
+                      <span>{isZh ? "保存描述" : "Save"}</span>
+                    </Button>
+                  </div>
+                ) : null}
+              </div>
+            ) : editNotes.trim() ? (
+              <div
+                className="prose prose-xs dark:prose-invert max-w-none rounded-xl border border-border-outline bg-background/50 p-3 text-xs leading-relaxed"
+                dangerouslySetInnerHTML={{
+                  __html: renderSafeMarkdownHtml(editNotes),
+                }}
+              />
+            ) : (
+              <UnstyledAction
+                onClick={() => canEdit && setDescMode("edit")}
+                className="rounded-xl border border-dashed border-border-outline px-3 py-4 text-left text-xs text-foreground-muted hover:border-border hover:text-foreground"
+              >
+                {isZh ? "点击添加描述或验收标准…" : "Click to add description…"}
+              </UnstyledAction>
+            )}
+          </div>
 
           {/* Actions section */}
           <div className="flex flex-col gap-2.5 border-t border-border-outline pt-4">
@@ -926,61 +1255,232 @@ export function CloudMultiListView({
               </div>
             </div>
           ) : null}
+          {/* Desktop Inline Quick-Add Bar (Enter to create, parses #tags) */}
+          {onCreateLocalTask && !createOpen ? (
+            <div className="hidden items-center gap-2 border-b border-border-outline bg-background/40 px-4 py-2.5 sm:flex">
+              <Plus size={14} className="shrink-0 text-foreground-muted" />
+              <Input
+                size="sm"
+                value={quickAddValue}
+                disabled={quickAdding}
+                onChange={(e) => setQuickAddValue(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter" && !e.shiftKey) {
+                    e.preventDefault();
+                    void handleQuickAddSubmit();
+                  }
+                }}
+                placeholder={
+                  isZh
+                    ? "快速添加任务，支持 #标签，回车即建…"
+                    : "Quick-add task (supports #tags), press Enter…"
+                }
+                data-testid="tasks-quick-add-input"
+                className="flex-1 text-xs"
+              />
+              {quickAddValue.trim() ? (
+                <Button
+                  size="xs"
+                  variant="default"
+                  disabled={quickAdding}
+                  onClick={() => void handleQuickAddSubmit()}
+                >
+                  {quickAdding ? (
+                    <Loader2 size={12} className="animate-spin" />
+                  ) : (
+                    <span>{isZh ? "新建" : "Add"}</span>
+                  )}
+                </Button>
+              ) : null}
+            </div>
+          ) : null}
+
           {visibleTasks.length === 0 ? (
             <div className="px-4 py-8 text-center font-sans text-[12.5px] text-foreground-muted">
               {isZh ? "当前筛选条件下暂无任务" : "No tasks match the current filter."}
             </div>
           ) : (
-            visibleTasks.map((task) => {
-              const active = selectedTask?.id === task.id;
-              const originList = listMap.get(task.listKey);
-              const showOriginTag =
-                selectedListKey === "ALL" && !isPromotableLocalTask(task);
+            ALL_TASK_STATUSES.map((statusKey) => {
+              const groupItems = visibleTasks.filter(
+                (item) => item.status === statusKey,
+              );
+              if (groupItems.length === 0) return null;
+              const isDoneGroup = statusKey === "done";
+              const collapsed =
+                isDoneGroup && !doneExpanded && !effectiveQuery.trim();
 
               return (
-                <UnstyledAction
-                  key={task.id}
-                  role="listitem"
-                  data-testid={`task-row-${task.ref}`}
-                  onClick={() => {
-                    setSelectedTaskId(task.id);
-                    onSelectTask?.(task);
-                  }}
-                  className={cn(
-                    "flex w-full items-center justify-between gap-3 border-b border-border-outline px-4 py-3 text-left transition-colors",
-                    active
-                      ? "bg-surface-hover/55 text-foreground"
-                      : "bg-surface text-foreground hover:bg-surface-hover/35",
-                  )}
-                >
-                  <div className="flex min-w-0 flex-1 items-center gap-2.5">
-                    <span
-                      className={cn(
-                        "h-1.5 w-1.5 shrink-0 rounded-full",
-                        statusDotClass(task.status),
-                      )}
-                      title={statusLabel(task.status, isZh)}
-                      aria-label={statusLabel(task.status, isZh)}
-                    />
-                    <span className="shrink-0 font-mono text-xs font-semibold text-foreground-secondary">
-                      {task.ref}
+                <div key={statusKey} className="flex flex-col">
+                  <UnstyledAction
+                    onClick={() => {
+                      if (isDoneGroup) setDoneExpanded((prev) => !prev);
+                    }}
+                    className={cn(
+                      "flex items-center gap-1.5 border-b border-border-outline/70 bg-background/55 px-4 py-1.5 text-[11px] font-semibold tracking-wide text-foreground-muted",
+                      isDoneGroup && "cursor-pointer hover:text-foreground",
+                    )}
+                  >
+                    {collapsed ? (
+                      <ChevronRight size={12} />
+                    ) : (
+                      <ChevronDown size={12} />
+                    )}
+                    <span>{statusLabel(statusKey, isZh)}</span>
+                    <span className="font-mono text-[10.5px] opacity-75">
+                      ({groupItems.length})
                     </span>
-                    <span className="min-w-0 flex-1 truncate font-sans text-[13.5px] font-medium text-foreground">
-                      {task.title}
-                    </span>
-                  </div>
-
-                  <div className="flex shrink-0 items-center gap-2">
-                    {showOriginTag ? (
-                      <Badge variant="secondary" className="text-[11px]">
-                        {originList ? originList.name : task.listKey}
-                      </Badge>
+                    {collapsed ? (
+                      <span className="ml-1 font-normal opacity-70">
+                        · {isZh ? "点击展开" : "Click to expand"}
+                      </span>
                     ) : null}
-                    <span className="text-xs text-foreground-muted">
-                      {statusLabel(task.status, isZh)}
-                    </span>
-                  </div>
-                </UnstyledAction>
+                  </UnstyledAction>
+
+                  {!collapsed
+                    ? groupItems.map((task) => {
+                        const active = selectedTask?.id === task.id;
+                        const originList = listMap.get(task.listKey);
+                        const localTodo = hubTodoById.get(task.id) ?? null;
+                        const showOriginTag =
+                          selectedListKey === "ALL" &&
+                          !isPromotableLocalTask(task);
+                        const rowTags = localTodo?.tags ?? [];
+                        const rowDue = localTodo?.due_date ?? null;
+                        const rowAgent =
+                          (agents ?? []).find(
+                            (a) =>
+                              (task.agentName &&
+                                a.name.toLowerCase() ===
+                                  task.agentName.toLowerCase()) ||
+                              (localTodo?.source_terminal_id &&
+                                a.terminalId === localTodo.source_terminal_id),
+                          ) ?? null;
+
+                        return (
+                          <div
+                            key={task.id}
+                            role="listitem"
+                            data-testid={`task-row-${task.ref}`}
+                            className={cn(
+                              "flex w-full items-center justify-between gap-2.5 border-b border-border-outline px-4 py-2.5 transition-colors",
+                              active
+                                ? "bg-brand/6 text-foreground"
+                                : "bg-surface text-foreground hover:bg-surface-hover/35",
+                            )}
+                          >
+                            {/* Clickable 4-state status icon menu */}
+                            {onUpdateLocalTask ? (
+                              <Menu>
+                                <MenuTrigger
+                                  aria-label={statusLabel(task.status, isZh)}
+                                  title={statusLabel(task.status, isZh)}
+                                  className={cn(
+                                    "inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-full border text-[11px] font-bold transition-transform hover:scale-105",
+                                    statusBadgeToneClass(task.status),
+                                  )}
+                                >
+                                  {statusGlyph(task.status)}
+                                </MenuTrigger>
+                                <MenuPopup align="start">
+                                  {ALL_TASK_STATUSES.map((st) => (
+                                    <MenuItem
+                                      key={st}
+                                      onClick={() =>
+                                        void onUpdateLocalTask(task.id, {
+                                          status: st,
+                                        })
+                                      }
+                                    >
+                                      <span className="mr-1.5">
+                                        {statusGlyph(st)}
+                                      </span>
+                                      <span>{statusLabel(st, isZh)}</span>
+                                    </MenuItem>
+                                  ))}
+                                </MenuPopup>
+                              </Menu>
+                            ) : (
+                              <span
+                                className={cn(
+                                  "inline-flex h-4 w-4 shrink-0 items-center justify-center rounded-full border text-[10px]",
+                                  statusBadgeToneClass(task.status),
+                                )}
+                                title={statusLabel(task.status, isZh)}
+                                aria-label={statusLabel(task.status, isZh)}
+                              >
+                                {statusGlyph(task.status)}
+                              </span>
+                            )}
+
+                            {/* Main clickable row body */}
+                            <UnstyledAction
+                              onClick={() => {
+                                setSelectedTaskId(task.id);
+                                onSelectTask?.(task);
+                              }}
+                              className="flex min-w-0 flex-1 flex-col gap-0.5 text-left"
+                            >
+                              <span className="truncate font-sans text-[13.5px] font-medium text-foreground">
+                                {task.title}
+                              </span>
+                              <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-foreground-muted">
+                                <span className="font-mono font-medium">
+                                  {task.ref}
+                                </span>
+                                {showOriginTag ? (
+                                  <Badge
+                                    variant="secondary"
+                                    className="px-1.5 py-0 text-[10px]"
+                                  >
+                                    {originList
+                                      ? originList.name
+                                      : task.listKey}
+                                  </Badge>
+                                ) : null}
+                                {rowTags.slice(0, 2).map((tag) => (
+                                  <span
+                                    key={tag}
+                                    className="rounded bg-surface-muted px-1.5 py-0 text-[10.5px] text-foreground-secondary"
+                                  >
+                                    #{tag}
+                                  </span>
+                                ))}
+                                {rowDue ? (
+                                  <span className="font-mono text-[10.5px]">
+                                    {rowDue}
+                                  </span>
+                                ) : null}
+                              </div>
+                            </UnstyledAction>
+
+                            {/* Live Bot status pill */}
+                            {rowAgent || task.agentName ? (
+                              <ActionChip
+                                onClick={() => onOpenChat?.(task)}
+                                className="hidden shrink-0 rounded-full px-2 py-0.5 text-[11px] sm:inline-flex"
+                              >
+                                <StatusDot
+                                  tone={
+                                    rowAgent?.status === "working"
+                                      ? "run"
+                                      : rowAgent?.status === "waiting"
+                                        ? "wa"
+                                        : rowAgent?.status === "idle"
+                                          ? "ok"
+                                          : "offline"
+                                  }
+                                  size="sm"
+                                />
+                                <span className="max-w-[96px] truncate">
+                                  {rowAgent?.name ?? task.agentName}
+                                </span>
+                              </ActionChip>
+                            ) : null}
+                          </div>
+                        );
+                      })
+                    : null}
+                </div>
               );
             })
           )}
