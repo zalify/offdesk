@@ -92,7 +92,7 @@ async fn open_hub_socket(url: &str, timeout: Duration) -> Result<HubSocket, Stri
     Ok(ws_stream)
 }
 
-enum OutboundHubMessage {
+pub(crate) enum OutboundHubMessage {
     Json(MachineToHub),
     AttachOutput {
         attach_id: String,
@@ -944,6 +944,10 @@ async fn handle_hub_message(
         HubToMachine::OpenPreviewStream { .. } => {}, // handled by connection-owned JoinSet
         HubToMachine::ProbeAgents => report_installed_agents(send_tx.clone()),
         HubToMachine::ProbeModelUsage => report_model_usage(send_tx.clone()),
+        HubToMachine::UpgradeNode {
+            request_id,
+            target_version,
+        } => crate::self_upgrade::spawn_upgrade(request_id, target_version, send_tx.clone()),
         HubToMachine::CreateTerminal {
             request_id,
             cwd,

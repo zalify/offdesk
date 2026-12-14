@@ -1,6 +1,15 @@
 // Client for terminal Bots and the work-item ledger (hub routes in terminal_bots.rs).
 
-import type { AgentPermissionMode, BotSleepState, InstalledAgent, MachineModelUsageSnapshot, StartAgentRun, StartedAgentRun } from "@offdesk/shared";
+import type {
+  AgentPermissionMode,
+  BotSleepState,
+  HubVersionInfo,
+  InstalledAgent,
+  MachineModelUsageSnapshot,
+  StartAgentRun,
+  StartedAgentRun,
+  UpgradeAcceptedResponse,
+} from "@offdesk/shared";
 import { orchRequest } from "./orchestrationApi";
 import { spaceScopeQuery, type SpaceScope } from "./botsModel";
 
@@ -360,6 +369,36 @@ export async function refreshMachineUsage(machineId: string): Promise<void> {
 /** Ask all online machines to re-collect their remaining LLM usage immediately. */
 export async function refreshAllMachinesUsage(): Promise<void> {
   await orchRequest<unknown>("POST", "/api/machines/usage/refresh");
+}
+
+/** Hub's own version and the latest published release. */
+export async function getHubVersion(
+  signal?: AbortSignal,
+): Promise<HubVersionInfo> {
+  return orchRequest<HubVersionInfo>("GET", "/api/version", undefined, signal);
+}
+
+/** Remotely upgrade an online machine's `offdesk-node` (or `ODK.app`). */
+export async function upgradeMachineNode(
+  machineId: string,
+  targetVersion?: string,
+): Promise<UpgradeAcceptedResponse> {
+  return orchRequest<UpgradeAcceptedResponse>(
+    "POST",
+    `/api/machines/${encodeURIComponent(machineId)}/upgrade`,
+    targetVersion ? { target_version: targetVersion } : {},
+  );
+}
+
+/** Remotely upgrade the connected `offdesk-hub` process. */
+export async function upgradeHub(
+  targetVersion?: string,
+): Promise<UpgradeAcceptedResponse> {
+  return orchRequest<UpgradeAcceptedResponse>(
+    "POST",
+    "/api/hub/upgrade",
+    targetVersion ? { target_version: targetVersion } : {},
+  );
 }
 
 // --- the Space's dispatcher (hub routes in dispatcher.rs) ------------------------------

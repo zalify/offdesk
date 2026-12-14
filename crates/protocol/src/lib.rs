@@ -1455,6 +1455,17 @@ pub struct MachineModelUsageSnapshot {
     pub usage: Option<MachineModelUsage>,
 }
 
+/// Lifecycle stage of a remote Hub or Node self-upgrade.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum UpgradeStage {
+    Downloading,
+    Installing,
+    Restarting,
+    Completed,
+    Failed,
+}
+
 /// Where the node listens for agents' hooks and reports (`offdesk hook`, `offdesk run`):
 /// a Unix socket in the config directory, readable only by its user.
 pub fn agent_socket_path() -> std::path::PathBuf {
@@ -2281,6 +2292,13 @@ pub enum HubToMachine {
     /// `MachineToHub::ModelUsage`.
     #[serde(rename = "probe_model_usage")]
     ProbeModelUsage,
+    /// Download and atomically install `target_version` of `offdesk-node` (or `ODK.app`),
+    /// then restart the node service without disrupting tmux sessions.
+    #[serde(rename = "upgrade_node")]
+    UpgradeNode {
+        request_id: String,
+        target_version: String,
+    },
     #[serde(rename = "open_preview_stream")]
     OpenPreviewStream {
         stream_id: String,
@@ -2985,6 +3003,15 @@ pub enum MachineToHub {
     /// Remaining LLM usage snapshot for the coding agents logged in on this machine.
     #[serde(rename = "model_usage")]
     ModelUsage { usage: MachineModelUsage },
+    /// Progress update during a remote node self-upgrade.
+    #[serde(rename = "upgrade_progress")]
+    UpgradeProgress {
+        request_id: String,
+        target_version: String,
+        stage: UpgradeStage,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        message: Option<String>,
+    },
     #[serde(rename = "agent_signal")]
     AgentSignal {
         terminal_id: String,
@@ -3104,6 +3131,21 @@ pub enum BrowserEvent {
     MachineModelUsage {
         machine_id: String,
         usage: MachineModelUsage,
+    },
+    #[serde(rename = "machine_upgrade_progress")]
+    MachineUpgradeProgress {
+        machine_id: String,
+        target_version: String,
+        stage: UpgradeStage,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        message: Option<String>,
+    },
+    #[serde(rename = "hub_upgrade_progress")]
+    HubUpgradeProgress {
+        target_version: String,
+        stage: UpgradeStage,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        message: Option<String>,
     },
     #[serde(rename = "mode_changed")]
     ModeChanged {

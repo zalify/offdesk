@@ -1068,6 +1068,25 @@ impl MachineManager {
             .collect()
     }
 
+    /// Returns `(node_version, os, home_dir)` for an online machine, or `None` if offline.
+    pub async fn online_machine_upgrade_info(
+        &self,
+        machine_id: &str,
+    ) -> Option<(Option<String>, String, String)> {
+        let machines = self.machines.lock().await;
+        let conn = machines.get(machine_id)?;
+        Some((
+            conn.version.clone(),
+            conn.info.os.clone(),
+            conn.info.home_dir.clone(),
+        ))
+    }
+
+    /// Broadcasts a `BrowserEvent` to a specific user's connected clients.
+    pub fn broadcast_to_user(&self, user_id: String, event: BrowserEvent) {
+        self.send_event(Some(user_id), event);
+    }
+
     /// A terminal's attention changed: its open run waits on a person while the screen
     /// shows a confirmation, and works again once it's gone.
     pub(super) fn on_run_attention(

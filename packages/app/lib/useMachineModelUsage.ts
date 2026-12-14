@@ -1,26 +1,72 @@
-import { useCallback, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import type { MachineModelUsageSnapshot } from "@offdesk/shared";
+import type { HubVersionInfo, MachineModelUsageSnapshot } from "@offdesk/shared";
 import {
+  getHubVersion,
   listMachinesUsage,
   refreshAllMachinesUsage,
   refreshMachineUsage,
+  upgradeHub as upgradeHubApi,
+  upgradeMachineNode,
 } from "./terminalBotsApi";
 
 export const MACHINES_USAGE_QUERY_KEY = ["offdesk", "machines-model-usage"] as const;
+export const HUB_VERSION_QUERY_KEY = ["offdesk", "hub-version"] as const;
+
+export interface MachineUpgradeState {
+  status: "upgrading" | "error";
+  targetVersion: string;
+  message?: string;
+}
 
 export interface UseMachineModelUsageResult {
   snapshots: MachineModelUsageSnapshot[];
   byMachineId: Record<string, MachineModelUsageSnapshot>;
+  hubVersion: HubVersionInfo | null;
+  /** Highest known target version (`latest` release, falling back to Hub's own version). */
+  latestVersion: string | null;
   loading: boolean;
   refreshing: boolean;
   error: string | null;
+  upgradingMachines: Record<string, MachineUpgradeState>;
+  hubUpgradeState: MachineUpgradeState | null;
   refresh: (machineId?: string) => Promise<void>;
+  upgradeMachine: (machineId: string, targetVersion?: string) => Promise<void>;
+  upgradeHub: (targetVersion?: string) => Promise<void>;
+}
+
+export function isVersionBehind(
+  current: string | undefined | null,
+  target: string | undefined | null,
+): boolean {
+  if (!target) return false;
+  if (!current) return true;
+  const parse = (v: string) =>
+    v
+      .trim()
+      .replace(/^v/i, "")
+      .split(".")
+      .slice(0, 3)
+      .map((n) => Number.parseInt(n, 10) || 0);
+  const [cMaj = 0, cMin = 0, cPat = 0] = parse(current);
+  const [tMaj = 0, tMin = 0, tPat = 0] = parse(target);
+  if (tMaj !== cMaj) return tMaj > cMaj;
+  if (tMin !== cMin) return tMin > cMin;
+  return tPat > cPat;
 }
 
 export function useMachineModelUsage(enabled = true): UseMachineModelUsageResult {
   const queryClient = useQueryClient();
   const [refreshing, setRefreshing] = useState(false);
+  const [upgradingMachines, setUpgradingMachines] = useState<
+    Record<string, MachineUpgradeState>
+  >({});
+  const [hubUpgradeState, setHubUpgradeState] =
+    useState<MachineUpgradeState | null>(null);
+
+  const hasActiveUpgrades =
+    hubUpgradeState?.status === "upgrading" ||
+    Object.values(upgradingMachines).some((s) => s.status === "upgrading");
 
   const query = useQuery<MachineModelUsageSnapshot[], Error>({
     queryKey: MACHINES_USAGE_QUERY_KEY,
@@ -28,9 +74,51 @@ export function useMachineModelUsage(enabled = true): UseMachineModelUsageResult
     enabled,
     staleTime: 30_000,
     refetchOnWindowFocus: true,
-    refetchInterval: enabled ? 90_000 : false,
+    refetchInterval: enabled ? (hasActiveUpgrades ? 4_000 : 90_000) : false,
     retry: 1,
   });
+
+  const versionQuery = useQuery<HubVersionInfo, Error>({
+    queryKey: HUB_VERSION_QUERY_KEY,
+    queryFn: ({ signal }) => getHubVersion(signal),
+    enabled,
+    staleTime: 60_000,
+    refetchOnWindowFocus: true,
+    refetchInterval: enabled && hubUpgradeState?.status === "upgrading" ? 4_000 : false,
+    retry: 1,
+  });
+
+  const snapshots = query.data ?? [];
+  const hubVersion = versionQuery.data ?? null;
+  const latestVersion = hubVersion?.latest || hubVersion?.hub || null;
+
+  // Auto-clear machine upgrade state once its reported node_version catches up.
+  useEffect(() => {
+    setUpgradingMachines((prev) => {
+      let changed = false;
+      const next = { ...prev };
+      for (const [machineId, state] of Object.entries(prev)) {
+        if (state.status !== "upgrading") continue;
+        const snap = snapshots.find((s) => s.machine_id === machineId);
+        if (snap?.online && !isVersionBehind(snap.node_version, state.targetVersion)) {
+          delete next[machineId];
+          changed = true;
+        }
+      }
+      return changed ? next : prev;
+    });
+  }, [snapshots]);
+
+  // Auto-clear hub upgrade state once hub version catches up.
+  useEffect(() => {
+    if (
+      hubUpgradeState?.status === "upgrading" &&
+      hubVersion &&
+      !isVersionBehind(hubVersion.hub, hubUpgradeState.targetVersion)
+    ) {
+      setHubUpgradeState(null);
+    }
+  }, [hubUpgradeState, hubVersion]);
 
   const refresh = useCallback(
     async (machineId?: string) => {
@@ -42,11 +130,12 @@ export function useMachineModelUsage(enabled = true): UseMachineModelUsageResult
         } else {
           await refreshAllMachinesUsage();
         }
-        // Give nodes a brief moment to collect and push their fresh snapshot to Hub.
         await new Promise((resolve) => setTimeout(resolve, 2200));
-        await queryClient.invalidateQueries({ queryKey: MACHINES_USAGE_QUERY_KEY });
+        await Promise.all([
+          queryClient.invalidateQueries({ queryKey: MACHINES_USAGE_QUERY_KEY }),
+          queryClient.invalidateQueries({ queryKey: HUB_VERSION_QUERY_KEY }),
+        ]);
       } catch {
-        // Fallback: still re-read whatever Hub currently has cached.
         await queryClient.invalidateQueries({ queryKey: MACHINES_USAGE_QUERY_KEY });
       } finally {
         setRefreshing(false);
@@ -55,7 +144,63 @@ export function useMachineModelUsage(enabled = true): UseMachineModelUsageResult
     [queryClient, refreshing],
   );
 
-  const snapshots = query.data ?? [];
+  const upgradeMachine = useCallback(
+    async (machineId: string, targetVersion?: string) => {
+      const target = targetVersion || latestVersion || "";
+      setUpgradingMachines((prev) => ({
+        ...prev,
+        [machineId]: {
+          status: "upgrading",
+          targetVersion: target,
+        },
+      }));
+      try {
+        const res = await upgradeMachineNode(machineId, target || undefined);
+        setUpgradingMachines((prev) => ({
+          ...prev,
+          [machineId]: {
+            status: "upgrading",
+            targetVersion: res.target_version,
+          },
+        }));
+      } catch (err) {
+        setUpgradingMachines((prev) => ({
+          ...prev,
+          [machineId]: {
+            status: "error",
+            targetVersion: target,
+            message: err instanceof Error ? err.message : String(err),
+          },
+        }));
+      }
+    },
+    [latestVersion],
+  );
+
+  const upgradeHub = useCallback(
+    async (targetVersion?: string) => {
+      const target = targetVersion || hubVersion?.latest || "";
+      setHubUpgradeState({
+        status: "upgrading",
+        targetVersion: target,
+      });
+      try {
+        const res = await upgradeHubApi(target || undefined);
+        setHubUpgradeState({
+          status: "upgrading",
+          targetVersion: res.target_version,
+        });
+      } catch (err) {
+        setHubUpgradeState({
+          status: "error",
+          targetVersion: target,
+          message: err instanceof Error ? err.message : String(err),
+        });
+      }
+    },
+    [hubVersion?.latest],
+  );
+
   const byMachineId: Record<string, MachineModelUsageSnapshot> = {};
   for (const snap of snapshots) {
     byMachineId[snap.machine_id] = snap;
@@ -64,9 +209,15 @@ export function useMachineModelUsage(enabled = true): UseMachineModelUsageResult
   return {
     snapshots,
     byMachineId,
+    hubVersion,
+    latestVersion,
     loading: query.isLoading,
     refreshing,
     error: query.error?.message ?? null,
+    upgradingMachines,
+    hubUpgradeState,
     refresh,
+    upgradeMachine,
+    upgradeHub,
   };
 }

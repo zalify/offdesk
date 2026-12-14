@@ -1,0 +1,323 @@
+//! Self-upgrade for `offdesk-node` triggered remotely from the Hub/App.
+//!
+//! Detects whether this node runs from a signed macOS `ODK.app` bundle or as a
+//! standalone binary, downloads the official release asset, swaps it atomically,
+//! and triggers a service restart (tmux / pty-daemon sessions stay alive).
+
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
+
+use offdesk_protocol::{MachineToHub, UpgradeStage};
+use tokio::sync::mpsc;
+
+use crate::hub_conn::OutboundHubMessage;
+
+static UPGRADING: AtomicBool = AtomicBool::new(false);
+
+const DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(120);
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum InstallMode {
+    MacAppBundle(PathBuf),
+    StandaloneBinary(PathBuf),
+}
+
+/// Strictly validates a semantic version string (`X.Y.Z`, optional leading `v`).
+pub fn validate_version(raw: &str) -> Result<String, String> {
+    let trimmed = raw.trim().strip_prefix('v').unwrap_or(raw.trim());
+    let parts: Vec<&str> = trimmed.split('.').collect();
+    if parts.len() != 3
+        || parts
+            .iter()
+            .any(|p| p.is_empty() || p.len() > 6 || !p.bytes().all(|b| b.is_ascii_digit()))
+    {
+        return Err(format!("invalid target version: {raw}"));
+    }
+    Ok(trimmed.to_string())
+}
+
+/// Detects whether `exe` lives inside a macOS `.app` bundle or is a standalone binary.
+pub fn detect_install_mode(exe: &Path) -> InstallMode {
+    for ancestor in exe.ancestors() {
+        if ancestor.extension().and_then(|e| e.to_str()) == Some("app") {
+            return InstallMode::MacAppBundle(ancestor.to_path_buf());
+        }
+    }
+    InstallMode::StandaloneBinary(exe.to_path_buf())
+}
+
+pub fn platform_target() -> Result<&'static str, String> {
+    match (std::env::consts::OS, std::env::consts::ARCH) {
+        ("macos", "aarch64") => Ok("darwin-arm64"),
+        ("macos", "x86_64") => Ok("darwin-x64"),
+        ("linux", "aarch64") => Ok("linux-arm64"),
+        ("linux", "x86_64") => Ok("linux-x64"),
+        (os, arch) => Err(format!("unsupported platform for remote upgrade: {os}/{arch}")),
+    }
+}
+
+pub fn spawn_upgrade(
+    request_id: String,
+    target_version: String,
+    send_tx: mpsc::Sender<OutboundHubMessage>,
+) {
+    if UPGRADING.swap(true, Ordering::SeqCst) {
+        tokio::spawn(async move {
+            emit_progress(
+                &send_tx,
+                &request_id,
+                &target_version,
+                UpgradeStage::Failed,
+                Some("An upgrade is already in progress on this machine".to_string()),
+            )
+            .await;
+        });
+        return;
+    }
+
+    tokio::spawn(async move {
+        let res = run_upgrade(&request_id, &target_version, &send_tx).await;
+        if let Err(err) = res {
+            tracing::warn!(error = %err, target = %target_version, "remote node self-upgrade failed");
+            emit_progress(
+                &send_tx,
+                &request_id,
+                &target_version,
+                UpgradeStage::Failed,
+                Some(err),
+            )
+            .await;
+        }
+        UPGRADING.store(false, Ordering::SeqCst);
+    });
+}
+
+async fn emit_progress(
+    send_tx: &mpsc::Sender<OutboundHubMessage>,
+    request_id: &str,
+    target_version: &str,
+    stage: UpgradeStage,
+    message: Option<String>,
+) {
+    let _ = send_tx
+        .send(OutboundHubMessage::Json(MachineToHub::UpgradeProgress {
+            request_id: request_id.to_string(),
+            target_version: target_version.to_string(),
+            stage,
+            message,
+        }))
+        .await;
+}
+
+async fn run_upgrade(
+    request_id: &str,
+    raw_version: &str,
+    send_tx: &mpsc::Sender<OutboundHubMessage>,
+) -> Result<(), String> {
+    let version = validate_version(raw_version)?;
+    let exe = std::env::current_exe().map_err(|e| format!("failed to locate current exe: {e}"))?;
+    let mode = detect_install_mode(&exe);
+
+    emit_progress(
+        send_tx,
+        request_id,
+        &version,
+        UpgradeStage::Downloading,
+        Some(format!("Downloading v{version}")),
+    )
+    .await;
+
+    let client = reqwest::Client::builder()
+        .timeout(DOWNLOAD_TIMEOUT)
+        .user_agent(concat!("offdesk-node/", env!("CARGO_PKG_VERSION")))
+        .build()
+        .map_err(|e| format!("http client error: {e}"))?;
+
+    match mode {
+        InstallMode::MacAppBundle(app_path) => {
+            upgrade_mac_app_bundle(&client, &version, &app_path, request_id, send_tx).await?;
+        }
+        InstallMode::StandaloneBinary(bin_path) => {
+            upgrade_standalone_binary(&client, &version, &bin_path, request_id, send_tx).await?;
+        }
+    }
+
+    emit_progress(
+        send_tx,
+        request_id,
+        &version,
+        UpgradeStage::Restarting,
+        Some(format!("Restarting offdesk-node v{version}")),
+    )
+    .await;
+
+    trigger_service_restart();
+    Ok(())
+}
+
+async fn upgrade_mac_app_bundle(
+    client: &reqwest::Client,
+    version: &str,
+    app_path: &Path,
+    request_id: &str,
+    send_tx: &mpsc::Sender<OutboundHubMessage>,
+) -> Result<(), String> {
+    let url = format!(
+        "https://github.com/zalify/ODK/releases/download/v{version}/ODK_universal.app.tar.gz"
+    );
+    let bytes = download_bytes(client, &url).await?;
+
+    emit_progress(
+        send_tx,
+        request_id,
+        version,
+        UpgradeStage::Installing,
+        Some(format!("Installing ODK.app v{version}")),
+    )
+    .await;
+
+    let tmp_dir = std::env::temp_dir().join(format!("offdesk-upgrade-{version}-{}", uuid::Uuid::new_v4()));
+    tokio::fs::create_dir_all(&tmp_dir)
+        .await
+        .map_err(|e| format!("failed to create temp dir: {e}"))?;
+    let tar_path = tmp_dir.join("ODK_universal.app.tar.gz");
+    tokio::fs::write(&tar_path, &bytes)
+        .await
+        .map_err(|e| format!("failed to write archive: {e}"))?;
+
+    let status = tokio::process::Command::new("tar")
+        .args(["-xzf"])
+        .arg(&tar_path)
+        .arg("-C")
+        .arg(&tmp_dir)
+        .status()
+        .await
+        .map_err(|e| format!("failed to run tar: {e}"))?;
+    if !status.success() {
+        let _ = tokio::fs::remove_dir_all(&tmp_dir).await;
+        return Err("failed to extract ODK_universal.app.tar.gz".to_string());
+    }
+
+    let extracted_app = tmp_dir.join("ODK.app");
+    if !extracted_app.join("Contents/MacOS/offdesk-node").is_file() {
+        let _ = tokio::fs::remove_dir_all(&tmp_dir).await;
+        return Err("extracted archive missing ODK.app/Contents/MacOS/offdesk-node".to_string());
+    }
+
+    let backup_path = app_path.with_extension("app.bak");
+    let _ = tokio::fs::remove_dir_all(&backup_path).await;
+    tokio::fs::rename(app_path, &backup_path)
+        .await
+        .map_err(|e| format!("failed to move existing app bundle: {e}"))?;
+    if let Err(err) = tokio::fs::rename(&extracted_app, app_path).await {
+        let _ = tokio::fs::rename(&backup_path, app_path).await;
+        let _ = tokio::fs::remove_dir_all(&tmp_dir).await;
+        return Err(format!("failed to move new app bundle into place: {err}"));
+    }
+    let _ = tokio::fs::remove_dir_all(&backup_path).await;
+    let _ = tokio::fs::remove_dir_all(&tmp_dir).await;
+    Ok(())
+}
+
+async fn upgrade_standalone_binary(
+    client: &reqwest::Client,
+    version: &str,
+    bin_path: &Path,
+    request_id: &str,
+    send_tx: &mpsc::Sender<OutboundHubMessage>,
+) -> Result<(), String> {
+    let target = platform_target()?;
+    let url = format!(
+        "https://github.com/zalify/ODK/releases/download/v{version}/offdesk-node-{target}"
+    );
+    let bytes = download_bytes(client, &url).await?;
+
+    emit_progress(
+        send_tx,
+        request_id,
+        version,
+        UpgradeStage::Installing,
+        Some(format!("Installing offdesk-node v{version}")),
+    )
+    .await;
+
+    let tmp_path = bin_path.with_extension("new");
+    tokio::fs::write(&tmp_path, &bytes)
+        .await
+        .map_err(|e| format!("failed to write new binary: {e}"))?;
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        tokio::fs::set_permissions(&tmp_path, std::fs::Permissions::from_mode(0o755))
+            .await
+            .map_err(|e| format!("failed to chmod new binary: {e}"))?;
+    }
+
+    tokio::fs::rename(&tmp_path, bin_path)
+        .await
+        .map_err(|e| format!("failed to replace binary: {e}"))?;
+    Ok(())
+}
+
+async fn download_bytes(client: &reqwest::Client, url: &str) -> Result<bytes::Bytes, String> {
+    let resp = client
+        .get(url)
+        .send()
+        .await
+        .map_err(|e| format!("download failed ({url}): {e}"))?;
+    if !resp.status().is_success() {
+        return Err(format!("download failed ({url}): HTTP {}", resp.status()));
+    }
+    resp.bytes()
+        .await
+        .map_err(|e| format!("failed reading download body: {e}"))
+}
+
+fn trigger_service_restart() {
+    #[cfg(target_os = "macos")]
+    {
+        let _ = std::process::Command::new("sh")
+            .args([
+                "-c",
+                "sleep 1; launchctl kickstart -k \"gui/$(id -u)/dev.offdesk.node\" >/dev/null 2>&1 || true",
+            ])
+            .spawn();
+    }
+    #[cfg(target_os = "linux")]
+    {
+        let _ = std::process::Command::new("sh")
+            .args([
+                "-c",
+                "sleep 1; systemctl --user restart offdesk-node >/dev/null 2>&1 || true",
+            ])
+            .spawn();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn validates_semver_strictly() {
+        assert_eq!(validate_version("0.49.5").unwrap(), "0.49.5");
+        assert_eq!(validate_version("v0.49.6").unwrap(), "0.49.6");
+        assert!(validate_version("0.49").is_err());
+        assert!(validate_version("0.49.5; rm -rf /").is_err());
+        assert!(validate_version("../0.49.5").is_err());
+    }
+
+    #[test]
+    fn detects_app_bundle_vs_standalone() {
+        assert_eq!(
+            detect_install_mode(Path::new("/Applications/ODK.app/Contents/MacOS/offdesk-node")),
+            InstallMode::MacAppBundle(PathBuf::from("/Applications/ODK.app"))
+        );
+        assert_eq!(
+            detect_install_mode(Path::new("/Users/me/.local/bin/offdesk-node")),
+            InstallMode::StandaloneBinary(PathBuf::from("/Users/me/.local/bin/offdesk-node"))
+        );
+    }
+}

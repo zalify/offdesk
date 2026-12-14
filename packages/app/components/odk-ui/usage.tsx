@@ -1,7 +1,7 @@
 "use client";
 
 import * as React from "react";
-import { Cpu, Laptop, RefreshCw } from "lucide-react";
+import { ArrowUpCircle, Cpu, Laptop, RefreshCw } from "lucide-react";
 import type {
   MachineModelUsageSnapshot,
   ModelUsageBucket,
@@ -9,6 +9,10 @@ import type {
   RunAgent,
 } from "@offdesk/shared";
 import { cn } from "@/lib/cn";
+import {
+  isVersionBehind,
+  type MachineUpgradeState,
+} from "@/lib/useMachineModelUsage";
 import { Button } from "./controls";
 import { Badge, Card, CardPanel, Spinner } from "./surfaces";
 
@@ -93,7 +97,10 @@ export interface MachineModelUsagePanelProps {
   loading?: boolean;
   refreshing?: boolean;
   error?: string | null;
+  latestVersion?: string | null;
+  upgradingMachines?: Readonly<Record<string, MachineUpgradeState>>;
   onRefresh?: (machineId?: string) => void | Promise<void>;
+  onUpgradeMachine?: (machineId: string, targetVersion?: string) => void | Promise<void>;
   locale?: "zh" | "en";
   compact?: boolean;
   className?: string;
@@ -203,12 +210,22 @@ export function MachineModelUsagePanel({
   loading = false,
   refreshing = false,
   error = null,
+  latestVersion = null,
+  upgradingMachines = {},
   onRefresh,
+  onUpgradeMachine,
   locale = "zh",
   compact = false,
   className,
 }: MachineModelUsagePanelProps) {
   const isZh = locale === "zh";
+  const [confirmingId, setConfirmingId] = React.useState<string | null>(null);
+
+  React.useEffect(() => {
+    if (!confirmingId) return;
+    const timer = setTimeout(() => setConfirmingId(null), 5000);
+    return () => clearTimeout(timer);
+  }, [confirmingId]);
 
   if (loading && snapshots.length === 0) {
     return (
@@ -251,9 +268,16 @@ export function MachineModelUsagePanel({
     <div className={cn("flex flex-col gap-3", className)}>
       {snapshots.map((snap) => {
         const providers = snap.usage?.providers ?? [];
+        const upgradeState = upgradingMachines[snap.machine_id];
+        const canUpgrade =
+          Boolean(onUpgradeMachine) &&
+          snap.online &&
+          Boolean(latestVersion) &&
+          isVersionBehind(snap.node_version, latestVersion);
+        const isConfirming = confirmingId === snap.machine_id;
         const body = (
           <div className="flex flex-col gap-2.5">
-            <div className="flex items-center justify-between gap-2">
+            <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex min-w-0 items-center gap-2">
                 <Laptop size={14} strokeWidth={1.8} className="shrink-0 text-foreground-secondary" />
                 <span className="truncate text-sm font-semibold text-foreground-primary">
@@ -271,18 +295,61 @@ export function MachineModelUsagePanel({
                   </Badge>
                 ) : null}
               </div>
-              {onRefresh && snap.online ? (
-                <Button
-                  variant="ghost"
-                  size="sm"
-                  disabled={refreshing}
-                  onClick={() => void onRefresh(snap.machine_id)}
-                >
-                  <RefreshCw size={12} className={cn(refreshing && "animate-spin")} />
-                  <span>{isZh ? "刷新" : "Refresh"}</span>
-                </Button>
-              ) : null}
+              <div className="flex shrink-0 items-center gap-1.5">
+                {upgradeState?.status === "upgrading" ? (
+                  <Badge variant="brand" size="sm" className="gap-1.5">
+                    <Spinner className="size-3" />
+                    <span>
+                      {isZh
+                        ? `正在升级至 v${upgradeState.targetVersion}…`
+                        : `Upgrading to v${upgradeState.targetVersion}…`}
+                    </span>
+                  </Badge>
+                ) : canUpgrade ? (
+                  <Button
+                    variant={isConfirming ? "primary" : "outline"}
+                    size="sm"
+                    onClick={() => {
+                      if (!isConfirming) {
+                        setConfirmingId(snap.machine_id);
+                        return;
+                      }
+                      setConfirmingId(null);
+                      void onUpgradeMachine?.(snap.machine_id, latestVersion ?? undefined);
+                    }}
+                  >
+                    <ArrowUpCircle size={13} strokeWidth={1.8} />
+                    <span>
+                      {isConfirming
+                        ? isZh
+                          ? `确认升级 v${latestVersion}`
+                          : `Confirm v${latestVersion}`
+                        : isZh
+                          ? `升级 v${latestVersion}`
+                          : `Update v${latestVersion}`}
+                    </span>
+                  </Button>
+                ) : null}
+                {onRefresh && snap.online ? (
+                  <Button
+                    variant="ghost"
+                    size="sm"
+                    disabled={refreshing}
+                    onClick={() => void onRefresh(snap.machine_id)}
+                  >
+                    <RefreshCw size={12} className={cn(refreshing && "animate-spin")} />
+                    <span>{isZh ? "刷新" : "Refresh"}</span>
+                  </Button>
+                ) : null}
+              </div>
             </div>
+            {upgradeState?.status === "error" ? (
+              <div className="text-xs text-rose-600 dark:text-rose-400">
+                {isZh
+                  ? `升级失败：${upgradeState.message || "请稍后重试"}`
+                  : `Upgrade failed: ${upgradeState.message || "Please try again"}`}
+              </div>
+            ) : null}
 
             {!snap.online ? (
               <div className="text-xs text-foreground-muted">
