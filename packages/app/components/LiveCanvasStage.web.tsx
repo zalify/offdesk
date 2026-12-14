@@ -50,6 +50,8 @@ export interface LiveCanvasStageProps {
   note?: string;
   syncState?: "synced" | "updating" | "idle";
   onSendInstruction?: (instruction: string, artboardLabel: string) => void;
+  /** Suppresses the internal fullscreen trigger when already hosted inside a fullscreen Dialog. */
+  hideFullscreenButton?: boolean;
   className?: string;
 }
 
@@ -370,97 +372,107 @@ function InfiniteCanvasViewport({
             : "Add an ```html or ```svg block in this doc to render on the infinite canvas"}
         </div>
       ) : (
-        <div
-          style={{
-            position: "absolute",
-            left: 0,
-            top: 0,
-            transform: `translate3d(${view.x}px, ${view.y}px, 0) scale(${view.z})`,
-            transformOrigin: "0 0",
-            willChange: "transform",
-          }}
-        >
-          {placedBoards.map((placed, idx) => {
-            const isFocused = focusIndex === idx;
-            return (
+        /* Render each artboard at real screen coordinates & scaled box dimensions,
+           scaling the <iframe> directly (matching offdesk-cloud). Avoids Android/iOS
+           WebView compositing clip bugs caused by CSS-scaling an ancestor of an iframe. */
+        placedBoards.map((placed, idx) => {
+          const isFocused = focusIndex === idx;
+          const left = view.x + placed.x * view.z;
+          const top = view.y + placed.y * view.z;
+          const scaledW = placed.w * view.z;
+          const scaledH = placed.h * view.z;
+          return (
+            <div
+              key={placed.board.id}
+              onDoubleClick={() => {
+                onFocusIndexChange(idx);
+                fitTarget(idx);
+              }}
+              onPointerUp={() => handleBoardDoubleTap(idx)}
+              style={{
+                position: "absolute",
+                left,
+                top,
+                width: scaledW,
+              }}
+            >
+              {/* Crisp screen-space artboard label above the frame */}
               <div
-                key={placed.board.id}
-                onDoubleClick={() => {
-                  onFocusIndexChange(idx);
-                  fitTarget(idx);
-                }}
-                onPointerUp={() => handleBoardDoubleTap(idx)}
                 style={{
                   position: "absolute",
-                  left: placed.x,
-                  top: placed.y,
-                  width: placed.w,
+                  left: 0,
+                  bottom: "100%",
+                  marginBottom: 6,
+                  maxWidth: Math.max(scaledW, 180),
+                  display: "flex",
+                  alignItems: "center",
+                  gap: 6,
+                  whiteSpace: "nowrap",
+                  overflow: "hidden",
+                  textOverflow: "ellipsis",
+                  fontSize: 12,
+                  lineHeight: "16px",
+                  fontWeight: 600,
+                  color: isFocused
+                    ? "var(--color-brand)"
+                    : "var(--color-foreground-secondary)",
                 }}
               >
-                {/* Artboard label floating above the frame */}
-                <div
+                <span className="truncate">{placed.board.label}</span>
+                <span
                   style={{
-                    position: "absolute",
-                    left: 0,
-                    bottom: "100%",
-                    marginBottom: 10,
-                    display: "flex",
-                    alignItems: "center",
-                    gap: 8,
-                    whiteSpace: "nowrap",
-                    fontSize: Math.round(Math.min(Math.max(13 / view.z, 13), 38)),
-                    fontWeight: 600,
-                    color: isFocused ? "var(--color-brand)" : "var(--color-foreground-secondary)",
+                    fontFamily: "ui-monospace, SFMono-Regular, Menlo, monospace",
+                    fontSize: 11,
+                    opacity: 0.65,
+                    fontWeight: 400,
+                    flexShrink: 0,
                   }}
                 >
-                  <span>{placed.board.label}</span>
-                  <span
-                    style={{
-                      fontFamily: "ui-monospace, SFMono-Regular, Menlo, monospace",
-                      opacity: 0.65,
-                      fontWeight: 400,
-                    }}
-                  >
-                    {placed.w} × {placed.h}
-                  </span>
-                </div>
-
-                {/* Sandboxed artboard frame (pointerEvents: none so pan/pinch never gets trapped) */}
-                <div
-                  style={{
-                    width: placed.w,
-                    height: placed.h,
-                    overflow: "hidden",
-                    borderRadius: 12,
-                    background: "#ffffff",
-                    boxShadow: isFocused
-                      ? "0 0 0 2px var(--color-brand), 0 12px 36px rgba(0,0,0,0.14)"
-                      : "0 0 0 1px rgba(17,17,17,0.1), 0 8px 28px rgba(0,0,0,0.08)",
-                  }}
-                >
-                  {placed.board.srcDoc ? (
-                    <iframe
-                      title={placed.board.label}
-                      sandbox="allow-scripts"
-                      srcDoc={placed.board.srcDoc}
-                      width={placed.w}
-                      height={placed.h}
-                      tabIndex={-1}
-                      style={{
-                        border: 0,
-                        display: "block",
-                        width: placed.w,
-                        height: placed.h,
-                        pointerEvents: "none",
-                        background: "#ffffff",
-                      }}
-                    />
-                  ) : null}
-                </div>
+                  {placed.w} × {placed.h}
+                </span>
               </div>
-            );
-          })}
-        </div>
+
+              {/* Sandboxed artboard frame clipped to exact scaled screen dimensions */}
+              <div
+                style={{
+                  position: "relative",
+                  width: scaledW,
+                  height: scaledH,
+                  overflow: "hidden",
+                  borderRadius: 10,
+                  background: "#ffffff",
+                  boxShadow: isFocused
+                    ? "0 0 0 2px var(--color-brand), 0 8px 24px rgba(0,0,0,0.14)"
+                    : "0 0 0 1px rgba(17,17,17,0.1), 0 4px 18px rgba(0,0,0,0.08)",
+                }}
+              >
+                {placed.board.srcDoc ? (
+                  <iframe
+                    title={placed.board.label}
+                    sandbox="allow-scripts"
+                    srcDoc={placed.board.srcDoc}
+                    width={placed.w}
+                    height={placed.h}
+                    tabIndex={-1}
+                    style={{
+                      position: "absolute",
+                      left: 0,
+                      top: 0,
+                      border: 0,
+                      display: "block",
+                      width: placed.w,
+                      height: placed.h,
+                      transform: `scale(${view.z})`,
+                      transformOrigin: "0 0",
+                      pointerEvents: "none",
+                      background: "#ffffff",
+                    }}
+                  />
+                ) : null}
+              </div>
+            </div>
+          );
+        })
       )}
 
       {/* Clean floating bottom pill controls (Cloud / Figma style) */}
@@ -586,6 +598,7 @@ export function LiveCanvasStage({
   note,
   syncState = "synced",
   onSendInstruction,
+  hideFullscreenButton = false,
   className,
 }: LiveCanvasStageProps) {
   const { locale, t } = useI18n();
@@ -662,7 +675,8 @@ export function LiveCanvasStage({
         placedBoards={placedBoards}
         focusIndex={focusIndex}
         onFocusIndexChange={handleFocusIndexChange}
-        onOpenFullscreen={() => setFullscreenOpen(true)}
+        onOpenFullscreen={hideFullscreenButton ? undefined : () => setFullscreenOpen(true)}
+        isFullscreen={hideFullscreenButton}
         isZh={isZh}
         zoomPresets
         presetZoom={currentZoom}
@@ -744,7 +758,7 @@ export function LiveCanvasStage({
             {taskRef ? <Badge variant="mono">{taskRef}</Badge> : null}
           </DialogTitle>
         </DialogHeader>
-        <DialogBody className="flex h-[82dvh] flex-col overflow-hidden p-0 sm:h-[86vh]">
+        <DialogBody flush className="flex h-[82dvh] flex-col overflow-hidden sm:h-[86vh]">
           <InfiniteCanvasViewport
             placedBoards={placedBoards}
             focusIndex={focusIndex}
