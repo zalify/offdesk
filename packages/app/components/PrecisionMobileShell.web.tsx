@@ -20,7 +20,7 @@ import {
   Sparkles,
   X,
 } from "lucide-react";
-import type { LocalAgentTaskRecord } from "@offdesk/shared";
+import type { LocalAgentTaskRecord, SpaceInfo } from "@offdesk/shared";
 import { cn } from "@/lib/cn";
 import { useVisualViewport } from "@/lib/hooks";
 import { useI18n } from "@/lib/i18n";
@@ -71,6 +71,7 @@ import {
   cleanConversationTitle,
   resolveConversationAgent,
 } from "./PrecisionAgentIcon.web";
+import { PrecisionPixelOffice } from "./PrecisionPixelOffice.web";
 
 export interface PrecisionMobileShellProps {
   viewportWidth: number;
@@ -80,8 +81,10 @@ export interface PrecisionMobileShellProps {
   onSelectThread: (record: LocalAgentTaskRecord) => void;
   onNewChat?: () => void;
   onNewChatInCwd?: (cwd: string) => void;
+  onNewTask?: () => void;
   onNewAgent?: () => void;
   agents?: readonly PrecisionAgentMember[];
+  spaces?: readonly SpaceInfo[];
   onSelectAgent?: (agent: PrecisionAgentMember) => void;
   relay?: PrecisionRelayStatus;
   onRelayClick?: () => void;
@@ -136,8 +139,10 @@ export function PrecisionMobileShell({
   onSelectThread,
   onNewChat,
   onNewChatInCwd,
+  onNewTask,
   onNewAgent,
   agents = [],
+  spaces = [],
   onSelectAgent,
   relay,
   onRelayClick,
@@ -163,6 +168,7 @@ export function PrecisionMobileShell({
   const [stageSheetOpen, setStageSheetOpen] = useState(false);
   const [foldableStageOpen, setFoldableStageOpen] = useState(false);
   const [botChatOpen, setBotChatOpen] = useState(false);
+  const [activeOfficeSpaceId, setActiveOfficeSpaceId] = useState<string>("__all__");
   const visualViewport = useVisualViewport();
 
   const iosTabItems = useMemo<NativeIosTabItem[]>(
@@ -336,23 +342,10 @@ export function PrecisionMobileShell({
     (nav: PrecisionPrimaryView) => {
       setActiveNav(nav);
       if (nav === "bots") {
-        // On phone, tapping the Bots tab returns to the Agents roster.
-        // On foldable, tapping the Bots tab opens the 1:N Agent Workspace.
-        if (!isFoldable) {
-          setBotChatOpen(false);
-          setAgentWorkspaceOpen(false);
-        } else {
-          setBotChatOpen(false);
-          setAgentWorkspaceOpen(true);
-          const target =
-            (selectedAgentId
-              ? agents.find((a) => a.id === selectedAgentId)
-              : null) ??
-            activeAgent ??
-            agents[0] ??
-            null;
-          if (target) setSelectedAgentId(target.id);
-        }
+        // Tapping the Bots tab opens the 2D Pixel Office (with Space isolation)
+        // on both foldable and phone; tapping an agent inside opens Workspace or Chat.
+        setBotChatOpen(false);
+        setAgentWorkspaceOpen(false);
       } else {
         setBotChatOpen(false);
         setAgentWorkspaceOpen(false);
@@ -935,18 +928,69 @@ export function PrecisionMobileShell({
                 foldableStageOpen ? "shrink-0" : "min-w-0 flex-1",
               )}
             >
-              {activeNav === "bots" &&
+              {activeNav === "bots" && !botChatOpen && !agentWorkspaceOpen ? (
+                <PrecisionPixelOffice
+                  agents={agents}
+                  spaces={spaces}
+                  threads={threads}
+                  selectedSpaceId={activeOfficeSpaceId}
+                  onSelectSpace={setActiveOfficeSpaceId}
+                  onOpenAgentWorkspace={(agent) => {
+                    setSelectedAgentId(agent.id);
+                    onSelectAgent?.(agent);
+                    if (renderAgentWorkspace) {
+                      setAgentWorkspaceOpen(true);
+                      setBotChatOpen(false);
+                    } else {
+                      setBotChatOpen(true);
+                    }
+                  }}
+                  onOpenAgentChat={(agent) => {
+                    setSelectedAgentId(agent.id);
+                    onSelectAgent?.(agent);
+                    const matched = threads.find(
+                      (t) =>
+                        t.id === agent.terminalId ||
+                        agent.sessionIds?.includes(t.id),
+                    );
+                    if (matched) onSelectThread(matched);
+                    setAgentWorkspaceOpen(false);
+                    setBotChatOpen(true);
+                  }}
+                  onNewAgent={onNewAgent}
+                  onNewTask={onNewTask}
+                />
+              ) : activeNav === "bots" &&
               !botChatOpen &&
+              agentWorkspaceOpen &&
               workspaceAgent &&
               renderAgentWorkspace ? (
-                renderAgentWorkspace({
-                  agent: workspaceAgent,
-                  onOpenThread: (record) => {
-                    onSelectThread(record);
-                    setBotChatOpen(true);
-                  },
-                  onEnterThreadMode: () => setBotChatOpen(true),
-                })
+                <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
+                  <div className="flex shrink-0 items-center justify-between gap-2 border-b border-border-outline bg-surface/90 px-3 py-2">
+                    <Button
+                      variant="ghost"
+                      size="xs"
+                      onClick={() => setAgentWorkspaceOpen(false)}
+                      className="gap-1 px-1.5 font-semibold text-foreground-secondary hover:text-foreground"
+                    >
+                      <ChevronLeft size={14} />
+                      <span>{isZh ? "像素办公室" : "Pixel Office"}</span>
+                    </Button>
+                    <span className="truncate text-xs font-medium text-foreground-muted">
+                      {workspaceAgent.name}
+                    </span>
+                  </div>
+                  <div className="min-h-0 flex-1 overflow-hidden">
+                    {renderAgentWorkspace({
+                      agent: workspaceAgent,
+                      onOpenThread: (record) => {
+                        onSelectThread(record);
+                        setBotChatOpen(true);
+                      },
+                      onEnterThreadMode: () => setBotChatOpen(true),
+                    })}
+                  </div>
+                </div>
               ) : (
                 <>
                   {activeNav === "bots" &&
@@ -1217,117 +1261,40 @@ export function PrecisionMobileShell({
           })
         ) : showingBotsRoster ? (
           <div
-            className="flex min-h-0 flex-1 flex-col overflow-y-auto bg-surface px-3 py-3"
+            className="flex min-h-0 flex-1 flex-col overflow-hidden bg-surface"
             data-testid="precision-mobile-bots-page"
           >
-            {agents.length === 0 ? (
-              <div className="flex flex-1 flex-col items-center justify-center gap-3 px-6 text-center">
-                <span className="inline-flex h-12 w-12 items-center justify-center rounded-2xl border border-border-outline bg-background text-foreground-muted">
-                  <Sparkles size={22} strokeWidth={1.7} />
-                </span>
-                <div className="flex flex-col gap-1">
-                  <div className="text-sm font-semibold text-foreground">
-                    {isZh ? "还没有智能体" : "No Agents yet"}
-                  </div>
-                  <div className="text-xs leading-relaxed text-foreground-muted">
-                    {isZh
-                      ? "创建一个常驻 AI 同事，拥有独立档案、记忆与工作区。"
-                      : "Create a persistent AI teammate with its own profile, memory, and workspace."}
-                  </div>
-                </div>
-                {onNewAgent ? (
-                  <Button
-                    variant="default"
-                    size="sm"
-                    className="mt-1"
-                    onClick={onNewAgent}
-                  >
-                    <Plus size={15} strokeWidth={2} />
-                    <span>{isZh ? "新建智能体" : "New Agent"}</span>
-                  </Button>
-                ) : null}
-              </div>
-            ) : (
-              <div className="flex flex-col gap-1.5" role="list" aria-label={isZh ? "智能体" : "Agents"}>
-                {agents.map((agent) => {
-                  const active = activeThread?.id === agent.terminalId;
-                  const initial = (agent.name.trim()[0] ?? "B").toUpperCase();
-                  const statusLabel =
-                    agent.status === "working"
-                      ? isZh
-                        ? "运行中"
-                        : "Working"
-                      : agent.status === "idle"
-                        ? isZh
-                          ? "在线"
-                          : "Idle"
-                        : agent.status === "waiting"
-                          ? isZh
-                            ? "等待输入"
-                            : "Waiting"
-                          : isZh
-                            ? "离线"
-                            : "Offline";
-                  return (
-                    <UnstyledAction
-                      key={agent.id}
-                      role="listitem"
-                      onClick={() => {
-                        setSelectedAgentId(agent.id);
-                        if (renderAgentWorkspace) {
-                          setAgentWorkspaceOpen(true);
-                          setBotChatOpen(false);
-                        } else {
-                          onSelectAgent?.(agent);
-                          setBotChatOpen(true);
-                        }
-                      }}
-                      className={cn(
-                        "flex w-full items-center gap-3 rounded-xl border px-3 py-2.5 text-left transition-colors active:bg-surface-hover",
-                        active
-                          ? "border-brand/40 bg-brand-soft/35"
-                          : "border-border-outline bg-background hover:bg-surface-hover/50",
-                      )}
-                    >
-                      <span className="relative inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-full border border-border-outline bg-surface text-sm font-semibold text-foreground">
-                        {initial}
-                        <StatusDot
-                          tone={
-                            agent.status === "working"
-                              ? "run"
-                              : agent.status === "idle"
-                                ? "ok"
-                                : agent.status === "waiting"
-                                  ? "wa"
-                                  : "offline"
-                          }
-                          size="sm"
-                          className="absolute -right-0.5 -bottom-0.5 h-[9px] w-[9px] border-[1.5px] border-background"
-                        />
-                      </span>
-                      <span className="flex min-w-0 flex-1 flex-col gap-0.5">
-                        <span className="flex items-center gap-1.5">
-                          <span className="truncate text-[14px] font-semibold text-foreground">
-                            {agent.name}
-                          </span>
-                          {agent.unread ? (
-                            <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-brand" />
-                          ) : null}
-                        </span>
-                        <span className="truncate text-xs text-foreground-muted">
-                          {agent.role ? `${agent.role} · ${statusLabel}` : statusLabel}
-                        </span>
-                      </span>
-                      <ChevronRight
-                        size={16}
-                        strokeWidth={1.8}
-                        className="shrink-0 text-foreground-muted"
-                      />
-                    </UnstyledAction>
-                  );
-                })}
-              </div>
-            )}
+            <PrecisionPixelOffice
+              agents={agents}
+              spaces={spaces}
+              threads={threads}
+              selectedSpaceId={activeOfficeSpaceId}
+              onSelectSpace={setActiveOfficeSpaceId}
+              onOpenAgentWorkspace={(agent) => {
+                setSelectedAgentId(agent.id);
+                onSelectAgent?.(agent);
+                if (renderAgentWorkspace) {
+                  setAgentWorkspaceOpen(true);
+                  setBotChatOpen(false);
+                } else {
+                  setBotChatOpen(true);
+                }
+              }}
+              onOpenAgentChat={(agent) => {
+                setSelectedAgentId(agent.id);
+                onSelectAgent?.(agent);
+                const matched = threads.find(
+                  (t) =>
+                    t.id === agent.terminalId ||
+                    agent.sessionIds?.includes(t.id),
+                );
+                if (matched) onSelectThread(matched);
+                setAgentWorkspaceOpen(false);
+                setBotChatOpen(true);
+              }}
+              onNewAgent={onNewAgent}
+              onNewTask={onNewTask}
+            />
           </div>
         ) : showingConversation
           ? renderChat?.({
