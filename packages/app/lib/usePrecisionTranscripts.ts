@@ -21,6 +21,7 @@ import {
   type QueuedPromptInfo,
 } from "@/lib/promptQueueApi";
 import {
+  getTerminalSessionView,
   getTerminalTranscript,
   mergeTranscriptMessages,
   type TerminalTranscriptMessage,
@@ -183,6 +184,8 @@ export function usePrecisionTranscripts({
   >({});
 
   const transcriptTailRef = useRef<Record<string, string>>({});
+  const hubSnapshotRef = useRef<BrowserStateSnapshot | null>(hubSnapshot);
+  hubSnapshotRef.current = hubSnapshot;
   /** Threads whose initial full tail history (`after: undefined`) has been fetched via HTTP. */
   const fullHistoryFetchedRef = useRef<Set<string>>(new Set());
   const autoDrainedIdsRef = useRef<Set<string>>(new Set());
@@ -243,11 +246,26 @@ export function usePrecisionTranscripts({
       }
       let fetchedOk = false;
       try {
-        const res = await getTerminalTranscript(targetMachineId, thread.id, {
-          after,
-          limit: 200,
-          signal: opts?.signal,
-        });
+        // Prefer Hub's unified single-call SessionView projection (messages +
+        // active run / user questions + prompt queue + authoritative activity).
+        // Transparently falls back to legacy `/transcript` + `/bootstrap` +
+        // `/prompt-queue` when connected to an older Hub (404).
+        const sessionView = await getTerminalSessionView(
+          targetMachineId,
+          thread.id,
+          {
+            after,
+            limit: 200,
+            signal: opts?.signal,
+          },
+        );
+        const res =
+          sessionView ??
+          (await getTerminalTranscript(targetMachineId, thread.id, {
+            after,
+            limit: 200,
+            signal: opts?.signal,
+          }));
         fetchedOk = true;
         if (needsFullHistory) {
           fullHistoryFetchedRef.current.add(thread.id);
@@ -291,6 +309,60 @@ export function usePrecisionTranscripts({
             }
             return { ...prev, [thread.id]: merged };
           });
+        }
+
+        if (sessionView) {
+          const liveRun = sessionView.active_run ?? null;
+          const currentSnap = hubSnapshotRef.current;
+          if (currentSnap && liveRun) {
+            const prevRuns = currentSnap.agent_runs ?? [];
+            const idx = prevRuns.findIndex(
+              (r) => r.id === liveRun.id || r.terminal_id === thread.id,
+            );
+            const nextRuns =
+              idx >= 0
+                ? prevRuns.map((r, i) => (i === idx ? liveRun : r))
+                : [liveRun, ...prevRuns];
+            onHubSnapshot({
+              ...currentSnap,
+              agent_runs: nextRuns,
+            });
+          }
+          if (
+            liveRun &&
+            liveRun.status !== "working" &&
+            liveRun.status !== "starting"
+          ) {
+            setPendingTurnSinceByThread((p) => {
+              const since = p[thread.id];
+              if (since === undefined || Date.now() - since < 3500) return p;
+              const next = { ...p };
+              delete next[thread.id];
+              return next;
+            });
+          }
+          const pendingItems = (sessionView.queued_prompts ?? []).filter(
+            (item) => item.status === "queued",
+          );
+          setQueuedByThread((prev) => {
+            const cur = prev[thread.id] ?? [];
+            if (
+              cur.length === pendingItems.length &&
+              cur.every(
+                (item, idx) =>
+                  item.id === pendingItems[idx]?.id &&
+                  item.body === pendingItems[idx]?.body &&
+                  item.status === pendingItems[idx]?.status,
+              )
+            ) {
+              return prev;
+            }
+            return {
+              ...prev,
+              [thread.id]: pendingItems,
+            };
+          });
+          return;
         }
 
         const [freshSnap, queueSnap] = await Promise.all([

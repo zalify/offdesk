@@ -1,5 +1,7 @@
+import type { AgentRunInfo } from "@offdesk/shared";
 import { ApiError, eventsWsUrl, getBaseUrl } from "./api";
 import type { SessionUsageSummary } from "./composerEngineControls";
+import type { QueuedPromptInfo } from "./promptQueueApi";
 import { isSecureConnection, secureFetch } from "./secureTransport";
 
 export type TerminalTranscriptRole = "user" | "agent" | "tool";
@@ -38,6 +40,24 @@ export interface TerminalTranscriptResponse {
   messages: TerminalTranscriptMessage[];
   found: boolean;
   usage?: SessionUsageSummary | null;
+}
+
+export type SessionViewActivity =
+  | "idle"
+  | "thinking"
+  | "tooling"
+  | "waiting_user";
+
+export interface TerminalSessionViewResponse {
+  terminal_id: string;
+  machine_id: string;
+  found: boolean;
+  messages: TerminalTranscriptMessage[];
+  usage?: SessionUsageSummary | null;
+  active_run?: AgentRunInfo | null;
+  queued_prompts: QueuedPromptInfo[];
+  activity: SessionViewActivity;
+  revision_ms: number;
 }
 
 export interface GetTerminalTranscriptOptions {
@@ -96,6 +116,61 @@ export async function getTerminalTranscript(
   }
 
   return (await res.json()) as TerminalTranscriptResponse;
+}
+
+const sessionViewUnsupportedBases = new Set<string>();
+
+export function buildTerminalSessionViewPath(
+  machineId: string,
+  terminalId: string,
+  opts?: GetTerminalTranscriptOptions,
+): string {
+  const params = new URLSearchParams();
+  if (opts?.after) params.set("after", opts.after);
+  if (opts?.limit && opts.limit > 0) params.set("limit", String(opts.limit));
+  const qs = params.toString();
+  const base = `/api/machines/${encodeURIComponent(machineId)}/terminals/${encodeURIComponent(terminalId)}/session-view`;
+  return qs ? `${base}?${qs}` : base;
+}
+
+/**
+ * Fetches the unified Hub `SessionView` projection (transcript + active run /
+ * pending user questions + prompt queue + authoritative activity) in one call.
+ * Returns `null` when connected to an older Hub that does not yet expose
+ * `/session-view` (404), allowing transparent fallback to legacy endpoints.
+ */
+export async function getTerminalSessionView(
+  machineId: string,
+  terminalId: string,
+  opts?: GetTerminalTranscriptOptions,
+): Promise<TerminalSessionViewResponse | null> {
+  const baseKey = getBaseUrl() || "__secure__";
+  if (sessionViewUnsupportedBases.has(baseKey)) return null;
+
+  const path = buildTerminalSessionViewPath(machineId, terminalId, opts);
+  const headers: Record<string, string> = {
+    "Content-Type": "application/json",
+  };
+  const token = currentAuthToken();
+  if (token) headers["Authorization"] = `Bearer ${token}`;
+
+  const res = isSecureConnection()
+    ? await secureFetch("GET", path, undefined, opts?.signal)
+    : await fetch(`${getBaseUrl()}${path}`, {
+        method: "GET",
+        headers,
+        signal: opts?.signal,
+      });
+
+  if (res.status === 404) {
+    sessionViewUnsupportedBases.add(baseKey);
+    return null;
+  }
+  if (!res.ok) {
+    const text = await res.text();
+    throw new ApiError(res.status, text);
+  }
+  return (await res.json()) as TerminalSessionViewResponse;
 }
 
 function parseOffsetId(id: string): [number, number] | null {
