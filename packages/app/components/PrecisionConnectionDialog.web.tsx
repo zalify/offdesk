@@ -374,7 +374,10 @@ export function PrecisionConnectionDialog({
                 loading={modelUsage.loading}
                 refreshing={modelUsage.refreshing}
                 error={modelUsage.error}
+                latestVersion={modelUsage.latestVersion}
+                upgradingMachines={modelUsage.upgradingMachines}
                 onRefresh={modelUsage.refresh}
+                onUpgradeMachine={modelUsage.upgradeMachine}
                 locale={isZh ? "zh" : "en"}
                 compact
               />

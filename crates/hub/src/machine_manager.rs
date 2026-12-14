@@ -3849,6 +3849,26 @@ impl MachineManager {
                     );
                 }
             }
+            MachineToHub::UpgradeProgress {
+                target_version,
+                stage,
+                message,
+                ..
+            } => {
+                let target_user_id = {
+                    let machines = self.machines.lock().await;
+                    machines.get(machine_id).and_then(|c| c.user_id.clone())
+                };
+                self.send_event(
+                    target_user_id,
+                    BrowserEvent::MachineUpgradeProgress {
+                        machine_id: machine_id.to_string(),
+                        target_version,
+                        stage,
+                        message,
+                    },
+                );
+            }
             MachineToHub::AttachDied { attach_id, reason } => {
                 // Routing teardown happens in `ws.rs`'s machine recv loop
                 // (the router lives on AppState, not on MachineManager).

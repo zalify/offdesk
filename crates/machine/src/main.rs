@@ -23,6 +23,7 @@ mod pty;
 mod pty_daemon;
 mod revive;
 mod routine_run;
+mod self_upgrade;
 mod service;
 mod session_watcher;
 mod stats;

@@ -463,6 +463,26 @@ export interface MachineModelUsageSnapshot {
   usage?: MachineModelUsage
 }
 
+export type UpgradeStage =
+  | 'downloading'
+  | 'installing'
+  | 'restarting'
+  | 'completed'
+  | 'failed'
+
+export interface HubVersionInfo {
+  hub: string
+  latest: string | null
+  update_available: boolean
+}
+
+export interface UpgradeAcceptedResponse {
+  ok: boolean
+  target_version: string
+  mode: string
+  request_id: string
+}
+
 // ── Agent sessions (ACP) — mirrors crates/protocol/src/lib.rs ──
 
 export type AgentKind = "claude" | "codex" | "grok" | "kimi"
@@ -699,6 +719,8 @@ export type BrowserEvent =
   | BrowserEvent.WorkspaceLayoutUpdated
   | BrowserEvent.MachineStats
   | BrowserEvent.MachineModelUsage
+  | BrowserEvent.MachineUpgradeProgress
+  | BrowserEvent.HubUpgradeProgress
   | BrowserEvent.ModeChanged
   | BrowserEvent.AgentSessionCreated
   | BrowserEvent.AgentSessionUpdated
@@ -807,6 +829,21 @@ export namespace BrowserEvent {
     type: 'machine_model_usage'
     machine_id: string
     usage: import('./contracts').MachineModelUsage
+  }
+
+  export interface MachineUpgradeProgress {
+    type: 'machine_upgrade_progress'
+    machine_id: string
+    target_version: string
+    stage: import('./contracts').UpgradeStage
+    message?: string
+  }
+
+  export interface HubUpgradeProgress {
+    type: 'hub_upgrade_progress'
+    target_version: string
+    stage: import('./contracts').UpgradeStage
+    message?: string
   }
 
   export interface ModeChanged {

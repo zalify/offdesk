@@ -44,14 +44,16 @@ import { resolveMobileFormFactor } from "@/lib/mobileFormFactor";
 import { PrecisionAppearancePanel } from "./PrecisionAppearancePanel.web";
 import { PrecisionCloudConnectPanel } from "./PrecisionCloudConnectPanel.web";
 import { PrecisionRemoteFilePreview } from "./PrecisionRemoteFilePreview.web";
-import { RefreshCw } from "lucide-react";
+import { ArrowUpCircle, RefreshCw } from "lucide-react";
 import { PrecisionUiUpdateCard } from "./PrecisionUiUpdateCard.web";
 import {
+  Badge,
   Button,
   CardFrame,
   CardPanel,
   MachineModelUsagePanel,
   NavRow,
+  Spinner,
 } from "@/components/odk-ui";
 import { useMachineModelUsage } from "@/lib/useMachineModelUsage";
 
@@ -264,6 +266,13 @@ export function PrecisionWorkbench({
   const { locale, t } = useI18n();
   const isZh = locale === "zh-CN";
   const modelUsage = useMachineModelUsage(Boolean(hubConnected));
+  const [confirmHubUpgrade, setConfirmHubUpgrade] = useState(false);
+
+  useEffect(() => {
+    if (!confirmHubUpgrade) return;
+    const timer = setTimeout(() => setConfirmHubUpgrade(false), 5000);
+    return () => clearTimeout(timer);
+  }, [confirmHubUpgrade]);
   const [terminalDark, setTerminalDark] = useState<boolean>(readTerminalDark);
   const [selectedTaskListKey, setSelectedTaskListKey] =
     useState<TaskListFilter>("ALL");
@@ -645,16 +654,56 @@ export function PrecisionWorkbench({
                     </span>
                     <span className="truncate font-mono text-xs text-muted-foreground">
                       {resolvedRelay.machineName}
+                      {modelUsage.hubVersion?.hub ? ` · v${modelUsage.hubVersion.hub}` : ""}
                     </span>
                   </div>
-                  <Button
-                    variant="outline"
-                    size="sm"
-                    onClick={onRelayClick}
-                    className="shrink-0"
-                  >
-                    {isZh ? "切换线路" : "Switch route"}
-                  </Button>
+                  <div className="flex shrink-0 items-center gap-2">
+                    {modelUsage.hubUpgradeState?.status === "upgrading" ? (
+                      <Badge variant="brand" size="sm" className="gap-1.5">
+                        <Spinner className="size-3" />
+                        <span>
+                          {isZh
+                            ? `正在升级 Hub v${modelUsage.hubUpgradeState.targetVersion}…`
+                            : `Upgrading Hub v${modelUsage.hubUpgradeState.targetVersion}…`}
+                        </span>
+                      </Badge>
+                    ) : modelUsage.hubVersion?.update_available &&
+                      modelUsage.hubVersion.latest ? (
+                      <Button
+                        variant={confirmHubUpgrade ? "primary" : "outline"}
+                        size="sm"
+                        onClick={() => {
+                          if (!confirmHubUpgrade) {
+                            setConfirmHubUpgrade(true);
+                            return;
+                          }
+                          setConfirmHubUpgrade(false);
+                          void modelUsage.upgradeHub(
+                            modelUsage.hubVersion?.latest ?? undefined,
+                          );
+                        }}
+                      >
+                        <ArrowUpCircle size={13} strokeWidth={1.8} />
+                        <span>
+                          {confirmHubUpgrade
+                            ? isZh
+                              ? `确认升级 Hub v${modelUsage.hubVersion.latest}`
+                              : `Confirm Hub v${modelUsage.hubVersion.latest}`
+                            : isZh
+                              ? `升级 Hub v${modelUsage.hubVersion.latest}`
+                              : `Update Hub v${modelUsage.hubVersion.latest}`}
+                        </span>
+                      </Button>
+                    ) : null}
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      onClick={onRelayClick}
+                      className="shrink-0"
+                    >
+                      {isZh ? "切换线路" : "Switch route"}
+                    </Button>
+                  </div>
                 </CardPanel>
               </CardFrame>
             ) : null}
@@ -691,7 +740,10 @@ export function PrecisionWorkbench({
                     loading={modelUsage.loading}
                     refreshing={modelUsage.refreshing}
                     error={modelUsage.error}
+                    latestVersion={modelUsage.latestVersion}
+                    upgradingMachines={modelUsage.upgradingMachines}
                     onRefresh={modelUsage.refresh}
+                    onUpgradeMachine={modelUsage.upgradeMachine}
                     locale={isZh ? "zh" : "en"}
                   />
                 </CardPanel>
