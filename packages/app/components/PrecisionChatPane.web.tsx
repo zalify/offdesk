@@ -11,7 +11,7 @@ import {
   ChevronRight,
   Paperclip,
 } from "lucide-react";
-import type { LocalAgentTaskRecord } from "@offdesk/shared";
+import type { AgentRunInfo, LocalAgentTaskRecord } from "@offdesk/shared";
 import { pathBasename } from "@/lib/assistantAttach";
 import { fetchRemoteFile } from "@/lib/fetchRemoteFile";
 import { useI18n } from "@/lib/i18n";
@@ -52,7 +52,12 @@ import {
   type ChatQueuedPrompt,
 } from "./PrecisionChatComposer.web";
 import { deriveThreadRecap } from "@/lib/threadTitleAndRecap";
+import {
+  detectMcpDisconnectError,
+  resolveApprovalPromptPreview,
+} from "@/lib/chatApprovalAndMcp";
 import { PrecisionChatStepsPanel } from "./PrecisionChatStepsPanel.web";
+import { PrecisionConfirmCard } from "./PrecisionConfirmCard.web";
 import { PrecisionQuestionCard } from "./PrecisionQuestionCard.web";
 import "./PrecisionChatPane.css";
 
@@ -221,6 +226,21 @@ export interface PrecisionChatPaneProps {
   /** Called when the user clicks a `#N` Hub work-item reference inside chat. */
   onOpenWorkItem?: (itemNumber: number) => void;
   answeredQuestions: Record<string, string>;
+  /** Open agent run currently waiting on human approval/question/input in this terminal. */
+  waitingRun?: AgentRunInfo | null;
+  /** Request ID currently being answered (disables buttons while in flight). */
+  answeringRequestId?: string | null;
+  /** Inline error returned if answering the open request failed. */
+  answerRequestError?: string | null;
+  /** Called when the user approves, declines, or picks an option on a waiting run request. */
+  onAnswerRunRequest?: (
+    run: AgentRunInfo,
+    answer: { approve?: boolean; option_id?: string },
+  ) => void;
+  /** Called when the user clicks "Connect MCP" on an MCP disconnection error card. */
+  onConnectMcp?: (serverName: string | null) => void;
+  /** Called when the user wants to inspect the live terminal directly. */
+  onOpenTerminal?: () => void;
 }
 
 export function PrecisionChatPane({
@@ -246,6 +266,12 @@ export function PrecisionChatPane({
   onOpenFileLink,
   onOpenWorkItem,
   answeredQuestions,
+  waitingRun = null,
+  answeringRequestId = null,
+  answerRequestError = null,
+  onAnswerRunRequest,
+  onConnectMcp,
+  onOpenTerminal,
 }: PrecisionChatPaneProps) {
   const { locale, t } = useI18n();
   const isZh = locale === "zh-CN";
@@ -762,6 +788,28 @@ export function PrecisionChatPane({
     ],
   );
 
+  const activeWaitingRequest =
+    waitingRun?.request && !waitingRun.request.answer_sent_at_ms
+      ? waitingRun.request
+      : null;
+
+  const approvalPreview = useMemo(
+    () =>
+      activeWaitingRequest?.kind === "approval"
+        ? resolveApprovalPromptPreview(
+            activeWaitingRequest,
+            transcriptMessages,
+            isZh,
+          )
+        : null,
+    [activeWaitingRequest, isZh, transcriptMessages],
+  );
+
+  const mcpDiagnostic = useMemo(
+    () => detectMcpDisconnectError(transcriptMessages, agentActivity?.sendError),
+    [agentActivity?.sendError, transcriptMessages],
+  );
+
   return (
     <div className="@container flex h-full min-h-0 flex-row bg-surface font-sans text-foreground">
       <div className="flex min-h-0 min-w-0 flex-1 flex-col">
@@ -853,6 +901,196 @@ export function PrecisionChatPane({
                 <span className="font-mono text-[11px] text-foreground-muted/80">
                   {formatClock(agentActivity.interruptedAtMs)}
                 </span>
+              </div>
+            ) : null}
+
+            {waitingRun && activeWaitingRequest ? (
+              activeWaitingRequest.kind === "approval" && approvalPreview ? (
+                <div
+                  className="flex flex-col gap-2"
+                  data-testid="chat-pending-approval"
+                >
+                  <PrecisionConfirmCard
+                    command={approvalPreview.command}
+                    title={
+                      approvalPreview.isFolderTrust
+                        ? isZh
+                          ? "需要信任工作目录"
+                          : "Trust workspace folder"
+                        : undefined
+                    }
+                    meta={
+                      [activeBotName || activeThread?.agentKind, displayRef]
+                        .filter(Boolean)
+                        .join(" · ") || undefined
+                    }
+                    detail={approvalPreview.detail}
+                    disabled={answeringRequestId === activeWaitingRequest.id}
+                    onApprove={() =>
+                      onAnswerRunRequest?.(waitingRun, { approve: true })
+                    }
+                    onDecline={() =>
+                      onAnswerRunRequest?.(waitingRun, { approve: false })
+                    }
+                    testId="chat-approval-card"
+                  />
+                  <div className="flex flex-wrap items-center justify-between gap-2 px-1">
+                    {answerRequestError ? (
+                      <span
+                        className="text-xs text-danger"
+                        role="alert"
+                        data-testid="chat-approval-error"
+                      >
+                        {answerRequestError}
+                      </span>
+                    ) : (
+                      <span className="text-xs text-foreground-muted">
+                        {answeringRequestId === activeWaitingRequest.id
+                          ? isZh
+                            ? "正在向终端发送确认…"
+                            : "Sending response to terminal…"
+                          : isZh
+                            ? "如需查看更多选项（如“同类命令不再询问”），可打开终端操作。"
+                            : "Open the terminal to inspect full output or pick additional options."}
+                      </span>
+                    )}
+                    {onOpenTerminal ? (
+                      <Button
+                        variant="ghost"
+                        size="xs"
+                        onClick={onOpenTerminal}
+                      >
+                        {isZh ? "打开终端" : "Open terminal"}
+                      </Button>
+                    ) : null}
+                  </div>
+                </div>
+              ) : activeWaitingRequest.kind === "question" ? (
+                <div
+                  className="flex flex-col gap-2.5 rounded-xl border border-border-outline bg-background p-3.5"
+                  data-testid="chat-pending-question"
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="inline-flex items-center gap-2 text-xs font-medium text-foreground">
+                      <span className="odk-dot wa" aria-hidden="true" />
+                      {isZh ? "需要你选择一个选项" : "Waiting for your choice"}
+                    </span>
+                    {onOpenTerminal ? (
+                      <Button
+                        variant="ghost"
+                        size="xs"
+                        onClick={onOpenTerminal}
+                      >
+                        {isZh ? "打开终端" : "Open terminal"}
+                      </Button>
+                    ) : null}
+                  </div>
+                  {activeWaitingRequest.prompt ? (
+                    <p className="text-[13px] leading-[1.5] text-foreground-secondary">
+                      {activeWaitingRequest.prompt}
+                    </p>
+                  ) : null}
+                  {activeWaitingRequest.options &&
+                  activeWaitingRequest.options.length > 0 ? (
+                    <div className="flex flex-wrap gap-2">
+                      {activeWaitingRequest.options.map((opt) => (
+                        <Button
+                          key={opt.id}
+                          variant="outline"
+                          size="xs"
+                          disabled={
+                            answeringRequestId === activeWaitingRequest.id
+                          }
+                          onClick={() =>
+                            onAnswerRunRequest?.(waitingRun, {
+                              option_id: opt.id,
+                            })
+                          }
+                        >
+                          {opt.label}
+                        </Button>
+                      ))}
+                    </div>
+                  ) : null}
+                  {answerRequestError ? (
+                    <span className="text-xs text-danger" role="alert">
+                      {answerRequestError}
+                    </span>
+                  ) : null}
+                </div>
+              ) : (
+                <div
+                  className="flex flex-col gap-2 rounded-xl border border-border-outline bg-background p-3.5"
+                  data-testid="chat-pending-input"
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="inline-flex items-center gap-2 text-xs font-medium text-foreground">
+                      <span className="odk-dot wa" aria-hidden="true" />
+                      {isZh ? "代理正在等待你的输入" : "Waiting for your input"}
+                    </span>
+                    {onOpenTerminal ? (
+                      <Button
+                        variant="outline"
+                        size="xs"
+                        onClick={onOpenTerminal}
+                      >
+                        {isZh ? "打开终端" : "Open terminal"}
+                      </Button>
+                    ) : null}
+                  </div>
+                  {activeWaitingRequest.prompt ? (
+                    <p className="text-[13px] leading-[1.5] text-foreground-secondary">
+                      {activeWaitingRequest.prompt}
+                    </p>
+                  ) : null}
+                </div>
+              )
+            ) : null}
+
+            {mcpDiagnostic ? (
+              <div
+                className="flex flex-col gap-2.5 rounded-xl border border-border-outline bg-background p-3.5"
+                role="alert"
+                data-testid="chat-mcp-disconnect-card"
+              >
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="inline-flex items-center gap-2 text-xs font-semibold text-foreground">
+                    <span
+                      className="inline-block h-2 w-2 shrink-0 rounded-full bg-danger"
+                      aria-hidden="true"
+                    />
+                    {isZh ? "MCP 工具未连接" : "MCP tool disconnected"}
+                  </span>
+                  {mcpDiagnostic.serverName ? (
+                    <Badge variant="outline" size="sm" className="font-mono">
+                      {mcpDiagnostic.serverName}
+                    </Badge>
+                  ) : null}
+                </div>
+                <pre className="m-0 overflow-x-auto rounded-lg border border-border-outline bg-surface px-2.5 py-2 font-mono text-[11.5px] leading-[1.45] whitespace-pre-wrap break-words text-foreground-secondary">
+                  <code>{mcpDiagnostic.errorSummary}</code>
+                </pre>
+                <div className="flex flex-wrap items-center justify-end gap-2">
+                  {onOpenTerminal ? (
+                    <Button
+                      variant="outline"
+                      size="xs"
+                      onClick={onOpenTerminal}
+                    >
+                      {isZh ? "打开终端排查" : "Open terminal"}
+                    </Button>
+                  ) : null}
+                  {onConnectMcp ? (
+                    <Button
+                      variant="primary"
+                      size="xs"
+                      onClick={() => onConnectMcp(mcpDiagnostic.serverName)}
+                      data-testid="chat-connect-mcp-btn"
+                    >
+                      {isZh ? "连接 MCP 工具" : "Connect MCP"}
+                    </Button>
+                  ) : null}
+                </div>
               </div>
             ) : null}
 

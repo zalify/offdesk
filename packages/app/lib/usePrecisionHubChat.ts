@@ -24,6 +24,7 @@ const HUB_STATE_SYNC_EVENT_TYPES = new Set([
   "terminal_updated",
   "terminal_destroyed",
   "terminal_reachable_changed",
+  "terminal_attention",
   "agent_session_created",
   "agent_session_updated",
   "agent_session_destroyed",
