@@ -180,14 +180,16 @@ function formatClock(ms?: number): string {
 const MarkdownBubble = React.memo(function MarkdownBubble({
   text,
   onClick,
+  className,
 }: {
   text: string;
   onClick: (e: React.MouseEvent<HTMLDivElement>) => void;
+  className?: string;
 }) {
   const html = useMemo(() => renderSafeMarkdownHtml(text), [text]);
   return (
     <div
-      className="coss-chat-prose"
+      className={cn("coss-chat-prose", className)}
       onClick={onClick}
       dangerouslySetInnerHTML={{ __html: html }}
     />
@@ -590,25 +592,12 @@ export function PrecisionChatPane({
                       </div>
                     ) : null}
                     {cleanText ? (
-                      <div className="max-w-[min(82%,600px)] whitespace-pre-wrap break-words rounded-[16px_6px_16px_16px] bg-surface-hover/65 px-3.5 py-2.5 text-sm leading-[1.55] text-foreground">
-                        {cleanText
-                          .split(/((?:odk:\/\/item\/|odk-item:\/\/)\d{1,6})(?![\w-])/gi)
-                          .map((part, idx) => {
-                            const num = parseWorkItemHref(part);
-                            if (num === null) {
-                              return <React.Fragment key={idx}>{part}</React.Fragment>;
-                            }
-                            return (
-                              <UnstyledAction
-                                key={idx}
-                                onClick={() => onOpenWorkItemRef.current?.(num)}
-                                className="mx-0.5 inline-flex items-center rounded border border-border-outline bg-surface px-1.5 py-0 font-mono text-xs font-semibold text-brand align-baseline transition-colors hover:border-brand/50 hover:bg-brand-soft"
-                                title={isZh ? `查看任务 #${num} 详情` : `Open work item #${num}`}
-                              >
-                                #{num}
-                              </UnstyledAction>
-                            );
-                          })}
+                      <div className="max-w-[min(82%,600px)] rounded-[16px_6px_16px_16px] bg-surface-hover/65 px-3.5 py-2.5 text-sm leading-[1.55] text-foreground">
+                        <MarkdownBubble
+                          text={cleanText}
+                          onClick={handleProseClick}
+                          className="!w-auto !leading-[1.55]"
+                        />
                       </div>
                     ) : null}
                     {timeStr ? (
@@ -672,8 +661,12 @@ export function PrecisionChatPane({
             fallbackMessages.map((msg) =>
               msg.role === "user" ? (
                 <div key={msg.id} className="flex flex-col items-end gap-1">
-                  <div className="max-w-[min(82%,600px)] whitespace-pre-wrap break-words rounded-[16px_6px_16px_16px] bg-surface-hover/65 px-3.5 py-2.5 text-sm leading-[1.55] text-foreground">
-                    {msg.text}
+                  <div className="max-w-[min(82%,600px)] rounded-[16px_6px_16px_16px] bg-surface-hover/65 px-3.5 py-2.5 text-sm leading-[1.55] text-foreground">
+                    <MarkdownBubble
+                      text={msg.text}
+                      onClick={handleProseClick}
+                      className="!w-auto !leading-[1.55]"
+                    />
                   </div>
                   <span className="px-0.5 font-mono text-[11px] text-foreground-muted">
                     {msg.timestamp}
@@ -835,7 +828,11 @@ export function PrecisionChatPane({
 
             {agentActivity?.busy ? (
               <div
-                className="inline-flex w-fit items-center gap-2.5 rounded-xl border border-border-outline bg-background px-3 py-2 text-[13px] font-medium text-foreground-muted"
+                className={cn(
+                  "inline-flex w-fit items-center gap-2.5 rounded-xl border border-border-outline bg-background px-3 py-2 text-[13px] font-medium text-foreground-muted",
+                  agentActivity.sending &&
+                    "self-end rounded-[16px_6px_16px_16px] border-transparent bg-surface-hover/65 text-foreground-secondary",
+                )}
                 data-testid="coss-agent-thinking"
               >
                 <span
