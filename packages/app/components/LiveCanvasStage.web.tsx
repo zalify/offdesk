@@ -1,11 +1,13 @@
-import React, { useMemo, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
-  Check,
+  ChevronLeft,
+  ChevronRight,
   Layers,
   Maximize2,
-  Monitor,
+  Minus,
+  Plus,
+  Scan,
   Send,
-  Smartphone,
   Sparkles,
 } from "lucide-react";
 import { cn } from "@/lib/cn";
@@ -24,105 +26,557 @@ import {
 
 export type CanvasZoomLevel = 75 | 100 | 125;
 
-export interface CanvasPreviewBlock {
-  id: string;
-  label: string;
-  meta?: string;
-  height?: number;
-  columns?: number;
-}
-
 export interface CanvasArtboard {
   id: string;
   label: string;
-  /** Optional viewport dimensions shown in the footer note strip (e.g. "1440 × 900"). */
   dimensions?: string;
-  /** Optional device form factor hint for the structured preview. */
+  width?: number;
+  height?: number;
   viewport?: "desktop" | "mobile";
-  /** Optional HTML document rendered inside a sandboxed iframe. */
   srcDoc?: string;
-  /** Optional summary text when rendering the structured preview. */
-  summary?: string;
-  /** Optional structured layout blocks rendered when `srcDoc` is omitted. */
-  blocks?: CanvasPreviewBlock[];
 }
 
 export interface LiveCanvasStageProps {
-  /** Canvas title displayed in the stage header. */
   title?: string;
-  /** Linked task ref (e.g. `OFF-159` or `ODK-18`). */
   taskRef?: string;
-  /** Version badge label (defaults to `v9`). */
   version?: string;
-  /** Available artboards for the switcher strip. */
   artboards?: CanvasArtboard[];
-  /** Controlled active artboard id. */
   activeArtboardId?: string;
-  /** Callback fired when the user switches artboards. */
-  onSelectArtboard?: (artboardId: string) => void;
-  /** Optional top-level HTML srcDoc override (takes precedence if artboard has none). */
+  onSelectArtboard?: (id: string) => void;
   srcDoc?: string;
-  /** Controlled zoom level (75 | 100 | 125). */
   zoom?: CanvasZoomLevel;
-  /** Default zoom level when uncontrolled. */
   defaultZoom?: CanvasZoomLevel;
-  /** Callback fired when zoom changes. */
   onZoomChange?: (zoom: CanvasZoomLevel) => void;
-  /** Bottom status/note strip text. */
   note?: string;
-  /** Live sync indicator state for the bottom note strip. */
   syncState?: "synced" | "updating" | "idle";
-  /** Optional callback to send a canvas annotation/instruction directly to the active Bot chat. */
   onSendInstruction?: (instruction: string, artboardLabel: string) => void;
   className?: string;
 }
 
 const ZOOM_LEVELS: readonly CanvasZoomLevel[] = [75, 100, 125];
+const MIN_Z = 0.08;
+const MAX_Z = 3.5;
+const BOARD_GAP = 80;
+const LABEL_HEIGHT = 36;
 
-const DEFAULT_ARTBOARDS: CanvasArtboard[] = [
-  {
-    id: "desktop-shell",
-    label: "Desktop Shell",
-    dimensions: "1440 × 900",
-    viewport: "desktop",
-    summary: "Three-pane workspace: task rail, agent chat stream, and live stage.",
-    blocks: [
-      { id: "b1", label: "Header · Task Ref & Stage Switcher", meta: "40px", height: 36 },
-      { id: "b2", label: "Agent Stream + Stage Canvas Split", meta: "1fr / 1.15fr", height: 156, columns: 2 },
-      { id: "b3", label: "Composer · Context Ref & Approval Sheet", meta: "84px", height: 48 },
-    ],
-  },
-  {
-    id: "multi-list",
-    label: "Cloud Multi-List",
-    dimensions: "1280 × 820",
-    viewport: "desktop",
-    summary: "Unified list rail spanning Personal ODK-* and Cloud team lists.",
-    blocks: [
-      { id: "m1", label: "List Switcher · All / ODK / OFF / ZAL / MKT", meta: "Sidebar", height: 38 },
-      { id: "m2", label: "Status Tabs · All | Mine | In Progress | In Review", meta: "34px", height: 32 },
-      { id: "m3", label: "Task Rows · Ref, Agent Dot, Promote & Chat", meta: "Dense list", height: 140 },
-    ],
-  },
-  {
-    id: "mobile-fold",
-    label: "Mobile Compact",
-    dimensions: "390 × 844",
-    viewport: "mobile",
-    summary: "Compact chat-first surface with slide-over stage drawer.",
-    blocks: [
-      { id: "p1", label: "Top Bar · Ref & Relay Dot", meta: "44px", height: 34 },
-      { id: "p2", label: "Conversation & Inline Confirm Card", meta: "flex: 1", height: 148 },
-      { id: "p3", label: "Bottom Action Strip", meta: "52px", height: 40 },
-    ],
-  },
-];
+interface CanvasView {
+  x: number;
+  y: number;
+  z: number;
+}
+
+interface PlacedBoard {
+  board: CanvasArtboard;
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+}
+
+function resolveBoardSize(board: CanvasArtboard): { w: number; h: number } {
+  const isMobile = board.viewport === "mobile";
+  return {
+    w: board.width ?? (isMobile ? 390 : 1280),
+    h: board.height ?? (isMobile ? 844 : 800),
+  };
+}
+
+function layoutArtboards(
+  artboards: readonly CanvasArtboard[],
+  fallbackSrcDoc?: string,
+  fallbackTitle = "Wireframe",
+): PlacedBoard[] {
+  const list: CanvasArtboard[] =
+    artboards.length > 0
+      ? [...artboards]
+      : fallbackSrcDoc
+        ? [
+            {
+              id: "default-board",
+              label: fallbackTitle,
+              width: 1280,
+              height: 800,
+              viewport: "desktop",
+              srcDoc: fallbackSrcDoc,
+            },
+          ]
+        : [];
+
+  let cursorX = 0;
+  return list.map((board) => {
+    const { w, h } = resolveBoardSize(board);
+    const placed: PlacedBoard = {
+      board: {
+        ...board,
+        srcDoc: board.srcDoc ?? fallbackSrcDoc,
+      },
+      x: cursorX,
+      y: 0,
+      w,
+      h,
+    };
+    cursorX += w + BOARD_GAP;
+    return placed;
+  });
+}
+
+function fitRect(
+  rect: { x: number; y: number; w: number; h: number },
+  stage: { w: number; h: number },
+  pad = 28,
+): CanvasView {
+  if (stage.w <= 0 || stage.h <= 0 || rect.w <= 0 || rect.h <= 0) {
+    return { x: pad, y: pad, z: 0.5 };
+  }
+  const availW = Math.max(stage.w - pad * 2, 40);
+  const availH = Math.max(stage.h - pad * 2, 40);
+  const z = Math.min(Math.max(Math.min(availW / rect.w, availH / rect.h), MIN_Z), 1.5);
+  return {
+    z,
+    x: (stage.w - rect.w * z) / 2 - rect.x * z,
+    y: (stage.h - rect.h * z) / 2 - rect.y * z,
+  };
+}
+
+interface InfiniteCanvasViewportProps {
+  placedBoards: PlacedBoard[];
+  focusIndex: number | null;
+  onFocusIndexChange: (index: number | null) => void;
+  onOpenFullscreen?: () => void;
+  isFullscreen?: boolean;
+  isZh: boolean;
+  zoomPresets?: boolean;
+  presetZoom?: CanvasZoomLevel;
+  onPresetZoom?: (z: CanvasZoomLevel) => void;
+}
+
+function InfiniteCanvasViewport({
+  placedBoards,
+  focusIndex,
+  onFocusIndexChange,
+  onOpenFullscreen,
+  isFullscreen = false,
+  isZh,
+  zoomPresets = false,
+  presetZoom = 100,
+  onPresetZoom,
+}: InfiniteCanvasViewportProps) {
+  const stageRef = useRef<HTMLDivElement | null>(null);
+  const [view, setView] = useState<CanvasView>({ x: 24, y: 24, z: 0.35 });
+  const pointersRef = useRef<Map<number, { x: number; y: number }>>(new Map());
+  const draggingRef = useRef(false);
+  const lastTapRef = useRef<{ time: number; index: number } | null>(null);
+
+  const computeStageSize = useCallback(() => {
+    const el = stageRef.current;
+    return {
+      w: el?.clientWidth ?? 390,
+      h: el?.clientHeight ?? 520,
+    };
+  }, []);
+
+  const fitTarget = useCallback(
+    (index: number | null) => {
+      if (placedBoards.length === 0) return;
+      const stage = computeStageSize();
+      if (index !== null && placedBoards[index]) {
+        const b = placedBoards[index];
+        setView(
+          fitRect(
+            { x: b.x, y: b.y - LABEL_HEIGHT, w: b.w, h: b.h + LABEL_HEIGHT },
+            stage,
+            isFullscreen ? 32 : 20,
+          ),
+        );
+        return;
+      }
+      const minX = Math.min(...placedBoards.map((b) => b.x));
+      const minY = Math.min(...placedBoards.map((b) => b.y - LABEL_HEIGHT));
+      const maxX = Math.max(...placedBoards.map((b) => b.x + b.w));
+      const maxY = Math.max(...placedBoards.map((b) => b.y + b.h));
+      setView(
+        fitRect(
+          { x: minX, y: minY, w: maxX - minX, h: maxY - minY },
+          stage,
+          isFullscreen ? 40 : 24,
+        ),
+      );
+    },
+    [computeStageSize, isFullscreen, placedBoards],
+  );
+
+  // Auto-fit when stage mounts, resizes, or artboard set changes
+  useEffect(() => {
+    const el = stageRef.current;
+    if (!el) return;
+    let lastW = 0;
+    const fitInitial = () => {
+      const w = el.clientWidth;
+      if (w <= 0 || w === lastW) return;
+      lastW = w;
+      // On narrow mobile viewports, focus first artboard so it's readable right away;
+      // on wider screens, show all artboards side-by-side.
+      const defaultIdx =
+        focusIndex !== null
+          ? focusIndex
+          : w < 640 && placedBoards.length > 0
+            ? 0
+            : null;
+      fitTarget(defaultIdx);
+    };
+    const raf = requestAnimationFrame(fitInitial);
+    const observer =
+      typeof ResizeObserver !== "undefined" ? new ResizeObserver(fitInitial) : null;
+    observer?.observe(el);
+    return () => {
+      cancelAnimationFrame(raf);
+      observer?.disconnect();
+    };
+  }, [fitTarget, focusIndex, placedBoards.length]);
+
+  const zoomAt = useCallback((factor: number, at: { x: number; y: number }) => {
+    setView((v) => {
+      const z = Math.min(Math.max(v.z * factor, MIN_Z), MAX_Z);
+      const k = z / v.z;
+      return {
+        z,
+        x: at.x - (at.x - v.x) * k,
+        y: at.y - (at.y - v.y) * k,
+      };
+    });
+  }, []);
+
+  const zoomCenter = useCallback(
+    (factor: number) => {
+      const { w, h } = computeStageSize();
+      zoomAt(factor, { x: w / 2, y: h / 2 });
+    },
+    [computeStageSize, zoomAt],
+  );
+
+  // Wheel pan + Ctrl/pinch zoom (non-passive so browser page zoom doesn't hijack)
+  useEffect(() => {
+    const el = stageRef.current;
+    if (!el) return;
+    const onWheel = (e: WheelEvent) => {
+      e.preventDefault();
+      if (e.ctrlKey || e.metaKey) {
+        const rect = el.getBoundingClientRect();
+        const factor = Math.exp(-e.deltaY * 0.008);
+        zoomAt(factor, { x: e.clientX - rect.left, y: e.clientY - rect.top });
+      } else {
+        setView((v) => ({ ...v, x: v.x - e.deltaX, y: v.y - e.deltaY }));
+      }
+    };
+    el.addEventListener("wheel", onWheel, { passive: false });
+    return () => el.removeEventListener("wheel", onWheel);
+  }, [zoomAt]);
+
+  const handlePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    if ((e.target as HTMLElement).closest("[data-canvas-ui]")) return;
+    e.currentTarget.setPointerCapture(e.pointerId);
+    pointersRef.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    draggingRef.current = true;
+  };
+
+  const handlePointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
+    const map = pointersRef.current;
+    const before = map.get(e.pointerId);
+    if (!before) return;
+    const rect = e.currentTarget.getBoundingClientRect();
+
+    if (map.size === 2) {
+      const otherEntry = [...map.entries()].find(([id]) => id !== e.pointerId);
+      if (otherEntry) {
+        const other = otherEntry[1];
+        const prevDist = Math.hypot(before.x - other.x, before.y - other.y);
+        const nextDist = Math.hypot(e.clientX - other.x, e.clientY - other.y);
+        const prevMid = {
+          x: (before.x + other.x) / 2 - rect.left,
+          y: (before.y + other.y) / 2 - rect.top,
+        };
+        const nextMid = {
+          x: (e.clientX + other.x) / 2 - rect.left,
+          y: (e.clientY + other.y) / 2 - rect.top,
+        };
+        const factor = prevDist > 4 ? nextDist / prevDist : 1;
+        setView((v) => {
+          const z = Math.min(Math.max(v.z * factor, MIN_Z), MAX_Z);
+          const k = z / v.z;
+          return {
+            z,
+            x: nextMid.x - (prevMid.x - v.x) * k,
+            y: nextMid.y - (prevMid.y - v.y) * k,
+          };
+        });
+      }
+    } else if (map.size === 1 && draggingRef.current) {
+      const dx = e.clientX - before.x;
+      const dy = e.clientY - before.y;
+      setView((v) => ({ ...v, x: v.x + dx, y: v.y + dy }));
+    }
+
+    map.set(e.pointerId, { x: e.clientX, y: e.clientY });
+  };
+
+  const handlePointerUp = (e: React.PointerEvent<HTMLDivElement>) => {
+    pointersRef.current.delete(e.pointerId);
+    if (pointersRef.current.size === 0) {
+      draggingRef.current = false;
+    }
+  };
+
+  const handleBoardDoubleTap = (index: number) => {
+    const now = Date.now();
+    const last = lastTapRef.current;
+    if (last && last.index === index && now - last.time < 320) {
+      lastTapRef.current = null;
+      onFocusIndexChange(index);
+      fitTarget(index);
+    } else {
+      lastTapRef.current = { time: now, index };
+    }
+  };
+
+  const stepBoard = (delta: number) => {
+    if (placedBoards.length === 0) return;
+    const base = focusIndex ?? (delta > 0 ? -1 : 0);
+    const next = (base + delta + placedBoards.length) % placedBoards.length;
+    onFocusIndexChange(next);
+    fitTarget(next);
+  };
+
+  const zoomPercent = Math.round(view.z * 100);
+
+  return (
+    <div
+      ref={stageRef}
+      onPointerDown={handlePointerDown}
+      onPointerMove={handlePointerMove}
+      onPointerUp={handlePointerUp}
+      onPointerCancel={handlePointerUp}
+      className="relative min-h-0 flex-1 overflow-hidden bg-background-secondary touch-none select-none cursor-grab active:cursor-grabbing"
+      style={{
+        backgroundImage:
+          "radial-gradient(circle, color-mix(in srgb, var(--color-foreground-muted) 22%, transparent) 1px, transparent 1px)",
+        backgroundSize: `${Math.max(12, Math.round(24 * Math.min(Math.max(view.z, 0.4), 2)))}px ${Math.max(12, Math.round(24 * Math.min(Math.max(view.z, 0.4), 2)))}px`,
+        backgroundPosition: `${view.x}px ${view.y}px`,
+      }}
+    >
+      {placedBoards.length === 0 ? (
+        <div className="flex h-full items-center justify-center p-6 text-center text-xs text-foreground-muted">
+          {isZh
+            ? "在文档中添加 ```html 或 ```svg 代码块即可生成可缩放画布"
+            : "Add an ```html or ```svg block in this doc to render on the infinite canvas"}
+        </div>
+      ) : (
+        <div
+          style={{
+            position: "absolute",
+            left: 0,
+            top: 0,
+            transform: `translate3d(${view.x}px, ${view.y}px, 0) scale(${view.z})`,
+            transformOrigin: "0 0",
+            willChange: "transform",
+          }}
+        >
+          {placedBoards.map((placed, idx) => {
+            const isFocused = focusIndex === idx;
+            return (
+              <div
+                key={placed.board.id}
+                onDoubleClick={() => {
+                  onFocusIndexChange(idx);
+                  fitTarget(idx);
+                }}
+                onPointerUp={() => handleBoardDoubleTap(idx)}
+                style={{
+                  position: "absolute",
+                  left: placed.x,
+                  top: placed.y,
+                  width: placed.w,
+                }}
+              >
+                {/* Artboard label floating above the frame */}
+                <div
+                  style={{
+                    position: "absolute",
+                    left: 0,
+                    bottom: "100%",
+                    marginBottom: 10,
+                    display: "flex",
+                    alignItems: "center",
+                    gap: 8,
+                    whiteSpace: "nowrap",
+                    fontSize: Math.round(Math.min(Math.max(13 / view.z, 13), 38)),
+                    fontWeight: 600,
+                    color: isFocused ? "var(--color-brand)" : "var(--color-foreground-secondary)",
+                  }}
+                >
+                  <span>{placed.board.label}</span>
+                  <span
+                    style={{
+                      fontFamily: "ui-monospace, SFMono-Regular, Menlo, monospace",
+                      opacity: 0.65,
+                      fontWeight: 400,
+                    }}
+                  >
+                    {placed.w} × {placed.h}
+                  </span>
+                </div>
+
+                {/* Sandboxed artboard frame (pointerEvents: none so pan/pinch never gets trapped) */}
+                <div
+                  style={{
+                    width: placed.w,
+                    height: placed.h,
+                    overflow: "hidden",
+                    borderRadius: 12,
+                    background: "#ffffff",
+                    boxShadow: isFocused
+                      ? "0 0 0 2px var(--color-brand), 0 12px 36px rgba(0,0,0,0.14)"
+                      : "0 0 0 1px rgba(17,17,17,0.1), 0 8px 28px rgba(0,0,0,0.08)",
+                  }}
+                >
+                  {placed.board.srcDoc ? (
+                    <iframe
+                      title={placed.board.label}
+                      sandbox="allow-scripts"
+                      srcDoc={placed.board.srcDoc}
+                      width={placed.w}
+                      height={placed.h}
+                      tabIndex={-1}
+                      style={{
+                        border: 0,
+                        display: "block",
+                        width: placed.w,
+                        height: placed.h,
+                        pointerEvents: "none",
+                        background: "#ffffff",
+                      }}
+                    />
+                  ) : null}
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      )}
+
+      {/* Clean floating bottom pill controls (Cloud / Figma style) */}
+      {placedBoards.length > 0 ? (
+        <div
+          data-canvas-ui="true"
+          className="pointer-events-auto absolute right-3 bottom-3 left-3 flex items-center justify-center"
+        >
+          <div className="inline-flex max-w-full items-center gap-1 rounded-full border border-border bg-surface/95 px-2 py-1 shadow-md backdrop-blur-md">
+            {placedBoards.length > 1 ? (
+              <>
+                <IconButton
+                  variant="ghost"
+                  size="icon-xs"
+                  onClick={() => stepBoard(-1)}
+                  aria-label={isZh ? "上一张画板" : "Previous artboard"}
+                  title={isZh ? "上一张画板" : "Previous artboard"}
+                >
+                  <ChevronLeft size={14} />
+                </IconButton>
+                <span className="px-1 font-mono text-[11px] text-foreground-secondary">
+                  {focusIndex !== null ? `${focusIndex + 1}/${placedBoards.length}` : `${placedBoards.length}`}
+                </span>
+                <IconButton
+                  variant="ghost"
+                  size="icon-xs"
+                  onClick={() => stepBoard(1)}
+                  aria-label={isZh ? "下一张画板" : "Next artboard"}
+                  title={isZh ? "下一张画板" : "Next artboard"}
+                >
+                  <ChevronRight size={14} />
+                </IconButton>
+                <span className="mx-0.5 h-3.5 w-px bg-border" />
+              </>
+            ) : null}
+
+            <IconButton
+              variant="ghost"
+              size="icon-xs"
+              onClick={() => zoomCenter(1 / 1.25)}
+              aria-label={isZh ? "缩小" : "Zoom out"}
+              title={isZh ? "缩小" : "Zoom out"}
+            >
+              <Minus size={13} />
+            </IconButton>
+            <span className="min-w-[38px] text-center font-mono text-[11px] text-foreground">
+              {zoomPercent}%
+            </span>
+            <IconButton
+              variant="ghost"
+              size="icon-xs"
+              onClick={() => zoomCenter(1.25)}
+              aria-label={isZh ? "放大" : "Zoom in"}
+              title={isZh ? "放大" : "Zoom in"}
+            >
+              <Plus size={13} />
+            </IconButton>
+
+            {zoomPresets ? (
+              <div className="hidden items-center gap-0.5 sm:inline-flex">
+                <span className="mx-0.5 h-3.5 w-px bg-border" />
+                {ZOOM_LEVELS.map((level) => (
+                  <ActionChip
+                    key={level}
+                    active={presetZoom === level}
+                    data-testid={`canvas-zoom-${level}`}
+                    onClick={() => {
+                      onPresetZoom?.(level);
+                      setView((v) => ({ ...v, z: level / 100 }));
+                    }}
+                    className="rounded-full px-2 py-0.5 font-mono text-[11px]"
+                  >
+                    {level}%
+                  </ActionChip>
+                ))}
+              </div>
+            ) : null}
+
+            <span className="mx-0.5 h-3.5 w-px bg-border" />
+            <IconButton
+              variant="ghost"
+              size="icon-xs"
+              onClick={() => {
+                onFocusIndexChange(null);
+                fitTarget(null);
+              }}
+              aria-label={isZh ? "适配全部画板" : "Fit all artboards"}
+              title={isZh ? "适配全部" : "Fit all"}
+            >
+              <Scan size={13} />
+            </IconButton>
+
+            {onOpenFullscreen && !isFullscreen ? (
+              <IconButton
+                variant="ghost"
+                size="icon-xs"
+                data-testid="canvas-fullscreen-btn"
+                onClick={onOpenFullscreen}
+                aria-label={isZh ? "全屏画布" : "Fullscreen canvas"}
+                title={isZh ? "全屏画布" : "Fullscreen canvas"}
+              >
+                <Maximize2 size={13} />
+              </IconButton>
+            ) : null}
+          </div>
+        </div>
+      ) : null}
+    </div>
+  );
+}
 
 export function LiveCanvasStage({
   title,
-  taskRef = "OFF-159",
-  version = "v9",
-  artboards = DEFAULT_ARTBOARDS,
+  taskRef,
+  version,
+  artboards = [],
   activeArtboardId,
   onSelectArtboard,
   srcDoc,
@@ -138,59 +592,48 @@ export function LiveCanvasStage({
   const isZh = locale === "zh-CN";
 
   const [internalZoom, setInternalZoom] = useState<CanvasZoomLevel>(defaultZoom);
-  const [internalArtboardId, setInternalArtboardId] = useState<string>(
-    () => artboards[0]?.id ?? "",
-  );
+  const [focusIndex, setFocusIndex] = useState<number | null>(null);
   const [fullscreenOpen, setFullscreenOpen] = useState(false);
   const [instructionDraft, setInstructionDraft] = useState("");
   const [justSent, setJustSent] = useState(false);
-  const [viewportOverride, setViewportOverride] = useState<
-    "auto" | "desktop" | "mobile"
-  >("auto");
+
+  const resolvedTitle = title ?? (isZh ? "线稿画布" : "Wireframe Canvas");
+  const placedBoards = useMemo(
+    () => layoutArtboards(artboards, srcDoc, resolvedTitle),
+    [artboards, resolvedTitle, srcDoc],
+  );
+
+  useEffect(() => {
+    if (!activeArtboardId) return;
+    const idx = placedBoards.findIndex((p) => p.board.id === activeArtboardId);
+    if (idx >= 0) setFocusIndex(idx);
+  }, [activeArtboardId, placedBoards]);
 
   const currentZoom = zoom ?? internalZoom;
-  const resolvedArtboard = useMemo(() => {
-    const targetId = activeArtboardId ?? internalArtboardId;
-    return artboards.find((a) => a.id === targetId) ?? artboards[0] ?? null;
-  }, [activeArtboardId, internalArtboardId, artboards]);
+  const activeBoard =
+    (focusIndex !== null ? placedBoards[focusIndex]?.board : placedBoards[0]?.board) ??
+    null;
 
-  const effectiveSrcDoc = resolvedArtboard?.srcDoc ?? srcDoc;
-
-  const handleZoom = (next: CanvasZoomLevel) => {
-    if (zoom === undefined) {
-      setInternalZoom(next);
+  const handleFocusIndexChange = (next: number | null) => {
+    setFocusIndex(next);
+    if (next !== null && placedBoards[next]) {
+      onSelectArtboard?.(placedBoards[next].board.id);
     }
-    onZoomChange?.(next);
   };
 
-  const handleSelectArtboard = (id: string) => {
-    if (activeArtboardId === undefined) {
-      setInternalArtboardId(id);
-    }
-    onSelectArtboard?.(id);
+  const handlePresetZoom = (next: CanvasZoomLevel) => {
+    if (zoom === undefined) setInternalZoom(next);
+    onZoomChange?.(next);
   };
 
   const handleSubmitInstruction = () => {
     const trimmed = instructionDraft.trim();
     if (!trimmed || !onSendInstruction) return;
-    onSendInstruction(trimmed, resolvedArtboard?.label ?? resolvedTitle);
+    onSendInstruction(trimmed, activeBoard?.label ?? resolvedTitle);
     setInstructionDraft("");
     setJustSent(true);
     window.setTimeout(() => setJustSent(false), 1800);
   };
-
-  const effectiveViewport =
-    viewportOverride === "auto"
-      ? (resolvedArtboard?.viewport ?? "desktop")
-      : viewportOverride;
-
-  const scale = currentZoom / 100;
-  const resolvedTitle = title ?? (isZh ? "线稿画布" : "Wireframe Canvas");
-  const resolvedNote =
-    note ??
-    (isZh
-      ? "兼容 Claude Artifacts · 沙箱隔离 HTML/SVG 线稿渲染"
-      : "Claude Artifacts compatible · sandboxed HTML/SVG wireframe frame");
 
   const dotClass =
     syncState === "updating"
@@ -198,6 +641,12 @@ export function LiveCanvasStage({
       : syncState === "synced"
         ? "odk-dot ok"
         : "odk-dot";
+
+  const resolvedNote =
+    note ??
+    (isZh
+      ? "双指捏合缩放 · 拖动平移 · 双击聚焦单张画板"
+      : "Pinch to zoom · drag to pan · double-tap to focus");
 
   return (
     <section
@@ -208,18 +657,61 @@ export function LiveCanvasStage({
         className,
       )}
     >
-      {/* Header bar: title, version chip, zoom selector (exact 40px height matching Chat context strip) */}
-      <header className="box-border flex h-10 shrink-0 items-center justify-between gap-2.5 border-b border-border-outline bg-surface px-3">
-        <div className="flex min-w-0 items-center gap-2">
-          <Layers size={14} strokeWidth={1.75} className="shrink-0 text-foreground-muted" />
-          <span className="truncate font-sans text-[12.5px] font-semibold text-foreground">
-            {resolvedTitle}
-          </span>
-          {taskRef ? (
-            <Badge variant="mono">
-              {taskRef}
-            </Badge>
-          ) : null}
+      {/* Infinite pan-and-zoom canvas viewport */}
+      <InfiniteCanvasViewport
+        placedBoards={placedBoards}
+        focusIndex={focusIndex}
+        onFocusIndexChange={handleFocusIndexChange}
+        onOpenFullscreen={() => setFullscreenOpen(true)}
+        isZh={isZh}
+        zoomPresets
+        presetZoom={currentZoom}
+        onPresetZoom={handlePresetZoom}
+      />
+
+      {/* Optional compact instruction bar */}
+      {onSendInstruction ? (
+        <div className="flex shrink-0 items-center gap-2 border-t border-border-outline bg-surface px-3 py-2">
+          <Input
+            size="sm"
+            value={instructionDraft}
+            onChange={(e) => setInstructionDraft(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === "Enter") {
+                e.preventDefault();
+                handleSubmitInstruction();
+              }
+            }}
+            placeholder={
+              isZh
+                ? `针对「${activeBoard?.label ?? resolvedTitle}」发修改意见…`
+                : `Request changes on "${activeBoard?.label ?? resolvedTitle}"…`
+            }
+            className="min-w-0 flex-1 text-xs"
+          />
+          <Button
+            size="sm"
+            variant="default"
+            disabled={!instructionDraft.trim()}
+            onClick={handleSubmitInstruction}
+            className="shrink-0 gap-1"
+          >
+            <Send size={12} />
+            <span>{justSent ? (isZh ? "已发" : "Sent") : isZh ? "发指令" : "Send"}</span>
+          </Button>
+        </div>
+      ) : null}
+
+      {/* Compact single-line status footer */}
+      <footer
+        data-testid="canvas-note-strip"
+        className="flex shrink-0 items-center justify-between gap-2 border-t border-border-outline bg-surface px-3 py-1.5 font-sans text-[11px] text-foreground-muted"
+      >
+        <div className="flex min-w-0 items-center gap-1.5">
+          <span className={dotClass} aria-hidden="true" />
+          <span className="truncate">{resolvedNote}</span>
+        </div>
+        <div className="inline-flex shrink-0 items-center gap-1.5 font-mono text-[11px]">
           {version ? (
             <Badge
               variant="mono"
@@ -229,425 +721,37 @@ export function LiveCanvasStage({
               {version}
             </Badge>
           ) : null}
-        </div>
-
-        {/* Viewport toggle + Zoom selector + Fullscreen review trigger */}
-        <div className="inline-flex shrink-0 items-center gap-1.5">
-          {effectiveSrcDoc || resolvedArtboard ? (
-            <div
-              role="group"
-              aria-label={isZh ? "视口宽度" : "Viewport width"}
-              className="inline-flex shrink-0 items-center gap-0.5 rounded-md border border-border-outline bg-background-secondary p-0.5"
-            >
-              <IconButton
-                variant={effectiveViewport === "desktop" ? "outline" : "ghost"}
-                size="icon-xs"
-                onClick={() => setViewportOverride("desktop")}
-                aria-label={isZh ? "桌面视口" : "Desktop viewport"}
-                title={isZh ? "桌面视口" : "Desktop viewport"}
-                className="h-5 w-6"
-              >
-                <Monitor size={12} strokeWidth={1.8} />
-              </IconButton>
-              <IconButton
-                variant={effectiveViewport === "mobile" ? "outline" : "ghost"}
-                size="icon-xs"
-                onClick={() => setViewportOverride("mobile")}
-                aria-label={isZh ? "手机视口 (390px)" : "Mobile viewport (390px)"}
-                title={isZh ? "手机视口 (390px)" : "Mobile viewport (390px)"}
-                className="h-5 w-6"
-              >
-                <Smartphone size={12} strokeWidth={1.8} />
-              </IconButton>
-            </div>
-          ) : null}
-          <div
-            role="group"
-            aria-label={isZh ? "缩放比例" : "Canvas zoom"}
-            className="inline-flex shrink-0 items-center gap-0.5 rounded-md border border-border-outline bg-background-secondary p-0.5"
-          >
-            {ZOOM_LEVELS.map((level) => {
-              const active = currentZoom === level;
-              return (
-                <ActionChip
-                  key={level}
-                  active={active}
-                  data-testid={`canvas-zoom-${level}`}
-                  aria-pressed={active}
-                  onClick={() => handleZoom(level)}
-                  className={cn(
-                    "rounded border-0 px-2 py-0.5 font-mono text-[11px]",
-                    active
-                      ? "bg-surface font-semibold text-foreground shadow-sm ring-1 ring-inset ring-border"
-                      : "bg-transparent font-normal text-foreground-muted hover:bg-transparent hover:text-foreground",
-                  )}
-                >
-                  {level}%
-                </ActionChip>
-              );
-            })}
-          </div>
-          {effectiveSrcDoc || resolvedArtboard ? (
-            <IconButton
-              variant="ghost"
-              size="icon-xs"
-              data-testid="canvas-fullscreen-btn"
-              onClick={() => setFullscreenOpen(true)}
-              aria-label={isZh ? "全屏审阅画布" : "Fullscreen canvas review"}
-              title={isZh ? "全屏审阅" : "Fullscreen review"}
-            >
-              <Maximize2 size={13} strokeWidth={1.8} />
-            </IconButton>
-          ) : null}
-        </div>
-      </header>
-
-      {/* Artboard switcher strip */}
-      {artboards.length > 0 ? (
-        <div
-          role="tablist"
-          aria-label={isZh ? "画板切换" : "Artboards"}
-          className="flex items-center gap-1.5 overflow-x-auto border-b border-border-outline bg-background-secondary px-3 py-1.5"
-        >
-          {artboards.map((board) => {
-            const selected = resolvedArtboard?.id === board.id;
-            const Icon = board.viewport === "mobile" ? Smartphone : Monitor;
-            return (
-              <Button
-                key={board.id}
-                variant={selected ? "outline" : "ghost"}
-                size="xs"
-                role="tab"
-                aria-selected={selected}
-                data-testid={`canvas-artboard-${board.id}`}
-                onClick={() => handleSelectArtboard(board.id)}
-                className={cn(
-                  "h-6 px-2.5 text-xs",
-                  selected
-                    ? "border-brand font-semibold text-foreground"
-                    : "font-normal text-foreground-muted",
-                )}
-              >
-                <Icon size={11} strokeWidth={1.75} />
-                <span>{board.label}</span>
-              </Button>
-            );
-          })}
-        </div>
-      ) : null}
-
-      {/* Main preview viewport */}
-      <div
-        className={cn(
-          "flex min-h-[260px] flex-1 justify-center overflow-auto bg-background p-4",
-          !effectiveSrcDoc && !resolvedArtboard ? "items-center" : "items-start",
-        )}
-      >
-        {!effectiveSrcDoc && !resolvedArtboard ? (
-          <div
-            data-testid="canvas-empty-state"
-            className="flex max-w-[380px] flex-col items-center gap-2.5 text-center text-foreground-muted"
-          >
-            <Layers size={20} strokeWidth={1.6} className="text-foreground-muted" />
-            <div className="text-[13px] font-medium text-foreground">
-              {isZh ? "当前产出暂无 HTML / SVG 线稿" : "No HTML / SVG wireframe yet"}
-            </div>
-            <div className="text-xs leading-relaxed text-foreground-muted">
-              {isZh
-                ? "在文档中放入 ```html / ```svg 代码块（兼容 Claude Artifacts 单文件线稿），即可在此实时渲染多画板交互预览。"
-                : "Include a ```html or ```svg block (Claude Artifacts compatible) to render live interactive wireframes here."}
-            </div>
-            {onSendInstruction ? (
-              <Button
-                variant="outline"
-                size="sm"
-                className="mt-1"
-                onClick={() =>
-                  onSendInstruction(
-                    isZh
-                      ? "请用单文件 HTML+CSS（```html 代码块）为当前需求生成一套简洁的线框稿。"
-                      : "Please generate a clean single-file HTML+CSS wireframe (in a ```html code block) for the current task.",
-                    resolvedTitle,
-                  )
-                }
-              >
-                <Sparkles size={13} strokeWidth={1.8} />
-                <span>{isZh ? "让 Bot 生成 HTML 线稿" : "Ask Bot for HTML wireframe"}</span>
-              </Button>
-            ) : null}
-          </div>
-        ) : (
-          <div
-            data-testid="canvas-preview-frame"
-            data-zoom={currentZoom}
-            className={cn(
-              "origin-top overflow-hidden rounded-xl border border-border bg-surface shadow-lg transition-transform duration-150",
-              effectiveViewport === "mobile"
-                ? "w-[390px] max-w-[390px]"
-                : "w-full max-w-[1040px]",
-            )}
-            style={scale === 1 ? undefined : { transform: `scale(${scale})` }}
-          >
-            {effectiveSrcDoc ? (
-              <iframe
-                title={resolvedArtboard?.label ?? resolvedTitle}
-                srcDoc={effectiveSrcDoc}
-                sandbox="allow-scripts"
-                className="block min-h-[520px] w-full border-0 bg-white"
-              />
-            ) : (
-              <div className="flex flex-col gap-3 p-4">
-                <div className="flex items-center justify-between gap-2 border-b border-border-outline pb-2.5">
-                  <div className="flex items-center gap-2">
-                    <span className={dotClass} aria-hidden="true" />
-                    <span className="font-sans text-xs font-semibold text-foreground">
-                      {resolvedArtboard?.label ?? resolvedTitle}
-                    </span>
-                  </div>
-                  {resolvedArtboard?.dimensions ? (
-                    <span className="font-mono text-[11px] text-foreground-muted">
-                      {resolvedArtboard.dimensions}
-                    </span>
-                  ) : null}
-                </div>
-
-                {resolvedArtboard?.summary ? (
-                  <p className="m-0 font-sans text-[12.5px] leading-normal text-foreground-muted">
-                    {resolvedArtboard.summary}
-                  </p>
-                ) : null}
-
-                <div className="flex flex-col gap-2">
-                  {(resolvedArtboard?.blocks ?? []).map((block) => (
-                    <div
-                      key={block.id}
-                      className="flex flex-col gap-2 rounded-lg bg-background-secondary p-2.5"
-                      style={{ minHeight: block.height ?? 56 }}
-                    >
-                      <div className="flex items-center justify-between gap-2">
-                        <span className="font-sans text-[11.5px] font-medium text-foreground-secondary">
-                          {block.label}
-                        </span>
-                        {block.meta ? (
-                          <span className="font-mono text-[10.5px] text-foreground-muted">
-                            {block.meta}
-                          </span>
-                        ) : null}
-                      </div>
-
-                      {block.columns && block.columns > 1 ? (
-                        <div
-                          className="grid flex-1 gap-2"
-                          style={{
-                            gridTemplateColumns: `repeat(${block.columns}, minmax(0, 1fr))`,
-                          }}
-                        >
-                          {Array.from({ length: block.columns }).map((_, idx) => (
-                            <div
-                              key={idx}
-                              className="min-h-[72px] rounded-md border border-dashed border-border bg-surface"
-                            />
-                          ))}
-                        </div>
-                      ) : null}
-                    </div>
-                  ))}
-                </div>
-              </div>
-            )}
-          </div>
-        )}
-      </div>
-
-      {/* Direct Bot instruction bar against the active artboard */}
-      {onSendInstruction && (effectiveSrcDoc || resolvedArtboard) ? (
-        <div
-          data-testid="canvas-instruction-bar"
-          className="flex shrink-0 items-center gap-2 border-t border-border-outline bg-surface px-3 py-2"
-        >
-          <Input
-            size="sm"
-            data-testid="canvas-instruction-input"
-            value={instructionDraft}
-            onChange={(e) => setInstructionDraft(e.target.value)}
-            onKeyDown={(e) => {
-              if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
-                e.preventDefault();
-                handleSubmitInstruction();
-              }
-            }}
-            placeholder={
-              isZh
-                ? `针对「${resolvedArtboard?.label ?? resolvedTitle}」发修改指令给 Bot…`
-                : `Send change request for "${resolvedArtboard?.label ?? resolvedTitle}"…`
-            }
-            className="min-w-0 flex-1"
-          />
-          <Button
-            variant="default"
-            size="xs"
-            data-testid="canvas-instruction-send"
-            disabled={!instructionDraft.trim()}
-            onClick={handleSubmitInstruction}
-            className="shrink-0 gap-1"
-          >
-            {justSent ? (
-              <>
-                <Check size={12} strokeWidth={2} />
-                <span>{isZh ? "已发送" : "Sent"}</span>
-              </>
-            ) : (
-              <>
-                <Send size={12} strokeWidth={1.8} />
-                <span>{isZh ? "发指令" : "Send"}</span>
-              </>
-            )}
-          </Button>
-        </div>
-      ) : null}
-
-      {/* Bottom note strip */}
-      <footer
-        data-testid="canvas-note-strip"
-        className="flex items-center justify-between gap-2.5 border-t border-border-outline bg-surface px-3 py-1.5 font-sans text-[11.5px] text-foreground-muted"
-      >
-        <div className="flex min-w-0 items-center gap-2">
-          <span className={dotClass} aria-hidden="true" />
-          <span className="truncate">{resolvedNote}</span>
-        </div>
-        <div className="inline-flex shrink-0 items-center gap-2 font-mono text-[11px] text-foreground-muted">
-          {resolvedArtboard?.dimensions ? (
-            <span>{resolvedArtboard.dimensions}</span>
-          ) : null}
-          <span className="inline-flex items-center gap-1">
-            <Maximize2 size={11} strokeWidth={1.75} />
-            {currentZoom}%
-          </span>
-          {effectiveSrcDoc ? (
+          {placedBoards.length > 0 ? (
             <span className="inline-flex items-center gap-1">
               <Sparkles size={11} strokeWidth={1.75} />
-              HTML
+              {placedBoards.length}
             </span>
           ) : null}
         </div>
       </footer>
 
-      {/* Always-mounted Fullscreen Canvas Review Dialog (native Base UI motion) */}
+      {/* True edge-to-edge Fullscreen Infinite Canvas Dialog */}
       <Dialog
         open={fullscreenOpen}
         onOpenChange={setFullscreenOpen}
-        className="w-[96vw] max-w-[96vw]"
+        className="w-[100vw] max-w-[100vw] sm:w-[96vw] sm:max-w-[96vw]"
         data-testid="canvas-fullscreen-dialog"
       >
         <DialogHeader>
           <DialogTitle className="flex items-center gap-2">
             <Layers size={15} strokeWidth={1.75} className="text-foreground-muted" />
-            <span>{resolvedArtboard?.label ?? resolvedTitle}</span>
+            <span className="truncate">{activeBoard?.label ?? resolvedTitle}</span>
             {taskRef ? <Badge variant="mono">{taskRef}</Badge> : null}
           </DialogTitle>
         </DialogHeader>
-        <DialogBody className="flex h-[85vh] flex-col gap-3 overflow-hidden">
-          {artboards.length > 1 ? (
-            <div className="flex shrink-0 items-center gap-1.5 overflow-x-auto pb-1">
-              {artboards.map((board) => {
-                const selected = resolvedArtboard?.id === board.id;
-                return (
-                  <Button
-                    key={board.id}
-                    variant={selected ? "outline" : "ghost"}
-                    size="xs"
-                    onClick={() => handleSelectArtboard(board.id)}
-                    className={cn(
-                      "h-7 px-2.5 text-xs",
-                      selected && "border-brand font-semibold text-foreground",
-                    )}
-                  >
-                    {board.label}
-                  </Button>
-                );
-              })}
-            </div>
-          ) : null}
-
-          <div className="flex min-h-0 flex-1 items-start justify-center overflow-auto rounded-xl border border-border-outline bg-background p-4">
-            <div
-              className={cn(
-                "origin-top overflow-hidden rounded-xl border border-border bg-surface shadow-lg transition-transform duration-150",
-                resolvedArtboard?.viewport === "mobile"
-                  ? "w-[390px] max-w-full"
-                  : "w-full max-w-[1040px]",
-              )}
-              style={scale === 1 ? undefined : { transform: `scale(${scale})` }}
-            >
-              {effectiveSrcDoc ? (
-                <iframe
-                  title={resolvedArtboard?.label ?? resolvedTitle}
-                  srcDoc={effectiveSrcDoc}
-                  sandbox="allow-scripts"
-                  className="block min-h-[520px] w-full border-0 bg-white"
-                />
-              ) : (
-                <div className="flex flex-col gap-3 p-5">
-                  <div className="text-sm font-semibold text-foreground">
-                    {resolvedArtboard?.label ?? resolvedTitle}
-                  </div>
-                  {resolvedArtboard?.summary ? (
-                    <p className="m-0 text-xs leading-relaxed text-foreground-muted">
-                      {resolvedArtboard.summary}
-                    </p>
-                  ) : null}
-                  <div className="flex flex-col gap-2">
-                    {(resolvedArtboard?.blocks ?? []).map((block) => (
-                      <div
-                        key={block.id}
-                        className="flex items-center justify-between rounded-lg bg-background-secondary px-3 py-2.5 text-xs text-foreground-secondary"
-                        style={{ minHeight: block.height ?? 48 }}
-                      >
-                        <span>{block.label}</span>
-                        {block.meta ? (
-                          <span className="font-mono text-[11px] text-foreground-muted">
-                            {block.meta}
-                          </span>
-                        ) : null}
-                      </div>
-                    ))}
-                  </div>
-                </div>
-              )}
-            </div>
-          </div>
-
-          {onSendInstruction ? (
-            <div className="flex shrink-0 items-center gap-2 pt-1">
-              <Input
-                size="sm"
-                value={instructionDraft}
-                onChange={(e) => setInstructionDraft(e.target.value)}
-                onKeyDown={(e) => {
-                  if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
-                    e.preventDefault();
-                    handleSubmitInstruction();
-                  }
-                }}
-                placeholder={
-                  isZh
-                    ? `针对「${resolvedArtboard?.label ?? resolvedTitle}」发修改指令给 Bot…`
-                    : `Send change request for "${resolvedArtboard?.label ?? resolvedTitle}"…`
-                }
-                className="min-w-0 flex-1"
-              />
-              <Button
-                variant="default"
-                size="sm"
-                disabled={!instructionDraft.trim()}
-                onClick={handleSubmitInstruction}
-                className="shrink-0 gap-1.5"
-              >
-                <Send size={13} strokeWidth={1.8} />
-                <span>{isZh ? "发送指令" : "Send"}</span>
-              </Button>
-            </div>
-          ) : null}
+        <DialogBody className="flex h-[82dvh] flex-col overflow-hidden p-0 sm:h-[86vh]">
+          <InfiniteCanvasViewport
+            placedBoards={placedBoards}
+            focusIndex={focusIndex}
+            onFocusIndexChange={handleFocusIndexChange}
+            isFullscreen
+            isZh={isZh}
+          />
         </DialogBody>
       </Dialog>
     </section>
