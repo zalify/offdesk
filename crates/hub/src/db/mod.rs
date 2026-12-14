@@ -662,6 +662,18 @@ pub fn init_db(conn: &Connection) -> rusqlite::Result<()> {
             ON spaces(user_id, sort_order, name);
         ",
     )?;
+    if !column_exists(conn, "spaces", "cloud_list_id")? {
+        conn.execute("ALTER TABLE spaces ADD COLUMN cloud_list_id TEXT", [])?;
+    }
+    if !column_exists(conn, "spaces", "cloud_key")? {
+        conn.execute("ALTER TABLE spaces ADD COLUMN cloud_key TEXT", [])?;
+    }
+    if !column_exists(conn, "spaces", "cloud_org_id")? {
+        conn.execute("ALTER TABLE spaces ADD COLUMN cloud_org_id TEXT", [])?;
+    }
+    if !column_exists(conn, "spaces", "cloud_org_name")? {
+        conn.execute("ALTER TABLE spaces ADD COLUMN cloud_org_name TEXT", [])?;
+    }
     if !column_exists(conn, "workspace_groups", "space_id")? {
         conn.execute("ALTER TABLE workspace_groups ADD COLUMN space_id TEXT", [])?;
     }

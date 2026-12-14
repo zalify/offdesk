@@ -44,6 +44,10 @@ export interface SpaceInfo {
   icon?: string | null
   color?: string | null
   default_cwd?: string | null
+  cloud_list_id?: string | null
+  cloud_key?: string | null
+  cloud_org_id?: string | null
+  cloud_org_name?: string | null
   sort_order: number
   created_at: number
   updated_at: number

@@ -58,37 +58,40 @@ export function deriveUnifiedSpaces(
   cloudLists: readonly CloudTaskList[] = [],
 ): UnifiedSpace[] {
   const result: UnifiedSpace[] = [];
+  const byCloudId = new Map<string, UnifiedSpace>();
   const byName = new Map<string, UnifiedSpace>();
 
   for (const space of hubSpaces) {
+    const boundCloudId = space.cloud_list_id?.trim() || null;
     const item: UnifiedSpace = {
       id: space.id,
       name: space.name,
-      kind: "local",
+      kind: boundCloudId ? "cloud" : "local",
       color: space.color || hashColor(space.name),
       localSpaceId: space.id,
-      cloudListId: null,
-      cloudListKey: null,
-      orgId: null,
-      orgName: null,
+      cloudListId: boundCloudId,
+      cloudListKey: space.cloud_key ?? null,
+      orgId: space.cloud_org_id ?? null,
+      orgName: space.cloud_org_name ?? null,
       orgSlug: null,
       openTaskCount: 0,
     };
     result.push(item);
+    if (boundCloudId) byCloudId.set(boundCloudId, item);
     byName.set(normalizeSpaceKey(space.name), item);
   }
 
   for (const list of cloudLists) {
     if (list.kind !== "team") continue;
     const key = normalizeSpaceKey(list.name);
-    const existing = byName.get(key);
+    const existing = byCloudId.get(list.id) ?? byName.get(key);
     if (existing) {
       existing.kind = "cloud";
       existing.cloudListId = list.id;
       existing.cloudListKey = list.key;
-      existing.orgId = list.org?.id ?? null;
-      existing.orgName = list.org?.name ?? null;
-      existing.orgSlug = list.org?.slug ?? list.orgSlug ?? null;
+      existing.orgId = list.org?.id ?? existing.orgId;
+      existing.orgName = list.org?.name ?? existing.orgName;
+      existing.orgSlug = list.org?.slug ?? list.orgSlug ?? existing.orgSlug;
       existing.openTaskCount = list.openCount;
     } else {
       const item: UnifiedSpace = {
@@ -105,6 +108,7 @@ export function deriveUnifiedSpaces(
         openTaskCount: list.openCount,
       };
       result.push(item);
+      byCloudId.set(list.id, item);
       byName.set(key, item);
     }
   }

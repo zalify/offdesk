@@ -20,6 +20,7 @@ import {
 } from "@/lib/localTaskRefs";
 import { detectOS, isTauri, isTauriMobile } from "@/lib/platform";
 import { cn } from "@/lib/cn";
+import type { CloudTeamMember } from "@/lib/cloudClient";
 import {
   ORG_OVERVIEW_SCOPE_ID,
   filterAgentsByUnifiedScope,
@@ -351,6 +352,9 @@ export interface PrecisionDesktopShellProps {
   onCreateSpace?: (input: { name: string; color?: string }) => Promise<SpaceInfo | void>;
   /** Move an AI Member (Bot) to another Hub Space (null = Default Space). */
   onMoveAgentToSpace?: (agentId: string, spaceId: string | null) => Promise<void>;
+  cloudSignedIn?: boolean;
+  onPromoteSpaceToCloud?: (space: UnifiedSpace) => Promise<void>;
+  cloudTeamMembers?: readonly CloudTeamMember[];
   /** Called when the user selects an AI Member to open its direct chat. */
   onSelectAgent?: (agent: PrecisionAgentMember) => void;
   /** Called when the user promotes a regular conversation into an AI Member. */
@@ -451,6 +455,9 @@ export function PrecisionDesktopShell({
   onSelectSpace,
   onCreateSpace,
   onMoveAgentToSpace,
+  cloudSignedIn = false,
+  onPromoteSpaceToCloud,
+  cloudTeamMembers = [],
   onSelectAgent,
   onAdoptThread,
   onArchiveAgent,
@@ -898,6 +905,9 @@ export function PrecisionDesktopShell({
             onSelectSpace={handleSelectOfficeSpace}
             onCreateSpace={onCreateSpace}
             onMoveAgentToSpace={onMoveAgentToSpace}
+            cloudSignedIn={cloudSignedIn}
+            onPromoteSpaceToCloud={onPromoteSpaceToCloud}
+            cloudTeamMembers={cloudTeamMembers}
             onOpenAgentWorkspace={handleSelectAgentClick}
             onOpenAgentChat={(agent) => {
               setSelectedAgentId(agent.id);

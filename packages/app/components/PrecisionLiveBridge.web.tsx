@@ -25,6 +25,7 @@ import {
   renameTerminal,
   requestControl,
   terminalWsUrl,
+  updateSpace,
 } from "@/lib/api";
 import { waitingRunsByTerminal } from "@/lib/agentRunRequests";
 import {
@@ -41,10 +42,16 @@ import {
   deriveUnifiedSpaces,
   readCustomOrgName,
   writeCustomOrgName,
+  type UnifiedSpace,
 } from "@/lib/unifiedSpaces";
 import { buildMcpConnectPrompt } from "@/lib/chatApprovalAndMcp";
 import { odkQueryClient } from "@/lib/queryClient";
-import { loadCloudConfig, useCloudWorkspace } from "@/lib/cloudClient";
+import {
+  CloudClient,
+  loadCloudConfig,
+  useCloudWorkspace,
+  type CloudTeamMember,
+} from "@/lib/cloudClient";
 import { listUnmigratedLocalItems } from "@/lib/cloudDataSource";
 import { migrateLocalDataToCloud } from "@/lib/cloudMigration";
 import { cn } from "@/lib/cn";
@@ -484,6 +491,67 @@ export function PrecisionLiveBridge({
     setCustomOrgName(trimmed);
     writeCustomOrgName(trimmed);
   }, []);
+
+  const [cloudTeamMembersBySpace, setCloudTeamMembersBySpace] = useState<
+    Record<string, CloudTeamMember[]>
+  >({});
+
+  const activeUnifiedSpace = useMemo(
+    () => unifiedSpaces.find((s) => s.id === activeSpaceId) ?? null,
+    [activeSpaceId, unifiedSpaces],
+  );
+
+  useEffect(() => {
+    const cloudListId = activeUnifiedSpace?.cloudListId;
+    if (!cloudListId || cloudWorkspace.status !== "connected") return;
+    if (cloudTeamMembersBySpace[cloudListId]) return;
+    const cfg = loadCloudConfig();
+    if (!cfg?.token) return;
+    let cancelled = false;
+    const client = new CloudClient({
+      baseUrl: cfg.baseUrl,
+      token: cfg.token,
+    });
+    void client
+      .fetchTeamMembers(cloudListId)
+      .then((members) => {
+        if (!cancelled) {
+          setCloudTeamMembersBySpace((prev) => ({
+            ...prev,
+            [cloudListId]: members,
+          }));
+        }
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [activeUnifiedSpace?.cloudListId, cloudTeamMembersBySpace, cloudWorkspace.status]);
+
+  const handlePromoteSpaceToCloud = useCallback(
+    async (space: UnifiedSpace) => {
+      const cfg = loadCloudConfig();
+      if (!cfg?.token) return;
+      const client = new CloudClient({
+        baseUrl: cfg.baseUrl,
+        token: cfg.token,
+      });
+      const existingOrgId =
+        unifiedSpaces.find((s) => s.orgId)?.orgId ?? undefined;
+      const createdTeam = await client.createTeam(space.name, existingOrgId);
+      if (space.localSpaceId) {
+        await updateSpace(space.localSpaceId, {
+          cloud_list_id: createdTeam.id,
+          cloud_key:
+            createdTeam.key ?? createdTeam.name.slice(0, 3).toUpperCase(),
+          cloud_org_id: createdTeam.org?.id ?? null,
+          cloud_org_name: createdTeam.org?.name ?? null,
+        }).catch(() => {});
+      }
+      await Promise.all([syncFromRealHub(), cloudWorkspace.refresh()]);
+    },
+    [cloudWorkspace, syncFromRealHub, unifiedSpaces],
+  );
 
   const agentMembers = useMemo(
     () => deriveAgentMembers(hubBots, hubSnapshot?.agent_runs),
@@ -1359,6 +1427,12 @@ export function PrecisionLiveBridge({
         onSelectSpace={setActiveSpaceId}
         onCreateSpace={handleCreateSpace}
         onMoveAgentToSpace={handleMoveAgentToSpace}
+        onPromoteSpaceToCloud={handlePromoteSpaceToCloud}
+        cloudTeamMembers={
+          activeUnifiedSpace?.cloudListId
+            ? (cloudTeamMembersBySpace[activeUnifiedSpace.cloudListId] ?? [])
+            : []
+        }
         onSelectAgent={selectAgent}
         onAdoptThread={openAdoptThread}
         onArchiveAgent={archiveAgent}

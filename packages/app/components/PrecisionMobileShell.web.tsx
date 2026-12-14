@@ -21,6 +21,7 @@ import {
   X,
 } from "lucide-react";
 import type { LocalAgentTaskRecord, SpaceInfo } from "@offdesk/shared";
+import type { CloudTeamMember } from "@/lib/cloudClient";
 import {
   ORG_OVERVIEW_SCOPE_ID,
   type UnifiedSpace,
@@ -96,6 +97,9 @@ export interface PrecisionMobileShellProps {
   onSelectSpace?: (spaceId: string) => void;
   onCreateSpace?: (input: { name: string; color?: string }) => Promise<SpaceInfo | void>;
   onMoveAgentToSpace?: (agentId: string, spaceId: string | null) => Promise<void>;
+  cloudSignedIn?: boolean;
+  onPromoteSpaceToCloud?: (space: UnifiedSpace) => Promise<void>;
+  cloudTeamMembers?: readonly CloudTeamMember[];
   onSelectAgent?: (agent: PrecisionAgentMember) => void;
   relay?: PrecisionRelayStatus;
   onRelayClick?: () => void;
@@ -161,6 +165,9 @@ export function PrecisionMobileShell({
   onSelectSpace,
   onCreateSpace,
   onMoveAgentToSpace,
+  cloudSignedIn = false,
+  onPromoteSpaceToCloud,
+  cloudTeamMembers = [],
   onSelectAgent,
   relay,
   onRelayClick,
@@ -970,6 +977,9 @@ export function PrecisionMobileShell({
                   onSelectSpace={handleSelectOfficeSpace}
                   onCreateSpace={onCreateSpace}
                   onMoveAgentToSpace={onMoveAgentToSpace}
+                  cloudSignedIn={cloudSignedIn}
+                  onPromoteSpaceToCloud={onPromoteSpaceToCloud}
+                  cloudTeamMembers={cloudTeamMembers}
                   onOpenAgentWorkspace={(agent) => {
                     setSelectedAgentId(agent.id);
                     onSelectAgent?.(agent);
@@ -1310,6 +1320,9 @@ export function PrecisionMobileShell({
               onSelectSpace={handleSelectOfficeSpace}
               onCreateSpace={onCreateSpace}
               onMoveAgentToSpace={onMoveAgentToSpace}
+              cloudSignedIn={cloudSignedIn}
+              onPromoteSpaceToCloud={onPromoteSpaceToCloud}
+              cloudTeamMembers={cloudTeamMembers}
               onOpenAgentWorkspace={(agent) => {
                 setSelectedAgentId(agent.id);
                 onSelectAgent?.(agent);

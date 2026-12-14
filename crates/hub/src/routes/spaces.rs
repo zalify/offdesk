@@ -44,6 +44,10 @@ pub(crate) fn space_info(row: SpaceRow) -> SpaceInfo {
         icon: row.icon,
         color: row.color,
         default_cwd: row.default_cwd,
+        cloud_list_id: row.cloud_list_id,
+        cloud_key: row.cloud_key,
+        cloud_org_id: row.cloud_org_id,
+        cloud_org_name: row.cloud_org_name,
         sort_order: row.sort_order,
         created_at: row.created_at,
         updated_at: row.updated_at,
@@ -81,6 +85,14 @@ struct UpdateSpaceRequest {
     color: Option<Option<String>>,
     #[serde(default, deserialize_with = "deserialize_double_option")]
     default_cwd: Option<Option<String>>,
+    #[serde(default, deserialize_with = "deserialize_double_option")]
+    cloud_list_id: Option<Option<String>>,
+    #[serde(default, deserialize_with = "deserialize_double_option")]
+    cloud_key: Option<Option<String>>,
+    #[serde(default, deserialize_with = "deserialize_double_option")]
+    cloud_org_id: Option<Option<String>>,
+    #[serde(default, deserialize_with = "deserialize_double_option")]
+    cloud_org_name: Option<Option<String>>,
     #[serde(default)]
     sort_order: Option<i64>,
 }
@@ -148,6 +160,10 @@ async fn update_space(
             icon: req.icon.as_ref().map(|v| v.as_deref()),
             color: req.color.as_ref().map(|v| v.as_deref()),
             default_cwd: req.default_cwd.as_ref().map(|v| v.as_deref()),
+            cloud_list_id: req.cloud_list_id.as_ref().map(|v| v.as_deref()),
+            cloud_key: req.cloud_key.as_ref().map(|v| v.as_deref()),
+            cloud_org_id: req.cloud_org_id.as_ref().map(|v| v.as_deref()),
+            cloud_org_name: req.cloud_org_name.as_ref().map(|v| v.as_deref()),
             sort_order: req.sort_order,
         },
     )

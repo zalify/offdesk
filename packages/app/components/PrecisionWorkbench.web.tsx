@@ -6,7 +6,11 @@ import type {
   LocalAgentTaskRecord,
   SpaceInfo,
 } from "@offdesk/shared";
-import { loadCloudConfig, type CloudWorkspaceState } from "@/lib/cloudClient";
+import {
+  loadCloudConfig,
+  type CloudTeamMember,
+  type CloudWorkspaceState,
+} from "@/lib/cloudClient";
 import {
   ORG_OVERVIEW_SCOPE_ID,
   type UnifiedSpace,
@@ -102,6 +106,8 @@ export interface PrecisionWorkbenchProps {
   onCreateSpace?: (input: { name: string; color?: string }) => Promise<SpaceInfo | void>;
   /** Move an AI Member to another Hub Space. */
   onMoveAgentToSpace?: (agentId: string, spaceId: string | null) => Promise<void>;
+  onPromoteSpaceToCloud?: (space: UnifiedSpace) => Promise<void>;
+  cloudTeamMembers?: readonly CloudTeamMember[];
   /** Called when the user selects an AI Member in the sidebar. */
   onSelectAgent?: (agent: PrecisionAgentMember) => void;
   /** Called when the user promotes a regular conversation into an AI Member. */
@@ -254,6 +260,8 @@ export function PrecisionWorkbench({
   onSelectSpace,
   onCreateSpace,
   onMoveAgentToSpace,
+  onPromoteSpaceToCloud,
+  cloudTeamMembers = [],
   onSelectAgent,
   onAdoptThread,
   onArchiveAgent,
@@ -833,6 +841,9 @@ export function PrecisionWorkbench({
         onSelectSpace={onSelectSpace}
         onCreateSpace={onCreateSpace}
         onMoveAgentToSpace={onMoveAgentToSpace}
+        cloudSignedIn={cloudSignedIn}
+        onPromoteSpaceToCloud={onPromoteSpaceToCloud}
+        cloudTeamMembers={cloudTeamMembers}
         onSelectAgent={onSelectAgent}
         relay={resolvedRelay}
         onRelayClick={onRelayClick}
@@ -862,6 +873,9 @@ export function PrecisionWorkbench({
       onSelectSpace={onSelectSpace}
       onCreateSpace={onCreateSpace}
       onMoveAgentToSpace={onMoveAgentToSpace}
+      cloudSignedIn={cloudSignedIn}
+      onPromoteSpaceToCloud={onPromoteSpaceToCloud}
+      cloudTeamMembers={cloudTeamMembers}
       onSelectAgent={onSelectAgent}
       onAdoptThread={onAdoptThread}
       onArchiveAgent={onArchiveAgent}
