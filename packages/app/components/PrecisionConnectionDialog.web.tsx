@@ -368,11 +368,12 @@ export function PrecisionConnectionDialog({
                 </Button>
               ) : null}
             </div>
-            {modelUsage.snapshots.length > 0 ? (
+            {modelUsage.snapshots.length > 0 || modelUsage.error ? (
               <MachineModelUsagePanel
                 snapshots={modelUsage.snapshots}
                 loading={modelUsage.loading}
                 refreshing={modelUsage.refreshing}
+                error={modelUsage.error}
                 onRefresh={modelUsage.refresh}
                 locale={isZh ? "zh" : "en"}
                 compact

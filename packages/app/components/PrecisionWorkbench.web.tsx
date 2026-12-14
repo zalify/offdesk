@@ -690,6 +690,7 @@ export function PrecisionWorkbench({
                     snapshots={modelUsage.snapshots}
                     loading={modelUsage.loading}
                     refreshing={modelUsage.refreshing}
+                    error={modelUsage.error}
                     onRefresh={modelUsage.refresh}
                     locale={isZh ? "zh" : "en"}
                   />
