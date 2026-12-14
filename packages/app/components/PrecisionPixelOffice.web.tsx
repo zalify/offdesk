@@ -1,6 +1,8 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import {
   Briefcase,
+  Building2,
+  Loader2,
   MessageSquare,
   Plus,
   Sparkles,
@@ -10,11 +12,25 @@ import type { LocalAgentTaskRecord, SpaceInfo } from "@offdesk/shared";
 import { cn } from "@/lib/cn";
 import { useI18n } from "@/lib/i18n";
 import {
-  ActionChip,
   Badge,
   Button,
   CardFrame,
   CardPanel,
+  Dialog,
+  DialogBody,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+  Input,
+  Select,
+  SelectItem,
+  SelectPopup,
+  SelectTrigger,
+  SelectValue,
+  Tabs,
+  TabsList,
+  TabsTab,
   UnstyledAction,
 } from "@/components/odk-ui";
 import { cleanConversationTitle } from "./PrecisionAgentIcon.web";
@@ -22,6 +38,15 @@ import type { PrecisionAgentMember } from "./PrecisionDesktopShell.web";
 
 export const PIXEL_OFFICE_ALL_SPACE_ID = "__all__";
 export const PIXEL_OFFICE_UNASSIGNED_SPACE_ID = "__unassigned__";
+
+const SPACE_COLOR_PRESETS = [
+  "#2563eb",
+  "#059669",
+  "#7c3aed",
+  "#d97706",
+  "#e11d48",
+  "#0891b2",
+] as const;
 
 export interface PixelOfficeAgentCounts {
   working: number;
@@ -98,7 +123,8 @@ export function computeOfficeAgentCounts(
 }
 
 /**
- * Deterministic 2D pixel office seat assignment on a 384×240 logical pixel grid.
+ * Deterministic 2D pixel office seat assignment on a 384×240 logical pixel grid
+ * (rendered at 3× HiDPI = 1152×720 for razor-sharp pixel art & crisp text).
  * Working & waiting agents sit at desks; idle & offline agents chill in the lounge.
  */
 export function computePixelAgentSeat(
@@ -108,13 +134,13 @@ export function computePixelAgentSeat(
   const cols = 3;
   const col = index % cols;
   const row = Math.floor(index / cols) % 2;
-  const deskX = 28 + col * 76;
-  const deskY = 80 + row * 78;
+  const deskX = 24 + col * 78;
+  const deskY = 78 + row * 78;
   const inLounge = status === "idle" || status === "offline";
   const loungeCol = index % 2;
   const loungeRow = Math.floor(index / 2) % 3;
-  const loungeX = 282 + loungeCol * 34;
-  const loungeY = 138 + loungeRow * 24;
+  const loungeX = 278 + loungeCol * 38;
+  const loungeY = 144 + loungeRow * 28;
   return {
     deskX,
     deskY,
@@ -130,6 +156,8 @@ export interface PrecisionPixelOfficeProps {
   threads?: readonly LocalAgentTaskRecord[];
   selectedSpaceId?: string;
   onSelectSpace?: (spaceId: string) => void;
+  onCreateSpace?: (input: { name: string; color?: string }) => Promise<SpaceInfo | void>;
+  onMoveAgentToSpace?: (agentId: string, spaceId: string | null) => Promise<void>;
   onOpenAgentWorkspace: (agent: PrecisionAgentMember) => void;
   onOpenAgentChat: (agent: PrecisionAgentMember) => void;
   onNewAgent?: () => void;
@@ -139,6 +167,10 @@ export interface PrecisionPixelOfficeProps {
 
 const LOGICAL_WIDTH = 384;
 const LOGICAL_HEIGHT = 240;
+/** 3× HiDPI scale: keeps 3×3 pixel art crisp while rendering native-sharp Chinese/English text. */
+const PIXEL_SCALE = 3;
+const CANVAS_WIDTH = LOGICAL_WIDTH * PIXEL_SCALE;
+const CANVAS_HEIGHT = LOGICAL_HEIGHT * PIXEL_SCALE;
 
 function statusBadgeVariant(
   status: PrecisionAgentMember["status"],
@@ -179,6 +211,8 @@ export function PrecisionPixelOffice({
   threads = [],
   selectedSpaceId: controlledSpaceId,
   onSelectSpace,
+  onCreateSpace,
+  onMoveAgentToSpace,
   onOpenAgentWorkspace,
   onOpenAgentChat,
   onNewAgent,
@@ -198,6 +232,19 @@ export function PrecisionPixelOffice({
     }
     onSelectSpace?.(next);
   };
+
+  // New Office Space dialog state
+  const [newSpaceOpen, setNewSpaceOpen] = useState(false);
+  const [newSpaceName, setNewSpaceName] = useState("");
+  const [newSpaceColor, setNewSpaceColor] = useState<string>(
+    SPACE_COLOR_PRESETS[0],
+  );
+  const [creatingSpace, setCreatingSpace] = useState(false);
+  const [spaceError, setSpaceError] = useState<string | null>(null);
+
+  // Move agent to Space state
+  const [movingAgentId, setMovingAgentId] = useState<string | null>(null);
+  const [moveError, setMoveError] = useState<string | null>(null);
 
   const visibleAgents = useMemo(
     () => filterAgentsBySpace(agents, activeSpaceId),
@@ -279,7 +326,7 @@ export function PrecisionPixelOffice({
   const wallSignText = useMemo(() => {
     if (activeSpaceObj) return activeSpaceObj.name.toUpperCase().slice(0, 14);
     if (activeSpaceId === PIXEL_OFFICE_UNASSIGNED_SPACE_ID) {
-      return isZh ? "未分组空间" : "UNASSIGNED";
+      return isZh ? "未分组办公室" : "UNASSIGNED";
     }
     return "ODK STUDIO";
   }, [activeSpaceId, activeSpaceObj, isZh]);
@@ -294,10 +341,38 @@ export function PrecisionPixelOffice({
 
     let rafId = 0;
     let tick = 0;
+    const S = PIXEL_SCALE;
 
     const px = (x: number, y: number, w: number, h: number, color: string) => {
       ctx.fillStyle = color;
-      ctx.fillRect(Math.round(x), Math.round(y), Math.round(w), Math.round(h));
+      ctx.fillRect(
+        Math.round(x * S),
+        Math.round(y * S),
+        Math.round(w * S),
+        Math.round(h * S),
+      );
+    };
+
+    const drawRoundedPill = (
+      cx: number,
+      cy: number,
+      w: number,
+      h: number,
+      r: number,
+      fill: string,
+      stroke?: string,
+    ) => {
+      const x = cx - w / 2;
+      const y = cy;
+      ctx.beginPath();
+      ctx.roundRect(x, y, w, h, r);
+      ctx.fillStyle = fill;
+      ctx.fill();
+      if (stroke) {
+        ctx.strokeStyle = stroke;
+        ctx.lineWidth = 1.5;
+        ctx.stroke();
+      }
     };
 
     const drawDesk = (x: number, y: number, active: boolean, frame: number) => {
@@ -329,21 +404,25 @@ export function PrecisionPixelOffice({
     };
 
     const drawLounge = (frame: number) => {
-      px(266, 122, 104, 92, "#3b354a");
-      px(270, 126, 96, 84, "#473f59");
-      px(274, 96, 88, 16, "#5c3d22");
-      px(276, 98, 84, 10, "#7c5330");
-      px(284, 84, 14, 14, "#374151");
-      px(286, 86, 10, 6, "#111827");
-      px(288, 93, 6, 4, "#f8fafc");
+      px(264, 118, 108, 106, "#3b354a");
+      px(268, 122, 100, 98, "#473f59");
+      px(274, 92, 88, 16, "#5c3d22");
+      px(276, 94, 84, 10, "#7c5330");
+      px(284, 80, 14, 14, "#374151");
+      px(286, 82, 10, 6, "#111827");
+      px(288, 89, 6, 4, "#f8fafc");
       const sOff = frame % 2;
-      px(290, 80 - sOff, 2, 2, "rgba(255,255,255,0.5)");
-      px(293, 77 - sOff, 2, 2, "rgba(255,255,255,0.35)");
-      px(344, 132, 18, 46, "#6d28d9");
-      px(347, 136, 12, 38, "#8b5cf6");
-      ctx.fillStyle = "rgba(255,255,255,0.45)";
-      ctx.font = "6px monospace";
-      ctx.fillText("LOUNGE / IDLE", 282, 206);
+      px(290, 76 - sOff, 2, 2, "rgba(255,255,255,0.55)");
+      px(293, 73 - sOff, 2, 2, "rgba(255,255,255,0.35)");
+      px(348, 132, 16, 52, "#6d28d9");
+      px(351, 136, 10, 44, "#8b5cf6");
+
+      // Crisp HiDPI lounge header label (top-left of rug, never collides with agents)
+      ctx.font = "600 16px ui-monospace, SFMono-Regular, Menlo, monospace";
+      ctx.fillStyle = "rgba(226, 232, 240, 0.58)";
+      ctx.textAlign = "left";
+      ctx.textBaseline = "top";
+      ctx.fillText("LOUNGE · IDLE", 274 * S, 125 * S);
     };
 
     const drawAgent = (
@@ -370,8 +449,8 @@ export function PrecisionPixelOffice({
       if (isSelected) {
         px(x - 4, y + 12, 20, 8, "rgba(59,130,246,0.35)");
         ctx.strokeStyle = "#60a5fa";
-        ctx.lineWidth = 1;
-        ctx.strokeRect(x - 4.5, y - 14.5, 21, 34);
+        ctx.lineWidth = 2.5;
+        ctx.strokeRect((x - 4.5) * S, (y - 14.5) * S, 21 * S, 34 * S);
       }
 
       px(x + 1, y + 14, 10, 3, "rgba(0,0,0,0.35)");
@@ -400,6 +479,7 @@ export function PrecisionPixelOffice({
       px(x + 3, y - 3 + bob, 2, 2, "#111827");
       px(x + 7, y - 3 + bob, 2, 2, "#111827");
 
+      // Status bubble above head
       const by = y - 21 + (frame % 2);
       if (agent.status === "working") {
         px(x - 1, by, 14, 9, "#16a34a");
@@ -414,24 +494,51 @@ export function PrecisionPixelOffice({
         px(x + 5, by + 1, 2, 4, "#b45309");
         px(x + 5, by + 6, 2, 1, "#b45309");
       } else if (agent.status === "idle") {
-        px(x, by + 1, 12, 8, "#475569");
-        px(x + 1, by + 2, 10, 6, "#f1f5f9");
-        ctx.fillStyle = "#475569";
-        ctx.font = "bold 6px monospace";
-        ctx.fillText("zZ", x + 2, by + 7);
+        drawRoundedPill(
+          (x + 6) * S,
+          by * S,
+          36,
+          22,
+          6,
+          "#f1f5f9",
+          "#64748b",
+        );
+        ctx.font = "700 14px ui-monospace, SFMono-Regular, Menlo, monospace";
+        ctx.fillStyle = "#334155";
+        ctx.textAlign = "center";
+        ctx.textBaseline = "middle";
+        ctx.fillText("zZ", (x + 6) * S, by * S + 11.5);
       }
 
-      ctx.font = "6px -apple-system, BlinkMacSystemFont, sans-serif";
+      // Crisp HiDPI nameplate pill (native text resolution — crystal clear!)
       const label = agent.name.slice(0, 10);
+      ctx.font =
+        '600 18px -apple-system, BlinkMacSystemFont, "PingFang SC", "Inter", sans-serif';
       const tw = ctx.measureText(label).width;
-      px(x + 6 - tw / 2 - 3, y + 18, tw + 6, 9, "rgba(15,23,42,0.84)");
-      ctx.fillStyle = isSelected ? "#93c5fd" : "#f8fafc";
-      ctx.fillText(label, x + 6 - tw / 2, y + 25);
+      const pillW = Math.max(48, tw + 18);
+      const pillH = 26;
+      const centerX = (x + 6) * S;
+      const pillY = (y + 18) * S;
+      drawRoundedPill(
+        centerX,
+        pillY,
+        pillW,
+        pillH,
+        7,
+        isSelected ? "rgba(30, 58, 138, 0.94)" : "rgba(15, 23, 42, 0.88)",
+        isSelected ? "#60a5fa" : "rgba(148, 163, 184, 0.35)",
+      );
+      ctx.fillStyle = isSelected ? "#e0f2fe" : "#f8fafc";
+      ctx.textAlign = "center";
+      ctx.textBaseline = "middle";
+      ctx.fillText(label, centerX, pillY + pillH / 2 + 0.5);
     };
 
     const renderFrame = () => {
       const frame = Math.floor(tick / 18);
       const currentAgents = visibleAgentsRef.current;
+
+      ctx.imageSmoothingEnabled = false;
 
       px(0, 0, LOGICAL_WIDTH, 44, "#1f2636");
       px(0, 42, LOGICAL_WIDTH, 3, "#111827");
@@ -443,30 +550,33 @@ export function PrecisionPixelOffice({
         }
       }
 
-      // Wall sign
-      px(14, 10, 96, 20, "#111827");
-      px(16, 12, 92, 16, wallAccentColor);
+      // Wall sign with crisp HiDPI title
+      px(14, 10, 104, 22, "#111827");
+      px(16, 12, 100, 18, wallAccentColor);
+      ctx.font =
+        '700 22px ui-monospace, SFMono-Regular, Menlo, "PingFang SC", monospace';
       ctx.fillStyle = "#ffffff";
-      ctx.font = "bold 8px monospace";
-      ctx.fillText(wallSignText, 22, 23);
+      ctx.textAlign = "left";
+      ctx.textBaseline = "middle";
+      ctx.fillText(wallSignText, 22 * S, 21 * S);
 
       // Window
-      px(126, 8, 64, 24, "#0f172a");
-      px(129, 11, 27, 18, "#38bdf8");
-      px(160, 11, 27, 18, "#38bdf8");
-      px(132, 14, 10, 3, "rgba(255,255,255,0.45)");
-      px(164, 14, 8, 3, "rgba(255,255,255,0.45)");
+      px(130, 8, 64, 24, "#0f172a");
+      px(133, 11, 27, 18, "#38bdf8");
+      px(164, 11, 27, 18, "#38bdf8");
+      px(136, 14, 10, 3, "rgba(255,255,255,0.45)");
+      px(168, 14, 8, 3, "rgba(255,255,255,0.45)");
 
       // Whiteboard
-      px(208, 8, 56, 26, "#cbd5e1");
-      px(210, 10, 52, 22, "#f8fafc");
-      px(214, 13, 8, 7, "#fde047");
-      px(225, 13, 8, 7, "#93c5fd");
-      px(236, 13, 8, 7, "#86efac");
-      px(214, 23, 28, 2, "#94a3b8");
+      px(210, 8, 56, 26, "#cbd5e1");
+      px(212, 10, 52, 22, "#f8fafc");
+      px(216, 13, 8, 7, "#fde047");
+      px(227, 13, 8, 7, "#93c5fd");
+      px(238, 13, 8, 7, "#86efac");
+      px(216, 23, 28, 2, "#94a3b8");
 
-      drawPlant(8, 48);
-      drawPlant(246, 48);
+      drawPlant(6, 48);
+      drawPlant(244, 48);
       drawLounge(frame);
 
       const deskCount = Math.max(4, Math.min(6, currentAgents.length));
@@ -502,14 +612,64 @@ export function PrecisionPixelOffice({
       const agent = visibleAgents[i];
       const seat = computePixelAgentSeat(i, agent.status);
       if (
-        mx >= seat.agentX - 10 &&
-        mx <= seat.agentX + 24 &&
+        mx >= seat.agentX - 12 &&
+        mx <= seat.agentX + 26 &&
         my >= seat.agentY - 24 &&
-        my <= seat.agentY + 26
+        my <= seat.agentY + 28
       ) {
         setSelectedAgentId(agent.id);
         return;
       }
+    }
+  };
+
+  const handleCreateSpaceSubmit = async () => {
+    const trimmed = newSpaceName.trim();
+    if (!trimmed || !onCreateSpace || creatingSpace) return;
+    setCreatingSpace(true);
+    setSpaceError(null);
+    try {
+      const created = await onCreateSpace({
+        name: trimmed,
+        color: newSpaceColor,
+      });
+      setNewSpaceName("");
+      setNewSpaceOpen(false);
+      if (created && typeof created === "object" && "id" in created) {
+        handleSelectSpace(created.id);
+      }
+    } catch (err) {
+      setSpaceError(
+        err instanceof Error
+          ? err.message
+          : isZh
+            ? "创建办公室失败，请重试"
+            : "Failed to create space",
+      );
+    } finally {
+      setCreatingSpace(false);
+    }
+  };
+
+  const handleMoveSpaceChange = async (nextVal: string | null) => {
+    if (!selectedAgent || !onMoveAgentToSpace || !nextVal) return;
+    const targetSpaceId =
+      nextVal === PIXEL_OFFICE_UNASSIGNED_SPACE_ID ? null : nextVal;
+    if ((selectedAgent.spaceId ?? null) === targetSpaceId) return;
+    setMovingAgentId(selectedAgent.id);
+    setMoveError(null);
+    try {
+      await onMoveAgentToSpace(selectedAgent.id, targetSpaceId);
+    } catch (err) {
+      setMoveError(
+        err instanceof Error
+          ? err.message
+          : isZh
+            ? "移动智能体失败，请重试"
+            : "Failed to move agent",
+      );
+    } finally {
+      setMovingAgentId(null);
     }
   };
 
@@ -522,51 +682,74 @@ export function PrecisionPixelOffice({
       data-testid="precision-pixel-office"
       aria-label={isZh ? "像素虚拟办公室" : "Pixel Virtual Office"}
     >
-      {/* Top Space Switcher + Live Status Summary */}
+      {/* Top Coss UI Tabs Space Switcher + Live Status Summary */}
       <header className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-border-outline bg-surface px-4 py-2.5">
-        <div className="flex min-w-0 flex-wrap items-center gap-1.5">
-          <ActionChip
-            active={activeSpaceId === PIXEL_OFFICE_ALL_SPACE_ID}
-            onClick={() => handleSelectSpace(PIXEL_OFFICE_ALL_SPACE_ID)}
-            data-testid="pixel-office-space-all"
+        <div className="flex min-w-0 flex-wrap items-center gap-2">
+          <Tabs
+            value={activeSpaceId}
+            onValueChange={(val) => {
+              if (typeof val === "string") handleSelectSpace(val);
+            }}
           >
-            <Users size={13} strokeWidth={1.8} />
-            <span>{isZh ? "全部空间" : "All Spaces"}</span>
-            <span className="font-mono text-[11px] text-foreground-muted">
-              {agents.length}
-            </span>
-          </ActionChip>
-          {spaces.map((space) => {
-            const count = agents.filter((a) => a.spaceId === space.id).length;
-            return (
-              <ActionChip
-                key={space.id}
-                active={activeSpaceId === space.id}
-                onClick={() => handleSelectSpace(space.id)}
-                data-testid={`pixel-office-space-${space.id}`}
+            <TabsList>
+              <TabsTab
+                value={PIXEL_OFFICE_ALL_SPACE_ID}
+                data-testid="pixel-office-space-all"
               >
-                <span
-                  className="size-2 shrink-0 rounded-full"
-                  style={{ backgroundColor: space.color || "#2563eb" }}
-                />
-                <span>{space.name}</span>
-                <span className="font-mono text-[11px] text-foreground-muted">
-                  {count}
-                </span>
-              </ActionChip>
-            );
-          })}
-          {hasUnassigned ? (
-            <ActionChip
-              active={activeSpaceId === PIXEL_OFFICE_UNASSIGNED_SPACE_ID}
-              onClick={() => handleSelectSpace(PIXEL_OFFICE_UNASSIGNED_SPACE_ID)}
-              data-testid="pixel-office-space-unassigned"
+                <Users size={13} strokeWidth={1.8} />
+                <span>{isZh ? "全部空间" : "All Spaces"}</span>
+                <Badge variant="secondary" size="sm">
+                  {agents.length}
+                </Badge>
+              </TabsTab>
+              {spaces.map((space) => {
+                const count = agents.filter(
+                  (a) => a.spaceId === space.id,
+                ).length;
+                return (
+                  <TabsTab
+                    key={space.id}
+                    value={space.id}
+                    data-testid={`pixel-office-space-${space.id}`}
+                  >
+                    <span
+                      className="size-2 shrink-0 rounded-full"
+                      style={{ backgroundColor: space.color || "#2563eb" }}
+                    />
+                    <span>{space.name}</span>
+                    <Badge variant="secondary" size="sm">
+                      {count}
+                    </Badge>
+                  </TabsTab>
+                );
+              })}
+              {hasUnassigned ? (
+                <TabsTab
+                  value={PIXEL_OFFICE_UNASSIGNED_SPACE_ID}
+                  data-testid="pixel-office-space-unassigned"
+                >
+                  <span>{isZh ? "未分组" : "Unassigned"}</span>
+                  <Badge variant="secondary" size="sm">
+                    {agents.filter((a) => !a.spaceId).length}
+                  </Badge>
+                </TabsTab>
+              ) : null}
+            </TabsList>
+          </Tabs>
+
+          {onCreateSpace ? (
+            <Button
+              variant="outline"
+              size="xs"
+              onClick={() => {
+                setSpaceError(null);
+                setNewSpaceOpen(true);
+              }}
+              data-testid="pixel-office-new-space"
             >
-              <span>{isZh ? "未分组" : "Unassigned"}</span>
-              <span className="font-mono text-[11px] text-foreground-muted">
-                {agents.filter((a) => !a.spaceId).length}
-              </span>
-            </ActionChip>
+              <Building2 size={12} strokeWidth={1.9} />
+              <span>{isZh ? "新建办公室" : "New Office"}</span>
+            </Button>
           ) : null}
         </div>
 
@@ -622,13 +805,12 @@ export function PrecisionPixelOffice({
           <div className="relative flex min-h-0 flex-1 items-center justify-center bg-[#1b2230] p-3">
             <canvas
               ref={canvasRef}
-              width={LOGICAL_WIDTH}
-              height={LOGICAL_HEIGHT}
+              width={CANVAS_WIDTH}
+              height={CANVAS_HEIGHT}
               onClick={handleCanvasClick}
               data-testid="pixel-office-canvas"
               className="max-h-full max-w-full cursor-pointer rounded-lg shadow-lg"
               style={{
-                imageRendering: "pixelated",
                 aspectRatio: `${LOGICAL_WIDTH} / ${LOGICAL_HEIGHT}`,
                 width: "100%",
               }}
@@ -687,6 +869,51 @@ export function PrecisionPixelOffice({
                       : `${selectedAgent.sessionIds?.length ?? 1} sessions`}
                   </Badge>
                 </div>
+
+                {/* Move Agent to another Office Space */}
+                {onMoveAgentToSpace ? (
+                  <div className="flex flex-col gap-1.5">
+                    <div className="flex items-center justify-between text-xs font-medium text-foreground-muted">
+                      <span>{isZh ? "所属办公室" : "Assigned Office"}</span>
+                      {movingAgentId === selectedAgent.id ? (
+                        <Loader2 size={12} className="animate-spin text-brand" />
+                      ) : null}
+                    </div>
+                    <Select
+                      value={
+                        selectedAgent.spaceId ?? PIXEL_OFFICE_UNASSIGNED_SPACE_ID
+                      }
+                      disabled={movingAgentId === selectedAgent.id}
+                      onValueChange={(val) => void handleMoveSpaceChange(val)}
+                    >
+                      <SelectTrigger
+                        size="sm"
+                        data-testid="pixel-office-move-space-select"
+                      >
+                        <SelectValue
+                          placeholder={
+                            isZh ? "选择所属办公室" : "Select office space"
+                          }
+                        />
+                      </SelectTrigger>
+                      <SelectPopup>
+                        <SelectItem value={PIXEL_OFFICE_UNASSIGNED_SPACE_ID}>
+                          {isZh ? "默认空间（未分组）" : "Default Space (Unassigned)"}
+                        </SelectItem>
+                        {spaces.map((space) => (
+                          <SelectItem key={space.id} value={space.id}>
+                            {space.name}
+                          </SelectItem>
+                        ))}
+                      </SelectPopup>
+                    </Select>
+                    {moveError ? (
+                      <span className="text-xs text-danger" role="alert">
+                        {moveError}
+                      </span>
+                    ) : null}
+                  </div>
+                ) : null}
 
                 {/* Current Activity / Task Card */}
                 <div className="rounded-lg border border-border-outline bg-background p-2.5 text-xs">
@@ -757,8 +984,8 @@ export function PrecisionPixelOffice({
               <div className="flex flex-col items-center justify-center gap-2 py-8 text-center text-xs text-foreground-muted">
                 <span>
                   {isZh
-                    ? "当前空间还没有智能体"
-                    : "No agents in this Space yet"}
+                    ? "当前办公室还没有智能体"
+                    : "No agents in this Office yet"}
                 </span>
                 {onNewAgent ? (
                   <Button variant="outline" size="sm" onClick={onNewAgent}>
@@ -774,8 +1001,8 @@ export function PrecisionPixelOffice({
               <div className="flex flex-col gap-1.5 border-t border-border-outline pt-3">
                 <div className="text-[11px] font-semibold uppercase tracking-wide text-foreground-muted">
                   {isZh
-                    ? `本空间成员 (${visibleAgents.length})`
-                    : `Space Roster (${visibleAgents.length})`}
+                    ? `本办公室成员 (${visibleAgents.length})`
+                    : `Office Roster (${visibleAgents.length})`}
                 </div>
                 <div className="flex flex-col gap-1">
                   {visibleAgents.map((agent) => {
@@ -819,6 +1046,111 @@ export function PrecisionPixelOffice({
           </CardPanel>
         </CardFrame>
       </div>
+
+      {/* Create New Office Space Dialog */}
+      <Dialog
+        open={newSpaceOpen}
+        onOpenChange={(next) => {
+          if (!creatingSpace) setNewSpaceOpen(next);
+        }}
+        data-testid="pixel-office-new-space-dialog"
+        maxWidth="sm"
+      >
+        <DialogHeader>
+          <DialogTitle>
+            {isZh ? "新建办公室（Space）" : "New Office Space"}
+          </DialogTitle>
+          <DialogDescription>
+            {isZh
+              ? "为不同项目（如 ODK、Zalify）创建独立办公室，隔离开各自的智能体团队。"
+              : "Create an isolated office Space for each project (e.g. ODK, Zalify)."}
+          </DialogDescription>
+        </DialogHeader>
+        <DialogBody className="flex flex-col gap-3">
+          <div className="flex flex-col gap-1.5">
+            <label className="text-xs font-medium text-foreground-secondary">
+              {isZh ? "办公室名称" : "Office Name"}
+            </label>
+            <Input
+              size="sm"
+              value={newSpaceName}
+              disabled={creatingSpace}
+              onChange={(e) => setNewSpaceName(e.target.value)}
+              onKeyDown={(e) => {
+                if (
+                  e.key === "Enter" &&
+                  !e.shiftKey &&
+                  !e.nativeEvent.isComposing
+                ) {
+                  e.preventDefault();
+                  void handleCreateSpaceSubmit();
+                }
+              }}
+              placeholder={isZh ? "例如：ODK / Zalify" : "e.g. ODK / Zalify"}
+              data-testid="pixel-office-new-space-name"
+            />
+          </div>
+          <div className="flex flex-col gap-1.5">
+            <label className="text-xs font-medium text-foreground-secondary">
+              {isZh ? "主题色标" : "Accent Color"}
+            </label>
+            <div className="flex items-center gap-2">
+              {SPACE_COLOR_PRESETS.map((color) => (
+                <UnstyledAction
+                  key={color}
+                  onClick={() => setNewSpaceColor(color)}
+                  aria-label={color}
+                  className={cn(
+                    "flex size-7 items-center justify-center rounded-full border-2 transition-transform",
+                    newSpaceColor === color
+                      ? "scale-110 border-foreground"
+                      : "border-transparent",
+                  )}
+                >
+                  <span
+                    className="size-5 rounded-full"
+                    style={{ backgroundColor: color }}
+                  />
+                </UnstyledAction>
+              ))}
+            </div>
+          </div>
+          {spaceError ? (
+            <div className="rounded-lg bg-danger/10 px-3 py-2 text-xs text-danger">
+              {spaceError}
+            </div>
+          ) : null}
+        </DialogBody>
+        <DialogFooter>
+          <Button
+            variant="outline"
+            size="sm"
+            disabled={creatingSpace}
+            onClick={() => setNewSpaceOpen(false)}
+          >
+            {isZh ? "取消" : "Cancel"}
+          </Button>
+          <Button
+            variant="default"
+            size="sm"
+            disabled={!newSpaceName.trim() || creatingSpace}
+            onClick={() => void handleCreateSpaceSubmit()}
+            data-testid="pixel-office-new-space-submit"
+          >
+            {creatingSpace ? (
+              <>
+                <Loader2 size={13} className="animate-spin" />
+                <span>{isZh ? "创建中…" : "Creating…"}</span>
+              </>
+            ) : (
+              <>
+                <Plus size={13} strokeWidth={2} />
+                <span>{isZh ? "创建办公室" : "Create Office"}</span>
+              </>
+            )}
+          </Button>
+        </DialogFooter>
+      </Dialog>
     </section>
   );
 }
