@@ -344,11 +344,11 @@ export function PrecisionDocsCanvasWorkspace({
   const showCanvasTab = surface === "nav" || canvasArtboards.length > 0;
   const editorPane = (
     <div className="flex min-h-0 min-w-0 flex-1 flex-col bg-surface">
-      {/* 40px flush action bar */}
-      <div className="box-border flex h-10 shrink-0 items-center justify-between gap-2 border-b border-border-outline bg-surface px-3">
-        <div className="flex min-w-0 items-center gap-1.5">
+      {/* 40px flush action bar (responsive: never collides on narrow phones) */}
+      <div className="box-border flex h-10 shrink-0 items-center justify-between gap-1.5 border-b border-border-outline bg-surface px-2.5 sm:px-3">
+        <div className="flex min-w-0 items-center gap-1 overflow-x-auto">
           {/* Native Coss UI SegmentedControl for Edit / Preview / Canvas */}
-          <SegmentedControl size="sm">
+          <SegmentedControl size="sm" className="shrink-0">
             {(
               [
                 { id: "edit", icon: Pencil, label: isZh ? "编辑" : "Edit" },
@@ -362,7 +362,7 @@ export function PrecisionDocsCanvasWorkspace({
                 key={id}
                 aria-pressed={viewMode === id}
                 onClick={() => setViewMode(id)}
-                className="gap-1.5 text-xs"
+                className="gap-1 px-2 text-xs sm:gap-1.5 sm:px-2.5"
               >
                 <Icon size={12} strokeWidth={1.8} />
                 <span>{label}</span>
@@ -371,20 +371,22 @@ export function PrecisionDocsCanvasWorkspace({
           </SegmentedControl>
 
           {surface === "stage" ? (
-            <Button
+            <IconButton
               variant="ghost"
-              size="xs"
+              size="icon-xs"
               onClick={() => void handleCreateDoc()}
+              aria-label={isZh ? "新建文档" : "New doc"}
               title={isZh ? "新建文档" : "New doc"}
+              className="shrink-0"
             >
               <Plus size={13} />
-            </Button>
+            </IconButton>
           ) : null}
         </div>
 
-        <div className="flex shrink-0 items-center gap-1.5">
+        <div className="flex shrink-0 items-center gap-1">
           {savedAt && !isDirty ? (
-            <span className="inline-flex items-center gap-1 text-xs text-foreground-muted">
+            <span className="hidden items-center gap-1 text-xs text-foreground-muted sm:inline-flex">
               <Check size={12} className="text-success" />
               <span>{isZh ? "已保存" : "Saved"}</span>
             </span>
@@ -396,9 +398,10 @@ export function PrecisionDocsCanvasWorkspace({
               size="xs"
               onClick={() => onReferenceDocInChat(titleDraft || selectedDoc.title)}
               title={isZh ? "在对话中引用此文档" : "Reference doc in chat"}
+              className="px-1.5 sm:px-2"
             >
               <AtSign size={12} />
-              <span>{isZh ? "引用" : "Cite"}</span>
+              <span className="hidden sm:inline">{isZh ? "引用" : "Cite"}</span>
             </Button>
           ) : null}
 
@@ -441,6 +444,7 @@ export function PrecisionDocsCanvasWorkspace({
               size="xs"
               disabled={!isDirty || saving}
               onClick={() => void handleSave()}
+              className={cn(!isDirty && "hidden sm:inline-flex")}
             >
               {saving ? (
                 <Loader2 size={12} className="animate-spin" />
