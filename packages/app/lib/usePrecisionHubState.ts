@@ -53,6 +53,10 @@ import {
   recordLocalAgentSession,
   removeLocalAgentSession,
 } from "@/lib/agentSessionsStore";
+import {
+  listOpenBotAsks,
+  type BotAskInfo,
+} from "@/lib/botAsksApi";
 import { getDossier } from "@/lib/botDossierApi";
 import type { AdoptAgentDialogState } from "@/components/PrecisionAdoptAgentDialog.web";
 import { resolveConversationAgent } from "@/components/PrecisionAgentIcon.web";
@@ -176,6 +180,7 @@ export function usePrecisionHubState({
   const [hubDrafts, setHubDrafts] = useState<DraftInfo[]>([]);
   const [hubBots, setHubBots] = useState<TerminalBot[]>([]);
   const [hubSpaces, setHubSpaces] = useState<SpaceInfo[]>([]);
+  const [hubBotAsks, setHubBotAsks] = useState<BotAskInfo[]>([]);
   const [adoptDialog, setAdoptDialog] = useState<AdoptAgentDialogState | null>(
     null,
   );
@@ -197,7 +202,7 @@ export function usePrecisionHubState({
     if (syncInFlightRef.current) return;
     syncInFlightRef.current = true;
     try {
-      const [snapshot, todos, drafts, bots, hubRefs, spaces] = await Promise.all([
+      const [snapshot, todos, drafts, bots, hubRefs, spaces, botAsks] = await Promise.all([
         getBootstrap(getDeviceId()).catch(() => null),
         listTodos({ view: "all" }).catch(() => null as TodoInfo[] | null),
         listDrafts().catch(() => null as DraftInfo[] | null),
@@ -206,6 +211,7 @@ export function usePrecisionHubState({
         ),
         listLocalTaskRefs().catch(() => null as HubLocalTaskRefRecord[] | null),
         listSpaces().catch(() => null as SpaceInfo[] | null),
+        listOpenBotAsks().catch(() => null as BotAskInfo[] | null),
       ]);
 
       if (snapshot) {
@@ -383,6 +389,9 @@ export function usePrecisionHubState({
         setHubSpaces(
           [...spaces].sort((a, b) => (a.sort_order ?? 0) - (b.sort_order ?? 0)),
         );
+      }
+      if (botAsks !== null && Array.isArray(botAsks)) {
+        setHubBotAsks(botAsks.filter((a) => a.status === "open"));
       }
       // If any core Hub query failed transiently (e.g. during WLAN/Relay switch
       // or app resume before encrypted transport finishes re-handshaking), retry
@@ -860,6 +869,8 @@ export function usePrecisionHubState({
     setHubDrafts,
     hubBots,
     hubSpaces,
+    hubBotAsks,
+    setHubBotAsks,
     adoptDialog,
     setAdoptDialog,
     syncFromRealHub,

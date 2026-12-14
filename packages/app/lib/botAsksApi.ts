@@ -1,0 +1,118 @@
+import type { AgentQuestionOption } from "@offdesk/shared";
+import { ApiError, eventsWsUrl, getBaseUrl, getDeviceId } from "./api";
+import { isSecureConnection, secureFetch } from "./secureTransport";
+
+function currentAuthToken(): string | null {
+  try {
+    const ws = eventsWsUrl();
+    const qIdx = ws.indexOf("?");
+    if (qIdx === -1) return null;
+    return new URLSearchParams(ws.slice(qIdx + 1)).get("token");
+  } catch {
+    return null;
+  }
+}
+
+export interface BotAskInfo {
+  id: string;
+  user_id: string;
+  space_id: string | null;
+  bot_id: string;
+  bot_name: string;
+  terminal_id: string;
+  item_id: string | null;
+  item_number: number | null;
+  question: string;
+  options: AgentQuestionOption[];
+  recommended: string | null;
+  allow_free_text: boolean;
+  status: string;
+  answer_option_id: string | null;
+  answer_text: string | null;
+  answered_by_device: string | null;
+  answered_at: number | null;
+  delivery_status: string | null;
+  delivered_at: number | null;
+  created_at: number;
+}
+
+async function botAskRequest<T>(
+  method: "GET" | "POST",
+  path: string,
+  body?: unknown,
+  signal?: AbortSignal,
+): Promise<T> {
+  const headers: Record<string, string> = {};
+  const token = currentAuthToken();
+  if (token) headers["Authorization"] = `Bearer ${token}`;
+  const serialized = body !== undefined ? JSON.stringify(body) : undefined;
+  if (serialized !== undefined) headers["Content-Type"] = "application/json";
+
+  const res = isSecureConnection()
+    ? await secureFetch(method, path, serialized, signal)
+    : await fetch(`${getBaseUrl()}${path}`, {
+        method,
+        headers,
+        body: serialized,
+        signal,
+      });
+
+  if (!res.ok) {
+    const text = await res.text();
+    throw new ApiError(res.status, text);
+  }
+  return (await res.json()) as T;
+}
+
+export function listOpenBotAsks(signal?: AbortSignal): Promise<BotAskInfo[]> {
+  return botAskRequest<BotAskInfo[]>(
+    "GET",
+    "/api/bot-asks?status=open&limit=100",
+    undefined,
+    signal,
+  );
+}
+
+export function answerBotAsk(
+  askId: string,
+  payload: { option_id?: string; text?: string },
+): Promise<BotAskInfo> {
+  return botAskRequest<BotAskInfo>(
+    "POST",
+    `/api/bot-asks/${encodeURIComponent(askId)}/answer`,
+    {
+      ...payload,
+      device_id: getDeviceId(),
+    },
+  );
+}
+
+export function skipBotAsk(askId: string): Promise<BotAskInfo> {
+  return botAskRequest<BotAskInfo>(
+    "POST",
+    `/api/bot-asks/${encodeURIComponent(askId)}/skip`,
+    {
+      device_id: getDeviceId(),
+    },
+  );
+}
+
+/**
+ * Selects open `offdesk ask` cards relevant to the active chat thread (matched
+ * by `terminal_id` or owning `bot_id`), sorted oldest-first.
+ */
+export function filterOpenBotAsksForThread(
+  asks: readonly BotAskInfo[],
+  threadId: string | null | undefined,
+  botId?: string | null,
+): BotAskInfo[] {
+  if (!threadId && !botId) return [];
+  return asks
+    .filter((ask) => {
+      if (ask.status !== "open") return false;
+      if (threadId && ask.terminal_id === threadId) return true;
+      if (botId && ask.bot_id === botId) return true;
+      return false;
+    })
+    .sort((a, b) => a.created_at - b.created_at);
+}

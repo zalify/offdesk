@@ -40,7 +40,8 @@ import type {
   TerminalTranscriptMessage,
 } from "@/lib/terminalTranscriptApi";
 import type { HubChatMessage } from "@/lib/usePrecisionHubChat";
-import { ActionChip, Badge, Button, UnstyledAction } from "@/components/odk-ui";
+import type { BotAskInfo } from "@/lib/botAsksApi";
+import { ActionChip, Badge, Button, Input, UnstyledAction } from "@/components/odk-ui";
 import type { SessionUsageSummary } from "@/lib/composerEngineControls";
 import {
   ConversationAgentLogo,
@@ -239,6 +240,19 @@ export interface PrecisionChatPaneProps {
     run: AgentRunInfo,
     answer: { approve?: boolean; option_id?: string },
   ) => void;
+  /** Open `offdesk ask` decision cards sent by a Bot in this thread. */
+  openBotAsks?: readonly BotAskInfo[];
+  /** Bot ask ID currently being submitted. */
+  answeringBotAskId?: string | null;
+  /** Inline error returned if answering a Bot ask failed. */
+  botAskError?: string | null;
+  /** Called when the user picks an option or enters free text on a Bot ask card. */
+  onAnswerBotAsk?: (
+    ask: BotAskInfo,
+    answer: { option_id?: string; text?: string },
+  ) => void;
+  /** Called when the user skips an open Bot ask card. */
+  onSkipBotAsk?: (ask: BotAskInfo) => void;
   /** Called when the user clicks "Connect MCP" on an MCP disconnection error card. */
   onConnectMcp?: (serverName: string | null) => void;
   /** Called when the user wants to inspect the live terminal directly. */
@@ -272,6 +286,11 @@ export function PrecisionChatPane({
   answeringRequestId = null,
   answerRequestError = null,
   onAnswerRunRequest,
+  openBotAsks = [],
+  answeringBotAskId = null,
+  botAskError = null,
+  onAnswerBotAsk,
+  onSkipBotAsk,
   onConnectMcp,
   onOpenTerminal,
 }: PrecisionChatPaneProps) {
@@ -289,6 +308,9 @@ export function PrecisionChatPane({
   const [showJumpLatest, setShowJumpLatest] = useState(false);
   const [attachNotice, setAttachNotice] = useState<string | null>(null);
   const [nowTick, setNowTick] = useState<number>(() => Date.now());
+  const [botAskDraftById, setBotAskDraftById] = useState<Record<string, string>>(
+    {},
+  );
 
   useEffect(() => {
     if (!agentActivity?.busy) return;
@@ -1042,6 +1064,133 @@ export function PrecisionChatPane({
                   ) : null}
                 </div>
               )
+            ) : null}
+
+            {openBotAsks.length > 0 ? (
+              <div className="flex flex-col gap-2.5" data-testid="chat-bot-asks">
+                {openBotAsks.map((ask) => {
+                  const busy = answeringBotAskId === ask.id;
+                  const draft = botAskDraftById[ask.id] ?? "";
+                  return (
+                    <div
+                      key={ask.id}
+                      className="flex flex-col gap-2.5 rounded-xl border border-border-outline bg-background p-3.5"
+                      data-testid={`chat-bot-ask-${ask.id}`}
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <div className="flex min-w-0 items-center gap-2">
+                          <span className="odk-dot wa shrink-0" aria-hidden="true" />
+                          <span className="truncate text-xs font-semibold text-foreground">
+                            {ask.bot_name || activeBotName || "Bot"}
+                          </span>
+                          <Badge variant="warning" size="sm">
+                            {isZh ? "待你拍板" : "Decision needed"}
+                          </Badge>
+                        </div>
+                        {onSkipBotAsk ? (
+                          <Button
+                            variant="ghost"
+                            size="xs"
+                            disabled={busy}
+                            onClick={() => onSkipBotAsk(ask)}
+                          >
+                            {isZh ? "跳过" : "Skip"}
+                          </Button>
+                        ) : null}
+                      </div>
+
+                      <p className="text-[13px] leading-[1.5] text-foreground-secondary">
+                        {ask.question}
+                      </p>
+
+                      {ask.options.length > 0 ? (
+                        <div className="flex flex-wrap gap-2">
+                          {ask.options.map((opt) => {
+                            const isRec = ask.recommended === opt.id;
+                            return (
+                              <Button
+                                key={opt.id}
+                                variant={isRec ? "default" : "outline"}
+                                size="xs"
+                                disabled={busy}
+                                onClick={() =>
+                                  onAnswerBotAsk?.(ask, { option_id: opt.id })
+                                }
+                              >
+                                <span>{opt.label}</span>
+                                {isRec ? (
+                                  <Badge variant="secondary" size="sm">
+                                    {isZh ? "推荐" : "Recommended"}
+                                  </Badge>
+                                ) : null}
+                              </Button>
+                            );
+                          })}
+                        </div>
+                      ) : null}
+
+                      {ask.allow_free_text && onAnswerBotAsk ? (
+                        <div className="flex items-center gap-2">
+                          <Input
+                            size="sm"
+                            value={draft}
+                            disabled={busy}
+                            onChange={(e) =>
+                              setBotAskDraftById((prev) => ({
+                                ...prev,
+                                [ask.id]: e.target.value,
+                              }))
+                            }
+                            onKeyDown={(e) => {
+                              if (
+                                e.key === "Enter" &&
+                                !e.shiftKey &&
+                                !e.nativeEvent.isComposing &&
+                                draft.trim()
+                              ) {
+                                e.preventDefault();
+                                onAnswerBotAsk(ask, { text: draft.trim() });
+                                setBotAskDraftById((prev) => ({
+                                  ...prev,
+                                  [ask.id]: "",
+                                }));
+                              }
+                            }}
+                            placeholder={
+                              isZh
+                                ? "或直接输入你的答复，按回车发送…"
+                                : "Or type a custom answer and press Enter…"
+                            }
+                            className="flex-1"
+                          />
+                          <Button
+                            variant="outline"
+                            size="sm"
+                            disabled={busy || !draft.trim()}
+                            onClick={() => {
+                              const text = draft.trim();
+                              if (!text) return;
+                              onAnswerBotAsk(ask, { text });
+                              setBotAskDraftById((prev) => ({
+                                ...prev,
+                                [ask.id]: "",
+                              }));
+                            }}
+                          >
+                            {isZh ? "发送" : "Reply"}
+                          </Button>
+                        </div>
+                      ) : null}
+
+                      {botAskError ? (
+                        <span className="text-xs text-danger" role="alert">
+                          {botAskError}
+                        </span>
+                      ) : null}
+                    </div>
+                  );
+                })}
+              </div>
             ) : null}
 
             {mcpDiagnostic ? (
