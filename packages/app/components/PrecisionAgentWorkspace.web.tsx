@@ -159,12 +159,15 @@ export function PrecisionAgentWorkspace({
     [tasks],
   );
 
-  const threadByTaskRef = useMemo(() => {
-    const map = new Map<string, LocalAgentTaskRecord>();
+  const threadsByTaskRef = useMemo(() => {
+    const map = new Map<string, LocalAgentTaskRecord[]>();
     const refs = agent.sessionTaskRefs ?? {};
     for (const rec of agentThreads) {
       const linkedRef = refs[rec.id];
-      if (linkedRef) map.set(linkedRef, rec);
+      if (!linkedRef) continue;
+      const list = map.get(linkedRef) ?? [];
+      list.push(rec);
+      map.set(linkedRef, list);
     }
     return map;
   }, [agent.sessionTaskRefs, agentThreads]);
@@ -506,53 +509,79 @@ export function PrecisionAgentWorkspace({
               <CardFrame>
                 <div className="flex flex-col gap-1">
                   {openTasks.map((task) => {
-                    const linkedThread = threadByTaskRef.get(task.ref);
+                    const linkedThreads = threadsByTaskRef.get(task.ref) ?? [];
                     return (
                       <CardPanel
                         key={task.id}
-                        className="flex flex-row items-center justify-between gap-4 px-4 py-3.5"
+                        className="flex flex-col gap-2.5 px-4 py-3.5"
                       >
-                        <div className="min-w-0 flex-1">
-                          <div className="flex flex-wrap items-center gap-2">
-                            <Badge
-                              variant="outline"
-                              size="sm"
-                              className="font-mono"
-                            >
-                              {task.ref}
-                            </Badge>
-                            <span className="truncate text-[13px] font-medium text-foreground">
-                              {task.title}
-                            </span>
+                        <div className="flex flex-row items-center justify-between gap-4">
+                          <div className="min-w-0 flex-1">
+                            <div className="flex flex-wrap items-center gap-2">
+                              <Badge
+                                variant="outline"
+                                size="sm"
+                                className="font-mono"
+                              >
+                                {task.ref}
+                              </Badge>
+                              <span className="truncate text-[13px] font-medium text-foreground">
+                                {task.title}
+                              </span>
+                              {linkedThreads.length > 0 ? (
+                                <Badge variant="info" size="sm">
+                                  <MessageSquare size={10} className="mr-1" />
+                                  {isZh
+                                    ? `${linkedThreads.length} 个对话`
+                                    : `${linkedThreads.length} ${linkedThreads.length === 1 ? "chat" : "chats"}`}
+                                </Badge>
+                              ) : null}
+                            </div>
                           </div>
-                          {linkedThread ? (
-                            <p className="mt-1 text-[11px] text-brand">
-                              {isZh
-                                ? "已为该任务开启独立执行对话"
-                                : "Dedicated session active"}
-                            </p>
+                          {onAssignTask ? (
+                            <Button
+                              variant={linkedThreads.length > 0 ? "outline" : "default"}
+                              size="xs"
+                              onClick={() => onAssignTask(task, agent)}
+                              className="shrink-0"
+                            >
+                              <Sparkles size={12} />
+                              <span>
+                                {linkedThreads.length > 0
+                                  ? isZh
+                                    ? "再开新对话"
+                                    : "New chat"
+                                  : isZh
+                                    ? "开新对话执行"
+                                    : "Start session"}
+                              </span>
+                            </Button>
                           ) : null}
                         </div>
-                        {linkedThread ? (
-                          <Button
-                            variant="outline"
-                            size="xs"
-                            onClick={() => onOpenThread(linkedThread)}
-                          >
-                            <span>{isZh ? "查看对话" : "Open chat"}</span>
-                            <ArrowUpRight size={12} />
-                          </Button>
-                        ) : onAssignTask ? (
-                          <Button
-                            variant="default"
-                            size="xs"
-                            onClick={() => onAssignTask(task, agent)}
-                          >
-                            <Sparkles size={12} />
-                            <span>
-                              {isZh ? "开新对话执行" : "Start session"}
-                            </span>
-                          </Button>
+
+                        {linkedThreads.length > 0 ? (
+                          <div className="flex flex-col gap-1 border-t border-border-outline/70 pt-2">
+                            {linkedThreads.map((lt) => (
+                              <UnstyledAction
+                                key={lt.id}
+                                onClick={() => onOpenThread(lt)}
+                                className="flex w-full items-center justify-between gap-2 rounded-lg px-2 py-1.5 text-left transition-colors hover:bg-surface-hover/60"
+                              >
+                                <span className="flex min-w-0 items-center gap-2">
+                                  <StatusDot
+                                    tone={statusToneForThread(lt.status)}
+                                  />
+                                  <span className="truncate text-[12px] text-foreground-secondary">
+                                    {cleanConversationTitle(lt.title) || lt.ref}
+                                  </span>
+                                </span>
+                                <ArrowUpRight
+                                  size={13}
+                                  className="shrink-0 text-foreground-muted"
+                                />
+                              </UnstyledAction>
+                            ))}
+                          </div>
                         ) : null}
                       </CardPanel>
                     );
