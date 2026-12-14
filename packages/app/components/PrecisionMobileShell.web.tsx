@@ -97,6 +97,13 @@ export interface PrecisionMobileShellProps {
     agent: PrecisionAgentMember;
     activeThread: LocalAgentTaskRecord | null;
   }) => ReactNode;
+  /** 1:N AI Member Workspace (Sessions / Tasks / Dossier / Artifacts) for foldable & phone. */
+  renderAgentWorkspace?: (ctx: {
+    agent: PrecisionAgentMember;
+    initialTab?: "sessions" | "tasks" | "dossier" | "artifacts";
+    onOpenThread: (record: LocalAgentTaskRecord) => void;
+    onEnterThreadMode: () => void;
+  }) => ReactNode;
   renderCanvas?: (ctx: { activeThread: LocalAgentTaskRecord | null }) => ReactNode;
   renderTaskDoc?: (ctx: {
     mode: "doc" | "task";
@@ -136,6 +143,7 @@ export function PrecisionMobileShell({
   onRelayClick,
   renderChat,
   renderAgentDossier,
+  renderAgentWorkspace,
   renderCanvas,
   renderTaskDoc,
   renderFiles,
@@ -242,15 +250,11 @@ export function PrecisionMobileShell({
     typeof navigator !== "undefined" &&
     /Android/i.test(navigator.userAgent);
 
+  const [selectedAgentId, setSelectedAgentId] = useState<string | null>(null);
+  const [agentWorkspaceOpen, setAgentWorkspaceOpen] = useState(false);
+
   const sortedThreads = useMemo(() => sortActiveThreads(threads), [threads]);
-  const agentTerminalIds = useMemo(
-    () => new Set(agents.map((a) => a.terminalId)),
-    [agents],
-  );
-  const regularThreads = useMemo(
-    () => sortedThreads.filter((r) => !agentTerminalIds.has(r.id)),
-    [agentTerminalIds, sortedThreads],
-  );
+  const regularThreads = sortedThreads;
   const orderedFlatThreads = useMemo(
     () => sortThreadsByMode(regularThreads, threadSortMode),
     [regularThreads, threadSortMode],
@@ -267,13 +271,28 @@ export function PrecisionMobileShell({
     return sortedThreads[0] ?? null;
   }, [activeThreadId, sortedThreads]);
 
-  const activeAgent = useMemo(
-    () =>
-      activeThread
-        ? (agents.find((a) => a.terminalId === activeThread.id) ?? null)
-        : null,
-    [activeThread, agents],
-  );
+  const activeAgent = useMemo(() => {
+    if (activeThread) {
+      const matched = agents.find(
+        (a) =>
+          a.terminalId === activeThread.id ||
+          Boolean(a.sessionIds?.includes(activeThread.id)),
+      );
+      if (matched) return matched;
+    }
+    if (selectedAgentId) {
+      return agents.find((a) => a.id === selectedAgentId) ?? null;
+    }
+    return null;
+  }, [activeThread, agents, selectedAgentId]);
+
+  const workspaceAgent = useMemo(() => {
+    if (selectedAgentId) {
+      const found = agents.find((a) => a.id === selectedAgentId);
+      if (found) return found;
+    }
+    return activeAgent ?? agents[0] ?? null;
+  }, [activeAgent, agents, selectedAgentId]);
 
   const handleOpenStageTab = (tab: PrecisionStageTab) => {
     setActiveStageTab(tab);
@@ -317,20 +336,29 @@ export function PrecisionMobileShell({
     (nav: PrecisionPrimaryView) => {
       setActiveNav(nav);
       if (nav === "bots") {
-        // On phone, tapping the Bots tab always opens (or pops back to) the Bots roster.
+        // On phone, tapping the Bots tab returns to the Agents roster.
+        // On foldable, tapping the Bots tab opens the 1:N Agent Workspace.
         if (!isFoldable) {
           setBotChatOpen(false);
-        } else if (!activeAgent && agents.length > 0) {
-          onSelectAgent?.(agents[0]);
+          setAgentWorkspaceOpen(false);
+        } else {
+          setBotChatOpen(false);
+          setAgentWorkspaceOpen(true);
+          const target =
+            (selectedAgentId
+              ? agents.find((a) => a.id === selectedAgentId)
+              : null) ??
+            activeAgent ??
+            agents[0] ??
+            null;
+          if (target) setSelectedAgentId(target.id);
         }
       } else {
         setBotChatOpen(false);
-        if (nav === "chat" && activeAgent && regularThreads.length > 0) {
-          onSelectThread(regularThreads[0]);
-        }
+        setAgentWorkspaceOpen(false);
       }
     },
-    [activeAgent, agents, isFoldable, onSelectAgent, onSelectThread, regularThreads],
+    [activeAgent, agents, isFoldable, selectedAgentId],
   );
 
   const navItems: {
@@ -439,7 +467,9 @@ export function PrecisionMobileShell({
               </div>
             ) : (
               agents.map((agent) => {
-                const active = activeThread?.id === agent.terminalId;
+                const active = selectedAgentId
+                  ? selectedAgentId === agent.id
+                  : activeThread?.id === agent.terminalId;
                 const initial = (agent.name.trim()[0] ?? "B").toUpperCase();
                 return (
                   <NavRow
@@ -448,9 +478,15 @@ export function PrecisionMobileShell({
                     active={active}
                     className="h-auto min-h-[44px] shrink-0 items-center gap-2.5 py-1.5"
                     onClick={() => {
-                      onSelectAgent?.(agent);
+                      setSelectedAgentId(agent.id);
                       setActiveNav("bots");
-                      setBotChatOpen(true);
+                      if (renderAgentWorkspace) {
+                        setAgentWorkspaceOpen(true);
+                        setBotChatOpen(false);
+                      } else {
+                        onSelectAgent?.(agent);
+                        setBotChatOpen(true);
+                      }
                       setDrawerOpen(false);
                     }}
                     leading={
@@ -899,13 +935,54 @@ export function PrecisionMobileShell({
                 foldableStageOpen ? "shrink-0" : "min-w-0 flex-1",
               )}
             >
-              {renderChat?.({
-                activeThread,
-                activeStageTab,
-                onSelectStageTab: handleOpenStageTab,
-                stageOpen: foldableStageOpen,
-                onToggleStage: () => setFoldableStageOpen((prev) => !prev),
-              })}
+              {activeNav === "bots" &&
+              !botChatOpen &&
+              workspaceAgent &&
+              renderAgentWorkspace ? (
+                renderAgentWorkspace({
+                  agent: workspaceAgent,
+                  onOpenThread: (record) => {
+                    onSelectThread(record);
+                    setBotChatOpen(true);
+                  },
+                  onEnterThreadMode: () => setBotChatOpen(true),
+                })
+              ) : (
+                <>
+                  {activeNav === "bots" &&
+                  botChatOpen &&
+                  workspaceAgent &&
+                  renderAgentWorkspace ? (
+                    <div className="flex shrink-0 items-center justify-between gap-2 border-b border-border-outline bg-surface/90 px-3 py-2">
+                      <Button
+                        variant="ghost"
+                        size="xs"
+                        onClick={() => setBotChatOpen(false)}
+                        className="gap-1 px-1.5 font-semibold text-foreground-secondary hover:text-foreground"
+                      >
+                        <ChevronLeft size={14} />
+                        <span>{workspaceAgent.name}</span>
+                      </Button>
+                      <Button
+                        variant="outline"
+                        size="xs"
+                        onClick={() => setBotChatOpen(false)}
+                      >
+                        {isZh
+                          ? `全部对话 (${workspaceAgent.sessionIds?.length ?? 1})`
+                          : `All chats (${workspaceAgent.sessionIds?.length ?? 1})`}
+                      </Button>
+                    </div>
+                  ) : null}
+                  {renderChat?.({
+                    activeThread,
+                    activeStageTab,
+                    onSelectStageTab: handleOpenStageTab,
+                    stageOpen: foldableStageOpen,
+                    onToggleStage: () => setFoldableStageOpen((prev) => !prev),
+                  })}
+                </>
+              )}
             </section>
             {foldableStageOpen ? (
               <>
@@ -972,7 +1049,13 @@ export function PrecisionMobileShell({
   }
 
   // ── Phone layout (< 680px): Top bar + active view + 5-tab bottom bar ─────
-  const showingBotsRoster = activeNav === "bots" && !botChatOpen;
+  const showingBotsWorkspace =
+    activeNav === "bots" &&
+    agentWorkspaceOpen &&
+    !botChatOpen &&
+    Boolean(workspaceAgent && renderAgentWorkspace);
+  const showingBotsRoster =
+    activeNav === "bots" && !botChatOpen && !showingBotsWorkspace;
   const showingConversation =
     activeNav === "chat" || (activeNav === "bots" && botChatOpen);
 
@@ -1005,12 +1088,28 @@ export function PrecisionMobileShell({
         )}
       >
         <div className="flex min-w-0 items-center gap-2">
-          {activeNav === "bots" && botChatOpen ? (
+          {activeNav === "bots" && (botChatOpen || showingBotsWorkspace) ? (
             <IconButton
               variant="ghost"
               size="icon-sm"
-              onClick={() => setBotChatOpen(false)}
-              aria-label={isZh ? "返回智能体列表" : "Back to Agents"}
+              onClick={() => {
+                if (botChatOpen && renderAgentWorkspace) {
+                  setBotChatOpen(false);
+                  setAgentWorkspaceOpen(true);
+                } else {
+                  setBotChatOpen(false);
+                  setAgentWorkspaceOpen(false);
+                }
+              }}
+              aria-label={
+                botChatOpen && renderAgentWorkspace
+                  ? isZh
+                    ? "返回智能体主页"
+                    : "Back to Agent home"
+                  : isZh
+                    ? "返回智能体列表"
+                    : "Back to Agents"
+              }
               data-testid="precision-mobile-bots-back-btn"
             >
               <ChevronLeft size={19} strokeWidth={2} />
@@ -1107,7 +1206,16 @@ export function PrecisionMobileShell({
             : undefined
         }
       >
-        {showingBotsRoster ? (
+        {showingBotsWorkspace && workspaceAgent && renderAgentWorkspace ? (
+          renderAgentWorkspace({
+            agent: workspaceAgent,
+            onOpenThread: (record) => {
+              onSelectThread(record);
+              setBotChatOpen(true);
+            },
+            onEnterThreadMode: () => setBotChatOpen(true),
+          })
+        ) : showingBotsRoster ? (
           <div
             className="flex min-h-0 flex-1 flex-col overflow-y-auto bg-surface px-3 py-3"
             data-testid="precision-mobile-bots-page"
@@ -1165,8 +1273,14 @@ export function PrecisionMobileShell({
                       key={agent.id}
                       role="listitem"
                       onClick={() => {
-                        onSelectAgent?.(agent);
-                        setBotChatOpen(true);
+                        setSelectedAgentId(agent.id);
+                        if (renderAgentWorkspace) {
+                          setAgentWorkspaceOpen(true);
+                          setBotChatOpen(false);
+                        } else {
+                          onSelectAgent?.(agent);
+                          setBotChatOpen(true);
+                        }
                       }}
                       className={cn(
                         "flex w-full items-center gap-3 rounded-xl border px-3 py-2.5 text-left transition-colors active:bg-surface-hover",
