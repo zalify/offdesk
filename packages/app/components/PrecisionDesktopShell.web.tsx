@@ -154,25 +154,6 @@ export function formatThreadDisplayRef(record: LocalAgentTaskRecord): string {
   return record.cloudBinding?.cloudRef ?? record.ref;
 }
 
-const STATUS_SORT_WEIGHT: Record<LocalAgentTaskStatus, number> = {
-  "in-progress": 0,
-  "in-review": 1,
-  "not-started": 2,
-  done: 3,
-};
-
-export function sortActiveThreads(
-  records: readonly LocalAgentTaskRecord[],
-): LocalAgentTaskRecord[] {
-  return [...records].sort((a, b) => {
-    const statusDiff =
-      STATUS_SORT_WEIGHT[a.status] - STATUS_SORT_WEIGHT[b.status];
-    if (statusDiff !== 0) return statusDiff;
-    if (a.updatedAt !== b.updatedAt) return b.updatedAt - a.updatedAt;
-    return a.ref.localeCompare(b.ref);
-  });
-}
-
 export function getRelayDotVariant(
   mode: PrecisionRelayMode,
 ): PrecisionDotVariant {
@@ -224,6 +205,7 @@ import {
   groupThreadsByProject,
   resolveActiveThread,
   SIDEBAR_THREAD_VIEW_STORAGE_KEY,
+  sortActiveThreads,
   type SidebarThreadViewMode,
   type ThreadProjectGroup,
   type ThreadWorktreeBucket,
@@ -233,6 +215,7 @@ export {
   groupThreadsByProject,
   resolveActiveThread,
   SIDEBAR_THREAD_VIEW_STORAGE_KEY,
+  sortActiveThreads,
   type SidebarThreadViewMode,
   type ThreadProjectGroup,
   type ThreadWorktreeBucket,

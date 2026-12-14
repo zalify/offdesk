@@ -7,6 +7,7 @@ import {
   createLocalTaskRefStore,
   createMemoryStorage,
 } from "@/lib/localTaskRefs";
+import { resolveEffectiveActiveThread } from "@/lib/precisionLiveDerivations";
 import { PrecisionConfirmCard } from "./PrecisionConfirmCard.web";
 import {
   PRECISION_CHAT_COLUMN_WIDTH,
@@ -130,6 +131,26 @@ describe("PrecisionDesktopShell pure state & layout helpers", () => {
     expect(resolveActiveThread([localRec, promotedRec], "ODK-2")?.id).toBe("s2");
     expect(resolveActiveThread([localRec, promotedRec], "missing")?.id).toBe("s1");
     expect(resolveActiveThread([], "s1")).toBeNull();
+
+    // After an OTA reload (activeThreadId === null), LiveBridge and DesktopShell
+    // must resolve the exact same newest sorted thread rather than unsorted records[0].
+    const olderRec: LocalAgentTaskRecord = {
+      ...localRec,
+      id: "older",
+      ref: "ODK-1",
+      updatedAt: 100,
+    };
+    const newerRec: LocalAgentTaskRecord = {
+      ...promotedRec,
+      id: "newer",
+      ref: "ODK-44",
+      status: "in-progress",
+      updatedAt: 900,
+    };
+    expect(resolveEffectiveActiveThread([olderRec, newerRec], null)?.id).toBe("newer");
+    expect(resolveEffectiveActiveThread([olderRec, newerRec], null)?.id).toBe(
+      resolveActiveThread(sortActiveThreads([olderRec, newerRec]), null)?.id,
+    );
   });
 
   it("formats Relay status pill labels and dot variants across locales", () => {

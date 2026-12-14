@@ -112,6 +112,26 @@ export function groupThreadsByProject(
   return groups;
 }
 
+const THREAD_STATUS_SORT_WEIGHT: Record<LocalAgentTaskRecord["status"], number> =
+  {
+    "in-progress": 0,
+    "in-review": 1,
+    "not-started": 2,
+    done: 3,
+  };
+
+export function sortActiveThreads(
+  records: readonly LocalAgentTaskRecord[],
+): LocalAgentTaskRecord[] {
+  return [...records].sort((a, b) => {
+    const statusDiff =
+      THREAD_STATUS_SORT_WEIGHT[a.status] - THREAD_STATUS_SORT_WEIGHT[b.status];
+    if (statusDiff !== 0) return statusDiff;
+    if (a.updatedAt !== b.updatedAt) return b.updatedAt - a.updatedAt;
+    return a.ref.localeCompare(b.ref);
+  });
+}
+
 export function resolveActiveThread(
   threads: readonly LocalAgentTaskRecord[],
   activeThreadId: string | null,
