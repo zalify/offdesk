@@ -29,6 +29,7 @@ import { waitingRunsByTerminal } from "@/lib/agentRunRequests";
 import {
   answerBotAsk,
   filterOpenBotAsksForThread,
+  isBotAskAlreadyClosedError,
   skipBotAsk,
   type BotAskInfo,
 } from "@/lib/botAsksApi";
@@ -818,13 +819,18 @@ export function PrecisionLiveBridge({
         setHubBotAsks((prev) => prev.filter((item) => item.id !== ask.id));
         void syncFromRealHub();
       } catch (err) {
-        setBotAskError(
-          err instanceof Error
-            ? err.message
-            : isZh
-              ? "提交答复失败，请重试"
-              : "Failed to submit answer",
-        );
+        if (isBotAskAlreadyClosedError(err)) {
+          setHubBotAsks((prev) => prev.filter((item) => item.id !== ask.id));
+          void syncFromRealHub();
+        } else {
+          setBotAskError(
+            err instanceof Error
+              ? err.message
+              : isZh
+                ? "提交答复失败，请重试"
+                : "Failed to submit answer",
+          );
+        }
       } finally {
         setAnsweringBotAskId(null);
       }
@@ -841,13 +847,18 @@ export function PrecisionLiveBridge({
         setHubBotAsks((prev) => prev.filter((item) => item.id !== ask.id));
         void syncFromRealHub();
       } catch (err) {
-        setBotAskError(
-          err instanceof Error
-            ? err.message
-            : isZh
-              ? "跳过失败，请重试"
-              : "Failed to skip ask",
-        );
+        if (isBotAskAlreadyClosedError(err)) {
+          setHubBotAsks((prev) => prev.filter((item) => item.id !== ask.id));
+          void syncFromRealHub();
+        } else {
+          setBotAskError(
+            err instanceof Error
+              ? err.message
+              : isZh
+                ? "跳过失败，请重试"
+                : "Failed to skip ask",
+          );
+        }
       } finally {
         setAnsweringBotAskId(null);
       }

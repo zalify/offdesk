@@ -98,6 +98,19 @@ export function skipBotAsk(askId: string): Promise<BotAskInfo> {
 }
 
 /**
+ * Returns true when Hub reports the ask was already answered/skipped/closed
+ * (HTTP 409 Conflict or 404 Not Found), so the UI can cleanly dismiss the stale
+ * card instead of displaying a raw error.
+ */
+export function isBotAskAlreadyClosedError(err: unknown): boolean {
+  if (err instanceof ApiError && (err.status === 409 || err.status === 404)) {
+    return true;
+  }
+  const msg = err instanceof Error ? err.message : String(err ?? "");
+  return /\b(409|404)\b/i.test(msg) || /already closed/i.test(msg);
+}
+
+/**
  * Selects open `offdesk ask` cards relevant to the active chat thread (matched
  * by `terminal_id` or owning `bot_id`), sorted oldest-first.
  */

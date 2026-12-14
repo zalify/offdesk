@@ -1119,9 +1119,9 @@ export function PrecisionChatPane({
                               >
                                 <span>{opt.label}</span>
                                 {isRec ? (
-                                  <Badge variant="secondary" size="sm">
+                                  <span className="rounded bg-white/20 px-1.5 py-0.5 text-[10px] font-medium text-white">
                                     {isZh ? "推荐" : "Recommended"}
-                                  </Badge>
+                                  </span>
                                 ) : null}
                               </Button>
                             );

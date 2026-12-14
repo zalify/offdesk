@@ -1,5 +1,10 @@
 import { describe, expect, it } from "vitest";
-import { filterOpenBotAsksForThread, type BotAskInfo } from "./botAsksApi";
+import { ApiError } from "./api";
+import {
+  filterOpenBotAsksForThread,
+  isBotAskAlreadyClosedError,
+  type BotAskInfo,
+} from "./botAsksApi";
 
 function makeAsk(overrides: Partial<BotAskInfo> & Pick<BotAskInfo, "id">): BotAskInfo {
   return {
@@ -45,5 +50,22 @@ describe("filterOpenBotAsksForThread", () => {
     expect(
       filterOpenBotAsksForThread(asks, "term-1", null).map((a) => a.id),
     ).toEqual(["a-late"]);
+  });
+});
+
+describe("isBotAskAlreadyClosedError", () => {
+  it("detects 409/404 ApiErrors and already-closed messages", () => {
+    expect(isBotAskAlreadyClosedError(new ApiError(409, "already closed"))).toBe(
+      true,
+    );
+    expect(isBotAskAlreadyClosedError(new ApiError(404, "not found"))).toBe(
+      true,
+    );
+    expect(
+      isBotAskAlreadyClosedError(
+        new Error('409: {"error":"this ask was already closed (answered)"}'),
+      ),
+    ).toBe(true);
+    expect(isBotAskAlreadyClosedError(new ApiError(500, "boom"))).toBe(false);
   });
 });
