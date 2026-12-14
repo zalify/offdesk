@@ -15,6 +15,12 @@ export type WorkItemStatus =
   | "done"
   | "canceled";
 
+export interface BotSessionLink {
+  terminal_id: string;
+  task_ref?: string | null;
+  created_at: number;
+}
+
 export interface TerminalBot {
   id: string;
   /** null = the Default Space. */
@@ -71,6 +77,8 @@ export interface TerminalBot {
   keep_awake?: boolean;
   /** Per-Bot idle hibernation timeout in minutes; null uses the machine/global default. */
   idle_ttl_minutes?: number | null;
+  /** All terminal sessions belonging to this Bot (1:N). Absent on older hubs. */
+  sessions?: BotSessionLink[];
 }
 
 export interface WorkItem {
@@ -163,6 +171,18 @@ export function patchTerminalBot(id: string, patch: PatchBotInput): Promise<Term
 
 export function archiveTerminalBot(id: string): Promise<TerminalBot> {
   return orchRequest<TerminalBot>("DELETE", `/api/terminal-bots/${encodeURIComponent(id)}`);
+}
+
+/** Attach an additional terminal session to a Bot (1:N AI Employee model). */
+export function attachBotSession(
+  id: string,
+  input: { terminal_id: string; task_ref?: string | null },
+): Promise<TerminalBot> {
+  return orchRequest<TerminalBot>(
+    "POST",
+    `/api/terminal-bots/${encodeURIComponent(id)}/sessions`,
+    input,
+  );
 }
 
 /** Manually put an idle active Bot to sleep, freeing its terminal/agent processes. */

@@ -17,6 +17,7 @@ import {
 } from "./PrecisionDesktopShell.web";
 import type { DraftInfo, TodoInfo } from "@/lib/api";
 import { PrecisionAgentDossierPanel } from "./PrecisionAgentDossierPanel.web";
+import { PrecisionAgentWorkspace } from "./PrecisionAgentWorkspace.web";
 import { PrecisionDocsCanvasWorkspace } from "./PrecisionDocsCanvasWorkspace.web";
 import { PrecisionMobileShell } from "./PrecisionMobileShell.web";
 import { PrecisionPairMobileCard } from "./PrecisionPairMobileCard.web";
@@ -79,6 +80,11 @@ export interface PrecisionWorkbenchProps {
   onArchiveAgent?: (agent: PrecisionAgentMember) => void;
   /** Called when an AI Member's name/role is updated from the Dossier panel. */
   onAgentUpdated?: (agentId: string, patch: { name: string; role: string }) => void;
+  /** Spawn a brand-new independent conversation under an AI Member (1:N). */
+  onStartAgentSession?: (
+    agent: PrecisionAgentMember,
+    options?: { initialPrompt?: string; title?: string; taskRef?: string },
+  ) => Promise<void> | void;
   /** Optional relay status override for the bottom sidebar pill. */
   relay?: PrecisionRelayStatus;
   /** Called when the user clicks the bottom relay pill. */
@@ -209,6 +215,7 @@ export function PrecisionWorkbench({
   onAdoptThread,
   onArchiveAgent,
   onAgentUpdated,
+  onStartAgentSession,
   relay,
   onRelayClick,
   cloudLists,
@@ -302,6 +309,46 @@ export function PrecisionWorkbench({
     renderChat,
     renderAgentDossier: ({ agent }: { agent: PrecisionAgentMember }) => (
       <PrecisionAgentDossierPanel agent={agent} />
+    ),
+    renderAgentWorkspace: ({
+      agent,
+      initialTab,
+      onOpenThread,
+      onEnterThreadMode,
+    }: {
+      agent: PrecisionAgentMember;
+      initialTab?: "sessions" | "tasks" | "dossier" | "artifacts";
+      onOpenThread: (record: LocalAgentTaskRecord) => void;
+      onEnterThreadMode: () => void;
+    }) => (
+      <PrecisionAgentWorkspace
+        key={`${agent.id}:${initialTab ?? "sessions"}`}
+        agent={agent}
+        threads={threads ?? []}
+        tasks={cloudTasks ?? []}
+        drafts={hubDrafts ?? []}
+        initialTab={initialTab}
+        machineName={resolvedRelay.machineName}
+        onOpenThread={onOpenThread}
+        onStartNewSession={async (targetAgent, opts) => {
+          if (onStartAgentSession) {
+            await onStartAgentSession(targetAgent, opts);
+            onEnterThreadMode();
+          } else {
+            onSelectAgent?.(targetAgent);
+            onEnterThreadMode();
+          }
+        }}
+        onAssignTask={
+          onAssignTaskToBot
+            ? (task, targetAgent) => {
+                onAssignTaskToBot(task, targetAgent);
+                onEnterThreadMode();
+              }
+            : undefined
+        }
+        onAgentUpdated={onAgentUpdated}
+      />
     ),
     renderCanvas: ({ activeThread }: { activeThread: LocalAgentTaskRecord | null }) => (
       <LiveCanvasStage

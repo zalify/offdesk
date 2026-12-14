@@ -40,12 +40,18 @@ import { RelayFailoverController } from "@/lib/relayFailover";
 import {
   adoptTerminalBot,
   archiveTerminalBot,
+  attachBotSession,
   listTerminalBots,
   patchTerminalBot,
   sendToBot,
   startAgentRun,
   type TerminalBot,
 } from "@/lib/terminalBotsApi";
+import {
+  recordLocalAgentSession,
+  removeLocalAgentSession,
+} from "@/lib/agentSessionsStore";
+import { getDossier } from "@/lib/botDossierApi";
 import type { AdoptAgentDialogState } from "@/components/PrecisionAdoptAgentDialog.web";
 import { resolveConversationAgent } from "@/components/PrecisionAgentIcon.web";
 import type { PrecisionAgentMember } from "@/components/PrecisionDesktopShell.web";
@@ -400,6 +406,7 @@ export function usePrecisionHubState({
       },
     ) => {
       taskRefStore.remove(record.id);
+      removeLocalAgentSession(record.id);
       options.clearThreadTranscript(record.id);
       if (
         options.activeThreadId === record.id ||
@@ -629,6 +636,138 @@ export function usePrecisionHubState({
     [setActiveThreadId, syncFromRealHub, taskRefStore],
   );
 
+  const startAgentSession = useCallback(
+    async (
+      agent: PrecisionAgentMember,
+      options?: {
+        title?: string;
+        taskRef?: string;
+        initialPrompt?: string;
+        fallbackMachineId?: string;
+        fallbackCwd?: string;
+      },
+    ): Promise<{ record: LocalAgentTaskRecord; bootPrompt: string | null }> => {
+      const targetMachineId = agent.machineId || options?.fallbackMachineId;
+      if (!targetMachineId) {
+        throw new Error(isZh ? "未找到可用机器" : "No available machine");
+      }
+      const deviceId = getDeviceId();
+      try {
+        await requestControl(targetMachineId, deviceId);
+      } catch {
+        // Best-effort control lease acquisition
+      }
+      const rawEngine = (agent.engine ?? "").toLowerCase();
+      const engine: "claude" | "codex" | "antigravity" =
+        rawEngine.includes("codex")
+          ? "codex"
+          : rawEngine.includes("antigravity") || rawEngine === "agy"
+            ? "antigravity"
+            : "claude";
+      const cwd = agent.cwd || options?.fallbackCwd || "~";
+      const label =
+        options?.title?.trim() ||
+        (options?.taskRef
+          ? `${options.taskRef} · ${agent.name}`
+          : `${agent.name} · ${isZh ? "新对话" : "New chat"}`);
+
+      const started = await startAgentRun({
+        machine_id: targetMachineId,
+        agent: engine,
+        cwd,
+        label,
+        device_id: deviceId,
+        bot: true,
+      });
+
+      const term = started.terminal;
+      const run = started.run;
+
+      const link = {
+        terminal_id: term.id,
+        task_ref: options?.taskRef ?? null,
+        created_at: Date.now(),
+      };
+      recordLocalAgentSession(agent.id, link);
+      setHubBots((prev) =>
+        prev.map((b) =>
+          b.id === agent.id
+            ? {
+                ...b,
+                sessions: [
+                  link,
+                  ...(b.sessions ?? []).filter((s) => s.terminal_id !== term.id),
+                ],
+              }
+            : b,
+        ),
+      );
+      void attachBotSession(agent.id, {
+        terminal_id: term.id,
+        task_ref: options?.taskRef ?? null,
+      })
+        .then((updated) => {
+          setHubBots((prev) =>
+            prev.map((b) => (b.id === updated.id ? updated : b)),
+          );
+        })
+        .catch(() => {
+          // Older Hub without /sessions route falls back to local agentSessionsStore
+        });
+
+      const record =
+        taskRefStore.getBySessionId(term.id) ??
+        taskRefStore.allocate({
+          sessionId: term.id,
+          title: label,
+          cwd: term.cwd || cwd,
+          machineId: term.machine_id || targetMachineId,
+          agentKind: engine,
+          status: "in-progress",
+        });
+
+      setHubSnapshot((prev) =>
+        prev
+          ? {
+              ...prev,
+              terminals: [
+                term,
+                ...(prev.terminals ?? []).filter((t) => t.id !== term.id),
+              ],
+              agent_runs: [
+                run,
+                ...(prev.agent_runs ?? []).filter((r) => r.id !== run.id),
+              ],
+            }
+          : prev,
+      );
+
+      let bootPrompt: string | null = null;
+      const userPrompt = options?.initialPrompt?.trim() ?? "";
+      if (userPrompt) {
+        let dossierPrefix = "";
+        try {
+          const dossier = await getDossier(agent.id);
+          const dossierText = dossier.text?.trim();
+          dossierPrefix = dossierText
+            ? `${dossierText}\n\n---\n\n`
+            : isZh
+              ? `[智能体身份] 你是「${agent.name}」${agent.role ? `（${agent.role}）` : ""}。\n\n`
+              : `[Agent Identity] You are "${agent.name}"${agent.role ? ` (${agent.role})` : ""}.\n\n`;
+        } catch {
+          dossierPrefix = isZh
+            ? `[智能体身份] 你是「${agent.name}」${agent.role ? `（${agent.role}）` : ""}。\n\n`
+            : `[Agent Identity] You are "${agent.name}"${agent.role ? ` (${agent.role})` : ""}.\n\n`;
+        }
+        bootPrompt = `${dossierPrefix}${userPrompt}`;
+      }
+
+      setActiveThreadId(term.id);
+      return { record, bootPrompt };
+    },
+    [isZh, setActiveThreadId, taskRefStore],
+  );
+
   return {
     hubSnapshot,
     setHubSnapshot,
@@ -647,6 +786,7 @@ export function usePrecisionHubState({
     archiveAgent,
     updateAgent,
     launchNewChat,
+    startAgentSession,
   };
 }
 

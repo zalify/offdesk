@@ -811,10 +811,49 @@ async fn reject_item(
     Ok(Json(bot_work_items::view_item(&conn, item, now_ms(), DEFAULT_STALE_DAYS).map_err(db_err)?))
 }
 
+#[derive(Deserialize)]
+struct AttachSessionBody {
+    terminal_id: String,
+    #[serde(default)]
+    task_ref: Option<String>,
+}
+
+async fn attach_bot_session(
+    State(state): State<AppState>,
+    auth_user: AuthUser,
+    Path(id): Path<String>,
+    Json(body): Json<AttachSessionBody>,
+) -> Result<Json<TerminalBotView>, ApiErr> {
+    let bot = {
+        let conn = state.db.get().map_err(db_err)?;
+        terminal_bots::attach_session(
+            &conn,
+            &auth_user.user_id,
+            &id,
+            &body.terminal_id,
+            body.task_ref.as_deref(),
+        )
+        .map_err(bot_err)?;
+        terminal_bots::get_bot(&conn, &auth_user.user_id, &id)
+            .map_err(db_err)?
+            .ok_or_else(|| err_resp(StatusCode::NOT_FOUND, "bot not found"))?
+    };
+    state.manager.send_event(
+        Some(auth_user.user_id.clone()),
+        offdesk_protocol::BrowserEvent::TerminalBotsChanged {
+            bot_id: bot.id.clone(),
+            action: "session_attached".to_string(),
+        },
+    );
+    let view = view_one(&state, &auth_user.user_id, bot).await?;
+    Ok(Json(view))
+}
+
 pub fn router() -> Router<AppState> {
     Router::new()
         .route("/api/terminal-bots", post(adopt_bot).get(list_bots))
         .route("/api/terminal-bots/{id}", patch(patch_bot).delete(archive_bot))
+        .route("/api/terminal-bots/{id}/sessions", post(attach_bot_session))
         .route("/api/terminal-bots/by-terminal/{terminal_id}", get(bot_by_terminal))
         .route("/api/terminal-bots/{id}/messages", post(say_to_bot))
         .route("/api/terminal-bots/{id}/seen", put(mark_bot_seen))

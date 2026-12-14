@@ -110,6 +110,8 @@ export interface PrecisionSidebarProps {
   onSelectNav: (nav: PrecisionPrimaryView) => void;
 
   agents: readonly PrecisionAgentMember[];
+  selectedAgentId?: string | null;
+  agentByTerminalId?: ReadonlyMap<string, PrecisionAgentMember>;
   activeThread: LocalAgentTaskRecord | null;
   regularThreads: readonly LocalAgentTaskRecord[];
   formatThreadRef: (record: LocalAgentTaskRecord) => string;
@@ -148,6 +150,8 @@ export function PrecisionSidebar({
   activeNav,
   onSelectNav,
   agents,
+  selectedAgentId,
+  agentByTerminalId,
   activeThread,
   regularThreads,
   formatThreadRef,
@@ -209,6 +213,9 @@ export function PrecisionSidebar({
     | { kind: "agent"; x: number; y: number; agent: PrecisionAgentMember }
     | null
   >(null);
+  const [threadScopeFilter, setThreadScopeFilter] = useState<
+    "all" | "agent" | "adhoc"
+  >("all");
   const [renameTarget, setRenameTarget] =
     useState<LocalAgentTaskRecord | null>(null);
   const [renameDraft, setRenameDraft] = useState("");
@@ -237,9 +244,17 @@ export function PrecisionSidebar({
     });
   }, []);
 
+  const scopedThreads = useMemo(() => {
+    if (threadScopeFilter === "all" || !agentByTerminalId) return regularThreads;
+    if (threadScopeFilter === "agent") {
+      return regularThreads.filter((r) => agentByTerminalId.has(r.id));
+    }
+    return regularThreads.filter((r) => !agentByTerminalId.has(r.id));
+  }, [agentByTerminalId, regularThreads, threadScopeFilter]);
+
   const orderedFlatThreads = useMemo(
-    () => sortThreadsByMode(regularThreads, threadSortMode),
-    [regularThreads, threadSortMode],
+    () => sortThreadsByMode(scopedThreads, threadSortMode),
+    [scopedThreads, threadSortMode],
   );
 
   const toggleProjectCollapsed = useCallback((projectKey: string) => {
@@ -415,8 +430,11 @@ export function PrecisionSidebar({
               </div>
             ) : (
               agents.map((agent) => {
-                const isActive = activeThread?.id === agent.terminalId;
+                const isActive = selectedAgentId
+                  ? selectedAgentId === agent.id
+                  : activeThread?.id === agent.terminalId;
                 const initial = (agent.name.trim()[0] ?? "B").toUpperCase();
+                const runningCount = agent.runningCount ?? 0;
                 return (
                   <NavRow
                     key={agent.id}
@@ -449,7 +467,11 @@ export function PrecisionSidebar({
                       </span>
                     }
                     trailing={
-                      agent.unread ? (
+                      runningCount > 0 ? (
+                        <Badge variant="success" size="sm" className="shrink-0 font-mono text-[10px]">
+                          {isZh ? `${runningCount} 运行` : `${runningCount} live`}
+                        </Badge>
+                      ) : agent.unread ? (
                         <span
                           className="h-1.5 w-1.5 shrink-0 rounded-full bg-brand"
                           aria-label="Unread"
@@ -580,8 +602,29 @@ export function PrecisionSidebar({
               </div>
             </div>
 
+            {agents.length > 0 && agentByTerminalId ? (
+              <div className="flex items-center gap-1 px-2 pb-1.5">
+                {(
+                  [
+                    { id: "all", label: isZh ? "全部" : "All" },
+                    { id: "agent", label: isZh ? "智能体" : "Agents" },
+                    { id: "adhoc", label: isZh ? "临时" : "Ad-hoc" },
+                  ] as const
+                ).map((tab) => (
+                  <ActionChip
+                    key={tab.id}
+                    active={threadScopeFilter === tab.id}
+                    onClick={() => setThreadScopeFilter(tab.id)}
+                    className="h-5 px-2 text-[11px]"
+                  >
+                    {tab.label}
+                  </ActionChip>
+                ))}
+              </div>
+            ) : null}
+
             {threadViewMode === "project"
-              ? groupThreadsByProject(regularThreads).map((group) => {
+              ? groupThreadsByProject(scopedThreads).map((group) => {
                   const isCollapsed = Boolean(collapsedProjects[group.key]);
                   const hasMultipleOrNamedWorktrees =
                     group.worktrees.length > 1 ||
@@ -757,6 +800,7 @@ export function PrecisionSidebar({
                   const displayRef = formatThreadRef(record);
                   const agentBrand = resolveConversationAgent(record);
                   const cleanTitle = cleanConversationTitle(record.title);
+                  const ownerAgent = agentByTerminalId?.get(record.id) ?? null;
                   return (
                     <NavRow
                       key={record.id}
@@ -776,9 +820,24 @@ export function PrecisionSidebar({
                           record,
                         });
                       }}
-                      title={`${displayRef} · ${cleanTitle}`}
+                      title={
+                        ownerAgent
+                          ? `${ownerAgent.name} · ${displayRef} · ${cleanTitle}`
+                          : `${displayRef} · ${cleanTitle}`
+                      }
                       leading={
                         <ConversationAgentLogo agent={agentBrand} size={14} />
+                      }
+                      trailing={
+                        ownerAgent ? (
+                          <Badge
+                            variant="info"
+                            size="sm"
+                            className="max-w-[72px] shrink-0 truncate text-[10px]"
+                          >
+                            {ownerAgent.name}
+                          </Badge>
+                        ) : undefined
                       }
                     >
                       <span
