@@ -2,9 +2,11 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import {
   ChevronLeft,
   ChevronRight,
+  Hand,
   Layers,
   Maximize2,
   Minus,
+  MousePointerClick,
   Plus,
   Scan,
   Send,
@@ -165,6 +167,7 @@ function InfiniteCanvasViewport({
 }: InfiniteCanvasViewportProps) {
   const stageRef = useRef<HTMLDivElement | null>(null);
   const [view, setView] = useState<CanvasView>({ x: 24, y: 24, z: 0.35 });
+  const [interactiveMode, setInteractiveMode] = useState(true);
   const pointersRef = useRef<Map<number, { x: number; y: number }>>(new Map());
   const draggingRef = useRef(false);
   const lastTapRef = useRef<{ time: number; index: number } | null>(null);
@@ -453,7 +456,7 @@ function InfiniteCanvasViewport({
                     srcDoc={placed.board.srcDoc}
                     width={placed.w}
                     height={placed.h}
-                    tabIndex={-1}
+                    tabIndex={interactiveMode ? 0 : -1}
                     style={{
                       position: "absolute",
                       left: 0,
@@ -464,7 +467,7 @@ function InfiniteCanvasViewport({
                       height: placed.h,
                       transform: `scale(${view.z})`,
                       transformOrigin: "0 0",
-                      pointerEvents: "none",
+                      pointerEvents: interactiveMode ? "auto" : "none",
                       background: "#ffffff",
                     }}
                   />
@@ -550,6 +553,26 @@ function InfiniteCanvasViewport({
                 ))}
               </div>
             ) : null}
+
+            <span className="mx-0.5 h-3.5 w-px bg-border" />
+            <IconButton
+              variant={interactiveMode ? "secondary" : "ghost"}
+              size="icon-xs"
+              onClick={() => setInteractiveMode(true)}
+              aria-label={isZh ? "交互模式（点击画板内元素）" : "Interact mode"}
+              title={isZh ? "交互模式（可点击画板内按钮）" : "Interact with artboard"}
+            >
+              <MousePointerClick size={13} />
+            </IconButton>
+            <IconButton
+              variant={!interactiveMode ? "secondary" : "ghost"}
+              size="icon-xs"
+              onClick={() => setInteractiveMode(false)}
+              aria-label={isZh ? "抓手平移模式" : "Pan mode"}
+              title={isZh ? "抓手平移模式（拖动画布）" : "Pan canvas"}
+            >
+              <Hand size={13} />
+            </IconButton>
 
             <span className="mx-0.5 h-3.5 w-px bg-border" />
             <IconButton
