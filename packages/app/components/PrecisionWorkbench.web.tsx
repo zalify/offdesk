@@ -89,16 +89,27 @@ export interface PrecisionWorkbenchProps {
   cloudTasks?: CloudTaskItem[];
   /** Optional raw Hub personal todos (enables local CRUD + notes editing). */
   hubTodos?: readonly TodoInfo[];
-  /** Create a new local Hub personal task. */
+  /** Create a new local Hub or Cloud task. */
   onCreateLocalTask?: (input: {
     title: string;
     notes?: string;
     projectGroup?: string;
+    tags?: string[];
+    startDate?: string | null;
+    dueDate?: string | null;
+    status?: CloudTaskStatus;
   }) => Promise<void> | void;
-  /** Update a local Hub personal task. */
+  /** Update a local Hub or Cloud task. */
   onUpdateLocalTask?: (
     taskId: string,
-    patch: { title?: string; notes?: string; status?: CloudTaskStatus },
+    patch: {
+      title?: string;
+      notes?: string;
+      status?: CloudTaskStatus;
+      startDate?: string | null;
+      dueDate?: string | null;
+      tags?: string[];
+    },
   ) => Promise<void> | void;
   /** Delete a local Hub personal task. */
   onDeleteLocalTask?: (taskId: string) => Promise<void> | void;

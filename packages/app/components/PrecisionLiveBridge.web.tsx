@@ -455,19 +455,42 @@ export function PrecisionLiveBridge({
   );
 
   const handleCreateLocalTask = useCallback(
-    async (input: { title: string; notes?: string; projectGroup?: string }) => {
+    async (input: {
+      title: string;
+      notes?: string;
+      projectGroup?: string;
+      tags?: string[];
+      startDate?: string | null;
+      dueDate?: string | null;
+      status?: CloudTaskStatus;
+    }) => {
       if (cloudWorkspace.status === "connected") {
         await cloudWorkspace.createTask({
           title: input.title,
           description: input.notes ?? null,
+          status: input.status ?? "not-started",
+          tags: input.tags ?? [],
+          startDate: input.startDate ?? null,
+          dueDate: input.dueDate ?? null,
         });
         return;
       }
-      await createTodo({
+      const created = await createTodo({
         title: input.title,
         notes: input.notes,
         project_group: input.projectGroup,
+        due_date: input.dueDate ?? null,
+        tags: input.tags ?? [],
       });
+      if (
+        (input.status && input.status !== "not-started") ||
+        input.startDate
+      ) {
+        await patchTodo(created.id, {
+          ...(input.status ? { status: input.status } : {}),
+          ...(input.startDate ? { start_date: input.startDate } : {}),
+        });
+      }
       await syncFromRealHub();
     },
     [cloudWorkspace, syncFromRealHub],
@@ -476,7 +499,14 @@ export function PrecisionLiveBridge({
   const handleUpdateLocalTask = useCallback(
     async (
       taskId: string,
-      patch: { title?: string; notes?: string; status?: CloudTaskStatus },
+      patch: {
+        title?: string;
+        notes?: string;
+        status?: CloudTaskStatus;
+        startDate?: string | null;
+        dueDate?: string | null;
+        tags?: string[];
+      },
     ) => {
       const isLocalTodo = hubTodos.some((item) => item.id === taskId);
       if (cloudWorkspace.status === "connected" && !isLocalTodo) {
@@ -484,18 +514,27 @@ export function PrecisionLiveBridge({
           ...(patch.title !== undefined ? { title: patch.title } : {}),
           ...(patch.notes !== undefined ? { description: patch.notes } : {}),
           ...(patch.status !== undefined ? { status: patch.status } : {}),
+          ...(patch.startDate !== undefined ? { startDate: patch.startDate } : {}),
+          ...(patch.dueDate !== undefined ? { dueDate: patch.dueDate } : {}),
+          ...(patch.tags !== undefined ? { tags: patch.tags } : {}),
         });
         return;
       }
       if (
         patch.title !== undefined ||
         patch.notes !== undefined ||
-        patch.status !== undefined
+        patch.status !== undefined ||
+        patch.startDate !== undefined ||
+        patch.dueDate !== undefined ||
+        patch.tags !== undefined
       ) {
         await patchTodo(taskId, {
           ...(patch.title !== undefined ? { title: patch.title } : {}),
           ...(patch.notes !== undefined ? { notes: patch.notes } : {}),
           ...(patch.status !== undefined ? { status: patch.status } : {}),
+          ...(patch.startDate !== undefined ? { start_date: patch.startDate } : {}),
+          ...(patch.dueDate !== undefined ? { due_date: patch.dueDate } : {}),
+          ...(patch.tags !== undefined ? { tags: patch.tags } : {}),
         });
       }
       await syncFromRealHub();
