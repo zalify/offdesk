@@ -15,12 +15,11 @@ import type {
 } from "@offdesk/shared";
 import { BootScreen } from "@/components/BootScreen.web";
 import {
-  completeTodo,
   createTodo,
   deleteTodo,
   getDeviceId,
   patchTodo,
-  reopenTodo,
+  renameTerminal,
   terminalWsUrl,
 } from "@/lib/api";
 import { useCloudWorkspace } from "@/lib/cloudClient";
@@ -35,6 +34,7 @@ import { useI18n } from "@/lib/i18n";
 import { lazyWithReload } from "@/lib/lazyWithReload";
 import {
   localTaskRefStore,
+  setLocalTaskStatusOverride,
   type LocalTaskRefStore,
 } from "@/lib/localTaskRefs";
 import {
@@ -508,8 +508,67 @@ export function PrecisionLiveBridge({
         tags?: string[];
       },
     ) => {
-      const isLocalTodo = hubTodos.some((item) => item.id === taskId);
-      if (cloudWorkspace.status === "connected" && !isLocalTodo) {
+      const existingTodo = hubTodos.find((item) => item.id === taskId) ?? null;
+      const existingLocalRecord =
+        records.find((r) => r.id === taskId) ?? null;
+
+      // 1. Live local agent session task (ODK-* from taskRefStore)
+      if (!existingTodo && existingLocalRecord) {
+        if (patch.status !== undefined) {
+          setLocalTaskStatusOverride(taskId, patch.status);
+          taskRefStore.update(taskId, { status: patch.status });
+        }
+        if (patch.title !== undefined) {
+          taskRefStore.update(taskId, { title: patch.title });
+          if (existingLocalRecord.machineId) {
+            void renameTerminal(
+              existingLocalRecord.machineId,
+              taskId,
+              patch.title,
+            ).catch(() => {});
+          }
+        }
+        const hasTodoFields =
+          patch.notes !== undefined ||
+          patch.startDate !== undefined ||
+          patch.dueDate !== undefined ||
+          patch.tags !== undefined;
+        if (hasTodoFields) {
+          const linkedTodo =
+            hubTodos.find((t) => t.source_terminal_id === taskId) ?? null;
+          if (linkedTodo) {
+            await patchTodo(linkedTodo.id, {
+              ...(patch.title !== undefined ? { title: patch.title } : {}),
+              ...(patch.notes !== undefined ? { notes: patch.notes } : {}),
+              ...(patch.status !== undefined ? { status: patch.status } : {}),
+              ...(patch.startDate !== undefined
+                ? { start_date: patch.startDate }
+                : {}),
+              ...(patch.dueDate !== undefined ? { due_date: patch.dueDate } : {}),
+              ...(patch.tags !== undefined ? { tags: patch.tags } : {}),
+            });
+          } else {
+            const created = await createTodo({
+              title: patch.title ?? existingLocalRecord.title,
+              notes: patch.notes ?? "",
+              due_date: patch.dueDate ?? null,
+              tags: patch.tags ?? [],
+              source_terminal_id: taskId,
+            });
+            if (patch.status || patch.startDate) {
+              await patchTodo(created.id, {
+                ...(patch.status ? { status: patch.status } : {}),
+                ...(patch.startDate ? { start_date: patch.startDate } : {}),
+              });
+            }
+          }
+          await syncFromRealHub();
+        }
+        return;
+      }
+
+      // 2. Cloud task when signed into Offdesk Cloud
+      if (cloudWorkspace.status === "connected" && !existingTodo) {
         await cloudWorkspace.updateTask(taskId, {
           ...(patch.title !== undefined ? { title: patch.title } : {}),
           ...(patch.notes !== undefined ? { description: patch.notes } : {}),
@@ -520,6 +579,8 @@ export function PrecisionLiveBridge({
         });
         return;
       }
+
+      // 3. Hub SQLite personal todo
       if (
         patch.title !== undefined ||
         patch.notes !== undefined ||
@@ -539,7 +600,7 @@ export function PrecisionLiveBridge({
       }
       await syncFromRealHub();
     },
-    [cloudWorkspace, hubTodos, syncFromRealHub],
+    [cloudWorkspace, hubTodos, records, syncFromRealHub, taskRefStore],
   );
 
   const handleCloudMigrated = useCallback(() => {
