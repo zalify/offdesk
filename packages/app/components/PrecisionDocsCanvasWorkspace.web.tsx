@@ -607,13 +607,14 @@ export function PrecisionDocsCanvasWorkspace({
             </span>
           </DialogTitle>
         </DialogHeader>
-        <DialogBody className="flex h-[85vh] flex-col overflow-hidden p-0">
+        <DialogBody flush className="flex h-[82dvh] flex-col overflow-hidden sm:h-[86vh]">
           {viewMode === "canvas" ? (
             <LiveCanvasStage
               title={titleDraft || selectedDoc?.title || (isZh ? "线稿画布" : "Wireframe Canvas")}
               taskRef={activeTaskRef}
               artboards={canvasArtboards}
               onSendInstruction={onSendCanvasInstruction}
+              hideFullscreenButton
               className="h-full"
             />
           ) : (

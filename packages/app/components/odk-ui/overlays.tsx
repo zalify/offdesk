@@ -216,11 +216,17 @@ export function DialogDescription({
 export function DialogBody({
   className,
   children,
+  flush = false,
   ...props
-}: React.ComponentProps<typeof CossDialogPanel>): React.ReactElement {
+}: React.ComponentProps<typeof CossDialogPanel> & { flush?: boolean }): React.ReactElement {
   return (
-    <CossDialogPanel className="px-6 pt-1 pb-5 max-sm:px-4 max-sm:pb-4" {...props}>
-      <div className={cn("flex flex-col gap-4 max-sm:gap-3.5", className)}>{children}</div>
+    <CossDialogPanel
+      className={flush ? "p-0" : "px-6 pt-1 pb-5 max-sm:px-4 max-sm:pb-4"}
+      {...props}
+    >
+      <div className={cn(flush ? "flex flex-col" : "flex flex-col gap-4 max-sm:gap-3.5", className)}>
+        {children}
+      </div>
     </CossDialogPanel>
   );
 }
