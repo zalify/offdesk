@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import {
   ArrowUpRight,
   Calendar,
@@ -281,6 +281,25 @@ function statusLabel(status: CloudTaskStatus, isZh: boolean): string {
   }
 }
 
+const DETAIL_WIDTH_STORAGE_KEY = "offdesk:tasks:detail-width";
+const DEFAULT_DETAIL_WIDTH = 400;
+const MIN_DETAIL_WIDTH = 320;
+const MAX_DETAIL_WIDTH = 680;
+
+function readSavedDetailWidth(): number {
+  if (typeof window === "undefined") return DEFAULT_DETAIL_WIDTH;
+  try {
+    const raw = window.localStorage.getItem(DETAIL_WIDTH_STORAGE_KEY);
+    const parsed = raw ? Number.parseInt(raw, 10) : NaN;
+    if (Number.isFinite(parsed)) {
+      return Math.min(Math.max(parsed, MIN_DETAIL_WIDTH), MAX_DETAIL_WIDTH);
+    }
+  } catch {
+    // Ignore storage failures
+  }
+  return DEFAULT_DETAIL_WIDTH;
+}
+
 const ALL_TASK_STATUSES: readonly CloudTaskStatus[] = [
   "in-progress",
   "in-review",
@@ -432,6 +451,11 @@ export function CloudMultiListView({
   const [descMode, setDescMode] = useState<"preview" | "edit">("preview");
   const [savingEdit, setSavingEdit] = useState(false);
   const [deletingId, setDeletingId] = useState<string | null>(null);
+  const [detailWidth, setDetailWidth] = useState<number>(readSavedDetailWidth);
+  const [resizingDetail, setResizingDetail] = useState(false);
+  const resizeOriginRef = useRef<{ startX: number; startWidth: number } | null>(
+    null,
+  );
   const [isMobileViewport, setIsMobileViewport] = useState(() =>
     typeof window !== "undefined" && typeof window.matchMedia === "function"
       ? window.matchMedia("(max-width: 767px)").matches
@@ -450,6 +474,41 @@ export function CloudMultiListView({
     mq.addEventListener("change", onChange);
     return () => mq.removeEventListener("change", onChange);
   }, []);
+
+  useEffect(() => {
+    if (!resizingDetail) return;
+    const onPointerMove = (e: PointerEvent) => {
+      const origin = resizeOriginRef.current;
+      if (!origin) return;
+      const delta = origin.startX - e.clientX;
+      const next = Math.min(
+        Math.max(Math.round(origin.startWidth + delta), MIN_DETAIL_WIDTH),
+        MAX_DETAIL_WIDTH,
+      );
+      setDetailWidth(next);
+    };
+    const onPointerUp = () => {
+      setResizingDetail(false);
+      resizeOriginRef.current = null;
+    };
+    window.addEventListener("pointermove", onPointerMove);
+    window.addEventListener("pointerup", onPointerUp);
+    window.addEventListener("pointercancel", onPointerUp);
+    return () => {
+      window.removeEventListener("pointermove", onPointerMove);
+      window.removeEventListener("pointerup", onPointerUp);
+      window.removeEventListener("pointercancel", onPointerUp);
+    };
+  }, [resizingDetail]);
+
+  useEffect(() => {
+    if (resizingDetail || typeof window === "undefined") return;
+    try {
+      window.localStorage.setItem(DETAIL_WIDTH_STORAGE_KEY, String(detailWidth));
+    } catch {
+      // Best-effort persistence
+    }
+  }, [detailWidth, resizingDetail]);
 
   const effectiveQuery = searchQuery ?? localQuery;
 
@@ -715,7 +774,9 @@ export function CloudMultiListView({
                       )}
                       data-testid="task-detail-status-select"
                     >
-                      <SelectValue />
+                      <SelectValue>
+                        {statusGlyph(task.status)} {statusLabel(task.status, isZh)}
+                      </SelectValue>
                     </SelectTrigger>
                     <SelectPopup>
                       {ALL_TASK_STATUSES.map((st) => (
@@ -1487,14 +1548,59 @@ export function CloudMultiListView({
         </div>
       </div>
 
-      {/* Desktop Right Task Detail Panel */}
+      {/* Crisp Resizable Divider + Desktop Right Task Detail Panel */}
       {selectedTask ? (
-        <aside
-          data-testid="task-detail-panel"
-          className="hidden w-[340px] shrink-0 flex-col overflow-hidden border-l border-border-outline bg-background md:flex lg:w-[380px]"
-        >
-          {renderTaskDetail(selectedTask)}
-        </aside>
+        <>
+          <div
+            role="separator"
+            aria-orientation="vertical"
+            aria-label={isZh ? "拖动调整详情宽度" : "Resize task detail pane"}
+            title={
+              isZh
+                ? "拖动调整宽度 · 双击重置"
+                : "Drag to resize · double-click to reset"
+            }
+            data-testid="task-detail-resizer"
+            onPointerDown={(e) => {
+              e.preventDefault();
+              resizeOriginRef.current = {
+                startX: e.clientX,
+                startWidth: detailWidth,
+              };
+              setResizingDetail(true);
+            }}
+            onDoubleClick={() => setDetailWidth(DEFAULT_DETAIL_WIDTH)}
+            className={cn(
+              "group relative z-10 hidden w-2.5 shrink-0 cursor-col-resize select-none items-center justify-center bg-transparent transition-colors md:flex",
+            )}
+          >
+            {/* Always-clear 1px hairline that highlights to 2px brand on hover/drag */}
+            <span
+              className={cn(
+                "h-full transition-all",
+                resizingDetail
+                  ? "w-[2px] bg-brand"
+                  : "w-px bg-border group-hover:w-[2px] group-hover:bg-brand/70",
+              )}
+            />
+            {/* Subtle centered grab pill on hover/drag */}
+            <span
+              className={cn(
+                "pointer-events-none absolute top-1/2 h-8 w-1 -translate-y-1/2 rounded-full transition-opacity",
+                resizingDetail
+                  ? "bg-brand opacity-100"
+                  : "bg-foreground-muted/50 opacity-0 group-hover:opacity-100",
+              )}
+            />
+          </div>
+          <aside
+            data-testid="task-detail-panel"
+            style={{ width: detailWidth }}
+            className="hidden shrink-0 flex-col overflow-hidden bg-background md:flex"
+          >
+            {renderTaskDetail(selectedTask)}
+          </aside>
+        </>
       ) : null}
 
       {/* Mobile Task Detail Bottom Sheet (official Coss UI Sheet with slide motion) */}
