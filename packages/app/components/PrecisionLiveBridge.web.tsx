@@ -27,7 +27,9 @@ import {
 } from "@/lib/api";
 import { waitingRunsByTerminal } from "@/lib/agentRunRequests";
 import { buildMcpConnectPrompt } from "@/lib/chatApprovalAndMcp";
-import { useCloudWorkspace } from "@/lib/cloudClient";
+import { loadCloudConfig, useCloudWorkspace } from "@/lib/cloudClient";
+import { listUnmigratedLocalItems } from "@/lib/cloudDataSource";
+import { migrateLocalDataToCloud } from "@/lib/cloudMigration";
 import { cn } from "@/lib/cn";
 import {
   deriveThreadTitleFromMessages,
@@ -227,6 +229,31 @@ export function PrecisionLiveBridge({
   );
 
   const cloudWorkspace = useCloudWorkspace({ fallbackToMock: false });
+  const autoSyncedCloudBaseRef = useRef<string | null>(null);
+  useEffect(() => {
+    if (cloudWorkspace.status !== "connected") {
+      autoSyncedCloudBaseRef.current = null;
+      return;
+    }
+    const pending = listUnmigratedLocalItems(hubTodos, hubDrafts);
+    if (pending.total === 0) return;
+    const cfg = loadCloudConfig();
+    if (!cfg?.token) return;
+    const syncKey = `${cfg.baseUrl}:${pending.total}`;
+    if (autoSyncedCloudBaseRef.current === syncKey) return;
+    autoSyncedCloudBaseRef.current = syncKey;
+    void migrateLocalDataToCloud({
+      cloud: { baseUrl: cfg.baseUrl, token: cfg.token },
+      todos: hubTodos,
+      drafts: hubDrafts,
+    })
+      .then((res) => {
+        if (res.migratedTodos > 0 || res.migratedDrafts > 0) {
+          void Promise.all([syncFromRealHub(), cloudWorkspace.refresh()]);
+        }
+      })
+      .catch(() => {});
+  }, [cloudWorkspace, hubDrafts, hubTodos, syncFromRealHub]);
   const wsSyncTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const ingestTranscriptDeltaRef = useRef<
     ((terminalId: string, messages: TerminalTranscriptMessage[]) => void) | null
@@ -536,6 +563,7 @@ export function PrecisionLiveBridge({
         status?: CloudTaskStatus;
         startDate?: string | null;
         dueDate?: string | null;
+        recurrence?: string | null;
         tags?: string[];
       },
     ) => {
@@ -606,6 +634,7 @@ export function PrecisionLiveBridge({
           ...(patch.status !== undefined ? { status: patch.status } : {}),
           ...(patch.startDate !== undefined ? { startDate: patch.startDate } : {}),
           ...(patch.dueDate !== undefined ? { dueDate: patch.dueDate } : {}),
+          ...(patch.recurrence !== undefined ? { recurrence: patch.recurrence } : {}),
           ...(patch.tags !== undefined ? { tags: patch.tags } : {}),
         });
         return;
@@ -618,6 +647,7 @@ export function PrecisionLiveBridge({
         patch.status !== undefined ||
         patch.startDate !== undefined ||
         patch.dueDate !== undefined ||
+        patch.recurrence !== undefined ||
         patch.tags !== undefined
       ) {
         await patchTodo(taskId, {
@@ -626,6 +656,7 @@ export function PrecisionLiveBridge({
           ...(patch.status !== undefined ? { status: patch.status } : {}),
           ...(patch.startDate !== undefined ? { start_date: patch.startDate } : {}),
           ...(patch.dueDate !== undefined ? { due_date: patch.dueDate } : {}),
+          ...(patch.recurrence !== undefined ? { recurrence: patch.recurrence } : {}),
           ...(patch.tags !== undefined ? { tags: patch.tags } : {}),
         });
       }

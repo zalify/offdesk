@@ -6,7 +6,7 @@ use axum::{
     Router,
 };
 use base64::Engine as _;
-use offdesk_protocol::{TodoAttachmentInfo, TodoInfo};
+use offdesk_protocol::{ItemCommentInfo, TodoAttachmentInfo, TodoInfo};
 use serde::{Deserialize, Serialize};
 
 use crate::auth::AuthUser;
@@ -83,6 +83,14 @@ struct UpdateTodoRequest {
     start_date: Option<Option<String>>,
     #[serde(default, deserialize_with = "deserialize_double_option")]
     due_date: Option<Option<String>>,
+    #[serde(default)]
+    due_has_time: Option<bool>,
+    #[serde(default, deserialize_with = "deserialize_double_option")]
+    reminder_minutes: Option<Option<i64>>,
+    #[serde(default, deserialize_with = "deserialize_double_option")]
+    recurrence: Option<Option<String>>,
+    #[serde(default, deserialize_with = "deserialize_double_option")]
+    agent_id: Option<Option<String>>,
     #[serde(default)]
     tags: Option<Vec<String>>,
     project_group: Option<String>,
@@ -281,6 +289,10 @@ async fn update_todo(
             priority: req.priority,
             start_date: req.start_date.as_ref().map(|v| v.as_deref()),
             due_date: req.due_date.as_ref().map(|v| v.as_deref()),
+            due_has_time: req.due_has_time,
+            reminder_minutes: req.reminder_minutes,
+            recurrence: req.recurrence.as_ref().map(|v| v.as_deref()),
+            agent_id: req.agent_id.as_ref().map(|v| v.as_deref()),
             tags: req.tags.as_deref(),
             project_group: req.project_group.as_deref(),
             space_id: req.space_id.as_ref().map(|v| v.as_deref()),
@@ -479,6 +491,70 @@ async fn delete_todo_attachment(
     Ok(StatusCode::NO_CONTENT)
 }
 
+#[derive(Deserialize)]
+struct CreateCommentRequest {
+    body: String,
+    #[serde(default)]
+    author_name: String,
+    #[serde(default)]
+    via: String,
+}
+
+async fn list_todo_comments(
+    State(state): State<AppState>,
+    auth_user: AuthUser,
+    Path(todo_id): Path<String>,
+) -> Result<Json<Vec<ItemCommentInfo>>, ApiErr> {
+    let conn = state.db.get().map_err(db_err)?;
+    let comments =
+        db::todos::list_item_comments(&conn, &auth_user.user_id, "todo", &todo_id)
+            .map_err(db_err)?;
+    Ok(Json(comments))
+}
+
+async fn add_todo_comment(
+    State(state): State<AppState>,
+    auth_user: AuthUser,
+    Path(todo_id): Path<String>,
+    Json(req): Json<CreateCommentRequest>,
+) -> Result<(StatusCode, Json<ItemCommentInfo>), ApiErr> {
+    let conn = state.db.get().map_err(db_err)?;
+    let comment = db::todos::add_item_comment(
+        &conn,
+        &auth_user.user_id,
+        "todo",
+        &todo_id,
+        &req.body,
+        &req.author_name,
+        &req.via,
+    )
+    .map_err(|e| match e {
+        TodoWriteError::BadRequest(msg) => bad_req(msg),
+        TodoWriteError::Db(err) => db_err(err),
+    })?;
+    Ok((StatusCode::CREATED, Json(comment)))
+}
+
+async fn delete_todo_comment(
+    State(state): State<AppState>,
+    auth_user: AuthUser,
+    Path((todo_id, comment_id)): Path<(String, String)>,
+) -> Result<StatusCode, ApiErr> {
+    let conn = state.db.get().map_err(db_err)?;
+    let deleted = db::todos::delete_item_comment(
+        &conn,
+        &auth_user.user_id,
+        "todo",
+        &todo_id,
+        &comment_id,
+    )
+    .map_err(db_err)?;
+    if !deleted {
+        return Err(not_found());
+    }
+    Ok(StatusCode::NO_CONTENT)
+}
+
 pub fn router() -> Router<AppState> {
     Router::new()
         .route("/api/todos", get(list_todos).post(create_todo))
@@ -489,6 +565,14 @@ pub fn router() -> Router<AppState> {
         )
         .route("/api/todos/{todo_id}/complete", post(complete_todo))
         .route("/api/todos/{todo_id}/reopen", post(reopen_todo))
+        .route(
+            "/api/todos/{todo_id}/comments",
+            get(list_todo_comments).post(add_todo_comment),
+        )
+        .route(
+            "/api/todos/{todo_id}/comments/{comment_id}",
+            axum::routing::delete(delete_todo_comment),
+        )
         .route(
             "/api/todos/{todo_id}/attachments",
             post(upload_todo_attachment).layer(DefaultBodyLimit::max(MAX_ATTACHMENT_BODY_BYTES)),

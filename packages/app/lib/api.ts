@@ -222,6 +222,115 @@ export async function getDraftStats(options?: {
 export const deleteDraft = (draftId: string) =>
   request<void>("DELETE", `/api/drafts/${encodeURIComponent(draftId)}`);
 
+const LOCAL_COMMENTS_STORAGE_KEY = "odk.localItemComments.v1";
+
+function readLocalCommentsFallback(
+  kind: "todo" | "draft",
+  targetId: string,
+): ItemCommentInfo[] {
+  if (typeof window === "undefined") return [];
+  try {
+    const raw = window.localStorage.getItem(LOCAL_COMMENTS_STORAGE_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw) as Record<string, ItemCommentInfo[]>;
+    return Array.isArray(parsed[`${kind}:${targetId}`])
+      ? parsed[`${kind}:${targetId}`]
+      : [];
+  } catch {
+    return [];
+  }
+}
+
+function writeLocalCommentsFallback(
+  kind: "todo" | "draft",
+  targetId: string,
+  list: ItemCommentInfo[],
+): void {
+  if (typeof window === "undefined") return;
+  try {
+    const raw = window.localStorage.getItem(LOCAL_COMMENTS_STORAGE_KEY);
+    const parsed = raw ? (JSON.parse(raw) as Record<string, ItemCommentInfo[]>) : {};
+    parsed[`${kind}:${targetId}`] = list;
+    window.localStorage.setItem(LOCAL_COMMENTS_STORAGE_KEY, JSON.stringify(parsed));
+  } catch {
+    // Ignore storage errors
+  }
+}
+
+export async function listItemComments(
+  kind: "todo" | "draft",
+  targetId: string,
+): Promise<ItemCommentInfo[]> {
+  const base = kind === "todo" ? "/api/todos" : "/api/drafts";
+  try {
+    return await request<ItemCommentInfo[]>(
+      "GET",
+      `${base}/${encodeURIComponent(targetId)}/comments`,
+    );
+  } catch (err) {
+    if (err instanceof ApiError && (err.status === 404 || err.status === 405)) {
+      return readLocalCommentsFallback(kind, targetId);
+    }
+    throw err;
+  }
+}
+
+export async function addItemComment(
+  kind: "todo" | "draft",
+  targetId: string,
+  payload: { body: string; author_name?: string; via?: string },
+): Promise<ItemCommentInfo> {
+  const base = kind === "todo" ? "/api/todos" : "/api/drafts";
+  try {
+    return await request<ItemCommentInfo>(
+      "POST",
+      `${base}/${encodeURIComponent(targetId)}/comments`,
+      payload,
+    );
+  } catch (err) {
+    if (err instanceof ApiError && (err.status === 404 || err.status === 405)) {
+      const created: ItemCommentInfo = {
+        id: `local-c-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+        target_kind: kind,
+        target_id: targetId,
+        body: payload.body.trim(),
+        author_name: payload.author_name ?? "",
+        via: payload.via ?? "app",
+        created_at: Date.now(),
+      };
+      const existing = readLocalCommentsFallback(kind, targetId);
+      writeLocalCommentsFallback(kind, targetId, [...existing, created]);
+      return created;
+    }
+    throw err;
+  }
+}
+
+export async function deleteItemComment(
+  kind: "todo" | "draft",
+  targetId: string,
+  commentId: string,
+): Promise<void> {
+  const base = kind === "todo" ? "/api/todos" : "/api/drafts";
+  try {
+    await request<void>(
+      "DELETE",
+      `${base}/${encodeURIComponent(targetId)}/comments/${encodeURIComponent(commentId)}`,
+    );
+  } catch (err) {
+    if (err instanceof ApiError && (err.status === 404 || err.status === 405)) {
+      const existing = readLocalCommentsFallback(kind, targetId);
+      writeLocalCommentsFallback(
+        kind,
+        targetId,
+        existing.filter((c) => c.id !== commentId),
+      );
+      return;
+    }
+    throw err;
+  }
+}
+
 // Todos (Less Is More)
 export type TodoStatus = "open" | "not-started" | "in-progress" | "in-review" | "done";
 export type TodoPriority = 0 | 1 | 2 | 3;
@@ -241,6 +350,16 @@ export interface TodoAttachmentData extends TodoAttachmentInfo {
   data_base64: string;
 }
 
+export interface ItemCommentInfo {
+  id: string;
+  target_kind: "todo" | "draft";
+  target_id: string;
+  body: string;
+  author_name: string;
+  via: string;
+  created_at: number;
+}
+
 export interface TodoInfo {
   id: string;
   user_id: string;
@@ -248,8 +367,14 @@ export interface TodoInfo {
   notes: string;
   status: TodoStatus;
   priority: TodoPriority;
+  version?: number;
   start_date?: string | null;
   due_date: string | null;
+  due_has_time?: boolean;
+  reminder_minutes?: number | null;
+  recurrence?: string | null;
+  agent_id?: string | null;
+  comment_count?: number;
   tags: string[];
   inline_tags: string[];
   project_group: string;
@@ -354,6 +479,10 @@ export const patchTodo = (
     priority?: TodoPriority;
     start_date?: string | null;
     due_date?: string | null;
+    due_has_time?: boolean;
+    reminder_minutes?: number | null;
+    recurrence?: string | null;
+    agent_id?: string | null;
     tags?: string[];
     project_group?: string;
     space_id?: string | null;

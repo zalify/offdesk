@@ -2,26 +2,41 @@ import React, { useCallback, useEffect, useMemo, useState } from "react";
 import {
   AtSign,
   Check,
+  CheckSquare,
+  Cloud,
   Eye,
   FileText,
   Layers,
   Loader2,
   Maximize2,
+  MessageSquare,
   Minimize2,
   Pencil,
   Plus,
   RotateCcw,
   Save,
   Search,
+  Send,
   Trash2,
 } from "lucide-react";
 import {
+  addItemComment,
   deleteDraft,
+  deleteItemComment,
   listDrafts,
+  listItemComments,
   updateDraft,
   upsertDraft,
   type DraftInfo,
+  type ItemCommentInfo,
 } from "@/lib/api";
+import type { CloudWorkspaceState } from "@/lib/cloudClient";
+import {
+  extractCloudDocId,
+  isCloudOnlyDocId,
+  mergeLocalAndCloudDocs,
+  type UnifiedDocDraft,
+} from "@/lib/cloudSyncEngine";
 import { extractWireframeArtboardsFromMarkdown } from "@/lib/canvasArtifacts";
 import { cn } from "@/lib/cn";
 import { useI18n } from "@/lib/i18n";
@@ -62,6 +77,15 @@ export interface PrecisionDocsCanvasWorkspaceProps {
   onReferenceDocInChat?: (title: string) => void;
   /** Called when the user submits a change request against a Canvas artboard. */
   onSendCanvasInstruction?: (instruction: string, artboardLabel: string) => void;
+  /** Optional live Offdesk Cloud workspace for seamless Cloud Docs & Comments sync. */
+  cloudWorkspace?: CloudWorkspaceState;
+  /** Spawn a task linked back to the current Output/Doc (mirrors Cloud `sourceId`). */
+  onSpawnTaskFromDoc?: (input: {
+    title: string;
+    notes: string;
+    draftId?: string;
+    cloudSourceId?: string;
+  }) => Promise<void> | void;
 }
 
 type DocViewMode = "edit" | "preview" | "canvas";
@@ -96,6 +120,8 @@ export function PrecisionDocsCanvasWorkspace({
   onDraftsChanged,
   onReferenceDocInChat,
   onSendCanvasInstruction,
+  cloudWorkspace,
+  onSpawnTaskFromDoc,
 }: PrecisionDocsCanvasWorkspaceProps) {
   const { locale } = useI18n();
   const isZh = locale === "zh-CN";
@@ -119,18 +145,39 @@ export function PrecisionDocsCanvasWorkspace({
   const [saving, setSaving] = useState(false);
   const [savedAt, setSavedAt] = useState<number | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [cloudFullContentById, setCloudFullContentById] = useState<
+    Record<string, string>
+  >({});
+  const [commentsOpen, setCommentsOpen] = useState(false);
+  const [docComments, setDocComments] = useState<ItemCommentInfo[]>([]);
+  const [commentInput, setCommentInput] = useState("");
+  const [commentBusy, setCommentBusy] = useState(false);
+  const [spawningTask, setSpawningTask] = useState(false);
+
+  const cloudConnected = cloudWorkspace?.status === "connected";
+  const unifiedDrafts: UnifiedDocDraft[] = useMemo(() => {
+    const merged = mergeLocalAndCloudDocs(
+      drafts,
+      cloudConnected ? (cloudWorkspace?.docs ?? []) : [],
+    );
+    return merged.map((item) =>
+      cloudFullContentById[item.id] !== undefined
+        ? { ...item, content: cloudFullContentById[item.id] }
+        : item,
+    );
+  }, [cloudConnected, cloudFullContentById, cloudWorkspace?.docs, drafts]);
 
   const threadDrafts = useMemo(() => {
     if (!sourceTerminalId) return [];
-    return drafts.filter((d) => d.source_terminal_id === sourceTerminalId);
-  }, [drafts, sourceTerminalId]);
+    return unifiedDrafts.filter((d) => d.source_terminal_id === sourceTerminalId);
+  }, [unifiedDrafts, sourceTerminalId]);
 
   const scopedDrafts = useMemo(() => {
     if (surface === "stage" && sourceTerminalId && stageScope === "thread") {
-      return threadDrafts.length > 0 ? threadDrafts : drafts;
+      return threadDrafts.length > 0 ? threadDrafts : unifiedDrafts;
     }
-    return drafts;
-  }, [drafts, sourceTerminalId, stageScope, surface, threadDrafts]);
+    return unifiedDrafts;
+  }, [unifiedDrafts, sourceTerminalId, stageScope, surface, threadDrafts]);
 
   // Keep local drafts in sync when live Hub drafts arrive over /ws/events.
   useEffect(() => {
@@ -219,7 +266,116 @@ export function PrecisionDocsCanvasWorkspace({
     } else if (selectedDoc.content.trim().length > 0) {
       setViewMode((prev) => (prev === "canvas" ? "preview" : prev));
     }
+    // Lazily hydrate full Markdown body when opening a Cloud-only doc (list endpoint returns excerpt)
+    if (
+      cloudConnected &&
+      cloudWorkspace &&
+      isCloudOnlyDocId(selectedDoc.id) &&
+      cloudFullContentById[selectedDoc.id] === undefined
+    ) {
+      const cloudId = extractCloudDocId(selectedDoc.id);
+      let cancelled = false;
+      void cloudWorkspace
+        .fetchFullDoc(cloudId)
+        .then((full) => {
+          if (cancelled) return;
+          setCloudFullContentById((prev) => ({
+            ...prev,
+            [selectedDoc.id]: full.content,
+          }));
+          setTitleDraft(full.title);
+          setContentDraft(full.content);
+        })
+        .catch(() => {});
+      return () => {
+        cancelled = true;
+      };
+    }
   }, [selectedDoc?.id]);
+
+  // Load comments whenever comments drawer is open for the selected doc
+  useEffect(() => {
+    if (!commentsOpen || !selectedDoc) {
+      setDocComments([]);
+      return;
+    }
+    let cancelled = false;
+    const isCloud = isCloudOnlyDocId(selectedDoc.id);
+    if (isCloud && cloudConnected && cloudWorkspace) {
+      void cloudWorkspace
+        .listComments(extractCloudDocId(selectedDoc.id))
+        .then((rows) => {
+          if (cancelled) return;
+          setDocComments(
+            rows.map((r) => ({
+              id: r.id,
+              target_kind: "draft",
+              target_id: selectedDoc.id,
+              body: r.body,
+              author_name: r.authorName,
+              via: r.via,
+              created_at: r.createdAt,
+            })),
+          );
+        })
+        .catch(() => {});
+    } else if (!isCloud) {
+      void listItemComments("draft", selectedDoc.id)
+        .then((rows) => {
+          if (!cancelled) setDocComments(rows);
+        })
+        .catch(() => {});
+    }
+    return () => {
+      cancelled = true;
+    };
+  }, [cloudConnected, cloudWorkspace, commentsOpen, selectedDoc?.id]);
+
+  const handleSubmitDocComment = async () => {
+    const trimmed = commentInput.trim();
+    if (!trimmed || !selectedDoc || commentBusy) return;
+    setCommentBusy(true);
+    try {
+      if (isCloudOnlyDocId(selectedDoc.id) && cloudConnected && cloudWorkspace) {
+        const created = await cloudWorkspace.addComment(
+          extractCloudDocId(selectedDoc.id),
+          trimmed,
+        );
+        setDocComments((prev) => [
+          ...prev,
+          {
+            id: created.id,
+            target_kind: "draft",
+            target_id: selectedDoc.id,
+            body: created.body,
+            author_name: created.authorName,
+            via: created.via,
+            created_at: created.createdAt,
+          },
+        ]);
+      } else {
+        const created = await addItemComment("draft", selectedDoc.id, {
+          body: trimmed,
+        });
+        setDocComments((prev) => [...prev, created]);
+      }
+      setCommentInput("");
+    } finally {
+      setCommentBusy(false);
+    }
+  };
+
+  const handleDeleteDocComment = async (commentId: string) => {
+    if (!selectedDoc) return;
+    setDocComments((prev) => prev.filter((c) => c.id !== commentId));
+    if (isCloudOnlyDocId(selectedDoc.id) && cloudConnected && cloudWorkspace) {
+      await cloudWorkspace
+        .deleteComment(extractCloudDocId(selectedDoc.id), commentId)
+        .catch(() => {});
+    } else {
+      await deleteItemComment("draft", selectedDoc.id, commentId).catch(() => {});
+    }
+  };
 
   const isDirty =
     Boolean(selectedDoc) &&
@@ -230,18 +386,41 @@ export function PrecisionDocsCanvasWorkspace({
     setSaving(true);
     setError(null);
     try {
-      const updated = await updateDraft(selectedDoc.id, {
-        title: titleDraft.trim() || (isZh ? "未命名文档" : "Untitled Doc"),
-        content: contentDraft,
-      });
-      setDrafts((prev) => {
-        const next = [
-          updated,
-          ...prev.filter((d) => d.id !== updated.id),
-        ].sort((a, b) => b.updated_at - a.updated_at);
-        onDraftsChanged?.(next);
-        return next;
-      });
+      const nextTitle =
+        titleDraft.trim() || (isZh ? "未命名文档" : "Untitled Doc");
+      if (isCloudOnlyDocId(selectedDoc.id) && cloudConnected && cloudWorkspace) {
+        const cloudId = extractCloudDocId(selectedDoc.id);
+        await cloudWorkspace.updateDoc(cloudId, {
+          title: nextTitle,
+          content: contentDraft,
+        });
+        setCloudFullContentById((prev) => ({
+          ...prev,
+          [selectedDoc.id]: contentDraft,
+        }));
+      } else {
+        const updated = await updateDraft(selectedDoc.id, {
+          title: nextTitle,
+          content: contentDraft,
+        });
+        setDrafts((prev) => {
+          const next = [
+            updated,
+            ...prev.filter((d) => d.id !== updated.id),
+          ].sort((a, b) => b.updated_at - a.updated_at);
+          onDraftsChanged?.(next);
+          return next;
+        });
+        // Keep Cloud mirror updated seamlessly if this local draft is already synced
+        if (updated.cloud_id && cloudConnected && cloudWorkspace) {
+          void cloudWorkspace
+            .updateDoc(updated.cloud_id, {
+              title: nextTitle,
+              content: contentDraft,
+            })
+            .catch(() => {});
+        }
+      }
       setSavedAt(Date.now());
     } catch (err) {
       setError(
@@ -305,6 +484,11 @@ export function PrecisionDocsCanvasWorkspace({
   const handleDeleteDoc = async (docId: string) => {
     setError(null);
     try {
+      if (isCloudOnlyDocId(docId) && cloudConnected && cloudWorkspace) {
+        await cloudWorkspace.deleteDoc(extractCloudDocId(docId));
+        if (selectedId === docId) setSelectedId(null);
+        return;
+      }
       await deleteDraft(docId);
       setDrafts((prev) => {
         const next = prev.filter((d) => d.id !== docId);
@@ -390,6 +574,52 @@ export function PrecisionDocsCanvasWorkspace({
               <Check size={12} className="text-success" />
               <span>{isZh ? "已保存" : "Saved"}</span>
             </span>
+          ) : null}
+
+          {selectedDoc && onSpawnTaskFromDoc ? (
+            <Button
+              variant="ghost"
+              size="xs"
+              disabled={spawningTask}
+              onClick={async () => {
+                setSpawningTask(true);
+                try {
+                  await onSpawnTaskFromDoc({
+                    title: titleDraft.trim() || selectedDoc.title,
+                    notes: isZh
+                      ? `来源于产出文档「${titleDraft.trim() || selectedDoc.title}」`
+                      : `Spawned from doc "${titleDraft.trim() || selectedDoc.title}"`,
+                    draftId: isCloudOnlyDocId(selectedDoc.id)
+                      ? undefined
+                      : selectedDoc.id,
+                    cloudSourceId: selectedDoc.cloud_id ?? undefined,
+                  });
+                } finally {
+                  setSpawningTask(false);
+                }
+              }}
+              title={isZh ? "从当前产出拆出一条任务" : "Spawn a task from this doc"}
+              className="px-1.5 sm:px-2"
+            >
+              <CheckSquare size={12} />
+              <span className="hidden sm:inline">{isZh ? "拆任务" : "Task"}</span>
+            </Button>
+          ) : null}
+
+          {selectedDoc ? (
+            <Button
+              variant={commentsOpen ? "secondary" : "ghost"}
+              size="xs"
+              onClick={() => setCommentsOpen((prev) => !prev)}
+              title={isZh ? "查看或添加评论" : "Comments"}
+              className="px-1.5 sm:px-2"
+            >
+              <MessageSquare size={12} />
+              <span className="hidden sm:inline">
+                {isZh ? "评论" : "Comments"}
+                {docComments.length > 0 ? ` (${docComments.length})` : ""}
+              </span>
+            </Button>
           ) : null}
 
           {selectedDoc && onReferenceDocInChat ? (
@@ -627,6 +857,79 @@ export function PrecisionDocsCanvasWorkspace({
           )}
         </DialogBody>
       </Dialog>
+      {/* Collapsible Comments Drawer for current Output/Doc */}
+      {selectedDoc && commentsOpen ? (
+        <div className="shrink-0 border-t border-border-outline bg-background px-4 py-3">
+          <div className="mb-2 flex items-center justify-between text-xs font-medium text-foreground-secondary">
+            <span>
+              {isZh ? `评论 (${docComments.length})` : `Comments (${docComments.length})`}
+            </span>
+            {selectedDoc.origin !== "local" ? (
+              <Badge variant="info" size="sm">
+                <Cloud size={10} className="mr-1" />
+                {selectedDoc.origin === "cloud"
+                  ? isZh
+                    ? "云端文档"
+                    : "Cloud Doc"
+                  : isZh
+                    ? "已同步云端"
+                    : "Synced"}
+              </Badge>
+            ) : null}
+          </div>
+          {docComments.length > 0 ? (
+            <div className="mb-2.5 flex max-h-[140px] flex-col gap-1.5 overflow-y-auto">
+              {docComments.map((c) => (
+                <div
+                  key={c.id}
+                  className="flex items-start justify-between gap-2 rounded-lg border border-border-outline bg-surface px-2.5 py-1.5 text-xs"
+                >
+                  <div className="min-w-0 flex-1">
+                    <span className="font-medium text-foreground">
+                      {c.author_name || (isZh ? "我" : "Me")}
+                    </span>
+                    <p className="mt-0.5 whitespace-pre-wrap text-foreground-secondary">
+                      {c.body}
+                    </p>
+                  </div>
+                  <IconButton
+                    variant="ghost"
+                    size="icon-xs"
+                    onClick={() => void handleDeleteDocComment(c.id)}
+                    aria-label={isZh ? "删除评论" : "Delete comment"}
+                  >
+                    <Trash2 size={11} />
+                  </IconButton>
+                </div>
+              ))}
+            </div>
+          ) : null}
+          <div className="flex items-center gap-2">
+            <div className="min-w-0 flex-1">
+              <Input
+                size="sm"
+                value={commentInput}
+                onChange={(e) => setCommentInput(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter" && !e.shiftKey) {
+                    e.preventDefault();
+                    void handleSubmitDocComment();
+                  }
+                }}
+                placeholder={isZh ? "写一条评论，回车发送…" : "Add a comment…"}
+              />
+            </div>
+            <Button
+              variant="default"
+              size="xs"
+              disabled={commentBusy || !commentInput.trim()}
+              onClick={() => void handleSubmitDocComment()}
+            >
+              <Send size={11} />
+            </Button>
+          </div>
+        </div>
+      ) : null}
     </div>
   );
 
@@ -663,7 +966,13 @@ export function PrecisionDocsCanvasWorkspace({
           <span className="text-sm font-semibold text-foreground">
             {isZh ? "产出" : "Artifacts"}
           </span>
-          <Badge variant="mono">{drafts.length}</Badge>
+          <Badge variant="mono">{unifiedDrafts.length}</Badge>
+          {cloudConnected ? (
+            <Badge variant="info" size="sm">
+              <Cloud size={10} className="mr-1" />
+              {isZh ? "云端已连接" : "Cloud synced"}
+            </Badge>
+          ) : null}
         </div>
 
         <div
@@ -746,6 +1055,20 @@ export function PrecisionDocsCanvasWorkspace({
                         {doc.title || (isZh ? "未命名文档" : "Untitled Doc")}
                       </div>
                       <div className="mt-0.5 flex items-center gap-1.5 text-[11px] text-foreground-muted">
+                        {doc.origin !== "local" ? (
+                          <span className="inline-flex shrink-0 items-center gap-0.5 text-brand">
+                            <Cloud size={10} />
+                            <span>
+                              {doc.origin === "cloud"
+                                ? isZh
+                                  ? "云端"
+                                  : "Cloud"
+                                : isZh
+                                  ? "已同步"
+                                  : "Synced"}
+                            </span>
+                          </span>
+                        ) : null}
                         {doc.project_group ? (
                           <span className="truncate font-mono">
                             {doc.project_group}

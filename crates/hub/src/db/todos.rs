@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 
 use chrono::{DateTime, NaiveDate, Utc};
-use offdesk_protocol::{TodoAttachmentInfo, TodoInfo};
+use offdesk_protocol::{ItemCommentInfo, TodoAttachmentInfo, TodoInfo};
 use rusqlite::{params, Connection, OptionalExtension, Transaction, TransactionBehavior};
 use serde::{Deserialize, Serialize};
 
@@ -118,8 +118,14 @@ fn map_todo_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<TodoInfo> {
         notes,
         status: row.get(4)?,
         priority: priority_i.clamp(0, 3) as u8,
+        version: row.get(20)?,
         start_date: row.get(15)?,
         due_date: row.get(6)?,
+        due_has_time: row.get::<_, i64>(21)? != 0,
+        reminder_minutes: row.get(22)?,
+        recurrence: row.get(23)?,
+        agent_id: row.get(24)?,
+        comment_count: 0,
         tags,
         inline_tags,
         project_group: row.get(8)?,
@@ -189,12 +195,109 @@ fn attach_todo_attachments(
             todo.attachments = atts;
         }
     }
+    let mut cstmt = conn.prepare(
+        "SELECT target_id, COUNT(*)
+         FROM item_comments
+         WHERE user_id = ?1 AND target_kind = 'todo'
+         GROUP BY target_id",
+    )?;
+    let mut counts: HashMap<String, i64> = HashMap::new();
+    let crows = cstmt.query_map(params![user_id], |r| {
+        Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?))
+    })?;
+    for row in crows {
+        let (tid, cnt) = row?;
+        counts.insert(tid, cnt);
+    }
+    for todo in todos.iter_mut() {
+        todo.comment_count = counts.get(&todo.id).copied().unwrap_or(0);
+    }
     Ok(())
+}
+
+/// List comments on a local `todo` or `draft` (mirrors Offdesk Cloud `task_comments`).
+pub fn list_item_comments(
+    conn: &Connection,
+    user_id: &str,
+    target_kind: &str,
+    target_id: &str,
+) -> rusqlite::Result<Vec<ItemCommentInfo>> {
+    let mut stmt = conn.prepare(
+        "SELECT id, target_kind, target_id, body, author_name, via, created_at
+         FROM item_comments
+         WHERE user_id = ?1 AND target_kind = ?2 AND target_id = ?3
+         ORDER BY created_at ASC, id ASC",
+    )?;
+    let rows = stmt.query_map(params![user_id, target_kind, target_id], |r| {
+        Ok(ItemCommentInfo {
+            id: r.get(0)?,
+            target_kind: r.get(1)?,
+            target_id: r.get(2)?,
+            body: r.get(3)?,
+            author_name: r.get(4)?,
+            via: r.get(5)?,
+            created_at: r.get(6)?,
+        })
+    })?;
+    rows.collect()
+}
+
+pub fn add_item_comment(
+    conn: &Connection,
+    user_id: &str,
+    target_kind: &str,
+    target_id: &str,
+    body: &str,
+    author_name: &str,
+    via: &str,
+) -> Result<ItemCommentInfo, TodoWriteError> {
+    let trimmed = body.trim();
+    if trimmed.is_empty() {
+        return Err(TodoWriteError::BadRequest(
+            "comment body must not be empty".to_string(),
+        ));
+    }
+    let id = uuid::Uuid::new_v4().to_string();
+    let now = now_ms();
+    let clean_via = match via {
+        "mcp" | "ai" => via,
+        _ => "app",
+    };
+    conn.execute(
+        "INSERT INTO item_comments (id, user_id, target_kind, target_id, body, author_name, via, created_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+        params![id, user_id, target_kind, target_id, trimmed, author_name.trim(), clean_via, now],
+    )?;
+    Ok(ItemCommentInfo {
+        id,
+        target_kind: target_kind.to_string(),
+        target_id: target_id.to_string(),
+        body: trimmed.to_string(),
+        author_name: author_name.trim().to_string(),
+        via: clean_via.to_string(),
+        created_at: now,
+    })
+}
+
+pub fn delete_item_comment(
+    conn: &Connection,
+    user_id: &str,
+    target_kind: &str,
+    target_id: &str,
+    comment_id: &str,
+) -> rusqlite::Result<bool> {
+    let n = conn.execute(
+        "DELETE FROM item_comments
+         WHERE id = ?1 AND user_id = ?2 AND target_kind = ?3 AND target_id = ?4",
+        params![comment_id, user_id, target_kind, target_id],
+    )?;
+    Ok(n > 0)
 }
 
 const TODO_SELECT: &str = "id, user_id, title, notes, status, priority, due_date, tags,
     project_group, space_id, draft_id, source_terminal_id, completed_at, created_at, updated_at,
-    start_date, archived_at, cloud_id, cloud_ref, cloud_synced_at";
+    start_date, archived_at, cloud_id, cloud_ref, cloud_synced_at,
+    version, due_has_time, reminder_minutes, recurrence, agent_id";
 
 pub fn get_todo(
     conn: &Connection,
@@ -309,6 +412,10 @@ pub struct TodoPatch<'a> {
     pub priority: Option<i64>,
     pub start_date: Option<Option<&'a str>>,
     pub due_date: Option<Option<&'a str>>,
+    pub due_has_time: Option<bool>,
+    pub reminder_minutes: Option<Option<i64>>,
+    pub recurrence: Option<Option<&'a str>>,
+    pub agent_id: Option<Option<&'a str>>,
     pub tags: Option<&'a [String]>,
     pub project_group: Option<&'a str>,
     pub space_id: Option<Option<&'a str>>,
@@ -401,6 +508,19 @@ pub fn update_todo(
         Some(v) => v,
         None => existing.cloud_synced_at,
     };
+    let next_due_has_time = patch.due_has_time.unwrap_or(existing.due_has_time);
+    let next_reminder_minutes: Option<i64> = match patch.reminder_minutes {
+        Some(v) => v,
+        None => existing.reminder_minutes,
+    };
+    let next_recurrence: Option<String> = match patch.recurrence {
+        Some(v) => v.map(str::trim).filter(|s| !s.is_empty()).map(str::to_string),
+        None => existing.recurrence.clone(),
+    };
+    let next_agent_id: Option<String> = match patch.agent_id {
+        Some(v) => v.map(str::trim).filter(|s| !s.is_empty()).map(str::to_string),
+        None => existing.agent_id.clone(),
+    };
 
     let now = now_ms();
     let next_completed_at = match (is_open_status(existing.status.as_str()), is_open_status(next_status)) {
@@ -415,8 +535,10 @@ pub fn update_todo(
              tags = COALESCE(?6, tags), project_group = ?7, space_id = ?8,
              draft_id = ?9, completed_at = ?10, updated_at = ?11,
              start_date = ?12, archived_at = ?13, cloud_id = ?14,
-             cloud_ref = ?15, cloud_synced_at = ?16
-         WHERE id = ?17 AND user_id = ?18",
+             cloud_ref = ?15, cloud_synced_at = ?16,
+             version = version + 1, due_has_time = ?17, reminder_minutes = ?18,
+             recurrence = ?19, agent_id = ?20
+         WHERE id = ?21 AND user_id = ?22",
         params![
             next_title,
             next_notes,
@@ -434,6 +556,10 @@ pub fn update_todo(
             next_cloud_id,
             next_cloud_ref,
             next_cloud_synced_at,
+            if next_due_has_time { 1_i64 } else { 0_i64 },
+            next_reminder_minutes,
+            next_recurrence,
+            next_agent_id,
             todo_id,
             user_id,
         ],
