@@ -1002,31 +1002,27 @@ export function PrecisionLiveBridge({
     async (
       agent: PrecisionAgentMember,
       options?: { initialPrompt?: string; title?: string; taskRef?: string },
-    ) => {
-      const { record, bootPrompt } = await startAgentSession(agent, {
+    ): Promise<LocalAgentTaskRecord> => {
+      return startAgentSession(agent, {
         ...options,
         fallbackMachineId:
           primaryMachine?.id ?? hubChat.hubStatus.machineId ?? undefined,
         fallbackCwd: recentCwds[0] ?? "~",
       });
-      if (bootPrompt) {
-        // Give the newly spawned agent CLI a brief moment to boot before delivering initial prompt
-        setTimeout(() => {
-          void sendPromptToLiveTerminal(record, bootPrompt).catch(() => {});
-        }, 1200);
-      }
     },
     [
       hubChat.hubStatus.machineId,
       primaryMachine?.id,
       recentCwds,
-      sendPromptToLiveTerminal,
       startAgentSession,
     ],
   );
 
   const handleAssignTaskToBot = useCallback(
-    (task: CloudTaskItem, agent: PrecisionAgentMember) => {
+    async (
+      task: CloudTaskItem,
+      agent: PrecisionAgentMember,
+    ): Promise<string | undefined> => {
       const todo = hubTodos.find((item) => item.id === task.id);
       const notesBlock = todo?.notes?.trim()
         ? `\n\n${todo.notes.trim()}`
@@ -1034,17 +1030,22 @@ export function PrecisionLiveBridge({
       const prompt = isZh
         ? `请处理任务 ${task.ref}：${task.title}${notesBlock}`
         : `Please work on task ${task.ref}: ${task.title}${notesBlock}`;
-      void handleStartAgentSession(agent, {
-        title: `${task.ref} ${task.title}`,
-        taskRef: task.ref,
-        initialPrompt: prompt,
-      }).catch(() => {
+      try {
+        const record = await handleStartAgentSession(agent, {
+          title: `${task.ref} ${task.title}`,
+          taskRef: task.ref,
+          initialPrompt: prompt,
+        });
+        return record.id;
+      } catch {
         // Fallback to existing agent terminal if spawning fails
         selectAgent(agent);
         if (agent.terminalId) {
           setComposerValueForThread(agent.terminalId, prompt);
+          return agent.terminalId;
         }
-      });
+        return undefined;
+      }
     },
     [
       handleStartAgentSession,

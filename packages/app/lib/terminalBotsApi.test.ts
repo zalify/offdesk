@@ -137,13 +137,15 @@ describe("startAgentRun", () => {
     expect(request).toHaveBeenLastCalledWith("POST", "/api/agent-runs", { ...base, manager: true });
   });
 
-  it("keeps space_id, label and permission_mode when given", async () => {
+  it("keeps space_id, label, prompt, external_ref and permission_mode when given", async () => {
     await startAgentRun({
       machine_id: "m1",
       agent: "codex",
       cwd: "~/proj",
       space_id: "s1",
       label: "Boss",
+      prompt: "Please work on task ODK-2",
+      external_ref: "ODK-2",
       permission_mode: "auto",
       device_id: "dev",
     });
@@ -153,7 +155,26 @@ describe("startAgentRun", () => {
       cwd: "~/proj",
       space_id: "s1",
       label: "Boss",
+      prompt: "Please work on task ODK-2",
+      external_ref: "ODK-2",
       permission_mode: "auto",
+      device_id: "dev",
+    });
+  });
+
+  it("omits blank prompt and external_ref", async () => {
+    await startAgentRun({
+      machine_id: "m1",
+      agent: "antigravity",
+      cwd: "~/proj",
+      prompt: "   ",
+      external_ref: "",
+      device_id: "dev",
+    });
+    expect(request).toHaveBeenLastCalledWith("POST", "/api/agent-runs", {
+      machine_id: "m1",
+      agent: "antigravity",
+      cwd: "~/proj",
       device_id: "dev",
     });
   });

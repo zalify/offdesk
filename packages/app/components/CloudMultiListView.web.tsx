@@ -406,7 +406,10 @@ export interface CloudMultiListViewProps {
   /** Called when the user deletes a local Hub personal task. */
   onDeleteLocalTask?: (taskId: string) => Promise<void> | void;
   /** Called when the user dispatches a task to a specific Bot. */
-  onAssignTaskToBot?: (task: CloudTaskItem, agent: PrecisionAgentMember) => void;
+  onAssignTaskToBot?: (
+    task: CloudTaskItem,
+    agent: PrecisionAgentMember,
+  ) => Promise<string | void> | string | void;
   /** Called when the user promotes a local `ODK-*` task to a Cloud team list. */
   onMoveToCloud?: (task: CloudTaskItem, targetListKey: string) => void;
   /** Called when the user clicks `Open Chat` or `Start Chat` on a task row. */
