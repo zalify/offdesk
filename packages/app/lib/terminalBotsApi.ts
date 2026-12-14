@@ -302,7 +302,7 @@ export function rejectWorkItem(id: string, note: string): Promise<WorkItem> {
 
 // --- starting agents (POST /api/agent-runs, GET /api/machines/{id}/agents) -----------------
 
-export type StartAgentRunInput = Omit<StartAgentRun, "prompt" | "external_ref" | "permission_mode"> & {
+export type StartAgentRunInput = Omit<StartAgentRun, "permission_mode"> & {
   /** Required by the hub: the calling device must hold the machine's control lease. */
   device_id: string;
   permission_mode?: AgentPermissionMode;
@@ -313,6 +313,8 @@ export function startAgentRun(input: StartAgentRunInput): Promise<StartedAgentRu
   const body: StartAgentRunInput = { ...input };
   if (!body.space_id) delete body.space_id;
   if (!body.label?.trim()) delete body.label;
+  if (!body.prompt?.trim()) delete body.prompt;
+  if (!body.external_ref?.trim()) delete body.external_ref;
   if (!body.permission_mode) delete body.permission_mode;
   if (!body.bot) delete body.bot;
   if (!body.worktree) delete body.worktree;

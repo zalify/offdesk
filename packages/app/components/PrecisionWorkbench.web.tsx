@@ -84,7 +84,7 @@ export interface PrecisionWorkbenchProps {
   onStartAgentSession?: (
     agent: PrecisionAgentMember,
     options?: { initialPrompt?: string; title?: string; taskRef?: string },
-  ) => Promise<void> | void;
+  ) => Promise<LocalAgentTaskRecord | void> | void;
   /** Optional relay status override for the bottom sidebar pill. */
   relay?: PrecisionRelayStatus;
   /** Called when the user clicks the bottom relay pill. */
@@ -120,8 +120,11 @@ export interface PrecisionWorkbenchProps {
   ) => Promise<void> | void;
   /** Delete a local Hub personal task. */
   onDeleteLocalTask?: (taskId: string) => Promise<void> | void;
-  /** Dispatch a task to a specific Bot. */
-  onAssignTaskToBot?: (task: CloudTaskItem, agent: PrecisionAgentMember) => void;
+  /** Dispatch a task to a specific Bot; resolves to the opened/created thread id. */
+  onAssignTaskToBot?: (
+    task: CloudTaskItem,
+    agent: PrecisionAgentMember,
+  ) => Promise<string | void> | string | void;
   /** Called when the user promotes a local `ODK-*` task to a Cloud list. */
   onMoveToCloud?: (task: CloudTaskItem, targetListKey: string) => void;
   /** Called when the user clicks Open/Start Chat on a Cloud or local task. */
@@ -339,8 +342,8 @@ export function PrecisionWorkbench({
         }}
         onAssignTask={
           onAssignTaskToBot
-            ? (task, targetAgent) => {
-                onAssignTaskToBot(task, targetAgent);
+            ? async (task, targetAgent) => {
+                await onAssignTaskToBot(task, targetAgent);
                 onEnterThreadMode();
               }
             : undefined
@@ -516,10 +519,11 @@ export function PrecisionWorkbench({
             onUpdateLocalTask={onUpdateLocalTask}
             cloudWorkspace={cloudWorkspace}
             onDeleteLocalTask={onDeleteLocalTask}
-            onAssignTaskToBot={(task, agent) => {
-              onAssignTaskToBot?.(task, agent);
-              if (agent.terminalId) {
-                onOpenThread(agent.terminalId);
+            onAssignTaskToBot={async (task, agent) => {
+              const targetThreadId =
+                (await onAssignTaskToBot?.(task, agent)) || agent.terminalId;
+              if (targetThreadId) {
+                onOpenThread(targetThreadId);
               }
             }}
             onMoveToCloud={onMoveToCloud}

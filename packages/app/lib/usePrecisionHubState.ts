@@ -87,6 +87,80 @@ function buildBotOnboardingPrompt(
   );
 }
 
+const MAX_AGENT_START_PROMPT_BYTES = 28 * 1024;
+const MAX_AGENT_START_LABEL_CHARS = 200;
+
+function stripDisallowedPromptControls(text: string): string {
+  // Keep \n (0x0a) and \t (0x09); remove all other ASCII control chars & DEL
+  // to match AgentStart::normalize_prompt on the Hub/machine.
+  return text
+    .replace(/\r\n?/g, "\n")
+    .replace(/[\x00-\x08\x0b-\x1f\x7f]/g, "")
+    .trim();
+}
+
+function sanitizeAgentStartLabel(text?: string | null): string | undefined {
+  if (!text) return undefined;
+  const cleaned = text.replace(/[\x00-\x1f\x7f]+/g, " ").trim();
+  if (!cleaned) return undefined;
+  return Array.from(cleaned).slice(0, MAX_AGENT_START_LABEL_CHARS).join("");
+}
+
+function truncateUtf8Bytes(text: string, maxBytes: number): string {
+  const encoder = new TextEncoder();
+  if (encoder.encode(text).length <= maxBytes) return text;
+  let out = "";
+  let bytes = 0;
+  for (const ch of text) {
+    const chBytes = encoder.encode(ch).length;
+    if (bytes + chBytes > maxBytes) break;
+    out += ch;
+    bytes += chBytes;
+  }
+  return out.trimEnd();
+}
+
+/**
+ * Build the initial prompt passed natively to `POST /api/agent-runs` (`StartAgentRun.prompt`).
+ *
+ * - Always places the user's task prompt FIRST so auto-titles and previews show the task
+ *   rather than raw dossier boilerplate, and so the task is never truncated.
+ * - Claude Bots (`bot: true`) already receive their dossier via the `SessionStart` hook,
+ *   so we keep the user message clean for Claude and append the full dossier after a
+ *   divider for Codex / Antigravity (safely capped under Hub's 32 KB limit).
+ */
+export function buildAgentSessionInitialPrompt(params: {
+  userPrompt: string;
+  agentName: string;
+  agentRole?: string | null;
+  engine: "claude" | "codex" | "antigravity";
+  dossierText?: string | null;
+  isZh: boolean;
+}): string | undefined {
+  const cleanUser = stripDisallowedPromptControls(params.userPrompt);
+  if (!cleanUser) return undefined;
+
+  const safeUser = cleanUser.startsWith("-")
+    ? `${params.isZh ? "[任务] " : "[Task] "}${cleanUser}`
+    : cleanUser;
+
+  const identityLine = params.isZh
+    ? `[智能体身份] 你是「${params.agentName}」${params.agentRole ? `（${params.agentRole}）` : ""}。`
+    : `[Agent Identity] You are "${params.agentName}"${params.agentRole ? ` (${params.agentRole})` : ""}.`;
+
+  const cleanDossier = params.dossierText
+    ? stripDisallowedPromptControls(params.dossierText)
+    : "";
+
+  const contextFooter =
+    params.engine === "claude"
+      ? identityLine
+      : cleanDossier || identityLine;
+
+  const combined = `${safeUser}\n\n---\n\n${contextFooter}`;
+  return truncateUtf8Bytes(combined, MAX_AGENT_START_PROMPT_BYTES);
+}
+
 export function usePrecisionHubState({
   taskRefStore,
   seedIfEmpty,
@@ -641,7 +715,7 @@ export function usePrecisionHubState({
         fallbackMachineId?: string;
         fallbackCwd?: string;
       },
-    ): Promise<{ record: LocalAgentTaskRecord; bootPrompt: string | null }> => {
+    ): Promise<LocalAgentTaskRecord> => {
       const targetMachineId = agent.machineId || options?.fallbackMachineId;
       if (!targetMachineId) {
         throw new Error(isZh ? "未找到可用机器" : "No available machine");
@@ -660,17 +734,43 @@ export function usePrecisionHubState({
             ? "antigravity"
             : "claude";
       const cwd = agent.cwd || options?.fallbackCwd || "~";
-      const label =
+      const rawLabel =
         options?.title?.trim() ||
         (options?.taskRef
           ? `${options.taskRef} · ${agent.name}`
           : `${agent.name} · ${isZh ? "新对话" : "New chat"}`);
+      const label = sanitizeAgentStartLabel(rawLabel) ?? agent.name;
+      const externalRef = sanitizeAgentStartLabel(options?.taskRef);
+
+      let initialPrompt: string | undefined;
+      const userPrompt = options?.initialPrompt?.trim() ?? "";
+      if (userPrompt) {
+        let dossierText: string | null = null;
+        if (engine !== "claude") {
+          try {
+            const dossier = await getDossier(agent.id);
+            dossierText = dossier.text?.trim() || null;
+          } catch {
+            dossierText = null;
+          }
+        }
+        initialPrompt = buildAgentSessionInitialPrompt({
+          userPrompt,
+          agentName: agent.name,
+          agentRole: agent.role,
+          engine,
+          dossierText,
+          isZh,
+        });
+      }
 
       const started = await startAgentRun({
         machine_id: targetMachineId,
         agent: engine,
         cwd,
         label,
+        prompt: initialPrompt,
+        external_ref: externalRef,
         device_id: deviceId,
         bot: true,
       });
@@ -737,28 +837,8 @@ export function usePrecisionHubState({
           : prev,
       );
 
-      let bootPrompt: string | null = null;
-      const userPrompt = options?.initialPrompt?.trim() ?? "";
-      if (userPrompt) {
-        let dossierPrefix = "";
-        try {
-          const dossier = await getDossier(agent.id);
-          const dossierText = dossier.text?.trim();
-          dossierPrefix = dossierText
-            ? `${dossierText}\n\n---\n\n`
-            : isZh
-              ? `[智能体身份] 你是「${agent.name}」${agent.role ? `（${agent.role}）` : ""}。\n\n`
-              : `[Agent Identity] You are "${agent.name}"${agent.role ? ` (${agent.role})` : ""}.\n\n`;
-        } catch {
-          dossierPrefix = isZh
-            ? `[智能体身份] 你是「${agent.name}」${agent.role ? `（${agent.role}）` : ""}。\n\n`
-            : `[Agent Identity] You are "${agent.name}"${agent.role ? ` (${agent.role})` : ""}.\n\n`;
-        }
-        bootPrompt = `${dossierPrefix}${userPrompt}`;
-      }
-
       setActiveThreadId(term.id);
-      return { record, bootPrompt };
+      return record;
     },
     [isZh, setActiveThreadId, taskRefStore],
   );
