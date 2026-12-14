@@ -689,7 +689,7 @@ export function PrecisionMobileShell({
 
                             {wt.threads.map((rec) => {
                               const active = activeThread?.id === rec.id;
-                              const ref = formatThreadDisplayRef(rec);
+                              const linkedRef = rec.cloudBinding?.cloudRef ?? null;
                               const agentBrand = resolveConversationAgent(rec);
                               const cleanTitle = cleanConversationTitle(rec.title);
                               return (
@@ -709,9 +709,11 @@ export function PrecisionMobileShell({
                                   }}
                                   className="min-h-[38px] shrink-0 px-2 text-[13px]"
                                 >
-                                  <span className="shrink-0 font-mono text-[11px] font-semibold text-foreground-muted">
-                                    {ref}
-                                  </span>
+                                  {linkedRef ? (
+                                    <span className="shrink-0 font-mono text-[11px] font-semibold text-foreground-muted">
+                                      {linkedRef}
+                                    </span>
+                                  ) : null}
                                   <span className="truncate">{cleanTitle}</span>
                                 </NavRow>
                               );
@@ -725,7 +727,7 @@ export function PrecisionMobileShell({
               })
             : orderedFlatThreads.map((rec) => {
                 const active = activeThread?.id === rec.id;
-                const ref = formatThreadDisplayRef(rec);
+                const linkedRef = rec.cloudBinding?.cloudRef ?? null;
                 const agentBrand = resolveConversationAgent(rec);
                 const cleanTitle = cleanConversationTitle(rec.title);
                 return (
@@ -742,9 +744,11 @@ export function PrecisionMobileShell({
                     }}
                     className="min-h-[38px] shrink-0 text-[13px]"
                   >
-                    <span className="shrink-0 font-mono text-[11px] font-semibold text-foreground-muted">
-                      {ref}
-                    </span>
+                    {linkedRef ? (
+                      <span className="shrink-0 font-mono text-[11px] font-semibold text-foreground-muted">
+                        {linkedRef}
+                      </span>
+                    ) : null}
                     <span className="truncate">{cleanTitle}</span>
                   </NavRow>
                 );

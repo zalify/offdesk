@@ -122,9 +122,11 @@ export function PrecisionLiveChatHeader({
                     size="xs"
                   />
                 )}
-                <span className="shrink-0 font-mono text-xs font-semibold text-foreground-secondary">
-                  {displayRef}
-                </span>
+                {displayRef ? (
+                  <span className="shrink-0 font-mono text-xs font-semibold text-foreground-secondary">
+                    {displayRef}
+                  </span>
+                ) : null}
                 {editingTitle && activeThread ? (
                   <Input
                     value={titleDraft}
