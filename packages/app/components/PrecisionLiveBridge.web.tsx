@@ -242,6 +242,7 @@ export function PrecisionLiveBridge({
   const {
     transcriptsByThread,
     transcriptLoadingId,
+    usageByThread,
     answeredQuestions,
     queuedByThread,
     resolveThreadAgentActivity,
@@ -663,6 +664,9 @@ export function PrecisionLiveBridge({
                 fallbackMessages={threadMessages}
                 isLoadingTranscript={isLoadingTranscript}
                 agentActivity={resolveThreadAgentActivity(activeThread)}
+                sessionUsage={
+                  activeThread ? (usageByThread[activeThread.id] ?? null) : null
+                }
                 queuedPrompts={
                   activeThread
                     ? (queuedByThread[activeThread.id] ?? EMPTY_QUEUED_PROMPTS)
@@ -725,6 +729,7 @@ export function PrecisionLiveBridge({
       steerQueuedItem,
       transcriptLoadingId,
       transcriptsByThread,
+      usageByThread,
     ],
   );
 

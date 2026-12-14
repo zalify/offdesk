@@ -1091,15 +1091,22 @@ async fn handle_hub_message(
             let send_tx = send_tx.clone();
             tokio::spawn(async move {
                 let read = tokio::task::spawn_blocking(move || {
-                    pty.agent_transcript(&terminal_id, after.as_deref(), limit as usize)
+                    pty.agent_transcript_with_usage(&terminal_id, after.as_deref(), limit as usize)
                 })
                 .await
                 .unwrap_or_else(|error| Err(error.to_string()));
                 let reply = match read {
-                    Ok(found) => MachineToHub::AgentTranscriptResult {
+                    Ok(Some((messages, usage))) => MachineToHub::AgentTranscriptResult {
                         request_id,
-                        found: found.is_some(),
-                        messages: found.unwrap_or_default(),
+                        found: true,
+                        messages,
+                        usage,
+                    },
+                    Ok(None) => MachineToHub::AgentTranscriptResult {
+                        request_id,
+                        found: false,
+                        messages: Vec::new(),
+                        usage: None,
                     },
                     Err(error) => MachineToHub::AgentTranscriptError { request_id, error },
                 };
@@ -1276,6 +1283,7 @@ async fn handle_hub_message(
                         request_id,
                         found: found.is_some(),
                         messages: found.unwrap_or_default(),
+                        usage: None,
                     },
                     Err(error) => MachineToHub::AgentTranscriptError { request_id, error },
                 };

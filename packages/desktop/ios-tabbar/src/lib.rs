@@ -46,6 +46,22 @@ pub struct IosCapabilities {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct ComposerOptionPayload {
+    pub id: String,
+    pub label: String,
+    pub short_label: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ComposerSlashOptionPayload {
+    pub id: String,
+    pub command: String,
+    pub label: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct OpenComposerPayload {
     pub placeholder: String,
     pub text: Option<String>,
@@ -53,6 +69,18 @@ pub struct OpenComposerPayload {
     pub theme: String,
     pub tint_hex: Option<String>,
     pub busy: Option<bool>,
+    #[serde(default)]
+    pub models: Option<Vec<ComposerOptionPayload>>,
+    #[serde(default)]
+    pub selected_model: Option<String>,
+    #[serde(default)]
+    pub efforts: Option<Vec<ComposerOptionPayload>>,
+    #[serde(default)]
+    pub selected_effort: Option<String>,
+    #[serde(default)]
+    pub slash_commands: Option<Vec<ComposerSlashOptionPayload>>,
+    #[serde(default)]
+    pub usage_label: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -69,6 +97,12 @@ pub struct OpenComposerResult {
     pub cancelled: bool,
     pub text: String,
     pub images: Vec<ComposerImagePayload>,
+    #[serde(default)]
+    pub selected_model: Option<String>,
+    #[serde(default)]
+    pub selected_effort: Option<String>,
+    #[serde(default)]
+    pub slash_command: Option<String>,
 }
 
 #[tauri::command]
@@ -166,6 +200,9 @@ async fn open_composer<R: Runtime>(
             cancelled: true,
             text: String::new(),
             images: Vec::new(),
+            selected_model: None,
+            selected_effort: None,
+            slash_command: None,
         })
     }
 }

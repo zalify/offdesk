@@ -3503,10 +3503,15 @@ impl MachineManager {
                 request_id,
                 messages,
                 found,
+                usage,
             } => {
                 if let Some(tx) = self.pending.lock().await.remove(&request_id) {
                     let _ = tx.send(Ok(PendingResult::AgentTranscript(
-                        offdesk_protocol::AgentConversation { messages, found },
+                        offdesk_protocol::AgentConversation {
+                            messages,
+                            found,
+                            usage,
+                        },
                     )));
                 }
             }

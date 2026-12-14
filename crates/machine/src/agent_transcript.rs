@@ -10,7 +10,7 @@ use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 
 use offdesk_protocol::{
-    AgentMessage, AgentMessageRole, PlanStatus, PlanStep, TranscriptQuestion,
+    AgentMessage, AgentMessageRole, PlanStatus, PlanStep, SessionUsageSummary, TranscriptQuestion,
     TranscriptQuestionOption,
 };
 use serde_json::Value;
@@ -170,6 +170,16 @@ pub fn read(
     after: Option<&str>,
     limit: usize,
 ) -> std::io::Result<Vec<AgentMessage>> {
+    read_with_usage(format, path, after, limit).map(|(messages, _)| messages)
+}
+
+/// Messages plus live model / token / context-window usage summary from `path`.
+pub fn read_with_usage(
+    format: Format,
+    path: &Path,
+    after: Option<&str>,
+    limit: usize,
+) -> std::io::Result<(Vec<AgentMessage>, Option<SessionUsageSummary>)> {
     let limit = limit.clamp(1, MAX_MESSAGES);
     let mut file = std::fs::File::open(path)?;
     let len = file.metadata()?.len();
@@ -181,14 +191,188 @@ pub fn read(
     file.seek(SeekFrom::Start(start))?;
     let mut bytes = Vec::new();
     file.take(max).read_to_end(&mut bytes)?;
-    let mut messages = parse(format, &bytes, start, after.is_none() && start > 0);
+    let skip_first = after.is_none() && start > 0;
+    let mut messages = parse(format, &bytes, start, skip_first);
+    let usage = extract_usage(format, &bytes, skip_first);
     if let Some(after) = after {
         messages.retain(|message| parse_id(&message.id).is_some_and(|id| id > after));
         messages.truncate(limit);
     } else if messages.len() > limit {
         messages.drain(..messages.len() - limit);
     }
-    Ok(messages)
+    Ok((messages, usage))
+}
+
+/// Extract live model, context window occupancy, cumulative tokens, and rate-limit
+/// percentages from a Claude Code or Codex JSONL transcript slice.
+pub fn extract_usage(format: Format, bytes: &[u8], skip_first: bool) -> Option<SessionUsageSummary> {
+    let mut summary = SessionUsageSummary::default();
+    let mut saw_any = false;
+    let mut offset = 0usize;
+    let mut first = true;
+
+    while offset < bytes.len() {
+        let Some(end) = bytes[offset..]
+            .iter()
+            .position(|b| *b == b'\n')
+            .map(|i| offset + i)
+        else {
+            break;
+        };
+        let line = &bytes[offset..end];
+        offset = end + 1;
+        if std::mem::take(&mut first) && skip_first {
+            continue;
+        }
+        let Ok(value) = serde_json::from_slice::<Value>(line) else {
+            continue;
+        };
+
+        match format {
+            Format::Claude => {
+                if value.get("type").and_then(Value::as_str) != Some("assistant") {
+                    continue;
+                }
+                let Some(msg) = value.get("message") else {
+                    continue;
+                };
+                if let Some(m) = msg.get("model").and_then(Value::as_str) {
+                    if !m.trim().is_empty() {
+                        summary.model = Some(m.trim().to_string());
+                        saw_any = true;
+                    }
+                }
+                if let Some(u) = msg.get("usage") {
+                    let input = u.get("input_tokens").and_then(Value::as_u64).unwrap_or(0);
+                    let cache_read = u
+                        .get("cache_read_input_tokens")
+                        .and_then(Value::as_u64)
+                        .unwrap_or(0);
+                    let cache_create = u
+                        .get("cache_creation_input_tokens")
+                        .and_then(Value::as_u64)
+                        .unwrap_or(0);
+                    let output = u.get("output_tokens").and_then(Value::as_u64).unwrap_or(0);
+                    if input > 0 || cache_read > 0 || cache_create > 0 || output > 0 {
+                        saw_any = true;
+                        let ctx = input + cache_read + cache_create;
+                        let window: u64 = summary
+                            .model
+                            .as_deref()
+                            .map(|m| if m.to_lowercase().contains("1m") { 1_000_000 } else { 200_000 })
+                            .unwrap_or(200_000);
+                        summary.context_tokens = Some(ctx);
+                        summary.context_window = Some(window);
+                        summary.context_percent =
+                            Some(((ctx as f64) / (window as f64) * 100.0).min(100.0));
+                        summary.total_input_tokens =
+                            Some(summary.total_input_tokens.unwrap_or(0) + input + cache_create);
+                        summary.cache_read_tokens =
+                            Some(summary.cache_read_tokens.unwrap_or(0) + cache_read);
+                        summary.total_output_tokens =
+                            Some(summary.total_output_tokens.unwrap_or(0) + output);
+                    }
+                }
+            }
+            Format::Codex => {
+                let kind = value.get("type").and_then(Value::as_str).unwrap_or("");
+                if kind == "turn_context" || kind == "session_meta" {
+                    if let Some(m) = value
+                        .get("payload")
+                        .and_then(|p| p.get("model"))
+                        .and_then(Value::as_str)
+                    {
+                        if !m.trim().is_empty() {
+                            summary.model = Some(m.trim().to_string());
+                            saw_any = true;
+                        }
+                    }
+                } else if kind == "event_msg" {
+                    let Some(payload) = value.get("payload") else {
+                        continue;
+                    };
+                    if payload.get("type").and_then(Value::as_str) != Some("token_count") {
+                        continue;
+                    }
+                    if let Some(info) = payload.get("info") {
+                        if let Some(window) =
+                            info.get("model_context_window").and_then(Value::as_u64)
+                        {
+                            if window > 0 {
+                                summary.context_window = Some(window);
+                                saw_any = true;
+                            }
+                        }
+                        if let Some(last) = info.get("last_token_usage") {
+                            let total = last
+                                .get("total_tokens")
+                                .and_then(Value::as_u64)
+                                .unwrap_or_else(|| {
+                                    last.get("input_tokens").and_then(Value::as_u64).unwrap_or(0)
+                                        + last
+                                            .get("cached_input_tokens")
+                                            .and_then(Value::as_u64)
+                                            .unwrap_or(0)
+                                });
+                            if total > 0 {
+                                summary.context_tokens = Some(total);
+                                if let Some(w) = summary.context_window {
+                                    if w > 0 {
+                                        summary.context_percent =
+                                            Some(((total as f64) / (w as f64) * 100.0).min(100.0));
+                                    }
+                                }
+                                saw_any = true;
+                            }
+                        }
+                        if let Some(totals) = info.get("total_token_usage") {
+                            if let Some(inp) = totals.get("input_tokens").and_then(Value::as_u64) {
+                                summary.total_input_tokens = Some(inp);
+                                saw_any = true;
+                            }
+                            if let Some(out) = totals.get("output_tokens").and_then(Value::as_u64) {
+                                summary.total_output_tokens = Some(out);
+                                saw_any = true;
+                            }
+                            if let Some(cached) =
+                                totals.get("cached_input_tokens").and_then(Value::as_u64)
+                            {
+                                summary.cache_read_tokens = Some(cached);
+                                saw_any = true;
+                            }
+                        }
+                    }
+                    if let Some(limits) = payload.get("rate_limits") {
+                        if let Some(p) = limits.get("primary") {
+                            if let Some(pct) = p.get("used_percent").and_then(Value::as_f64) {
+                                summary.rate_limit_primary_percent = Some(pct);
+                                saw_any = true;
+                            }
+                            if let Some(reset) = p.get("resets_at").and_then(Value::as_i64) {
+                                summary.rate_limit_reset_at = Some(reset);
+                            }
+                        }
+                        if let Some(s) = limits.get("secondary") {
+                            if let Some(pct) = s.get("used_percent").and_then(Value::as_f64) {
+                                summary.rate_limit_secondary_percent = Some(pct);
+                                saw_any = true;
+                            }
+                        }
+                    }
+                }
+            }
+            Format::Antigravity => {
+                if let Some(m) = value.get("model").and_then(Value::as_str) {
+                    if !m.trim().is_empty() {
+                        summary.model = Some(m.trim().to_string());
+                        saw_any = true;
+                    }
+                }
+            }
+        }
+    }
+
+    saw_any.then_some(summary)
 }
 
 fn parse_id(id: &str) -> Option<(u64, u32)> {

@@ -4,6 +4,18 @@ import SwiftUI
 import UIKit
 import UniformTypeIdentifiers
 
+struct ComposerOption: Decodable, Identifiable {
+  let id: String
+  let label: String
+  let shortLabel: String
+}
+
+struct ComposerSlashOption: Decodable, Identifiable {
+  let id: String
+  let command: String
+  let label: String
+}
+
 struct ChatComposerArgs: Decodable {
   let placeholder: String
   let text: String?
@@ -11,6 +23,12 @@ struct ChatComposerArgs: Decodable {
   let theme: String
   let tintHex: String?
   let busy: Bool?
+  let models: [ComposerOption]?
+  let selectedModel: String?
+  let efforts: [ComposerOption]?
+  let selectedEffort: String?
+  let slashCommands: [ComposerSlashOption]?
+  let usageLabel: String?
 }
 
 struct ChatComposerImage: Encodable {
@@ -23,6 +41,9 @@ struct ChatComposerResult: Encodable {
   let cancelled: Bool
   let text: String
   let images: [ChatComposerImage]
+  let selectedModel: String?
+  let selectedEffort: String?
+  let slashCommand: String?
 }
 
 private let maxComposerAttachments = 5
@@ -37,6 +58,8 @@ final class ChatComposerSheet: NSObject, UISheetPresentationControllerDelegate {
   private var finished = false
   private var height: CGFloat = 180
   private var latestText: String
+  private var latestModel: String?
+  private var latestEffort: String?
   private weak var controller: UIViewController?
 
   init(
@@ -47,6 +70,8 @@ final class ChatComposerSheet: NSObject, UISheetPresentationControllerDelegate {
     self.args = args
     self.accentColor = Color(uiColor: accentColor)
     self.latestText = args.text ?? ""
+    self.latestModel = args.selectedModel
+    self.latestEffort = args.selectedEffort
     self.onFinish = onFinish
   }
 
@@ -57,14 +82,26 @@ final class ChatComposerSheet: NSObject, UISheetPresentationControllerDelegate {
       allowImages: args.allowImages,
       accentColor: accentColor,
       busy: args.busy == true,
+      models: args.models ?? [],
+      initialModel: args.selectedModel,
+      efforts: args.efforts ?? [],
+      initialEffort: args.selectedEffort,
+      slashCommands: args.slashCommands ?? [],
+      usageLabel: args.usageLabel,
       onTextChanged: { [weak self] next in
         self?.latestText = next
+      },
+      onModelChanged: { [weak self] next in
+        self?.latestModel = next
+      },
+      onEffortChanged: { [weak self] next in
+        self?.latestEffort = next
       },
       onHeightChanged: { [weak self] nextHeight in
         self?.resize(to: nextHeight)
       },
-      onSubmit: { [weak self] text, images in
-        self?.submit(text: text, images: images)
+      onSubmit: { [weak self] text, images, slashCommand in
+        self?.submit(text: text, images: images, slashCommand: slashCommand)
       }
     )
 
@@ -103,10 +140,17 @@ final class ChatComposerSheet: NSObject, UISheetPresentationControllerDelegate {
     }
   }
 
-  private func submit(text: String, images: [ChatComposerImage]) {
+  private func submit(text: String, images: [ChatComposerImage], slashCommand: String?) {
     let generator = UIImpactFeedbackGenerator(style: .light)
     generator.impactOccurred()
-    let result = ChatComposerResult(cancelled: false, text: text, images: images)
+    let result = ChatComposerResult(
+      cancelled: false,
+      text: text,
+      images: images,
+      selectedModel: latestModel,
+      selectedEffort: latestEffort,
+      slashCommand: slashCommand
+    )
     guard let controller else {
       finish(result)
       return
@@ -117,7 +161,16 @@ final class ChatComposerSheet: NSObject, UISheetPresentationControllerDelegate {
   }
 
   func presentationControllerDidDismiss(_ presentationController: UIPresentationController) {
-    finish(ChatComposerResult(cancelled: true, text: latestText, images: []))
+    finish(
+      ChatComposerResult(
+        cancelled: true,
+        text: latestText,
+        images: [],
+        selectedModel: latestModel,
+        selectedEffort: latestEffort,
+        slashCommand: nil
+      )
+    )
   }
 
   private func finish(_ result: ChatComposerResult) {
@@ -183,11 +236,19 @@ private struct ChatComposerView: View {
   let allowImages: Bool
   let accentColor: Color
   let busy: Bool
+  let models: [ComposerOption]
+  let efforts: [ComposerOption]
+  let slashCommands: [ComposerSlashOption]
+  let usageLabel: String?
   let onTextChanged: (String) -> Void
+  let onModelChanged: (String) -> Void
+  let onEffortChanged: (String) -> Void
   let onHeightChanged: (CGFloat) -> Void
-  let onSubmit: (String, [ChatComposerImage]) -> Void
+  let onSubmit: (String, [ChatComposerImage], String?) -> Void
 
   @State private var text: String
+  @State private var selectedModel: String
+  @State private var selectedEffort: String
   @State private var picked: [PickedComposerAttachment] = []
   @State private var loadingAttachments = false
   @State private var showMediaPicker = false
@@ -202,18 +263,34 @@ private struct ChatComposerView: View {
     allowImages: Bool,
     accentColor: Color,
     busy: Bool,
+    models: [ComposerOption],
+    initialModel: String?,
+    efforts: [ComposerOption],
+    initialEffort: String?,
+    slashCommands: [ComposerSlashOption],
+    usageLabel: String?,
     onTextChanged: @escaping (String) -> Void,
+    onModelChanged: @escaping (String) -> Void,
+    onEffortChanged: @escaping (String) -> Void,
     onHeightChanged: @escaping (CGFloat) -> Void,
-    onSubmit: @escaping (String, [ChatComposerImage]) -> Void
+    onSubmit: @escaping (String, [ChatComposerImage], String?) -> Void
   ) {
     self.placeholder = placeholder
     self.allowImages = allowImages
     self.accentColor = accentColor
     self.busy = busy
+    self.models = models
+    self.efforts = efforts
+    self.slashCommands = slashCommands
+    self.usageLabel = usageLabel
     self.onTextChanged = onTextChanged
+    self.onModelChanged = onModelChanged
+    self.onEffortChanged = onEffortChanged
     self.onHeightChanged = onHeightChanged
     self.onSubmit = onSubmit
     self._text = State(initialValue: initialText)
+    self._selectedModel = State(initialValue: initialModel ?? "")
+    self._selectedEffort = State(initialValue: initialEffort ?? "")
   }
 
   private var trimmed: String {
@@ -337,17 +414,98 @@ private struct ChatComposerView: View {
           .disabled(picked.count >= maxComposerAttachments || loadingAttachments)
         }
 
-        if busy {
-          Text("排队发送")
-            .font(.caption)
+        if !models.isEmpty {
+          Menu {
+            ForEach(models) { item in
+              Button {
+                selectedModel = item.id
+                onModelChanged(item.id)
+              } label: {
+                if selectedModel == item.id {
+                  Label(item.label, systemImage: "checkmark")
+                } else {
+                  Text(item.label)
+                }
+              }
+            }
+          } label: {
+            HStack(spacing: 3) {
+              Image(systemName: "sparkles")
+                .font(.caption.weight(.medium))
+              Text(models.first(where: { $0.id == selectedModel })?.shortLabel ?? "Model")
+                .font(.caption.weight(.medium))
+                .lineLimit(1)
+            }
+            .foregroundStyle(.secondary)
+            .padding(.horizontal, 9)
+            .padding(.vertical, 6)
+            .background(Color(uiColor: .secondarySystemFill), in: Capsule())
+          }
+        }
+
+        if !efforts.isEmpty {
+          Menu {
+            ForEach(efforts) { item in
+              Button {
+                selectedEffort = item.id
+                onEffortChanged(item.id)
+              } label: {
+                if selectedEffort == item.id {
+                  Label(item.label, systemImage: "checkmark")
+                } else {
+                  Text(item.label)
+                }
+              }
+            }
+          } label: {
+            HStack(spacing: 3) {
+              Image(systemName: "bolt")
+                .font(.caption.weight(.medium))
+              Text(efforts.first(where: { $0.id == selectedEffort })?.shortLabel ?? "Effort")
+                .font(.caption.weight(.medium))
+                .lineLimit(1)
+            }
+            .foregroundStyle(.secondary)
+            .padding(.horizontal, 9)
+            .padding(.vertical, 6)
+            .background(Color(uiColor: .secondarySystemFill), in: Capsule())
+          }
+        }
+
+        if !slashCommands.isEmpty {
+          Menu {
+            ForEach(slashCommands) { cmd in
+              Button {
+                onSubmit(cmd.command, [], cmd.command)
+              } label: {
+                Text("\(cmd.command) · \(cmd.label)")
+              }
+            }
+          } label: {
+            Text("/")
+              .font(.caption.weight(.bold).monospaced())
+              .foregroundStyle(.secondary)
+              .padding(.horizontal, 9)
+              .padding(.vertical, 6)
+              .background(Color(uiColor: .secondarySystemFill), in: Capsule())
+          }
+        }
+
+        Spacer(minLength: 4)
+
+        if let usageLabel, !usageLabel.isEmpty {
+          Text(usageLabel)
+            .font(.caption2.monospaced())
+            .foregroundStyle(.secondary)
+        } else if busy {
+          Text("排队")
+            .font(.caption2)
             .foregroundStyle(.secondary)
         }
 
-        Spacer()
-
         Button {
           guard canSend else { return }
-          onSubmit(trimmed, picked.map(\.payload))
+          onSubmit(trimmed, picked.map(\.payload), nil)
         } label: {
           Image(systemName: "arrow.up")
             .font(.headline.weight(.semibold))

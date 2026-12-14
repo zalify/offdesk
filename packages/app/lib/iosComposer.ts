@@ -7,6 +7,18 @@ export interface NativeComposerImage {
   data: string;
 }
 
+export interface NativeComposerOption {
+  id: string;
+  label: string;
+  shortLabel: string;
+}
+
+export interface NativeComposerSlashOption {
+  id: string;
+  command: string;
+  label: string;
+}
+
 export interface OpenNativeComposerArgs {
   placeholder: string;
   text?: string;
@@ -14,12 +26,21 @@ export interface OpenNativeComposerArgs {
   theme: "light" | "dark";
   tintHex?: string;
   busy?: boolean;
+  models?: readonly NativeComposerOption[];
+  selectedModel?: string;
+  efforts?: readonly NativeComposerOption[];
+  selectedEffort?: string;
+  slashCommands?: readonly NativeComposerSlashOption[];
+  usageLabel?: string;
 }
 
 export interface OpenNativeComposerResult {
   cancelled: boolean;
   text: string;
   images: NativeComposerImage[];
+  selectedModel?: string | null;
+  selectedEffort?: string | null;
+  slashCommand?: string | null;
 }
 
 interface IosCapabilities {
@@ -94,6 +115,12 @@ export async function openNativeIosComposer(
         theme: args.theme,
         tintHex: args.tintHex ?? null,
         busy: args.busy ?? false,
+        models: args.models ?? null,
+        selectedModel: args.selectedModel ?? null,
+        efforts: args.efforts ?? null,
+        selectedEffort: args.selectedEffort ?? null,
+        slashCommands: args.slashCommands ?? null,
+        usageLabel: args.usageLabel ?? null,
       },
     },
   );

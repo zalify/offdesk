@@ -213,7 +213,7 @@ mod tests {
                     manager
                         .handle_machine_message(
                             "m1",
-                            MachineToHub::AgentTranscriptResult { request_id, found, messages: messages.clone() },
+                            MachineToHub::AgentTranscriptResult { request_id, found, messages: messages.clone(), usage: None },
                         )
                         .await;
                 }

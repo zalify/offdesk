@@ -41,6 +41,7 @@ import type {
 } from "@/lib/terminalTranscriptApi";
 import type { HubChatMessage } from "@/lib/usePrecisionHubChat";
 import { ActionChip, Badge, Button, UnstyledAction } from "@/components/odk-ui";
+import type { SessionUsageSummary } from "@/lib/composerEngineControls";
 import {
   ConversationAgentLogo,
   resolveConversationAgent,
@@ -199,6 +200,7 @@ export interface PrecisionChatPaneProps {
   fallbackMessages: readonly HubChatMessage[];
   isLoadingTranscript: boolean;
   agentActivity?: ChatAgentActivity;
+  sessionUsage?: SessionUsageSummary | null;
   queuedPrompts?: readonly ChatQueuedPrompt[];
   onSteerQueuedPrompt?: (id: string, body: string) => void;
   onRemoveQueuedPrompt?: (id: string) => void;
@@ -206,6 +208,9 @@ export interface PrecisionChatPaneProps {
   composerValue: string;
   onComposerChange: (next: string) => void;
   onSend: (finalText: string) => void;
+  onSwitchModel?: (modelId: string, command: string) => void;
+  onSwitchEffort?: (effortId: string, command: string) => void;
+  onRunSlashCommand?: (command: string) => void;
   onAnswerQuestion: (
     messageId: string,
     qIndex: number,
@@ -226,6 +231,7 @@ export function PrecisionChatPane({
   fallbackMessages,
   isLoadingTranscript,
   agentActivity,
+  sessionUsage,
   queuedPrompts = [],
   onSteerQueuedPrompt,
   onRemoveQueuedPrompt,
@@ -233,6 +239,9 @@ export function PrecisionChatPane({
   composerValue,
   onComposerChange,
   onSend,
+  onSwitchModel,
+  onSwitchEffort,
+  onRunSlashCommand,
   onAnswerQuestion,
   onOpenFileLink,
   onOpenWorkItem,
@@ -873,6 +882,15 @@ export function PrecisionChatPane({
         machineId={machineId}
         displayRef={displayRef}
         isZh={isZh}
+        agentBrand={
+          activeThread
+            ? resolveConversationAgent({
+                agentKind: activeThread.agentKind,
+                title: activeThread.title,
+              })
+            : "terminal"
+        }
+        sessionUsage={sessionUsage}
         agentActivity={agentActivity}
         queuedPrompts={queuedPrompts}
         onSteerQueuedPrompt={onSteerQueuedPrompt}
@@ -881,6 +899,9 @@ export function PrecisionChatPane({
         composerValue={composerValue}
         onComposerChange={onComposerChange}
         onSend={handleComposerSend}
+        onSwitchModel={onSwitchModel}
+        onSwitchEffort={onSwitchEffort}
+        onRunSlashCommand={onRunSlashCommand}
         attachNotice={attachNotice}
         onAttachNoticeChange={setAttachNotice}
       />
