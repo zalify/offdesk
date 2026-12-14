@@ -1,0 +1,211 @@
+import type {
+  CloudTaskList,
+  LocalAgentTaskRecord,
+  SpaceInfo,
+} from "@offdesk/shared";
+import type { PrecisionAgentMember } from "@/components/PrecisionDesktopShell.web";
+
+/** Scope ID representing the top-level Org overview (replaces the old "All Spaces" concept). */
+export const ORG_OVERVIEW_SCOPE_ID = "__all__";
+export const UNASSIGNED_SPACE_SCOPE_ID = "__unassigned__";
+
+const CUSTOM_ORG_NAME_KEY = "odk:custom-org-name:v1";
+
+const DEFAULT_SPACE_COLORS = [
+  "#2563eb",
+  "#059669",
+  "#7c3aed",
+  "#d97706",
+  "#e11d48",
+  "#0891b2",
+] as const;
+
+export interface UnifiedSpace {
+  /** Stable identifier: Hub `space.id` when backed locally, or `cloud:<list.id>` for cloud-only teams. */
+  id: string;
+  name: string;
+  kind: "local" | "cloud";
+  color: string;
+  localSpaceId: string | null;
+  cloudListId: string | null;
+  cloudListKey: string | null;
+  orgId: string | null;
+  orgName: string | null;
+  orgSlug: string | null;
+  openTaskCount: number;
+}
+
+function hashColor(seed: string): string {
+  let h = 2166136261;
+  for (let i = 0; i < seed.length; i += 1) {
+    h ^= seed.charCodeAt(i);
+    h = Math.imul(h, 16777619);
+  }
+  return DEFAULT_SPACE_COLORS[Math.abs(h) % DEFAULT_SPACE_COLORS.length];
+}
+
+function normalizeSpaceKey(name: string): string {
+  return name.trim().toLowerCase();
+}
+
+/**
+ * Unifies Hub local `SpaceInfo[]` with Offdesk Cloud Better Auth `organization`
+ * teams (`CloudTaskList[]`). Local & Cloud spaces sharing the same name merge
+ * into a single `UnifiedSpace` carrying both `localSpaceId` and `cloudListId`.
+ */
+export function deriveUnifiedSpaces(
+  hubSpaces: readonly SpaceInfo[],
+  cloudLists: readonly CloudTaskList[] = [],
+): UnifiedSpace[] {
+  const result: UnifiedSpace[] = [];
+  const byName = new Map<string, UnifiedSpace>();
+
+  for (const space of hubSpaces) {
+    const item: UnifiedSpace = {
+      id: space.id,
+      name: space.name,
+      kind: "local",
+      color: space.color || hashColor(space.name),
+      localSpaceId: space.id,
+      cloudListId: null,
+      cloudListKey: null,
+      orgId: null,
+      orgName: null,
+      orgSlug: null,
+      openTaskCount: 0,
+    };
+    result.push(item);
+    byName.set(normalizeSpaceKey(space.name), item);
+  }
+
+  for (const list of cloudLists) {
+    if (list.kind !== "team") continue;
+    const key = normalizeSpaceKey(list.name);
+    const existing = byName.get(key);
+    if (existing) {
+      existing.kind = "cloud";
+      existing.cloudListId = list.id;
+      existing.cloudListKey = list.key;
+      existing.orgId = list.org?.id ?? null;
+      existing.orgName = list.org?.name ?? null;
+      existing.orgSlug = list.org?.slug ?? list.orgSlug ?? null;
+      existing.openTaskCount = list.openCount;
+    } else {
+      const item: UnifiedSpace = {
+        id: `cloud:${list.id}`,
+        name: list.name,
+        kind: "cloud",
+        color: hashColor(list.name),
+        localSpaceId: null,
+        cloudListId: list.id,
+        cloudListKey: list.key,
+        orgId: list.org?.id ?? null,
+        orgName: list.org?.name ?? null,
+        orgSlug: list.org?.slug ?? list.orgSlug ?? null,
+        openTaskCount: list.openCount,
+      };
+      result.push(item);
+      byName.set(key, item);
+    }
+  }
+
+  return result;
+}
+
+/**
+ * Resolves the top-level Org display name:
+ * 1. User's custom name (persisted locally)
+ * 2. Connected Offdesk Cloud Better Auth `org.name` (e.g. "Zalify")
+ * 3. Default localized HQ name ("我的总部" / "My HQ")
+ */
+export function deriveActiveOrgName(params: {
+  customOrgName?: string | null;
+  cloudLists?: readonly CloudTaskList[];
+  isZh: boolean;
+}): string {
+  const custom = params.customOrgName?.trim();
+  if (custom) return custom;
+  for (const list of params.cloudLists ?? []) {
+    const name = list.org?.name?.trim();
+    if (name) return name;
+  }
+  return params.isZh ? "我的总部" : "My HQ";
+}
+
+export function readCustomOrgName(): string | null {
+  if (typeof window === "undefined" || !window.localStorage) return null;
+  try {
+    const val = window.localStorage.getItem(CUSTOM_ORG_NAME_KEY)?.trim();
+    return val || null;
+  } catch {
+    return null;
+  }
+}
+
+export function writeCustomOrgName(name: string | null): void {
+  if (typeof window === "undefined" || !window.localStorage) return;
+  try {
+    const trimmed = name?.trim() ?? "";
+    if (trimmed) {
+      window.localStorage.setItem(CUSTOM_ORG_NAME_KEY, trimmed);
+    } else {
+      window.localStorage.removeItem(CUSTOM_ORG_NAME_KEY);
+    }
+  } catch {
+    // Ignore storage errors
+  }
+}
+
+export function filterAgentsByUnifiedScope(
+  agents: readonly PrecisionAgentMember[],
+  scopeId: string,
+  unifiedSpaces: readonly UnifiedSpace[],
+): PrecisionAgentMember[] {
+  if (!scopeId || scopeId === ORG_OVERVIEW_SCOPE_ID) {
+    return [...agents];
+  }
+  if (scopeId === UNASSIGNED_SPACE_SCOPE_ID) {
+    return agents.filter((a) => !a.spaceId);
+  }
+  const space = unifiedSpaces.find(
+    (s) => s.id === scopeId || s.localSpaceId === scopeId || s.cloudListId === scopeId,
+  );
+  if (!space) {
+    return agents.filter((a) => a.spaceId === scopeId);
+  }
+  return agents.filter(
+    (a) =>
+      (space.localSpaceId && a.spaceId === space.localSpaceId) ||
+      (space.cloudListId && a.spaceId === space.cloudListId) ||
+      a.spaceId === space.id,
+  );
+}
+
+export function filterThreadsByUnifiedScope(
+  threads: readonly LocalAgentTaskRecord[],
+  scopeId: string,
+  agents: readonly PrecisionAgentMember[],
+  unifiedSpaces: readonly UnifiedSpace[],
+): LocalAgentTaskRecord[] {
+  if (!scopeId || scopeId === ORG_OVERVIEW_SCOPE_ID) {
+    return [...threads];
+  }
+  const scopedAgents = filterAgentsByUnifiedScope(agents, scopeId, unifiedSpaces);
+  const scopedTermIds = new Set<string>();
+  for (const agent of scopedAgents) {
+    if (agent.terminalId) scopedTermIds.add(agent.terminalId);
+    for (const sid of agent.sessionIds ?? []) {
+      if (sid) scopedTermIds.add(sid);
+    }
+  }
+  const space = unifiedSpaces.find((s) => s.id === scopeId);
+  const cloudKey = space?.cloudListKey?.toUpperCase() ?? null;
+
+  return threads.filter((t) => {
+    if (scopedTermIds.has(t.id)) return true;
+    if (cloudKey && t.cloudBinding?.listKey?.toUpperCase() === cloudKey) {
+      return true;
+    }
+    return false;
+  });
+}

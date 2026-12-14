@@ -67,10 +67,19 @@ import {
   MenuSeparator,
   MenuTrigger,
   NavRow,
+  Select,
+  SelectItem,
+  SelectPopup,
+  SelectTrigger,
+  SelectValue,
   StatusDot,
   UnstyledAction,
   type StatusDotTone,
 } from "@/components/odk-ui";
+import {
+  ORG_OVERVIEW_SCOPE_ID,
+  type UnifiedSpace,
+} from "@/lib/unifiedSpaces";
 import type {
   PrecisionAgentMember,
   PrecisionDotVariant,
@@ -108,6 +117,12 @@ export interface PrecisionSidebarProps {
   navItems: readonly { id: PrecisionNavItemId; labelKey: MessageKey }[];
   activeNav: PrecisionPrimaryView;
   onSelectNav: (nav: PrecisionPrimaryView) => void;
+
+  /** Top-level Org display name (e.g. "Zalify" or custom HQ name) + Unified Spaces. */
+  orgName?: string;
+  unifiedSpaces?: readonly UnifiedSpace[];
+  activeSpaceId?: string;
+  onSelectSpace?: (spaceId: string) => void;
 
   agents: readonly PrecisionAgentMember[];
   selectedAgentId?: string | null;
@@ -151,6 +166,10 @@ export function PrecisionSidebar({
   navItems,
   activeNav,
   onSelectNav,
+  orgName,
+  unifiedSpaces = [],
+  activeSpaceId = ORG_OVERVIEW_SCOPE_ID,
+  onSelectSpace,
   agents,
   selectedAgentId,
   isPixelOfficeOpen = false,
@@ -325,6 +344,37 @@ export function PrecisionSidebar({
             ⌘K
           </Button>
         </div>
+
+        {/* Linear/Slack-style Org → Space global switcher (keeps all 5 primary nav items intact) */}
+        {unifiedSpaces.length > 0 && onSelectSpace ? (
+          <div style={noDragRegionStyle} data-testid="precision-org-space-switcher">
+            <Select
+              value={activeSpaceId}
+              onValueChange={(val) => {
+                if (typeof val === "string") onSelectSpace(val);
+              }}
+            >
+              <SelectTrigger size="sm" className="w-full">
+                <SelectValue
+                  placeholder={orgName || (isZh ? "我的总部" : "My HQ")}
+                />
+              </SelectTrigger>
+              <SelectPopup>
+                <SelectItem value={ORG_OVERVIEW_SCOPE_ID}>
+                  {orgName || (isZh ? "我的总部" : "My HQ")}
+                  {isZh ? "（Org 总览）" : " (Org)"}
+                </SelectItem>
+                {unifiedSpaces.map((sp) => (
+                  <SelectItem key={sp.id} value={sp.id}>
+                    {sp.kind === "cloud"
+                      ? `${sp.name} · ${isZh ? "云端" : "Cloud"}`
+                      : sp.name}
+                  </SelectItem>
+                ))}
+              </SelectPopup>
+            </Select>
+          </div>
+        ) : null}
 
         {activeNav === "bots" && onNewAgent ? (
           <Button

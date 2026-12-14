@@ -21,6 +21,10 @@ import {
   X,
 } from "lucide-react";
 import type { LocalAgentTaskRecord, SpaceInfo } from "@offdesk/shared";
+import {
+  ORG_OVERVIEW_SCOPE_ID,
+  type UnifiedSpace,
+} from "@/lib/unifiedSpaces";
 import { cn } from "@/lib/cn";
 import { useVisualViewport } from "@/lib/hooks";
 import { useI18n } from "@/lib/i18n";
@@ -85,6 +89,11 @@ export interface PrecisionMobileShellProps {
   onNewAgent?: () => void;
   agents?: readonly PrecisionAgentMember[];
   spaces?: readonly SpaceInfo[];
+  unifiedSpaces?: readonly UnifiedSpace[];
+  orgName?: string;
+  onRenameOrg?: (nextName: string) => void;
+  activeSpaceId?: string;
+  onSelectSpace?: (spaceId: string) => void;
   onCreateSpace?: (input: { name: string; color?: string }) => Promise<SpaceInfo | void>;
   onMoveAgentToSpace?: (agentId: string, spaceId: string | null) => Promise<void>;
   onSelectAgent?: (agent: PrecisionAgentMember) => void;
@@ -145,6 +154,11 @@ export function PrecisionMobileShell({
   onNewAgent,
   agents = [],
   spaces = [],
+  unifiedSpaces = [],
+  orgName,
+  onRenameOrg,
+  activeSpaceId: controlledSpaceId,
+  onSelectSpace,
   onCreateSpace,
   onMoveAgentToSpace,
   onSelectAgent,
@@ -172,7 +186,19 @@ export function PrecisionMobileShell({
   const [stageSheetOpen, setStageSheetOpen] = useState(false);
   const [foldableStageOpen, setFoldableStageOpen] = useState(false);
   const [botChatOpen, setBotChatOpen] = useState(false);
-  const [activeOfficeSpaceId, setActiveOfficeSpaceId] = useState<string>("__all__");
+  const [internalSpaceId, setInternalSpaceId] = useState<string>(
+    ORG_OVERVIEW_SCOPE_ID,
+  );
+  const activeOfficeSpaceId = controlledSpaceId ?? internalSpaceId;
+  const handleSelectOfficeSpace = useCallback(
+    (next: string) => {
+      if (controlledSpaceId === undefined) {
+        setInternalSpaceId(next);
+      }
+      onSelectSpace?.(next);
+    },
+    [controlledSpaceId, onSelectSpace],
+  );
   const visualViewport = useVisualViewport();
 
   const iosTabItems = useMemo<NativeIosTabItem[]>(
@@ -936,9 +962,12 @@ export function PrecisionMobileShell({
                 <PrecisionPixelOffice
                   agents={agents}
                   spaces={spaces}
+                  unifiedSpaces={unifiedSpaces}
+                  orgName={orgName}
+                  onRenameOrg={onRenameOrg}
                   threads={threads}
                   selectedSpaceId={activeOfficeSpaceId}
-                  onSelectSpace={setActiveOfficeSpaceId}
+                  onSelectSpace={handleSelectOfficeSpace}
                   onCreateSpace={onCreateSpace}
                   onMoveAgentToSpace={onMoveAgentToSpace}
                   onOpenAgentWorkspace={(agent) => {
@@ -1273,9 +1302,12 @@ export function PrecisionMobileShell({
             <PrecisionPixelOffice
               agents={agents}
               spaces={spaces}
+              unifiedSpaces={unifiedSpaces}
+              orgName={orgName}
+              onRenameOrg={onRenameOrg}
               threads={threads}
               selectedSpaceId={activeOfficeSpaceId}
-              onSelectSpace={setActiveOfficeSpaceId}
+              onSelectSpace={handleSelectOfficeSpace}
               onCreateSpace={onCreateSpace}
               onMoveAgentToSpace={onMoveAgentToSpace}
               onOpenAgentWorkspace={(agent) => {

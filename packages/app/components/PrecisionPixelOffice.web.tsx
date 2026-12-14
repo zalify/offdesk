@@ -2,15 +2,20 @@ import React, { useEffect, useMemo, useRef, useState } from "react";
 import {
   Briefcase,
   Building2,
+  Cloud,
   Loader2,
   MessageSquare,
+  Pencil,
   Plus,
   Sparkles,
-  Users,
 } from "lucide-react";
 import type { LocalAgentTaskRecord, SpaceInfo } from "@offdesk/shared";
 import { cn } from "@/lib/cn";
 import { useI18n } from "@/lib/i18n";
+import {
+  filterAgentsByUnifiedScope,
+  type UnifiedSpace,
+} from "@/lib/unifiedSpaces";
 import {
   Badge,
   Button,
@@ -153,6 +158,11 @@ export function computePixelAgentSeat(
 export interface PrecisionPixelOfficeProps {
   agents: readonly PrecisionAgentMember[];
   spaces?: readonly SpaceInfo[];
+  /** Unified local + Offdesk Cloud spaces (takes precedence over raw `spaces` when provided). */
+  unifiedSpaces?: readonly UnifiedSpace[];
+  /** Top-level Org display name (e.g. "Zalify" from Better Auth Org, or user-customized HQ name). */
+  orgName?: string;
+  onRenameOrg?: (nextName: string) => void;
   threads?: readonly LocalAgentTaskRecord[];
   selectedSpaceId?: string;
   onSelectSpace?: (spaceId: string) => void;
@@ -208,6 +218,9 @@ function statusLabel(
 export function PrecisionPixelOffice({
   agents,
   spaces = [],
+  unifiedSpaces,
+  orgName,
+  onRenameOrg,
   threads = [],
   selectedSpaceId: controlledSpaceId,
   onSelectSpace,
@@ -221,6 +234,27 @@ export function PrecisionPixelOffice({
 }: PrecisionPixelOfficeProps) {
   const { locale } = useI18n();
   const isZh = locale === "zh-CN";
+  const resolvedOrgName = orgName?.trim() || (isZh ? "我的总部" : "My HQ");
+
+  const resolvedSpaces = useMemo<UnifiedSpace[]>(() => {
+    if (unifiedSpaces && unifiedSpaces.length > 0) return [...unifiedSpaces];
+    return spaces.map((s) => ({
+      id: s.id,
+      name: s.name,
+      kind: "local" as const,
+      color: s.color || "#2563eb",
+      localSpaceId: s.id,
+      cloudListId: null,
+      cloudListKey: null,
+      orgId: null,
+      orgName: null,
+      orgSlug: null,
+      openTaskCount: 0,
+    }));
+  }, [spaces, unifiedSpaces]);
+
+  const [renameOrgOpen, setRenameOrgOpen] = useState(false);
+  const [orgNameDraft, setOrgNameDraft] = useState(resolvedOrgName);
 
   const [internalSpaceId, setInternalSpaceId] = useState<string>(
     PIXEL_OFFICE_ALL_SPACE_ID,
@@ -247,8 +281,8 @@ export function PrecisionPixelOffice({
   const [moveError, setMoveError] = useState<string | null>(null);
 
   const visibleAgents = useMemo(
-    () => filterAgentsBySpace(agents, activeSpaceId),
-    [activeSpaceId, agents],
+    () => filterAgentsByUnifiedScope(agents, activeSpaceId, resolvedSpaces),
+    [activeSpaceId, agents, resolvedSpaces],
   );
 
   const [selectedAgentId, setSelectedAgentId] = useState<string | null>(
@@ -279,20 +313,24 @@ export function PrecisionPixelOffice({
   );
 
   const hasUnassigned = useMemo(
-    () => spaces.length > 0 && agents.some((a) => !a.spaceId),
-    [agents, spaces.length],
+    () => resolvedSpaces.length > 0 && agents.some((a) => !a.spaceId),
+    [agents, resolvedSpaces.length],
   );
 
   const activeSpaceObj = useMemo(
-    () => spaces.find((s) => s.id === activeSpaceId) ?? null,
-    [activeSpaceId, spaces],
+    () => resolvedSpaces.find((s) => s.id === activeSpaceId) ?? null,
+    [activeSpaceId, resolvedSpaces],
   );
 
   const spaceNameById = useMemo(() => {
-    const map = new Map<string, SpaceInfo>();
-    for (const s of spaces) map.set(s.id, s);
+    const map = new Map<string, UnifiedSpace>();
+    for (const s of resolvedSpaces) {
+      map.set(s.id, s);
+      if (s.localSpaceId) map.set(s.localSpaceId, s);
+      if (s.cloudListId) map.set(s.cloudListId, s);
+    }
     return map;
-  }, [spaces]);
+  }, [resolvedSpaces]);
 
   const threadById = useMemo(() => {
     const map = new Map<string, LocalAgentTaskRecord>();
@@ -328,8 +366,8 @@ export function PrecisionPixelOffice({
     if (activeSpaceId === PIXEL_OFFICE_UNASSIGNED_SPACE_ID) {
       return isZh ? "未分组空间" : "UNASSIGNED";
     }
-    return "ODK STUDIO";
-  }, [activeSpaceId, activeSpaceObj, isZh]);
+    return `${resolvedOrgName.toUpperCase().slice(0, 11)} HQ`;
+  }, [activeSpaceId, activeSpaceObj, isZh, resolvedOrgName]);
 
   const wallAccentColor = activeSpaceObj?.color || "#2563eb";
 
@@ -696,15 +734,19 @@ export function PrecisionPixelOffice({
                 value={PIXEL_OFFICE_ALL_SPACE_ID}
                 data-testid="pixel-office-space-all"
               >
-                <Users size={13} strokeWidth={1.8} />
-                <span>{isZh ? "全部空间" : "All Spaces"}</span>
+                <span className="inline-flex size-4 shrink-0 items-center justify-center rounded bg-foreground text-[10px] font-bold text-background">
+                  {(resolvedOrgName[0] ?? "O").toUpperCase()}
+                </span>
+                <span>{resolvedOrgName}</span>
                 <Badge variant="secondary" size="sm">
                   {agents.length}
                 </Badge>
               </TabsTab>
-              {spaces.map((space) => {
-                const count = agents.filter(
-                  (a) => a.spaceId === space.id,
+              {resolvedSpaces.map((space) => {
+                const count = filterAgentsByUnifiedScope(
+                  agents,
+                  space.id,
+                  resolvedSpaces,
                 ).length;
                 return (
                   <TabsTab
@@ -717,6 +759,9 @@ export function PrecisionPixelOffice({
                       style={{ backgroundColor: space.color || "#2563eb" }}
                     />
                     <span>{space.name}</span>
+                    {space.kind === "cloud" ? (
+                      <Cloud size={11} className="shrink-0 text-brand" />
+                    ) : null}
                     <Badge variant="secondary" size="sm">
                       {count}
                     </Badge>
@@ -736,6 +781,21 @@ export function PrecisionPixelOffice({
               ) : null}
             </TabsList>
           </Tabs>
+
+          {onRenameOrg ? (
+            <Button
+              variant="ghost"
+              size="xs"
+              onClick={() => {
+                setOrgNameDraft(resolvedOrgName);
+                setRenameOrgOpen(true);
+              }}
+              title={isZh ? "自定义组织/总部名称" : "Rename Org"}
+              data-testid="pixel-office-rename-org"
+            >
+              <Pencil size={11} strokeWidth={1.9} />
+            </Button>
+          ) : null}
 
           {onCreateSpace ? (
             <Button
@@ -789,11 +849,11 @@ export function PrecisionPixelOffice({
               <span className="text-[13px] font-semibold text-foreground">
                 {activeSpaceObj
                   ? isZh
-                    ? `${activeSpaceObj.name} · 像素空间`
-                    : `${activeSpaceObj.name} · Pixel Space`
+                    ? `${resolvedOrgName} · ${activeSpaceObj.name}`
+                    : `${resolvedOrgName} · ${activeSpaceObj.name}`
                   : isZh
-                    ? "ODK 像素空间"
-                    : "ODK Pixel Space"}
+                    ? `${resolvedOrgName} · 像素空间`
+                    : `${resolvedOrgName} · Pixel Space`}
               </span>
             </div>
             <span className="text-xs text-foreground-muted">
@@ -900,9 +960,11 @@ export function PrecisionPixelOffice({
                         <SelectItem value={PIXEL_OFFICE_UNASSIGNED_SPACE_ID}>
                           {isZh ? "默认空间（未分组）" : "Default Space (Unassigned)"}
                         </SelectItem>
-                        {spaces.map((space) => (
+                        {resolvedSpaces.map((space) => (
                           <SelectItem key={space.id} value={space.id}>
-                            {space.name}
+                            {space.kind === "cloud"
+                              ? `${space.name} (${isZh ? "云端" : "Cloud"})`
+                              : space.name}
                           </SelectItem>
                         ))}
                       </SelectPopup>
@@ -1046,6 +1108,59 @@ export function PrecisionPixelOffice({
           </CardPanel>
         </CardFrame>
       </div>
+
+      {/* Rename Org Dialog */}
+      <Dialog
+        open={renameOrgOpen}
+        onOpenChange={setRenameOrgOpen}
+        data-testid="pixel-office-rename-org-dialog"
+        maxWidth="sm"
+      >
+        <DialogHeader>
+          <DialogTitle>
+            {isZh ? "自定义组织（Org）名称" : "Customize Org Name"}
+          </DialogTitle>
+          <DialogDescription>
+            {isZh
+              ? "作为所有空间顶层的总览名称（例如 Zalify / 我的工作室）。"
+              : "Displayed as the top-level overview across all your Spaces."}
+          </DialogDescription>
+        </DialogHeader>
+        <DialogBody>
+          <Input
+            size="sm"
+            value={orgNameDraft}
+            onChange={(e) => setOrgNameDraft(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === "Enter" && !e.nativeEvent.isComposing) {
+                e.preventDefault();
+                onRenameOrg?.(orgNameDraft.trim());
+                setRenameOrgOpen(false);
+              }
+            }}
+            placeholder={isZh ? "例如：Zalify" : "e.g. Zalify"}
+          />
+        </DialogBody>
+        <DialogFooter>
+          <Button
+            variant="outline"
+            size="sm"
+            onClick={() => setRenameOrgOpen(false)}
+          >
+            {isZh ? "取消" : "Cancel"}
+          </Button>
+          <Button
+            variant="default"
+            size="sm"
+            onClick={() => {
+              onRenameOrg?.(orgNameDraft.trim());
+              setRenameOrgOpen(false);
+            }}
+          >
+            {isZh ? "保存" : "Save"}
+          </Button>
+        </DialogFooter>
+      </Dialog>
 
       {/* Create New Office Space Dialog */}
       <Dialog
