@@ -7,6 +7,10 @@ import type {
   SpaceInfo,
 } from "@offdesk/shared";
 import { loadCloudConfig, type CloudWorkspaceState } from "@/lib/cloudClient";
+import {
+  ORG_OVERVIEW_SCOPE_ID,
+  type UnifiedSpace,
+} from "@/lib/unifiedSpaces";
 import { CloudMigrationBanner } from "./CloudMigrationBanner.web";
 import type { LocalTaskRefStore } from "@/lib/localTaskRefs";
 import { useTheme } from "@/lib/theme";
@@ -87,7 +91,14 @@ export interface PrecisionWorkbenchProps {
   agents?: readonly PrecisionAgentMember[];
   /** Hub Spaces for isolating agents by project. */
   spaces?: readonly SpaceInfo[];
-  /** Create a new Hub Space (office). */
+  /** Unified local + Offdesk Cloud spaces (Org → Spaces). */
+  unifiedSpaces?: readonly UnifiedSpace[];
+  /** Top-level Org display name (e.g. "Zalify" from Better Auth Org or custom HQ name). */
+  orgName?: string;
+  onRenameOrg?: (nextName: string) => void;
+  activeSpaceId?: string;
+  onSelectSpace?: (spaceId: string) => void;
+  /** Create a new Hub Space. */
   onCreateSpace?: (input: { name: string; color?: string }) => Promise<SpaceInfo | void>;
   /** Move an AI Member to another Hub Space. */
   onMoveAgentToSpace?: (agentId: string, spaceId: string | null) => Promise<void>;
@@ -236,6 +247,11 @@ export function PrecisionWorkbench({
   onNewAgent,
   agents,
   spaces,
+  unifiedSpaces = [],
+  orgName,
+  onRenameOrg,
+  activeSpaceId = ORG_OVERVIEW_SCOPE_ID,
+  onSelectSpace,
   onCreateSpace,
   onMoveAgentToSpace,
   onSelectAgent,
@@ -289,6 +305,20 @@ export function PrecisionWorkbench({
   const [terminalDark, setTerminalDark] = useState<boolean>(readTerminalDark);
   const [selectedTaskListKey, setSelectedTaskListKey] =
     useState<TaskListFilter>("ALL");
+
+  // Keep Tasks Space filter in sync whenever the global Org → Space switcher changes.
+  useEffect(() => {
+    if (!activeSpaceId || activeSpaceId === ORG_OVERVIEW_SCOPE_ID) {
+      setSelectedTaskListKey("ALL");
+      return;
+    }
+    const matched = unifiedSpaces.find((s) => s.id === activeSpaceId);
+    if (matched?.cloudListKey) {
+      setSelectedTaskListKey(matched.cloudListKey);
+    } else if (matched) {
+      setSelectedTaskListKey("ODK");
+    }
+  }, [activeSpaceId, unifiedSpaces]);
 
   const cloudMigrationAuth = useMemo(() => {
     if (cloudWorkspace?.status !== "connected") return null;
@@ -572,11 +602,14 @@ export function PrecisionWorkbench({
       <div className="flex flex-col gap-3">
         <div className="flex flex-col gap-0.5">
           <div className="px-2.5 pb-1 font-sans text-xs font-medium text-foreground-muted">
-            {isZh ? "任务清单" : "Task Lists"}
+            {isZh ? "空间（Spaces）" : "Spaces"}
           </div>
           <NavRow
             active={selectedTaskListKey === "ALL"}
-            onClick={() => setSelectedTaskListKey("ALL")}
+            onClick={() => {
+              setSelectedTaskListKey("ALL");
+              onSelectSpace?.(ORG_OVERVIEW_SCOPE_ID);
+            }}
             className="text-[13px]"
             trailing={
               <span className="shrink-0 font-mono text-[11px] text-foreground-muted">
@@ -584,7 +617,7 @@ export function PrecisionWorkbench({
               </span>
             }
           >
-            <span className="truncate">{t("tasks.all")}</span>
+            <span className="truncate">{orgName || t("tasks.all")}</span>
           </NavRow>
           <NavRow
             active={selectedTaskListKey === "ODK"}
@@ -608,7 +641,7 @@ export function PrecisionWorkbench({
         {cloudTeamTaskLists.length > 0 ? (
           <div className="flex flex-col gap-0.5">
             <div className="px-2.5 pb-1 font-sans text-[11px] font-medium text-foreground-muted">
-              {isZh ? "云端团队清单" : "Cloud Team Lists"}
+              {isZh ? "云端空间" : "Cloud Spaces"}
             </div>
             {cloudTeamTaskLists.map((list) => {
               const active = selectedTaskListKey === list.key;
@@ -793,6 +826,11 @@ export function PrecisionWorkbench({
         onNewAgent={onNewAgent}
         agents={agents}
         spaces={spaces}
+        unifiedSpaces={unifiedSpaces}
+        orgName={orgName}
+        onRenameOrg={onRenameOrg}
+        activeSpaceId={activeSpaceId}
+        onSelectSpace={onSelectSpace}
         onCreateSpace={onCreateSpace}
         onMoveAgentToSpace={onMoveAgentToSpace}
         onSelectAgent={onSelectAgent}
@@ -817,6 +855,11 @@ export function PrecisionWorkbench({
       onNewAgent={onNewAgent}
       agents={agents}
       spaces={spaces}
+      unifiedSpaces={unifiedSpaces}
+      orgName={orgName}
+      onRenameOrg={onRenameOrg}
+      activeSpaceId={activeSpaceId}
+      onSelectSpace={onSelectSpace}
       onCreateSpace={onCreateSpace}
       onMoveAgentToSpace={onMoveAgentToSpace}
       onSelectAgent={onSelectAgent}

@@ -503,7 +503,13 @@ export class CloudClient {
     } catch (err) {
       if (!(err instanceof CloudApiError) || err.status !== 404) throw err
       const payload = await this.requestDirectJson<{
-        teams?: Array<{ id: string; name: string; slug?: string; key?: string }>
+        teams?: Array<{
+          id: string
+          name: string
+          slug?: string
+          key?: string
+          org?: { id: string; name: string; slug: string } | null
+        }>
       }>('GET', '/teams')
       const teams = Array.isArray(payload?.teams) ? payload.teams : []
       return [
@@ -514,14 +520,16 @@ export class CloudClient {
           orgSlug: 'me',
           openCount: 0,
           kind: 'personal',
+          org: null,
         },
         ...teams.map((team) => ({
           id: team.id,
           key: (team.key || team.name.slice(0, 3)).toUpperCase(),
           name: team.name,
-          orgSlug: team.slug || team.id,
+          orgSlug: team.org?.slug || team.slug || team.id,
           openCount: 0,
           kind: 'team' as const,
+          org: team.org ?? null,
         })),
       ]
     }

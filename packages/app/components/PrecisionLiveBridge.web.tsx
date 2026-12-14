@@ -35,6 +35,13 @@ import {
   type BotAskInfo,
 } from "@/lib/botAsksApi";
 import { patchTerminalBot } from "@/lib/terminalBotsApi";
+import {
+  ORG_OVERVIEW_SCOPE_ID,
+  deriveActiveOrgName,
+  deriveUnifiedSpaces,
+  readCustomOrgName,
+  writeCustomOrgName,
+} from "@/lib/unifiedSpaces";
 import { buildMcpConnectPrompt } from "@/lib/chatApprovalAndMcp";
 import { odkQueryClient } from "@/lib/queryClient";
 import { loadCloudConfig, useCloudWorkspace } from "@/lib/cloudClient";
@@ -237,6 +244,12 @@ export function PrecisionLiveBridge({
     number | null
   >(null);
   const [newTaskOpen, setNewTaskOpen] = useState(false);
+  const [activeSpaceId, setActiveSpaceId] = useState<string>(
+    ORG_OVERVIEW_SCOPE_ID,
+  );
+  const [customOrgName, setCustomOrgName] = useState<string | null>(() =>
+    readCustomOrgName(),
+  );
 
   const effectiveActiveThread = useMemo(
     () => resolveEffectiveActiveThread(records, activeThreadId),
@@ -452,6 +465,25 @@ export function PrecisionLiveBridge({
       effectiveHubConnected);
   const cloudLists = cloudOverride?.lists ?? mergedLists;
   const cloudTasks = cloudOverride?.tasks ?? mergedTasks;
+
+  const unifiedSpaces = useMemo(
+    () => deriveUnifiedSpaces(hubSpaces, cloudLists),
+    [cloudLists, hubSpaces],
+  );
+  const activeOrgName = useMemo(
+    () =>
+      deriveActiveOrgName({
+        customOrgName,
+        cloudLists,
+        isZh,
+      }),
+    [cloudLists, customOrgName, isZh],
+  );
+  const handleRenameOrg = useCallback((nextName: string) => {
+    const trimmed = nextName.trim() || null;
+    setCustomOrgName(trimmed);
+    writeCustomOrgName(trimmed);
+  }, []);
 
   const agentMembers = useMemo(
     () => deriveAgentMembers(hubBots, hubSnapshot?.agent_runs),
@@ -1143,10 +1175,23 @@ export function PrecisionLiveBridge({
 
   const handleMoveAgentToSpace = useCallback(
     async (agentId: string, spaceId: string | null) => {
-      await patchTerminalBot(agentId, { space_id: spaceId });
+      let targetLocalSpaceId = spaceId;
+      if (spaceId && spaceId.startsWith("cloud:")) {
+        // Cloud-only team Space without a local Hub Space yet: create the
+        // matching local Hub Space automatically so the Agent can move cleanly.
+        const cloudSpace = unifiedSpaces.find((s) => s.id === spaceId);
+        if (cloudSpace) {
+          const created = await createSpace({
+            name: cloudSpace.name,
+            color: cloudSpace.color,
+          });
+          targetLocalSpaceId = created.id;
+        }
+      }
+      await patchTerminalBot(agentId, { space_id: targetLocalSpaceId });
       await syncFromRealHub();
     },
-    [syncFromRealHub],
+    [syncFromRealHub, unifiedSpaces],
   );
 
   const handleStartAgentSession = useCallback(
@@ -1307,6 +1352,11 @@ export function PrecisionLiveBridge({
         }}
         agents={agentMembers}
         spaces={hubSpaces}
+        unifiedSpaces={unifiedSpaces}
+        orgName={activeOrgName}
+        onRenameOrg={handleRenameOrg}
+        activeSpaceId={activeSpaceId}
+        onSelectSpace={setActiveSpaceId}
         onCreateSpace={handleCreateSpace}
         onMoveAgentToSpace={handleMoveAgentToSpace}
         onSelectAgent={selectAgent}

@@ -47,6 +47,12 @@ export interface LocalAgentTaskRecord {
 
 export type CloudTaskListKind = 'personal' | 'team'
 
+export interface CloudOrgRef {
+  id: string
+  name: string
+  slug: string
+}
+
 export interface CloudTaskList {
   id: string
   orgSlug: string
@@ -54,6 +60,8 @@ export interface CloudTaskList {
   name: string
   kind: CloudTaskListKind
   openCount: number
+  /** Parent Offdesk Cloud Org (`orgs` table) that owns this Better Auth organization/team. */
+  org?: CloudOrgRef | null
 }
 
 export interface CloudTaskItem {

@@ -20,6 +20,12 @@ import {
 } from "@/lib/localTaskRefs";
 import { detectOS, isTauri, isTauriMobile } from "@/lib/platform";
 import { cn } from "@/lib/cn";
+import {
+  ORG_OVERVIEW_SCOPE_ID,
+  filterAgentsByUnifiedScope,
+  filterThreadsByUnifiedScope,
+  type UnifiedSpace,
+} from "@/lib/unifiedSpaces";
 import { PrecisionCommandPalette } from "./PrecisionCommandPalette.web";
 import { PrecisionPixelOffice } from "./PrecisionPixelOffice.web";
 import { PrecisionSidebar } from "./PrecisionSidebar.web";
@@ -334,7 +340,14 @@ export interface PrecisionDesktopShellProps {
   agents?: readonly PrecisionAgentMember[];
   /** Hub Spaces for isolating agents by project (e.g. ODK, Zalify). */
   spaces?: readonly SpaceInfo[];
-  /** Create a new Hub Space (office) from Pixel Office. */
+  /** Unified local + Offdesk Cloud spaces (Org → Spaces). */
+  unifiedSpaces?: readonly UnifiedSpace[];
+  /** Top-level Org display name (e.g. "Zalify" from Better Auth Org or custom HQ name). */
+  orgName?: string;
+  onRenameOrg?: (nextName: string) => void;
+  activeSpaceId?: string;
+  onSelectSpace?: (spaceId: string) => void;
+  /** Create a new Hub Space from Pixel Space. */
   onCreateSpace?: (input: { name: string; color?: string }) => Promise<SpaceInfo | void>;
   /** Move an AI Member (Bot) to another Hub Space (null = Default Space). */
   onMoveAgentToSpace?: (agentId: string, spaceId: string | null) => Promise<void>;
@@ -431,6 +444,11 @@ export function PrecisionDesktopShell({
   onNewAgent,
   agents = [],
   spaces = [],
+  unifiedSpaces = [],
+  orgName,
+  onRenameOrg,
+  activeSpaceId: controlledSpaceId,
+  onSelectSpace,
   onCreateSpace,
   onMoveAgentToSpace,
   onSelectAgent,
@@ -467,8 +485,18 @@ export function PrecisionDesktopShell({
   const [agentViewMode, setAgentViewMode] = useState<
     "office" | "workspace" | "thread"
   >("office");
-  const [activeOfficeSpaceId, setActiveOfficeSpaceId] = useState<string>(
-    "__all__",
+  const [internalSpaceId, setInternalSpaceId] = useState<string>(
+    ORG_OVERVIEW_SCOPE_ID,
+  );
+  const activeOfficeSpaceId = controlledSpaceId ?? internalSpaceId;
+  const handleSelectOfficeSpace = useCallback(
+    (next: string) => {
+      if (controlledSpaceId === undefined) {
+        setInternalSpaceId(next);
+      }
+      onSelectSpace?.(next);
+    },
+    [controlledSpaceId, onSelectSpace],
   );
   const [agentWorkspaceInitialTab, setAgentWorkspaceInitialTab] = useState<
     "sessions" | "tasks" | "dossier" | "artifacts"
@@ -512,7 +540,21 @@ export function PrecisionDesktopShell({
     return map;
   }, [agents]);
 
-  const regularThreads = sortedThreads;
+  const scopedAgents = useMemo(
+    () => filterAgentsByUnifiedScope(agents, activeOfficeSpaceId, unifiedSpaces),
+    [activeOfficeSpaceId, agents, unifiedSpaces],
+  );
+
+  const regularThreads = useMemo(
+    () =>
+      filterThreadsByUnifiedScope(
+        sortedThreads,
+        activeOfficeSpaceId,
+        agents,
+        unifiedSpaces,
+      ),
+    [activeOfficeSpaceId, agents, sortedThreads, unifiedSpaces],
+  );
 
   const activeThread = useMemo(
     () => resolveActiveThread(sortedThreads, activeThreadId),
@@ -800,7 +842,11 @@ export function PrecisionDesktopShell({
         navItems={PRECISION_NAV_ITEMS}
         activeNav={activeNav}
         onSelectNav={handleSelectNav}
-        agents={agents}
+        orgName={orgName}
+        unifiedSpaces={unifiedSpaces}
+        activeSpaceId={activeOfficeSpaceId}
+        onSelectSpace={handleSelectOfficeSpace}
+        agents={scopedAgents}
         selectedAgentId={agentViewMode === "office" ? null : (workspaceAgent?.id ?? null)}
         isPixelOfficeOpen={activeNav === "bots" && agentViewMode === "office"}
         onOpenPixelOffice={() => {
@@ -844,9 +890,12 @@ export function PrecisionDesktopShell({
           <PrecisionPixelOffice
             agents={agents}
             spaces={spaces}
+            unifiedSpaces={unifiedSpaces}
+            orgName={orgName}
+            onRenameOrg={onRenameOrg}
             threads={sortedThreads}
             selectedSpaceId={activeOfficeSpaceId}
-            onSelectSpace={setActiveOfficeSpaceId}
+            onSelectSpace={handleSelectOfficeSpace}
             onCreateSpace={onCreateSpace}
             onMoveAgentToSpace={onMoveAgentToSpace}
             onOpenAgentWorkspace={handleSelectAgentClick}

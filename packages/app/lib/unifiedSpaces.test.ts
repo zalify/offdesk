@@ -1,0 +1,123 @@
+import { describe, expect, it } from "vitest";
+import type { CloudTaskList, SpaceInfo } from "@offdesk/shared";
+import type { PrecisionAgentMember } from "@/components/PrecisionDesktopShell.web";
+import {
+  ORG_OVERVIEW_SCOPE_ID,
+  deriveActiveOrgName,
+  deriveUnifiedSpaces,
+  filterAgentsByUnifiedScope,
+} from "./unifiedSpaces";
+
+const HUB_SPACES: SpaceInfo[] = [
+  {
+    id: "sp-odk",
+    name: "ODK",
+    color: "#2563eb",
+    sort_order: 0,
+    created_at: 1000,
+    updated_at: 1000,
+  },
+  {
+    id: "sp-lab",
+    name: "个人实验",
+    color: "#7c3aed",
+    sort_order: 1,
+    created_at: 1000,
+    updated_at: 1000,
+  },
+];
+
+const CLOUD_LISTS: CloudTaskList[] = [
+  {
+    id: "personal",
+    orgSlug: "me",
+    key: "ME",
+    name: "Personal",
+    kind: "personal",
+    openCount: 3,
+    org: null,
+  },
+  {
+    id: "team-odk",
+    orgSlug: "zalify",
+    key: "ODK",
+    name: "ODK",
+    kind: "team",
+    openCount: 5,
+    org: { id: "org-1", name: "Zalify", slug: "zalify" },
+  },
+  {
+    id: "team-growth",
+    orgSlug: "zalify",
+    key: "ZAL",
+    name: "独立站增长",
+    kind: "team",
+    openCount: 8,
+    org: { id: "org-1", name: "Zalify", slug: "zalify" },
+  },
+];
+
+describe("deriveUnifiedSpaces & deriveActiveOrgName", () => {
+  it("merges matching local Hub spaces with Better Auth Cloud teams and skips personal list", () => {
+    const spaces = deriveUnifiedSpaces(HUB_SPACES, CLOUD_LISTS);
+    expect(spaces.map((s) => ({ id: s.id, name: s.name, kind: s.kind }))).toEqual([
+      { id: "sp-odk", name: "ODK", kind: "cloud" },
+      { id: "sp-lab", name: "个人实验", kind: "local" },
+      { id: "cloud:team-growth", name: "独立站增长", kind: "cloud" },
+    ]);
+    expect(spaces[0]).toMatchObject({
+      localSpaceId: "sp-odk",
+      cloudListId: "team-odk",
+      cloudListKey: "ODK",
+      orgName: "Zalify",
+    });
+  });
+
+  it("derives Org name from custom override, then Cloud Org, then localized default", () => {
+    expect(
+      deriveActiveOrgName({
+        customOrgName: "我的工作室",
+        cloudLists: CLOUD_LISTS,
+        isZh: true,
+      }),
+    ).toBe("我的工作室");
+    expect(
+      deriveActiveOrgName({
+        customOrgName: null,
+        cloudLists: CLOUD_LISTS,
+        isZh: true,
+      }),
+    ).toBe("Zalify");
+    expect(
+      deriveActiveOrgName({
+        customOrgName: null,
+        cloudLists: [],
+        isZh: true,
+      }),
+    ).toBe("我的总部");
+  });
+
+  it("filters agents by Org overview or UnifiedSpace", () => {
+    const spaces = deriveUnifiedSpaces(HUB_SPACES, CLOUD_LISTS);
+    const agents: PrecisionAgentMember[] = [
+      {
+        id: "a1",
+        terminalId: "t1",
+        machineId: "m1",
+        name: "ODK开发",
+        status: "working",
+        spaceId: "sp-odk",
+      },
+      {
+        id: "a2",
+        terminalId: "t2",
+        machineId: "m1",
+        name: "实验助手",
+        status: "idle",
+        spaceId: "sp-lab",
+      },
+    ];
+    expect(filterAgentsByUnifiedScope(agents, ORG_OVERVIEW_SCOPE_ID, spaces)).toHaveLength(2);
+    expect(filterAgentsByUnifiedScope(agents, "sp-odk", spaces).map((a) => a.id)).toEqual(["a1"]);
+  });
+});
