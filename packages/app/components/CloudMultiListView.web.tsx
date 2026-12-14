@@ -401,6 +401,10 @@ export interface CloudMultiListViewProps {
       tags?: string[];
     },
   ) => Promise<void> | void;
+  /** Optional local Hub conversations (used ONLY to show linked conversations on tasks, never injected as fake tasks). */
+  conversationThreads?: readonly LocalAgentTaskRecord[];
+  /** Open a specific conversation thread by id from a task's linked-conversations list. */
+  onOpenConversationThread?: (threadId: string) => void;
   /** Optional live Offdesk Cloud workspace for Cloud task comments & sync. */
   cloudWorkspace?: CloudWorkspaceState;
   /** Called when the user deletes a local Hub personal task. */
@@ -431,6 +435,8 @@ export function CloudMultiListView({
   searchQuery,
   onCreateLocalTask,
   onUpdateLocalTask,
+  conversationThreads,
+  onOpenConversationThread,
   cloudWorkspace,
   onDeleteLocalTask,
   onAssignTaskToBot,
@@ -762,6 +768,48 @@ export function CloudMultiListView({
     }
   };
 
+  const threadById = useMemo(() => {
+    const map = new Map<string, LocalAgentTaskRecord>();
+    for (const rec of conversationThreads ?? []) {
+      map.set(rec.id, rec);
+    }
+    return map;
+  }, [conversationThreads]);
+
+  const linkedConversationsByTaskRef = useMemo(() => {
+    const map = new Map<
+      string,
+      Array<{ thread: LocalAgentTaskRecord; agent: PrecisionAgentMember | null }>
+    >();
+    const seenByRef = new Map<string, Set<string>>();
+    const pushLink = (
+      ref: string,
+      thread: LocalAgentTaskRecord,
+      agent: PrecisionAgentMember | null,
+    ) => {
+      let seen = seenByRef.get(ref);
+      if (!seen) {
+        seen = new Set();
+        seenByRef.set(ref, seen);
+      }
+      if (seen.has(thread.id)) return;
+      seen.add(thread.id);
+      const list = map.get(ref) ?? [];
+      list.push({ thread, agent });
+      map.set(ref, list);
+    };
+    for (const agent of agents ?? []) {
+      const refs = agent.sessionTaskRefs ?? {};
+      for (const [tid, ref] of Object.entries(refs)) {
+        const rec = threadById.get(tid);
+        if (rec && ref) {
+          pushLink(ref, rec, agent);
+        }
+      }
+    }
+    return map;
+  }, [agents, threadById]);
+
   const handlePromoteSelect = (task: CloudTaskItem, targetListKey: string) => {
     setPromotingTaskId(null);
     onMoveToCloud?.(task, targetListKey);
@@ -1066,8 +1114,8 @@ export function CloudMultiListView({
                     : task.agentName
                       ? `${task.agentName}${task.machineName ? ` · ${task.machineName}` : ""}`
                       : isZh
-                        ? "交给 Bot 执行"
-                        : "Hand off to a Bot"}
+                        ? "交给智能体执行"
+                        : "Hand off to an Agent"}
                 </span>
               </div>
               {onOpenChat && (matchedAgent || task.agentName) ? (
@@ -1109,6 +1157,64 @@ export function CloudMultiListView({
               </div>
             ) : null}
           </div>
+
+          {/* Section 2.5: Linked Conversations (1:N task -> conversations) */}
+          {(() => {
+            const linked = linkedConversationsByTaskRef.get(task.ref) ?? [];
+            if (linked.length === 0) return null;
+            return (
+              <div className="flex flex-col gap-2 rounded-xl border border-border-outline bg-surface p-3">
+                <div className="flex items-center justify-between text-xs font-medium text-foreground-secondary">
+                  <span className="inline-flex items-center gap-1.5">
+                    <MessageSquare size={12} />
+                    <span>
+                      {isZh
+                        ? `关联对话 (${linked.length})`
+                        : `Linked chats (${linked.length})`}
+                    </span>
+                  </span>
+                </div>
+                <div className="flex flex-col gap-1">
+                  {linked.map(({ thread, agent: linkAgent }) => (
+                    <UnstyledAction
+                      key={thread.id}
+                      onClick={() =>
+                        onOpenConversationThread
+                          ? onOpenConversationThread(thread.id)
+                          : onOpenChat?.(task)
+                      }
+                      className="flex w-full items-center justify-between gap-2 rounded-lg border border-border-outline/70 bg-background/60 px-2.5 py-2 text-left transition-colors hover:border-brand/40 hover:bg-surface-hover/50"
+                    >
+                      <div className="flex min-w-0 flex-1 items-center gap-2">
+                        <StatusDot
+                          tone={
+                            thread.status === "in-progress"
+                              ? "run"
+                              : thread.status === "in-review"
+                                ? "wa"
+                                : "ok"
+                          }
+                          size="sm"
+                        />
+                        <span className="truncate text-xs font-medium text-foreground">
+                          {thread.title}
+                        </span>
+                        {linkAgent ? (
+                          <Badge variant="info" size="sm" className="shrink-0">
+                            {linkAgent.name}
+                          </Badge>
+                        ) : null}
+                      </div>
+                      <ArrowUpRight
+                        size={13}
+                        className="shrink-0 text-foreground-muted"
+                      />
+                    </UnstyledAction>
+                  ))}
+                </div>
+              </div>
+            );
+          })()}
 
           {/* Section 3: Markdown Description (Preview | Edit) */}
           <div className="flex flex-col gap-2">
@@ -1748,29 +1854,63 @@ export function CloudMultiListView({
                               </div>
                             </UnstyledAction>
 
-                            {/* Live Bot status pill */}
-                            {rowAgent || task.agentName ? (
-                              <ActionChip
-                                onClick={() => onOpenChat?.(task)}
-                                className="hidden shrink-0 rounded-full px-2 py-0.5 text-[11px] sm:inline-flex"
-                              >
-                                <StatusDot
-                                  tone={
-                                    rowAgent?.status === "working"
-                                      ? "run"
-                                      : rowAgent?.status === "waiting"
-                                        ? "wa"
-                                        : rowAgent?.status === "idle"
-                                          ? "ok"
-                                          : "offline"
-                                  }
-                                  size="sm"
-                                />
-                                <span className="max-w-[96px] truncate">
-                                  {rowAgent?.name ?? task.agentName}
-                                </span>
-                              </ActionChip>
-                            ) : null}
+                            {/* Live Agent / Linked Conversations pill */}
+                            {(() => {
+                              const linked =
+                                linkedConversationsByTaskRef.get(task.ref) ?? [];
+                              if (linked.length > 0) {
+                                const firstAgent = linked[0]?.agent ?? rowAgent;
+                                return (
+                                  <ActionChip
+                                    onClick={() =>
+                                      linked.length === 1 &&
+                                      onOpenConversationThread
+                                        ? onOpenConversationThread(
+                                            linked[0].thread.id,
+                                          )
+                                        : setSelectedTaskId(task.id)
+                                    }
+                                    className="hidden shrink-0 rounded-full px-2 py-0.5 text-[11px] sm:inline-flex"
+                                  >
+                                    <MessageSquare size={11} className="text-brand" />
+                                    <span className="max-w-[120px] truncate">
+                                      {firstAgent
+                                        ? isZh
+                                          ? `${firstAgent.name} · ${linked.length} 对话`
+                                          : `${firstAgent.name} · ${linked.length}`
+                                        : isZh
+                                          ? `${linked.length} 个对话`
+                                          : `${linked.length} chats`}
+                                    </span>
+                                  </ActionChip>
+                                );
+                              }
+                              if (rowAgent || task.agentName) {
+                                return (
+                                  <ActionChip
+                                    onClick={() => onOpenChat?.(task)}
+                                    className="hidden shrink-0 rounded-full px-2 py-0.5 text-[11px] sm:inline-flex"
+                                  >
+                                    <StatusDot
+                                      tone={
+                                        rowAgent?.status === "working"
+                                          ? "run"
+                                          : rowAgent?.status === "waiting"
+                                            ? "wa"
+                                            : rowAgent?.status === "idle"
+                                              ? "ok"
+                                              : "offline"
+                                      }
+                                      size="sm"
+                                    />
+                                    <span className="max-w-[96px] truncate">
+                                      {rowAgent?.name ?? task.agentName}
+                                    </span>
+                                  </ActionChip>
+                                );
+                              }
+                              return null;
+                            })()}
                           </div>
                         );
                       })

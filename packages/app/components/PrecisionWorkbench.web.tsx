@@ -517,6 +517,8 @@ export function PrecisionWorkbench({
             onSelectListKey={setSelectedTaskListKey}
             onCreateLocalTask={onCreateLocalTask}
             onUpdateLocalTask={onUpdateLocalTask}
+            conversationThreads={threads}
+            onOpenConversationThread={onOpenThread}
             cloudWorkspace={cloudWorkspace}
             onDeleteLocalTask={onDeleteLocalTask}
             onAssignTaskToBot={async (task, agent) => {
