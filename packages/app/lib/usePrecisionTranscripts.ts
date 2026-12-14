@@ -384,6 +384,30 @@ export function usePrecisionTranscripts({
         };
       }
 
+      const hasOpenWaitingRequest = Boolean(
+        hubSnapshot?.agent_runs?.some(
+          (run) =>
+            run.terminal_id === thread.id &&
+            !run.ended_at_ms &&
+            Boolean(run.request) &&
+            !run.request?.answer_sent_at_ms,
+        ) ||
+          hubSnapshot?.terminals?.some(
+            (term) =>
+              term.id === thread.id &&
+              (term.attention === "confirmation" ||
+                term.attention === "folder_trust"),
+          ),
+      );
+      if (hasOpenWaitingRequest) {
+        return {
+          busy: false,
+          phase: "idle",
+          startedAtMs: null,
+          sendError,
+        };
+      }
+
       if (pendingSince !== null) {
         const lastAgentAfterSend =
           lastMsg?.role === "agent" &&
@@ -448,6 +472,8 @@ export function usePrecisionTranscripts({
       return { busy: false, phase: "idle", startedAtMs: null, sendError };
     },
     [
+      hubSnapshot?.agent_runs,
+      hubSnapshot?.terminals,
       interruptedAtByThread,
       pendingTurnSinceByThread,
       sendErrorByThread,

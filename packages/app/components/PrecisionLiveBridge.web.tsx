@@ -9,19 +9,24 @@ import React, {
   useSyncExternalStore,
 } from "react";
 import type {
+  AgentRunInfo,
   CloudTaskItem,
   CloudTaskStatus,
   LocalAgentTaskRecord,
 } from "@offdesk/shared";
 import { BootScreen } from "@/components/BootScreen.web";
 import {
+  answerAgentRun,
   createTodo,
   deleteTodo,
   getDeviceId,
   patchTodo,
   renameTerminal,
+  requestControl,
   terminalWsUrl,
 } from "@/lib/api";
+import { waitingRunsByTerminal } from "@/lib/agentRunRequests";
+import { buildMcpConnectPrompt } from "@/lib/chatApprovalAndMcp";
 import { useCloudWorkspace } from "@/lib/cloudClient";
 import { cn } from "@/lib/cn";
 import {
@@ -697,6 +702,76 @@ export function PrecisionLiveBridge({
     [effectiveActiveThread, handleSendMessage],
   );
 
+  const [answeringRequestId, setAnsweringRequestId] = useState<string | null>(
+    null,
+  );
+  const [answerRequestErrorByRun, setAnswerRequestErrorByRun] = useState<
+    Record<string, string | null>
+  >({});
+
+  const waitingRunsMap = useMemo(
+    () => waitingRunsByTerminal(hubSnapshot?.agent_runs ?? []),
+    [hubSnapshot?.agent_runs],
+  );
+
+  const handleAnswerRunRequest = useCallback(
+    async (
+      run: AgentRunInfo,
+      answer: { approve?: boolean; option_id?: string },
+    ) => {
+      const request = run.request;
+      if (!request) return;
+      setAnsweringRequestId(request.id);
+      setAnswerRequestErrorByRun((prev) => ({ ...prev, [run.id]: null }));
+      const deviceId = getDeviceId();
+      const submit = () =>
+        answerAgentRun(run.id, {
+          request_id: request.id,
+          ...answer,
+          device_id: deviceId,
+        });
+      try {
+        let updated: AgentRunInfo;
+        try {
+          updated = await submit();
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : String(err);
+          if (
+            msg.toLowerCase().includes("take control") ||
+            msg.includes("409")
+          ) {
+            await requestControl(run.machine_id, deviceId);
+            updated = await submit();
+          } else {
+            throw err;
+          }
+        }
+        setHubSnapshot((prev) =>
+          prev
+            ? {
+                ...prev,
+                agent_runs: (prev.agent_runs ?? []).map((r) =>
+                  r.id === updated.id ? updated : r,
+                ),
+              }
+            : prev,
+        );
+        void syncFromRealHub();
+      } catch (err) {
+        const msg =
+          err instanceof Error
+            ? err.message
+            : isZh
+              ? "发送确认失败，请打开终端操作"
+              : "Failed to send response; try opening the terminal";
+        setAnswerRequestErrorByRun((prev) => ({ ...prev, [run.id]: msg }));
+      } finally {
+        setAnsweringRequestId((cur) => (cur === request.id ? null : cur));
+      }
+    },
+    [isZh, setHubSnapshot, syncFromRealHub],
+  );
+
   const renderChat = useCallback(
     ({
       activeThread,
@@ -728,6 +803,9 @@ export function PrecisionLiveBridge({
         Boolean(activeThread) && transcriptLoadingId === activeThread?.id;
       const activeAgent = activeThread
         ? (agentMembers.find((a) => a.terminalId === activeThread.id) ?? null)
+        : null;
+      const activeWaitingRun = activeThread
+        ? (waitingRunsMap.get(activeThread.id) ?? null)
         : null;
 
       return (
@@ -806,6 +884,31 @@ export function PrecisionLiveBridge({
                   setFocusedWorkItemNumber(itemNumber);
                   onSelectStageTab("task");
                 }}
+                waitingRun={activeWaitingRun}
+                answeringRequestId={answeringRequestId}
+                answerRequestError={
+                  activeWaitingRun
+                    ? (answerRequestErrorByRun[activeWaitingRun.id] ?? null)
+                    : null
+                }
+                onAnswerRunRequest={(run, answer) => {
+                  void handleAnswerRunRequest(run, answer);
+                }}
+                onConnectMcp={(serverName) => {
+                  if (!activeThread) return;
+                  const prompt = buildMcpConnectPrompt(
+                    activeThread.agentKind,
+                    serverName,
+                    isZh,
+                  );
+                  handleSendMessage(activeThread, prompt);
+                  if (prompt === "/mcp") {
+                    onSelectStageTab("terminal");
+                  }
+                }}
+                onOpenTerminal={() => {
+                  onSelectStageTab("terminal");
+                }}
               />
             </div>
           </div>
@@ -815,12 +918,16 @@ export function PrecisionLiveBridge({
     [
       agentMembers,
       answerQuestion,
+      answerRequestErrorByRun,
       answeredQuestions,
+      answeringRequestId,
       composerDraftsByThread,
+      handleAnswerRunRequest,
       handleRenameThread,
       handleSendMessage,
       interruptThread,
       isDark,
+      isZh,
       messagesByThread,
       queuedByThread,
       removeQueuedItem,
@@ -830,6 +937,7 @@ export function PrecisionLiveBridge({
       transcriptLoadingId,
       transcriptsByThread,
       usageByThread,
+      waitingRunsMap,
     ],
   );
 
