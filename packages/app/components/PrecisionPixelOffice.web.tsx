@@ -326,7 +326,7 @@ export function PrecisionPixelOffice({
   const wallSignText = useMemo(() => {
     if (activeSpaceObj) return activeSpaceObj.name.toUpperCase().slice(0, 14);
     if (activeSpaceId === PIXEL_OFFICE_UNASSIGNED_SPACE_ID) {
-      return isZh ? "未分组办公室" : "UNASSIGNED";
+      return isZh ? "未分组空间" : "UNASSIGNED";
     }
     return "ODK STUDIO";
   }, [activeSpaceId, activeSpaceObj, isZh]);
@@ -643,8 +643,8 @@ export function PrecisionPixelOffice({
         err instanceof Error
           ? err.message
           : isZh
-            ? "创建办公室失败，请重试"
-            : "Failed to create space",
+            ? "创建空间失败，请重试"
+            : "Failed to create Space",
       );
     } finally {
       setCreatingSpace(false);
@@ -680,7 +680,7 @@ export function PrecisionPixelOffice({
         className,
       )}
       data-testid="precision-pixel-office"
-      aria-label={isZh ? "像素虚拟办公室" : "Pixel Virtual Office"}
+      aria-label={isZh ? "像素空间" : "Pixel Space"}
     >
       {/* Top Coss UI Tabs Space Switcher + Live Status Summary */}
       <header className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-border-outline bg-surface px-4 py-2.5">
@@ -748,7 +748,7 @@ export function PrecisionPixelOffice({
               data-testid="pixel-office-new-space"
             >
               <Building2 size={12} strokeWidth={1.9} />
-              <span>{isZh ? "新建办公室" : "New Office"}</span>
+              <span>{isZh ? "新建空间" : "New Space"}</span>
             </Button>
           ) : null}
         </div>
@@ -789,11 +789,11 @@ export function PrecisionPixelOffice({
               <span className="text-[13px] font-semibold text-foreground">
                 {activeSpaceObj
                   ? isZh
-                    ? `${activeSpaceObj.name} 虚拟办公室`
-                    : `${activeSpaceObj.name} Virtual Office`
+                    ? `${activeSpaceObj.name} · 像素空间`
+                    : `${activeSpaceObj.name} · Pixel Space`
                   : isZh
-                    ? "ODK 虚拟办公室"
-                    : "ODK Virtual Office"}
+                    ? "ODK 像素空间"
+                    : "ODK Pixel Space"}
               </span>
             </div>
             <span className="text-xs text-foreground-muted">
@@ -874,7 +874,7 @@ export function PrecisionPixelOffice({
                 {onMoveAgentToSpace ? (
                   <div className="flex flex-col gap-1.5">
                     <div className="flex items-center justify-between text-xs font-medium text-foreground-muted">
-                      <span>{isZh ? "所属办公室" : "Assigned Office"}</span>
+                      <span>{isZh ? "所属空间" : "Space"}</span>
                       {movingAgentId === selectedAgent.id ? (
                         <Loader2 size={12} className="animate-spin text-brand" />
                       ) : null}
@@ -892,7 +892,7 @@ export function PrecisionPixelOffice({
                       >
                         <SelectValue
                           placeholder={
-                            isZh ? "选择所属办公室" : "Select office space"
+                            isZh ? "选择所属空间" : "Select Space"
                           }
                         />
                       </SelectTrigger>
@@ -984,8 +984,8 @@ export function PrecisionPixelOffice({
               <div className="flex flex-col items-center justify-center gap-2 py-8 text-center text-xs text-foreground-muted">
                 <span>
                   {isZh
-                    ? "当前办公室还没有智能体"
-                    : "No agents in this Office yet"}
+                    ? "当前空间还没有智能体"
+                    : "No agents in this Space yet"}
                 </span>
                 {onNewAgent ? (
                   <Button variant="outline" size="sm" onClick={onNewAgent}>
@@ -1001,8 +1001,8 @@ export function PrecisionPixelOffice({
               <div className="flex flex-col gap-1.5 border-t border-border-outline pt-3">
                 <div className="text-[11px] font-semibold uppercase tracking-wide text-foreground-muted">
                   {isZh
-                    ? `本办公室成员 (${visibleAgents.length})`
-                    : `Office Roster (${visibleAgents.length})`}
+                    ? `本空间成员 (${visibleAgents.length})`
+                    : `Space Roster (${visibleAgents.length})`}
                 </div>
                 <div className="flex flex-col gap-1">
                   {visibleAgents.map((agent) => {
@@ -1058,18 +1058,18 @@ export function PrecisionPixelOffice({
       >
         <DialogHeader>
           <DialogTitle>
-            {isZh ? "新建办公室（Space）" : "New Office Space"}
+            {isZh ? "新建空间（Space）" : "New Space"}
           </DialogTitle>
           <DialogDescription>
             {isZh
-              ? "为不同项目（如 ODK、Zalify）创建独立办公室，隔离开各自的智能体团队。"
-              : "Create an isolated office Space for each project (e.g. ODK, Zalify)."}
+              ? "为不同项目（如 ODK、Zalify）创建独立空间，隔离开各自的智能体团队。"
+              : "Create an isolated Space for each project (e.g. ODK, Zalify)."}
           </DialogDescription>
         </DialogHeader>
         <DialogBody className="flex flex-col gap-3">
           <div className="flex flex-col gap-1.5">
             <label className="text-xs font-medium text-foreground-secondary">
-              {isZh ? "办公室名称" : "Office Name"}
+              {isZh ? "空间名称" : "Space Name"}
             </label>
             <Input
               size="sm"
@@ -1145,7 +1145,7 @@ export function PrecisionPixelOffice({
             ) : (
               <>
                 <Plus size={13} strokeWidth={2} />
-                <span>{isZh ? "创建办公室" : "Create Office"}</span>
+                <span>{isZh ? "创建空间" : "Create Space"}</span>
               </>
             )}
           </Button>
