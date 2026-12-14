@@ -23,6 +23,10 @@ import {
 import { Switch as CossSwitch } from "@/components/ui/switch";
 import { Checkbox as CossCheckbox } from "@/components/ui/checkbox";
 import {
+  Radio as CossRadio,
+  RadioGroup as CossRadioGroup,
+} from "@/components/ui/radio-group";
+import {
   SegmentedControl as CossSegmentedControl,
   SegmentedControlItem as CossSegmentedControlItem,
 } from "@/components/ui/segmented-control";
@@ -152,6 +156,17 @@ export type CheckboxProps = React.ComponentProps<typeof CossCheckbox>;
 
 export function Checkbox(props: CheckboxProps): React.ReactElement {
   return <CossCheckbox {...props} />;
+}
+
+export type RadioGroupProps = React.ComponentProps<typeof CossRadioGroup>;
+export type RadioProps = React.ComponentProps<typeof CossRadio>;
+
+export function RadioGroup(props: RadioGroupProps): React.ReactElement {
+  return <CossRadioGroup {...props} />;
+}
+
+export function Radio(props: RadioProps): React.ReactElement {
+  return <CossRadio {...props} />;
 }
 
 export const SegmentedControl = CossSegmentedControl;
