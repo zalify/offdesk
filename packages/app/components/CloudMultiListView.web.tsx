@@ -964,7 +964,23 @@ export function CloudMultiListView({
                   }}
                 >
                   <SelectTrigger size="sm" className="w-[152px]">
-                    <SelectValue />
+                    <SelectValue>
+                      {editRecurrence === "FREQ=DAILY"
+                        ? isZh
+                          ? "每天"
+                          : "Daily"
+                        : editRecurrence === "FREQ=WEEKLY"
+                          ? isZh
+                            ? "每周"
+                            : "Weekly"
+                          : editRecurrence === "FREQ=MONTHLY"
+                            ? isZh
+                              ? "每月"
+                              : "Monthly"
+                            : isZh
+                              ? "不重复"
+                              : "Does not repeat"}
+                    </SelectValue>
                   </SelectTrigger>
                   <SelectPopup>
                     <SelectItem value="none">
