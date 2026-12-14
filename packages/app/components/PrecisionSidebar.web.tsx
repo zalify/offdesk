@@ -467,7 +467,13 @@ export function PrecisionSidebar({
                       </span>
                     }
                     trailing={
-                      runningCount > 0 ? (
+                      (agent.waitingCount ?? 0) > 0 ? (
+                        <Badge variant="warning" size="sm" className="shrink-0 font-mono text-[10px]">
+                          {isZh
+                            ? `${agent.waitingCount} 待决策`
+                            : `${agent.waitingCount} waiting`}
+                        </Badge>
+                      ) : runningCount > 0 ? (
                         <Badge variant="success" size="sm" className="shrink-0 font-mono text-[10px]">
                           {isZh ? `${runningCount} 运行` : `${runningCount} live`}
                         </Badge>

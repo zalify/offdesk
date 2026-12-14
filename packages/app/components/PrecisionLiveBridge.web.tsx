@@ -859,7 +859,11 @@ export function PrecisionLiveBridge({
       const isLoadingTranscript =
         Boolean(activeThread) && transcriptLoadingId === activeThread?.id;
       const activeAgent = activeThread
-        ? (agentMembers.find((a) => a.terminalId === activeThread.id) ?? null)
+        ? (agentMembers.find(
+            (a) =>
+              a.terminalId === activeThread.id ||
+              Boolean(a.sessionIds?.includes(activeThread.id)),
+          ) ?? null)
         : null;
       const activeWaitingRun = activeThread
         ? (waitingRunsMap.get(activeThread.id) ?? null)
@@ -893,7 +897,16 @@ export function PrecisionLiveBridge({
             <div className="flex min-h-0 flex-1 flex-col">
               <PrecisionChatPane
                 activeThread={activeThread}
-                displayRef={displayRef}
+                displayRef={
+                  activeAgent?.name ||
+                  displayRef ||
+                  (activeThread?.title
+                    ? activeThread.title
+                        .replace(/^[^\w\u4e00-\u9fa5]+/, "")
+                        .trim()
+                        .slice(0, 24)
+                    : "")
+                }
                 activeBotName={activeAgent?.name ?? null}
                 transcriptMessages={transcriptMessages}
                 fallbackMessages={threadMessages}

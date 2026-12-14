@@ -122,30 +122,39 @@ export function PrecisionAgentWorkspace({
     return set;
   }, [agent.sessionIds, agent.terminalId]);
 
+  const resolveLiveStatus = (
+    rec: LocalAgentTaskRecord,
+  ): "working" | "waiting" | "idle" => {
+    const live = agent.sessionStatuses?.[rec.id];
+    if (live) return live;
+    if (rec.status === "in-review") return "waiting";
+    return "idle";
+  };
+
   const agentThreads = useMemo(() => {
+    const rank = (s: "working" | "waiting" | "idle") =>
+      s === "waiting" ? 2 : s === "working" ? 1 : 0;
     return threads
       .filter((t) => sessionIdSet.has(t.id))
       .sort((a, b) => {
-        const aLive = a.status === "in-progress" || a.status === "in-review" ? 1 : 0;
-        const bLive = b.status === "in-progress" || b.status === "in-review" ? 1 : 0;
-        if (aLive !== bLive) return bLive - aLive;
+        const ra = rank(resolveLiveStatus(a));
+        const rb = rank(resolveLiveStatus(b));
+        if (ra !== rb) return rb - ra;
         return b.updatedAt - a.updatedAt;
       });
-  }, [sessionIdSet, threads]);
+  }, [agent.sessionStatuses, sessionIdSet, threads]);
 
   const activeThreads = useMemo(
     () =>
-      agentThreads.filter(
-        (t) => t.status === "in-progress" || t.status === "in-review",
-      ),
-    [agentThreads],
+      agentThreads.filter((t) => {
+        const s = resolveLiveStatus(t);
+        return s === "working" || s === "waiting";
+      }),
+    [agent.sessionStatuses, agentThreads],
   );
   const historyThreads = useMemo(
-    () =>
-      agentThreads.filter(
-        (t) => t.status !== "in-progress" && t.status !== "in-review",
-      ),
-    [agentThreads],
+    () => agentThreads.filter((t) => resolveLiveStatus(t) === "idle"),
+    [agent.sessionStatuses, agentThreads],
   );
 
   const agentDrafts = useMemo(() => {
@@ -363,6 +372,8 @@ export function PrecisionAgentWorkspace({
                   <div className="flex flex-col gap-1">
                     {activeThreads.map((rec) => {
                       const taskRef = agent.sessionTaskRefs?.[rec.id];
+                      const liveStatus = resolveLiveStatus(rec);
+                      const isWaiting = liveStatus === "waiting";
                       return (
                         <UnstyledAction
                           key={rec.id}
@@ -373,9 +384,7 @@ export function PrecisionAgentWorkspace({
                           <CardPanel className="flex flex-row items-center justify-between gap-4 px-4 py-3.5 transition-colors hover:bg-surface-hover/50">
                             <div className="min-w-0 flex-1">
                               <div className="flex flex-wrap items-center gap-2">
-                                <StatusDot
-                                  tone={statusToneForThread(rec.status)}
-                                />
+                                <StatusDot tone={isWaiting ? "wa" : "run"} />
                                 <span className="truncate text-[13.5px] font-semibold text-foreground">
                                   {cleanConversationTitle(rec.title) || rec.ref}
                                 </span>
@@ -384,19 +393,20 @@ export function PrecisionAgentWorkspace({
                                     {isZh ? `任务 ${taskRef}` : `Task ${taskRef}`}
                                   </Badge>
                                 ) : null}
-                                <Badge variant="success" size="sm">
-                                  {rec.status === "in-review"
+                                <Badge
+                                  variant={isWaiting ? "warning" : "success"}
+                                  size="sm"
+                                >
+                                  {isWaiting
                                     ? isZh
-                                      ? "等待确认"
-                                      : "Waiting"
+                                      ? "等待决策"
+                                      : "Needs decision"
                                     : isZh
                                       ? "运行中"
                                       : "Running"}
                                 </Badge>
                               </div>
                               <div className="mt-1 flex items-center gap-2 font-mono text-[11px] text-foreground-muted">
-                                <span>{rec.ref}</span>
-                                <span>·</span>
                                 <span className="truncate">
                                   {shortenCwd(rec.cwd)}
                                 </span>
@@ -421,8 +431,8 @@ export function PrecisionAgentWorkspace({
                 <div className="flex items-center justify-between px-1 text-[12px] font-medium text-foreground-muted">
                   <span>
                     {isZh
-                      ? `历史会话 (${historyThreads.length})`
-                      : `Conversations (${historyThreads.length})`}
+                      ? `空闲 / 历史会话 (${historyThreads.length})`
+                      : `Idle / History (${historyThreads.length})`}
                   </span>
                 </div>
                 {historyThreads.length === 0 ? (
