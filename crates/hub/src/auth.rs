@@ -311,6 +311,9 @@ fn scoped_route(
         ("POST", "/api/mode/control" | "/api/mode/release") => Some(CONTROL),
         // Listed only as far as the token's machines go
         ("GET", "/api/machines") => Some(ANY),
+        ("GET", "/api/machines/usage") => Some(ANY),
+        ("POST", "/api/machines/usage/refresh") => Some(ANY),
+        ("POST", "/api/machines/{machine_id}/usage/refresh") => Some(ANY),
         _ => None,
     }
 }

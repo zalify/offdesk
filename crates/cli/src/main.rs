@@ -1570,6 +1570,18 @@ enum Commands {
         #[arg(long)]
         json: bool,
     },
+    /// Show remaining LLM quota / usage across machines (Claude Code, Codex, Antigravity)
+    Usage {
+        /// Ask online machines to re-collect usage before printing
+        #[arg(long)]
+        refresh: bool,
+        /// Include offline registered hosts
+        #[arg(long)]
+        all: bool,
+        /// Machine-readable JSON on stdout
+        #[arg(long)]
+        json: bool,
+    },
     /// Print clickable links that download files (or open folders) from this
     /// machine in the Offdesk app
     Fetch {
@@ -2759,6 +2771,9 @@ async fn run(cli: Cli) -> Result<(), CliError> {
             }
             None => commands::machines::run(&hub_client, json, all).await,
         },
+        Commands::Usage { refresh, all, json } => {
+            commands::usage::run(&hub_client, refresh, all, json).await
+        }
         Commands::Ls { machine, json } => commands::ls::run(&hub_client, machine, json).await,
         Commands::Tui { machine, watch } => {
             commands::tui::run_tui(&resolved, &hub_client, machine, watch).await

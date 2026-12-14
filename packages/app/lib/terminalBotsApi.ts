@@ -1,6 +1,6 @@
 // Client for terminal Bots and the work-item ledger (hub routes in terminal_bots.rs).
 
-import type { AgentPermissionMode, BotSleepState, InstalledAgent, StartAgentRun, StartedAgentRun } from "@offdesk/shared";
+import type { AgentPermissionMode, BotSleepState, InstalledAgent, MachineModelUsageSnapshot, StartAgentRun, StartedAgentRun } from "@offdesk/shared";
 import { orchRequest } from "./orchestrationApi";
 import { spaceScopeQuery, type SpaceScope } from "./botsModel";
 
@@ -334,6 +334,32 @@ export async function listMachineAgents(
     signal,
   );
   return agents ?? [];
+}
+
+/** Remaining LLM usage snapshots across all machines owned by the user. */
+export async function listMachinesUsage(
+  signal?: AbortSignal,
+): Promise<MachineModelUsageSnapshot[]> {
+  const snapshots = await orchRequest<MachineModelUsageSnapshot[]>(
+    "GET",
+    "/api/machines/usage",
+    undefined,
+    signal,
+  );
+  return snapshots ?? [];
+}
+
+/** Ask a single machine to re-collect its remaining LLM usage immediately. */
+export async function refreshMachineUsage(machineId: string): Promise<void> {
+  await orchRequest<unknown>(
+    "POST",
+    `/api/machines/${encodeURIComponent(machineId)}/usage/refresh`,
+  );
+}
+
+/** Ask all online machines to re-collect their remaining LLM usage immediately. */
+export async function refreshAllMachinesUsage(): Promise<void> {
+  await orchRequest<unknown>("POST", "/api/machines/usage/refresh");
 }
 
 // --- the Space's dispatcher (hub routes in dispatcher.rs) ------------------------------

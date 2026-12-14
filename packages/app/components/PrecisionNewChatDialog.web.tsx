@@ -10,6 +10,7 @@ import type { InstalledAgent } from "@offdesk/shared";
 import { cn } from "@/lib/cn";
 import { useI18n } from "@/lib/i18n";
 import { listMachineAgents } from "@/lib/terminalBotsApi";
+import { useMachineModelUsage } from "@/lib/useMachineModelUsage";
 import {
   ActionChip,
   Badge,
@@ -20,6 +21,7 @@ import {
   DialogFooter,
   DialogHeader,
   DialogTitle,
+  InlineMachineUsageStrip,
   Input,
   SelectableCard,
 } from "@/components/odk-ui";
@@ -89,6 +91,7 @@ export function PrecisionNewChatDialog({
   const [machineId, setMachineId] = useState<string>(
     defaultMachineId || selectableMachines[0]?.id || "",
   );
+  const modelUsage = useMachineModelUsage(open);
   const [engine, setEngine] = useState<NewChatEngine>("antigravity");
   const [cwd, setCwd] = useState<string>(defaultCwd || recentCwds[0] || "~");
   const [label, setLabel] = useState<string>("");
@@ -285,6 +288,14 @@ export function PrecisionNewChatDialog({
               })}
             </div>
           )}
+          {machineId ? (
+            <InlineMachineUsageStrip
+              snapshot={modelUsage.byMachineId[machineId]}
+              loading={modelUsage.loading}
+              locale={isZh ? "zh" : "en"}
+              className="pt-0.5"
+            />
+          ) : null}
         </div>
 
         {/* Engine selector */}

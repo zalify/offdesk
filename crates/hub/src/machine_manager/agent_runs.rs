@@ -1046,6 +1046,28 @@ impl MachineManager {
             .map(|conn| conn.installed_agents.clone())
     }
 
+    /// Remaining LLM usage snapshots across all known machines belonging to `user_id`.
+    pub async fn model_usage_snapshots_for_user(
+        &self,
+        user_id: &str,
+    ) -> Vec<offdesk_protocol::MachineModelUsageSnapshot> {
+        let known = self.list_known_machines_for_user(user_id).await;
+        let machines = self.machines.lock().await;
+        known
+            .into_iter()
+            .map(|info| {
+                let conn = machines.get(&info.id);
+                offdesk_protocol::MachineModelUsageSnapshot {
+                    machine_id: info.id,
+                    machine_name: info.name,
+                    online: conn.is_some(),
+                    node_version: conn.and_then(|c| c.version.clone()),
+                    usage: conn.and_then(|c| c.latest_model_usage.clone()),
+                }
+            })
+            .collect()
+    }
+
     /// A terminal's attention changed: its open run waits on a person while the screen
     /// shows a confirmation, and works again once it's gone.
     pub(super) fn on_run_attention(

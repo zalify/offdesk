@@ -28,6 +28,7 @@ pub mod terminal_bots;
 pub mod todo;
 pub mod tokens;
 pub mod tui;
+pub mod usage;
 pub mod vault;
 pub mod version;
 pub mod wait;

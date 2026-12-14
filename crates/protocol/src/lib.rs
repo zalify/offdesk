@@ -1386,6 +1386,75 @@ pub struct InstalledAgent {
     pub version: Option<String>,
 }
 
+/// One rate-limit / quota window for a coding agent's LLM account (e.g. 5-hour or 7-day).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct ModelUsageBucket {
+    /// Short identifier, e.g. `"5h"`, `"7d"`, `"gemini-5h"`, `"gemini-weekly"`.
+    pub id: String,
+    /// Human-readable label, e.g. `"5h"`, `"7d"`, `"Gemini · 5h"`.
+    pub label: String,
+    /// Remaining quota percentage in `0.0..=100.0`.
+    pub remaining_percent: f64,
+    /// Optional model group name (e.g. `"Gemini Models"`, `"Claude and GPT models"`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub group: Option<String>,
+    /// Optional window identifier (`"5h"`, `"7d"`, `"weekly"`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub window: Option<String>,
+    /// Optional ISO-8601 UTC timestamp when this window resets.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resets_at: Option<String>,
+}
+
+/// Remaining LLM quota snapshot for one coding agent CLI on a machine.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct ProviderModelUsage {
+    /// Which coding agent (`claude`, `codex`, `antigravity`).
+    pub agent: RunAgent,
+    /// Account email or identifier if known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub account: Option<String>,
+    /// Subscription / plan tier label if known (e.g. `"Ultra"`, `"Plus"`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plan: Option<String>,
+    /// Remaining quota windows (5h, 7d, model groups).
+    #[serde(default)]
+    pub buckets: Vec<ModelUsageBucket>,
+    /// Optional extra credits balance string (e.g. Codex credits balance).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub credits_balance: Option<String>,
+    /// Where the reading came from (`"live"`, `"cache"`, `"session_log"`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<String>,
+    /// Non-fatal status/error note when unavailable.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+    /// Unix epoch ms when this provider's data was last updated.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub updated_at_ms: Option<i64>,
+}
+
+/// Aggregated LLM remaining usage snapshot reported by one machine.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct MachineModelUsage {
+    #[serde(default)]
+    pub providers: Vec<ProviderModelUsage>,
+    /// Unix epoch ms when the node collected this snapshot.
+    pub collected_at_ms: i64,
+}
+
+/// Machine-tagged snapshot used in Hub REST responses.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct MachineModelUsageSnapshot {
+    pub machine_id: String,
+    pub machine_name: String,
+    pub online: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub node_version: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub usage: Option<MachineModelUsage>,
+}
+
 /// Where the node listens for agents' hooks and reports (`offdesk hook`, `offdesk run`):
 /// a Unix socket in the config directory, readable only by its user.
 pub fn agent_socket_path() -> std::path::PathBuf {
@@ -2208,6 +2277,10 @@ pub enum HubToMachine {
     /// `MachineToHub::InstalledAgents`.
     #[serde(rename = "probe_agents")]
     ProbeAgents,
+    /// Collect current remaining LLM usage for installed coding agents; answered with
+    /// `MachineToHub::ModelUsage`.
+    #[serde(rename = "probe_model_usage")]
+    ProbeModelUsage,
     #[serde(rename = "open_preview_stream")]
     OpenPreviewStream {
         stream_id: String,
@@ -2909,6 +2982,9 @@ pub enum MachineToHub {
     /// The coding agent CLIs this node found, sent after it registers.
     #[serde(rename = "installed_agents")]
     InstalledAgents { agents: Vec<InstalledAgent> },
+    /// Remaining LLM usage snapshot for the coding agents logged in on this machine.
+    #[serde(rename = "model_usage")]
+    ModelUsage { usage: MachineModelUsage },
     #[serde(rename = "agent_signal")]
     AgentSignal {
         terminal_id: String,
@@ -3023,6 +3099,11 @@ pub enum BrowserEvent {
     MachineStats {
         machine_id: String,
         stats: ResourceStats,
+    },
+    #[serde(rename = "machine_model_usage")]
+    MachineModelUsage {
+        machine_id: String,
+        usage: MachineModelUsage,
     },
     #[serde(rename = "mode_changed")]
     ModeChanged {
