@@ -26,6 +26,12 @@ import {
   terminalWsUrl,
 } from "@/lib/api";
 import { waitingRunsByTerminal } from "@/lib/agentRunRequests";
+import {
+  answerBotAsk,
+  filterOpenBotAsksForThread,
+  skipBotAsk,
+  type BotAskInfo,
+} from "@/lib/botAsksApi";
 import { buildMcpConnectPrompt } from "@/lib/chatApprovalAndMcp";
 import { odkQueryClient } from "@/lib/queryClient";
 import { loadCloudConfig, useCloudWorkspace } from "@/lib/cloudClient";
@@ -192,6 +198,8 @@ export function PrecisionLiveBridge({
     setHubDrafts,
     hubBots,
     hubSpaces,
+    hubBotAsks,
+    setHubBotAsks,
     adoptDialog,
     setAdoptDialog,
     syncFromRealHub,
@@ -793,6 +801,59 @@ export function PrecisionLiveBridge({
   const [answerRequestErrorByRun, setAnswerRequestErrorByRun] = useState<
     Record<string, string | null>
   >({});
+  const [answeringBotAskId, setAnsweringBotAskId] = useState<string | null>(
+    null,
+  );
+  const [botAskError, setBotAskError] = useState<string | null>(null);
+
+  const handleAnswerBotAsk = useCallback(
+    async (
+      ask: BotAskInfo,
+      answer: { option_id?: string; text?: string },
+    ) => {
+      setAnsweringBotAskId(ask.id);
+      setBotAskError(null);
+      try {
+        await answerBotAsk(ask.id, answer);
+        setHubBotAsks((prev) => prev.filter((item) => item.id !== ask.id));
+        void syncFromRealHub();
+      } catch (err) {
+        setBotAskError(
+          err instanceof Error
+            ? err.message
+            : isZh
+              ? "提交答复失败，请重试"
+              : "Failed to submit answer",
+        );
+      } finally {
+        setAnsweringBotAskId(null);
+      }
+    },
+    [isZh, setHubBotAsks, syncFromRealHub],
+  );
+
+  const handleSkipBotAsk = useCallback(
+    async (ask: BotAskInfo) => {
+      setAnsweringBotAskId(ask.id);
+      setBotAskError(null);
+      try {
+        await skipBotAsk(ask.id);
+        setHubBotAsks((prev) => prev.filter((item) => item.id !== ask.id));
+        void syncFromRealHub();
+      } catch (err) {
+        setBotAskError(
+          err instanceof Error
+            ? err.message
+            : isZh
+              ? "跳过失败，请重试"
+              : "Failed to skip ask",
+        );
+      } finally {
+        setAnsweringBotAskId(null);
+      }
+    },
+    [isZh, setHubBotAsks, syncFromRealHub],
+  );
 
   const waitingRunsMap = useMemo(
     () => waitingRunsByTerminal(hubSnapshot?.agent_runs ?? []),
@@ -990,6 +1051,19 @@ export function PrecisionLiveBridge({
                 onAnswerRunRequest={(run, answer) => {
                   void handleAnswerRunRequest(run, answer);
                 }}
+                openBotAsks={filterOpenBotAsksForThread(
+                  hubBotAsks,
+                  activeThread?.id,
+                  activeAgent?.id,
+                )}
+                answeringBotAskId={answeringBotAskId}
+                botAskError={botAskError}
+                onAnswerBotAsk={(ask, answer) => {
+                  void handleAnswerBotAsk(ask, answer);
+                }}
+                onSkipBotAsk={(ask) => {
+                  void handleSkipBotAsk(ask);
+                }}
                 onConnectMcp={(serverName) => {
                   if (!activeThread) return;
                   const prompt = buildMcpConnectPrompt(
@@ -1016,11 +1090,16 @@ export function PrecisionLiveBridge({
       answerQuestion,
       answerRequestErrorByRun,
       answeredQuestions,
+      answeringBotAskId,
       answeringRequestId,
+      botAskError,
       composerDraftsByThread,
+      handleAnswerBotAsk,
       handleAnswerRunRequest,
       handleRenameThread,
       handleSendMessage,
+      handleSkipBotAsk,
+      hubBotAsks,
       interruptThread,
       isDark,
       isZh,
