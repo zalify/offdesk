@@ -741,7 +741,6 @@ export function CloudMultiListView({
                   }
                 }}
                 placeholder={isZh ? "任务标题" : "Task title"}
-                className="font-sans text-[14.5px] font-semibold sm:text-[14.5px]"
               />
             ) : (
               <h3 className="m-0 font-sans text-[15px] font-semibold leading-snug text-foreground">
@@ -768,10 +767,7 @@ export function CloudMultiListView({
                   >
                     <SelectTrigger
                       size="sm"
-                      className={cn(
-                        "h-7 w-auto min-w-[112px] text-xs font-medium",
-                        statusBadgeToneClass(task.status),
-                      )}
+                      className="w-auto min-w-[120px]"
                       data-testid="task-detail-status-select"
                     >
                       <SelectValue>
@@ -815,7 +811,7 @@ export function CloudMultiListView({
                     });
                   }}
                   aria-label={isZh ? "开始日期" : "Start date"}
-                  className="w-[128px] font-mono text-xs sm:text-xs"
+                  className="w-[136px]"
                 />
                 <span className="text-foreground-muted">→</span>
                 <Input
@@ -831,7 +827,7 @@ export function CloudMultiListView({
                     });
                   }}
                   aria-label={isZh ? "截止日期" : "Due date"}
-                  className="w-[128px] font-mono text-xs sm:text-xs"
+                  className="w-[136px]"
                 />
               </div>
 
@@ -870,7 +866,7 @@ export function CloudMultiListView({
                       }
                     }}
                     placeholder={isZh ? "+ 标签" : "+ tag"}
-                    className="w-24 text-xs sm:text-xs"
+                    className="w-24"
                   />
                 ) : null}
               </div>
