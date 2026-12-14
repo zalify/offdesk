@@ -4,9 +4,11 @@ import {
   ChevronDown,
   ChevronLeft,
   ChevronRight,
+  Clock,
   Folder,
   FolderTree,
   GitBranch,
+  Hash,
   List,
   Menu,
   MessageSquare,
@@ -32,6 +34,11 @@ import {
   FOLDABLE_RAIL_WIDTH,
   resolveMobileFormFactor,
 } from "@/lib/mobileFormFactor";
+import {
+  SIDEBAR_THREAD_SORT_STORAGE_KEY,
+  sortThreadsByMode,
+  type SidebarThreadSortMode,
+} from "@/lib/precisionThreadGrouping";
 import {
   formatThreadDisplayRef,
   groupThreadsByProject,
@@ -183,6 +190,19 @@ export function PrecisionMobileShell({
       }
     },
   );
+  const [threadSortMode, setThreadSortMode] = useState<SidebarThreadSortMode>(
+    () => {
+      if (typeof window === "undefined") return "recent";
+      try {
+        const saved = window.localStorage.getItem(
+          SIDEBAR_THREAD_SORT_STORAGE_KEY,
+        );
+        return saved === "ref" ? "ref" : "recent";
+      } catch {
+        return "recent";
+      }
+    },
+  );
   const [collapsedProjects, setCollapsedProjects] = useState<
     Record<string, boolean>
   >({});
@@ -197,6 +217,17 @@ export function PrecisionMobileShell({
     },
     [],
   );
+  const handleToggleThreadSortMode = useCallback(() => {
+    setThreadSortMode((prev) => {
+      const next: SidebarThreadSortMode = prev === "recent" ? "ref" : "recent";
+      try {
+        window.localStorage.setItem(SIDEBAR_THREAD_SORT_STORAGE_KEY, next);
+      } catch {
+        // Ignore storage errors.
+      }
+      return next;
+    });
+  }, []);
   const toggleProjectCollapsed = useCallback((projectKey: string) => {
     setCollapsedProjects((prev) => ({
       ...prev,
@@ -219,6 +250,10 @@ export function PrecisionMobileShell({
   const regularThreads = useMemo(
     () => sortedThreads.filter((r) => !agentTerminalIds.has(r.id)),
     [agentTerminalIds, sortedThreads],
+  );
+  const orderedFlatThreads = useMemo(
+    () => sortThreadsByMode(regularThreads, threadSortMode),
+    [regularThreads, threadSortMode],
   );
 
   const activeThread = useMemo(() => {
@@ -469,11 +504,51 @@ export function PrecisionMobileShell({
                 ? `对话 (${regularThreads.length})`
                 : `Chats (${regularThreads.length})`}
             </span>
-            <div
-              className="inline-flex items-center rounded-md border border-border-outline bg-background-secondary/70 p-0.5"
-              role="group"
-              aria-label={isZh ? "对话分组方式" : "Chat grouping"}
-            >
+            <div className="inline-flex items-center gap-1">
+              {threadViewMode === "recent" ? (
+                <div
+                  className="inline-flex items-center rounded-md border border-border-outline bg-background-secondary/70 p-0.5"
+                  role="group"
+                  aria-label={isZh ? "对话排序方式" : "Chat sort order"}
+                >
+                  <IconButton
+                    variant="ghost"
+                    size="icon-xs"
+                    active={threadSortMode === "recent"}
+                    aria-label={
+                      threadSortMode === "recent"
+                        ? isZh
+                          ? "按最近交互排序（点击切换按编号）"
+                          : "Sorted by recent activity (tap for issue ID)"
+                        : isZh
+                          ? "按编号倒序（点击切换按最近交互）"
+                          : "Sorted by issue ID (tap for recent activity)"
+                    }
+                    title={
+                      threadSortMode === "recent"
+                        ? isZh
+                          ? "按最近交互排序"
+                          : "Recent activity"
+                        : isZh
+                          ? "按编号倒序"
+                          : "Issue ID"
+                    }
+                    onClick={handleToggleThreadSortMode}
+                    className="h-6 w-6 rounded-[5px] bg-surface text-foreground shadow-xs"
+                  >
+                    {threadSortMode === "recent" ? (
+                      <Clock size={13} strokeWidth={2} />
+                    ) : (
+                      <Hash size={13} strokeWidth={2} />
+                    )}
+                  </IconButton>
+                </div>
+              ) : null}
+              <div
+                className="inline-flex items-center rounded-md border border-border-outline bg-background-secondary/70 p-0.5"
+                role="group"
+                aria-label={isZh ? "对话分组方式" : "Chat grouping"}
+              >
               <IconButton
                 variant="ghost"
                 size="icon-xs"
@@ -508,6 +583,7 @@ export function PrecisionMobileShell({
               >
                 <FolderTree size={13} strokeWidth={2} />
               </IconButton>
+            </div>
             </div>
           </div>
 
@@ -647,7 +723,7 @@ export function PrecisionMobileShell({
                   </div>
                 );
               })
-            : regularThreads.map((rec) => {
+            : orderedFlatThreads.map((rec) => {
                 const active = activeThread?.id === rec.id;
                 const ref = formatThreadDisplayRef(rec);
                 const agentBrand = resolveConversationAgent(rec);
