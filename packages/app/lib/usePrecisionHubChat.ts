@@ -15,47 +15,15 @@ import {
   localTaskRefStore,
   type LocalTaskRefStore,
 } from "./localTaskRefs";
+import { routeHubWsEvent } from "./hubEventRouter";
 import { openSocket } from "./secureTransport";
 
-const HUB_STATE_SYNC_EVENT_TYPES = new Set([
-  "terminal_bots_changed",
-  "bot_sleep_state_changed",
-  "terminal_created",
-  "terminal_updated",
-  "terminal_destroyed",
-  "terminal_reachable_changed",
-  "terminal_attention",
-  "agent_session_created",
-  "agent_session_updated",
-  "agent_session_destroyed",
-  "agent_run_updated",
-  "agent_transcript_delta",
-  "bot_ask_created",
-  "bot_ask_answered",
-  "bot_ask_updated",
-  "todo_created",
-  "todo_updated",
-  "todo_deleted",
-  "draft_created",
-  "draft_updated",
-  "draft_deleted",
-  "machine_online",
-  "machine_offline",
-  "machine_removed",
-]);
-
-/** Returns true when a `/ws/events` frame represents a Hub roster/state change. */
+/**
+ * Returns true when a `/ws/events` frame represents a Hub roster/state change.
+ * Uses domain-prefix routing via `routeHubWsEvent` instead of a hardcoded allowlist.
+ */
 export function isHubStateSyncEvent(raw: Record<string, unknown>): boolean {
-  const directType = typeof raw.type === "string" ? raw.type : null;
-  if (directType && HUB_STATE_SYNC_EVENT_TYPES.has(directType)) return true;
-  const nested = raw.event;
-  if (nested && typeof nested === "object") {
-    const nestedType = (nested as Record<string, unknown>).type;
-    if (typeof nestedType === "string" && HUB_STATE_SYNC_EVENT_TYPES.has(nestedType)) {
-      return true;
-    }
-  }
-  return false;
+  return routeHubWsEvent(raw).kind === "state-sync";
 }
 
 // ── Public Types ──────────────────────────────────────────────────────────────
