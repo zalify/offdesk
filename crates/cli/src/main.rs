@@ -1537,7 +1537,8 @@ enum Commands {
         #[command(subcommand)]
         action: DraftAction,
     },
-    /// Personal & agent-linked todos (`today`, `inbox`, `add`, `done`, `defer`, `ls`)
+    /// Personal & agent-linked tasks/todos (`add`, `today`, `inbox`, `done`, `defer`, `ls`)
+    #[command(visible_alias = "task", alias = "tasks")]
     Todo {
         #[command(subcommand)]
         action: Option<TodoAction>,

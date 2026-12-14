@@ -846,9 +846,7 @@ export function PrecisionLiveBridge({
       onToggleStage: () => void;
       hideHeader?: boolean;
     }) => {
-      const displayRef = activeThread
-        ? formatThreadDisplayRef(activeThread)
-        : "ODK";
+      const displayRef = activeThread?.cloudBinding?.cloudRef ?? "";
       const dotVariant = activeThread
         ? resolveThreadDotVariant(activeThread.status)
         : "idle";

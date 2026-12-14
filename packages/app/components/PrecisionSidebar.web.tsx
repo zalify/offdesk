@@ -742,7 +742,8 @@ export function PrecisionSidebar({
 
                               {wt.threads.map((record) => {
                                 const isActive = activeThread?.id === record.id;
-                                const displayRef = formatThreadRef(record);
+                                const linkedRef =
+                                  record.cloudBinding?.cloudRef ?? null;
                                 const agentBrand = resolveConversationAgent(record);
                                 const cleanTitle = cleanConversationTitle(record.title);
                                 return (
@@ -764,7 +765,11 @@ export function PrecisionSidebar({
                                         record,
                                       });
                                     }}
-                                    title={`${displayRef} · ${cleanTitle}`}
+                                    title={
+                                      linkedRef
+                                        ? `${linkedRef} · ${cleanTitle}`
+                                        : cleanTitle
+                                    }
                                     leading={
                                       <ConversationAgentLogo
                                         agent={agentBrand}
@@ -772,16 +777,18 @@ export function PrecisionSidebar({
                                       />
                                     }
                                   >
-                                    <span
-                                      className={cn(
-                                        "shrink-0 font-mono text-[11px] font-medium",
-                                        isActive
-                                          ? "text-brand"
-                                          : "text-foreground-muted",
-                                      )}
-                                    >
-                                      {displayRef}
-                                    </span>
+                                    {linkedRef ? (
+                                      <span
+                                        className={cn(
+                                          "shrink-0 font-mono text-[11px] font-medium",
+                                          isActive
+                                            ? "text-brand"
+                                            : "text-foreground-muted",
+                                        )}
+                                      >
+                                        {linkedRef}
+                                      </span>
+                                    ) : null}
                                     <span className="min-w-0 flex-1 truncate">
                                       {cleanTitle}
                                     </span>
@@ -797,7 +804,7 @@ export function PrecisionSidebar({
                 })
               : orderedFlatThreads.map((record) => {
                   const isActive = activeThread?.id === record.id;
-                  const displayRef = formatThreadRef(record);
+                  const linkedRef = record.cloudBinding?.cloudRef ?? null;
                   const agentBrand = resolveConversationAgent(record);
                   const cleanTitle = cleanConversationTitle(record.title);
                   const ownerAgent = agentByTerminalId?.get(record.id) ?? null;
@@ -822,8 +829,10 @@ export function PrecisionSidebar({
                       }}
                       title={
                         ownerAgent
-                          ? `${ownerAgent.name} · ${displayRef} · ${cleanTitle}`
-                          : `${displayRef} · ${cleanTitle}`
+                          ? `${ownerAgent.name} · ${cleanTitle}`
+                          : linkedRef
+                            ? `${linkedRef} · ${cleanTitle}`
+                            : cleanTitle
                       }
                       leading={
                         <ConversationAgentLogo agent={agentBrand} size={14} />
@@ -840,14 +849,16 @@ export function PrecisionSidebar({
                         ) : undefined
                       }
                     >
-                      <span
-                        className={cn(
-                          "shrink-0 font-mono text-[11px] font-medium",
-                          isActive ? "text-brand" : "text-foreground-muted",
-                        )}
-                      >
-                        {displayRef}
-                      </span>
+                      {linkedRef ? (
+                        <span
+                          className={cn(
+                            "shrink-0 font-mono text-[11px] font-medium",
+                            isActive ? "text-brand" : "text-foreground-muted",
+                          )}
+                        >
+                          {linkedRef}
+                        </span>
+                      ) : null}
                       <span className="min-w-0 flex-1 truncate">{cleanTitle}</span>
                     </NavRow>
                   );

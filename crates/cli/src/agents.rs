@@ -285,6 +285,35 @@ pub fn hook(agent: &str, event: &str, args: &[String]) {
     if let Some(signal) = signal {
         let _ = report(Some(run_agent), "hooks", signal);
     }
+    let in_odk_terminal = std::env::var_os("OFFDESK_TERMINAL_ID").is_some()
+        || std::env::var_os("OFFDESK_SESSION").is_some();
+    if event == "SessionStart" && in_odk_terminal {
+        const ODK_TASK_HINT: &str = "You are running inside ODK. When the user asks to create, track, or update a task/todo (e.g. '设为待办', '建个任务', '加到待办'), run `offdesk task add \"<title>\" --note \"<details>\"` (also supports `offdesk task ls|done|edit|defer`). For long docs/specs or interactive wireframes, use `offdesk draft write --title \"...\"` or `offdesk artifact push`.";
+        match run_agent {
+            RunAgent::Claude => {
+                println!(
+                    "{}",
+                    serde_json::json!({
+                        "hookSpecificOutput": {
+                            "hookEventName": "SessionStart",
+                            "additionalContext": ODK_TASK_HINT,
+                        }
+                    })
+                );
+                return;
+            }
+            RunAgent::Antigravity => {
+                println!(
+                    "{}",
+                    serde_json::json!({
+                        "additionalContext": ODK_TASK_HINT,
+                    })
+                );
+                return;
+            }
+            _ => {}
+        }
+    }
     if run_agent == RunAgent::Antigravity {
         // Antigravity hooks must return a JSON object on stdout.
         println!("{{}}");
