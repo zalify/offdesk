@@ -3,6 +3,14 @@ import type { LocalAgentTaskRecord } from "@offdesk/shared";
 export const SIDEBAR_THREAD_VIEW_STORAGE_KEY = "offdesk:sidebar-thread-view";
 export type SidebarThreadViewMode = "recent" | "project";
 
+export const SIDEBAR_THREAD_SORT_STORAGE_KEY = "offdesk:sidebar-thread-sort";
+export type SidebarThreadSortMode = "recent" | "ref";
+
+export function parseRefSequence(ref: string): number {
+  const match = ref.match(/(\d+)$/);
+  return match ? Number(match[1]) : 0;
+}
+
 export interface ThreadWorktreeBucket {
   key: string;
   name: string | null;
@@ -129,6 +137,24 @@ export function sortActiveThreads(
     if (statusDiff !== 0) return statusDiff;
     if (a.updatedAt !== b.updatedAt) return b.updatedAt - a.updatedAt;
     return a.ref.localeCompare(b.ref);
+  });
+}
+
+export function sortThreadsByMode(
+  records: readonly LocalAgentTaskRecord[],
+  mode: SidebarThreadSortMode = "recent",
+): LocalAgentTaskRecord[] {
+  return [...records].sort((a, b) => {
+    if (mode === "ref") {
+      const refDiff = parseRefSequence(b.ref) - parseRefSequence(a.ref);
+      if (refDiff !== 0) return refDiff;
+      if (a.updatedAt !== b.updatedAt) return b.updatedAt - a.updatedAt;
+      return b.ref.localeCompare(a.ref);
+    }
+    if (a.updatedAt !== b.updatedAt) return b.updatedAt - a.updatedAt;
+    const refDiff = parseRefSequence(b.ref) - parseRefSequence(a.ref);
+    if (refDiff !== 0) return refDiff;
+    return b.ref.localeCompare(a.ref);
   });
 }
 

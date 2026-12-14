@@ -1,12 +1,14 @@
-import React, { useCallback, useEffect, useState, type ReactNode } from "react";
+import React, { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
 import {
   CheckSquare,
   ChevronDown,
   ChevronRight,
+  Clock,
   Copy,
   Folder,
   FolderTree,
   GitBranch,
+  Hash,
   List,
   MessageSquare,
   Moon,
@@ -30,7 +32,10 @@ import {
 } from "@/lib/themes";
 import {
   groupThreadsByProject,
+  SIDEBAR_THREAD_SORT_STORAGE_KEY,
   SIDEBAR_THREAD_VIEW_STORAGE_KEY,
+  sortThreadsByMode,
+  type SidebarThreadSortMode,
   type SidebarThreadViewMode,
 } from "@/lib/precisionThreadGrouping";
 import { cn } from "@/lib/cn";
@@ -183,6 +188,19 @@ export function PrecisionSidebar({
       }
     },
   );
+  const [threadSortMode, setThreadSortMode] = useState<SidebarThreadSortMode>(
+    () => {
+      if (typeof window === "undefined") return "recent";
+      try {
+        const saved = window.localStorage.getItem(
+          SIDEBAR_THREAD_SORT_STORAGE_KEY,
+        );
+        return saved === "ref" ? "ref" : "recent";
+      } catch {
+        return "recent";
+      }
+    },
+  );
   const [collapsedProjects, setCollapsedProjects] = useState<
     Record<string, boolean>
   >({});
@@ -205,6 +223,23 @@ export function PrecisionSidebar({
       }
     },
     [],
+  );
+
+  const handleToggleThreadSortMode = useCallback(() => {
+    setThreadSortMode((prev) => {
+      const next: SidebarThreadSortMode = prev === "recent" ? "ref" : "recent";
+      try {
+        window.localStorage.setItem(SIDEBAR_THREAD_SORT_STORAGE_KEY, next);
+      } catch {
+        // Ignore storage errors in private / SSR contexts.
+      }
+      return next;
+    });
+  }, []);
+
+  const orderedFlatThreads = useMemo(
+    () => sortThreadsByMode(regularThreads, threadSortMode),
+    [regularThreads, threadSortMode],
   );
 
   const toggleProjectCollapsed = useCallback((projectKey: string) => {
@@ -459,11 +494,52 @@ export function PrecisionSidebar({
                   ? `对话 (${regularThreads.length})`
                   : `Chats (${regularThreads.length})`}
               </span>
-              <div
-                className="inline-flex items-center rounded-md border border-border-outline bg-background-secondary/70 p-0.5"
-                role="group"
-                aria-label={isZh ? "对话分组方式" : "Chat grouping"}
-              >
+              <div className="inline-flex items-center gap-1">
+                {threadViewMode === "recent" ? (
+                  <div
+                    className="inline-flex items-center rounded-md border border-border-outline bg-background-secondary/70 p-0.5"
+                    role="group"
+                    aria-label={isZh ? "对话排序方式" : "Chat sort order"}
+                  >
+                    <IconButton
+                      variant="ghost"
+                      size="icon-xs"
+                      active={threadSortMode === "recent"}
+                      data-testid="precision-threads-sort-toggle"
+                      aria-label={
+                        threadSortMode === "recent"
+                          ? isZh
+                            ? "当前：按最近交互排序（点击切换为按编号倒序）"
+                            : "Sorted by recent activity (click to sort by issue ID)"
+                          : isZh
+                            ? "当前：按编号倒序（点击切换为按最近交互排序）"
+                            : "Sorted by issue ID (click to sort by recent activity)"
+                      }
+                      title={
+                        threadSortMode === "recent"
+                          ? isZh
+                            ? "按最近交互排序 · 点击切换按编号"
+                            : "Sort: Recent activity · Click for Issue ID"
+                          : isZh
+                            ? "按编号倒序 · 点击切换按最近交互"
+                            : "Sort: Issue ID · Click for Recent activity"
+                      }
+                      onClick={handleToggleThreadSortMode}
+                      className="h-5 w-5 rounded-[5px] bg-surface text-foreground shadow-xs"
+                    >
+                      {threadSortMode === "recent" ? (
+                        <Clock size={12} strokeWidth={2} />
+                      ) : (
+                        <Hash size={12} strokeWidth={2} />
+                      )}
+                    </IconButton>
+                  </div>
+                ) : null}
+                <div
+                  className="inline-flex items-center rounded-md border border-border-outline bg-background-secondary/70 p-0.5"
+                  role="group"
+                  aria-label={isZh ? "对话分组方式" : "Chat grouping"}
+                >
                 <IconButton
                   variant="ghost"
                   size="icon-xs"
@@ -500,6 +576,7 @@ export function PrecisionSidebar({
                 >
                   <FolderTree size={12} strokeWidth={2} />
                 </IconButton>
+              </div>
               </div>
             </div>
 
@@ -675,7 +752,7 @@ export function PrecisionSidebar({
                     </div>
                   );
                 })
-              : regularThreads.map((record) => {
+              : orderedFlatThreads.map((record) => {
                   const isActive = activeThread?.id === record.id;
                   const displayRef = formatThreadRef(record);
                   const agentBrand = resolveConversationAgent(record);

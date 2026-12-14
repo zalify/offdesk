@@ -7,6 +7,10 @@ import {
   createLocalTaskRefStore,
   createMemoryStorage,
 } from "@/lib/localTaskRefs";
+import {
+  parseRefSequence,
+  sortThreadsByMode,
+} from "@/lib/precisionThreadGrouping";
 import { resolveEffectiveActiveThread } from "@/lib/precisionLiveDerivations";
 import { PrecisionConfirmCard } from "./PrecisionConfirmCard.web";
 import {
@@ -151,6 +155,23 @@ describe("PrecisionDesktopShell pure state & layout helpers", () => {
     expect(resolveEffectiveActiveThread([olderRec, newerRec], null)?.id).toBe(
       resolveActiveThread(sortActiveThreads([olderRec, newerRec]), null)?.id,
     );
+
+    // Flat sort modes: "recent" sorts strictly by last interaction freshness (updatedAt desc),
+    // while "ref" sorts by numeric issue ID descending (ODK-44 > ODK-36 > ODK-9).
+    const r9: LocalAgentTaskRecord = { ...localRec, id: "t9", ref: "ODK-9", updatedAt: 500 };
+    const r36: LocalAgentTaskRecord = { ...localRec, id: "t36", ref: "ODK-36", updatedAt: 999 };
+    const r44: LocalAgentTaskRecord = { ...localRec, id: "t44", ref: "ODK-44", updatedAt: 700 };
+    expect(parseRefSequence("ODK-44")).toBe(44);
+    expect(sortThreadsByMode([r9, r36, r44], "recent").map((r) => r.ref)).toEqual([
+      "ODK-36",
+      "ODK-44",
+      "ODK-9",
+    ]);
+    expect(sortThreadsByMode([r9, r36, r44], "ref").map((r) => r.ref)).toEqual([
+      "ODK-44",
+      "ODK-36",
+      "ODK-9",
+    ]);
   });
 
   it("formats Relay status pill labels and dot variants across locales", () => {

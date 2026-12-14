@@ -128,14 +128,27 @@ export function usePrecisionHubState({
         setHubSnapshot(snapshot);
         const sessions = snapshot.agent_sessions ?? [];
         const customTitleById = new Map<string, string>();
+        const lastActivityByTerminalId = new Map<string, number>();
+        const recordActivity = (id: string, ts?: number | null) => {
+          if (typeof ts === "number" && Number.isFinite(ts) && ts > 0) {
+            const prev = lastActivityByTerminalId.get(id) ?? 0;
+            if (ts > prev) lastActivityByTerminalId.set(id, ts);
+          }
+        };
         for (const term of snapshot.terminals ?? []) {
           const custom = term.custom_title?.trim();
           if (custom) customTitleById.set(term.id, custom);
+          recordActivity(term.id, term.last_activity_ms);
         }
         const runAgentByTerminalId = new Map<string, string>();
         for (const run of snapshot.agent_runs ?? []) {
           if (run.terminal_id && run.agent && run.agent !== "other") {
             runAgentByTerminalId.set(run.terminal_id, run.agent);
+          }
+          if (run.terminal_id) {
+            recordActivity(run.terminal_id, run.updated_at_ms);
+            recordActivity(run.terminal_id, run.ended_at_ms);
+            recordActivity(run.terminal_id, run.started_at_ms);
           }
         }
         const existingById = new Map(
@@ -224,6 +237,13 @@ export function usePrecisionHubState({
           for (const item of liveItems) {
             const hubRec = refBySession.get(item.id);
             if (!hubRec || !isOdkRef(hubRec.local_ref)) continue;
+            const createdAt = hubRec.created_at || item.createdAt || nowMs;
+            const freshestActivity = Math.max(
+              lastActivityByTerminalId.get(item.id) ?? 0,
+              existingById.get(item.id)?.updatedAt ?? 0,
+              hubRec.updated_at ?? 0,
+              createdAt,
+            );
             reconciled.push({
               id: item.id,
               ref: hubRec.local_ref,
@@ -232,8 +252,8 @@ export function usePrecisionHubState({
               machineId: item.machineId,
               agentKind: item.agentKind,
               status: readLocalTaskStatusOverride(item.id) ?? item.status,
-              createdAt: hubRec.created_at || item.createdAt || nowMs,
-              updatedAt: hubRec.updated_at || nowMs,
+              createdAt,
+              updatedAt: freshestActivity || nowMs,
               ...(hubRec.promoted_cloud_ref && hubRec.promoted_list_id
                 ? {
                     cloudBinding: {
