@@ -12,6 +12,7 @@ import {
 } from "@/lib/precisionSessionHelpers";
 import type { RelayFailoverController } from "@/lib/relayFailover";
 import type { TerminalBot } from "@/lib/terminalBotsApi";
+import { mergeAgentSessionLinks } from "@/lib/agentSessionsStore";
 import type {
   PrecisionAgentMember,
   PrecisionRelayStatus,
@@ -275,17 +276,62 @@ export function deriveActiveTaskDocData(params: {
 
 export function deriveAgentMembers(
   hubBots: readonly TerminalBot[],
+  agentRuns?: BrowserStateSnapshot["agent_runs"],
 ): PrecisionAgentMember[] {
+  const activeRunStatusByTerminal = new Map<string, string>();
+  for (const run of agentRuns ?? []) {
+    if (
+      run.terminal_id &&
+      (run.status === "working" ||
+        run.status === "starting" ||
+        run.status === "waiting")
+    ) {
+      activeRunStatusByTerminal.set(run.terminal_id, run.status);
+    }
+  }
   return hubBots
     .filter((b) => !b.archived_at)
     .map((bot) => {
+      const mergedLinks = mergeAgentSessionLinks(
+        bot.id,
+        bot.terminal_id,
+        bot.sessions,
+      );
+      const sessionIds = mergedLinks.map((l) => l.terminal_id);
+      const sessionTaskRefs: Record<string, string> = {};
+      for (const link of mergedLinks) {
+        if (link.task_ref) {
+          sessionTaskRefs[link.terminal_id] = link.task_ref;
+        }
+      }
+      let runningCount = 0;
+      let anyWorking = false;
+      let anyWaiting = false;
+      for (const tid of sessionIds) {
+        const rs = activeRunStatusByTerminal.get(tid);
+        if (rs === "working" || rs === "starting") {
+          runningCount += 1;
+          anyWorking = true;
+        } else if (rs === "waiting") {
+          runningCount += 1;
+          anyWaiting = true;
+        }
+      }
+      if (
+        runningCount === 0 &&
+        (bot.run_status === "working" ||
+          bot.run_status === "starting" ||
+          bot.run_status === "waiting")
+      ) {
+        runningCount = 1;
+      }
       const status: PrecisionAgentMember["status"] =
-        bot.reachable === false
-          ? "offline"
-          : bot.run_status === "working" || bot.run_status === "starting"
-            ? "working"
-            : bot.run_status === "waiting"
-              ? "waiting"
+        anyWorking || bot.run_status === "working" || bot.run_status === "starting"
+          ? "working"
+          : anyWaiting || bot.run_status === "waiting"
+            ? "waiting"
+            : bot.reachable === false && sessionIds.length <= 1
+              ? "offline"
               : "idle";
       return {
         id: bot.id,
@@ -294,10 +340,14 @@ export function deriveAgentMembers(
         name: bot.name,
         handle: bot.handle,
         role: bot.role,
+        engine: bot.engine,
         isManager: Boolean(bot.is_manager),
         status,
         unread: Boolean(bot.unread),
         cwd: bot.cwd,
+        sessionIds,
+        sessionTaskRefs,
+        runningCount,
       };
     });
 }

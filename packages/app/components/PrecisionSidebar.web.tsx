@@ -1,12 +1,14 @@
-import React, { useCallback, useEffect, useState, type ReactNode } from "react";
+import React, { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
 import {
   CheckSquare,
   ChevronDown,
   ChevronRight,
+  Clock,
   Copy,
   Folder,
   FolderTree,
   GitBranch,
+  Hash,
   List,
   MessageSquare,
   Moon,
@@ -30,7 +32,10 @@ import {
 } from "@/lib/themes";
 import {
   groupThreadsByProject,
+  SIDEBAR_THREAD_SORT_STORAGE_KEY,
   SIDEBAR_THREAD_VIEW_STORAGE_KEY,
+  sortThreadsByMode,
+  type SidebarThreadSortMode,
   type SidebarThreadViewMode,
 } from "@/lib/precisionThreadGrouping";
 import { cn } from "@/lib/cn";
@@ -105,6 +110,8 @@ export interface PrecisionSidebarProps {
   onSelectNav: (nav: PrecisionPrimaryView) => void;
 
   agents: readonly PrecisionAgentMember[];
+  selectedAgentId?: string | null;
+  agentByTerminalId?: ReadonlyMap<string, PrecisionAgentMember>;
   activeThread: LocalAgentTaskRecord | null;
   regularThreads: readonly LocalAgentTaskRecord[];
   formatThreadRef: (record: LocalAgentTaskRecord) => string;
@@ -143,6 +150,8 @@ export function PrecisionSidebar({
   activeNav,
   onSelectNav,
   agents,
+  selectedAgentId,
+  agentByTerminalId,
   activeThread,
   regularThreads,
   formatThreadRef,
@@ -183,6 +192,19 @@ export function PrecisionSidebar({
       }
     },
   );
+  const [threadSortMode, setThreadSortMode] = useState<SidebarThreadSortMode>(
+    () => {
+      if (typeof window === "undefined") return "recent";
+      try {
+        const saved = window.localStorage.getItem(
+          SIDEBAR_THREAD_SORT_STORAGE_KEY,
+        );
+        return saved === "ref" ? "ref" : "recent";
+      } catch {
+        return "recent";
+      }
+    },
+  );
   const [collapsedProjects, setCollapsedProjects] = useState<
     Record<string, boolean>
   >({});
@@ -191,6 +213,9 @@ export function PrecisionSidebar({
     | { kind: "agent"; x: number; y: number; agent: PrecisionAgentMember }
     | null
   >(null);
+  const [threadScopeFilter, setThreadScopeFilter] = useState<
+    "all" | "agent" | "adhoc"
+  >("all");
   const [renameTarget, setRenameTarget] =
     useState<LocalAgentTaskRecord | null>(null);
   const [renameDraft, setRenameDraft] = useState("");
@@ -205,6 +230,31 @@ export function PrecisionSidebar({
       }
     },
     [],
+  );
+
+  const handleToggleThreadSortMode = useCallback(() => {
+    setThreadSortMode((prev) => {
+      const next: SidebarThreadSortMode = prev === "recent" ? "ref" : "recent";
+      try {
+        window.localStorage.setItem(SIDEBAR_THREAD_SORT_STORAGE_KEY, next);
+      } catch {
+        // Ignore storage errors in private / SSR contexts.
+      }
+      return next;
+    });
+  }, []);
+
+  const scopedThreads = useMemo(() => {
+    if (threadScopeFilter === "all" || !agentByTerminalId) return regularThreads;
+    if (threadScopeFilter === "agent") {
+      return regularThreads.filter((r) => agentByTerminalId.has(r.id));
+    }
+    return regularThreads.filter((r) => !agentByTerminalId.has(r.id));
+  }, [agentByTerminalId, regularThreads, threadScopeFilter]);
+
+  const orderedFlatThreads = useMemo(
+    () => sortThreadsByMode(scopedThreads, threadSortMode),
+    [scopedThreads, threadSortMode],
   );
 
   const toggleProjectCollapsed = useCallback((projectKey: string) => {
@@ -380,8 +430,11 @@ export function PrecisionSidebar({
               </div>
             ) : (
               agents.map((agent) => {
-                const isActive = activeThread?.id === agent.terminalId;
+                const isActive = selectedAgentId
+                  ? selectedAgentId === agent.id
+                  : activeThread?.id === agent.terminalId;
                 const initial = (agent.name.trim()[0] ?? "B").toUpperCase();
+                const runningCount = agent.runningCount ?? 0;
                 return (
                   <NavRow
                     key={agent.id}
@@ -414,7 +467,11 @@ export function PrecisionSidebar({
                       </span>
                     }
                     trailing={
-                      agent.unread ? (
+                      runningCount > 0 ? (
+                        <Badge variant="success" size="sm" className="shrink-0 font-mono text-[10px]">
+                          {isZh ? `${runningCount} 运行` : `${runningCount} live`}
+                        </Badge>
+                      ) : agent.unread ? (
                         <span
                           className="h-1.5 w-1.5 shrink-0 rounded-full bg-brand"
                           aria-label="Unread"
@@ -459,11 +516,52 @@ export function PrecisionSidebar({
                   ? `对话 (${regularThreads.length})`
                   : `Chats (${regularThreads.length})`}
               </span>
-              <div
-                className="inline-flex items-center rounded-md border border-border-outline bg-background-secondary/70 p-0.5"
-                role="group"
-                aria-label={isZh ? "对话分组方式" : "Chat grouping"}
-              >
+              <div className="inline-flex items-center gap-1">
+                {threadViewMode === "recent" ? (
+                  <div
+                    className="inline-flex items-center rounded-md border border-border-outline bg-background-secondary/70 p-0.5"
+                    role="group"
+                    aria-label={isZh ? "对话排序方式" : "Chat sort order"}
+                  >
+                    <IconButton
+                      variant="ghost"
+                      size="icon-xs"
+                      active={threadSortMode === "recent"}
+                      data-testid="precision-threads-sort-toggle"
+                      aria-label={
+                        threadSortMode === "recent"
+                          ? isZh
+                            ? "当前：按最近交互排序（点击切换为按编号倒序）"
+                            : "Sorted by recent activity (click to sort by issue ID)"
+                          : isZh
+                            ? "当前：按编号倒序（点击切换为按最近交互排序）"
+                            : "Sorted by issue ID (click to sort by recent activity)"
+                      }
+                      title={
+                        threadSortMode === "recent"
+                          ? isZh
+                            ? "按最近交互排序 · 点击切换按编号"
+                            : "Sort: Recent activity · Click for Issue ID"
+                          : isZh
+                            ? "按编号倒序 · 点击切换按最近交互"
+                            : "Sort: Issue ID · Click for Recent activity"
+                      }
+                      onClick={handleToggleThreadSortMode}
+                      className="h-5 w-5 rounded-[5px] bg-surface text-foreground shadow-xs"
+                    >
+                      {threadSortMode === "recent" ? (
+                        <Clock size={12} strokeWidth={2} />
+                      ) : (
+                        <Hash size={12} strokeWidth={2} />
+                      )}
+                    </IconButton>
+                  </div>
+                ) : null}
+                <div
+                  className="inline-flex items-center rounded-md border border-border-outline bg-background-secondary/70 p-0.5"
+                  role="group"
+                  aria-label={isZh ? "对话分组方式" : "Chat grouping"}
+                >
                 <IconButton
                   variant="ghost"
                   size="icon-xs"
@@ -501,10 +599,32 @@ export function PrecisionSidebar({
                   <FolderTree size={12} strokeWidth={2} />
                 </IconButton>
               </div>
+              </div>
             </div>
 
+            {agents.length > 0 && agentByTerminalId ? (
+              <div className="flex items-center gap-1 px-2 pb-1.5">
+                {(
+                  [
+                    { id: "all", label: isZh ? "全部" : "All" },
+                    { id: "agent", label: isZh ? "智能体" : "Agents" },
+                    { id: "adhoc", label: isZh ? "临时" : "Ad-hoc" },
+                  ] as const
+                ).map((tab) => (
+                  <ActionChip
+                    key={tab.id}
+                    active={threadScopeFilter === tab.id}
+                    onClick={() => setThreadScopeFilter(tab.id)}
+                    className="h-5 px-2 text-[11px]"
+                  >
+                    {tab.label}
+                  </ActionChip>
+                ))}
+              </div>
+            ) : null}
+
             {threadViewMode === "project"
-              ? groupThreadsByProject(regularThreads).map((group) => {
+              ? groupThreadsByProject(scopedThreads).map((group) => {
                   const isCollapsed = Boolean(collapsedProjects[group.key]);
                   const hasMultipleOrNamedWorktrees =
                     group.worktrees.length > 1 ||
@@ -675,11 +795,12 @@ export function PrecisionSidebar({
                     </div>
                   );
                 })
-              : regularThreads.map((record) => {
+              : orderedFlatThreads.map((record) => {
                   const isActive = activeThread?.id === record.id;
                   const displayRef = formatThreadRef(record);
                   const agentBrand = resolveConversationAgent(record);
                   const cleanTitle = cleanConversationTitle(record.title);
+                  const ownerAgent = agentByTerminalId?.get(record.id) ?? null;
                   return (
                     <NavRow
                       key={record.id}
@@ -699,9 +820,24 @@ export function PrecisionSidebar({
                           record,
                         });
                       }}
-                      title={`${displayRef} · ${cleanTitle}`}
+                      title={
+                        ownerAgent
+                          ? `${ownerAgent.name} · ${displayRef} · ${cleanTitle}`
+                          : `${displayRef} · ${cleanTitle}`
+                      }
                       leading={
                         <ConversationAgentLogo agent={agentBrand} size={14} />
+                      }
+                      trailing={
+                        ownerAgent ? (
+                          <Badge
+                            variant="info"
+                            size="sm"
+                            className="max-w-[72px] shrink-0 truncate text-[10px]"
+                          >
+                            {ownerAgent.name}
+                          </Badge>
+                        ) : undefined
                       }
                     >
                       <span

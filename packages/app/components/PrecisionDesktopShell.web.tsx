@@ -6,7 +6,7 @@ import React, {
   useSyncExternalStore,
   type ReactNode,
 } from "react";
-import { Maximize2, Minimize2, PanelRightClose } from "lucide-react";
+import { ArrowLeft, Maximize2, Minimize2, PanelRightClose } from "lucide-react";
 import type {
   LocalAgentTaskRecord,
   LocalAgentTaskStatus,
@@ -21,7 +21,15 @@ import { detectOS, isTauri, isTauriMobile } from "@/lib/platform";
 import { cn } from "@/lib/cn";
 import { PrecisionCommandPalette } from "./PrecisionCommandPalette.web";
 import { PrecisionSidebar } from "./PrecisionSidebar.web";
-import { IconButton, Tabs, TabsList, TabsTab } from "@/components/odk-ui";
+import { cleanConversationTitle } from "./PrecisionAgentIcon.web";
+import {
+  Badge,
+  Button,
+  IconButton,
+  Tabs,
+  TabsList,
+  TabsTab,
+} from "@/components/odk-ui";
 
 export const PRECISION_SIDEBAR_WIDTH = 236;
 export const PRECISION_CHAT_COLUMN_WIDTH = 468;
@@ -43,10 +51,17 @@ export interface PrecisionAgentMember {
   name: string;
   handle?: string;
   role?: string;
+  engine?: string | null;
   isManager?: boolean;
   status: "working" | "waiting" | "idle" | "offline";
   unread?: boolean;
   cwd?: string | null;
+  /** All 1:N terminal session ids owned by this AI Member (includes primary `terminalId`). */
+  sessionIds?: string[];
+  /** Optional map of `terminalId -> taskRef` (e.g. `OFF-172`) for task-spawned sessions. */
+  sessionTaskRefs?: Record<string, string>;
+  /** Number of currently running/active sessions under this AI Member. */
+  runningCount?: number;
 }
 export type PrecisionRelayMode =
   | "direct"
@@ -262,6 +277,13 @@ export interface PrecisionDesktopShellProps {
     agent: PrecisionAgentMember;
     activeThread: LocalAgentTaskRecord | null;
   }) => ReactNode;
+  /** Render-prop for the 1:N AI Member Workspace (Sessions / Tasks / Dossier / Artifacts). */
+  renderAgentWorkspace?: (ctx: {
+    agent: PrecisionAgentMember;
+    initialTab?: "sessions" | "tasks" | "dossier" | "artifacts";
+    onOpenThread: (record: LocalAgentTaskRecord) => void;
+    onEnterThreadMode: () => void;
+  }) => ReactNode;
 
   /** Explicit thread records; when omitted, reads from `taskRefStore` / `localTaskRefStore`. */
   threads?: readonly LocalAgentTaskRecord[];
@@ -339,6 +361,7 @@ export function PrecisionDesktopShell({
   onAdoptThread,
   onArchiveAgent,
   renderAgentDossier,
+  renderAgentWorkspace,
   threads: providedThreads,
   taskRefStore = localTaskRefStore,
   relay = DEFAULT_RELAY_STATUS,
@@ -364,6 +387,13 @@ export function PrecisionDesktopShell({
   const [stageOpen, setStageOpen] = useState<boolean>(defaultStageOpen);
   const [stageMaximized, setStageMaximized] = useState<boolean>(false);
   const [paletteOpen, setPaletteOpen] = useState<boolean>(false);
+  const [selectedAgentId, setSelectedAgentId] = useState<string | null>(null);
+  const [agentViewMode, setAgentViewMode] = useState<"workspace" | "thread">(
+    "workspace",
+  );
+  const [agentWorkspaceInitialTab, setAgentWorkspaceInitialTab] = useState<
+    "sessions" | "tasks" | "dossier" | "artifacts"
+  >("sessions");
 
   useEffect(() => {
     const onGlobalKeyDown = (e: KeyboardEvent) => {
@@ -407,28 +437,42 @@ export function PrecisionDesktopShell({
     [providedThreads, storeSnapshot],
   );
 
-  const agentTerminalIds = useMemo(
-    () => new Set(agents.map((a) => a.terminalId)),
-    [agents],
-  );
+  const agentByTerminalId = useMemo(() => {
+    const map = new Map<string, PrecisionAgentMember>();
+    for (const a of agents) {
+      if (a.terminalId) map.set(a.terminalId, a);
+      for (const sid of a.sessionIds ?? []) {
+        if (sid) map.set(sid, a);
+      }
+    }
+    return map;
+  }, [agents]);
 
-  const regularThreads = useMemo(
-    () => sortedThreads.filter((rec) => !agentTerminalIds.has(rec.id)),
-    [agentTerminalIds, sortedThreads],
-  );
+  const regularThreads = sortedThreads;
 
   const activeThread = useMemo(
     () => resolveActiveThread(sortedThreads, activeThreadId),
     [sortedThreads, activeThreadId],
   );
 
-  const activeAgent = useMemo(
-    () =>
-      activeThread
-        ? (agents.find((a) => a.terminalId === activeThread.id) ?? null)
-        : null,
-    [activeThread, agents],
-  );
+  const activeAgent = useMemo(() => {
+    if (activeThread) {
+      const matched = agentByTerminalId.get(activeThread.id);
+      if (matched) return matched;
+    }
+    if (selectedAgentId) {
+      return agents.find((a) => a.id === selectedAgentId) ?? null;
+    }
+    return null;
+  }, [activeThread, agentByTerminalId, agents, selectedAgentId]);
+
+  const workspaceAgent = useMemo(() => {
+    if (selectedAgentId) {
+      const found = agents.find((a) => a.id === selectedAgentId);
+      if (found) return found;
+    }
+    return activeAgent ?? agents[0] ?? null;
+  }, [activeAgent, agents, selectedAgentId]);
 
   const handleSelectNav = useCallback(
     (nav: PrecisionPrimaryView) => {
@@ -436,35 +480,22 @@ export function PrecisionDesktopShell({
         setInternalState((prev) => selectPrecisionNav(prev, nav));
       }
       onSelectNav?.(nav);
-      if (nav === "bots" && !activeAgent && agents.length > 0) {
-        const firstBot = agents[0];
-        if (onSelectAgent) {
-          onSelectAgent(firstBot);
-        } else if (controlledThreadId === undefined) {
-          setInternalState((prev) => ({
-            ...prev,
-            activeNav: "bots",
-            activeThreadId: firstBot.terminalId,
-          }));
+      if (nav === "bots") {
+        const target =
+          (selectedAgentId
+            ? agents.find((a) => a.id === selectedAgentId)
+            : null) ??
+          activeAgent ??
+          agents[0] ??
+          null;
+        if (target) {
+          setSelectedAgentId(target.id);
+          setAgentWorkspaceInitialTab("sessions");
+          setAgentViewMode("workspace");
         }
-      } else if (nav === "chat" && activeAgent && regularThreads.length > 0) {
-        const firstChat = regularThreads[0];
-        if (controlledThreadId === undefined) {
-          setInternalState((prev) => selectPrecisionThread(prev, firstChat.id));
-        }
-        onSelectThread?.(firstChat);
       }
     },
-    [
-      activeAgent,
-      agents,
-      controlledNav,
-      controlledThreadId,
-      onSelectAgent,
-      onSelectNav,
-      onSelectThread,
-      regularThreads,
-    ],
+    [activeAgent, agents, controlledNav, onSelectNav, selectedAgentId],
   );
 
   const handleSelectStageTab = useCallback(
@@ -525,29 +556,65 @@ export function PrecisionDesktopShell({
 
   const handleSelectAgentClick = useCallback(
     (agent: PrecisionAgentMember) => {
-      if (onSelectAgent) {
-        onSelectAgent(agent);
-      } else if (controlledThreadId === undefined) {
-        setInternalState((prev) => ({
-          ...prev,
-          activeNav: "bots",
-          activeThreadId: agent.terminalId,
-        }));
+      setSelectedAgentId(agent.id);
+      setAgentWorkspaceInitialTab("sessions");
+      setAgentViewMode(renderAgentWorkspace ? "workspace" : "thread");
+      if (!renderAgentWorkspace) {
+        if (onSelectAgent) {
+          onSelectAgent(agent);
+        } else if (controlledThreadId === undefined) {
+          setInternalState((prev) => ({
+            ...prev,
+            activeNav: "bots",
+            activeThreadId: agent.terminalId,
+          }));
+        }
       }
       if (controlledNav === undefined) {
         setInternalState((prev) => selectPrecisionNav(prev, "bots"));
       }
       onSelectNav?.("bots");
     },
-    [controlledNav, controlledThreadId, onSelectAgent, onSelectNav],
+    [controlledNav, controlledThreadId, onSelectAgent, onSelectNav, renderAgentWorkspace],
   );
 
   const handleOpenAgentProfile = useCallback(
     (agent: PrecisionAgentMember) => {
-      handleSelectAgentClick(agent);
-      handleSelectStageTab("agent");
+      setSelectedAgentId(agent.id);
+      if (renderAgentWorkspace) {
+        setAgentWorkspaceInitialTab("dossier");
+        setAgentViewMode("workspace");
+        if (controlledNav === undefined) {
+          setInternalState((prev) => selectPrecisionNav(prev, "bots"));
+        }
+        onSelectNav?.("bots");
+      } else {
+        handleSelectAgentClick(agent);
+        handleSelectStageTab("agent");
+      }
     },
-    [handleSelectAgentClick, handleSelectStageTab],
+    [
+      controlledNav,
+      handleSelectAgentClick,
+      handleSelectStageTab,
+      onSelectNav,
+      renderAgentWorkspace,
+    ],
+  );
+
+  const handleOpenAgentThread = useCallback(
+    (record: LocalAgentTaskRecord) => {
+      setAgentViewMode("thread");
+      if (controlledThreadId === undefined) {
+        setInternalState((prev) => ({
+          ...prev,
+          activeNav: "bots",
+          activeThreadId: record.id,
+        }));
+      }
+      onSelectThread?.(record);
+    },
+    [controlledThreadId, onSelectThread],
   );
 
   const handleDeleteThread = useCallback(
@@ -636,6 +703,8 @@ export function PrecisionDesktopShell({
         activeNav={activeNav}
         onSelectNav={handleSelectNav}
         agents={agents}
+        selectedAgentId={workspaceAgent?.id ?? null}
+        agentByTerminalId={agentByTerminalId}
         activeThread={activeThread}
         regularThreads={regularThreads}
         formatThreadRef={formatThreadDisplayRef}
@@ -665,7 +734,17 @@ export function PrecisionDesktopShell({
         className="box-border flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden rounded-2xl border border-border-outline bg-background-secondary bg-clip-padding shadow-sm"
         data-testid="precision-main-panel"
       >
-        {splitMode ? (
+        {activeNav === "bots" &&
+        agentViewMode === "workspace" &&
+        workspaceAgent &&
+        renderAgentWorkspace ? (
+          renderAgentWorkspace({
+            agent: workspaceAgent,
+            initialTab: agentWorkspaceInitialTab,
+            onOpenThread: handleOpenAgentThread,
+            onEnterThreadMode: () => setAgentViewMode("thread"),
+          })
+        ) : splitMode ? (
           <div
             className="flex min-h-0 min-w-0 flex-1"
             data-testid="precision-chat-split"
@@ -682,6 +761,49 @@ export function PrecisionDesktopShell({
               aria-label={t("nav.chat")}
               data-testid="precision-chat-column"
             >
+              {activeNav === "bots" && workspaceAgent && renderAgentWorkspace ? (
+                <div
+                  className="flex shrink-0 items-center justify-between gap-2 border-b border-border-outline bg-surface/80 px-3.5 py-2"
+                  data-testid="agent-thread-breadcrumb"
+                >
+                  <div className="flex min-w-0 items-center gap-1.5 text-[12.5px]">
+                    <Button
+                      variant="ghost"
+                      size="xs"
+                      onClick={() => setAgentViewMode("workspace")}
+                      className="gap-1 px-1.5 font-semibold text-foreground-secondary hover:text-foreground"
+                    >
+                      <ArrowLeft size={13} />
+                      <span>{workspaceAgent.name}</span>
+                    </Button>
+                    <span className="text-foreground-muted">/</span>
+                    <span className="truncate font-medium text-foreground">
+                      {activeThread
+                        ? cleanConversationTitle(activeThread.title) ||
+                          activeThread.ref
+                        : isZh
+                          ? "对话"
+                          : "Conversation"}
+                    </span>
+                    {activeThread &&
+                    workspaceAgent.sessionTaskRefs?.[activeThread.id] ? (
+                      <Badge variant="info" size="sm" className="shrink-0">
+                        {workspaceAgent.sessionTaskRefs[activeThread.id]}
+                      </Badge>
+                    ) : null}
+                  </div>
+                  <Button
+                    variant="outline"
+                    size="xs"
+                    onClick={() => setAgentViewMode("workspace")}
+                    className="shrink-0"
+                  >
+                    {isZh
+                      ? `全部对话 (${workspaceAgent.sessionIds?.length ?? 1})`
+                      : `All chats (${workspaceAgent.sessionIds?.length ?? 1})`}
+                  </Button>
+                </div>
+              ) : null}
               {renderChat ? (
                 renderChat({
                   activeThread,

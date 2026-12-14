@@ -232,6 +232,18 @@ pub fn init_schema(conn: &Connection) -> rusqlite::Result<()> {
         );
         CREATE UNIQUE INDEX IF NOT EXISTS idx_bot_work_item_events_seq
             ON bot_work_item_events(item_id, seq);
+
+        CREATE TABLE IF NOT EXISTS terminal_bot_sessions (
+            bot_id TEXT NOT NULL REFERENCES terminal_bots(id) ON DELETE CASCADE,
+            terminal_id TEXT NOT NULL,
+            task_ref TEXT,
+            created_at INTEGER NOT NULL,
+            PRIMARY KEY (bot_id, terminal_id)
+        );
+        CREATE UNIQUE INDEX IF NOT EXISTS idx_terminal_bot_sessions_terminal
+            ON terminal_bot_sessions(terminal_id);
+        CREATE INDEX IF NOT EXISTS idx_terminal_bot_sessions_bot
+            ON terminal_bot_sessions(bot_id, created_at DESC);
         ",
     )?;
     // Additive: a hub from before this column keeps working on the same database (its
@@ -620,6 +632,7 @@ pub fn find_bot_by_id(conn: &Connection, id: &str) -> rusqlite::Result<Option<Te
 }
 
 /// The non-archived Bot on a terminal, regardless of owner (for hub-internal machine handlers).
+/// Matches either the Bot's primary `terminal_id` or any additional 1:N session attached to it.
 pub fn find_active_bot_by_terminal(
     conn: &Connection,
     terminal_id: &str,
@@ -627,7 +640,15 @@ pub fn find_active_bot_by_terminal(
     conn.query_row(
         &format!(
             "SELECT {BOT_COLUMNS} FROM terminal_bots
-             WHERE terminal_id = ?1 AND archived_at IS NULL"
+             WHERE archived_at IS NULL
+               AND (
+                 terminal_id = ?1
+                 OR EXISTS (
+                   SELECT 1 FROM terminal_bot_sessions s
+                   WHERE s.bot_id = terminal_bots.id AND s.terminal_id = ?1
+                 )
+               )
+             LIMIT 1"
         ),
         params![terminal_id],
         bot_row,
@@ -839,7 +860,7 @@ pub fn get_bot(conn: &Connection, user_id: &str, id: &str) -> rusqlite::Result<O
     .optional()
 }
 
-/// The non-archived Bot on a terminal, if any.
+/// The non-archived Bot on a terminal, if any (primary or attached 1:N session).
 pub fn find_bot_for_terminal(
     conn: &Connection,
     user_id: &str,
@@ -848,12 +869,93 @@ pub fn find_bot_for_terminal(
     conn.query_row(
         &format!(
             "SELECT {BOT_COLUMNS} FROM terminal_bots
-             WHERE user_id = ?1 AND terminal_id = ?2 AND archived_at IS NULL"
+             WHERE user_id = ?1 AND archived_at IS NULL
+               AND (
+                 terminal_id = ?2
+                 OR EXISTS (
+                   SELECT 1 FROM terminal_bot_sessions s
+                   WHERE s.bot_id = terminal_bots.id AND s.terminal_id = ?2
+                 )
+               )
+             LIMIT 1"
         ),
         params![user_id, terminal_id],
         bot_row,
     )
     .optional()
+}
+
+/// An additional 1:N terminal session linked to a Bot (AI Member).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct BotSessionLink {
+    pub terminal_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub task_ref: Option<String>,
+    pub created_at: i64,
+}
+
+/// Attach a terminal session to a non-archived Bot so a single AI Member can own
+/// multiple parallel or historical conversations (1:N).
+pub fn attach_session(
+    conn: &Connection,
+    user_id: &str,
+    bot_id: &str,
+    terminal_id: &str,
+    task_ref: Option<&str>,
+) -> Result<BotSessionLink, BotError> {
+    let tid = terminal_id.trim();
+    if tid.is_empty() {
+        return Err(BotError::Invalid("terminal_id is required".to_string()));
+    }
+    let bot = get_bot(conn, user_id, bot_id)?
+        .ok_or_else(|| BotError::NotFound("bot not found".to_string()))?;
+    if bot.archived_at.is_some() {
+        return Err(BotError::Conflict("cannot attach session to archived bot".to_string()));
+    }
+    let clean_task_ref = task_ref.map(str::trim).filter(|s| !s.is_empty()).map(str::to_string);
+    let now = now_ms();
+    conn.execute(
+        "INSERT INTO terminal_bot_sessions (bot_id, terminal_id, task_ref, created_at)
+         VALUES (?1, ?2, ?3, ?4)
+         ON CONFLICT(terminal_id) DO UPDATE SET
+           bot_id = excluded.bot_id,
+           task_ref = COALESCE(excluded.task_ref, terminal_bot_sessions.task_ref)",
+        params![bot.id, tid, clean_task_ref, now],
+    )?;
+    Ok(BotSessionLink {
+        terminal_id: tid.to_string(),
+        task_ref: clean_task_ref,
+        created_at: now,
+    })
+}
+
+fn list_sessions_by_bot(
+    conn: &Connection,
+    user_id: &str,
+) -> rusqlite::Result<HashMap<String, Vec<BotSessionLink>>> {
+    let mut stmt = conn.prepare(
+        "SELECT s.bot_id, s.terminal_id, s.task_ref, s.created_at
+         FROM terminal_bot_sessions s
+         INNER JOIN terminal_bots b ON b.id = s.bot_id
+         WHERE b.user_id = ?1 AND b.archived_at IS NULL
+         ORDER BY s.created_at DESC",
+    )?;
+    let mut map: HashMap<String, Vec<BotSessionLink>> = HashMap::new();
+    let rows = stmt.query_map(params![user_id], |r| {
+        Ok((
+            r.get::<_, String>(0)?,
+            BotSessionLink {
+                terminal_id: r.get(1)?,
+                task_ref: r.get(2)?,
+                created_at: r.get(3)?,
+            },
+        ))
+    })?;
+    for row in rows {
+        let (bot_id, link) = row?;
+        map.entry(bot_id).or_default().push(link);
+    }
+    Ok(map)
 }
 
 /// The Space's non-archived manager (`None` space: the Default Space), if it has one.
@@ -1085,6 +1187,9 @@ pub struct TerminalBotView {
     pub last_at: Option<i64>,
     /// The Bot spoke last, after this user last looked (`bot_seen`).
     pub unread: bool,
+    /// All terminal sessions belonging to this Bot (1:N, primary + attached sessions).
+    #[serde(default)]
+    pub sessions: Vec<BotSessionLink>,
 }
 
 /// An item in working/waiting with no update for this long marks its Bot as stuck.
@@ -1139,6 +1244,7 @@ pub fn bot_views(
     };
     let previews = super::bot_previews::previews_for_user(conn, user_id)?;
     let seen = super::bot_previews::seen_for_user(conn, user_id)?;
+    let mut sessions_by_bot = list_sessions_by_bot(conn, user_id)?;
     let mut views = Vec::with_capacity(bots.len());
     for mut bot in bots {
         let preview = previews.get(&bot.id).filter(|p| !p.role.is_empty());
@@ -1189,6 +1295,16 @@ pub fn bot_views(
         } else {
             None
         };
+        let mut sessions = sessions_by_bot.remove(&bot.id).unwrap_or_default();
+        if !bot.terminal_id.is_empty()
+            && !sessions.iter().any(|s| s.terminal_id == bot.terminal_id)
+        {
+            sessions.push(BotSessionLink {
+                terminal_id: bot.terminal_id.clone(),
+                task_ref: None,
+                created_at: bot.created_at,
+            });
+        }
         views.push(TerminalBotView {
             open_items: items.get(&bot.id).copied().unwrap_or(0),
             open_asks: asks.get(&bot.id).copied().unwrap_or(0),
@@ -1205,6 +1321,7 @@ pub fn bot_views(
             last_role: preview.map(|p| p.role.clone()),
             last_at: preview.and_then(|p| p.at_ms),
             unread,
+            sessions,
             bot,
         });
     }
