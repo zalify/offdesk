@@ -44,9 +44,10 @@ jobs:
     runs-on: ${{ matrix.platform }}
     env:
       # Baked in at compile time so the shell only loads Web UI bundles signed
-      # with this key. Releases follow the stable channel; manual builds rc.
+      # with this key. Default all builds to stable so manual builds stay on
+      # the active OTA channel.
       OFFDESK_UI_PUBLIC_KEY: ${{ vars.OFFDESK_UI_PUBLIC_KEY }}
-      OFFDESK_UI_CHANNEL: ${{ inputs.tag && 'stable' || 'rc' }}
+      OFFDESK_UI_CHANNEL: stable
 
     steps:
       - uses: actions/checkout@v6
