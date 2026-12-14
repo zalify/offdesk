@@ -731,7 +731,7 @@ export function CloudMultiListView({
           <div className="flex flex-col gap-3">
             {canEdit ? (
               <Input
-                size="sm"
+                size="lg"
                 value={editTitle}
                 onChange={(e) => setEditTitle(e.target.value)}
                 onBlur={() => {
@@ -741,7 +741,7 @@ export function CloudMultiListView({
                   }
                 }}
                 placeholder={isZh ? "任务标题" : "Task title"}
-                className="font-sans text-[15px] font-semibold"
+                className="font-sans text-[14.5px] font-semibold sm:text-[14.5px]"
               />
             ) : (
               <h3 className="m-0 font-sans text-[15px] font-semibold leading-snug text-foreground">
@@ -815,7 +815,7 @@ export function CloudMultiListView({
                     });
                   }}
                   aria-label={isZh ? "开始日期" : "Start date"}
-                  className="h-7 w-[124px] font-mono text-[11px]"
+                  className="w-[128px] font-mono text-xs sm:text-xs"
                 />
                 <span className="text-foreground-muted">→</span>
                 <Input
@@ -831,7 +831,7 @@ export function CloudMultiListView({
                     });
                   }}
                   aria-label={isZh ? "截止日期" : "Due date"}
-                  className="h-7 w-[124px] font-mono text-[11px]"
+                  className="w-[128px] font-mono text-xs sm:text-xs"
                 />
               </div>
 
@@ -870,7 +870,7 @@ export function CloudMultiListView({
                       }
                     }}
                     placeholder={isZh ? "+ 标签" : "+ tag"}
-                    className="h-6 w-20 text-[11px]"
+                    className="w-24 text-xs sm:text-xs"
                   />
                 ) : null}
               </div>
