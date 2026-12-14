@@ -23,6 +23,11 @@ import type {
 } from "@/components/PrecisionFilesView.web";
 import type { TaskDocData } from "@/components/TaskDocStage.web";
 
+import {
+  resolveActiveThread,
+  sortActiveThreads,
+} from "@/lib/precisionThreadGrouping";
+
 export interface ResolvedMachine {
   id: string;
   name: string;
@@ -34,13 +39,7 @@ export function resolveEffectiveActiveThread(
   activeThreadId: string | null,
 ): LocalAgentTaskRecord | null {
   if (records.length === 0) return null;
-  if (activeThreadId) {
-    const found = records.find(
-      (r) => r.id === activeThreadId || r.ref === activeThreadId,
-    );
-    if (found) return found;
-  }
-  return records[0] ?? null;
+  return resolveActiveThread(sortActiveThreads(records), activeThreadId);
 }
 
 export function deriveResolvedMachines(

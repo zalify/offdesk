@@ -149,7 +149,29 @@ export function PrecisionLiveBridge({
     taskRefStore.getSnapshot,
   );
 
-  const [activeThreadId, setActiveThreadId] = useState<string | null>(null);
+  const [activeThreadId, setActiveThreadId] = useState<string | null>(() => {
+    if (typeof window === "undefined") return null;
+    try {
+      return window.sessionStorage.getItem("odk.precision.activeThreadId");
+    } catch {
+      return null;
+    }
+  });
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    try {
+      if (activeThreadId) {
+        window.sessionStorage.setItem(
+          "odk.precision.activeThreadId",
+          activeThreadId,
+        );
+      } else {
+        window.sessionStorage.removeItem("odk.precision.activeThreadId");
+      }
+    } catch {
+      // ignore storage errors in restricted WebViews
+    }
+  }, [activeThreadId]);
   const [newChatOpen, setNewChatOpen] = useState(false);
   const [newChatDefaultAgent, setNewChatDefaultAgent] = useState(false);
   const [newChatDefaultCwd, setNewChatDefaultCwd] = useState<string | null>(
