@@ -95,6 +95,7 @@ import {
 } from "./PrecisionConnectionDialog.web";
 import { PrecisionLiveChatHeader } from "./PrecisionLiveChatHeader.web";
 import { PrecisionNewChatDialog } from "./PrecisionNewChatDialog.web";
+import { PrecisionNewTaskDialog } from "./PrecisionNewTaskDialog.web";
 import type { PrecisionAgentMember } from "./PrecisionDesktopShell.web";
 import { PrecisionWorkbench } from "./PrecisionWorkbench.web";
 
@@ -223,6 +224,7 @@ export function PrecisionLiveBridge({
   const [focusedWorkItemNumber, setFocusedWorkItemNumber] = useState<
     number | null
   >(null);
+  const [newTaskOpen, setNewTaskOpen] = useState(false);
 
   const effectiveActiveThread = useMemo(
     () => resolveEffectiveActiveThread(records, activeThreadId),
@@ -1149,16 +1151,23 @@ export function PrecisionLiveBridge({
         onDeleteThread={handleDeleteThread}
         onRenameThread={handleRenameThread}
         onNewChat={() => {
+          setNewTaskOpen(false);
           setNewChatDefaultAgent(false);
           setNewChatDefaultCwd(null);
           setNewChatOpen(true);
         }}
         onNewChatInCwd={(cwd) => {
+          setNewTaskOpen(false);
           setNewChatDefaultAgent(false);
           setNewChatDefaultCwd(cwd);
           setNewChatOpen(true);
         }}
+        onNewTask={() => {
+          setNewChatOpen(false);
+          setNewTaskOpen(true);
+        }}
         onNewAgent={() => {
+          setNewTaskOpen(false);
           setNewChatDefaultAgent(true);
           setNewChatDefaultCwd(null);
           setNewChatOpen(true);
@@ -1221,6 +1230,12 @@ export function PrecisionLiveBridge({
         defaultMachineId={primaryMachine?.id ?? null}
         defaultCwd={newChatDefaultCwd ?? recentCwds[0] ?? "~"}
         onLaunch={launchNewChat}
+      />
+
+      <PrecisionNewTaskDialog
+        open={newTaskOpen}
+        onOpenChange={setNewTaskOpen}
+        onCreate={handleCreateLocalTask}
       />
 
       <PrecisionAdoptAgentDialog

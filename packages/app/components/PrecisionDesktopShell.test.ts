@@ -25,6 +25,7 @@ import {
   getRelayDotVariant,
   groupThreadsByProject,
   isSplitChatLayout,
+  matchPrecisionGlobalShortcut,
   resolveActiveThread,
   resolveThreadDotVariant,
   selectPrecisionNav,
@@ -339,6 +340,100 @@ describe("PrecisionDesktopShell SSR rendering", () => {
     expect(renderView("docs")).toContain("slot-doc-doc");
     expect(renderView("files")).toContain("slot-files-nav");
     expect(renderView("settings")).toContain("slot-settings");
+  });
+});
+
+describe("matchPrecisionGlobalShortcut", () => {
+  const keyEvt = (
+    key: string,
+    overrides: Partial<{
+      metaKey: boolean;
+      ctrlKey: boolean;
+      altKey: boolean;
+      shiftKey: boolean;
+      repeat: boolean;
+      isComposing: boolean;
+      target: EventTarget | null;
+    }> = {},
+  ) => ({
+    key,
+    metaKey: false,
+    ctrlKey: false,
+    altKey: false,
+    shiftKey: false,
+    repeat: false,
+    isComposing: false,
+    target: null,
+    ...overrides,
+  });
+
+  it("matches Cmd+K, Cmd+N, and Cmd+T on macOS regardless of case", () => {
+    expect(matchPrecisionGlobalShortcut(keyEvt("k", { metaKey: true }))).toBe(
+      "command-palette",
+    );
+    expect(matchPrecisionGlobalShortcut(keyEvt("N", { metaKey: true }))).toBe(
+      "new-chat",
+    );
+    expect(matchPrecisionGlobalShortcut(keyEvt("t", { metaKey: true }))).toBe(
+      "new-task",
+    );
+  });
+
+  it("matches Ctrl+N and Ctrl+T outside terminal surfaces, but yields inside terminals", () => {
+    expect(matchPrecisionGlobalShortcut(keyEvt("n", { ctrlKey: true }))).toBe(
+      "new-chat",
+    );
+    expect(matchPrecisionGlobalShortcut(keyEvt("t", { ctrlKey: true }))).toBe(
+      "new-task",
+    );
+
+    const terminalTarget = {
+      classList: { contains: (cls: string) => cls === "xterm-helper-textarea" },
+    } as unknown as EventTarget;
+
+    expect(
+      matchPrecisionGlobalShortcut(
+        keyEvt("n", { ctrlKey: true, target: terminalTarget }),
+      ),
+    ).toBeNull();
+    expect(
+      matchPrecisionGlobalShortcut(
+        keyEvt("t", { ctrlKey: true, target: terminalTarget }),
+      ),
+    ).toBeNull();
+    // Cmd+N / Cmd+T still work even when focus is inside a terminal
+    expect(
+      matchPrecisionGlobalShortcut(
+        keyEvt("n", { metaKey: true, target: terminalTarget }),
+      ),
+    ).toBe("new-chat");
+    expect(
+      matchPrecisionGlobalShortcut(
+        keyEvt("t", { metaKey: true, target: terminalTarget }),
+      ),
+    ).toBe("new-task");
+  });
+
+  it("ignores modified, repeated, composing, or unmodified keys", () => {
+    expect(matchPrecisionGlobalShortcut(keyEvt("n"))).toBeNull();
+    expect(matchPrecisionGlobalShortcut(keyEvt("t"))).toBeNull();
+    expect(
+      matchPrecisionGlobalShortcut(keyEvt("n", { metaKey: true, shiftKey: true })),
+    ).toBeNull();
+    expect(
+      matchPrecisionGlobalShortcut(keyEvt("t", { metaKey: true, altKey: true })),
+    ).toBeNull();
+    expect(
+      matchPrecisionGlobalShortcut(keyEvt("n", { metaKey: true, ctrlKey: true })),
+    ).toBeNull();
+    expect(
+      matchPrecisionGlobalShortcut(keyEvt("n", { metaKey: true, repeat: true })),
+    ).toBeNull();
+    expect(
+      matchPrecisionGlobalShortcut(
+        keyEvt("t", { metaKey: true, isComposing: true }),
+      ),
+    ).toBeNull();
   });
 });
 

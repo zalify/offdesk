@@ -316,7 +316,7 @@ const ALL_TASK_STATUSES: readonly CloudTaskStatus[] = [
   "done",
 ];
 
-function parseQuickAddInput(raw: string): { title: string; tags: string[] } {
+export function parseQuickAddInput(raw: string): { title: string; tags: string[] } {
   const tags: string[] = [];
   const cleaned = raw
     .replace(/(?:^|\s)#([^\s#]+)/g, (_m, tag: string) => {
@@ -1585,6 +1585,7 @@ export function CloudMultiListView({
                 type="button"
                 variant={createOpen ? "outline" : "default"}
                 size="sm"
+                title={isZh ? "新建任务 (⌘T)" : "New Task (⌘T)"}
                 onClick={() => setCreateOpen((prev) => !prev)}
               >
                 <Plus size={14} strokeWidth={1.9} />

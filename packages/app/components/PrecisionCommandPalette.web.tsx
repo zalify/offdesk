@@ -47,6 +47,7 @@ export interface PrecisionCommandPaletteProps {
   onSelectAgent: (agent: PrecisionAgentMember) => void;
   onSelectThread: (record: LocalAgentTaskRecord) => void;
   onNewChat: () => void;
+  onNewTask?: () => void;
   onSelectNav: (nav: PrecisionPrimaryView) => void;
 }
 
@@ -75,6 +76,7 @@ export function PrecisionCommandPalette({
   onSelectAgent,
   onSelectThread,
   onNewChat,
+  onNewTask,
   onSelectNav,
 }: PrecisionCommandPaletteProps) {
   const { locale } = useI18n();
@@ -88,10 +90,25 @@ export function PrecisionCommandPalette({
         value: "action:new-chat",
         label: isZh ? "新对话" : "New chat",
         searchText: "新对话 new chat start conversation",
+        badge: "⌘N",
         icon: "plus",
         onSelect: () => {
           onNewChat();
           onSelectNav("chat");
+        },
+      },
+      {
+        value: "action:new-task",
+        label: isZh ? "新建任务" : "New task",
+        searchText: "新建任务 new task create todo",
+        badge: "⌘T",
+        icon: "tasks",
+        onSelect: () => {
+          if (onNewTask) {
+            onNewTask();
+          } else {
+            onSelectNav("tasks");
+          }
         },
       },
       {
@@ -170,7 +187,7 @@ export function PrecisionCommandPalette({
       items: quickItems,
     });
     return groups;
-  }, [agents, isZh, onNewChat, onSelectAgent, onSelectNav, onSelectThread, threads]);
+  }, [agents, isZh, onNewChat, onNewTask, onSelectAgent, onSelectNav, onSelectThread, threads]);
 
   const renderIcon = (item: PaletteItem) => {
     if (item.icon === "agent") {
