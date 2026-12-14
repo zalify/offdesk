@@ -127,6 +127,18 @@ describe("detectMcpDisconnectError", () => {
     ];
     expect(detectMcpDisconnectError(messages)).toBeNull();
   });
+
+  it("does not false-positive on hypothetical or explanatory agent prose about MCP", () => {
+    const messages: TerminalTranscriptMessage[] = [
+      makeMsg({ id: "u1", role: "user", text: "为什么卡住了？" }),
+      makeMsg({
+        id: "a1",
+        role: "agent",
+        text: "不是 MCP 未连接，而是 Codex 正在等待确认。如果以后遇到 MCP 未连接报错，聊天流里也会直接展示错误信息。",
+      }),
+    ];
+    expect(detectMcpDisconnectError(messages)).toBeNull();
+  });
 });
 
 describe("buildMcpConnectPrompt", () => {

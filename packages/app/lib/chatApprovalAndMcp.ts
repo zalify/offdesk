@@ -119,18 +119,25 @@ function extractMcpServerName(text: string): string | null {
   return null;
 }
 
-function extractMatchingLine(text: string): string {
+const MCP_NON_ERROR_PROSE_PATTERN =
+  /(?:如果|假如|若|不是|并非|当[^\n]{0,16}时|新增|修复|支持|检测|测试|展示[^\n]{0,16}报错|\bif\b|\bwhen\b|\bnot an? mcp\b|\bisn't\b[^\n]{0,16}\bmcp\b)/i;
+
+function findMatchingMcpErrorLine(
+  text: string,
+  ignoreExplanatoryProse: boolean,
+): string | null {
   const lines = text
     .split(/\r?\n/)
     .map((l) => l.trim())
     .filter(Boolean);
   for (const line of lines) {
-    if (MCP_ERROR_PATTERNS.some((re) => re.test(line))) {
-      return line.length > 220 ? `${line.slice(0, 217)}…` : line;
+    if (!MCP_ERROR_PATTERNS.some((re) => re.test(line))) continue;
+    if (ignoreExplanatoryProse && MCP_NON_ERROR_PROSE_PATTERN.test(line)) {
+      continue;
     }
+    return line.length > 220 ? `${line.slice(0, 217)}…` : line;
   }
-  const compact = lines.slice(0, 2).join(" ");
-  return compact.length > 220 ? `${compact.slice(0, 217)}…` : compact;
+  return null;
 }
 
 /**
@@ -142,11 +149,14 @@ export function detectMcpDisconnectError(
   messages: readonly TerminalTranscriptMessage[],
   sendError?: string | null,
 ): McpDisconnectDiagnostic | null {
-  if (sendError && MCP_ERROR_PATTERNS.some((re) => re.test(sendError))) {
-    return {
-      serverName: extractMcpServerName(sendError),
-      errorSummary: extractMatchingLine(sendError),
-    };
+  if (sendError) {
+    const matched = findMatchingMcpErrorLine(sendError, false);
+    if (matched) {
+      return {
+        serverName: extractMcpServerName(sendError),
+        errorSummary: matched,
+      };
+    }
   }
 
   // Only inspect messages from the latest turn (after the most recent user message)
@@ -156,10 +166,11 @@ export function detectMcpDisconnectError(
     if (msg.role === "user") break;
     const text = msg.text?.trim();
     if (!text) continue;
-    if (MCP_ERROR_PATTERNS.some((re) => re.test(text))) {
+    const matched = findMatchingMcpErrorLine(text, msg.role === "agent");
+    if (matched) {
       return {
-        serverName: extractMcpServerName(text),
-        errorSummary: extractMatchingLine(text),
+        serverName: extractMcpServerName(matched) ?? extractMcpServerName(text),
+        errorSummary: matched,
         sourceMessageId: msg.id,
       };
     }
