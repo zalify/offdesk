@@ -271,14 +271,24 @@ export function PrecisionLiveBridge({
   }, []);
   const handleHubWsEvent = useCallback(
     (rawEvent: Record<string, unknown>) => {
+      const nestedEvent =
+        rawEvent.event && typeof rawEvent.event === "object"
+          ? (rawEvent.event as Record<string, unknown>)
+          : null;
+      const deltaPayload =
+        rawEvent.type === "transcript_delta"
+          ? rawEvent
+          : nestedEvent?.type === "transcript_delta"
+            ? nestedEvent
+            : null;
       if (
-        rawEvent.type === "transcript_delta" &&
-        typeof rawEvent.terminal_id === "string" &&
-        Array.isArray(rawEvent.messages)
+        deltaPayload &&
+        typeof deltaPayload.terminal_id === "string" &&
+        Array.isArray(deltaPayload.messages)
       ) {
         ingestTranscriptDeltaRef.current?.(
-          rawEvent.terminal_id,
-          rawEvent.messages as TerminalTranscriptMessage[],
+          deltaPayload.terminal_id,
+          deltaPayload.messages as TerminalTranscriptMessage[],
         );
         return;
       }
@@ -290,13 +300,13 @@ export function PrecisionLiveBridge({
         wsSyncTimerRef.current = null;
         void syncFromRealHub();
         // Invalidate active transcript queries whenever Hub reports a live run/terminal
-        // state transition (e.g. working -> idle) so the latest reply lands immediately
-        // and clears "thinking" without waiting for window refocus.
+        // state transition (e.g. working -> waiting/idle) so user questions and replies
+        // appear immediately without switching threads.
         void odkQueryClient.invalidateQueries({
           queryKey: ["odk", "transcript"],
           refetchType: "active",
         });
-      }, 200);
+      }, 120);
     },
     [syncFromRealHub],
   );
