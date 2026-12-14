@@ -783,8 +783,10 @@ export function PrecisionWorkbench({
         onSelectThread={(record) => onSelectThread?.(record)}
         onNewChat={onNewChat}
         onNewChatInCwd={onNewChatInCwd}
+        onNewTask={onNewTask}
         onNewAgent={onNewAgent}
         agents={agents}
+        spaces={spaces}
         onSelectAgent={onSelectAgent}
         relay={resolvedRelay}
         onRelayClick={onRelayClick}
