@@ -27,6 +27,7 @@ import {
 } from "@/lib/api";
 import { waitingRunsByTerminal } from "@/lib/agentRunRequests";
 import { buildMcpConnectPrompt } from "@/lib/chatApprovalAndMcp";
+import { odkQueryClient } from "@/lib/queryClient";
 import { loadCloudConfig, useCloudWorkspace } from "@/lib/cloudClient";
 import { listUnmigratedLocalItems } from "@/lib/cloudDataSource";
 import { migrateLocalDataToCloud } from "@/lib/cloudMigration";
@@ -285,6 +286,13 @@ export function PrecisionLiveBridge({
       wsSyncTimerRef.current = setTimeout(() => {
         wsSyncTimerRef.current = null;
         void syncFromRealHub();
+        // Invalidate active transcript queries whenever Hub reports a live run/terminal
+        // state transition (e.g. working -> idle) so the latest reply lands immediately
+        // and clears "thinking" without waiting for window refocus.
+        void odkQueryClient.invalidateQueries({
+          queryKey: ["odk", "transcript"],
+          refetchType: "active",
+        });
       }, 200);
     },
     [syncFromRealHub],

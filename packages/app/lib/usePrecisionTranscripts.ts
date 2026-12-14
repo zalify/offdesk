@@ -288,11 +288,22 @@ export function usePrecisionTranscripts({
   }, [activeThread?.id, resolvedActiveMachineId, sendHubWsMessage, wsOpenGen]);
 
   // Client-side SWR cache powered by TanStack Query:
-  // - Instant cache hits when switching threads (staleTime: 15s, gcTime: 10m)
-  // - Revalidates from network on window refocus & reconnect (zero 2.5s setInterval polling!)
-  // - Live updates arrive via WS `transcript_delta` push above
+  // - Idle threads: ZERO polling (`refetchInterval: false`), instant cache hits,
+  //   revalidates on window refocus / reconnect / Hub WS state transitions.
+  // - Active in-flight turn: 3s silent safety-net revalidation (auto-stops the
+  //   moment the reply arrives and clears `busy`, in case mobile WS drops a delta).
   const activeThreadRef = useRef(activeThread);
   activeThreadRef.current = activeThread;
+
+  const isActiveTurnInFlight = Boolean(
+    activeThread?.id &&
+      (pendingTurnSinceByThread[activeThread.id] != null ||
+        hubSnapshot?.agent_runs?.some(
+          (r) =>
+            r.terminal_id === activeThread.id &&
+            (r.status === "working" || r.status === "starting"),
+        )),
+  );
 
   const transcriptQuery = useQuery(
     {
@@ -305,7 +316,7 @@ export function usePrecisionTranscripts({
       gcTime: 10 * 60_000,
       refetchOnWindowFocus: true,
       refetchOnReconnect: true,
-      refetchInterval: false,
+      refetchInterval: isActiveTurnInFlight ? 3_000 : false,
       retry: false,
       queryFn: async ({ signal }) => {
         const thread = activeThreadRef.current;
