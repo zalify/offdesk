@@ -267,10 +267,7 @@ export function PrecisionWorkbench({
   }, [cloudWorkspace?.baseUrl, cloudWorkspace?.status]);
 
   const effectiveTaskLists = cloudLists ?? MOCK_CLOUD_TASK_LISTS;
-  const effectiveMergedTasks = mergeLocalTasksWithCloudTasks(
-    threads ?? [],
-    cloudTasks ?? MOCK_CLOUD_TASKS,
-  );
+  const effectiveMergedTasks = cloudTasks ?? MOCK_CLOUD_TASKS;
   const taskListCounts = countTasksByList(
     effectiveMergedTasks,
     effectiveTaskLists,
@@ -511,7 +508,6 @@ export function PrecisionWorkbench({
           <CloudMultiListView
             lists={cloudLists}
             tasks={cloudTasks}
-            localRecords={threads}
             hubTodos={hubTodos}
             agents={agents}
             selectedListKey={selectedTaskListKey}

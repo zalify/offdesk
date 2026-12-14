@@ -188,35 +188,49 @@ export function deriveMergedListsAndTasks(params: {
     isZh,
   } = params;
 
-  const hubTaskItems: CloudTaskItem[] = hubTodos.map((todo, idx) => ({
-    id: todo.id,
-    ref: `ODK-${idx + 1}`,
-    listKey: todo.project_group
-      ? todo.project_group.toUpperCase().slice(0, 6)
-      : "ODK",
-    title: todo.title,
-    status: mapTodoStatusToCloud(todo.status),
-    isLocalOnly: true,
-    machineName: primaryMachineName,
-  }));
+  const cloudIdSet = new Set(cloudTasks.map((t) => t.id));
+  const cloudRefSet = new Set(cloudTasks.map((t) => t.ref));
+
+  const hubTaskItems: CloudTaskItem[] = hubTodos
+    .filter(
+      (todo) =>
+        !(todo.cloud_id && cloudIdSet.has(todo.cloud_id)) &&
+        !(todo.cloud_ref && cloudRefSet.has(todo.cloud_ref)),
+    )
+    .map((todo, idx) => {
+      const rawGroup = todo.project_group?.trim() ?? "";
+      const isDefaultGroup =
+        !rawGroup || rawGroup === "~" || rawGroup.toUpperCase() === "ODK";
+      return {
+        id: todo.id,
+        ref: todo.cloud_ref || `ODK-${idx + 1}`,
+        listKey: isDefaultGroup ? "ODK" : rawGroup.toUpperCase().slice(0, 6),
+        title: todo.title,
+        status: mapTodoStatusToCloud(todo.status),
+        isLocalOnly: !todo.cloud_id,
+        machineName: primaryMachineName,
+      };
+    });
 
   const hubGroupLists = new Map<string, CloudTaskList>();
   hubGroupLists.set("local-odk", {
     id: "local-odk",
     orgSlug: "local",
     key: "ODK",
-    name: isZh ? "本机 & Hub 任务" : "Local & Hub Tasks",
+    name: isZh ? "个人（本地）" : "Personal (Local)",
     kind: "personal",
-    openCount:
-      recordsCount +
-      hubTaskItems.filter((t) => t.listKey === "ODK" && t.status !== "done")
-        .length,
+    openCount: hubTaskItems.filter(
+      (t) => t.listKey === "ODK" && t.status !== "done",
+    ).length,
   });
 
   for (const todo of hubTodos) {
-    if (!todo.project_group) continue;
-    const listKey = todo.project_group.toUpperCase().slice(0, 6);
-    const listId = `hub:${todo.project_group}`;
+    const rawGroup = todo.project_group?.trim() ?? "";
+    if (!rawGroup || rawGroup === "~" || rawGroup.toUpperCase() === "ODK") {
+      continue;
+    }
+    const listKey = rawGroup.toUpperCase().slice(0, 6);
+    const listId = `hub:${rawGroup}`;
     const isOpen = todo.status !== "done";
     const prev = hubGroupLists.get(listId);
     if (prev) {
@@ -226,7 +240,7 @@ export function deriveMergedListsAndTasks(params: {
         id: listId,
         orgSlug: "hub",
         key: listKey,
-        name: todo.project_group,
+        name: rawGroup,
         kind: "personal",
         openCount: isOpen ? 1 : 0,
       });
