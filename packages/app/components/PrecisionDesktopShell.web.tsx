@@ -334,6 +334,10 @@ export interface PrecisionDesktopShellProps {
   agents?: readonly PrecisionAgentMember[];
   /** Hub Spaces for isolating agents by project (e.g. ODK, Zalify). */
   spaces?: readonly SpaceInfo[];
+  /** Create a new Hub Space (office) from Pixel Office. */
+  onCreateSpace?: (input: { name: string; color?: string }) => Promise<SpaceInfo | void>;
+  /** Move an AI Member (Bot) to another Hub Space (null = Default Space). */
+  onMoveAgentToSpace?: (agentId: string, spaceId: string | null) => Promise<void>;
   /** Called when the user selects an AI Member to open its direct chat. */
   onSelectAgent?: (agent: PrecisionAgentMember) => void;
   /** Called when the user promotes a regular conversation into an AI Member. */
@@ -427,6 +431,8 @@ export function PrecisionDesktopShell({
   onNewAgent,
   agents = [],
   spaces = [],
+  onCreateSpace,
+  onMoveAgentToSpace,
   onSelectAgent,
   onAdoptThread,
   onArchiveAgent,
@@ -841,6 +847,8 @@ export function PrecisionDesktopShell({
             threads={sortedThreads}
             selectedSpaceId={activeOfficeSpaceId}
             onSelectSpace={setActiveOfficeSpaceId}
+            onCreateSpace={onCreateSpace}
+            onMoveAgentToSpace={onMoveAgentToSpace}
             onOpenAgentWorkspace={handleSelectAgentClick}
             onOpenAgentChat={(agent) => {
               setSelectedAgentId(agent.id);

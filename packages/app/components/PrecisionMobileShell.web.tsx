@@ -85,6 +85,8 @@ export interface PrecisionMobileShellProps {
   onNewAgent?: () => void;
   agents?: readonly PrecisionAgentMember[];
   spaces?: readonly SpaceInfo[];
+  onCreateSpace?: (input: { name: string; color?: string }) => Promise<SpaceInfo | void>;
+  onMoveAgentToSpace?: (agentId: string, spaceId: string | null) => Promise<void>;
   onSelectAgent?: (agent: PrecisionAgentMember) => void;
   relay?: PrecisionRelayStatus;
   onRelayClick?: () => void;
@@ -143,6 +145,8 @@ export function PrecisionMobileShell({
   onNewAgent,
   agents = [],
   spaces = [],
+  onCreateSpace,
+  onMoveAgentToSpace,
   onSelectAgent,
   relay,
   onRelayClick,
@@ -935,6 +939,8 @@ export function PrecisionMobileShell({
                   threads={threads}
                   selectedSpaceId={activeOfficeSpaceId}
                   onSelectSpace={setActiveOfficeSpaceId}
+                  onCreateSpace={onCreateSpace}
+                  onMoveAgentToSpace={onMoveAgentToSpace}
                   onOpenAgentWorkspace={(agent) => {
                     setSelectedAgentId(agent.id);
                     onSelectAgent?.(agent);
@@ -1270,6 +1276,8 @@ export function PrecisionMobileShell({
               threads={threads}
               selectedSpaceId={activeOfficeSpaceId}
               onSelectSpace={setActiveOfficeSpaceId}
+              onCreateSpace={onCreateSpace}
+              onMoveAgentToSpace={onMoveAgentToSpace}
               onOpenAgentWorkspace={(agent) => {
                 setSelectedAgentId(agent.id);
                 onSelectAgent?.(agent);

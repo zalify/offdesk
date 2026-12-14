@@ -17,6 +17,7 @@ import type {
 import { BootScreen } from "@/components/BootScreen.web";
 import {
   answerAgentRun,
+  createSpace,
   createTodo,
   deleteTodo,
   getDeviceId,
@@ -33,6 +34,7 @@ import {
   skipBotAsk,
   type BotAskInfo,
 } from "@/lib/botAsksApi";
+import { patchTerminalBot } from "@/lib/terminalBotsApi";
 import { buildMcpConnectPrompt } from "@/lib/chatApprovalAndMcp";
 import { odkQueryClient } from "@/lib/queryClient";
 import { loadCloudConfig, useCloudWorkspace } from "@/lib/cloudClient";
@@ -1127,6 +1129,26 @@ export function PrecisionLiveBridge({
     ],
   );
 
+  const handleCreateSpace = useCallback(
+    async (input: { name: string; color?: string }) => {
+      const created = await createSpace({
+        name: input.name,
+        color: input.color ?? null,
+      });
+      await syncFromRealHub();
+      return created;
+    },
+    [syncFromRealHub],
+  );
+
+  const handleMoveAgentToSpace = useCallback(
+    async (agentId: string, spaceId: string | null) => {
+      await patchTerminalBot(agentId, { space_id: spaceId });
+      await syncFromRealHub();
+    },
+    [syncFromRealHub],
+  );
+
   const handleStartAgentSession = useCallback(
     async (
       agent: PrecisionAgentMember,
@@ -1285,6 +1307,8 @@ export function PrecisionLiveBridge({
         }}
         agents={agentMembers}
         spaces={hubSpaces}
+        onCreateSpace={handleCreateSpace}
+        onMoveAgentToSpace={handleMoveAgentToSpace}
         onSelectAgent={selectAgent}
         onAdoptThread={openAdoptThread}
         onArchiveAgent={archiveAgent}

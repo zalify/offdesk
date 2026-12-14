@@ -87,6 +87,10 @@ export interface PrecisionWorkbenchProps {
   agents?: readonly PrecisionAgentMember[];
   /** Hub Spaces for isolating agents by project. */
   spaces?: readonly SpaceInfo[];
+  /** Create a new Hub Space (office). */
+  onCreateSpace?: (input: { name: string; color?: string }) => Promise<SpaceInfo | void>;
+  /** Move an AI Member to another Hub Space. */
+  onMoveAgentToSpace?: (agentId: string, spaceId: string | null) => Promise<void>;
   /** Called when the user selects an AI Member in the sidebar. */
   onSelectAgent?: (agent: PrecisionAgentMember) => void;
   /** Called when the user promotes a regular conversation into an AI Member. */
@@ -232,6 +236,8 @@ export function PrecisionWorkbench({
   onNewAgent,
   agents,
   spaces,
+  onCreateSpace,
+  onMoveAgentToSpace,
   onSelectAgent,
   onAdoptThread,
   onArchiveAgent,
@@ -787,6 +793,8 @@ export function PrecisionWorkbench({
         onNewAgent={onNewAgent}
         agents={agents}
         spaces={spaces}
+        onCreateSpace={onCreateSpace}
+        onMoveAgentToSpace={onMoveAgentToSpace}
         onSelectAgent={onSelectAgent}
         relay={resolvedRelay}
         onRelayClick={onRelayClick}
@@ -809,6 +817,8 @@ export function PrecisionWorkbench({
       onNewAgent={onNewAgent}
       agents={agents}
       spaces={spaces}
+      onCreateSpace={onCreateSpace}
+      onMoveAgentToSpace={onMoveAgentToSpace}
       onSelectAgent={onSelectAgent}
       onAdoptThread={onAdoptThread}
       onArchiveAgent={onArchiveAgent}
