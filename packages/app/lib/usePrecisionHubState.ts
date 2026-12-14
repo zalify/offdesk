@@ -7,6 +7,7 @@ import {
   type CloudTaskList,
   type LocalAgentTaskRecord,
   type LocalAgentTaskStatus,
+  type SpaceInfo,
 } from "@offdesk/shared";
 import {
   assignLocalTaskRef,
@@ -15,6 +16,7 @@ import {
   getDeviceId,
   listDrafts,
   listLocalTaskRefs,
+  listSpaces,
   listTodos,
   promoteLocalTaskRefApi,
   renameTerminal,
@@ -173,6 +175,7 @@ export function usePrecisionHubState({
   const [hubTodos, setHubTodos] = useState<TodoInfo[]>([]);
   const [hubDrafts, setHubDrafts] = useState<DraftInfo[]>([]);
   const [hubBots, setHubBots] = useState<TerminalBot[]>([]);
+  const [hubSpaces, setHubSpaces] = useState<SpaceInfo[]>([]);
   const [adoptDialog, setAdoptDialog] = useState<AdoptAgentDialogState | null>(
     null,
   );
@@ -194,7 +197,7 @@ export function usePrecisionHubState({
     if (syncInFlightRef.current) return;
     syncInFlightRef.current = true;
     try {
-      const [snapshot, todos, drafts, bots, hubRefs] = await Promise.all([
+      const [snapshot, todos, drafts, bots, hubRefs, spaces] = await Promise.all([
         getBootstrap(getDeviceId()).catch(() => null),
         listTodos({ view: "all" }).catch(() => null as TodoInfo[] | null),
         listDrafts().catch(() => null as DraftInfo[] | null),
@@ -202,6 +205,7 @@ export function usePrecisionHubState({
           () => null as TerminalBot[] | null,
         ),
         listLocalTaskRefs().catch(() => null as HubLocalTaskRefRecord[] | null),
+        listSpaces().catch(() => null as SpaceInfo[] | null),
       ]);
 
       if (snapshot) {
@@ -374,6 +378,11 @@ export function usePrecisionHubState({
       }
       if (bots !== null && Array.isArray(bots)) {
         setHubBots(bots.filter((b) => !b.archived_at));
+      }
+      if (spaces !== null && Array.isArray(spaces)) {
+        setHubSpaces(
+          [...spaces].sort((a, b) => (a.sort_order ?? 0) - (b.sort_order ?? 0)),
+        );
       }
       // If any core Hub query failed transiently (e.g. during WLAN/Relay switch
       // or app resume before encrypted transport finishes re-handshaking), retry
@@ -850,6 +859,7 @@ export function usePrecisionHubState({
     hubDrafts,
     setHubDrafts,
     hubBots,
+    hubSpaces,
     adoptDialog,
     setAdoptDialog,
     syncFromRealHub,

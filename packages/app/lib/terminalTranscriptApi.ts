@@ -134,24 +134,22 @@ export function mergeTranscriptMessages(
   }
 
   // Drop optimistic placeholders that have now been confirmed by a real
-  // incoming user message with the same text (avoids showing the user's
-  // message twice right after sending).
-  const incomingUserTexts = new Set(
-    incoming
-      .filter((m) => m.role === "user")
-      .map((m) => m.text.trim())
-      .filter(Boolean),
-  );
+  // incoming user message with the same text (or prefixed by the optimistic
+  // prompt when Hub appends a Bot dossier block).
+  const incomingUserTexts = incoming
+    .filter((m) => m.role === "user")
+    .map((m) => m.text.trim())
+    .filter(Boolean);
   const prunedExisting =
-    incomingUserTexts.size > 0
-      ? existing.filter(
-          (m) =>
-            !(
-              m.id.startsWith("optimistic-") &&
-              m.role === "user" &&
-              incomingUserTexts.has(m.text.trim())
-            ),
-        )
+    incomingUserTexts.length > 0
+      ? existing.filter((m) => {
+          if (!m.id.startsWith("optimistic-") || m.role !== "user") return true;
+          const optText = m.text.trim();
+          if (!optText) return true;
+          return !incomingUserTexts.some(
+            (inc) => inc === optText || inc.startsWith(optText),
+          );
+        })
       : existing;
 
   const seen = new Set(prunedExisting.map((m) => m.id));

@@ -374,6 +374,7 @@ export function deriveAgentMembers(
         status,
         unread: Boolean(bot.unread),
         cwd: bot.cwd,
+        spaceId: bot.space_id ?? null,
         sessionIds,
         sessionTaskRefs,
         sessionStatuses,

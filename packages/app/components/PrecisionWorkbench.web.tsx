@@ -4,6 +4,7 @@ import type {
   CloudTaskList,
   CloudTaskStatus,
   LocalAgentTaskRecord,
+  SpaceInfo,
 } from "@offdesk/shared";
 import { loadCloudConfig, type CloudWorkspaceState } from "@/lib/cloudClient";
 import { CloudMigrationBanner } from "./CloudMigrationBanner.web";
@@ -84,6 +85,8 @@ export interface PrecisionWorkbenchProps {
   onNewAgent?: () => void;
   /** Slack-style AI Members (Hub TerminalBots). */
   agents?: readonly PrecisionAgentMember[];
+  /** Hub Spaces for isolating agents by project. */
+  spaces?: readonly SpaceInfo[];
   /** Called when the user selects an AI Member in the sidebar. */
   onSelectAgent?: (agent: PrecisionAgentMember) => void;
   /** Called when the user promotes a regular conversation into an AI Member. */
@@ -228,6 +231,7 @@ export function PrecisionWorkbench({
   onNewTask,
   onNewAgent,
   agents,
+  spaces,
   onSelectAgent,
   onAdoptThread,
   onArchiveAgent,
@@ -802,6 +806,7 @@ export function PrecisionWorkbench({
       onNewTask={onNewTask}
       onNewAgent={onNewAgent}
       agents={agents}
+      spaces={spaces}
       onSelectAgent={onSelectAgent}
       onAdoptThread={onAdoptThread}
       onArchiveAgent={onArchiveAgent}

@@ -10,6 +10,7 @@ import { ArrowLeft, Maximize2, Minimize2, PanelRightClose } from "lucide-react";
 import type {
   LocalAgentTaskRecord,
   LocalAgentTaskStatus,
+  SpaceInfo,
 } from "@offdesk/shared";
 import { useI18n, type MessageKey } from "@/lib/i18n";
 import { DEFAULT_ACCENT_PRESET, type AccentPreset } from "@/lib/themes";
@@ -20,6 +21,7 @@ import {
 import { detectOS, isTauri, isTauriMobile } from "@/lib/platform";
 import { cn } from "@/lib/cn";
 import { PrecisionCommandPalette } from "./PrecisionCommandPalette.web";
+import { PrecisionPixelOffice } from "./PrecisionPixelOffice.web";
 import { PrecisionSidebar } from "./PrecisionSidebar.web";
 import { cleanConversationTitle } from "./PrecisionAgentIcon.web";
 import {
@@ -56,6 +58,8 @@ export interface PrecisionAgentMember {
   status: "working" | "waiting" | "idle" | "offline";
   unread?: boolean;
   cwd?: string | null;
+  /** Hub Space ID this AI Member belongs to (for project-level Space isolation). */
+  spaceId?: string | null;
   /** All 1:N terminal session ids owned by this AI Member (includes primary `terminalId`). */
   sessionIds?: string[];
   /** Optional map of `terminalId -> taskRef` (e.g. `OFF-172`) for task-spawned sessions. */
@@ -328,6 +332,8 @@ export interface PrecisionDesktopShellProps {
 
   /** Slack-style AI Members (Hub TerminalBots) displayed above regular threads. */
   agents?: readonly PrecisionAgentMember[];
+  /** Hub Spaces for isolating agents by project (e.g. ODK, Zalify). */
+  spaces?: readonly SpaceInfo[];
   /** Called when the user selects an AI Member to open its direct chat. */
   onSelectAgent?: (agent: PrecisionAgentMember) => void;
   /** Called when the user promotes a regular conversation into an AI Member. */
@@ -420,6 +426,7 @@ export function PrecisionDesktopShell({
   onNewTask,
   onNewAgent,
   agents = [],
+  spaces = [],
   onSelectAgent,
   onAdoptThread,
   onArchiveAgent,
@@ -451,8 +458,11 @@ export function PrecisionDesktopShell({
   const [stageMaximized, setStageMaximized] = useState<boolean>(false);
   const [paletteOpen, setPaletteOpen] = useState<boolean>(false);
   const [selectedAgentId, setSelectedAgentId] = useState<string | null>(null);
-  const [agentViewMode, setAgentViewMode] = useState<"workspace" | "thread">(
-    "workspace",
+  const [agentViewMode, setAgentViewMode] = useState<
+    "office" | "workspace" | "thread"
+  >("office");
+  const [activeOfficeSpaceId, setActiveOfficeSpaceId] = useState<string>(
+    "__all__",
   );
   const [agentWorkspaceInitialTab, setAgentWorkspaceInitialTab] = useState<
     "sessions" | "tasks" | "dossier" | "artifacts"
@@ -539,8 +549,8 @@ export function PrecisionDesktopShell({
         if (target) {
           setSelectedAgentId(target.id);
           setAgentWorkspaceInitialTab("sessions");
-          setAgentViewMode("workspace");
         }
+        setAgentViewMode("office");
       }
     },
     [activeAgent, agents, controlledNav, onSelectNav, selectedAgentId],
@@ -785,7 +795,15 @@ export function PrecisionDesktopShell({
         activeNav={activeNav}
         onSelectNav={handleSelectNav}
         agents={agents}
-        selectedAgentId={workspaceAgent?.id ?? null}
+        selectedAgentId={agentViewMode === "office" ? null : (workspaceAgent?.id ?? null)}
+        isPixelOfficeOpen={activeNav === "bots" && agentViewMode === "office"}
+        onOpenPixelOffice={() => {
+          setAgentViewMode("office");
+          if (controlledNav === undefined) {
+            setInternalState((prev) => selectPrecisionNav(prev, "bots"));
+          }
+          onSelectNav?.("bots");
+        }}
         agentByTerminalId={agentByTerminalId}
         activeThread={activeThread}
         regularThreads={regularThreads}
@@ -816,7 +834,31 @@ export function PrecisionDesktopShell({
         className="box-border flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden rounded-2xl border border-border-outline bg-background-secondary bg-clip-padding shadow-sm"
         data-testid="precision-main-panel"
       >
-        {activeNav === "bots" &&
+        {activeNav === "bots" && agentViewMode === "office" ? (
+          <PrecisionPixelOffice
+            agents={agents}
+            spaces={spaces}
+            threads={sortedThreads}
+            selectedSpaceId={activeOfficeSpaceId}
+            onSelectSpace={setActiveOfficeSpaceId}
+            onOpenAgentWorkspace={handleSelectAgentClick}
+            onOpenAgentChat={(agent) => {
+              setSelectedAgentId(agent.id);
+              const matched = sortedThreads.find(
+                (t) =>
+                  t.id === agent.terminalId ||
+                  agent.sessionIds?.includes(t.id),
+              );
+              if (matched) {
+                handleOpenAgentThread(matched);
+              } else {
+                handleSelectAgentClick(agent);
+              }
+            }}
+            onNewAgent={onNewAgent}
+            onNewTask={onNewTask}
+          />
+        ) : activeNav === "bots" &&
         agentViewMode === "workspace" &&
         workspaceAgent &&
         renderAgentWorkspace ? (

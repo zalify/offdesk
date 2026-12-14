@@ -191,6 +191,7 @@ export function PrecisionLiveBridge({
     hubDrafts,
     setHubDrafts,
     hubBots,
+    hubSpaces,
     adoptDialog,
     setAdoptDialog,
     syncFromRealHub,
@@ -316,6 +317,7 @@ export function PrecisionLiveBridge({
     removeQueuedItem,
     interruptThread,
     answerQuestion,
+    seedOptimisticTurn,
     clearThreadTranscript,
     ingestTranscriptDelta,
   } = usePrecisionTranscripts({
@@ -1026,17 +1028,22 @@ export function PrecisionLiveBridge({
       agent: PrecisionAgentMember,
       options?: { initialPrompt?: string; title?: string; taskRef?: string },
     ): Promise<LocalAgentTaskRecord> => {
-      return startAgentSession(agent, {
+      const record = await startAgentSession(agent, {
         ...options,
         fallbackMachineId:
           primaryMachine?.id ?? hubChat.hubStatus.machineId ?? undefined,
         fallbackCwd: recentCwds[0] ?? "~",
       });
+      if (options?.initialPrompt?.trim()) {
+        seedOptimisticTurn(record.id, options.initialPrompt);
+      }
+      return record;
     },
     [
       hubChat.hubStatus.machineId,
       primaryMachine?.id,
       recentCwds,
+      seedOptimisticTurn,
       startAgentSession,
     ],
   );
@@ -1173,6 +1180,7 @@ export function PrecisionLiveBridge({
           setNewChatOpen(true);
         }}
         agents={agentMembers}
+        spaces={hubSpaces}
         onSelectAgent={selectAgent}
         onAdoptThread={openAdoptThread}
         onArchiveAgent={archiveAgent}
