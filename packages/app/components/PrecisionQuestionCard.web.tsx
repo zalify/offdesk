@@ -1,6 +1,7 @@
 import React, { useState } from "react";
 import { Check, Send } from "lucide-react";
 import type { TerminalTranscriptQuestion } from "@/lib/terminalTranscriptApi";
+import type { QuestionAnswerSelection } from "@/lib/questionKeystrokes";
 import { cn } from "@/lib/cn";
 import { useI18n } from "@/lib/i18n";
 import {
@@ -15,10 +16,10 @@ export interface PrecisionQuestionCardProps {
   messageId: string;
   questions: readonly TerminalTranscriptQuestion[];
   answeredQuestions: Record<string, string>;
-  onAnswerQuestion: (
+  onSubmitQuestions: (
     messageId: string,
-    qIndex: number,
-    optionLabel: string,
+    questions: readonly TerminalTranscriptQuestion[],
+    answers: QuestionAnswerSelection[],
   ) => void;
 }
 
@@ -26,7 +27,7 @@ export function PrecisionQuestionCard({
   messageId,
   questions,
   answeredQuestions,
-  onAnswerQuestion,
+  onSubmitQuestions,
 }: PrecisionQuestionCardProps) {
   const { locale } = useI18n();
   const isZh = locale === "zh-CN";
@@ -36,6 +37,58 @@ export function PrecisionQuestionCard({
   const [multiDraftByKey, setMultiDraftByKey] = useState<
     Record<string, string[]>
   >({});
+
+  const isBatch = questions.length > 1;
+  const allAnswered =
+    questions.length > 0 &&
+    questions.every((_, qIdx) => Boolean(answeredQuestions[`${messageId}:${qIdx}`]));
+
+  const resolveSelection = (
+    q: TerminalTranscriptQuestion,
+    qIdx: number,
+  ): QuestionAnswerSelection | null => {
+    const qKey = `${messageId}:${qIdx}`;
+    const chosen = answeredQuestions[qKey];
+    const isMulti = Boolean(q.multi_select);
+
+    if (isMulti) {
+      const labels = chosen
+        ? chosen
+            .split(",")
+            .map((s) => s.trim())
+            .filter(Boolean)
+        : (multiDraftByKey[qKey] ?? []);
+      if (labels.length === 0) return null;
+      const indices = labels
+        .map((lbl) => q.options.findIndex((o) => o.label === lbl))
+        .filter((idx) => idx >= 0);
+      return {
+        selectedIndices: indices,
+        label: labels.join(", "),
+      };
+    }
+
+    const label = (chosen ?? singleDraftByKey[qKey] ?? "").trim();
+    if (!label) return null;
+    const idx = q.options.findIndex((o) => o.label === label);
+    return {
+      selectedIndices: idx >= 0 ? [idx] : [0],
+      label,
+    };
+  };
+
+  const resolvedAll = questions.map((q, qIdx) => resolveSelection(q, qIdx));
+  const readyCount = resolvedAll.filter(Boolean).length;
+  const canSubmitBatch = !allAnswered && readyCount === questions.length;
+
+  const handleSubmitAll = () => {
+    if (!canSubmitBatch) return;
+    const answers = resolvedAll.filter(
+      (item): item is QuestionAnswerSelection => item !== null,
+    );
+    if (answers.length !== questions.length) return;
+    onSubmitQuestions(messageId, questions, answers);
+  };
 
   return (
     <div className="flex w-full min-w-0 flex-col gap-3 rounded-xl border border-border-outline bg-surface px-3.5 py-3 shadow-2xs">
@@ -55,22 +108,32 @@ export function PrecisionQuestionCard({
               .filter(Boolean)
           : (multiDraftByKey[qKey] ?? []);
 
-        const canSubmit = isMulti
+        const canSubmitSingle = isMulti
           ? selectedMulti.length > 0
           : selectedSingle.trim().length > 0;
 
-        const handleSubmit = () => {
-          if (isAnswered || !canSubmit) return;
-          const answer = isMulti
-            ? selectedMulti.join(", ")
-            : selectedSingle.trim();
-          onAnswerQuestion(messageId, qIdx, answer);
+        const handleSubmitSingle = () => {
+          if (isAnswered || !canSubmitSingle) return;
+          const sel = resolveSelection(q, qIdx);
+          if (!sel) return;
+          onSubmitQuestions(messageId, [q], [sel]);
         };
 
         return (
-          <div key={qKey} className="flex min-w-0 flex-col gap-2.5">
+          <div
+            key={qKey}
+            className={cn(
+              "flex min-w-0 flex-col gap-2.5",
+              qIdx > 0 && "border-t border-border-outline/60 pt-3",
+            )}
+          >
             <div className="flex items-start justify-between gap-2">
               <div className="min-w-0 flex-1 break-words text-[13.5px] font-medium leading-snug text-foreground">
+                {isBatch ? (
+                  <span className="mr-1.5 font-mono text-[12px] text-foreground-muted">
+                    {qIdx + 1}/{questions.length}
+                  </span>
+                ) : null}
                 {q.question}
               </div>
               {isAnswered ? (
@@ -177,13 +240,13 @@ export function PrecisionQuestionCard({
               </RadioGroup>
             )}
 
-            {!isAnswered ? (
+            {!isBatch && !isAnswered ? (
               <div className="flex justify-end pt-0.5">
                 <Button
                   variant="default"
                   size="xs"
-                  disabled={!canSubmit}
-                  onClick={handleSubmit}
+                  disabled={!canSubmitSingle}
+                  onClick={handleSubmitSingle}
                   data-testid={`question-submit-${qIdx}`}
                 >
                   <Send size={11} />
@@ -194,6 +257,26 @@ export function PrecisionQuestionCard({
           </div>
         );
       })}
+
+      {isBatch && !allAnswered ? (
+        <div className="flex items-center justify-between gap-2 border-t border-border-outline/70 pt-2.5">
+          <span className="font-mono text-[11px] text-foreground-muted">
+            {isZh
+              ? `已选择 ${readyCount} / ${questions.length} 题`
+              : `${readyCount} / ${questions.length} selected`}
+          </span>
+          <Button
+            variant="default"
+            size="xs"
+            disabled={!canSubmitBatch}
+            onClick={handleSubmitAll}
+            data-testid="question-submit-all"
+          >
+            <Send size={11} />
+            <span>{isZh ? "提交全部回答" : "Submit answers"}</span>
+          </Button>
+        </div>
+      ) : null}
     </div>
   );
 }

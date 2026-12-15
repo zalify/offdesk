@@ -39,7 +39,9 @@ import { cn } from "@/lib/cn";
 import type {
   TerminalPlanStep,
   TerminalTranscriptMessage,
+  TerminalTranscriptQuestion,
 } from "@/lib/terminalTranscriptApi";
+import type { QuestionAnswerSelection } from "@/lib/questionKeystrokes";
 import type { HubChatMessage } from "@/lib/usePrecisionHubChat";
 import type { BotAskInfo } from "@/lib/botAsksApi";
 import { ActionChip, Badge, Button, Input, UnstyledAction } from "@/components/odk-ui";
@@ -223,10 +225,10 @@ export interface PrecisionChatPaneProps {
   onSwitchModel?: (modelId: string, command: string) => void;
   onSwitchEffort?: (effortId: string, command: string) => void;
   onRunSlashCommand?: (command: string) => void;
-  onAnswerQuestion: (
+  onSubmitQuestions: (
     messageId: string,
-    qIndex: number,
-    optionLabel: string,
+    questions: readonly TerminalTranscriptQuestion[],
+    answers: QuestionAnswerSelection[],
   ) => void;
   /** Called when the user clicks a `file://` link inside a chat message. */
   onOpenFileLink?: (filePath: string, machineId: string) => void;
@@ -282,7 +284,7 @@ export function PrecisionChatPane({
   onSwitchModel,
   onSwitchEffort,
   onRunSlashCommand,
-  onAnswerQuestion,
+  onSubmitQuestions,
   onOpenFileLink,
   onOpenWorkItem,
   answeredQuestions,
@@ -407,14 +409,18 @@ export function PrecisionChatPane({
   onOpenFileLinkRef.current = onOpenFileLink;
   const onOpenWorkItemRef = useRef(onOpenWorkItem);
   onOpenWorkItemRef.current = onOpenWorkItem;
-  const onAnswerQuestionRef = useRef(onAnswerQuestion);
-  onAnswerQuestionRef.current = onAnswerQuestion;
+  const onSubmitQuestionsRef = useRef(onSubmitQuestions);
+  onSubmitQuestionsRef.current = onSubmitQuestions;
   const activeThreadCwdRef = useRef(activeThread?.cwd);
   activeThreadCwdRef.current = activeThread?.cwd;
 
-  const handleAnswerQuestionStable = useCallback(
-    (messageId: string, qIndex: number, optionLabel: string) => {
-      onAnswerQuestionRef.current(messageId, qIndex, optionLabel);
+  const handleSubmitQuestionsStable = useCallback(
+    (
+      messageId: string,
+      questions: readonly TerminalTranscriptQuestion[],
+      answers: QuestionAnswerSelection[],
+    ) => {
+      onSubmitQuestionsRef.current(messageId, questions, answers);
     },
     [],
   );
@@ -667,7 +673,7 @@ export function PrecisionChatPane({
                         messageId={msg.id}
                         questions={msg.questions}
                         answeredQuestions={answeredQuestions}
-                        onAnswerQuestion={handleAnswerQuestionStable}
+                        onSubmitQuestions={handleSubmitQuestionsStable}
                       />
                     ) : null}
                   </div>
@@ -805,7 +811,7 @@ export function PrecisionChatPane({
       displayRef,
       expandedToolGroups,
       fallbackMessages,
-      handleAnswerQuestionStable,
+      handleSubmitQuestionsStable,
       handleComposerSend,
       handleProseClick,
       isLoadingTranscript,

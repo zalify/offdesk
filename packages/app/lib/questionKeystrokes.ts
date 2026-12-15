@@ -1,0 +1,102 @@
+import type { TerminalTranscriptQuestion } from "./terminalTranscriptApi";
+
+export interface QuestionAnswerSelection {
+  /** 0-based indices of selected options within `question.options`. */
+  selectedIndices: number[];
+  /** Human-readable answer text (used for UI state and non-PTY fallback). */
+  label: string;
+}
+
+export interface KeystrokeStep {
+  data: string;
+  /** Delay in ms to wait AFTER sending `data` before sending the next step. */
+  delayAfterMs: number;
+}
+
+const ARROW_DOWN = "\x1b[B";
+const ARROW_RIGHT = "\x1b[C";
+const ENTER = "\r";
+const SPACE = " ";
+
+const MOVE_DELAY_MS = 45;
+const TOGGLE_DELAY_MS = 65;
+const ADVANCE_DELAY_MS = 240;
+const FINAL_SUBMIT_DELAY_MS = 280;
+
+/**
+ * Builds the exact PTY keystroke sequence to answer Claude Code's interactive
+ * `AskUserQuestion` TUI (both single-select and multi-select, single-question
+ * and multi-question batches):
+ *
+ * - Single-select: `idx` × Down Arrow + Enter (selects option and advances).
+ * - Multi-select: walk Down Arrow to each selected index + Space to toggle;
+ *   if part of a multi-question batch, Right Arrow advances to the next tab
+ *   (or the Review/Submit tab); if standalone, walk Down past "Type something."
+ *   to "Submit" and press Enter.
+ * - Multi-question batch (`questions.length > 1`): sends a final Enter on the
+ *   "Ready to submit your answers? → 1. Submit answers" confirmation screen.
+ */
+export function buildQuestionKeystrokes(
+  questions: readonly TerminalTranscriptQuestion[],
+  selections: readonly QuestionAnswerSelection[],
+): KeystrokeStep[] {
+  const steps: KeystrokeStep[] = [];
+  const total = questions.length;
+  if (total === 0) return steps;
+
+  for (let qIdx = 0; qIdx < total; qIdx++) {
+    const q = questions[qIdx];
+    const sel = selections[qIdx];
+    if (!q || !sel) continue;
+
+    const optionCount = q.options.length;
+    const validIndices = Array.from(
+      new Set(
+        sel.selectedIndices.filter(
+          (i) => Number.isInteger(i) && i >= 0 && i < optionCount,
+        ),
+      ),
+    ).sort((a, b) => a - b);
+
+    if (q.multi_select) {
+      let cursor = 0;
+      for (const idx of validIndices) {
+        const downs = idx - cursor;
+        for (let d = 0; d < downs; d++) {
+          steps.push({ data: ARROW_DOWN, delayAfterMs: MOVE_DELAY_MS });
+        }
+        steps.push({ data: SPACE, delayAfterMs: TOGGLE_DELAY_MS });
+        cursor = idx;
+      }
+
+      if (total > 1) {
+        // Multi-question TUI has a tab bar (`← ☐ Q1 ☐ Q2 ... ✔ Submit →`);
+        // Right Arrow advances cleanly to the next tab without depending on
+        // footer row counts below the checkboxes.
+        steps.push({ data: ARROW_RIGHT, delayAfterMs: ADVANCE_DELAY_MS });
+      } else {
+        // Standalone multi-select: row `optionCount` is "Type something.",
+        // row `optionCount + 1` is "Submit".
+        const downsToSubmit = Math.max(0, optionCount + 1 - cursor);
+        for (let d = 0; d < downsToSubmit; d++) {
+          steps.push({ data: ARROW_DOWN, delayAfterMs: MOVE_DELAY_MS });
+        }
+        steps.push({ data: ENTER, delayAfterMs: ADVANCE_DELAY_MS });
+      }
+    } else {
+      const targetIdx = validIndices[0] ?? 0;
+      for (let d = 0; d < targetIdx; d++) {
+        steps.push({ data: ARROW_DOWN, delayAfterMs: MOVE_DELAY_MS });
+      }
+      steps.push({ data: ENTER, delayAfterMs: ADVANCE_DELAY_MS });
+    }
+  }
+
+  // Claude Code shows a final "Ready to submit your answers? → 1. Submit answers"
+  // confirmation screen whenever a question batch has more than 1 question.
+  if (total > 1) {
+    steps.push({ data: ENTER, delayAfterMs: FINAL_SUBMIT_DELAY_MS });
+  }
+
+  return steps;
+}
