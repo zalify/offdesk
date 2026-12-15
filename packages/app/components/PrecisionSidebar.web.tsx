@@ -375,7 +375,11 @@ export function PrecisionSidebar({
                     {activeSpaceLabel}
                   </SelectValue>
                 </SelectTrigger>
-                <SelectPopup>
+                <SelectPopup
+                  alignItemWithTrigger={false}
+                  side="bottom"
+                  align="start"
+                >
                   <SelectItem value={ORG_OVERVIEW_SCOPE_ID}>
                     {orgOverviewLabel}
                   </SelectItem>
