@@ -4,6 +4,14 @@ import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { CSSProperties, ReactNode } from "react";
 import { createPortal } from "react-dom";
 
+import {
+  Button,
+  Sheet as OdkSheet,
+  SheetHeader,
+  SheetPanel,
+  SheetPopup,
+  SheetTitle,
+} from "@/components/odk-ui";
 import { colors, colorAlpha } from "@/lib/colors";
 import { rem } from "@/lib/rem";
 import {
@@ -154,36 +162,30 @@ export function Sheet({
   children: ReactNode;
   testId?: string;
 }) {
-  return createPortal(
-    <div
-      onClick={onClose}
-      style={{ position: "fixed", inset: 0, zIndex: 120, background: "rgba(0,0,0,0.48)", display: "flex", alignItems: "flex-end" }}
+  return (
+    <OdkSheet
+      open
+      onOpenChange={(open) => {
+        if (!open) onClose();
+      }}
     >
-      <div
+      <SheetPopup
+        side="bottom"
+        showCloseButton={false}
         data-testid={testId}
-        onClick={(e) => e.stopPropagation()}
-        style={{
-          width: "100%",
-          maxHeight: "80vh",
-          overflowY: "auto",
-          background: colors.bg1,
-          borderTop: `1px solid ${colors.line}`,
-          borderRadius: "10px 10px 0 0",
-          padding: 14,
-          fontFamily: MONO,
-          color: colors.fg0,
-          boxSizing: "border-box",
-        }}
+        className="max-h-[80vh] rounded-t-[10px]"
+        style={{ fontFamily: MONO }}
       >
-        <div style={{ display: "flex", alignItems: "center", marginBottom: 10 }}>
-          <span style={{ flex: 1, fontSize: rem(13), fontWeight: 600 }}>{title}</span>
-          <button type="button" onClick={onClose} style={smallBtn({ compact: true })}>
+        <SheetHeader className="flex-row items-center gap-2 px-3.5 pt-3.5 pb-2.5">
+          <SheetTitle className="flex-1 text-[13px] font-semibold">
+            {title}
+          </SheetTitle>
+          <Button type="button" size="sm" variant="outline" onClick={onClose}>
             done
-          </button>
-        </div>
-        {children}
-      </div>
-    </div>,
-    document.body,
+          </Button>
+        </SheetHeader>
+        <SheetPanel className="px-3.5 pt-0 pb-3.5">{children}</SheetPanel>
+      </SheetPopup>
+    </OdkSheet>
   );
 }

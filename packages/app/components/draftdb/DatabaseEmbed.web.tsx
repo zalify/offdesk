@@ -20,12 +20,13 @@ import {
   sanitizeViewsForSave,
   viewsWithUpdated,
 } from "@/lib/draftDatabases";
+import { ActionChip, Button, IconButton } from "@/components/odk-ui";
 import { colors, colorAlpha } from "@/lib/colors";
 import { rem } from "@/lib/rem";
 import { DatabaseBoard } from "./DatabaseBoard.web";
 import { DatabaseTable } from "./DatabaseTable.web";
 import { RowPage } from "./RowPage.web";
-import { MONO, smallBtn } from "./ui.web";
+import { MONO } from "./ui.web";
 
 const COMPACT_HEIGHT = 360;
 const EXPANDED_HEIGHT = 560;
@@ -243,54 +244,48 @@ export function DatabaseEmbed({
           {db.views.map((v) => {
             const active = v.id === activeView.id;
             return (
-              <button
+              <ActionChip
                 key={v.id}
-                type="button"
+                active={active}
                 data-testid={`draft-embed-view-${v.id}`}
                 onClick={() => {
                   setRowId(null);
                   setActiveViewId(v.id);
                 }}
-                style={{
-                  padding: "2px 7px",
-                  borderRadius: 4,
-                  border: `1px solid ${active ? colorAlpha.accentLine : colors.lineSoft}`,
-                  background: active ? colorAlpha.accentSoft : colors.bg1,
-                  color: active ? colors.accent : colors.fg2,
-                  fontFamily: MONO,
-                  fontSize: rem(11),
-                  cursor: "pointer",
-                }}
+                className="px-2 py-0.5 text-[11px]"
               >
                 {v.name}
-              </button>
+              </ActionChip>
             );
           })}
         </div>
 
         <div style={{ flex: 1 }} />
 
-        <button
+        <IconButton
           type="button"
+          size="icon-xs"
+          variant="outline"
           data-testid="draft-artifact-database-expand"
+          aria-label={expanded ? "Compact height" : "Expand height"}
           title={expanded ? "Compact height" : "Expand height"}
           onClick={() => setExpanded((e) => !e)}
-          style={smallBtn({ compact: false })}
         >
           {expanded ? <Minimize2 size={11} /> : <Maximize2 size={11} />}
-        </button>
+        </IconButton>
 
         {onOpenDatabase && (
-          <button
+          <Button
             type="button"
+            size="xs"
+            variant="outline"
             data-testid="draft-artifact-database-open"
             title="Open full table"
             onClick={() => onOpenDatabase(db.id, activeView.id)}
-            style={smallBtn({ compact: false })}
           >
             <ExternalLink size={11} />
             open
-          </button>
+          </Button>
         )}
       </div>
 

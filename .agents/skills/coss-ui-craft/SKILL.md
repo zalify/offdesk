@@ -49,7 +49,11 @@ When reviewing screens, replace these common hand-rolled anti-patterns with the 
 
 ## 5. Verification Checklist
 Before shipping any UI change:
-1. Run architectural guard tests (`odk-ui-architecture.test.ts`): 0 raw HTML controls, 0 direct `components/ui` bypasses, 0 `fixed inset-0` hand-rolled overlays in screens.
+1. Run the recursive architectural guard test (CI-enforced for ALL `packages/app/components/**/*.web.tsx` including `drafts/`, `draftdb/`, etc.):
+   ```bash
+   pnpm typecheck && pnpm exec vitest run packages/app/components/odk-ui-architecture.test.ts
+   ```
+   Must pass with 0 raw HTML controls, 0 direct `components/ui` bypasses, 0 `fixed inset-0` hand-rolled overlays, and 0 bare `<SelectValue />` tags.
 2. Inspect compiled CSS if tokens changed (`global-*.css`) to confirm valid `border-color` and distinct `--background` vs `--muted`.
 3. Verify motion on open & close for every Dialog, Sheet, Menu, and CommandDialog.
 4. Check Light + Dark + Monochrome + Colored Accent modes.

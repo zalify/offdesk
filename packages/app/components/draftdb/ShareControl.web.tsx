@@ -8,9 +8,19 @@ import { createDraftShare, listDraftShares, revokeDraftShare } from "@/lib/api";
 import type { DraftShare } from "@/lib/api";
 import { hubErrorMessage } from "@/lib/draftDatabases";
 import { EXPIRY_OPTIONS, expiryLabel, relativeAgo, summarizeAssets, truncateMiddle } from "@/lib/draftShares";
+import {
+  Button,
+  IconButton,
+  Select,
+  SelectItem,
+  SelectPopup,
+  SelectTrigger,
+  SelectValue,
+  UnstyledAction,
+} from "@/components/odk-ui";
 import { colors, colorAlpha } from "@/lib/colors";
 import { rem } from "@/lib/rem";
-import { MONO, Popover, Sheet, fieldStyle, openExternalLink, smallBtn } from "./ui.web";
+import { MONO, Popover, Sheet, openExternalLink } from "./ui.web";
 
 async function copyToClipboard(text: string): Promise<boolean> {
   try {
@@ -79,55 +89,62 @@ export function ShareControl({
 
   return (
     <>
-      <button
-        ref={btnRef}
-        type="button"
-        data-testid="draft-share-button"
-        title={active ? "Share (link active)" : "Share"}
-        aria-label={active ? "Share (link active)" : "Share"}
-        onClick={() => {
-          setAnchor(btnRef.current);
-          setOpen((o) => !o);
-        }}
-        style={
-          iconOnly
-            ? {
-                position: "relative",
-                display: "inline-flex",
-                alignItems: "center",
-                justifyContent: "center",
-                width: 28,
-                height: 28,
-                borderRadius: 6,
-                border: "none",
-                background: open ? colorAlpha.accentSoft : "transparent",
-                color: open || active ? colors.accent : colors.fg2,
-                cursor: "pointer",
-                flexShrink: 0,
-              }
-            : smallBtn({ compact, active: open })
-        }
-      >
-        {iconOnly ? <Share2 size={14} /> : "share"}
-        {active && (
-          <span
-            data-testid="draft-share-marker"
-            style={
-              iconOnly
-                ? {
-                    position: "absolute",
-                    top: 4,
-                    right: 4,
-                    width: 6,
-                    height: 6,
-                    borderRadius: 999,
-                    background: colors.accent,
-                  }
-                : { width: 6, height: 6, borderRadius: 999, background: colors.accent, display: "inline-block" }
-            }
-          />
-        )}
-      </button>
+      {iconOnly ? (
+        <IconButton
+          ref={btnRef}
+          type="button"
+          size="icon-xs"
+          variant="ghost"
+          active={open}
+          data-testid="draft-share-button"
+          title={active ? "Share (link active)" : "Share"}
+          aria-label={active ? "Share (link active)" : "Share"}
+          onClick={() => {
+            setAnchor(btnRef.current);
+            setOpen((o) => !o);
+          }}
+          className="relative"
+          style={{ color: open || active ? colors.accent : undefined }}
+        >
+          <Share2 size={14} />
+          {active && (
+            <span
+              data-testid="draft-share-marker"
+              style={{
+                position: "absolute",
+                top: 4,
+                right: 4,
+                width: 6,
+                height: 6,
+                borderRadius: 999,
+                background: colors.accent,
+              }}
+            />
+          )}
+        </IconButton>
+      ) : (
+        <Button
+          ref={btnRef}
+          type="button"
+          size={compact ? "sm" : "xs"}
+          variant={open ? "secondary" : "outline"}
+          data-testid="draft-share-button"
+          title={active ? "Share (link active)" : "Share"}
+          aria-label={active ? "Share (link active)" : "Share"}
+          onClick={() => {
+            setAnchor(btnRef.current);
+            setOpen((o) => !o);
+          }}
+        >
+          share
+          {active && (
+            <span
+              data-testid="draft-share-marker"
+              style={{ width: 6, height: 6, borderRadius: 999, background: colors.accent, display: "inline-block" }}
+            />
+          )}
+        </Button>
+      )}
       {open &&
         (compact ? (
           <Sheet title="Share" onClose={() => setOpen(false)} testId="draft-share-panel">
@@ -195,9 +212,8 @@ export function LazyShareButton({
 
   return (
     <>
-      <button
+      <UnstyledAction
         ref={btnRef}
-        type="button"
         data-testid={testId}
         title="Share"
         aria-label="Share"
@@ -205,7 +221,7 @@ export function LazyShareButton({
         style={buttonStyle}
       >
         {children}
-      </button>
+      </UnstyledAction>
       {open &&
         (compact ? (
           <Sheet title="Share" onClose={() => setOpen(false)} testId="draft-share-panel">
@@ -288,10 +304,9 @@ function SharePanel({
   };
 
   const muted: CSSProperties = { color: colors.fg2, fontSize: rem(11.5), lineHeight: 1.45 };
-  const modeBtn = (m: "snapshot" | "live"): CSSProperties => ({
-    ...smallBtn({ compact, active: mode === m }),
-    flex: 1,
-  });
+  const expiryItems: Record<string, string> = Object.fromEntries(
+    EXPIRY_OPTIONS.map((o, i) => [String(i), o.label]),
+  );
 
   // The just-created share may not be in the list yet; keep it visible at the top.
   const rows = created && !shares.some((s) => s.id === created.id) ? [created, ...shares] : shares;
@@ -344,25 +359,57 @@ function SharePanel({
                   {truncateMiddle(s.url, compact ? 38 : 46)}
                 </div>
                 <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
-                  <button type="button" data-testid={`draft-share-copy-${s.id}`} onClick={async () => { if (await copyToClipboard(s.url)) flashCopied(s.id); }} style={smallBtn({ compact })}>
+                  <Button
+                    type="button"
+                    size={compact ? "sm" : "xs"}
+                    variant="outline"
+                    data-testid={`draft-share-copy-${s.id}`}
+                    onClick={async () => {
+                      if (await copyToClipboard(s.url)) flashCopied(s.id);
+                    }}
+                  >
                     {copiedId === s.id ? "copied" : "copy link"}
-                  </button>
-                  <button type="button" data-testid={`draft-share-open-${s.id}`} onClick={() => openExternalLink(s.url)} style={smallBtn({ compact })}>
+                  </Button>
+                  <Button
+                    type="button"
+                    size={compact ? "sm" : "xs"}
+                    variant="outline"
+                    data-testid={`draft-share-open-${s.id}`}
+                    onClick={() => openExternalLink(s.url)}
+                  >
                     open
-                  </button>
+                  </Button>
                   {revokeConfirm === s.id ? (
                     <>
-                      <button type="button" data-testid={`draft-share-revoke-confirm-${s.id}`} disabled={busy} onClick={() => void revoke(s.id)} style={smallBtn({ compact, danger: true })}>
+                      <Button
+                        type="button"
+                        size={compact ? "sm" : "xs"}
+                        variant="destructive"
+                        data-testid={`draft-share-revoke-confirm-${s.id}`}
+                        disabled={busy}
+                        onClick={() => void revoke(s.id)}
+                      >
                         confirm revoke
-                      </button>
-                      <button type="button" onClick={() => setRevokeConfirm(null)} style={smallBtn({ compact })}>
+                      </Button>
+                      <Button
+                        type="button"
+                        size={compact ? "sm" : "xs"}
+                        variant="outline"
+                        onClick={() => setRevokeConfirm(null)}
+                      >
                         cancel
-                      </button>
+                      </Button>
                     </>
                   ) : (
-                    <button type="button" data-testid={`draft-share-revoke-${s.id}`} onClick={() => setRevokeConfirm(s.id)} style={smallBtn({ compact, danger: true })}>
+                    <Button
+                      type="button"
+                      size={compact ? "sm" : "xs"}
+                      variant="destructive-outline"
+                      data-testid={`draft-share-revoke-${s.id}`}
+                      onClick={() => setRevokeConfirm(s.id)}
+                    >
                       revoke
-                    </button>
+                    </Button>
                   )}
                 </div>
                 {summary && summary.total > 0 && (
@@ -392,12 +439,26 @@ function SharePanel({
         {kind === "draft" ? (
           <>
             <div style={{ display: "flex", gap: 6 }}>
-              <button type="button" data-testid="draft-share-mode-snapshot" onClick={() => setMode("snapshot")} style={modeBtn("snapshot")}>
+              <Button
+                type="button"
+                size={compact ? "sm" : "xs"}
+                variant={mode === "snapshot" ? "primary" : "outline"}
+                data-testid="draft-share-mode-snapshot"
+                onClick={() => setMode("snapshot")}
+                className="flex-1"
+              >
                 snapshot
-              </button>
-              <button type="button" data-testid="draft-share-mode-live" onClick={() => setMode("live")} style={modeBtn("live")}>
+              </Button>
+              <Button
+                type="button"
+                size={compact ? "sm" : "xs"}
+                variant={mode === "live" ? "primary" : "outline"}
+                data-testid="draft-share-mode-live"
+                onClick={() => setMode("live")}
+                className="flex-1"
+              >
                 live
-              </button>
+              </Button>
             </div>
             <div style={muted}>
               {mode === "snapshot"
@@ -412,25 +473,42 @@ function SharePanel({
         )}
         <label style={{ ...muted, display: "flex", alignItems: "center", gap: 8 }}>
           expires
-          <select
-            data-testid="draft-share-expiry"
-            value={expiryIdx}
-            onChange={(e) => setExpiryIdx(Number(e.target.value))}
-            style={{ ...fieldStyle(compact), flex: 1 }}
+          <Select
+            value={String(expiryIdx)}
+            items={expiryItems}
+            onValueChange={(v) => {
+              if (v !== null) setExpiryIdx(Number(v));
+            }}
           >
-            {EXPIRY_OPTIONS.map((o, i) => (
-              <option key={o.label} value={i}>
-                {o.label}
-              </option>
-            ))}
-          </select>
+            <SelectTrigger
+              size={compact ? "default" : "sm"}
+              data-testid="draft-share-expiry"
+              className="min-w-0 flex-1"
+            >
+              <SelectValue>{EXPIRY_OPTIONS[expiryIdx]?.label ?? ""}</SelectValue>
+            </SelectTrigger>
+            <SelectPopup>
+              {EXPIRY_OPTIONS.map((o, i) => (
+                <SelectItem key={o.label} value={String(i)}>
+                  {o.label}
+                </SelectItem>
+              ))}
+            </SelectPopup>
+          </Select>
         </label>
         <div style={{ ...muted, color: colors.warn }}>
           Anyone with the link can view this without signing in.
         </div>
-        <button type="button" data-testid="draft-share-create" disabled={busy} onClick={() => void create()} style={{ ...smallBtn({ compact, active: true }), opacity: busy ? 0.6 : 1 }}>
+        <Button
+          type="button"
+          size={compact ? "sm" : "xs"}
+          variant="primary"
+          data-testid="draft-share-create"
+          disabled={busy}
+          onClick={() => void create()}
+        >
           {busy ? "working…" : "create link"}
-        </button>
+        </Button>
       </div>
     </div>
   );

@@ -10,14 +10,29 @@ const COMPONENTS_DIR = path.dirname(fileURLToPath(import.meta.url));
 const UI_DIR = path.join(COMPONENTS_DIR, "ui");
 const ODK_UI_DIR = path.join(COMPONENTS_DIR, "odk-ui");
 
-const ODK_SCREEN_FILES: string[] = [
-  ...(fs.readdirSync(COMPONENTS_DIR) as string[]).filter((f: string) =>
-    /^Precision.*\.web\.tsx$/.test(f),
-  ),
-  "CloudMultiListView.web.tsx",
-  "TaskDocStage.web.tsx",
-  "LiveCanvasStage.web.tsx",
-].sort();
+/**
+ * Recursively collect every `.web.tsx` file under `packages/app/components/`,
+ * excluding only the two design-system primitive layers (`ui/` and `odk-ui/`).
+ * Every feature screen and subdirectory (`drafts/`, `draftdb/`, etc.) is guarded.
+ */
+function collectGuardedWebComponentFiles(dir: string, relPrefix = ""): string[] {
+  const results: string[] = [];
+  for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+    const relPath = relPrefix ? `${relPrefix}/${entry.name}` : entry.name;
+    const fullPath = path.join(dir, entry.name);
+    if (entry.isDirectory()) {
+      if (relPrefix === "" && (entry.name === "ui" || entry.name === "odk-ui")) {
+        continue;
+      }
+      results.push(...collectGuardedWebComponentFiles(fullPath, relPath));
+    } else if (entry.name.endsWith(".web.tsx")) {
+      results.push(relPath);
+    }
+  }
+  return results.sort();
+}
+
+const GUARDED_WEB_FILES = collectGuardedWebComponentFiles(COMPONENTS_DIR);
 
 describe("ODK UI architecture boundary (Coss UI -> odk-ui -> screens)", () => {
   it("contains the official Coss UI primitives in components/ui/", () => {
@@ -51,10 +66,17 @@ describe("ODK UI architecture boundary (Coss UI -> odk-ui -> screens)", () => {
     expect(fs.existsSync(path.join(ODK_UI_DIR, "patterns.tsx"))).toBe(true);
   });
 
-  it("forbids raw <button>/<input>/<textarea>/<select> tags in all ODK screen files", () => {
+  it("recursively guards all feature web components including subdirectories (drafts/, draftdb/, etc.)", () => {
+    expect(GUARDED_WEB_FILES.length).toBeGreaterThan(25);
+    expect(GUARDED_WEB_FILES).toContain("drafts/TagEditor.web.tsx");
+    expect(GUARDED_WEB_FILES).toContain("draftdb/DatabaseTable.web.tsx");
+    expect(GUARDED_WEB_FILES).toContain("DraftArtifactPreview.web.tsx");
+  });
+
+  it("forbids raw <button>/<input>/<textarea>/<select> tags in all web component files", () => {
     const violations: string[] = [];
     const rawControlPattern = /<(button|input|textarea|select)(\s|>|\/)/g;
-    for (const file of ODK_SCREEN_FILES) {
+    for (const file of GUARDED_WEB_FILES) {
       const src: string = fs.readFileSync(
         path.join(COMPONENTS_DIR, file),
         "utf8",
@@ -67,11 +89,11 @@ describe("ODK UI architecture boundary (Coss UI -> odk-ui -> screens)", () => {
     expect(violations).toEqual([]);
   });
 
-  it("forbids bypassing odk-ui via direct imports from ./ui or @/components/ui", () => {
+  it("forbids bypassing odk-ui via direct imports from components/ui", () => {
     const violations: string[] = [];
     const directUiImport =
-      /from\s+["'](?:\.\/ui(?:\/[^"']*)?|@\/components\/ui(?:\/[^"']*)?)["']/;
-    for (const file of ODK_SCREEN_FILES) {
+      /from\s+["'](?:\.\.?\/ui(?:\/[^"']*)?|@\/components\/ui(?:\/[^"']*)?)["']/;
+    for (const file of GUARDED_WEB_FILES) {
       const src: string = fs.readFileSync(
         path.join(COMPONENTS_DIR, file),
         "utf8",
@@ -83,9 +105,9 @@ describe("ODK UI architecture boundary (Coss UI -> odk-ui -> screens)", () => {
     expect(violations).toEqual([]);
   });
 
-  it("forbids hand-rolled `fixed inset-0` modal/drawer backdrops in ODK screen files", () => {
+  it("forbids hand-rolled `fixed inset-0` modal/drawer backdrops in all web component files", () => {
     const violations: string[] = [];
-    for (const file of ODK_SCREEN_FILES) {
+    for (const file of GUARDED_WEB_FILES) {
       const src: string = fs.readFileSync(
         path.join(COMPONENTS_DIR, file),
         "utf8",
@@ -99,11 +121,8 @@ describe("ODK UI architecture boundary (Coss UI -> odk-ui -> screens)", () => {
 
   it("forbids bare self-closing <SelectValue /> (Base UI renders raw value/UUID without explicit label)", () => {
     const violations: string[] = [];
-    const webFiles = (fs.readdirSync(COMPONENTS_DIR) as string[]).filter(
-      (f: string) => f.endsWith(".web.tsx"),
-    );
     const bareSelectValue = /<SelectValue\b[^>]*\/>/g;
-    for (const file of webFiles) {
+    for (const file of GUARDED_WEB_FILES) {
       const src: string = fs.readFileSync(
         path.join(COMPONENTS_DIR, file),
         "utf8",

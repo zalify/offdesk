@@ -2,10 +2,18 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { KeyboardEvent } from "react";
 import { Hash, SendHorizontal, Type } from "lucide-react";
 
-import { MONO, fieldStyle } from "../draftdb/ui.web";
-import { ellipsis } from "./chipStyle";
+import {
+  ActionChip,
+  Button,
+  IconButton,
+  Input,
+  Textarea,
+  UnstyledAction,
+} from "@/components/odk-ui";
+import { MONO } from "../draftdb/ui.web";
 import { findActiveHashTrigger, suggestTags, tagTestId } from "@/lib/draftTags";
 import { useReloadBlocker } from "@/lib/reloadGuard";
+import { cn } from "@/lib/cn";
 import { colors, colorAlpha } from "@/lib/colors";
 import { rem } from "@/lib/rem";
 
@@ -172,22 +180,6 @@ export function QuickComposer({
     }
   };
 
-  const toolBtn = (active: boolean) => ({
-    display: "inline-flex",
-    alignItems: "center",
-    justifyContent: "center",
-    gap: 4,
-    minHeight: compact ? 32 : 24,
-    padding: compact ? "0 8px" : "0 6px",
-    borderRadius: 5,
-    border: `1px solid ${active ? colorAlpha.accentLine : "transparent"}`,
-    background: active ? colorAlpha.accentSoft : "transparent",
-    color: active ? colors.accent : colors.fg2,
-    fontFamily: MONO,
-    fontSize: rem(11.5),
-    cursor: "pointer",
-  });
-
   return (
     <div
       data-testid="draft-quick-composer"
@@ -209,7 +201,9 @@ export function QuickComposer({
       }}
     >
       {showTitle && (
-        <input
+        <Input
+          size="sm"
+          unstyled
           data-testid="draft-quick-composer-title"
           value={title}
           onChange={(e) => setTitle(e.target.value)}
@@ -220,21 +214,13 @@ export function QuickComposer({
               void handleSubmit();
             }
           }}
-          style={{
-            ...fieldStyle(compact),
-            width: "100%",
-            border: "none",
-            borderBottom: `1px solid ${colors.lineSoft}`,
-            borderRadius: 0,
-            padding: "0 2px",
-            fontFamily: "var(--font-sans)",
-            fontWeight: 600,
-          }}
+          className="w-full border-b border-border/60 font-semibold"
         />
       )}
 
-      <textarea
+      <Textarea
         ref={textareaRef}
+        unstyled
         data-testid="draft-quick-composer-input"
         value={content}
         placeholder="Write a note… use #tag/subtag"
@@ -250,20 +236,13 @@ export function QuickComposer({
         onKeyDown={onKeyDown}
         onFocus={() => setFocused(true)}
         onBlur={() => setFocused(false)}
+        className="w-full"
         style={{
-          width: "100%",
           resize: "none",
-          border: "none",
-          outline: "none",
-          background: "transparent",
-          color: colors.fg0,
-          fontFamily: "var(--font-sans)",
-          fontSize: compact ? "16px" : rem(13.5),
-          lineHeight: 1.55,
           padding: "2px 2px",
-          boxSizing: "border-box",
           minHeight: compact ? 64 : 56,
           maxHeight: 220,
+          lineHeight: 1.55,
         }}
       />
 
@@ -271,24 +250,11 @@ export function QuickComposer({
         <div
           role="listbox"
           data-testid="draft-composer-tag-suggestions"
-          style={{
-            position: "absolute",
-            left: 10,
-            right: 10,
-            top: "100%",
-            marginTop: 4,
-            zIndex: 25,
-            background: colors.bg1,
-            border: `1px solid ${colors.line}`,
-            borderRadius: 6,
-            boxShadow: "0 8px 24px rgba(0,0,0,0.35)",
-            padding: 4,
-          }}
+          className="absolute inset-x-2.5 top-full z-25 mt-1 flex flex-col gap-0.5 rounded-lg border border-border bg-popover p-1 text-popover-foreground shadow-lg/5"
         >
           {suggestions.map((s, i) => (
-            <button
+            <UnstyledAction
               key={s}
-              type="button"
               role="option"
               aria-selected={i === activeIdx}
               data-testid={`draft-composer-tag-suggestion-${tagTestId(s)}`}
@@ -296,24 +262,16 @@ export function QuickComposer({
                 e.preventDefault();
                 applySuggestion(s);
               }}
-              style={{
-                display: "block",
-                width: "100%",
-                minHeight: compact ? 34 : 26,
-                padding: "0 8px",
-                border: "none",
-                borderRadius: 4,
-                background: i === activeIdx ? colors.bg2 : "transparent",
-                color: i === activeIdx ? colors.accent : colors.fg1,
-                fontFamily: MONO,
-                fontSize: rem(12),
-                textAlign: "left",
-                cursor: "pointer",
-                ...ellipsis,
-              }}
+              className={cn(
+                "block w-full truncate rounded-md px-2 text-left font-mono text-xs transition-colors",
+                compact ? "min-h-8.5 leading-8.5" : "min-h-6.5 leading-6.5",
+                i === activeIdx
+                  ? "bg-accent text-primary"
+                  : "text-foreground-secondary hover:bg-accent/60 hover:text-foreground",
+              )}
             >
               #{s}
-            </button>
+            </UnstyledAction>
           ))}
         </div>
       )}
@@ -325,47 +283,42 @@ export function QuickComposer({
       )}
 
       <div style={{ display: "flex", alignItems: "center", gap: 4, borderTop: `1px solid ${colors.lineSoft}`, paddingTop: 5 }}>
-        <button
-          type="button"
+        <IconButton
+          variant="ghost"
+          size={compact ? "icon-sm" : "icon-xs"}
           title="Insert #tag"
           aria-label="Insert tag"
           onMouseDown={(e) => {
             e.preventDefault();
             insertHash();
           }}
-          style={toolBtn(false)}
         >
-          <Hash size={13} />
-        </button>
-        <button
-          type="button"
+          <Hash className="size-3.5" />
+        </IconButton>
+        <Button
+          variant={showTitle ? "secondary" : "ghost"}
+          size={compact ? "sm" : "xs"}
           data-testid="draft-quick-composer-title-toggle"
           title={showTitle ? "Hide title" : "Add optional title"}
           aria-label="Toggle optional title"
           aria-pressed={showTitle}
           onClick={() => setShowTitle((v) => !v)}
-          style={toolBtn(showTitle)}
+          className="font-mono"
         >
-          <Type size={13} />
+          <Type className="size-3.5" />
           {!compact && <span>Title</span>}
-        </button>
+        </Button>
         {activeTag && !content.toLowerCase().includes(`#${activeTag.toLowerCase()}`) && (
-          <button
-            type="button"
+          <ActionChip
             title={`Insert #${activeTag}`}
             onMouseDown={(e) => {
               e.preventDefault();
               insertTagLiteral(activeTag);
             }}
-            style={{
-              ...toolBtn(false),
-              border: `1px dashed ${colors.line}`,
-              maxWidth: 140,
-              ...ellipsis,
-            }}
+            className="max-w-[140px] border-dashed px-2 py-0.5 font-mono text-[11.5px]"
           >
-            +#{activeTag}
-          </button>
+            <span className="truncate">+#{activeTag}</span>
+          </ActionChip>
         )}
         <div style={{ flex: 1 }} />
         {!compact && (
@@ -373,30 +326,16 @@ export function QuickComposer({
             ⌘↵
           </span>
         )}
-        <button
-          type="button"
+        <Button
+          variant="primary"
+          size={compact ? "sm" : "xs"}
           data-testid="draft-quick-composer-submit"
           disabled={!canSubmit}
           onClick={() => void handleSubmit()}
-          style={{
-            display: "inline-flex",
-            alignItems: "center",
-            gap: 5,
-            minHeight: compact ? 32 : 26,
-            padding: compact ? "0 12px" : "0 10px",
-            borderRadius: 6,
-            border: "none",
-            background: colors.accent,
-            color: colors.onAccent,
-            fontWeight: 700,
-            fontSize: rem(12),
-            cursor: canSubmit ? "pointer" : "not-allowed",
-            opacity: canSubmit ? 1 : 0.45,
-          }}
         >
-          <SendHorizontal size={12} />
+          <SendHorizontal className="size-3" />
           {submitting ? "Saving…" : "Memo"}
-        </button>
+        </Button>
       </div>
     </div>
   );

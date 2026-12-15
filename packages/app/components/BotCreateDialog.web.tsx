@@ -6,7 +6,22 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { isImeComposingEvent } from "@/lib/imeGuard";
 import type { InstalledAgent, MachineInfo, SpaceInfo, TerminalInfo } from "@offdesk/shared";
 
-import { colors, colorAlpha } from "@/lib/colors";
+import {
+  Button,
+  Checkbox,
+  Dialog,
+  DialogBody,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+  Input,
+  Select,
+  SelectItem,
+  SelectPopup,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/odk-ui";
 import { describeBotError } from "@/lib/botErrors";
 import { closeBotDialog, refreshBots } from "@/lib/botsStore";
 import { updateSpace } from "@/lib/api";
@@ -15,8 +30,6 @@ import {
   listMachineAgents,
   startAgentRun,
 } from "@/lib/terminalBotsApi";
-import { rem } from "@/lib/rem";
-import "./Primitives.css";
 
 type Engine = "claude" | "codex" | "antigravity";
 
@@ -79,14 +92,6 @@ export function BotCreateDialog({
   useEffect(() => {
     nameRef.current?.focus();
     nameRef.current?.select();
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") {
-        e.preventDefault();
-        closeBotDialog();
-      }
-    };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
   }, []);
 
   // Which agent CLIs the chosen machine has; an empty list means "not reported yet", which
@@ -183,62 +188,54 @@ export function BotCreateDialog({
     }
   };
 
-  const label = { fontSize: rem(12), color: colors.fg2 } as const;
-  const field = { display: "flex", flexDirection: "column", gap: 4 } as const;
   const disabledForm = busy || Boolean(started);
-  // Phones: 16px inputs (iOS zooms the page on focus below that) and 44px buttons.
-  const narrow = typeof window !== "undefined" && window.matchMedia("(max-width: 640px)").matches;
-  const inputStyle = narrow ? ({ fontSize: 16, minHeight: 44 } as const) : undefined;
-  const buttonStyle = { textTransform: "none", ...(narrow ? { minHeight: 44 } : null) } as const;
+
+  const engineItems = useMemo(
+    () =>
+      ENGINES.map((e) => ({
+        value: e.id,
+        label: `${e.label}${engineAvailable(e.id) ? "" : "（未安装）"}`,
+      })),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [installed],
+  );
+  const selectedEngineLabel =
+    engineItems.find((item) => item.value === engine)?.label ?? engine;
+
+  const machineItems = useMemo(
+    () =>
+      onlineMachines.length === 0
+        ? [{ value: "", label: "没有在线的机器" }]
+        : onlineMachines.map((m) => ({ value: m.id, label: m.name })),
+    [onlineMachines],
+  );
+  const selectedMachineLabel =
+    machineItems.find((item) => item.value === machineId)?.label ??
+    (onlineMachines.length === 0 ? "没有在线的机器" : machineId);
 
   return (
-    <div
-      role="dialog"
-      aria-modal="true"
-      aria-labelledby="bot-create-title"
-      data-testid="bot-create-dialog"
-      onClick={closeBotDialog}
-      style={{
-        position: "fixed",
-        inset: 0,
-        zIndex: 1000,
-        background: colorAlpha.overlay,
-        display: "flex",
-        alignItems: "center",
-        justifyContent: "center",
-        padding: 16,
+    <Dialog
+      open
+      onOpenChange={(open) => {
+        if (!open) closeBotDialog();
       }}
+      maxWidth="sm"
+      data-testid="bot-create-dialog"
     >
-      <div
-        onClick={(e) => e.stopPropagation()}
-        className="odk-float"
-        style={{
-          minWidth: 300,
-          maxWidth: 460,
-          width: "100%",
-          maxHeight: "100%",
-          overflowY: "auto",
-          boxSizing: "border-box",
-          padding: 24,
-          display: "flex",
-          flexDirection: "column",
-          gap: 12,
-        }}
-      >
-        <div
-          id="bot-create-title"
-          style={{ fontSize: rem(17), fontWeight: 600, letterSpacing: "-0.02em", color: colors.fg0 }}
-        >
+      <DialogHeader>
+        <DialogTitle id="bot-create-title">
           {isManager ? "新建调度" : "新建 Bot"}
-        </div>
-        <div style={{ fontSize: rem(12), color: colors.fg2 }}>
+        </DialogTitle>
+        <DialogDescription>
           {isManager
             ? "调度是这个 Space 里常驻的终端，负责统筹其他 Bot。"
             : "Bot 是一个常驻的终端：有名字、有职责，能用 offdesk 向你提问。"}
-        </div>
-        <label style={field}>
-          <span style={label}>名字（必填）</span>
-          <input
+        </DialogDescription>
+      </DialogHeader>
+      <DialogBody className="gap-3">
+        <label className="flex flex-col gap-1">
+          <span className="text-xs text-muted-foreground">名字（必填）</span>
+          <Input
             ref={nameRef}
             type="text"
             data-testid="bot-create-name"
@@ -253,13 +250,11 @@ export function BotCreateDialog({
                 void submit();
               }
             }}
-            className="odk-input"
-            style={inputStyle}
           />
         </label>
-        <label style={field}>
-          <span style={label}>职责（一行，可选）</span>
-          <input
+        <label className="flex flex-col gap-1">
+          <span className="text-xs text-muted-foreground">职责（一行，可选）</span>
+          <Input
             type="text"
             data-testid="bot-create-role"
             value={role}
@@ -267,110 +262,115 @@ export function BotCreateDialog({
             disabled={disabledForm}
             placeholder="例如：负责后端重构"
             onChange={(e) => setRole(e.target.value)}
-            className="odk-input"
-            style={inputStyle}
           />
         </label>
-        <label style={field}>
-          <span style={label}>引擎</span>
-          <select
-            data-testid="bot-create-engine"
+        <div className="flex flex-col gap-1">
+          <span className="text-xs text-muted-foreground">引擎</span>
+          <Select
+            items={engineItems}
             value={engine}
             disabled={disabledForm}
-            onChange={(e) => setEngine(e.target.value as Engine)}
-            className="odk-input"
-            style={inputStyle}
+            onValueChange={(value) => {
+              if (value) setEngine(value as Engine);
+            }}
           >
-            {ENGINES.map((e) => (
-              <option key={e.id} value={e.id} disabled={!engineAvailable(e.id)}>
-                {e.label}
-                {engineAvailable(e.id) ? "" : "（未安装）"}
-              </option>
-            ))}
-          </select>
-        </label>
-        <label style={field}>
-          <span style={label}>目录（必填）</span>
-          <input
+            <SelectTrigger data-testid="bot-create-engine">
+              <SelectValue>{selectedEngineLabel}</SelectValue>
+            </SelectTrigger>
+            <SelectPopup>
+              {ENGINES.map((e) => (
+                <SelectItem key={e.id} value={e.id} disabled={!engineAvailable(e.id)}>
+                  {e.label}
+                  {engineAvailable(e.id) ? "" : "（未安装）"}
+                </SelectItem>
+              ))}
+            </SelectPopup>
+          </Select>
+        </div>
+        <label className="flex flex-col gap-1">
+          <span className="text-xs text-muted-foreground">目录（必填）</span>
+          <Input
             type="text"
             data-testid="bot-create-cwd"
             value={cwd}
             disabled={disabledForm}
             placeholder="/path/to/project"
             onChange={(e) => setCwd(e.target.value)}
-            className="odk-input"
-            style={inputStyle}
             spellCheck={false}
           />
         </label>
-        <label style={field}>
-          <span style={label}>机器</span>
-          <select
-            data-testid="bot-create-machine"
+        <div className="flex flex-col gap-1">
+          <span className="text-xs text-muted-foreground">机器</span>
+          <Select
+            items={machineItems}
             value={machineId}
             disabled={disabledForm || onlineMachines.length === 0}
-            onChange={(e) => setMachineId(e.target.value)}
-            className="odk-input"
-            style={inputStyle}
+            onValueChange={(value) => {
+              if (value !== null) setMachineId(value);
+            }}
           >
-            {onlineMachines.length === 0 ? <option value="">没有在线的机器</option> : null}
-            {onlineMachines.map((m) => (
-              <option key={m.id} value={m.id}>
-                {m.name}
-              </option>
-            ))}
-          </select>
-        </label>
-        <label style={{ display: "flex", alignItems: "flex-start", gap: 8, fontSize: rem(12), color: colors.fg1 }}>
-          <input
-            type="checkbox"
+            <SelectTrigger data-testid="bot-create-machine">
+              <SelectValue>{selectedMachineLabel}</SelectValue>
+            </SelectTrigger>
+            <SelectPopup>
+              {onlineMachines.length === 0 ? (
+                <SelectItem value="">没有在线的机器</SelectItem>
+              ) : (
+                onlineMachines.map((m) => (
+                  <SelectItem key={m.id} value={m.id}>
+                    {m.name}
+                  </SelectItem>
+                ))
+              )}
+            </SelectPopup>
+          </Select>
+        </div>
+        <label className="flex cursor-pointer items-center gap-2 text-xs text-foreground-secondary">
+          <Checkbox
             data-testid="bot-create-worktree"
             checked={worktree}
             disabled={disabledForm}
-            onChange={(e) => setWorktree(e.target.checked)}
-            style={{ marginTop: 2 }}
+            onCheckedChange={(checked) => setWorktree(Boolean(checked))}
           />
           <span>独立 worktree（适合写代码）</span>
         </label>
         {error ? (
-          <div role="alert" data-testid="bot-create-error" style={{ fontSize: rem(12), color: colors.err }}>
+          <div role="alert" data-testid="bot-create-error" className="text-xs text-destructive-foreground">
             {error}
           </div>
         ) : null}
         {started && adoptError ? (
-          <div role="alert" data-testid="bot-create-adopt-error" style={{ fontSize: rem(12), color: colors.err }}>
+          <div role="alert" data-testid="bot-create-adopt-error" className="text-xs text-destructive-foreground">
             终端已创建，但设为 Bot 失败：{adoptError}
           </div>
         ) : null}
-        <div style={{ display: "flex", justifyContent: "flex-end", gap: 8, marginTop: 4 }}>
-          <button type="button" onClick={closeBotDialog} className="odk-btn odk-btn--secondary odk-btn--sm" style={buttonStyle}>
-            {started ? "稍后" : "取消"}
-          </button>
-          {started ? (
-            <button
-              type="button"
-              data-testid="bot-create-retry-adopt"
-              disabled={busy}
-              onClick={() => void retryAdopt()}
-              className="odk-btn odk-btn--primary odk-btn--sm"
-              style={buttonStyle}
-            >
-              {busy ? "…" : "重试设为 Bot"}
-            </button>
-          ) : (
-            <button
-              type="button"
-              data-testid="bot-create-submit"
-              disabled={!canSubmit}
-              onClick={() => void submit()}
-              className="odk-btn odk-btn--primary odk-btn--sm"
-              style={buttonStyle}
-            >
-              {busy ? "创建中…" : "创建"}
-            </button>
-          )}
-        </div>
-      </div>
-    </div>
+      </DialogBody>
+      <DialogFooter>
+        <Button variant="outline" size="sm" onClick={closeBotDialog}>
+          {started ? "稍后" : "取消"}
+        </Button>
+        {started ? (
+          <Button
+            variant="primary"
+            size="sm"
+            data-testid="bot-create-retry-adopt"
+            disabled={busy}
+            onClick={() => void retryAdopt()}
+          >
+            {busy ? "…" : "重试设为 Bot"}
+          </Button>
+        ) : (
+          <Button
+            variant="primary"
+            size="sm"
+            data-testid="bot-create-submit"
+            disabled={!canSubmit}
+            onClick={() => void submit()}
+          >
+            {busy ? "创建中…" : "创建"}
+          </Button>
+        )}
+      </DialogFooter>
+    </Dialog>
   );
 }

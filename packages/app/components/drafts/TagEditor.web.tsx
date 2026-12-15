@@ -2,11 +2,9 @@ import { useMemo, useState } from "react";
 import { X } from "lucide-react";
 import type { KeyboardEvent } from "react";
 
-import { MONO } from "../draftdb/ui.web";
-import { chipStyle, ellipsis } from "./chipStyle";
+import { Badge, Input, UnstyledAction } from "@/components/odk-ui";
 import { addExplicitTag, explicitTags, suggestTags, tagTestId } from "@/lib/draftTags";
-import { colors } from "@/lib/colors";
-import { rem } from "@/lib/rem";
+import { cn } from "@/lib/cn";
 
 interface TagEditorProps {
   tags: string[];
@@ -81,49 +79,45 @@ export function TagEditor({ tags, inlineTags, allPaths, compact, onChange }: Tag
   const hasInline = tags.some((t) => inlineSet.has(t.toLowerCase()));
 
   return (
-    <div data-testid="draft-tag-editor" style={{ display: "flex", flexDirection: "column", gap: 6, flexShrink: 0 }}>
-      <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: 6 }}>
+    <div data-testid="draft-tag-editor" className="flex shrink-0 flex-col gap-1.5">
+      <div className="flex flex-wrap items-center gap-1.5">
         {tags.map((t) => {
           const isInline = inlineSet.has(t.toLowerCase());
           return (
-            <span
+            <Badge
               key={t}
+              variant={isInline ? "outline" : "secondary"}
+              size={compact ? "lg" : "default"}
               data-testid={`draft-tag-chip-${t}`}
               data-inline={isInline ? "true" : undefined}
               title={isInline ? `#${t} comes from the body; edit the text to remove it` : `#${t}`}
-              style={{ ...chipStyle({ compact, inline: isInline }), cursor: "default" }}
+              className={cn(
+                "max-w-full gap-1 font-mono font-normal",
+                isInline && "border-dashed text-muted-foreground",
+                !isInline && "pr-1",
+              )}
             >
-              <span style={ellipsis}>#{t}</span>
+              <span className="truncate">#{t}</span>
               {!isInline && (
-                <button
-                  type="button"
+                <UnstyledAction
                   data-testid={`draft-tag-remove-${t}`}
                   aria-label={`Remove tag ${t}`}
                   disabled={busy}
                   onClick={() => void remove(t)}
-                  style={{
-                    width: compact ? 36 : 18,
-                    height: compact ? 36 : 18,
-                    margin: compact ? "-4px -10px -4px -4px" : "0 -3px 0 0",
-                    padding: 0,
-                    border: "none",
-                    background: "transparent",
-                    color: colors.fg2,
-                    cursor: busy ? "default" : "pointer",
-                    display: "inline-flex",
-                    alignItems: "center",
-                    justifyContent: "center",
-                    flexShrink: 0,
-                  }}
+                  className={cn(
+                    "inline-flex shrink-0 items-center justify-center rounded-sm text-muted-foreground transition-colors hover:bg-accent hover:text-foreground disabled:pointer-events-none disabled:opacity-50",
+                    compact ? "size-5" : "size-4",
+                  )}
                 >
-                  <X size={11} />
-                </button>
+                  <X className="size-3" />
+                </UnstyledAction>
               )}
-            </span>
+            </Badge>
           );
         })}
-        <div style={{ position: "relative", flex: "1 1 140px", minWidth: 120, maxWidth: 260 }}>
-          <input
+        <div className="relative min-w-[120px] max-w-[260px] flex-[1_1_140px]">
+          <Input
+            size="sm"
             data-testid="draft-tag-input"
             value={text}
             readOnly={busy}
@@ -140,42 +134,17 @@ export function TagEditor({ tags, inlineTags, allPaths, compact, onChange }: Tag
             onKeyDown={onKeyDown}
             onFocus={() => setFocused(true)}
             onBlur={() => setFocused(false)}
-            style={{
-              width: "100%",
-              height: compact ? 32 : 24,
-              padding: "0 8px",
-              borderRadius: 6,
-              border: `1px solid ${focused ? "rgb(var(--color-accent) / 0.35)" : "transparent"}`,
-              background: focused ? colors.bg2 : "rgb(var(--color-fg-0) / 0.045)",
-              color: colors.fg0,
-              fontFamily: MONO,
-              fontSize: compact ? "14px" : rem(11.5),
-              outline: "none",
-              boxSizing: "border-box",
-            }}
+            className="font-mono text-xs sm:text-xs"
           />
           {suggestions.length > 0 && (
             <div
               role="listbox"
               data-testid="draft-tag-suggestions"
-              style={{
-                position: "absolute",
-                left: 0,
-                right: 0,
-                top: "100%",
-                marginTop: 2,
-                zIndex: 5,
-                background: colors.bg1,
-                border: `1px solid ${colors.line}`,
-                borderRadius: 4,
-                boxShadow: "0 8px 24px rgba(0,0,0,0.35)",
-                padding: 3,
-              }}
+              className="absolute inset-x-0 top-full z-10 mt-1 flex flex-col gap-0.5 rounded-lg border border-border bg-popover p-1 text-popover-foreground shadow-lg/5"
             >
               {suggestions.map((s, i) => (
-                <button
+                <UnstyledAction
                   key={s}
-                  type="button"
                   role="option"
                   aria-selected={i === active}
                   data-testid={`draft-tag-suggestion-${tagTestId(s)}`}
@@ -184,24 +153,16 @@ export function TagEditor({ tags, inlineTags, allPaths, compact, onChange }: Tag
                     e.preventDefault();
                     void submit(s);
                   }}
-                  style={{
-                    display: "block",
-                    width: "100%",
-                    minHeight: compact ? 36 : 24,
-                    padding: "0 8px",
-                    border: "none",
-                    borderRadius: 3,
-                    background: i === active ? colors.bg2 : "transparent",
-                    color: colors.fg1,
-                    fontFamily: MONO,
-                    fontSize: rem(12),
-                    textAlign: "left",
-                    cursor: "pointer",
-                    ...ellipsis,
-                  }}
+                  className={cn(
+                    "block w-full truncate rounded-md px-2 text-left font-mono text-xs transition-colors",
+                    compact ? "min-h-9 leading-9" : "min-h-6 leading-6",
+                    i === active
+                      ? "bg-accent text-foreground"
+                      : "text-foreground-secondary hover:bg-accent/60 hover:text-foreground",
+                  )}
                 >
                   #{s}
-                </button>
+                </UnstyledAction>
               ))}
             </div>
           )}
@@ -211,14 +172,14 @@ export function TagEditor({ tags, inlineTags, allPaths, compact, onChange }: Tag
         <div
           role="alert"
           data-testid="draft-tag-error"
-          style={{ fontFamily: MONO, fontSize: rem(11.5), color: colors.err }}
+          className="font-mono text-xs text-destructive-foreground"
         >
           {error}
         </div>
       )}
       {hasInline && (
-        <div style={{ fontSize: rem(11), color: colors.fg2, lineHeight: 1.4 }}>
-          Dashed tags come from <code style={{ fontFamily: MONO }}>#tags</code> in the body; edit the text to remove them.
+        <div className="text-[11px] leading-snug text-muted-foreground">
+          Dashed tags come from <code className="font-mono">#tags</code> in the body; edit the text to remove them.
         </div>
       )}
     </div>

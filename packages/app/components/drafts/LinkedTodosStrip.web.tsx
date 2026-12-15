@@ -1,12 +1,13 @@
 import { useCallback, useEffect, useState } from "react";
-import { Check, CheckSquare, Plus } from "lucide-react";
+import { CheckSquare, Plus } from "lucide-react";
 import type { TodoInfo } from "@offdesk/shared";
 
+import { Button, Checkbox, Input } from "@/components/odk-ui";
 import { completeTodo, createTodo, listTodos, reopenTodo } from "@/lib/api";
 import { subscribeTodoSyncEvents } from "@/lib/todoEvents";
 import { formatDueLabel, localTodayKey } from "@/lib/todoHelpers";
-import { MONO, fieldStyle, smallBtn } from "../draftdb/ui.web";
-import { colors, colorAlpha } from "@/lib/colors";
+import { MONO } from "../draftdb/ui.web";
+import { colors } from "@/lib/colors";
 import { rem } from "@/lib/rem";
 
 interface LinkedTodosStripProps {
@@ -112,26 +113,16 @@ export function LinkedTodosStrip({
           alignItems: "center",
         }}
       >
-        <button
-          type="button"
+        <Button
+          variant="ghost"
+          size="xs"
           data-testid="note-linked-todos-add-toggle"
           onClick={() => setAdding(true)}
-          style={{
-            display: "inline-flex",
-            alignItems: "center",
-            gap: 5,
-            padding: "4px 2px",
-            border: "none",
-            background: "transparent",
-            color: colors.fg2,
-            fontFamily: MONO,
-            fontSize: rem(12),
-            cursor: "pointer",
-          }}
+          className="font-mono text-muted-foreground"
         >
-          <Plus size={13} />
+          <Plus className="size-3.5" />
           Link a todo
-        </button>
+        </Button>
       </div>
     );
   }
@@ -165,47 +156,31 @@ export function LinkedTodosStrip({
         </span>
         <div style={{ flex: 1 }} />
         {onOpenTodos && todos.length > 0 && (
-          <button
-            type="button"
+          <Button
+            variant="ghost"
+            size="xs"
             onClick={onOpenTodos}
-            style={{
-              border: "none",
-              background: "transparent",
-              color: colors.fg2,
-              fontFamily: MONO,
-              fontSize: rem(11),
-              cursor: "pointer",
-            }}
+            className="font-mono text-[11px] text-muted-foreground"
           >
             All todos
-          </button>
+          </Button>
         )}
-        <button
-          type="button"
+        <Button
+          variant={adding ? "secondary" : "outline"}
+          size="xs"
           data-testid="note-linked-todos-add-toggle"
           onClick={() => setAdding((v) => !v)}
-          style={{
-            display: "inline-flex",
-            alignItems: "center",
-            gap: 3,
-            padding: "2px 7px",
-            borderRadius: 5,
-            border: `1px solid ${adding ? colorAlpha.accentLine : colors.lineSoft}`,
-            background: adding ? colorAlpha.accentSoft : colors.bg2,
-            color: adding ? colors.accent : colors.fg1,
-            fontFamily: MONO,
-            fontSize: rem(11),
-            cursor: "pointer",
-          }}
+          className="font-mono text-[11px]"
         >
-          <Plus size={11} />
+          <Plus className="size-3" />
           Add todo
-        </button>
+        </Button>
       </div>
 
       {adding && (
-        <div style={{ display: "flex", gap: 6 }}>
-          <input
+        <div className="flex items-center gap-1.5">
+          <Input
+            size={compact ? "default" : "sm"}
             autoFocus
             data-testid="note-linked-todo-input"
             value={title}
@@ -219,17 +194,17 @@ export function LinkedTodosStrip({
                 setAdding(false);
               }
             }}
-            style={{ ...fieldStyle(compact), flex: 1 }}
+            className="flex-1"
           />
-          <button
-            type="button"
+          <Button
+            variant="primary"
+            size={compact ? "default" : "sm"}
             data-testid="note-linked-todo-submit"
             disabled={!title.trim() || busy}
             onClick={() => void handleAdd()}
-            style={smallBtn({ compact, active: true })}
           >
             Add
-          </button>
+          </Button>
         </div>
       )}
 
@@ -250,30 +225,12 @@ export function LinkedTodosStrip({
                   borderRadius: 4,
                 }}
               >
-                <button
-                  type="button"
+                <Checkbox
                   data-testid={`note-linked-todo-check-${t.id}`}
-                  role="checkbox"
-                  aria-checked={done}
+                  checked={done}
                   aria-label={done ? `Reopen ${t.title}` : `Complete ${t.title}`}
-                  onClick={() => void toggleTodo(t)}
-                  style={{
-                    width: 16,
-                    height: 16,
-                    borderRadius: 4,
-                    border: `1.5px solid ${done ? colors.accent : colors.line}`,
-                    background: done ? colors.accent : "transparent",
-                    color: colors.onAccent,
-                    display: "inline-flex",
-                    alignItems: "center",
-                    justifyContent: "center",
-                    padding: 0,
-                    cursor: "pointer",
-                    flexShrink: 0,
-                  }}
-                >
-                  {done && <Check size={10} strokeWidth={3} />}
-                </button>
+                  onCheckedChange={() => void toggleTodo(t)}
+                />
                 <span
                   style={{
                     flex: 1,

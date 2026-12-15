@@ -14,6 +14,14 @@ import * as QRCode from "qrcode";
 import { QrImage } from "./QrImage";
 
 import { listSecureDevicesAt, type SecureDevice } from "@/lib/api";
+import {
+  Select,
+  SelectItem,
+  SelectPopup,
+  SelectTrigger,
+  SelectValue,
+  UnstyledAction,
+} from "@/components/odk-ui";
 import { useAuth } from "@/lib/auth";
 import { colors } from "@/lib/colors";
 import {
@@ -510,8 +518,8 @@ export function HubSetup({
         <Body size={16}>{!failure ? "Takes about a minute. You can leave this window open." : failure.step === 0 ? "One step needs a hand. Nothing else on this Mac has changed." : "One step needs a hand. Everything before it is done and stays done."}</Body>
         {failure ? (
           <div className="odk-setup-foot" style={{ display: "flex", flexDirection: "column", alignItems: "flex-start", gap: 4 }}>
-            <button type="button" className="odk-text-btn" onClick={() => void openOutside(SETUP_HELP_URL)}>open the troubleshooting guide ↗</button>
-            <button type="button" className="odk-text-btn" onClick={onGiveUp}>use this Mac as a client instead</button>
+            <UnstyledAction className="odk-text-btn" onClick={() => void openOutside(SETUP_HELP_URL)}>open the troubleshooting guide ↗</UnstyledAction>
+            <UnstyledAction className="odk-text-btn" onClick={onGiveUp}>use this Mac as a client instead</UnstyledAction>
           </div>
         ) : <Body size={14} style={{ marginTop: "auto" }}>This moves on by itself when all four are done.</Body>}
       </div>
@@ -783,7 +791,7 @@ function PurposeSwitch({ purpose, onChange }: { purpose: PhonePurpose; onChange:
   return (
     <div role="group" aria-label="Connect using" style={{ display: "grid", gridTemplateColumns: "repeat(2, minmax(0, 1fr))", width: "100%", border: `1px solid ${colors.line}`, borderRadius: 4, overflow: "hidden" }}>
       {(["app", "browser"] as const).map((value) => (
-        <button key={value} type="button" aria-pressed={purpose === value} onClick={() => onChange(value)}
+        <UnstyledAction key={value} aria-pressed={purpose === value} onClick={() => onChange(value)}
           data-testid={`phone-purpose-${value}`}
           aria-label={value === "app" ? "Offdesk Dev app, recommended" : "Browser access"}
           style={{ minHeight: 36, padding: "0 10px", border: 0, cursor: "pointer",
@@ -791,7 +799,7 @@ function PurposeSwitch({ purpose, onChange }: { purpose: PhonePurpose; onChange:
             background: purpose === value ? colors.primary : "transparent",
             color: purpose === value ? colors.onPrimary : colors.fg2 }}>
           {value === "app" ? "offdesk/dev app" : "browser access"}
-        </button>
+        </UnstyledAction>
       ))}
     </div>
   );
@@ -802,9 +810,9 @@ function NoAppYet() {
   return (
     <div style={{ alignSelf: "stretch", display: "flex", gap: 8, justifyContent: "center", paddingTop: 12, borderTop: `1px solid ${colors.lineSoft}`, fontFamily: fontDisplay, fontSize: rem(12), color: colors.fg3 }}>
       no app yet?
-      <button type="button" className="odk-text-btn" style={link} onClick={() => void openOutside(IPHONE_URL)} aria-label="iPhone app">iphone</button>
+      <UnstyledAction className="odk-text-btn" style={link} onClick={() => void openOutside(IPHONE_URL)} aria-label="iPhone app">iphone</UnstyledAction>
       ·
-      <button type="button" className="odk-text-btn" style={link} onClick={() => void openOutside(ANDROID_URL)} aria-label="Android app">android</button>
+      <UnstyledAction className="odk-text-btn" style={link} onClick={() => void openOutside(ANDROID_URL)} aria-label="Android app">android</UnstyledAction>
     </div>
   );
 }
@@ -840,32 +848,41 @@ function CopyLink({ link, code }: { link: HubLink | null; code: PhoneCode }) {
   );
 }
 
-/** D4's left column: the address as a field, Change is the native menu over it. */
+/** D4's left column: the address as a field, Change is the menu over it. */
 function AddressField({ link, code }: { link: HubLink | null; code: PhoneCode }) {
   const current = code.options.find((option) => option.url === link?.url);
   const internet = link?.public_url && link.public_url === link.url;
+  const items = useMemo(
+    () => code.options.map((option) => ({ value: option.url, label: `${option.url} · ${option.label}` })),
+    [code.options],
+  );
+  const displayLabel = link ? new URL(link.url).host : "…";
   return (
-    <label style={{ display: "flex", flexDirection: "column", gap: 6, marginTop: 12 }}>
+    <div style={{ display: "flex", flexDirection: "column", gap: 6, marginTop: 12 }}>
       <span className="odk-label">your phone reaches this Mac at</span>
-      <span style={{ position: "relative", display: "flex", alignItems: "center", justifyContent: "space-between", height: 38, padding: "0 12px", boxSizing: "border-box", background: colors.bg1, border: `1px solid ${colors.line}`, borderRadius: 4, fontFamily: fontDisplay, fontSize: rem(13) }}>
-        <span>{link ? new URL(link.url).host : "…"}</span>
-        <span style={{ fontSize: rem(12), color: colors.fg3 }}>change ▾</span>
-        <select
-          value={link?.url ?? ""}
-          onChange={(event) => code.pickAddress(event.target.value)}
-          disabled={!link || code.picking}
-          data-testid="hub-address-picker"
-          style={{ position: "absolute", inset: 0, width: "100%", opacity: 0, cursor: "pointer" }}
-        >
+      <Select
+        items={items}
+        value={link?.url ?? ""}
+        disabled={!link || code.picking}
+        onValueChange={(value) => {
+          if (value) code.pickAddress(value);
+        }}
+      >
+        <SelectTrigger data-testid="hub-address-picker" className="font-mono text-[13px]">
+          <SelectValue>{displayLabel}</SelectValue>
+        </SelectTrigger>
+        <SelectPopup>
           {code.options.map((option) => (
-            <option key={option.url} value={option.url}>{option.url} · {option.label}</option>
+            <SelectItem key={option.url} value={option.url}>
+              {option.url} · {option.label}
+            </SelectItem>
           ))}
-        </select>
-      </span>
+        </SelectPopup>
+      </Select>
       <span style={{ fontFamily: "var(--font-sans)", fontSize: rem(12), color: colors.fg3 }}>
         {internet ? "Internet address. Keep this Mac awake and online." : `${current?.label ? `${current.label}. ` : ""}Your phone has to be on this network.`}
       </span>
-    </label>
+    </div>
   );
 }
 
@@ -907,6 +924,13 @@ export function PhoneCodePanel({
 }) {
   const [purpose, setPurpose] = useState<PhonePurpose>("app");
   const code = usePhoneCode(link, onLink, onError);
+  const addressItems = useMemo(
+    () => code.options.map((option) => ({ value: option.url, label: `${option.url} · ${option.label}` })),
+    [code.options],
+  );
+  const selectedAddressLabel =
+    addressItems.find((item) => item.value === (link?.url ?? ""))?.label ??
+    (link?.url || "…");
 
   return (
     <div style={{ display: "flex", flexDirection: "column", alignItems: "center", gap: 16 }}>
@@ -918,32 +942,29 @@ export function PhoneCodePanel({
         <BrowserCode link={link} code={code} size={142} />
       </> : null}
 
-      {purpose === "browser" || !link?.secure_url ? <label style={{ width: "100%", display: "flex", flexDirection: "column", gap: 6 }}>
+      {purpose === "browser" || !link?.secure_url ? <div style={{ width: "100%", display: "flex", flexDirection: "column", gap: 6 }}>
         <span className="odk-label">your phone can reach it at</span>
-        <select
+        <Select
+          items={addressItems}
           value={link?.url ?? ""}
-          onChange={(event) => code.pickAddress(event.target.value)}
           disabled={!link || code.picking}
-          data-testid="hub-address-picker"
-          style={{
-            height: 40,
-            padding: "0 12px",
-            borderRadius: 4,
-            border: `1px solid ${colors.line}`,
-            background: colors.bg1,
-            color: colors.fg0,
-            fontFamily: fontDisplay,
-            fontSize: rem(13),
+          onValueChange={(value) => {
+            if (value) code.pickAddress(value);
           }}
         >
-          {code.options.map((option) => (
-            <option key={option.url} value={option.url}>
-              {option.url} · {option.label}
-            </option>
-          ))}
-        </select>
+          <SelectTrigger data-testid="hub-address-picker" className="font-mono text-[13px]">
+            <SelectValue>{selectedAddressLabel}</SelectValue>
+          </SelectTrigger>
+          <SelectPopup>
+            {code.options.map((option) => (
+              <SelectItem key={option.url} value={option.url}>
+                {option.url} · {option.label}
+              </SelectItem>
+            ))}
+          </SelectPopup>
+        </Select>
         <span style={{ fontFamily: "var(--font-sans)", fontSize: rem(12), color: colors.fg3 }}>{link?.public_url === link?.url && link?.public_url ? "Internet address — keep this Mac awake and online." : "Local address — your phone must be on the same network."}</span>
-      </label> : null}
+      </div> : null}
 
       {purpose === "app" ? <>
         {link ? <SecurePairingPanel baseUrl={link.secure_url ?? link.url} managed={Boolean(link.secure_url)} /> : <Body>Waiting for the hub…</Body>}

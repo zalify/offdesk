@@ -7,10 +7,11 @@ import { MoveRight } from "lucide-react";
 import type { DraftDatabase, DraftDbColumn, DraftDbRow, DraftDbView } from "@/lib/api";
 import { cardProperties } from "@/lib/draftDatabases";
 import type { BoardColumn, BoardState } from "@/lib/draftDatabases";
+import { Button, IconButton, Input, NavRow } from "@/components/odk-ui";
 import { colors, colorAlpha } from "@/lib/colors";
 import { rem } from "@/lib/rem";
 import { OptionChip, optionColor } from "./chips.web";
-import { MONO, Popover, fieldStyle, smallBtn } from "./ui.web";
+import { MONO, Popover } from "./ui.web";
 
 interface BoardViewProps {
   db: Pick<DraftDatabase, "columns">;
@@ -141,13 +142,15 @@ export function BoardView(props: BoardViewProps) {
                 />
               ))}
               {rows.length < count && (
-                <button
+                <Button
                   type="button"
+                  size={compact ? "sm" : "xs"}
+                  variant="outline"
                   onClick={() => onLoadMore(col.key)}
-                  style={{ ...smallBtn({ compact }), alignSelf: "center", marginBottom: 6 }}
+                  className="mb-1.5 self-center"
                 >
                   {loadingMore[col.key] ? "loading…" : `load more (${count - rows.length})`}
-                </button>
+                </Button>
               )}
               {rows.length === 0 && count === 0 && (
                 <div style={{ color: colors.fg3, fontSize: rem(11.5), padding: "4px 2px 8px" }}>empty</div>
@@ -156,8 +159,9 @@ export function BoardView(props: BoardViewProps) {
             {!readOnly && onCreate && (
               <div style={{ padding: 8, flexShrink: 0 }}>
                 {newOpen === col.key ? (
-                  <input
+                  <Input
                     autoFocus
+                    size={compact ? "default" : "sm"}
                     data-testid={`draftdb-board-new-input-${col.key}`}
                     value={newTitle}
                     placeholder="title, enter to add"
@@ -173,20 +177,23 @@ export function BoardView(props: BoardViewProps) {
                     onBlur={() => {
                       if (!newTitle.trim()) setNewOpen(null);
                     }}
-                    style={{ ...fieldStyle(compact), width: "100%" }}
+                    className="w-full"
                   />
                 ) : (
-                  <button
+                  <Button
                     type="button"
+                    size={compact ? "sm" : "xs"}
+                    variant="ghost"
+                    fullWidth
                     data-testid={`draftdb-board-new-${col.key}`}
                     onClick={() => {
                       setNewOpen(col.key);
                       setNewTitle("");
                     }}
-                    style={{ ...smallBtn({ compact }), width: "100%", justifyContent: "flex-start", border: "none", background: "transparent", color: colors.fg2 }}
+                    className="justify-start text-muted-foreground"
                   >
                     + new
-                  </button>
+                  </Button>
                 )}
               </div>
             )}
@@ -199,33 +206,18 @@ export function BoardView(props: BoardViewProps) {
           {columns
             .filter((c) => c.key !== moveMenu.fromKey)
             .map((c) => (
-              <button
+              <NavRow
                 key={c.key}
-                type="button"
+                density={compact ? "comfortable" : "compact"}
                 data-testid={`draftdb-move-to-${c.key}`}
                 onClick={() => {
                   const m = moveMenu;
                   setMoveMenu(null);
                   onMove?.(m.rowId, c.key);
                 }}
-                style={{
-                  display: "flex",
-                  width: "100%",
-                  minHeight: compact ? 40 : 28,
-                  alignItems: "center",
-                  padding: "0 8px",
-                  border: "none",
-                  borderRadius: 4,
-                  background: "transparent",
-                  color: colors.fg0,
-                  fontFamily: MONO,
-                  fontSize: rem(12.5),
-                  textAlign: "left",
-                  cursor: "pointer",
-                }}
               >
                 {c.label}
-              </button>
+              </NavRow>
             ))}
         </Popover>
       )}
@@ -290,8 +282,10 @@ function BoardCard({
           {row.title || "(untitled)"}
         </span>
         {!readOnly && (
-          <button
+          <IconButton
             type="button"
+            size={compact ? "icon-sm" : "icon-xs"}
+            variant="ghost"
             data-testid={`draftdb-card-move-${row.id}`}
             aria-label="Move to…"
             title="Move to…"
@@ -300,19 +294,11 @@ function BoardCard({
               onMoveMenu(e.currentTarget);
             }}
             style={{
-              ...smallBtn({ compact }),
-              border: "none",
-              background: "transparent",
-              color: colors.fg2,
-              padding: 0,
-              width: compact ? 36 : 24,
-              minWidth: compact ? 36 : 24,
-              minHeight: compact ? 36 : 24,
               margin: compact ? "-8px -8px -8px 0" : "-3px -4px 0 0",
             }}
           >
             <MoveRight size={14} />
-          </button>
+          </IconButton>
         )}
       </div>
       {props.map((p) => (

@@ -1,5 +1,6 @@
 import { memo, useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
-import { Check, Code2, Copy, Eye, Maximize2, Minimize2, PanelRight, X } from "lucide-react";
+import { Check, Code2, Copy, Eye, Maximize2, Minimize2, PanelRight } from "lucide-react";
+import { Button, Dialog, DialogBody } from "@/components/odk-ui";
 import { listMachines, readFile as apiReadFile } from "@/lib/api";
 import { colors, colorAlpha } from "@/lib/colors";
 import { rem } from "@/lib/rem";
@@ -565,91 +566,50 @@ const MermaidArtifactCard = memo(function MermaidArtifactCard({
         <span style={{ fontWeight: 600, color: colors.accent }}>mermaid</span>
         <div style={{ flex: 1 }} />
         {onOpenStage && (
-          <button
-            type="button"
+          <Button
+            variant="outline"
+            size="xs"
             data-testid="draft-artifact-stage-btn"
             title="Open in Artifact Stage"
             aria-label="Open in Artifact Stage"
             onClick={onOpenStage}
-            style={{
-              display: "inline-flex",
-              alignItems: "center",
-              gap: 4,
-              padding: "2px 7px",
-              borderRadius: 4,
-              border: `1px solid ${colorAlpha.accentLine}`,
-              background: colorAlpha.accentSoft,
-              color: colors.accent,
-              fontSize: rem(11),
-              fontWeight: 500,
-              cursor: "pointer",
-            }}
+            className="h-6 gap-1 px-2 text-[11px] border-primary/30 bg-primary/10 text-primary hover:bg-primary/15"
           >
-            <PanelRight size={11} />
+            <PanelRight className="size-3" />
             Stage
-          </button>
+          </Button>
         )}
         {svg && onZoomSvg && (
-          <button
-            type="button"
+          <Button
+            variant="outline"
+            size="xs"
             title="Zoom diagram"
             aria-label="Zoom diagram"
             onClick={() => onZoomSvg(svg)}
-            style={{
-              display: "inline-flex",
-              alignItems: "center",
-              gap: 4,
-              padding: "2px 7px",
-              borderRadius: 4,
-              border: `1px solid ${colors.lineSoft}`,
-              background: colors.bg1,
-              color: colors.fg1,
-              fontSize: rem(11),
-              cursor: "pointer",
-            }}
+            className="h-6 gap-1 px-2 text-[11px]"
           >
-            <Maximize2 size={11} />
+            <Maximize2 className="size-3" />
             Zoom
-          </button>
+          </Button>
         )}
-        <button
-          type="button"
+        <Button
+          variant="outline"
+          size="xs"
           onClick={() => setShowSource((v) => !v)}
-          style={{
-            display: "inline-flex",
-            alignItems: "center",
-            gap: 4,
-            padding: "2px 7px",
-            borderRadius: 4,
-            border: `1px solid ${colors.lineSoft}`,
-            background: colors.bg1,
-            color: colors.fg1,
-            fontSize: rem(11),
-            cursor: "pointer",
-          }}
+          className="h-6 gap-1 px-2 text-[11px]"
         >
-          {showSource ? <Eye size={11} /> : <Code2 size={11} />}
+          {showSource ? <Eye className="size-3" /> : <Code2 className="size-3" />}
           {showSource ? "Diagram" : "Code"}
-        </button>
-        <button
-          type="button"
+        </Button>
+        <Button
+          variant="outline"
+          size="xs"
           onClick={() => void handleCopy()}
-          style={{
-            display: "inline-flex",
-            alignItems: "center",
-            gap: 4,
-            padding: "2px 7px",
-            borderRadius: 4,
-            border: `1px solid ${colors.lineSoft}`,
-            background: colors.bg1,
-            color: copied ? colors.ok : colors.fg1,
-            fontSize: rem(11),
-            cursor: "pointer",
-          }}
+          className={copied ? "h-6 gap-1 px-2 text-[11px] text-success" : "h-6 gap-1 px-2 text-[11px]"}
         >
-          {copied ? <Check size={11} /> : <Copy size={11} />}
+          {copied ? <Check className="size-3" /> : <Copy className="size-3" />}
           {copied ? "Copied" : "Copy"}
-        </button>
+        </Button>
       </div>
       {showSource || error ? (
         <div style={{ padding: 10 }}>
@@ -777,89 +737,48 @@ const SandboxedArtifactCard = memo(function SandboxedArtifactCard({
         </span>
         <div style={{ flex: 1 }} />
         {onOpenStage && (
-          <button
-            type="button"
+          <Button
+            variant="outline"
+            size="xs"
             data-testid="draft-artifact-stage-btn"
             title="Open in Artifact Stage"
             aria-label="Open in Artifact Stage"
             onClick={onOpenStage}
-            style={{
-              display: "inline-flex",
-              alignItems: "center",
-              gap: 4,
-              padding: "2px 7px",
-              borderRadius: 4,
-              border: `1px solid ${colorAlpha.accentLine}`,
-              background: colorAlpha.accentSoft,
-              color: colors.accent,
-              fontSize: rem(11),
-              fontWeight: 500,
-              cursor: "pointer",
-            }}
+            className="h-6 gap-1 px-2 text-[11px] border-primary/30 bg-primary/10 text-primary hover:bg-primary/15"
           >
-            <PanelRight size={11} />
+            <PanelRight className="size-3" />
             Stage
-          </button>
+          </Button>
         )}
         {!showSource && (
-          <button
-            type="button"
+          <Button
+            variant="outline"
+            size="xs"
             onClick={() => setExpanded((v) => !v)}
-            style={{
-              display: "inline-flex",
-              alignItems: "center",
-              gap: 4,
-              padding: "2px 7px",
-              borderRadius: 4,
-              border: `1px solid ${colors.lineSoft}`,
-              background: colors.bg1,
-              color: colors.fg1,
-              fontSize: rem(11),
-              cursor: "pointer",
-            }}
+            className="h-6 gap-1 px-2 text-[11px]"
           >
-            {expanded ? <Minimize2 size={11} /> : <Maximize2 size={11} />}
+            {expanded ? <Minimize2 className="size-3" /> : <Maximize2 className="size-3" />}
             {expanded ? "Compact" : "Tall"}
-          </button>
+          </Button>
         )}
-        <button
-          type="button"
+        <Button
+          variant="outline"
+          size="xs"
           onClick={() => setShowSource((v) => !v)}
-          style={{
-            display: "inline-flex",
-            alignItems: "center",
-            gap: 4,
-            padding: "2px 7px",
-            borderRadius: 4,
-            border: `1px solid ${colors.lineSoft}`,
-            background: colors.bg1,
-            color: colors.fg1,
-            fontSize: rem(11),
-            cursor: "pointer",
-          }}
+          className="h-6 gap-1 px-2 text-[11px]"
         >
-          {showSource ? <Eye size={11} /> : <Code2 size={11} />}
+          {showSource ? <Eye className="size-3" /> : <Code2 className="size-3" />}
           {showSource ? "Preview" : "Source"}
-        </button>
-        <button
-          type="button"
+        </Button>
+        <Button
+          variant="outline"
+          size="xs"
           onClick={() => void handleCopy()}
-          style={{
-            display: "inline-flex",
-            alignItems: "center",
-            gap: 4,
-            padding: "2px 7px",
-            borderRadius: 4,
-            border: `1px solid ${colors.lineSoft}`,
-            background: colors.bg1,
-            color: copied ? colors.ok : colors.fg1,
-            fontSize: rem(11),
-            cursor: "pointer",
-          }}
+          className={copied ? "h-6 gap-1 px-2 text-[11px] text-success" : "h-6 gap-1 px-2 text-[11px]"}
         >
-          {copied ? <Check size={11} /> : <Copy size={11} />}
+          {copied ? <Check className="size-3" /> : <Copy className="size-3" />}
           {copied ? "Copied" : "Copy"}
-        </button>
+        </Button>
       </div>
       {showSource ? (
         <pre
@@ -900,91 +819,50 @@ function ZoomModal({
   zoomed: { kind: "img"; src: string; alt: string } | { kind: "svg"; svg: string };
   onClose: () => void;
 }) {
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") onClose();
-    };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [onClose]);
-
   return (
-    <div
-      onClick={onClose}
-      style={{
-        position: "fixed",
-        inset: 0,
-        zIndex: 200,
-        background: "rgba(0,0,0,0.82)",
-        display: "flex",
-        flexDirection: "column",
-        alignItems: "center",
-        justifyContent: "center",
-        padding: 24,
-        cursor: "zoom-out",
+    <Dialog
+      open
+      onOpenChange={(open) => {
+        if (!open) onClose();
       }}
+      maxWidth="xl"
+      aria-label={zoomed.kind === "img" ? zoomed.alt || "Image preview" : "Diagram preview"}
+      className="w-fit max-w-[94vw]"
     >
-      <button
-        type="button"
-        aria-label="Close preview"
-        onClick={onClose}
-        style={{
-          position: "fixed",
-          top: 16,
-          right: 16,
-          width: 32,
-          height: 32,
-          borderRadius: 999,
-          border: `1px solid ${colors.line}`,
-          background: colors.bg1,
-          color: colors.fg0,
-          display: "inline-flex",
-          alignItems: "center",
-          justifyContent: "center",
-          cursor: "pointer",
-        }}
-      >
-        <X size={16} />
-      </button>
-      {zoomed.kind === "img" ? (
-        <>
-          <img
-            src={zoomed.src}
-            alt={zoomed.alt}
-            onClick={(e) => e.stopPropagation()}
+      <DialogBody className="items-center justify-center pt-6">
+        {zoomed.kind === "img" ? (
+          <>
+            <img
+              src={zoomed.src}
+              alt={zoomed.alt}
+              style={{
+                maxWidth: "88vw",
+                maxHeight: "80vh",
+                objectFit: "contain",
+                borderRadius: 8,
+                border: `1px solid ${colors.line}`,
+                background:
+                  "repeating-conic-gradient(#1f2127 0% 25%, #2a2d36 0% 50%) 50% / 20px 20px",
+              }}
+            />
+            {zoomed.alt ? (
+              <div className="text-xs text-muted-foreground">{zoomed.alt}</div>
+            ) : null}
+          </>
+        ) : (
+          <div
+            className="odk-mmd-svg"
             style={{
-              maxWidth: "94vw",
-              maxHeight: "88vh",
-              objectFit: "contain",
-              borderRadius: 8,
-              border: `1px solid ${colors.line}`,
-              background:
-                "repeating-conic-gradient(#1f2127 0% 25%, #2a2d36 0% 50%) 50% / 20px 20px",
-              cursor: "default",
+              maxWidth: "88vw",
+              maxHeight: "80vh",
+              overflow: "auto",
+              padding: 12,
             }}
+            dangerouslySetInnerHTML={{ __html: zoomed.svg }}
           />
-          <div style={{ marginTop: 10, fontSize: rem(12), color: "#d1d5db" }}>
-            {zoomed.alt}
-          </div>
-        </>
-      ) : (
-        <div
-          className="odk-mmd-svg"
-          onClick={(e) => e.stopPropagation()}
-          style={{
-            maxWidth: "94vw",
-            maxHeight: "88vh",
-            overflow: "auto",
-            padding: 20,
-            borderRadius: 10,
-            background: colors.bg0,
-            border: `1px solid ${colors.line}`,
-            cursor: "default",
-          }}
-          dangerouslySetInnerHTML={{ __html: zoomed.svg }}
-        />
-      )}
-    </div>
+        )}
+      </DialogBody>
+    </Dialog>
   );
 }
 

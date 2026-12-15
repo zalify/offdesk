@@ -8,9 +8,10 @@ import { getDraftVersion, listDraftVersions, restoreDraftVersion } from "@/lib/a
 import type { DraftInfo, DraftVersion, DraftVersionInfo } from "@/lib/api";
 import { hubErrorMessage } from "@/lib/draftDatabases";
 import { formatBytes, relativeAgo } from "@/lib/draftShares";
+import { Button, IconButton, NavRow } from "@/components/odk-ui";
 import { colors, colorAlpha } from "@/lib/colors";
 import { rem } from "@/lib/rem";
-import { MONO, Popover, Sheet, smallBtn } from "./ui.web";
+import { MONO, Popover, Sheet } from "./ui.web";
 
 export function HistoryButton({
   draftId,
@@ -86,76 +87,68 @@ export function HistoryButton({
         </div>
       )}
       {(versions ?? []).map((v) => (
-        <button
+        <NavRow
           key={v.id}
-          type="button"
+          density={compact ? "comfortable" : "compact"}
           data-testid={`draft-history-item-${v.id}`}
           disabled={loadingId !== null}
           onClick={() => void select(v.id)}
-          style={{
-            display: "flex",
-            flexDirection: "column",
-            alignItems: "flex-start",
-            gap: 2,
-            minHeight: compact ? 44 : 32,
-            padding: "4px 8px",
-            border: `1px solid ${colors.lineSoft}`,
-            borderRadius: 4,
-            background: colors.bg0,
-            color: colors.fg0,
-            fontFamily: MONO,
-            fontSize: rem(12),
-            textAlign: "left",
-            cursor: "pointer",
-            minWidth: 0,
-          }}
+          className="border-border/70 bg-background"
+          style={{ fontFamily: MONO, fontSize: rem(12) }}
         >
-          <span>
-            {relativeAgo(v.created_at)} <span style={{ color: colors.fg2 }}>· {formatBytes(v.size)}</span>
-          </span>
-          {v.title !== currentTitle && (
-            <span style={{ color: colors.fg2, maxWidth: "100%", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
-              {v.title || "(untitled)"}
+          <span className="flex min-w-0 flex-col items-start gap-0.5">
+            <span>
+              {relativeAgo(v.created_at)} <span style={{ color: colors.fg2 }}>· {formatBytes(v.size)}</span>
             </span>
-          )}
-        </button>
+            {v.title !== currentTitle && (
+              <span style={{ color: colors.fg2, maxWidth: "100%", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                {v.title || "(untitled)"}
+              </span>
+            )}
+          </span>
+        </NavRow>
       ))}
     </div>
   );
 
   return (
     <>
-      <button
-        ref={btnRef}
-        type="button"
-        data-testid="draft-history-button"
-        title="Version history"
-        aria-label="Version history"
-        onClick={() => {
-          setAnchor(btnRef.current);
-          setOpen((o) => !o);
-          void load();
-        }}
-        style={
-          iconOnly
-            ? {
-                display: "inline-flex",
-                alignItems: "center",
-                justifyContent: "center",
-                width: 28,
-                height: 28,
-                borderRadius: 6,
-                border: "none",
-                background: open ? colorAlpha.accentSoft : "transparent",
-                color: open ? colors.accent : colors.fg2,
-                cursor: "pointer",
-                flexShrink: 0,
-              }
-            : smallBtn({ compact, active: open })
-        }
-      >
-        {iconOnly ? <History size={14} /> : "history"}
-      </button>
+      {iconOnly ? (
+        <IconButton
+          ref={btnRef}
+          type="button"
+          size="icon-xs"
+          variant="ghost"
+          active={open}
+          data-testid="draft-history-button"
+          title="Version history"
+          aria-label="Version history"
+          onClick={() => {
+            setAnchor(btnRef.current);
+            setOpen((o) => !o);
+            void load();
+          }}
+        >
+          <History size={14} />
+        </IconButton>
+      ) : (
+        <Button
+          ref={btnRef}
+          type="button"
+          size={compact ? "sm" : "xs"}
+          variant={open ? "secondary" : "outline"}
+          data-testid="draft-history-button"
+          title="Version history"
+          aria-label="Version history"
+          onClick={() => {
+            setAnchor(btnRef.current);
+            setOpen((o) => !o);
+            void load();
+          }}
+        >
+          history
+        </Button>
+      )}
       {open &&
         (compact ? (
           <Sheet title="Version history" onClose={() => setOpen(false)} testId="draft-history-panel">
@@ -216,12 +209,25 @@ export function VersionBanner({
         </div>
       )}
       <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
-        <button type="button" data-testid="draft-history-restore" disabled={busy} onClick={() => void restore()} style={{ ...smallBtn({ compact, active: true }), opacity: busy ? 0.6 : 1 }}>
+        <Button
+          type="button"
+          size={compact ? "sm" : "xs"}
+          variant="primary"
+          data-testid="draft-history-restore"
+          disabled={busy}
+          onClick={() => void restore()}
+        >
           {busy ? "restoring…" : "restore this version"}
-        </button>
-        <button type="button" data-testid="draft-history-back" onClick={onBack} style={smallBtn({ compact })}>
+        </Button>
+        <Button
+          type="button"
+          size={compact ? "sm" : "xs"}
+          variant="outline"
+          data-testid="draft-history-back"
+          onClick={onBack}
+        >
           back to current
-        </button>
+        </Button>
       </div>
     </div>
   );

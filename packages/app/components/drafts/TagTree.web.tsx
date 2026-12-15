@@ -1,6 +1,7 @@
 import { useCallback, useState } from "react";
 import { Archive, ChevronDown, ChevronRight, Hash, Inbox, Table2, X } from "lucide-react";
 
+import { Button, NavRow, UnstyledAction } from "@/components/odk-ui";
 import { MONO } from "../draftdb/ui.web";
 import { ActivityHeatmap } from "./ActivityHeatmap.web";
 import { ellipsis } from "./chipStyle";
@@ -102,8 +103,7 @@ function Row(props: {
       }}
     >
       {props.hasChildren ? (
-        <button
-          type="button"
+        <UnstyledAction
           data-testid={props.toggleTestId}
           aria-label={props.collapsed ? `Expand ${props.label}` : `Collapse ${props.label}`}
           aria-expanded={!props.collapsed}
@@ -112,18 +112,14 @@ function Row(props: {
             width: props.compact ? 36 : 20,
             height: h,
             flexShrink: 0,
-            border: "none",
-            background: "transparent",
             color: colors.fg2,
-            cursor: "pointer",
             display: "inline-flex",
             alignItems: "center",
             justifyContent: "center",
-            padding: 0,
           }}
         >
           {props.collapsed ? <ChevronRight size={13} /> : <ChevronDown size={13} />}
-        </button>
+        </UnstyledAction>
       ) : props.icon ? (
         <span
           style={{
@@ -140,33 +136,25 @@ function Row(props: {
       ) : (
         <span style={{ width: props.compact ? 28 : 20, flexShrink: 0 }} />
       )}
-      <button
-        type="button"
+      <NavRow
+        active={props.selected}
+        density={props.compact ? "default" : "compact"}
         data-testid={props.testId}
         data-count={props.count}
         aria-pressed={props.selected}
         title={props.label}
         onClick={props.onSelect}
+        className="w-auto flex-1 min-w-0 border-0 bg-transparent px-2 pl-0.5 py-0 font-mono text-xs shadow-none hover:bg-transparent"
         style={{
-          flex: 1,
-          minWidth: 0,
           height: h,
-          display: "flex",
-          alignItems: "center",
-          gap: 8,
-          padding: "0 8px 0 2px",
-          border: "none",
-          background: "transparent",
           color: props.selected ? colors.accent : colors.fg1,
-          fontFamily: MONO,
-          fontSize: rem(12),
-          textAlign: "left",
-          cursor: "pointer",
         }}
+        trailing={
+          <span style={{ color: colors.fg2, fontSize: rem(11), flexShrink: 0 }}>{props.count}</span>
+        }
       >
         <span style={{ ...ellipsis, flex: 1 }}>{props.label}</span>
-        <span style={{ color: colors.fg2, fontSize: rem(11), flexShrink: 0 }}>{props.count}</span>
-      </button>
+      </NavRow>
     </div>
   );
 }
@@ -274,29 +262,16 @@ export function TagTree({
       />
 
       {hasSelection && (
-        <button
-          type="button"
+        <Button
+          variant="ghost"
+          size={compact ? "sm" : "xs"}
           data-testid="drafts-tag-clear"
           onClick={onClear}
-          style={{
-            alignSelf: "flex-start",
-            display: "inline-flex",
-            alignItems: "center",
-            gap: 4,
-            minHeight: compact ? 36 : 22,
-            margin: "2px 0 0 22px",
-            padding: "0 6px",
-            border: "none",
-            background: "transparent",
-            color: colors.fg2,
-            fontFamily: MONO,
-            fontSize: rem(11),
-            cursor: "pointer",
-          }}
+          className="ml-5 mt-0.5 self-start font-mono text-[11px] text-muted-foreground"
         >
-          <X size={11} />
+          <X className="size-3" />
           clear filters
-        </button>
+        </Button>
       )}
 
       {tagsSupported && (

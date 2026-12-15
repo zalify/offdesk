@@ -34,12 +34,19 @@ import {
   visibleRowWindow,
 } from "@/lib/draftDatabases";
 import type { RowWindow } from "@/lib/draftDatabases";
+import {
+  Button,
+  Checkbox,
+  IconButton,
+  Input,
+  UnstyledAction,
+} from "@/components/odk-ui";
 import { colors, colorAlpha } from "@/lib/colors";
 import { rem } from "@/lib/rem";
 import { AddColumnPopover, ColumnMenu } from "./ColumnMenu.web";
 import { PropertyCell } from "./PropertyCell.web";
 import { ViewToolbar } from "./ViewToolbar.web";
-import { MONO, smallBtn } from "./ui.web";
+import { MONO } from "./ui.web";
 import { useDatabaseRows } from "./useDatabaseRows";
 import { useRefreshPoll } from "./usePoll";
 
@@ -274,16 +281,17 @@ export function DatabaseTable({ db, view, compact, active, onViewChange, onSchem
           style={{ display: "flex", alignItems: "center", gap: 8, padding: "6px 12px", background: colorAlpha.dangerSoft, color: colors.fg0, fontFamily: MONO, fontSize: rem(12) }}
         >
           <span style={{ flex: 1 }}>{shownError}</span>
-          <button
+          <Button
             type="button"
+            size={compact ? "sm" : "xs"}
+            variant="outline"
             onClick={() => {
               setCellError(null);
               setNotice(null);
             }}
-            style={smallBtn({ compact })}
           >
             dismiss
-          </button>
+          </Button>
         </div>
       )}
 
@@ -308,20 +316,17 @@ export function DatabaseTable({ db, view, compact, active, onViewChange, onSchem
               style={{ position: "sticky", left: 0, zIndex: 5, width: STICKY_W, flexShrink: 0, display: "flex", alignItems: "center", background: colors.bg2, borderRight: cellBorder }}
             >
               <span style={{ width: SEL_W, display: "inline-flex", justifyContent: "center" }}>
-                <input
-                  type="checkbox"
+                <Checkbox
                   aria-label="Select loaded rows"
                   checked={selected.size > 0}
-                  onChange={() => setSelected(selected.size > 0 ? new Set() : new Set(rows.loaded().map((r) => r.id)))}
-                  style={{ width: compact ? 18 : 14, height: compact ? 18 : 14 }}
+                  onCheckedChange={() => setSelected(selected.size > 0 ? new Set() : new Set(rows.loaded().map((r) => r.id)))}
                 />
               </span>
               <span style={{ paddingLeft: 4 }}>Title</span>
             </div>
             {columns.map((c) => (
-              <button
+              <UnstyledAction
                 key={c.id}
-                type="button"
                 data-testid={`draftdb-column-header-${c.id}`}
                 onClick={(e) => setMenu({ columnId: c.id, anchor: e.currentTarget })}
                 title={`${c.name} (${c.type})`}
@@ -343,17 +348,19 @@ export function DatabaseTable({ db, view, compact, active, onViewChange, onSchem
                 }}
               >
                 {c.name}
-              </button>
+              </UnstyledAction>
             ))}
-            <button
+            <IconButton
               type="button"
+              size="icon-xs"
+              variant="ghost"
               aria-label="Add column"
               data-testid="draftdb-add-column"
               onClick={(e) => setAddAnchor(e.currentTarget)}
-              style={{ width: 56, flexShrink: 0, border: "none", background: "transparent", color: colors.fg1, cursor: "pointer", display: "inline-flex", alignItems: "center", justifyContent: "center" }}
+              className="h-full w-[56px] shrink-0 rounded-none"
             >
               <Plus size={14} />
-            </button>
+            </IconButton>
           </div>
 
           <div style={{ position: "relative", height: (total ?? 0) * ROW_H, width: totalWidth }}>
@@ -378,13 +385,11 @@ export function DatabaseTable({ db, view, compact, active, onViewChange, onSchem
                 >
                   <div style={{ position: "sticky", left: 0, zIndex: 2, width: STICKY_W, flexShrink: 0, display: "flex", alignItems: "center", background: bg, borderRight: cellBorder }}>
                     <span style={{ width: SEL_W, display: "inline-flex", justifyContent: "center", flexShrink: 0 }}>
-                      <input
-                        type="checkbox"
+                      <Checkbox
                         aria-label="Select row"
                         data-testid={`draftdb-select-${row.id}`}
                         checked={isSel}
-                        onChange={() => toggleSelect(row.id)}
-                        style={{ width: compact ? 18 : 14, height: compact ? 18 : 14 }}
+                        onCheckedChange={() => toggleSelect(row.id)}
                       />
                     </span>
                     <div style={{ flex: 1, minWidth: 0, height: "100%" }}>
@@ -400,16 +405,18 @@ export function DatabaseTable({ db, view, compact, active, onViewChange, onSchem
                         testId={`draftdb-cell-${row.id}-title`}
                       />
                     </div>
-                    <button
+                    <IconButton
                       type="button"
+                      size={compact ? "icon-sm" : "icon-xs"}
+                      variant="ghost"
                       aria-label="Open row"
                       title="Open as page"
                       data-testid={`draftdb-row-open-${row.id}`}
                       onClick={() => onOpenRow(row.id)}
-                      style={{ ...smallBtn({ compact }), border: "none", background: "transparent", color: row.has_content ? colors.accent : colors.fg2, padding: 0, width: compact ? 36 : 28, minHeight: compact ? 36 : 26 }}
+                      style={{ color: row.has_content ? colors.accent : colors.fg2 }}
                     >
                       <ArrowUpRight size={14} />
-                    </button>
+                    </IconButton>
                   </div>
                   {columns.map((c) => (
                     <div key={c.id} style={{ width: columnWidth(c.type), flexShrink: 0, borderRight: cellBorder, height: "100%" }}>
@@ -447,7 +454,8 @@ export function DatabaseTable({ db, view, compact, active, onViewChange, onSchem
       </div>
 
       <div style={{ display: "flex", alignItems: "center", gap: 6, padding: "8px 12px", borderTop: `1px solid ${colors.line}`, background: colors.bg1, flexShrink: 0 }}>
-        <input
+        <Input
+          size={compact ? "default" : "sm"}
           data-testid="draftdb-new-row"
           value={newTitle}
           placeholder={compact ? "+ new row" : "+ new row — type a title, press enter"}
@@ -456,23 +464,18 @@ export function DatabaseTable({ db, view, compact, active, onViewChange, onSchem
           onKeyDown={(e) => {
             if (e.key === "Enter") void addRow();
           }}
-          style={{
-            flex: 1,
-            minWidth: 0,
-            height: compact ? 40 : 30,
-            padding: "0 10px",
-            borderRadius: 4,
-            border: `1px solid ${colors.line}`,
-            background: colors.bg0,
-            color: colors.fg0,
-            fontFamily: MONO,
-            fontSize: compact ? "16px" : rem(12.5),
-            outline: "none",
-          }}
+          className="min-w-0 flex-1"
         />
-        <button type="button" data-testid="draftdb-new-row-submit" disabled={!newTitle.trim() || adding} onClick={() => void addRow()} style={{ ...smallBtn({ compact, active: true }), opacity: newTitle.trim() ? 1 : 0.5 }}>
+        <Button
+          type="button"
+          size={compact ? "sm" : "xs"}
+          variant="primary"
+          data-testid="draftdb-new-row-submit"
+          disabled={!newTitle.trim() || adding}
+          onClick={() => void addRow()}
+        >
           add
-        </button>
+        </Button>
         <span style={{ fontFamily: MONO, fontSize: rem(11.5), color: colors.fg2, whiteSpace: "nowrap" }} data-testid="draftdb-total">
           {total === null ? "…" : `${total.toLocaleString()} ${total === 1 ? "row" : "rows"}`}
         </span>
