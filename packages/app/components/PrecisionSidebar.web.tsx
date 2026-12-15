@@ -390,7 +390,7 @@ export function PrecisionSidebar({
             >
               <Popover open={switcherOpen} onOpenChange={setSwitcherOpen}>
                 <PopoverTrigger
-                  className="flex w-full cursor-pointer items-center gap-2.5 rounded-xl border border-border-outline bg-surface px-2.5 py-2 text-left shadow-xs transition-colors hover:bg-surface-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                  className="flex w-full cursor-pointer items-center gap-2 rounded-xl border border-border-outline bg-surface px-2 py-1.5 text-left shadow-xs transition-colors hover:bg-surface-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                   data-testid="precision-org-space-trigger"
                 >
                   {isOrgOverview ? (
@@ -427,8 +427,8 @@ export function PrecisionSidebar({
                 <PopoverPopup
                   side="bottom"
                   align="start"
-                  sideOffset={6}
-                  className="w-[216px] flex-col rounded-xl p-1.5"
+                  sideOffset={4}
+                  className="w-[212px] flex-col rounded-xl p-0 [&_[data-slot=popover-viewport]]:p-1.5 [&_[data-slot=popover-viewport]]:[--viewport-inline-padding:0.375rem]"
                   data-testid="precision-org-space-popover"
                 >
                   {/* Section 1: Organization (Org) */}
@@ -465,7 +465,7 @@ export function PrecisionSidebar({
                     data-testid="precision-org-overview-option"
                   >
                     <span className="flex min-w-0 items-center gap-2">
-                      <span className="flex size-6 shrink-0 items-center justify-center rounded-md bg-foreground text-[11px] font-bold text-background">
+                      <span className="flex size-5 shrink-0 items-center justify-center rounded-md bg-foreground text-[10.5px] font-bold text-background">
                         {orgInitial}
                       </span>
                       <span className="truncate text-[13px] font-semibold">
@@ -477,7 +477,7 @@ export function PrecisionSidebar({
                     </span>
                   </UnstyledAction>
 
-                  <Separator className="my-1.5" />
+                  <Separator className="my-1" />
 
                   {/* Section 2: Spaces */}
                   <div className="px-2 py-1 text-[11px] font-medium text-foreground-muted">
@@ -495,7 +495,7 @@ export function PrecisionSidebar({
                               setSwitcherOpen(false);
                             }}
                             className={cn(
-                              "flex w-full items-center justify-between gap-2 rounded-lg px-2 py-1.5 text-left text-[13px] transition-colors",
+                              "flex w-full items-center justify-between gap-2 rounded-lg px-2 py-1 text-left text-[13px] transition-colors",
                               isSelected
                                 ? "bg-brand/10 font-medium text-brand"
                                 : "text-foreground hover:bg-surface-hover",
@@ -504,7 +504,7 @@ export function PrecisionSidebar({
                           >
                             <span className="flex min-w-0 items-center gap-2">
                               <span
-                                className="size-2.5 shrink-0 rounded-full"
+                                className="size-2 shrink-0 rounded-full"
                                 style={{
                                   backgroundColor: sp.color || "#2563eb",
                                 }}
@@ -531,14 +531,14 @@ export function PrecisionSidebar({
                       })}
                     </div>
                   ) : (
-                    <div className="px-2 py-1.5 text-xs text-foreground-muted">
+                    <div className="px-2 py-1 text-xs text-foreground-muted">
                       {isZh ? "暂无空间" : "No spaces yet"}
                     </div>
                   )}
 
                   {onCreateSpace ? (
                     <>
-                      <Separator className="my-1.5" />
+                      <Separator className="my-1" />
                       <UnstyledAction
                         onClick={() => {
                           setSwitcherOpen(false);
@@ -547,7 +547,7 @@ export function PrecisionSidebar({
                           setNewSpaceError(null);
                           setNewSpaceOpen(true);
                         }}
-                        className="flex w-full items-center gap-1.5 rounded-lg px-2 py-1.5 text-left text-[12.5px] font-medium text-foreground-secondary transition-colors hover:bg-surface-hover hover:text-foreground"
+                        className="flex w-full items-center gap-1.5 rounded-lg px-2 py-1 text-left text-[12.5px] font-medium text-foreground-secondary transition-colors hover:bg-surface-hover hover:text-foreground"
                         data-testid="precision-switcher-new-space"
                       >
                         <Plus size={13} strokeWidth={2} />
