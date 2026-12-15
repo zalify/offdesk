@@ -184,6 +184,17 @@ export function usePrecisionTranscripts({
   >({});
 
   const transcriptTailRef = useRef<Record<string, string>>({});
+  const transcriptsByThreadRef = useRef(transcriptsByThread);
+  transcriptsByThreadRef.current = transcriptsByThread;
+  const unconfirmedTimersRef = useRef<Record<string, number>>({});
+  useEffect(() => {
+    return () => {
+      for (const id of Object.values(unconfirmedTimersRef.current)) {
+        window.clearTimeout(id);
+      }
+      unconfirmedTimersRef.current = {};
+    };
+  }, []);
   const hubSnapshotRef = useRef<BrowserStateSnapshot | null>(hubSnapshot);
   hubSnapshotRef.current = hubSnapshot;
   /** Threads whose initial full tail history (`after: undefined`) has been fetched via HTTP. */
@@ -214,6 +225,14 @@ export function usePrecisionTranscripts({
         if (last && !last.id.startsWith("optimistic-")) {
           transcriptTailRef.current[terminalId] = last.id;
           persistOptimisticTurn(terminalId, null);
+          const timer = unconfirmedTimersRef.current[terminalId];
+          if (timer !== undefined) {
+            window.clearTimeout(timer);
+            delete unconfirmedTimersRef.current[terminalId];
+          }
+          setSendErrorByThread((errPrev) =>
+            errPrev[terminalId] ? { ...errPrev, [terminalId]: null } : errPrev,
+          );
         }
         if (last && last.role === "agent") {
           setPendingTurnSinceByThread((p) => {
@@ -298,6 +317,14 @@ export function usePrecisionTranscripts({
             if (last && !last.id.startsWith("optimistic-")) {
               transcriptTailRef.current[thread.id] = last.id;
               persistOptimisticTurn(thread.id, null);
+              const timer = unconfirmedTimersRef.current[thread.id];
+              if (timer !== undefined) {
+                window.clearTimeout(timer);
+                delete unconfirmedTimersRef.current[thread.id];
+              }
+              setSendErrorByThread((errPrev) =>
+                errPrev[thread.id] ? { ...errPrev, [thread.id]: null } : errPrev,
+              );
             }
             if (last && last.role === "agent") {
               setPendingTurnSinceByThread((p) => {
@@ -800,6 +827,30 @@ export function usePrecisionTranscripts({
           ...prev,
           [targetThread.id]: sentAt,
         }));
+        const prevTimer = unconfirmedTimersRef.current[targetThread.id];
+        if (prevTimer !== undefined) {
+          window.clearTimeout(prevTimer);
+        }
+        const optId = `optimistic-send-${sentAt}`;
+        unconfirmedTimersRef.current[targetThread.id] = window.setTimeout(() => {
+          delete unconfirmedTimersRef.current[targetThread.id];
+          const currentMsgs = transcriptsByThreadRef.current[targetThread.id] ?? [];
+          const stillUnconfirmed = currentMsgs.some((m) => m.id === optId);
+          const hasWorkingRun = Boolean(
+            hubSnapshotRef.current?.agent_runs?.some(
+              (r) =>
+                r.terminal_id === targetThread.id &&
+                (r.status === "working" || r.status === "starting"),
+            ),
+          );
+          if (stillUnconfirmed && !hasWorkingRun) {
+            setSendErrorByThread((prev) => ({
+              ...prev,
+              [targetThread.id]:
+                "消息已写入终端但 15 秒内未收到响应，终端可能停留在交互弹窗（如 /usage，按 Esc 可退出）或进程已停止，请打开终端查看。",
+            }));
+          }
+        }, 15_000);
         window.setTimeout(() => {
           void pollActiveTranscript(targetThread, { initial: false });
         }, 200);
