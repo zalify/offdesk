@@ -553,12 +553,13 @@ impl HubConnection {
                 interval.tick().await;
                 let poll_pty = pty_for_titles.clone();
                 let screen_cache_snapshot = last_screen_cache.clone();
-                let (pane_infos, screens, agents) = match tokio::task::spawn_blocking(move || {
+                let (pane_infos, screens, agents, transcript_mtimes) = match tokio::task::spawn_blocking(move || {
                     let panes = poll_pty.pane_infos();
                     let screens =
                         poll_pty.terminal_screens_incremental(&panes, &screen_cache_snapshot);
-                    let agents = poll_pty.terminal_agents(&panes);
-                    (panes, screens, agents)
+                    let (agents, transcript_mtimes) =
+                        poll_pty.terminal_agents_and_transcript_mtimes(&panes);
+                    (panes, screens, agents, transcript_mtimes)
                 })
                 .await
                 {
@@ -654,11 +655,16 @@ impl HubConnection {
                     }
                     let pane_info = pane_infos.get(&terminal_id);
                     let last_sent = last_sent_activity.get(&terminal_id).copied();
-                    // Output that is only the repaint after a viewer resized or
-                    // focused the terminal is not activity: the "recent" order
-                    // would otherwise lift whatever you click.
-                    let output_ms = pane_info.and_then(|info| info.activity_ms).filter(|at| {
-                        last_sent.is_none() || !attach_mgr_for_titles.is_view_redraw(&terminal_id, *at)
+                    // For agent conversations with a transcript file on disk,
+                    // prefer the transcript's mtime (actual last message time)
+                    // over tmux's window_activity, which gets reset to "now" on
+                    // every offdesk-node / tmux restart or reconnect.
+                    let transcript_ms = transcript_mtimes.get(&terminal_id).copied();
+                    let output_ms = transcript_ms.or_else(|| {
+                        pane_info.and_then(|info| info.activity_ms).filter(|at| {
+                            last_sent.is_none()
+                                || !attach_mgr_for_titles.is_view_redraw(&terminal_id, *at)
+                        })
                     });
                     let agent_working = agent
                         .filter(|agent| {

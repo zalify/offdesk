@@ -568,10 +568,17 @@ impl PtyManager {
 
     /// The coding agent in each terminal's foreground (agent runs); a process
     /// snapshot is taken only when some pane's foreground is `node`.
-    pub fn terminal_agents(
+    /// Detect the coding agent running in each terminal and, when a transcript
+    /// file exists on disk (Claude / Codex / Antigravity), read its `mtime` in
+    /// epoch milliseconds so `TerminalActivity` reflects the last real message
+    /// rather than tmux restart / reconnect / redraw timestamps.
+    pub fn terminal_agents_and_transcript_mtimes(
         &self,
         panes: &HashMap<String, PaneInfo>,
-    ) -> HashMap<String, Option<offdesk_protocol::RunAgent>> {
+    ) -> (
+        HashMap<String, Option<offdesk_protocol::RunAgent>>,
+        HashMap<String, i64>,
+    ) {
         let processes = if panes
             .values()
             .any(|pane| crate::agent_detect::needs_processes(pane.current_command.as_deref()))
@@ -580,15 +587,38 @@ impl PtyManager {
         } else {
             Vec::new()
         };
-        self.list_terminal_ids()
-            .into_iter()
-            .map(|id| {
-                let agent = panes.get(&id).and_then(|pane| {
-                    crate::agent_detect::agent_for_pane(pane.current_command.as_deref(), pane.pid, &processes)
-                });
-                (id, agent)
-            })
-            .collect()
+        let mut agents = HashMap::new();
+        let mut transcript_mtimes = HashMap::new();
+        for id in self.list_terminal_ids() {
+            let pane = panes.get(&id);
+            let agent = pane.and_then(|p| {
+                crate::agent_detect::agent_for_pane(p.current_command.as_deref(), p.pid, &processes)
+            });
+            if matches!(
+                agent,
+                Some(
+                    offdesk_protocol::RunAgent::Claude
+                        | offdesk_protocol::RunAgent::Codex
+                        | offdesk_protocol::RunAgent::Antigravity
+                )
+            ) {
+                if let Some(pid) = pane.and_then(|p| p.pid) {
+                    if let Some((_, path)) = crate::agent_transcript::locate(pid, &processes) {
+                        if let Some(mtime_ms) = std::fs::metadata(&path)
+                            .ok()
+                            .and_then(|m| m.modified().ok())
+                            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                            .map(|d| d.as_millis() as i64)
+                            .filter(|ms| *ms > 0)
+                        {
+                            transcript_mtimes.insert(id.clone(), mtime_ms);
+                        }
+                    }
+                }
+            }
+            agents.insert(id, agent);
+        }
+        (agents, transcript_mtimes)
     }
 
     /// Types an answer into an agent's terminal (agent runs, A3): literal text, an
