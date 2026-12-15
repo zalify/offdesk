@@ -531,7 +531,13 @@ export function PrecisionLiveBridge({
   const handlePromoteSpaceToCloud = useCallback(
     async (space: UnifiedSpace) => {
       const cfg = loadCloudConfig();
-      if (!cfg?.token) return;
+      if (!cfg?.token) {
+        throw new Error(
+          isZh
+            ? "请先在「设置 → Offdesk Cloud」中登录并连接云端，再升级为云端空间。"
+            : "Please sign in to Offdesk Cloud in Settings before syncing this Space.",
+        );
+      }
       const client = new CloudClient({
         baseUrl: cfg.baseUrl,
         token: cfg.token,
@@ -550,7 +556,7 @@ export function PrecisionLiveBridge({
       }
       await Promise.all([syncFromRealHub(), cloudWorkspace.refresh()]);
     },
-    [cloudWorkspace, syncFromRealHub, unifiedSpaces],
+    [cloudWorkspace, isZh, syncFromRealHub, unifiedSpaces],
   );
 
   const agentMembers = useMemo(

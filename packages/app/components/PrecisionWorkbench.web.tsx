@@ -59,6 +59,9 @@ import {
   Badge,
   Button,
   CardFrame,
+  CardFrameDescription,
+  CardFrameHeader,
+  CardFrameTitle,
   CardPanel,
   MachineModelUsagePanel,
   NavRow,
@@ -763,17 +766,17 @@ export function PrecisionWorkbench({
             ) : null}
             {hubConnected ? (
               <CardFrame>
-                <CardPanel className="flex flex-col gap-3 py-4">
+                <CardFrameHeader>
                   <div className="flex items-center justify-between gap-3">
                     <div className="flex min-w-0 flex-col gap-0.5">
-                      <span className="text-[14px] font-semibold text-foreground">
+                      <CardFrameTitle>
                         {isZh ? "机器与大模型剩余配额" : "Machines & Model Usage"}
-                      </span>
-                      <span className="text-xs text-muted-foreground">
+                      </CardFrameTitle>
+                      <CardFrameDescription>
                         {isZh
                           ? "各节点自动上报本机 Claude Code、Codex 与 Antigravity 剩余可用额度。"
                           : "Remaining Claude Code, Codex, and Antigravity quota reported by each node."}
-                      </span>
+                      </CardFrameDescription>
                     </div>
                     <Button
                       variant="outline"
@@ -789,6 +792,8 @@ export function PrecisionWorkbench({
                       <span>{isZh ? "全部刷新" : "Refresh all"}</span>
                     </Button>
                   </div>
+                </CardFrameHeader>
+                <CardPanel className="p-4">
                   <MachineModelUsagePanel
                     snapshots={modelUsage.snapshots}
                     loading={modelUsage.loading}
