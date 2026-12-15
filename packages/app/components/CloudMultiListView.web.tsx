@@ -78,6 +78,85 @@ import {
 
 export type TaskListFilter = "ALL" | string;
 export type TaskStatusTab = "all" | "mine" | "in-progress" | "in-review";
+export type TaskGroupByMode = "due_date" | "status";
+export type TaskDueDateBucket =
+  | "overdue"
+  | "today"
+  | "tomorrow"
+  | "this_week"
+  | "upcoming"
+  | "no_date"
+  | "done";
+
+export const ALL_DUE_DATE_BUCKETS: readonly TaskDueDateBucket[] = [
+  "overdue",
+  "today",
+  "tomorrow",
+  "this_week",
+  "upcoming",
+  "no_date",
+  "done",
+];
+
+function localDateStartMs(d: Date): number {
+  return new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
+}
+
+function parseDueDateDayMs(raw?: string | null): number | null {
+  if (!raw) return null;
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  const dateOnly = /^(\d{4})-(\d{2})-(\d{2})/.exec(trimmed);
+  if (dateOnly) {
+    const y = Number(dateOnly[1]);
+    const m = Number(dateOnly[2]) - 1;
+    const day = Number(dateOnly[3]);
+    return new Date(y, m, day).getTime();
+  }
+  const parsed = new Date(trimmed);
+  if (Number.isNaN(parsed.getTime())) return null;
+  return localDateStartMs(parsed);
+}
+
+/**
+ * Classify a task into Offdesk Cloud's default Due Date groups:
+ * Overdue -> Today -> Tomorrow -> This Week -> Upcoming -> No Due Date -> Done.
+ */
+export function classifyTaskDueDateBucket(
+  task: Pick<CloudTaskItem, "status" | "dueDate">,
+  localDueDate?: string | null,
+  now: Date = new Date(),
+): TaskDueDateBucket {
+  if (task.status === "done") return "done";
+  const dueMs = parseDueDateDayMs(localDueDate ?? task.dueDate);
+  if (dueMs === null) return "no_date";
+  const todayMs = localDateStartMs(now);
+  const diffDays = Math.round((dueMs - todayMs) / 86_400_000);
+  if (diffDays < 0) return "overdue";
+  if (diffDays === 0) return "today";
+  if (diffDays === 1) return "tomorrow";
+  if (diffDays <= 7) return "this_week";
+  return "upcoming";
+}
+
+function dueDateBucketLabel(bucket: TaskDueDateBucket, isZh: boolean): string {
+  switch (bucket) {
+    case "overdue":
+      return isZh ? "已逾期" : "Overdue";
+    case "today":
+      return isZh ? "今天" : "Today";
+    case "tomorrow":
+      return isZh ? "明天" : "Tomorrow";
+    case "this_week":
+      return isZh ? "本周" : "This Week";
+    case "upcoming":
+      return isZh ? "后续" : "Upcoming";
+    case "no_date":
+      return isZh ? "无截止日期" : "No Due Date";
+    case "done":
+      return isZh ? "已完成" : "Done";
+  }
+}
 
 export interface FilterCloudTasksOptions {
   listKey?: TaskListFilter;
@@ -461,7 +540,16 @@ export function CloudMultiListView({
   const [createOpen, setCreateOpen] = useState(false);
   const [quickAddValue, setQuickAddValue] = useState("");
   const [quickAdding, setQuickAdding] = useState(false);
-  const [doneExpanded, setDoneExpanded] = useState(false);
+  const [groupBy, setGroupBy] = useState<TaskGroupByMode>("due_date");
+  const [collapsedGroups, setCollapsedGroups] = useState<Record<string, boolean>>({
+    done: true,
+  });
+  const toggleGroupCollapsed = React.useCallback((groupKey: string) => {
+    setCollapsedGroups((prev) => ({
+      ...prev,
+      [groupKey]: !prev[groupKey],
+    }));
+  }, []);
   const [newTitle, setNewTitle] = useState("");
   const [newNotes, setNewNotes] = useState("");
   const [creating, setCreating] = useState(false);
@@ -1491,7 +1579,7 @@ export function CloudMultiListView({
       data-testid="cloud-multi-list-view"
       aria-label={t("nav.tasks")}
       className={cn(
-        "relative flex h-full min-h-0 overflow-hidden bg-background text-foreground",
+        "relative flex h-full min-h-0 overflow-hidden bg-background-secondary text-foreground",
         className,
       )}
     >
@@ -1591,6 +1679,25 @@ export function CloudMultiListView({
             className="flex items-center gap-2"
             style={{ WebkitAppRegion: "no-drag" } as React.CSSProperties}
           >
+            <SegmentedControl
+              size="sm"
+              aria-label={isZh ? "分组方式" : "Group by"}
+            >
+              <SegmentedControlItem
+                aria-pressed={groupBy === "due_date"}
+                onClick={() => setGroupBy("due_date")}
+                className="px-2 text-[11px]"
+              >
+                {isZh ? "截止日期" : "Due Date"}
+              </SegmentedControlItem>
+              <SegmentedControlItem
+                aria-pressed={groupBy === "status"}
+                onClick={() => setGroupBy("status")}
+                className="px-2 text-[11px]"
+              >
+                {isZh ? "状态" : "Status"}
+              </SegmentedControlItem>
+            </SegmentedControl>
             {searchQuery === undefined ? (
               <Input
                 type="search"
@@ -1617,10 +1724,10 @@ export function CloudMultiListView({
           </div>
         </header>
 
-        {/* Coss UI Inner White CardPanel (rounded-t-xl) */}
+        {/* Coss UI Inner White CardPanel (rounded-t-xl, matching Chat & Artifacts) */}
         <div
           role="list"
-          className="-mb-px -mr-px flex min-h-0 flex-1 flex-col overflow-y-auto rounded-t-xl border-t border-border-outline bg-surface shadow-sm"
+          className="-mx-px -mb-px flex min-h-0 flex-1 flex-col overflow-y-auto rounded-t-xl border-t border-border-outline bg-surface shadow-xs"
         >
           {createOpen && onCreateLocalTask ? (
             <div className="flex flex-col gap-2.5 border-b border-border-outline bg-background/60 px-4 py-3">
@@ -1726,24 +1833,49 @@ export function CloudMultiListView({
               {isZh ? "当前筛选条件下暂无任务" : "No tasks match the current filter."}
             </div>
           ) : (
-            ALL_TASK_STATUSES.map((statusKey) => {
-              const groupItems = visibleTasks.filter(
-                (item) => item.status === statusKey,
-              );
+            (groupBy === "due_date"
+              ? ALL_DUE_DATE_BUCKETS.map((bucket) => ({
+                  key: bucket,
+                  label: dueDateBucketLabel(bucket, isZh),
+                  tone:
+                    bucket === "overdue"
+                      ? ("danger" as const)
+                      : bucket === "today"
+                        ? ("brand" as const)
+                        : ("default" as const),
+                  items: visibleTasks.filter(
+                    (item) =>
+                      classifyTaskDueDateBucket(
+                        item,
+                        hubTodoById.get(item.id)?.due_date,
+                      ) === bucket,
+                  ),
+                }))
+              : ALL_TASK_STATUSES.map((statusKey) => ({
+                  key: statusKey,
+                  label: statusLabel(statusKey, isZh),
+                  tone: "default" as const,
+                  items: visibleTasks.filter((item) => item.status === statusKey),
+                }))
+            ).map((group) => {
+              const groupItems = group.items;
               if (groupItems.length === 0) return null;
-              const isDoneGroup = statusKey === "done";
               const collapsed =
-                isDoneGroup && !doneExpanded && !effectiveQuery.trim();
+                Boolean(collapsedGroups[group.key]) && !effectiveQuery.trim();
 
               return (
-                <div key={statusKey} className="flex flex-col">
+                <div key={`${groupBy}:${group.key}`} className="flex flex-col">
                   <UnstyledAction
-                    onClick={() => {
-                      if (isDoneGroup) setDoneExpanded((prev) => !prev);
-                    }}
+                    onClick={() => toggleGroupCollapsed(group.key)}
+                    aria-expanded={!collapsed}
+                    data-testid={`task-group-toggle-${group.key}`}
                     className={cn(
-                      "flex items-center gap-1.5 border-b border-border-outline/70 bg-background/55 px-4 py-1.5 text-[11px] font-semibold tracking-wide text-foreground-muted",
-                      isDoneGroup && "cursor-pointer hover:text-foreground",
+                      "flex cursor-pointer items-center gap-1.5 border-b border-border-outline/70 bg-background-secondary/65 px-4 py-1.5 text-[11px] font-semibold tracking-wide transition-colors hover:bg-background-secondary hover:text-foreground",
+                      group.tone === "danger"
+                        ? "text-danger"
+                        : group.tone === "brand"
+                          ? "text-brand"
+                          : "text-foreground-muted",
                     )}
                   >
                     {collapsed ? (
@@ -1751,7 +1883,7 @@ export function CloudMultiListView({
                     ) : (
                       <ChevronDown size={12} />
                     )}
-                    <span>{statusLabel(statusKey, isZh)}</span>
+                    <span>{group.label}</span>
                     <span className="font-mono text-[10.5px] opacity-75">
                       ({groupItems.length})
                     </span>
@@ -1771,7 +1903,7 @@ export function CloudMultiListView({
                           selectedListKey === "ALL" &&
                           !isPromotableLocalTask(task);
                         const rowTags = localTodo?.tags ?? [];
-                        const rowDue = localTodo?.due_date ?? null;
+                        const rowDue = localTodo?.due_date ?? task.dueDate ?? null;
                         const rowAgent =
                           (agents ?? []).find(
                             (a) =>
