@@ -96,6 +96,7 @@ export type PrecisionRelayMode =
 
 export interface PrecisionRelayStatus {
   machineName: string;
+  hubHost?: string | null;
   mode: PrecisionRelayMode;
   latencyMs?: number | null;
 }

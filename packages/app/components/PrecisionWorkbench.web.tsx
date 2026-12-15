@@ -703,8 +703,8 @@ export function PrecisionWorkbench({
           <h1 className="m-0 font-sans text-sm font-semibold text-foreground">
             {isZh ? "设置" : "Settings"}
           </h1>
-          <span className="font-mono text-xs text-foreground-muted">
-            {resolvedRelay.machineName}
+          <span className="truncate font-mono text-xs text-foreground-muted">
+            {resolvedRelay.hubHost || resolvedRelay.machineName}
           </span>
         </div>
         <div className="min-h-0 flex-1 overflow-y-auto">
@@ -722,7 +722,7 @@ export function PrecisionWorkbench({
                             : "Hub · 未连接"}
                       </span>
                       <span className="truncate font-mono text-xs text-muted-foreground">
-                        {resolvedRelay.machineName}
+                        {resolvedRelay.hubHost || resolvedRelay.machineName}
                         {modelUsage.hubVersion?.hub ? ` · v${modelUsage.hubVersion.hub}` : ""}
                       </span>
                     </div>

@@ -47,11 +47,14 @@ export function deriveResolvedMachines(
   hubSnapshot: BrowserStateSnapshot | null,
   fallbackMachines: readonly ResolvedMachine[],
 ): ResolvedMachine[] {
+  const onlineById = new Map<string, boolean>(
+    fallbackMachines.map((m) => [m.id, m.online]),
+  );
   if (hubSnapshot && hubSnapshot.machines.length > 0) {
     return hubSnapshot.machines.map((m) => ({
       id: m.id,
       name: m.name || m.id,
-      online: true,
+      online: onlineById.has(m.id) ? Boolean(onlineById.get(m.id)) : true,
     }));
   }
   return [...fallbackMachines];
@@ -99,20 +102,31 @@ export function deriveRelayStatus(params: {
   const realIsLocal = activeHubUrl
     ? isLocalHubUrl(activeHubUrl)
     : activeRoute === "lan-p2p";
+  let hubHost: string | null = null;
+  if (activeHubUrl) {
+    try {
+      hubHost = new URL(activeHubUrl).host || null;
+    } catch {
+      hubHost = activeHubUrl;
+    }
+  }
 
-  return resolveRelayStatus(
-    {
-      connected: effectiveHubConnected,
-      machineName: primaryMachineName ?? (isZh ? "未连接 Hub" : "No Hub"),
-      mode: effectiveHubConnected
-        ? realIsLocal
-          ? "direct"
-          : "encrypted"
-        : "offline",
-      latencyMs: effectiveHubConnected ? liveLatency : null,
-    },
-    effectiveHubConnected,
-  );
+  return {
+    ...resolveRelayStatus(
+      {
+        connected: effectiveHubConnected,
+        machineName: primaryMachineName ?? (isZh ? "未连接 Hub" : "No Hub"),
+        mode: effectiveHubConnected
+          ? realIsLocal
+            ? "direct"
+            : "encrypted"
+          : "offline",
+        latencyMs: effectiveHubConnected ? liveLatency : null,
+      },
+      effectiveHubConnected,
+    ),
+    hubHost,
+  };
 }
 
 export function deriveFilesMachines(
