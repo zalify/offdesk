@@ -1,5 +1,8 @@
 import { describe, expect, it } from "vitest";
-import { buildAgentSessionInitialPrompt } from "./usePrecisionHubState";
+import {
+  buildAgentSessionInitialPrompt,
+  buildLiveItemsFromSnapshot,
+} from "./usePrecisionHubState";
 
 describe("buildAgentSessionInitialPrompt", () => {
   it("places the task prompt first and appends dossier after a divider for non-Claude agents", () => {
@@ -67,5 +70,149 @@ describe("buildAgentSessionInitialPrompt", () => {
         isZh: true,
       }),
     ).toBeUndefined();
+  });
+});
+
+describe("buildLiveItemsFromSnapshot", () => {
+  it("preserves live terminals even when legacy/disconnected agent_sessions exist", () => {
+    const { liveItems, lastActivityByTerminalId } = buildLiveItemsFromSnapshot({
+      snapshot: {
+        workspace_groups: [
+          {
+            id: "grp-1",
+            machine_id: "m-1",
+            name: "Dev",
+            sort_order: 0,
+            space_id: "space-dev",
+          },
+        ],
+        agent_sessions: [
+          {
+            id: "legacy-acp-1",
+            machine_id: "m-1",
+            agent_kind: "claude",
+            cwd: "/home/user/old-repo",
+            title: "Offdesk Bot",
+            status: "disconnected",
+            auto_run: true,
+            last_event_seq: 10,
+            created_at_ms: 1_000,
+          },
+        ],
+        terminals: [
+          {
+            id: "term-1",
+            machine_id: "m-1",
+            title: "✳ tenon-arch",
+            cwd: "/home/user/projects/tenon",
+            workspace_group_id: "grp-1",
+            cols: 120,
+            rows: 40,
+            reachable: true,
+            last_activity_ms: 5_000,
+          },
+          {
+            id: "term-2",
+            machine_id: "m-1",
+            title: "zsh",
+            custom_title: "My Shell",
+            cwd: "/home/user/projects/webmux",
+            cols: 120,
+            rows: 40,
+            reachable: true,
+            last_activity_ms: 6_000,
+          },
+        ],
+        agent_runs: [
+          {
+            id: "run-1",
+            terminal_id: "term-1",
+            machine_id: "m-1",
+            agent: "claude",
+            cwd: "/home/user/projects/tenon",
+            status: "working",
+            started_at_ms: 4_000,
+            updated_at_ms: 7_000,
+          },
+        ],
+      },
+    });
+
+    expect(liveItems.map((i) => i.id).sort()).toEqual([
+      "legacy-acp-1",
+      "term-1",
+      "term-2",
+    ]);
+
+    const term1 = liveItems.find((i) => i.id === "term-1")!;
+    expect(term1).toMatchObject({
+      title: "✳ tenon-arch",
+      cwd: "/home/user/projects/tenon",
+      machineId: "m-1",
+      agentKind: "claude",
+      status: "in-progress",
+      spaceId: "space-dev",
+      groupId: "grp-1",
+    });
+
+    const term2 = liveItems.find((i) => i.id === "term-2")!;
+    expect(term2).toMatchObject({
+      title: "My Shell",
+      cwd: "/home/user/projects/webmux",
+      agentKind: "terminal",
+      status: "in-progress",
+    });
+
+    const legacy = liveItems.find((i) => i.id === "legacy-acp-1")!;
+    expect(legacy).toMatchObject({
+      title: "Offdesk Bot",
+      status: "not-started",
+    });
+
+    expect(lastActivityByTerminalId.get("term-1")).toBe(7_000);
+    expect(lastActivityByTerminalId.get("term-2")).toBe(6_000);
+  });
+
+  it("deduplicates entries when an agent_session and terminal share the same id", () => {
+    const { liveItems } = buildLiveItemsFromSnapshot({
+      snapshot: {
+        workspace_groups: [],
+        agent_sessions: [
+          {
+            id: "shared-1",
+            machine_id: "m-1",
+            agent_kind: "codex",
+            cwd: "",
+            title: "Original Session",
+            status: "working",
+            auto_run: false,
+            last_event_seq: 3,
+            created_at_ms: 2_000,
+          },
+        ],
+        terminals: [
+          {
+            id: "shared-1",
+            machine_id: "m-1",
+            title: "codex",
+            custom_title: "Renamed Thread",
+            cwd: "/home/user/repo",
+            cols: 120,
+            rows: 40,
+            reachable: true,
+          },
+        ],
+        agent_runs: [],
+      },
+    });
+
+    expect(liveItems).toHaveLength(1);
+    expect(liveItems[0]).toMatchObject({
+      id: "shared-1",
+      title: "Renamed Thread",
+      cwd: "/home/user/repo",
+      agentKind: "codex",
+      status: "in-progress",
+    });
   });
 });

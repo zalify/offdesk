@@ -63,6 +63,180 @@ import { resolveConversationAgent } from "@/components/PrecisionAgentIcon.web";
 import type { PrecisionAgentMember } from "@/components/PrecisionDesktopShell.web";
 import type { NewChatSubmitPayload } from "@/components/PrecisionNewChatDialog.web";
 
+export interface LiveHubThreadItem {
+  id: string;
+  title: string;
+  cwd: string;
+  machineId: string;
+  agentKind: string;
+  status: LocalAgentTaskStatus;
+  createdAt: number;
+  spaceId: string | null;
+  groupId: string | null;
+}
+
+/**
+ * Merge Hub `agent_sessions` and live `terminals` into a single deterministic
+ * list of threads. Both sources are preserved and deduplicated by id so legacy
+ * or disconnected `agent_sessions` never hide active PTY terminals.
+ */
+export function buildLiveItemsFromSnapshot(params: {
+  snapshot: Pick<
+    BrowserStateSnapshot,
+    "agent_sessions" | "terminals" | "agent_runs" | "workspace_groups"
+  >;
+  bots?: readonly TerminalBot[] | null;
+  existingById?: ReadonlyMap<
+    string,
+    Pick<LocalAgentTaskRecord, "agentKind" | "spaceId" | "groupId">
+  >;
+}): {
+  liveItems: LiveHubThreadItem[];
+  lastActivityByTerminalId: Map<string, number>;
+} {
+  const { snapshot, bots, existingById } = params;
+  const sessions = snapshot.agent_sessions ?? [];
+  const terminals = snapshot.terminals ?? [];
+
+  const groupSpaceById = new Map<string, string>();
+  for (const grp of snapshot.workspace_groups ?? []) {
+    if (grp.id && grp.space_id) {
+      groupSpaceById.set(grp.id, grp.space_id);
+    }
+  }
+
+  const termGroupById = new Map<string, string>();
+  const termSpaceById = new Map<string, string>();
+  const customTitleById = new Map<string, string>();
+  const lastActivityByTerminalId = new Map<string, number>();
+  const recordActivity = (id: string, ts?: number | null) => {
+    if (typeof ts === "number" && Number.isFinite(ts) && ts > 0) {
+      const prev = lastActivityByTerminalId.get(id) ?? 0;
+      if (ts > prev) lastActivityByTerminalId.set(id, ts);
+    }
+  };
+
+  for (const term of terminals) {
+    const custom = term.custom_title?.trim();
+    if (custom) customTitleById.set(term.id, custom);
+    if (term.workspace_group_id) {
+      termGroupById.set(term.id, term.workspace_group_id);
+      const spId = groupSpaceById.get(term.workspace_group_id);
+      if (spId) termSpaceById.set(term.id, spId);
+    }
+    recordActivity(term.id, term.last_activity_ms);
+  }
+
+  for (const session of sessions) {
+    if (session.workspace_group_id && !termGroupById.has(session.id)) {
+      termGroupById.set(session.id, session.workspace_group_id);
+      const spId = groupSpaceById.get(session.workspace_group_id);
+      if (spId && !termSpaceById.has(session.id)) {
+        termSpaceById.set(session.id, spId);
+      }
+    }
+    const sessionSpaceId = (session as { space_id?: string | null }).space_id;
+    if (sessionSpaceId && !termSpaceById.has(session.id)) {
+      termSpaceById.set(session.id, sessionSpaceId);
+    }
+  }
+
+  for (const bot of bots ?? []) {
+    if (!bot.space_id) continue;
+    if (bot.terminal_id && !termSpaceById.has(bot.terminal_id)) {
+      termSpaceById.set(bot.terminal_id, bot.space_id);
+    }
+    for (const link of bot.sessions ?? []) {
+      if (link.terminal_id && !termSpaceById.has(link.terminal_id)) {
+        termSpaceById.set(link.terminal_id, bot.space_id);
+      }
+    }
+  }
+
+  const runAgentByTerminalId = new Map<string, string>();
+  for (const run of snapshot.agent_runs ?? []) {
+    if (run.terminal_id && run.agent && run.agent !== "other") {
+      runAgentByTerminalId.set(run.terminal_id, run.agent);
+    }
+    if (run.terminal_id) {
+      recordActivity(run.terminal_id, run.updated_at_ms);
+      recordActivity(run.terminal_id, run.ended_at_ms);
+      recordActivity(run.terminal_id, run.started_at_ms);
+    }
+  }
+
+  const mergedById = new Map<string, LiveHubThreadItem>();
+
+  for (const s of sessions) {
+    mergedById.set(s.id, {
+      id: s.id,
+      title: customTitleById.get(s.id) || s.title || s.cwd || s.agent_kind,
+      cwd: s.cwd || "~",
+      machineId: s.machine_id,
+      agentKind: s.agent_kind,
+      status: mapAgentStatusToLocal(s.status),
+      createdAt: s.created_at_ms ?? 0,
+      spaceId:
+        termSpaceById.get(s.id) ?? existingById?.get(s.id)?.spaceId ?? null,
+      groupId:
+        termGroupById.get(s.id) ?? existingById?.get(s.id)?.groupId ?? null,
+    });
+  }
+
+  for (const term of terminals) {
+    const existingSession = mergedById.get(term.id);
+    if (existingSession) {
+      if ((!existingSession.cwd || existingSession.cwd === "~") && term.cwd) {
+        existingSession.cwd = term.cwd;
+      }
+      continue;
+    }
+    const runAgent = runAgentByTerminalId.get(term.id);
+    // Prefer authoritative `agent_runs` engine kind, then infer from underlying PTY title.
+    const inferred = resolveConversationAgent({
+      agentKind:
+        runAgent ??
+        (term as { agent_kind?: string }).agent_kind ??
+        "terminal",
+      title: term.title,
+    });
+    const prevKind = existingById?.get(term.id)?.agentKind;
+    const agentKind =
+      inferred !== "terminal"
+        ? inferred
+        : prevKind && prevKind !== "terminal"
+          ? prevKind
+          : "terminal";
+    mergedById.set(term.id, {
+      id: term.id,
+      title:
+        term.custom_title?.trim() || term.title || term.cwd || "Terminal",
+      cwd: term.cwd || "~",
+      machineId: term.machine_id,
+      agentKind,
+      status: "in-progress" as const,
+      createdAt: (term as { created_at?: number }).created_at ?? 0,
+      spaceId:
+        termSpaceById.get(term.id) ??
+        existingById?.get(term.id)?.spaceId ??
+        null,
+      groupId:
+        termGroupById.get(term.id) ??
+        existingById?.get(term.id)?.groupId ??
+        null,
+    });
+  }
+
+  const liveItems = Array.from(mergedById.values());
+  // Deterministic chronological order so first-time Hub assignment & fallback match across all devices
+  liveItems.sort((a, b) => {
+    if (a.createdAt !== b.createdAt) return a.createdAt - b.createdAt;
+    return a.id.localeCompare(b.id);
+  });
+
+  return { liveItems, lastActivityByTerminalId };
+}
+
 export interface UsePrecisionHubStateOptions {
   taskRefStore: LocalTaskRefStore;
   seedIfEmpty: boolean;
@@ -216,116 +390,15 @@ export function usePrecisionHubState({
 
       if (snapshot) {
         setHubSnapshot(snapshot);
-        const sessions = snapshot.agent_sessions ?? [];
-        const groupSpaceById = new Map<string, string>();
-        for (const grp of snapshot.workspace_groups ?? []) {
-          if (grp.id && grp.space_id) {
-            groupSpaceById.set(grp.id, grp.space_id);
-          }
-        }
-        const termGroupById = new Map<string, string>();
-        const termSpaceById = new Map<string, string>();
-        const customTitleById = new Map<string, string>();
-        const lastActivityByTerminalId = new Map<string, number>();
-        const recordActivity = (id: string, ts?: number | null) => {
-          if (typeof ts === "number" && Number.isFinite(ts) && ts > 0) {
-            const prev = lastActivityByTerminalId.get(id) ?? 0;
-            if (ts > prev) lastActivityByTerminalId.set(id, ts);
-          }
-        };
-        for (const term of snapshot.terminals ?? []) {
-          const custom = term.custom_title?.trim();
-          if (custom) customTitleById.set(term.id, custom);
-          if (term.workspace_group_id) {
-            termGroupById.set(term.id, term.workspace_group_id);
-            const spId = groupSpaceById.get(term.workspace_group_id);
-            if (spId) termSpaceById.set(term.id, spId);
-          }
-          recordActivity(term.id, term.last_activity_ms);
-        }
-        for (const bot of bots ?? []) {
-          if (!bot.space_id) continue;
-          if (bot.terminal_id && !termSpaceById.has(bot.terminal_id)) {
-            termSpaceById.set(bot.terminal_id, bot.space_id);
-          }
-          for (const link of bot.sessions ?? []) {
-            if (link.terminal_id && !termSpaceById.has(link.terminal_id)) {
-              termSpaceById.set(link.terminal_id, bot.space_id);
-            }
-          }
-        }
-        const runAgentByTerminalId = new Map<string, string>();
-        for (const run of snapshot.agent_runs ?? []) {
-          if (run.terminal_id && run.agent && run.agent !== "other") {
-            runAgentByTerminalId.set(run.terminal_id, run.agent);
-          }
-          if (run.terminal_id) {
-            recordActivity(run.terminal_id, run.updated_at_ms);
-            recordActivity(run.terminal_id, run.ended_at_ms);
-            recordActivity(run.terminal_id, run.started_at_ms);
-          }
-        }
         const existingById = new Map(
           taskRefStore.list().map((r) => [r.id, r]),
         );
-        const liveItems: {
-          id: string;
-          title: string;
-          cwd: string;
-          machineId: string;
-          agentKind: string;
-          status: LocalAgentTaskStatus;
-          createdAt: number;
-        }[] =
-          sessions.length > 0
-            ? sessions.map((s) => ({
-                id: s.id,
-                title:
-                  customTitleById.get(s.id) || s.title || s.cwd || s.agent_kind,
-                cwd: s.cwd || "~",
-                machineId: s.machine_id,
-                agentKind: s.agent_kind,
-                status: mapAgentStatusToLocal(s.status),
-                createdAt: s.created_at_ms ?? 0,
-              }))
-            : (snapshot.terminals ?? []).map((term) => {
-                const runAgent = runAgentByTerminalId.get(term.id);
-                // Prefer authoritative `agent_runs` engine kind, then infer from underlying PTY title.
-                const inferred = resolveConversationAgent({
-                  agentKind:
-                    runAgent ??
-                    (term as { agent_kind?: string }).agent_kind ??
-                    "terminal",
-                  title: term.title,
-                });
-                const prevKind = existingById.get(term.id)?.agentKind;
-                const agentKind =
-                  inferred !== "terminal"
-                    ? inferred
-                    : prevKind && prevKind !== "terminal"
-                      ? prevKind
-                      : "terminal";
-                return {
-                  id: term.id,
-                  title:
-                    term.custom_title?.trim() ||
-                    term.title ||
-                    term.cwd ||
-                    "Terminal",
-                  cwd: term.cwd || "~",
-                  machineId: term.machine_id,
-                  agentKind,
-                  status: "in-progress" as const,
-                  createdAt:
-                    (term as { created_at?: number }).created_at ?? 0,
-                };
-              });
-
-        // Deterministic chronological order so first-time Hub assignment & fallback match across all devices
-        liveItems.sort((a, b) => {
-          if (a.createdAt !== b.createdAt) return a.createdAt - b.createdAt;
-          return a.id.localeCompare(b.id);
-        });
+        const { liveItems, lastActivityByTerminalId } =
+          buildLiveItemsFromSnapshot({
+            snapshot,
+            bots,
+            existingById,
+          });
 
         if (hubRefs !== null) {
           const refBySession = new Map<string, HubLocalTaskRefRecord>();
@@ -368,14 +441,8 @@ export function usePrecisionHubState({
               status: readLocalTaskStatusOverride(item.id) ?? item.status,
               createdAt,
               updatedAt: freshestActivity || nowMs,
-              spaceId:
-                termSpaceById.get(item.id) ??
-                existingById.get(item.id)?.spaceId ??
-                null,
-              groupId:
-                termGroupById.get(item.id) ??
-                existingById.get(item.id)?.groupId ??
-                null,
+              spaceId: item.spaceId,
+              groupId: item.groupId,
               ...(hubRec.promoted_cloud_ref && hubRec.promoted_list_id
                 ? {
                     cloudBinding: {
@@ -392,25 +459,27 @@ export function usePrecisionHubState({
           // Fallback for older Hubs without /api/local-task-refs: deterministic order across devices
           const nowMs = Date.now();
           const fallback: LocalAgentTaskRecord[] = liveItems.map(
-            (item, idx) => ({
-              id: item.id,
-              ref: formatOdkRef(idx + 1),
-              title: item.title,
-              cwd: item.cwd,
-              machineId: item.machineId,
-              agentKind: item.agentKind,
-              status: readLocalTaskStatusOverride(item.id) ?? item.status,
-              createdAt: item.createdAt || nowMs,
-              updatedAt: nowMs,
-              spaceId:
-                termSpaceById.get(item.id) ??
-                existingById.get(item.id)?.spaceId ??
-                null,
-              groupId:
-                termGroupById.get(item.id) ??
-                existingById.get(item.id)?.groupId ??
-                null,
-            }),
+            (item, idx) => {
+              const createdAt = item.createdAt || nowMs;
+              const freshestActivity = Math.max(
+                lastActivityByTerminalId.get(item.id) ?? 0,
+                existingById.get(item.id)?.updatedAt ?? 0,
+                item.createdAt || 0,
+              );
+              return {
+                id: item.id,
+                ref: formatOdkRef(idx + 1),
+                title: item.title,
+                cwd: item.cwd,
+                machineId: item.machineId,
+                agentKind: item.agentKind,
+                status: readLocalTaskStatusOverride(item.id) ?? item.status,
+                createdAt,
+                updatedAt: freshestActivity || nowMs,
+                spaceId: item.spaceId,
+                groupId: item.groupId,
+              };
+            },
           );
           taskRefStore.reconcile(fallback);
         }
