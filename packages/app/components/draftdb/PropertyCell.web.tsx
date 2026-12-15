@@ -3,10 +3,11 @@ import { useEffect, useRef, useState } from "react";
 
 import type { DraftDbColumn, DraftDbRow, DraftDbValue } from "@/lib/api";
 import { matchingOptions, parseCellInput, toggleInList } from "@/lib/draftDatabases";
-import { colors, colorAlpha } from "@/lib/colors";
+import { Button, Checkbox, Input, NavRow } from "@/components/odk-ui";
+import { colors } from "@/lib/colors";
 import { rem } from "@/lib/rem";
 import { OptionChip, optionColor } from "./chips.web";
-import { MONO, Popover, fieldStyle, isLinkable, openExternalLink, smallBtn } from "./ui.web";
+import { MONO, Popover, fieldStyle, isLinkable, openExternalLink } from "./ui.web";
 
 interface PropertyCellProps {
   /** null edits the row title. */
@@ -62,40 +63,12 @@ export function PropertyCell(props: PropertyCellProps) {
     return (
       // The whole cell toggles; the box inside is the keyboard / screen-reader stop.
       <div ref={wrapRef} data-testid={testId} onClick={() => onCommit(!checked)} style={{ ...wrapStyle, cursor: "pointer" }}>
-        <button
-          type="button"
-          role="checkbox"
-          aria-checked={checked}
+        <Checkbox
+          checked={checked}
           aria-label={column?.name}
-          style={{
-            width: compact ? 36 : 22,
-            height: compact ? 36 : 22,
-            margin: compact ? "0 0 0 -8px" : 0,
-            padding: 0,
-            border: "none",
-            background: "transparent",
-            cursor: "pointer",
-            display: "inline-flex",
-            alignItems: "center",
-            justifyContent: "center",
-          }}
-        >
-          <span
-            style={{
-              width: 16,
-              height: 16,
-              borderRadius: 3,
-              border: `1px solid ${checked ? colors.accent : colors.fg3}`,
-              background: checked ? colors.accent : "transparent",
-              color: colors.onAccent,
-              fontSize: 12,
-              lineHeight: "14px",
-              textAlign: "center",
-            }}
-          >
-            {checked ? "✓" : ""}
-          </span>
-        </button>
+          onClick={(e) => e.stopPropagation()}
+          onCheckedChange={(next) => onCommit(Boolean(next))}
+        />
       </div>
     );
   }
@@ -218,8 +191,10 @@ function TextEditor({
   };
 
   return (
-    <input
+    <Input
       autoFocus
+      unstyled
+      size={compact ? "default" : "sm"}
       value={text}
       inputMode={type === "number" ? "decimal" : type === "url" ? "url" : "text"}
       enterKeyHint="done"
@@ -238,6 +213,7 @@ function TextEditor({
           onClose();
         } else finish(true);
       }}
+      className="h-full w-full"
       style={{
         ...fieldStyle(compact),
         width: "100%",
@@ -270,9 +246,10 @@ function DateEditor({
     }
   }, []);
   return (
-    <input
+    <Input
       ref={ref}
       type="date"
+      size={compact ? "default" : "sm"}
       autoFocus
       defaultValue={initial}
       onChange={(e) => onPick(e.target.value)}
@@ -280,7 +257,8 @@ function DateEditor({
       onKeyDown={(e) => {
         if (e.key === "Escape") onClose();
       }}
-      style={{ ...fieldStyle(compact), width: "100%", colorScheme: "dark light" }}
+      className="w-full"
+      style={{ colorScheme: "dark light" }}
     />
   );
 }
@@ -334,27 +312,12 @@ function OptionPicker({
   const trimmed = query.trim();
   const canCreate =
     trimmed !== "" && !(column.options ?? []).some((o) => o.name.toLowerCase() === trimmed.toLowerCase());
-  const rowStyle = (on: boolean): React.CSSProperties => ({
-    display: "flex",
-    alignItems: "center",
-    gap: 8,
-    width: "100%",
-    minHeight: compact ? 40 : 28,
-    padding: "0 8px",
-    border: "none",
-    borderRadius: 4,
-    background: on ? colorAlpha.accentSoft : "transparent",
-    color: on ? colors.accent : colors.fg0,
-    fontFamily: MONO,
-    fontSize: rem(12.5),
-    textAlign: "left",
-    cursor: "pointer",
-  });
 
   return (
     <Popover anchor={anchor} onClose={() => close(true)} testId="draftdb-option-picker">
-      <input
+      <Input
         autoFocus
+        size={compact ? "default" : "sm"}
         value={query}
         placeholder={multi ? "find or add option" : "find or add option"}
         onChange={(e) => setQuery(e.target.value)}
@@ -364,39 +327,45 @@ function OptionPicker({
             pick(exact ? exact.name : trimmed);
           } else if (e.key === "Escape") close(false);
         }}
-        style={{ ...fieldStyle(compact), width: "100%", marginBottom: 6 }}
+        className="mb-1.5 w-full"
       />
       {options.map((name) => (
-        <button key={name} type="button" onClick={() => pick(name)} style={rowStyle(selected.includes(name))}>
+        <NavRow
+          key={name}
+          density={compact ? "comfortable" : "compact"}
+          active={selected.includes(name)}
+          onClick={() => pick(name)}
+        >
           <span style={{ width: 12 }}>{selected.includes(name) ? "✓" : ""}</span>
           {name}
-        </button>
+        </NavRow>
       ))}
       {canCreate && (
-        <button type="button" onClick={() => pick(trimmed)} style={rowStyle(false)}>
+        <NavRow density={compact ? "comfortable" : "compact"} onClick={() => pick(trimmed)}>
           <span style={{ width: 12 }}>+</span>
           new option “{trimmed}”
-        </button>
+        </NavRow>
       )}
       {options.length === 0 && !canCreate && (
         <div style={{ padding: "6px 8px", color: colors.fg2 }}>No options yet. Type a name to add one.</div>
       )}
       <div style={{ display: "flex", gap: 6, marginTop: 6, justifyContent: "space-between" }}>
-        <button
+        <Button
           type="button"
+          size={compact ? "sm" : "xs"}
+          variant="outline"
           onClick={() => {
             closed.current = true;
             onCommit(null);
             onClose();
           }}
-          style={smallBtn({ compact })}
         >
           clear
-        </button>
+        </Button>
         {multi && (
-          <button type="button" onClick={() => close(true)} style={smallBtn({ compact, active: true })}>
+          <Button type="button" size={compact ? "sm" : "xs"} variant="primary" onClick={() => close(true)}>
             done
-          </button>
+          </Button>
         )}
       </div>
     </Popover>

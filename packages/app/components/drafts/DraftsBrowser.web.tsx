@@ -1,11 +1,19 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Calendar, Search, Tag, X } from "lucide-react";
 
-import { MONO, Popover, Sheet, smallBtn } from "../draftdb/ui.web";
+import {
+  Badge,
+  Button,
+  IconButton,
+  InputGroup,
+  InputGroupAddon,
+  InputGroupInput,
+  UnstyledAction,
+} from "@/components/odk-ui";
+import { MONO, Popover, Sheet } from "../draftdb/ui.web";
 import { DraftCard } from "./DraftCard.web";
 import { QuickComposer } from "./QuickComposer.web";
 import { TagTree, type SmartViewCounts } from "./TagTree.web";
-import { chipStyle, ellipsis } from "./chipStyle";
 import {
   buildTagTree,
   filterDrafts,
@@ -86,7 +94,6 @@ export function DraftsBrowser({
   const rootRef = useRef<HTMLDivElement>(null);
   const [width, setWidth] = useState(0);
   const [query, setQuery] = useState("");
-  const [searchFocused, setSearchFocused] = useState(false);
   const [treeOpen, setTreeOpen] = useState(false);
   const [anchor, setAnchor] = useState<HTMLElement | null>(null);
   const closedAt = useRef(0);
@@ -250,10 +257,10 @@ export function DraftsBrowser({
     return (
       <div style={{ color: colors.fg2, fontSize: rem(13), padding: 20, textAlign: "center", lineHeight: 1.8 }}>
         No notes match.
-        <div>
-          <button type="button" data-testid="drafts-clear-filters" onClick={clearAll} style={smallBtn({ compact })}>
+        <div className="mt-1">
+          <Button variant="outline" size={compact ? "sm" : "xs"} data-testid="drafts-clear-filters" onClick={clearAll}>
             clear filters
-          </button>
+          </Button>
         </div>
       </div>
     );
@@ -265,33 +272,23 @@ export function DraftsBrowser({
     onRemove: () => void,
     icon?: React.ReactNode,
   ) => (
-    <span
+    <Badge
       key={kind}
+      variant="brand"
+      size={compact ? "lg" : "default"}
       data-testid={`drafts-active-filter-${kind}`}
-      style={{ ...chipStyle({ compact, active: true }), cursor: "default", paddingRight: 0 }}
+      className="max-w-full gap-1 pr-1 font-mono font-normal"
     >
       {icon}
-      <span style={ellipsis}>{label}</span>
-      <button
-        type="button"
+      <span className="truncate">{label}</span>
+      <UnstyledAction
         aria-label={`Remove ${kind} filter`}
         onClick={onRemove}
-        style={{
-          width: compact ? 36 : 20,
-          height: compact ? 36 : 20,
-          border: "none",
-          background: "transparent",
-          color: "inherit",
-          cursor: "pointer",
-          display: "inline-flex",
-          alignItems: "center",
-          justifyContent: "center",
-          padding: 0,
-        }}
+        className="inline-flex size-4 shrink-0 items-center justify-center rounded-sm hover:bg-accent"
       >
-        <X size={11} />
-      </button>
-    </span>
+        <X className="size-3" />
+      </UnstyledAction>
+    </Badge>
   );
 
   const hasActiveChips =
@@ -316,98 +313,52 @@ export function DraftsBrowser({
         {/* Quiet low-contrast search bar + mobile/narrow sidebar trigger */}
         <div style={{ display: "flex", alignItems: "center", gap: 6, padding: "10px 14px 4px", flexShrink: 0 }}>
           {!wide && (
-            <button
-              type="button"
+            <Button
               ref={setAnchor}
+              variant={
+                tag !== null || project !== null || selectedDate !== null || smartView !== "all"
+                  ? "secondary"
+                  : "outline"
+              }
+              size={compact ? "sm" : "xs"}
               data-testid="drafts-tags-button"
               aria-expanded={treeOpen}
               onClick={() => {
                 if (!treeOpen && Date.now() - closedAt.current < 250) return;
                 setTreeOpen((o) => !o);
               }}
-              style={{
-                display: "inline-flex",
-                alignItems: "center",
-                gap: 5,
-                height: compact ? 36 : 30,
-                padding: "0 10px",
-                borderRadius: 8,
-                border: "none",
-                background:
-                  tag !== null || project !== null || selectedDate !== null || smartView !== "all"
-                    ? "rgb(var(--color-accent) / 0.14)"
-                    : "rgb(var(--color-fg-0) / 0.05)",
-                color:
-                  tag !== null || project !== null || selectedDate !== null || smartView !== "all"
-                    ? colors.accent
-                    : colors.fg1,
-                fontFamily: MONO,
-                fontSize: rem(11.5),
-                cursor: "pointer",
-                maxWidth: "45%",
-                minWidth: 0,
-              }}
+              className="max-w-[45%] min-w-0 font-mono"
             >
-              <Tag size={12} style={{ flexShrink: 0 }} />
-              <span style={ellipsis}>{buttonLabel}</span>
-            </button>
+              <Tag className="size-3 shrink-0" />
+              <span className="truncate">{buttonLabel}</span>
+            </Button>
           )}
-          <div style={{ position: "relative", flex: 1, minWidth: 0 }}>
-            <Search
-              size={13}
-              color={searchFocused ? colors.accent : colors.fg2}
-              style={{ position: "absolute", left: 10, top: "50%", transform: "translateY(-50%)", pointerEvents: "none" }}
-            />
-            <input
+          <InputGroup className="min-w-0 flex-1">
+            <InputGroupAddon align="inline-start" className="text-muted-foreground">
+              <Search className="size-3.5" strokeWidth={1.8} />
+            </InputGroupAddon>
+            <InputGroupInput
+              type="search"
+              size={compact ? "default" : "sm"}
               data-testid="drafts-search-input"
               value={query}
               placeholder="Search notes or #tag…"
               aria-label="Search notes"
               onChange={(e) => setQuery(e.target.value)}
-              onFocus={() => setSearchFocused(true)}
-              onBlur={() => setSearchFocused(false)}
-              style={{
-                width: "100%",
-                height: compact ? 36 : 30,
-                paddingLeft: 30,
-                paddingRight: query ? 26 : 10,
-                borderRadius: 8,
-                border: `1px solid ${searchFocused ? "rgb(var(--color-accent) / 0.35)" : "transparent"}`,
-                background: searchFocused ? colors.bg2 : "rgb(var(--color-fg-0) / 0.045)",
-                color: colors.fg0,
-                fontFamily: "var(--font-sans)",
-                fontSize: compact ? "16px" : rem(12.5),
-                outline: "none",
-                boxSizing: "border-box",
-                transition: "background 120ms ease, border-color 120ms ease",
-              }}
             />
             {query && (
-              <button
-                type="button"
-                aria-label="Clear search"
-                onClick={() => setQuery("")}
-                style={{
-                  position: "absolute",
-                  right: 5,
-                  top: "50%",
-                  transform: "translateY(-50%)",
-                  width: 20,
-                  height: 20,
-                  border: "none",
-                  background: "transparent",
-                  color: colors.fg2,
-                  cursor: "pointer",
-                  display: "inline-flex",
-                  alignItems: "center",
-                  justifyContent: "center",
-                  padding: 0,
-                }}
-              >
-                <X size={12} />
-              </button>
+              <InputGroupAddon align="inline-end">
+                <IconButton
+                  variant="ghost"
+                  size="icon-xs"
+                  aria-label="Clear search"
+                  onClick={() => setQuery("")}
+                >
+                  <X className="size-3" />
+                </IconButton>
+              </InputGroupAddon>
             )}
-          </div>
+          </InputGroup>
           <span style={{ fontFamily: MONO, fontSize: rem(11), color: colors.fg3, flexShrink: 0, paddingRight: 2 }}>
             {visible.length}
           </span>

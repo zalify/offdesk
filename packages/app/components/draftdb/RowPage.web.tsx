@@ -7,11 +7,12 @@ import { getDraftDbRow, patchDraftDbRow } from "@/lib/api";
 import type { DraftDatabase, DraftDbRowFull, DraftDbValue, DraftVersion } from "@/lib/api";
 import { applyRowPatch, hubErrorMessage, revertRow } from "@/lib/draftDatabases";
 import { useReloadBlocker } from "@/lib/reloadGuard";
+import { Button, Textarea } from "@/components/odk-ui";
 import { colors, colorAlpha } from "@/lib/colors";
 import { rem } from "@/lib/rem";
 import { DraftArtifactPreview } from "../DraftArtifactPreview.web";
 import { PropertyCell } from "./PropertyCell.web";
-import { MONO, smallBtn } from "./ui.web";
+import { MONO } from "./ui.web";
 import { ShareControl } from "./ShareControl.web";
 import { HistoryButton, VersionBanner } from "./VersionHistory.web";
 
@@ -134,10 +135,10 @@ export function RowPage({
       style={{ flex: 1, minHeight: 0, display: "flex", flexDirection: "column", fontFamily: MONO, color: colors.fg0 }}
     >
       <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap", padding: "8px 12px", borderBottom: `1px solid ${colors.lineSoft}`, flexShrink: 0 }}>
-        <button type="button" data-testid="draftdb-row-back" onClick={goBack} style={smallBtn({ compact })}>
+        <Button type="button" size={compact ? "sm" : "xs"} variant="outline" data-testid="draftdb-row-back" onClick={goBack}>
           <ChevronLeft size={13} />
           {db.name}
-        </button>
+        </Button>
         <div style={{ flex: 1 }} />
         <ShareControl kind="draft" targetId={rowId} compact={compact} />
         <HistoryButton
@@ -147,31 +148,19 @@ export function RowPage({
           refreshKey={`${row?.updated_at ?? ""}`}
           onView={setViewing}
         />
-        <div style={{ display: "inline-flex", borderRadius: 4, border: `1px solid ${colors.line}`, overflow: "hidden" }}>
+        <div style={{ display: "inline-flex", gap: 2, padding: 2, borderRadius: 6, border: `1px solid ${colors.line}`, background: colors.bg2 }}>
           {(["preview", "edit"] as const).map((m) => (
-            <button
+            <Button
               key={m}
               type="button"
+              size={compact ? "sm" : "xs"}
+              variant={mode === m ? "secondary" : "ghost"}
               data-testid={`draftdb-row-mode-${m}`}
               onClick={() => setMode(m)}
-              style={{
-                display: "inline-flex",
-                alignItems: "center",
-                gap: 4,
-                minHeight: compact ? 36 : 26,
-                padding: "0 10px",
-                border: "none",
-                borderLeft: m === "edit" ? `1px solid ${colors.line}` : "none",
-                background: mode === m ? colorAlpha.accentSoft : colors.bg2,
-                color: mode === m ? colors.accent : colors.fg2,
-                fontFamily: MONO,
-                fontSize: rem(12),
-                cursor: "pointer",
-              }}
             >
               {m === "preview" ? <Eye size={12} /> : <Pencil size={12} />}
               {m}
-            </button>
+            </Button>
           ))}
         </div>
       </div>
@@ -257,34 +246,29 @@ export function RowPage({
               </div>
             ) : (
               <>
-                <textarea
+                <Textarea
                   data-testid="draftdb-row-body-input"
+                  size={compact ? "default" : "sm"}
                   value={content}
                   onChange={(e) => setContent(e.target.value)}
                   placeholder="Write Markdown, GFM tables, ```mermaid diagrams, or ```svg / ```html artifacts…"
+                  className="min-h-[260px] resize-y font-mono"
                   style={{
-                    minHeight: 260,
-                    resize: "vertical",
-                    padding: 10,
-                    borderRadius: 8,
-                    border: `1px solid ${colors.line}`,
-                    background: colors.bg0,
-                    color: colors.fg0,
-                    fontFamily: "var(--font-mono)",
                     fontSize: compact ? "16px" : rem(13),
                     lineHeight: 1.55,
                   }}
                 />
                 <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
-                  <button
+                  <Button
                     type="button"
+                    size={compact ? "sm" : "xs"}
+                    variant="primary"
                     data-testid="draftdb-row-save-body"
                     disabled={!dirty || savingBody}
                     onClick={() => void saveBody()}
-                    style={{ ...smallBtn({ compact, active: true }), opacity: dirty && !savingBody ? 1 : 0.5 }}
                   >
                     {savingBody ? "saving…" : "save body"}
-                  </button>
+                  </Button>
                   {dirty && <span style={label}>unsaved changes</span>}
                 </div>
               </>

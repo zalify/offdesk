@@ -1,6 +1,7 @@
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
 import type { TerminalInfo } from "@offdesk/shared";
 import { Code2, Columns2, FileText, GitBranch, LayoutTemplate, MessageCircle, Pin, Shapes, SquareTerminal, X } from "lucide-react";
+import { Button, UnstyledAction } from "@/components/odk-ui";
 import { colors } from "@/lib/colors";
 import { botForTerminal, useTerminalBots } from "@/lib/botsStore";
 import { displayTerminalTitle } from "@/lib/displayTerminalTitle";
@@ -169,8 +170,7 @@ function TitlePins({ pins, showingWorkbench }: { pins: TitlePinsProps; showingWo
               if (event.button === 1) event.preventDefault();
             }}
           >
-            <button
-              type="button"
+            <UnstyledAction
               data-testid={`title-pin-${pin.id}`}
               data-pin-id={pin.id}
               data-state={state}
@@ -188,9 +188,8 @@ function TitlePins({ pins, showingWorkbench }: { pins: TitlePinsProps; showingWo
               <span className="odk-titletab-label">{title}</span>
               {state === "waiting" && <span className="odk-titlepin-waiting">等你</span>}
               {state === "working" && <span role="img" aria-label="运行中" className="odk-titlepin-working" />}
-            </button>
-            <button
-              type="button"
+            </UnstyledAction>
+            <UnstyledAction
               tabIndex={-1}
               aria-label={`取消固定 ${title}`}
               title="取消固定"
@@ -200,7 +199,7 @@ function TitlePins({ pins, showingWorkbench }: { pins: TitlePinsProps; showingWo
               onClick={() => pins.onUnpin(pin.id)}
             >
               <X size={12} aria-hidden />
-            </button>
+            </UnstyledAction>
           </span>
         );
       })}
@@ -246,13 +245,12 @@ function TitleTabs({ tabs }: { tabs: TitleTabsProps }) {
 
   return (
     <div className="odk-titletabs" role="tablist" aria-label="Pages" data-testid="title-tabs" onKeyDown={onKeyDown}>
-      <button
-        type="button"
+      <UnstyledAction
         role="tab"
         aria-selected={page === "assistant"}
         data-testid="title-tab-assistant"
         className="odk-titletab odk-titletab--page"
-        style={{ WebkitAppRegion: "no-drag" } as React.CSSProperties}
+        style={NO_DRAG}
         onClick={() => tabs.onSelectPage("assistant")}
       >
         <MessageCircle size={14} aria-hidden className="odk-titletab-icon" />
@@ -262,19 +260,18 @@ function TitleTabs({ tabs }: { tabs: TitleTabsProps }) {
             {unread > 9 ? "9+" : unread}
           </span>
         )}
-      </button>
-      <button
-        type="button"
+      </UnstyledAction>
+      <UnstyledAction
         role="tab"
         aria-selected={page === "workbench"}
         data-testid="title-tab-workbench"
         className="odk-titletab odk-titletab--page"
-        style={{ WebkitAppRegion: "no-drag" } as React.CSSProperties}
+        style={NO_DRAG}
         onClick={() => tabs.onSelectPage("workbench")}
       >
         <SquareTerminal size={14} aria-hidden className="odk-titletab-icon" />
         <span className="odk-titletab-label">终端</span>
-      </button>
+      </UnstyledAction>
       {tabs.pins && <TitlePins pins={tabs.pins} showingWorkbench={page === "workbench"} />}
       {tabs.artifacts.map((art) => {
         const active = artifactId === art.id;
@@ -295,8 +292,7 @@ function TitleTabs({ tabs }: { tabs: TitleTabsProps }) {
               if (event.button === 1) event.preventDefault();
             }}
           >
-            <button
-              type="button"
+            <UnstyledAction
               role="tab"
               aria-selected={active}
               data-testid={`title-tab-artifact-${art.id}`}
@@ -309,9 +305,8 @@ function TitleTabs({ tabs }: { tabs: TitleTabsProps }) {
               <ArtifactKindIcon kind={art.kind} />
               <span className="odk-titletab-label">{art.title}</span>
               {art.docked && <Columns2 size={12} aria-label="并排中" className="odk-titletab-icon" />}
-            </button>
-            <button
-              type="button"
+            </UnstyledAction>
+            <UnstyledAction
               tabIndex={-1}
               aria-label={`关闭 ${art.title}`}
               title="关闭"
@@ -321,7 +316,7 @@ function TitleTabs({ tabs }: { tabs: TitleTabsProps }) {
               onClick={() => tabs.onCloseArtifact(art.id)}
             >
               <X size={12} aria-hidden />
-            </button>
+            </UnstyledAction>
           </span>
         );
       })}
@@ -374,10 +369,17 @@ function AppTitleBarComponent({
       {/* Stays draggable when the strip is full. */}
       <div data-tauri-drag-region={tauriDesktop ? true : undefined} style={{ flex: 1, minWidth: 48 }} />
       {tauriDesktop && onOpenSettings && (
-        <button type="button" aria-label="Settings" title="Settings" onClick={onOpenSettings}
-          className="odk-text-btn" style={{ alignSelf: "center", marginRight: 8, WebkitAppRegion: "no-drag" } as React.CSSProperties}>
+        <Button
+          variant="ghost"
+          size="xs"
+          aria-label="Settings"
+          title="Settings"
+          onClick={onOpenSettings}
+          className="mr-2 self-center font-mono text-xs text-muted-foreground hover:text-foreground"
+          style={NO_DRAG}
+        >
           settings
-        </button>
+        </Button>
       )}
       {tauriDesktop && <WindowControls position="right" />}
     </div>

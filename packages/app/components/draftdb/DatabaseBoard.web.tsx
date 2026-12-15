@@ -11,11 +11,19 @@ import {
   groupableColumns,
   hubErrorMessage,
 } from "@/lib/draftDatabases";
+import {
+  Button,
+  Select,
+  SelectItem,
+  SelectPopup,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/odk-ui";
 import { colors, colorAlpha } from "@/lib/colors";
 import { rem } from "@/lib/rem";
 import { BoardView } from "./BoardView.web";
 import { ViewToolbar } from "./ViewToolbar.web";
-import { MONO, fieldStyle, smallBtn } from "./ui.web";
+import { MONO } from "./ui.web";
 import { useBoardCards } from "./useBoardCards";
 import { useRefreshPoll } from "./usePoll";
 
@@ -102,20 +110,33 @@ export function DatabaseBoard({ db, view, compact, active, onViewChange, onSchem
   };
 
   const groupable = groupableColumns(db.columns);
+  const groupItems: Record<string, string> = Object.fromEntries(
+    groupable.map((c) => [c.id, `group by ${c.name}`]),
+  );
   const groupSelect = groupColumn && (
-    <select
-      data-testid="draftdb-board-group-by"
-      aria-label="Group by"
+    <Select
       value={groupColumn.id}
-      onChange={(e) => onViewChange({ group_by: e.target.value })}
-      style={{ ...fieldStyle(compact), ...(compact ? { flex: 1 } : {}) }}
+      items={groupItems}
+      onValueChange={(v) => {
+        if (v) onViewChange({ group_by: v });
+      }}
     >
-      {groupable.map((c) => (
-        <option key={c.id} value={c.id}>
-          group by {c.name}
-        </option>
-      ))}
-    </select>
+      <SelectTrigger
+        size={compact ? "default" : "sm"}
+        data-testid="draftdb-board-group-by"
+        aria-label="Group by"
+        className={compact ? "w-full min-w-0 flex-1" : "w-auto min-w-[140px]"}
+      >
+        <SelectValue>{groupItems[groupColumn.id] ?? `group by ${groupColumn.name}`}</SelectValue>
+      </SelectTrigger>
+      <SelectPopup>
+        {groupable.map((c) => (
+          <SelectItem key={c.id} value={c.id}>
+            group by {c.name}
+          </SelectItem>
+        ))}
+      </SelectPopup>
+    </Select>
   );
 
   return (
@@ -139,18 +160,24 @@ export function DatabaseBoard({ db, view, compact, active, onViewChange, onSchem
         >
           <span style={{ flex: 1 }}>{error ?? cards.error}</span>
           {error && (
-            <button type="button" onClick={() => setError(null)} style={smallBtn({ compact })}>
+            <Button type="button" size={compact ? "sm" : "xs"} variant="outline" onClick={() => setError(null)}>
               dismiss
-            </button>
+            </Button>
           )}
         </div>
       )}
       {!groupColumn ? (
         <div data-testid="draftdb-board-nogroup" style={{ padding: 24, fontFamily: MONO, fontSize: rem(12.5), color: colors.fg2, lineHeight: 1.6, display: "flex", flexDirection: "column", gap: 10, alignItems: "flex-start" }}>
           <span>A board groups rows by a select or checkbox column, and this database has none.</span>
-          <button type="button" data-testid="draftdb-board-create-status" onClick={() => void createStatusColumn()} style={smallBtn({ compact, active: true })}>
+          <Button
+            type="button"
+            size={compact ? "sm" : "xs"}
+            variant="primary"
+            data-testid="draftdb-board-create-status"
+            onClick={() => void createStatusColumn()}
+          >
             add a Status column (todo / doing / done)
-          </button>
+          </Button>
         </div>
       ) : !cards.ready ? (
         <div style={{ padding: 24, fontFamily: MONO, fontSize: rem(12.5), color: colors.fg2 }}>Loading board…</div>

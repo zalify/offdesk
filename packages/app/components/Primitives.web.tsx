@@ -6,6 +6,11 @@
 import type { CSSProperties, ReactNode } from "react";
 import { Bot } from "lucide-react";
 
+import {
+  Button as OdkButton,
+  UnstyledAction,
+  type OdkButtonVariant,
+} from "@/components/odk-ui";
 import { colors } from "@/lib/colors";
 import {
   MARK_LOWER_ARC,
@@ -45,19 +50,27 @@ export function Button({
   type?: "button" | "submit";
   ariaLabel?: string;
 }) {
-  const variant = kind === "bracket" ? "secondary odk-btn--bracket" : kind;
+  const variantMap: Record<ButtonKind, OdkButtonVariant> = {
+    primary: "primary",
+    secondary: "outline",
+    ghost: "ghost",
+    danger: "destructive-outline",
+    bracket: "outline",
+  };
+  const odkSize = size === "md" ? "default" : size;
   return (
-    <button
+    <OdkButton
       type={type}
+      variant={variantMap[kind]}
+      size={odkSize}
       onClick={onClick}
       disabled={disabled}
       data-testid={testId}
       aria-label={ariaLabel}
-      className={`odk-btn odk-btn--${variant}${size === "md" ? "" : ` odk-btn--${size}`}`}
       style={style}
     >
       {kind === "bracket" ? <Bracketed>{children}</Bracketed> : children}
-    </button>
+    </OdkButton>
   );
 }
 
@@ -108,8 +121,7 @@ export function TextButton({
   style?: CSSProperties;
 }) {
   return (
-    <button
-      type="button"
+    <UnstyledAction
       data-open={open === undefined ? undefined : open ? "true" : "false"}
       className={`odk-text-btn${strong ? " odk-text-btn--strong" : ""}${square ? " odk-text-btn--square" : ""}`}
       aria-label={label}
@@ -127,7 +139,7 @@ export function TextButton({
           !
         </span>
       ) : null}
-    </button>
+    </UnstyledAction>
   );
 }
 
@@ -152,8 +164,7 @@ export function Key({
   style?: CSSProperties;
 }) {
   return (
-    <button
-      type="button"
+    <UnstyledAction
       className={`odk-key${accent ? " odk-key--accent" : ""}`}
       aria-label={label}
       aria-pressed={pressed}
@@ -163,7 +174,7 @@ export function Key({
       style={style}
     >
       {children}
-    </button>
+    </UnstyledAction>
   );
 }
 
@@ -522,11 +533,11 @@ export function Tab({
   testId?: string;
 }) {
   return (
-    <button type="button" role="tab" aria-selected={!!active} className="odk-tab" onClick={onClick} data-testid={testId}>
+    <UnstyledAction role="tab" aria-selected={!!active} className="odk-tab" onClick={onClick} data-testid={testId}>
       <span>{index}:{name}</span>
       {meta ? <span className="odk-tab-meta">{meta}</span> : null}
       {alert ? <span className="odk-tab-alert" aria-label="waiting">!</span> : null}
-    </button>
+    </UnstyledAction>
   );
 }
 

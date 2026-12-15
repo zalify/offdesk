@@ -19,6 +19,14 @@ import {
   viewsWithRemoved,
   viewsWithUpdated,
 } from "@/lib/draftDatabases";
+import {
+  ActionChip,
+  Button,
+  IconButton,
+  Input,
+  NavRow,
+  UnstyledAction,
+} from "@/components/odk-ui";
 import { colors, colorAlpha } from "@/lib/colors";
 import { rem } from "@/lib/rem";
 import { DatabaseBoard } from "./DatabaseBoard.web";
@@ -26,7 +34,7 @@ import { DatabaseTable } from "./DatabaseTable.web";
 import { REFRESH_MS } from "./usePoll";
 import { RowPage } from "./RowPage.web";
 import { ShareControl } from "./ShareControl.web";
-import { MONO, Popover, fieldStyle, smallBtn } from "./ui.web";
+import { MONO, Popover } from "./ui.web";
 
 const VIEW_SAVE_DEBOUNCE_MS = 500;
 
@@ -217,10 +225,10 @@ export function DatabaseView({
   if (!db || !activeView) {
     return (
       <div style={{ ...header, padding: 16, fontSize: rem(13), color: colors.fg2 }}>
-        <button type="button" onClick={onBack} style={smallBtn({ compact })}>
+        <Button type="button" size={compact ? "sm" : "xs"} variant="outline" onClick={onBack}>
           <ChevronLeft size={13} />
           back
-        </button>
+        </Button>
         <div style={{ marginTop: 12 }} role={loadError ? "alert" : undefined}>
           {loadError ?? "Loading database…"}
         </div>
@@ -233,13 +241,34 @@ export function DatabaseView({
   return (
     <div style={{ flex: 1, minHeight: 0, display: "flex", flexDirection: "column", position: "relative", ...header }}>
       <div style={{ display: "flex", alignItems: "center", gap: 8, padding: "8px 12px", borderBottom: `1px solid ${colors.lineSoft}`, flexShrink: 0 }}>
-        <button type="button" data-testid="draftdb-back" aria-label="Back to databases" onClick={onBack} style={smallBtn({ compact })}>
-          <ChevronLeft size={13} />
-          {compact ? "" : "back"}
-        </button>
+        {compact ? (
+          <IconButton
+            type="button"
+            size="icon-sm"
+            variant="outline"
+            data-testid="draftdb-back"
+            aria-label="Back to databases"
+            onClick={onBack}
+          >
+            <ChevronLeft size={13} />
+          </IconButton>
+        ) : (
+          <Button
+            type="button"
+            size="xs"
+            variant="outline"
+            data-testid="draftdb-back"
+            aria-label="Back to databases"
+            onClick={onBack}
+          >
+            <ChevronLeft size={13} />
+            back
+          </Button>
+        )}
         {renaming ? (
-          <input
+          <Input
             autoFocus
+            size={compact ? "default" : "sm"}
             data-testid="draftdb-name-input"
             value={nameDraft}
             onChange={(e) => setNameDraft(e.target.value)}
@@ -256,11 +285,10 @@ export function DatabaseView({
                 setRenaming(false);
               }
             }}
-            style={{ ...fieldStyle(compact), flex: 1, fontWeight: 600 }}
+            className="flex-1 font-semibold"
           />
         ) : (
-          <button
-            type="button"
+          <UnstyledAction
             data-testid="draftdb-name"
             title="Click to rename"
             onClick={() => {
@@ -270,7 +298,7 @@ export function DatabaseView({
             style={{ flex: 1, minWidth: 0, textAlign: "left", border: "none", background: "transparent", color: colors.fg0, fontFamily: MONO, fontSize: rem(14), fontWeight: 600, cursor: "text", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", minHeight: compact ? 36 : undefined }}
           >
             {db.name}
-          </button>
+          </UnstyledAction>
         )}
         <ShareControl kind="database" targetId={db.id} viewId={activeView.id} compact={compact} />
         <span style={{ fontSize: rem(11.5), color: colors.fg2, whiteSpace: "nowrap" }}>
@@ -282,23 +310,30 @@ export function DatabaseView({
         {db.views.map((v) => {
           const on = v.id === activeView.id;
           return (
-            <button
+            <ActionChip
               key={v.id}
-              type="button"
+              active={on}
               data-testid={`draftdb-view-tab-${v.id}`}
               onClick={(e) => {
                 if (on) setTabMenu({ id: v.id, anchor: e.currentTarget });
                 else setViewId(v.id);
               }}
-              style={{ ...smallBtn({ compact, active: on }), borderRadius: 999 }}
+              className={compact ? "min-h-9 shrink-0 px-3" : "min-h-[26px] shrink-0 px-2.5"}
             >
               {v.name}
-            </button>
+            </ActionChip>
           );
         })}
-        <button type="button" data-testid="draftdb-add-view" aria-label="Add view" onClick={(e) => setAddAnchor(e.currentTarget)} style={smallBtn({ compact })}>
+        <IconButton
+          type="button"
+          size={compact ? "icon-sm" : "icon-xs"}
+          variant="outline"
+          data-testid="draftdb-add-view"
+          aria-label="Add view"
+          onClick={(e) => setAddAnchor(e.currentTarget)}
+        >
           <Plus size={13} />
-        </button>
+        </IconButton>
       </div>
 
       {error && (
@@ -353,18 +388,17 @@ export function DatabaseView({
       {addAnchor && (
         <Popover anchor={addAnchor} onClose={() => setAddAnchor(null)} width={220} testId="draftdb-add-view-menu">
           {(["table", "board"] as const).map((t) => (
-            <button
+            <NavRow
               key={t}
-              type="button"
+              density={compact ? "comfortable" : "compact"}
               data-testid={`draftdb-add-view-${t}`}
               onClick={() => {
                 setAddAnchor(null);
                 void addView(t);
               }}
-              style={{ display: "flex", width: "100%", minHeight: compact ? 40 : 28, alignItems: "center", padding: "0 8px", border: "none", borderRadius: 4, background: "transparent", color: colors.fg0, fontFamily: MONO, fontSize: rem(12.5), textAlign: "left", cursor: "pointer" }}
             >
               {t === "table" ? "table view" : "board view"}
-            </button>
+            </NavRow>
           ))}
         </Popover>
       )}
@@ -411,37 +445,45 @@ function ViewTabMenu({
   return (
     <Popover anchor={anchor} onClose={onClose} width={240} testId="draftdb-view-menu">
       <div style={{ display: "flex", gap: 6, marginBottom: 6 }}>
-        <input
+        <Input
           autoFocus
+          size={compact ? "default" : "sm"}
           value={draft}
           aria-label="View name"
           onChange={(e) => setDraft(e.target.value)}
           onKeyDown={(e) => {
             if (e.key === "Enter") rename();
           }}
-          style={{ ...fieldStyle(compact), flex: 1 }}
+          className="flex-1"
         />
-        <button type="button" onClick={rename} style={smallBtn({ compact })}>
+        <Button type="button" size={compact ? "sm" : "xs"} variant="outline" onClick={rename}>
           rename
-        </button>
+        </Button>
       </div>
       {canDelete ? (
         confirm ? (
-          <button
+          <Button
             type="button"
+            size={compact ? "sm" : "xs"}
+            variant="destructive"
             data-testid="draftdb-view-delete-confirm"
             onClick={() => {
               onDelete();
               onClose();
             }}
-            style={smallBtn({ compact, danger: true })}
           >
             confirm delete view
-          </button>
+          </Button>
         ) : (
-          <button type="button" data-testid="draftdb-view-delete" onClick={() => setConfirm(true)} style={smallBtn({ compact, danger: true })}>
+          <Button
+            type="button"
+            size={compact ? "sm" : "xs"}
+            variant="destructive-outline"
+            data-testid="draftdb-view-delete"
+            onClick={() => setConfirm(true)}
+          >
             delete view
-          </button>
+          </Button>
         )
       ) : (
         <div style={{ color: colors.fg2, fontSize: rem(11.5), padding: 2 }}>The last view cannot be deleted.</div>

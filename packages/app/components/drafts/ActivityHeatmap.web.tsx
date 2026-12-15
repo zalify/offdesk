@@ -1,5 +1,6 @@
 import { useMemo } from "react";
 
+import { UnstyledAction } from "@/components/odk-ui";
 import { MONO } from "../draftdb/ui.web";
 import { buildHeatmapGrid, type HeatmapCell } from "@/lib/draftTags";
 import { colors } from "@/lib/colors";
@@ -110,9 +111,8 @@ export function ActivityHeatmap({
               const selected = selectedDate === cell.date;
               const title = `${cell.date} · ${cell.count} ${cell.count === 1 ? "memo" : "memos"}`;
               return (
-                <button
+                <UnstyledAction
                   key={cell.date}
-                  type="button"
                   disabled={cell.isFuture}
                   data-testid={`drafts-heatmap-day-${cell.date}`}
                   data-count={cell.count}

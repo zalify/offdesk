@@ -1,0 +1,15 @@
+# CLAUDE.md
+
+Read and follow `AGENTS.md` and `.agents/skills/coss-ui-craft/SKILL.md` for every task in this repository.
+
+## Mandatory Web UI Standard (Coss UI -> `odk-ui` -> Screens)
+
+- **Never** write raw `<button>`, `<input>`, `<textarea>`, `<select>`, or `fixed inset-0` overlay backdrops in any `packages/app/components/**/*.web.tsx` file (including subdirectories such as `drafts/` and `draftdb/`).
+- **Never** import directly from `@/components/ui` or edit files inside `packages/app/components/ui/`.
+- **Always** import UI primitives from `@/components/odk-ui` (`Button`, `IconButton`, `Input`, `SearchInput`, `Textarea`, `CodeEditorTextarea`, `Checkbox`, `Switch`, `Select`, `Badge`, `ActionChip`, `NavRow`, `UnstyledAction`, `Dialog`, `Sheet`, `Popover`, `Tabs`, `SegmentedControl`, `SectionCard`, `CardFrame*`).
+- **Never** write bare self-closing `<SelectValue />` — always pass `items={labelMap}` to `<Select>` and explicit label children inside `<SelectValue>`.
+- **Before committing or opening a PR** that touches `packages/app/`, you MUST run and pass:
+  ```bash
+  pnpm typecheck
+  pnpm exec vitest run packages/app/components/odk-ui-architecture.test.ts
+  ```

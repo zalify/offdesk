@@ -17,10 +17,18 @@ import {
 } from "lucide-react";
 import type { KeyboardEvent } from "react";
 
+import {
+  ActionChip,
+  Button,
+  IconButton,
+  Input,
+  Textarea,
+} from "@/components/odk-ui";
 import { CompactMemoMarkdown } from "../DraftArtifactPreview.web";
 import { LazyShareButton } from "../draftdb/ShareControl.web";
-import { MONO, Sheet, fieldStyle, smallBtn } from "../draftdb/ui.web";
-import { chipStyle, ellipsis } from "./chipStyle";
+import { MONO, Sheet, smallBtn } from "../draftdb/ui.web";
+import { ellipsis } from "./chipStyle";
+import { cn } from "@/lib/cn";
 import {
   detectArtifactBadges,
   draftDisplayTitle,
@@ -319,30 +327,18 @@ export function DraftCard({
 
         {/* Desktop hover quick actions / Mobile overflow trigger */}
         {compact ? (
-          <button
-            type="button"
+          <IconButton
+            variant="outline"
+            size="icon-xs"
             data-testid={`draft-card-more-${d.id}`}
             aria-label="Memo actions"
             onClick={(e) => {
               e.stopPropagation();
               setMenuOpen(true);
             }}
-            style={{
-              display: "inline-flex",
-              alignItems: "center",
-              justifyContent: "center",
-              width: 30,
-              height: 26,
-              borderRadius: 5,
-              border: `1px solid ${colors.lineSoft}`,
-              background: colors.bg1,
-              color: colors.fg2,
-              cursor: "pointer",
-              flexShrink: 0,
-            }}
           >
-            <MoreHorizontal size={14} />
-          </button>
+            <MoreHorizontal className="size-3.5" />
+          </IconButton>
         ) : (
           <div
             onClick={(e) => e.stopPropagation()}
@@ -355,69 +351,73 @@ export function DraftCard({
               flexShrink: 0,
             }}
           >
-            <button
-              type="button"
+            <IconButton
+              variant="ghost"
+              size="icon-xs"
+              active={editing}
               data-testid={`draft-card-edit-${d.id}`}
               title="Inline edit"
               aria-label="Inline edit"
               onClick={startEdit}
-              style={iconActionBtn(editing)}
             >
-              <Pencil size={12} />
-            </button>
-            <button
-              type="button"
+              <Pencil className="size-3" />
+            </IconButton>
+            <IconButton
+              variant="ghost"
+              size="icon-xs"
+              active={appending}
               data-testid={`draft-card-append-${d.id}`}
               title="Quick append"
               aria-label="Quick append"
               onClick={startAppend}
-              style={iconActionBtn(appending)}
             >
-              <Plus size={12} />
-            </button>
+              <Plus className="size-3" />
+            </IconButton>
             {onOpenStage && stageable && (
-              <button
-                type="button"
+              <IconButton
+                variant="ghost"
+                size="icon-xs"
                 data-testid={`draft-card-stage-${d.id}`}
                 title="Open in Artifact Stage"
                 aria-label="Open in Artifact Stage"
                 onClick={onOpenStage}
-                style={iconActionBtn(false, colors.accent)}
+                className="text-primary"
               >
-                <PanelRight size={12} />
-              </button>
+                <PanelRight className="size-3" />
+              </IconButton>
             )}
             {onTurnIntoTodo && (
-              <button
-                type="button"
+              <IconButton
+                variant="ghost"
+                size="icon-xs"
                 data-testid={`draft-card-to-todo-${d.id}`}
                 title="Turn into Todo"
                 aria-label="Turn into Todo"
                 onClick={onTurnIntoTodo}
-                style={iconActionBtn(false)}
               >
-                <CheckSquare size={12} />
-              </button>
+                <CheckSquare className="size-3" />
+              </IconButton>
             )}
-            <button
-              type="button"
+            <IconButton
+              variant="ghost"
+              size="icon-xs"
               title="Copy content"
               aria-label="Copy content"
               onClick={onCopy}
-              style={iconActionBtn(false, copied ? colors.ok : colors.fg2)}
+              className={copied ? "text-success" : undefined}
             >
-              {copied ? <Check size={12} /> : <Copy size={12} />}
-            </button>
+              {copied ? <Check className="size-3" /> : <Copy className="size-3" />}
+            </IconButton>
             {onSend && (
-              <button
-                type="button"
+              <IconButton
+                variant="ghost"
+                size="icon-xs"
                 title="Send to active terminal"
                 aria-label="Send to active terminal"
                 onClick={onSend}
-                style={iconActionBtn(false)}
               >
-                <Send size={12} />
-              </button>
+                <Send className="size-3" />
+              </IconButton>
             )}
             <LazyShareButton
               targetId={d.id}
@@ -428,46 +428,46 @@ export function DraftCard({
             >
               <Share2 size={12} />
             </LazyShareButton>
-            <button
-              type="button"
+            <IconButton
+              variant="ghost"
+              size="icon-xs"
               data-testid={`draft-card-archive-${d.id}`}
               title={d.archived ? "Restore" : "Archive"}
               aria-label={d.archived ? "Restore" : "Archive"}
               onClick={onArchive}
-              style={iconActionBtn(false)}
             >
-              {d.archived ? <RotateCcw size={12} /> : <Archive size={12} />}
-            </button>
+              {d.archived ? <RotateCcw className="size-3" /> : <Archive className="size-3" />}
+            </IconButton>
             {confirmDelete ? (
               <>
-                <button
-                  type="button"
+                <Button
+                  variant="destructive-outline"
+                  size="xs"
                   data-testid={`draft-card-delete-confirm-${d.id}`}
                   disabled={deleting}
                   onClick={() => void handleConfirmDelete()}
-                  style={iconActionBtn(false, colors.err)}
                 >
                   {deleting ? "…" : "Delete"}
-                </button>
-                <button
-                  type="button"
+                </Button>
+                <Button
+                  variant="ghost"
+                  size="xs"
                   onClick={() => setConfirmDelete(false)}
-                  style={iconActionBtn(false)}
                 >
                   Cancel
-                </button>
+                </Button>
               </>
             ) : (
-              <button
-                type="button"
+              <IconButton
+                variant="ghost"
+                size="icon-xs"
                 data-testid={`draft-card-delete-${d.id}`}
                 title="Delete"
                 aria-label="Delete"
                 onClick={() => setConfirmDelete(true)}
-                style={iconActionBtn(false, colors.fg2)}
               >
-                <Trash2 size={12} />
-              </button>
+                <Trash2 className="size-3" />
+              </IconButton>
             )}
           </div>
         )}
@@ -480,7 +480,8 @@ export function DraftCard({
           onClick={(e) => e.stopPropagation()}
           style={{ display: "flex", flexDirection: "column", gap: 6 }}
         >
-          <input
+          <Input
+            size={compact ? "default" : "sm"}
             data-testid={`draft-card-edit-title-${d.id}`}
             value={editTitle}
             onChange={(e) => setEditTitle(e.target.value)}
@@ -495,15 +496,11 @@ export function DraftCard({
                 cancelEdit();
               }
             }}
-            style={{
-              ...fieldStyle(compact),
-              width: "100%",
-              fontFamily: "var(--font-sans)",
-              fontWeight: 600,
-            }}
+            className="font-semibold"
           />
-          <textarea
+          <Textarea
             ref={editAreaRef}
+            size={compact ? "default" : "sm"}
             data-testid={`draft-card-edit-input-${d.id}`}
             value={editContent}
             onChange={(e) => setEditContent(e.target.value)}
@@ -518,20 +515,7 @@ export function DraftCard({
                 cancelEdit();
               }
             }}
-            style={{
-              width: "100%",
-              minHeight: 84,
-              resize: "vertical",
-              padding: 8,
-              borderRadius: 6,
-              border: `1px solid ${colors.line}`,
-              background: colors.bg1,
-              color: colors.fg0,
-              fontFamily: "var(--font-sans)",
-              fontSize: compact ? "16px" : rem(13),
-              lineHeight: 1.55,
-              boxSizing: "border-box",
-            }}
+            style={{ minHeight: 84, resize: "vertical" }}
           />
           {editErr && (
             <div role="alert" style={{ fontFamily: MONO, fontSize: rem(11.5), color: colors.err }}>
@@ -543,18 +527,18 @@ export function DraftCard({
               ⌘↵ save · Esc cancel
             </span>
             <div style={{ flex: 1 }} />
-            <button type="button" onClick={cancelEdit} style={smallBtn({ compact })}>
+            <Button variant="outline" size={compact ? "sm" : "xs"} onClick={cancelEdit}>
               Cancel
-            </button>
-            <button
-              type="button"
+            </Button>
+            <Button
+              variant="primary"
+              size={compact ? "sm" : "xs"}
               data-testid={`draft-card-edit-save-${d.id}`}
               disabled={editBusy}
               onClick={() => void saveEdit()}
-              style={smallBtn({ compact, active: true })}
             >
               {editBusy ? "Saving…" : "Save"}
-            </button>
+            </Button>
           </div>
         </div>
       ) : shortMemo ? (
@@ -667,8 +651,10 @@ export function DraftCard({
             background: colors.bg1,
           }}
         >
-          <textarea
+          <Textarea
             ref={appendAreaRef}
+            unstyled
+            size={compact ? "default" : "sm"}
             data-testid={`draft-card-append-input-${d.id}`}
             value={appendText}
             onChange={(e) => setAppendText(e.target.value)}
@@ -684,18 +670,7 @@ export function DraftCard({
                 setAppending(false);
               }
             }}
-            style={{
-              width: "100%",
-              resize: "none",
-              border: "none",
-              outline: "none",
-              background: "transparent",
-              color: colors.fg0,
-              fontFamily: "var(--font-sans)",
-              fontSize: compact ? "16px" : rem(12.5),
-              lineHeight: 1.5,
-              boxSizing: "border-box",
-            }}
+            style={{ resize: "none", padding: 0 }}
           />
           {appendErr && (
             <div role="alert" style={{ fontFamily: MONO, fontSize: rem(11), color: colors.err }}>
@@ -704,18 +679,18 @@ export function DraftCard({
           )}
           <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
             <div style={{ flex: 1 }} />
-            <button type="button" onClick={() => setAppending(false)} style={smallBtn({ compact })}>
+            <Button variant="outline" size={compact ? "sm" : "xs"} onClick={() => setAppending(false)}>
               Cancel
-            </button>
-            <button
-              type="button"
+            </Button>
+            <Button
+              variant="primary"
+              size={compact ? "sm" : "xs"}
               data-testid={`draft-card-append-submit-${d.id}`}
               disabled={appendBusy || !appendText.trim()}
               onClick={() => void submitAppend()}
-              style={smallBtn({ compact, active: true })}
             >
               {appendBusy ? "Appending…" : "Append"}
-            </button>
+            </Button>
           </div>
         </div>
       )}
@@ -723,25 +698,30 @@ export function DraftCard({
       {/* Tag chips */}
       {footerTags.length > 0 && !editing && (
         <div style={{ display: "flex", flexWrap: "wrap", gap: 4 }}>
-          {shown.map((t) => (
-            <button
-              key={t}
-              type="button"
-              data-testid={`draft-card-tag-${d.id}-${t}`}
-              title={inline.has(t.toLowerCase()) ? `#${t} (from the body)` : `#${t}`}
-              onClick={(e) => {
-                e.stopPropagation();
-                onSelectTag(t);
-              }}
-              style={chipStyle({
-                compact,
-                inline: inline.has(t.toLowerCase()),
-                active: selectedTag?.toLowerCase() === t.toLowerCase(),
-              })}
-            >
-              <span style={ellipsis}>#{t}</span>
-            </button>
-          ))}
+          {shown.map((t) => {
+            const isActive = selectedTag?.toLowerCase() === t.toLowerCase();
+            const isInline = inline.has(t.toLowerCase());
+            return (
+              <ActionChip
+                key={t}
+                active={isActive}
+                tone={isActive ? "brand" : "default"}
+                data-testid={`draft-card-tag-${d.id}-${t}`}
+                title={isInline ? `#${t} (from the body)` : `#${t}`}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onSelectTag(t);
+                }}
+                className={cn(
+                  "max-w-full rounded-md px-2 font-mono text-[11.5px] font-normal",
+                  compact ? "min-h-8" : "min-h-5",
+                  isInline && "border-dashed text-muted-foreground",
+                )}
+              >
+                <span className="truncate">#{t}</span>
+              </ActionChip>
+            );
+          })}
           {hidden > 0 && (
             <span style={{ fontSize: rem(11), color: colors.fg2, alignSelf: "center" }}>+{hidden}</span>
           )}
@@ -762,79 +742,85 @@ export function DraftCard({
             onClick={(e) => e.stopPropagation()}
             style={{ display: "flex", flexDirection: "column", gap: 8 }}
           >
-            <button
-              type="button"
+            <Button
+              variant="outline"
+              size="sm"
               onClick={() => {
                 setMenuOpen(false);
                 startEdit();
               }}
-              style={{ ...smallBtn({ compact: true }), justifyContent: "flex-start" }}
+              className="justify-start"
             >
-              <Pencil size={14} />
+              <Pencil className="size-3.5" />
               Inline edit
-            </button>
-            <button
-              type="button"
+            </Button>
+            <Button
+              variant="outline"
+              size="sm"
               onClick={() => {
                 setMenuOpen(false);
                 startAppend();
               }}
-              style={{ ...smallBtn({ compact: true }), justifyContent: "flex-start" }}
+              className="justify-start"
             >
-              <Plus size={14} />
+              <Plus className="size-3.5" />
               Quick append
-            </button>
+            </Button>
             {onOpenStage && stageable && (
-              <button
-                type="button"
+              <Button
+                variant="outline"
+                size="sm"
                 data-testid={`draft-card-stage-${d.id}`}
                 onClick={() => {
                   setMenuOpen(false);
                   onOpenStage();
                 }}
-                style={{ ...smallBtn({ compact: true }), justifyContent: "flex-start" }}
+                className="justify-start"
               >
-                <PanelRight size={14} />
+                <PanelRight className="size-3.5" />
                 Open in Artifact Stage
-              </button>
+              </Button>
             )}
             {onTurnIntoTodo && (
-              <button
-                type="button"
+              <Button
+                variant="outline"
+                size="sm"
                 data-testid={`draft-card-to-todo-${d.id}`}
                 onClick={() => {
                   setMenuOpen(false);
                   onTurnIntoTodo();
                 }}
-                style={{ ...smallBtn({ compact: true }), justifyContent: "flex-start" }}
+                className="justify-start"
               >
-                <CheckSquare size={14} />
+                <CheckSquare className="size-3.5" />
                 Turn into Todo
-              </button>
+              </Button>
             )}
-            <button
-              type="button"
+            <Button
+              variant="outline"
+              size="sm"
               onClick={() => {
                 onCopy();
                 setMenuOpen(false);
               }}
-              style={{ ...smallBtn({ compact: true }), justifyContent: "flex-start" }}
+              className="justify-start"
             >
-              <Copy size={14} />
+              <Copy className="size-3.5" />
               {copied ? "Copied" : "Copy"}
-            </button>
+            </Button>
             {onSend && (
-              <button
-                type="button"
+              <Button
+                variant="outline"
+                size="sm"
                 onClick={() => {
                   setMenuOpen(false);
                   onSend();
                 }}
-                style={{ ...smallBtn({ compact: true }), justifyContent: "flex-start" }}
+                className="justify-start"
               >
-                <Send size={14} />
+                <Send className="size-3.5" />
                 Send to terminal
-              </button>
+              </Button>
             )}
             <LazyShareButton
               targetId={d.id}
@@ -846,44 +832,48 @@ export function DraftCard({
               <Share2 size={14} />
               Share
             </LazyShareButton>
-            <button
-              type="button"
+            <Button
+              variant="outline"
+              size="sm"
               onClick={() => {
                 setMenuOpen(false);
                 onArchive();
               }}
-              style={{ ...smallBtn({ compact: true }), justifyContent: "flex-start" }}
+              className="justify-start"
             >
-              {d.archived ? <RotateCcw size={14} /> : <Archive size={14} />}
+              {d.archived ? <RotateCcw className="size-3.5" /> : <Archive className="size-3.5" />}
               {d.archived ? "Restore" : "Archive"}
-            </button>
+            </Button>
             {confirmDelete ? (
               <div style={{ display: "flex", gap: 8 }}>
-                <button
-                  type="button"
+                <Button
+                  variant="destructive-outline"
+                  size="sm"
                   disabled={deleting}
                   onClick={() => void handleConfirmDelete()}
-                  style={{ ...smallBtn({ compact: true, danger: true }), flex: 1 }}
+                  className="flex-1"
                 >
                   {deleting ? "Deleting…" : "Confirm delete"}
-                </button>
-                <button
-                  type="button"
+                </Button>
+                <Button
+                  variant="outline"
+                  size="sm"
                   onClick={() => setConfirmDelete(false)}
-                  style={{ ...smallBtn({ compact: true }), flex: 1 }}
+                  className="flex-1"
                 >
                   Cancel
-                </button>
+                </Button>
               </div>
             ) : (
-              <button
-                type="button"
+              <Button
+                variant="destructive-outline"
+                size="sm"
                 onClick={() => setConfirmDelete(true)}
-                style={{ ...smallBtn({ compact: true, danger: true }), justifyContent: "flex-start" }}
+                className="justify-start"
               >
-                <Trash2 size={14} />
+                <Trash2 className="size-3.5" />
                 Delete
-              </button>
+              </Button>
             )}
           </div>
         </Sheet>

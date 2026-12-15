@@ -6,9 +6,10 @@ import { Plus } from "lucide-react";
 import { createDraftDatabase } from "@/lib/api";
 import type { DraftDatabase } from "@/lib/api";
 import { hubErrorMessage, relativeTime } from "@/lib/draftDatabases";
+import { Badge, Button, Input, NavRow } from "@/components/odk-ui";
 import { colors } from "@/lib/colors";
 import { rem } from "@/lib/rem";
-import { MONO, fieldStyle, smallBtn } from "./ui.web";
+import { MONO } from "./ui.web";
 
 export function DatabaseList({
   databases,
@@ -60,8 +61,9 @@ export function DatabaseList({
     <div style={{ flex: 1, overflowY: "auto", padding: 12, display: "flex", flexDirection: "column", gap: 8, fontFamily: MONO }}>
       {creating ? (
         <div style={{ display: "flex", flexDirection: "column", gap: 6, padding: 10, borderRadius: 6, border: `1px solid ${colors.line}`, background: colors.bg0 }}>
-          <input
+          <Input
             autoFocus
+            size={compact ? "default" : "sm"}
             data-testid="draftdb-new-name"
             value={name}
             placeholder="database name"
@@ -70,9 +72,9 @@ export function DatabaseList({
               if (e.key === "Enter") void submit();
               else if (e.key === "Escape") setCreating(false);
             }}
-            style={fieldStyle(compact)}
           />
-          <input
+          <Input
+            size={compact ? "default" : "sm"}
             data-testid="draftdb-new-project"
             value={project}
             placeholder="project"
@@ -80,7 +82,6 @@ export function DatabaseList({
             onKeyDown={(e) => {
               if (e.key === "Enter") void submit();
             }}
-            style={fieldStyle(compact)}
           />
           {formError && (
             <div role="alert" style={{ fontSize: rem(12), color: colors.err }}>
@@ -88,28 +89,41 @@ export function DatabaseList({
             </div>
           )}
           <div style={{ display: "flex", gap: 6 }}>
-            <button type="button" data-testid="draftdb-new-submit" disabled={!name.trim() || busy} onClick={() => void submit()} style={{ ...smallBtn({ compact, active: true }), opacity: name.trim() ? 1 : 0.5 }}>
+            <Button
+              type="button"
+              size={compact ? "sm" : "xs"}
+              variant="primary"
+              data-testid="draftdb-new-submit"
+              disabled={!name.trim() || busy}
+              onClick={() => void submit()}
+            >
               {busy ? "creating…" : "create"}
-            </button>
-            <button type="button" onClick={() => setCreating(false)} style={smallBtn({ compact })}>
+            </Button>
+            <Button
+              type="button"
+              size={compact ? "sm" : "xs"}
+              variant="outline"
+              onClick={() => setCreating(false)}
+            >
               cancel
-            </button>
+            </Button>
           </div>
         </div>
       ) : (
         <div>
-          <button
+          <Button
             type="button"
+            size={compact ? "sm" : "xs"}
+            variant="primary"
             data-testid="draftdb-new"
             onClick={() => {
               setProject(defaultProject);
               setCreating(true);
             }}
-            style={smallBtn({ compact, active: true })}
           >
             <Plus size={13} />
             new database
-          </button>
+          </Button>
         </div>
       )}
 
@@ -130,33 +144,21 @@ export function DatabaseList({
         </div>
       ) : (
         databases.map((d) => (
-          <button
+          <NavRow
             key={d.id}
-            type="button"
+            density={compact ? "comfortable" : "default"}
             data-testid={`draftdb-list-item-${d.id}`}
             onClick={() => onOpen(d.id)}
-            style={{
-              display: "flex",
-              alignItems: "center",
-              gap: 8,
-              minHeight: compact ? 48 : 40,
-              padding: "8px 12px",
-              borderRadius: 6,
-              border: `1px solid ${colors.lineSoft}`,
-              background: colors.bg0,
-              color: colors.fg0,
-              fontFamily: MONO,
-              textAlign: "left",
-              cursor: "pointer",
-            }}
+            className="border-border/70 bg-background px-3 py-2"
+            style={{ fontFamily: MONO }}
           >
             <span style={{ flex: 1, minWidth: 0, fontWeight: 600, fontSize: rem(13.5), overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{d.name}</span>
-            <span style={{ fontSize: rem(11), padding: "1px 6px", borderRadius: 3, background: colors.bg2, color: colors.fg2 }}>{d.project_group}</span>
+            <Badge variant="secondary" size="sm">{d.project_group}</Badge>
             <span style={{ fontSize: rem(11.5), color: colors.fg1, whiteSpace: "nowrap" }}>
               {d.row_count.toLocaleString()} {d.row_count === 1 ? "row" : "rows"}
             </span>
             <span style={{ fontSize: rem(11), color: colors.fg2, whiteSpace: "nowrap" }}>{relativeTime(d.updated_at)}</span>
-          </button>
+          </NavRow>
         ))
       )}
     </div>
