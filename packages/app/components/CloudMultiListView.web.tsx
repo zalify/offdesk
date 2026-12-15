@@ -23,6 +23,7 @@ import {
   Tag,
   Terminal,
   Trash2,
+  User,
   Wifi,
   X,
 } from "lucide-react";
@@ -63,8 +64,11 @@ import {
   SegmentedControl,
   SegmentedControlItem,
   Select,
+  SelectGroup,
+  SelectGroupLabel,
   SelectItem,
   SelectPopup,
+  SelectSeparator,
   SelectTrigger,
   SelectValue,
   Sheet,
@@ -719,6 +723,7 @@ export interface CloudMultiListViewProps {
       startDate?: string | null;
       dueDate?: string | null;
       recurrence?: string | null;
+      assigneeId?: string | null;
       tags?: string[];
     },
   ) => Promise<void> | void;
@@ -1392,6 +1397,165 @@ export function CloudMultiListView({
                   </Badge>
                 )}
               </div>
+
+              {(() => {
+                const rawTeamMembers = task.teamId
+                  ? (cloudWorkspace?.membersByTeamId?.[task.teamId] ?? []).map(
+                      (m) => ({
+                        userId: m.userId || m.id,
+                        name: m.name,
+                        email: m.email,
+                        image: m.image,
+                      }),
+                    )
+                  : cloudWorkspace?.me
+                    ? [
+                        {
+                          userId: cloudWorkspace.me.id,
+                          name: cloudWorkspace.me.name,
+                          email: cloudWorkspace.me.email,
+                          image: cloudWorkspace.me.image,
+                        },
+                      ]
+                    : [];
+                const memberList = [...rawTeamMembers];
+                if (
+                  task.assigneeId &&
+                  !memberList.some((m) => m.userId === task.assigneeId)
+                ) {
+                  memberList.unshift({
+                    userId: task.assigneeId,
+                    name: task.assigneeName || task.assigneeId,
+                    email: null,
+                    image: null,
+                  });
+                }
+                const hasAssignableAgents =
+                  Boolean(onAssignTaskToBot) && (agents?.length ?? 0) > 0;
+                const showAssigneeRow =
+                  !isPromotableLocalTask(task) &&
+                  (memberList.length > 0 ||
+                    hasAssignableAgents ||
+                    Boolean(task.assigneeName));
+                if (!showAssigneeRow) return null;
+
+                const currentValue = task.assigneeId
+                  ? `member:${task.assigneeId}`
+                  : matchedAgent
+                    ? `agent:${matchedAgent.id}`
+                    : "__unassigned__";
+                const currentLabel = task.assigneeId
+                  ? (memberList.find((m) => m.userId === task.assigneeId)
+                      ?.name ??
+                    task.assigneeName ??
+                    task.assigneeId)
+                  : matchedAgent
+                    ? matchedAgent.name
+                    : task.agentName || (isZh ? "未指派" : "Unassigned");
+
+                const itemsMap: Record<string, string> = {
+                  __unassigned__: isZh ? "未指派" : "Unassigned",
+                };
+                for (const m of memberList) {
+                  itemsMap[`member:${m.userId}`] = m.name;
+                }
+                for (const a of agents ?? []) {
+                  itemsMap[`agent:${a.id}`] = a.name;
+                }
+
+                return (
+                  <>
+                    <span className="inline-flex items-center gap-1 text-foreground-muted">
+                      <User size={11} />
+                      <span>{isZh ? "负责人" : "Assignee"}</span>
+                    </span>
+                    <div>
+                      {canEdit && (onUpdateLocalTask || hasAssignableAgents) ? (
+                        <Select
+                          items={itemsMap}
+                          value={currentValue}
+                          onValueChange={(value) => {
+                            if (typeof value !== "string") return;
+                            if (value === "__unassigned__") {
+                              void onUpdateLocalTask?.(task.id, {
+                                assigneeId: null,
+                              });
+                              return;
+                            }
+                            if (value.startsWith("member:")) {
+                              const userId = value.slice("member:".length);
+                              void onUpdateLocalTask?.(task.id, {
+                                assigneeId: userId,
+                              });
+                              return;
+                            }
+                            if (value.startsWith("agent:")) {
+                              const agentId = value.slice("agent:".length);
+                              const targetAgent = (agents ?? []).find(
+                                (a) => a.id === agentId,
+                              );
+                              if (targetAgent && onAssignTaskToBot) {
+                                void onAssignTaskToBot(task, targetAgent);
+                              }
+                            }
+                          }}
+                        >
+                          <SelectTrigger
+                            size="sm"
+                            className="w-auto min-w-[140px]"
+                            data-testid="task-detail-assignee-select"
+                          >
+                            <SelectValue>{currentLabel}</SelectValue>
+                          </SelectTrigger>
+                          <SelectPopup>
+                            <SelectItem value="__unassigned__">
+                              {isZh ? "未指派" : "Unassigned"}
+                            </SelectItem>
+                            {memberList.length > 0 ? (
+                              <>
+                                <SelectSeparator />
+                                <SelectGroup>
+                                  <SelectGroupLabel>
+                                    {isZh ? "团队成员" : "Members"}
+                                  </SelectGroupLabel>
+                                  {memberList.map((m) => (
+                                    <SelectItem
+                                      key={m.userId}
+                                      value={`member:${m.userId}`}
+                                    >
+                                      {m.name}
+                                    </SelectItem>
+                                  ))}
+                                </SelectGroup>
+                              </>
+                            ) : null}
+                            {hasAssignableAgents ? (
+                              <>
+                                <SelectSeparator />
+                                <SelectGroup>
+                                  <SelectGroupLabel>
+                                    {isZh ? "智能体" : "Agents"}
+                                  </SelectGroupLabel>
+                                  {(agents ?? []).map((a) => (
+                                    <SelectItem
+                                      key={a.id}
+                                      value={`agent:${a.id}`}
+                                    >
+                                      {a.name}
+                                    </SelectItem>
+                                  ))}
+                                </SelectGroup>
+                              </>
+                            ) : null}
+                          </SelectPopup>
+                        </Select>
+                      ) : (
+                        <Badge variant="secondary">{currentLabel}</Badge>
+                      )}
+                    </div>
+                  </>
+                );
+              })()}
 
               <span className="inline-flex items-center gap-1 text-foreground-muted">
                 <Calendar size={11} />
