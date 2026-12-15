@@ -1,5 +1,6 @@
 import React from "react";
 import type { LocalAgentTaskRecord } from "@offdesk/shared";
+import { isImeComposingEvent } from "@/lib/imeGuard";
 import { useI18n } from "@/lib/i18n";
 import {
   Button,
@@ -76,6 +77,7 @@ export function PrecisionAdoptAgentDialog({
                 )
               }
               onKeyDown={(e) => {
+                if (isImeComposingEvent(e)) return;
                 if (e.key === "Enter") {
                   e.preventDefault();
                   void onSubmit();

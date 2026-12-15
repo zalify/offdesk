@@ -39,4 +39,24 @@ describe("terminalTranscriptApi", () => {
     const merged = mergeTranscriptMessages(previous, fresh);
     expect(merged).toEqual(fresh);
   });
+
+  it("prunes optimistic user message when confirmed transcript message ends with or contains it", () => {
+    const existing: TerminalTranscriptMessage[] = [
+      { id: "100:0", role: "user", text: "[Offdesk] partial mogiu" },
+      {
+        id: "optimistic-send-1700000000000",
+        role: "user",
+        text: "[Offdesk] full answer mogiu plan",
+      },
+    ];
+    const incoming: TerminalTranscriptMessage[] = [
+      {
+        id: "200:0",
+        role: "user",
+        text: "[Offdesk] partial mogiu[Offdesk] full answer mogiu plan",
+      },
+    ];
+    const merged = mergeTranscriptMessages(existing, incoming);
+    expect(merged.map((m) => m.id)).toEqual(["100:0", "200:0"]);
+  });
 });

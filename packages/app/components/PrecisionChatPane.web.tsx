@@ -5,6 +5,7 @@ import React, {
   useRef,
   useState,
 } from "react";
+import { isImeComposingEvent } from "@/lib/imeGuard";
 import {
   ArrowDown,
   ChevronDown,
@@ -1142,10 +1143,10 @@ export function PrecisionChatPane({
                               }))
                             }
                             onKeyDown={(e) => {
+                              if (isImeComposingEvent(e)) return;
                               if (
                                 e.key === "Enter" &&
                                 !e.shiftKey &&
-                                !e.nativeEvent.isComposing &&
                                 draft.trim()
                               ) {
                                 e.preventDefault();

@@ -7,6 +7,11 @@ import React, {
   useSyncExternalStore,
 } from "react";
 import {
+  isImeComposingEvent,
+  markImeCompositionEnd,
+  markImeCompositionStart,
+} from "@/lib/imeGuard";
+import {
   ArrowUp,
   FileText,
   Image as ImageIcon,
@@ -467,14 +472,10 @@ export function PrecisionChatComposer({
 
   const handleKeyDown = useCallback(
     (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
-      // Guard against macOS WKWebView IME confirmation firing Enter right after compositionend
-      const recentlyEndedIme =
-        Date.now() - lastCompositionEndAtRef.current < 120;
       if (
-        e.nativeEvent.isComposing ||
-        e.keyCode === 229 ||
+        isImeComposingEvent(e) ||
         isComposingRef.current ||
-        recentlyEndedIme
+        Date.now() - lastCompositionEndAtRef.current < 120
       ) {
         return;
       }
@@ -940,10 +941,12 @@ export function PrecisionChatComposer({
               onChange={(e) => onComposerChange(e.target.value)}
               onCompositionStart={() => {
                 isComposingRef.current = true;
+                markImeCompositionStart();
               }}
               onCompositionEnd={() => {
                 isComposingRef.current = false;
                 lastCompositionEndAtRef.current = Date.now();
+                markImeCompositionEnd(lastCompositionEndAtRef.current);
               }}
               onKeyDown={handleKeyDown}
               onPaste={handlePaste}

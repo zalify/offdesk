@@ -1,4 +1,5 @@
 import React, { useMemo, useState } from "react";
+import { isImeComposingEvent } from "@/lib/imeGuard";
 import {
   ArrowUpRight,
   CheckSquare,
@@ -333,6 +334,7 @@ export function PrecisionAgentWorkspace({
                   value={quickPrompt}
                   onChange={(e) => setQuickPrompt(e.target.value)}
                   onKeyDown={(e) => {
+                    if (isImeComposingEvent(e)) return;
                     if (e.key === "Enter" && !e.shiftKey) {
                       e.preventDefault();
                       void handleQuickLaunch();
