@@ -923,6 +923,12 @@ export function CloudMultiListView({
               <div>
                 {canEdit && onUpdateLocalTask ? (
                   <Select
+                    items={Object.fromEntries(
+                      ALL_TASK_STATUSES.map((st) => [
+                        st,
+                        `${statusGlyph(st)} ${statusLabel(st, isZh)}`,
+                      ]),
+                    )}
                     value={task.status}
                     onValueChange={(value) => {
                       if (typeof value === "string") {
@@ -1004,6 +1010,12 @@ export function CloudMultiListView({
               </span>
               <div>
                 <Select
+                  items={{
+                    none: isZh ? "不重复" : "Does not repeat",
+                    "FREQ=DAILY": isZh ? "每天" : "Daily",
+                    "FREQ=WEEKLY": isZh ? "每周" : "Weekly",
+                    "FREQ=MONTHLY": isZh ? "每月" : "Monthly",
+                  }}
                   value={editRecurrence || "none"}
                   disabled={!canEdit}
                   onValueChange={(val) => {
