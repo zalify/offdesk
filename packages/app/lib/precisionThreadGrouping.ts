@@ -1,4 +1,5 @@
 import type { LocalAgentTaskRecord } from "@offdesk/shared";
+import { activityAge } from "./sessionList";
 
 export const SIDEBAR_THREAD_VIEW_STORAGE_KEY = "offdesk:sidebar-thread-view";
 export type SidebarThreadViewMode = "recent" | "project";
@@ -170,4 +171,22 @@ export function resolveActiveThread(
     if (matched) return matched;
   }
   return threads[0] ?? null;
+}
+
+/**
+ * Compact relative age label for a conversation row ("刚刚"/"now", "5m", "3h", "2d").
+ * Matches the legacy terminal sidebar's `activityAge` bucketing.
+ */
+export function formatThreadActivityAge(
+  updatedAt: number | null | undefined,
+  nowMs: number,
+  isZh: boolean,
+): string | null {
+  if (typeof updatedAt !== "number" || !Number.isFinite(updatedAt) || updatedAt <= 0) {
+    return null;
+  }
+  const age = activityAge(updatedAt, nowMs);
+  if (!age) return null;
+  if (age === "now") return isZh ? "刚刚" : "now";
+  return age;
 }

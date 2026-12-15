@@ -8,6 +8,7 @@ import {
   createMemoryStorage,
 } from "@/lib/localTaskRefs";
 import {
+  formatThreadActivityAge,
   parseRefSequence,
   sortThreadsByMode,
 } from "@/lib/precisionThreadGrouping";
@@ -461,5 +462,23 @@ describe("PrecisionConfirmCard", () => {
     expect(html).toContain("Approve");
     expect(html).toContain("Decline");
     expect(html).toContain("Allow for this session");
+  });
+});
+
+describe("formatThreadActivityAge", () => {
+  const now = 1_700_000_000_000;
+
+  it("formats compact relative ages in zh and en", () => {
+    expect(formatThreadActivityAge(now - 20_000, now, true)).toBe("刚刚");
+    expect(formatThreadActivityAge(now - 20_000, now, false)).toBe("now");
+    expect(formatThreadActivityAge(now - 5 * 60_000, now, true)).toBe("5m");
+    expect(formatThreadActivityAge(now - 3 * 3_600_000, now, false)).toBe("3h");
+    expect(formatThreadActivityAge(now - 2 * 24 * 3_600_000, now, true)).toBe("2d");
+  });
+
+  it("returns null for missing or non-positive timestamps", () => {
+    expect(formatThreadActivityAge(0, now, true)).toBeNull();
+    expect(formatThreadActivityAge(null, now, false)).toBeNull();
+    expect(formatThreadActivityAge(undefined, now, true)).toBeNull();
   });
 });
