@@ -28,6 +28,8 @@ import {
   savePendingPkce,
 } from "@/lib/cloudOAuth";
 import { isTauriIos } from "@/lib/iosTabBar";
+import { openExternalUrl } from "@/lib/openExternalUrl";
+import { isTauri } from "@/lib/platform";
 import { cn } from "@/lib/cn";
 import { useI18n, type Locale } from "@/lib/i18n";
 import {
@@ -289,6 +291,12 @@ function PrecisionCloudConnectPanelContent({
     useState<CloudConnectValidationErrorKey | null>(null);
   const [checkingHealth, setCheckingHealth] = useState(false);
   const [healthResult, setHealthResult] = useState<CloudHealthResult | null>(null);
+  const [oauthStarting, setOauthStarting] = useState(false);
+  const [oauthAwaitingCallback, setOauthAwaitingCallback] = useState(
+    () => Boolean(loadPendingPkce()),
+  );
+  const [oauthCallbackInput, setOauthCallbackInput] = useState("");
+  const [oauthError, setOauthError] = useState<string | null>(null);
 
   useEffect(() => {
     if (workspace.baseUrl) {
@@ -497,50 +505,173 @@ function PrecisionCloudConnectPanelContent({
         </div>
 
         {/* OAuth one-click sign-in */}
-        <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border-outline bg-surface-muted/40 px-3 py-2.5">
-          <div className="min-w-0 flex-1">
-            <p className="font-sans text-xs font-medium text-foreground">
-              {locale === "zh-CN"
-                ? "使用 Offdesk 账号一键登录"
-                : "Sign in with Offdesk Account"}
-            </p>
-            <p className="font-sans text-[11px] text-foreground-muted">
-              {locale === "zh-CN"
-                ? "登录后任务与产出将自动切到 Cloud，并支持一键迁移本地数据"
-                : "Switches tasks & outputs to Cloud and enables one-click local migration"}
-            </p>
+        <div className="flex flex-col gap-2.5 rounded-lg border border-border-outline bg-surface-muted/40 px-3 py-2.5">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="min-w-0 flex-1">
+              <p className="font-sans text-xs font-medium text-foreground">
+                {locale === "zh-CN"
+                  ? "使用 Offdesk 账号一键登录"
+                  : "Sign in with Offdesk Account"}
+              </p>
+              <p className="font-sans text-[11px] text-foreground-muted">
+                {locale === "zh-CN"
+                  ? "登录后任务与产出将自动切到 Cloud，并支持一键迁移本地数据"
+                  : "Switches tasks & outputs to Cloud and enables one-click local migration"}
+              </p>
+            </div>
+            <div className="flex shrink-0 items-center gap-1.5">
+              <Button
+                type="button"
+                size="sm"
+                variant="default"
+                disabled={oauthStarting}
+                data-testid="cloud-oauth-signin-btn"
+                onClick={() => {
+                  void (async () => {
+                    setOauthStarting(true);
+                    setOauthError(null);
+                    try {
+                      const origin = normalizeCloudBaseUrl(baseUrlInput);
+                      const redirectUri = resolveCloudOAuthRedirectUri({
+                        isIos: isTauriIos(),
+                        webOrigin:
+                          !isTauri() && typeof window !== "undefined"
+                            ? window.location.origin
+                            : undefined,
+                      });
+                      const built = await buildCloudAuthorizeUrl({
+                        baseUrl: origin,
+                        redirectUri,
+                      });
+                      savePendingPkce({
+                        baseUrl: origin,
+                        verifier: built.verifier,
+                        state: built.state,
+                        redirectUri: built.redirectUri,
+                        createdAt: Date.now(),
+                      });
+                      await openExternalUrl(built.url);
+                      if (isTauri()) {
+                        setOauthAwaitingCallback(true);
+                      }
+                    } catch (err) {
+                      setOauthError(
+                        err instanceof Error
+                          ? err.message
+                          : locale === "zh-CN"
+                            ? "启动登录失败"
+                            : "Failed to start sign-in",
+                      );
+                    } finally {
+                      setOauthStarting(false);
+                    }
+                  })();
+                }}
+              >
+                <Cloud size={13} />
+                <span>
+                  {oauthStarting
+                    ? locale === "zh-CN"
+                      ? "正在打开浏览器…"
+                      : "Opening browser…"
+                    : locale === "zh-CN"
+                      ? "登录 Offdesk Cloud"
+                      : "Sign in to Cloud"}
+                </span>
+              </Button>
+            </div>
           </div>
-          <Button
-            type="button"
-            size="sm"
-            variant="default"
-            data-testid="cloud-oauth-signin-btn"
-            onClick={() => {
-              void (async () => {
-                const origin = normalizeCloudBaseUrl(baseUrlInput);
-                const redirectUri = resolveCloudOAuthRedirectUri({
-                  isIos: isTauriIos(),
-                });
-                const built = await buildCloudAuthorizeUrl({
-                  baseUrl: origin,
-                  redirectUri,
-                });
-                savePendingPkce({
-                  baseUrl: origin,
-                  verifier: built.verifier,
-                  state: built.state,
-                  redirectUri: built.redirectUri,
-                  createdAt: Date.now(),
-                });
-                window.open(built.url, "_blank", "noopener,noreferrer");
-              })();
-            }}
-          >
-            <Cloud size={13} />
-            <span>
-              {locale === "zh-CN" ? "登录 Offdesk Cloud" : "Sign in to Cloud"}
-            </span>
-          </Button>
+
+          {oauthAwaitingCallback && !isConnected ? (
+            <div className="flex flex-col gap-1.5 border-t border-border-outline/70 pt-2">
+              <p className="font-sans text-[11px] text-foreground-muted">
+                {locale === "zh-CN"
+                  ? "在浏览器授权完成后，如果未自动跳回 App，可将地址栏回调链接（dev.offdesk.cloud:/oauth/callback?code=…）粘贴到下方完成登录："
+                  : "After approving in your browser, if the app does not open automatically, paste the callback URL (dev.offdesk.cloud:/oauth/callback?code=…) below:"}
+              </p>
+              <div className="flex items-center gap-1.5">
+                <Input
+                  size="sm"
+                  type="text"
+                  value={oauthCallbackInput}
+                  onChange={(e) => {
+                    setOauthCallbackInput(e.target.value);
+                    setOauthError(null);
+                  }}
+                  placeholder="dev.offdesk.cloud:/oauth/callback?code=..."
+                  className="flex-1 font-mono text-[11.5px]"
+                  data-testid="cloud-oauth-callback-input"
+                />
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  disabled={!oauthCallbackInput.trim() || oauthStarting}
+                  onClick={() => {
+                    void (async () => {
+                      const raw = oauthCallbackInput.trim();
+                      const pending = loadPendingPkce();
+                      if (!pending) {
+                        setOauthError(
+                          locale === "zh-CN"
+                            ? "登录会话已过期，请重新点击「登录 Offdesk Cloud」。"
+                            : "Sign-in session expired. Click Sign in to Cloud again.",
+                        );
+                        return;
+                      }
+                      const parsed = parseCloudOAuthCallback(raw);
+                      const code = parsed?.code ?? (!raw.includes("://") && !raw.includes("?") ? raw : null);
+                      if (!code) {
+                        setOauthError(
+                          locale === "zh-CN"
+                            ? "未识别到授权码（code），请粘贴完整回调链接。"
+                            : "Could not find authorization code in the pasted URL.",
+                        );
+                        return;
+                      }
+                      setOauthStarting(true);
+                      setOauthError(null);
+                      try {
+                        const tokens = await exchangeCloudOAuthCode({
+                          baseUrl: pending.baseUrl,
+                          code,
+                          verifier: pending.verifier,
+                          redirectUri: pending.redirectUri,
+                        });
+                        clearPendingPkce();
+                        setOauthAwaitingCallback(false);
+                        setOauthCallbackInput("");
+                        await workspace.connect({
+                          baseUrl: pending.baseUrl,
+                          token: tokens.accessToken,
+                          refreshToken: tokens.refreshToken,
+                          expiresAt: tokens.expiresAt,
+                        });
+                      } catch (err) {
+                        setOauthError(
+                          err instanceof Error
+                            ? err.message
+                            : locale === "zh-CN"
+                              ? "授权码兑换失败，请重试。"
+                              : "Failed to exchange authorization code.",
+                        );
+                      } finally {
+                        setOauthStarting(false);
+                      }
+                    })();
+                  }}
+                >
+                  {locale === "zh-CN" ? "完成登录" : "Complete"}
+                </Button>
+              </div>
+            </div>
+          ) : null}
+
+          {oauthError ? (
+            <p className="font-sans text-[11.5px] text-danger" role="alert">
+              {oauthError}
+            </p>
+          ) : null}
         </div>
 
         {/* Connection form */}
