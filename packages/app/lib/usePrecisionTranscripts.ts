@@ -25,7 +25,12 @@ import {
   getTerminalTranscript,
   mergeTranscriptMessages,
   type TerminalTranscriptMessage,
+  type TerminalTranscriptQuestion,
 } from "@/lib/terminalTranscriptApi";
+import {
+  buildQuestionKeystrokes,
+  type QuestionAnswerSelection,
+} from "@/lib/questionKeystrokes";
 import type { SessionUsageSummary } from "@/lib/composerEngineControls";
 import type { ChatAgentActivity } from "@/components/PrecisionChatPane.web";
 
@@ -1098,20 +1103,109 @@ export function usePrecisionTranscripts({
     [hubSnapshot?.agent_sessions, pollActiveTranscript],
   );
 
-  const answerQuestion = useCallback(
-    (
+  const submitQuestions = useCallback(
+    async (
       thread: LocalAgentTaskRecord,
       msgId: string,
-      qIdx: number,
-      optionLabel: string,
+      questions: readonly TerminalTranscriptQuestion[],
+      answers: readonly QuestionAnswerSelection[],
     ) => {
-      setAnsweredQuestions((prev) => ({
-        ...prev,
-        [`${msgId}:${qIdx}`]: optionLabel,
-      }));
-      void sendPromptToLiveTerminal(thread, optionLabel, { forceSteer: true });
+      if (questions.length === 0 || answers.length === 0) return;
+
+      setAnsweredQuestions((prev) => {
+        const next = { ...prev };
+        answers.forEach((ans, idx) => {
+          next[`${msgId}:${idx}`] = ans.label;
+        });
+        return next;
+      });
+
+      const deviceId = getDeviceId();
+      const liveTerm = (hubSnapshot?.terminals ?? []).find(
+        (t) => t.id === thread.id,
+      );
+      const machineId = thread.machineId || liveTerm?.machine_id || "";
+      const steps = buildQuestionKeystrokes(questions, answers);
+
+      if (machineId && steps.length > 0) {
+        const now = Date.now();
+        setPendingTurnSinceByThread((prev) => ({
+          ...prev,
+          [thread.id]: now,
+        }));
+        try {
+          await requestControl(machineId, deviceId).catch(() => {});
+          const totalDelayMs = steps.reduce((acc, s) => acc + s.delayAfterMs, 0);
+          await new Promise<void>((resolve) => {
+            const ws = openSocket(terminalWsUrl(machineId, thread.id, deviceId));
+            ws.binaryType = "arraybuffer";
+            let started = false;
+            let done = false;
+            const timers: Array<ReturnType<typeof setTimeout>> = [];
+            const finish = () => {
+              if (done) return;
+              done = true;
+              clearTimeout(hardTimer);
+              for (const t of timers) clearTimeout(t);
+              ws.onopen = ws.onmessage = ws.onerror = ws.onclose = null;
+              try {
+                ws.close();
+              } catch {
+                // Ignore close errors.
+              }
+              resolve();
+            };
+            const runSequence = () => {
+              if (started || done) return;
+              started = true;
+              let offsetMs = 0;
+              for (const step of steps) {
+                const t = setTimeout(() => {
+                  if (done) return;
+                  try {
+                    ws.send(JSON.stringify({ type: "input", data: step.data }));
+                  } catch {
+                    finish();
+                  }
+                }, offsetMs);
+                timers.push(t);
+                offsetMs += step.delayAfterMs;
+              }
+              timers.push(setTimeout(finish, offsetMs + 220));
+            };
+            const hardTimer = setTimeout(
+              finish,
+              Math.max(6000, totalDelayMs + 4000),
+            );
+            ws.onerror = ws.onclose = finish;
+            ws.onopen = () => {
+              timers.push(setTimeout(runSequence, 140));
+            };
+            ws.onmessage = () => {
+              runSequence();
+            };
+          });
+        } catch {
+          // Best-effort keystroke delivery; transcript poll will reflect actual state.
+        }
+
+        window.setTimeout(() => {
+          void pollActiveTranscript(thread, { initial: false });
+        }, 350);
+        window.setTimeout(() => {
+          void pollActiveTranscript(thread, { initial: false });
+        }, 950);
+        window.setTimeout(() => {
+          void pollActiveTranscript(thread, { initial: false });
+        }, 1850);
+        return;
+      }
+
+      // Fallback when no live PTY terminal is attached (e.g. non-PTY session).
+      const combined = answers.map((a) => a.label).join("\n");
+      void sendPromptToLiveTerminal(thread, combined, { forceSteer: true });
     },
-    [sendPromptToLiveTerminal],
+    [hubSnapshot?.terminals, pollActiveTranscript, sendPromptToLiveTerminal],
   );
 
   const seedOptimisticTurn = useCallback(
@@ -1189,7 +1283,7 @@ export function usePrecisionTranscripts({
     steerQueuedItem,
     removeQueuedItem,
     interruptThread,
-    answerQuestion,
+    submitQuestions,
     seedOptimisticTurn,
     clearThreadTranscript,
     ingestTranscriptDelta,

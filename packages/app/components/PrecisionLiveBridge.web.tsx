@@ -363,7 +363,7 @@ export function PrecisionLiveBridge({
     steerQueuedItem,
     removeQueuedItem,
     interruptThread,
-    answerQuestion,
+    submitQuestions,
     seedOptimisticTurn,
     clearThreadTranscript,
     ingestTranscriptDelta,
@@ -1221,9 +1221,9 @@ export function PrecisionLiveBridge({
                 }
                 onSend={(finalText) => handleSendMessage(activeThread, finalText)}
                 answeredQuestions={answeredQuestions}
-                onAnswerQuestion={(msgId, qIdx, optionLabel) => {
+                onSubmitQuestions={(msgId, questions, answers) => {
                   if (activeThread) {
-                    answerQuestion(activeThread, msgId, qIdx, optionLabel);
+                    void submitQuestions(activeThread, msgId, questions, answers);
                   }
                 }}
                 onOpenFileLink={(filePath, targetMachineId) => {
@@ -1291,7 +1291,7 @@ export function PrecisionLiveBridge({
     },
     [
       agentMembers,
-      answerQuestion,
+      submitQuestions,
       answerRequestErrorByRun,
       answeredQuestions,
       answeringBotAskId,
