@@ -440,7 +440,9 @@ export function usePrecisionTranscripts({
     }
     const machineId = resolvedActiveMachineId;
     const terminalId = activeThread.id;
-    const after = transcriptTailRef.current[terminalId];
+    const after = fullHistoryFetchedRef.current.has(terminalId)
+      ? transcriptTailRef.current[terminalId]
+      : undefined;
     sendHubWsMessage({
       type: "subscribe_transcript",
       machine_id: machineId,
@@ -498,13 +500,15 @@ export function usePrecisionTranscripts({
     hasWaitingRun: hasActiveWaitingRun,
   });
 
+  const queryMachineId = resolvedActiveMachineId;
+  const queryThreadId = activeThread?.id ?? "";
   const transcriptQuery = useQuery(
     {
       queryKey: odkQueryKeys.transcript(
-        resolvedActiveMachineId || "__none__",
-        activeThread?.id || "__none__",
+        queryMachineId || "__none__",
+        queryThreadId || "__none__",
       ),
-      enabled: Boolean(activeThread?.id && resolvedActiveMachineId),
+      enabled: Boolean(queryThreadId && queryMachineId),
       staleTime: 15_000,
       gcTime: 10 * 60_000,
       refetchOnWindowFocus: true,
@@ -513,12 +517,12 @@ export function usePrecisionTranscripts({
       refetchIntervalInBackground: false,
       retry: false,
       queryFn: async ({ signal }) => {
-        const thread = activeThreadRef.current;
-        if (!thread) return null;
-        await pollActiveTranscript(thread, {
+        const current = activeThreadRef.current;
+        if (!current || current.id !== queryThreadId) return null;
+        await pollActiveTranscript(current, {
           initial: false,
           signal,
-          machineIdOverride: resolvedActiveMachineId || undefined,
+          machineIdOverride: queryMachineId || undefined,
         });
         return Date.now();
       },
