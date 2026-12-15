@@ -34,8 +34,11 @@ import {
 } from "@/lib/assistantAttach";
 import { cn } from "@/lib/cn";
 import {
+  extractInlineSlashQuery,
+  filterSlashCommands,
   formatShortModelLabel,
   getComposerEngineSpec,
+  isDestructiveSlashCommand,
   readThreadComposerPrefs,
   writeThreadComposerPrefs,
   type SessionUsageSummary,
@@ -44,7 +47,10 @@ import { useQuery } from "@tanstack/react-query";
 import { listMachineAgents } from "@/lib/terminalBotsApi";
 import { isAbortError, uploadToDirectory } from "@/lib/fileManager";
 import type { ConversationAgentBrand } from "./PrecisionAgentIcon.web";
-import { PrecisionComposerControls } from "./PrecisionComposerControls.web";
+import {
+  PrecisionComposerControls,
+  PrecisionComposerUsageTrigger,
+} from "./PrecisionComposerControls.web";
 import {
   nativeComposerImageToFile,
   openNativeIosComposer,
@@ -244,27 +250,91 @@ export function PrecisionChatComposer({
       getComposerEngineSpec(
         agentBrand,
         dynamicModels,
-        enginePrefs.model || sessionUsage?.model,
+        sessionUsage?.model || enginePrefs.model,
       ),
     [agentBrand, dynamicModels, enginePrefs.model, sessionUsage?.model],
   );
 
+  const [pendingModel, setPendingModel] = useState<string | null>(null);
+  const [pendingEffort, setPendingEffort] = useState<string | null>(null);
+  const [queuedSwitch, setQueuedSwitch] = useState<{
+    model?: { id: string; command: string };
+    effort?: { id: string; command: string };
+  }>({});
+  const [slashIndex, setSlashIndex] = useState(0);
+  const [slashDismissed, setSlashDismissed] = useState(false);
+  const [inlineConfirmCmd, setInlineConfirmCmd] = useState<string | null>(null);
+
   useEffect(() => {
     setEnginePrefs(readThreadComposerPrefs(threadKey));
+    setPendingModel(null);
+    setPendingEffort(null);
+    setQueuedSwitch({});
+    setInlineConfirmCmd(null);
   }, [threadKey]);
+
+  // Clear pending model indicator once live sessionUsage catches up
+  useEffect(() => {
+    if (!pendingModel || !sessionUsage?.model) return;
+    const liveLower = sessionUsage.model.toLowerCase();
+    if (
+      liveLower === pendingModel.toLowerCase() ||
+      liveLower.includes(pendingModel.toLowerCase())
+    ) {
+      setPendingModel(null);
+    }
+  }, [pendingModel, sessionUsage?.model]);
+
+  // Auto-flush model/effort switches queued while the agent was busy
+  const wasBusyRef = useRef(Boolean(agentActivity?.busy));
+  useEffect(() => {
+    const isBusyNow = Boolean(agentActivity?.busy);
+    if (wasBusyRef.current && !isBusyNow) {
+      const pending = queuedSwitch;
+      if (pending.model || pending.effort) {
+        setQueuedSwitch({});
+        if (pending.model) {
+          if (onSwitchModel) {
+            onSwitchModel(pending.model.id, pending.model.command);
+          } else {
+            onSend(pending.model.command);
+          }
+        }
+        if (pending.effort) {
+          if (onSwitchEffort) {
+            onSwitchEffort(pending.effort.id, pending.effort.command);
+          } else {
+            onSend(pending.effort.command);
+          }
+        }
+      }
+    }
+    wasBusyRef.current = isBusyNow;
+  }, [agentActivity?.busy, onSend, onSwitchEffort, onSwitchModel, queuedSwitch]);
 
   const handleSelectModel = useCallback(
     (modelId: string) => {
       if (!engineSpec) return;
       const next = writeThreadComposerPrefs(threadKey, { model: modelId });
       setEnginePrefs(next);
+      setPendingModel(modelId);
       const command = engineSpec.formatModelCommand(modelId);
       const label =
         engineSpec.models.find((m) => m.id === modelId)?.shortLabel ||
         formatShortModelLabel(modelId) ||
         modelId;
+      if (agentActivity?.busy) {
+        setQueuedSwitch((prev) => ({ ...prev, model: { id: modelId, command } }));
+        onAttachNoticeChange(
+          isZh
+            ? `已预设模型 ${label}（本轮结束后自动生效）`
+            : `Model ${label} queued for next turn`,
+        );
+        window.setTimeout(() => onAttachNoticeChange(null), 2600);
+        return;
+      }
       onAttachNoticeChange(
-        isZh ? `已切换模型：${label}` : `Switched model: ${label}`,
+        isZh ? `已发送切换模型：${label}` : `Switching model: ${label}`,
       );
       window.setTimeout(() => onAttachNoticeChange(null), 2200);
       if (onSwitchModel) {
@@ -273,7 +343,15 @@ export function PrecisionChatComposer({
         onSend(command);
       }
     },
-    [engineSpec, isZh, onAttachNoticeChange, onSend, onSwitchModel, threadKey],
+    [
+      agentActivity?.busy,
+      engineSpec,
+      isZh,
+      onAttachNoticeChange,
+      onSend,
+      onSwitchModel,
+      threadKey,
+    ],
   );
 
   const handleSelectEffort = useCallback(
@@ -281,11 +359,25 @@ export function PrecisionChatComposer({
       if (!engineSpec) return;
       const next = writeThreadComposerPrefs(threadKey, { effort: effortId });
       setEnginePrefs(next);
+      setPendingEffort(effortId);
       const command = engineSpec.formatEffortCommand(effortId);
       const label =
         engineSpec.efforts.find((e) => e.id === effortId)?.label || effortId;
+      if (agentActivity?.busy) {
+        setQueuedSwitch((prev) => ({
+          ...prev,
+          effort: { id: effortId, command },
+        }));
+        onAttachNoticeChange(
+          isZh
+            ? `已预设思考强度 ${label}（本轮结束后自动生效）`
+            : `Effort ${label} queued for next turn`,
+        );
+        window.setTimeout(() => onAttachNoticeChange(null), 2600);
+        return;
+      }
       onAttachNoticeChange(
-        isZh ? `已切换思考强度：${label}` : `Switched effort: ${label}`,
+        isZh ? `已发送思考强度：${label}` : `Setting effort: ${label}`,
       );
       window.setTimeout(() => onAttachNoticeChange(null), 2200);
       if (onSwitchEffort) {
@@ -294,7 +386,15 @@ export function PrecisionChatComposer({
         onSend(command);
       }
     },
-    [engineSpec, isZh, onAttachNoticeChange, onSend, onSwitchEffort, threadKey],
+    [
+      agentActivity?.busy,
+      engineSpec,
+      isZh,
+      onAttachNoticeChange,
+      onSend,
+      onSwitchEffort,
+      threadKey,
+    ],
   );
 
   const handleSlashCommand = useCallback(
@@ -306,6 +406,39 @@ export function PrecisionChatComposer({
       }
     },
     [onRunSlashCommand, onSend],
+  );
+
+  const inlineSlashQuery = useMemo(
+    () => extractInlineSlashQuery(composerValue),
+    [composerValue],
+  );
+  const inlineSlashCommands = useMemo(() => {
+    if (!engineSpec || inlineSlashQuery === null) return [];
+    return filterSlashCommands(engineSpec.slashCommands, inlineSlashQuery);
+  }, [engineSpec, inlineSlashQuery]);
+  const showInlineSlash =
+    inlineSlashQuery !== null &&
+    inlineSlashCommands.length > 0 &&
+    !slashDismissed;
+
+  useEffect(() => {
+    setSlashDismissed(false);
+    setSlashIndex(0);
+    setInlineConfirmCmd(null);
+  }, [inlineSlashQuery]);
+
+  const executeInlineSlash = useCallback(
+    (command: string) => {
+      if (isDestructiveSlashCommand(command) && inlineConfirmCmd !== command) {
+        setInlineConfirmCmd(command);
+        return;
+      }
+      setInlineConfirmCmd(null);
+      setSlashDismissed(true);
+      onComposerChange("");
+      handleSlashCommand(command);
+    },
+    [handleSlashCommand, inlineConfirmCmd, onComposerChange],
   );
 
   const isStopping = stopping || Boolean(agentActivity?.stopping);
@@ -615,12 +748,48 @@ export function PrecisionChatComposer({
       ) {
         return;
       }
+      if (showInlineSlash && inlineSlashCommands.length > 0) {
+        if (e.key === "ArrowDown") {
+          e.preventDefault();
+          setSlashIndex((prev) => (prev + 1) % inlineSlashCommands.length);
+          return;
+        }
+        if (e.key === "ArrowUp") {
+          e.preventDefault();
+          setSlashIndex(
+            (prev) =>
+              (prev - 1 + inlineSlashCommands.length) %
+              inlineSlashCommands.length,
+          );
+          return;
+        }
+        if (e.key === "Escape") {
+          e.preventDefault();
+          setSlashDismissed(true);
+          return;
+        }
+        if ((e.key === "Enter" && !e.shiftKey) || e.key === "Tab") {
+          const picked =
+            inlineSlashCommands[slashIndex] ?? inlineSlashCommands[0];
+          if (picked) {
+            e.preventDefault();
+            executeInlineSlash(picked.command);
+            return;
+          }
+        }
+      }
       if (e.key === "Enter" && !e.shiftKey) {
         e.preventDefault();
         handleSubmit();
       }
     },
-    [handleSubmit],
+    [
+      executeInlineSlash,
+      handleSubmit,
+      inlineSlashCommands,
+      showInlineSlash,
+      slashIndex,
+    ],
   );
 
   const handlePaste = useCallback(
@@ -1073,6 +1242,60 @@ export function PrecisionChatComposer({
               }}
             />
 
+            {/* Inline `/` command autocomplete */}
+            {showInlineSlash ? (
+              <div
+                data-testid="composer-inline-slash-menu"
+                className="mx-2 mt-2 flex flex-col gap-0.5 rounded-xl border border-border-outline bg-popover p-1.5 shadow-md"
+              >
+                {inlineSlashCommands.map((cmd, idx) => {
+                  const isActive = idx === slashIndex;
+                  const isDestructive = isDestructiveSlashCommand(cmd.command);
+                  const isConfirming = inlineConfirmCmd === cmd.command;
+                  return (
+                    <UnstyledAction
+                      key={cmd.id}
+                      onMouseDown={(e) => {
+                        e.preventDefault();
+                        executeInlineSlash(cmd.command);
+                      }}
+                      className={cn(
+                        "flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-2 text-left text-xs transition-colors",
+                        isConfirming
+                          ? "bg-danger/10 text-danger"
+                          : isActive
+                            ? "bg-surface-hover text-foreground"
+                            : "text-foreground-secondary hover:bg-surface-hover/70",
+                      )}
+                    >
+                      <div className="flex min-w-0 items-center gap-2">
+                        <span
+                          className={cn(
+                            "shrink-0 font-mono font-semibold",
+                            isDestructive ? "text-danger" : "text-foreground",
+                          )}
+                        >
+                          {cmd.command}
+                        </span>
+                        <span className="truncate text-foreground-secondary">
+                          {isConfirming
+                            ? isZh
+                              ? "再次点击或回车确认执行"
+                              : "Press Enter again to confirm"
+                            : isZh
+                              ? cmd.labelZh
+                              : cmd.labelEn}
+                        </span>
+                      </div>
+                      <span className="hidden shrink-0 text-[11px] text-foreground-muted sm:inline">
+                        {isZh ? cmd.descZh : cmd.descEn}
+                      </span>
+                    </UnstyledAction>
+                  );
+                })}
+              </div>
+            ) : null}
+
             {/* Multi-line adaptive textarea */}
             <Textarea
               ref={textareaRef}
@@ -1098,40 +1321,61 @@ export function PrecisionChatComposer({
             />
 
             {/* Bottom action bar (Coss UI ComposerActions) */}
-            <div className="flex items-center justify-between gap-2 px-2.5 pt-1.5 pb-2">
-              <div className="inline-flex min-w-0 flex-1 items-center gap-0.5 overflow-x-auto">
-                <Button
-                  variant="ghost"
-                  size="sm"
-                  className="h-[28px] shrink-0 gap-1 px-2 text-xs text-foreground-muted hover:bg-surface-hover/65 hover:text-foreground"
-                  data-testid="coss-composer-attach-btn"
-                  onClick={() => fileInputRef.current?.click()}
-                  title={
-                    isZh
-                      ? "添加图片或文件附件"
-                      : "Attach images or files"
-                  }
-                >
-                  <Paperclip size={14} strokeWidth={1.8} />
-                  <span className="hidden sm:inline">{isZh ? "附件" : "Attach"}</span>
-                </Button>
+            <div className="flex items-center justify-between gap-1.5 px-2 pt-1 pb-2">
+              <div className="inline-flex min-w-0 flex-1 items-center gap-0.5">
                 {engineSpec ? (
                   <PrecisionComposerControls
                     spec={engineSpec}
                     isZh={isZh}
                     selectedModel={enginePrefs.model}
                     selectedEffort={enginePrefs.effort}
+                    pendingModel={pendingModel}
+                    pendingEffort={pendingEffort}
+                    queuedNextTurn={Boolean(
+                      queuedSwitch.model || queuedSwitch.effort,
+                    )}
                     sessionUsage={sessionUsage}
                     busy={agentActivity?.busy}
                     disabled={nativeSending}
+                    onAttachClick={() => fileInputRef.current?.click()}
                     onSelectModel={handleSelectModel}
                     onSelectEffort={handleSelectEffort}
                     onRunSlashCommand={handleSlashCommand}
                   />
-                ) : null}
+                ) : (
+                  <Button
+                    variant="ghost"
+                    size="icon-sm"
+                    className="size-8 shrink-0 rounded-full text-foreground-muted hover:bg-surface-hover/65 hover:text-foreground"
+                    data-testid="coss-composer-attach-btn"
+                    onClick={() => fileInputRef.current?.click()}
+                    aria-label={
+                      isZh
+                        ? "添加图片或文件附件"
+                        : "Attach images or files"
+                    }
+                    title={
+                      isZh
+                        ? "添加图片或文件附件"
+                        : "Attach images or files"
+                    }
+                  >
+                    <Paperclip size={15} strokeWidth={1.8} />
+                  </Button>
+                )}
               </div>
 
-              <div className="inline-flex items-center gap-1.5">
+              <div className="inline-flex shrink-0 items-center gap-1">
+                {engineSpec ? (
+                  <PrecisionComposerUsageTrigger
+                    spec={engineSpec}
+                    isZh={isZh}
+                    selectedModel={enginePrefs.model}
+                    pendingModel={pendingModel}
+                    sessionUsage={sessionUsage}
+                    onRunSlashCommand={handleSlashCommand}
+                  />
+                ) : null}
                 {agentActivity?.busy && onInterrupt ? (
                   <Button
                     variant="outline"

@@ -56,10 +56,10 @@ const CLAUDE_SPEC: ComposerEngineSpec = {
   engine: "claude",
   engineLabel: "Claude Code",
   models: [
-    { id: "claude-opus-5-5", label: "Opus 5.5", shortLabel: "Opus 5.5" },
-    { id: "claude-fable-5-2", label: "Fable 5.2", shortLabel: "Fable 5.2" },
-    { id: "claude-sonnet-5-5", label: "Sonnet 5.5", shortLabel: "Sonnet 5.5" },
-    { id: "claude-haiku-5-5", label: "Haiku 5.5", shortLabel: "Haiku 5.5" },
+    { id: "claude-opus-5-5", label: "Opus 5.5", shortLabel: "Opus 5.5", defaultEffort: "high" },
+    { id: "claude-fable-5-2", label: "Fable 5.2", shortLabel: "Fable 5.2", defaultEffort: "high" },
+    { id: "claude-sonnet-5-5", label: "Sonnet 5.5", shortLabel: "Sonnet 5.5", defaultEffort: "medium" },
+    { id: "claude-haiku-5-5", label: "Haiku 5.5", shortLabel: "Haiku 5.5", defaultEffort: "low" },
   ],
   efforts: [
     { id: "low", label: "Low", shortLabel: "Low" },
@@ -114,9 +114,9 @@ const CODEX_SPEC: ComposerEngineSpec = {
   engine: "codex",
   engineLabel: "Codex",
   models: [
-    { id: "gpt-6.3-astra", label: "GPT-6.3-Astra", shortLabel: "6.3 Astra" },
-    { id: "gpt-6.2-sol", label: "GPT-6.2-Sol", shortLabel: "6.2 Sol" },
-    { id: "gpt-6.2-astra", label: "GPT-6.2-Astra", shortLabel: "6.2 Astra" },
+    { id: "gpt-6.3-astra", label: "GPT-6.3-Astra", shortLabel: "6.3 Astra", defaultEffort: "high" },
+    { id: "gpt-6.2-sol", label: "GPT-6.2-Sol", shortLabel: "6.2 Sol", defaultEffort: "medium" },
+    { id: "gpt-6.2-astra", label: "GPT-6.2-Astra", shortLabel: "6.2 Astra", defaultEffort: "high" },
   ],
   efforts: [
     { id: "low", label: "Low", shortLabel: "Low" },
@@ -325,6 +325,146 @@ const INSTANT_CONTROL_SLASH_RE =
  * `/model claude-fable-5-2`, `/clear`) that toggle agent state immediately
  * without producing an LLM assistant reply turn in the transcript.
  */
+const DESTRUCTIVE_SLASH_RE = /^\/(clear|new)(?:\s|$)/i;
+
+/**
+ * Returns true for destructive slash commands (`/clear`, `/new`) that reset
+ * conversation context and require an explicit confirmation step.
+ */
+export function isDestructiveSlashCommand(command: string | null | undefined): boolean {
+  const trimmed = (command ?? "").trim();
+  return DESTRUCTIVE_SLASH_RE.test(trimmed);
+}
+
+/**
+ * Extract the inline slash-command search query when the user starts typing `/`
+ * at the beginning of the composer (single line, no spaces yet). Returns `null`
+ * if the composer text is not an active inline slash query.
+ */
+export function extractInlineSlashQuery(text: string): string | null {
+  if (!text.startsWith("/") || text.includes("\n")) return null;
+  if (text.includes(" ")) return null;
+  return text.slice(1).toLowerCase();
+}
+
+export function filterSlashCommands(
+  commands: readonly EngineSlashCommand[],
+  query: string,
+): EngineSlashCommand[] {
+  const q = query.trim().toLowerCase();
+  if (!q) return [...commands];
+  return commands.filter(
+    (cmd) =>
+      cmd.command.slice(1).toLowerCase().includes(q) ||
+      cmd.labelEn.toLowerCase().includes(q) ||
+      cmd.labelZh.toLowerCase().includes(q) ||
+      cmd.descEn.toLowerCase().includes(q) ||
+      cmd.descZh.toLowerCase().includes(q),
+  );
+}
+
+export interface ResolvedModelAndEffort {
+  activeModelId: string;
+  matchedModel: EngineModelOption | undefined;
+  modelDisplay: string;
+  modelSource: "pending" | "live" | "saved" | "default";
+  activeEffortId: string;
+  matchedEffort: EngineEffortOption | undefined;
+  effortDisplay: string;
+  effortSource: "pending" | "saved" | "default" | "none";
+}
+
+/**
+ * Resolve trustworthy model & effort state with strict priority:
+ * - Model: pending switch > live CLI session model > saved local preference > spec default
+ * - Effort: pending switch > saved explicit choice > matched model's defaultEffort > fallback
+ */
+export function resolveEffectiveModelAndEffort(params: {
+  spec: ComposerEngineSpec;
+  liveModel?: string | null;
+  pendingModel?: string | null;
+  savedModel?: string | null;
+  pendingEffort?: string | null;
+  savedEffort?: string | null;
+  isZh: boolean;
+}): ResolvedModelAndEffort {
+  const {
+    spec,
+    liveModel,
+    pendingModel,
+    savedModel,
+    pendingEffort,
+    savedEffort,
+    isZh,
+  } = params;
+
+  const inferModelId = (raw: string | null | undefined): string => {
+    const lower = (raw ?? "").trim().toLowerCase();
+    if (!lower) return "";
+    const exact = spec.models.find((m) => m.id.toLowerCase() === lower);
+    if (exact) return exact.id;
+    const partial = spec.models.find(
+      (m) => m.id !== "default" && lower.includes(m.id.toLowerCase()),
+    );
+    return partial?.id ?? "";
+  };
+
+  const inferredLiveId = inferModelId(liveModel);
+
+  let activeModelId = "";
+  let modelSource: ResolvedModelAndEffort["modelSource"] = "default";
+  if (pendingModel) {
+    activeModelId = pendingModel;
+    modelSource = "pending";
+  } else if (inferredLiveId || (liveModel ?? "").trim()) {
+    activeModelId = inferredLiveId || (liveModel ?? "").trim();
+    modelSource = "live";
+  } else if (savedModel) {
+    activeModelId = savedModel;
+    modelSource = "saved";
+  } else if (spec.models[0]) {
+    activeModelId = spec.models[0].id;
+    modelSource = "default";
+  }
+
+  const matchedModel = spec.models.find((m) => m.id === activeModelId);
+  const modelDisplay =
+    matchedModel?.shortLabel ||
+    formatShortModelLabel(activeModelId) ||
+    formatShortModelLabel(liveModel) ||
+    (isZh ? "模型" : "Model");
+
+  let activeEffortId = "";
+  let effortSource: ResolvedModelAndEffort["effortSource"] = "none";
+  if (pendingEffort) {
+    activeEffortId = pendingEffort;
+    effortSource = "pending";
+  } else if (savedEffort) {
+    activeEffortId = savedEffort;
+    effortSource = "saved";
+  } else if (matchedModel?.defaultEffort) {
+    activeEffortId = matchedModel.defaultEffort;
+    effortSource = "default";
+  }
+
+  const matchedEffort = spec.efforts.find((e) => e.id === activeEffortId);
+  const effortDisplay =
+    matchedEffort?.shortLabel ||
+    (activeEffortId ? formatEffortOption(activeEffortId).shortLabel : "") ||
+    (isZh ? "默认" : "Default");
+
+  return {
+    activeModelId,
+    matchedModel,
+    modelDisplay,
+    modelSource,
+    activeEffortId,
+    matchedEffort,
+    effortDisplay,
+    effortSource,
+  };
+}
+
 export function isInstantControlSlashCommand(text: string | null | undefined): boolean {
   const trimmed = (text ?? "").trim();
   if (!trimmed.startsWith("/")) return false;

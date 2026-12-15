@@ -1,8 +1,13 @@
 import { describe, expect, it } from "vitest";
 import {
+  extractInlineSlashQuery,
+  filterSlashCommands,
   formatShortModelLabel,
+  getComposerEngineSpec,
+  isDestructiveSlashCommand,
   isInstantControlSlashCommand,
   mergeSessionUsage,
+  resolveEffectiveModelAndEffort,
   type SessionUsageSummary,
 } from "./composerEngineControls";
 
@@ -129,5 +134,67 @@ describe("isInstantControlSlashCommand", () => {
     expect(isInstantControlSlashCommand("好的 开工")).toBe(false);
     expect(isInstantControlSlashCommand("/effortful question")).toBe(false);
     expect(isInstantControlSlashCommand("")).toBe(false);
+  });
+});
+
+describe("resolveEffectiveModelAndEffort", () => {
+  const claudeSpec = getComposerEngineSpec("claude")!;
+
+  it("prefers live CLI model over stale saved localStorage model", () => {
+    const resolved = resolveEffectiveModelAndEffort({
+      spec: claudeSpec,
+      liveModel: "claude-fable-5-2",
+      savedModel: "claude-opus-5-5",
+      isZh: true,
+    });
+    expect(resolved.activeModelId).toBe("claude-fable-5-2");
+    expect(resolved.modelDisplay).toBe("Fable 5.2");
+    expect(resolved.modelSource).toBe("live");
+    // Falls back to matched model's defaultEffort instead of placeholder "强度"
+    expect(resolved.activeEffortId).toBe("high");
+    expect(resolved.effortDisplay).toBe("High");
+    expect(resolved.effortSource).toBe("default");
+  });
+
+  it("prefers pending model switch over live model until CLI catches up", () => {
+    const resolved = resolveEffectiveModelAndEffort({
+      spec: claudeSpec,
+      liveModel: "claude-fable-5-2",
+      pendingModel: "claude-opus-5-5",
+      pendingEffort: "medium",
+      isZh: false,
+    });
+    expect(resolved.activeModelId).toBe("claude-opus-5-5");
+    expect(resolved.modelSource).toBe("pending");
+    expect(resolved.effortDisplay).toBe("Med");
+    expect(resolved.effortSource).toBe("pending");
+  });
+});
+
+describe("inline slash autocomplete & destructive guard", () => {
+  const claudeSpec = getComposerEngineSpec("claude")!;
+
+  it("extracts inline slash query only at start of single-line input", () => {
+    expect(extractInlineSlashQuery("/")).toBe("");
+    expect(extractInlineSlashQuery("/co")).toBe("co");
+    expect(extractInlineSlashQuery("/compact now")).toBeNull();
+    expect(extractInlineSlashQuery("hello /compact")).toBeNull();
+    expect(extractInlineSlashQuery("/compact\nline2")).toBeNull();
+  });
+
+  it("filters slash commands by English, Chinese, and command name", () => {
+    expect(
+      filterSlashCommands(claudeSpec.slashCommands, "comp").map((c) => c.command),
+    ).toEqual(["/compact"]);
+    expect(
+      filterSlashCommands(claudeSpec.slashCommands, "清空").map((c) => c.command),
+    ).toEqual(["/clear"]);
+  });
+
+  it("flags destructive slash commands for confirmation", () => {
+    expect(isDestructiveSlashCommand("/clear")).toBe(true);
+    expect(isDestructiveSlashCommand("/new")).toBe(true);
+    expect(isDestructiveSlashCommand("/compact")).toBe(false);
+    expect(isDestructiveSlashCommand("/effort medium")).toBe(false);
   });
 });
