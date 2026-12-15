@@ -697,7 +697,7 @@ export function PrecisionWorkbench({
           <div className="mx-auto flex w-full max-w-[820px] flex-col gap-5 p-4 sm:gap-6 sm:p-6">
             {onRelayClick ? (
               <CardFrame>
-                <CardPanel className="flex items-center justify-between gap-3 py-4">
+                <CardPanel className="flex flex-col items-stretch gap-3 py-4 sm:flex-row sm:items-center sm:justify-between">
                   <div className="flex min-w-0 flex-col gap-0.5">
                     <span className="text-[14px] font-semibold text-foreground">
                       {resolvedRelay.mode === "direct"
@@ -711,7 +711,7 @@ export function PrecisionWorkbench({
                       {modelUsage.hubVersion?.hub ? ` · v${modelUsage.hubVersion.hub}` : ""}
                     </span>
                   </div>
-                  <div className="flex shrink-0 items-center gap-2">
+                  <div className="flex shrink-0 flex-wrap items-center gap-2">
                     {modelUsage.hubUpgradeState?.status === "upgrading" ? (
                       <Badge variant="brand" size="sm" className="gap-1.5">
                         <Spinner className="size-3" />

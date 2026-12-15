@@ -44,16 +44,29 @@ export interface ButtonProps extends Omit<CossButtonProps, "variant"> {
 /**
  * ODK Button — strictly backed by official Coss UI Button (`@/components/ui/button`).
  * Accepts `variant="primary"` as an ergonomic alias for Coss UI's `default` primary button.
+ *
+ * Normalizes mobile typography/icon proportions so controls never overpower
+ * 14px headings / 12px surrounding copy on narrow viewports (< 640px), while
+ * preserving Coss UI's `pointer-coarse:after:min-h-11` invisible touch targets.
  */
+const ODK_BUTTON_SCALE: Partial<Record<NonNullable<ButtonProps["size"]>, string>> = {
+  xs: "text-xs [&_svg:not([class*='size-'])]:size-3.5",
+  sm: "text-[13px] [&_svg:not([class*='size-'])]:size-3.5",
+  default: "text-sm [&_svg:not([class*='size-'])]:size-4",
+  lg: "text-sm [&_svg:not([class*='size-'])]:size-4",
+};
+
 export const Button = React.forwardRef<HTMLButtonElement, ButtonProps>(
-  ({ variant = "outline", fullWidth, className, ...props }, ref) => {
+  ({ variant = "outline", size = "default", fullWidth, className, ...props }, ref) => {
     const resolvedVariant: CossButtonProps["variant"] =
       variant === "primary" ? "default" : variant;
+    const scaleClass = size ? ODK_BUTTON_SCALE[size] : ODK_BUTTON_SCALE.default;
     return (
       <CossButton
         ref={ref}
         variant={resolvedVariant}
-        className={cn(fullWidth && "w-full", className)}
+        size={size}
+        className={cn(scaleClass, fullWidth && "w-full", className)}
         {...props}
       />
     );
@@ -170,7 +183,20 @@ export function Radio(props: RadioProps): React.ReactElement {
 }
 
 export const SegmentedControl = CossSegmentedControl;
-export const SegmentedControlItem = CossSegmentedControlItem;
+export function SegmentedControlItem({
+  className,
+  ...props
+}: React.ComponentProps<typeof CossSegmentedControlItem>): React.ReactElement {
+  return (
+    <CossSegmentedControlItem
+      className={cn(
+        "text-[13px] sm:text-[13px] [&_svg:not([class*='size-'])]:size-3.5",
+        className,
+      )}
+      {...props}
+    />
+  );
+}
 
 export interface FileInputProps
   extends Omit<React.InputHTMLAttributes<HTMLInputElement>, "type"> {
