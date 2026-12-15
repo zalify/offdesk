@@ -203,7 +203,6 @@ export function PrecisionMobileShell({
     ORG_OVERVIEW_SCOPE_ID,
   );
   const [drawerSpaceSwitcherOpen, setDrawerSpaceSwitcherOpen] = useState(false);
-  const [headerSpaceSwitcherOpen, setHeaderSpaceSwitcherOpen] = useState(false);
   const activeOfficeSpaceId = controlledSpaceId ?? internalSpaceId;
   const handleSelectOfficeSpace = useCallback(
     (next: string) => {
@@ -1422,113 +1421,6 @@ export function PrecisionMobileShell({
                           ? "设置"
                           : "Settings"}
             </span>
-            {unifiedSpaces.length > 0 && activeNav !== "settings" ? (
-              <Popover
-                open={headerSpaceSwitcherOpen}
-                onOpenChange={setHeaderSpaceSwitcherOpen}
-              >
-                <PopoverTrigger
-                  className="inline-flex h-6 max-w-[120px] shrink-0 cursor-pointer items-center gap-1 rounded-full border border-border-outline bg-surface px-2 text-[11px] font-medium text-foreground-secondary transition-colors hover:bg-surface-hover"
-                  data-testid="precision-mobile-header-space-pill"
-                >
-                  {activeSpaceObj ? (
-                    <span
-                      className="size-1.5 shrink-0 rounded-full"
-                      style={{
-                        backgroundColor: activeSpaceObj.color || "#2563eb",
-                      }}
-                    />
-                  ) : (
-                    <span className="flex size-3.5 shrink-0 items-center justify-center rounded-sm bg-foreground text-[9px] font-bold text-background">
-                      {orgInitial}
-                    </span>
-                  )}
-                  <span className="truncate">
-                    {activeSpaceObj ? activeSpaceObj.name : resolvedOrgName}
-                  </span>
-                  <ChevronDown size={11} className="shrink-0 opacity-70" />
-                </PopoverTrigger>
-                <PopoverPopup
-                  side="bottom"
-                  align="start"
-                  sideOffset={4}
-                  className="w-[216px] flex-col rounded-xl p-0 [&_[data-slot=popover-viewport]]:p-1.5 [&_[data-slot=popover-viewport]]:[--viewport-inline-padding:0.375rem]"
-                >
-                  <div className="px-2 py-1 text-[11px] font-medium text-foreground-muted">
-                    {isZh ? "组织（Org）" : "Organization (Org)"}
-                  </div>
-                  <UnstyledAction
-                    onClick={() => {
-                      handleSelectOfficeSpace(ORG_OVERVIEW_SCOPE_ID);
-                      setHeaderSpaceSwitcherOpen(false);
-                    }}
-                    className={cn(
-                      "flex w-full items-center justify-between gap-2 rounded-lg px-2 py-1.5 text-left transition-colors",
-                      !activeSpaceObj
-                        ? "bg-brand/10 text-brand"
-                        : "text-foreground hover:bg-surface-hover",
-                    )}
-                  >
-                    <span className="flex min-w-0 items-center gap-2">
-                      <span className="flex size-5 shrink-0 items-center justify-center rounded-md bg-foreground text-[10.5px] font-bold text-background">
-                        {orgInitial}
-                      </span>
-                      <span className="truncate text-[13px] font-semibold">
-                        {resolvedOrgName}
-                      </span>
-                    </span>
-                    <span className="shrink-0 rounded-full bg-foreground px-2 py-0.5 text-[10px] font-semibold text-background">
-                      {isZh ? "总览" : "Org"}
-                    </span>
-                  </UnstyledAction>
-                  <Separator className="my-1" />
-                  <div className="px-2 py-1 text-[11px] font-medium text-foreground-muted">
-                    {isZh ? "旗下空间（Spaces）" : "Spaces"}
-                  </div>
-                  <div className="flex max-h-[220px] flex-col gap-0.5 overflow-y-auto">
-                    {unifiedSpaces.map((sp) => {
-                      const isSelected = activeOfficeSpaceId === sp.id;
-                      return (
-                        <UnstyledAction
-                          key={sp.id}
-                          onClick={() => {
-                            handleSelectOfficeSpace(sp.id);
-                            setHeaderSpaceSwitcherOpen(false);
-                          }}
-                          className={cn(
-                            "flex w-full items-center justify-between gap-2 rounded-lg px-2 py-1.5 text-left text-[13px] transition-colors",
-                            isSelected
-                              ? "bg-brand/10 font-medium text-brand"
-                              : "text-foreground hover:bg-surface-hover",
-                          )}
-                        >
-                          <span className="flex min-w-0 items-center gap-2">
-                            <span
-                              className="size-2 shrink-0 rounded-full"
-                              style={{ backgroundColor: sp.color || "#2563eb" }}
-                            />
-                            <span className="truncate">{sp.name}</span>
-                          </span>
-                          <Badge
-                            variant={sp.kind === "local" ? "secondary" : "brand"}
-                            size="sm"
-                            className="shrink-0"
-                          >
-                            {sp.kind === "local"
-                              ? isZh
-                                ? "本地"
-                                : "Local"
-                              : isZh
-                                ? "云端"
-                                : "Cloud"}
-                          </Badge>
-                        </UnstyledAction>
-                      );
-                    })}
-                  </div>
-                </PopoverPopup>
-              </Popover>
-            ) : null}
           </div>
         </div>
 
