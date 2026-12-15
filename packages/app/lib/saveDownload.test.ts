@@ -94,12 +94,14 @@ describe("saveDownloadedFile", () => {
     });
   });
 
-  it("falls back to the browser on iOS", async () => {
+  it("uses iOS share / cache handoff on iOS instead of native save_download", async () => {
     win.__TAURI_INTERNALS__ = {};
     vi.stubGlobal("navigator", { userAgent: "iPhone" });
     vi.stubGlobal("URL", { createObjectURL: () => "blob:i", revokeObjectURL: vi.fn() });
     const saved = await saveDownloadedFile(input);
-    expect(saved.location).toBe("your browser's downloads");
+    expect(saved.location).toBe("已下载到本机缓存（点「用其他 App 打开」可预览或存到「文件」）");
+    expect(saved.blobUrl).toBe("blob:i");
+    expect(typeof saved.open).toBe("function");
     expect(invoke).not.toHaveBeenCalled();
   });
 });
