@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState, type ReactNode } from "react";
+import React, { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import type {
   CloudTaskItem,
   CloudTaskList,
@@ -317,10 +317,22 @@ export function PrecisionWorkbench({
   }, [confirmHubUpgrade]);
   const [terminalDark, setTerminalDark] = useState<boolean>(readTerminalDark);
   const [selectedTaskListKey, setSelectedTaskListKey] =
-    useState<TaskListFilter>("ALL");
+    useState<TaskListFilter>(() => {
+      if (!activeSpaceId || activeSpaceId === ORG_OVERVIEW_SCOPE_ID) {
+        return "ALL";
+      }
+      const matched = unifiedSpaces.find((s) => s.id === activeSpaceId);
+      if (matched?.cloudListKey) return matched.cloudListKey;
+      return matched ? "ODK" : "ALL";
+    });
+  const prevActiveSpaceIdRef = useRef<string | undefined>(activeSpaceId);
 
-  // Keep Tasks Space filter in sync whenever the global Org → Space switcher changes.
+  // Keep Tasks Space filter in sync ONLY when the global Org → Space switcher
+  // actually changes (never reset the user's chosen task list when `unifiedSpaces`
+  // recomputes after a task status update or Cloud refresh).
   useEffect(() => {
+    if (prevActiveSpaceIdRef.current === activeSpaceId) return;
+    prevActiveSpaceIdRef.current = activeSpaceId;
     if (!activeSpaceId || activeSpaceId === ORG_OVERVIEW_SCOPE_ID) {
       setSelectedTaskListKey("ALL");
       return;
