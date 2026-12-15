@@ -202,11 +202,18 @@ export function filterThreadsByUnifiedScope(
       if (sid) scopedTermIds.add(sid);
     }
   }
-  const space = unifiedSpaces.find((s) => s.id === scopeId);
+  const space = unifiedSpaces.find(
+    (s) => s.id === scopeId || s.localSpaceId === scopeId || s.cloudListId === scopeId,
+  );
   const cloudKey = space?.cloudListKey?.toUpperCase() ?? null;
+  const matchingSpaceIds = new Set<string>([scopeId]);
+  if (space?.id) matchingSpaceIds.add(space.id);
+  if (space?.localSpaceId) matchingSpaceIds.add(space.localSpaceId);
+  if (space?.cloudListId) matchingSpaceIds.add(space.cloudListId);
 
   return threads.filter((t) => {
     if (scopedTermIds.has(t.id)) return true;
+    if (t.spaceId && matchingSpaceIds.has(t.spaceId)) return true;
     if (cloudKey && t.cloudBinding?.listKey?.toUpperCase() === cloudKey) {
       return true;
     }
