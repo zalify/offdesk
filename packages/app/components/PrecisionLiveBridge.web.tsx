@@ -771,7 +771,9 @@ export function PrecisionLiveBridge({
 
       // 2. Cloud task when signed into Offdesk Cloud
       if (cloudWorkspace.status === "connected" && !existingTodo) {
+        const cloudTask = cloudWorkspace.tasks.find((t) => t.id === taskId);
         await cloudWorkspace.updateTask(taskId, {
+          teamId: cloudTask?.teamId ?? null,
           ...(patch.title !== undefined ? { title: patch.title } : {}),
           ...(patch.notes !== undefined ? { description: patch.notes } : {}),
           ...(patch.status !== undefined ? { status: patch.status } : {}),
@@ -816,7 +818,8 @@ export function PrecisionLiveBridge({
     async (taskId: string) => {
       const isLocalTodo = hubTodos.some((item) => item.id === taskId);
       if (cloudWorkspace.status === "connected" && !isLocalTodo) {
-        await cloudWorkspace.deleteTask(taskId);
+        const cloudTask = cloudWorkspace.tasks.find((t) => t.id === taskId);
+        await cloudWorkspace.deleteTask(taskId, cloudTask?.teamId ?? null);
         return;
       }
       await deleteTodo(taskId);

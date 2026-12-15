@@ -614,18 +614,22 @@ export function CloudMultiListView({
       setTaskComments([]);
       return;
     }
-    const nextNotes = selectedHubTodo?.notes ?? "";
+    const nextNotes = selectedHubTodo?.notes ?? selectedTask.description ?? "";
     setEditTitle(selectedHubTodo?.title ?? selectedTask.title);
     setEditNotes(nextNotes);
-    setEditStartDate(selectedHubTodo?.start_date ?? "");
-    setEditDueDate(selectedHubTodo?.due_date ?? "");
-    setEditRecurrence(selectedHubTodo?.recurrence ?? "");
-    setEditTags(selectedHubTodo?.tags ?? []);
+    setEditStartDate(selectedHubTodo?.start_date ?? selectedTask.startDate ?? "");
+    setEditDueDate(selectedHubTodo?.due_date ?? selectedTask.dueDate ?? "");
+    setEditRecurrence(selectedHubTodo?.recurrence ?? selectedTask.recurrence ?? "");
+    setEditTags(selectedHubTodo?.tags ?? selectedTask.tags ?? []);
     setNewTagInput("");
     setDescMode(nextNotes.trim().length > 0 ? "preview" : "edit");
   }, [
     selectedTask?.id,
     selectedTask?.title,
+    selectedTask?.description,
+    selectedTask?.startDate,
+    selectedTask?.dueDate,
+    selectedTask?.recurrence,
     selectedHubTodo?.id,
     selectedHubTodo?.title,
     selectedHubTodo?.recurrence,
@@ -823,7 +827,7 @@ export function CloudMultiListView({
     const localTodo = hubTodoById.get(task.id) ?? null;
     const canEdit = Boolean(onUpdateLocalTask);
     const baselineTitle = localTodo?.title ?? task.title;
-    const baselineNotes = localTodo?.notes ?? "";
+    const baselineNotes = localTodo?.notes ?? task.description ?? "";
     const isEditDirty =
       canEdit &&
       (editTitle.trim() !== baselineTitle || editNotes !== baselineNotes);
@@ -1425,16 +1429,19 @@ export function CloudMultiListView({
                 </Button>
               ) : null}
 
-              {localTodo && onDeleteLocalTask ? (
+              {onDeleteLocalTask &&
+              (localTodo ||
+                (!promotable && cloudWorkspace?.status === "connected")) ? (
                 <Button
                   type="button"
                   variant="ghost"
                   size="sm"
-                  disabled={deletingId === localTodo.id}
+                  disabled={deletingId === (localTodo?.id ?? task.id)}
                   onClick={async () => {
-                    setDeletingId(localTodo.id);
+                    const targetId = localTodo?.id ?? task.id;
+                    setDeletingId(targetId);
                     try {
-                      await onDeleteLocalTask(localTodo.id);
+                      await onDeleteLocalTask(targetId);
                       setSelectedTaskId(null);
                     } finally {
                       setDeletingId(null);

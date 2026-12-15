@@ -64,12 +64,35 @@ export interface CloudTaskList {
   org?: CloudOrgRef | null
 }
 
+export interface CloudUserProfile {
+  id: string
+  name: string
+  email?: string | null
+  username?: string | null
+  image?: string | null
+  personalKey?: string | null
+}
+
 export interface CloudTaskItem {
   id: string
   ref: string
   listKey: string
+  teamId?: string | null
   title: string
+  description?: string | null
   status: CloudTaskStatus
+  tags?: string[]
+  startDate?: string | null
+  dueDate?: string | null
+  dueHasTime?: boolean
+  recurrence?: string | null
+  assigneeId?: string | null
+  assigneeName?: string | null
+  commentCount?: number
+  attachmentCount?: number
+  version?: number
+  createdAt?: string | null
+  updatedAt?: string | null
   agentName?: string
   machineName?: string
   prLabel?: string
@@ -80,8 +103,11 @@ export interface CloudTaskItem {
 
 export interface CloudDocSummary {
   id: string
+  ref?: string
   title: string
   listKey?: string
+  teamId?: string | null
+  tags?: string[]
   taskRef?: string
   updatedAt: number
   authorName?: string

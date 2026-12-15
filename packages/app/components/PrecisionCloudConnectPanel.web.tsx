@@ -475,18 +475,23 @@ function PrecisionCloudConnectPanelContent({
               className="font-mono text-xs text-foreground"
             >
               {workspace.lists.length}
+              {workspace.status === "connected"
+                ? ` · ${workspace.tasks.length}T / ${workspace.docs.length}D`
+                : ""}
             </span>
           </div>
 
           <div className="flex flex-col gap-0.5">
             <span className="font-sans text-[11px] text-foreground-muted">
-              {copy.lastSyncLabel}
+              {workspace.me?.name ? workspace.me.name : copy.lastSyncLabel}
             </span>
             <span
               data-testid="cloud-last-synced"
-              className="font-mono text-xs text-foreground"
+              className="truncate font-mono text-xs text-foreground"
+              title={workspace.me?.email ?? undefined}
             >
-              {formatLastSynced(workspace.lastSyncedAt, locale, copy.neverSynced)}
+              {workspace.me?.email ??
+                formatLastSynced(workspace.lastSyncedAt, locale, copy.neverSynced)}
             </span>
           </div>
         </div>

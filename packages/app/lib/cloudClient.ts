@@ -5,6 +5,7 @@ import {
   type CloudDocSummary,
   type CloudTaskItem,
   type CloudTaskList,
+  type CloudUserProfile,
 } from '@offdesk/shared'
 import {
   MOCK_CLOUD_CANVASES,
@@ -62,6 +63,7 @@ export interface CloudCreateTaskInput {
   description?: string | null
   status?: UnifiedTaskStatus
   teamId?: string | null
+  assigneeId?: string | null
   tags?: string[]
   startDate?: string | null
   dueDate?: string | null
@@ -76,6 +78,7 @@ export interface CloudUpdateTaskInput {
   description?: string | null
   status?: UnifiedTaskStatus
   teamId?: string | null
+  assigneeId?: string | null
   tags?: string[]
   startDate?: string | null
   dueDate?: string | null
@@ -142,6 +145,7 @@ export interface CloudWorkspaceSnapshot {
   isPreview: boolean
   baseUrl: string
   isSelfHosted: boolean
+  me: CloudUserProfile | null
   lists: CloudTaskList[]
   tasks: CloudTaskItem[]
   docs: CloudDocSummary[]
@@ -153,7 +157,7 @@ export interface CloudWorkspaceSnapshot {
 export interface CloudWorkspaceState extends CloudWorkspaceSnapshot {
   connect(config: CloudClientConfig): Promise<void>
   disconnect(): void
-  refresh(): Promise<void>
+  refresh(options?: { silent?: boolean }): Promise<void>
   promoteLocalTask(params: PromoteLocalTaskParams): Promise<PromoteLocalTaskResult>
   createTask(input: CloudCreateTaskInput): Promise<CloudTaskItem>
   updateTask(taskId: string, patch: CloudUpdateTaskInput): Promise<CloudTaskItem>
@@ -330,6 +334,36 @@ function getLocalPersonalLists(): CloudTaskList[] {
   return MOCK_CLOUD_TASK_LISTS.filter((list) => list.kind === 'personal').map((list) => ({
     ...list,
   }))
+}
+
+function cloudTaskRecordToItem(
+  rec: CloudTaskRecord & { recurrence?: string | null },
+  fallbackTeamId?: string | null,
+): CloudTaskItem {
+  const unified = mapCloudTaskToUnifiedTask(rec)
+  const listKey = rec.ref?.includes('-') ? rec.ref.split('-')[0] || 'ME' : 'ME'
+  return {
+    id: unified.id,
+    ref: unified.ref ?? unified.id,
+    listKey,
+    teamId: rec.team?.id ?? fallbackTeamId ?? null,
+    title: unified.title,
+    description: rec.description ?? null,
+    status: unified.status,
+    tags: Array.isArray(rec.tags) ? rec.tags : [],
+    startDate: rec.startDate ?? null,
+    dueDate: rec.dueDate ?? null,
+    dueHasTime: Boolean(rec.dueHasTime),
+    recurrence: rec.recurrence ?? null,
+    assigneeId: rec.assignee?.id ?? null,
+    assigneeName: rec.assignee?.name ?? null,
+    commentCount: typeof rec.commentCount === 'number' ? rec.commentCount : 0,
+    attachmentCount: typeof rec.attachmentCount === 'number' ? rec.attachmentCount : 0,
+    version: typeof rec.version === 'number' ? rec.version : undefined,
+    createdAt: rec.createdAt ?? null,
+    updatedAt: rec.updatedAt ?? null,
+    isLocalOnly: false,
+  }
 }
 
 export class CloudClient {
@@ -590,7 +624,56 @@ export class CloudClient {
     }
   }
 
+  async fetchMe(): Promise<CloudUserProfile | null> {
+    try {
+      const payload = await this.requestDirectJson<{
+        user?: {
+          id?: string
+          name?: string
+          email?: string | null
+          username?: string | null
+          image?: string | null
+        }
+        personalKey?: string | null
+      }>('GET', '/me')
+      if (!payload?.user?.id) return null
+      return {
+        id: payload.user.id,
+        name: payload.user.name || payload.user.email || payload.user.id,
+        email: payload.user.email ?? null,
+        username: payload.user.username ?? null,
+        image: payload.user.image ?? null,
+        personalKey: payload.personalKey ?? null,
+      }
+    } catch (err) {
+      if (err instanceof CloudApiError && (err.status === 404 || err.status === 405)) {
+        return null
+      }
+      throw err
+    }
+  }
+
+  async fetchActivities(since?: string): Promise<Array<{ id: string; createdAt: string }>> {
+    try {
+      const payload = await this.requestDirectJson<{
+        activities?: Array<{ id?: string; createdAt?: string }>
+      }>('GET', '/activities', {
+        query: since ? { since } : undefined,
+      })
+      const rows = Array.isArray(payload?.activities) ? payload.activities : []
+      return rows
+        .filter((r): r is { id: string; createdAt: string } => typeof r?.id === 'string')
+        .map((r) => ({ id: r.id, createdAt: r.createdAt || new Date().toISOString() }))
+    } catch (err) {
+      if (err instanceof CloudApiError && (err.status === 404 || err.status === 405)) {
+        return []
+      }
+      throw err
+    }
+  }
+
   async fetchTasks(listId?: string): Promise<CloudTaskItem[]> {
+    const teamId = listId && listId !== 'personal' ? listId : null
     try {
       const payload = await this.requestJson<unknown>('GET', '/tasks', {
         query: { listId },
@@ -600,24 +683,15 @@ export class CloudClient {
       if (!(err instanceof CloudApiError) || err.status !== 404) throw err
       const payload = await this.requestDirectJson<unknown>('GET', '/tasks', {
         query: { kind: 'task' },
-        teamId: listId && listId !== 'personal' ? listId : null,
+        teamId,
       })
       const records = extractArrayPayload<CloudTaskRecord>(payload, 'tasks')
-      return records.map((rec) => {
-        const unified = mapCloudTaskToUnifiedTask(rec)
-        return {
-          id: unified.id,
-          ref: unified.ref ?? unified.id,
-          listKey: rec.ref.split('-')[0] || 'ME',
-          title: unified.title,
-          status: unified.status,
-          isLocalOnly: false,
-        }
-      })
+      return records.map((rec) => cloudTaskRecordToItem(rec, teamId))
     }
   }
 
   async fetchDocs(teamId?: string): Promise<CloudDocSummary[]> {
+    const scopedTeamId = teamId && teamId !== 'personal' ? teamId : null
     try {
       const payload = await this.requestJson<unknown>('GET', '/docs', {
         query: { teamId },
@@ -627,13 +701,16 @@ export class CloudClient {
       if (!(err instanceof CloudApiError) || err.status !== 404) throw err
       const payload = await this.requestDirectJson<unknown>('GET', '/tasks', {
         query: { kind: 'doc' },
-        teamId: teamId && teamId !== 'personal' ? teamId : null,
+        teamId: scopedTeamId,
       })
       const records = extractArrayPayload<CloudTaskRecord>(payload, 'tasks')
       return records.map((rec) => ({
         id: rec.id,
+        ref: rec.ref,
         title: rec.name,
-        listKey: rec.ref.split('-')[0] || 'ME',
+        listKey: rec.ref?.includes('-') ? rec.ref.split('-')[0] || 'ME' : 'ME',
+        teamId: rec.team?.id ?? scopedTeamId,
+        tags: Array.isArray(rec.tags) ? rec.tags : [],
         updatedAt: Date.parse(rec.updatedAt) || Date.now(),
         excerpt: rec.description?.slice(0, 200) ?? '',
       }))
@@ -651,20 +728,14 @@ export class CloudClient {
         tags: input.tags ?? [],
         startDate: input.startDate ?? null,
         dueDate: input.dueDate ?? null,
+        ...(input.assigneeId !== undefined ? { assigneeId: input.assigneeId } : {}),
         ...(input.dueHasTime !== undefined ? { dueHasTime: input.dueHasTime } : {}),
         ...(input.reminderMinutes !== undefined ? { reminderMinutes: input.reminderMinutes } : {}),
         ...(input.recurrence !== undefined ? { recurrence: input.recurrence } : {}),
         ...(input.sourceId ? { sourceId: input.sourceId } : {}),
       },
     })
-    return {
-      id: rec.id,
-      ref: rec.ref,
-      listKey: rec.ref.split('-')[0] || 'ME',
-      title: rec.name,
-      status: rec.status,
-      isLocalOnly: false,
-    }
+    return cloudTaskRecordToItem(rec, input.teamId ?? null)
   }
 
   async updateTask(taskId: string, patch: CloudUpdateTaskInput): Promise<CloudTaskItem> {
@@ -672,6 +743,7 @@ export class CloudClient {
       ...(patch.title !== undefined ? { name: patch.title } : {}),
       ...(patch.description !== undefined ? { description: patch.description } : {}),
       ...(patch.status !== undefined ? { status: patch.status } : {}),
+      ...(patch.assigneeId !== undefined ? { assigneeId: patch.assigneeId } : {}),
       ...(patch.tags !== undefined ? { tags: patch.tags } : {}),
       ...(patch.startDate !== undefined ? { startDate: patch.startDate } : {}),
       ...(patch.dueDate !== undefined ? { dueDate: patch.dueDate } : {}),
@@ -696,14 +768,7 @@ export class CloudClient {
         body: { id: taskId, ...body },
       })
     }
-    return {
-      id: rec.id,
-      ref: rec.ref,
-      listKey: rec.ref.split('-')[0] || 'ME',
-      title: rec.name,
-      status: rec.status,
-      isLocalOnly: false,
-    }
+    return cloudTaskRecordToItem(rec, patch.teamId ?? null)
   }
 
   async deleteTask(taskId: string, teamId?: string | null): Promise<void> {
@@ -947,7 +1012,8 @@ export interface CloudWorkspaceController {
   subscribe(listener: () => void): () => void
   connect(config: CloudClientConfig): Promise<void>
   disconnect(): void
-  refresh(): Promise<void>
+  refresh(options?: { silent?: boolean }): Promise<void>
+  pollActivities(since?: string): Promise<string | null>
   promoteLocalTask(params: PromoteLocalTaskParams): Promise<PromoteLocalTaskResult>
   createTask(input: CloudCreateTaskInput): Promise<CloudTaskItem>
   updateTask(taskId: string, patch: CloudUpdateTaskInput): Promise<CloudTaskItem>
@@ -972,6 +1038,7 @@ function buildLoggedOutSnapshot(
       isPreview: true,
       baseUrl: normalizedBaseUrl,
       isSelfHosted: normalizedBaseUrl !== DEFAULT_CLOUD_BASE_URL,
+      me: null,
       lists: MOCK_CLOUD_TASK_LISTS.map((l) => ({ ...l })),
       tasks: MOCK_CLOUD_TASKS.map((t) => ({ ...t })),
       docs: MOCK_CLOUD_DOCS.map((d) => ({ ...d })),
@@ -986,6 +1053,7 @@ function buildLoggedOutSnapshot(
     isPreview: false,
     baseUrl: normalizedBaseUrl,
     isSelfHosted: normalizedBaseUrl !== DEFAULT_CLOUD_BASE_URL,
+    me: null,
     lists: getLocalPersonalLists(),
     tasks: [],
     docs: [],
@@ -1061,7 +1129,7 @@ export function createCloudWorkspaceController(
     })
   }
 
-  async function refresh(): Promise<void> {
+  async function refresh(refreshOptions: { silent?: boolean } = {}): Promise<void> {
     const epoch = ++requestEpoch
 
     await ensureFreshToken()
@@ -1071,30 +1139,101 @@ export function createCloudWorkspaceController(
     }
 
     const client = createActiveClient()
-    setSnapshot({
-      ...snapshot,
-      status: 'loading',
-      baseUrl: client.baseUrl,
-      isSelfHosted: client.isSelfHosted,
-      error: null,
-    })
+    if (!refreshOptions.silent) {
+      setSnapshot({
+        ...snapshot,
+        status: 'loading',
+        baseUrl: client.baseUrl,
+        isSelfHosted: client.isSelfHosted,
+        error: null,
+      })
+    }
 
     try {
-      const [lists, tasks, docs, canvases] = await Promise.all([
+      const [me, rawLists] = await Promise.all([
+        client.fetchMe().catch(() => null),
         client.fetchTeamsAndLists(),
+      ])
+
+      const lists = rawLists.map((list) =>
+        list.kind === 'personal' && me?.personalKey
+          ? { ...list, key: me.personalKey.toUpperCase() }
+          : { ...list },
+      )
+
+      const teamLists = lists.filter((l) => l.kind === 'team')
+      const [personalTasks, personalDocs, canvases, ...teamResults] = await Promise.all([
         client.fetchTasks(),
         client.fetchDocs(),
         client.fetchCanvases(),
+        ...teamLists.map(async (team) => {
+          const [tTasks, tDocs] = await Promise.all([
+            client.fetchTasks(team.id).catch(() => [] as CloudTaskItem[]),
+            client.fetchDocs(team.id).catch(() => [] as CloudDocSummary[]),
+          ])
+          return { team, tTasks, tDocs }
+        }),
       ])
 
       if (epoch !== requestEpoch) return
+
+      const taskMap = new Map<string, CloudTaskItem>()
+      const personalKey = me?.personalKey?.toUpperCase() || 'ME'
+      for (const task of personalTasks) {
+        taskMap.set(task.id, {
+          ...task,
+          listKey: task.listKey || personalKey,
+          teamId: task.teamId ?? null,
+        })
+      }
+      for (const { team, tTasks } of teamResults) {
+        for (const task of tTasks) {
+          taskMap.set(task.id, {
+            ...task,
+            listKey: task.listKey || team.key,
+            teamId: task.teamId ?? team.id,
+          })
+        }
+      }
+      const tasks = Array.from(taskMap.values())
+
+      const docMap = new Map<string, CloudDocSummary>()
+      for (const doc of personalDocs) {
+        docMap.set(doc.id, {
+          ...doc,
+          listKey: doc.listKey || personalKey,
+          teamId: doc.teamId ?? null,
+        })
+      }
+      for (const { team, tDocs } of teamResults) {
+        for (const doc of tDocs) {
+          docMap.set(doc.id, {
+            ...doc,
+            listKey: doc.listKey || team.key,
+            teamId: doc.teamId ?? team.id,
+          })
+        }
+      }
+      const docs = Array.from(docMap.values())
+
+      const enrichedLists = lists.map((list) => {
+        const openCount = tasks.filter(
+          (t) =>
+            t.status !== 'done' &&
+            (list.kind === 'personal'
+              ? !t.teamId || t.listKey === list.key
+              : t.teamId === list.id || t.listKey === list.key),
+        ).length
+        return { ...list, openCount }
+      })
 
       setSnapshot({
         status: 'connected',
         isPreview: false,
         baseUrl: client.baseUrl,
         isSelfHosted: client.isSelfHosted,
-        lists,
+        me,
+        lists: enrichedLists,
         tasks,
         docs,
         canvases,
@@ -1120,6 +1259,7 @@ export function createCloudWorkspaceController(
           isPreview: true,
           baseUrl: client.baseUrl,
           isSelfHosted: client.isSelfHosted,
+          me: null,
           lists: MOCK_CLOUD_TASK_LISTS.map((l) => ({ ...l })),
           tasks: MOCK_CLOUD_TASKS.map((t) => ({ ...t })),
           docs: MOCK_CLOUD_DOCS.map((d) => ({ ...d })),
@@ -1140,6 +1280,20 @@ export function createCloudWorkspaceController(
         error: apiErr.message,
       })
     }
+  }
+
+  async function pollActivities(since?: string): Promise<string | null> {
+    await ensureFreshToken()
+    if (!activeConfig.token) return null
+    const client = createActiveClient()
+    const activities = await client.fetchActivities(since).catch(() => [])
+    if (activities.length === 0) return null
+    const newest = activities
+      .map((a) => a.createdAt)
+      .sort()
+      .at(-1)
+    await refresh({ silent: true })
+    return newest ?? new Date().toISOString()
   }
 
   async function connect(config: CloudClientConfig): Promise<void> {
@@ -1268,6 +1422,7 @@ export function createCloudWorkspaceController(
     connect,
     disconnect,
     refresh,
+    pollActivities,
     promoteLocalTask,
     createTask,
     updateTask,
@@ -1301,12 +1456,44 @@ export function useCloudWorkspace(
     void controller.refresh()
   }, [controller])
 
+  // 5-second visibility-aware Cloud activity polling (mirrors offdesk-cloud web client)
+  useEffect(() => {
+    if (snapshot.status !== 'connected') return
+    if (typeof window === 'undefined') return
+    let sinceIso = new Date().toISOString()
+    let cancelled = false
+    let inFlight = false
+    const timer = window.setInterval(() => {
+      if (cancelled || inFlight) return
+      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') {
+        return
+      }
+      inFlight = true
+      void controller
+        .pollActivities(sinceIso)
+        .then((nextIso) => {
+          if (nextIso) sinceIso = nextIso
+        })
+        .catch(() => {})
+        .finally(() => {
+          inFlight = false
+        })
+    }, 5_000)
+    return () => {
+      cancelled = true
+      window.clearInterval(timer)
+    }
+  }, [controller, snapshot.status])
+
   const connect = useCallback(
     (config: CloudClientConfig) => controller.connect(config),
     [controller],
   )
   const disconnect = useCallback(() => controller.disconnect(), [controller])
-  const refresh = useCallback(() => controller.refresh(), [controller])
+  const refresh = useCallback(
+    (refreshOptions?: { silent?: boolean }) => controller.refresh(refreshOptions),
+    [controller],
+  )
   const promoteLocalTask = useCallback(
     (params: PromoteLocalTaskParams) => controller.promoteLocalTask(params),
     [controller],
