@@ -14,12 +14,17 @@ fn space_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<SpaceRow> {
         sort_order: row.get(6)?,
         created_at: row.get(7)?,
         updated_at: row.get(8)?,
+        cloud_list_id: row.get(9)?,
+        cloud_key: row.get(10)?,
+        cloud_org_id: row.get(11)?,
+        cloud_org_name: row.get(12)?,
     })
 }
 
 pub fn list_spaces(conn: &Connection, user_id: &str) -> rusqlite::Result<Vec<SpaceRow>> {
     let mut stmt = conn.prepare(
-        "SELECT id, user_id, name, icon, color, default_cwd, sort_order, created_at, updated_at
+        "SELECT id, user_id, name, icon, color, default_cwd, sort_order, created_at, updated_at,
+                cloud_list_id, cloud_key, cloud_org_id, cloud_org_name
          FROM spaces
          WHERE user_id = ?1
          ORDER BY sort_order ASC, created_at ASC, name ASC",
@@ -34,7 +39,8 @@ pub fn get_space(
     space_id: &str,
 ) -> rusqlite::Result<Option<SpaceRow>> {
     conn.query_row(
-        "SELECT id, user_id, name, icon, color, default_cwd, sort_order, created_at, updated_at
+        "SELECT id, user_id, name, icon, color, default_cwd, sort_order, created_at, updated_at,
+                cloud_list_id, cloud_key, cloud_org_id, cloud_org_name
          FROM spaces
          WHERE id = ?1 AND user_id = ?2",
         params![space_id, user_id],
@@ -103,6 +109,10 @@ pub fn create_space(
         icon: icon.map(str::to_string),
         color: color.map(str::to_string),
         default_cwd: default_cwd.map(str::to_string),
+        cloud_list_id: None,
+        cloud_key: None,
+        cloud_org_id: None,
+        cloud_org_name: None,
         sort_order,
         created_at: now,
         updated_at: now,
@@ -115,6 +125,10 @@ pub struct SpacePatch<'a> {
     pub icon: Option<Option<&'a str>>,
     pub color: Option<Option<&'a str>>,
     pub default_cwd: Option<Option<&'a str>>,
+    pub cloud_list_id: Option<Option<&'a str>>,
+    pub cloud_key: Option<Option<&'a str>>,
+    pub cloud_org_id: Option<Option<&'a str>>,
+    pub cloud_org_name: Option<Option<&'a str>>,
     pub sort_order: Option<i64>,
 }
 
@@ -144,13 +158,30 @@ pub fn update_space(
         Some(v) => v.map(str::trim).filter(|s| !s.is_empty()).map(str::to_string),
         None => existing.default_cwd.clone(),
     };
+    let next_cloud_list_id = match patch.cloud_list_id {
+        Some(v) => v.map(str::trim).filter(|s| !s.is_empty()).map(str::to_string),
+        None => existing.cloud_list_id.clone(),
+    };
+    let next_cloud_key = match patch.cloud_key {
+        Some(v) => v.map(str::trim).filter(|s| !s.is_empty()).map(str::to_string),
+        None => existing.cloud_key.clone(),
+    };
+    let next_cloud_org_id = match patch.cloud_org_id {
+        Some(v) => v.map(str::trim).filter(|s| !s.is_empty()).map(str::to_string),
+        None => existing.cloud_org_id.clone(),
+    };
+    let next_cloud_org_name = match patch.cloud_org_name {
+        Some(v) => v.map(str::trim).filter(|s| !s.is_empty()).map(str::to_string),
+        None => existing.cloud_org_name.clone(),
+    };
     let next_sort_order = patch.sort_order.unwrap_or(existing.sort_order);
     let now = now_ms();
 
     conn.execute(
         "UPDATE spaces
-         SET name = ?1, icon = ?2, color = ?3, default_cwd = ?4, sort_order = ?5, updated_at = ?6
-         WHERE id = ?7 AND user_id = ?8",
+         SET name = ?1, icon = ?2, color = ?3, default_cwd = ?4, sort_order = ?5, updated_at = ?6,
+             cloud_list_id = ?7, cloud_key = ?8, cloud_org_id = ?9, cloud_org_name = ?10
+         WHERE id = ?11 AND user_id = ?12",
         params![
             next_name,
             next_icon,
@@ -158,6 +189,10 @@ pub fn update_space(
             next_default_cwd,
             next_sort_order,
             now,
+            next_cloud_list_id,
+            next_cloud_key,
+            next_cloud_org_id,
+            next_cloud_org_name,
             space_id,
             user_id,
         ],
@@ -170,6 +205,10 @@ pub fn update_space(
         icon: next_icon,
         color: next_color,
         default_cwd: next_default_cwd,
+        cloud_list_id: next_cloud_list_id,
+        cloud_key: next_cloud_key,
+        cloud_org_id: next_cloud_org_id,
+        cloud_org_name: next_cloud_org_name,
         sort_order: next_sort_order,
         created_at: existing.created_at,
         updated_at: now,
@@ -295,6 +334,10 @@ mod tests {
                 icon: Some(None),
                 color: Some(Some("#10b981")),
                 default_cwd: Some(Some("/work/eng")),
+                cloud_list_id: Some(Some("team-eng")),
+                cloud_key: Some(Some("ENG")),
+                cloud_org_id: Some(Some("org-zalify")),
+                cloud_org_name: Some(Some("Zalify")),
                 sort_order: Some(5),
             },
         )
@@ -304,6 +347,10 @@ mod tests {
         assert_eq!(updated.icon, None);
         assert_eq!(updated.color.as_deref(), Some("#10b981"));
         assert_eq!(updated.default_cwd.as_deref(), Some("/work/eng"));
+        assert_eq!(updated.cloud_list_id.as_deref(), Some("team-eng"));
+        assert_eq!(updated.cloud_key.as_deref(), Some("ENG"));
+        assert_eq!(updated.cloud_org_id.as_deref(), Some("org-zalify"));
+        assert_eq!(updated.cloud_org_name.as_deref(), Some("Zalify"));
         assert_eq!(updated.sort_order, 5);
 
         assert!(delete_space(&conn, "u1", "sp-2").unwrap());

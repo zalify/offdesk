@@ -344,6 +344,14 @@ pub struct SpaceInfo {
     pub color: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub default_cwd: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cloud_list_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cloud_key: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cloud_org_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cloud_org_name: Option<String>,
     pub sort_order: i64,
     pub created_at: i64,
     pub updated_at: i64,

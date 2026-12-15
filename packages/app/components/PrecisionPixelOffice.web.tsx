@@ -10,6 +10,7 @@ import {
   Sparkles,
 } from "lucide-react";
 import type { LocalAgentTaskRecord, SpaceInfo } from "@offdesk/shared";
+import type { CloudTeamMember } from "@/lib/cloudClient";
 import { cn } from "@/lib/cn";
 import { useI18n } from "@/lib/i18n";
 import {
@@ -168,6 +169,9 @@ export interface PrecisionPixelOfficeProps {
   onSelectSpace?: (spaceId: string) => void;
   onCreateSpace?: (input: { name: string; color?: string }) => Promise<SpaceInfo | void>;
   onMoveAgentToSpace?: (agentId: string, spaceId: string | null) => Promise<void>;
+  cloudSignedIn?: boolean;
+  onPromoteSpaceToCloud?: (space: UnifiedSpace) => Promise<void>;
+  cloudTeamMembers?: readonly CloudTeamMember[];
   onOpenAgentWorkspace: (agent: PrecisionAgentMember) => void;
   onOpenAgentChat: (agent: PrecisionAgentMember) => void;
   onNewAgent?: () => void;
@@ -226,6 +230,9 @@ export function PrecisionPixelOffice({
   onSelectSpace,
   onCreateSpace,
   onMoveAgentToSpace,
+  cloudSignedIn = false,
+  onPromoteSpaceToCloud,
+  cloudTeamMembers = [],
   onOpenAgentWorkspace,
   onOpenAgentChat,
   onNewAgent,
@@ -279,6 +286,7 @@ export function PrecisionPixelOffice({
   // Move agent to Space state
   const [movingAgentId, setMovingAgentId] = useState<string | null>(null);
   const [moveError, setMoveError] = useState<string | null>(null);
+  const [promotingSpaceId, setPromotingSpaceId] = useState<string | null>(null);
 
   const visibleAgents = useMemo(
     () => filterAgentsByUnifiedScope(agents, activeSpaceId, resolvedSpaces),
@@ -825,6 +833,33 @@ export function PrecisionPixelOffice({
           <Badge variant="secondary" size="sm">
             {isZh ? `${counts.idle} 空闲` : `${counts.idle} idle`}
           </Badge>
+          {activeSpaceObj &&
+          activeSpaceObj.kind === "local" &&
+          cloudSignedIn &&
+          onPromoteSpaceToCloud ? (
+            <Button
+              variant="outline"
+              size="xs"
+              disabled={promotingSpaceId === activeSpaceObj.id}
+              onClick={async () => {
+                setPromotingSpaceId(activeSpaceObj.id);
+                try {
+                  await onPromoteSpaceToCloud(activeSpaceObj);
+                } finally {
+                  setPromotingSpaceId(null);
+                }
+              }}
+              data-testid="pixel-office-promote-cloud-space"
+            >
+              {promotingSpaceId === activeSpaceObj.id ? (
+                <Loader2 size={12} className="animate-spin" />
+              ) : (
+                <Cloud size={12} strokeWidth={1.9} />
+              )}
+              <span>{isZh ? "升级为云端空间" : "Sync to Cloud"}</span>
+            </Button>
+          ) : null}
+
           {onNewAgent ? (
             <Button
               variant="outline"
@@ -1102,6 +1137,29 @@ export function PrecisionPixelOffice({
                       </UnstyledAction>
                     );
                   })}
+                </div>
+              </div>
+            ) : null}
+            {/* Cloud Team Human Members (when viewing a Cloud-backed Space) */}
+            {cloudTeamMembers.length > 0 ? (
+              <div className="flex flex-col gap-1.5 border-t border-border-outline pt-3">
+                <div className="flex items-center justify-between text-[11px] font-semibold uppercase tracking-wide text-foreground-muted">
+                  <span>
+                    {isZh
+                      ? `云端团队成员 (${cloudTeamMembers.length})`
+                      : `Cloud Team (${cloudTeamMembers.length})`}
+                  </span>
+                  <Cloud size={11} className="text-brand" />
+                </div>
+                <div className="flex flex-wrap gap-1.5">
+                  {cloudTeamMembers.map((member) => (
+                    <Badge key={member.id} variant="outline" size="sm">
+                      <span>{member.name}</span>
+                      {member.role ? (
+                        <span className="ml-1 opacity-60">{member.role}</span>
+                      ) : null}
+                    </Badge>
+                  ))}
                 </div>
               </div>
             ) : null}

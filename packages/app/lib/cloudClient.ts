@@ -25,6 +25,23 @@ export const CLOUD_CONFIG_STORAGE_KEY = 'offdesk:cloud:config'
 
 export type CloudFetch = (input: string, init?: RequestInit) => Promise<Response>
 
+export interface CloudTeamMember {
+  id: string
+  userId?: string
+  name: string
+  email?: string | null
+  role?: string | null
+  image?: string | null
+}
+
+export interface CloudCreateTeamResult {
+  id: string
+  name: string
+  slug: string
+  key?: string | null
+  org?: { id: string; name: string; slug: string } | null
+}
+
 export interface CloudClientConfig {
   baseUrl?: string
   token?: string | null
@@ -494,6 +511,44 @@ export class CloudClient {
       })
     }
     return parsedBody as T
+  }
+
+  async fetchTeamMembers(teamId: string): Promise<CloudTeamMember[]> {
+    const payload = await this.requestDirectJson<{
+      members?: Array<{
+        id?: string
+        userId?: string
+        user_id?: string
+        name?: string
+        email?: string | null
+        role?: string | null
+        image?: string | null
+      }>
+    }>('GET', `/teams/${encodeURIComponent(teamId)}/members`)
+    const list = Array.isArray(payload?.members) ? payload.members : []
+    return list.map((m, idx) => ({
+      id: m.id || m.userId || m.user_id || `member-${idx}`,
+      userId: m.userId || m.user_id,
+      name: m.name || m.email || 'Teammate',
+      email: m.email ?? null,
+      role: m.role ?? null,
+      image: m.image ?? null,
+    }))
+  }
+
+  async createTeam(
+    name: string,
+    org?: string | null,
+  ): Promise<CloudCreateTeamResult> {
+    const payload = await this.requestDirectJson<{
+      team?: CloudCreateTeamResult
+    }>('POST', '/teams', {
+      body: { name, ...(org ? { org } : {}) },
+    })
+    if (!payload?.team?.id) {
+      throw new CloudApiError('Cloud did not return created team', { status: 500 })
+    }
+    return payload.team
   }
 
   async fetchTeamsAndLists(): Promise<CloudTaskList[]> {
