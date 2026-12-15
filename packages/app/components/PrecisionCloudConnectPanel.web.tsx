@@ -27,6 +27,7 @@ import {
   resolveCloudOAuthRedirectUri,
   savePendingPkce,
 } from "@/lib/cloudOAuth";
+import { updateSettings } from "@/lib/api";
 import { isTauriIos } from "@/lib/iosTabBar";
 import { openExternalUrl } from "@/lib/openExternalUrl";
 import { isTauri } from "@/lib/platform";
@@ -449,6 +450,7 @@ function PrecisionCloudConnectPanelContent({
     setHealthResult(null);
     setTokenInput("");
     workspace.disconnect();
+    void updateSettings({ "cloud.config": "" }).catch(() => {});
   }, [workspace]);
 
   const activeErrorMessage = validationError

@@ -21,10 +21,12 @@ import {
   createTodo,
   deleteTodo,
   getDeviceId,
+  getSettings,
   patchTodo,
   renameTerminal,
   requestControl,
   terminalWsUrl,
+  updateSettings,
   updateSpace,
 } from "@/lib/api";
 import { waitingRunsByTerminal } from "@/lib/agentRunRequests";
@@ -434,6 +436,79 @@ export function PrecisionLiveBridge({
   );
 
   const hubConnected = relayStatus.mode !== "offline";
+
+  // Sync Offdesk Cloud credentials across all devices paired to the same Hub
+  // via Hub per-user settings (`cloud.config`). Signing in on Mac/Desktop
+  // automatically authenticates paired iOS/Android devices without re-login.
+  const cloudHubSyncedRef = useRef<string | null>(null);
+  useEffect(() => {
+    if (!hubConnected) return;
+    let cancelled = false;
+    void getSettings()
+      .then((res) => {
+        if (cancelled) return;
+        const raw = res?.settings?.["cloud.config"];
+        let hubCfg: {
+          baseUrl?: string;
+          token?: string;
+          refreshToken?: string;
+          expiresAt?: number;
+        } | null = null;
+        if (raw && raw.trim().startsWith("{")) {
+          try {
+            const parsed = JSON.parse(raw) as Record<string, unknown>;
+            if (typeof parsed.token === "string" && parsed.token.trim()) {
+              hubCfg = {
+                baseUrl:
+                  typeof parsed.baseUrl === "string"
+                    ? parsed.baseUrl
+                    : undefined,
+                token: parsed.token.trim(),
+                refreshToken:
+                  typeof parsed.refreshToken === "string"
+                    ? parsed.refreshToken.trim()
+                    : undefined,
+                expiresAt:
+                  typeof parsed.expiresAt === "number"
+                    ? parsed.expiresAt
+                    : undefined,
+              };
+            }
+          } catch {
+            // ignore malformed hub setting
+          }
+        }
+        const localCfg = loadCloudConfig();
+        if (!localCfg?.token && hubCfg?.token) {
+          cloudHubSyncedRef.current = hubCfg.token;
+          void cloudWorkspace.connect(hubCfg);
+        } else if (
+          localCfg?.token &&
+          hubCfg?.token !== localCfg.token &&
+          cloudWorkspace.status === "connected"
+        ) {
+          cloudHubSyncedRef.current = localCfg.token;
+          void updateSettings({
+            "cloud.config": JSON.stringify(localCfg),
+          }).catch(() => {});
+        }
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [cloudWorkspace, hubConnected]);
+
+  useEffect(() => {
+    if (!hubConnected || cloudWorkspace.status !== "connected") return;
+    const localCfg = loadCloudConfig();
+    if (!localCfg?.token) return;
+    if (cloudHubSyncedRef.current === localCfg.token) return;
+    cloudHubSyncedRef.current = localCfg.token;
+    void updateSettings({
+      "cloud.config": JSON.stringify(localCfg),
+    }).catch(() => {});
+  }, [cloudWorkspace.status, hubConnected]);
 
   const { mergedLists, mergedTasks } = useMemo(
     () =>
