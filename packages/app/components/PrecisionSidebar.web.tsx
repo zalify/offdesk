@@ -1,5 +1,20 @@
-import React, { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
+import React, {
+  useCallback,
+  useEffect,
+  useMemo,
+  useState,
+  useSyncExternalStore,
+  type ReactNode,
+} from "react";
 import { isImeComposingEvent } from "@/lib/imeGuard";
+import {
+  applyUiUpdate,
+  canAutoApplyUiUpdate,
+  checkUiUpdate,
+  formatUiProgress,
+  getUiUpdateState,
+  subscribeUiUpdates,
+} from "@/lib/uiUpdates";
 import {
   CheckSquare,
   ChevronDown,
@@ -16,6 +31,7 @@ import {
   Palette,
   Pencil,
   Plus,
+  RefreshCw,
   Settings,
   Shapes,
   SlidersHorizontal,
@@ -63,6 +79,7 @@ import {
   Menu,
   MenuGroup,
   MenuGroupLabel,
+  MenuItem,
   MenuPopup,
   MenuRadioGroup,
   MenuRadioItem,
@@ -260,6 +277,66 @@ export function PrecisionSidebar({
   const [renameTarget, setRenameTarget] =
     useState<LocalAgentTaskRecord | null>(null);
   const [renameDraft, setRenameDraft] = useState("");
+
+  const uiUpdateState = useSyncExternalStore(
+    subscribeUiUpdates,
+    getUiUpdateState,
+    getUiUpdateState,
+  );
+  const otaStatus = uiUpdateState.status;
+  const otaPhase = otaStatus?.phase;
+  const otaInProgress = Boolean(
+    uiUpdateState.busy ||
+      uiUpdateState.applying ||
+      otaStatus?.checking ||
+      otaPhase === "checking" ||
+      otaPhase === "downloading" ||
+      otaPhase === "verifying" ||
+      otaPhase === "applying",
+  );
+  const otaReadyToApply = Boolean(
+    otaStatus?.enabled &&
+      otaStatus.pendingVersion &&
+      canAutoApplyUiUpdate(otaStatus),
+  );
+  const otaTitle = otaInProgress
+    ? otaStatus && otaPhase === "downloading"
+      ? formatUiProgress(otaStatus)
+      : isZh
+        ? "正在检查/更新界面…"
+        : "Checking for UI update…"
+    : otaReadyToApply && otaStatus?.pendingVersion
+      ? isZh
+        ? `发现新界面版本 ${otaStatus.pendingVersion}，点击立即更新`
+        : `UI update ${otaStatus.pendingVersion} ready — click to reload`
+      : otaStatus?.error
+        ? isZh
+          ? `更新检查失败：${otaStatus.error}（点击重试）`
+          : `Update failed: ${otaStatus.error} (click to retry)`
+        : uiUpdateState.message
+          ? uiUpdateState.message
+          : otaStatus?.enabled
+            ? isZh
+              ? `检查界面更新（当前 ${otaStatus.currentVersion}）`
+              : `Check for UI update (${otaStatus.currentVersion})`
+            : isZh
+              ? "检查界面更新 / 刷新"
+              : "Check for UI update / Reload";
+
+  const handleSidebarOtaClick = useCallback(() => {
+    if (otaInProgress) return;
+    if (otaReadyToApply) {
+      void applyUiUpdate();
+      return;
+    }
+    if (otaStatus?.enabled) {
+      void checkUiUpdate();
+      return;
+    }
+    if (typeof window !== "undefined") {
+      window.location.reload();
+    }
+  }, [otaInProgress, otaReadyToApply, otaStatus?.enabled]);
 
   const handleChangeThreadViewMode = useCallback(
     (mode: SidebarThreadViewMode) => {
@@ -1178,41 +1255,39 @@ export function PrecisionSidebar({
             <span className="min-w-0 truncate">{relayLabel}</span>
           </ActionChip>
 
-          {onToggleTheme ? (
-            <IconButton
-              variant="ghost"
-              size="icon-xs"
-              className="h-[30px] w-[28px] shrink-0 rounded-[7px] border border-transparent text-foreground-muted hover:bg-surface-hover/60 hover:text-foreground"
-              aria-label={
-                resolvedTheme === "dark"
-                  ? isZh
-                    ? "切换为浅色模式"
-                    : "Switch to light mode"
-                  : isZh
-                    ? "切换为深色模式"
-                    : "Switch to dark mode"
-              }
-              title={
-                resolvedTheme === "dark"
-                  ? isZh
-                    ? "切换浅色模式"
-                    : "Light mode"
-                  : isZh
-                    ? "切换深色模式"
-                    : "Dark mode"
-              }
-              data-testid="precision-theme-toggle"
-              onClick={onToggleTheme}
-            >
-              {resolvedTheme === "dark" ? (
-                <Sun size={14} strokeWidth={1.8} />
-              ) : (
-                <Moon size={14} strokeWidth={1.8} />
-              )}
-            </IconButton>
-          ) : null}
+          {/* One-click OTA check / apply button */}
+          <IconButton
+            variant="ghost"
+            size="icon-xs"
+            disabled={otaInProgress}
+            onClick={handleSidebarOtaClick}
+            className={cn(
+              "relative h-[30px] w-[28px] shrink-0 rounded-[7px] border border-transparent",
+              otaReadyToApply
+                ? "text-brand hover:bg-surface-hover/60"
+                : otaStatus?.error
+                  ? "text-danger hover:bg-surface-hover/60"
+                  : "text-foreground-muted hover:bg-surface-hover/60 hover:text-foreground",
+            )}
+            aria-label={otaTitle}
+            title={otaTitle}
+            data-testid="precision-sidebar-ota-check"
+          >
+            <RefreshCw
+              size={14}
+              strokeWidth={1.8}
+              className={otaInProgress ? "animate-spin" : undefined}
+            />
+            {otaReadyToApply ? (
+              <span
+                aria-hidden="true"
+                className="absolute right-1 top-1 size-1.5 rounded-full bg-brand"
+              />
+            ) : null}
+          </IconButton>
 
-          {onSelectAccent ? (
+          {/* Unified Appearance menu (Light/Dark mode + Accent color swatches) */}
+          {onToggleTheme || onSelectAccent ? (
             <Menu open={accentMenuOpen} onOpenChange={setAccentMenuOpen}>
               <MenuTrigger
                 render={
@@ -1226,8 +1301,8 @@ export function PrecisionSidebar({
                         ? "bg-surface-hover/80 text-foreground"
                         : "text-foreground-muted hover:bg-surface-hover/60 hover:text-foreground",
                     )}
-                    aria-label={isZh ? "切换主题配色" : "Switch accent color"}
-                    title={isZh ? "切换主题配色" : "Accent color"}
+                    aria-label={isZh ? "外观与配色" : "Appearance & accent"}
+                    title={isZh ? "外观与配色" : "Appearance & accent"}
                     data-testid="precision-accent-picker-trigger"
                   />
                 }
@@ -1238,52 +1313,86 @@ export function PrecisionSidebar({
                 side="top"
                 align="end"
                 sideOffset={6}
-                aria-label={isZh ? "选择主题配色" : "Choose accent color"}
+                aria-label={isZh ? "外观与配色" : "Appearance & accent"}
                 data-testid="precision-accent-popover"
                 className="w-44"
               >
-                <MenuGroup>
-                  <MenuGroupLabel>
-                    {isZh ? "主题配色" : "Accent Color"}
-                  </MenuGroupLabel>
-                  <MenuRadioGroup
-                    value={accent}
-                    onValueChange={(value) => {
-                      onSelectAccent(value as AccentPreset);
-                      setAccentMenuOpen(false);
-                    }}
-                  >
-                    {ACCENT_PRESETS.map((presetId) => {
-                      const def = ACCENT_DEFINITIONS[presetId];
-                      const swatchColor =
-                        resolvedTheme === "dark" ? def.dark : def.light;
-                      const label = t(
-                        `settings.accent.${presetId}` as MessageKey,
-                      );
-                      return (
-                        <MenuRadioItem
-                          key={presetId}
-                          value={presetId}
-                          data-testid={`precision-accent-swatch-${presetId}`}
-                        >
-                          <span className="inline-flex min-w-0 items-center gap-2">
-                            <span
-                              aria-hidden="true"
-                              className="inline-block size-3 shrink-0 rounded-full ring-1 ring-inset ring-black/15 dark:ring-white/20"
-                              style={{
-                                background:
-                                  presetId === "monochrome"
-                                    ? "linear-gradient(135deg, #111318 50%, #F2F4F8 50%)"
-                                    : swatchColor,
-                              }}
-                            />
-                            <span className="truncate">{label}</span>
-                          </span>
-                        </MenuRadioItem>
-                      );
-                    })}
-                  </MenuRadioGroup>
-                </MenuGroup>
+                {onToggleTheme ? (
+                  <>
+                    <MenuGroup>
+                      <MenuGroupLabel>
+                        {isZh ? "外观模式" : "Theme"}
+                      </MenuGroupLabel>
+                      <MenuItem
+                        data-testid="precision-theme-toggle"
+                        onClick={() => {
+                          onToggleTheme();
+                          setAccentMenuOpen(false);
+                        }}
+                      >
+                        {resolvedTheme === "dark" ? (
+                          <Sun size={14} strokeWidth={1.8} />
+                        ) : (
+                          <Moon size={14} strokeWidth={1.8} />
+                        )}
+                        <span>
+                          {resolvedTheme === "dark"
+                            ? isZh
+                              ? "切换浅色模式"
+                              : "Light mode"
+                            : isZh
+                              ? "切换深色模式"
+                              : "Dark mode"}
+                        </span>
+                      </MenuItem>
+                    </MenuGroup>
+                    {onSelectAccent ? <MenuSeparator /> : null}
+                  </>
+                ) : null}
+                {onSelectAccent ? (
+                  <MenuGroup>
+                    <MenuGroupLabel>
+                      {isZh ? "主题配色" : "Accent Color"}
+                    </MenuGroupLabel>
+                    <MenuRadioGroup
+                      value={accent}
+                      onValueChange={(value) => {
+                        onSelectAccent(value as AccentPreset);
+                        setAccentMenuOpen(false);
+                      }}
+                    >
+                      {ACCENT_PRESETS.map((presetId) => {
+                        const def = ACCENT_DEFINITIONS[presetId];
+                        const swatchColor =
+                          resolvedTheme === "dark" ? def.dark : def.light;
+                        const label = t(
+                          `settings.accent.${presetId}` as MessageKey,
+                        );
+                        return (
+                          <MenuRadioItem
+                            key={presetId}
+                            value={presetId}
+                            data-testid={`precision-accent-swatch-${presetId}`}
+                          >
+                            <span className="inline-flex min-w-0 items-center gap-2">
+                              <span
+                                aria-hidden="true"
+                                className="inline-block size-3 shrink-0 rounded-full ring-1 ring-inset ring-black/15 dark:ring-white/20"
+                                style={{
+                                  background:
+                                    presetId === "monochrome"
+                                      ? "linear-gradient(135deg, #111318 50%, #F2F4F8 50%)"
+                                      : swatchColor,
+                                }}
+                              />
+                              <span className="truncate">{label}</span>
+                            </span>
+                          </MenuRadioItem>
+                        );
+                      })}
+                    </MenuRadioGroup>
+                  </MenuGroup>
+                ) : null}
               </MenuPopup>
             </Menu>
           ) : null}
