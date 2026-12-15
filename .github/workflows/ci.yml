@@ -7,7 +7,7 @@ on:
 
 concurrency:
   group: ci-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 env:
   FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
@@ -19,6 +19,7 @@ jobs:
   changes:
     name: Change Scope
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     outputs:
       runtime: ${{ steps.scope.outputs.runtime }}
       android: ${{ steps.scope.outputs.android }}
@@ -38,6 +39,7 @@ jobs:
     needs: changes
     if: needs.changes.outputs.site == 'true'
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v6
       - uses: pnpm/action-setup@v6
@@ -60,6 +62,7 @@ jobs:
     if: needs.changes.outputs.runtime == 'true'
     name: Rust Check
     runs-on: ubuntu-latest
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@v6
 
@@ -75,6 +78,7 @@ jobs:
     if: needs.changes.outputs.runtime == 'true'
     name: Native Encryption Check
     runs-on: macos-26
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v6
       - uses: pnpm/action-setup@v6
@@ -104,6 +108,7 @@ jobs:
     if: needs.changes.outputs.runtime == 'true'
     name: Frontend Build
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v6
 
@@ -130,6 +135,7 @@ jobs:
     if: needs.changes.outputs.runtime == 'true'
     name: E2E Rust Binaries
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v6
 
@@ -165,6 +171,7 @@ jobs:
     if: needs.changes.outputs.runtime == 'true'
     name: E2E (${{ matrix.shard }}/4)
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
@@ -201,6 +208,7 @@ jobs:
     if: needs.changes.outputs.android == 'true'
     name: Android Updater Check
     runs-on: ubuntu-22.04
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v6
       - uses: pnpm/action-setup@v6
@@ -262,6 +270,7 @@ jobs:
     if: always()
     needs: [changes, site-check, rust-check, native-check, frontend-build, e2e-binaries, e2e, android-check]
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     steps:
       - name: Require every applicable check to pass
         env:
