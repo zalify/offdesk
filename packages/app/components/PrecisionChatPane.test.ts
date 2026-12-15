@@ -1,5 +1,9 @@
 import { describe, expect, it } from "vitest";
 import {
+  extractClickableFilePath,
+  linkifyFilePathsInHtml,
+} from "@/lib/precisionChatMarkdown";
+import {
   cleanToolDisplayText,
   composeMessageWithAttachments,
   extractAllAttachments,
@@ -143,6 +147,68 @@ describe("PrecisionChatPane helpers", () => {
     );
     expect(html).toContain(
       '<a href="https://github.com/zalify/offdesk/actions/runs/48746487836">https://github.com/zalify/offdesk/actions/runs/48746487836</a>）：<code>Prepare the draft release</code>',
+    );
+  });
+
+  it("linkifies file paths only when opt-in linkifyFilePaths is enabled, handling single-line code blocks, inline code, prose, and edge cases", () => {
+    const fencedPath = [
+      "文件已经建好了，目前是空的：",
+      "```",
+      "/private/tmp/claude-501/s/570040600970/scratchpad/pilot/apify_token.txt",
+      "```",
+    ].join("\n");
+    // Shared renderer default (task notes / docs) must NOT inject file:// links
+    expect(renderSafeMarkdownHtml(fencedPath)).not.toContain("odk-file-link");
+
+    const fencedHtml = renderSafeMarkdownHtml(fencedPath, {
+      linkifyFilePaths: true,
+    });
+    expect(fencedHtml).toContain(
+      'href="file:///private/tmp/claude-501/s/570040600970/scratchpad/pilot/apify_token.txt"',
+    );
+    expect(fencedHtml).toContain('class="odk-file-link"');
+
+    const inlineHtml = renderSafeMarkdownHtml(
+      '请打开 `/Users/dev/app/config.json`、~/notes/todo.md 或 "file:///tmp/a.txt"，然后保存。',
+      { linkifyFilePaths: true },
+    );
+    expect(inlineHtml).toContain(
+      '<a href="file:///Users/dev/app/config.json" class="odk-file-link" data-file-path="/Users/dev/app/config.json"><code>/Users/dev/app/config.json</code></a>',
+    );
+    expect(inlineHtml).toContain(
+      '<a href="file://~/notes/todo.md" class="odk-file-link" data-file-path="~/notes/todo.md">~/notes/todo.md</a>',
+    );
+    // Quoted file:/// URI in prose must not swallow &quot;
+    expect(inlineHtml).toContain(
+      'data-file-path="/tmp/a.txt">file:///tmp/a.txt</a>&quot;',
+    );
+
+    // Multi-line code blocks, plain directories, API routes, and Windows drive paths are not linked
+    const multiLineCode = "```bash\necho /private/tmp/a.txt\nls /tmp\n```";
+    expect(
+      renderSafeMarkdownHtml(multiLineCode, { linkifyFilePaths: true }),
+    ).not.toContain("odk-file-link");
+    expect(
+      renderSafeMarkdownHtml("目录 /Users/foo 和 /api/v1/users.json 以及 C:/Users/x.txt", {
+        linkifyFilePaths: true,
+      }),
+    ).not.toContain("odk-file-link");
+
+    expect(
+      parseFileHrefPath("file:///Users/dev/app.ts:42:10"),
+    ).toBe("/Users/dev/app.ts");
+    expect(
+      extractClickableFilePath(
+        "/private/tmp/claude-501/s/570040600970/scratchpad/pilot/apify_token.txt",
+      ),
+    ).toBe(
+      "/private/tmp/claude-501/s/570040600970/scratchpad/pilot/apify_token.txt",
+    );
+    expect(extractClickableFilePath("/Users/foo")).toBeNull();
+    expect(extractClickableFilePath("/api/v1/users.json")).toBeNull();
+    expect(extractClickableFilePath("https://example.com/a/b.txt")).toBeNull();
+    expect(linkifyFilePathsInHtml('<a href="file:///tmp/a.txt">/tmp/a.txt</a>')).toBe(
+      '<a href="file:///tmp/a.txt">/tmp/a.txt</a>',
     );
   });
 });

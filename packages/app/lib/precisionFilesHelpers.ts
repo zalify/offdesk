@@ -144,3 +144,139 @@ export function createInitialSelectedFile(
     kind: "file",
   };
 }
+
+function stripPathDecorations(raw: string): string {
+  let s = raw.trim();
+  // Strip wrapping quotes or backticks (e.g. from pasting chat snippets)
+  while (
+    s.length >= 2 &&
+    ((s.startsWith('"') && s.endsWith('"')) ||
+      (s.startsWith("'") && s.endsWith("'")) ||
+      (s.startsWith("`") && s.endsWith("`")))
+  ) {
+    s = s.slice(1, -1).trim();
+  }
+  if (s.toLowerCase().startsWith("file://")) {
+    s = s.slice("file://".length);
+    const hashIdx = s.indexOf("#");
+    if (hashIdx >= 0) s = s.slice(0, hashIdx);
+    try {
+      s = decodeURIComponent(s);
+    } catch {
+      // Keep raw string if percent-encoding is malformed
+    }
+  } else {
+    // Strip #L10 or #L10-L20 fragment if present
+    s = s.replace(/#L\d+(?:-L?\d+)?$/i, "");
+  }
+  // Strip trailing :line or :line:col suffix
+  s = s.replace(/:\d+(?::\d+)?$/, "");
+  return s.trim();
+}
+
+function normalizePosixSegments(rawPath: string): string {
+  const isTilde = rawPath === "~" || rawPath.startsWith("~/");
+  const isAbs = rawPath.startsWith("/");
+  const body = isTilde ? rawPath.slice(2) : isAbs ? rawPath.slice(1) : rawPath;
+  const parts = body.split("/");
+  const stack: string[] = [];
+  for (const part of parts) {
+    if (!part || part === ".") continue;
+    if (part === "..") {
+      if (stack.length > 0 && stack[stack.length - 1] !== "..") {
+        stack.pop();
+      } else if (!isAbs && !isTilde) {
+        stack.push("..");
+      }
+      continue;
+    }
+    stack.push(part);
+  }
+  if (isTilde) return stack.length > 0 ? `~/${stack.join("/")}` : "~";
+  if (isAbs) return `/${stack.join("/")}`;
+  return stack.join("/");
+}
+
+/**
+ * Returns true when a search input looks like a filesystem path rather than
+ * a plain filename filter (e.g. `private/tmp/...`, `/Users/...`, `~/...`, `./foo`).
+ */
+export function looksLikeRemotePathQuery(query: string): boolean {
+  const cleaned = stripPathDecorations(query);
+  if (!cleaned) return false;
+  if (
+    cleaned.startsWith("/") ||
+    cleaned === "~" ||
+    cleaned.startsWith("~/") ||
+    cleaned.startsWith("./") ||
+    cleaned.startsWith("../")
+  ) {
+    return true;
+  }
+  return cleaned.includes("/");
+}
+
+/**
+ * Build ordered candidate remote paths from a user-typed path query.
+ * Handles `file://`, `~/`, `/abs`, `./rel`, and slash-less root paths like
+ * `private/tmp/claude-501/...` (tries relative to `currentPath` first, then `/...`).
+ */
+export function buildRemotePathCandidates(
+  rawQuery: string,
+  currentPath: string,
+): string[] {
+  const cleaned = stripPathDecorations(rawQuery).replace(/\\/g, "/");
+  if (!cleaned) return [];
+
+  if (cleaned === "~" || cleaned.startsWith("~/") || cleaned.startsWith("/")) {
+    return [normalizePosixSegments(cleaned)];
+  }
+
+  const base = currentPath.trim() || "~";
+  const candidates: string[] = [];
+  const pushUnique = (p: string) => {
+    const normalized = normalizePosixSegments(p);
+    if (normalized && !candidates.includes(normalized)) {
+      candidates.push(normalized);
+    }
+  };
+
+  if (cleaned.startsWith("./") || cleaned.startsWith("../")) {
+    pushUnique(joinRemotePath(base, cleaned));
+    return candidates;
+  }
+
+  // Try relative to current directory first (if currentPath is "/", this already becomes "/private/tmp/...")
+  pushUnique(joinRemotePath(base, cleaned));
+  // Also try treating it as root-absolute (covers pasting "private/tmp/..." while browsing "~" or a project)
+  pushUnique(`/${cleaned}`);
+  return candidates;
+}
+
+/**
+ * Returns true if any segment in `remotePath` is a dotfile/dotdir (excluding `.` and `..`).
+ */
+export function hasHiddenPathSegment(remotePath: string): boolean {
+  return remotePath
+    .split("/")
+    .some((seg) => seg.length > 1 && seg.startsWith(".") && seg !== "..");
+}
+
+/**
+ * Recursively find a node by exact path inside a static tree (used in non-live/test mode).
+ */
+export function findNodeByPathInTree(
+  nodes: readonly PrecisionFileNode[],
+  targetPath: string,
+): PrecisionFileNode | null {
+  const normalized = targetPath.replace(/\/+$/, "") || "/";
+  for (const node of nodes) {
+    const nodePath = node.path.replace(/\/+$/, "") || "/";
+    if (nodePath === normalized) return node;
+    if (node.children && node.children.length > 0) {
+      const found = findNodeByPathInTree(node.children, normalized);
+      if (found) return found;
+    }
+  }
+  return null;
+}

@@ -35,6 +35,12 @@ export interface RemoteFilePreview {
   content: string;
   isBinary: boolean;
   sha256?: string;
+  /** Preserves original UTF-8 BOM when saving edited text back to disk. */
+  hasBom?: boolean;
+  /** Preserves original CRLF vs LF line endings when saving edited text back to disk. */
+  lineEnding?: "lf" | "crlf";
+  /** True when the file had invalid UTF-8 byte sequences (cannot safely round-trip via editor). */
+  isLossyUtf8?: boolean;
 }
 
 export interface UsePrecisionRemoteFilesResult {
@@ -389,6 +395,63 @@ function isBinaryMime(mime: string): boolean {
 }
 
 /**
+ * Encodes a UTF-8 string into base64 for `writeFile` (`PUT /fs/write`),
+ * handling arbitrary Unicode (CJK, emoji) and empty strings safely.
+ */
+export function encodeUtf8ToBase64(text: string): string {
+  const bytes = new TextEncoder().encode(text);
+  return encodeBytesToBase64(bytes);
+}
+
+function encodeBytesToBase64(bytes: Uint8Array): string {
+  if (bytes.length === 0) return "";
+  if (typeof globalThis.btoa === "function") {
+    let binary = "";
+    const chunkSize = 0x8000;
+    for (let i = 0; i < bytes.length; i += chunkSize) {
+      const slice = bytes.subarray(i, i + chunkSize);
+      binary += String.fromCharCode(...slice);
+    }
+    return globalThis.btoa(binary);
+  }
+  const bufCtor = (
+    globalThis as {
+      Buffer?: {
+        from(input: Uint8Array): { toString(encoding: string): string };
+      };
+    }
+  ).Buffer;
+  if (bufCtor) {
+    return bufCtor.from(bytes).toString("base64");
+  }
+  throw new Error("Base64 encoder unavailable in this runtime");
+}
+
+/**
+ * Restores original CRLF line endings and UTF-8 BOM (if present when loaded)
+ * before encoding edited text for `PUT /fs/write`.
+ */
+export function encodeTextForRemoteWrite(
+  text: string,
+  opts?: { hasBom?: boolean; lineEnding?: "lf" | "crlf" },
+): string {
+  const normalized =
+    opts?.lineEnding === "crlf"
+      ? text.replace(/\r\n/g, "\n").replace(/\n/g, "\r\n")
+      : text;
+  const payloadBytes = new TextEncoder().encode(normalized);
+  if (!opts?.hasBom) {
+    return encodeBytesToBase64(payloadBytes);
+  }
+  const withBom = new Uint8Array(3 + payloadBytes.length);
+  withBom[0] = 0xef;
+  withBom[1] = 0xbb;
+  withBom[2] = 0xbf;
+  withBom.set(payloadBytes, 3);
+  return encodeBytesToBase64(withBom);
+}
+
+/**
  * Decodes a base64 payload from `readFile` into bytes and UTF-8 text.
  */
 export function decodeBase64ToBytes(base64: string): Uint8Array {
@@ -434,18 +497,46 @@ export function decodeRemoteFilePreview(
     (!isKnownText &&
       isBinaryMime(file.mime) &&
       !(isGenericOctet && looksLikeUtf8Text(bytes)));
-  const content = isBinary
-    ? ""
-    : new TextDecoder("utf-8", { fatal: false }).decode(bytes);
-  return {
+  const hasBom =
+    !isBinary &&
+    bytes.length >= 3 &&
+    bytes[0] === 0xef &&
+    bytes[1] === 0xbb &&
+    bytes[2] === 0xbf;
+  const textBytes = hasBom ? bytes.subarray(3) : bytes;
+  let content = "";
+  let isLossyUtf8 = false;
+  if (!isBinary) {
+    try {
+      content = new TextDecoder("utf-8", {
+        fatal: true,
+        ignoreBOM: true,
+      }).decode(textBytes);
+    } catch {
+      isLossyUtf8 = true;
+      content = new TextDecoder("utf-8", {
+        fatal: false,
+        ignoreBOM: true,
+      }).decode(textBytes);
+    }
+  }
+  const lineEnding: "lf" | "crlf" =
+    !isBinary && content.includes("\r\n") ? "crlf" : "lf";
+  const displayContent =
+    lineEnding === "crlf" ? content.replace(/\r\n/g, "\n") : content;
+  const result: RemoteFilePreview = {
     path: file.path || requestedPath,
     name: file.name,
     mime: file.mime,
     size: file.size,
-    content,
+    content: displayContent,
     isBinary,
     sha256: file.sha256,
   };
+  if (hasBom) result.hasBom = true;
+  if (lineEnding === "crlf") result.lineEnding = "crlf";
+  if (isLossyUtf8) result.isLossyUtf8 = true;
+  return result;
 }
 
 export interface FetchPrecisionEntriesParams {

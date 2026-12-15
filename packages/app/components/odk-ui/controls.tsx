@@ -178,6 +178,28 @@ export function Textarea({
   return <CossTextarea size={size} className={cn(scaleClass, className)} {...props} />;
 }
 
+/**
+ * ODK CodeEditorTextarea — full-height monospace file editor backed by Coss UI Textarea.
+ * Encapsulates monospace typography and sizing inside `odk-ui` so screen files never
+ * override `h-*`, `leading-*`, or `text-*` directly on `Textarea`.
+ */
+export function CodeEditorTextarea({
+  className,
+  ...props
+}: Omit<TextareaProps, "size">): React.ReactElement {
+  return (
+    <CossTextarea
+      size="sm"
+      spellCheck={false}
+      className={cn(
+        "h-full min-h-[280px] flex-1 resize-none font-mono text-xs leading-[19px] sm:text-xs",
+        className,
+      )}
+      {...props}
+    />
+  );
+}
+
 export type SwitchProps = React.ComponentProps<typeof CossSwitch>;
 
 /**

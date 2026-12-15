@@ -1152,8 +1152,15 @@ export function PrecisionLiveBridge({
                   }
                 }}
                 onOpenFileLink={(filePath, targetMachineId) => {
+                  const resolvedMachineId =
+                    targetMachineId ||
+                    activeThread?.machineId ||
+                    primaryMachine?.id ||
+                    hubChat.hubStatus.machineId ||
+                    "";
+                  if (!resolvedMachineId) return;
                   setFocusedFileTarget({
-                    machineId: targetMachineId,
+                    machineId: resolvedMachineId,
                     path: filePath,
                     cwd: activeThread?.cwd,
                   });

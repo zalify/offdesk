@@ -1,7 +1,10 @@
 import { describe, expect, it, vi } from "vitest";
 import type { DirEntry } from "@offdesk/shared";
 import {
+  decodeBase64ToBytes,
   decodeRemoteFilePreview,
+  encodeTextForRemoteWrite,
+  encodeUtf8ToBase64,
   fetchPrecisionRemoteEntries,
   fetchPrecisionRemotePreview,
   joinRemotePath,
@@ -302,6 +305,51 @@ describe("fetchPrecisionRemotePreview & decodeRemoteFilePreview", () => {
 
     expect(preview.isBinary).toBe(true);
     expect(preview.content).toBe("");
+  });
+
+  it("round-trips UTF-8 text (empty, ASCII, CJK, emoji) and preserves CRLF + BOM on write", () => {
+    for (const sample of [
+      "",
+      "apify_api_secret_token_12345\n",
+      "你好世界 · ODK 文件编辑 🚀\n",
+    ]) {
+      const b64 = encodeUtf8ToBase64(sample);
+      const decoded = new TextDecoder("utf-8").decode(decodeBase64ToBytes(b64));
+      expect(decoded).toBe(sample);
+    }
+
+    // Simulate a Windows CRLF file with UTF-8 BOM
+    const rawWithBomAndCrlf = new Uint8Array([
+      0xef,
+      0xbb,
+      0xbf,
+      ...new TextEncoder().encode("line1\r\nline2\r\n"),
+    ]);
+    const loaded = decodeRemoteFilePreview(
+      {
+        name: "win.txt",
+        path: "/tmp/win.txt",
+        mime: "text/plain",
+        size: rawWithBomAndCrlf.length,
+        data_base64: bytesToBase64(rawWithBomAndCrlf),
+        sha256: "deadbeef",
+      },
+      "/tmp/win.txt",
+    );
+    expect(loaded.hasBom).toBe(true);
+    expect(loaded.lineEnding).toBe("crlf");
+    expect(loaded.content).toBe("line1\nline2\n");
+    expect(loaded.isLossyUtf8).toBeUndefined();
+
+    const savedB64 = encodeTextForRemoteWrite("line1\nline2-edited\n", {
+      hasBom: loaded.hasBom,
+      lineEnding: loaded.lineEnding,
+    });
+    const savedBytes = decodeBase64ToBytes(savedB64);
+    expect(Array.from(savedBytes.slice(0, 3))).toEqual([0xef, 0xbb, 0xbf]);
+    expect(new TextDecoder("utf-8").decode(savedBytes.slice(3))).toBe(
+      "line1\r\nline2-edited\r\n",
+    );
   });
 
   it("returns null preview gracefully when disconnected or read fails", async () => {

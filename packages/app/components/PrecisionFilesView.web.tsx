@@ -1,11 +1,15 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
+  RemoteFileError,
   fsOp,
+  listDirectory as apiListDirectory,
+  readFile as apiReadFile,
   uploadAbort,
   uploadBegin,
   uploadChunk,
   uploadEnd,
 } from "@/lib/api";
+import { pathBasename } from "@/lib/assistantAttach";
 import { cn } from "@/lib/cn";
 import { uploadToDirectory } from "@/lib/fileManager";
 import { useI18n } from "@/lib/i18n";
@@ -14,10 +18,13 @@ import {
   DEFAULT_PINNED_FOLDERS,
   DEFAULT_TREES_BY_MACHINE,
   buildBreadcrumbSegments,
+  buildRemotePathCandidates,
   cacheKeyOf,
   createInitialSelectedFile,
   filterFileNodes,
+  findNodeByPathInTree,
   getParentRemotePath,
+  hasHiddenPathSegment,
   joinRemotePath,
   type FilesMachineOption,
   type GitFileMarker,
@@ -113,9 +120,12 @@ export function PrecisionFilesView({
   const [creatingFolder, setCreatingFolder] = useState(false);
   const [newFolderName, setNewFolderName] = useState("");
   const [busyAction, setBusyAction] = useState(false);
+  const [resolvingPath, setResolvingPath] = useState(false);
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const loadedKeysRef = useRef<Set<string>>(new Set());
+  const pathLookupSeqRef = useRef(0);
+  const resolvingPathRef = useRef(false);
 
   // Sync machineId when real machines arrive asynchronously
   useEffect(() => {
@@ -200,6 +210,9 @@ export function PrecisionFilesView({
       if (nextMachineId && nextMachineId !== machineId) {
         setMachineId(nextMachineId);
       }
+      pathLookupSeqRef.current += 1;
+      resolvingPathRef.current = false;
+      setResolvingPath(false);
       setCurrentPath(nextPath);
       setFilterQuery("");
       setExpandedDirs({});
@@ -251,6 +264,124 @@ export function PrecisionFilesView({
       onSelectFile?.(node);
     },
     [mode, onSelectFile],
+  );
+
+  const handleSubmitPathQuery = useCallback(
+    async (rawQuery: string) => {
+      const trimmed = rawQuery.trim();
+      if (!trimmed || !machineId || resolvingPathRef.current) return;
+      const candidates = buildRemotePathCandidates(trimmed, currentPath);
+      if (candidates.length === 0) return;
+
+      if (!liveMode) {
+        const tree = treesByMachine[machineId] ?? [];
+        for (const candidate of candidates) {
+          const hit = findNodeByPathInTree(tree, candidate);
+          if (hit) {
+            if (hit.kind === "dir") {
+              handleNavigateDir(hit.path);
+            } else {
+              handleSelectFileNode(hit);
+              setFilterQuery("");
+            }
+            return;
+          }
+        }
+        setErrorMsg(
+          isZh ? `找不到路径：${trimmed}` : `Path not found: ${trimmed}`,
+        );
+        return;
+      }
+
+      const seq = (pathLookupSeqRef.current += 1);
+      resolvingPathRef.current = true;
+      setResolvingPath(true);
+      setErrorMsg(null);
+
+      const openResolvedFile = (
+        resolvedPath: string,
+        name: string,
+        needHidden: boolean,
+      ) => {
+        const parent = getParentRemotePath(resolvedPath) ?? "/";
+        if (needHidden && !showHidden) setShowHidden(true);
+        setCurrentPath(parent);
+        setExpandedDirs({});
+        setFilterQuery("");
+        void loadDirectory(machineId, parent, { hidden: needHidden });
+        handleSelectFileNode({
+          id: `file:${resolvedPath}`,
+          name: name || pathBasename(resolvedPath),
+          path: resolvedPath,
+          kind: "file",
+        });
+      };
+
+      let lastRealError: string | null = null;
+      try {
+        for (const candidate of candidates) {
+          if (pathLookupSeqRef.current !== seq) return;
+          const needHidden = showHidden || hasHiddenPathSegment(candidate);
+          try {
+            const file = await apiReadFile(machineId, candidate, currentPath);
+            if (pathLookupSeqRef.current !== seq) return;
+            openResolvedFile(file.path || candidate, file.name, needHidden);
+            return;
+          } catch (readErr) {
+            if (pathLookupSeqRef.current !== seq) return;
+            if (readErr instanceof RemoteFileError && readErr.code === "too_large") {
+              const resolvedPath = readErr.path || candidate;
+              openResolvedFile(resolvedPath, pathBasename(resolvedPath), needHidden);
+              return;
+            }
+            const errCode =
+              readErr instanceof RemoteFileError ? readErr.code : null;
+            if (errCode !== "not_found") {
+              try {
+                await apiListDirectory(machineId, candidate, {
+                  showHidden: needHidden,
+                });
+                if (pathLookupSeqRef.current !== seq) return;
+                if (needHidden && !showHidden) setShowHidden(true);
+                setCurrentPath(candidate);
+                setFilterQuery("");
+                setExpandedDirs({});
+                setMobilePreviewOpen(false);
+                setErrorMsg(null);
+                void loadDirectory(machineId, candidate, { hidden: needHidden });
+                return;
+              } catch {
+                // Not a directory either; preserve non-not_found error (e.g. permission_denied, timeout)
+                if (readErr instanceof Error && readErr.message) {
+                  lastRealError = readErr.message;
+                }
+              }
+            }
+          }
+        }
+        if (pathLookupSeqRef.current !== seq) return;
+        setErrorMsg(
+          lastRealError ??
+            (isZh ? `找不到路径：${trimmed}` : `Path not found: ${trimmed}`),
+        );
+      } finally {
+        if (pathLookupSeqRef.current === seq) {
+          resolvingPathRef.current = false;
+          setResolvingPath(false);
+        }
+      }
+    },
+    [
+      currentPath,
+      handleNavigateDir,
+      handleSelectFileNode,
+      isZh,
+      liveMode,
+      loadDirectory,
+      machineId,
+      showHidden,
+      treesByMachine,
+    ],
   );
 
   const handleCreateFolder = async (e: React.FormEvent) => {
@@ -445,6 +576,8 @@ export function PrecisionFilesView({
         onTriggerUpload={() => fileInputRef.current?.click()}
         onRefresh={handleRefresh}
         onFilterChange={setFilterQuery}
+        onSubmitPathQuery={(q) => void handleSubmitPathQuery(q)}
+        resolvingPath={resolvingPath}
         onReferenceInChat={onReferenceInChat}
       />
     );
@@ -497,6 +630,8 @@ export function PrecisionFilesView({
           filterQuery={filterQuery}
           filterPlaceholder={t("files.filterPlaceholder")}
           onFilterChange={setFilterQuery}
+          onSubmitPathQuery={(q) => void handleSubmitPathQuery(q)}
+          resolvingPath={resolvingPath}
           pinnedFolders={pinnedFolders}
           machineId={machineId}
           currentPath={currentPath}

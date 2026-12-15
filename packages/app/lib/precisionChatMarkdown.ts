@@ -34,7 +34,8 @@ export function isCompactionSummaryMessage(rawText: string): boolean {
 }
 
 /**
- * Extract a decoded filesystem path from a `file://` href (stripping any `#L10-L20` fragment).
+ * Extract a decoded filesystem path from a `file://` href (stripping any `#L10-L20`
+ * fragment or trailing `:123` / `:123:45` line/column suffix).
  */
 export function parseFileHrefPath(href: string): string | null {
   const trimmed = href.trim();
@@ -42,11 +43,225 @@ export function parseFileHrefPath(href: string): string | null {
   const withoutScheme = trimmed.slice("file://".length);
   const hashIdx = withoutScheme.indexOf("#");
   const rawPath = hashIdx >= 0 ? withoutScheme.slice(0, hashIdx) : withoutScheme;
+  let decoded: string;
   try {
-    return decodeURIComponent(rawPath);
+    decoded = decodeURIComponent(rawPath);
   } catch {
-    return rawPath;
+    decoded = rawPath;
   }
+  const clean = decoded.replace(/:\d+(?::\d+)?$/, "").trim();
+  return clean || null;
+}
+
+const KNOWN_ABSOLUTE_ROOT_PREFIXES = new Set([
+  "users",
+  "private",
+  "tmp",
+  "var",
+  "etc",
+  "opt",
+  "home",
+  "volumes",
+  "applications",
+  "library",
+  "system",
+  "usr",
+  "bin",
+  "sbin",
+  "srv",
+  "mnt",
+  "root",
+  "workspace",
+  "workspaces",
+]);
+
+const KNOWN_EXTENSIONLESS_FILENAMES = new Set([
+  "makefile",
+  "dockerfile",
+  "vagrantfile",
+  "gemfile",
+  "podfile",
+  "rakefile",
+  "justfile",
+  "procfile",
+  "license",
+  "readme",
+  "changelog",
+]);
+
+function decodeBasicHtmlEntities(text: string): string {
+  return text
+    .replace(/&amp;/g, "&")
+    .replace(/&lt;/g, "<")
+    .replace(/&gt;/g, ">")
+    .replace(/&quot;/g, '"')
+    .replace(/&#39;/g, "'");
+}
+
+function encodeFileHref(filePath: string): string {
+  // Encode each path segment so spaces/CJK/#/? stay valid in href while keeping `/`
+  const encoded = filePath
+    .split("/")
+    .map((seg) => encodeURIComponent(seg))
+    .join("/");
+  return `file://${encoded}`;
+}
+
+/**
+ * Validate whether a trimmed token is a recognizable local/remote file path
+ * (e.g. `/private/tmp/.../apify_token.txt`, `~/foo/bar.md`, `file:///Users/...`).
+ */
+export function extractClickableFilePath(rawToken: string): string | null {
+  const trimmed = rawToken.trim();
+  if (!trimmed || trimmed.length > 512 || /[\s\r\n<>"]/.test(trimmed)) {
+    return null;
+  }
+  if (/^https?:\/\/|^mailto:|^odk(?:-item)?:\/\//i.test(trimmed)) {
+    return null;
+  }
+  if (trimmed.toLowerCase().startsWith("file://")) {
+    return parseFileHrefPath(trimmed);
+  }
+
+  // Strip optional #L10-L20 or :10:5 line suffix
+  const clean = trimmed
+    .replace(/#L\d+(?:-L?\d+)?$/i, "")
+    .replace(/:\d+(?::\d+)?$/, "");
+
+  if (clean.startsWith("~/")) {
+    const rest = clean.slice(2);
+    if (!rest || rest.endsWith("/")) return null;
+    return clean;
+  }
+
+  if (!clean.startsWith("/") || clean.startsWith("//")) return null;
+  const segments = clean.slice(1).split("/").filter(Boolean);
+  if (segments.length < 2) return null;
+  if (clean.endsWith("/")) return null;
+
+  const firstSeg = segments[0].toLowerCase();
+  const lastSeg = segments[segments.length - 1];
+  const hasFileExt =
+    /\.([a-zA-Z0-9]{1,12})$/.test(lastSeg) && !lastSeg.startsWith("..");
+  const isKnownDotfile = /^\.[a-zA-Z0-9._-]{1,40}$/.test(lastSeg);
+  const isKnownNoExt = KNOWN_EXTENSIONLESS_FILENAMES.has(lastSeg.toLowerCase());
+
+  // Always require a file-like leaf (extension, dotfile, or known extensionless filename)
+  // so plain directory paths like `/Users/foo` or `/tmp/build` aren't falsely linked.
+  if (!hasFileExt && !isKnownDotfile && !isKnownNoExt) {
+    return null;
+  }
+  // Avoid false positives on REST API routes like `/api/v1/users.json`
+  if (firstSeg === "api" || firstSeg === "v1" || firstSeg === "v2") {
+    return null;
+  }
+  if (KNOWN_ABSOLUTE_ROOT_PREFIXES.has(firstSeg) || segments.length >= 2) {
+    return clean;
+  }
+  return null;
+}
+
+const BARE_FILE_PATH_IN_TEXT_RE =
+  /(^|[\s([（【「，。、；：,:;'"`])((?:file:\/\/\/[^\s<>'"&)\]】），。、；：,]+|~\/[A-Za-z0-9._~/@+-]+|\/[A-Za-z0-9._@+-]+(?:\/[A-Za-z0-9._@+-]+)+)(?::\d+(?::\d+)?)?(?:#L\d+(?:-L?\d+)?)?)/g;
+
+function trimTrailingPathPunctuation(token: string): {
+  core: string;
+  trail: string;
+} {
+  let core = token;
+  let trail = "";
+  while (core.length > 0 && /[.,;:!?'"\])）】」，。；：]$/.test(core)) {
+    // Keep closing paren only if balanced inside the path itself
+    if (
+      core.endsWith(")") &&
+      (core.match(/\(/g)?.length ?? 0) >= (core.match(/\)/g)?.length ?? 0)
+    ) {
+      break;
+    }
+    trail = core.slice(-1) + trail;
+    core = core.slice(0, -1);
+  }
+  return { core, trail };
+}
+
+/**
+ * Post-process rendered Markdown HTML to turn recognizable file paths in:
+ * 1. Single-line fenced code blocks (`<pre><code>/private/tmp/...</code></pre>`)
+ * 2. Inline code spans (`<code>/private/tmp/...</code>`)
+ * 3. Plain prose text (`file:///...`, `~/...`, `/Users/...`, `/private/tmp/...`)
+ * into clickable `<a href="file://..." class="odk-file-link">` anchors that open
+ * directly in the right-side file inspector panel.
+ */
+export function linkifyFilePathsInHtml(html: string): string {
+  if (!html || (!html.includes("/") && !html.includes("file://"))) return html;
+  const parts = html.split(
+    /(<a\b[\s\S]*?<\/a>|<pre\b[\s\S]*?<\/pre>|<code\b[\s\S]*?<\/code>|<[^>]+>)/gi,
+  );
+  return parts
+    .map((part, idx) => {
+      if (idx % 2 === 1) {
+        const lower = part.toLowerCase();
+        // Never nest inside existing anchors
+        if (lower.startsWith("<a")) return part;
+
+        // Single-line fenced code block containing only a file path
+        if (lower.startsWith("<pre")) {
+          const m =
+            /^(<pre\b[^>]*><code\b[^>]*>)([\s\S]*?)(<\/code><\/pre>)$/i.exec(
+              part,
+            );
+          if (!m) return part;
+          const decoded = decodeBasicHtmlEntities(m[2]).trim();
+          if (!decoded || decoded.includes("\n")) return part;
+          const filePath = extractClickableFilePath(decoded);
+          if (!filePath) return part;
+          const href = encodeFileHref(filePath);
+          return `${m[1]}<a href="${escapeHtml(href)}" class="odk-file-link" data-file-path="${escapeHtml(filePath)}">${escapeHtml(decoded)}</a>${m[3]}`;
+        }
+
+        // Inline code span containing only a file path
+        if (lower.startsWith("<code")) {
+          const m = /^(<code\b[^>]*>)([\s\S]*?)(<\/code>)$/i.exec(part);
+          if (!m) return part;
+          const decoded = decodeBasicHtmlEntities(m[2]).trim();
+          if (!decoded || decoded.includes("\n")) return part;
+          const filePath = extractClickableFilePath(decoded);
+          if (!filePath) return part;
+          const href = encodeFileHref(filePath);
+          return `<a href="${escapeHtml(href)}" class="odk-file-link" data-file-path="${escapeHtml(filePath)}">${part}</a>`;
+        }
+
+        // Other HTML tags: leave untouched
+        return part;
+      }
+
+      // Plain text node: linkify bare file paths
+      return part.replace(
+        BARE_FILE_PATH_IN_TEXT_RE,
+        (
+          fullMatch,
+          lead: string,
+          rawToken: string,
+          offset: number,
+          source: string,
+        ) => {
+          // Reject Windows drive paths like `C:/Users/foo.txt` where `:` is matched as lead
+          if (
+            lead === ":" &&
+            offset > 0 &&
+            /[A-Za-z]/.test(source.charAt(offset - 1))
+          ) {
+            return fullMatch;
+          }
+          const { core, trail } = trimTrailingPathPunctuation(rawToken);
+          const filePath = extractClickableFilePath(decodeBasicHtmlEntities(core));
+          if (!filePath) return fullMatch;
+          const href = encodeFileHref(filePath);
+          return `${lead}<a href="${escapeHtml(href)}" class="odk-file-link" data-file-path="${escapeHtml(filePath)}">${core}</a>${trail}`;
+        },
+      );
+    })
+    .join("");
 }
 
 /**
@@ -139,11 +354,23 @@ function normalizeBareUrlsAroundCjk(markdown: string): string {
     .join("");
 }
 
+export interface RenderSafeMarkdownOptions {
+  /**
+   * When true, auto-linkify file paths in prose, inline code, and single-line
+   * fenced code blocks into `file://` anchors. Enabled only in Chat where a
+   * click handler opens the right-side file inspector panel.
+   */
+  linkifyFilePaths?: boolean;
+}
+
 /**
  * Render Agent Markdown safely into HTML using `marked` (escaping raw HTML blocks
  * without double-escaping characters inside inline/fenced code spans).
  */
-export function renderSafeMarkdownHtml(markdown: string): string {
+export function renderSafeMarkdownHtml(
+  markdown: string,
+  opts?: RenderSafeMarkdownOptions,
+): string {
   if (!markdown.trim()) return "";
   const renderer = new marked.Renderer();
   renderer.html = ({ text }: { text: string }) => escapeHtml(text);
@@ -156,7 +383,7 @@ export function renderSafeMarkdownHtml(markdown: string): string {
     async: false,
     renderer,
   });
-  return typeof rendered === "string"
-    ? fixCjkEmphasisInHtml(rendered)
-    : escapeHtml(markdown);
+  if (typeof rendered !== "string") return escapeHtml(markdown);
+  const fixed = fixCjkEmphasisInHtml(rendered);
+  return opts?.linkifyFilePaths ? linkifyFilePathsInHtml(fixed) : fixed;
 }
