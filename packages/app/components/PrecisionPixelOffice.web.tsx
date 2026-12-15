@@ -975,47 +975,55 @@ export function PrecisionPixelOffice({
                         <Loader2 size={12} className="animate-spin text-brand" />
                       ) : null}
                     </div>
-                    <Select
-                      value={
-                        selectedAgent.spaceId ?? PIXEL_OFFICE_UNASSIGNED_SPACE_ID
+                    {(() => {
+                      const unassignedLabel = isZh
+                        ? "默认空间（未分组）"
+                        : "Default Space (Unassigned)";
+                      const moveSpaceItems: Record<string, string> = {
+                        [PIXEL_OFFICE_UNASSIGNED_SPACE_ID]: unassignedLabel,
+                      };
+                      for (const space of resolvedSpaces) {
+                        moveSpaceItems[space.id] =
+                          space.kind === "cloud"
+                            ? `${space.name} (${isZh ? "云端" : "Cloud"})`
+                            : space.name;
                       }
-                      disabled={movingAgentId === selectedAgent.id}
-                      onValueChange={(val) => void handleMoveSpaceChange(val)}
-                    >
-                      <SelectTrigger
-                        size="sm"
-                        data-testid="pixel-office-move-space-select"
-                      >
-                        <SelectValue
-                          placeholder={
-                            isZh ? "选择所属空间" : "Select Space"
-                          }
+                      const currentSpaceVal =
+                        selectedAgent.spaceId ?? PIXEL_OFFICE_UNASSIGNED_SPACE_ID;
+                      const currentSpaceLabel =
+                        moveSpaceItems[currentSpaceVal] ?? unassignedLabel;
+                      return (
+                        <Select
+                          items={moveSpaceItems}
+                          value={currentSpaceVal}
+                          disabled={movingAgentId === selectedAgent.id}
+                          onValueChange={(val) => void handleMoveSpaceChange(val)}
                         >
-                          {(val: string | null) => {
-                            if (!val || val === PIXEL_OFFICE_UNASSIGNED_SPACE_ID) {
-                              return isZh ? "默认空间（未分组）" : "Default Space (Unassigned)";
-                            }
-                            const found = resolvedSpaces.find((s) => s.id === val);
-                            if (!found) return val;
-                            return found.kind === "cloud"
-                              ? `${found.name} (${isZh ? "云端" : "Cloud"})`
-                              : found.name;
-                          }}
-                        </SelectValue>
-                      </SelectTrigger>
-                      <SelectPopup>
-                        <SelectItem value={PIXEL_OFFICE_UNASSIGNED_SPACE_ID}>
-                          {isZh ? "默认空间（未分组）" : "Default Space (Unassigned)"}
-                        </SelectItem>
-                        {resolvedSpaces.map((space) => (
-                          <SelectItem key={space.id} value={space.id}>
-                            {space.kind === "cloud"
-                              ? `${space.name} (${isZh ? "云端" : "Cloud"})`
-                              : space.name}
-                          </SelectItem>
-                        ))}
-                      </SelectPopup>
-                    </Select>
+                          <SelectTrigger
+                            size="sm"
+                            data-testid="pixel-office-move-space-select"
+                          >
+                            <SelectValue
+                              placeholder={
+                                isZh ? "选择所属空间" : "Select Space"
+                              }
+                            >
+                              {currentSpaceLabel}
+                            </SelectValue>
+                          </SelectTrigger>
+                          <SelectPopup>
+                            <SelectItem value={PIXEL_OFFICE_UNASSIGNED_SPACE_ID}>
+                              {unassignedLabel}
+                            </SelectItem>
+                            {resolvedSpaces.map((space) => (
+                              <SelectItem key={space.id} value={space.id}>
+                                {moveSpaceItems[space.id]}
+                              </SelectItem>
+                            ))}
+                          </SelectPopup>
+                        </Select>
+                      );
+                    })()}
                     {moveError ? (
                       <span className="text-xs text-danger" role="alert">
                         {moveError}

@@ -96,4 +96,23 @@ describe("ODK UI architecture boundary (Coss UI -> odk-ui -> screens)", () => {
     }
     expect(violations).toEqual([]);
   });
+
+  it("forbids bare self-closing <SelectValue /> (Base UI renders raw value/UUID without explicit label)", () => {
+    const violations: string[] = [];
+    const webFiles = (fs.readdirSync(COMPONENTS_DIR) as string[]).filter(
+      (f: string) => f.endsWith(".web.tsx"),
+    );
+    const bareSelectValue = /<SelectValue\b[^>]*\/>/g;
+    for (const file of webFiles) {
+      const src: string = fs.readFileSync(
+        path.join(COMPONENTS_DIR, file),
+        "utf8",
+      );
+      const matches = src.match(bareSelectValue);
+      if (matches && matches.length > 0) {
+        violations.push(`${file}: ${matches.join(", ")}`);
+      }
+    }
+    expect(violations).toEqual([]);
+  });
 });

@@ -162,29 +162,41 @@ export function CloudMigrationBanner({
 
       {unmigrated.total > 0 ? (
         <div className="flex shrink-0 items-center gap-2">
-          {teams.length > 0 ? (
-            <Select
-              value={targetTeam}
-              onValueChange={(value) => {
-                if (typeof value === "string") setTargetTeam(value);
-              }}
-              disabled={migrating}
-            >
-              <SelectTrigger size="sm" className="h-7 min-w-[120px] text-xs">
-                <SelectValue />
-              </SelectTrigger>
-              <SelectPopup>
-                <SelectItem value={PERSONAL_TEAM_VALUE}>
-                  {isZh ? "个人清单" : "Personal"}
-                </SelectItem>
-                {teams.map((team) => (
-                  <SelectItem key={team.id} value={team.id}>
-                    {team.name} ({team.key})
+          {teams.length > 0 ? (() => {
+            const personalLabel = isZh ? "个人清单" : "Personal";
+            const teamSelectItems: Record<string, string> = {
+              [PERSONAL_TEAM_VALUE]: personalLabel,
+            };
+            for (const team of teams) {
+              teamSelectItems[team.id] = `${team.name} (${team.key})`;
+            }
+            const selectedTeamLabel =
+              teamSelectItems[targetTeam] ?? personalLabel;
+            return (
+              <Select
+                items={teamSelectItems}
+                value={targetTeam}
+                onValueChange={(value) => {
+                  if (typeof value === "string") setTargetTeam(value);
+                }}
+                disabled={migrating}
+              >
+                <SelectTrigger size="sm" className="h-7 min-w-[120px] text-xs">
+                  <SelectValue>{selectedTeamLabel}</SelectValue>
+                </SelectTrigger>
+                <SelectPopup>
+                  <SelectItem value={PERSONAL_TEAM_VALUE}>
+                    {personalLabel}
                   </SelectItem>
-                ))}
-              </SelectPopup>
-            </Select>
-          ) : null}
+                  {teams.map((team) => (
+                    <SelectItem key={team.id} value={team.id}>
+                      {teamSelectItems[team.id]}
+                    </SelectItem>
+                  ))}
+                </SelectPopup>
+              </Select>
+            );
+          })() : null}
           <Button
             size="sm"
             variant="default"

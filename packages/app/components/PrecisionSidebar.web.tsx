@@ -346,35 +346,49 @@ export function PrecisionSidebar({
         </div>
 
         {/* Linear/Slack-style Org → Space global switcher (keeps all 5 primary nav items intact) */}
-        {unifiedSpaces.length > 0 && onSelectSpace ? (
-          <div style={noDragRegionStyle} data-testid="precision-org-space-switcher">
-            <Select
-              value={activeSpaceId}
-              onValueChange={(val) => {
-                if (typeof val === "string") onSelectSpace(val);
-              }}
-            >
-              <SelectTrigger size="sm" className="w-full">
-                <SelectValue
-                  placeholder={orgName || (isZh ? "我的总部" : "My HQ")}
-                />
-              </SelectTrigger>
-              <SelectPopup>
-                <SelectItem value={ORG_OVERVIEW_SCOPE_ID}>
-                  {orgName || (isZh ? "我的总部" : "My HQ")}
-                  {isZh ? "（Org 总览）" : " (Org)"}
-                </SelectItem>
-                {unifiedSpaces.map((sp) => (
-                  <SelectItem key={sp.id} value={sp.id}>
-                    {sp.kind === "cloud"
-                      ? `${sp.name} · ${isZh ? "云端" : "Cloud"}`
-                      : sp.name}
+        {unifiedSpaces.length > 0 && onSelectSpace ? (() => {
+          const orgOverviewLabel = `${orgName || (isZh ? "我的总部" : "My HQ")}${isZh ? "（Org 总览）" : " (Org)"}`;
+          const spaceSelectItems: Record<string, string> = {
+            [ORG_OVERVIEW_SCOPE_ID]: orgOverviewLabel,
+          };
+          for (const sp of unifiedSpaces) {
+            spaceSelectItems[sp.id] =
+              sp.kind === "cloud"
+                ? `${sp.name} · ${isZh ? "云端" : "Cloud"}`
+                : sp.name;
+          }
+          const activeSpaceLabel =
+            spaceSelectItems[activeSpaceId] ?? orgOverviewLabel;
+          return (
+            <div style={noDragRegionStyle} data-testid="precision-org-space-switcher">
+              <Select
+                items={spaceSelectItems}
+                value={activeSpaceId}
+                onValueChange={(val) => {
+                  if (typeof val === "string") onSelectSpace(val);
+                }}
+              >
+                <SelectTrigger size="sm" className="w-full">
+                  <SelectValue
+                    placeholder={orgName || (isZh ? "我的总部" : "My HQ")}
+                  >
+                    {activeSpaceLabel}
+                  </SelectValue>
+                </SelectTrigger>
+                <SelectPopup>
+                  <SelectItem value={ORG_OVERVIEW_SCOPE_ID}>
+                    {orgOverviewLabel}
                   </SelectItem>
-                ))}
-              </SelectPopup>
-            </Select>
-          </div>
-        ) : null}
+                  {unifiedSpaces.map((sp) => (
+                    <SelectItem key={sp.id} value={sp.id}>
+                      {spaceSelectItems[sp.id]}
+                    </SelectItem>
+                  ))}
+                </SelectPopup>
+              </Select>
+            </div>
+          );
+        })() : null}
 
         {activeNav === "bots" && onNewAgent ? (
           <Button
