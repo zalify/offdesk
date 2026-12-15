@@ -31,7 +31,10 @@ import {
   buildQuestionKeystrokes,
   type QuestionAnswerSelection,
 } from "@/lib/questionKeystrokes";
-import type { SessionUsageSummary } from "@/lib/composerEngineControls";
+import {
+  mergeSessionUsage,
+  type SessionUsageSummary,
+} from "@/lib/composerEngineControls";
 import type { ChatAgentActivity } from "@/components/PrecisionChatPane.web";
 
 const OPTIMISTIC_TURNS_STORAGE_KEY = "odk:pending-optimistic-turns:v1";
@@ -300,12 +303,14 @@ export function usePrecisionTranscripts({
         );
         if (res.usage) {
           const nextUsage = res.usage;
+          const isIncremental = Boolean(after);
+          const hasNewMessages = res.messages.length > 0;
           setUsageByThread((prev) => ({
             ...prev,
-            [thread.id]: {
-              ...prev[thread.id],
-              ...nextUsage,
-            },
+            [thread.id]: mergeSessionUsage(prev[thread.id], nextUsage, {
+              isIncremental,
+              hasNewMessages,
+            }),
           }));
         }
         if (res.messages.length > 0) {
