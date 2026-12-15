@@ -22,12 +22,12 @@ export const colors = {
   // The terminal's own accent (its cursor colour), for prompts drawn on termBg.
   termAccent: 'rgb(var(--color-term-accent))',
   onAccent: 'rgb(var(--color-on-accent))',
-  // The lime fill (primary buttons, "in control") and what sits on it.
-  primary: 'rgb(var(--color-primary))',
+  // Global ODK brand accent (follows active `data-accent` preset & dark mode).
+  primary: 'rgb(var(--color-brand-rgb))',
   onPrimary: 'rgb(var(--color-on-primary))',
   // Text on a waiting/danger fill.
   onErr: 'rgb(var(--color-on-err))',
-  focus: 'rgb(var(--color-focus))',
+  focus: 'rgb(var(--color-brand-rgb))',
 
   // Legacy keys — kept so untouched components keep working.
   background: 'rgb(var(--color-background))',
@@ -37,31 +37,31 @@ export const colors = {
   foreground: 'rgb(var(--color-foreground))',
   foregroundSecondary: 'rgb(var(--color-foreground-secondary))',
   foregroundMuted: 'rgb(var(--color-foreground-muted))',
-  accent: 'rgb(var(--color-accent))',
-  accentDim: 'rgb(var(--color-accent-dim))',
+  accent: 'rgb(var(--color-brand-rgb))',
+  accentDim: 'rgb(var(--color-brand-rgb))',
   danger: 'rgb(var(--color-danger))',
   warning: 'rgb(var(--color-warning))',
   success: 'rgb(var(--color-success))',
   border: 'rgb(var(--color-border))',
-  borderActive: 'rgb(var(--color-border-active))',
+  borderActive: 'rgb(var(--color-brand-rgb))',
 } as const;
 
 // Pre-computed alpha variants.
 export const colorAlpha = {
-  // New design tokens.
-  accentSoft: 'rgb(var(--color-accent) / 0.14)',   // chip fill
-  accentLine: 'rgb(var(--color-accent) / 0.35)',   // chip/border stroke
+  // New design tokens (follows global ODK `--color-brand-rgb` accent preset).
+  accentSoft: 'rgb(var(--color-brand-rgb) / 0.12)',   // chip fill
+  accentLine: 'rgb(var(--color-brand-rgb) / 0.35)',   // chip/border stroke
   dangerSoft: 'rgb(var(--color-err) / 0.25)',
   dangerLine: 'rgb(var(--color-err) / 0.5)',
   overlay: 'rgb(12 12 11 / 0.72)',
 
   // Legacy.
-  accentSubtle: 'rgb(var(--color-accent) / 0.08)',
-  accentLight: 'rgb(var(--color-accent) / 0.1)',
-  accentLight12: 'rgb(var(--color-accent) / 0.12)',
-  accentMedium15: 'rgb(var(--color-accent) / 0.15)',
-  accentMedium: 'rgb(var(--color-accent) / 0.2)',
-  accentBorder: 'rgb(var(--color-accent) / 0.25)',
+  accentSubtle: 'rgb(var(--color-brand-rgb) / 0.08)',
+  accentLight: 'rgb(var(--color-brand-rgb) / 0.1)',
+  accentLight12: 'rgb(var(--color-brand-rgb) / 0.12)',
+  accentMedium15: 'rgb(var(--color-brand-rgb) / 0.15)',
+  accentMedium: 'rgb(var(--color-brand-rgb) / 0.2)',
+  accentBorder: 'rgb(var(--color-brand-rgb) / 0.25)',
   backgroundDim: 'rgb(var(--color-background) / 0.15)',
   backgroundOverlay: 'rgb(var(--color-background) / 0.2)',
   backgroundShadow: 'rgb(0 0 0 / 0.3)',

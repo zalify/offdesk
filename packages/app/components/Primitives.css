@@ -48,7 +48,7 @@
 .odk-chip--waiting{border-color:transparent;background:rgb(var(--color-err));color:rgb(var(--color-on-err));font-weight:600}
 .odk-chip--md{height:24px}
 .odk-chip--agent{height:18px;gap:4px;padding:0 6px;font-weight:400}
-.odk-chip-glyph{color:rgb(var(--color-accent))}
+.odk-chip-glyph{color:rgb(var(--color-brand-rgb))}
 /* A square status block: `waiting`, `2 waiting`. */
 .odk-badge{flex-shrink:0;display:inline-flex;align-items:center;padding:2px 8px;background:rgb(var(--color-err));color:rgb(var(--color-on-err));font-family:var(--font-display);font-size:.75rem;font-weight:600;line-height:1.3;white-space:nowrap}
 
@@ -102,7 +102,7 @@ button.odk-status-end--active.odk-status-btn--end{border-left:0;background:rgb(v
 
 /* ── Tabs ────────────────────────────────────────────────────────── */
 .odk-tab{box-sizing:border-box;display:flex;align-items:center;gap:8px;padding:0 14px;border:0;border-bottom:2px solid transparent;background:transparent;color:rgb(var(--color-fg-3));font-family:var(--font-display);font-size:.78125rem;white-space:nowrap;cursor:pointer}
-.odk-tab[aria-selected=true]{border-bottom-color:rgb(var(--color-accent));color:rgb(var(--color-fg-0))}
+.odk-tab[aria-selected=true]{border-bottom-color:rgb(var(--color-brand-rgb));color:rgb(var(--color-fg-0))}
 .odk-tab-meta{color:rgb(var(--color-fg-3))}
 .odk-tab-alert{color:rgb(var(--color-err))}
 @media(hover:hover){.odk-tab:hover{color:rgb(var(--color-fg-0))}}
@@ -111,10 +111,10 @@ button.odk-status-end--active.odk-status-btn--end{border-left:0;background:rgb(v
 .odk-steps{box-sizing:border-box;flex-shrink:0;display:flex;min-height:40px;margin:0;padding:0 0 0 8px;overflow-x:auto;list-style:none;background:rgb(var(--color-bg-1));border-bottom:1px solid rgb(var(--color-line-soft));scrollbar-width:none}
 .odk-steps .odk-tab{cursor:default}
 .odk-steps .odk-tab--done{color:rgb(var(--color-fg-2))}
-.odk-steps .odk-tab--on{border-bottom-color:rgb(var(--color-accent));color:rgb(var(--color-fg-0))}
+.odk-steps .odk-tab--on{border-bottom-color:rgb(var(--color-brand-rgb));color:rgb(var(--color-fg-0))}
 .odk-steps .odk-tab--failed{border-bottom-color:rgb(var(--color-err))}
 .odk-steps .odk-step-mark{color:inherit}
-.odk-steps .odk-step-mark--active{color:rgb(var(--color-accent))}
+.odk-steps .odk-step-mark--active{color:rgb(var(--color-brand-rgb))}
 .odk-steps .odk-step-mark--failed{color:rgb(var(--color-err))}
 /* All four won't fit on a phone: the marks stay, and the current step's name. */
 @media(max-width:520px){.odk-steps .odk-tab{padding:0 8px}.odk-steps .odk-tab:not(.odk-tab--on) .odk-steps-label{display:none}}
@@ -122,7 +122,7 @@ button.odk-status-end--active.odk-status-btn--end{border-left:0;background:rgb(v
 /* ── Key bar keys (phone, Fold) ─────────────────────────────────── */
 .odk-key{box-sizing:border-box;display:inline-flex;align-items:center;justify-content:center;flex-shrink:0;height:36px;min-width:36px;padding:0 10px;border:1px solid rgb(var(--color-line));border-radius:3px;background:transparent;color:rgb(var(--color-fg-0));font-family:var(--font-display);font-size:.75rem;font-weight:500;line-height:1;white-space:nowrap;cursor:pointer;user-select:none;-webkit-user-select:none}
 .odk-key--accent{border-color:transparent;background:rgb(var(--color-primary));color:rgb(var(--color-on-primary));font-weight:600}
-.odk-key[aria-pressed=true]{border-color:rgb(var(--color-accent));color:rgb(var(--color-accent))}
+.odk-key[aria-pressed=true]{border-color:rgb(var(--color-brand-rgb));color:rgb(var(--color-brand-rgb))}
 .odk-key:disabled{opacity:.4;cursor:not-allowed}
 .odk-key:active{background:rgb(var(--color-bg-3))}
 .odk-key--accent:active{background:rgb(var(--color-primary));filter:brightness(.92)}
@@ -131,7 +131,7 @@ button.odk-status-end--active.odk-status-btn--end{border-left:0;background:rgb(v
 .odk-step{display:flex;align-items:center;gap:14px;padding:14px 0;border-bottom:1px solid rgb(var(--color-line-soft));font-family:var(--font-display);font-size:.875rem}
 .odk-step:last-child{border-bottom:0}
 .odk-step-mark{flex-shrink:0;color:rgb(var(--color-fg-0))}
-.odk-step-mark--active{color:rgb(var(--color-accent))}
+.odk-step-mark--active{color:rgb(var(--color-brand-rgb))}
 .odk-step-mark--failed{color:rgb(var(--color-err))}
 .odk-step-mark--todo{color:rgb(var(--color-fg-3))}
 
@@ -147,7 +147,7 @@ button.odk-status-end--active.odk-status-btn--end{border-left:0;background:rgb(v
 .odk-setup-pair{display:flex;flex-wrap:wrap;align-items:flex-start;gap:28px}
 
 /* The lockup's /dev: lime text on dark, a lime highlight on paper. */
-.odk-wordmark-dev{color:rgb(var(--color-accent))}
+.odk-wordmark-dev{color:rgb(var(--color-brand-rgb))}
 :root:not(.dark) .odk-wordmark-dev{padding:0 3px;background:rgb(var(--color-primary));color:rgb(var(--color-on-primary))}
 
 .odk-cursor{display:inline-block;width:.5em;height:.9em;margin-left:6px;vertical-align:-.1em;background:rgb(var(--color-primary))}
