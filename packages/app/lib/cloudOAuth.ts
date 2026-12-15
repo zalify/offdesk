@@ -1,7 +1,7 @@
 export const CLOUD_OAUTH_CLIENT_ID = "offdesk-app";
 export const CLOUD_OAUTH_SCOPES = "openid profile email offline_access";
-export const CLOUD_OAUTH_DESKTOP_REDIRECT = "dev.offdesk.cloud:/oauth/callback";
-export const CLOUD_OAUTH_IOS_REDIRECT = "so.offdesk.app:/oauth/callback";
+export const CLOUD_OAUTH_DESKTOP_REDIRECT = "dev.offdesk.odk:/oauth/callback";
+export const CLOUD_OAUTH_IOS_REDIRECT = "dev.offdesk.odk:/oauth/callback";
 const PKCE_STORAGE_KEY = "offdesk:cloud:oauth_pkce";
 
 export interface CloudOAuthTokenResponse {

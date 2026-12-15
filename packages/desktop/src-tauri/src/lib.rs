@@ -56,6 +56,7 @@ pub fn run() {
         .plugin(tauri_plugin_notification::init())
         .plugin(tauri_plugin_shell::init())
         .plugin(tauri_plugin_opener::init())
+        .plugin(tauri_plugin_deep_link::init())
         .plugin(tauri_plugin_clipboard_manager::init())
         .plugin(tauri_plugin_process::init());
 
@@ -118,6 +119,23 @@ pub fn run() {
 
     builder
         .setup(|app| {
+            {
+                use tauri::{Emitter, Manager};
+                use tauri_plugin_deep_link::DeepLinkExt;
+                let handle = app.handle().clone();
+                app.deep_link().on_open_url(move |event| {
+                    for url in event.urls() {
+                        let raw = url.as_str();
+                        if raw.starts_with("dev.offdesk.odk:") {
+                            let _ = handle.emit("cloud-oauth-callback", raw.to_string());
+                            if let Some(win) = handle.get_webview_window("main") {
+                                let _ = win.show();
+                                let _ = win.set_focus();
+                            }
+                        }
+                    }
+                });
+            }
             #[cfg(desktop)]
             setup_desktop(app)?;
             #[cfg(mobile)]

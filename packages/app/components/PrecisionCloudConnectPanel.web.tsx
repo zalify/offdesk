@@ -329,38 +329,73 @@ function PrecisionCloudConnectPanelContent({
 
   useEffect(() => {
     if (typeof window === "undefined") return;
-    const cb = parseCloudOAuthCallback(window.location.href);
-    if (!cb) return;
-    const pending = loadPendingPkce();
-    if (!pending || (cb.state && pending.state !== cb.state)) return;
-    clearPendingPkce();
-    void exchangeCloudOAuthCode({
-      baseUrl: pending.baseUrl,
-      code: cb.code,
-      verifier: pending.verifier,
-      redirectUri: pending.redirectUri,
-    })
-      .then((tokens) =>
-        workspace.connect({
-          baseUrl: pending.baseUrl,
-          token: tokens.accessToken,
-          refreshToken: tokens.refreshToken,
-          expiresAt: tokens.expiresAt,
+    const handleCallbackUrl = (rawUrl: string) => {
+      const cb = parseCloudOAuthCallback(rawUrl);
+      if (!cb) return;
+      const pending = loadPendingPkce();
+      if (!pending || (cb.state && pending.state !== cb.state)) return;
+      clearPendingPkce();
+      setOauthAwaitingCallback(false);
+      setOauthCallbackInput("");
+      setOauthError(null);
+      void exchangeCloudOAuthCode({
+        baseUrl: pending.baseUrl,
+        code: cb.code,
+        verifier: pending.verifier,
+        redirectUri: pending.redirectUri,
+      })
+        .then((tokens) =>
+          workspace.connect({
+            baseUrl: pending.baseUrl,
+            token: tokens.accessToken,
+            refreshToken: tokens.refreshToken,
+            expiresAt: tokens.expiresAt,
+          }),
+        )
+        .then(() => {
+          try {
+            const clean = new URL(window.location.href);
+            if (clean.searchParams.has("code") || clean.searchParams.has("state")) {
+              clean.searchParams.delete("code");
+              clean.searchParams.delete("state");
+              window.history.replaceState({}, "", clean.toString());
+            }
+          } catch {
+            // Ignore URL cleanup failures
+          }
+        })
+        .catch((err) => {
+          setOauthError(
+            err instanceof Error ? err.message : "OAuth sign-in failed",
+          );
+        });
+    };
+
+    handleCallbackUrl(window.location.href);
+
+    if (!isTauri()) return;
+    let unlisten: (() => void) | null = null;
+    let disposed = false;
+    void import("@tauri-apps/api/event")
+      .then(({ listen }) =>
+        listen<string>("cloud-oauth-callback", (event) => {
+          if (typeof event.payload === "string") {
+            handleCallbackUrl(event.payload);
+          }
         }),
       )
-      .then(() => {
-        try {
-          const clean = new URL(window.location.href);
-          clean.searchParams.delete("code");
-          clean.searchParams.delete("state");
-          window.history.replaceState({}, "", clean.toString());
-        } catch {
-          // Ignore URL cleanup failures
+      .then((fn) => {
+        if (disposed) {
+          fn();
+        } else {
+          unlisten = fn;
         }
       })
-      .catch(() => {
-        // Error surfaces via workspace state on retry
-      });
+      .catch(() => {});
+    return () => {
+      disposed = true;
+      unlisten?.();
+    };
   }, [workspace]);
 
   const handleConnect = useCallback(
@@ -586,8 +621,8 @@ function PrecisionCloudConnectPanelContent({
             <div className="flex flex-col gap-1.5 border-t border-border-outline/70 pt-2">
               <p className="font-sans text-[11px] text-foreground-muted">
                 {locale === "zh-CN"
-                  ? "在浏览器授权完成后，如果未自动跳回 App，可将地址栏回调链接（dev.offdesk.cloud:/oauth/callback?code=…）粘贴到下方完成登录："
-                  : "After approving in your browser, if the app does not open automatically, paste the callback URL (dev.offdesk.cloud:/oauth/callback?code=…) below:"}
+                  ? "在浏览器授权完成后，如果未自动跳回 App，可将地址栏回调链接（dev.offdesk.odk:/oauth/callback?code=…）粘贴到下方完成登录："
+                  : "After approving in your browser, if the app does not open automatically, paste the callback URL (dev.offdesk.odk:/oauth/callback?code=…) below:"}
               </p>
               <div className="flex items-center gap-1.5">
                 <Input
@@ -598,7 +633,7 @@ function PrecisionCloudConnectPanelContent({
                     setOauthCallbackInput(e.target.value);
                     setOauthError(null);
                   }}
-                  placeholder="dev.offdesk.cloud:/oauth/callback?code=..."
+                  placeholder="dev.offdesk.odk:/oauth/callback?code=..."
                   className="flex-1 font-mono text-[11.5px]"
                   data-testid="cloud-oauth-callback-input"
                 />
