@@ -753,37 +753,37 @@ export class CloudClient {
     }
     let rec: CloudTaskRecord
     try {
-      rec = await this.requestDirectJson<CloudTaskRecord>(
-        'PATCH',
-        `/tasks/${encodeURIComponent(taskId)}`,
-        { teamId: patch.teamId ?? null, body },
-      )
-    } catch (err) {
-      if (!(err instanceof CloudApiError) || (err.status !== 404 && err.status !== 405)) {
-        throw err
-      }
       // Offdesk Cloud app route uses `PUT /api/tasks` with `{ id, ... }`.
       rec = await this.requestDirectJson<CloudTaskRecord>('PUT', '/tasks', {
         teamId: patch.teamId ?? null,
         body: { id: taskId, ...body },
       })
+    } catch (err) {
+      if (!(err instanceof CloudApiError) || (err.status !== 404 && err.status !== 405)) {
+        throw err
+      }
+      rec = await this.requestDirectJson<CloudTaskRecord>(
+        'PATCH',
+        `/tasks/${encodeURIComponent(taskId)}`,
+        { teamId: patch.teamId ?? null, body },
+      )
     }
     return cloudTaskRecordToItem(rec, patch.teamId ?? null)
   }
 
   async deleteTask(taskId: string, teamId?: string | null): Promise<void> {
     try {
-      await this.requestDirectJson<void>('DELETE', `/tasks/${encodeURIComponent(taskId)}`, {
+      // Offdesk Cloud app route uses `DELETE /api/tasks?id=<id>`.
+      await this.requestDirectJson<void>('DELETE', '/tasks', {
         teamId: teamId ?? null,
+        query: { id: taskId },
       })
     } catch (err) {
       if (!(err instanceof CloudApiError) || (err.status !== 404 && err.status !== 405)) {
         throw err
       }
-      // Offdesk Cloud app route uses `DELETE /api/tasks?id=<id>`.
-      await this.requestDirectJson<void>('DELETE', '/tasks', {
+      await this.requestDirectJson<void>('DELETE', `/tasks/${encodeURIComponent(taskId)}`, {
         teamId: teamId ?? null,
-        query: { id: taskId },
       })
     }
   }
@@ -1331,7 +1331,12 @@ export function createCloudWorkspaceController(
       })
     }
     const created = await createActiveClient().createTask(input)
-    await refresh()
+    setSnapshot({
+      ...snapshot,
+      tasks: [created, ...snapshot.tasks.filter((t) => t.id !== created.id)],
+      lastSyncedAt: Date.now(),
+    })
+    void refresh({ silent: true })
     return created
   }
 
@@ -1339,28 +1344,94 @@ export function createCloudWorkspaceController(
     taskId: string,
     patch: CloudUpdateTaskInput,
   ): Promise<CloudTaskItem> {
-    await ensureFreshToken()
-    if (!activeConfig.token) {
-      throw new CloudApiError('Cannot update Cloud task while logged out', {
-        status: 401,
-        code: 'UNAUTHENTICATED',
+    const prevTasks = snapshot.tasks
+    const existing = prevTasks.find((t) => t.id === taskId)
+    if (existing) {
+      const optimistic: CloudTaskItem = {
+        ...existing,
+        ...(patch.title !== undefined ? { title: patch.title } : {}),
+        ...(patch.description !== undefined ? { description: patch.description } : {}),
+        ...(patch.status !== undefined ? { status: patch.status } : {}),
+        ...(patch.assigneeId !== undefined ? { assigneeId: patch.assigneeId } : {}),
+        ...(patch.tags !== undefined ? { tags: patch.tags } : {}),
+        ...(patch.startDate !== undefined ? { startDate: patch.startDate } : {}),
+        ...(patch.dueDate !== undefined ? { dueDate: patch.dueDate } : {}),
+        ...(patch.dueHasTime !== undefined ? { dueHasTime: patch.dueHasTime } : {}),
+        ...(patch.recurrence !== undefined ? { recurrence: patch.recurrence } : {}),
+        updatedAt: new Date().toISOString(),
+      }
+      setSnapshot({
+        ...snapshot,
+        tasks: prevTasks.map((t) => (t.id === taskId ? optimistic : t)),
       })
     }
-    const updated = await createActiveClient().updateTask(taskId, patch)
-    await refresh()
-    return updated
+    try {
+      await ensureFreshToken()
+      if (!activeConfig.token) {
+        throw new CloudApiError('Cannot update Cloud task while logged out', {
+          status: 401,
+          code: 'UNAUTHENTICATED',
+        })
+      }
+      const updated = await createActiveClient().updateTask(taskId, patch)
+      setSnapshot({
+        ...snapshot,
+        tasks: snapshot.tasks.map((t) =>
+          t.id === taskId
+            ? {
+                ...t,
+                ...updated,
+                listKey: updated.listKey || t.listKey,
+                teamId: updated.teamId ?? t.teamId,
+              }
+            : t,
+        ),
+        lastSyncedAt: Date.now(),
+      })
+      return updated
+    } catch (err) {
+      if (existing) {
+        setSnapshot({
+          ...snapshot,
+          tasks: snapshot.tasks.map((t) => (t.id === taskId ? existing : t)),
+        })
+      }
+      throw err
+    }
   }
 
   async function deleteTask(taskId: string, teamId?: string | null): Promise<void> {
-    await ensureFreshToken()
-    if (!activeConfig.token) {
-      throw new CloudApiError('Cannot delete Cloud task while logged out', {
-        status: 401,
-        code: 'UNAUTHENTICATED',
+    const prevTasks = snapshot.tasks
+    const removed = prevTasks.find((t) => t.id === taskId)
+    if (removed) {
+      setSnapshot({
+        ...snapshot,
+        tasks: prevTasks.filter((t) => t.id !== taskId),
       })
     }
-    await createActiveClient().deleteTask(taskId, teamId)
-    await refresh()
+    try {
+      await ensureFreshToken()
+      if (!activeConfig.token) {
+        throw new CloudApiError('Cannot delete Cloud task while logged out', {
+          status: 401,
+          code: 'UNAUTHENTICATED',
+        })
+      }
+      await createActiveClient().deleteTask(taskId, teamId)
+      setSnapshot({
+        ...snapshot,
+        tasks: snapshot.tasks.filter((t) => t.id !== taskId),
+        lastSyncedAt: Date.now(),
+      })
+    } catch (err) {
+      if (removed) {
+        setSnapshot({
+          ...snapshot,
+          tasks: prevTasks,
+        })
+      }
+      throw err
+    }
   }
 
   async function fetchFullDoc(docId: string): Promise<CloudFullDoc> {
