@@ -18,6 +18,8 @@ import {
   type UnifiedSpace,
 } from "@/lib/unifiedSpaces";
 import {
+  Alert,
+  AlertDescription,
   Badge,
   Button,
   CardFrame,
@@ -287,6 +289,14 @@ export function PrecisionPixelOffice({
   const [movingAgentId, setMovingAgentId] = useState<string | null>(null);
   const [moveError, setMoveError] = useState<string | null>(null);
   const [promotingSpaceId, setPromotingSpaceId] = useState<string | null>(null);
+  const [promoteNotice, setPromoteNotice] = useState<{
+    tone: "error" | "success";
+    text: string;
+  } | null>(null);
+
+  useEffect(() => {
+    setPromoteNotice(null);
+  }, [activeSpaceId]);
 
   const visibleAgents = useMemo(
     () => filterAgentsByUnifiedScope(agents, activeSpaceId, resolvedSpaces),
@@ -844,8 +854,25 @@ export function PrecisionPixelOffice({
               disabled={promotingSpaceId === activeSpaceObj.id}
               onClick={async () => {
                 setPromotingSpaceId(activeSpaceObj.id);
+                setPromoteNotice(null);
                 try {
                   await onPromoteSpaceToCloud(activeSpaceObj);
+                  setPromoteNotice({
+                    tone: "success",
+                    text: isZh
+                      ? `「${activeSpaceObj.name}」已升级为云端空间`
+                      : `"${activeSpaceObj.name}" synced to Cloud Space`,
+                  });
+                } catch (err) {
+                  setPromoteNotice({
+                    tone: "error",
+                    text:
+                      err instanceof Error
+                        ? err.message
+                        : isZh
+                          ? "升级为云端空间失败，请稍后重试"
+                          : "Failed to sync Space to Cloud",
+                  });
                 } finally {
                   setPromotingSpaceId(null);
                 }
@@ -875,43 +902,65 @@ export function PrecisionPixelOffice({
         </div>
       </header>
 
+      {promoteNotice ? (
+        <div className="shrink-0 px-3.5 pt-2.5">
+          <Alert
+            variant={promoteNotice.tone === "error" ? "error" : "success"}
+            className="flex items-center justify-between gap-3 py-2"
+          >
+            <AlertDescription className="text-xs">
+              {promoteNotice.text}
+            </AlertDescription>
+            <Button
+              variant="ghost"
+              size="xs"
+              onClick={() => setPromoteNotice(null)}
+            >
+              {isZh ? "知道了" : "Dismiss"}
+            </Button>
+          </Alert>
+        </div>
+      ) : null}
+
       {/* Main Content: 2D Pixel Office Canvas + Right Inspector */}
       <div className="grid min-h-0 flex-1 grid-cols-1 gap-3.5 overflow-y-auto p-3.5 lg:grid-cols-[minmax(0,1fr)_316px] lg:overflow-hidden">
         {/* Left: Pixel Verse Stage */}
         <CardFrame className="flex min-h-[280px] flex-col overflow-hidden">
-          <div className="flex shrink-0 items-center justify-between border-b border-border-outline bg-surface px-3.5 py-2">
-            <div className="flex items-center gap-2">
-              <Sparkles size={14} className="text-brand" />
-              <span className="text-[13px] font-semibold text-foreground">
-                {activeSpaceObj
-                  ? isZh
-                    ? `${resolvedOrgName} · ${activeSpaceObj.name}`
-                    : `${resolvedOrgName} · ${activeSpaceObj.name}`
-                  : isZh
-                    ? `${resolvedOrgName} · 像素空间`
-                    : `${resolvedOrgName} · Pixel Space`}
+          <CardPanel className="flex min-h-0 flex-1 flex-col overflow-hidden p-0">
+            <div className="flex shrink-0 items-center justify-between border-b border-border-outline bg-surface px-3.5 py-2.5">
+              <div className="flex items-center gap-2">
+                <Sparkles size={14} className="shrink-0 text-brand" />
+                <span className="text-[13px] font-semibold text-foreground">
+                  {activeSpaceObj
+                    ? isZh
+                      ? `${resolvedOrgName} · ${activeSpaceObj.name}`
+                      : `${resolvedOrgName} · ${activeSpaceObj.name}`
+                    : isZh
+                      ? `${resolvedOrgName} · 像素空间`
+                      : `${resolvedOrgName} · Pixel Space`}
+                </span>
+              </div>
+              <span className="text-xs text-foreground-muted">
+                {isZh
+                  ? "点击像素小人查看实时状态"
+                  : "Click a pixel agent to inspect status"}
               </span>
             </div>
-            <span className="text-xs text-foreground-muted">
-              {isZh
-                ? "点击像素小人查看实时状态"
-                : "Click a pixel agent to inspect status"}
-            </span>
-          </div>
-          <div className="relative flex min-h-0 flex-1 items-center justify-center bg-[#1b2230] p-3">
-            <canvas
-              ref={canvasRef}
-              width={CANVAS_WIDTH}
-              height={CANVAS_HEIGHT}
-              onClick={handleCanvasClick}
-              data-testid="pixel-office-canvas"
-              className="max-h-full max-w-full cursor-pointer rounded-lg shadow-lg"
-              style={{
-                aspectRatio: `${LOGICAL_WIDTH} / ${LOGICAL_HEIGHT}`,
-                width: "100%",
-              }}
-            />
-          </div>
+            <div className="relative flex min-h-0 flex-1 items-center justify-center bg-[#1b2230] p-3">
+              <canvas
+                ref={canvasRef}
+                width={CANVAS_WIDTH}
+                height={CANVAS_HEIGHT}
+                onClick={handleCanvasClick}
+                data-testid="pixel-office-canvas"
+                className="max-h-full max-w-full cursor-pointer rounded-lg shadow-lg"
+                style={{
+                  aspectRatio: `${LOGICAL_WIDTH} / ${LOGICAL_HEIGHT}`,
+                  width: "100%",
+                }}
+              />
+            </div>
+          </CardPanel>
         </CardFrame>
 
         {/* Right: Selected Agent Inspector & Space Roster */}

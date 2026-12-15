@@ -14,7 +14,7 @@ import {
   type MachineUpgradeState,
 } from "@/lib/useMachineModelUsage";
 import { Button } from "./controls";
-import { Badge, Card, CardPanel, Spinner } from "./surfaces";
+import { Badge, Spinner } from "./surfaces";
 
 export function providerDisplayName(agent: RunAgent): string {
   switch (agent) {
@@ -158,7 +158,7 @@ function ProviderUsageBlock({
   return (
     <div
       className={cn(
-        "flex flex-col rounded-lg border border-border-outline bg-surface-elevated/60",
+        "flex flex-col rounded-lg border border-border-outline bg-background",
         compact ? "gap-2 p-2.5" : "gap-2.5 p-3",
       )}
     >
@@ -394,9 +394,12 @@ export function MachineModelUsagePanel({
         }
 
         return (
-          <Card key={snap.machine_id}>
-            <CardPanel className="p-4">{body}</CardPanel>
-          </Card>
+          <div
+            key={snap.machine_id}
+            className="rounded-xl border border-border-outline bg-muted/35 p-3.5"
+          >
+            {body}
+          </div>
         );
       })}
     </div>
