@@ -2,6 +2,7 @@ import React from "react";
 import {
   ArrowUp,
   ChevronRight,
+  CornerDownLeft,
   Eye,
   EyeOff,
   FileCode2,
@@ -17,6 +18,7 @@ import { cn } from "@/lib/cn";
 import {
   gitBadgeClass,
   isMarkdownNode,
+  looksLikeRemotePathQuery,
   type BreadcrumbSegment,
   type FilesMachineOption,
   type PinnedFolderItem,
@@ -62,6 +64,8 @@ export interface PrecisionFileMobileViewProps {
   onTriggerUpload: () => void;
   onRefresh: () => void;
   onFilterChange: (value: string) => void;
+  onSubmitPathQuery?: (query: string) => void;
+  resolvingPath?: boolean;
   onReferenceInChat?: (filePath: string, machineId: string) => void;
 }
 
@@ -94,6 +98,8 @@ export function PrecisionFileMobileView({
   onTriggerUpload,
   onRefresh,
   onFilterChange,
+  onSubmitPathQuery,
+  resolvingPath = false,
   onReferenceInChat,
 }: PrecisionFileMobileViewProps) {
   if (mobilePreviewOpen && selectedFile) {
@@ -253,13 +259,51 @@ export function PrecisionFileMobileView({
         ))}
       </div>
 
-      {/* Search input */}
+      {/* Search input / direct path jump */}
       <div className="shrink-0 border-b border-border-outline bg-sidebar px-3 py-2">
         <SearchInput
           value={filterQuery}
           onChange={(e) => onFilterChange(e.target.value)}
+          onKeyDown={(e) => {
+            if (
+              e.key === "Enter" &&
+              !e.nativeEvent.isComposing &&
+              looksLikeRemotePathQuery(filterQuery)
+            ) {
+              e.preventDefault();
+              onSubmitPathQuery?.(filterQuery);
+            }
+          }}
           placeholder={filterPlaceholder}
+          data-testid="precision-files-mobile-search-input"
         />
+        {onSubmitPathQuery && looksLikeRemotePathQuery(filterQuery) ? (
+          <NavRow
+            tone="accent"
+            density="compact"
+            onClick={() => onSubmitPathQuery(filterQuery)}
+            disabled={resolvingPath}
+            data-testid="precision-files-mobile-open-path-btn"
+            leading={
+              resolvingPath ? (
+                <Loader2 size={12} className="shrink-0 animate-spin" />
+              ) : (
+                <CornerDownLeft size={12} className="shrink-0" />
+              )
+            }
+            className="mt-1.5"
+          >
+            <span className="min-w-0 flex-1 truncate font-mono text-[11px]">
+              {resolvingPath
+                ? isZh
+                  ? "正在定位路径…"
+                  : "Locating path…"
+                : isZh
+                  ? `打开路径：${filterQuery.trim()}`
+                  : `Open: ${filterQuery.trim()}`}
+            </span>
+          </NavRow>
+        ) : null}
       </div>
 
       {createFolderBar}

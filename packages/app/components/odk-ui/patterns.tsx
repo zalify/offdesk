@@ -6,6 +6,7 @@ import { cn } from "@/lib/cn";
 export interface NavRowProps
   extends React.ButtonHTMLAttributes<HTMLButtonElement> {
   active?: boolean;
+  tone?: "default" | "accent";
   density?: "compact" | "default" | "comfortable";
   leading?: React.ReactNode;
   trailing?: React.ReactNode;
@@ -20,6 +21,7 @@ export const NavRow = React.forwardRef<HTMLButtonElement, NavRowProps>(
   (
     {
       active = false,
+      tone = "default",
       density = "default",
       leading,
       trailing,
@@ -40,9 +42,11 @@ export const NavRow = React.forwardRef<HTMLButtonElement, NavRowProps>(
         density === "compact" && "min-h-7 px-2 py-1 text-[13px]",
         density === "default" && "min-h-8 px-2.5 py-1.5 text-[13.5px]",
         density === "comfortable" && "min-h-10 px-3 py-2 text-sm",
-        active
-          ? "border-border bg-card font-medium text-foreground shadow-xs/5"
-          : "border-transparent bg-transparent font-normal text-foreground-secondary hover:bg-accent hover:text-foreground",
+        tone === "accent"
+          ? "border-brand/25 bg-brand/5 font-medium text-brand hover:bg-brand/10"
+          : active
+            ? "border-border bg-card font-medium text-foreground shadow-xs/5"
+            : "border-transparent bg-transparent font-normal text-foreground-secondary hover:bg-accent hover:text-foreground",
         className,
       )}
       {...props}

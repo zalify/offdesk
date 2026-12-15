@@ -1,13 +1,23 @@
-import React, { useEffect, useState } from "react";
+import React, { useCallback, useEffect, useRef, useState } from "react";
 import {
   ArrowLeft,
   AtSign,
+  Check,
   Download,
   FileArchive,
   FileCode2,
   Loader2,
+  Pencil,
+  RotateCcw,
+  Save,
+  X,
 } from "lucide-react";
-import { readFile as apiReadFile, readRange as apiReadRange } from "@/lib/api";
+import {
+  RemoteFileError,
+  readFile as apiReadFile,
+  readRange as apiReadRange,
+  writeFile as apiWriteFile,
+} from "@/lib/api";
 import { pathBasename } from "@/lib/assistantAttach";
 import { describeFetchError } from "@/lib/fetchRemoteFile";
 import { blobToBase64, downloadRemote } from "@/lib/fileManager";
@@ -19,10 +29,11 @@ import {
 import { useI18n } from "@/lib/i18n";
 import { useSecureConnectionStatus } from "@/lib/secureTransport";
 import {
+  encodeTextForRemoteWrite,
   fetchPrecisionRemotePreview,
   type RemoteFilePreview,
 } from "@/lib/usePrecisionRemoteFiles";
-import { Button } from "@/components/odk-ui";
+import { Button, CodeEditorTextarea } from "@/components/odk-ui";
 
 export interface PrecisionRemoteFilePreviewProps {
   machineId: string;
@@ -68,14 +79,54 @@ export function PrecisionRemoteFilePreview({
   } | null>(null);
   const [error, setError] = useState<string | null>(null);
 
+  // Inline text file editor state
+  const [isEditing, setIsEditing] = useState(false);
+  const [editDraft, setEditDraft] = useState("");
+  const [saving, setSaving] = useState(false);
+  const [saveError, setSaveError] = useState<string | null>(null);
+  const [saveConflict, setSaveConflict] = useState(false);
+  const [conflictSha256, setConflictSha256] = useState<string | null>(null);
+  const [savedNotice, setSavedNotice] = useState(false);
+  const [reloadNonce, setReloadNonce] = useState(0);
+
+  const loadSeqRef = useRef(0);
+  const savedNoticeTimerRef = useRef<number | null>(null);
+
+  const isApplePlatform =
+    typeof navigator !== "undefined" &&
+    /mac|iphone|ipad|ipod/i.test(navigator.platform || navigator.userAgent || "");
+  const saveShortcutLabel = isApplePlatform ? "⌘S" : "Ctrl+S";
+
+  const clearSavedNoticeTimer = useCallback(() => {
+    if (savedNoticeTimerRef.current !== null) {
+      window.clearTimeout(savedNoticeTimerRef.current);
+      savedNoticeTimerRef.current = null;
+    }
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      clearSavedNoticeTimer();
+    };
+  }, [clearSavedNoticeTimer]);
+
   useEffect(() => {
     let cancelled = false;
     let createdBlobUrl: string | null = null;
+    loadSeqRef.current += 1;
+    clearSavedNoticeTimer();
     setLoading(true);
     setError(null);
     setPreview(null);
     setInlineMedia(null);
     setDownloadResult(null);
+    setIsEditing(false);
+    setEditDraft("");
+    setSaving(false);
+    setSaveError(null);
+    setSaveConflict(false);
+    setConflictSha256(null);
+    setSavedNotice(false);
 
     const ext = fileName.toLowerCase().split(".").pop() ?? "";
     const inlineMediaExts = new Set([
@@ -221,7 +272,133 @@ export function PrecisionRemoteFilePreview({
     return () => {
       cancelled = true;
     };
-  }, [fileName, isZh, machineId, path]);
+  }, [clearSavedNoticeTimer, cwd, fileName, isZh, machineId, path, reloadNonce]);
+
+  const canEdit = Boolean(
+    preview &&
+      !preview.isBinary &&
+      !preview.isLossyUtf8 &&
+      typeof preview.sha256 === "string" &&
+      !loading &&
+      !error &&
+      !inlineMedia,
+  );
+  const isDirty = isEditing && preview !== null && editDraft !== preview.content;
+
+  const handleStartEdit = useCallback(() => {
+    if (!preview || preview.isBinary || preview.isLossyUtf8) return;
+    setEditDraft(preview.content);
+    setSaveError(null);
+    setSaveConflict(false);
+    setConflictSha256(null);
+    setSavedNotice(false);
+    setIsEditing(true);
+  }, [preview]);
+
+  const handleCancelEdit = useCallback(() => {
+    setIsEditing(false);
+    setEditDraft(preview?.content ?? "");
+    setSaveError(null);
+    setSaveConflict(false);
+    setConflictSha256(null);
+  }, [preview]);
+
+  const handleBackToTreeClick = useCallback(() => {
+    if (!onBackToTree) return;
+    if (isDirty) {
+      const ok =
+        typeof window === "undefined"
+          ? true
+          : window.confirm(
+              isZh
+                ? "当前文件有未保存的修改，确定放弃并返回吗？"
+                : "You have unsaved changes. Discard them and go back?",
+            );
+      if (!ok) return;
+    }
+    onBackToTree();
+  }, [isDirty, isZh, onBackToTree]);
+
+  const handleSaveEdit = useCallback(
+    async (opts?: { exitAfterSave?: boolean; overrideSha256?: string }) => {
+      if (!preview || preview.isBinary || preview.isLossyUtf8 || saving) return;
+      const saveSeq = loadSeqRef.current;
+      const draftSnapshot = editDraft;
+      setSaving(true);
+      setSaveError(null);
+      setSaveConflict(false);
+      setConflictSha256(null);
+      setSavedNotice(false);
+      clearSavedNoticeTimer();
+      try {
+        const targetPath = preview.path || path;
+        const dataBase64 = encodeTextForRemoteWrite(draftSnapshot, {
+          hasBom: preview.hasBom,
+          lineEnding: preview.lineEnding,
+        });
+        const baseSha = opts?.overrideSha256 ?? preview.sha256 ?? "";
+        const res = await apiWriteFile(
+          machineId,
+          targetPath,
+          dataBase64,
+          baseSha,
+        );
+        if (loadSeqRef.current !== saveSeq) return;
+        setPreview((prev) =>
+          prev
+            ? {
+                ...prev,
+                path: res.path || prev.path,
+                content: draftSnapshot,
+                size: res.size,
+                sha256: res.sha256,
+              }
+            : prev,
+        );
+        setSavedNotice(true);
+        if (opts?.exitAfterSave) {
+          setIsEditing(false);
+        }
+        savedNoticeTimerRef.current = window.setTimeout(() => {
+          savedNoticeTimerRef.current = null;
+          setSavedNotice(false);
+        }, 2500);
+      } catch (err) {
+        if (loadSeqRef.current !== saveSeq) return;
+        if (err instanceof RemoteFileError && err.code === "conflict") {
+          setSaveConflict(true);
+          setConflictSha256(err.sha256 ?? null);
+          setSaveError(
+            isZh
+              ? "文件已被外部修改，可重新加载或强制覆盖。"
+              : "File changed on disk. Reload or overwrite.",
+          );
+        } else if (
+          err instanceof RemoteFileError &&
+          (err.code === "machine_outdated" || err.code === "hub_outdated")
+        ) {
+          setSaveError(
+            isZh
+              ? "当前远端节点版本暂不支持在线保存，请先升级 Node/Hub。"
+              : "Remote node/hub version does not support file writes yet.",
+          );
+        } else {
+          setSaveError(
+            err instanceof Error
+              ? err.message
+              : isZh
+                ? "保存文件失败"
+                : "Failed to save file",
+          );
+        }
+      } finally {
+        if (loadSeqRef.current === saveSeq) {
+          setSaving(false);
+        }
+      }
+    },
+    [clearSavedNoticeTimer, editDraft, isZh, machineId, path, preview, saving],
+  );
 
   const handleDownload = () => {
     if (downloading) return;
@@ -295,7 +472,7 @@ export function PrecisionRemoteFilePreview({
             <Button
               variant="ghost"
               size="icon-xs"
-              onClick={onBackToTree}
+              onClick={handleBackToTreeClick}
               title={isZh ? "返回文件目录" : "Back to files"}
               className="h-6 w-6"
             >
@@ -316,49 +493,161 @@ export function PrecisionRemoteFilePreview({
         </div>
 
         <div className="inline-flex shrink-0 items-center gap-1.5">
-          {onReferenceInChat ? (
-            <Button
-              variant="outline"
-              size="xs"
-              onClick={() => onReferenceInChat(path)}
-              title={isZh ? "在对话中 @ 引用此文件" : "Reference in chat"}
-            >
-              <AtSign size={12} strokeWidth={1.8} />
-              <span>{isZh ? "引用" : "Cite"}</span>
-            </Button>
-          ) : null}
-          <Button
-            variant="default"
-            size="xs"
-            disabled={downloading}
-            onClick={handleDownload}
-            data-testid="precision-file-download-btn"
-          >
-            {downloading ? (
-              <Loader2 size={12} className="animate-spin" />
-            ) : (
-              <Download size={12} strokeWidth={2} />
-            )}
-            <span>
-              {downloading
-                ? isZh
-                  ? "下载中…"
-                  : "Downloading…"
-                : isZh
-                  ? "下载"
-                  : "Download"}
-            </span>
-          </Button>
+          {isEditing ? (
+            <>
+              <Button
+                variant="ghost"
+                size="xs"
+                disabled={saving}
+                onClick={handleCancelEdit}
+                data-testid="precision-file-cancel-edit-btn"
+              >
+                <X size={12} strokeWidth={2} />
+                <span>{isZh ? "取消" : "Cancel"}</span>
+              </Button>
+              <Button
+                variant="default"
+                size="xs"
+                disabled={saving || !isDirty}
+                onClick={() => void handleSaveEdit({ exitAfterSave: true })}
+                data-testid="precision-file-save-btn"
+              >
+                {saving ? (
+                  <Loader2 size={12} className="animate-spin" />
+                ) : (
+                  <Save size={12} strokeWidth={2} />
+                )}
+                <span>
+                  {saving
+                    ? isZh
+                      ? "保存中…"
+                      : "Saving…"
+                    : isZh
+                      ? "保存"
+                      : "Save"}
+                </span>
+              </Button>
+            </>
+          ) : (
+            <>
+              {canEdit ? (
+                <Button
+                  variant="outline"
+                  size="xs"
+                  onClick={handleStartEdit}
+                  title={isZh ? "编辑此文件" : "Edit file"}
+                  data-testid="precision-file-edit-btn"
+                >
+                  <Pencil size={12} strokeWidth={1.8} />
+                  <span>{isZh ? "编辑" : "Edit"}</span>
+                </Button>
+              ) : null}
+              {onReferenceInChat ? (
+                <Button
+                  variant="outline"
+                  size="xs"
+                  onClick={() => onReferenceInChat(path)}
+                  title={isZh ? "在对话中 @ 引用此文件" : "Reference in chat"}
+                >
+                  <AtSign size={12} strokeWidth={1.8} />
+                  <span>{isZh ? "引用" : "Cite"}</span>
+                </Button>
+              ) : null}
+              <Button
+                variant="default"
+                size="xs"
+                disabled={downloading}
+                onClick={handleDownload}
+                data-testid="precision-file-download-btn"
+              >
+                {downloading ? (
+                  <Loader2 size={12} className="animate-spin" />
+                ) : (
+                  <Download size={12} strokeWidth={2} />
+                )}
+                <span>
+                  {downloading
+                    ? isZh
+                      ? "下载中…"
+                      : "Downloading…"
+                    : isZh
+                      ? "下载"
+                      : "Download"}
+                </span>
+              </Button>
+            </>
+          )}
         </div>
       </div>
 
       {/* File path strip */}
       <div
-        className="shrink-0 truncate border-b border-border-outline bg-background px-3.5 py-1 font-mono text-[11px] text-foreground-muted"
+        className="flex shrink-0 items-center justify-between gap-2 border-b border-border-outline bg-background px-3.5 py-1 font-mono text-[11px] text-foreground-muted"
         title={path}
       >
-        {path}
+        <span className="min-w-0 truncate">{path}</span>
+        {isDirty ? (
+          <span className="shrink-0 font-sans text-[11px] font-medium text-amber-600 dark:text-amber-400">
+            {isZh
+              ? `未保存 · ${saveShortcutLabel} 保存`
+              : `Unsaved · ${saveShortcutLabel} to save`}
+          </span>
+        ) : savedNotice ? (
+          <span className="inline-flex shrink-0 items-center gap-1 font-sans text-[11px] font-medium text-emerald-600 dark:text-emerald-400">
+            <Check size={11} strokeWidth={2.2} />
+            <span>{isZh ? "已保存" : "Saved"}</span>
+          </span>
+        ) : null}
       </div>
+
+      {/* Save error / conflict banner */}
+      {saveError ? (
+        <div className="flex shrink-0 items-center justify-between gap-2 border-b border-danger/25 bg-danger/10 px-3.5 py-1.5 text-xs text-danger">
+          <span className="min-w-0 flex-1 break-words">{saveError}</span>
+          {saveConflict ? (
+            <div className="inline-flex shrink-0 items-center gap-1.5">
+              {conflictSha256 ? (
+                <Button
+                  variant="destructive"
+                  size="xs"
+                  disabled={saving}
+                  onClick={() =>
+                    void handleSaveEdit({
+                      exitAfterSave: true,
+                      overrideSha256: conflictSha256,
+                    })
+                  }
+                  data-testid="precision-file-force-save-btn"
+                >
+                  <span>{isZh ? "强制覆盖" : "Overwrite"}</span>
+                </Button>
+              ) : null}
+              <Button
+                variant="outline"
+                size="xs"
+                disabled={saving}
+                onClick={() => {
+                  if (isDirty) {
+                    const ok =
+                      typeof window === "undefined"
+                        ? true
+                        : window.confirm(
+                            isZh
+                              ? "重新加载将放弃当前未保存的修改，确定继续吗？"
+                              : "Reloading will discard your unsaved edits. Continue?",
+                          );
+                    if (!ok) return;
+                  }
+                  setReloadNonce((n) => n + 1);
+                }}
+              >
+                <RotateCcw size={11} strokeWidth={2} />
+                <span>{isZh ? "重新加载" : "Reload"}</span>
+              </Button>
+            </div>
+          ) : null}
+        </div>
+      ) : null}
 
       {/* Inline download progress / result banner (visible for all file types) */}
       {downloading || downloadResult ? (
@@ -544,6 +833,34 @@ export function PrecisionRemoteFilePreview({
                 {downloadResult.error}
               </div>
             ) : null}
+          </div>
+        ) : isEditing ? (
+          <div className="flex h-full min-h-0 flex-col p-3">
+            <CodeEditorTextarea
+              aria-label={
+                isZh ? `编辑文件 ${fileName}` : `Edit file ${fileName}`
+              }
+              value={editDraft}
+              onChange={(e) => setEditDraft(e.target.value)}
+              onKeyDown={(e) => {
+                if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "s") {
+                  e.preventDefault();
+                  if (isDirty && !saving) {
+                    void handleSaveEdit({ exitAfterSave: false });
+                  }
+                } else if (e.key === "Escape" && !isDirty && !saving) {
+                  e.preventDefault();
+                  handleCancelEdit();
+                }
+              }}
+              autoFocus
+              placeholder={
+                isZh
+                  ? `输入文件内容，按 ${saveShortcutLabel} 或点击「保存」写入远端文件…`
+                  : `Enter file content, press ${saveShortcutLabel} or Save to write…`
+              }
+              data-testid="precision-file-editor-textarea"
+            />
           </div>
         ) : lines ? (
           <pre className="m-0 py-3 font-mono text-xs leading-[19px] text-foreground [tab-size:2]">

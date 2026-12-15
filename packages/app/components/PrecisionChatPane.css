@@ -187,6 +187,27 @@
   text-decoration-color: var(--color-brand, #4f46e5);
 }
 
+.coss-chat-prose a.odk-file-link {
+  cursor: pointer;
+}
+
+.coss-chat-prose a.odk-file-link code {
+  color: var(--color-brand, #4f46e5);
+  background: rgb(var(--color-brand-rgb, 79 70 229) / 0.08);
+  transition: background-color 120ms ease;
+}
+
+.coss-chat-prose a.odk-file-link:hover code {
+  background: rgb(var(--color-brand-rgb, 79 70 229) / 0.16);
+}
+
+.coss-chat-prose pre a.odk-file-link {
+  color: var(--color-brand, #4f46e5);
+  text-decoration: underline;
+  text-decoration-color: rgb(var(--color-brand-rgb, 79 70 229) / 0.45);
+  text-underline-offset: 3px;
+}
+
 .coss-chat-prose blockquote {
   margin: 10px 0;
   padding: 8px 14px;

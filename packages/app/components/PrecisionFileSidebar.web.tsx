@@ -1,9 +1,10 @@
 import React from "react";
-import { Loader2, Pin } from "lucide-react";
+import { CornerDownLeft, Loader2, Pin } from "lucide-react";
 import { cn } from "@/lib/cn";
-import type {
-  PinnedFolderItem,
-  PrecisionFileNode,
+import {
+  looksLikeRemotePathQuery,
+  type PinnedFolderItem,
+  type PrecisionFileNode,
 } from "@/lib/precisionFilesHelpers";
 import { NavRow, SearchInput } from "@/components/odk-ui";
 import { PrecisionFileTreeList } from "./PrecisionFileTreeRow.web";
@@ -14,6 +15,8 @@ export interface PrecisionFileSidebarProps {
   filterQuery: string;
   filterPlaceholder: string;
   onFilterChange: (value: string) => void;
+  onSubmitPathQuery?: (query: string) => void;
+  resolvingPath?: boolean;
   pinnedFolders: readonly PinnedFolderItem[];
   machineId: string;
   currentPath: string;
@@ -38,6 +41,8 @@ export function PrecisionFileSidebar({
   filterQuery,
   filterPlaceholder,
   onFilterChange,
+  onSubmitPathQuery,
+  resolvingPath = false,
   pinnedFolders,
   machineId,
   currentPath,
@@ -65,13 +70,51 @@ export function PrecisionFileSidebar({
         isInline ? "w-[224px]" : "w-[272px]",
       )}
     >
-      {/* Search filter */}
+      {/* Search filter / direct path jump */}
       <div className="shrink-0 border-b border-border-outline p-2">
         <SearchInput
           value={filterQuery}
           onChange={(e) => onFilterChange(e.target.value)}
+          onKeyDown={(e) => {
+            if (
+              e.key === "Enter" &&
+              !e.nativeEvent.isComposing &&
+              looksLikeRemotePathQuery(filterQuery)
+            ) {
+              e.preventDefault();
+              onSubmitPathQuery?.(filterQuery);
+            }
+          }}
           placeholder={filterPlaceholder}
+          data-testid="precision-files-search-input"
         />
+        {onSubmitPathQuery && looksLikeRemotePathQuery(filterQuery) ? (
+          <NavRow
+            tone="accent"
+            density="compact"
+            onClick={() => onSubmitPathQuery(filterQuery)}
+            disabled={resolvingPath}
+            data-testid="precision-files-open-path-btn"
+            leading={
+              resolvingPath ? (
+                <Loader2 size={12} className="shrink-0 animate-spin" />
+              ) : (
+                <CornerDownLeft size={12} className="shrink-0" />
+              )
+            }
+            className="mt-1.5"
+          >
+            <span className="min-w-0 flex-1 truncate font-mono text-[11px]">
+              {resolvingPath
+                ? isZh
+                  ? "正在定位路径…"
+                  : "Locating path…"
+                : isZh
+                  ? `打开路径：${filterQuery.trim()}`
+                  : `Open: ${filterQuery.trim()}`}
+            </span>
+          </NavRow>
+        ) : null}
       </div>
 
       {/* Real pinned project shortcuts */}

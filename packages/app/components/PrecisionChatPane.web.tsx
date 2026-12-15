@@ -188,7 +188,10 @@ const MarkdownBubble = React.memo(function MarkdownBubble({
   onClick: (e: React.MouseEvent<HTMLDivElement>) => void;
   className?: string;
 }) {
-  const html = useMemo(() => renderSafeMarkdownHtml(text), [text]);
+  const html = useMemo(
+    () => renderSafeMarkdownHtml(text, { linkifyFilePaths: true }),
+    [text],
+  );
   return (
     <div
       className={cn("coss-chat-prose", className)}
@@ -438,23 +441,29 @@ export function PrecisionChatPane({
         return;
       }
 
-      const filePath = parseFileHrefPath(href);
-      if (filePath && machineId) {
+      const filePath =
+        anchor.getAttribute("data-file-path")?.trim() ||
+        parseFileHrefPath(href);
+      if (filePath) {
         if (onOpenFileLinkRef.current) {
-          onOpenFileLinkRef.current(filePath, machineId);
+          onOpenFileLinkRef.current(filePath, machineId ?? "");
           return;
         }
-        const name = pathBasename(filePath);
-        setAttachNotice(
-          isZh ? `正在获取远端文件 ${name}…` : `Fetching remote file ${name}…`,
-        );
-        void fetchRemoteFile({
-          machineId,
-          path: filePath,
-          cwd: activeThreadCwdRef.current,
-        }).finally(() => {
-          window.setTimeout(() => setAttachNotice(null), 2500);
-        });
+        if (machineId) {
+          const name = pathBasename(filePath);
+          setAttachNotice(
+            isZh
+              ? `正在获取远端文件 ${name}…`
+              : `Fetching remote file ${name}…`,
+          );
+          void fetchRemoteFile({
+            machineId,
+            path: filePath,
+            cwd: activeThreadCwdRef.current,
+          }).finally(() => {
+            window.setTimeout(() => setAttachNotice(null), 2500);
+          });
+        }
       }
     },
     [isZh, machineId],
