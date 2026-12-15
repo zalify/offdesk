@@ -304,6 +304,108 @@ fn trigger_service_restart() {
     }
 }
 
+pub fn spawn_agent_cli_upgrade(
+    request_id: String,
+    agent: offdesk_protocol::RunAgent,
+    send_tx: mpsc::Sender<OutboundHubMessage>,
+) {
+    tokio::spawn(async move {
+        let agent_name = match agent {
+            offdesk_protocol::RunAgent::Claude => "claude",
+            offdesk_protocol::RunAgent::Codex => "codex",
+            offdesk_protocol::RunAgent::Antigravity => "agy",
+            offdesk_protocol::RunAgent::Other => return,
+        };
+        let target_label = format!("{agent_name}-cli");
+        emit_progress(
+            &send_tx,
+            &request_id,
+            &target_label,
+            UpgradeStage::Downloading,
+            Some(format!("Updating {agent_name} CLI…")),
+        )
+        .await;
+
+        let script = match agent {
+            offdesk_protocol::RunAgent::Claude => {
+                "export PATH=\"$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:$PATH\"; claude update"
+            }
+            offdesk_protocol::RunAgent::Antigravity => {
+                "export PATH=\"$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:$PATH\"; agy update"
+            }
+            offdesk_protocol::RunAgent::Codex => {
+                "export PATH=\"$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:$PATH\"; if command -v brew >/dev/null 2>&1 && brew list --formula codex >/dev/null 2>&1; then brew upgrade codex; elif command -v brew >/dev/null 2>&1 && brew list --cask codex >/dev/null 2>&1; then brew upgrade --cask codex; else codex update; fi"
+            }
+            offdesk_protocol::RunAgent::Other => return,
+        };
+
+        let result = tokio::time::timeout(
+            Duration::from_secs(180),
+            tokio::process::Command::new("sh")
+                .args(["-lc", script])
+                .output(),
+        )
+        .await;
+
+        match result {
+            Ok(Ok(output)) if output.status.success() => {
+                if let Ok(agents) = tokio::task::spawn_blocking(crate::agent_start::probe).await {
+                    let _ = send_tx
+                        .send(OutboundHubMessage::Json(MachineToHub::InstalledAgents {
+                            agents,
+                        }))
+                        .await;
+                }
+                emit_progress(
+                    &send_tx,
+                    &request_id,
+                    &target_label,
+                    UpgradeStage::Completed,
+                    Some(format!("{agent_name} CLI updated")),
+                )
+                .await;
+            }
+            Ok(Ok(output)) => {
+                let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
+                let stdout = String::from_utf8_lossy(&output.stdout).trim().to_string();
+                let msg = if !stderr.is_empty() { stderr } else { stdout };
+                emit_progress(
+                    &send_tx,
+                    &request_id,
+                    &target_label,
+                    UpgradeStage::Failed,
+                    Some(if msg.is_empty() {
+                        format!("{agent_name} update exited with {}", output.status)
+                    } else {
+                        msg.chars().take(240).collect()
+                    }),
+                )
+                .await;
+            }
+            Ok(Err(err)) => {
+                emit_progress(
+                    &send_tx,
+                    &request_id,
+                    &target_label,
+                    UpgradeStage::Failed,
+                    Some(format!("failed to run {agent_name} update: {err}")),
+                )
+                .await;
+            }
+            Err(_) => {
+                emit_progress(
+                    &send_tx,
+                    &request_id,
+                    &target_label,
+                    UpgradeStage::Failed,
+                    Some(format!("{agent_name} update timed out")),
+                )
+                .await;
+            }
+        }
+    });
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

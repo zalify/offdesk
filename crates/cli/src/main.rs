@@ -2888,6 +2888,8 @@ async fn run(cli: Cli) -> Result<(), CliError> {
                 bot: false,
                 worktree: false,
                 manager: false,
+                model: None,
+                effort: None,
             };
             commands::runs::start(&hub_client, &machine, start, json).await
         }

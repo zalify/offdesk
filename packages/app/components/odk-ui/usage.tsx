@@ -9,6 +9,7 @@ import type {
   RunAgent,
 } from "@offdesk/shared";
 import { cn } from "@/lib/cn";
+import { upgradeMachineAgentCli } from "@/lib/terminalBotsApi";
 import {
   HUB_REMOTE_UPGRADE_UNSUPPORTED,
   isVersionBehind,
@@ -145,17 +146,50 @@ function UsageBucketRow({
 }
 
 function ProviderUsageBlock({
+  machineId,
+  machineOnline,
   provider,
   locale,
   compact,
 }: {
+  machineId: string;
+  machineOnline: boolean;
   provider: ProviderModelUsage;
   locale: "zh" | "en";
   compact?: boolean;
 }) {
+  const isZh = locale === "zh";
+  const [updatingCli, setUpdatingCli] = React.useState(false);
+  const [cliNote, setCliNote] = React.useState<string | null>(null);
   const metaParts: string[] = [];
   if (provider.plan) metaParts.push(provider.plan);
   if (provider.account) metaParts.push(provider.account);
+  const canUpgradeCli =
+    machineOnline &&
+    (provider.agent === "claude" ||
+      provider.agent === "codex" ||
+      provider.agent === "antigravity");
+
+  const handleUpgradeCli = async () => {
+    if (!canUpgradeCli || updatingCli) return;
+    const agent = provider.agent as "claude" | "codex" | "antigravity";
+    setUpdatingCli(true);
+    setCliNote(null);
+    try {
+      await upgradeMachineAgentCli(machineId, agent);
+      setCliNote(isZh ? "已触发 CLI 更新，后台执行中…" : "CLI update triggered…");
+    } catch (err) {
+      setCliNote(
+        err instanceof Error
+          ? err.message
+          : isZh
+            ? "更新失败（需升级节点至最新版本）"
+            : "Update failed (upgrade node first)",
+      );
+    } finally {
+      setUpdatingCli(false);
+    }
+  };
 
   return (
     <div
@@ -175,12 +209,32 @@ function ProviderUsageBlock({
             </span>
           ) : null}
         </div>
-        {provider.credits_balance ? (
-          <Badge variant="mono" size="sm">
-            Credits {provider.credits_balance}
-          </Badge>
-        ) : null}
+        <div className="flex shrink-0 items-center gap-1.5">
+          {provider.credits_balance ? (
+            <Badge variant="mono" size="sm">
+              Credits {provider.credits_balance}
+            </Badge>
+          ) : null}
+          {canUpgradeCli ? (
+            <Button
+              variant="ghost"
+              size="xs"
+              disabled={updatingCli}
+              onClick={() => void handleUpgradeCli()}
+            >
+              {updatingCli ? (
+                <Spinner className="size-3" />
+              ) : (
+                <ArrowUpCircle size={12} strokeWidth={1.8} />
+              )}
+              <span>{isZh ? "更新 CLI" : "Update CLI"}</span>
+            </Button>
+          ) : null}
+        </div>
       </div>
+      {cliNote ? (
+        <div className="text-[11px] text-foreground-muted">{cliNote}</div>
+      ) : null}
 
       {provider.buckets.length > 0 ? (
         <div className={cn("flex flex-col", compact ? "gap-1.5" : "gap-2")}>
@@ -387,6 +441,8 @@ export function MachineModelUsagePanel({
                 {providers.map((provider) => (
                   <ProviderUsageBlock
                     key={provider.agent}
+                    machineId={snap.machine_id}
+                    machineOnline={snap.online}
                     provider={provider}
                     locale={locale}
                     compact={compact}

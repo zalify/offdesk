@@ -948,6 +948,9 @@ async fn handle_hub_message(
             request_id,
             target_version,
         } => crate::self_upgrade::spawn_upgrade(request_id, target_version, send_tx.clone()),
+        HubToMachine::UpgradeAgentCli { request_id, agent } => {
+            crate::self_upgrade::spawn_agent_cli_upgrade(request_id, agent, send_tx.clone())
+        }
         HubToMachine::CreateTerminal {
             request_id,
             cwd,

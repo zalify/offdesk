@@ -1,9 +1,12 @@
+import type { AgentModelOption } from "@offdesk/shared";
 import type { ConversationAgentBrand } from "@/components/PrecisionAgentIcon.web";
 
 export interface EngineModelOption {
   id: string;
   label: string;
   shortLabel: string;
+  efforts?: readonly string[];
+  defaultEffort?: string;
 }
 
 export interface EngineEffortOption {
@@ -53,15 +56,16 @@ const CLAUDE_SPEC: ComposerEngineSpec = {
   engine: "claude",
   engineLabel: "Claude Code",
   models: [
-    { id: "default", label: "Default", shortLabel: "Default" },
-    { id: "opus", label: "Claude Opus", shortLabel: "Opus" },
-    { id: "sonnet", label: "Claude Sonnet", shortLabel: "Sonnet" },
-    { id: "haiku", label: "Claude Haiku", shortLabel: "Haiku" },
+    { id: "claude-opus-5-5", label: "Opus 5.5", shortLabel: "Opus 5.5" },
+    { id: "claude-fable-5-2", label: "Fable 5.2", shortLabel: "Fable 5.2" },
+    { id: "claude-sonnet-5-5", label: "Sonnet 5.5", shortLabel: "Sonnet 5.5" },
+    { id: "claude-haiku-5-5", label: "Haiku 5.5", shortLabel: "Haiku 5.5" },
   ],
   efforts: [
     { id: "low", label: "Low", shortLabel: "Low" },
     { id: "medium", label: "Medium", shortLabel: "Med" },
     { id: "high", label: "High", shortLabel: "High" },
+    { id: "xhigh", label: "Extra High", shortLabel: "XHigh" },
     { id: "max", label: "Max", shortLabel: "Max" },
   ],
   slashCommands: [
@@ -114,9 +118,9 @@ const CODEX_SPEC: ComposerEngineSpec = {
   engine: "codex",
   engineLabel: "Codex",
   models: [
-    { id: "gpt-5.4", label: "GPT-5.4", shortLabel: "GPT-5.4" },
-    { id: "gpt-5.3-codex", label: "GPT-5.3 Codex", shortLabel: "5.3 Codex" },
-    { id: "o3", label: "o3", shortLabel: "o3" },
+    { id: "gpt-6.3-astra", label: "GPT-6.3-Astra", shortLabel: "6.3 Astra" },
+    { id: "gpt-6.2-sol", label: "GPT-6.2-Sol", shortLabel: "6.2 Sol" },
+    { id: "gpt-6.2-astra", label: "GPT-6.2-Astra", shortLabel: "6.2 Astra" },
   ],
   efforts: [
     { id: "low", label: "Low", shortLabel: "Low" },
@@ -166,19 +170,17 @@ const ANTIGRAVITY_SPEC: ComposerEngineSpec = {
   engine: "antigravity",
   engineLabel: "Antigravity",
   models: [
-    { id: "gemini-3.1-pro", label: "Gemini 3.1 Pro", shortLabel: "3.1 Pro" },
-    { id: "gemini-3-flash", label: "Gemini 3 Flash", shortLabel: "3 Flash" },
-    { id: "claude-opus-4-6", label: "Claude Opus 4.6", shortLabel: "Opus 4.6" },
-    {
-      id: "claude-sonnet-4-6",
-      label: "Claude Sonnet 4.6",
-      shortLabel: "Sonnet 4.6",
-    },
+    { id: "gemini-4-neon", label: "Gemini 4 Neon", shortLabel: "4 Neon" },
+    { id: "gemini-4-carbon", label: "Gemini 4 Carbon", shortLabel: "4 Carbon" },
+    { id: "gemini-4-hydrogen", label: "Gemini 4 Hydrogen", shortLabel: "4 Hydrogen" },
+    { id: "claude-opus-5-5", label: "Claude Opus 5.5", shortLabel: "Opus 5.5" },
+    { id: "claude-sonnet-5-5", label: "Claude Sonnet 5.5", shortLabel: "Sonnet 5.5" },
   ],
   efforts: [
     { id: "low", label: "Low", shortLabel: "Low" },
     { id: "medium", label: "Medium", shortLabel: "Med" },
     { id: "high", label: "High", shortLabel: "High" },
+    { id: "xhigh", label: "Extra High", shortLabel: "XHigh" },
   ],
   slashCommands: [
     {
@@ -216,22 +218,75 @@ const GEMINI_SPEC: ComposerEngineSpec = {
   engineLabel: "Gemini",
 };
 
+export function formatEffortOption(effortId: string): EngineEffortOption {
+  const lower = effortId.trim().toLowerCase();
+  switch (lower) {
+    case "none":
+      return { id: "none", label: "None", shortLabel: "None" };
+    case "low":
+      return { id: "low", label: "Low", shortLabel: "Low" };
+    case "medium":
+      return { id: "medium", label: "Medium", shortLabel: "Med" };
+    case "high":
+      return { id: "high", label: "High", shortLabel: "High" };
+    case "xhigh":
+      return { id: "xhigh", label: "Extra High", shortLabel: "XHigh" };
+    case "max":
+      return { id: "max", label: "Max", shortLabel: "Max" };
+    case "ultra":
+      return { id: "ultra", label: "Ultra", shortLabel: "Ultra" };
+    default: {
+      const cap = effortId.charAt(0).toUpperCase() + effortId.slice(1);
+      return { id: effortId, label: cap, shortLabel: cap };
+    }
+  }
+}
+
 export function getComposerEngineSpec(
   brand: ConversationAgentBrand,
+  dynamicModels?: readonly AgentModelOption[] | null,
+  selectedModelId?: string | null,
 ): ComposerEngineSpec | null {
+  let base: ComposerEngineSpec | null;
   switch (brand) {
     case "claude":
-      return CLAUDE_SPEC;
+      base = CLAUDE_SPEC;
+      break;
     case "codex":
-      return CODEX_SPEC;
+      base = CODEX_SPEC;
+      break;
     case "antigravity":
-      return ANTIGRAVITY_SPEC;
+      base = ANTIGRAVITY_SPEC;
+      break;
     case "gemini":
-      return GEMINI_SPEC;
+      base = GEMINI_SPEC;
+      break;
     case "terminal":
     default:
-      return null;
+      base = null;
   }
+  if (!base || !dynamicModels || dynamicModels.length === 0) {
+    return base;
+  }
+  const models: EngineModelOption[] = dynamicModels.map((m) => ({
+    id: m.id,
+    label: m.label,
+    shortLabel: m.short_label || formatShortModelLabel(m.label) || m.label,
+    efforts: m.efforts,
+    defaultEffort: m.default_effort,
+  }));
+  const active =
+    (selectedModelId && models.find((m) => m.id === selectedModelId)) ||
+    models[0];
+  const rawEfforts =
+    active?.efforts && active.efforts.length > 0
+      ? active.efforts
+      : Array.from(new Set(models.flatMap((m) => m.efforts ?? [])));
+  const efforts =
+    rawEfforts.length > 0
+      ? rawEfforts.map(formatEffortOption)
+      : base.efforts;
+  return { ...base, models, efforts };
 }
 
 export function formatShortModelLabel(rawModel: string | null | undefined): string {
