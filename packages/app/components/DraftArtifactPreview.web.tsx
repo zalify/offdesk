@@ -434,7 +434,51 @@ const MarkdownSegmentView = memo(function MarkdownSegmentView({
   );
 });
 
+interface MermaidRuntime {
+  initialize: (config: Record<string, unknown>) => void;
+  render: (id: string, text: string) => Promise<{ svg: string }>;
+}
+
+const MERMAID_CDN_URLS = [
+  "https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.esm.min.mjs",
+  "https://unpkg.com/mermaid@11/dist/mermaid.esm.min.mjs",
+] as const;
+
+let mermaidLoadPromise: Promise<MermaidRuntime> | null = null;
 let lastMermaidScheme: "light" | "dark" | null = null;
+
+/**
+ * Load Mermaid on demand from an external ESM CDN instead of bundling its
+ * ~6.3 MB dependency graph (cytoscape, katex, d3, elkjs, etc.) into the OTA
+ * Web UI bundle. Falls back gracefully to source view when offline.
+ */
+function loadExternalMermaid(): Promise<MermaidRuntime> {
+  if (mermaidLoadPromise) return mermaidLoadPromise;
+  const runtimeImport = new Function("u", "return import(u)") as (
+    url: string,
+  ) => Promise<{ default?: MermaidRuntime } & Partial<MermaidRuntime>>;
+
+  mermaidLoadPromise = (async () => {
+    let lastErr: unknown = null;
+    for (const url of MERMAID_CDN_URLS) {
+      try {
+        const mod = await runtimeImport(url);
+        const api = (mod.default ?? mod) as MermaidRuntime | undefined;
+        if (api && typeof api.initialize === "function" && typeof api.render === "function") {
+          return api;
+        }
+      } catch (err) {
+        lastErr = err;
+      }
+    }
+    mermaidLoadPromise = null;
+    throw lastErr instanceof Error
+      ? lastErr
+      : new Error("Failed to load Mermaid runtime");
+  })();
+
+  return mermaidLoadPromise;
+}
 
 const MermaidArtifactCard = memo(function MermaidArtifactCard({
   code,
@@ -457,8 +501,7 @@ const MermaidArtifactCard = memo(function MermaidArtifactCard({
     let cancelled = false;
     void (async () => {
       try {
-        const mod = await import("mermaid");
-        const mermaid = mod.default ?? mod;
+        const mermaid = await loadExternalMermaid();
         if (lastMermaidScheme !== resolvedTheme) {
           mermaid.initialize({
             startOnLoad: false,
