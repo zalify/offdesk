@@ -118,6 +118,22 @@ export interface PrecisionChatComposerProps {
   onResize?: () => void;
 }
 
+async function readBlobWithFileReader(file: Blob): Promise<ArrayBuffer> {
+  return new Promise<ArrayBuffer>((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onerror = () =>
+      reject(reader.error ?? new Error("Failed to read attachment"));
+    reader.onload = () => {
+      if (reader.result instanceof ArrayBuffer) {
+        resolve(reader.result);
+      } else {
+        reject(new Error("Unexpected file reader result"));
+      }
+    };
+    reader.readAsArrayBuffer(file);
+  });
+}
+
 /**
  * Eagerly read a picked/dropped/pasted OS `File` into an in-memory `ArrayBuffer`-backed
  * `File`. In WKWebView (Tauri macOS/iOS & Safari), resetting `FileInput.value = ""`
@@ -129,24 +145,36 @@ async function snapshotFileIntoMemory(
   safeName: string,
 ): Promise<File> {
   const mime = file.type || "application/octet-stream";
-  let bytes: ArrayBuffer;
+  let bytes: ArrayBuffer | null = null;
+  let lastErr: unknown = null;
+
   if (typeof file.arrayBuffer === "function") {
-    bytes = await file.arrayBuffer();
-  } else {
-    bytes = await new Promise<ArrayBuffer>((resolve, reject) => {
-      const reader = new FileReader();
-      reader.onerror = () =>
-        reject(reader.error ?? new Error("Failed to read attachment"));
-      reader.onload = () => {
-        if (reader.result instanceof ArrayBuffer) {
-          resolve(reader.result);
-        } else {
-          reject(new Error("Unexpected file reader result"));
-        }
-      };
-      reader.readAsArrayBuffer(file);
-    });
+    try {
+      bytes = await file.arrayBuffer();
+    } catch (err) {
+      lastErr = err;
+    }
   }
+  if (!bytes) {
+    try {
+      bytes = await readBlobWithFileReader(file);
+    } catch (err) {
+      lastErr = err;
+    }
+  }
+  if (!bytes && typeof Response === "function") {
+    try {
+      bytes = await new Response(file).arrayBuffer();
+    } catch (err) {
+      lastErr = err;
+    }
+  }
+  if (!bytes) {
+    throw lastErr instanceof Error
+      ? lastErr
+      : new Error("Failed to read attachment");
+  }
+
   return new File([bytes], safeName, {
     type: mime,
     lastModified: file.lastModified || Date.now(),
@@ -464,13 +492,20 @@ export function PrecisionChatComposer({
             if (!uploadMapRef.current.has(id)) return;
             const detail =
               err instanceof Error && err.message ? err.message : "";
-            const msg = detail
+            const isSandboxReadErr =
+              /i\/o read|notreadable|permission|could not be read/i.test(detail) ||
+              (err instanceof Error && err.name === "NotReadableError");
+            const msg = isSandboxReadErr
               ? isZh
-                ? `读取附件失败：${detail}`
-                : `Failed to read attachment: ${detail}`
-              : isZh
-                ? "读取附件失败，请重新选择文件"
-                : "Failed to read attachment, please re-select";
+                ? "无法直接读取从微信等沙盒 App 拖入的文件，请先存到桌面/访达，或点「Attach」选择。"
+                : "Cannot read files dragged directly from sandboxed apps (e.g. WeChat). Save to Finder/Desktop first or use Attach."
+              : detail
+                ? isZh
+                  ? `读取附件失败：${detail}`
+                  : `Failed to read attachment: ${detail}`
+                : isZh
+                  ? "读取附件失败，请重新选择文件"
+                  : "Failed to read attachment, please re-select";
             patchAttachment(targetKey, id, { state: "error", error: msg });
             onAttachNoticeChange(msg);
           }
