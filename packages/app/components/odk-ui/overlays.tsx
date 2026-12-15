@@ -91,7 +91,7 @@ import {
   Tabs,
   TabsList,
   TabsPanel,
-  TabsTab,
+  TabsTab as CossTabsTab,
 } from "@/components/ui/tabs";
 import {
   Select,
@@ -100,7 +100,7 @@ import {
   SelectItem,
   SelectPopup,
   SelectSeparator,
-  SelectTrigger,
+  SelectTrigger as CossSelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
 import {
@@ -296,6 +296,52 @@ export const FloatingMenuItem = React.forwardRef<
 ));
 FloatingMenuItem.displayName = "FloatingMenuItem";
 
+/**
+ * ODK TabsTab — normalizes mobile font & icon scale (`13px` instead of Coss UI's
+ * 16px `text-base` below 640px) so tab bars stay proportional to 14px headings.
+ */
+export function TabsTab({
+  className,
+  size,
+  ...props
+}: React.ComponentProps<typeof CossTabsTab>): React.ReactElement {
+  return (
+    <CossTabsTab
+      size={size}
+      className={cn(
+        size === "sm"
+          ? "h-7 text-xs sm:h-6.5 sm:text-xs [&_svg:not([class*='size-'])]:size-3.5"
+          : "h-8 text-[13px] sm:h-7 sm:text-[13px] [&_svg:not([class*='size-'])]:size-3.5",
+        className,
+      )}
+      {...props}
+    />
+  );
+}
+
+/**
+ * ODK SelectTrigger — normalizes mobile font & icon scale so selects stay
+ * proportional to surrounding card copy on phones and foldables.
+ */
+export function SelectTrigger({
+  className,
+  size,
+  ...props
+}: React.ComponentProps<typeof CossSelectTrigger>): React.ReactElement {
+  return (
+    <CossSelectTrigger
+      size={size}
+      className={cn(
+        size === "sm"
+          ? "text-[13px] sm:text-[13px] [&_svg:not([class*='size-'])]:size-3.5"
+          : "text-sm sm:text-sm [&_svg:not([class*='size-'])]:size-4",
+        className,
+      )}
+      {...props}
+    />
+  );
+}
+
 export {
   Command,
   CommandCollection,
@@ -367,14 +413,12 @@ export {
   Tabs,
   TabsList,
   TabsPanel,
-  TabsTab,
   Select,
   SelectGroup,
   SelectGroupLabel,
   SelectItem,
   SelectPopup,
   SelectSeparator,
-  SelectTrigger,
   SelectValue,
   Tooltip,
   TooltipPopup,

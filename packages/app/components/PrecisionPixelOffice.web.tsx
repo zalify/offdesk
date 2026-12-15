@@ -736,8 +736,9 @@ export function PrecisionPixelOffice({
             onValueChange={(val) => {
               if (typeof val === "string") handleSelectSpace(val);
             }}
+            className="min-w-0 max-w-full overflow-x-auto"
           >
-            <TabsList>
+            <TabsList size="sm" className="w-max">
               <TabsTab
                 value={PIXEL_OFFICE_ALL_SPACE_ID}
                 data-testid="pixel-office-space-all"
@@ -989,7 +990,18 @@ export function PrecisionPixelOffice({
                           placeholder={
                             isZh ? "选择所属空间" : "Select Space"
                           }
-                        />
+                        >
+                          {(val: string | null) => {
+                            if (!val || val === PIXEL_OFFICE_UNASSIGNED_SPACE_ID) {
+                              return isZh ? "默认空间（未分组）" : "Default Space (Unassigned)";
+                            }
+                            const found = resolvedSpaces.find((s) => s.id === val);
+                            if (!found) return val;
+                            return found.kind === "cloud"
+                              ? `${found.name} (${isZh ? "云端" : "Cloud"})`
+                              : found.name;
+                          }}
+                        </SelectValue>
                       </SelectTrigger>
                       <SelectPopup>
                         <SelectItem value={PIXEL_OFFICE_UNASSIGNED_SPACE_ID}>
