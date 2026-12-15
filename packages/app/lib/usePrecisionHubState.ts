@@ -217,6 +217,14 @@ export function usePrecisionHubState({
       if (snapshot) {
         setHubSnapshot(snapshot);
         const sessions = snapshot.agent_sessions ?? [];
+        const groupSpaceById = new Map<string, string>();
+        for (const grp of snapshot.workspace_groups ?? []) {
+          if (grp.id && grp.space_id) {
+            groupSpaceById.set(grp.id, grp.space_id);
+          }
+        }
+        const termGroupById = new Map<string, string>();
+        const termSpaceById = new Map<string, string>();
         const customTitleById = new Map<string, string>();
         const lastActivityByTerminalId = new Map<string, number>();
         const recordActivity = (id: string, ts?: number | null) => {
@@ -228,7 +236,23 @@ export function usePrecisionHubState({
         for (const term of snapshot.terminals ?? []) {
           const custom = term.custom_title?.trim();
           if (custom) customTitleById.set(term.id, custom);
+          if (term.workspace_group_id) {
+            termGroupById.set(term.id, term.workspace_group_id);
+            const spId = groupSpaceById.get(term.workspace_group_id);
+            if (spId) termSpaceById.set(term.id, spId);
+          }
           recordActivity(term.id, term.last_activity_ms);
+        }
+        for (const bot of bots ?? []) {
+          if (!bot.space_id) continue;
+          if (bot.terminal_id && !termSpaceById.has(bot.terminal_id)) {
+            termSpaceById.set(bot.terminal_id, bot.space_id);
+          }
+          for (const link of bot.sessions ?? []) {
+            if (link.terminal_id && !termSpaceById.has(link.terminal_id)) {
+              termSpaceById.set(link.terminal_id, bot.space_id);
+            }
+          }
         }
         const runAgentByTerminalId = new Map<string, string>();
         for (const run of snapshot.agent_runs ?? []) {
@@ -344,6 +368,14 @@ export function usePrecisionHubState({
               status: readLocalTaskStatusOverride(item.id) ?? item.status,
               createdAt,
               updatedAt: freshestActivity || nowMs,
+              spaceId:
+                termSpaceById.get(item.id) ??
+                existingById.get(item.id)?.spaceId ??
+                null,
+              groupId:
+                termGroupById.get(item.id) ??
+                existingById.get(item.id)?.groupId ??
+                null,
               ...(hubRec.promoted_cloud_ref && hubRec.promoted_list_id
                 ? {
                     cloudBinding: {
@@ -370,6 +402,14 @@ export function usePrecisionHubState({
               status: readLocalTaskStatusOverride(item.id) ?? item.status,
               createdAt: item.createdAt || nowMs,
               updatedAt: nowMs,
+              spaceId:
+                termSpaceById.get(item.id) ??
+                existingById.get(item.id)?.spaceId ??
+                null,
+              groupId:
+                termGroupById.get(item.id) ??
+                existingById.get(item.id)?.groupId ??
+                null,
             }),
           );
           taskRefStore.reconcile(fallback);

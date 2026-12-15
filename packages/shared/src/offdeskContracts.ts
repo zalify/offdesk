@@ -42,6 +42,8 @@ export interface LocalAgentTaskRecord {
   status: LocalAgentTaskStatus
   createdAt: number
   updatedAt: number
+  spaceId?: string | null
+  groupId?: string | null
   cloudBinding?: CloudTaskBinding
 }
 
