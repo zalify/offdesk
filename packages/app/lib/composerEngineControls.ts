@@ -85,14 +85,10 @@ const CLAUDE_SPEC: ComposerEngineSpec = {
       descZh: "先出方案再动手改代码",
       descEn: "Draft a plan before editing files",
     },
-    {
-      id: "usage",
-      command: "/usage",
-      labelZh: "查看额度用量",
-      labelEn: "Check usage",
-      descZh: "查询当前账户配额与使用率",
-      descEn: "Inspect current quota and usage limits",
-    },
+    // Note: `/usage` is deliberately omitted from chat slash commands because
+    // Claude Code opens a blocking interactive TUI modal (Settings/Usage) that
+    // traps all subsequent chat prompts until Escape is pressed. Use the
+    // dedicated Usage ring in the composer toolbar instead.
     {
       id: "cost",
       command: "/cost",
