@@ -113,6 +113,7 @@ import {
   type PrecisionStageTab,
 } from "./PrecisionDesktopShell.web";
 import { PrecisionAdoptAgentDialog } from "./PrecisionAdoptAgentDialog.web";
+import { PrecisionHandoffAgentDialog } from "./PrecisionHandoffAgentDialog.web";
 import { PrecisionChatPane } from "./PrecisionChatPane.web";
 import {
   isLocalHubUrl,
@@ -207,6 +208,8 @@ export function PrecisionLiveBridge({
     null,
   );
   const [connectionDialogOpen, setConnectionDialogOpen] = useState(false);
+  const [handoffTargetThread, setHandoffTargetThread] =
+    useState<LocalAgentTaskRecord | null>(null);
   const secureConnection = useSecureConnectionStatus();
 
   const {
@@ -231,6 +234,7 @@ export function PrecisionLiveBridge({
     updateAgent,
     launchNewChat,
     startAgentSession,
+    handoffThreadToAgent,
   } = usePrecisionHubState({
     taskRefStore,
     seedIfEmpty,
@@ -1190,6 +1194,7 @@ export function PrecisionLiveBridge({
             onSelectStageTab={onSelectStageTab}
             onToggleStage={onToggleStage}
             onRenameThread={handleRenameThread}
+            onHandoffThread={setHandoffTargetThread}
           />
 
           <div
@@ -1547,6 +1552,7 @@ export function PrecisionLiveBridge({
         }
         onSelectAgent={selectAgent}
         onAdoptThread={openAdoptThread}
+        onHandoffThread={setHandoffTargetThread}
         onArchiveAgent={archiveAgent}
         onAgentUpdated={updateAgent}
         onStartAgentSession={handleStartAgentSession}
@@ -1614,6 +1620,28 @@ export function PrecisionLiveBridge({
         state={adoptDialog}
         onChangeState={setAdoptDialog}
         onSubmit={submitAdoptThread}
+      />
+
+      <PrecisionHandoffAgentDialog
+        thread={handoffTargetThread}
+        agents={agentMembers}
+        currentAgentId={
+          handoffTargetThread
+            ? (agentMembers.find(
+                (a) =>
+                  a.terminalId === handoffTargetThread.id ||
+                  Boolean(a.sessionIds?.includes(handoffTargetThread.id)),
+              )?.id ?? null)
+            : null
+        }
+        onClose={() => setHandoffTargetThread(null)}
+        onConfirm={async (thread, agent, { injectContext }) => {
+          await handoffThreadToAgent(thread, agent, {
+            injectContext,
+            onSendPrompt: (target, prompt) => handleSendMessage(target, prompt),
+          });
+        }}
+        onPromoteNewAgent={openAdoptThread}
       />
     </>
   );

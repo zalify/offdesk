@@ -368,6 +368,7 @@ export interface PrecisionDesktopShellProps {
   onSelectAgent?: (agent: PrecisionAgentMember) => void;
   /** Called when the user promotes a regular conversation into an AI Member. */
   onAdoptThread?: (record: LocalAgentTaskRecord) => void;
+  onHandoffThread?: (record: LocalAgentTaskRecord) => void;
   /** Called when the user archives an AI Member from its context menu. */
   onArchiveAgent?: (agent: PrecisionAgentMember) => void;
   /** Render-prop for the AI Member dossier (Soul / Rules / Memory) stage. */
@@ -469,6 +470,7 @@ export function PrecisionDesktopShell({
   cloudTeamMembers = [],
   onSelectAgent,
   onAdoptThread,
+  onHandoffThread,
   onArchiveAgent,
   renderAgentDossier,
   renderAgentWorkspace,
@@ -997,6 +999,7 @@ export function PrecisionDesktopShell({
         onSelectThread={handleSelectThread}
         onRenameThread={onRenameThread}
         onAdoptThread={onAdoptThread}
+        onHandoffThread={onHandoffThread}
         onDeleteThread={handleDeleteThread}
         renderTasksSidebar={renderTasksSidebar}
         relayLabel={relayLabel}

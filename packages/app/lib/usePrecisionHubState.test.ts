@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   buildAgentSessionInitialPrompt,
+  buildAgentTakeoverPrompt,
   buildLiveItemsFromSnapshot,
 } from "./usePrecisionHubState";
 
@@ -70,6 +71,28 @@ describe("buildAgentSessionInitialPrompt", () => {
         isZh: true,
       }),
     ).toBeUndefined();
+  });
+});
+
+describe("buildAgentTakeoverPrompt", () => {
+  it("builds a localized takeover prompt with dossier context appended", () => {
+    const out = buildAgentTakeoverPrompt({
+      agentName: "ODK开发",
+      agentRole: "全栈工程师",
+      dossierText: "# SOUL\n始终使用 Coss UI 组件",
+      isZh: true,
+    });
+    expect(out).toContain("「ODK开发」（全栈工程师）");
+    expect(out).toContain("\n\n---\n\n# SOUL\n始终使用 Coss UI 组件");
+  });
+
+  it("works cleanly without dossier text in English", () => {
+    const out = buildAgentTakeoverPrompt({
+      agentName: "ODK Dev",
+      isZh: false,
+    });
+    expect(out).toContain('Agent "ODK Dev"');
+    expect(out).not.toContain("---");
   });
 });
 

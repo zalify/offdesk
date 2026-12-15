@@ -38,6 +38,7 @@ import {
   Sparkles,
   Sun,
   Trash2,
+  UserCheck,
   UserPlus,
 } from "lucide-react";
 import type { LocalAgentTaskRecord, SpaceInfo } from "@offdesk/shared";
@@ -164,6 +165,7 @@ export interface PrecisionSidebarProps {
   onSelectThread: (record: LocalAgentTaskRecord) => void;
   onRenameThread?: (record: LocalAgentTaskRecord, nextTitle: string) => void;
   onAdoptThread?: (record: LocalAgentTaskRecord) => void;
+  onHandoffThread?: (record: LocalAgentTaskRecord) => void;
   onDeleteThread: (record: LocalAgentTaskRecord) => void;
 
   renderTasksSidebar?: () => ReactNode;
@@ -210,6 +212,7 @@ export function PrecisionSidebar({
   onSelectThread,
   onRenameThread,
   onAdoptThread,
+  onHandoffThread,
   onDeleteThread,
   renderTasksSidebar,
   relayLabel,
@@ -1497,6 +1500,22 @@ export function PrecisionSidebar({
                 >
                   <Pencil strokeWidth={1.75} />
                   <span>{isZh ? "修改标题" : "Rename"}</span>
+                </FloatingMenuItem>
+              ) : null}
+
+              {onHandoffThread ? (
+                <FloatingMenuItem
+                  data-testid="precision-context-handoff-thread"
+                  onClick={() => {
+                    const target = contextMenu.record;
+                    setContextMenu(null);
+                    onHandoffThread(target);
+                  }}
+                >
+                  <UserCheck strokeWidth={1.75} />
+                  <span>
+                    {isZh ? "交给 Agent 接管…" : "Hand off to Agent…"}
+                  </span>
                 </FloatingMenuItem>
               ) : null}
 
