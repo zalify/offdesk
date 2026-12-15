@@ -158,6 +158,14 @@ fn configure_desktop<R: tauri::Runtime>(builder: tauri::Builder<R>) -> tauri::Bu
 
     builder
         .register_asynchronous_uri_scheme_protocol(file_preview::SCHEME, file_preview::protocol)
+        .plugin(
+            tauri::plugin::Builder::<R, ()>::new("desktop-navigation-guard")
+                .on_navigation(|webview, url| {
+                    // Never allow OS file drops to hijack the main WebView via file:// navigation.
+                    !(webview.label() == "main" && url.scheme() == "file")
+                })
+                .build(),
+        )
         .plugin(tauri_plugin_updater::Builder::new().build())
         .manage(app_update::AppUpdate::default())
         .manage(bundled_services::BundledServices::default())
