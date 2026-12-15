@@ -2895,9 +2895,9 @@ mod tests {
                 "m1",
                 MachineToHub::InstalledAgents {
                     agents: vec![
-                        InstalledAgent { agent: RunAgent::Claude, version: None },
-                        InstalledAgent { agent: RunAgent::Codex, version: None },
-                        InstalledAgent { agent: RunAgent::Antigravity, version: None },
+                        InstalledAgent { agent: RunAgent::Claude, version: None, models: vec![] },
+                        InstalledAgent { agent: RunAgent::Codex, version: None, models: vec![] },
+                        InstalledAgent { agent: RunAgent::Antigravity, version: None, models: vec![] },
                     ],
                 },
             )
@@ -3304,8 +3304,8 @@ mod tests {
                 "m1",
                 MachineToHub::InstalledAgents {
                     agents: vec![
-                        InstalledAgent { agent: RunAgent::Antigravity, version: None },
-                        InstalledAgent { agent: RunAgent::Codex, version: None },
+                        InstalledAgent { agent: RunAgent::Antigravity, version: None, models: vec![] },
+                        InstalledAgent { agent: RunAgent::Codex, version: None, models: vec![] },
                     ],
                 },
             )

@@ -6278,6 +6278,8 @@ mod tests {
             bot: false,
             worktree: false,
             manager: false,
+            model: None,
+            effort: None,
         };
         let status = |id: &str| crate::db::agent_runs::find(&pool.get().unwrap(), id).unwrap().unwrap().status;
 
@@ -6352,7 +6354,7 @@ mod tests {
         let (sink, mut updates) = tokio::sync::mpsc::unbounded_channel();
         manager.set_webhook_sink(sink);
         assert_eq!(manager.installed_agents("machine-a").await, Some(vec![]));
-        let installed = vec![offdesk_protocol::InstalledAgent { agent: RunAgent::Codex, version: Some("codex-cli 0.159.2".into()) }];
+        let installed = vec![offdesk_protocol::InstalledAgent { agent: RunAgent::Codex, version: Some("codex-cli 0.159.2".into()), models: vec![] }];
         manager.handle_machine_message("machine-a", MachineToHub::InstalledAgents { agents: installed.clone() }).await;
         assert_eq!(manager.installed_agents("machine-a").await, Some(installed));
         assert!(matches!(
