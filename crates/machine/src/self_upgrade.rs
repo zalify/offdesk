@@ -163,10 +163,7 @@ async fn upgrade_mac_app_bundle(
     request_id: &str,
     send_tx: &mpsc::Sender<OutboundHubMessage>,
 ) -> Result<(), String> {
-    let url = format!(
-        "https://github.com/zalify/ODK/releases/download/v{version}/ODK_universal.app.tar.gz"
-    );
-    let bytes = download_bytes(client, &url).await?;
+    let bytes = download_release_asset(client, version, "ODK_universal.app.tar.gz").await?;
 
     emit_progress(
         send_tx,
@@ -228,10 +225,8 @@ async fn upgrade_standalone_binary(
     send_tx: &mpsc::Sender<OutboundHubMessage>,
 ) -> Result<(), String> {
     let target = platform_target()?;
-    let url = format!(
-        "https://github.com/zalify/ODK/releases/download/v{version}/offdesk-node-{target}"
-    );
-    let bytes = download_bytes(client, &url).await?;
+    let asset = format!("offdesk-node-{target}");
+    let bytes = download_release_asset(client, version, &asset).await?;
 
     emit_progress(
         send_tx,
@@ -259,6 +254,19 @@ async fn upgrade_standalone_binary(
         .await
         .map_err(|e| format!("failed to replace binary: {e}"))?;
     Ok(())
+}
+
+async fn download_release_asset(
+    client: &reqwest::Client,
+    version: &str,
+    asset: &str,
+) -> Result<bytes::Bytes, String> {
+    let mirror = format!("https://offdesk.dev/download/v{version}/{asset}");
+    if let Ok(bytes) = download_bytes(client, &mirror).await {
+        return Ok(bytes);
+    }
+    let github = format!("https://github.com/zalify/ODK/releases/download/v{version}/{asset}");
+    download_bytes(client, &github).await
 }
 
 async fn download_bytes(client: &reqwest::Client, url: &str) -> Result<bytes::Bytes, String> {

@@ -123,7 +123,7 @@ pub fn build_legacy_upgrade_command(version: &str, os: &str) -> String {
                 "TMP=$(mktemp -d /tmp/odk-upgrade-XXXXXX); ",
                 "PLIST=\"$HOME/Library/LaunchAgents/dev.offdesk.node.plist\"; ",
                 "if [ -f \"$PLIST\" ] && grep -q '/Applications/ODK.app' \"$PLIST\"; then ",
-                "  curl -fSL \"https://github.com/zalify/ODK/releases/download/v$VER/ODK_universal.app.tar.gz\" -o \"$TMP/ODK.tar.gz\"; ",
+                "  (curl -fSL \"https://offdesk.dev/download/v$VER/ODK_universal.app.tar.gz\" -o \"$TMP/ODK.tar.gz\" || curl -fSL \"https://github.com/zalify/ODK/releases/download/v$VER/ODK_universal.app.tar.gz\" -o \"$TMP/ODK.tar.gz\"); ",
                 "  tar -xzf \"$TMP/ODK.tar.gz\" -C \"$TMP\"; ",
                 "  test -x \"$TMP/ODK.app/Contents/MacOS/offdesk-node\"; ",
                 "  rm -rf /Applications/ODK.app.bak; ",
@@ -133,7 +133,7 @@ pub fn build_legacy_upgrade_command(version: &str, os: &str) -> String {
                 "else ",
                 "  DEST=$(command -v offdesk-node || echo \"$HOME/.local/bin/offdesk-node\"); ",
                 "  mkdir -p \"$(dirname \"$DEST\")\"; ",
-                "  curl -fSL \"https://github.com/zalify/ODK/releases/download/v$VER/offdesk-node-$TARGET\" -o \"$DEST.new\"; ",
+                "  (curl -fSL \"https://offdesk.dev/download/v$VER/offdesk-node-$TARGET\" -o \"$DEST.new\" || curl -fSL \"https://github.com/zalify/ODK/releases/download/v$VER/offdesk-node-$TARGET\" -o \"$DEST.new\"); ",
                 "  chmod +x \"$DEST.new\"; ",
                 "  mv \"$DEST.new\" \"$DEST\"; ",
                 "fi; ",
@@ -152,7 +152,7 @@ pub fn build_legacy_upgrade_command(version: &str, os: &str) -> String {
                 "if [ \"$ARCH\" = \"aarch64\" ] || [ \"$ARCH\" = \"arm64\" ]; then TARGET=linux-arm64; else TARGET=linux-x64; fi; ",
                 "DEST=$(command -v offdesk-node || echo \"$HOME/.local/bin/offdesk-node\"); ",
                 "mkdir -p \"$(dirname \"$DEST\")\"; ",
-                "curl -fSL \"https://github.com/zalify/ODK/releases/download/v$VER/offdesk-node-$TARGET\" -o \"$DEST.new\"; ",
+                "  (curl -fSL \"https://offdesk.dev/download/v$VER/offdesk-node-$TARGET\" -o \"$DEST.new\" || curl -fSL \"https://github.com/zalify/ODK/releases/download/v$VER/offdesk-node-$TARGET\" -o \"$DEST.new\"); ",
                 "chmod +x \"$DEST.new\"; ",
                 "mv \"$DEST.new\" \"$DEST\"; ",
                 "systemctl --user restart offdesk-node >/dev/null 2>&1 || true; ",
@@ -382,10 +382,7 @@ async fn perform_hub_self_upgrade(
         .map_err(|e| format!("http client error: {e}"))?;
 
     if let Some(app_path) = app_bundle {
-        let url = format!(
-            "https://github.com/zalify/ODK/releases/download/v{version}/ODK_universal.app.tar.gz"
-        );
-        let bytes = fetch_bytes(&client, &url).await?;
+        let bytes = fetch_release_asset(&client, version, "ODK_universal.app.tar.gz").await?;
         manager.broadcast_to_user(
             user_id.to_string(),
             BrowserEvent::HubUpgradeProgress {
@@ -442,10 +439,8 @@ async fn perform_hub_self_upgrade(
             ("linux", "x86_64") => "linux-x64",
             (os, arch) => return Err(format!("unsupported platform: {os}/{arch}")),
         };
-        let url = format!(
-            "https://github.com/zalify/ODK/releases/download/v{version}/offdesk-hub-{target}"
-        );
-        let bytes = fetch_bytes(&client, &url).await?;
+        let asset = format!("offdesk-hub-{target}");
+        let bytes = fetch_release_asset(&client, version, &asset).await?;
         manager.broadcast_to_user(
             user_id.to_string(),
             BrowserEvent::HubUpgradeProgress {
@@ -505,6 +500,19 @@ fn find_mac_app_bundle(exe: &Path) -> Option<PathBuf> {
     exe.ancestors()
         .find(|p| p.extension().and_then(|e| e.to_str()) == Some("app"))
         .map(Path::to_path_buf)
+}
+
+async fn fetch_release_asset(
+    client: &reqwest::Client,
+    version: &str,
+    asset: &str,
+) -> Result<bytes::Bytes, String> {
+    let mirror = format!("https://offdesk.dev/download/v{version}/{asset}");
+    if let Ok(bytes) = fetch_bytes(client, &mirror).await {
+        return Ok(bytes);
+    }
+    let github = format!("https://github.com/zalify/ODK/releases/download/v{version}/{asset}");
+    fetch_bytes(client, &github).await
 }
 
 async fn fetch_bytes(client: &reqwest::Client, url: &str) -> Result<bytes::Bytes, String> {

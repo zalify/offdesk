@@ -10,6 +10,7 @@ import type {
 } from "@offdesk/shared";
 import { cn } from "@/lib/cn";
 import {
+  HUB_REMOTE_UPGRADE_UNSUPPORTED,
   isVersionBehind,
   type MachineUpgradeState,
 } from "@/lib/useMachineModelUsage";
@@ -98,6 +99,7 @@ export interface MachineModelUsagePanelProps {
   refreshing?: boolean;
   error?: string | null;
   latestVersion?: string | null;
+  hubSupportsRemoteUpgrade?: boolean;
   upgradingMachines?: Readonly<Record<string, MachineUpgradeState>>;
   onRefresh?: (machineId?: string) => void | Promise<void>;
   onUpgradeMachine?: (machineId: string, targetVersion?: string) => void | Promise<void>;
@@ -211,6 +213,7 @@ export function MachineModelUsagePanel({
   refreshing = false,
   error = null,
   latestVersion = null,
+  hubSupportsRemoteUpgrade = true,
   upgradingMachines = {},
   onRefresh,
   onUpgradeMachine,
@@ -309,6 +312,14 @@ export function MachineModelUsagePanel({
                   <Button
                     variant={isConfirming ? "primary" : "outline"}
                     size="sm"
+                    disabled={!hubSupportsRemoteUpgrade}
+                    title={
+                      !hubSupportsRemoteUpgrade
+                        ? isZh
+                          ? "需先将 Hub 升级至 v0.49.6+ 后才支持远程一键升级节点"
+                          : "Upgrade Hub to v0.49.6+ first to enable remote node upgrades"
+                        : undefined
+                    }
                     onClick={() => {
                       if (!isConfirming) {
                         setConfirmingId(snap.machine_id);
@@ -345,9 +356,13 @@ export function MachineModelUsagePanel({
             </div>
             {upgradeState?.status === "error" ? (
               <div className="text-xs text-rose-600 dark:text-rose-400">
-                {isZh
-                  ? `升级失败：${upgradeState.message || "请稍后重试"}`
-                  : `Upgrade failed: ${upgradeState.message || "Please try again"}`}
+                {upgradeState.message === HUB_REMOTE_UPGRADE_UNSUPPORTED
+                  ? isZh
+                    ? "当前 Hub 版本低于 v0.49.6，暂不支持远程升级节点。请先在 Hub 宿主机升级 ODK.app 或运行 curl -fsSL https://offdesk.dev/install | sh。"
+                    : "Current Hub is older than v0.49.6 and does not support remote node upgrades. Update Hub locally first."
+                  : isZh
+                    ? `升级失败：${upgradeState.message || "请稍后重试"}`
+                    : `Upgrade failed: ${upgradeState.message || "Please try again"}`}
               </div>
             ) : null}
 

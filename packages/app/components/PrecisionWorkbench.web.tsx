@@ -700,67 +700,90 @@ export function PrecisionWorkbench({
           <div className="mx-auto flex w-full max-w-[820px] flex-col gap-5 p-4 sm:gap-6 sm:p-6">
             {onRelayClick ? (
               <CardFrame>
-                <CardPanel className="flex flex-col items-stretch gap-3 py-4 sm:flex-row sm:items-center sm:justify-between">
-                  <div className="flex min-w-0 flex-col gap-0.5">
-                    <span className="text-[14px] font-semibold text-foreground">
-                      {resolvedRelay.mode === "direct"
-                        ? "Hub · WLAN / 局域网直连"
-                        : resolvedRelay.mode === "encrypted"
-                          ? "Hub · 云端加密中继 (Relay)"
-                          : "Hub · 未连接"}
-                    </span>
-                    <span className="truncate font-mono text-xs text-muted-foreground">
-                      {resolvedRelay.machineName}
-                      {modelUsage.hubVersion?.hub ? ` · v${modelUsage.hubVersion.hub}` : ""}
-                    </span>
-                  </div>
-                  <div className="flex shrink-0 flex-wrap items-center gap-2">
-                    {modelUsage.hubUpgradeState?.status === "upgrading" ? (
-                      <Badge variant="brand" size="sm" className="gap-1.5">
-                        <Spinner className="size-3" />
-                        <span>
-                          {isZh
-                            ? `正在升级 Hub v${modelUsage.hubUpgradeState.targetVersion}…`
-                            : `Upgrading Hub v${modelUsage.hubUpgradeState.targetVersion}…`}
-                        </span>
-                      </Badge>
-                    ) : modelUsage.hubVersion?.update_available &&
-                      modelUsage.hubVersion.latest ? (
+                <CardPanel className="flex flex-col gap-3 py-4">
+                  <div className="flex flex-col items-stretch gap-3 sm:flex-row sm:items-center sm:justify-between">
+                    <div className="flex min-w-0 flex-col gap-0.5">
+                      <span className="text-[14px] font-semibold text-foreground">
+                        {resolvedRelay.mode === "direct"
+                          ? "Hub · WLAN / 局域网直连"
+                          : resolvedRelay.mode === "encrypted"
+                            ? "Hub · 云端加密中继 (Relay)"
+                            : "Hub · 未连接"}
+                      </span>
+                      <span className="truncate font-mono text-xs text-muted-foreground">
+                        {resolvedRelay.machineName}
+                        {modelUsage.hubVersion?.hub ? ` · v${modelUsage.hubVersion.hub}` : ""}
+                      </span>
+                    </div>
+                    <div className="flex shrink-0 flex-wrap items-center gap-2">
+                      {modelUsage.hubUpgradeState?.status === "upgrading" ? (
+                        <Badge variant="brand" size="sm" className="gap-1.5">
+                          <Spinner className="size-3" />
+                          <span>
+                            {isZh
+                              ? `正在升级 Hub v${modelUsage.hubUpgradeState.targetVersion}…`
+                              : `Upgrading Hub v${modelUsage.hubUpgradeState.targetVersion}…`}
+                          </span>
+                        </Badge>
+                      ) : modelUsage.hubVersion?.update_available &&
+                        modelUsage.hubVersion.latest &&
+                        modelUsage.hubSupportsRemoteUpgrade ? (
+                        <Button
+                          variant={confirmHubUpgrade ? "primary" : "outline"}
+                          size="sm"
+                          onClick={() => {
+                            if (!confirmHubUpgrade) {
+                              setConfirmHubUpgrade(true);
+                              return;
+                            }
+                            setConfirmHubUpgrade(false);
+                            void modelUsage.upgradeHub(
+                              modelUsage.hubVersion?.latest ?? undefined,
+                            );
+                          }}
+                        >
+                          <ArrowUpCircle size={13} strokeWidth={1.8} />
+                          <span>
+                            {confirmHubUpgrade
+                              ? isZh
+                                ? `确认升级 Hub v${modelUsage.hubVersion.latest}`
+                                : `Confirm Hub v${modelUsage.hubVersion.latest}`
+                              : isZh
+                                ? `升级 Hub v${modelUsage.hubVersion.latest}`
+                                : `Update Hub v${modelUsage.hubVersion.latest}`}
+                          </span>
+                        </Button>
+                      ) : null}
                       <Button
-                        variant={confirmHubUpgrade ? "primary" : "outline"}
+                        variant="outline"
                         size="sm"
-                        onClick={() => {
-                          if (!confirmHubUpgrade) {
-                            setConfirmHubUpgrade(true);
-                            return;
-                          }
-                          setConfirmHubUpgrade(false);
-                          void modelUsage.upgradeHub(
-                            modelUsage.hubVersion?.latest ?? undefined,
-                          );
-                        }}
+                        onClick={onRelayClick}
+                        className="shrink-0"
                       >
-                        <ArrowUpCircle size={13} strokeWidth={1.8} />
-                        <span>
-                          {confirmHubUpgrade
-                            ? isZh
-                              ? `确认升级 Hub v${modelUsage.hubVersion.latest}`
-                              : `Confirm Hub v${modelUsage.hubVersion.latest}`
-                            : isZh
-                              ? `升级 Hub v${modelUsage.hubVersion.latest}`
-                              : `Update Hub v${modelUsage.hubVersion.latest}`}
-                        </span>
+                        {isZh ? "切换线路" : "Switch route"}
                       </Button>
-                    ) : null}
-                    <Button
-                      variant="outline"
-                      size="sm"
-                      onClick={onRelayClick}
-                      className="shrink-0"
-                    >
-                      {isZh ? "切换线路" : "Switch route"}
-                    </Button>
+                    </div>
                   </div>
+                  {modelUsage.hubVersion?.update_available &&
+                  modelUsage.hubVersion.latest &&
+                  !modelUsage.hubSupportsRemoteUpgrade ? (
+                    <div className="rounded-lg border border-border-outline bg-muted/40 px-3 py-2 text-xs text-foreground-muted">
+                      {isZh
+                        ? `新版本 v${modelUsage.hubVersion.latest} 已发布。当前 Hub v${modelUsage.hubVersion.hub} 低于 v0.49.6，暂不支持远程一键升级；请在 Hub 宿主机直接升级 ODK.app 或运行 `
+                        : `v${modelUsage.hubVersion.latest} is available. Hub v${modelUsage.hubVersion.hub} (< v0.49.6) cannot self-upgrade remotely — update ODK.app on the Hub host or run `}
+                      <code className="rounded bg-background px-1.5 py-0.5 font-mono text-[11px] text-foreground">
+                        curl -fsSL https://offdesk.dev/install | sh
+                      </code>
+                      {isZh ? "，升级后即可远程一键升级所有节点。" : "."}
+                    </div>
+                  ) : null}
+                  {modelUsage.hubUpgradeState?.status === "error" ? (
+                    <div className="text-xs text-rose-600 dark:text-rose-400">
+                      {isZh
+                        ? `Hub 升级失败：${modelUsage.hubUpgradeState.message || "请稍后重试"}`
+                        : `Hub upgrade failed: ${modelUsage.hubUpgradeState.message || "Please try again"}`}
+                    </div>
+                  ) : null}
                 </CardPanel>
               </CardFrame>
             ) : null}
@@ -800,6 +823,7 @@ export function PrecisionWorkbench({
                     refreshing={modelUsage.refreshing}
                     error={modelUsage.error}
                     latestVersion={modelUsage.latestVersion}
+                    hubSupportsRemoteUpgrade={modelUsage.hubSupportsRemoteUpgrade}
                     upgradingMachines={modelUsage.upgradingMachines}
                     onRefresh={modelUsage.refresh}
                     onUpgradeMachine={modelUsage.upgradeMachine}

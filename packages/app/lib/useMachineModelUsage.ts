@@ -12,6 +12,14 @@ import {
 
 export const MACHINES_USAGE_QUERY_KEY = ["offdesk", "machines-model-usage"] as const;
 export const HUB_VERSION_QUERY_KEY = ["offdesk", "hub-version"] as const;
+/** Remote one-click Hub/Node upgrade routes were introduced in Hub v0.49.6. */
+export const REMOTE_UPGRADE_MIN_HUB_VERSION = "0.49.6";
+export const HUB_REMOTE_UPGRADE_UNSUPPORTED = "HUB_REMOTE_UPGRADE_UNSUPPORTED";
+
+function isBareNotFoundUpgradeError(err: unknown): boolean {
+  const msg = err instanceof Error ? err.message : String(err ?? "");
+  return /^(404|405):\s*$/i.test(msg.trim()) || /method not allowed/i.test(msg);
+}
 
 export interface MachineUpgradeState {
   status: "upgrading" | "error";
@@ -25,6 +33,8 @@ export interface UseMachineModelUsageResult {
   hubVersion: HubVersionInfo | null;
   /** Highest known target version (`latest` release, falling back to Hub's own version). */
   latestVersion: string | null;
+  /** True when the connected Hub is >= v0.49.6 and exposes remote upgrade endpoints. */
+  hubSupportsRemoteUpgrade: boolean;
   loading: boolean;
   refreshing: boolean;
   error: string | null;
@@ -144,9 +154,23 @@ export function useMachineModelUsage(enabled = true): UseMachineModelUsageResult
     [queryClient, refreshing],
   );
 
+  const hubSupportsRemoteUpgrade =
+    !hubVersion?.hub || !isVersionBehind(hubVersion.hub, REMOTE_UPGRADE_MIN_HUB_VERSION);
+
   const upgradeMachine = useCallback(
     async (machineId: string, targetVersion?: string) => {
       const target = targetVersion || latestVersion || "";
+      if (!hubSupportsRemoteUpgrade) {
+        setUpgradingMachines((prev) => ({
+          ...prev,
+          [machineId]: {
+            status: "error",
+            targetVersion: target,
+            message: HUB_REMOTE_UPGRADE_UNSUPPORTED,
+          },
+        }));
+        return;
+      }
       setUpgradingMachines((prev) => ({
         ...prev,
         [machineId]: {
@@ -169,17 +193,29 @@ export function useMachineModelUsage(enabled = true): UseMachineModelUsageResult
           [machineId]: {
             status: "error",
             targetVersion: target,
-            message: err instanceof Error ? err.message : String(err),
+            message: isBareNotFoundUpgradeError(err)
+              ? HUB_REMOTE_UPGRADE_UNSUPPORTED
+              : err instanceof Error
+                ? err.message
+                : String(err),
           },
         }));
       }
     },
-    [latestVersion],
+    [hubSupportsRemoteUpgrade, latestVersion],
   );
 
   const upgradeHub = useCallback(
     async (targetVersion?: string) => {
       const target = targetVersion || hubVersion?.latest || "";
+      if (!hubSupportsRemoteUpgrade) {
+        setHubUpgradeState({
+          status: "error",
+          targetVersion: target,
+          message: HUB_REMOTE_UPGRADE_UNSUPPORTED,
+        });
+        return;
+      }
       setHubUpgradeState({
         status: "upgrading",
         targetVersion: target,
@@ -194,11 +230,15 @@ export function useMachineModelUsage(enabled = true): UseMachineModelUsageResult
         setHubUpgradeState({
           status: "error",
           targetVersion: target,
-          message: err instanceof Error ? err.message : String(err),
+          message: isBareNotFoundUpgradeError(err)
+            ? HUB_REMOTE_UPGRADE_UNSUPPORTED
+            : err instanceof Error
+              ? err.message
+              : String(err),
         });
       }
     },
-    [hubVersion?.latest],
+    [hubSupportsRemoteUpgrade, hubVersion?.latest],
   );
 
   const byMachineId: Record<string, MachineModelUsageSnapshot> = {};
@@ -211,6 +251,7 @@ export function useMachineModelUsage(enabled = true): UseMachineModelUsageResult
     byMachineId,
     hubVersion,
     latestVersion,
+    hubSupportsRemoteUpgrade,
     loading: query.isLoading,
     refreshing,
     error: query.error?.message ?? null,
