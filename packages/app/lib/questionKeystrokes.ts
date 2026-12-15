@@ -13,6 +13,11 @@ export interface KeystrokeStep {
   delayAfterMs: number;
 }
 
+export interface BuildQuestionKeystrokesOptions {
+  /** Agent engine kind (e.g. `"claude"`, `"agy"`, `"codex"`). */
+  agentKind?: string | null;
+}
+
 const ARROW_DOWN = "\x1b[B";
 const ARROW_RIGHT = "\x1b[C";
 const ENTER = "\r";
@@ -39,10 +44,17 @@ const FINAL_SUBMIT_DELAY_MS = 280;
 export function buildQuestionKeystrokes(
   questions: readonly TerminalTranscriptQuestion[],
   selections: readonly QuestionAnswerSelection[],
+  options?: BuildQuestionKeystrokesOptions,
 ): KeystrokeStep[] {
   const steps: KeystrokeStep[] = [];
   const total = questions.length;
   if (total === 0) return steps;
+
+  const normalizedAgent = (options?.agentKind ?? "").trim().toLowerCase();
+  const isAgy =
+    normalizedAgent === "agy" ||
+    normalizedAgent === "antigravity" ||
+    normalizedAgent.includes("antigravity");
 
   for (let qIdx = 0; qIdx < total; qIdx++) {
     const q = questions[qIdx];
@@ -69,13 +81,17 @@ export function buildQuestionKeystrokes(
         cursor = idx;
       }
 
-      if (total > 1) {
-        // Multi-question TUI has a tab bar (`← ☐ Q1 ☐ Q2 ... ✔ Submit →`);
+      if (isAgy) {
+        // Antigravity CLI (`agy`) multi-select confirms checked items and advances on Enter
+        // (Right Arrow skips the current question as "User Skipped").
+        steps.push({ data: ENTER, delayAfterMs: ADVANCE_DELAY_MS });
+      } else if (total > 1) {
+        // Claude Code multi-question TUI has a tab bar (`← ☐ Q1 ☐ Q2 ... ✔ Submit →`);
         // Right Arrow advances cleanly to the next tab without depending on
         // footer row counts below the checkboxes.
         steps.push({ data: ARROW_RIGHT, delayAfterMs: ADVANCE_DELAY_MS });
       } else {
-        // Standalone multi-select: row `optionCount` is "Type something.",
+        // Standalone Claude Code multi-select: row `optionCount` is "Type something.",
         // row `optionCount + 1` is "Submit".
         const downsToSubmit = Math.max(0, optionCount + 1 - cursor);
         for (let d = 0; d < downsToSubmit; d++) {
@@ -94,7 +110,8 @@ export function buildQuestionKeystrokes(
 
   // Claude Code shows a final "Ready to submit your answers? → 1. Submit answers"
   // confirmation screen whenever a question batch has more than 1 question.
-  if (total > 1) {
+  // Antigravity CLI (`agy`) submits immediately on the final question's Enter.
+  if (total > 1 && !isAgy) {
     steps.push({ data: ENTER, delayAfterMs: FINAL_SUBMIT_DELAY_MS });
   }
 

@@ -106,4 +106,49 @@ describe("buildQuestionKeystrokes", () => {
       "\r",
     ]);
   });
+
+  it("handles Antigravity CLI (agy) multi-question batches using Enter for multi-select and no extra final Submit Enter", () => {
+    const questions: TerminalTranscriptQuestion[] = [
+      {
+        question: "Q1",
+        options: [{ label: "Both" }, { label: "Desktop" }, { label: "Mobile" }],
+      },
+      {
+        question: "Q2",
+        multi_select: true,
+        options: [
+          { label: "Time" },
+          { label: "Questions" },
+          { label: "Cloud" },
+          { label: "Pixel" },
+        ],
+      },
+      {
+        question: "Q3",
+        options: [{ label: "OTA" }, { label: "Local" }],
+      },
+    ];
+
+    const steps = buildQuestionKeystrokes(
+      questions,
+      [
+        { selectedIndices: [0], label: "Both" },
+        { selectedIndices: [0, 1], label: "Time, Questions" },
+        { selectedIndices: [0], label: "OTA" },
+      ],
+      { agentKind: "agy" },
+    );
+
+    expect(steps.map((s) => s.data)).toEqual([
+      // Q1: idx 0 + Enter
+      "\r",
+      // Q2 (multi on agy): toggle 0, down+toggle 1, Enter to confirm & advance
+      " ",
+      "\x1b[B",
+      " ",
+      "\r",
+      // Q3: idx 0 + Enter (submits immediately, no extra Enter)
+      "\r",
+    ]);
+  });
 });
