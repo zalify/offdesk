@@ -918,7 +918,7 @@ pub async fn ask(client: &HubClient, args: AskArgs) -> Result<(), CliError> {
     }
     let id = raw.get("id").and_then(Value::as_str).unwrap_or("?");
     super::out_line(&format!(
-        "Asked the owner (ask {}). The answer will be typed into this terminal as \"[Offdesk] 主人回答了你的问题…\"; keep working on other things meanwhile.",
+        "Asked the user (ask {}). The answer will be typed into this terminal as \"[Offdesk] 用户回答了你的问题…\"; keep working on other things meanwhile.",
         short_id(id)
     ));
     Ok(())

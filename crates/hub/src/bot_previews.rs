@@ -236,7 +236,7 @@ mod tests {
         let conn_id = online_with_transcript(
             &manager,
             vec![
-                msg(AgentMessageRole::User, "[Offdesk] 主人：查一下", 1),
+                msg(AgentMessageRole::User, "[Offdesk] 用户：查一下", 1),
                 msg(AgentMessageRole::Agent, "查完了，三处问题", 2),
                 msg(AgentMessageRole::Tool, "Bash: ls", 3),
             ],

@@ -59,7 +59,8 @@ describe("buildThreadItems", () => {
       { id: "1:0", role: "user", text: "[Offdesk] 主人：hello there", at_ms: 1000 },
     ]);
     expect(items).toEqual([{ kind: "owner", key: "1:0", text: "hello there", atMs: 1000 }]);
-    expect(stripOwnerPrefix("[Offdesk] 主人: ascii colon")).toBe("ascii colon");
+    expect(stripOwnerPrefix("[Offdesk] 用户: ascii colon")).toBe("ascii colon");
+    expect(stripOwnerPrefix("[Offdesk] 主人: legacy prefix")).toBe("legacy prefix");
     expect(stripOwnerPrefix("hello")).toBeNull();
   });
 

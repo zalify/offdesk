@@ -150,7 +150,7 @@ describe("labels", () => {
 
   it("names actors", () => {
     const bots = new Map([["b1", { name: "Ada" }]]);
-    expect(actorLabel({ actor_kind: "owner", actor_ref: null }, bots)).toBe("主人");
+    expect(actorLabel({ actor_kind: "owner", actor_ref: null }, bots)).toBe("用户");
     expect(actorLabel({ actor_kind: "system", actor_ref: null }, bots)).toBe("系统");
     expect(actorLabel({ actor_kind: "bot", actor_ref: "b1" }, bots)).toBe("Ada");
     expect(actorLabel({ actor_kind: "bot", actor_ref: "gone" }, bots)).toBe("Bot");

@@ -277,7 +277,7 @@ export function actorLabel(
   event: Pick<WorkItemEvent, "actor_kind" | "actor_ref">,
   botsById: ReadonlyMap<string, Pick<TerminalBot, "name">>,
 ): string {
-  if (event.actor_kind === "owner") return "主人";
+  if (event.actor_kind === "owner") return "用户";
   if (event.actor_kind === "system") return "系统";
   const bot = event.actor_ref ? botsById.get(event.actor_ref) : undefined;
   return bot?.name ?? "Bot";

@@ -49,7 +49,7 @@ export const FIXTURE_MESSAGES: TerminalTranscriptMessage[] = [
   {
     id: "100:0",
     role: "user",
-    text: "[Offdesk] 主人：帮我检查一下这周的发布准备情况，先给结论",
+    text: "[Offdesk] 用户：帮我检查一下这周的发布准备情况，先给结论",
     at_ms: AT(10, 2),
   },
   { id: "200:0", role: "agent", text: "好的，我先把改动和测试过一遍。", at_ms: AT(10, 2, 20) },
@@ -68,7 +68,7 @@ export const FIXTURE_MESSAGES: TerminalTranscriptMessage[] = [
   { id: "1000:0", role: "tool", text: "Edit: /srv/app/src/export/encode.ts", at_ms: AT(10, 8) },
   { id: "1100:0", role: "tool", text: "Edit: /srv/app/src/export/encode.ts", at_ms: AT(10, 8, 30) },
   // Two hours later.
-  { id: "1200:0", role: "user", text: "[Offdesk] 主人：设置页文案我确认过了，按英文原稿走", at_ms: AT(12, 40) },
+  { id: "1200:0", role: "user", text: "[Offdesk] 用户：设置页文案我确认过了，按英文原稿走", at_ms: AT(12, 40) },
   { id: "1300:0", role: "agent", text: "收到，我这就改。", at_ms: AT(12, 40, 30) },
   // Hand-offs of work products: a draft, a table and a fetched file, as the CLI prints them.
   { id: "1400:0", role: "tool", text: 'Bash: offdesk draft write --title "发布检查报告" < report.md', at_ms: AT(12, 44) },

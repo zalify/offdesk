@@ -12,8 +12,15 @@ use rusqlite::{params, Connection, OptionalExtension};
 
 use super::bot_text;
 
-/// The line the hub types in front of the owner's text (see `routes::dispatcher`).
-pub const OWNER_PREFIX: &str = "[Offdesk] 主人：";
+/// The line the hub types in front of the user's text (see `routes::dispatcher`).
+pub const OWNER_PREFIX: &str = "[Offdesk] 用户：";
+const LEGACY_OWNER_PREFIX: &str = "[Offdesk] 主人：";
+
+pub fn strip_user_prefix(text: &str) -> &str {
+    text.strip_prefix(OWNER_PREFIX)
+        .or_else(|| text.strip_prefix(LEGACY_OWNER_PREFIX))
+        .unwrap_or(text)
+}
 /// Longest preview, in characters (an ellipsis counts).
 pub const MAX_PREVIEW_CHARS: usize = 200;
 
@@ -58,7 +65,7 @@ fn one_line(text: &str) -> String {
 }
 
 /// The newest assistant-or-user text in a transcript tail (oldest first). Tool lines and
-/// empty texts are skipped; the owner's 「[Offdesk] 主人：」 prefix is dropped.
+/// empty texts are skipped; the user's 「[Offdesk] 用户：」 prefix is dropped.
 pub fn extract_preview(messages: &[AgentMessage]) -> Option<Preview> {
     messages.iter().rev().find_map(|m| {
         let (role, raw) = match m.role {
@@ -66,7 +73,7 @@ pub fn extract_preview(messages: &[AgentMessage]) -> Option<Preview> {
             AgentMessageRole::Agent => ("assistant", m.text.as_str()),
             AgentMessageRole::User => {
                 let t = m.text.trim_start();
-                ("user", t.strip_prefix(OWNER_PREFIX).unwrap_or(t))
+                ("user", strip_user_prefix(t))
             }
         };
         let text = one_line(raw);
@@ -237,7 +244,7 @@ mod tests {
 
     #[test]
     fn the_owner_prefix_is_dropped_and_the_role_is_user() {
-        let tail = [msg(AgentMessageRole::User, "[Offdesk] 主人：帮我   查一下\n日志", Some(9))];
+        let tail = [msg(AgentMessageRole::User, "[Offdesk] 用户：帮我   查一下\n日志", Some(9))];
         assert_eq!(
             extract_preview(&tail),
             Some(Preview { text: "帮我 查一下 日志".into(), role: "user", at_ms: Some(9) })
