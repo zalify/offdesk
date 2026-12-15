@@ -7,6 +7,7 @@ import "../lib/samePagePops";
 import { Component, useLayoutEffect, type ErrorInfo, type ReactNode } from "react";
 import { applyUiFontPreferences, subscribeFontPreferences } from "../lib/fontPreferences";
 import { preventIosFocusZoom } from "../lib/iosFocusZoom";
+import { installGlobalFileDropGuard } from "../lib/fileDropGuard";
 import { Slot } from "expo-router";
 import { SafeAreaProvider } from "react-native-safe-area-context";
 import { QueryClientProvider } from "@tanstack/react-query";
@@ -27,6 +28,7 @@ import { IosUpdateNotification } from "../components/IosUpdateNotification";
 const DESKTOP_SHELL = isDesktopShell();
 
 preventIosFocusZoom();
+installGlobalFileDropGuard();
 
 interface AppErrorBoundaryProps {
   children: ReactNode;

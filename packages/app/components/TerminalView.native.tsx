@@ -23,6 +23,7 @@ import {
   waitForWsOpen,
 } from "@/lib/terminalImagePaste";
 import { UploadError, uploadFallsBackToLegacy, uploadFileChunked } from "@/lib/terminalUpload";
+import { extractDroppedFiles, isFileDrag } from "@/lib/fileDropGuard";
 import { readClipboardText } from "@/lib/readClipboardText";
 import {
   createSelection,
@@ -2899,15 +2900,25 @@ export const TerminalView = forwardRef<TerminalViewRef, TerminalViewProps>(
           }
         }}
         onDragOver={(e) => {
-          if (e.dataTransfer?.types.includes("Files")) {
+          if (isFileDrag(e.dataTransfer)) {
             e.preventDefault();
+            if (e.dataTransfer) {
+              try {
+                e.dataTransfer.dropEffect = "copy";
+              } catch {
+                // ignore read-only dropEffect on synthetic events
+              }
+            }
           }
         }}
         onDrop={(e) => {
-          const files = Array.from(e.dataTransfer?.files ?? []);
-          if (files.length > 0) {
+          if (isFileDrag(e.dataTransfer)) {
             e.preventDefault();
-            void uploadFiles(files);
+            e.stopPropagation();
+            const files = extractDroppedFiles(e.dataTransfer);
+            if (files.length > 0) {
+              void uploadFiles(files);
+            }
           }
         }}
         onMouseDown={(e) => {
