@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
+import { isImeComposingEvent } from "@/lib/imeGuard";
 import {
   ArrowUpRight,
   Calendar,
@@ -1091,6 +1092,7 @@ export function CloudMultiListView({
                     value={newTagInput}
                     onChange={(e) => setNewTagInput(e.target.value)}
                     onKeyDown={(e) => {
+                      if (isImeComposingEvent(e)) return;
                       if (e.key === "Enter") {
                         e.preventDefault();
                         handleAddTag();
@@ -1362,6 +1364,7 @@ export function CloudMultiListView({
                   value={commentDraft}
                   onChange={(e) => setCommentDraft(e.target.value)}
                   onKeyDown={(e) => {
+                    if (isImeComposingEvent(e)) return;
                     if (e.key === "Enter" && !e.shiftKey) {
                       e.preventDefault();
                       void handleSubmitTaskComment(task);
@@ -1619,6 +1622,7 @@ export function CloudMultiListView({
                 value={newTitle}
                 onChange={(e) => setNewTitle(e.target.value)}
                 onKeyDown={(e) => {
+                  if (isImeComposingEvent(e)) return;
                   if (e.key === "Enter" && !e.shiftKey) {
                     e.preventDefault();
                     void handleCreateSubmit();
@@ -1679,6 +1683,7 @@ export function CloudMultiListView({
                 disabled={quickAdding}
                 onChange={(e) => setQuickAddValue(e.target.value)}
                 onKeyDown={(e) => {
+                  if (isImeComposingEvent(e)) return;
                   if (e.key === "Enter" && !e.shiftKey) {
                     e.preventDefault();
                     void handleQuickAddSubmit();

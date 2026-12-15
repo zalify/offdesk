@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { isImeComposingEvent } from "@/lib/imeGuard";
 import {
   ChevronLeft,
   ChevronRight,
@@ -714,6 +715,7 @@ export function LiveCanvasStage({
             value={instructionDraft}
             onChange={(e) => setInstructionDraft(e.target.value)}
             onKeyDown={(e) => {
+              if (isImeComposingEvent(e)) return;
               if (e.key === "Enter") {
                 e.preventDefault();
                 handleSubmitInstruction();

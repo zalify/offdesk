@@ -209,8 +209,9 @@ export function mergeTranscriptMessages(
   }
 
   // Drop optimistic placeholders that have now been confirmed by a real
-  // incoming user message with the same text (or prefixed by the optimistic
-  // prompt when Hub appends a Bot dossier block).
+  // incoming user message with the same text (or containing the optimistic
+  // prompt when Hub appends a Bot dossier block or a prior PTY buffer was
+  // prepended before Enter submitted).
   const incomingUserTexts = incoming
     .filter((m) => m.role === "user")
     .map((m) => m.text.trim())
@@ -222,7 +223,11 @@ export function mergeTranscriptMessages(
           const optText = m.text.trim();
           if (!optText) return true;
           return !incomingUserTexts.some(
-            (inc) => inc === optText || inc.startsWith(optText),
+            (inc) =>
+              inc === optText ||
+              inc.startsWith(optText) ||
+              inc.endsWith(optText) ||
+              (optText.length >= 6 && inc.includes(optText)),
           );
         })
       : existing;

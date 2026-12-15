@@ -1,4 +1,5 @@
 import React, { useEffect, useRef, useState } from "react";
+import { isImeComposingEvent } from "@/lib/imeGuard";
 import { Loader2, Plus } from "lucide-react";
 import { useI18n } from "@/lib/i18n";
 import {
@@ -109,11 +110,8 @@ export function PrecisionNewTaskDialog({
             disabled={submitting}
             onChange={(e) => setTitle(e.target.value)}
             onKeyDown={(e) => {
-              if (
-                e.key === "Enter" &&
-                !e.shiftKey &&
-                !e.nativeEvent.isComposing
-              ) {
+              if (isImeComposingEvent(e)) return;
+              if (e.key === "Enter" && !e.shiftKey) {
                 e.preventDefault();
                 void handleSubmit();
               }
@@ -137,11 +135,8 @@ export function PrecisionNewTaskDialog({
             disabled={submitting}
             onChange={(e) => setNotes(e.target.value)}
             onKeyDown={(e) => {
-              if (
-                e.key === "Enter" &&
-                (e.metaKey || e.ctrlKey) &&
-                !e.nativeEvent.isComposing
-              ) {
+              if (isImeComposingEvent(e)) return;
+              if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) {
                 e.preventDefault();
                 void handleSubmit();
               }

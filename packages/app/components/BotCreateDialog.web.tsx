@@ -3,6 +3,7 @@
 // terminal is kept (never killed) and the person can retry just the adopt step.
 
 import { useEffect, useMemo, useRef, useState } from "react";
+import { isImeComposingEvent } from "@/lib/imeGuard";
 import type { InstalledAgent, MachineInfo, SpaceInfo, TerminalInfo } from "@offdesk/shared";
 
 import { colors, colorAlpha } from "@/lib/colors";
@@ -246,7 +247,8 @@ export function BotCreateDialog({
             disabled={disabledForm}
             onChange={(e) => setName(e.target.value)}
             onKeyDown={(e) => {
-              if (e.key === "Enter" && !e.nativeEvent.isComposing) {
+              if (isImeComposingEvent(e)) return;
+              if (e.key === "Enter") {
                 e.preventDefault();
                 void submit();
               }

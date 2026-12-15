@@ -1,4 +1,5 @@
 import React, { useEffect, useState } from "react";
+import { isImeComposingEvent } from "@/lib/imeGuard";
 import { PanelRight, Pencil, SlidersHorizontal, Terminal } from "lucide-react";
 import type { LocalAgentTaskRecord } from "@offdesk/shared";
 import { useI18n } from "@/lib/i18n";
@@ -133,7 +134,8 @@ export function PrecisionLiveChatHeader({
                     onChange={(e) => setTitleDraft(e.target.value)}
                     onBlur={commitTitle}
                     onKeyDown={(e) => {
-                      if (e.key === "Enter" && !e.nativeEvent.isComposing) {
+                      if (isImeComposingEvent(e)) return;
+                      if (e.key === "Enter") {
                         e.preventDefault();
                         commitTitle();
                       } else if (e.key === "Escape") {

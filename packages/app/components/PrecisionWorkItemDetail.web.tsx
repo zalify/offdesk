@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useState } from "react";
+import { isImeComposingEvent } from "@/lib/imeGuard";
 import {
   ArrowLeft,
   Check,
@@ -450,6 +451,7 @@ export function PrecisionWorkItemDetail({
               value={commentDraft}
               onChange={(e) => setCommentDraft(e.target.value)}
               onKeyDown={(e) => {
+                if (isImeComposingEvent(e)) return;
                 if (e.key === "Enter" && !e.shiftKey) {
                   e.preventDefault();
                   void handleComment();

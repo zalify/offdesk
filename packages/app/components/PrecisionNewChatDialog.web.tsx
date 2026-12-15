@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useState } from "react";
+import { isImeComposingEvent } from "@/lib/imeGuard";
 import {
   FolderOpen,
   GitBranch,
@@ -358,6 +359,7 @@ export function PrecisionNewChatDialog({
             value={cwd}
             onChange={(e) => setCwd(e.target.value)}
             onKeyDown={(e) => {
+              if (isImeComposingEvent(e)) return;
               if (e.key === "Enter" && !createAsAgent) {
                 e.preventDefault();
                 void handleSubmit();

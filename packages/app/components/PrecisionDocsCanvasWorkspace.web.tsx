@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useState } from "react";
+import { isImeComposingEvent } from "@/lib/imeGuard";
 import {
   AtSign,
   Check,
@@ -915,6 +916,7 @@ export function PrecisionDocsCanvasWorkspace({
                 value={commentInput}
                 onChange={(e) => setCommentInput(e.target.value)}
                 onKeyDown={(e) => {
+                  if (isImeComposingEvent(e)) return;
                   if (e.key === "Enter" && !e.shiftKey) {
                     e.preventDefault();
                     void handleSubmitDocComment();
