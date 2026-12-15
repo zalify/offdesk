@@ -4,6 +4,7 @@ import {
   AtSign,
   Check,
   CheckSquare,
+  ChevronLeft,
   Cloud,
   Copy,
   Eye,
@@ -14,6 +15,7 @@ import {
   Maximize2,
   MessageSquare,
   Minimize2,
+  MoreHorizontal,
   Pencil,
   Plus,
   RotateCcw,
@@ -81,10 +83,16 @@ import {
   DialogTitle,
   IconButton,
   Input,
+  Menu,
+  MenuItem,
+  MenuPopup,
+  MenuSeparator,
+  MenuTrigger,
   SearchInput,
   SegmentedControl,
   SegmentedControlItem,
   Textarea,
+  UnstyledAction,
 } from "@/components/odk-ui";
 
 export type ArtifactsWorkspaceMode = "notes" | "docs" | "tables";
@@ -219,6 +227,7 @@ export function PrecisionDocsCanvasWorkspace({
   const [viewMode, setViewMode] = useState<DocViewMode>("preview");
   const [stageScope, setStageScope] = useState<"thread" | "all">("thread");
   const [fullscreen, setFullscreen] = useState(false);
+  const [mobileDocOpen, setMobileDocOpen] = useState(false);
 
   const dbState = useDraftDatabases(surface === "nav", undefined, activeSpaceId);
 
@@ -751,6 +760,7 @@ export function PrecisionDocsCanvasWorkspace({
         return next;
       });
       setSelectedId(created.id);
+      setMobileDocOpen(true);
       setViewMode("edit");
     } catch (err) {
       setError(
@@ -853,13 +863,29 @@ export function PrecisionDocsCanvasWorkspace({
     [contentDraft, titleDraft],
   );
 
+  const isMobileNavReader =
+    compact && surface === "nav" && workspaceMode === "docs" && mobileDocOpen;
+
   // ── Editor + Preview + Canvas pane (shared by both `nav` and `stage`) ────
   const showCanvasTab = surface === "nav" || canvasArtboards.length > 0;
   const editorPane = (
     <div className="flex min-h-0 min-w-0 flex-1 flex-col bg-surface">
-      {/* Responsive action bar (wraps cleanly on narrow foldable/phone split panes) */}
-      <div className="box-border flex min-h-10 shrink-0 flex-wrap items-center justify-between gap-1.5 border-b border-border-outline bg-surface px-2.5 py-1.5 sm:px-3">
-        <div className="flex shrink-0 items-center gap-1">
+      {/* Clean single-row action bar */}
+      <div className="box-border flex h-11 shrink-0 items-center justify-between gap-2 border-b border-border-outline/80 bg-surface px-2.5 sm:px-3.5">
+        <div className="flex min-w-0 items-center gap-1.5">
+          {isMobileNavReader ? (
+            <Button
+              variant="ghost"
+              size="xs"
+              onClick={() => setMobileDocOpen(false)}
+              data-testid="artifacts-mobile-back-to-list"
+              className="-ml-1 shrink-0 gap-0.5 px-1.5 text-foreground-secondary"
+            >
+              <ChevronLeft size={15} strokeWidth={2} />
+              <span>{isZh ? "文档" : "Docs"}</span>
+            </Button>
+          ) : null}
+
           {/* Native Coss UI SegmentedControl for Preview / Edit / Canvas */}
           <SegmentedControl size="sm" className="shrink-0">
             {(
@@ -908,7 +934,7 @@ export function PrecisionDocsCanvasWorkspace({
             </span>
           ) : null}
 
-          {selectedDoc && onSpawnTaskFromDoc ? (
+          {!compact && selectedDoc && onSpawnTaskFromDoc ? (
             <Button
               variant="ghost"
               size="xs"
@@ -938,7 +964,7 @@ export function PrecisionDocsCanvasWorkspace({
             </Button>
           ) : null}
 
-          {selectedDoc ? (
+          {!compact && selectedDoc ? (
             <Button
               variant={commentsOpen ? "secondary" : "ghost"}
               size="xs"
@@ -954,7 +980,7 @@ export function PrecisionDocsCanvasWorkspace({
             </Button>
           ) : null}
 
-          {selectedDoc && onReferenceDocInChat ? (
+          {!compact && selectedDoc && onReferenceDocInChat ? (
             <Button
               variant="ghost"
               size="xs"
@@ -967,7 +993,7 @@ export function PrecisionDocsCanvasWorkspace({
             </Button>
           ) : null}
 
-          {selectedLocalDraft && dbState.available === true ? (
+          {!compact && selectedLocalDraft && dbState.available === true ? (
             <EmbedTableButton
               databases={dbState.databases}
               defaultProject={selectedLocalDraft.project_group || defaultProject || "~"}
@@ -979,7 +1005,7 @@ export function PrecisionDocsCanvasWorkspace({
             />
           ) : null}
 
-          {selectedLocalDraft ? (
+          {!compact && selectedLocalDraft ? (
             <LazyShareButton
               targetId={selectedLocalDraft.id}
               compact={compact}
@@ -988,7 +1014,7 @@ export function PrecisionDocsCanvasWorkspace({
             >
               <Share2 size={13} strokeWidth={1.8} />
             </LazyShareButton>
-          ) : selectedCloudDocSummary && cloudWorkspace ? (
+          ) : !compact && selectedCloudDocSummary && cloudWorkspace ? (
             <div className="inline-flex items-center gap-0.5">
               <Button
                 type="button"
@@ -1042,7 +1068,7 @@ export function PrecisionDocsCanvasWorkspace({
             </div>
           ) : null}
 
-          {selectedLocalDraft ? (
+          {!compact && selectedLocalDraft ? (
             <HistoryButton
               draftId={selectedLocalDraft.id}
               currentTitle={titleDraft}
@@ -1053,7 +1079,7 @@ export function PrecisionDocsCanvasWorkspace({
             />
           ) : null}
 
-          {selectedDoc ? (
+          {!compact && selectedDoc ? (
             <IconButton
               variant="ghost"
               size="icon-xs"
@@ -1102,11 +1128,96 @@ export function PrecisionDocsCanvasWorkspace({
               <span>{isZh ? "保存" : "Save"}</span>
             </Button>
           ) : null}
+
+          {/* Mobile consolidated actions menu (replaces 5 cryptic icon buttons) */}
+          {compact && selectedDoc ? (
+            <Menu>
+              <MenuTrigger
+                aria-label={isZh ? "更多操作" : "More actions"}
+                className="inline-flex h-7 w-7 shrink-0 cursor-pointer items-center justify-center rounded-md text-foreground-muted transition-colors hover:bg-surface-hover hover:text-foreground"
+                data-testid="artifacts-mobile-more-menu"
+              >
+                <MoreHorizontal size={16} strokeWidth={1.8} />
+              </MenuTrigger>
+              <MenuPopup align="end">
+                <MenuItem onClick={() => setCommentsOpen((prev) => !prev)}>
+                  <MessageSquare size={13} />
+                  <span>
+                    {isZh ? "评论" : "Comments"}
+                    {docComments.length > 0 ? ` (${docComments.length})` : ""}
+                  </span>
+                </MenuItem>
+                {onReferenceDocInChat ? (
+                  <MenuItem
+                    onClick={() =>
+                      onReferenceDocInChat(titleDraft || selectedDoc.title)
+                    }
+                  >
+                    <AtSign size={13} />
+                    <span>{isZh ? "在对话中引用" : "Cite in chat"}</span>
+                  </MenuItem>
+                ) : null}
+                {onSpawnTaskFromDoc ? (
+                  <MenuItem
+                    onClick={() =>
+                      void onSpawnTaskFromDoc({
+                        title: titleDraft.trim() || selectedDoc.title,
+                        notes: isZh
+                          ? `来源于产出文档「${titleDraft.trim() || selectedDoc.title}」`
+                          : `Spawned from doc "${titleDraft.trim() || selectedDoc.title}"`,
+                        draftId: isCloudOnlyDocId(selectedDoc.id)
+                          ? undefined
+                          : selectedDoc.id,
+                        cloudSourceId: selectedDoc.cloud_id ?? undefined,
+                      })
+                    }
+                  >
+                    <CheckSquare size={13} />
+                    <span>{isZh ? "基于文档建任务" : "Spawn task"}</span>
+                  </MenuItem>
+                ) : null}
+                {selectedCloudDocSummary && cloudWorkspace ? (
+                  <>
+                    <MenuSeparator />
+                    <MenuItem onClick={() => void handleToggleCloudDocShare()}>
+                      <Globe size={13} />
+                      <span>
+                        {selectedCloudDocSummary.publicToken
+                          ? isZh
+                            ? "关闭公开分享"
+                            : "Stop public sharing"
+                          : isZh
+                            ? "开启公开分享并复制"
+                            : "Share public link"}
+                      </span>
+                    </MenuItem>
+                    {selectedCloudDocSummary.publicToken ? (
+                      <MenuItem onClick={() => void handleCopyCloudDocShareUrl()}>
+                        <Copy size={13} />
+                        <span>{isZh ? "复制公开链接" : "Copy public link"}</span>
+                      </MenuItem>
+                    ) : null}
+                  </>
+                ) : null}
+                <MenuSeparator />
+                <MenuItem
+                  variant="destructive"
+                  onClick={() => {
+                    void handleDeleteDoc(selectedDoc.id);
+                    setMobileDocOpen(false);
+                  }}
+                >
+                  <Trash2 size={13} />
+                  <span>{isZh ? "删除文档" : "Delete doc"}</span>
+                </MenuItem>
+              </MenuPopup>
+            </Menu>
+          ) : null}
         </div>
       </div>
 
-      {/* Compact doc switcher strip when in `stage` mode or phone compact layout */}
-      {(surface === "stage" || compact) && scopedDrafts.length > 0 ? (
+      {/* Compact doc switcher strip ONLY in desktop `stage` mode (never on phone `nav` mode) */}
+      {surface === "stage" && scopedDrafts.length > 0 ? (
         <div className="flex shrink-0 items-center gap-1 overflow-x-auto border-b border-border-outline bg-background px-3 py-1.5">
           {sourceTerminalId &&
           threadDrafts.length > 0 &&
@@ -1433,7 +1544,8 @@ export function PrecisionDocsCanvasWorkspace({
       data-testid="precision-docs-canvas-workspace"
       className="flex h-full min-h-0 flex-col bg-background font-sans text-foreground"
     >
-      {/* 48px Coss CardFrame header */}
+      {/* 48px Coss CardFrame header (hidden while reading a doc full-screen on mobile) */}
+      {!isMobileNavReader ? (
       <div
         data-tauri-drag-region={tauriDesktop ? true : undefined}
         className="flex h-12 shrink-0 select-none items-center justify-between gap-2 px-3 sm:px-4"
@@ -1529,6 +1641,7 @@ export function PrecisionDocsCanvasWorkspace({
           ) : null}
         </div>
       </div>
+      ) : null}
 
       {/* Flush inner rounded-t-xl pure white CardPanel */}
       <div className="-mx-px -mb-px flex min-h-0 flex-1 overflow-hidden rounded-t-xl border-t border-border-outline bg-surface">
@@ -1557,6 +1670,7 @@ export function PrecisionDocsCanvasWorkspace({
               onQuickCreate={handleQuickCreateNote}
               onOpen={(draft) => {
                 setSelectedId(draft.id);
+                setMobileDocOpen(true);
                 setViewMode("preview");
                 handleSelectWorkspaceMode("docs");
               }}
@@ -1569,6 +1683,7 @@ export function PrecisionDocsCanvasWorkspace({
               onTurnIntoTodo={handleTurnNoteIntoTodo}
               onOpenStage={(draft) => {
                 setSelectedId(draft.id);
+                setMobileDocOpen(true);
                 setViewMode("canvas");
                 handleSelectWorkspaceMode("docs");
               }}
@@ -1598,6 +1713,96 @@ export function PrecisionDocsCanvasWorkspace({
               openRequest={dbOpenRequest}
               onOpenChange={() => {}}
             />
+          </div>
+        ) : compact && !mobileDocOpen ? (
+          /* Mobile list-first searchable document browser (replaces cramped horizontal chip strip) */
+          <div
+            data-testid="artifacts-mobile-doc-list"
+            className="flex min-h-0 min-w-0 flex-1 flex-col bg-surface"
+          >
+            <div className="shrink-0 border-b border-border-outline/70 px-3 py-2">
+              <SearchInput
+                value={search}
+                onChange={(e) => setSearch(e.target.value)}
+                placeholder={
+                  isZh
+                    ? `搜索 ${unifiedDrafts.length} 篇文档…`
+                    : `Search ${unifiedDrafts.length} docs…`
+                }
+              />
+            </div>
+            <div className="flex min-h-0 flex-1 flex-col overflow-y-auto">
+              {loading && filteredDrafts.length === 0 ? (
+                <div className="flex items-center justify-center gap-2 py-12 text-xs text-foreground-muted">
+                  <Loader2 size={14} className="animate-spin" />
+                  <span>{isZh ? "正在同步文档…" : "Syncing docs…"}</span>
+                </div>
+              ) : filteredDrafts.length === 0 ? (
+                <div className="flex flex-col items-center justify-center gap-2 py-12 text-center text-xs text-foreground-muted">
+                  <span>
+                    {search.trim()
+                      ? isZh
+                        ? "没有匹配的文档"
+                        : "No matching docs"
+                      : isZh
+                        ? "暂无文档"
+                        : "No docs yet"}
+                  </span>
+                </div>
+              ) : (
+                filteredDrafts.map((doc) => {
+                  const snippet = (doc.content || "")
+                    .replace(/^[#>*`-\s]+/gm, "")
+                    .replace(/\s+/g, " ")
+                    .trim()
+                    .slice(0, 90);
+                  return (
+                    <UnstyledAction
+                      key={doc.id}
+                      onClick={() => {
+                        setSelectedId(doc.id);
+                        setViewMode("preview");
+                        setMobileDocOpen(true);
+                      }}
+                      className="flex w-full flex-col gap-1 border-b border-border-outline/70 px-4 py-3 text-left transition-colors hover:bg-surface-hover/40 active:bg-surface-hover/60"
+                    >
+                      <div className="line-clamp-1 font-sans text-[14px] font-medium leading-snug text-foreground">
+                        {doc.title || (isZh ? "未命名文档" : "Untitled Doc")}
+                      </div>
+                      {snippet ? (
+                        <div className="line-clamp-1 text-[12px] leading-snug text-foreground-muted">
+                          {snippet}
+                        </div>
+                      ) : null}
+                      <div className="mt-0.5 flex items-center gap-2 text-[11px] text-foreground-muted">
+                        {doc.origin !== "local" ? (
+                          <span className="inline-flex shrink-0 items-center gap-0.5 text-brand">
+                            <Cloud size={10} />
+                            <span>
+                              {doc.origin === "cloud"
+                                ? isZh
+                                  ? "云端"
+                                  : "Cloud"
+                                : isZh
+                                  ? "已同步"
+                                  : "Synced"}
+                            </span>
+                          </span>
+                        ) : null}
+                        {doc.project_group ? (
+                          <span className="max-w-[120px] truncate rounded bg-surface-muted px-1.5 py-0 font-mono text-[10px] text-foreground-secondary">
+                            {doc.project_group}
+                          </span>
+                        ) : null}
+                        <span className="ml-auto shrink-0 font-mono text-[10.5px]">
+                          {formatShortDate(doc.updated_at)}
+                        </span>
+                      </div>
+                    </UnstyledAction>
+                  );
+                })
+              )}
+            </div>
           </div>
         ) : (
           <>
