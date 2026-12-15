@@ -579,15 +579,14 @@ export function PrecisionWorkbench({
     }) => (
       <div className="flex h-full min-h-0 flex-col">
         {cloudMigrationAuth ? (
-          <div className="shrink-0 px-4 pt-3">
-            <CloudMigrationBanner
-              cloudBaseUrl={cloudMigrationAuth.baseUrl}
-              cloudToken={cloudMigrationAuth.token}
-              todos={hubTodos ?? []}
-              drafts={hubDrafts ?? []}
-              onMigrated={() => onCloudMigrated?.()}
-            />
-          </div>
+          <CloudMigrationBanner
+            cloudBaseUrl={cloudMigrationAuth.baseUrl}
+            cloudToken={cloudMigrationAuth.token}
+            todos={hubTodos ?? []}
+            drafts={hubDrafts ?? []}
+            onMigrated={() => onCloudMigrated?.()}
+            className="mx-4 mt-3 shrink-0"
+          />
         ) : null}
         <div className="min-h-0 flex-1">
           <CloudMultiListView
