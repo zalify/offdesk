@@ -15,6 +15,7 @@ import {
   type SessionUsageSummary,
 } from "@/lib/composerEngineControls";
 import {
+  Badge,
   Button,
   Menu,
   MenuGroup,
@@ -175,10 +176,19 @@ export function PrecisionComposerControls({
 
   const supportsCompact = spec.slashCommands.some((cmd) => cmd.command === "/compact");
 
+  const nonCachedInputTokens = Math.max(0, sessionUsage?.totalInputTokens ?? 0);
+  const cacheReadTokens = Math.max(0, sessionUsage?.cacheReadTokens ?? 0);
+  const totalInputTokensAll = nonCachedInputTokens + cacheReadTokens;
+  const totalOutputTokens = Math.max(0, sessionUsage?.totalOutputTokens ?? 0);
+  const hasTokenTotals = totalInputTokensAll > 0 || totalOutputTokens > 0;
+  const usageModelLabel =
+    matchedModel?.shortLabel ||
+    formatShortModelLabel(sessionUsage?.model) ||
+    "";
+
   const hasUsageDetails = Boolean(
     contextPct !== null ||
-      (sessionUsage?.totalInputTokens ?? 0) > 0 ||
-      (sessionUsage?.totalOutputTokens ?? 0) > 0 ||
+      hasTokenTotals ||
       sessionUsage?.rateLimitPrimaryPercent != null,
   );
 
@@ -360,38 +370,52 @@ export function PrecisionComposerControls({
             {contextPct !== null ? (
               <>
                 <UsageRing percent={Math.min(contextPct, 100)} />
-                <span>{contextPct}%</span>
+                <span className="tabular-nums">{contextPct}%</span>
               </>
             ) : (
               <>
                 <Gauge size={13} strokeWidth={1.8} />
-                <span>{formatCompactTokens(sessionUsage?.totalInputTokens)}</span>
+                <span className="tabular-nums">
+                  {formatCompactTokens(totalInputTokensAll)}
+                </span>
               </>
             )}
           </PopoverTrigger>
-          <PopoverPopup side="top" align="end" sideOffset={8} className="w-[264px] p-3">
-            <div className="flex flex-col gap-2.5 text-xs">
+          <PopoverPopup
+            side="top"
+            align="end"
+            sideOffset={8}
+            className="w-[276px] p-0 [&_[data-slot=popover-viewport]]:p-3.5 [&_[data-slot=popover-viewport]]:[--viewport-inline-padding:0.875rem]"
+          >
+            <div className="flex flex-col gap-3 text-xs">
               <div className="flex items-center justify-between gap-2">
-                <span className="font-semibold text-foreground">
+                <span className="shrink-0 whitespace-nowrap text-[13px] font-semibold text-foreground">
                   {isZh ? "上下文与用量" : "Context & Usage"}
                 </span>
-                {sessionUsage?.model ? (
-                  <span className="truncate font-mono text-[11px] text-foreground-muted">
-                    {formatShortModelLabel(sessionUsage.model)}
-                  </span>
+                {usageModelLabel ? (
+                  <Badge
+                    variant="secondary"
+                    size="sm"
+                    className="max-w-[116px] truncate font-mono text-[11px] font-normal"
+                    title={sessionUsage?.model ?? usageModelLabel}
+                  >
+                    {usageModelLabel}
+                  </Badge>
                 ) : null}
               </div>
 
               {contextPct !== null ? (
-                <div className="flex flex-col gap-1">
-                  <div className="flex items-center justify-between text-[11.5px] text-foreground-secondary">
-                    <span>{isZh ? "上下文窗口" : "Context window"}</span>
-                    <span className="font-mono">
+                <div className="flex flex-col gap-1.5">
+                  <div className="flex items-center justify-between gap-2 text-[11.5px] text-foreground-secondary">
+                    <span className="shrink-0">
+                      {isZh ? "上下文窗口" : "Context window"}
+                    </span>
+                    <span className="font-mono tabular-nums text-foreground">
                       {formatCompactTokens(effectiveContextTokens)} /{" "}
                       {formatCompactTokens(effectiveContextWindow)} ({contextPct}%)
                     </span>
                   </div>
-                  <div className="h-1.5 w-full overflow-hidden rounded-full bg-border-outline">
+                  <div className="h-1.5 w-full overflow-hidden rounded-full bg-surface-hover">
                     <div
                       className={cn(
                         "h-full rounded-full transition-[width]",
@@ -407,48 +431,47 @@ export function PrecisionComposerControls({
                 </div>
               ) : null}
 
-              {((sessionUsage?.totalInputTokens ?? 0) > 0 ||
-                (sessionUsage?.totalOutputTokens ?? 0) > 0) ? (
-                <div className="grid grid-cols-3 gap-1.5 rounded-lg border border-border-outline bg-background px-2.5 py-2 font-mono text-[11px]">
-                  <div className="flex flex-col">
-                    <span className="font-sans text-[10px] text-foreground-muted">
-                      {isZh ? "输入" : "Input"}
+              {hasTokenTotals ? (
+                <div className="grid grid-cols-3 divide-x divide-border-outline/70 rounded-lg border border-border-outline/80 bg-surface-subtle/60 py-2">
+                  <div className="flex flex-col gap-0.5 px-2.5">
+                    <span className="text-[10.5px] text-foreground-muted">
+                      {isZh ? "总输入" : "Input"}
                     </span>
-                    <span className="text-foreground">
-                      {formatCompactTokens(sessionUsage?.totalInputTokens)}
+                    <span className="font-mono text-[12px] font-medium tabular-nums text-foreground">
+                      {formatCompactTokens(totalInputTokensAll)}
                     </span>
                   </div>
-                  <div className="flex flex-col">
-                    <span className="font-sans text-[10px] text-foreground-muted">
+                  <div className="flex flex-col gap-0.5 px-2.5">
+                    <span className="text-[10.5px] text-foreground-muted">
                       {isZh ? "缓存" : "Cache"}
                     </span>
-                    <span className="text-foreground">
-                      {formatCompactTokens(sessionUsage?.cacheReadTokens)}
+                    <span className="font-mono text-[12px] font-medium tabular-nums text-foreground">
+                      {formatCompactTokens(cacheReadTokens)}
                     </span>
                   </div>
-                  <div className="flex flex-col">
-                    <span className="font-sans text-[10px] text-foreground-muted">
+                  <div className="flex flex-col gap-0.5 px-2.5">
+                    <span className="text-[10.5px] text-foreground-muted">
                       {isZh ? "输出" : "Output"}
                     </span>
-                    <span className="text-foreground">
-                      {formatCompactTokens(sessionUsage?.totalOutputTokens)}
+                    <span className="font-mono text-[12px] font-medium tabular-nums text-foreground">
+                      {formatCompactTokens(totalOutputTokens)}
                     </span>
                   </div>
                 </div>
               ) : null}
 
               {sessionUsage?.rateLimitPrimaryPercent != null ? (
-                <div className="flex flex-col gap-1 border-t border-border-outline pt-2 text-[11px] text-foreground-secondary">
+                <div className="flex flex-col gap-1 border-t border-border-outline/70 pt-2.5 text-[11px] text-foreground-secondary">
                   <div className="flex items-center justify-between">
                     <span>{isZh ? "5h 额度已用" : "5h quota used"}</span>
-                    <span className="font-mono">
+                    <span className="font-mono tabular-nums text-foreground">
                       {Math.round(sessionUsage.rateLimitPrimaryPercent)}%
                     </span>
                   </div>
                   {sessionUsage.rateLimitSecondaryPercent != null ? (
                     <div className="flex items-center justify-between">
                       <span>{isZh ? "7d 额度已用" : "7d quota used"}</span>
-                      <span className="font-mono">
+                      <span className="font-mono tabular-nums text-foreground">
                         {Math.round(sessionUsage.rateLimitSecondaryPercent)}%
                       </span>
                     </div>
@@ -459,8 +482,8 @@ export function PrecisionComposerControls({
               {supportsCompact ? (
                 <Button
                   variant="outline"
-                  size="xs"
-                  className="w-full justify-center gap-1.5"
+                  size="sm"
+                  className="h-7 w-full justify-center gap-1.5 text-xs"
                   onClick={() => onRunSlashCommand("/compact")}
                 >
                   <Minimize2 size={12} strokeWidth={1.8} />

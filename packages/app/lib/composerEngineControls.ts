@@ -293,6 +293,10 @@ export function formatShortModelLabel(rawModel: string | null | undefined): stri
     const ver = m.match(/(\d+[\.-]\d+)/)?.[1]?.replace("-", ".");
     return ver ? `Opus ${ver}` : "Opus";
   }
+  if (lower.includes("fable")) {
+    const ver = m.match(/(\d+[\.-]\d+)/)?.[1]?.replace("-", ".");
+    return ver ? `Fable ${ver}` : "Fable";
+  }
   if (lower.includes("sonnet")) {
     const ver = m.match(/(\d+[\.-]\d+)/)?.[1]?.replace("-", ".");
     return ver ? `Sonnet ${ver}` : "Sonnet";
@@ -311,6 +315,67 @@ export function formatShortModelLabel(rawModel: string | null | undefined): stri
       .replace(/\b\w/g, (c) => c.toUpperCase());
   }
   return m.length > 16 ? `${m.slice(0, 15)}…` : m;
+}
+
+export function mergeSessionUsage(
+  prev: SessionUsageSummary | null | undefined,
+  next: SessionUsageSummary,
+  opts?: { isIncremental?: boolean; hasNewMessages?: boolean },
+): SessionUsageSummary {
+  const isIncremental = Boolean(opts?.isIncremental);
+  const hasNewMessages = Boolean(opts?.hasNewMessages);
+
+  const pickLive = <T,>(
+    nextVal: T | null | undefined,
+    prevVal: T | null | undefined,
+  ): T | null | undefined => (nextVal != null ? nextVal : prevVal);
+
+  const pickCumulative = (
+    nextVal: number | null | undefined,
+    prevVal: number | null | undefined,
+  ): number | null | undefined => {
+    if (!isIncremental) {
+      return nextVal != null ? nextVal : prevVal;
+    }
+    if (nextVal == null) {
+      return prevVal;
+    }
+    if (!hasNewMessages && prevVal != null && prevVal > 0) {
+      return prevVal;
+    }
+    if (prevVal != null && prevVal > nextVal) {
+      return prevVal;
+    }
+    return nextVal;
+  };
+
+  return {
+    model: pickLive(next.model, prev?.model),
+    contextTokens: pickLive(next.contextTokens, prev?.contextTokens),
+    contextWindow: pickLive(next.contextWindow, prev?.contextWindow),
+    contextPercent: pickLive(next.contextPercent, prev?.contextPercent),
+    totalInputTokens: pickCumulative(
+      next.totalInputTokens,
+      prev?.totalInputTokens,
+    ),
+    totalOutputTokens: pickCumulative(
+      next.totalOutputTokens,
+      prev?.totalOutputTokens,
+    ),
+    cacheReadTokens: pickCumulative(
+      next.cacheReadTokens,
+      prev?.cacheReadTokens,
+    ),
+    rateLimitPrimaryPercent: pickLive(
+      next.rateLimitPrimaryPercent,
+      prev?.rateLimitPrimaryPercent,
+    ),
+    rateLimitSecondaryPercent: pickLive(
+      next.rateLimitSecondaryPercent,
+      prev?.rateLimitSecondaryPercent,
+    ),
+    rateLimitResetAt: pickLive(next.rateLimitResetAt, prev?.rateLimitResetAt),
+  };
 }
 
 export function formatCompactTokens(tokens: number | null | undefined): string {

@@ -193,7 +193,18 @@ pub fn read_with_usage(
     file.take(max).read_to_end(&mut bytes)?;
     let skip_first = after.is_none() && start > 0;
     let mut messages = parse(format, &bytes, start, skip_first);
-    let usage = extract_usage(format, &bytes, skip_first);
+    let mut usage = extract_usage(format, &bytes, skip_first);
+    // For Claude, incremental `after` reads only scan the tail slice starting at
+    // `after`'s byte offset (often just a single turn). Drop cumulative totals on
+    // incremental reads so clients don't overwrite full-session totals with a
+    // single-turn slice, while still keeping live `model` & `context_*` fresh.
+    if after.is_some() && matches!(format, Format::Claude) {
+        if let Some(u) = usage.as_mut() {
+            u.total_input_tokens = None;
+            u.cache_read_tokens = None;
+            u.total_output_tokens = None;
+        }
+    }
     if let Some(after) = after {
         messages.retain(|message| parse_id(&message.id).is_some_and(|id| id > after));
         messages.truncate(limit);

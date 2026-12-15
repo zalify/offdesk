@@ -474,6 +474,46 @@ const EN_SHORT_MONTHS = [
  * Format an ISO or YYYY-MM-DD due date string into a clean, human-readable label
  * (e.g. `今天` / `昨天` / `12月11日` / `Dec 11`, never raw `2026-12-11T00:00:00.000Z`).
  */
+function formatCommentTime(
+  raw: string | number | null | undefined,
+  isZh: boolean,
+): string | null {
+  if (raw == null || raw === "") return null;
+  let ts: number;
+  if (typeof raw === "number") {
+    ts = raw > 0 && raw < 10_000_000_000 ? raw * 1000 : raw;
+  } else {
+    ts = Date.parse(raw);
+  }
+  if (!Number.isFinite(ts) || ts <= 0) return null;
+  const diffSec = Math.max(0, Math.floor((Date.now() - ts) / 1000));
+  if (diffSec < 60) return isZh ? "刚刚" : "Just now";
+  const diffMin = Math.floor(diffSec / 60);
+  if (diffMin < 60) return isZh ? `${diffMin}分钟前` : `${diffMin}m ago`;
+  const diffHr = Math.floor(diffMin / 60);
+  if (diffHr < 24) return isZh ? `${diffHr}小时前` : `${diffHr}h ago`;
+  const d = new Date(ts);
+  const now = new Date();
+  if (d.getFullYear() === now.getFullYear()) {
+    return isZh
+      ? `${d.getMonth() + 1}月${d.getDate()}日`
+      : d.toLocaleDateString("en-US", { month: "short", day: "numeric" });
+  }
+  return isZh
+    ? `${d.getFullYear()}年${d.getMonth() + 1}月${d.getDate()}日`
+    : d.toLocaleDateString("en-US", {
+        month: "short",
+        day: "numeric",
+        year: "numeric",
+      });
+}
+
+function commentAuthorInitial(name: string): string {
+  const trimmed = name.trim();
+  if (!trimmed) return "?";
+  return Array.from(trimmed)[0]?.toUpperCase() ?? "?";
+}
+
 export function formatTaskDueDateLabel(
   raw: string | null | undefined,
   opts: {
@@ -1150,15 +1190,15 @@ export function CloudMultiListView({
     };
 
     return (
-      <div className="flex h-full min-h-0 flex-col bg-background text-foreground">
-        {/* Section 1A: Detail Header */}
+      <div className="flex h-full min-h-0 flex-col bg-background-secondary text-foreground">
+        {/* Section 1A: Detail Header with Actions */}
         <div className="flex h-12 shrink-0 items-center justify-between gap-2 px-4">
-          <div className="flex min-w-0 items-center gap-2">
-            <span className="font-mono text-xs font-semibold text-foreground">
+          <div className="flex min-w-0 items-center gap-1.5">
+            <span className="shrink-0 font-mono text-xs font-semibold text-foreground">
               {task.ref}
             </span>
-            <span className="text-foreground-muted">·</span>
-            <Badge variant="secondary" className="text-[11px]">
+            <span className="text-foreground-muted/60">·</span>
+            <Badge variant="secondary" size="sm" className="max-w-[100px] truncate text-[11px]">
               {promotable
                 ? isZh
                   ? "本地"
@@ -1170,24 +1210,117 @@ export function CloudMultiListView({
             {!promotable ? (
               <Badge
                 variant="secondary"
-                className="border-brand/25 bg-brand/10 text-[10.5px] text-brand"
+                size="sm"
+                className="shrink-0 border-brand/25 bg-brand/10 text-[10.5px] text-brand"
               >
                 Cloud
               </Badge>
             ) : null}
           </div>
-          <Button
-            variant="ghost"
-            size="icon-xs"
-            onClick={() => setSelectedTaskId(null)}
-            aria-label={isZh ? "关闭详情" : "Close detail"}
-          >
-            <X size={15} strokeWidth={1.8} />
-          </Button>
+
+          <div className="flex shrink-0 items-center gap-1.5">
+            <Button
+              type="button"
+              variant="default"
+              size="xs"
+              data-testid={`chat-action-${task.ref}`}
+              onClick={() => onOpenChat?.(task)}
+              className="gap-1"
+            >
+              <MessageSquare size={12} strokeWidth={1.9} />
+              <span>{t("tasks.openChat")}</span>
+            </Button>
+
+            {promotable && cloudTeamLists.length > 0 ? (
+              <Button
+                type="button"
+                variant="outline"
+                size="xs"
+                data-testid={`move-to-cloud-${task.ref}`}
+                onClick={() => {
+                  if (cloudTeamLists.length === 1 && cloudTeamLists[0]) {
+                    handlePromoteSelect(task, cloudTeamLists[0].key);
+                  } else {
+                    setPromotingTaskId((prev) =>
+                      prev === task.id ? null : task.id,
+                    );
+                  }
+                }}
+                className="gap-1"
+                title={t("tasks.moveToCloud")}
+              >
+                <ArrowUpRight size={12} strokeWidth={1.8} />
+                <span>{isZh ? "转云端" : "Cloud"}</span>
+              </Button>
+            ) : null}
+
+            {onDeleteLocalTask &&
+            (localTodo ||
+              (!promotable && cloudWorkspace?.status === "connected")) ? (
+              <Button
+                type="button"
+                variant="ghost"
+                size="icon-xs"
+                disabled={deletingId === (localTodo?.id ?? task.id)}
+                aria-label={isZh ? "删除任务" : "Delete task"}
+                title={isZh ? "删除任务" : "Delete task"}
+                className="text-foreground-muted hover:bg-danger/10 hover:text-danger"
+                onClick={async () => {
+                  const targetId = localTodo?.id ?? task.id;
+                  setDeletingId(targetId);
+                  try {
+                    await onDeleteLocalTask(targetId);
+                    setSelectedTaskId(null);
+                  } finally {
+                    setDeletingId(null);
+                  }
+                }}
+              >
+                <Trash2 size={14} strokeWidth={1.8} />
+              </Button>
+            ) : null}
+
+            <span className="mx-0.5 h-3.5 w-px bg-border-outline/80" />
+
+            <Button
+              variant="ghost"
+              size="icon-xs"
+              onClick={() => setSelectedTaskId(null)}
+              aria-label={isZh ? "关闭详情" : "Close detail"}
+            >
+              <X size={15} strokeWidth={1.8} />
+            </Button>
+          </div>
         </div>
 
         {/* Inner White CardPanel — Wireframe 3-Section Inspector */}
         <div className="-mx-px -mb-px flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto rounded-t-xl border-t border-border-outline bg-surface p-4 pb-[max(1rem,env(safe-area-inset-bottom))]">
+          {promotable && showPromotePicker && cloudTeamLists.length > 0 ? (
+            <div
+              data-testid={`promote-picker-${task.ref}`}
+              className="flex flex-col gap-2 rounded-xl border border-brand/25 bg-brand/5 p-3"
+            >
+              <span className="font-sans text-xs font-medium text-foreground-secondary">
+                {isZh ? "选择目标云端清单：" : "Select destination Cloud list:"}
+              </span>
+              <div className="flex flex-wrap items-center gap-1.5">
+                {cloudTeamLists.map((dest) => (
+                  <Button
+                    key={dest.id}
+                    type="button"
+                    variant="outline"
+                    size="xs"
+                    onClick={() => handlePromoteSelect(task, dest.key)}
+                  >
+                    <Plus size={11} strokeWidth={1.75} />
+                    <span>
+                      {dest.key} · {dest.name}
+                    </span>
+                  </Button>
+                ))}
+              </div>
+            </div>
+          ) : null}
           {/* Section 1B: Inline-Editable Title + Compact Metadata Grid */}
           <div className="flex flex-col gap-3">
             {canEdit ? (
@@ -1399,8 +1532,8 @@ export function CloudMultiListView({
             </div>
           </div>
 
-          {/* Section 2: Bot Execution Handoff Card */}
-          <div className="flex flex-col gap-2.5 rounded-xl border border-brand/25 bg-brand/5 p-3">
+          {/* Section 2: Agent Assignment Card */}
+          <div className="flex flex-col gap-2.5 rounded-xl border border-border-outline/80 bg-surface-subtle/50 p-3">
             <div className="flex items-center justify-between gap-2">
               <div className="flex min-w-0 items-center gap-2">
                 <StatusDot
@@ -1416,51 +1549,61 @@ export function CloudMultiListView({
                   size="sm"
                 />
                 <span className="truncate font-sans text-xs font-semibold text-foreground">
-                  {matchedAgent
-                    ? `${matchedAgent.name}${task.machineName ? ` · ${task.machineName}` : ""}`
-                    : task.agentName
-                      ? `${task.agentName}${task.machineName ? ` · ${task.machineName}` : ""}`
-                      : isZh
-                        ? "交给智能体执行"
-                        : "Hand off to an Agent"}
+                  {isZh ? "指派智能体" : "Assign Agent"}
                 </span>
               </div>
-              {onOpenChat && (matchedAgent || task.agentName) ? (
-                <Button
-                  size="xs"
-                  variant="default"
-                  onClick={() => onOpenChat(task)}
-                  className="shrink-0 gap-1"
+              {matchedAgent || task.agentName ? (
+                <Badge
+                  variant="secondary"
+                  size="sm"
+                  className="max-w-[160px] truncate border-brand/25 bg-brand/10 text-[11px] font-medium text-brand"
                 >
-                  <MessageSquare size={12} />
-                  <span>{isZh ? "打开对话 →" : "Open Chat →"}</span>
-                </Button>
-              ) : null}
+                  {matchedAgent
+                    ? `${matchedAgent.name}${task.machineName ? ` · ${task.machineName}` : ""}`
+                    : `${task.agentName}${task.machineName ? ` · ${task.machineName}` : ""}`}
+                </Badge>
+              ) : (
+                <span className="text-[11px] text-foreground-muted">
+                  {isZh ? "未指派" : "Unassigned"}
+                </span>
+              )}
             </div>
 
             {agents && agents.length > 0 && onAssignTaskToBot ? (
               <div className="flex flex-wrap items-center gap-1.5">
-                {agents.map((agent) => (
-                  <ActionChip
-                    key={agent.id}
-                    onClick={() => onAssignTaskToBot(task, agent)}
-                    className="rounded-md bg-surface px-2 py-0.5 text-[11.5px]"
-                  >
-                    <StatusDot
-                      tone={
-                        agent.status === "working"
-                          ? "run"
-                          : agent.status === "idle"
-                            ? "ok"
-                            : agent.status === "waiting"
-                              ? "wa"
-                              : "offline"
-                      }
-                      size="sm"
-                    />
-                    <span>{agent.name}</span>
-                  </ActionChip>
-                ))}
+                {agents.map((agent) => {
+                  const isAssigned =
+                    matchedAgent?.id === agent.id ||
+                    (!matchedAgent &&
+                      task.agentName?.toLowerCase() ===
+                        agent.name.toLowerCase());
+                  return (
+                    <ActionChip
+                      key={agent.id}
+                      onClick={() => onAssignTaskToBot(task, agent)}
+                      className={cn(
+                        "rounded-lg border px-2.5 py-1 text-[11.5px] font-medium transition-colors",
+                        isAssigned
+                          ? "border-brand/40 bg-brand/10 text-brand"
+                          : "border-border-outline/80 bg-surface text-foreground-secondary hover:border-border hover:bg-surface-hover hover:text-foreground",
+                      )}
+                    >
+                      <StatusDot
+                        tone={
+                          agent.status === "working"
+                            ? "run"
+                            : agent.status === "idle"
+                              ? "ok"
+                              : agent.status === "waiting"
+                                ? "wa"
+                                : "offline"
+                        }
+                        size="sm"
+                      />
+                      <span>{agent.name}</span>
+                    </ActionChip>
+                  );
+                })}
               </div>
             ) : null}
           </div>
@@ -1613,44 +1756,79 @@ export function CloudMultiListView({
           </div>
 
           {/* Comments section (local Hub SQLite offline; Cloud API when connected) */}
-          <div className="flex flex-col gap-2 border-t border-border-outline pt-4">
-            <div className="flex items-center justify-between text-xs font-medium text-foreground-secondary">
+          <div className="flex flex-col gap-3 border-t border-border-outline/80 pt-4">
+            <div className="flex items-center justify-between text-xs font-semibold text-foreground-secondary">
               <span className="inline-flex items-center gap-1.5">
                 <MessageSquare size={12} />
                 <span>
-                  {isZh
-                    ? `评论 (${taskComments.length})`
-                    : `Comments (${taskComments.length})`}
+                  {isZh ? "评论" : "Comments"}
                 </span>
+                {taskComments.length > 0 ? (
+                  <Badge variant="secondary" size="sm" className="px-1.5 text-[10.5px] tabular-nums">
+                    {taskComments.length}
+                  </Badge>
+                ) : null}
               </span>
             </div>
+
             {taskComments.length > 0 ? (
-              <div className="flex flex-col gap-1.5">
-                {taskComments.map((c) => (
-                  <div
-                    key={c.id}
-                    className="flex items-start justify-between gap-2 rounded-lg border border-border-outline bg-background/60 px-2.5 py-2 text-xs"
-                  >
-                    <div className="min-w-0 flex-1">
-                      <span className="font-medium text-foreground">
-                        {c.author_name || (isZh ? "我" : "Me")}
-                      </span>
-                      <p className="mt-0.5 whitespace-pre-wrap text-foreground-secondary">
-                        {c.body}
-                      </p>
-                    </div>
-                    <UnstyledAction
-                      onClick={() => void handleDeleteTaskComment(task, c.id)}
-                      aria-label={isZh ? "删除评论" : "Delete comment"}
-                      className="text-foreground-muted hover:text-danger"
+              <div className="flex flex-col divide-y divide-border-outline/60">
+                {taskComments.map((c) => {
+                  const author = c.author_name || (isZh ? "我" : "Me");
+                  const timeLabel = formatCommentTime(c.created_at, isZh);
+                  const isBotAuthor = c.via === "bot" || c.via === "agent";
+                  return (
+                    <div
+                      key={c.id}
+                      className="group flex items-start gap-2.5 py-2.5 first:pt-0.5 last:pb-0.5"
                     >
-                      <Trash2 size={11} />
-                    </UnstyledAction>
-                  </div>
-                ))}
+                      <span
+                        className={cn(
+                          "mt-0.5 flex size-6 shrink-0 items-center justify-center rounded-full text-[11px] font-semibold",
+                          isBotAuthor
+                            ? "bg-brand/12 text-brand"
+                            : "bg-surface-hover text-foreground-secondary",
+                        )}
+                        aria-hidden="true"
+                      >
+                        {commentAuthorInitial(author)}
+                      </span>
+                      <div className="min-w-0 flex-1">
+                        <div className="flex items-center justify-between gap-2">
+                          <div className="flex min-w-0 items-center gap-1.5">
+                            <span className="truncate text-[12.5px] font-medium text-foreground">
+                              {author}
+                            </span>
+                            {timeLabel ? (
+                              <span className="shrink-0 text-[11px] tabular-nums text-foreground-muted">
+                                {timeLabel}
+                              </span>
+                            ) : null}
+                          </div>
+                          <UnstyledAction
+                            onClick={() => void handleDeleteTaskComment(task, c.id)}
+                            aria-label={isZh ? "删除评论" : "Delete comment"}
+                            title={isZh ? "删除评论" : "Delete comment"}
+                            className="shrink-0 rounded p-1 text-foreground-muted opacity-0 transition-opacity hover:bg-danger/10 hover:text-danger focus-visible:opacity-100 group-hover:opacity-100"
+                          >
+                            <Trash2 size={12} />
+                          </UnstyledAction>
+                        </div>
+                        <p className="mt-1 whitespace-pre-wrap break-words text-[12.5px] leading-relaxed text-foreground-secondary">
+                          {c.body}
+                        </p>
+                      </div>
+                    </div>
+                  );
+                })}
               </div>
-            ) : null}
-            <div className="flex items-center gap-2">
+            ) : (
+              <p className="text-xs text-foreground-muted">
+                {isZh ? "暂无评论" : "No comments yet"}
+              </p>
+            )}
+
+            <div className="flex items-center gap-2 pt-1">
               <div className="min-w-0 flex-1">
                 <Input
                   size="sm"
@@ -1671,104 +1849,15 @@ export function CloudMultiListView({
               <Button
                 type="button"
                 variant="default"
-                size="xs"
+                size="sm"
+                className="shrink-0 px-2.5"
                 disabled={commentBusy || !commentDraft.trim()}
                 onClick={() => void handleSubmitTaskComment(task)}
+                aria-label={isZh ? "发送评论" : "Send comment"}
               >
-                <Send size={11} />
+                <Send size={13} />
               </Button>
             </div>
-          </div>
-
-          {/* Actions section */}
-          <div className="flex flex-col gap-2.5 border-t border-border-outline pt-4">
-            <span className="font-sans text-[11.5px] font-medium text-foreground-muted">
-              {isZh ? "操作" : "Actions"}
-            </span>
-            <div className="flex flex-wrap items-center gap-2">
-              <Button
-                type="button"
-                variant="default"
-                size="sm"
-                data-testid={`chat-action-${task.ref}`}
-                onClick={() => onOpenChat?.(task)}
-              >
-                <MessageSquare size={14} strokeWidth={1.8} />
-                <span>{t("tasks.openChat")}</span>
-              </Button>
-
-              {promotable && cloudTeamLists.length > 0 ? (
-                <Button
-                  type="button"
-                  variant="outline"
-                  size="sm"
-                  data-testid={`move-to-cloud-${task.ref}`}
-                  onClick={() => {
-                    if (cloudTeamLists.length === 1 && cloudTeamLists[0]) {
-                      handlePromoteSelect(task, cloudTeamLists[0].key);
-                    } else {
-                      setPromotingTaskId((prev) =>
-                        prev === task.id ? null : task.id,
-                      );
-                    }
-                  }}
-                >
-                  <ArrowUpRight size={14} strokeWidth={1.8} />
-                  <span>{t("tasks.moveToCloud")}</span>
-                </Button>
-              ) : null}
-
-              {onDeleteLocalTask &&
-              (localTodo ||
-                (!promotable && cloudWorkspace?.status === "connected")) ? (
-                <Button
-                  type="button"
-                  variant="ghost"
-                  size="sm"
-                  disabled={deletingId === (localTodo?.id ?? task.id)}
-                  onClick={async () => {
-                    const targetId = localTodo?.id ?? task.id;
-                    setDeletingId(targetId);
-                    try {
-                      await onDeleteLocalTask(targetId);
-                      setSelectedTaskId(null);
-                    } finally {
-                      setDeletingId(null);
-                    }
-                  }}
-                >
-                  <Trash2 size={14} strokeWidth={1.8} />
-                  <span>{isZh ? "删除" : "Delete"}</span>
-                </Button>
-              ) : null}
-            </div>
-
-            {promotable && showPromotePicker && cloudTeamLists.length > 0 ? (
-              <div
-                data-testid={`promote-picker-${task.ref}`}
-                className="flex flex-col gap-2 rounded-xl border border-border-outline bg-background p-3"
-              >
-                <span className="font-sans text-xs text-foreground-secondary">
-                  {isZh ? "选择目标云端清单：" : "Select destination Cloud list:"}
-                </span>
-                <div className="flex flex-wrap items-center gap-1.5">
-                  {cloudTeamLists.map((dest) => (
-                    <Button
-                      key={dest.id}
-                      type="button"
-                      variant="outline"
-                      size="xs"
-                      onClick={() => handlePromoteSelect(task, dest.key)}
-                    >
-                      <Plus size={11} strokeWidth={1.75} />
-                      <span>
-                        {dest.key} · {dest.name}
-                      </span>
-                    </Button>
-                  ))}
-                </div>
-              </div>
-            ) : null}
           </div>
         </div>
       </div>
