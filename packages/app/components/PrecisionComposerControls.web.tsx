@@ -1,16 +1,20 @@
-import React from "react";
+import React, { useEffect, useState } from "react";
 import {
+  AlertTriangle,
+  Check,
   ChevronDown,
   Gauge,
   Minimize2,
-  Slash,
-  Sparkles,
-  Zap,
+  Paperclip,
+  Plus,
+  Terminal,
 } from "lucide-react";
 import { cn } from "@/lib/cn";
 import {
   formatCompactTokens,
   formatShortModelLabel,
+  isDestructiveSlashCommand,
+  resolveEffectiveModelAndEffort,
   type ComposerEngineSpec,
   type SessionUsageSummary,
 } from "@/lib/composerEngineControls";
@@ -22,12 +26,19 @@ import {
   MenuGroupLabel,
   MenuItem,
   MenuPopup,
-  MenuRadioGroup,
-  MenuRadioItem,
+  MenuSeparator,
   MenuTrigger,
   Popover,
   PopoverPopup,
   PopoverTrigger,
+  SegmentedControl,
+  SegmentedControlItem,
+  Sheet,
+  SheetHeader,
+  SheetPanel,
+  SheetPopup,
+  SheetTitle,
+  UnstyledAction,
 } from "@/components/odk-ui";
 
 export interface PrecisionComposerControlsProps {
@@ -35,12 +46,33 @@ export interface PrecisionComposerControlsProps {
   isZh: boolean;
   selectedModel?: string;
   selectedEffort?: string;
+  pendingModel?: string | null;
+  pendingEffort?: string | null;
+  queuedNextTurn?: boolean;
   sessionUsage?: SessionUsageSummary | null;
   busy?: boolean;
   disabled?: boolean;
+  onAttachClick?: () => void;
   onSelectModel: (modelId: string) => void;
   onSelectEffort: (effortId: string) => void;
   onRunSlashCommand: (command: string) => void;
+}
+
+function useIsMobileViewport(): boolean {
+  const [isMobile, setIsMobile] = useState(() =>
+    typeof window !== "undefined"
+      ? window.matchMedia("(max-width: 639px)").matches
+      : false,
+  );
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const mq = window.matchMedia("(max-width: 639px)");
+    const onChange = () => setIsMobile(mq.matches);
+    onChange();
+    mq.addEventListener("change", onChange);
+    return () => mq.removeEventListener("change", onChange);
+  }, []);
+  return isMobile;
 }
 
 function UsageRing({ percent }: { percent: number }) {
@@ -56,7 +88,7 @@ function UsageRing({ percent }: { percent: number }) {
         : "stroke-foreground-muted";
 
   return (
-    <svg width={14} height={14} viewBox="0 0 16 16" aria-hidden="true">
+    <svg width={15} height={15} viewBox="0 0 16 16" aria-hidden="true">
       <circle
         cx={8}
         cy={8}
@@ -86,9 +118,12 @@ function resolveEffectiveContextWindow(
   contextTokens: number | null | undefined,
   reportedWindow: number | null | undefined,
 ): number | null {
-  const tokens = typeof contextTokens === "number" && contextTokens > 0 ? contextTokens : 0;
+  const tokens =
+    typeof contextTokens === "number" && contextTokens > 0 ? contextTokens : 0;
   let window =
-    typeof reportedWindow === "number" && reportedWindow > 0 ? reportedWindow : null;
+    typeof reportedWindow === "number" && reportedWindow > 0
+      ? reportedWindow
+      : null;
 
   const lower = (model ?? "").trim().toLowerCase();
   const isKnown1mClaude =
@@ -110,43 +145,9 @@ function resolveEffectiveContextWindow(
   return window;
 }
 
-export function PrecisionComposerControls({
-  spec,
-  isZh,
-  selectedModel,
-  selectedEffort,
-  sessionUsage,
-  busy = false,
-  disabled,
-  onSelectModel,
-  onSelectEffort,
-  onRunSlashCommand,
-}: PrecisionComposerControlsProps) {
-  const inferredLiveModelId = (() => {
-    const raw = (sessionUsage?.model ?? "").toLowerCase();
-    if (!raw) return "";
-    const exact = spec.models.find((m) => m.id.toLowerCase() === raw);
-    if (exact) return exact.id;
-    const partial = spec.models.find(
-      (m) => m.id !== "default" && raw.includes(m.id.toLowerCase()),
-    );
-    return partial?.id ?? "";
-  })();
-  const activeModelId = selectedModel || inferredLiveModelId;
-  const activeEffortId = selectedEffort || "";
-  const switchDisabled = Boolean(disabled || busy);
-
-  const matchedModel = spec.models.find((m) => m.id === activeModelId);
-  const modelDisplay =
-    matchedModel?.shortLabel ||
-    formatShortModelLabel(sessionUsage?.model) ||
-    formatShortModelLabel(activeModelId) ||
-    (isZh ? "模型" : "Model");
-
-  const matchedEffort = spec.efforts.find((e) => e.id === activeEffortId);
-  const effortDisplay =
-    matchedEffort?.shortLabel || (isZh ? "强度" : "Effort");
-
+function computeUsageMetrics(
+  sessionUsage: SessionUsageSummary | null | undefined,
+) {
   const effectiveContextTokens =
     typeof sessionUsage?.contextTokens === "number" &&
     Number.isFinite(sessionUsage.contextTokens) &&
@@ -174,17 +175,11 @@ export function PrecisionComposerControls({
   const contextPct =
     rawContextPct !== null ? Math.max(0, Math.round(rawContextPct)) : null;
 
-  const supportsCompact = spec.slashCommands.some((cmd) => cmd.command === "/compact");
-
   const nonCachedInputTokens = Math.max(0, sessionUsage?.totalInputTokens ?? 0);
   const cacheReadTokens = Math.max(0, sessionUsage?.cacheReadTokens ?? 0);
   const totalInputTokensAll = nonCachedInputTokens + cacheReadTokens;
   const totalOutputTokens = Math.max(0, sessionUsage?.totalOutputTokens ?? 0);
   const hasTokenTotals = totalInputTokensAll > 0 || totalOutputTokens > 0;
-  const usageModelLabel =
-    matchedModel?.shortLabel ||
-    formatShortModelLabel(sessionUsage?.model) ||
-    "";
 
   const hasUsageDetails = Boolean(
     contextPct !== null ||
@@ -192,308 +187,700 @@ export function PrecisionComposerControls({
       sessionUsage?.rateLimitPrimaryPercent != null,
   );
 
+  return {
+    effectiveContextTokens,
+    effectiveContextWindow,
+    contextPct,
+    cacheReadTokens,
+    totalInputTokensAll,
+    totalOutputTokens,
+    hasTokenTotals,
+    hasUsageDetails,
+  };
+}
+
+function UsageDetailsBody({
+  isZh,
+  usageModelLabel,
+  rawModel,
+  sessionUsage,
+  metrics,
+  supportsCompact,
+  onCompact,
+}: {
+  isZh: boolean;
+  usageModelLabel: string;
+  rawModel?: string | null;
+  sessionUsage?: SessionUsageSummary | null;
+  metrics: ReturnType<typeof computeUsageMetrics>;
+  supportsCompact: boolean;
+  onCompact: () => void;
+}) {
+  const {
+    effectiveContextTokens,
+    effectiveContextWindow,
+    contextPct,
+    cacheReadTokens,
+    totalInputTokensAll,
+    totalOutputTokens,
+    hasTokenTotals,
+  } = metrics;
+
+  return (
+    <div className="flex flex-col gap-3 text-xs">
+      <div className="flex items-center justify-between gap-2">
+        <span className="shrink-0 whitespace-nowrap text-[13px] font-semibold text-foreground">
+          {isZh ? "上下文与用量" : "Context & Usage"}
+        </span>
+        {usageModelLabel ? (
+          <Badge
+            variant="secondary"
+            size="sm"
+            className="max-w-[116px] truncate font-mono text-[11px] font-normal"
+            title={rawModel ?? usageModelLabel}
+          >
+            {usageModelLabel}
+          </Badge>
+        ) : null}
+      </div>
+
+      {contextPct !== null ? (
+        <div className="flex flex-col gap-1.5">
+          <div className="flex items-center justify-between gap-2 text-[11.5px] text-foreground-secondary">
+            <span className="shrink-0">
+              {isZh ? "上下文窗口" : "Context window"}
+            </span>
+            <span className="font-mono tabular-nums text-foreground">
+              {formatCompactTokens(effectiveContextTokens)} /{" "}
+              {formatCompactTokens(effectiveContextWindow)} ({contextPct}%)
+            </span>
+          </div>
+          <div className="h-1.5 w-full overflow-hidden rounded-full bg-surface-hover">
+            <div
+              className={cn(
+                "h-full rounded-full transition-[width]",
+                contextPct >= 80
+                  ? "bg-danger"
+                  : contextPct >= 60
+                    ? "bg-warning"
+                    : "bg-brand",
+              )}
+              style={{ width: `${Math.min(contextPct, 100)}%` }}
+            />
+          </div>
+        </div>
+      ) : null}
+
+      {hasTokenTotals ? (
+        <div className="grid grid-cols-3 divide-x divide-border-outline/70 rounded-lg border border-border-outline/80 bg-surface-subtle/60 py-2">
+          <div className="flex flex-col gap-0.5 px-2.5">
+            <span className="text-[10.5px] text-foreground-muted">
+              {isZh ? "总输入" : "Input"}
+            </span>
+            <span className="font-mono text-[12px] font-medium tabular-nums text-foreground">
+              {formatCompactTokens(totalInputTokensAll)}
+            </span>
+          </div>
+          <div className="flex flex-col gap-0.5 px-2.5">
+            <span className="text-[10.5px] text-foreground-muted">
+              {isZh ? "缓存" : "Cache"}
+            </span>
+            <span className="font-mono text-[12px] font-medium tabular-nums text-foreground">
+              {formatCompactTokens(cacheReadTokens)}
+            </span>
+          </div>
+          <div className="flex flex-col gap-0.5 px-2.5">
+            <span className="text-[10.5px] text-foreground-muted">
+              {isZh ? "输出" : "Output"}
+            </span>
+            <span className="font-mono text-[12px] font-medium tabular-nums text-foreground">
+              {formatCompactTokens(totalOutputTokens)}
+            </span>
+          </div>
+        </div>
+      ) : null}
+
+      {sessionUsage?.rateLimitPrimaryPercent != null ? (
+        <div className="flex flex-col gap-1 border-t border-border-outline/70 pt-2.5 text-[11px] text-foreground-secondary">
+          <div className="flex items-center justify-between">
+            <span>{isZh ? "5h 额度已用" : "5h quota used"}</span>
+            <span className="font-mono tabular-nums text-foreground">
+              {Math.round(sessionUsage.rateLimitPrimaryPercent)}%
+            </span>
+          </div>
+          {sessionUsage.rateLimitSecondaryPercent != null ? (
+            <div className="flex items-center justify-between">
+              <span>{isZh ? "7d 额度已用" : "7d quota used"}</span>
+              <span className="font-mono tabular-nums text-foreground">
+                {Math.round(sessionUsage.rateLimitSecondaryPercent)}%
+              </span>
+            </div>
+          ) : null}
+        </div>
+      ) : null}
+
+      {supportsCompact ? (
+        <Button
+          variant="outline"
+          size="sm"
+          className="h-8 w-full justify-center gap-1.5 text-xs"
+          onClick={onCompact}
+        >
+          <Minimize2 size={12} strokeWidth={1.8} />
+          <span>
+            {isZh ? "一键压缩上下文 (/compact)" : "Compact context (/compact)"}
+          </span>
+        </Button>
+      ) : null}
+    </div>
+  );
+}
+
+export function PrecisionComposerUsageTrigger({
+  spec,
+  isZh,
+  selectedModel,
+  pendingModel,
+  sessionUsage,
+  onRunSlashCommand,
+}: {
+  spec: ComposerEngineSpec;
+  isZh: boolean;
+  selectedModel?: string;
+  pendingModel?: string | null;
+  sessionUsage?: SessionUsageSummary | null;
+  onRunSlashCommand: (command: string) => void;
+}) {
+  const [open, setOpen] = useState(false);
+  const metrics = computeUsageMetrics(sessionUsage);
+  if (!metrics.hasUsageDetails) return null;
+
+  const resolved = resolveEffectiveModelAndEffort({
+    spec,
+    liveModel: sessionUsage?.model,
+    pendingModel,
+    savedModel: selectedModel,
+    isZh,
+  });
+  const usageModelLabel =
+    resolved.matchedModel?.shortLabel ||
+    formatShortModelLabel(sessionUsage?.model) ||
+    resolved.modelDisplay;
+
+  const supportsCompact = spec.slashCommands.some(
+    (cmd) => cmd.command === "/compact",
+  );
+  const pct = metrics.contextPct;
+  const isElevated = pct !== null && pct >= 60;
+
+  return (
+    <Popover open={open} onOpenChange={setOpen}>
+      <PopoverTrigger
+        render={
+          <Button
+            variant="ghost"
+            size="sm"
+            data-testid="composer-usage-trigger"
+            className={cn(
+              "h-8 shrink-0 gap-1 px-2 font-mono text-[11.5px] hover:bg-surface-hover/65",
+              // On mobile (<sm), keep bar clean when <60% (usage lives inside config Sheet);
+              // surface automatically when >=60% as an alert.
+              !isElevated && "hidden sm:inline-flex",
+              pct !== null && pct >= 80
+                ? "text-danger"
+                : pct !== null && pct >= 60
+                  ? "text-warning"
+                  : "text-foreground-muted hover:text-foreground",
+            )}
+            title={
+              pct !== null
+                ? isZh
+                  ? `上下文已用 ${pct}%（点击查看用量）`
+                  : `Context ${pct}% used (click for details)`
+                : isZh
+                  ? "查看上下文与用量"
+                  : "View context & usage"
+            }
+          />
+        }
+      >
+        {pct !== null ? (
+          <>
+            <UsageRing percent={Math.min(pct, 100)} />
+            {isElevated ? <span className="tabular-nums">{pct}%</span> : null}
+          </>
+        ) : (
+          <Gauge size={14} strokeWidth={1.8} />
+        )}
+      </PopoverTrigger>
+      <PopoverPopup
+        side="top"
+        align="end"
+        sideOffset={8}
+        className="w-[276px] p-0 [&_[data-slot=popover-viewport]]:p-3.5 [&_[data-slot=popover-viewport]]:[--viewport-inline-padding:0.875rem]"
+      >
+        <UsageDetailsBody
+          isZh={isZh}
+          usageModelLabel={usageModelLabel}
+          rawModel={sessionUsage?.model}
+          sessionUsage={sessionUsage}
+          metrics={metrics}
+          supportsCompact={supportsCompact}
+          onCompact={() => {
+            setOpen(false);
+            onRunSlashCommand("/compact");
+          }}
+        />
+      </PopoverPopup>
+    </Popover>
+  );
+}
+
+export function PrecisionComposerControls({
+  spec,
+  isZh,
+  selectedModel,
+  selectedEffort,
+  pendingModel,
+  pendingEffort,
+  queuedNextTurn = false,
+  sessionUsage,
+  busy = false,
+  disabled,
+  onAttachClick,
+  onSelectModel,
+  onSelectEffort,
+  onRunSlashCommand,
+}: PrecisionComposerControlsProps) {
+  const isMobile = useIsMobileViewport();
+  const [configOpen, setConfigOpen] = useState(false);
+  const [plusSheetOpen, setPlusSheetOpen] = useState(false);
+  const [confirmCommand, setConfirmCommand] = useState<string | null>(null);
+
+  const resolved = resolveEffectiveModelAndEffort({
+    spec,
+    liveModel: sessionUsage?.model,
+    pendingModel,
+    savedModel: selectedModel,
+    pendingEffort,
+    savedEffort: selectedEffort,
+    isZh,
+  });
+
+  const usageMetrics = computeUsageMetrics(sessionUsage);
+  const supportsCompact = spec.slashCommands.some(
+    (cmd) => cmd.command === "/compact",
+  );
+
+  // Reset two-step destructive confirmation whenever menus close
+  useEffect(() => {
+    if (!plusSheetOpen && !configOpen) {
+      setConfirmCommand(null);
+    }
+  }, [configOpen, plusSheetOpen]);
+
+  const handleSlashTrigger = (command: string, closeAfter: () => void) => {
+    if (isDestructiveSlashCommand(command) && confirmCommand !== command) {
+      setConfirmCommand(command);
+      return;
+    }
+    setConfirmCommand(null);
+    closeAfter();
+    onRunSlashCommand(command);
+  };
+
+  const configContent = (
+    <div className="flex flex-col gap-3.5">
+      {/* Model list */}
+      <div className="flex flex-col gap-1.5">
+        <div className="flex items-center justify-between gap-2">
+          <span className="text-[11.5px] font-semibold text-foreground-secondary">
+            {isZh ? `${spec.engineLabel} · 模型` : `${spec.engineLabel} · Model`}
+          </span>
+          {queuedNextTurn ? (
+            <Badge
+              variant="secondary"
+              size="sm"
+              className="border-warning/30 bg-warning/10 text-[10.5px] text-warning"
+            >
+              {isZh ? "下轮生效" : "Next turn"}
+            </Badge>
+          ) : resolved.modelSource === "live" ? (
+            <span className="text-[10.5px] text-foreground-muted">
+              {isZh ? "实时同步" : "Live"}
+            </span>
+          ) : null}
+        </div>
+        <div className="flex flex-col gap-0.5">
+          {spec.models.map((item) => {
+            const isSelected = item.id === resolved.activeModelId;
+            return (
+              <UnstyledAction
+                key={item.id}
+                onClick={() => {
+                  onSelectModel(item.id);
+                  if (!isMobile) setConfigOpen(false);
+                }}
+                className={cn(
+                  "flex w-full items-center justify-between gap-2 rounded-lg px-2.5 text-left transition-colors",
+                  isMobile ? "min-h-[46px] text-[13.5px]" : "min-h-[34px] text-xs",
+                  isSelected
+                    ? "bg-brand/10 font-medium text-foreground"
+                    : "text-foreground-secondary hover:bg-surface-hover hover:text-foreground",
+                )}
+              >
+                <span className="truncate">{item.label}</span>
+                {isSelected ? (
+                  <Check size={14} strokeWidth={2.2} className="shrink-0 text-brand" />
+                ) : null}
+              </UnstyledAction>
+            );
+          })}
+        </div>
+      </div>
+
+      {/* Reasoning effort segmented control */}
+      {spec.efforts.length > 0 ? (
+        <div className="flex flex-col gap-1.5 border-t border-border-outline/70 pt-3">
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-[11.5px] font-semibold text-foreground-secondary">
+              {isZh ? "思考强度" : "Reasoning Effort"}
+            </span>
+            {resolved.effortSource === "default" ? (
+              <span className="text-[10.5px] text-foreground-muted">
+                {isZh ? "模型默认" : "Default"}
+              </span>
+            ) : null}
+          </div>
+          <SegmentedControl size="sm" className="w-full">
+            {spec.efforts.map((item) => (
+              <SegmentedControlItem
+                key={item.id}
+                aria-pressed={item.id === resolved.activeEffortId}
+                onClick={() => onSelectEffort(item.id)}
+                className={cn(
+                  "flex-1 justify-center px-1.5",
+                  isMobile ? "min-h-[36px] text-xs" : "text-[11.5px]",
+                )}
+              >
+                {item.shortLabel}
+              </SegmentedControlItem>
+            ))}
+          </SegmentedControl>
+        </div>
+      ) : null}
+
+      {busy ? (
+        <p className="m-0 text-[11px] leading-relaxed text-foreground-muted">
+          {isZh
+            ? "当前正在回复，模型或强度变更将在本轮结束后自动生效。"
+            : "Agent is currently replying — changes will apply automatically on the next turn."}
+        </p>
+      ) : null}
+
+      {/* On mobile, include Context & Usage right inside the unified config Sheet */}
+      {isMobile && usageMetrics.hasUsageDetails ? (
+        <div className="border-t border-border-outline/70 pt-3">
+          <UsageDetailsBody
+            isZh={isZh}
+            usageModelLabel={resolved.modelDisplay}
+            rawModel={sessionUsage?.model}
+            sessionUsage={sessionUsage}
+            metrics={usageMetrics}
+            supportsCompact={supportsCompact}
+            onCompact={() => {
+              setConfigOpen(false);
+              onRunSlashCommand("/compact");
+            }}
+          />
+        </div>
+      ) : null}
+    </div>
+  );
+
   return (
     <div className="inline-flex min-w-0 items-center gap-1">
-      {/* Model selector */}
-      <Menu>
-        <MenuTrigger
-          render={
-            <Button
-              variant="ghost"
-              size="sm"
-              disabled={switchDisabled}
-              data-testid="composer-model-trigger"
-              className="h-[28px] max-w-[120px] gap-1 px-2 text-xs text-foreground-muted hover:bg-surface-hover/65 hover:text-foreground disabled:opacity-50"
-              title={
-                busy
-                  ? isZh
-                    ? "当前正在回复，完成后可切换模型"
-                    : "Wait for reply to finish before switching model"
-                  : isZh
-                    ? `切换 ${spec.engineLabel} 模型`
-                    : `Switch ${spec.engineLabel} model`
-              }
-            />
-          }
-        >
-          <Sparkles size={12} strokeWidth={1.8} className="shrink-0" />
-          <span className="truncate">{modelDisplay}</span>
-          <ChevronDown size={11} strokeWidth={1.8} className="shrink-0 opacity-65" />
-        </MenuTrigger>
-        <MenuPopup align="start" side="top" sideOffset={6} className="min-w-[186px]">
-          <MenuGroup>
-            <MenuGroupLabel>
-              {isZh
-                ? `${spec.engineLabel} · 切换模型`
-                : `${spec.engineLabel} · Model`}
-            </MenuGroupLabel>
-            <MenuRadioGroup
-              value={activeModelId}
-              onValueChange={(next) => {
-                if (typeof next === "string" && next) {
-                  onSelectModel(next);
-                }
-              }}
-            >
-              {spec.models.map((item) => (
-                <MenuRadioItem key={item.id} value={item.id}>
-                  <span className="text-xs font-medium">{item.label}</span>
-                </MenuRadioItem>
-              ))}
-            </MenuRadioGroup>
-          </MenuGroup>
-        </MenuPopup>
-      </Menu>
-
-      {/* Effort selector */}
-      {spec.efforts.length > 0 ? (
-        <Menu>
-          <MenuTrigger
-            render={
-              <Button
-                variant="ghost"
-                size="sm"
-                disabled={switchDisabled}
-                data-testid="composer-effort-trigger"
-                className="h-[28px] gap-1 px-2 text-xs text-foreground-muted hover:bg-surface-hover/65 hover:text-foreground disabled:opacity-50"
-                title={
-                  busy
-                    ? isZh
-                      ? "当前正在回复，完成后可调整强度"
-                      : "Wait for reply to finish before changing effort"
-                    : isZh
-                      ? `调整 ${spec.engineLabel} 思考强度`
-                      : `Adjust ${spec.engineLabel} reasoning effort`
-                }
-              />
-            }
+      {/* Unified [+] button: Attach files + Quick slash commands */}
+      {isMobile ? (
+        <>
+          <Button
+            type="button"
+            variant="ghost"
+            size="icon-sm"
+            disabled={disabled}
+            data-testid="coss-composer-attach-btn"
+            className="size-9 shrink-0 rounded-full text-foreground-muted hover:bg-surface-hover/70 hover:text-foreground"
+            onClick={() => setPlusSheetOpen(true)}
+            aria-label={isZh ? "附件与快捷指令" : "Attach & commands"}
+            title={isZh ? "附件与快捷指令" : "Attach & commands"}
           >
-            <Zap size={12} strokeWidth={1.8} className="shrink-0" />
-            <span>{effortDisplay}</span>
-            <ChevronDown size={11} strokeWidth={1.8} className="shrink-0 opacity-65" />
-          </MenuTrigger>
-          <MenuPopup align="start" side="top" sideOffset={6} className="min-w-[168px]">
-            <MenuGroup>
-              <MenuGroupLabel>
-                {isZh
-                  ? `${spec.engineLabel} · 思考强度`
-                  : `${spec.engineLabel} · Effort`}
-              </MenuGroupLabel>
-              <MenuRadioGroup
-                value={activeEffortId}
-                onValueChange={(next) => {
-                  if (typeof next === "string" && next) {
-                    onSelectEffort(next);
-                  }
-                }}
-              >
-                {spec.efforts.map((item) => (
-                  <MenuRadioItem key={item.id} value={item.id}>
-                    <span className="text-xs font-medium">{item.label}</span>
-                  </MenuRadioItem>
-                ))}
-              </MenuRadioGroup>
-            </MenuGroup>
-          </MenuPopup>
-        </Menu>
-      ) : null}
-
-      {/* Slash commands menu */}
-      {spec.slashCommands.length > 0 ? (
-        <Menu>
-          <MenuTrigger
-            render={
-              <Button
-                variant="ghost"
-                size="sm"
-                disabled={disabled}
-                data-testid="composer-slash-trigger"
-                className="h-[28px] gap-1 px-2 text-xs text-foreground-muted hover:bg-surface-hover/65 hover:text-foreground"
-                title={isZh ? "快捷指令" : "Quick commands"}
-              />
-            }
-          >
-            <Slash size={12} strokeWidth={1.9} className="shrink-0" />
-            <span className="hidden sm:inline">{isZh ? "指令" : "Cmd"}</span>
-          </MenuTrigger>
-          <MenuPopup align="start" side="top" sideOffset={6} className="min-w-[230px]">
-            <MenuGroup>
-              <MenuGroupLabel>
-                {isZh ? "快捷指令" : "Quick Commands"}
-              </MenuGroupLabel>
-              {spec.slashCommands.map((cmd) => (
-                <MenuItem
-                  key={cmd.id}
-                  onClick={() => onRunSlashCommand(cmd.command)}
-                >
-                  <div className="flex min-w-0 flex-col gap-0.5 py-0.5">
-                    <div className="flex items-center gap-1.5">
-                      <span className="font-mono text-xs font-semibold text-foreground">
-                        {cmd.command}
+            <Plus size={18} strokeWidth={2} />
+          </Button>
+          <Sheet open={plusSheetOpen} onOpenChange={setPlusSheetOpen}>
+            <SheetPopup side="bottom" showCloseButton>
+              <SheetHeader>
+                <SheetTitle>
+                  {isZh ? "添加与快捷指令" : "Attach & Commands"}
+                </SheetTitle>
+              </SheetHeader>
+              <SheetPanel className="flex flex-col gap-3 pb-[max(1rem,env(safe-area-inset-bottom))]">
+                {onAttachClick ? (
+                  <UnstyledAction
+                    onClick={() => {
+                      setPlusSheetOpen(false);
+                      onAttachClick();
+                    }}
+                    className="flex min-h-[48px] w-full items-center gap-3 rounded-xl border border-border-outline/80 bg-surface-subtle/50 px-3.5 text-left transition-colors active:bg-surface-hover"
+                  >
+                    <Paperclip size={16} strokeWidth={1.8} className="shrink-0 text-foreground-secondary" />
+                    <div className="flex min-w-0 flex-1 flex-col">
+                      <span className="text-[13.5px] font-medium text-foreground">
+                        {isZh ? "添加图片或文件" : "Attach images or files"}
                       </span>
-                      <span className="text-xs text-foreground-secondary">
-                        {isZh ? cmd.labelZh : cmd.labelEn}
+                      <span className="text-[11.5px] text-foreground-muted">
+                        {isZh ? "发送截图、PDF 或代码文件给智能体" : "Send screenshots, PDFs, or files"}
                       </span>
                     </div>
-                    <span className="text-[11px] text-foreground-muted">
-                      {isZh ? cmd.descZh : cmd.descEn}
+                  </UnstyledAction>
+                ) : null}
+
+                {spec.slashCommands.length > 0 ? (
+                  <div className="flex flex-col gap-1">
+                    <span className="px-1 text-[11px] font-semibold text-foreground-muted">
+                      {isZh ? "快捷指令" : "Quick Commands"}
                     </span>
+                    {spec.slashCommands.map((cmd) => {
+                      const isDestructive = isDestructiveSlashCommand(cmd.command);
+                      const isConfirming = confirmCommand === cmd.command;
+                      return (
+                        <UnstyledAction
+                          key={cmd.id}
+                          onClick={() =>
+                            handleSlashTrigger(cmd.command, () =>
+                              setPlusSheetOpen(false),
+                            )
+                          }
+                          className={cn(
+                            "flex min-h-[48px] w-full items-center justify-between gap-2 rounded-xl px-3 text-left transition-colors",
+                            isConfirming
+                              ? "border border-danger/40 bg-danger/10"
+                              : "hover:bg-surface-hover active:bg-surface-hover",
+                          )}
+                        >
+                          <div className="flex min-w-0 flex-col gap-0.5 py-1.5">
+                            <div className="flex items-center gap-2">
+                              <span
+                                className={cn(
+                                  "font-mono text-xs font-semibold",
+                                  isDestructive ? "text-danger" : "text-foreground",
+                                )}
+                              >
+                                {cmd.command}
+                              </span>
+                              <span className="text-xs text-foreground-secondary">
+                                {isConfirming
+                                  ? isZh
+                                    ? "再次点击确认执行"
+                                    : "Tap again to confirm"
+                                  : isZh
+                                    ? cmd.labelZh
+                                    : cmd.labelEn}
+                              </span>
+                            </div>
+                            <span className="text-[11px] text-foreground-muted">
+                              {isZh ? cmd.descZh : cmd.descEn}
+                            </span>
+                          </div>
+                          {isConfirming ? (
+                            <AlertTriangle size={15} className="shrink-0 text-danger" />
+                          ) : null}
+                        </UnstyledAction>
+                      );
+                    })}
                   </div>
+                ) : null}
+              </SheetPanel>
+            </SheetPopup>
+          </Sheet>
+        </>
+      ) : (
+        <Menu onOpenChange={(open) => !open && setConfirmCommand(null)}>
+          <MenuTrigger
+            render={
+              <Button
+                type="button"
+                variant="ghost"
+                size="icon-sm"
+                disabled={disabled}
+                data-testid="coss-composer-attach-btn"
+                className="size-8 shrink-0 rounded-full text-foreground-muted hover:bg-surface-hover/70 hover:text-foreground"
+                aria-label={isZh ? "附件与快捷指令" : "Attach & commands"}
+                title={isZh ? "附件与快捷指令（也可在输入框输入 /）" : "Attach & commands (or type /)"}
+              />
+            }
+          >
+            <Plus size={16} strokeWidth={2} />
+          </MenuTrigger>
+          <MenuPopup align="start" side="top" sideOffset={6} className="min-w-[240px]">
+            {onAttachClick ? (
+              <>
+                <MenuItem onClick={onAttachClick}>
+                  <Paperclip size={13} strokeWidth={1.8} className="shrink-0 text-foreground-muted" />
+                  <span className="text-xs font-medium">
+                    {isZh ? "添加图片或文件" : "Attach images or files"}
+                  </span>
                 </MenuItem>
-              ))}
-            </MenuGroup>
+                {spec.slashCommands.length > 0 ? <MenuSeparator /> : null}
+              </>
+            ) : null}
+            {spec.slashCommands.length > 0 ? (
+              <MenuGroup>
+                <MenuGroupLabel className="flex items-center gap-1.5">
+                  <Terminal size={11} />
+                  <span>{isZh ? "快捷指令（输入 / 也可呼出）" : "Quick Commands (or type /)"}</span>
+                </MenuGroupLabel>
+                {spec.slashCommands.map((cmd) => {
+                  const isDestructive = isDestructiveSlashCommand(cmd.command);
+                  const isConfirming = confirmCommand === cmd.command;
+                  return (
+                    <MenuItem
+                      key={cmd.id}
+                      closeOnClick={!isDestructive || isConfirming}
+                      onClick={() => handleSlashTrigger(cmd.command, () => {})}
+                      className={cn(isConfirming && "bg-danger/10 text-danger")}
+                    >
+                      <div className="flex min-w-0 flex-col gap-0.5 py-0.5">
+                        <div className="flex items-center gap-1.5">
+                          <span
+                            className={cn(
+                              "font-mono text-xs font-semibold",
+                              isDestructive ? "text-danger" : "text-foreground",
+                            )}
+                          >
+                            {cmd.command}
+                          </span>
+                          <span className="text-xs text-foreground-secondary">
+                            {isConfirming
+                              ? isZh
+                                ? "再次点击确认"
+                                : "Click again to confirm"
+                              : isZh
+                                ? cmd.labelZh
+                                : cmd.labelEn}
+                          </span>
+                        </div>
+                        <span className="text-[11px] text-foreground-muted">
+                          {isZh ? cmd.descZh : cmd.descEn}
+                        </span>
+                      </div>
+                    </MenuItem>
+                  );
+                })}
+              </MenuGroup>
+            ) : null}
           </MenuPopup>
         </Menu>
-      ) : null}
+      )}
 
-      {/* Live Context & Usage Ring Popover */}
-      {hasUsageDetails ? (
-        <Popover>
+      {/* Unified Model · Effort selector (clean text pill -> Desktop Popover / Mobile Sheet) */}
+      {isMobile ? (
+        <>
+          <Button
+            type="button"
+            variant="ghost"
+            size="sm"
+            disabled={disabled}
+            data-testid="composer-model-trigger"
+            className="h-9 max-w-[215px] gap-1 rounded-full px-2.5 text-[12.5px] hover:bg-surface-hover/70"
+            onClick={() => setConfigOpen(true)}
+            title={
+              isZh
+                ? `配置 ${spec.engineLabel} 模型与思考强度`
+                : `Configure ${spec.engineLabel} model & effort`
+            }
+          >
+            {queuedNextTurn ? (
+              <span className="size-1.5 shrink-0 rounded-full bg-warning" />
+            ) : null}
+            <span className="truncate font-medium text-foreground">
+              {resolved.modelDisplay}
+            </span>
+            {spec.efforts.length > 0 ? (
+              <>
+                <span className="text-foreground-muted/60">·</span>
+                <span className="shrink-0 font-normal text-foreground-muted">
+                  {resolved.effortDisplay}
+                </span>
+              </>
+            ) : null}
+            <ChevronDown
+              size={12}
+              strokeWidth={1.9}
+              className="shrink-0 text-foreground-muted/75"
+            />
+          </Button>
+          <Sheet open={configOpen} onOpenChange={setConfigOpen}>
+            <SheetPopup side="bottom" showCloseButton>
+              <SheetHeader>
+                <SheetTitle>
+                  {isZh ? "模型与思考强度" : "Model & Reasoning"}
+                </SheetTitle>
+              </SheetHeader>
+              <SheetPanel className="pb-[max(1rem,env(safe-area-inset-bottom))]">
+                {configContent}
+              </SheetPanel>
+            </SheetPopup>
+          </Sheet>
+        </>
+      ) : (
+        <Popover open={configOpen} onOpenChange={setConfigOpen}>
           <PopoverTrigger
             render={
               <Button
+                type="button"
                 variant="ghost"
                 size="sm"
-                data-testid="composer-usage-trigger"
-                className={cn(
-                  "h-[28px] gap-1 px-2 font-mono text-[11.5px] hover:bg-surface-hover/65",
-                  contextPct !== null && contextPct >= 80
-                    ? "text-danger"
-                    : contextPct !== null && contextPct >= 60
-                      ? "text-warning"
-                      : "text-foreground-muted hover:text-foreground",
-                )}
-                title={isZh ? "查看上下文与用量" : "View context & usage"}
+                disabled={disabled}
+                data-testid="composer-model-trigger"
+                className="h-8 max-w-[230px] gap-1 rounded-lg px-2 text-xs hover:bg-surface-hover/70"
+                title={
+                  isZh
+                    ? `配置 ${spec.engineLabel} 模型与思考强度`
+                    : `Configure ${spec.engineLabel} model & effort`
+                }
               />
             }
           >
-            {contextPct !== null ? (
+            {queuedNextTurn ? (
+              <span className="size-1.5 shrink-0 rounded-full bg-warning" />
+            ) : null}
+            <span className="truncate font-medium text-foreground">
+              {resolved.modelDisplay}
+            </span>
+            {spec.efforts.length > 0 ? (
               <>
-                <UsageRing percent={Math.min(contextPct, 100)} />
-                <span className="tabular-nums">{contextPct}%</span>
-              </>
-            ) : (
-              <>
-                <Gauge size={13} strokeWidth={1.8} />
-                <span className="tabular-nums">
-                  {formatCompactTokens(totalInputTokensAll)}
+                <span className="text-foreground-muted/60">·</span>
+                <span className="shrink-0 font-normal text-foreground-muted">
+                  {resolved.effortDisplay}
                 </span>
               </>
-            )}
+            ) : null}
+            <ChevronDown
+              size={11}
+              strokeWidth={1.9}
+              className="shrink-0 text-foreground-muted/75"
+            />
           </PopoverTrigger>
           <PopoverPopup
             side="top"
-            align="end"
+            align="start"
             sideOffset={8}
-            className="w-[276px] p-0 [&_[data-slot=popover-viewport]]:p-3.5 [&_[data-slot=popover-viewport]]:[--viewport-inline-padding:0.875rem]"
+            className="w-[292px] p-0 [&_[data-slot=popover-viewport]]:p-3.5 [&_[data-slot=popover-viewport]]:[--viewport-inline-padding:0.875rem]"
           >
-            <div className="flex flex-col gap-3 text-xs">
-              <div className="flex items-center justify-between gap-2">
-                <span className="shrink-0 whitespace-nowrap text-[13px] font-semibold text-foreground">
-                  {isZh ? "上下文与用量" : "Context & Usage"}
-                </span>
-                {usageModelLabel ? (
-                  <Badge
-                    variant="secondary"
-                    size="sm"
-                    className="max-w-[116px] truncate font-mono text-[11px] font-normal"
-                    title={sessionUsage?.model ?? usageModelLabel}
-                  >
-                    {usageModelLabel}
-                  </Badge>
-                ) : null}
-              </div>
-
-              {contextPct !== null ? (
-                <div className="flex flex-col gap-1.5">
-                  <div className="flex items-center justify-between gap-2 text-[11.5px] text-foreground-secondary">
-                    <span className="shrink-0">
-                      {isZh ? "上下文窗口" : "Context window"}
-                    </span>
-                    <span className="font-mono tabular-nums text-foreground">
-                      {formatCompactTokens(effectiveContextTokens)} /{" "}
-                      {formatCompactTokens(effectiveContextWindow)} ({contextPct}%)
-                    </span>
-                  </div>
-                  <div className="h-1.5 w-full overflow-hidden rounded-full bg-surface-hover">
-                    <div
-                      className={cn(
-                        "h-full rounded-full transition-[width]",
-                        contextPct >= 80
-                          ? "bg-danger"
-                          : contextPct >= 60
-                            ? "bg-warning"
-                            : "bg-brand",
-                      )}
-                      style={{ width: `${Math.min(contextPct, 100)}%` }}
-                    />
-                  </div>
-                </div>
-              ) : null}
-
-              {hasTokenTotals ? (
-                <div className="grid grid-cols-3 divide-x divide-border-outline/70 rounded-lg border border-border-outline/80 bg-surface-subtle/60 py-2">
-                  <div className="flex flex-col gap-0.5 px-2.5">
-                    <span className="text-[10.5px] text-foreground-muted">
-                      {isZh ? "总输入" : "Input"}
-                    </span>
-                    <span className="font-mono text-[12px] font-medium tabular-nums text-foreground">
-                      {formatCompactTokens(totalInputTokensAll)}
-                    </span>
-                  </div>
-                  <div className="flex flex-col gap-0.5 px-2.5">
-                    <span className="text-[10.5px] text-foreground-muted">
-                      {isZh ? "缓存" : "Cache"}
-                    </span>
-                    <span className="font-mono text-[12px] font-medium tabular-nums text-foreground">
-                      {formatCompactTokens(cacheReadTokens)}
-                    </span>
-                  </div>
-                  <div className="flex flex-col gap-0.5 px-2.5">
-                    <span className="text-[10.5px] text-foreground-muted">
-                      {isZh ? "输出" : "Output"}
-                    </span>
-                    <span className="font-mono text-[12px] font-medium tabular-nums text-foreground">
-                      {formatCompactTokens(totalOutputTokens)}
-                    </span>
-                  </div>
-                </div>
-              ) : null}
-
-              {sessionUsage?.rateLimitPrimaryPercent != null ? (
-                <div className="flex flex-col gap-1 border-t border-border-outline/70 pt-2.5 text-[11px] text-foreground-secondary">
-                  <div className="flex items-center justify-between">
-                    <span>{isZh ? "5h 额度已用" : "5h quota used"}</span>
-                    <span className="font-mono tabular-nums text-foreground">
-                      {Math.round(sessionUsage.rateLimitPrimaryPercent)}%
-                    </span>
-                  </div>
-                  {sessionUsage.rateLimitSecondaryPercent != null ? (
-                    <div className="flex items-center justify-between">
-                      <span>{isZh ? "7d 额度已用" : "7d quota used"}</span>
-                      <span className="font-mono tabular-nums text-foreground">
-                        {Math.round(sessionUsage.rateLimitSecondaryPercent)}%
-                      </span>
-                    </div>
-                  ) : null}
-                </div>
-              ) : null}
-
-              {supportsCompact ? (
-                <Button
-                  variant="outline"
-                  size="sm"
-                  className="h-7 w-full justify-center gap-1.5 text-xs"
-                  onClick={() => onRunSlashCommand("/compact")}
-                >
-                  <Minimize2 size={12} strokeWidth={1.8} />
-                  <span>{isZh ? "一键压缩上下文 (/compact)" : "Compact context (/compact)"}</span>
-                </Button>
-              ) : null}
-            </div>
+            {configContent}
           </PopoverPopup>
         </Popover>
-      ) : null}
+      )}
     </div>
   );
 }
