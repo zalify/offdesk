@@ -114,12 +114,29 @@ export type InputProps = CossInputProps;
 
 /**
  * ODK Input — strictly backed by official Coss UI Input (`@/components/ui/input`).
+ * Normalizes mobile font scale so inputs match ODK's 13–14px density instead of
+ * Coss UI's 16px `text-base` below 640px.
  */
-export function Input(props: InputProps): React.ReactElement {
-  return <CossInput {...props} />;
+export function Input({
+  size,
+  className,
+  ...props
+}: InputProps): React.ReactElement {
+  const scaleClass = size === "sm" ? "text-[13px] sm:text-[13px]" : "text-sm sm:text-sm";
+  return <CossInput size={size} className={cn(scaleClass, className)} {...props} />;
 }
 
-export const InputGroup = CossInputGroup;
+export function InputGroup({
+  className,
+  ...props
+}: React.ComponentProps<typeof CossInputGroup>): React.ReactElement {
+  return (
+    <CossInputGroup
+      className={cn("text-[13px] sm:text-[13px]", className)}
+      {...props}
+    />
+  );
+}
 export const InputGroupAddon = CossInputGroupAddon;
 export const InputGroupInput = CossInputGroupInput;
 
@@ -138,12 +155,12 @@ export function SearchInput({
   ...props
 }: SearchInputProps): React.ReactElement {
   return (
-    <CossInputGroup className={groupClassName}>
+    <InputGroup className={groupClassName}>
       <CossInputGroupAddon align="inline-start" className="text-muted-foreground">
         <Search className="size-3.5" strokeWidth={1.8} />
       </CossInputGroupAddon>
       <CossInputGroupInput type="search" size={size} {...props} />
-    </CossInputGroup>
+    </InputGroup>
   );
 }
 
@@ -152,8 +169,13 @@ export type TextareaProps = CossTextareaProps;
 /**
  * ODK Textarea — strictly backed by official Coss UI Textarea (`@/components/ui/textarea`).
  */
-export function Textarea(props: TextareaProps): React.ReactElement {
-  return <CossTextarea {...props} />;
+export function Textarea({
+  size,
+  className,
+  ...props
+}: TextareaProps): React.ReactElement {
+  const scaleClass = size === "sm" ? "text-[13px] sm:text-[13px]" : "text-sm sm:text-sm";
+  return <CossTextarea size={size} className={cn(scaleClass, className)} {...props} />;
 }
 
 export type SwitchProps = React.ComponentProps<typeof CossSwitch>;

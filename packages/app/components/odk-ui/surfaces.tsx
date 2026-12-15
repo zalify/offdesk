@@ -66,8 +66,18 @@ export interface BadgeProps extends Omit<CossBadgeProps, "variant"> {
  * ODK Badge — backed by official Coss UI Badge (`@/components/ui/badge`).
  * Maps ODK semantic aliases (`brand`, `danger`, `neutral`, `mono`) cleanly onto Coss UI variants.
  */
+const ODK_BADGE_SCALE: Record<
+  NonNullable<CossBadgeProps["size"]>,
+  string
+> = {
+  sm: "h-4.5 min-w-4.5 text-[11px] sm:h-4 sm:min-w-4 sm:text-[10px]",
+  default: "h-5 min-w-5 text-xs sm:h-4.5 sm:min-w-4.5 sm:text-xs",
+  lg: "h-5.5 min-w-5.5 text-[13px] sm:h-5.5 sm:min-w-5.5 sm:text-sm",
+};
+
 export function Badge({
   variant = "secondary",
+  size = "default",
   className,
   ...props
 }: BadgeProps): React.ReactElement {
@@ -90,10 +100,12 @@ export function Badge({
     default:
       cossVariant = variant;
   }
+  const scaleClass = size ? ODK_BADGE_SCALE[size] : ODK_BADGE_SCALE.default;
   return (
     <CossBadge
       variant={cossVariant}
-      className={cn(extraClass, className)}
+      size={size}
+      className={cn(scaleClass, extraClass, className)}
       {...props}
     />
   );
