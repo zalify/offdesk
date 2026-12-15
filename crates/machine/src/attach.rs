@@ -51,6 +51,10 @@ enum AttachCommand {
     /// Ask tmux to fully redraw this attach's client (hub dropped output
     /// frames for a slow browser and needs the screen repaired).
     Refresh,
+    /// The attach's output side ended: the `tmux attach` process exited or
+    /// its PTY failed. Sent by the attach's own reader thread, so the attach
+    /// is torn down without waiting for a `CloseAttach` that may never come.
+    ReaderDone,
 }
 
 /// How long after a viewer nudged a session (resized it, or its terminal sent
@@ -130,6 +134,9 @@ impl AttachManager {
         let (events_tx, events_rx) = mpsc::channel::<AttachEvent>(64);
         let (command_tx, command_rx) = mpsc::channel::<AttachCommand>(64);
 
+        // The attach's own way to end itself. Weak, so that dropping the
+        // handle (close) still closes the channel.
+        let wake = command_tx.downgrade();
         self.inner.lock().await.insert(
             attach_id.clone(),
             AttachHandle {
@@ -138,8 +145,21 @@ impl AttachManager {
             },
         );
 
+        let inner = Arc::clone(&self.inner);
         std::thread::spawn(move || {
-            run_attach_task(attach_id, session_id, cols, rows, events_tx, command_rx);
+            run_attach_task(session_id, cols, rows, events_tx, command_rx, wake.clone());
+            // An attach that ended on its own leaves its handle behind, and a
+            // dead attach would go on counting as a subscriber. Remove it,
+            // unless the id has since been reused for a new attach.
+            if let Some(tx) = wake.upgrade() {
+                let mut attaches = inner.blocking_lock();
+                if attaches
+                    .get(&attach_id)
+                    .is_some_and(|handle| handle.command_tx.same_channel(&tx))
+                {
+                    attaches.remove(&attach_id);
+                }
+            }
         });
 
         events_rx
@@ -370,21 +390,27 @@ impl Default for AttachManager {
     }
 }
 
+/// Tell an attach's command loop that its output side is gone.
+fn wake_command_loop(wake: &mpsc::WeakSender<AttachCommand>) {
+    // No sender left means the handle was dropped: the loop is ending anyway.
+    if let Some(tx) = wake.upgrade() {
+        let _ = tx.blocking_send(AttachCommand::ReaderDone);
+    }
+}
+
 fn run_attach_task(
-    attach_id: String,
     session_id: String,
     cols: u16,
     rows: u16,
     events_tx: mpsc::Sender<AttachEvent>,
-    mut command_rx: mpsc::Receiver<AttachCommand>,
+    command_rx: mpsc::Receiver<AttachCommand>,
+    wake: mpsc::WeakSender<AttachCommand>,
 ) {
     #[cfg(unix)]
     if crate::pty::use_native_pty_backend() {
-        run_native_attach_task(attach_id, session_id, cols, rows, events_tx, command_rx);
+        run_native_attach_task(session_id, cols, rows, events_tx, command_rx, wake);
         return;
     }
-
-    let _ = attach_id; // reserved for tracing in a future change
 
     // Spawn the tmux attach. On failure we report Died and bail.
     let attach = match spawn_tmux_attach(&session_id, cols, rows) {
@@ -394,6 +420,22 @@ fn run_attach_task(
             return;
         }
     };
+    drive_pty_attach(attach, events_tx, command_rx, wake);
+}
+
+/// Run one spawned attach until it ends — the hub closes it, or its process
+/// exits — and then release everything it holds: kill and reap the child
+/// (an unreaped one stays a zombie) and drop the PTY master (an open
+/// `/dev/ptmx` descriptor). Before, an attach whose process exited on its own
+/// held both until the hub sent `CloseAttach`, which it does not always do;
+/// a tmux client that exited at once, re-attached every second, ran a
+/// launchd node (256 descriptors) out of files in a few minutes.
+fn drive_pty_attach(
+    attach: crate::pty::TmuxAttach,
+    events_tx: mpsc::Sender<AttachEvent>,
+    mut command_rx: mpsc::Receiver<AttachCommand>,
+    wake: mpsc::WeakSender<AttachCommand>,
+) {
     let mut writer = attach.writer;
     let reader = attach.reader;
     let mut child = attach.child;
@@ -401,8 +443,10 @@ fn run_attach_task(
 
     // Reader thread: blocking PTY reads → events_tx. Owns the reader handle
     // and emits the Died event when the PTY closes (which happens on shell
-    // exit, tmux session kill, or this main thread killing the child).
+    // exit, tmux session kill, or this main thread killing the child), then
+    // wakes the writer loop below so the attach is torn down.
     let reader_events_tx = events_tx.clone();
+    let reader_wake = wake;
     let reader_handle = std::thread::spawn(move || {
         let mut reader = reader;
         let mut buf = [0u8; 16_384];
@@ -423,6 +467,7 @@ fn run_attach_task(
             }
         };
         let _ = reader_events_tx.blocking_send(AttachEvent::Died(exit));
+        wake_command_loop(&reader_wake);
     });
 
     // The tmux client behind this attach is the spawned child process;
@@ -475,23 +520,28 @@ fn run_attach_task(
                     crate::pty::refresh_tmux_client_by_pid(pid);
                 }
             }
+            AttachCommand::ReaderDone => break,
         }
     }
 
-    // Force the child down so the reader thread sees PTY EOF and finishes.
+    // Force the child down so the reader thread sees PTY EOF and finishes,
+    // and reap it. Dropping `master` (and `writer`) at the end of this
+    // function closes the PTY.
     let _ = child.kill();
     let _ = child.wait();
     let _ = reader_handle.join();
+    drop(writer);
+    drop(master);
 }
 
 #[cfg(unix)]
 fn run_native_attach_task(
-    _attach_id: String,
     session_id: String,
     cols: u16,
     rows: u16,
     events_tx: mpsc::Sender<AttachEvent>,
     mut command_rx: mpsc::Receiver<AttachCommand>,
+    wake: mpsc::WeakSender<AttachCommand>,
 ) {
     use crate::pty_daemon::{NativeAttachFrame, NativeAttachStream};
 
@@ -540,6 +590,7 @@ fn run_native_attach_task(
             }
         }
         let _ = reader_events_tx.blocking_send(AttachEvent::Died(exit));
+        wake_command_loop(&wake);
     });
 
     while let Some(command) = command_rx.blocking_recv() {
@@ -572,6 +623,7 @@ fn run_native_attach_task(
                     break;
                 }
             }
+            AttachCommand::ReaderDone => break,
         }
     }
 
@@ -679,6 +731,62 @@ mod tests {
         assert_eq!(mgr.last_typed_input("term-b"), None);
         mgr.retain_sessions(|_| false);
         assert_eq!(mgr.last_typed_input("term-a"), None);
+    }
+
+    /// An attach whose process exits on its own is torn down without the
+    /// hub closing it: the child is reaped (no zombie) and the loop returns,
+    /// which drops the PTY master.
+    #[cfg(unix)]
+    #[test]
+    fn an_attach_whose_process_exits_is_reaped_without_a_close() {
+        use portable_pty::{native_pty_system, CommandBuilder, PtySize};
+
+        let pair = native_pty_system()
+            .openpty(PtySize {
+                rows: 24,
+                cols: 80,
+                pixel_width: 0,
+                pixel_height: 0,
+            })
+            .unwrap();
+        let portable_pty::PtyPair { slave, master } = pair;
+        // What a mismatched tmux client does: print a line and exit.
+        let mut cmd = CommandBuilder::new("/bin/sh");
+        cmd.args(["-c", "echo open terminal failed; exit 1"]);
+        let child = slave.spawn_command(cmd).unwrap();
+        drop(slave);
+        let pid = child.process_id().unwrap() as libc::pid_t;
+        let attach = crate::pty::TmuxAttach {
+            writer: master.take_writer().unwrap(),
+            reader: master.try_clone_reader().unwrap(),
+            child,
+            master,
+        };
+
+        let (events_tx, mut events_rx) = mpsc::channel::<AttachEvent>(64);
+        // The handle's sender stays alive throughout: no CloseAttach comes.
+        let (command_tx, command_rx) = mpsc::channel::<AttachCommand>(64);
+        let wake = command_tx.downgrade();
+        let (done_tx, done_rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            drive_pty_attach(attach, events_tx, command_rx, wake);
+            let _ = done_tx.send(());
+        });
+
+        done_rx
+            .recv_timeout(std::time::Duration::from_secs(10))
+            .expect("the attach should end on its own once its process exits");
+        let mut died = false;
+        while let Ok(event) = events_rx.try_recv() {
+            if matches!(event, AttachEvent::Died(_)) {
+                died = true;
+            }
+        }
+        assert!(died, "the hub is told the attach died");
+        // Reaped: the pid no longer exists, not even as a zombie.
+        let alive = unsafe { libc::kill(pid, 0) } == 0;
+        assert!(!alive, "child {pid} was left unreaped");
+        drop(command_tx);
     }
 
     #[tokio::test]

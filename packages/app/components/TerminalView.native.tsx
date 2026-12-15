@@ -10,7 +10,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { invokeNativeTerm } from "@/lib/nativeTermBackend";
 import { openTerminalSocket } from "@/lib/muxTerminalSocket";
 import { createDeflateRawV1Session } from "@/lib/attachCompression";
-import { createTerminalReconnectController } from "@/lib/terminalReconnect";
+import { createReconnectBackoff, createTerminalReconnectController } from "@/lib/terminalReconnect";
 import { DEFAULT_TERMINAL_FONT, TERMINAL_SYMBOL_FONT } from "@/lib/terminalFonts";
 import { readTerminalFontPreferences, subscribeFontPreferences } from "@/lib/fontPreferences";
 import { useTerminalTheme } from "@/lib/theme";
@@ -446,6 +446,8 @@ export const TerminalView = forwardRef<TerminalViewRef, TerminalViewProps>(
     const canvasRef = useRef<HTMLCanvasElement>(null);
     const inputRef = useRef<HTMLTextAreaElement>(null);
     const wsRef = useRef<WebSocket | null>(null);
+    // Shared by the controllers of successive connections to one terminal.
+    const reconnectBackoffRef = useRef<{ key: string; backoff: ReturnType<typeof createReconnectBackoff> } | null>(null);
     const frameRef = useRef<NativeTermFrame | null>(lastFrameCache.get(terminalId) ?? null);
     const hasLiveDataRef = useRef(false);
     const ptyDimsRef = useRef<{ cols: number; rows: number }>({
@@ -1926,8 +1928,12 @@ export const TerminalView = forwardRef<TerminalViewRef, TerminalViewProps>(
         if (replayHold === null) flushPending();
       };
 
+      if (reconnectBackoffRef.current?.key !== terminalId) {
+        reconnectBackoffRef.current = { key: terminalId, backoff: createReconnectBackoff({ baseMs: 1000 }) };
+      }
       const reconnect = createTerminalReconnectController<number>({
         delayMs: 1000,
+        backoff: reconnectBackoffRef.current.backoff,
         resumeDelayMs: 0,
         openReadyState: WebSocket.OPEN,
         onReconnect: () => {
