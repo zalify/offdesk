@@ -4816,6 +4816,8 @@ mod tests {
             worktree: false,
             manager: false,
             label: None,
+            model: None,
+            effort: None,
         };
         assert_eq!(start.validate(), Ok(()));
         start.prompt = Some(" Fix it".into());
@@ -4827,7 +4829,7 @@ mod tests {
         // A plain terminal's message is as before; old nodes ignore the new field
         let plain = HubToMachine::CreateTerminal { request_id: "r".into(), cwd: "/w".into(), cols: 80, rows: 24, startup_command: None, agent_start: None };
         assert_eq!(serde_json::to_value(&plain).unwrap(), serde_json::json!({"type": "create_terminal", "request_id": "r", "cwd": "/w", "cols": 80, "rows": 24}));
-        let installed = MachineToHub::InstalledAgents { agents: vec![InstalledAgent { agent: RunAgent::Claude, version: None }] };
+        let installed = MachineToHub::InstalledAgents { agents: vec![InstalledAgent { agent: RunAgent::Claude, version: None, models: vec![] }] };
         assert_eq!(serde_json::to_value(&installed).unwrap(), serde_json::json!({"type": "installed_agents", "agents": [{"agent": "claude"}]}));
     }
 }
