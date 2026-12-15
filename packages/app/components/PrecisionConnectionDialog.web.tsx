@@ -2,10 +2,12 @@ import React, { useCallback, useEffect, useState, useSyncExternalStore } from "r
 import {
   Check,
   Globe,
+  HelpCircle,
   Laptop,
   Loader2,
   RefreshCw,
   Wifi,
+  WifiOff,
 } from "lucide-react";
 import { cn } from "@/lib/cn";
 import { useI18n } from "@/lib/i18n";
@@ -28,6 +30,7 @@ import {
   DialogFooter,
   DialogHeader,
   DialogTitle,
+  Input,
   MachineModelUsagePanel,
 } from "@/components/odk-ui";
 import { useMachineModelUsage } from "@/lib/useMachineModelUsage";
@@ -65,6 +68,24 @@ export function isLocalHubUrl(rawUrl: string | null | undefined): boolean {
   }
 }
 
+export function normalizeManualLanUrl(raw: string): string | null {
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  const withScheme = /^https?:\/\//i.test(trimmed)
+    ? trimmed
+    : `http://${trimmed}`;
+  try {
+    const parsed = new URL(withScheme);
+    if (!parsed.hostname) return null;
+    if (!parsed.port && !/^https:\/\//i.test(trimmed)) {
+      parsed.port = "4317";
+    }
+    return parsed.origin;
+  } catch {
+    return null;
+  }
+}
+
 function formatHost(url: string): string {
   try {
     return new URL(url).host;
@@ -91,6 +112,8 @@ export function PrecisionConnectionDialog({
 
   const [checking, setChecking] = useState(false);
   const [switchingUrl, setSwitchingUrl] = useState<string | null>(null);
+  const [showManualLan, setShowManualLan] = useState(false);
+  const [manualLanInput, setManualLanInput] = useState("");
   const modelUsage = useMachineModelUsage(open);
   const [error, setError] = useState<string | null>(null);
 
@@ -144,9 +167,42 @@ export function PrecisionConnectionDialog({
     }
   };
 
+  const handleManualLanConnect = async () => {
+    const normalized = normalizeManualLanUrl(manualLanInput);
+    if (!normalized) {
+      setError(
+        isZh
+          ? "请输入有效的局域网地址，例如 192.168.1.229:4317"
+          : "Enter a valid LAN address, e.g. 192.168.1.229:4317",
+      );
+      return;
+    }
+    setSwitchingUrl(normalized);
+    setError(null);
+    try {
+      await switchConnectionRoute(normalized);
+      setShowManualLan(false);
+      setManualLanInput("");
+      await refreshConnectionRoutes().catch(() => {});
+    } catch (err) {
+      setError(
+        err instanceof Error
+          ? err.message
+          : isZh
+            ? "无法连接到该局域网地址，请确认手机与电脑在同一 Wi-Fi 且 Hub 正在运行"
+            : "Could not reach that LAN address. Check Wi-Fi and make sure the Hub is running.",
+      );
+    } finally {
+      setSwitchingUrl(null);
+    }
+  };
+
   const routes = report?.routes ?? [];
   const localRoutes = routes.filter((r) => r.kind === "local");
   const remoteRoutes = routes.filter((r) => r.kind === "remote");
+  const lanUnavailable =
+    !checking &&
+    (localRoutes.length === 0 || localRoutes.every((r) => !r.available));
 
   const renderRouteGroup = (
     kind: "local" | "remote",
@@ -277,6 +333,118 @@ export function PrecisionConnectionDialog({
             })}
           </div>
         )}
+
+        {isLocal && lanUnavailable ? (
+          <div
+            data-testid="lan-reconnect-guidance"
+            className="flex flex-col gap-2.5 rounded-xl border border-warning/30 bg-warning/5 p-3 text-xs"
+          >
+            <div className="flex items-start gap-2">
+              <WifiOff
+                size={14}
+                strokeWidth={1.9}
+                className="mt-0.5 shrink-0 text-warning"
+              />
+              <div className="flex min-w-0 flex-1 flex-col gap-1">
+                <span className="font-semibold text-foreground">
+                  {isZh
+                    ? "局域网直连不可用？按以下步骤重连"
+                    : "LAN direct unreachable? How to reconnect"}
+                </span>
+                <ol className="m-0 list-decimal space-y-1 pl-4 text-[11.5px] leading-relaxed text-foreground-secondary">
+                  <li>
+                    {isZh
+                      ? "确认手机与电脑已连入同一个 Wi-Fi（当前如在 5G / 蜂窝网络，请先切回 Wi-Fi）。"
+                      : "Connect your phone and computer to the same Wi-Fi network (switch off 5G/cellular-only)."}
+                  </li>
+                  <li>
+                    {isZh
+                      ? "确认电脑端 ODK Hub 正在运行，且手机已开启 ODK 的「本地网络」权限。"
+                      : "Ensure ODK Hub is running on your computer and Local Network permission is enabled."}
+                  </li>
+                  <li>
+                    {isZh
+                      ? "若电脑局域网 IP 已变化，点击下方「重新检测」或直接输入新 IP 连接（也可在设置中重新扫码配对）。"
+                      : "If your computer's LAN IP changed, tap Re-check, enter the new IP below, or re-pair via QR in Settings."}
+                  </li>
+                </ol>
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-1.5 pl-5">
+              <Button
+                type="button"
+                variant="outline"
+                size="xs"
+                disabled={checking}
+                onClick={() => void handleCheck()}
+                className="gap-1 bg-surface"
+              >
+                <RefreshCw
+                  size={11}
+                  className={cn(checking && "animate-spin")}
+                />
+                <span>{isZh ? "重新检测直连" : "Re-check LAN"}</span>
+              </Button>
+              <Button
+                type="button"
+                variant="ghost"
+                size="xs"
+                onClick={() => {
+                  setShowManualLan((prev) => !prev);
+                  if (!manualLanInput && localRoutes[0]) {
+                    setManualLanInput(formatHost(localRoutes[0].hub_url));
+                  }
+                }}
+                className="gap-1 text-foreground-secondary"
+              >
+                <HelpCircle size={11} />
+                <span>
+                  {showManualLan
+                    ? isZh
+                      ? "收起手动输入"
+                      : "Hide manual IP"
+                    : isZh
+                      ? "手动输入局域网 IP"
+                      : "Enter LAN IP manually"}
+                </span>
+              </Button>
+            </div>
+
+            {showManualLan ? (
+              <div className="flex items-center gap-2 pl-5">
+                <div className="min-w-0 flex-1">
+                  <Input
+                    size="sm"
+                    value={manualLanInput}
+                    onChange={(e) => setManualLanInput(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter") {
+                        e.preventDefault();
+                        void handleManualLanConnect();
+                      }
+                    }}
+                    placeholder="192.168.1.229:4317"
+                    className="font-mono text-xs"
+                  />
+                </div>
+                <Button
+                  type="button"
+                  variant="default"
+                  size="sm"
+                  disabled={Boolean(switchingUrl) || !manualLanInput.trim()}
+                  onClick={() => void handleManualLanConnect()}
+                  className="shrink-0"
+                >
+                  {switchingUrl ? (
+                    <Loader2 size={12} className="animate-spin" />
+                  ) : null}
+                  <span>{isZh ? "连接" : "Connect"}</span>
+                </Button>
+              </div>
+            ) : null}
+          </div>
+        ) : null}
       </div>
     );
   };
