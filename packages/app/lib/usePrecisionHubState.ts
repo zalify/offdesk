@@ -425,12 +425,15 @@ export function usePrecisionHubState({
             const hubRec = refBySession.get(item.id);
             if (!hubRec || !isOdkRef(hubRec.local_ref)) continue;
             const createdAt = hubRec.created_at || item.createdAt || nowMs;
-            const freshestActivity = Math.max(
-              lastActivityByTerminalId.get(item.id) ?? 0,
-              existingById.get(item.id)?.updatedAt ?? 0,
-              hubRec.updated_at ?? 0,
-              createdAt,
-            );
+            const liveActivity = lastActivityByTerminalId.get(item.id) ?? 0;
+            const freshestActivity =
+              liveActivity > 0
+                ? liveActivity
+                : Math.max(
+                    existingById.get(item.id)?.updatedAt ?? 0,
+                    hubRec.updated_at ?? 0,
+                    createdAt,
+                  );
             reconciled.push({
               id: item.id,
               ref: hubRec.local_ref,
@@ -461,11 +464,14 @@ export function usePrecisionHubState({
           const fallback: LocalAgentTaskRecord[] = liveItems.map(
             (item, idx) => {
               const createdAt = item.createdAt || nowMs;
-              const freshestActivity = Math.max(
-                lastActivityByTerminalId.get(item.id) ?? 0,
-                existingById.get(item.id)?.updatedAt ?? 0,
-                item.createdAt || 0,
-              );
+              const liveActivity = lastActivityByTerminalId.get(item.id) ?? 0;
+              const freshestActivity =
+                liveActivity > 0
+                  ? liveActivity
+                  : Math.max(
+                      existingById.get(item.id)?.updatedAt ?? 0,
+                      item.createdAt || 0,
+                    );
               return {
                 id: item.id,
                 ref: formatOdkRef(idx + 1),

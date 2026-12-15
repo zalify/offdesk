@@ -1,4 +1,4 @@
-import React, { useCallback, useMemo, useState, type ReactNode } from "react";
+import React, { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
 import {
   CheckSquare,
   ChevronDown,
@@ -42,6 +42,7 @@ import {
   resolveMobileFormFactor,
 } from "@/lib/mobileFormFactor";
 import {
+  formatThreadActivityAge,
   SIDEBAR_THREAD_SORT_STORAGE_KEY,
   sortThreadsByMode,
   type SidebarThreadSortMode,
@@ -273,6 +274,11 @@ export function PrecisionMobileShell({
   const [collapsedProjects, setCollapsedProjects] = useState<
     Record<string, boolean>
   >({});
+  const [nowMs, setNowMs] = useState(() => Date.now());
+  useEffect(() => {
+    const id = window.setInterval(() => setNowMs(Date.now()), 30_000);
+    return () => window.clearInterval(id);
+  }, []);
   const handleChangeThreadViewMode = useCallback(
     (mode: SidebarThreadViewMode) => {
       setThreadViewMode(mode);
@@ -932,6 +938,11 @@ export function PrecisionMobileShell({
                               const linkedRef = rec.cloudBinding?.cloudRef ?? null;
                               const agentBrand = resolveConversationAgent(rec);
                               const cleanTitle = cleanConversationTitle(rec.title);
+                              const ageLabel = formatThreadActivityAge(
+                                rec.updatedAt,
+                                nowMs,
+                                isZh,
+                              );
                               return (
                                 <NavRow
                                   key={rec.id}
@@ -941,6 +952,13 @@ export function PrecisionMobileShell({
                                       agent={agentBrand}
                                       size={14}
                                     />
+                                  }
+                                  trailing={
+                                    ageLabel ? (
+                                      <span className="shrink-0 font-mono text-[11px] tabular-nums text-foreground-muted">
+                                        {ageLabel}
+                                      </span>
+                                    ) : undefined
                                   }
                                   onClick={() => {
                                     onSelectThread(rec);
@@ -954,7 +972,9 @@ export function PrecisionMobileShell({
                                       {linkedRef}
                                     </span>
                                   ) : null}
-                                  <span className="truncate">{cleanTitle}</span>
+                                  <span className="min-w-0 flex-1 truncate">
+                                    {cleanTitle}
+                                  </span>
                                 </NavRow>
                               );
                             })}
@@ -970,12 +990,24 @@ export function PrecisionMobileShell({
                 const linkedRef = rec.cloudBinding?.cloudRef ?? null;
                 const agentBrand = resolveConversationAgent(rec);
                 const cleanTitle = cleanConversationTitle(rec.title);
+                const ageLabel = formatThreadActivityAge(
+                  rec.updatedAt,
+                  nowMs,
+                  isZh,
+                );
                 return (
                   <NavRow
                     key={rec.id}
                     active={active}
                     leading={
                       <ConversationAgentLogo agent={agentBrand} size={14} />
+                    }
+                    trailing={
+                      ageLabel ? (
+                        <span className="shrink-0 font-mono text-[11px] tabular-nums text-foreground-muted">
+                          {ageLabel}
+                        </span>
+                      ) : undefined
                     }
                     onClick={() => {
                       onSelectThread(rec);
@@ -989,7 +1021,9 @@ export function PrecisionMobileShell({
                         {linkedRef}
                       </span>
                     ) : null}
-                    <span className="truncate">{cleanTitle}</span>
+                    <span className="min-w-0 flex-1 truncate">
+                      {cleanTitle}
+                    </span>
                   </NavRow>
                 );
               })}

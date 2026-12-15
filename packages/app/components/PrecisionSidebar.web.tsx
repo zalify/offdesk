@@ -32,6 +32,7 @@ import {
   type AccentPreset,
 } from "@/lib/themes";
 import {
+  formatThreadActivityAge,
   groupThreadsByProject,
   SIDEBAR_THREAD_SORT_STORAGE_KEY,
   SIDEBAR_THREAD_VIEW_STORAGE_KEY,
@@ -243,6 +244,11 @@ export function PrecisionSidebar({
   const [collapsedProjects, setCollapsedProjects] = useState<
     Record<string, boolean>
   >({});
+  const [nowMs, setNowMs] = useState(() => Date.now());
+  useEffect(() => {
+    const id = window.setInterval(() => setNowMs(Date.now()), 30_000);
+    return () => window.clearInterval(id);
+  }, []);
   const [contextMenu, setContextMenu] = useState<
     | { kind: "thread"; x: number; y: number; record: LocalAgentTaskRecord }
     | { kind: "agent"; x: number; y: number; agent: PrecisionAgentMember }
@@ -1013,6 +1019,11 @@ export function PrecisionSidebar({
                                   record.cloudBinding?.cloudRef ?? null;
                                 const agentBrand = resolveConversationAgent(record);
                                 const cleanTitle = cleanConversationTitle(record.title);
+                                const ageLabel = formatThreadActivityAge(
+                                  record.updatedAt,
+                                  nowMs,
+                                  isZh,
+                                );
                                 return (
                                   <NavRow
                                     key={record.id}
@@ -1042,6 +1053,13 @@ export function PrecisionSidebar({
                                         agent={agentBrand}
                                         size={14}
                                       />
+                                    }
+                                    trailing={
+                                      ageLabel ? (
+                                        <span className="shrink-0 font-mono text-[10.5px] tabular-nums text-foreground-muted">
+                                          {ageLabel}
+                                        </span>
+                                      ) : undefined
                                     }
                                   >
                                     {linkedRef ? (
@@ -1075,6 +1093,11 @@ export function PrecisionSidebar({
                   const agentBrand = resolveConversationAgent(record);
                   const cleanTitle = cleanConversationTitle(record.title);
                   const ownerAgent = agentByTerminalId?.get(record.id) ?? null;
+                  const ageLabel = formatThreadActivityAge(
+                    record.updatedAt,
+                    nowMs,
+                    isZh,
+                  );
                   return (
                     <NavRow
                       key={record.id}
@@ -1105,14 +1128,23 @@ export function PrecisionSidebar({
                         <ConversationAgentLogo agent={agentBrand} size={14} />
                       }
                       trailing={
-                        ownerAgent ? (
-                          <Badge
-                            variant="info"
-                            size="sm"
-                            className="max-w-[72px] shrink-0 truncate text-[10px]"
-                          >
-                            {ownerAgent.name}
-                          </Badge>
+                        ownerAgent || ageLabel ? (
+                          <span className="inline-flex shrink-0 items-center gap-1.5">
+                            {ownerAgent ? (
+                              <Badge
+                                variant="info"
+                                size="sm"
+                                className="max-w-[72px] shrink-0 truncate text-[10px]"
+                              >
+                                {ownerAgent.name}
+                              </Badge>
+                            ) : null}
+                            {ageLabel ? (
+                              <span className="shrink-0 font-mono text-[10.5px] tabular-nums text-foreground-muted">
+                                {ageLabel}
+                              </span>
+                            ) : null}
+                          </span>
                         ) : undefined
                       }
                     >
