@@ -59,4 +59,42 @@ describe("terminalTranscriptApi", () => {
     const merged = mergeTranscriptMessages(existing, incoming);
     expect(merged.map((m) => m.id)).toEqual(["100:0", "200:0"]);
   });
+
+  it("preserves accumulated earlier history when an overlapping tail window arrives on chat switch", () => {
+    const existing: TerminalTranscriptMessage[] = [
+      { id: "100:0", role: "user", text: "Earlier turn 1" },
+      { id: "200:0", role: "agent", text: "Earlier reply 1" },
+      { id: "300:0", role: "user", text: "Turn 2" },
+      { id: "400:0", role: "agent", text: "Reply 2" },
+    ];
+    // Simulates switching back to a thread and receiving a smaller overlapping tail window
+    const overlappingTail: TerminalTranscriptMessage[] = [
+      { id: "300:0", role: "user", text: "Turn 2" },
+      { id: "400:0", role: "agent", text: "Reply 2" },
+      { id: "500:0", role: "agent", text: "Reply 3" },
+    ];
+    const merged = mergeTranscriptMessages(existing, overlappingTail);
+    expect(merged.map((m) => m.id)).toEqual([
+      "100:0",
+      "200:0",
+      "300:0",
+      "400:0",
+      "500:0",
+    ]);
+  });
+
+  it("merges full history in chronological order when HTTP history finishes after a late WS delta", () => {
+    const lateWsDelta: TerminalTranscriptMessage[] = [
+      { id: "400:0", role: "tool", text: "Bash: pnpm test", tool_name: "Bash" },
+      { id: "500:0", role: "agent", text: "Done." },
+    ];
+    const fullHistory: TerminalTranscriptMessage[] = [
+      { id: "100:0", role: "user", text: "Start task" },
+      { id: "200:0", role: "agent", text: "Working on it" },
+      { id: "400:0", role: "tool", text: "Bash: pnpm test", tool_name: "Bash" },
+      { id: "500:0", role: "agent", text: "Done." },
+    ];
+    const merged = mergeTranscriptMessages(lateWsDelta, fullHistory);
+    expect(merged.map((m) => m.id)).toEqual(["100:0", "200:0", "400:0", "500:0"]);
+  });
 });

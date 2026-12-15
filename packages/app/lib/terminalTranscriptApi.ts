@@ -186,10 +186,23 @@ function isLessThan(a: [number, number], b: [number, number]): boolean {
   return a[0] < b[0] || (a[0] === b[0] && a[1] < b[1]);
 }
 
+function findLastOffsetId(
+  messages: readonly TerminalTranscriptMessage[],
+): [number, number] | null {
+  for (let i = messages.length - 1; i >= 0; i -= 1) {
+    const parsed = parseOffsetId(messages[i].id);
+    if (parsed) return parsed;
+  }
+  return null;
+}
+
 /**
  * Merge newly polled transcript messages into the existing list.
- * Deduplicates by `id` and resets cleanly if the agent started a fresh session
- * file (whose byte offsets are smaller than our previous tail).
+ * - Preserves accumulated earlier history when an overlapping tail window or
+ *   full-history refetch arrives (unions + sorts by numeric `(offset, block)`).
+ * - Resets cleanly ONLY on a true session file rollover (`/clear` or brand-new
+ *   agent process), where the entire incoming batch ends strictly before the
+ *   existing tail AND shares zero IDs with existing messages.
  */
 export function mergeTranscriptMessages(
   existing: TerminalTranscriptMessage[],
@@ -201,10 +214,18 @@ export function mergeTranscriptMessages(
     return incoming.length > maxMessages ? incoming.slice(-maxMessages) : incoming;
   }
 
-  const lastExisting = parseOffsetId(existing[existing.length - 1].id);
-  const firstIncoming = parseOffsetId(incoming[0].id);
-  if (lastExisting && firstIncoming && isLessThan(firstIncoming, lastExisting)) {
-    // Session file rolled over (/clear or new agent process)
+  const existingIds = new Set(existing.map((m) => m.id));
+  const hasOverlap = incoming.some((m) => existingIds.has(m.id));
+  const lastExisting = findLastOffsetId(existing);
+  const lastIncoming = findLastOffsetId(incoming);
+  if (
+    !hasOverlap &&
+    lastExisting &&
+    lastIncoming &&
+    isLessThan(lastIncoming, lastExisting)
+  ) {
+    // True session file rollover (/clear or new agent process whose entire
+    // byte-offset range starts fresh below the previous session tail)
     return incoming.length > maxMessages ? incoming.slice(-maxMessages) : incoming;
   }
 
@@ -233,9 +254,40 @@ export function mergeTranscriptMessages(
       : existing;
 
   const seen = new Set(prunedExisting.map((m) => m.id));
-  const appended = incoming.filter((m) => !seen.has(m.id));
-  if (appended.length === 0) return prunedExisting;
+  const unseenIncoming = incoming.filter((m) => !seen.has(m.id));
+  if (unseenIncoming.length === 0) return prunedExisting;
 
-  const combined = [...prunedExisting, ...appended];
+  // Check if any unseen incoming message predates our existing tail (e.g. a
+  // full-history HTTP fetch completing after a late WS delta already arrived).
+  const needsSort =
+    lastExisting !== null &&
+    unseenIncoming.some((m) => {
+      const parsed = parseOffsetId(m.id);
+      return parsed !== null && isLessThan(parsed, lastExisting);
+    });
+
+  let combined: TerminalTranscriptMessage[];
+  if (!needsSort) {
+    combined = [...prunedExisting, ...unseenIncoming];
+  } else {
+    const withOffsets: Array<{
+      msg: TerminalTranscriptMessage;
+      key: [number, number];
+    }> = [];
+    const nonOffsetTrailing: TerminalTranscriptMessage[] = [];
+    for (const msg of [...prunedExisting, ...unseenIncoming]) {
+      const parsed = parseOffsetId(msg.id);
+      if (parsed) {
+        withOffsets.push({ msg, key: parsed });
+      } else {
+        nonOffsetTrailing.push(msg);
+      }
+    }
+    withOffsets.sort((a, b) =>
+      a.key[0] !== b.key[0] ? a.key[0] - b.key[0] : a.key[1] - b.key[1],
+    );
+    combined = [...withOffsets.map((item) => item.msg), ...nonOffsetTrailing];
+  }
+
   return combined.length > maxMessages ? combined.slice(-maxMessages) : combined;
 }
