@@ -23,7 +23,7 @@ import {
   Trash2,
   UserPlus,
 } from "lucide-react";
-import type { LocalAgentTaskRecord } from "@offdesk/shared";
+import type { LocalAgentTaskRecord, SpaceInfo } from "@offdesk/shared";
 import { useI18n, type MessageKey } from "@/lib/i18n";
 import {
   ACCENT_DEFINITIONS,
@@ -67,11 +67,10 @@ import {
   MenuSeparator,
   MenuTrigger,
   NavRow,
-  Select,
-  SelectItem,
-  SelectPopup,
-  SelectTrigger,
-  SelectValue,
+  Popover,
+  PopoverPopup,
+  PopoverTrigger,
+  Separator,
   StatusDot,
   UnstyledAction,
   type StatusDotTone,
@@ -120,9 +119,11 @@ export interface PrecisionSidebarProps {
 
   /** Top-level Org display name (e.g. "Zalify" or custom HQ name) + Unified Spaces. */
   orgName?: string;
+  onRenameOrg?: (name: string) => void;
   unifiedSpaces?: readonly UnifiedSpace[];
   activeSpaceId?: string;
   onSelectSpace?: (spaceId: string) => void;
+  onCreateSpace?: (input: { name: string; color?: string }) => Promise<SpaceInfo | void>;
 
   agents: readonly PrecisionAgentMember[];
   selectedAgentId?: string | null;
@@ -167,9 +168,11 @@ export function PrecisionSidebar({
   activeNav,
   onSelectNav,
   orgName,
+  onRenameOrg,
   unifiedSpaces = [],
   activeSpaceId = ORG_OVERVIEW_SCOPE_ID,
   onSelectSpace,
+  onCreateSpace,
   agents,
   selectedAgentId,
   isPixelOfficeOpen = false,
@@ -202,6 +205,14 @@ export function PrecisionSidebar({
   const isZh = locale === "zh-CN";
 
   const [accentMenuOpen, setAccentMenuOpen] = useState(false);
+  const [switcherOpen, setSwitcherOpen] = useState(false);
+  const [renameOrgOpen, setRenameOrgOpen] = useState(false);
+  const [orgNameDraft, setOrgNameDraft] = useState("");
+  const [newSpaceOpen, setNewSpaceOpen] = useState(false);
+  const [newSpaceName, setNewSpaceName] = useState("");
+  const [newSpaceColor, setNewSpaceColor] = useState("#2563eb");
+  const [creatingSpace, setCreatingSpace] = useState(false);
+  const [newSpaceError, setNewSpaceError] = useState<string | null>(null);
   const [threadViewMode, setThreadViewMode] = useState<SidebarThreadViewMode>(
     () => {
       if (typeof window === "undefined") return "recent";
@@ -345,51 +356,209 @@ export function PrecisionSidebar({
           </Button>
         </div>
 
-        {/* Linear/Slack-style Org → Space global switcher (keeps all 5 primary nav items intact) */}
-        {unifiedSpaces.length > 0 && onSelectSpace ? (() => {
-          const orgOverviewLabel = `${orgName || (isZh ? "我的总部" : "My HQ")}${isZh ? "（Org 总览）" : " (Org)"}`;
-          const spaceSelectItems: Record<string, string> = {
-            [ORG_OVERVIEW_SCOPE_ID]: orgOverviewLabel,
-          };
-          for (const sp of unifiedSpaces) {
-            spaceSelectItems[sp.id] =
-              sp.kind === "cloud"
-                ? `${sp.name} · ${isZh ? "云端" : "Cloud"}`
-                : sp.name;
-          }
-          const activeSpaceLabel =
-            spaceSelectItems[activeSpaceId] ?? orgOverviewLabel;
+        {/* Linear/Slack-style Org → Space global switcher (matches Org → Space wireframe) */}
+        {onSelectSpace ? (() => {
+          const resolvedOrgName =
+            orgName?.trim() || (isZh ? "我的总部" : "My HQ");
+          const orgInitial =
+            Array.from(resolvedOrgName)[0]?.toUpperCase() || "O";
+          const activeSpace =
+            activeSpaceId === ORG_OVERVIEW_SCOPE_ID
+              ? null
+              : (unifiedSpaces.find((sp) => sp.id === activeSpaceId) ?? null);
+          const isOrgOverview = !activeSpace;
+          const triggerCaption = isOrgOverview
+            ? isZh
+              ? "Org · 总览"
+              : "Org · Overview"
+            : `${resolvedOrgName} · ${
+                activeSpace.kind === "local"
+                  ? isZh
+                    ? "本地空间"
+                    : "Local Space"
+                  : isZh
+                    ? "云端空间"
+                    : "Cloud Space"
+              }`;
+          const triggerTitle = isOrgOverview
+            ? resolvedOrgName
+            : activeSpace.name;
           return (
-            <div style={noDragRegionStyle} data-testid="precision-org-space-switcher">
-              <Select
-                items={spaceSelectItems}
-                value={activeSpaceId}
-                onValueChange={(val) => {
-                  if (typeof val === "string") onSelectSpace(val);
-                }}
-              >
-                <SelectTrigger size="sm" className="w-full">
-                  <SelectValue
-                    placeholder={orgName || (isZh ? "我的总部" : "My HQ")}
-                  >
-                    {activeSpaceLabel}
-                  </SelectValue>
-                </SelectTrigger>
-                <SelectPopup
-                  alignItemWithTrigger={false}
+            <div
+              style={noDragRegionStyle}
+              data-testid="precision-org-space-switcher"
+            >
+              <Popover open={switcherOpen} onOpenChange={setSwitcherOpen}>
+                <PopoverTrigger
+                  className="flex w-full cursor-pointer items-center gap-2.5 rounded-xl border border-border-outline bg-surface px-2.5 py-2 text-left shadow-xs transition-colors hover:bg-surface-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                  data-testid="precision-org-space-trigger"
+                >
+                  {isOrgOverview ? (
+                    <span className="flex size-7 shrink-0 items-center justify-center rounded-lg bg-foreground text-xs font-bold text-background">
+                      {orgInitial}
+                    </span>
+                  ) : (
+                    <span className="flex size-7 shrink-0 items-center justify-center rounded-lg border border-border-outline bg-background">
+                      <span
+                        className="size-2.5 rounded-full"
+                        style={{
+                          backgroundColor: activeSpace.color || "#2563eb",
+                        }}
+                      />
+                    </span>
+                  )}
+                  <span className="flex min-w-0 flex-1 flex-col">
+                    <span className="truncate text-[10.5px] leading-tight text-foreground-muted">
+                      {triggerCaption}
+                    </span>
+                    <span className="truncate text-[13px] font-semibold leading-tight text-foreground">
+                      {triggerTitle}
+                    </span>
+                  </span>
+                  <ChevronDown
+                    size={13}
+                    strokeWidth={2}
+                    className={cn(
+                      "shrink-0 text-foreground-muted transition-transform duration-150",
+                      switcherOpen && "rotate-180",
+                    )}
+                  />
+                </PopoverTrigger>
+                <PopoverPopup
                   side="bottom"
                   align="start"
+                  sideOffset={6}
+                  className="w-[216px] flex-col rounded-xl p-1.5"
+                  data-testid="precision-org-space-popover"
                 >
-                  <SelectItem value={ORG_OVERVIEW_SCOPE_ID}>
-                    {orgOverviewLabel}
-                  </SelectItem>
-                  {unifiedSpaces.map((sp) => (
-                    <SelectItem key={sp.id} value={sp.id}>
-                      {spaceSelectItems[sp.id]}
-                    </SelectItem>
-                  ))}
-                </SelectPopup>
-              </Select>
+                  {/* Section 1: Organization (Org) */}
+                  <div className="flex items-center justify-between px-2 py-1">
+                    <span className="text-[11px] font-medium text-foreground-muted">
+                      {isZh ? "组织（Org）" : "Organization (Org)"}
+                    </span>
+                    {onRenameOrg ? (
+                      <Button
+                        variant="link"
+                        size="xs"
+                        className="h-auto p-0 text-[11px] font-medium text-brand"
+                        onClick={() => {
+                          setSwitcherOpen(false);
+                          setOrgNameDraft(resolvedOrgName);
+                          setRenameOrgOpen(true);
+                        }}
+                      >
+                        {isZh ? "重命名" : "Rename"}
+                      </Button>
+                    ) : null}
+                  </div>
+                  <UnstyledAction
+                    onClick={() => {
+                      onSelectSpace(ORG_OVERVIEW_SCOPE_ID);
+                      setSwitcherOpen(false);
+                    }}
+                    className={cn(
+                      "flex w-full items-center justify-between gap-2 rounded-lg px-2 py-1.5 text-left transition-colors",
+                      isOrgOverview
+                        ? "bg-brand/10 text-brand"
+                        : "text-foreground hover:bg-surface-hover",
+                    )}
+                    data-testid="precision-org-overview-option"
+                  >
+                    <span className="flex min-w-0 items-center gap-2">
+                      <span className="flex size-6 shrink-0 items-center justify-center rounded-md bg-foreground text-[11px] font-bold text-background">
+                        {orgInitial}
+                      </span>
+                      <span className="truncate text-[13px] font-semibold">
+                        {resolvedOrgName}
+                      </span>
+                    </span>
+                    <span className="shrink-0 rounded-full bg-foreground px-2 py-0.5 text-[10px] font-semibold text-background">
+                      {isZh ? "Org 总览" : "Overview"}
+                    </span>
+                  </UnstyledAction>
+
+                  <Separator className="my-1.5" />
+
+                  {/* Section 2: Spaces */}
+                  <div className="px-2 py-1 text-[11px] font-medium text-foreground-muted">
+                    {isZh ? "旗下空间（Spaces）" : "Spaces"}
+                  </div>
+                  {unifiedSpaces.length > 0 ? (
+                    <div className="flex max-h-[240px] flex-col gap-0.5 overflow-y-auto">
+                      {unifiedSpaces.map((sp) => {
+                        const isSelected = activeSpaceId === sp.id;
+                        return (
+                          <UnstyledAction
+                            key={sp.id}
+                            onClick={() => {
+                              onSelectSpace(sp.id);
+                              setSwitcherOpen(false);
+                            }}
+                            className={cn(
+                              "flex w-full items-center justify-between gap-2 rounded-lg px-2 py-1.5 text-left text-[13px] transition-colors",
+                              isSelected
+                                ? "bg-brand/10 font-medium text-brand"
+                                : "text-foreground hover:bg-surface-hover",
+                            )}
+                            data-testid={`precision-space-option-${sp.id}`}
+                          >
+                            <span className="flex min-w-0 items-center gap-2">
+                              <span
+                                className="size-2.5 shrink-0 rounded-full"
+                                style={{
+                                  backgroundColor: sp.color || "#2563eb",
+                                }}
+                              />
+                              <span className="truncate">{sp.name}</span>
+                            </span>
+                            <Badge
+                              variant={
+                                sp.kind === "local" ? "secondary" : "brand"
+                              }
+                              size="sm"
+                              className="shrink-0"
+                            >
+                              {sp.kind === "local"
+                                ? isZh
+                                  ? "本地"
+                                  : "Local"
+                                : isZh
+                                  ? "云端"
+                                  : "Cloud"}
+                            </Badge>
+                          </UnstyledAction>
+                        );
+                      })}
+                    </div>
+                  ) : (
+                    <div className="px-2 py-1.5 text-xs text-foreground-muted">
+                      {isZh ? "暂无空间" : "No spaces yet"}
+                    </div>
+                  )}
+
+                  {onCreateSpace ? (
+                    <>
+                      <Separator className="my-1.5" />
+                      <UnstyledAction
+                        onClick={() => {
+                          setSwitcherOpen(false);
+                          setNewSpaceName("");
+                          setNewSpaceColor("#2563eb");
+                          setNewSpaceError(null);
+                          setNewSpaceOpen(true);
+                        }}
+                        className="flex w-full items-center gap-1.5 rounded-lg px-2 py-1.5 text-left text-[12.5px] font-medium text-foreground-secondary transition-colors hover:bg-surface-hover hover:text-foreground"
+                        data-testid="precision-switcher-new-space"
+                      >
+                        <Plus size={13} strokeWidth={2} />
+                        <span>
+                          {isZh ? "新建空间（Space）" : "New Space"}
+                        </span>
+                      </UnstyledAction>
+                    </>
+                  ) : null}
+                </PopoverPopup>
+              </Popover>
             </div>
           );
         })() : null}
@@ -1274,6 +1443,159 @@ export function PrecisionSidebar({
               disabled={!renameDraft.trim()}
             >
               {isZh ? "保存" : "Save"}
+            </Button>
+          </DialogFooter>
+        </form>
+      </Dialog>
+      <Dialog
+        open={renameOrgOpen}
+        onOpenChange={(open) => {
+          if (!open) setRenameOrgOpen(false);
+        }}
+        className="max-w-[400px]"
+      >
+        <form
+          onSubmit={(e) => {
+            e.preventDefault();
+            const next = orgNameDraft.trim();
+            if (!next || !onRenameOrg) return;
+            onRenameOrg(next);
+            setRenameOrgOpen(false);
+          }}
+        >
+          <DialogHeader>
+            <DialogTitle>
+              {isZh ? "重命名组织（Org）" : "Rename Organization"}
+            </DialogTitle>
+          </DialogHeader>
+          <DialogBody>
+            <Input
+              value={orgNameDraft}
+              onChange={(e) => setOrgNameDraft(e.target.value)}
+              placeholder={isZh ? "例如：Zalify / 我的总部" : "e.g. Zalify / My HQ"}
+              autoFocus
+              data-testid="precision-rename-org-input"
+            />
+          </DialogBody>
+          <DialogFooter>
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              onClick={() => setRenameOrgOpen(false)}
+            >
+              {isZh ? "取消" : "Cancel"}
+            </Button>
+            <Button
+              type="submit"
+              variant="default"
+              size="sm"
+              disabled={!orgNameDraft.trim()}
+            >
+              {isZh ? "保存" : "Save"}
+            </Button>
+          </DialogFooter>
+        </form>
+      </Dialog>
+
+      <Dialog
+        open={newSpaceOpen}
+        onOpenChange={(open) => {
+          if (!open) setNewSpaceOpen(false);
+        }}
+        className="max-w-[400px]"
+      >
+        <form
+          onSubmit={async (e) => {
+            e.preventDefault();
+            const trimmed = newSpaceName.trim();
+            if (!trimmed || !onCreateSpace || creatingSpace) return;
+            setCreatingSpace(true);
+            setNewSpaceError(null);
+            try {
+              const created = await onCreateSpace({
+                name: trimmed,
+                color: newSpaceColor,
+              });
+              setNewSpaceOpen(false);
+              if (created && created.id && onSelectSpace) {
+                onSelectSpace(created.id);
+              }
+            } catch (err) {
+              setNewSpaceError(
+                err instanceof Error
+                  ? err.message
+                  : isZh
+                    ? "创建空间失败"
+                    : "Failed to create space",
+              );
+            } finally {
+              setCreatingSpace(false);
+            }
+          }}
+        >
+          <DialogHeader>
+            <DialogTitle>
+              {isZh ? "新建空间（Space）" : "Create Space"}
+            </DialogTitle>
+          </DialogHeader>
+          <DialogBody className="flex flex-col gap-3">
+            <Input
+              value={newSpaceName}
+              onChange={(e) => setNewSpaceName(e.target.value)}
+              placeholder={isZh ? "例如：ODK / 独立站增长" : "e.g. ODK / Growth"}
+              autoFocus
+              data-testid="precision-new-space-input"
+            />
+            <div className="flex items-center gap-2">
+              {["#2563eb", "#059669", "#7c3aed", "#d97706", "#e11d48", "#0891b2"].map(
+                (color) => (
+                  <UnstyledAction
+                    key={color}
+                    onClick={() => setNewSpaceColor(color)}
+                    aria-label={color}
+                    className={cn(
+                      "flex size-6 items-center justify-center rounded-full border-2 transition-transform",
+                      newSpaceColor === color
+                        ? "scale-110 border-foreground"
+                        : "border-transparent",
+                    )}
+                  >
+                    <span
+                      className="size-4 rounded-full"
+                      style={{ backgroundColor: color }}
+                    />
+                  </UnstyledAction>
+                ),
+              )}
+            </div>
+            {newSpaceError ? (
+              <p className="text-xs text-danger">{newSpaceError}</p>
+            ) : null}
+          </DialogBody>
+          <DialogFooter>
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              onClick={() => setNewSpaceOpen(false)}
+              disabled={creatingSpace}
+            >
+              {isZh ? "取消" : "Cancel"}
+            </Button>
+            <Button
+              type="submit"
+              variant="default"
+              size="sm"
+              disabled={!newSpaceName.trim() || creatingSpace}
+            >
+              {creatingSpace
+                ? isZh
+                  ? "创建中…"
+                  : "Creating…"
+                : isZh
+                  ? "创建"
+                  : "Create"}
             </Button>
           </DialogFooter>
         </form>
