@@ -108,11 +108,12 @@ export function buildLiveItemsFromSnapshot(params: {
   const termGroupById = new Map<string, string>();
   const termSpaceById = new Map<string, string>();
   const customTitleById = new Map<string, string>();
-  const lastActivityByTerminalId = new Map<string, number>();
-  const recordActivity = (id: string, ts?: number | null) => {
+  const agentRunActivityByTerminalId = new Map<string, number>();
+  const ptyActivityByTerminalId = new Map<string, number>();
+  const recordMax = (map: Map<string, number>, id: string, ts?: number | null) => {
     if (typeof ts === "number" && Number.isFinite(ts) && ts > 0) {
-      const prev = lastActivityByTerminalId.get(id) ?? 0;
-      if (ts > prev) lastActivityByTerminalId.set(id, ts);
+      const prev = map.get(id) ?? 0;
+      if (ts > prev) map.set(id, ts);
     }
   };
 
@@ -124,7 +125,7 @@ export function buildLiveItemsFromSnapshot(params: {
       const spId = groupSpaceById.get(term.workspace_group_id);
       if (spId) termSpaceById.set(term.id, spId);
     }
-    recordActivity(term.id, term.last_activity_ms);
+    recordMax(ptyActivityByTerminalId, term.id, term.last_activity_ms);
   }
 
   for (const session of sessions) {
@@ -159,10 +160,22 @@ export function buildLiveItemsFromSnapshot(params: {
       runAgentByTerminalId.set(run.terminal_id, run.agent);
     }
     if (run.terminal_id) {
-      recordActivity(run.terminal_id, run.updated_at_ms);
-      recordActivity(run.terminal_id, run.ended_at_ms);
-      recordActivity(run.terminal_id, run.started_at_ms);
+      recordMax(agentRunActivityByTerminalId, run.terminal_id, run.updated_at_ms);
+      recordMax(agentRunActivityByTerminalId, run.terminal_id, run.ended_at_ms);
+      recordMax(agentRunActivityByTerminalId, run.terminal_id, run.started_at_ms);
     }
+  }
+
+  // Prefer real agent_run timestamps over raw PTY last_activity_ms so background
+  // PTY noise (tmux resize, CLI auto-update banners, Esc keypresses) doesn't reset
+  // idle conversations to "just now" / "2h". Fall back to PTY activity only for
+  // plain terminals without agent runs.
+  const lastActivityByTerminalId = new Map<string, number>();
+  for (const [id, ts] of ptyActivityByTerminalId.entries()) {
+    lastActivityByTerminalId.set(id, ts);
+  }
+  for (const [id, ts] of agentRunActivityByTerminalId.entries()) {
+    lastActivityByTerminalId.set(id, ts);
   }
 
   const mergedById = new Map<string, LiveHubThreadItem>();
