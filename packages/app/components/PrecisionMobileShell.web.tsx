@@ -276,8 +276,18 @@ export function PrecisionMobileShell({
   >({});
   const [nowMs, setNowMs] = useState(() => Date.now());
   useEffect(() => {
-    const id = window.setInterval(() => setNowMs(Date.now()), 30_000);
-    return () => window.clearInterval(id);
+    const refreshNow = () => setNowMs(Date.now());
+    const id = window.setInterval(refreshNow, 30_000);
+    const onVisibility = () => {
+      if (typeof document === "undefined" || !document.hidden) refreshNow();
+    };
+    window.addEventListener("focus", refreshNow);
+    document.addEventListener("visibilitychange", onVisibility);
+    return () => {
+      window.clearInterval(id);
+      window.removeEventListener("focus", refreshNow);
+      document.removeEventListener("visibilitychange", onVisibility);
+    };
   }, []);
   const handleChangeThreadViewMode = useCallback(
     (mode: SidebarThreadViewMode) => {
