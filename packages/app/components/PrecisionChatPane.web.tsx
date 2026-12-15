@@ -231,6 +231,7 @@ export interface PrecisionChatPaneProps {
   composerValue: string;
   onComposerChange: (next: string) => void;
   onSend: (finalText: string) => void;
+  onRetrySend?: () => void;
   onSwitchModel?: (modelId: string, command: string) => void;
   onSwitchEffort?: (effortId: string, command: string) => void;
   onRunSlashCommand?: (command: string) => void;
@@ -290,6 +291,7 @@ export function PrecisionChatPane({
   composerValue,
   onComposerChange,
   onSend,
+  onRetrySend,
   onSwitchModel,
   onSwitchEffort,
   onRunSlashCommand,
@@ -1415,6 +1417,7 @@ export function PrecisionChatPane({
         composerValue={composerValue}
         onComposerChange={onComposerChange}
         onSend={handleComposerSend}
+        onRetrySend={onRetrySend}
         onSwitchModel={onSwitchModel}
         onSwitchEffort={onSwitchEffort}
         onRunSlashCommand={onRunSlashCommand}

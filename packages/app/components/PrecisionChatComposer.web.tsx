@@ -83,6 +83,8 @@ export interface ChatAgentActivity {
   sending?: boolean;
   /** Error message from the most recent failed send attempt on this thread. */
   sendError?: string | null;
+  /** True when the last unconfirmed send can be retried in one click. */
+  canRetrySend?: boolean;
   /** True while an interrupt (Esc / cancel) signal is actively being delivered. */
   stopping?: boolean;
   /** Timestamp when the user interrupted the latest turn (cleared on next prompt or reply). */
@@ -110,6 +112,7 @@ export interface PrecisionChatComposerProps {
   composerValue: string;
   onComposerChange: (next: string) => void;
   onSend: (finalText: string) => void;
+  onRetrySend?: () => void;
   onSwitchModel?: (modelId: string, command: string) => void;
   onSwitchEffort?: (effortId: string, command: string) => void;
   onRunSlashCommand?: (command: string) => void;
@@ -196,6 +199,7 @@ export function PrecisionChatComposer({
   composerValue,
   onComposerChange,
   onSend,
+  onRetrySend,
   onSwitchModel,
   onSwitchEffort,
   onRunSlashCommand,
@@ -595,6 +599,7 @@ export function PrecisionChatComposer({
     isZh,
     onAttachNoticeChange,
     onSend,
+  onRetrySend,
     threadKey,
     updateAttachmentsForThread,
   ]);
@@ -786,6 +791,7 @@ export function PrecisionChatComposer({
     onAttachNoticeChange,
     onComposerChange,
     onSend,
+  onRetrySend,
     sessionUsage?.contextPercent,
   ]);
 
@@ -1185,14 +1191,34 @@ export function PrecisionChatComposer({
 
           <div
             className={cn(
-              "items-center justify-between px-1 text-xs text-foreground-muted",
+              "items-center justify-between gap-2 px-1 text-xs text-foreground-muted",
               attachNotice || agentActivity?.sendError ? "flex" : "hidden md:flex",
             )}
           >
-            <span className={cn(agentActivity?.sendError && !attachNotice && "text-danger")}>
-              {attachNotice ?? agentActivity?.sendError ?? ""}
-            </span>
-            <span className="hidden md:inline">
+            <div className="flex min-w-0 flex-1 flex-wrap items-center gap-2">
+              <span
+                className={cn(
+                  agentActivity?.sendError && !attachNotice && "text-danger",
+                )}
+              >
+                {attachNotice ?? agentActivity?.sendError ?? ""}
+              </span>
+              {!attachNotice &&
+              agentActivity?.sendError &&
+              agentActivity.canRetrySend &&
+              onRetrySend ? (
+                <Button
+                  variant="outline"
+                  size="xs"
+                  onClick={onRetrySend}
+                  data-testid="coss-composer-retry-send"
+                  className="shrink-0"
+                >
+                  {isZh ? "重试发送" : "Retry"}
+                </Button>
+              ) : null}
+            </div>
+            <span className="hidden shrink-0 md:inline">
               {isZh
                 ? "Enter 发送 · Shift + Enter 换行 · ⌘V 粘贴截图"
                 : "Enter to send · Shift + Enter for new line · ⌘V paste screenshot"}

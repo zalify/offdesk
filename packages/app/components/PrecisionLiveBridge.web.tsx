@@ -385,6 +385,7 @@ export function PrecisionLiveBridge({
     queuedByThread,
     resolveThreadAgentActivity,
     sendPromptToLiveTerminal,
+    retryLastUnconfirmed,
     steerQueuedItem,
     removeQueuedItem,
     interruptThread,
@@ -1246,6 +1247,11 @@ export function PrecisionLiveBridge({
                   setComposerValueForThread(activeThread?.id ?? "__new__", next)
                 }
                 onSend={(finalText) => handleSendMessage(activeThread, finalText)}
+                onRetrySend={
+                  activeThread
+                    ? () => retryLastUnconfirmed(activeThread)
+                    : undefined
+                }
                 answeredQuestions={answeredQuestions}
                 onSubmitQuestions={(msgId, questions, answers) => {
                   if (activeThread) {
@@ -1317,6 +1323,7 @@ export function PrecisionLiveBridge({
     },
     [
       agentMembers,
+      retryLastUnconfirmed,
       submitQuestions,
       answerRequestErrorByRun,
       answeredQuestions,
