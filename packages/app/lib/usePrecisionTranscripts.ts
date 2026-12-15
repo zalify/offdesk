@@ -36,6 +36,7 @@ import {
   mergeSessionUsage,
   type SessionUsageSummary,
 } from "@/lib/composerEngineControls";
+import { recordLastTranscriptMessageAt } from "@/lib/usePrecisionHubState";
 import type { ChatAgentActivity } from "@/components/PrecisionChatPane.web";
 
 const OPTIMISTIC_TURNS_STORAGE_KEY = "odk:pending-optimistic-turns:v1";
@@ -326,6 +327,19 @@ export function usePrecisionTranscripts({
             );
             if (merged === prev[thread.id]) {
               return prev;
+            }
+            let latestMsgAtMs = 0;
+            for (const m of merged) {
+              if (
+                typeof m.at_ms === "number" &&
+                Number.isFinite(m.at_ms) &&
+                m.at_ms > latestMsgAtMs
+              ) {
+                latestMsgAtMs = m.at_ms;
+              }
+            }
+            if (latestMsgAtMs > 0) {
+              recordLastTranscriptMessageAt(thread.id, latestMsgAtMs);
             }
             const last = merged[merged.length - 1];
             if (last && !last.id.startsWith("optimistic-")) {

@@ -80,6 +80,76 @@ export interface LiveHubThreadItem {
  * list of threads. Both sources are preserved and deduplicated by id so legacy
  * or disconnected `agent_sessions` never hide active PTY terminals.
  */
+const LAST_TRANSCRIPT_MSG_AT_STORAGE_KEY = "odk:thread-last-msg-at:v1";
+let lastTranscriptMsgAtCache: Map<string, number> | null = null;
+const lastTranscriptMsgAtListeners = new Set<
+  (threadId: string, atMs: number) => void
+>();
+
+function loadLastTranscriptMsgAtCache(): Map<string, number> {
+  if (lastTranscriptMsgAtCache) return lastTranscriptMsgAtCache;
+  const map = new Map<string, number>();
+  if (typeof window !== "undefined") {
+    try {
+      const raw = window.localStorage.getItem(LAST_TRANSCRIPT_MSG_AT_STORAGE_KEY);
+      if (raw) {
+        const parsed = JSON.parse(raw) as Record<string, unknown>;
+        for (const [k, v] of Object.entries(parsed)) {
+          if (typeof v === "number" && Number.isFinite(v) && v > 0) {
+            map.set(k, v);
+          }
+        }
+      }
+    } catch {
+      // Ignore storage errors
+    }
+  }
+  lastTranscriptMsgAtCache = map;
+  return map;
+}
+
+export function readLastTranscriptMessageAt(threadId: string): number {
+  return loadLastTranscriptMsgAtCache().get(threadId) ?? 0;
+}
+
+export function recordLastTranscriptMessageAt(
+  threadId: string,
+  atMs: number,
+): void {
+  if (!threadId || !Number.isFinite(atMs) || atMs <= 0) return;
+  const cache = loadLastTranscriptMsgAtCache();
+  const prev = cache.get(threadId) ?? 0;
+  if (prev === atMs) return;
+  cache.set(threadId, atMs);
+  if (typeof window !== "undefined") {
+    try {
+      const entries = Array.from(cache.entries());
+      const trimmed =
+        entries.length > 300
+          ? entries.sort((a, b) => b[1] - a[1]).slice(0, 300)
+          : entries;
+      window.localStorage.setItem(
+        LAST_TRANSCRIPT_MSG_AT_STORAGE_KEY,
+        JSON.stringify(Object.fromEntries(trimmed)),
+      );
+    } catch {
+      // Ignore storage errors
+    }
+  }
+  for (const listener of lastTranscriptMsgAtListeners) {
+    listener(threadId, atMs);
+  }
+}
+
+export function subscribeLastTranscriptMessageAt(
+  listener: (threadId: string, atMs: number) => void,
+): () => void {
+  lastTranscriptMsgAtListeners.add(listener);
+  return () => {
+    lastTranscriptMsgAtListeners.delete(listener);
+  };
+}
+
 export function buildLiveItemsFromSnapshot(params: {
   snapshot: Pick<
     BrowserStateSnapshot,
@@ -90,6 +160,7 @@ export function buildLiveItemsFromSnapshot(params: {
     string,
     Pick<LocalAgentTaskRecord, "agentKind" | "spaceId" | "groupId">
   >;
+  lastTranscriptMessageAtById?: ReadonlyMap<string, number>;
 }): {
   liveItems: LiveHubThreadItem[];
   lastActivityByTerminalId: Map<string, number>;
@@ -166,16 +237,27 @@ export function buildLiveItemsFromSnapshot(params: {
     }
   }
 
-  // Prefer real agent_run timestamps over raw PTY last_activity_ms so background
-  // PTY noise (tmux resize, CLI auto-update banners, Esc keypresses) doesn't reset
-  // idle conversations to "just now" / "2h". Fall back to PTY activity only for
-  // plain terminals without agent runs.
+  // Prefer real last-message transcript timestamps & agent_run timestamps over
+  // raw PTY last_activity_ms so node/hub restarts, tmux re-attaches, or screen
+  // redraws never reset idle conversations to "just now" / "1h". Fall back to
+  // PTY activity only when neither transcript nor agent_run time is known.
   const lastActivityByTerminalId = new Map<string, number>();
   for (const [id, ts] of ptyActivityByTerminalId.entries()) {
     lastActivityByTerminalId.set(id, ts);
   }
-  for (const [id, ts] of agentRunActivityByTerminalId.entries()) {
-    lastActivityByTerminalId.set(id, ts);
+  const transcriptMap =
+    params.lastTranscriptMessageAtById ?? loadLastTranscriptMsgAtCache();
+  const knownIds = new Set<string>([
+    ...ptyActivityByTerminalId.keys(),
+    ...agentRunActivityByTerminalId.keys(),
+  ]);
+  for (const id of knownIds) {
+    const transcriptTs = transcriptMap.get(id) ?? 0;
+    const runTs = agentRunActivityByTerminalId.get(id) ?? 0;
+    const realTs = Math.max(transcriptTs, runTs);
+    if (realTs > 0) {
+      lastActivityByTerminalId.set(id, realTs);
+    }
   }
 
   const mergedById = new Map<string, LiveHubThreadItem>();
@@ -597,6 +679,20 @@ export function usePrecisionHubState({
       }
     };
   }, [syncFromRealHub]);
+
+  // Immediately patch `updatedAt` in taskRefStore whenever a thread's real
+  // transcript messages arrive, so sidebar activity & sort order reflect the
+  // true last-message timestamp without waiting for the next Hub snapshot.
+  useEffect(() => {
+    return subscribeLastTranscriptMessageAt((threadId, atMs) => {
+      const current = taskRefStore.getSnapshot();
+      const existing = current.find((r) => r.id === threadId);
+      if (!existing || existing.updatedAt === atMs) return;
+      taskRefStore.reconcile(
+        current.map((r) => (r.id === threadId ? { ...r, updatedAt: atMs } : r)),
+      );
+    });
+  }, [taskRefStore]);
 
   const renameThread = useCallback(
     async (
