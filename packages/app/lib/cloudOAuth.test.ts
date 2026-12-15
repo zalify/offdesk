@@ -27,10 +27,11 @@ describe("cloudOAuth", () => {
   });
 
   it("parses deep-link OAuth callback URLs", () => {
+    expect(CLOUD_OAUTH_DESKTOP_REDIRECT).toBe("dev.offdesk.odk:/oauth/callback");
     expect(
-      parseCloudOAuthCallback("dev.offdesk.cloud:/oauth/callback?code=abc123&state=xyz"),
+      parseCloudOAuthCallback("dev.offdesk.odk:/oauth/callback?code=abc123&state=xyz"),
     ).toEqual({ code: "abc123", state: "xyz" });
-    expect(parseCloudOAuthCallback("dev.offdesk.cloud:/oauth/callback?error=denied")).toBeNull();
+    expect(parseCloudOAuthCallback("dev.offdesk.odk:/oauth/callback?error=denied")).toBeNull();
   });
 
   it("exchanges authorization code and refreshes tokens against /api/auth/oauth2/token", async () => {

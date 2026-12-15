@@ -72,6 +72,11 @@
     }
   },
   "plugins": {
+    "deep-link": {
+      "desktop": {
+        "schemes": ["dev.offdesk.odk"]
+      }
+    },
     "updater": {
       "endpoints": [
         "https://offdesk.dev/updates/desktop/latest.json",
