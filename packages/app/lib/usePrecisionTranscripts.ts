@@ -1125,7 +1125,9 @@ export function usePrecisionTranscripts({
         (t) => t.id === thread.id,
       );
       const machineId = thread.machineId || liveTerm?.machine_id || "";
-      const steps = buildQuestionKeystrokes(questions, answers);
+      const steps = buildQuestionKeystrokes(questions, answers, {
+        agentKind: thread.agentKind,
+      });
 
       if (machineId && steps.length > 0) {
         const now = Date.now();
@@ -1179,10 +1181,9 @@ export function usePrecisionTranscripts({
             );
             ws.onerror = ws.onclose = finish;
             ws.onopen = () => {
-              timers.push(setTimeout(runSequence, 140));
-            };
-            ws.onmessage = () => {
-              runSequence();
+              // Wait briefly after WS open so the Hub/Node PTY attach settles
+              // before sending the very first keystroke (prevents dropping Q1).
+              timers.push(setTimeout(runSequence, 320));
             };
           });
         } catch {
