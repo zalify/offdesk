@@ -203,6 +203,90 @@ pub fn read_with_usage(
     Ok((messages, usage))
 }
 
+/// Look up `runtime.max_input_tokens` for a Claude model ID from Claude Code's local
+/// model catalog cache (`~/.claude/cache/model-catalog/*-cc.json`), cached in memory.
+fn claude_catalog_context_window(model: &str) -> Option<u64> {
+    static CATALOG: std::sync::OnceLock<std::collections::HashMap<String, u64>> =
+        std::sync::OnceLock::new();
+    let map = CATALOG.get_or_init(|| {
+        let mut out = std::collections::HashMap::new();
+        let Some(home) = dirs::home_dir() else {
+            return out;
+        };
+        let dir = home.join(".claude").join("cache").join("model-catalog");
+        let Ok(entries) = std::fs::read_dir(&dir) else {
+            return out;
+        };
+        for entry in entries.flatten() {
+            let name = entry.file_name();
+            let name_str = name.to_string_lossy();
+            if !name_str.ends_with("-cc.json") {
+                continue;
+            }
+            let Ok(raw) = std::fs::read_to_string(entry.path()) else {
+                continue;
+            };
+            let Ok(root) = serde_json::from_str::<Value>(&raw) else {
+                continue;
+            };
+            let Some(models) = root.pointer("/catalog/config/models").and_then(Value::as_array) else {
+                continue;
+            };
+            for m in models {
+                let Some(id) = m.get("id").and_then(Value::as_str) else {
+                    continue;
+                };
+                let Some(max_in) = m.pointer("/runtime/max_input_tokens").and_then(Value::as_u64) else {
+                    continue;
+                };
+                if max_in > 0 {
+                    out.insert(id.to_lowercase(), max_in);
+                }
+            }
+        }
+        out
+    });
+    map.get(&model.to_lowercase()).copied()
+}
+
+/// Built-in fallback context window for Claude models when the local catalog cache
+/// is unavailable (e.g. fresh machine or unit tests).
+pub fn known_claude_context_window(model: &str) -> Option<u64> {
+    let lower = model.trim().to_lowercase();
+    if lower.ends_with("[1m]") {
+        return Some(1_000_000);
+    }
+    if lower.starts_with("claude-opus-5")
+        || lower.starts_with("claude-opus-4-6")
+        || lower.starts_with("claude-opus-4-7")
+        || lower.starts_with("claude-opus-4-8")
+        || lower.starts_with("claude-sonnet-5")
+        || lower.starts_with("claude-sonnet-4-6")
+        || lower.starts_with("claude-fable-5")
+    {
+        return Some(1_000_000);
+    }
+    if lower.starts_with("claude-") {
+        return Some(200_000);
+    }
+    None
+}
+
+/// Resolve the effective context window for a Claude session:
+/// 1) Local Claude Code model-catalog (`runtime.max_input_tokens`),
+/// 2) Built-in model table (Opus 4.6+/5.x, Sonnet 4.6+/5.x, Fable 5.x -> 1M),
+/// 3) Observed floor: if `observed_max > base`, bump to 1M (impossible to fit >200K in 200K).
+pub fn claude_context_window(model: Option<&str>, observed_max: u64) -> u64 {
+    let base = model
+        .and_then(|m| claude_catalog_context_window(m).or_else(|| known_claude_context_window(m)))
+        .unwrap_or(200_000);
+    if observed_max > base {
+        1_000_000
+    } else {
+        base
+    }
+}
+
 /// Extract live model, context window occupancy, cumulative tokens, and rate-limit
 /// percentages from a Claude Code or Codex JSONL transcript slice.
 pub fn extract_usage(format: Format, bytes: &[u8], skip_first: bool) -> Option<SessionUsageSummary> {
@@ -211,17 +295,30 @@ pub fn extract_usage(format: Format, bytes: &[u8], skip_first: bool) -> Option<S
     let mut offset = 0usize;
     let mut first = true;
 
+    // Claude streams multiple JSONL lines per assistant turn (one per content block)
+    // carrying identical usage snapshots. Deduplicate by `message.id` (falling back
+    // to `requestId` or line offset), keeping the last line per turn so `output_tokens`
+    // reflects the final value.
+    struct ClaudeTurnUsage {
+        non_cached_input: u64,
+        cache_read: u64,
+        output: u64,
+    }
+    let mut claude_turns: std::collections::HashMap<String, ClaudeTurnUsage> =
+        std::collections::HashMap::new();
+    let mut claude_observed_max_ctx: u64 = 0;
+
     while offset < bytes.len() {
-        let Some(end) = bytes[offset..]
-            .iter()
-            .position(|b| *b == b'\n')
-            .map(|i| offset + i)
-        else {
-            break;
+        let (line, next_offset) = match bytes[offset..].iter().position(|b| *b == b'\n') {
+            Some(rel) => (&bytes[offset..offset + rel], offset + rel + 1),
+            None => (&bytes[offset..], bytes.len()),
         };
-        let line = &bytes[offset..end];
-        offset = end + 1;
+        let line_offset = offset;
+        offset = next_offset;
         if std::mem::take(&mut first) && skip_first {
+            continue;
+        }
+        if line.is_empty() {
             continue;
         }
         let Ok(value) = serde_json::from_slice::<Value>(line) else {
@@ -233,12 +330,16 @@ pub fn extract_usage(format: Format, bytes: &[u8], skip_first: bool) -> Option<S
                 if value.get("type").and_then(Value::as_str) != Some("assistant") {
                     continue;
                 }
+                // Skip subagent / sidechain turns so they don't pollute main session model or context.
+                if value.get("isSidechain").and_then(Value::as_bool) == Some(true) {
+                    continue;
+                }
                 let Some(msg) = value.get("message") else {
                     continue;
                 };
-                if let Some(m) = msg.get("model").and_then(Value::as_str) {
-                    if !m.trim().is_empty() {
-                        summary.model = Some(m.trim().to_string());
+                if let Some(m) = msg.get("model").and_then(Value::as_str).map(str::trim) {
+                    if !m.is_empty() && m != "<synthetic>" {
+                        summary.model = Some(m.to_string());
                         saw_any = true;
                     }
                 }
@@ -256,21 +357,24 @@ pub fn extract_usage(format: Format, bytes: &[u8], skip_first: bool) -> Option<S
                     if input > 0 || cache_read > 0 || cache_create > 0 || output > 0 {
                         saw_any = true;
                         let ctx = input + cache_read + cache_create;
-                        let window: u64 = summary
-                            .model
-                            .as_deref()
-                            .map(|m| if m.to_lowercase().contains("1m") { 1_000_000 } else { 200_000 })
-                            .unwrap_or(200_000);
-                        summary.context_tokens = Some(ctx);
-                        summary.context_window = Some(window);
-                        summary.context_percent =
-                            Some(((ctx as f64) / (window as f64) * 100.0).min(100.0));
-                        summary.total_input_tokens =
-                            Some(summary.total_input_tokens.unwrap_or(0) + input + cache_create);
-                        summary.cache_read_tokens =
-                            Some(summary.cache_read_tokens.unwrap_or(0) + cache_read);
-                        summary.total_output_tokens =
-                            Some(summary.total_output_tokens.unwrap_or(0) + output);
+                        if ctx > 0 {
+                            summary.context_tokens = Some(ctx);
+                            claude_observed_max_ctx = claude_observed_max_ctx.max(ctx);
+                        }
+                        let turn_key = msg
+                            .get("id")
+                            .and_then(Value::as_str)
+                            .or_else(|| value.get("requestId").and_then(Value::as_str))
+                            .map(ToOwned::to_owned)
+                            .unwrap_or_else(|| format!("line:{line_offset}"));
+                        claude_turns.insert(
+                            turn_key,
+                            ClaudeTurnUsage {
+                                non_cached_input: input + cache_create,
+                                cache_read,
+                                output,
+                            },
+                        );
                     }
                 }
             }
@@ -304,39 +408,38 @@ pub fn extract_usage(format: Format, bytes: &[u8], skip_first: bool) -> Option<S
                             }
                         }
                         if let Some(last) = info.get("last_token_usage") {
+                            // Codex `input_tokens` already includes `cached_input_tokens`, so
+                            // the fallback sums `input_tokens + output_tokens` (matching `total_tokens`).
                             let total = last
                                 .get("total_tokens")
                                 .and_then(Value::as_u64)
                                 .unwrap_or_else(|| {
                                     last.get("input_tokens").and_then(Value::as_u64).unwrap_or(0)
                                         + last
-                                            .get("cached_input_tokens")
+                                            .get("output_tokens")
                                             .and_then(Value::as_u64)
                                             .unwrap_or(0)
                                 });
                             if total > 0 {
                                 summary.context_tokens = Some(total);
-                                if let Some(w) = summary.context_window {
-                                    if w > 0 {
-                                        summary.context_percent =
-                                            Some(((total as f64) / (w as f64) * 100.0).min(100.0));
-                                    }
-                                }
                                 saw_any = true;
                             }
                         }
                         if let Some(totals) = info.get("total_token_usage") {
+                            let cached = totals
+                                .get("cached_input_tokens")
+                                .and_then(Value::as_u64)
+                                .unwrap_or(0);
                             if let Some(inp) = totals.get("input_tokens").and_then(Value::as_u64) {
-                                summary.total_input_tokens = Some(inp);
+                                // Align with Claude: Input = non-cached input tokens.
+                                summary.total_input_tokens = Some(inp.saturating_sub(cached));
                                 saw_any = true;
                             }
                             if let Some(out) = totals.get("output_tokens").and_then(Value::as_u64) {
                                 summary.total_output_tokens = Some(out);
                                 saw_any = true;
                             }
-                            if let Some(cached) =
-                                totals.get("cached_input_tokens").and_then(Value::as_u64)
-                            {
+                            if totals.get("cached_input_tokens").and_then(Value::as_u64).is_some() {
                                 summary.cache_read_tokens = Some(cached);
                                 saw_any = true;
                             }
@@ -369,6 +472,34 @@ pub fn extract_usage(format: Format, bytes: &[u8], skip_first: bool) -> Option<S
                     }
                 }
             }
+        }
+    }
+
+    // Finalize deduplicated totals and context window / percentage after scanning all lines
+    // so window resolution and field ordering are always consistent.
+    if matches!(format, Format::Claude) && !claude_turns.is_empty() {
+        let mut total_in = 0u64;
+        let mut total_cache = 0u64;
+        let mut total_out = 0u64;
+        for t in claude_turns.values() {
+            total_in = total_in.saturating_add(t.non_cached_input);
+            total_cache = total_cache.saturating_add(t.cache_read);
+            total_out = total_out.saturating_add(t.output);
+        }
+        summary.total_input_tokens = Some(total_in);
+        summary.cache_read_tokens = Some(total_cache);
+        summary.total_output_tokens = Some(total_out);
+        if summary.context_tokens.is_some() {
+            summary.context_window = Some(claude_context_window(
+                summary.model.as_deref(),
+                claude_observed_max_ctx,
+            ));
+        }
+    }
+
+    if let (Some(ctx), Some(window)) = (summary.context_tokens, summary.context_window) {
+        if ctx > 0 && window > 0 {
+            summary.context_percent = Some((ctx as f64) / (window as f64) * 100.0);
         }
     }
 
@@ -1235,5 +1366,42 @@ mod tests {
             "/home/u/.gemini/antigravity-cli/conversations/3e3764dc-b3c0-469b-ab41-f8ffc03ed285.db",
         );
         assert_eq!(agy_transcript_from_files(&[conv_db, other_db]), None);
+    }
+
+    #[test]
+    fn claude_opus_5_5_uses_1m_context_and_deduplicates_message_id() {
+        let jsonl = concat!(
+            r#"{"type":"assistant","message":{"id":"msg_1","model":"claude-opus-5-5","usage":{"input_tokens":1000,"cache_read_input_tokens":280000,"cache_creation_input_tokens":5000,"output_tokens":50}}}"#, "\n",
+            r#"{"type":"assistant","message":{"id":"msg_1","model":"claude-opus-5-5","usage":{"input_tokens":1000,"cache_read_input_tokens":280000,"cache_creation_input_tokens":5000,"output_tokens":200}}}"#, "\n",
+            r#"{"type":"assistant","message":{"id":"msg_1","model":"claude-opus-5-5","usage":{"input_tokens":1000,"cache_read_input_tokens":280000,"cache_creation_input_tokens":5000,"output_tokens":450}}}"#, "\n",
+            r#"{"type":"assistant","isSidechain":true,"message":{"id":"msg_side","model":"claude-haiku-4-5-20251001","usage":{"input_tokens":500,"cache_read_input_tokens":1000,"cache_creation_input_tokens":0,"output_tokens":100}}}"#, "\n",
+            r#"{"type":"assistant","message":{"id":"msg_syn","model":"<synthetic>","usage":{"input_tokens":0,"cache_read_input_tokens":0,"cache_creation_input_tokens":0,"output_tokens":0}}}"#
+        );
+        let usage = extract_usage(Format::Claude, jsonl.as_bytes(), false).expect("claude usage");
+        assert_eq!(usage.model.as_deref(), Some("claude-opus-5-5"));
+        assert_eq!(usage.context_tokens, Some(286_000));
+        assert_eq!(usage.context_window, Some(1_000_000));
+        let pct = usage.context_percent.expect("percent");
+        assert!((pct - 28.6).abs() < 0.01, "expected ~28.6%, got {pct}");
+        // Deduplicated: msg_1 counted once with its final output_tokens=450, sidechain ignored
+        assert_eq!(usage.total_input_tokens, Some(6_000));
+        assert_eq!(usage.cache_read_tokens, Some(280_000));
+        assert_eq!(usage.total_output_tokens, Some(450));
+    }
+
+    #[test]
+    fn codex_computes_percent_regardless_of_field_order_and_aligns_input() {
+        let jsonl = concat!(
+            r#"{"type":"event_msg","payload":{"type":"token_count","info":{"last_token_usage":{"input_tokens":50000,"cached_input_tokens":40000,"output_tokens":2000},"total_token_usage":{"input_tokens":100000,"cached_input_tokens":80000,"output_tokens":5000}}}}"#, "\n",
+            r#"{"type":"event_msg","payload":{"type":"token_count","info":{"model_context_window":200000}}}"#
+        );
+        let usage = extract_usage(Format::Codex, jsonl.as_bytes(), false).expect("codex usage");
+        assert_eq!(usage.context_tokens, Some(52_000));
+        assert_eq!(usage.context_window, Some(200_000));
+        assert!((usage.context_percent.unwrap() - 26.0).abs() < 0.01);
+        // Input aligned to non-cached input (100k - 80k = 20k)
+        assert_eq!(usage.total_input_tokens, Some(20_000));
+        assert_eq!(usage.cache_read_tokens, Some(80_000));
+        assert_eq!(usage.total_output_tokens, Some(5_000));
     }
 }
