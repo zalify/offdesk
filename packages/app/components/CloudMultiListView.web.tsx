@@ -1559,11 +1559,11 @@ export function CloudMultiListView({
               </div>
             </div>
           ) : null}
-          {/* Section 1B: Inline-Editable Title + Compact Metadata Grid */}
-          <div className="flex flex-col gap-3">
+          {/* Section 1B: Borderless Wrapping Page Title + Flat Lark/Cloud Property Rows */}
+          <div className="flex flex-col gap-3.5">
             {canEdit ? (
-              <Input
-                size="lg"
+              <Textarea
+                rows={2}
                 value={editTitle}
                 onChange={(e) => setEditTitle(e.target.value)}
                 onBlur={() => {
@@ -1572,20 +1572,28 @@ export function CloudMultiListView({
                     void onUpdateLocalTask(task.id, { title: trimmed });
                   }
                 }}
+                onKeyDown={(e) => {
+                  if (isImeComposingEvent(e)) return;
+                  if (e.key === "Enter" && !e.shiftKey) {
+                    e.preventDefault();
+                    (e.currentTarget as HTMLTextAreaElement).blur();
+                  }
+                }}
                 placeholder={isZh ? "任务标题" : "Task title"}
+                className="min-h-0 resize-none border-transparent bg-transparent px-0 py-0 font-sans text-[17px] font-semibold leading-snug text-foreground shadow-none focus-visible:border-transparent focus-visible:ring-0"
               />
             ) : (
-              <h3 className="m-0 font-sans text-[15px] font-semibold leading-snug text-foreground">
+              <h3 className="m-0 font-sans text-[17px] font-semibold leading-snug text-foreground">
                 {task.title}
               </h3>
             )}
 
-            {/* Compact 2-column Metadata Grid */}
-            <div className="grid grid-cols-[60px_1fr] items-center gap-x-2.5 gap-y-2 rounded-xl border border-border-outline bg-background/70 px-3 py-2.5 text-xs">
-              <span className="text-foreground-muted">
-                {isZh ? "状态" : "Status"}
+            {/* Flat 2-column Property Rows (Offdesk Cloud / Lark style) */}
+            <div className="grid grid-cols-[76px_minmax(0,1fr)] items-center gap-x-3 gap-y-2.5 border-y border-border-outline/60 py-3.5 text-xs">
+              <span className="inline-flex items-center gap-1.5 whitespace-nowrap text-foreground-muted">
+                <span>{isZh ? "状态" : "Status"}</span>
               </span>
-              <div>
+              <div className="min-w-0">
                 {canEdit && onUpdateLocalTask ? (
                   <Select
                     items={Object.fromEntries(
@@ -1605,7 +1613,7 @@ export function CloudMultiListView({
                   >
                     <SelectTrigger
                       size="sm"
-                      className="w-auto min-w-[120px]"
+                      className="w-full max-w-[220px]"
                       data-testid="task-detail-status-select"
                     >
                       <SelectValue>
@@ -1698,11 +1706,11 @@ export function CloudMultiListView({
 
                 return (
                   <>
-                    <span className="inline-flex items-center gap-1 text-foreground-muted">
-                      <User size={11} />
+                    <span className="inline-flex items-center gap-1.5 whitespace-nowrap text-foreground-muted">
+                      <User size={12} />
                       <span>{isZh ? "负责人" : "Assignee"}</span>
                     </span>
-                    <div>
+                    <div className="min-w-0">
                       {canEdit && (onUpdateLocalTask || hasAssignableAgents) ? (
                         <Select
                           items={itemsMap}
@@ -1735,7 +1743,7 @@ export function CloudMultiListView({
                         >
                           <SelectTrigger
                             size="sm"
-                            className="w-auto min-w-[140px]"
+                            className="w-full max-w-[220px]"
                             data-testid="task-detail-assignee-select"
                           >
                             <SelectValue>{currentLabel}</SelectValue>
@@ -1790,11 +1798,11 @@ export function CloudMultiListView({
                 );
               })()}
 
-              <span className="inline-flex items-center gap-1 text-foreground-muted">
-                <Calendar size={11} />
+              <span className="inline-flex items-center gap-1.5 whitespace-nowrap text-foreground-muted">
+                <Calendar size={12} />
                 <span>{isZh ? "排期" : "Dates"}</span>
               </span>
-              <div className="flex flex-wrap items-center gap-1.5">
+              <div className="grid min-w-0 grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] items-center gap-1.5">
                 <Input
                   size="sm"
                   type="date"
@@ -1808,9 +1816,9 @@ export function CloudMultiListView({
                     });
                   }}
                   aria-label={isZh ? "开始日期" : "Start date"}
-                  className="w-[136px]"
+                  className="w-full min-w-0 text-xs"
                 />
-                <span className="text-foreground-muted">→</span>
+                <span className="text-foreground-muted/70">→</span>
                 <Input
                   size="sm"
                   type="date"
@@ -1824,15 +1832,15 @@ export function CloudMultiListView({
                     });
                   }}
                   aria-label={isZh ? "截止日期" : "Due date"}
-                  className="w-[136px]"
+                  className="w-full min-w-0 text-xs"
                 />
               </div>
 
-              <span className="inline-flex items-center gap-1 text-foreground-muted">
-                <Repeat size={11} />
+              <span className="inline-flex items-center gap-1.5 whitespace-nowrap text-foreground-muted">
+                <Repeat size={12} />
                 <span>{isZh ? "重复" : "Repeat"}</span>
               </span>
-              <div>
+              <div className="min-w-0">
                 <Select
                   items={{
                     none: isZh ? "不重复" : "Does not repeat",
@@ -1850,7 +1858,7 @@ export function CloudMultiListView({
                     });
                   }}
                 >
-                  <SelectTrigger size="sm" className="w-[152px]">
+                  <SelectTrigger size="sm" className="w-full max-w-[220px]">
                     <SelectValue>
                       {editRecurrence === "FREQ=DAILY"
                         ? isZh
@@ -1933,11 +1941,11 @@ export function CloudMultiListView({
               (cloudWorkspace.lists?.length ?? 0) > 1 &&
               onUpdateLocalTask ? (
                 <>
-                  <span className="inline-flex items-center gap-1 text-foreground-muted">
-                    <FolderInput size={11} />
-                    <span>{isZh ? "所属列表" : "List"}</span>
+                  <span className="inline-flex items-center gap-1.5 whitespace-nowrap text-foreground-muted">
+                    <FolderInput size={12} />
+                    <span>{isZh ? "列表" : "List"}</span>
                   </span>
-                  <div>
+                  <div className="min-w-0">
                     {(() => {
                       const moveItems: Record<string, string> = {};
                       for (const l of cloudWorkspace.lists) {
@@ -1973,7 +1981,7 @@ export function CloudMultiListView({
                         >
                           <SelectTrigger
                             size="sm"
-                            className="w-auto min-w-[140px]"
+                            className="w-full max-w-[220px]"
                             data-testid="task-detail-move-list-select"
                           >
                             <SelectValue>{currentMoveLabel}</SelectValue>
@@ -2000,8 +2008,8 @@ export function CloudMultiListView({
               !promotable &&
               cloudWorkspace?.status === "connected" ? (
                 <>
-                  <span className="inline-flex items-center gap-1 text-foreground-muted">
-                    <Users size={11} />
+                  <span className="inline-flex items-center gap-1.5 whitespace-nowrap text-foreground-muted">
+                    <Users size={12} />
                     <span>{isZh ? "关注人" : "Followers"}</span>
                   </span>
                   <div className="flex flex-wrap items-center gap-1.5">
@@ -2048,7 +2056,7 @@ export function CloudMultiListView({
           {!localTodo &&
           !promotable &&
           cloudWorkspace?.status === "connected" ? (
-            <div className="flex flex-col gap-2.5 rounded-xl border border-border-outline/80 bg-surface-subtle/50 p-3">
+            <div className="flex flex-col gap-2.5 border-b border-border-outline/60 pb-3.5">
               <div className="flex items-center justify-between gap-2">
                 <span className="inline-flex items-center gap-1.5 font-sans text-xs font-semibold text-foreground">
                   <Paperclip size={12} className="text-foreground-muted" />
@@ -2155,8 +2163,8 @@ export function CloudMultiListView({
             </div>
           ) : null}
 
-          {/* Section 2: Agent Assignment Card */}
-          <div className="flex flex-col gap-2.5 rounded-xl border border-border-outline/80 bg-surface-subtle/50 p-3">
+          {/* Section 2: Agent Assignment */}
+          <div className="flex flex-col gap-2.5 border-b border-border-outline/60 pb-3.5">
             <div className="flex items-center justify-between gap-2">
               <div className="flex min-w-0 items-center gap-2">
                 <StatusDot
@@ -2572,10 +2580,10 @@ export function CloudMultiListView({
         {/* Clean 48px Coss muted header (title + count + search) */}
         <header
           data-tauri-drag-region
-          className="flex min-h-12 shrink-0 flex-wrap items-center justify-between gap-2 px-4 py-2"
+          className="flex min-h-11 shrink-0 items-center justify-between gap-2 px-3 py-1.5 md:min-h-12 md:px-4 md:py-2"
           style={{ WebkitAppRegion: "drag" } as React.CSSProperties}
         >
-          <div className="flex min-w-0 items-center gap-2">
+          <div className="hidden min-w-0 items-center gap-2 md:flex">
             <h2 className="m-0 truncate font-sans text-[15px] font-semibold text-foreground">
               {selectedListKey === "ALL"
                 ? t("tasks.all")
@@ -2589,19 +2597,20 @@ export function CloudMultiListView({
           </div>
 
           <div
-            className="flex items-center gap-2"
+            className="flex w-full min-w-0 items-center gap-1.5 md:w-auto md:gap-2"
             style={{ WebkitAppRegion: "no-drag" } as React.CSSProperties}
           >
             <SegmentedControl
               size="sm"
               aria-label={isZh ? "分组方式" : "Group by"}
+              className="shrink-0"
             >
               <SegmentedControlItem
                 aria-pressed={groupBy === "due_date"}
                 onClick={() => setGroupBy("due_date")}
                 className="px-2 text-[11px]"
               >
-                {isZh ? "截止日期" : "Due Date"}
+                {isZh ? "排期" : "Due"}
               </SegmentedControlItem>
               <SegmentedControlItem
                 aria-pressed={groupBy === "status"}
@@ -2617,9 +2626,9 @@ export function CloudMultiListView({
                 size="sm"
                 value={localQuery}
                 onChange={(e) => setLocalQuery(e.target.value)}
-                placeholder={t("nav.searchPlaceholder")}
+                placeholder={isZh ? "搜索任务…" : "Search…"}
                 aria-label={t("nav.searchPlaceholder")}
-                className="w-40 sm:w-56"
+                className="min-w-0 flex-1 md:w-52 md:flex-none"
               />
             ) : null}
             {onCreateLocalTask ? (
@@ -2629,9 +2638,13 @@ export function CloudMultiListView({
                 size="sm"
                 title={isZh ? "新建任务 (⌘T)" : "New Task (⌘T)"}
                 onClick={() => setCreateOpen((prev) => !prev)}
+                className="shrink-0"
               >
                 <Plus size={14} strokeWidth={1.9} />
-                <span>{isZh ? "新建任务" : "New Task"}</span>
+                <span className="md:hidden">{isZh ? "新建" : "New"}</span>
+                <span className="hidden md:inline">
+                  {isZh ? "新建任务" : "New Task"}
+                </span>
               </Button>
             ) : null}
           </div>
@@ -2893,24 +2906,20 @@ export function CloudMultiListView({
                               >
                                 {task.title}
                               </span>
-                              <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-foreground-muted">
-                                <span className="font-mono text-[10.5px] tracking-tight text-foreground-muted/85">
+                              <div className="flex min-w-0 items-center gap-2 overflow-hidden text-[11px] text-foreground-muted">
+                                <span className="shrink-0 font-mono text-[10.5px] tracking-tight text-foreground-muted/85">
                                   {task.ref}
                                 </span>
                                 {showOriginTag ? (
-                                  <Badge
-                                    variant="secondary"
-                                    size="sm"
-                                    className="font-normal"
-                                  >
+                                  <span className="max-w-[72px] shrink-0 truncate rounded bg-surface-muted px-1.5 py-0 text-[10px] text-foreground-secondary">
                                     {originList
                                       ? originList.name
                                       : task.listKey}
-                                  </Badge>
+                                  </span>
                                 ) : null}
                                 {task.assigneeName ? (
                                   <span
-                                    className="inline-flex items-center gap-0.5 rounded bg-surface-muted px-1.5 py-0 text-[10.5px] text-foreground-secondary"
+                                    className="inline-flex min-w-0 items-center gap-0.5 text-[10.5px] text-foreground-secondary"
                                     title={
                                       isZh
                                         ? `负责人：${task.assigneeName}`
@@ -2918,14 +2927,14 @@ export function CloudMultiListView({
                                     }
                                   >
                                     <User size={9.5} className="shrink-0 opacity-75" />
-                                    <span className="max-w-[76px] truncate">
+                                    <span className="max-w-[72px] truncate">
                                       {task.assigneeName}
                                     </span>
                                   </span>
                                 ) : null}
                                 {(task.attachmentCount ?? 0) > 0 ? (
                                   <span
-                                    className="inline-flex items-center gap-0.5 font-mono text-[10.5px] text-foreground-muted"
+                                    className="inline-flex shrink-0 items-center gap-0.5 font-mono text-[10.5px] text-foreground-muted"
                                     title={
                                       isZh
                                         ? `${task.attachmentCount} 个附件`
@@ -2938,7 +2947,7 @@ export function CloudMultiListView({
                                 ) : null}
                                 {(task.commentCount ?? 0) > 0 ? (
                                   <span
-                                    className="inline-flex items-center gap-0.5 font-mono text-[10.5px] text-foreground-muted"
+                                    className="inline-flex shrink-0 items-center gap-0.5 font-mono text-[10.5px] text-foreground-muted"
                                     title={
                                       isZh
                                         ? `${task.commentCount} 条评论`
@@ -2956,10 +2965,10 @@ export function CloudMultiListView({
                                     aria-label={isZh ? "已公开分享" : "Publicly shared"}
                                   />
                                 ) : null}
-                                {rowTags.slice(0, 2).map((tag) => (
+                                {rowTags.slice(0, 1).map((tag) => (
                                   <span
                                     key={tag}
-                                    className="rounded bg-surface-muted px-1.5 py-0 text-[10.5px] text-foreground-secondary"
+                                    className="hidden shrink-0 rounded bg-surface-muted px-1.5 py-0 text-[10.5px] text-foreground-secondary sm:inline"
                                   >
                                     #{tag}
                                   </span>
@@ -2977,7 +2986,7 @@ export function CloudMultiListView({
                                   return (
                                     <span
                                       className={cn(
-                                        "inline-flex items-center gap-1 font-sans text-[11px]",
+                                        "ml-auto inline-flex shrink-0 items-center gap-1 font-sans text-[11px]",
                                         formattedDue.tone === "overdue"
                                           ? "font-medium text-danger"
                                           : formattedDue.tone === "today"
