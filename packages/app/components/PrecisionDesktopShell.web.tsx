@@ -2,6 +2,7 @@ import React, {
   useCallback,
   useEffect,
   useMemo,
+  useRef,
   useState,
   useSyncExternalStore,
   type ReactNode,
@@ -19,6 +20,11 @@ import {
   type LocalTaskRefStore,
 } from "@/lib/localTaskRefs";
 import { detectOS, isTauri, isTauriMobile } from "@/lib/platform";
+import {
+  clampDrawerWidth,
+  readStoredDrawerWidth,
+  writeStoredDrawerWidth,
+} from "@/lib/drawerResize";
 import { cn } from "@/lib/cn";
 import type { CloudTeamMember } from "@/lib/cloudClient";
 import {
@@ -42,6 +48,9 @@ import {
 
 export const PRECISION_SIDEBAR_WIDTH = 236;
 export const PRECISION_CHAT_COLUMN_WIDTH = 468;
+export const PRECISION_CHAT_COLUMN_MIN_WIDTH = 320;
+export const PRECISION_STAGE_MIN_WIDTH = 360;
+const CHAT_SPLIT_WIDTH_STORAGE_KEY = "odk:precision:chat-split-width";
 
 export type PrecisionNavItemId = "chat" | "bots" | "tasks" | "docs" | "files";
 export type PrecisionPrimaryView = PrecisionNavItemId | "settings";
@@ -487,6 +496,115 @@ export function PrecisionDesktopShell({
 
   const [stageOpen, setStageOpen] = useState<boolean>(defaultStageOpen);
   const [stageMaximized, setStageMaximized] = useState<boolean>(false);
+  const splitContainerRef = useRef<HTMLDivElement | null>(null);
+  const splitDragRef = useRef<{ startX: number; startWidth: number } | null>(
+    null,
+  );
+  const [chatSplitWidth, setChatSplitWidth] = useState<number>(
+    () =>
+      readStoredDrawerWidth(
+        CHAT_SPLIT_WIDTH_STORAGE_KEY,
+        PRECISION_CHAT_COLUMN_MIN_WIDTH,
+      ) ?? PRECISION_CHAT_COLUMN_WIDTH,
+  );
+  const [resizingSplit, setResizingSplit] = useState<boolean>(false);
+
+  const clampChatSplitWidth = useCallback((requested: number): number => {
+    const containerWidth = splitContainerRef.current?.clientWidth ?? 0;
+    if (containerWidth <= 0) {
+      return Math.max(PRECISION_CHAT_COLUMN_MIN_WIDTH, Math.round(requested));
+    }
+    return clampDrawerWidth({
+      width: requested,
+      viewportWidth: containerWidth,
+      minWidth: PRECISION_CHAT_COLUMN_MIN_WIDTH,
+      maxFraction: 0.72,
+      minClearance: PRECISION_STAGE_MIN_WIDTH,
+    });
+  }, []);
+
+  useEffect(() => {
+    if (!stageOpen || stageMaximized) return;
+    const handleWindowResize = () => {
+      setChatSplitWidth((prev) => clampChatSplitWidth(prev));
+    };
+    window.addEventListener("resize", handleWindowResize);
+    return () => window.removeEventListener("resize", handleWindowResize);
+  }, [clampChatSplitWidth, stageMaximized, stageOpen]);
+
+  const handleSplitPointerDown = useCallback(
+    (e: React.PointerEvent<HTMLDivElement>) => {
+      if (e.button !== 0) return;
+      e.preventDefault();
+      splitDragRef.current = {
+        startX: e.clientX,
+        startWidth: chatSplitWidth,
+      };
+      setResizingSplit(true);
+      try {
+        e.currentTarget.setPointerCapture(e.pointerId);
+      } catch {
+        // ignore if pointer capture is unavailable
+      }
+    },
+    [chatSplitWidth],
+  );
+
+  const handleSplitPointerMove = useCallback(
+    (e: React.PointerEvent<HTMLDivElement>) => {
+      const drag = splitDragRef.current;
+      if (!drag) return;
+      const next = clampChatSplitWidth(
+        drag.startWidth + (e.clientX - drag.startX),
+      );
+      setChatSplitWidth(next);
+    },
+    [clampChatSplitWidth],
+  );
+
+  const finishSplitDrag = useCallback(
+    (e: React.PointerEvent<HTMLDivElement>) => {
+      if (!splitDragRef.current) return;
+      splitDragRef.current = null;
+      setResizingSplit(false);
+      try {
+        if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+          e.currentTarget.releasePointerCapture(e.pointerId);
+        }
+      } catch {
+        // ignore
+      }
+      writeStoredDrawerWidth(CHAT_SPLIT_WIDTH_STORAGE_KEY, chatSplitWidth);
+    },
+    [chatSplitWidth],
+  );
+
+  const handleSplitDoubleClick = useCallback(() => {
+    const next = clampChatSplitWidth(PRECISION_CHAT_COLUMN_WIDTH);
+    setChatSplitWidth(next);
+    writeStoredDrawerWidth(CHAT_SPLIT_WIDTH_STORAGE_KEY, null);
+  }, [clampChatSplitWidth]);
+
+  const handleSplitKeyDown = useCallback(
+    (e: React.KeyboardEvent<HTMLDivElement>) => {
+      const step = e.shiftKey ? 48 : 24;
+      if (e.key === "ArrowLeft") {
+        e.preventDefault();
+        const next = clampChatSplitWidth(chatSplitWidth - step);
+        setChatSplitWidth(next);
+        writeStoredDrawerWidth(CHAT_SPLIT_WIDTH_STORAGE_KEY, next);
+      } else if (e.key === "ArrowRight") {
+        e.preventDefault();
+        const next = clampChatSplitWidth(chatSplitWidth + step);
+        setChatSplitWidth(next);
+        writeStoredDrawerWidth(CHAT_SPLIT_WIDTH_STORAGE_KEY, next);
+      } else if (e.key === "Home") {
+        e.preventDefault();
+        handleSplitDoubleClick();
+      }
+    },
+    [chatSplitWidth, clampChatSplitWidth, handleSplitDoubleClick],
+  );
   const [paletteOpen, setPaletteOpen] = useState<boolean>(false);
   const [selectedAgentId, setSelectedAgentId] = useState<string | null>(null);
   const [agentViewMode, setAgentViewMode] = useState<
@@ -937,7 +1055,11 @@ export function PrecisionDesktopShell({
           })
         ) : splitMode ? (
           <div
-            className="flex min-h-0 min-w-0 flex-1"
+            ref={splitContainerRef}
+            className={cn(
+              "flex min-h-0 min-w-0 flex-1",
+              resizingSplit && "select-none",
+            )}
             data-testid="precision-chat-split"
           >
             <section
@@ -946,9 +1068,14 @@ export function PrecisionDesktopShell({
                 stageOpen && stageMaximized
                   ? "hidden"
                   : stageOpen
-                    ? "w-[468px] shrink-0 border-r border-border-outline"
+                    ? "shrink-0"
                     : "odk-shell-chat--expanded w-auto flex-1 border-r-0",
               )}
+              style={
+                stageOpen && !stageMaximized
+                  ? { width: chatSplitWidth }
+                  : undefined
+              }
               aria-label={t("nav.chat")}
               data-testid="precision-chat-column"
             >
@@ -1007,6 +1134,42 @@ export function PrecisionDesktopShell({
                 <div className={SLOT_EMPTY_CLASS}>{t("nav.chat")}</div>
               )}
             </section>
+
+            {stageOpen && !stageMaximized ? (
+              <div
+                role="separator"
+                aria-orientation="vertical"
+                aria-label={
+                  isZh ? "拖动调整对话与工作区宽度" : "Resize chat and stage panes"
+                }
+                aria-valuemin={PRECISION_CHAT_COLUMN_MIN_WIDTH}
+                aria-valuenow={chatSplitWidth}
+                tabIndex={0}
+                title={
+                  isZh
+                    ? "拖动调整宽度（双击恢复默认）"
+                    : "Drag to resize (double-click to reset)"
+                }
+                data-testid="precision-chat-stage-resizer"
+                onPointerDown={handleSplitPointerDown}
+                onPointerMove={handleSplitPointerMove}
+                onPointerUp={finishSplitDrag}
+                onPointerCancel={finishSplitDrag}
+                onDoubleClick={handleSplitDoubleClick}
+                onKeyDown={handleSplitKeyDown}
+                className="group relative z-10 -mx-1 flex w-2 shrink-0 cursor-col-resize touch-none select-none items-center justify-center focus:outline-none"
+              >
+                <span
+                  aria-hidden="true"
+                  className={cn(
+                    "h-full transition-colors",
+                    resizingSplit
+                      ? "w-[2px] bg-brand"
+                      : "w-px bg-border-outline group-hover:w-[2px] group-hover:bg-brand/60 group-focus-visible:w-[2px] group-focus-visible:bg-brand",
+                  )}
+                />
+              </div>
+            ) : null}
 
             {stageOpen ? (
               <section
