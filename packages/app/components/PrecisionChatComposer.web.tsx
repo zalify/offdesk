@@ -118,6 +118,41 @@ export interface PrecisionChatComposerProps {
   onResize?: () => void;
 }
 
+/**
+ * Eagerly read a picked/dropped/pasted OS `File` into an in-memory `ArrayBuffer`-backed
+ * `File`. In WKWebView (Tauri macOS/iOS & Safari), resetting `FileInput.value = ""`
+ * or awaiting an async network call (`uploadBegin`) before reading slices invalidates the
+ * security-scoped OS file handle and throws `NotReadableError: The I/O read operation failed`.
+ */
+async function snapshotFileIntoMemory(
+  file: File,
+  safeName: string,
+): Promise<File> {
+  const mime = file.type || "application/octet-stream";
+  let bytes: ArrayBuffer;
+  if (typeof file.arrayBuffer === "function") {
+    bytes = await file.arrayBuffer();
+  } else {
+    bytes = await new Promise<ArrayBuffer>((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onerror = () =>
+        reject(reader.error ?? new Error("Failed to read attachment"));
+      reader.onload = () => {
+        if (reader.result instanceof ArrayBuffer) {
+          resolve(reader.result);
+        } else {
+          reject(new Error("Unexpected file reader result"));
+        }
+      };
+      reader.readAsArrayBuffer(file);
+    });
+  }
+  return new File([bytes], safeName, {
+    type: mime,
+    lastModified: file.lastModified || Date.now(),
+  });
+}
+
 export function PrecisionChatComposer({
   threadKey,
   machineId,
@@ -340,14 +375,18 @@ export function PrecisionChatComposer({
   );
 
   const addFiles = useCallback(
-    (picked: File[]) => {
-      if (picked.length === 0) return;
+    (picked: File[], onSnapshotDone?: () => void) => {
+      if (picked.length === 0) {
+        onSnapshotDone?.();
+        return;
+      }
       if (!machineId) {
         onAttachNoticeChange(
           isZh
             ? "当前会话未连接机器，无法上传附件"
             : "Connect a machine to attach files",
         );
+        onSnapshotDone?.();
         return;
       }
       const targetKey = threadKey;
@@ -358,10 +397,16 @@ export function PrecisionChatComposer({
             ? `单次最多附加 ${MAX_ATTACHMENTS} 个文件`
             : `Up to ${MAX_ATTACHMENTS} attachments per message`,
         );
+        onSnapshotDone?.();
         return;
       }
 
       const nextItems: StagedChatAttachment[] = [];
+      const pendingSnapshots: Array<{
+        id: string;
+        safeName: string;
+        readPromise: Promise<File>;
+      }> = [];
       let warning: string | null = null;
 
       for (const file of picked.slice(0, room)) {
@@ -381,13 +426,15 @@ export function PrecisionChatComposer({
         );
         const isImage = (file.type || "").toLowerCase().startsWith("image/");
         const id = `att-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
-        const renamed = new File([file], safeName, {
-          type: file.type || "application/octet-stream",
-        });
+        // Synchronously kick off reading the file bytes into memory BEFORE
+        // `FileInput.value = ""` or `uploadBegin` network RTT can
+        // invalidate WKWebView's OS file handle.
+        const readPromise = snapshotFileIntoMemory(file, safeName);
         uploadMapRef.current.set(id, {
-          file: renamed,
+          file,
           abort: new AbortController(),
         });
+        pendingSnapshots.push({ id, safeName, readPromise });
         nextItems.push({
           id,
           name: file.name || safeName,
@@ -399,17 +446,45 @@ export function PrecisionChatComposer({
       }
 
       onAttachNoticeChange(warning);
-      if (nextItems.length === 0) return;
-      updateAttachmentsForThread(targetKey, (prev) => [...prev, ...nextItems]);
-      for (const item of nextItems) {
-        void uploadOne(targetKey, item.id, machineId);
+      if (nextItems.length === 0) {
+        onSnapshotDone?.();
+        return;
       }
+      updateAttachmentsForThread(targetKey, (prev) => [...prev, ...nextItems]);
+
+      void Promise.allSettled(
+        pendingSnapshots.map(async ({ id, readPromise }) => {
+          try {
+            const bufferedFile = await readPromise;
+            const entry = uploadMapRef.current.get(id);
+            if (!entry) return;
+            entry.file = bufferedFile;
+            void uploadOne(targetKey, id, machineId);
+          } catch (err) {
+            if (!uploadMapRef.current.has(id)) return;
+            const detail =
+              err instanceof Error && err.message ? err.message : "";
+            const msg = detail
+              ? isZh
+                ? `读取附件失败：${detail}`
+                : `Failed to read attachment: ${detail}`
+              : isZh
+                ? "读取附件失败，请重新选择文件"
+                : "Failed to read attachment, please re-select";
+            patchAttachment(targetKey, id, { state: "error", error: msg });
+            onAttachNoticeChange(msg);
+          }
+        }),
+      ).finally(() => {
+        onSnapshotDone?.();
+      });
     },
     [
       attachments.length,
       isZh,
       machineId,
       onAttachNoticeChange,
+      patchAttachment,
       threadKey,
       updateAttachmentsForThread,
       uploadOne,
@@ -945,9 +1020,15 @@ export function PrecisionChatComposer({
               inputRef={fileInputRef}
               multiple
               onChange={(e) => {
-                const picked = Array.from(e.target.files ?? []);
-                if (picked.length > 0) addFiles(picked);
-                e.target.value = "";
+                const inputEl = e.currentTarget;
+                const picked = Array.from(inputEl.files ?? []);
+                if (picked.length > 0) {
+                  addFiles(picked, () => {
+                    inputEl.value = "";
+                  });
+                } else {
+                  inputEl.value = "";
+                }
               }}
             />
 
