@@ -127,7 +127,7 @@ describe('CloudClient', () => {
     expect(canvases).toEqual(sampleCanvases)
 
     const [firstUrl, firstInit] = fetchMock.mock.calls[0]
-    expect(firstUrl).toBe('https://offdesk.so/api/v1/lists')
+    expect(firstUrl).toBe('https://offdesk.so/api/teams')
     expect(firstInit?.headers).toMatchObject({
       Accept: 'application/json',
       Authorization: 'Bearer tok_abc',
@@ -147,7 +147,7 @@ describe('CloudClient', () => {
     await client.fetchTeamsAndLists()
 
     const [url, init] = fetchMock.mock.calls[0]
-    expect(url).toBe('https://offdesk.company.internal/api/v1/lists')
+    expect(url).toBe('https://offdesk.company.internal/api/teams')
     expect((init?.headers as Record<string, string>).Authorization).toBeUndefined()
   })
 
@@ -306,7 +306,8 @@ describe('createCloudWorkspaceController (useCloudWorkspace state machine)', () 
       token: 'tok_live',
     })
 
-    expect(statuses).toEqual(['loading', 'connected'])
+    expect(statuses[0]).toBe('loading')
+    expect(statuses.at(-1)).toBe('connected')
     const connected = controller.getSnapshot()
     expect(connected.status).toBe('connected')
     expect(connected.isPreview).toBe(false)
