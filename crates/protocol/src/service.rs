@@ -77,6 +77,33 @@ fn current_exe() -> Result<String, String> {
         .map_err(|e| format!("failed to determine current executable path: {e}"))
 }
 
+/// The PATH a service runs with: the installing shell's, led by the
+/// directory the installed binary lives in when that directory ships a tmux
+/// (the desktop app's bundle). The node finds its tmux beside itself anyway;
+/// this keeps every other tmux run under the service — and in the shells of
+/// the terminals the tmux server starts — the same version, instead of
+/// whichever one the shell happened to list first (`/opt/homebrew/bin` on
+/// most Macs). The app already led PATH with its bundle when it installed
+/// the services; `service install` from a shell did not.
+fn service_path_env(exe_path: &str, path_env: &str) -> String {
+    let exe_dir = std::path::Path::new(exe_path).parent();
+    let bundled_tmux = exe_dir.is_some_and(|dir| dir.join("tmux").is_file());
+    lead_path_with(exe_dir.filter(|_| bundled_tmux), path_env)
+}
+
+/// `dir` first, then `path_env` without it.
+fn lead_path_with(dir: Option<&std::path::Path>, path_env: &str) -> String {
+    let Some(dir) = dir.map(|dir| dir.to_string_lossy().into_owned()) else {
+        return path_env.to_string();
+    };
+    std::iter::once(dir.as_str())
+        .chain(path_env.split(':').filter(|entry| {
+            !entry.is_empty() && *entry != dir && entry.trim_end_matches('/') != dir
+        }))
+        .collect::<Vec<_>>()
+        .join(":")
+}
+
 fn not_installed(spec: &ServiceSpec) -> String {
     format!(
         "service is not installed. Run \"{} service install\" first.",
@@ -149,7 +176,7 @@ WantedBy=default.target
     pub fn install(spec: &ServiceSpec) -> Result<(), String> {
         let home_dir = home()?;
         let exe_path = current_exe()?;
-        let path_env = std::env::var("PATH").unwrap_or_default();
+        let path_env = service_path_env(&exe_path, &std::env::var("PATH").unwrap_or_default());
         let unit = render_unit(spec, &home_dir, &exe_path, &path_env);
 
         let unit_path = service_file_path(spec, &home_dir);
@@ -284,7 +311,7 @@ mod platform {
     pub fn install(spec: &ServiceSpec) -> Result<(), String> {
         let home_dir = home()?;
         let exe_path = current_exe()?;
-        let path_env = std::env::var("PATH").unwrap_or_default();
+        let path_env = service_path_env(&exe_path, &std::env::var("PATH").unwrap_or_default());
         let plist = render_plist(spec, &home_dir, &exe_path, &path_env);
 
         let log_dir = PathBuf::from(&home_dir)
@@ -412,5 +439,44 @@ mod quoting_tests {
         assert_eq!(unit_argument("/home/A B/$user%/hub.db"), "\"/home/A B/$$user%%/hub.db\"");
         assert_eq!(unit_argument("a\"b\\c\n"), "\"a\\\"b\\\\c\\n\"");
         assert_eq!(xml_text("/Users/A & B/<hub>.db"), "/Users/A &amp; B/&lt;hub&gt;.db");
+    }
+}
+
+#[cfg(test)]
+mod path_tests {
+    use super::*;
+    use std::path::Path;
+
+    #[test]
+    fn a_bundle_dir_leads_the_service_path_and_is_not_repeated() {
+        let bundle = Path::new("/Applications/ODK.app/Contents/MacOS");
+        let shell = "/opt/homebrew/bin:/usr/bin:/Applications/ODK.app/Contents/MacOS:/bin";
+        assert_eq!(
+            lead_path_with(Some(bundle), shell),
+            "/Applications/ODK.app/Contents/MacOS:/opt/homebrew/bin:/usr/bin:/bin"
+        );
+        assert_eq!(
+            lead_path_with(Some(bundle), ""),
+            "/Applications/ODK.app/Contents/MacOS"
+        );
+        assert_eq!(lead_path_with(None, shell), shell);
+    }
+
+    #[test]
+    fn the_path_is_left_alone_when_no_tmux_sits_beside_the_binary() {
+        let dir = std::env::temp_dir().join(format!("odk-service-path-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let exe = dir.join("offdesk-node");
+        let exe = exe.to_string_lossy();
+        assert_eq!(
+            service_path_env(&exe, "/opt/homebrew/bin:/usr/bin"),
+            "/opt/homebrew/bin:/usr/bin"
+        );
+        std::fs::write(dir.join("tmux"), b"").unwrap();
+        assert_eq!(
+            service_path_env(&exe, "/opt/homebrew/bin:/usr/bin"),
+            format!("{}:/opt/homebrew/bin:/usr/bin", dir.display())
+        );
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }
