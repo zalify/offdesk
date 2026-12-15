@@ -655,6 +655,8 @@ export function usePrecisionHubState({
         device_id: deviceId,
         bot: Boolean(payload.asAgent),
         worktree: payload.worktree,
+        model: payload.model,
+        effort: payload.effort,
       });
 
       const term = started.terminal;

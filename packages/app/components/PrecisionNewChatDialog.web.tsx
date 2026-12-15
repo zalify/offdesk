@@ -1,7 +1,10 @@
 import React, { useEffect, useMemo, useState } from "react";
 import { isImeComposingEvent } from "@/lib/imeGuard";
 import {
+  ArrowUpCircle,
+  Cpu,
   FolderOpen,
+  Gauge,
   GitBranch,
   Laptop,
   Loader2,
@@ -9,8 +12,9 @@ import {
 } from "lucide-react";
 import type { InstalledAgent } from "@offdesk/shared";
 import { cn } from "@/lib/cn";
+import { getComposerEngineSpec } from "@/lib/composerEngineControls";
 import { useI18n } from "@/lib/i18n";
-import { listMachineAgents } from "@/lib/terminalBotsApi";
+import { listMachineAgents, upgradeMachineAgentCli } from "@/lib/terminalBotsApi";
 import { useMachineModelUsage } from "@/lib/useMachineModelUsage";
 import {
   ActionChip,
@@ -24,6 +28,11 @@ import {
   DialogTitle,
   InlineMachineUsageStrip,
   Input,
+  Select,
+  SelectItem,
+  SelectPopup,
+  SelectTrigger,
+  SelectValue,
   SelectableCard,
 } from "@/components/odk-ui";
 
@@ -41,6 +50,8 @@ export interface NewChatSubmitPayload {
   cwd: string;
   label?: string;
   worktree?: boolean;
+  model?: string;
+  effort?: string;
   asAgent?: {
     name: string;
     role?: string;
@@ -103,6 +114,10 @@ export function PrecisionNewChatDialog({
 
   const [installedAgents, setInstalledAgents] = useState<InstalledAgent[]>([]);
   const [loadingAgents, setLoadingAgents] = useState<boolean>(false);
+  const [selectedModel, setSelectedModel] = useState<string>("");
+  const [selectedEffort, setSelectedEffort] = useState<string>("");
+  const [upgradingCli, setUpgradingCli] = useState<NewChatEngine | null>(null);
+  const [cliUpgradeNotice, setCliUpgradeNotice] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState<boolean>(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -172,6 +187,67 @@ export function PrecisionNewChatDialog({
     return map;
   }, [installedAgents]);
 
+  const activeAgentMeta = installedByEngine.get(engine);
+  const activeEngineSpec = useMemo(
+    () =>
+      getComposerEngineSpec(
+        engine,
+        activeAgentMeta?.models,
+        selectedModel || null,
+      ),
+    [activeAgentMeta?.models, engine, selectedModel],
+  );
+
+  // Keep selectedModel & selectedEffort valid when switching machine or engine.
+  useEffect(() => {
+    if (!activeEngineSpec) return;
+    const validModel = activeEngineSpec.models.find((m) => m.id === selectedModel);
+    const nextModel = validModel ?? activeEngineSpec.models[0];
+    if (nextModel && nextModel.id !== selectedModel) {
+      setSelectedModel(nextModel.id);
+    }
+    const validEffort = activeEngineSpec.efforts.find((e) => e.id === selectedEffort);
+    if (!validEffort) {
+      const def =
+        nextModel?.defaultEffort &&
+        activeEngineSpec.efforts.some((e) => e.id === nextModel.defaultEffort)
+          ? nextModel.defaultEffort
+          : activeEngineSpec.efforts.find((e) => e.id === "medium")?.id ||
+            activeEngineSpec.efforts[0]?.id ||
+            "";
+      setSelectedEffort(def);
+    }
+  }, [activeEngineSpec, selectedEffort, selectedModel]);
+
+  const handleUpgradeSelectedCli = async () => {
+    if (!machineId || upgradingCli) return;
+    setUpgradingCli(engine);
+    setCliUpgradeNotice(null);
+    try {
+      await upgradeMachineAgentCli(machineId, engine);
+      setCliUpgradeNotice(
+        isZh
+          ? `已通知目标机器更新 ${engine === "antigravity" ? "agy" : engine} CLI，稍后自动刷新版本与模型列表`
+          : `Triggered ${engine === "antigravity" ? "agy" : engine} CLI update on machine; refreshing soon`,
+      );
+      window.setTimeout(() => {
+        void listMachineAgents(machineId)
+          .then((list) => setInstalledAgents(list))
+          .catch(() => {});
+      }, 6000);
+    } catch (err) {
+      setCliUpgradeNotice(
+        err instanceof Error
+          ? err.message
+          : isZh
+            ? "触发 CLI 更新失败（节点需升级至最新版本）"
+            : "Failed to trigger CLI update",
+      );
+    } finally {
+      setUpgradingCli(null);
+    }
+  };
+
   const quickCwds = useMemo(() => {
     const seen = new Set<string>();
     const out: string[] = [];
@@ -202,6 +278,8 @@ export function PrecisionNewChatDialog({
         cwd: cwd.trim(),
         label: label.trim() || undefined,
         worktree: worktree || undefined,
+        model: selectedModel || undefined,
+        effort: selectedEffort || undefined,
         asAgent: createAsAgent
           ? {
               name: agentName.trim(),
@@ -311,6 +389,24 @@ export function PrecisionNewChatDialog({
                 <Loader2 size={11} className="animate-spin" />
                 {isZh ? "检测已安装 CLI…" : "Detecting CLIs…"}
               </span>
+            ) : machineId ? (
+              <Button
+                variant="ghost"
+                size="xs"
+                disabled={upgradingCli !== null}
+                onClick={() => void handleUpgradeSelectedCli()}
+              >
+                {upgradingCli === engine ? (
+                  <Loader2 size={11} className="animate-spin" />
+                ) : (
+                  <ArrowUpCircle size={12} strokeWidth={1.8} />
+                )}
+                <span>
+                  {isZh
+                    ? `更新 ${engine === "antigravity" ? "agy" : engine} CLI`
+                    : `Update ${engine === "antigravity" ? "agy" : engine} CLI`}
+                </span>
+              </Button>
             ) : null}
           </div>
           <div className="grid grid-cols-3 gap-1.5">
@@ -346,7 +442,90 @@ export function PrecisionNewChatDialog({
               );
             })}
           </div>
+          {cliUpgradeNotice ? (
+            <span className="text-[11px] text-foreground-muted">
+              {cliUpgradeNotice}
+            </span>
+          ) : null}
         </div>
+
+        {/* Model & Effort selectors (populated dynamically from the selected machine's CLI) */}
+        {activeEngineSpec && activeEngineSpec.models.length > 0 ? (
+          <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+            <div className="flex flex-col gap-1.5">
+              <label className="flex items-center justify-between gap-1.5 text-xs font-medium text-foreground-secondary">
+                <span className="inline-flex items-center gap-1.5">
+                  <Cpu size={13} strokeWidth={1.8} />
+                  <span>{isZh ? "模型" : "Model"}</span>
+                </span>
+                {activeAgentMeta?.models && activeAgentMeta.models.length > 0 ? (
+                  <Badge variant="neutral" size="sm">
+                    CLI
+                  </Badge>
+                ) : null}
+              </label>
+              <Select
+                value={selectedModel}
+                onValueChange={(val) => {
+                  if (typeof val === "string") setSelectedModel(val);
+                }}
+              >
+                <SelectTrigger size="sm" data-testid="new-chat-model-select">
+                  <SelectValue
+                    placeholder={isZh ? "选择模型" : "Select model"}
+                  >
+                    {(val: string | null) =>
+                      activeEngineSpec.models.find((m) => m.id === val)?.label ||
+                      val ||
+                      (isZh ? "选择模型" : "Select model")
+                    }
+                  </SelectValue>
+                </SelectTrigger>
+                <SelectPopup>
+                  {activeEngineSpec.models.map((m) => (
+                    <SelectItem key={m.id} value={m.id}>
+                      {m.label}
+                    </SelectItem>
+                  ))}
+                </SelectPopup>
+              </Select>
+            </div>
+
+            {activeEngineSpec.efforts.length > 0 ? (
+              <div className="flex flex-col gap-1.5">
+                <label className="flex items-center gap-1.5 text-xs font-medium text-foreground-secondary">
+                  <Gauge size={13} strokeWidth={1.8} />
+                  <span>{isZh ? "推理强度" : "Effort"}</span>
+                </label>
+                <Select
+                  value={selectedEffort}
+                  onValueChange={(val) => {
+                    if (typeof val === "string") setSelectedEffort(val);
+                  }}
+                >
+                  <SelectTrigger size="sm" data-testid="new-chat-effort-select">
+                    <SelectValue
+                      placeholder={isZh ? "选择强度" : "Select effort"}
+                    >
+                      {(val: string | null) =>
+                        activeEngineSpec.efforts.find((e) => e.id === val)?.label ||
+                        val ||
+                        (isZh ? "选择强度" : "Select effort")
+                      }
+                    </SelectValue>
+                  </SelectTrigger>
+                  <SelectPopup>
+                    {activeEngineSpec.efforts.map((eff) => (
+                      <SelectItem key={eff.id} value={eff.id}>
+                        {eff.label}
+                      </SelectItem>
+                    ))}
+                  </SelectPopup>
+                </Select>
+              </div>
+            ) : null}
+          </div>
+        ) : null}
 
         {/* Working directory */}
         <div className="flex flex-col gap-1.5">

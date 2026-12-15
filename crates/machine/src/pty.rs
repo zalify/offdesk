@@ -2304,6 +2304,8 @@ where
                 worktree: false,
                 manager,
                 label: bot_name.or(bot_handle),
+                model: None,
+                effort: None,
             };
             let cmd = crate::agent_start::startup_command(terminal_id, &start)?;
             return Ok(Some(cmd));

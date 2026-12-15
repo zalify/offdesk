@@ -397,6 +397,10 @@ export interface StartAgentRun {
   worktree?: boolean
   /** The Bot is a manager: Claude and Codex are held back from editing files and running commands other than `offdesk`. */
   manager?: boolean
+  /** Optional model ID to launch the agent CLI with (`--model <id>`). */
+  model?: string
+  /** Optional reasoning effort level (`low`, `medium`, `high`, `xhigh`, `max`). */
+  effort?: string
 }
 
 export interface StartedAgentRun {
@@ -424,10 +428,20 @@ export interface TokenAccess {
   max_answers_per_hour?: number
 }
 
+/** One selectable model reported directly by a coding agent CLI on a machine. */
+export interface AgentModelOption {
+  id: string
+  label: string
+  short_label?: string
+  efforts?: string[]
+  default_effort?: string
+}
+
 /** `GET /api/machines/{id}/agents`: the coding agent CLIs a machine found. */
 export interface InstalledAgent {
   agent: RunAgent
   version?: string
+  models?: AgentModelOption[]
 }
 
 /** One rate-limit / quota window for a coding agent's LLM account. */

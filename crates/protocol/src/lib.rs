@@ -821,6 +821,12 @@ pub struct StartAgentRun {
     /// what the agent may do.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub manager: bool,
+    /// Optional model ID to launch the agent with (e.g. `claude-opus-5-5`, `gemini-4-neon`, `gpt-6.3-astra`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    /// Optional reasoning effort level (e.g. `low`, `medium`, `high`, `xhigh`, `max`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effort: Option<String>,
 }
 
 /// A started run and the terminal it runs in (`POST /api/agent-runs`).
@@ -865,6 +871,12 @@ pub struct AgentStart {
     /// The run's label, which names the worktree and its branch.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub label: Option<String>,
+    /// Optional model ID passed to the agent CLI on startup (`--model <id>`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    /// Optional reasoning effort level passed to the agent CLI on startup.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effort: Option<String>,
 }
 
 /// A node that checks `AgentStart::allowed_dirs` against real paths.
@@ -1267,6 +1279,25 @@ impl AgentStart {
         Ok(Some(text.to_string()))
     }
 
+    /// Safe CLI option value (model id or effort level): ASCII letters, digits, and
+    /// `- _ . [ ] : /`, max 128 chars, never starting with `-`.
+    pub fn normalize_cli_token(text: &str) -> Result<Option<String>, &'static str> {
+        let text = text.trim();
+        if text.is_empty() {
+            return Ok(None);
+        }
+        if text.len() > 128
+            || text.starts_with('-')
+            || !text.bytes().all(|b| {
+                b.is_ascii_alphanumeric()
+                    || matches!(b, b'-' | b'_' | b'.' | b'[' | b']' | b':' | b'/')
+            })
+        {
+            return Err("Invalid model or effort identifier");
+        }
+        Ok(Some(text.to_string()))
+    }
+
     /// Checks everything a node relies on: a known agent and mode, a run id that's a
     /// UUID, and a prompt and reference as `normalize_*` leaves them.
     pub fn validate(&self) -> Result<(), &'static str> {
@@ -1284,6 +1315,16 @@ impl AgentStart {
         }
         if self.resume.as_deref().is_some_and(|id| !is_session_id(id)) {
             return Err("Invalid session id");
+        }
+        if let Some(model) = &self.model {
+            if Self::normalize_cli_token(model)?.as_deref() != Some(model.as_str()) {
+                return Err("Invalid model identifier");
+            }
+        }
+        if let Some(effort) = &self.effort {
+            if Self::normalize_cli_token(effort)?.as_deref() != Some(effort.as_str()) {
+                return Err("Invalid effort identifier");
+            }
         }
         if let Some(prompt) = &self.prompt {
             if Self::normalize_prompt(prompt)?.as_deref() != Some(prompt.as_str()) {
@@ -1385,6 +1426,24 @@ pub fn antigravity_hooks_entry(cli: &str) -> serde_json::Value {
     })
 }
 
+/// One selectable model reported directly by a coding agent CLI on a machine.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct AgentModelOption {
+    /// CLI model identifier (e.g. `"claude-opus-5-5"`, `"gemini-4-neon"`, `"gpt-6.3-astra"`).
+    pub id: String,
+    /// Full display label (e.g. `"Opus 5.5"`, `"Gemini 4 Neon"`, `"GPT-6.3-Astra"`).
+    pub label: String,
+    /// Optional short label for compact controls (e.g. `"Opus 5.5"`, `"4 Neon"`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub short_label: Option<String>,
+    /// Supported reasoning effort levels for this model, in order.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub efforts: Vec<String>,
+    /// Default reasoning effort level for this model, if known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_effort: Option<String>,
+}
+
 /// A coding agent CLI a node found, for choosing what to start.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct InstalledAgent {
@@ -1392,6 +1451,9 @@ pub struct InstalledAgent {
     /// What `<agent> --version` printed (first line), when it answered.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub version: Option<String>,
+    /// Live models & effort levels discovered directly from this CLI on the machine.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub models: Vec<AgentModelOption>,
 }
 
 /// One rate-limit / quota window for a coding agent's LLM account (e.g. 5-hour or 7-day).
@@ -2306,6 +2368,13 @@ pub enum HubToMachine {
     UpgradeNode {
         request_id: String,
         target_version: String,
+    },
+    /// Upgrade one installed coding agent CLI (`claude update`, `codex update`, `agy update`)
+    /// and re-probe installed agents & models afterwards.
+    #[serde(rename = "upgrade_agent_cli")]
+    UpgradeAgentCli {
+        request_id: String,
+        agent: RunAgent,
     },
     #[serde(rename = "open_preview_stream")]
     OpenPreviewStream {

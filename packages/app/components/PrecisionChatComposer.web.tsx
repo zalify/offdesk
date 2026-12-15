@@ -40,6 +40,8 @@ import {
   writeThreadComposerPrefs,
   type SessionUsageSummary,
 } from "@/lib/composerEngineControls";
+import { useQuery } from "@tanstack/react-query";
+import { listMachineAgents } from "@/lib/terminalBotsApi";
 import { isAbortError, uploadToDirectory } from "@/lib/fileManager";
 import type { ConversationAgentBrand } from "./PrecisionAgentIcon.web";
 import { PrecisionComposerControls } from "./PrecisionComposerControls.web";
@@ -156,9 +158,28 @@ export function PrecisionChatComposer({
     readThreadComposerPrefs(threadKey),
   );
   const nativeComposerSupported = useNativeIosComposerSupported();
+  const { data: machineAgents } = useQuery({
+    queryKey: ["offdesk", "machine-agents", machineId],
+    queryFn: ({ signal }) => listMachineAgents(machineId, signal),
+    enabled: Boolean(machineId && agentBrand !== "terminal"),
+    staleTime: 120_000,
+    retry: 1,
+  });
+
+  const dynamicModels = useMemo(() => {
+    if (!machineAgents || machineAgents.length === 0) return null;
+    const targetAgent = agentBrand === "gemini" ? "antigravity" : agentBrand;
+    return machineAgents.find((a) => a.agent === targetAgent)?.models ?? null;
+  }, [agentBrand, machineAgents]);
+
   const engineSpec = useMemo(
-    () => getComposerEngineSpec(agentBrand),
-    [agentBrand],
+    () =>
+      getComposerEngineSpec(
+        agentBrand,
+        dynamicModels,
+        enginePrefs.model || sessionUsage?.model,
+      ),
+    [agentBrand, dynamicModels, enginePrefs.model, sessionUsage?.model],
   );
 
   useEffect(() => {

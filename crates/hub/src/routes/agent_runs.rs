@@ -751,6 +751,41 @@ async fn refresh_machine_agents(
     }
 }
 
+/// Remotely updates an installed LLM CLI (`claude`, `codex`, or `antigravity`) on a machine.
+async fn upgrade_machine_agent_cli(
+    State(state): State<AppState>,
+    auth_user: AuthUser,
+    Path((machine_id, agent_str)): Path<(String, String)>,
+) -> Response {
+    if !state
+        .manager
+        .user_can_access_machine(&auth_user.user_id, &machine_id)
+        .await
+        || !auth_user.may_reach_machine(&state.db, &machine_id)
+    {
+        return (StatusCode::NOT_FOUND, "Machine not found").into_response();
+    }
+    let agent = match agent_str.trim().to_lowercase().as_str() {
+        "claude" => offdesk_protocol::RunAgent::Claude,
+        "codex" => offdesk_protocol::RunAgent::Codex,
+        "antigravity" | "agy" => offdesk_protocol::RunAgent::Antigravity,
+        _ => return (StatusCode::BAD_REQUEST, "Unknown agent CLI").into_response(),
+    };
+    let request_id = uuid::Uuid::new_v4().to_string();
+    match state
+        .manager
+        .send_to_machine(&machine_id, HubToMachine::UpgradeAgentCli { request_id: request_id.clone(), agent })
+        .await
+    {
+        Ok(()) => (
+            StatusCode::ACCEPTED,
+            Json(serde_json::json!({ "ok": true, "request_id": request_id, "agent": agent })),
+        )
+            .into_response(),
+        Err(_) => (StatusCode::NOT_FOUND, "Machine not found").into_response(),
+    }
+}
+
 /// Aggregated remaining LLM usage across all machines owned by the caller.
 async fn list_machines_usage(
     State(state): State<AppState>,
@@ -838,6 +873,10 @@ pub fn router() -> Router<AppState> {
         .route("/api/agent-runs", get(list_runs).post(start_run))
         .route("/api/machines/{machine_id}/agents", get(machine_agents))
         .route("/api/machines/{machine_id}/agents/refresh", post(refresh_machine_agents))
+        .route(
+            "/api/machines/{machine_id}/agents/{agent}/upgrade",
+            post(upgrade_machine_agent_cli),
+        )
         .route("/api/machines/usage", get(list_machines_usage))
         .route("/api/machines/usage/refresh", post(refresh_all_machines_usage))
         .route("/api/machines/{machine_id}/usage/refresh", post(refresh_machine_usage))

@@ -227,6 +227,8 @@ async fn send_message(
         bot: true,
         worktree: false,
         manager: true,
+        model: None,
+        effort: None,
     };
     let started = super::agent_runs::start_as(&state, &auth_user, start)
         .await

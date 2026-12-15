@@ -328,6 +328,8 @@ export function startAgentRun(input: StartAgentRunInput): Promise<StartedAgentRu
   if (!body.bot) delete body.bot;
   if (!body.worktree) delete body.worktree;
   if (!body.manager) delete body.manager;
+  if (!body.model?.trim()) delete body.model;
+  if (!body.effort?.trim()) delete body.effort;
   return orchRequest<StartedAgentRun>("POST", "/api/agent-runs", body);
 }
 
@@ -398,6 +400,17 @@ export async function upgradeHub(
     "POST",
     "/api/hub/upgrade",
     targetVersion ? { target_version: targetVersion } : {},
+  );
+}
+
+/** Remotely upgrade an installed LLM CLI (`claude`, `codex`, `antigravity`) on a machine. */
+export async function upgradeMachineAgentCli(
+  machineId: string,
+  agent: "claude" | "codex" | "antigravity",
+): Promise<{ ok: boolean; request_id: string; agent: string }> {
+  return orchRequest<{ ok: boolean; request_id: string; agent: string }>(
+    "POST",
+    `/api/machines/${encodeURIComponent(machineId)}/agents/${encodeURIComponent(agent)}/upgrade`,
   );
 }
 

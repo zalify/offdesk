@@ -914,6 +914,10 @@ impl MachineManager {
             worktree: start.worktree,
             manager: start.manager,
             label: label.clone(),
+            model: AgentStart::normalize_cli_token(start.model.as_deref().unwrap_or(""))
+                .map_err(bad)?,
+            effort: AgentStart::normalize_cli_token(start.effort.as_deref().unwrap_or(""))
+                .map_err(bad)?,
         };
         agent_start.validate().map_err(bad)?;
         if start.manager && !start.bot {

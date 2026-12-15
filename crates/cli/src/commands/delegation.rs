@@ -284,6 +284,8 @@ pub fn spawn_request(
         bot: true,
         worktree: args.worktree,
         manager: args.manager,
+        model: None,
+        effort: None,
     }
 }
 

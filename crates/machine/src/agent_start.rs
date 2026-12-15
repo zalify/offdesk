@@ -14,7 +14,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
-use offdesk_protocol::{AgentPermissionMode, AgentStart, InstalledAgent, RunAgent};
+use offdesk_protocol::{AgentModelOption, AgentPermissionMode, AgentStart, InstalledAgent, RunAgent};
 
 use crate::revive::shell_quote_token;
 
@@ -38,13 +38,270 @@ pub fn probe() -> Vec<InstalledAgent> {
     let installed = tools
         .agents
         .iter()
-        .map(|(agent, _, version)| InstalledAgent {
+        .map(|(agent, path, version)| InstalledAgent {
             agent: *agent,
             version: version.clone(),
+            models: probe_models(*agent, path),
         })
         .collect();
     *TOOLS.lock().unwrap() = Some(tools);
     installed
+}
+
+/// Discovers real selectable models and supported reasoning effort levels directly
+/// from each installed CLI's local catalog or `models` subcommand.
+pub fn probe_models(agent: RunAgent, bin: &Path) -> Vec<AgentModelOption> {
+    match agent {
+        RunAgent::Claude => probe_claude_models(),
+        RunAgent::Codex => probe_codex_models(),
+        RunAgent::Antigravity => probe_agy_models(bin),
+        RunAgent::Other => Vec::new(),
+    }
+}
+
+fn probe_claude_models() -> Vec<AgentModelOption> {
+    let Some(home) = dirs::home_dir() else {
+        return Vec::new();
+    };
+    let dir = home.join(".claude").join("cache").join("model-catalog");
+    let Ok(entries) = std::fs::read_dir(&dir) else {
+        return Vec::new();
+    };
+    let mut best: Option<(std::time::SystemTime, PathBuf)> = None;
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let name_str = name.to_string_lossy();
+        if !name_str.ends_with("-cc.json") {
+            continue;
+        }
+        let mtime = entry
+            .metadata()
+            .and_then(|m| m.modified())
+            .unwrap_or(std::time::UNIX_EPOCH);
+        if best.as_ref().is_none_or(|(t, _)| mtime > *t) {
+            best = Some((mtime, entry.path()));
+        }
+    }
+    let Some((_, path)) = best else {
+        return Vec::new();
+    };
+    let Ok(raw) = std::fs::read_to_string(&path) else {
+        return Vec::new();
+    };
+    parse_claude_catalog_models(&raw)
+}
+
+pub fn parse_claude_catalog_models(raw: &str) -> Vec<AgentModelOption> {
+    let Ok(root) = serde_json::from_str::<serde_json::Value>(raw) else {
+        return Vec::new();
+    };
+    let Some(models) = root.pointer("/catalog/config/models").and_then(|v| v.as_array()) else {
+        return Vec::new();
+    };
+    let mut main_models = Vec::new();
+    let mut overflow_models = Vec::new();
+    for m in models {
+        let Some(id) = m.get("id").and_then(|v| v.as_str()).map(str::trim) else {
+            continue;
+        };
+        if id.is_empty() {
+            continue;
+        }
+        let label = m
+            .get("name")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or(id)
+            .to_string();
+        let short_label = m
+            .get("short_name")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToOwned::to_owned);
+        let efforts: Vec<String> = m
+            .pointer("/runtime/effort_levels")
+            .and_then(|v| v.as_array())
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(|e| e.as_str().map(ToOwned::to_owned))
+                    .collect()
+            })
+            .unwrap_or_default();
+        let default_effort = m
+            .pointer("/runtime/default_effort")
+            .and_then(|v| v.as_str())
+            .map(ToOwned::to_owned);
+        let option = AgentModelOption {
+            id: id.to_string(),
+            label,
+            short_label,
+            efforts,
+            default_effort,
+        };
+        if m.get("section").and_then(|v| v.as_str()) == Some("main") {
+            main_models.push(option);
+        } else {
+            overflow_models.push(option);
+        }
+    }
+    if main_models.is_empty() {
+        overflow_models
+    } else {
+        main_models
+    }
+}
+
+fn probe_codex_models() -> Vec<AgentModelOption> {
+    let Some(home) = dirs::home_dir() else {
+        return Vec::new();
+    };
+    let path = home.join(".codex").join("models_cache.json");
+    let Ok(raw) = std::fs::read_to_string(&path) else {
+        return Vec::new();
+    };
+    parse_codex_models_cache(&raw)
+}
+
+pub fn parse_codex_models_cache(raw: &str) -> Vec<AgentModelOption> {
+    let Ok(root) = serde_json::from_str::<serde_json::Value>(raw) else {
+        return Vec::new();
+    };
+    let Some(models) = root.get("models").and_then(|v| v.as_array()) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for m in models {
+        if m.get("visibility").and_then(|v| v.as_str()) != Some("list") {
+            continue;
+        }
+        let Some(slug) = m.get("slug").and_then(|v| v.as_str()).map(str::trim) else {
+            continue;
+        };
+        if slug.is_empty() {
+            continue;
+        }
+        let label = m
+            .get("display_name")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or(slug)
+            .to_string();
+        let efforts: Vec<String> = m
+            .get("supported_reasoning_levels")
+            .and_then(|v| v.as_array())
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(|e| e.get("effort").and_then(|v| v.as_str()).map(ToOwned::to_owned))
+                    .collect()
+            })
+            .unwrap_or_default();
+        let default_effort = m
+            .get("default_reasoning_level")
+            .and_then(|v| v.as_str())
+            .map(ToOwned::to_owned);
+        out.push(AgentModelOption {
+            id: slug.to_string(),
+            label,
+            short_label: None,
+            efforts,
+            default_effort,
+        });
+    }
+    out
+}
+
+fn probe_agy_models(bin: &Path) -> Vec<AgentModelOption> {
+    let Ok(output) = std::process::Command::new(bin).arg("models").output() else {
+        return Vec::new();
+    };
+    if !output.status.success() {
+        return Vec::new();
+    }
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    parse_agy_models_output(&stdout)
+}
+
+/// Parses `agy models` tab-separated output, grouping effort variants
+/// (`gemini-4-neon-{low,medium,high,xhigh}`) into clean model options with their
+/// supported `efforts` list while preserving CLI display order.
+pub fn parse_agy_models_output(raw: &str) -> Vec<AgentModelOption> {
+    const EFFORT_SUFFIXES: [&str; 6] = ["none", "low", "medium", "high", "xhigh", "max"];
+    let mut order: Vec<String> = Vec::new();
+    let mut map: std::collections::HashMap<String, AgentModelOption> =
+        std::collections::HashMap::new();
+
+    for line in raw.lines() {
+        let Some((id_raw, label_raw)) = line.split_once('\t') else {
+            continue;
+        };
+        let id = id_raw.trim();
+        let label = label_raw.trim();
+        if id.is_empty() || label.is_empty() {
+            continue;
+        }
+        let mut base_id = id.to_string();
+        let mut found_effort: Option<String> = None;
+        for suffix in EFFORT_SUFFIXES {
+            if let Some(prefix) = id.strip_suffix(&format!("-{suffix}")) {
+                base_id = prefix.to_string();
+                found_effort = Some(suffix.to_string());
+                break;
+            }
+        }
+        let clean_label = if found_effort.is_some() {
+            label
+                .rsplit_once(" (")
+                .map(|(head, _)| head.trim())
+                .unwrap_or(label)
+                .to_string()
+        } else {
+            label.to_string()
+        };
+        let short_label = clean_label
+            .strip_prefix("Gemini ")
+            .or_else(|| clean_label.strip_prefix("Claude "))
+            .map(ToOwned::to_owned);
+
+        let entry = map.entry(base_id.clone()).or_insert_with(|| {
+            order.push(base_id.clone());
+            AgentModelOption {
+                id: base_id.clone(),
+                label: clean_label.clone(),
+                short_label,
+                efforts: Vec::new(),
+                default_effort: None,
+            }
+        });
+        if let Some(eff) = found_effort {
+            if !entry.efforts.contains(&eff) {
+                entry.efforts.push(eff);
+            }
+        }
+    }
+
+    order
+        .into_iter()
+        .filter_map(|k| {
+            let mut opt = map.remove(&k)?;
+            if !opt.efforts.is_empty() {
+                opt.efforts.sort_by_key(|e| {
+                    EFFORT_SUFFIXES
+                        .iter()
+                        .position(|s| *s == e.as_str())
+                        .unwrap_or(99)
+                });
+                opt.default_effort = if opt.efforts.iter().any(|e| e == "medium") {
+                    Some("medium".to_string())
+                } else {
+                    opt.efforts.first().cloned()
+                };
+            }
+            Some(opt)
+        })
+        .collect()
 }
 
 fn known_tools() -> Tools {
@@ -292,6 +549,23 @@ fn startup_command_in(
         // "Update available!" TUI prompt, which otherwise eats the user's first message.
         words.push("-c".into());
         words.push("check_for_update_on_startup=false".into());
+    }
+    if let Some(model) = start.model.as_deref().filter(|m| !m.is_empty() && *m != "default") {
+        words.push("--model".into());
+        words.push(model.to_string());
+    }
+    if let Some(effort) = start.effort.as_deref().filter(|e| !e.is_empty()) {
+        match start.agent {
+            RunAgent::Codex => {
+                words.push("-c".into());
+                words.push(format!("model_reasoning_effort={effort}"));
+            }
+            RunAgent::Claude | RunAgent::Antigravity => {
+                words.push("--effort".into());
+                words.push(effort.to_string());
+            }
+            RunAgent::Other => {}
+        }
     }
     if let (Some(cli), RunAgent::Codex) = (hooks.cli.map(|cli| cli.to_string_lossy().into_owned()), start.agent) {
         if let Some(notify) = codex_notify(&cli, hooks.codex_config.as_deref()) {
@@ -850,6 +1124,8 @@ mod tests {
             worktree: false,
             manager: false,
             label: None,
+            model: None,
+            effort: None,
         }
     }
 
@@ -860,6 +1136,61 @@ mod tests {
             codex_config: None,
             home: None,
         }
+    }
+
+    #[test]
+    fn parses_real_cli_models_for_agy_claude_and_codex() {
+        let agy_raw = concat!(
+            "Fetching available models...\n",
+            "gemini-4-neon-high\tGemini 4 Neon (High)\n",
+            "gemini-4-neon-medium\tGemini 4 Neon (Medium)\n",
+            "gemini-4-neon-low\tGemini 4 Neon (Low)\n",
+            "gemini-4-carbon-high\tGemini 4 Carbon (High)\n",
+            "gemini-pro-orchestrator-neon\tOrchestrator (Neon)\n",
+        );
+        let agy = parse_agy_models_output(agy_raw);
+        assert_eq!(agy.len(), 3);
+        assert_eq!(agy[0].id, "gemini-4-neon");
+        assert_eq!(agy[0].label, "Gemini 4 Neon");
+        assert_eq!(agy[0].efforts, vec!["low", "medium", "high"]);
+        assert_eq!(agy[0].default_effort.as_deref(), Some("medium"));
+        assert_eq!(agy[2].id, "gemini-pro-orchestrator-neon");
+
+        let claude_raw = r#"{"catalog":{"config":{"models":[
+            {"id":"claude-opus-5-5","name":"Opus 5.5","short_name":"Opus","section":"main","runtime":{"effort_levels":["low","medium","high","max"],"default_effort":"medium"}}
+        ]}}}"#;
+        let claude = parse_claude_catalog_models(claude_raw);
+        assert_eq!(claude.len(), 1);
+        assert_eq!(claude[0].id, "claude-opus-5-5");
+        assert_eq!(claude[0].efforts, vec!["low", "medium", "high", "max"]);
+
+        let codex_raw = r#"{"models":[
+            {"slug":"gpt-6.3-astra","display_name":"GPT-6.3-Astra","visibility":"list","default_reasoning_level":"low","supported_reasoning_levels":[{"effort":"low"},{"effort":"high"}]},
+            {"slug":"gpt-hidden","display_name":"Hidden","visibility":"hide"}
+        ]}"#;
+        let codex = parse_codex_models_cache(codex_raw);
+        assert_eq!(codex.len(), 1);
+        assert_eq!(codex[0].id, "gpt-6.3-astra");
+        assert_eq!(codex[0].efforts, vec!["low", "high"]);
+        assert_eq!(codex[0].default_effort.as_deref(), Some("low"));
+    }
+
+    #[test]
+    fn startup_command_forwards_model_and_effort_flags() {
+        let dir = temp_dir("model-effort");
+        let mut s = start(RunAgent::Antigravity, None);
+        s.model = Some("gemini-4-neon".into());
+        s.effort = Some("high".into());
+        let cmd = startup_command_in(&dir, RUN, &s, &no_hooks()).unwrap();
+        assert!(cmd.contains("--model gemini-4-neon"), "{cmd}");
+        assert!(cmd.contains("--effort high"), "{cmd}");
+
+        let mut c = start(RunAgent::Codex, None);
+        c.model = Some("gpt-6.3-astra".into());
+        c.effort = Some("xhigh".into());
+        let ccmd = startup_command_in(&dir, RUN, &c, &no_hooks()).unwrap();
+        assert!(ccmd.contains("--model gpt-6.3-astra"), "{ccmd}");
+        assert!(ccmd.contains("-c model_reasoning_effort=xhigh"), "{ccmd}");
     }
 
     /// Runs a command line in `sh` with fake `claude` and `codex` on a PATH without the
