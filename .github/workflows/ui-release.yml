@@ -14,6 +14,10 @@ on:
         options: [rc, stable]
         default: rc
         description: UI channel (existing compatible shells only)
+      run_e2e:
+        type: boolean
+        default: false
+        description: Run Docker container browser regression before publishing (~6m extra)
 
 permissions:
   contents: write
@@ -40,9 +44,11 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - run: pnpm install --frozen-lockfile
       - run: pnpm typecheck
+      - run: pnpm test
       - run: cargo test -p offdesk-ui-updates --locked
       - run: node --test scripts/ui-updates/package.test.mjs scripts/mirror-release.test.mjs
       - name: Container browser regression
+        if: github.event_name == 'pull_request' || inputs.run_e2e == true
         env:
           E2E_TEST_GREP: 'UI updates'
         run: pnpm e2e:ci
