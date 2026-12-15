@@ -231,8 +231,11 @@ export function SegmentedControlItem({
   className,
   ...props
 }: React.ComponentProps<typeof CossSegmentedControlItem>): React.ReactElement {
+  const isPressed =
+    props["aria-pressed"] === true || props["aria-pressed"] === "true";
   return (
     <CossSegmentedControlItem
+      data-pressed={isPressed ? "" : undefined}
       className={cn(
         "text-[13px] sm:text-[13px] [&_svg:not([class*='size-'])]:size-3.5",
         className,
