@@ -140,4 +140,62 @@ describe("migrateLocalDataToCloud", () => {
     expect(stampedDrafts).toEqual([{ id: "d1", cloud_id: "cloud-101", cloud_ref: "OFF-101" }]);
     expect(stampedTodos).toEqual([{ id: "t1", cloud_id: "cloud-102", cloud_ref: "OFF-102" }]);
   });
+
+  it("links existing Cloud docs/tasks by title without creating duplicates and blocks concurrent runs", async () => {
+    const postCalls: string[] = [];
+    let releaseFirst!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      releaseFirst = resolve;
+    });
+
+    const fetchImpl = vi.fn(async (input: RequestInfo | URL) => {
+      postCalls.push(String(input));
+      await gate;
+      return new Response(
+        JSON.stringify({ id: "cloud-new-1", ref: "RYA-99" }),
+        { status: 201, headers: { "Content-Type": "application/json" } },
+      );
+    }) as unknown as typeof fetch;
+
+    const stampedDrafts: Array<{ id: string; cloud_id: string }> = [];
+    const firstPromise = migrateLocalDataToCloud({
+      cloud: { baseUrl: "https://cloud.offdesk.dev", token: "tok", fetchImpl },
+      drafts: [
+        makeDraft({ id: "d-existing", title: "Mothers & Co. 客户反馈拆解" }),
+        makeDraft({ id: "d-brand-new", title: "Brand New Doc" }),
+      ],
+      todos: [],
+      existingCloudDocs: [
+        { id: "cloud-mothers-1", title: "Mothers & Co. 客户反馈拆解", ref: "RYA" },
+      ],
+      hubAdapters: {
+        stampDraft: async (id, anchor) => {
+          stampedDrafts.push({ id, cloud_id: anchor.cloud_id });
+        },
+        stampTodo: async () => {},
+      },
+    });
+
+    // Second concurrent invocation must be dropped immediately instead of duplicating
+    const concurrentResult = await migrateLocalDataToCloud({
+      cloud: { baseUrl: "https://cloud.offdesk.dev", token: "tok", fetchImpl },
+      drafts: [makeDraft({ id: "d-brand-new", title: "Brand New Doc" })],
+      todos: [],
+      hubAdapters: {
+        stampDraft: async () => {},
+        stampTodo: async () => {},
+      },
+    });
+    expect(concurrentResult.migratedDrafts).toBe(0);
+
+    releaseFirst();
+    const firstResult = await firstPromise;
+    expect(firstResult.migratedDrafts).toBe(2);
+    // Only the truly new doc triggered POST /api/tasks; existing title was linked directly
+    expect(postCalls).toHaveLength(1);
+    expect(stampedDrafts).toEqual([
+      { id: "d-existing", cloud_id: "cloud-mothers-1" },
+      { id: "d-brand-new", cloud_id: "cloud-new-1" },
+    ]);
+  });
 });

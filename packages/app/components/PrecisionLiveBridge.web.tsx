@@ -266,30 +266,51 @@ export function PrecisionLiveBridge({
   );
 
   const cloudWorkspace = useCloudWorkspace({ fallbackToMock: false });
-  const autoSyncedCloudBaseRef = useRef<string | null>(null);
+  const autoSyncInFlightRef = useRef(false);
+  const autoSyncedIdsRef = useRef<Set<string>>(new Set());
   useEffect(() => {
     if (cloudWorkspace.status !== "connected") {
-      autoSyncedCloudBaseRef.current = null;
+      autoSyncedIdsRef.current.clear();
       return;
     }
+    if (autoSyncInFlightRef.current) return;
     const pending = listUnmigratedLocalItems(hubTodos, hubDrafts);
-    if (pending.total === 0) return;
+    const freshDrafts = pending.drafts.filter(
+      (d) => !autoSyncedIdsRef.current.has(`draft:${d.id}`),
+    );
+    const freshTodos = pending.todos.filter(
+      (t) => !autoSyncedIdsRef.current.has(`todo:${t.id}`),
+    );
+    if (freshDrafts.length === 0 && freshTodos.length === 0) return;
     const cfg = loadCloudConfig();
     if (!cfg?.token) return;
-    const syncKey = `${cfg.baseUrl}:${pending.total}`;
-    if (autoSyncedCloudBaseRef.current === syncKey) return;
-    autoSyncedCloudBaseRef.current = syncKey;
+    for (const d of freshDrafts) autoSyncedIdsRef.current.add(`draft:${d.id}`);
+    for (const t of freshTodos) autoSyncedIdsRef.current.add(`todo:${t.id}`);
+    autoSyncInFlightRef.current = true;
     void migrateLocalDataToCloud({
       cloud: { baseUrl: cfg.baseUrl, token: cfg.token },
-      todos: hubTodos,
-      drafts: hubDrafts,
+      todos: freshTodos,
+      drafts: freshDrafts,
+      existingCloudDocs: cloudWorkspace.docs.map((doc) => ({
+        id: doc.id,
+        title: doc.title,
+        ref: doc.listKey,
+      })),
+      existingCloudTasks: cloudWorkspace.tasks.map((task) => ({
+        id: task.id,
+        title: task.title,
+        ref: task.ref,
+      })),
     })
       .then((res) => {
         if (res.migratedTodos > 0 || res.migratedDrafts > 0) {
           void Promise.all([syncFromRealHub(), cloudWorkspace.refresh()]);
         }
       })
-      .catch(() => {});
+      .catch(() => {})
+      .finally(() => {
+        autoSyncInFlightRef.current = false;
+      });
   }, [cloudWorkspace, hubDrafts, hubTodos, syncFromRealHub]);
   const wsSyncTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const wsSyncTranscriptRef = useRef<boolean>(false);
