@@ -156,6 +156,7 @@ export interface PrecisionWorkbenchProps {
       dueDate?: string | null;
       recurrence?: string | null;
       assigneeId?: string | null;
+      moveTo?: string | null;
       tags?: string[];
     },
   ) => Promise<void> | void;

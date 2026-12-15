@@ -809,6 +809,7 @@ export function PrecisionLiveBridge({
         dueDate?: string | null;
         recurrence?: string | null;
         assigneeId?: string | null;
+        moveTo?: string | null;
         tags?: string[];
       },
     ) => {
@@ -883,6 +884,7 @@ export function PrecisionLiveBridge({
           ...(patch.dueDate !== undefined ? { dueDate: patch.dueDate } : {}),
           ...(patch.recurrence !== undefined ? { recurrence: patch.recurrence } : {}),
           ...(patch.assigneeId !== undefined ? { assigneeId: patch.assigneeId } : {}),
+          ...(patch.moveTo !== undefined ? { moveTo: patch.moveTo } : {}),
           ...(patch.tags !== undefined ? { tags: patch.tags } : {}),
         });
         return;
@@ -906,6 +908,7 @@ export function PrecisionLiveBridge({
           ...(patch.dueDate !== undefined ? { due_date: patch.dueDate } : {}),
           ...(patch.recurrence !== undefined ? { recurrence: patch.recurrence } : {}),
           ...(patch.assigneeId !== undefined ? { assigneeId: patch.assigneeId } : {}),
+          ...(patch.moveTo !== undefined ? { moveTo: patch.moveTo } : {}),
           ...(patch.tags !== undefined ? { tags: patch.tags } : {}),
         });
       }

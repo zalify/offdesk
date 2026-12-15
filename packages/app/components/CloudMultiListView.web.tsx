@@ -2,16 +2,22 @@ import React, { useEffect, useMemo, useRef, useState } from "react";
 import { isImeComposingEvent } from "@/lib/imeGuard";
 import {
   ArrowUpRight,
+  Bell,
+  BellOff,
   Calendar,
   Check,
   ChevronDown,
   ChevronRight,
   Cloud,
+  Copy,
   Eye,
+  FolderInput,
+  Globe,
   KeyRound,
   Laptop,
   Loader2,
   MessageSquare,
+  Paperclip,
   Pencil,
   Plus,
   Repeat,
@@ -24,6 +30,7 @@ import {
   Terminal,
   Trash2,
   User,
+  Users,
   Wifi,
   X,
 } from "lucide-react";
@@ -41,7 +48,11 @@ import {
   type ItemCommentInfo,
   type TodoInfo,
 } from "@/lib/api";
-import type { CloudWorkspaceState } from "@/lib/cloudClient";
+import type {
+  CloudAttachmentItem,
+  CloudFollowersResult,
+  CloudWorkspaceState,
+} from "@/lib/cloudClient";
 import { MOCK_CLOUD_TASK_LISTS, MOCK_CLOUD_TASKS } from "@/lib/cloudMockData";
 import { cn } from "@/lib/cn";
 import { useI18n } from "@/lib/i18n";
@@ -56,6 +67,7 @@ import {
   CardFrameHeader,
   CardFrameTitle,
   CardPanel,
+  FileInput,
   Input,
   Menu,
   MenuItem,
@@ -724,6 +736,7 @@ export interface CloudMultiListViewProps {
       dueDate?: string | null;
       recurrence?: string | null;
       assigneeId?: string | null;
+      moveTo?: string | null;
       tags?: string[];
     },
   ) => Promise<void> | void;
@@ -809,6 +822,17 @@ export function CloudMultiListView({
   const [taskComments, setTaskComments] = useState<ItemCommentInfo[]>([]);
   const [commentDraft, setCommentDraft] = useState("");
   const [commentBusy, setCommentBusy] = useState(false);
+  const [taskAttachments, setTaskAttachments] = useState<CloudAttachmentItem[]>([]);
+  const [attachmentBlobUrls, setAttachmentBlobUrls] = useState<
+    Record<string, string>
+  >({});
+  const [uploadingAttachment, setUploadingAttachment] = useState(false);
+  const attachmentInputRef = useRef<HTMLInputElement | null>(null);
+  const [taskFollowers, setTaskFollowers] =
+    useState<CloudFollowersResult | null>(null);
+  const [togglingFollow, setTogglingFollow] = useState(false);
+  const [shareBusy, setShareBusy] = useState(false);
+  const [shareCopied, setShareCopied] = useState(false);
   const [descMode, setDescMode] = useState<"preview" | "edit">("preview");
   const [savingEdit, setSavingEdit] = useState(false);
   const [deletingId, setDeletingId] = useState<string | null>(null);
@@ -1056,6 +1080,157 @@ export function CloudMultiListView({
     };
   }, [cloudWorkspace, selectedHubTodo, selectedTask?.id]);
 
+  // Hydrate Cloud task attachments & followers
+  useEffect(() => {
+    setShareCopied(false);
+    if (!selectedTask) {
+      setTaskAttachments([]);
+      setTaskFollowers(null);
+      return;
+    }
+    const isCloudTask =
+      !selectedHubTodo &&
+      !isPromotableLocalTask(selectedTask) &&
+      cloudWorkspace?.status === "connected";
+    if (!isCloudTask || !cloudWorkspace) {
+      setTaskAttachments([]);
+      setTaskFollowers(null);
+      return;
+    }
+    let cancelled = false;
+    const createdBlobUrls: string[] = [];
+    void cloudWorkspace
+      .listAttachments(selectedTask.id)
+      .then(async (items) => {
+        if (cancelled) return;
+        setTaskAttachments(items);
+        const imageItems = items.filter((a) =>
+          a.contentType.startsWith("image/"),
+        );
+        const pairs = await Promise.all(
+          imageItems.map(async (att) => {
+            try {
+              const url = await cloudWorkspace.fetchAttachmentBlobUrl(
+                att.thumbUrl || att.url,
+              );
+              createdBlobUrls.push(url);
+              return [att.id, url] as const;
+            } catch {
+              return null;
+            }
+          }),
+        );
+        if (cancelled) return;
+        const map: Record<string, string> = {};
+        for (const pair of pairs) {
+          if (pair) map[pair[0]] = pair[1];
+        }
+        setAttachmentBlobUrls(map);
+      })
+      .catch(() => {
+        if (!cancelled) setTaskAttachments([]);
+      });
+    void cloudWorkspace
+      .listFollowers(selectedTask.id)
+      .then((res) => {
+        if (!cancelled) setTaskFollowers(res);
+      })
+      .catch(() => {
+        if (!cancelled) setTaskFollowers(null);
+      });
+    return () => {
+      cancelled = true;
+      for (const url of createdBlobUrls) {
+        try {
+          URL.revokeObjectURL(url);
+        } catch {
+          // Ignore revoke errors.
+        }
+      }
+      setAttachmentBlobUrls({});
+    };
+  }, [cloudWorkspace, selectedHubTodo, selectedTask?.id]);
+
+  const handleUploadTaskAttachments = async (
+    task: CloudTaskItem,
+    files: FileList | null,
+  ) => {
+    if (!files || files.length === 0 || !cloudWorkspace) return;
+    setUploadingAttachment(true);
+    try {
+      for (const file of Array.from(files)) {
+        const created = await cloudWorkspace.uploadAttachment(task.id, file);
+        setTaskAttachments((prev) => [...prev, created]);
+        if (created.contentType.startsWith("image/")) {
+          const blobUrl = URL.createObjectURL(file);
+          setAttachmentBlobUrls((prev) => ({ ...prev, [created.id]: blobUrl }));
+        }
+      }
+    } finally {
+      setUploadingAttachment(false);
+      if (attachmentInputRef.current) {
+        attachmentInputRef.current.value = "";
+      }
+    }
+  };
+
+  const handleDeleteTaskAttachment = async (
+    task: CloudTaskItem,
+    attachmentId: string,
+  ) => {
+    if (!cloudWorkspace) return;
+    setTaskAttachments((prev) => prev.filter((a) => a.id !== attachmentId));
+    await cloudWorkspace.deleteAttachment(task.id, attachmentId).catch(() => {});
+  };
+
+  const handleOpenTaskAttachment = async (att: CloudAttachmentItem) => {
+    if (!cloudWorkspace) return;
+    try {
+      const blobUrl = await cloudWorkspace.fetchAttachmentBlobUrl(att.url);
+      window.open(blobUrl, "_blank", "noopener,noreferrer");
+    } catch {
+      // Ignore fetch failure
+    }
+  };
+
+  const handleToggleFollowTask = async (task: CloudTaskItem) => {
+    if (!cloudWorkspace || togglingFollow) return;
+    const nextFollowing = !(taskFollowers?.following ?? false);
+    setTogglingFollow(true);
+    try {
+      const updated = await cloudWorkspace.setFollowing(task.id, nextFollowing);
+      setTaskFollowers(updated);
+    } finally {
+      setTogglingFollow(false);
+    }
+  };
+
+  const handleToggleTaskPublicShare = async (task: CloudTaskItem) => {
+    if (!cloudWorkspace || shareBusy) return;
+    setShareBusy(true);
+    try {
+      const nextPublic = !task.publicToken;
+      const res = await cloudWorkspace.setTaskPublic(task.id, nextPublic);
+      if (res.shareUrl && typeof navigator !== "undefined" && navigator.clipboard) {
+        await navigator.clipboard.writeText(res.shareUrl).catch(() => {});
+        setShareCopied(true);
+        window.setTimeout(() => setShareCopied(false), 2000);
+      }
+    } finally {
+      setShareBusy(false);
+    }
+  };
+
+  const handleCopyTaskShareUrl = async (task: CloudTaskItem) => {
+    if (!cloudWorkspace || !task.publicToken) return;
+    const url = `${cloudWorkspace.baseUrl}/s/${encodeURIComponent(task.publicToken)}`;
+    if (typeof navigator !== "undefined" && navigator.clipboard) {
+      await navigator.clipboard.writeText(url).catch(() => {});
+      setShareCopied(true);
+      window.setTimeout(() => setShareCopied(false), 2000);
+    }
+  };
+
   const handleSubmitTaskComment = async (task: CloudTaskItem) => {
     const trimmed = commentDraft.trim();
     if (!trimmed || commentBusy) return;
@@ -1257,6 +1432,64 @@ export function CloudMultiListView({
                 <ArrowUpRight size={12} strokeWidth={1.8} />
                 <span>{isZh ? "转云端" : "Cloud"}</span>
               </Button>
+            ) : null}
+
+            {!localTodo &&
+            !promotable &&
+            cloudWorkspace?.status === "connected" ? (
+              <div className="inline-flex items-center gap-1">
+                <Button
+                  type="button"
+                  variant={task.publicToken ? "secondary" : "ghost"}
+                  size="xs"
+                  disabled={shareBusy}
+                  onClick={() => void handleToggleTaskPublicShare(task)}
+                  data-testid="task-detail-public-share-toggle"
+                  title={
+                    task.publicToken
+                      ? isZh
+                        ? "关闭公开只读链接"
+                        : "Stop public sharing"
+                      : isZh
+                        ? "开启公开只读链接并复制"
+                        : "Share public read-only link"
+                  }
+                  className={cn(
+                    "gap-1",
+                    task.publicToken
+                      ? "text-brand"
+                      : "text-foreground-muted hover:text-foreground",
+                  )}
+                >
+                  <Globe size={12} strokeWidth={1.8} />
+                  <span className="hidden sm:inline">
+                    {task.publicToken
+                      ? isZh
+                        ? "已公开"
+                        : "Public"
+                      : isZh
+                        ? "分享"
+                        : "Share"}
+                  </span>
+                </Button>
+                {task.publicToken ? (
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="icon-xs"
+                    onClick={() => void handleCopyTaskShareUrl(task)}
+                    aria-label={isZh ? "复制公开链接" : "Copy public link"}
+                    title={isZh ? "复制公开链接" : "Copy public link"}
+                    className="text-foreground-muted hover:text-foreground"
+                  >
+                    {shareCopied ? (
+                      <Check size={12} className="text-success" />
+                    ) : (
+                      <Copy size={12} />
+                    )}
+                  </Button>
+                ) : null}
+              </div>
             ) : null}
 
             {onDeleteLocalTask &&
@@ -1693,8 +1926,234 @@ export function CloudMultiListView({
                   />
                 ) : null}
               </div>
+
+              {!localTodo &&
+              !promotable &&
+              cloudWorkspace?.status === "connected" &&
+              (cloudWorkspace.lists?.length ?? 0) > 1 &&
+              onUpdateLocalTask ? (
+                <>
+                  <span className="inline-flex items-center gap-1 text-foreground-muted">
+                    <FolderInput size={11} />
+                    <span>{isZh ? "所属列表" : "List"}</span>
+                  </span>
+                  <div>
+                    {(() => {
+                      const moveItems: Record<string, string> = {};
+                      for (const l of cloudWorkspace.lists) {
+                        const key = l.kind === "personal" ? "__personal__" : l.id;
+                        moveItems[key] =
+                          l.kind === "personal"
+                            ? `${l.key} · ${isZh ? "个人" : "Personal"}`
+                            : `${l.key} · ${l.name}`;
+                      }
+                      const currentMoveValue = task.teamId || "__personal__";
+                      const currentMoveLabel =
+                        moveItems[currentMoveValue] ??
+                        (task.teamId
+                          ? task.listKey
+                          : isZh
+                            ? "个人"
+                            : "Personal");
+                      return (
+                        <Select
+                          items={moveItems}
+                          value={currentMoveValue}
+                          onValueChange={(value) => {
+                            if (
+                              typeof value !== "string" ||
+                              value === currentMoveValue
+                            ) {
+                              return;
+                            }
+                            void onUpdateLocalTask(task.id, {
+                              moveTo: value === "__personal__" ? null : value,
+                            });
+                          }}
+                        >
+                          <SelectTrigger
+                            size="sm"
+                            className="w-auto min-w-[140px]"
+                            data-testid="task-detail-move-list-select"
+                          >
+                            <SelectValue>{currentMoveLabel}</SelectValue>
+                          </SelectTrigger>
+                          <SelectPopup>
+                            {cloudWorkspace.lists.map((l) => {
+                              const val =
+                                l.kind === "personal" ? "__personal__" : l.id;
+                              return (
+                                <SelectItem key={val} value={val}>
+                                  {moveItems[val]}
+                                </SelectItem>
+                              );
+                            })}
+                          </SelectPopup>
+                        </Select>
+                      );
+                    })()}
+                  </div>
+                </>
+              ) : null}
+
+              {!localTodo &&
+              !promotable &&
+              cloudWorkspace?.status === "connected" ? (
+                <>
+                  <span className="inline-flex items-center gap-1 text-foreground-muted">
+                    <Users size={11} />
+                    <span>{isZh ? "关注人" : "Followers"}</span>
+                  </span>
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    {(taskFollowers?.followers ?? []).map((f) => (
+                      <Badge
+                        key={f.id}
+                        variant="secondary"
+                        size="sm"
+                        className="font-normal"
+                      >
+                        {f.name}
+                      </Badge>
+                    ))}
+                    <Button
+                      type="button"
+                      variant={taskFollowers?.following ? "secondary" : "outline"}
+                      size="xs"
+                      disabled={togglingFollow}
+                      onClick={() => void handleToggleFollowTask(task)}
+                      data-testid="task-detail-follow-toggle"
+                      className="gap-1"
+                    >
+                      {taskFollowers?.following ? (
+                        <BellOff size={11} />
+                      ) : (
+                        <Bell size={11} />
+                      )}
+                      <span>
+                        {taskFollowers?.following
+                          ? isZh
+                            ? "已关注"
+                            : "Following"
+                          : isZh
+                            ? "关注"
+                            : "Follow"}
+                      </span>
+                    </Button>
+                  </div>
+                </>
+              ) : null}
             </div>
           </div>
+
+          {!localTodo &&
+          !promotable &&
+          cloudWorkspace?.status === "connected" ? (
+            <div className="flex flex-col gap-2.5 rounded-xl border border-border-outline/80 bg-surface-subtle/50 p-3">
+              <div className="flex items-center justify-between gap-2">
+                <span className="inline-flex items-center gap-1.5 font-sans text-xs font-semibold text-foreground">
+                  <Paperclip size={12} className="text-foreground-muted" />
+                  <span>{isZh ? "附件" : "Attachments"}</span>
+                  {taskAttachments.length > 0 ? (
+                    <span className="font-mono text-[11px] font-normal text-foreground-muted">
+                      ({taskAttachments.length})
+                    </span>
+                  ) : null}
+                </span>
+                <FileInput
+                  inputRef={attachmentInputRef}
+                  multiple
+                  className="hidden"
+                  onChange={(e) =>
+                    void handleUploadTaskAttachments(task, e.target.files)
+                  }
+                />
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="xs"
+                  disabled={uploadingAttachment}
+                  onClick={() => attachmentInputRef.current?.click()}
+                  data-testid="task-detail-upload-attachment"
+                  className="gap-1"
+                >
+                  {uploadingAttachment ? (
+                    <Loader2 size={11} className="animate-spin" />
+                  ) : (
+                    <Plus size={11} />
+                  )}
+                  <span>{isZh ? "上传附件" : "Upload"}</span>
+                </Button>
+              </div>
+              {taskAttachments.length > 0 ? (
+                <div className="flex flex-wrap gap-2">
+                  {taskAttachments.map((att) => {
+                    const isImg = att.contentType.startsWith("image/");
+                    const thumb = attachmentBlobUrls[att.id];
+                    const sizeKb = Math.max(1, Math.round(att.size / 1024));
+                    return (
+                      <div
+                        key={att.id}
+                        className="group relative flex items-center gap-2 rounded-lg border border-border-outline bg-surface px-2 py-1.5 text-xs"
+                      >
+                        <UnstyledAction
+                          onClick={() => void handleOpenTaskAttachment(att)}
+                          className="flex min-w-0 items-center gap-2 text-left"
+                        >
+                          {isImg && thumb ? (
+                            <img
+                              src={thumb}
+                              alt={att.name || "attachment"}
+                              className="h-9 w-9 shrink-0 rounded object-cover"
+                            />
+                          ) : (
+                            <Paperclip
+                              size={13}
+                              className="shrink-0 text-foreground-muted"
+                            />
+                          )}
+                          <span className="flex min-w-0 flex-col">
+                            <span className="max-w-[160px] truncate font-medium text-foreground">
+                              {att.name ||
+                                (isImg
+                                  ? isZh
+                                    ? "图片附件"
+                                    : "Image"
+                                  : isZh
+                                    ? "文件附件"
+                                    : "File")}
+                            </span>
+                            <span className="font-mono text-[10px] text-foreground-muted">
+                              {sizeKb >= 1024
+                                ? `${(sizeKb / 1024).toFixed(1)} MB`
+                                : `${sizeKb} KB`}
+                            </span>
+                          </span>
+                        </UnstyledAction>
+                        <Button
+                          type="button"
+                          variant="ghost"
+                          size="icon-xs"
+                          onClick={() =>
+                            void handleDeleteTaskAttachment(task, att.id)
+                          }
+                          aria-label={isZh ? "删除附件" : "Delete attachment"}
+                          className="h-5 w-5 shrink-0 text-foreground-muted hover:text-danger"
+                        >
+                          <X size={11} />
+                        </Button>
+                      </div>
+                    );
+                  })}
+                </div>
+              ) : (
+                <span className="text-[11.5px] text-foreground-muted">
+                  {isZh
+                    ? "暂无附件，支持上传图片、PDF、文档等文件"
+                    : "No attachments yet. Upload images, PDFs, or files."}
+                </span>
+              )}
+            </div>
+          ) : null}
 
           {/* Section 2: Agent Assignment Card */}
           <div className="flex flex-col gap-2.5 rounded-xl border border-border-outline/80 bg-surface-subtle/50 p-3">
@@ -2448,6 +2907,54 @@ export function CloudMultiListView({
                                       ? originList.name
                                       : task.listKey}
                                   </Badge>
+                                ) : null}
+                                {task.assigneeName ? (
+                                  <span
+                                    className="inline-flex items-center gap-0.5 rounded bg-surface-muted px-1.5 py-0 text-[10.5px] text-foreground-secondary"
+                                    title={
+                                      isZh
+                                        ? `负责人：${task.assigneeName}`
+                                        : `Assignee: ${task.assigneeName}`
+                                    }
+                                  >
+                                    <User size={9.5} className="shrink-0 opacity-75" />
+                                    <span className="max-w-[76px] truncate">
+                                      {task.assigneeName}
+                                    </span>
+                                  </span>
+                                ) : null}
+                                {(task.attachmentCount ?? 0) > 0 ? (
+                                  <span
+                                    className="inline-flex items-center gap-0.5 font-mono text-[10.5px] text-foreground-muted"
+                                    title={
+                                      isZh
+                                        ? `${task.attachmentCount} 个附件`
+                                        : `${task.attachmentCount} attachment(s)`
+                                    }
+                                  >
+                                    <Paperclip size={10} className="shrink-0 opacity-80" />
+                                    <span>{task.attachmentCount}</span>
+                                  </span>
+                                ) : null}
+                                {(task.commentCount ?? 0) > 0 ? (
+                                  <span
+                                    className="inline-flex items-center gap-0.5 font-mono text-[10.5px] text-foreground-muted"
+                                    title={
+                                      isZh
+                                        ? `${task.commentCount} 条评论`
+                                        : `${task.commentCount} comment(s)`
+                                    }
+                                  >
+                                    <MessageSquare size={10} className="shrink-0 opacity-80" />
+                                    <span>{task.commentCount}</span>
+                                  </span>
+                                ) : null}
+                                {task.publicToken ? (
+                                  <Globe
+                                    size={10}
+                                    className="shrink-0 text-brand opacity-80"
+                                    aria-label={isZh ? "已公开分享" : "Publicly shared"}
+                                  />
                                 ) : null}
                                 {rowTags.slice(0, 2).map((tag) => (
                                   <span

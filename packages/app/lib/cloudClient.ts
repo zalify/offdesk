@@ -85,6 +85,38 @@ export interface CloudUpdateTaskInput {
   dueHasTime?: boolean
   reminderMinutes?: number | null
   recurrence?: string | null
+  /** Target team id to move this task into, or `null` to move to personal list. */
+  moveTo?: string | null
+}
+
+export interface CloudAttachmentItem {
+  id: string
+  url: string
+  thumbUrl: string | null
+  contentType: string
+  name: string | null
+  size: number
+  width: number
+  height: number
+  duration: number | null
+  createdAt: string
+}
+
+export interface CloudFollowerItem {
+  id: string
+  name: string
+  username?: string | null
+  image?: string | null
+}
+
+export interface CloudFollowersResult {
+  following: boolean
+  followers: CloudFollowerItem[]
+}
+
+export interface CloudPublicShareResult {
+  publicToken: string | null
+  shareUrl: string | null
 }
 
 export interface CloudCommentItem {
@@ -170,6 +202,14 @@ export interface CloudWorkspaceState extends CloudWorkspaceSnapshot {
   listComments(taskOrDocId: string): Promise<CloudCommentItem[]>
   addComment(taskOrDocId: string, body: string): Promise<CloudCommentItem>
   deleteComment(taskOrDocId: string, commentId: string): Promise<void>
+  listAttachments(taskId: string): Promise<CloudAttachmentItem[]>
+  uploadAttachment(taskId: string, file: File): Promise<CloudAttachmentItem>
+  deleteAttachment(taskId: string, attachmentId: string): Promise<void>
+  fetchAttachmentBlobUrl(urlPath: string): Promise<string>
+  listFollowers(taskId: string): Promise<CloudFollowersResult>
+  setFollowing(taskId: string, following: boolean): Promise<CloudFollowersResult>
+  setTaskPublic(taskOrDocId: string, isPublic: boolean): Promise<CloudPublicShareResult>
+  setCanvasPublic(canvasId: string, isPublic: boolean): Promise<CloudPublicShareResult>
 }
 
 export class CloudApiError extends Error {
@@ -360,6 +400,7 @@ function cloudTaskRecordToItem(
     assigneeName: rec.assignee?.name ?? null,
     commentCount: typeof rec.commentCount === 'number' ? rec.commentCount : 0,
     attachmentCount: typeof rec.attachmentCount === 'number' ? rec.attachmentCount : 0,
+    publicToken: rec.publicToken ?? null,
     version: typeof rec.version === 'number' ? rec.version : undefined,
     createdAt: rec.createdAt ?? null,
     updatedAt: rec.updatedAt ?? null,
@@ -714,6 +755,7 @@ export class CloudClient {
         tags: Array.isArray(rec.tags) ? rec.tags : [],
         updatedAt: Date.parse(rec.updatedAt) || Date.now(),
         excerpt: rec.description?.slice(0, 200) ?? '',
+        publicToken: rec.publicToken ?? null,
       }))
     }
   }
@@ -751,6 +793,7 @@ export class CloudClient {
       ...(patch.dueHasTime !== undefined ? { dueHasTime: patch.dueHasTime } : {}),
       ...(patch.reminderMinutes !== undefined ? { reminderMinutes: patch.reminderMinutes } : {}),
       ...(patch.recurrence !== undefined ? { recurrence: patch.recurrence } : {}),
+      ...(patch.moveTo !== undefined ? { moveTo: patch.moveTo } : {}),
     }
     let rec: CloudTaskRecord
     try {
@@ -911,6 +954,114 @@ export class CloudClient {
     )
   }
 
+  async listAttachments(taskId: string): Promise<CloudAttachmentItem[]> {
+    const payload = await this.requestDirectJson<unknown>(
+      'GET',
+      `/tasks/${encodeURIComponent(taskId)}/attachments`,
+    )
+    return extractArrayPayload<CloudAttachmentItem>(payload, 'attachments')
+  }
+
+  async uploadAttachment(taskId: string, file: File): Promise<CloudAttachmentItem> {
+    const form = new FormData()
+    form.append('file', file, file.name)
+    const url = `${this.baseUrl}/api/tasks/${encodeURIComponent(taskId)}/attachments`
+    const headers: Record<string, string> = { Accept: 'application/json' }
+    if (this.token) {
+      headers.Authorization = `Bearer ${this.token}`
+    }
+    const response = await this.fetchImpl(url, {
+      method: 'POST',
+      headers,
+      body: form,
+    })
+    const text = await response.text()
+    const parsed = text ? JSON.parse(text) : null
+    if (!response.ok) {
+      const msg =
+        parsed && typeof parsed === 'object' && typeof parsed.error === 'string'
+          ? parsed.error
+          : response.statusText || `HTTP ${response.status}`
+      throw new CloudApiError(msg, { status: response.status })
+    }
+    return parsed as CloudAttachmentItem
+  }
+
+  async deleteAttachment(taskId: string, attachmentId: string): Promise<void> {
+    await this.requestDirectJson<void>(
+      'DELETE',
+      `/tasks/${encodeURIComponent(taskId)}/attachments/${encodeURIComponent(attachmentId)}`,
+    )
+  }
+
+  async fetchAttachmentBlobUrl(urlPath: string): Promise<string> {
+    const fullUrl = urlPath.startsWith('http')
+      ? urlPath
+      : `${this.baseUrl}${urlPath.startsWith('/') ? '' : '/'}${urlPath}`
+    const headers: Record<string, string> = {}
+    if (this.token) {
+      headers.Authorization = `Bearer ${this.token}`
+    }
+    const response = await this.fetchImpl(fullUrl, { method: 'GET', headers })
+    if (!response.ok) {
+      throw new CloudApiError(`Failed to fetch attachment (${response.status})`, {
+        status: response.status,
+      })
+    }
+    const blob = await response.blob()
+    return URL.createObjectURL(blob)
+  }
+
+  async listFollowers(taskId: string): Promise<CloudFollowersResult> {
+    const res = await this.requestDirectJson<{
+      following?: boolean
+      followers?: CloudFollowerItem[]
+    }>('GET', `/tasks/${encodeURIComponent(taskId)}/followers`)
+    return {
+      following: Boolean(res?.following),
+      followers: Array.isArray(res?.followers) ? res.followers : [],
+    }
+  }
+
+  async setFollowing(taskId: string, following: boolean): Promise<CloudFollowersResult> {
+    const res = await this.requestDirectJson<{
+      following?: boolean
+      followers?: CloudFollowerItem[]
+    }>('PUT', `/tasks/${encodeURIComponent(taskId)}/followers`, {
+      body: { following },
+    })
+    return {
+      following: Boolean(res?.following),
+      followers: Array.isArray(res?.followers) ? res.followers : [],
+    }
+  }
+
+  async setTaskPublic(taskOrDocId: string, isPublic: boolean): Promise<CloudPublicShareResult> {
+    const rec = await this.requestDirectJson<{ publicToken?: string | null }>(
+      'PUT',
+      `/tasks/${encodeURIComponent(taskOrDocId)}/public`,
+      { body: { public: isPublic } },
+    )
+    const publicToken = rec?.publicToken ?? null
+    return {
+      publicToken,
+      shareUrl: publicToken ? `${this.baseUrl}/s/${encodeURIComponent(publicToken)}` : null,
+    }
+  }
+
+  async setCanvasPublic(canvasId: string, isPublic: boolean): Promise<CloudPublicShareResult> {
+    const rec = await this.requestDirectJson<{ publicToken?: string | null }>(
+      'PUT',
+      `/canvases/${encodeURIComponent(canvasId)}/public`,
+      { body: { public: isPublic } },
+    )
+    const publicToken = rec?.publicToken ?? null
+    return {
+      publicToken,
+      shareUrl: publicToken ? `${this.baseUrl}/s/c/${encodeURIComponent(publicToken)}` : null,
+    }
+  }
+
   async fetchCanvases(docId?: string): Promise<CloudCanvasSummary[]> {
     try {
       const payload = await this.requestJson<unknown>('GET', '/canvases', {
@@ -1026,6 +1177,14 @@ export interface CloudWorkspaceController {
   listComments(taskOrDocId: string): Promise<CloudCommentItem[]>
   addComment(taskOrDocId: string, body: string): Promise<CloudCommentItem>
   deleteComment(taskOrDocId: string, commentId: string): Promise<void>
+  listAttachments(taskId: string): Promise<CloudAttachmentItem[]>
+  uploadAttachment(taskId: string, file: File): Promise<CloudAttachmentItem>
+  deleteAttachment(taskId: string, attachmentId: string): Promise<void>
+  fetchAttachmentBlobUrl(urlPath: string): Promise<string>
+  listFollowers(taskId: string): Promise<CloudFollowersResult>
+  setFollowing(taskId: string, following: boolean): Promise<CloudFollowersResult>
+  setTaskPublic(taskOrDocId: string, isPublic: boolean): Promise<CloudPublicShareResult>
+  setCanvasPublic(canvasId: string, isPublic: boolean): Promise<CloudPublicShareResult>
 }
 
 function buildLoggedOutSnapshot(
@@ -1376,6 +1535,17 @@ export function createCloudWorkspaceController(
           }
         }
       }
+      let optimisticTeamId = existing.teamId
+      let optimisticListKey = existing.listKey
+      if (patch.moveTo !== undefined) {
+        optimisticTeamId = patch.moveTo
+        const targetList = patch.moveTo
+          ? snapshot.lists.find((l) => l.id === patch.moveTo)
+          : snapshot.lists.find((l) => l.kind === 'personal')
+        if (targetList?.key) {
+          optimisticListKey = targetList.key
+        }
+      }
       const optimistic: CloudTaskItem = {
         ...existing,
         ...(patch.title !== undefined ? { title: patch.title } : {}),
@@ -1383,6 +1553,9 @@ export function createCloudWorkspaceController(
         ...(patch.status !== undefined ? { status: patch.status } : {}),
         ...(patch.assigneeId !== undefined
           ? { assigneeId: patch.assigneeId, assigneeName: optimisticAssigneeName }
+          : {}),
+        ...(patch.moveTo !== undefined
+          ? { teamId: optimisticTeamId, listKey: optimisticListKey }
           : {}),
         ...(patch.tags !== undefined ? { tags: patch.tags } : {}),
         ...(patch.startDate !== undefined ? { startDate: patch.startDate } : {}),
@@ -1413,7 +1586,10 @@ export function createCloudWorkspaceController(
                 ...t,
                 ...updated,
                 listKey: updated.listKey || t.listKey,
-                teamId: updated.teamId ?? t.teamId,
+                teamId:
+                  patch.moveTo !== undefined
+                    ? (updated.teamId ?? patch.moveTo)
+                    : (updated.teamId ?? t.teamId),
               }
             : t,
         ),
@@ -1513,6 +1689,88 @@ export function createCloudWorkspaceController(
     return createActiveClient().deleteComment(taskOrDocId, commentId)
   }
 
+  async function listAttachments(taskId: string): Promise<CloudAttachmentItem[]> {
+    await ensureFreshToken()
+    return createActiveClient().listAttachments(taskId)
+  }
+
+  async function uploadAttachment(taskId: string, file: File): Promise<CloudAttachmentItem> {
+    await ensureFreshToken()
+    const created = await createActiveClient().uploadAttachment(taskId, file)
+    setSnapshot({
+      ...snapshot,
+      tasks: snapshot.tasks.map((t) =>
+        t.id === taskId ? { ...t, attachmentCount: (t.attachmentCount ?? 0) + 1 } : t,
+      ),
+      lastSyncedAt: Date.now(),
+    })
+    return created
+  }
+
+  async function deleteAttachment(taskId: string, attachmentId: string): Promise<void> {
+    await ensureFreshToken()
+    await createActiveClient().deleteAttachment(taskId, attachmentId)
+    setSnapshot({
+      ...snapshot,
+      tasks: snapshot.tasks.map((t) =>
+        t.id === taskId
+          ? { ...t, attachmentCount: Math.max(0, (t.attachmentCount ?? 1) - 1) }
+          : t,
+      ),
+      lastSyncedAt: Date.now(),
+    })
+  }
+
+  async function fetchAttachmentBlobUrl(urlPath: string): Promise<string> {
+    await ensureFreshToken()
+    return createActiveClient().fetchAttachmentBlobUrl(urlPath)
+  }
+
+  async function listFollowers(taskId: string): Promise<CloudFollowersResult> {
+    await ensureFreshToken()
+    return createActiveClient().listFollowers(taskId)
+  }
+
+  async function setFollowing(taskId: string, following: boolean): Promise<CloudFollowersResult> {
+    await ensureFreshToken()
+    return createActiveClient().setFollowing(taskId, following)
+  }
+
+  async function setTaskPublic(
+    taskOrDocId: string,
+    isPublic: boolean,
+  ): Promise<CloudPublicShareResult> {
+    await ensureFreshToken()
+    const result = await createActiveClient().setTaskPublic(taskOrDocId, isPublic)
+    setSnapshot({
+      ...snapshot,
+      tasks: snapshot.tasks.map((t) =>
+        t.id === taskOrDocId ? { ...t, publicToken: result.publicToken } : t,
+      ),
+      docs: snapshot.docs.map((d) =>
+        d.id === taskOrDocId ? { ...d, publicToken: result.publicToken } : d,
+      ),
+      lastSyncedAt: Date.now(),
+    })
+    return result
+  }
+
+  async function setCanvasPublic(
+    canvasId: string,
+    isPublic: boolean,
+  ): Promise<CloudPublicShareResult> {
+    await ensureFreshToken()
+    const result = await createActiveClient().setCanvasPublic(canvasId, isPublic)
+    setSnapshot({
+      ...snapshot,
+      canvases: snapshot.canvases.map((c) =>
+        c.id === canvasId ? { ...c, publicToken: result.publicToken } : c,
+      ),
+      lastSyncedAt: Date.now(),
+    })
+    return result
+  }
+
   return {
     getSnapshot: () => snapshot,
     subscribe(listener: () => void): () => void {
@@ -1536,6 +1794,14 @@ export function createCloudWorkspaceController(
     listComments,
     addComment,
     deleteComment,
+    listAttachments,
+    uploadAttachment,
+    deleteAttachment,
+    fetchAttachmentBlobUrl,
+    listFollowers,
+    setFollowing,
+    setTaskPublic,
+    setCanvasPublic,
   }
 }
 
@@ -1644,6 +1910,38 @@ export function useCloudWorkspace(
     (taskOrDocId: string, commentId: string) => controller.deleteComment(taskOrDocId, commentId),
     [controller],
   )
+  const listAttachments = useCallback(
+    (taskId: string) => controller.listAttachments(taskId),
+    [controller],
+  )
+  const uploadAttachment = useCallback(
+    (taskId: string, file: File) => controller.uploadAttachment(taskId, file),
+    [controller],
+  )
+  const deleteAttachment = useCallback(
+    (taskId: string, attachmentId: string) => controller.deleteAttachment(taskId, attachmentId),
+    [controller],
+  )
+  const fetchAttachmentBlobUrl = useCallback(
+    (urlPath: string) => controller.fetchAttachmentBlobUrl(urlPath),
+    [controller],
+  )
+  const listFollowers = useCallback(
+    (taskId: string) => controller.listFollowers(taskId),
+    [controller],
+  )
+  const setFollowing = useCallback(
+    (taskId: string, following: boolean) => controller.setFollowing(taskId, following),
+    [controller],
+  )
+  const setTaskPublic = useCallback(
+    (taskOrDocId: string, isPublic: boolean) => controller.setTaskPublic(taskOrDocId, isPublic),
+    [controller],
+  )
+  const setCanvasPublic = useCallback(
+    (canvasId: string, isPublic: boolean) => controller.setCanvasPublic(canvasId, isPublic),
+    [controller],
+  )
 
   return {
     ...snapshot,
@@ -1661,5 +1959,13 @@ export function useCloudWorkspace(
     listComments,
     addComment,
     deleteComment,
+    listAttachments,
+    uploadAttachment,
+    deleteAttachment,
+    fetchAttachmentBlobUrl,
+    listFollowers,
+    setFollowing,
+    setTaskPublic,
+    setCanvasPublic,
   }
 }

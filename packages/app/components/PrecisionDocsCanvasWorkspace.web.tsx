@@ -5,8 +5,10 @@ import {
   Check,
   CheckSquare,
   Cloud,
+  Copy,
   Eye,
   FileText,
+  Globe,
   Layers,
   Loader2,
   Maximize2,
@@ -487,6 +489,49 @@ export function PrecisionDocsCanvasWorkspace({
     [scopedDrafts, selectedId],
   );
 
+  const [cloudShareBusy, setCloudShareBusy] = useState(false);
+  const [cloudShareCopied, setCloudShareCopied] = useState(false);
+
+  const selectedCloudDocSummary = useMemo(() => {
+    if (!selectedDoc || !cloudConnected || !isCloudOnlyDocId(selectedDoc.id)) {
+      return null;
+    }
+    const cloudId = extractCloudDocId(selectedDoc.id);
+    return (cloudWorkspace?.docs ?? []).find((d) => d.id === cloudId) ?? null;
+  }, [cloudConnected, cloudWorkspace?.docs, selectedDoc]);
+
+  const handleToggleCloudDocShare = useCallback(async () => {
+    if (!cloudWorkspace || !selectedCloudDocSummary || cloudShareBusy) return;
+    setCloudShareBusy(true);
+    try {
+      const res = await cloudWorkspace.setTaskPublic(
+        selectedCloudDocSummary.id,
+        !selectedCloudDocSummary.publicToken,
+      );
+      if (
+        res.shareUrl &&
+        typeof navigator !== "undefined" &&
+        navigator.clipboard
+      ) {
+        await navigator.clipboard.writeText(res.shareUrl).catch(() => {});
+        setCloudShareCopied(true);
+        window.setTimeout(() => setCloudShareCopied(false), 2000);
+      }
+    } finally {
+      setCloudShareBusy(false);
+    }
+  }, [cloudShareBusy, cloudWorkspace, selectedCloudDocSummary]);
+
+  const handleCopyCloudDocShareUrl = useCallback(async () => {
+    if (!cloudWorkspace || !selectedCloudDocSummary?.publicToken) return;
+    const url = `${cloudWorkspace.baseUrl}/s/${encodeURIComponent(selectedCloudDocSummary.publicToken)}`;
+    if (typeof navigator !== "undefined" && navigator.clipboard) {
+      await navigator.clipboard.writeText(url).catch(() => {});
+      setCloudShareCopied(true);
+      window.setTimeout(() => setCloudShareCopied(false), 2000);
+    }
+  }, [cloudWorkspace, selectedCloudDocSummary]);
+
   // Sync editor buffers when switching selected doc; auto-open Canvas for wireframe docs
   useEffect(() => {
     setViewingVersion(null);
@@ -943,6 +988,58 @@ export function PrecisionDocsCanvasWorkspace({
             >
               <Share2 size={13} strokeWidth={1.8} />
             </LazyShareButton>
+          ) : selectedCloudDocSummary && cloudWorkspace ? (
+            <div className="inline-flex items-center gap-0.5">
+              <Button
+                type="button"
+                variant={selectedCloudDocSummary.publicToken ? "secondary" : "ghost"}
+                size="xs"
+                disabled={cloudShareBusy}
+                onClick={() => void handleToggleCloudDocShare()}
+                data-testid="cloud-doc-public-share-toggle"
+                title={
+                  selectedCloudDocSummary.publicToken
+                    ? isZh
+                      ? "关闭公开只读链接"
+                      : "Stop public sharing"
+                    : isZh
+                      ? "开启公开只读链接并复制"
+                      : "Share public read-only link"
+                }
+                className={cn(
+                  "gap-1 px-1.5 sm:px-2",
+                  selectedCloudDocSummary.publicToken
+                    ? "text-brand"
+                    : "text-foreground-muted hover:text-foreground",
+                )}
+              >
+                <Globe size={12} strokeWidth={1.8} />
+                <span className="hidden sm:inline">
+                  {selectedCloudDocSummary.publicToken
+                    ? isZh
+                      ? "已公开"
+                      : "Public"
+                    : isZh
+                      ? "分享"
+                      : "Share"}
+                </span>
+              </Button>
+              {selectedCloudDocSummary.publicToken ? (
+                <IconButton
+                  variant="ghost"
+                  size="icon-xs"
+                  onClick={() => void handleCopyCloudDocShareUrl()}
+                  aria-label={isZh ? "复制公开链接" : "Copy public link"}
+                  title={isZh ? "复制公开链接" : "Copy public link"}
+                >
+                  {cloudShareCopied ? (
+                    <Check size={12} className="text-success" />
+                  ) : (
+                    <Copy size={12} />
+                  )}
+                </IconButton>
+              ) : null}
+            </div>
           ) : null}
 
           {selectedLocalDraft ? (

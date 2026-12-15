@@ -92,6 +92,7 @@ export interface CloudTaskItem {
   assigneeName?: string | null
   commentCount?: number
   attachmentCount?: number
+  publicToken?: string | null
   version?: number
   createdAt?: string | null
   updatedAt?: string | null
@@ -114,6 +115,7 @@ export interface CloudDocSummary {
   updatedAt: number
   authorName?: string
   excerpt?: string
+  publicToken?: string | null
 }
 
 export interface CloudCanvasSummary {
@@ -123,6 +125,7 @@ export interface CloudCanvasSummary {
   taskRef?: string
   updatedAt: number
   nodeCount?: number
+  publicToken?: string | null
 }
 
 export interface CloudConnectionState {
