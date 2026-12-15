@@ -17,7 +17,7 @@ import { THEMES, type ThemeScheme } from "./themes";
 export const TIME_GAP_MS = 10 * 60 * 1000;
 
 const OFFDESK_PREFIX = /^\s*\[Offdesk\]\s*/;
-const OWNER_PREFIX = /^\s*\[Offdesk\]\s*主人\s*[：:]\s*/;
+const OWNER_PREFIX = /^\s*\[Offdesk\]\s*(?:用户|主人)\s*[：:]\s*/;
 
 export type SystemIcon = "handoff" | "info";
 
@@ -31,7 +31,7 @@ export type ThreadItem =
   | { kind: "plan"; key: string; steps: TerminalPlanStep[] }
   | { kind: "question"; key: string; questions: TerminalTranscriptQuestion[] };
 
-/** The text of an owner line typed by Offdesk ("[Offdesk] 主人：…"), or null when it is not one. */
+/** The text of a user line typed by Offdesk ("[Offdesk] 用户：…"), or null when it is not one. */
 export function stripOwnerPrefix(text: string): string | null {
   return OWNER_PREFIX.test(text) ? text.replace(OWNER_PREFIX, "").trim() : null;
 }
@@ -97,7 +97,7 @@ type TurnEntry =
 
 /**
  * Turns the raw transcript into what the thread draws. Rules, in order:
- * - a user line starting 「[Offdesk] 主人：」 is the owner; other 「[Offdesk] …」 lines are
+ * - a user line starting 「[Offdesk] 用户：」 is the user; other 「[Offdesk] …」 lines are
  *   system lines (never shown as the owner's); a plain user line is the owner typing in the terminal;
  * - a turn runs from one such line to the next. Its tool calls and every agent text that is followed by
  *   more tool calls fold into ONE 「做了 N 步」 item (the texts as plain note rows); the agent texts at the

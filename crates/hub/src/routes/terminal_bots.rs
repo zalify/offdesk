@@ -209,7 +209,7 @@ struct SayResponse {
 }
 
 /// The owner talks to any of their Bots: the same guarded line as the dispatcher's
-/// (`[Offdesk] 主人：…`), the only way the apps put words into a Bot's terminal.
+/// (`[Offdesk] 用户：…`), the only way the apps put words into a Bot's terminal.
 async fn say_to_bot(
     State(state): State<AppState>,
     auth_user: AuthUser,
@@ -217,7 +217,7 @@ async fn say_to_bot(
     Path(id): Path<String>,
     Json(body): Json<SayBody>,
 ) -> Result<Json<SayResponse>, ApiErr> {
-    super::dispatcher::require_owner(&state, &auth_user, &headers, "只有主人能对 Bot 说话")?;
+    super::dispatcher::require_owner(&state, &auth_user, &headers, "仅限用户本人对 Bot 说话")?;
     let text = super::dispatcher::clean_message(&body.text).map_err(|m| err_resp(StatusCode::BAD_REQUEST, m))?;
     match super::dispatcher::queue_owner_line(&state, &auth_user.user_id, &id, &text).await? {
         Some(message_id) => Ok(Json(SayResponse { queued: true, message_id })),
@@ -232,7 +232,7 @@ async fn mark_bot_seen(
     headers: HeaderMap,
     Path(id): Path<String>,
 ) -> Result<Json<serde_json::Value>, ApiErr> {
-    super::dispatcher::require_owner(&state, &auth_user, &headers, "只有主人能标记已读")?;
+    super::dispatcher::require_owner(&state, &auth_user, &headers, "仅限用户本人标记已读")?;
     let conn = state.db.get().map_err(db_err)?;
     terminal_bots::get_bot(&conn, &auth_user.user_id, &id)
         .map_err(db_err)?
@@ -354,7 +354,7 @@ async fn hibernate_bot(
     headers: HeaderMap,
     Path(id): Path<String>,
 ) -> Result<Json<BotActionResponse>, ApiErr> {
-    super::dispatcher::require_owner(&state, &auth_user, &headers, "只有主人能让 Bot 休眠")?;
+    super::dispatcher::require_owner(&state, &auth_user, &headers, "仅限用户本人让 Bot 休眠")?;
     state
         .manager
         .hibernate_bot(&auth_user.user_id, &id)
@@ -385,7 +385,7 @@ async fn wake_bot(
     headers: HeaderMap,
     Path(id): Path<String>,
 ) -> Result<Json<BotActionResponse>, ApiErr> {
-    super::dispatcher::require_owner(&state, &auth_user, &headers, "只有主人能唤醒 Bot")?;
+    super::dispatcher::require_owner(&state, &auth_user, &headers, "仅限用户本人唤醒 Bot")?;
     {
         let conn = state.db.get().map_err(db_err)?;
         terminal_bots::get_bot(&conn, &auth_user.user_id, &id)
@@ -429,7 +429,7 @@ async fn upgrade_bot_hooks(
     headers: HeaderMap,
     Path(id): Path<String>,
 ) -> Result<Json<BotActionResponse>, ApiErr> {
-    super::dispatcher::require_owner(&state, &auth_user, &headers, "只有主人能热升级 Bot 钩子")?;
+    super::dispatcher::require_owner(&state, &auth_user, &headers, "仅限用户本人热升级 Bot 钩子")?;
     state
         .manager
         .upgrade_bot_hooks(&auth_user.user_id, &id)
@@ -483,7 +483,7 @@ async fn switch_bot_runtime(
     Path(id): Path<String>,
     Json(body): Json<SwitchRuntimeBody>,
 ) -> Result<Json<SwitchRuntimeResponse>, ApiErr> {
-    super::dispatcher::require_owner(&state, &auth_user, &headers, "只有主人能切换 Bot 引擎")?;
+    super::dispatcher::require_owner(&state, &auth_user, &headers, "仅限用户本人切换 Bot 引擎")?;
     let outcome = state
         .manager
         .switch_bot_runtime(
@@ -1367,7 +1367,7 @@ mod tests {
         assert_eq!(sent["queued"], true);
         let message_id = sent["message_id"].as_str().unwrap().to_string();
         assert!(!message_id.is_empty());
-        assert_eq!(queued_lines(&state), vec!["[Offdesk] 主人：查一下 日志".to_string()]);
+        assert_eq!(queued_lines(&state), vec!["[Offdesk] 用户：查一下 日志".to_string()]);
         let to_bot: String = state.db.get().unwrap()
             .query_row("SELECT to_bot_id FROM bot_messages WHERE id = ?1", [&message_id], |r| r.get(0)).unwrap();
         assert_eq!(to_bot, a);

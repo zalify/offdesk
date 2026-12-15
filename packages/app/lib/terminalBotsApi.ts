@@ -459,7 +459,7 @@ export interface BotSendResult {
 
 /**
  * Say something to a Bot as the owner. The hub types it into the Bot's terminal as
- * 「[Offdesk] 主人：…」 once an agent is there and nobody is typing, so `queued` does not
+ * 「[Offdesk] 用户：…」 once an agent is there and nobody is typing, so `queued` does not
  * mean it has arrived. Rejects an empty text without calling the hub.
  */
 export function sendToBot(botId: string, text: string): Promise<BotSendResult> {

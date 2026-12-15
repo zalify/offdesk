@@ -23,7 +23,6 @@ use tokio::sync::oneshot;
 use super::MachineManager;
 use crate::db::agent_runs;
 use crate::db::bot_messages;
-use crate::db::bot_previews::OWNER_PREFIX;
 use crate::db::bot_text;
 use crate::db::now_ms;
 use crate::db::terminal_bots::{self, BotResumeSnapshot, TerminalBotRow};
@@ -183,7 +182,7 @@ pub fn format_runtime_handoff_context(
             AgentMessageRole::Agent => ("Bot", msg.text.as_str()),
             AgentMessageRole::User => {
                 let t = msg.text.trim_start();
-                ("主人", t.strip_prefix(OWNER_PREFIX).unwrap_or(t))
+                ("用户", crate::db::bot_previews::strip_user_prefix(t))
             }
         };
         let cleaned = bot_text::clean_text(raw, false);
@@ -2097,7 +2096,7 @@ mod tests {
         // 4. Queue a message while hibernated -> delivery loop wakes Bot and holds as held_waking.
         let msg_id = {
             let conn = pool.get().unwrap();
-            bot_messages::queue_line_notice_id(&conn, "u1", &bot.id, "[Offdesk] 主人：继续")
+            bot_messages::queue_line_notice_id(&conn, "u1", &bot.id, "[Offdesk] 用户：继续")
                 .unwrap()
                 .unwrap()
         };
@@ -2175,7 +2174,7 @@ mod tests {
                 assert_eq!(terminal_id, "t1");
                 assert_eq!(
                     keys,
-                    vec![AgentKey::Text("[Offdesk] 主人：继续".into()), AgentKey::Enter]
+                    vec![AgentKey::Text("[Offdesk] 用户：继续".into()), AgentKey::Enter]
                 );
             }
             other => panic!("unexpected command: {other:?}"),
@@ -2838,7 +2837,7 @@ mod tests {
                     AgentMessageRole::Agent
                 },
                 text: if i % 2 == 1 {
-                    format!("[Offdesk] 主人：任务第{i}轮 {}", "细节".repeat(40))
+                    format!("[Offdesk] 用户：任务第{i}轮 {}", "细节".repeat(40))
                 } else {
                     format!("第{i}轮回复 {}", "结果".repeat(40))
                 },
@@ -2863,7 +2862,7 @@ mod tests {
         assert!(line.contains("offdesk dossier"));
         assert!(line.contains("任务第25轮"), "newest turn must be preserved");
         assert!(!line.contains("Bash: ls"), "tool calls must be skipped");
-        assert!(!line.contains("[Offdesk] 主人："), "owner prefix stripped cleanly");
+        assert!(!line.contains("[Offdesk] 用户："), "user prefix stripped cleanly");
 
         // Tool-only or empty transcript returns None.
         assert_eq!(
@@ -2966,7 +2965,7 @@ mod tests {
                                     AgentMessage {
                                         id: "1:0".into(),
                                         role: AgentMessageRole::User,
-                                        text: "[Offdesk] 主人：帮我修一下登录页".into(),
+                                        text: "[Offdesk] 用户：帮我修一下登录页".into(),
                                         at_ms: Some(100),
                                         tool_name: None,
                                         questions: None,

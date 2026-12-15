@@ -514,10 +514,10 @@ pub fn close_for_bot(conn: &Connection, bot_id: &str) -> rusqlite::Result<()> {
 /// through `sanitize_prompt_body`).
 pub fn delivery_text(ask: &BotAskRow) -> String {
     if ask.status == "skipped" {
-        format!("[Offdesk] 主人跳过了你的问题「{}」，请自行判断或换个问法。", ask.question)
+        format!("[Offdesk] 用户跳过了你的问题「{}」，请自行判断或换个问法。", ask.question)
     } else {
         format!(
-            "[Offdesk] 主人回答了你的问题「{}」：{}",
+            "[Offdesk] 用户回答了你的问题「{}」：{}",
             ask.question,
             ask.answer_text.as_deref().unwrap_or("")
         )
@@ -808,7 +808,7 @@ mod tests {
         let a = bot(&conn, "t1", "A");
         let q = ask(&conn, &a, None).unwrap();
         let done = answer_ask(&conn, "u1", &Actor::Owner, &q.id, &AnswerInput { option_id: Some("1"), text: None }, None).unwrap();
-        assert_eq!(delivery_text(&done), "[Offdesk] 主人回答了你的问题「Ship it?」：Yes");
+        assert_eq!(delivery_text(&done), "[Offdesk] 用户回答了你的问题「Ship it?」：Yes");
     }
 
     #[test]

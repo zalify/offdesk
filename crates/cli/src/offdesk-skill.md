@@ -143,7 +143,7 @@ offdesk vault reveal <id-or-prefix>
 If `offdesk bot whoami` says you are a Bot (exit 1 = you are not; skip this section), you are a long-lived worker the owner tracks:
 - Keep **every commitment as an item**: `offdesk item add "<title>" --done-means "<one line>"`, then `offdesk item set <n> --status working`. Check `offdesk item list` before starting and after a restart.
 - Blocked on something external (CI, a person, a deploy)? `offdesk item set <n> --status waiting --waiting-on "<what>"`.
-- Need the owner's decision? Use `offdesk ask "<question>" --option "A" --option "B" [--recommended "A"] [--item <n>]`, never a question in chat. It returns at once; keep working on other items. The answer is typed into this terminal as a line starting `[Offdesk] 主人回答了你的问题`.
+- Need the user's decision? Use `offdesk ask "<question>" --option "A" --option "B" [--recommended "A"] [--item <n>]`, never a question in chat. It returns at once; keep working on other items. The answer is typed into this terminal as a line starting `[Offdesk] 用户回答了你的问题`.
 - Close with `offdesk item done <n> --note "<what shipped + PR/diff links>"`; drop work with `offdesk item cancel <n> --reason "..."`.
 - Never put secrets in titles, notes, comments or asks (use `offdesk vault`).
 - **档案 (your dossier)**: SOUL, the owner's rules, teammates, your notes and open items. A Claude Bot started by Offdesk gets it injected at session start; otherwise run `offdesk dossier` at the start of a session and after a compaction, and follow it.

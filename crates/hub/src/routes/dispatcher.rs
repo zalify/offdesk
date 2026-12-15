@@ -116,7 +116,7 @@ pub(super) fn require_owner(state: &AppState, auth_user: &AuthUser, headers: &He
 }
 
 fn owner_only(state: &AppState, auth_user: &AuthUser, headers: &HeaderMap) -> Result<(), ApiErr> {
-    require_owner(state, auth_user, headers, "只有主人能对调度说话")
+    require_owner(state, auth_user, headers, "仅限用户本人对调度说话")
 }
 
 /// Queue the owner's (already cleaned) text as a guarded line for a Bot's terminal, typed
@@ -212,7 +212,7 @@ async fn send_message(
             .unwrap_or_else(|| "~".to_string())
     });
     // A prompt can't start with '-' (it would read as a flag)
-    let prompt = if text.starts_with('-') { format!("主人：{text}") } else { text };
+    let prompt = if text.starts_with('-') { format!("用户：{text}") } else { text };
     let start = StartAgentRun {
         machine_id,
         agent: RunAgent::Claude,
@@ -420,7 +420,7 @@ mod tests {
         assert_eq!((second["created"].clone(), second["delivery"].clone()), (json!(false), json!("queued")));
         assert_eq!(second["bot"]["id"], first["bot"]["id"]);
         assert_eq!(started.lock().unwrap().len(), 1, "no second dispatcher");
-        assert_eq!(pending_lines(&state), vec!["[Offdesk] 主人：再加一条".to_string()]);
+        assert_eq!(pending_lines(&state), vec!["[Offdesk] 用户：再加一条".to_string()]);
 
         let (_, got) = call(&state, Method::GET, "/api/spaces/s-a/dispatcher", None, None).await;
         assert_eq!(got["bot"]["id"], first["bot"]["id"]);
@@ -492,7 +492,7 @@ mod tests {
         assert_ne!(default["bot"]["id"], other["bot"]["id"]);
         let log = started.lock().unwrap();
         assert_eq!(log[1].0, "/home/a", "no default folder: the machine's home");
-        assert_eq!(log[1].1.prompt.as_deref(), Some("主人：-b first"), "never starts with '-'");
+        assert_eq!(log[1].1.prompt.as_deref(), Some("用户：-b first"), "never starts with '-'");
         drop(log);
         let (_, got) = call(&state, Method::GET, "/api/spaces/default/dispatcher", None, None).await;
         assert_eq!(got["bot"]["id"], default["bot"]["id"]);
