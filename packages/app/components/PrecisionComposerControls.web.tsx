@@ -80,6 +80,35 @@ function UsageRing({ percent }: { percent: number }) {
   );
 }
 
+function resolveEffectiveContextWindow(
+  model: string | null | undefined,
+  contextTokens: number | null | undefined,
+  reportedWindow: number | null | undefined,
+): number | null {
+  const tokens = typeof contextTokens === "number" && contextTokens > 0 ? contextTokens : 0;
+  let window =
+    typeof reportedWindow === "number" && reportedWindow > 0 ? reportedWindow : null;
+
+  const lower = (model ?? "").trim().toLowerCase();
+  const isKnown1mClaude =
+    lower.endsWith("[1m]") ||
+    lower.startsWith("claude-opus-5") ||
+    lower.startsWith("claude-opus-4-6") ||
+    lower.startsWith("claude-opus-4-7") ||
+    lower.startsWith("claude-opus-4-8") ||
+    lower.startsWith("claude-sonnet-5") ||
+    lower.startsWith("claude-sonnet-4-6") ||
+    lower.startsWith("claude-fable-5");
+
+  if (isKnown1mClaude && (!window || window < 1_000_000)) {
+    window = 1_000_000;
+  }
+  if (window && tokens > window && lower.startsWith("claude-")) {
+    window = 1_000_000;
+  }
+  return window;
+}
+
 export function PrecisionComposerControls({
   spec,
   isZh,
@@ -117,11 +146,34 @@ export function PrecisionComposerControls({
   const effortDisplay =
     matchedEffort?.shortLabel || (isZh ? "强度" : "Effort");
 
-  const contextPct =
-    typeof sessionUsage?.contextPercent === "number" &&
-    Number.isFinite(sessionUsage.contextPercent)
-      ? Math.max(0, Math.min(100, Math.round(sessionUsage.contextPercent)))
+  const effectiveContextTokens =
+    typeof sessionUsage?.contextTokens === "number" &&
+    Number.isFinite(sessionUsage.contextTokens) &&
+    sessionUsage.contextTokens > 0
+      ? sessionUsage.contextTokens
       : null;
+
+  const effectiveContextWindow = resolveEffectiveContextWindow(
+    sessionUsage?.model,
+    effectiveContextTokens,
+    sessionUsage?.contextWindow,
+  );
+
+  const rawContextPct =
+    effectiveContextTokens !== null &&
+    effectiveContextWindow !== null &&
+    effectiveContextWindow > 0
+      ? (effectiveContextTokens / effectiveContextWindow) * 100
+      : typeof sessionUsage?.contextPercent === "number" &&
+          Number.isFinite(sessionUsage.contextPercent) &&
+          effectiveContextTokens !== null
+        ? sessionUsage.contextPercent
+        : null;
+
+  const contextPct =
+    rawContextPct !== null ? Math.max(0, Math.round(rawContextPct)) : null;
+
+  const supportsCompact = spec.slashCommands.some((cmd) => cmd.command === "/compact");
 
   const hasUsageDetails = Boolean(
     contextPct !== null ||
@@ -307,7 +359,7 @@ export function PrecisionComposerControls({
           >
             {contextPct !== null ? (
               <>
-                <UsageRing percent={contextPct} />
+                <UsageRing percent={Math.min(contextPct, 100)} />
                 <span>{contextPct}%</span>
               </>
             ) : (
@@ -335,8 +387,8 @@ export function PrecisionComposerControls({
                   <div className="flex items-center justify-between text-[11.5px] text-foreground-secondary">
                     <span>{isZh ? "上下文窗口" : "Context window"}</span>
                     <span className="font-mono">
-                      {formatCompactTokens(sessionUsage?.contextTokens)} /{" "}
-                      {formatCompactTokens(sessionUsage?.contextWindow)} ({contextPct}%)
+                      {formatCompactTokens(effectiveContextTokens)} /{" "}
+                      {formatCompactTokens(effectiveContextWindow)} ({contextPct}%)
                     </span>
                   </div>
                   <div className="h-1.5 w-full overflow-hidden rounded-full bg-border-outline">
@@ -349,7 +401,7 @@ export function PrecisionComposerControls({
                             ? "bg-warning"
                             : "bg-brand",
                       )}
-                      style={{ width: `${contextPct}%` }}
+                      style={{ width: `${Math.min(contextPct, 100)}%` }}
                     />
                   </div>
                 </div>
@@ -404,15 +456,17 @@ export function PrecisionComposerControls({
                 </div>
               ) : null}
 
-              <Button
-                variant="outline"
-                size="xs"
-                className="w-full justify-center gap-1.5"
-                onClick={() => onRunSlashCommand("/compact")}
-              >
-                <Minimize2 size={12} strokeWidth={1.8} />
-                <span>{isZh ? "一键压缩上下文 (/compact)" : "Compact context (/compact)"}</span>
-              </Button>
+              {supportsCompact ? (
+                <Button
+                  variant="outline"
+                  size="xs"
+                  className="w-full justify-center gap-1.5"
+                  onClick={() => onRunSlashCommand("/compact")}
+                >
+                  <Minimize2 size={12} strokeWidth={1.8} />
+                  <span>{isZh ? "一键压缩上下文 (/compact)" : "Compact context (/compact)"}</span>
+                </Button>
+              ) : null}
             </div>
           </PopoverPopup>
         </Popover>
