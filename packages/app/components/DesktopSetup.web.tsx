@@ -566,7 +566,7 @@ export function HubSetup({
           </div>
         ) : null}
         {!failure ? (
-          <div className="odk-setup-foot" style={{ padding: "12px 16px", background: "rgb(var(--color-accent) / .07)", borderRadius: 4 }}>
+          <div className="odk-setup-foot" style={{ padding: "12px 16px", background: "rgb(var(--color-brand-rgb) / .07)", borderRadius: 4 }}>
             <Body size={13}>macOS may ask whether Offdesk Dev can accept incoming connections. Choose Allow so your phone can reach this Mac.</Body>
           </div>
         ) : null}

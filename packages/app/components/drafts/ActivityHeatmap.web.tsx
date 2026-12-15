@@ -22,11 +22,11 @@ function cellBg(cell: HeatmapCell): string {
     case 0:
       return "rgb(var(--color-fg-2) / 0.11)";
     case 1:
-      return "rgb(var(--color-accent) / 0.28)";
+      return "rgb(var(--color-brand-rgb) / 0.24)";
     case 2:
-      return "rgb(var(--color-accent) / 0.5)";
+      return "rgb(var(--color-brand-rgb) / 0.48)";
     case 3:
-      return "rgb(var(--color-accent) / 0.74)";
+      return "rgb(var(--color-brand-rgb) / 0.74)";
     case 4:
       return colors.accent;
   }

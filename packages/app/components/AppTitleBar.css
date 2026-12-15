@@ -13,7 +13,7 @@
 .odk-titletab-wrap:hover .odk-titletab-close,.odk-titletab-wrap:focus-within .odk-titletab-close,.odk-titletab-wrap[data-active=true] .odk-titletab-close{opacity:1}
 .odk-titletab-close:hover{background:rgb(var(--color-fg-0) / .1)}
 .odk-titletab-close:focus-visible{outline:2px solid rgb(var(--color-focus));outline-offset:0;opacity:1}
-.odk-titletab-count{min-width:14px;height:14px;padding:0 4px;box-sizing:border-box;border-radius:999px;background:rgb(var(--color-accent));color:rgb(var(--color-bg-0));font-size:.625rem;font-weight:700;display:inline-flex;align-items:center;justify-content:center;line-height:1}
+.odk-titletab-count{min-width:14px;height:14px;padding:0 4px;box-sizing:border-box;border-radius:999px;background:rgb(var(--color-brand-rgb));color:rgb(var(--color-bg-0));font-size:.625rem;font-weight:700;display:inline-flex;align-items:center;justify-content:center;line-height:1}
 .odk-titletab--page{flex-shrink:0}
 .odk-titlepins{display:flex;align-items:center;gap:2px;min-width:0;flex:0 1 auto;overflow:hidden}
 .odk-titletab--pin{overflow:hidden}
@@ -23,7 +23,7 @@
 @media(hover:none){.odk-titletab--pin+.odk-titletab-close{display:none}}
 .odk-titletab--pin .odk-titletab-label{max-width:140px}
 .odk-titletab--pin:focus-visible{outline-offset:-2px}
-.odk-titletab--pin[aria-current=true]{background:rgb(var(--color-bg-3));color:rgb(var(--color-fg-0));box-shadow:inset 0 -2px 0 rgb(var(--color-accent))}
+.odk-titletab--pin[aria-current=true]{background:rgb(var(--color-bg-3));color:rgb(var(--color-fg-0));box-shadow:inset 0 -2px 0 rgb(var(--color-brand-rgb))}
 .odk-titletab--pin[data-state=offline]{opacity:.5}
 .odk-titlepin-waiting{flex-shrink:0;display:inline-flex;align-items:center;gap:4px;color:rgb(var(--color-warn));font-size:.6875rem;font-weight:600}
 .odk-titlepin-waiting::before{content:"";width:6px;height:6px;border-radius:50%;background:currentColor}
