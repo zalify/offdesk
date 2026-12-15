@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { isImeComposingEvent } from "@/lib/imeGuard";
 import {
   AtSign,
@@ -16,19 +16,25 @@ import {
   Plus,
   RotateCcw,
   Save,
-  Search,
   Send,
+  Share2,
+  StickyNote,
+  Table2,
   Trash2,
 } from "lucide-react";
 import {
   addItemComment,
+  appendDraft,
+  createTodo,
   deleteDraft,
   deleteItemComment,
   listDrafts,
   listItemComments,
   updateDraft,
   upsertDraft,
+  type DraftDatabase,
   type DraftInfo,
+  type DraftVersion,
   type ItemCommentInfo,
 } from "@/lib/api";
 import type { CloudWorkspaceState } from "@/lib/cloudClient";
@@ -40,8 +46,23 @@ import {
 } from "@/lib/cloudSyncEngine";
 import { extractWireframeArtboardsFromMarkdown } from "@/lib/canvasArtifacts";
 import { cn } from "@/lib/cn";
+import { subscribeDraftSyncEvents } from "@/lib/draftEvents";
+import {
+  buildTagTree,
+  flattenTagPaths,
+  hubSupportsTags,
+  type DraftSmartView,
+} from "@/lib/draftTags";
 import { useI18n } from "@/lib/i18n";
 import { isTauri, isTauriMobile } from "@/lib/platform";
+import { DraftArtifactPreview } from "./DraftArtifactPreview.web";
+import { DatabasesPane } from "./draftdb/DatabasesPane.web";
+import { LazyShareButton } from "./draftdb/ShareControl.web";
+import { useDraftDatabases } from "./draftdb/useDraftDatabases";
+import { HistoryButton, VersionBanner } from "./draftdb/VersionHistory.web";
+import { DraftsBrowser } from "./drafts/DraftsBrowser.web";
+import { EmbedTableButton } from "./drafts/EmbedTableButton.web";
+import { TagEditor } from "./drafts/TagEditor.web";
 import {
   LiveCanvasStage,
   type CanvasArtboard,
@@ -64,13 +85,37 @@ import {
   Textarea,
 } from "@/components/odk-ui";
 
+export type ArtifactsWorkspaceMode = "notes" | "docs" | "tables";
+export const ARTIFACTS_WORKSPACE_MODE_STORAGE_KEY = "odk:artifacts-workspace-mode";
+
+export function readInitialArtifactsWorkspaceMode(): ArtifactsWorkspaceMode {
+  if (typeof window === "undefined") return "docs";
+  try {
+    const saved = window.localStorage.getItem(ARTIFACTS_WORKSPACE_MODE_STORAGE_KEY);
+    if (saved === "notes" || saved === "docs" || saved === "tables") {
+      return saved;
+    }
+  } catch {
+    // ignore storage errors
+  }
+  return "docs";
+}
+
 export interface PrecisionDocsCanvasWorkspaceProps {
-  /** `"nav"` = full-page 2-column Docs & Canvas workspace; `"stage"` = compact right-stage Doc editor. */
+  /** `"nav"` = full-page workspace (Notes / Docs & Canvas / Tables); `"stage"` = compact right-stage Doc editor. */
   surface?: "nav" | "stage";
+  /** Compact phone layout (switches Notes/Tables/Docs into touch-friendly single-column mode). */
+  compact?: boolean;
   /** Optional initial drafts hydrated from Hub bootstrap. */
   initialDrafts?: readonly DraftInfo[];
   /** Active thread id to associate newly created drafts with. */
   sourceTerminalId?: string | null;
+  /** Active machine id for resolving remote file embeds inside Notes/Docs. */
+  activeMachineId?: string | null;
+  /** Active Space id for scoping new notes and draft databases. */
+  activeSpaceId?: string | null;
+  /** Default project group for new notes and databases. */
+  defaultProject?: string;
   /** Active thread ref for Canvas header. */
   activeTaskRef?: string;
   /** Called when drafts are created/updated/deleted so parent stays in sync. */
@@ -116,8 +161,12 @@ function buildArtboardFromDoc(
 
 export function PrecisionDocsCanvasWorkspace({
   surface = "nav",
+  compact = false,
   initialDrafts,
   sourceTerminalId,
+  activeMachineId = null,
+  activeSpaceId = null,
+  defaultProject = "~",
   activeTaskRef = "ODK",
   onDraftsChanged,
   onReferenceDocInChat,
@@ -128,6 +177,34 @@ export function PrecisionDocsCanvasWorkspace({
   const { locale } = useI18n();
   const isZh = locale === "zh-CN";
   const tauriDesktop = isTauri() && !isTauriMobile();
+
+  const [workspaceMode, setWorkspaceMode] = useState<ArtifactsWorkspaceMode>(
+    readInitialArtifactsWorkspaceMode,
+  );
+  const handleSelectWorkspaceMode = useCallback((next: ArtifactsWorkspaceMode) => {
+    setWorkspaceMode(next);
+    if (typeof window !== "undefined") {
+      try {
+        window.localStorage.setItem(ARTIFACTS_WORKSPACE_MODE_STORAGE_KEY, next);
+      } catch {
+        // ignore storage errors
+      }
+    }
+  }, []);
+
+  // Flomo Notes filter & interaction state
+  const [notesSmartView, setNotesSmartView] = useState<DraftSmartView>("all");
+  const [notesProject, setNotesProject] = useState<string | null>(null);
+  const [notesTag, setNotesTag] = useState<string | null>(null);
+  const [notesDate, setNotesDate] = useState<string | null>(null);
+  const [copiedId, setCopiedId] = useState<string | null>(null);
+  const copyTimerRef = useRef<number | null>(null);
+  const [dbOpenRequest, setDbOpenRequest] = useState<{
+    id: string;
+    viewId?: string;
+    nonce: number;
+  } | null>(null);
+  const [viewingVersion, setViewingVersion] = useState<DraftVersion | null>(null);
 
   const [drafts, setDrafts] = useState<DraftInfo[]>(() =>
     initialDrafts ? [...initialDrafts] : [],
@@ -140,6 +217,8 @@ export function PrecisionDocsCanvasWorkspace({
   const [viewMode, setViewMode] = useState<DocViewMode>("preview");
   const [stageScope, setStageScope] = useState<"thread" | "all">("thread");
   const [fullscreen, setFullscreen] = useState(false);
+
+  const dbState = useDraftDatabases(surface === "nav", undefined, activeSpaceId);
 
   // Editor state for the active draft
   const [titleDraft, setTitleDraft] = useState("");
@@ -156,10 +235,20 @@ export function PrecisionDocsCanvasWorkspace({
   const [commentBusy, setCommentBusy] = useState(false);
   const [spawningTask, setSpawningTask] = useState(false);
 
+  const activeHubDrafts = useMemo(
+    () => drafts.filter((d) => !d.archived),
+    [drafts],
+  );
+  const allTagPaths = useMemo(
+    () => flattenTagPaths(buildTagTree(activeHubDrafts)),
+    [activeHubDrafts],
+  );
+  const tagsSupported = useMemo(() => hubSupportsTags(drafts), [drafts]);
+
   const cloudConnected = cloudWorkspace?.status === "connected";
   const unifiedDrafts: UnifiedDocDraft[] = useMemo(() => {
     const merged = mergeLocalAndCloudDocs(
-      drafts,
+      activeHubDrafts,
       cloudConnected ? (cloudWorkspace?.docs ?? []) : [],
     );
     return merged.map((item) =>
@@ -167,7 +256,7 @@ export function PrecisionDocsCanvasWorkspace({
         ? { ...item, content: cloudFullContentById[item.id] }
         : item,
     );
-  }, [cloudConnected, cloudFullContentById, cloudWorkspace?.docs, drafts]);
+  }, [activeHubDrafts, cloudConnected, cloudFullContentById, cloudWorkspace?.docs]);
 
   const threadDrafts = useMemo(() => {
     if (!sourceTerminalId) return [];
@@ -184,10 +273,18 @@ export function PrecisionDocsCanvasWorkspace({
   // Keep local drafts in sync when live Hub drafts arrive over /ws/events.
   useEffect(() => {
     if (!initialDrafts || initialDrafts.length === 0) return;
-    const sorted = [...initialDrafts].sort(
-      (a, b) => b.updated_at - a.updated_at,
-    );
-    setDrafts(sorted);
+    setDrafts((prev) => {
+      const archivedPrev = prev.filter((d) => d.archived);
+      const incomingIds = new Set(initialDrafts.map((d) => d.id));
+      const merged = [
+        ...initialDrafts,
+        ...archivedPrev.filter((d) => !incomingIds.has(d.id)),
+      ].sort((a, b) => b.updated_at - a.updated_at);
+      return merged;
+    });
+    const sorted = [...initialDrafts]
+      .filter((d) => !d.archived)
+      .sort((a, b) => b.updated_at - a.updated_at);
     setSelectedId((prev) => {
       const visible =
         surface === "stage" && sourceTerminalId && stageScope === "thread"
@@ -208,19 +305,20 @@ export function PrecisionDocsCanvasWorkspace({
       setLoading(true);
       setError(null);
       try {
-        const list = await listDrafts();
+        const list = await listDrafts({ archived: "all" });
         const sorted = [...list].sort((a, b) => b.updated_at - a.updated_at);
+        const activeOnly = sorted.filter((d) => !d.archived);
         setDrafts(sorted);
-        onDraftsChanged?.(sorted);
+        onDraftsChanged?.(activeOnly);
         const visible =
           surface === "stage" && sourceTerminalId && stageScope === "thread"
             ? (() => {
-                const matched = sorted.filter(
+                const matched = activeOnly.filter(
                   (d) => d.source_terminal_id === sourceTerminalId,
                 );
-                return matched.length > 0 ? matched : sorted;
+                return matched.length > 0 ? matched : activeOnly;
               })()
-            : sorted;
+            : activeOnly;
         setSelectedId((prev) => {
           if (keepSelection && prev && visible.some((d) => d.id === prev)) {
             return prev;
@@ -246,6 +344,144 @@ export function PrecisionDocsCanvasWorkspace({
     void syncDrafts(true);
   }, [syncDrafts]);
 
+  useEffect(() => {
+    return subscribeDraftSyncEvents(() => {
+      void syncDrafts(true);
+    });
+  }, [syncDrafts]);
+
+  useEffect(() => {
+    return () => {
+      if (copyTimerRef.current !== null) {
+        window.clearTimeout(copyTimerRef.current);
+      }
+    };
+  }, []);
+
+  const openDatabaseById = useCallback(
+    (id: string, viewId?: string) => {
+      setDbOpenRequest({ id, viewId, nonce: Date.now() });
+      handleSelectWorkspaceMode("tables");
+    },
+    [handleSelectWorkspaceMode],
+  );
+
+  const handleQuickCreateNote = useCallback(
+    async (payload: { title: string; content: string }) => {
+      const created = await upsertDraft({
+        title: payload.title,
+        content: payload.content,
+        project_group: notesProject ?? (defaultProject || "~"),
+        source_terminal_id: sourceTerminalId ?? undefined,
+        source_machine_id: activeMachineId ?? undefined,
+        ...(activeSpaceId ? { space_id: activeSpaceId } : {}),
+        force_new: true,
+      });
+      setDrafts((prev) => {
+        const next = [created, ...prev.filter((d) => d.id !== created.id)].sort(
+          (a, b) => b.updated_at - a.updated_at,
+        );
+        onDraftsChanged?.(next.filter((d) => !d.archived));
+        return next;
+      });
+    },
+    [
+      activeMachineId,
+      activeSpaceId,
+      defaultProject,
+      notesProject,
+      onDraftsChanged,
+      sourceTerminalId,
+    ],
+  );
+
+  const handleInlineEditNote = useCallback(
+    async (draft: DraftInfo, patch: { title: string; content: string }) => {
+      const updated = await updateDraft(draft.id, {
+        title: patch.title,
+        content: patch.content,
+      });
+      setDrafts((prev) => {
+        const next = [updated, ...prev.filter((d) => d.id !== updated.id)].sort(
+          (a, b) => b.updated_at - a.updated_at,
+        );
+        onDraftsChanged?.(next.filter((d) => !d.archived));
+        return next;
+      });
+    },
+    [onDraftsChanged],
+  );
+
+  const handleAppendNote = useCallback(
+    async (draft: DraftInfo, content: string) => {
+      const updated = await appendDraft(draft.id, { content });
+      setDrafts((prev) => {
+        const next = [updated, ...prev.filter((d) => d.id !== updated.id)].sort(
+          (a, b) => b.updated_at - a.updated_at,
+        );
+        onDraftsChanged?.(next.filter((d) => !d.archived));
+        return next;
+      });
+    },
+    [onDraftsChanged],
+  );
+
+  const handleArchiveNote = useCallback(
+    (draft: DraftInfo) => {
+      void updateDraft(draft.id, { archived: !draft.archived })
+        .then((updated) => {
+          setDrafts((prev) => {
+            const next = [
+              updated,
+              ...prev.filter((d) => d.id !== updated.id),
+            ].sort((a, b) => b.updated_at - a.updated_at);
+            onDraftsChanged?.(next.filter((d) => !d.archived));
+            return next;
+          });
+        })
+        .catch((err) => {
+          setError(err instanceof Error ? err.message : String(err));
+        });
+    },
+    [onDraftsChanged],
+  );
+
+  const handleCopyNote = useCallback((draft: DraftInfo) => {
+    const text = draft.title ? `${draft.title}\n\n${draft.content}` : draft.content;
+    void navigator.clipboard?.writeText(text).catch(() => {});
+    setCopiedId(draft.id);
+    if (copyTimerRef.current !== null) {
+      window.clearTimeout(copyTimerRef.current);
+    }
+    copyTimerRef.current = window.setTimeout(() => setCopiedId(null), 1500);
+  }, []);
+
+  const handleTurnNoteIntoTodo = useCallback(
+    (draft: DraftInfo) => {
+      const title =
+        draft.title.trim() ||
+        draft.content.split(/\r?\n/)[0]?.replace(/^#+\s*/, "").trim().slice(0, 80) ||
+        (isZh ? "来自笔记的任务" : "Note follow-up");
+      if (onSpawnTaskFromDoc) {
+        void onSpawnTaskFromDoc({
+          title,
+          notes: draft.content,
+          draftId: draft.id,
+        });
+        return;
+      }
+      void createTodo({
+        title,
+        notes: draft.content,
+        draft_id: draft.id,
+        ...(activeSpaceId ? { space_id: activeSpaceId } : {}),
+      }).catch((err) => {
+        setError(err instanceof Error ? err.message : String(err));
+      });
+    },
+    [activeSpaceId, isZh, onSpawnTaskFromDoc],
+  );
+
   const selectedDoc = useMemo(
     () => scopedDrafts.find((d) => d.id === selectedId) ?? null,
     [scopedDrafts, selectedId],
@@ -253,6 +489,7 @@ export function PrecisionDocsCanvasWorkspace({
 
   // Sync editor buffers when switching selected doc; auto-open Canvas for wireframe docs
   useEffect(() => {
+    setViewingVersion(null);
     if (!selectedDoc) {
       setTitleDraft("");
       setContentDraft("");
@@ -516,9 +753,54 @@ export function PrecisionDocsCanvasWorkspace({
     );
   }, [scopedDrafts, search]);
 
+  const selectedLocalDraft = useMemo(
+    () =>
+      selectedDoc && !isCloudOnlyDocId(selectedDoc.id)
+        ? (drafts.find((d) => d.id === selectedDoc.id) ?? null)
+        : null,
+    [drafts, selectedDoc],
+  );
+
+  const handleSelectedDocTagsChange = useCallback(
+    async (explicit: string[]) => {
+      if (!selectedLocalDraft) return;
+      const updated = await updateDraft(selectedLocalDraft.id, { tags: explicit });
+      setDrafts((prev) => {
+        const next = [updated, ...prev.filter((d) => d.id !== updated.id)].sort(
+          (a, b) => b.updated_at - a.updated_at,
+        );
+        onDraftsChanged?.(next.filter((d) => !d.archived));
+        return next;
+      });
+    },
+    [onDraftsChanged, selectedLocalDraft],
+  );
+
+  const handleEmbedTableInDoc = useCallback(
+    async (db: DraftDatabase) => {
+      if (!selectedLocalDraft) return;
+      const snippet = `\n\n[[db:${db.id}]]\n`;
+      const nextContent = `${contentDraft.trimEnd()}${snippet}`;
+      setContentDraft(nextContent);
+      const updated = await updateDraft(selectedLocalDraft.id, {
+        title: titleDraft.trim() || selectedLocalDraft.title,
+        content: nextContent,
+      });
+      setDrafts((prev) => {
+        const next = [updated, ...prev.filter((d) => d.id !== updated.id)].sort(
+          (a, b) => b.updated_at - a.updated_at,
+        );
+        onDraftsChanged?.(next.filter((d) => !d.archived));
+        return next;
+      });
+      setSavedAt(Date.now());
+    },
+    [contentDraft, onDraftsChanged, selectedLocalDraft, titleDraft],
+  );
+
   const previewHtml = useMemo(
-    () => renderSafeMarkdownHtml(contentDraft),
-    [contentDraft],
+    () => renderSafeMarkdownHtml(viewingVersion ? viewingVersion.content : contentDraft),
+    [contentDraft, viewingVersion],
   );
 
   const canvasArtboards = useMemo(
@@ -640,6 +922,40 @@ export function PrecisionDocsCanvasWorkspace({
             </Button>
           ) : null}
 
+          {selectedLocalDraft && dbState.available === true ? (
+            <EmbedTableButton
+              databases={dbState.databases}
+              defaultProject={selectedLocalDraft.project_group || defaultProject || "~"}
+              defaultSpaceId={activeSpaceId}
+              compact={compact}
+              iconOnly
+              onEmbed={handleEmbedTableInDoc}
+              onDatabaseCreated={() => void dbState.refresh()}
+            />
+          ) : null}
+
+          {selectedLocalDraft ? (
+            <LazyShareButton
+              targetId={selectedLocalDraft.id}
+              compact={compact}
+              testId="doc-share-button"
+              onCreated={() => void syncDrafts(true)}
+            >
+              <Share2 size={13} strokeWidth={1.8} />
+            </LazyShareButton>
+          ) : null}
+
+          {selectedLocalDraft ? (
+            <HistoryButton
+              draftId={selectedLocalDraft.id}
+              currentTitle={titleDraft}
+              compact={compact}
+              iconOnly
+              refreshKey={selectedLocalDraft.updated_at}
+              onView={(v) => setViewingVersion(v)}
+            />
+          ) : null}
+
           {selectedDoc ? (
             <IconButton
               variant="ghost"
@@ -692,8 +1008,8 @@ export function PrecisionDocsCanvasWorkspace({
         </div>
       </div>
 
-      {/* Compact doc switcher strip when in `stage` mode */}
-      {surface === "stage" && scopedDrafts.length > 0 ? (
+      {/* Compact doc switcher strip when in `stage` mode or phone compact layout */}
+      {(surface === "stage" || compact) && scopedDrafts.length > 0 ? (
         <div className="flex shrink-0 items-center gap-1 overflow-x-auto border-b border-border-outline bg-background px-3 py-1.5">
           {sourceTerminalId &&
           threadDrafts.length > 0 &&
@@ -737,6 +1053,31 @@ export function PrecisionDocsCanvasWorkspace({
               </ActionChip>
             );
           })}
+        </div>
+      ) : null}
+
+      {selectedLocalDraft && viewingVersion ? (
+        <div className="shrink-0 px-3 pt-2">
+          <VersionBanner
+            draftId={selectedLocalDraft.id}
+            version={viewingVersion}
+            currentTitle={titleDraft}
+            compact={compact}
+            onBack={() => setViewingVersion(null)}
+            onRestored={(restored) => {
+              setViewingVersion(null);
+              setTitleDraft(restored.title);
+              setContentDraft(restored.content);
+              setDrafts((prev) => {
+                const next = [
+                  restored,
+                  ...prev.filter((d) => d.id !== restored.id),
+                ].sort((a, b) => b.updated_at - a.updated_at);
+                onDraftsChanged?.(next.filter((d) => !d.archived));
+                return next;
+              });
+            }}
+          />
         </div>
       ) : null}
 
@@ -794,13 +1135,42 @@ export function PrecisionDocsCanvasWorkspace({
       ) : viewMode === "preview" ? (
         <div className="min-h-0 flex-1 overflow-y-auto px-4 py-4 sm:px-6 sm:py-5">
           <div className="mx-auto max-w-[740px]">
-            <h1 className="mb-4 text-xl font-semibold text-foreground">
-              {titleDraft || (isZh ? "未命名文档" : "Untitled Doc")}
+            <h1 className="mb-3 text-xl font-semibold text-foreground">
+              {(viewingVersion ? viewingVersion.title : titleDraft) ||
+                (isZh ? "未命名文档" : "Untitled Doc")}
             </h1>
-            <div
-              className="coss-chat-prose"
-              dangerouslySetInnerHTML={{ __html: previewHtml }}
-            />
+            {selectedLocalDraft && tagsSupported && !viewingVersion ? (
+              <div className="mb-4">
+                <TagEditor
+                  tags={selectedLocalDraft.tags ?? []}
+                  inlineTags={selectedLocalDraft.inline_tags ?? []}
+                  allPaths={allTagPaths}
+                  compact={compact}
+                  onChange={handleSelectedDocTagsChange}
+                />
+              </div>
+            ) : null}
+            {selectedLocalDraft ? (
+              <DraftArtifactPreview
+                content={viewingVersion ? viewingVersion.content : contentDraft}
+                projectGroup={selectedLocalDraft.project_group}
+                sourceMachineId={selectedLocalDraft.source_machine_id}
+                activeMachineId={activeMachineId}
+                compact={compact}
+                onOpenDatabase={openDatabaseById}
+                onOpenStage={() => setViewMode("canvas")}
+                onSelectTag={(clickedTag) => {
+                  setNotesSmartView("all");
+                  setNotesTag(clickedTag);
+                  handleSelectWorkspaceMode("notes");
+                }}
+              />
+            ) : (
+              <div
+                className="coss-chat-prose"
+                dangerouslySetInnerHTML={{ __html: previewHtml }}
+              />
+            )}
           </div>
         </div>
       ) : (
@@ -811,6 +1181,15 @@ export function PrecisionDocsCanvasWorkspace({
             placeholder={isZh ? "文档标题…" : "Document title…"}
             className="border-transparent bg-transparent px-1 text-base font-semibold shadow-none focus-visible:border-border-outline focus-visible:bg-surface"
           />
+          {selectedLocalDraft && tagsSupported ? (
+            <TagEditor
+              tags={selectedLocalDraft.tags ?? []}
+              inlineTags={selectedLocalDraft.inline_tags ?? []}
+              allPaths={allTagPaths}
+              compact={compact}
+              onChange={handleSelectedDocTagsChange}
+            />
+          ) : null}
           <Textarea
             value={contentDraft}
             onChange={(e) => setContentDraft(e.target.value)}
@@ -951,7 +1330,7 @@ export function PrecisionDocsCanvasWorkspace({
     );
   }
 
-  // Full-page `nav` mode: Coss UI CardFrame header + 2-column split (Docs list | Editor & Canvas)
+  // Full-page `nav` mode: Coss UI CardFrame header with Notes / Docs / Tables switcher
   return (
     <div
       data-testid="precision-docs-canvas-workspace"
@@ -960,20 +1339,61 @@ export function PrecisionDocsCanvasWorkspace({
       {/* 48px Coss CardFrame header */}
       <div
         data-tauri-drag-region={tauriDesktop ? true : undefined}
-        className="flex h-12 shrink-0 select-none items-center justify-between gap-2 px-4"
+        className="flex h-12 shrink-0 select-none items-center justify-between gap-2 px-3 sm:px-4"
         style={
           (tauriDesktop ? { WebkitAppRegion: "drag" } : undefined) as
             | React.CSSProperties
             | undefined
         }
       >
-        <div className="flex min-w-0 items-center gap-2">
-          <FileText size={15} strokeWidth={1.8} className="text-foreground-secondary" />
-          <span className="text-sm font-semibold text-foreground">
-            {isZh ? "产出" : "Artifacts"}
-          </span>
-          <Badge variant="mono">{unifiedDrafts.length}</Badge>
-          {cloudConnected ? (
+        <div
+          className="flex min-w-0 items-center gap-2"
+          style={{ WebkitAppRegion: "no-drag" } as React.CSSProperties}
+        >
+          <SegmentedControl size="sm" className="shrink-0">
+            <SegmentedControlItem
+              data-testid="artifacts-mode-notes"
+              aria-pressed={workspaceMode === "notes"}
+              onClick={() => handleSelectWorkspaceMode("notes")}
+              className="gap-1.5 px-2.5 text-xs"
+            >
+              <StickyNote size={12} strokeWidth={1.8} />
+              <span>{isZh ? "笔记" : "Notes"}</span>
+              <span className="font-mono text-[11px] opacity-70">
+                {activeHubDrafts.length}
+              </span>
+            </SegmentedControlItem>
+            <SegmentedControlItem
+              data-testid="artifacts-mode-docs"
+              aria-pressed={workspaceMode === "docs"}
+              onClick={() => handleSelectWorkspaceMode("docs")}
+              className="gap-1.5 px-2.5 text-xs"
+            >
+              <FileText size={12} strokeWidth={1.8} />
+              <span>{isZh ? "文档" : "Docs"}</span>
+              <span className="font-mono text-[11px] opacity-70">
+                {unifiedDrafts.length}
+              </span>
+            </SegmentedControlItem>
+            {dbState.available !== false ? (
+              <SegmentedControlItem
+                data-testid="artifacts-mode-tables"
+                aria-pressed={workspaceMode === "tables"}
+                onClick={() => handleSelectWorkspaceMode("tables")}
+                className="gap-1.5 px-2.5 text-xs"
+              >
+                <Table2 size={12} strokeWidth={1.8} />
+                <span>{isZh ? "表格" : "Tables"}</span>
+                {dbState.databases.length > 0 ? (
+                  <span className="font-mono text-[11px] opacity-70">
+                    {dbState.databases.length}
+                  </span>
+                ) : null}
+              </SegmentedControlItem>
+            ) : null}
+          </SegmentedControl>
+
+          {cloudConnected && !compact ? (
             <Badge variant="info" size="sm">
               <Cloud size={10} className="mr-1" />
               {isZh ? "云端已连接" : "Cloud synced"}
@@ -982,34 +1402,111 @@ export function PrecisionDocsCanvasWorkspace({
         </div>
 
         <div
-          className="flex items-center gap-1.5"
+          className="flex shrink-0 items-center gap-1.5"
           style={{ WebkitAppRegion: "no-drag" } as React.CSSProperties}
         >
           <Button
             variant="ghost"
             size="icon-sm"
-            onClick={() => void syncDrafts(true)}
-            title={isZh ? "刷新文档" : "Refresh docs"}
+            onClick={() => {
+              void syncDrafts(true);
+              if (dbState.available !== false) void dbState.refresh();
+            }}
+            title={isZh ? "刷新" : "Refresh"}
           >
             <RotateCcw size={14} strokeWidth={1.8} />
           </Button>
-          <Button
-            variant="default"
-            size="sm"
-            disabled={saving}
-            onClick={() => void handleCreateDoc()}
-            data-testid="precision-new-doc-btn"
-          >
-            <Plus size={14} strokeWidth={2} />
-            <span>{isZh ? "新建文档" : "New doc"}</span>
-          </Button>
+          {workspaceMode === "docs" ? (
+            <Button
+              variant="default"
+              size="sm"
+              disabled={saving}
+              onClick={() => void handleCreateDoc()}
+              data-testid="precision-new-doc-btn"
+            >
+              <Plus size={14} strokeWidth={2} />
+              <span className={compact ? "hidden sm:inline" : undefined}>
+                {isZh ? "新建文档" : "New doc"}
+              </span>
+            </Button>
+          ) : null}
         </div>
       </div>
 
       {/* Flush inner rounded-t-xl pure white CardPanel */}
       <div className="-mx-px -mb-px flex min-h-0 flex-1 overflow-hidden rounded-t-xl border-t border-border-outline bg-surface">
-        {/* Left docs list column (responsive 200px on foldable, 252px on desktop) */}
-        <aside className="flex w-[200px] shrink-0 flex-col border-r border-border-outline bg-sidebar lg:w-[252px]">
+        {workspaceMode === "notes" ? (
+          <div
+            data-testid="precision-notes-browser"
+            className="flex min-h-0 min-w-0 flex-1 overflow-hidden"
+          >
+            <DraftsBrowser
+              drafts={drafts}
+              loading={loading}
+              smartView={notesSmartView}
+              compact={compact}
+              activeMachineId={activeMachineId}
+              dbAvailable={dbState.available === true}
+              dbCount={dbState.databases.length}
+              project={notesProject}
+              tag={notesTag}
+              selectedDate={notesDate}
+              onOpenTables={() => handleSelectWorkspaceMode("tables")}
+              onSmartViewChange={setNotesSmartView}
+              onProjectChange={setNotesProject}
+              onTagChange={setNotesTag}
+              onDateChange={setNotesDate}
+              copiedId={copiedId}
+              onQuickCreate={handleQuickCreateNote}
+              onOpen={(draft) => {
+                setSelectedId(draft.id);
+                setViewMode("preview");
+                handleSelectWorkspaceMode("docs");
+              }}
+              onCopy={handleCopyNote}
+              onArchive={handleArchiveNote}
+              onDelete={(draft) => handleDeleteDoc(draft.id)}
+              onInlineEdit={handleInlineEditNote}
+              onAppend={handleAppendNote}
+              onShareCreated={() => void syncDrafts(true)}
+              onTurnIntoTodo={handleTurnNoteIntoTodo}
+              onOpenStage={(draft) => {
+                setSelectedId(draft.id);
+                setViewMode("canvas");
+                handleSelectWorkspaceMode("docs");
+              }}
+              onSend={
+                onReferenceDocInChat
+                  ? (draft) =>
+                      onReferenceDocInChat(
+                        draft.title || draft.content.slice(0, 60),
+                      )
+                  : undefined
+              }
+            />
+          </div>
+        ) : workspaceMode === "tables" ? (
+          <div
+            data-testid="precision-tables-pane"
+            className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden"
+          >
+            <DatabasesPane
+              databases={dbState.databases}
+              loading={dbState.loading}
+              error={dbState.error}
+              defaultProject={defaultProject || "~"}
+              defaultSpaceId={activeSpaceId}
+              compact={compact}
+              onRefresh={() => void dbState.refresh()}
+              openRequest={dbOpenRequest}
+              onOpenChange={() => {}}
+            />
+          </div>
+        ) : (
+          <>
+            {/* Left docs list column (hidden on phone compact; 200px on foldable, 252px on desktop) */}
+            {!compact ? (
+              <aside className="flex w-[200px] shrink-0 flex-col border-r border-border-outline bg-sidebar lg:w-[252px]">
           <div className="border-b border-border-outline p-2.5">
             <SearchInput
               value={search}
@@ -1101,9 +1598,12 @@ export function PrecisionDocsCanvasWorkspace({
               })
             )}
           </div>
-        </aside>
+              </aside>
+            ) : null}
 
-        {editorPane}
+            {editorPane}
+          </>
+        )}
       </div>
     </div>
   );

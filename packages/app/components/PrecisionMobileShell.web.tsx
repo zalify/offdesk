@@ -1650,7 +1650,7 @@ export function PrecisionMobileShell({
                 },
               })
             : activeNav === "docs"
-              ? renderTaskDoc?.({ mode: "doc", activeThread, surface: "stage" })
+              ? renderTaskDoc?.({ mode: "doc", activeThread, surface: "nav" })
               : activeNav === "files"
                 ? renderFiles?.({ activeThread, surface: "stage" })
                 : renderSettings?.({ onClose: () => setActiveNav("chat") })}

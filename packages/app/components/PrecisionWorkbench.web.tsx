@@ -482,8 +482,18 @@ export function PrecisionWorkbench({
                   : "nav-doc"
               }
               surface={surface ?? "stage"}
+              compact={formFactor === "phone"}
               initialDrafts={hubDrafts}
               sourceTerminalId={activeThread?.id ?? null}
+              activeMachineId={
+                activeThread?.machineId ?? filesMachines?.[0]?.id ?? null
+              }
+              activeSpaceId={
+                activeSpaceId && activeSpaceId !== ORG_OVERVIEW_SCOPE_ID
+                  ? activeSpaceId
+                  : null
+              }
+              defaultProject={activeThread?.cwd || "~"}
               activeTaskRef={
                 activeThread?.cloudBinding?.cloudRef ?? activeThread?.ref ?? "ODK"
               }
