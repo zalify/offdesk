@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   formatShortModelLabel,
+  isInstantControlSlashCommand,
   mergeSessionUsage,
   type SessionUsageSummary,
 } from "./composerEngineControls";
@@ -111,5 +112,22 @@ describe("mergeSessionUsage", () => {
     expect(merged.totalInputTokens).toBe(2_000);
     expect(merged.cacheReadTokens).toBe(10_000);
     expect(merged.totalOutputTokens).toBe(500);
+  });
+});
+
+describe("isInstantControlSlashCommand", () => {
+  it("detects local CLI control slash commands that do not emit an assistant reply", () => {
+    expect(isInstantControlSlashCommand("/effort medium")).toBe(true);
+    expect(isInstantControlSlashCommand("  /model claude-fable-5-2  ")).toBe(true);
+    expect(isInstantControlSlashCommand("/clear")).toBe(true);
+    expect(isInstantControlSlashCommand("/plan")).toBe(true);
+    expect(isInstantControlSlashCommand("/status")).toBe(true);
+  });
+
+  it("returns false for normal prompts and LLM-backed commands like /compact", () => {
+    expect(isInstantControlSlashCommand("/compact")).toBe(false);
+    expect(isInstantControlSlashCommand("好的 开工")).toBe(false);
+    expect(isInstantControlSlashCommand("/effortful question")).toBe(false);
+    expect(isInstantControlSlashCommand("")).toBe(false);
   });
 });

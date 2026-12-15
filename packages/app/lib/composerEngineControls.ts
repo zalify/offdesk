@@ -317,6 +317,20 @@ export function formatShortModelLabel(rawModel: string | null | undefined): stri
   return m.length > 16 ? `${m.slice(0, 15)}…` : m;
 }
 
+const INSTANT_CONTROL_SLASH_RE =
+  /^\/(effort|model|plan|clear|new|cost|status|diff|boost)(?:\s|$)/i;
+
+/**
+ * Returns true for local CLI control slash commands (e.g. `/effort medium`,
+ * `/model claude-fable-5-2`, `/clear`) that toggle agent state immediately
+ * without producing an LLM assistant reply turn in the transcript.
+ */
+export function isInstantControlSlashCommand(text: string | null | undefined): boolean {
+  const trimmed = (text ?? "").trim();
+  if (!trimmed.startsWith("/")) return false;
+  return INSTANT_CONTROL_SLASH_RE.test(trimmed);
+}
+
 export function mergeSessionUsage(
   prev: SessionUsageSummary | null | undefined,
   next: SessionUsageSummary,

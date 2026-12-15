@@ -32,6 +32,7 @@ import {
   type QuestionAnswerSelection,
 } from "@/lib/questionKeystrokes";
 import {
+  isInstantControlSlashCommand,
   mergeSessionUsage,
   type SessionUsageSummary,
 } from "@/lib/composerEngineControls";
@@ -828,6 +829,17 @@ export function usePrecisionTranscripts({
 
         const sentAt = Date.now();
         const trimmedSent = text.trim();
+        if (isInstantControlSlashCommand(trimmedSent)) {
+          // Local CLI control slash commands (e.g. `/effort medium`, `/model ...`)
+          // execute immediately without generating an LLM assistant reply turn.
+          // Do not enter the "Thinking..." pending state or arm the unconfirmed
+          // turn watchdog, otherwise the thread stays falsely busy and traps the
+          // user's next message in the queue.
+          window.setTimeout(() => {
+            void pollActiveTranscript(targetThread, { initial: false });
+          }, 400);
+          return true;
+        }
         if (trimmedSent) {
           const optMsg: TerminalTranscriptMessage = {
             id: `optimistic-send-${sentAt}`,
