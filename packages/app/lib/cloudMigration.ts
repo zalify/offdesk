@@ -179,10 +179,22 @@ function decodeBase64ToBytes(b64: string): Uint8Array {
   return out;
 }
 
+export interface ExistingCloudItemSummary {
+  id: string;
+  title: string;
+  ref?: string | null;
+}
+
 export interface MigrateLocalDataOptions {
   cloud: CloudAuthContext;
   todos: readonly TodoInfo[];
   drafts: readonly DraftInfo[];
+  /**
+   * Already-fetched Cloud docs/tasks used to deduplicate by normalized title
+   * (prevents multi-device or reload races from creating duplicate Cloud copies).
+   */
+  existingCloudDocs?: readonly ExistingCloudItemSummary[];
+  existingCloudTasks?: readonly ExistingCloudItemSummary[];
   onProgress?: (progress: CloudMigrationProgress) => void;
   /** Optional overrides for testing without hitting live Hub endpoints. */
   hubAdapters?: {
@@ -201,12 +213,40 @@ export interface MigrateLocalDataOptions {
   };
 }
 
+let activeMigrationLock = false;
+
+function normalizeDedupTitle(raw: string | null | undefined): string {
+  return (raw ?? "").trim().toLowerCase().replace(/\s+/g, " ");
+}
+
 /**
  * Idempotently migrates all un-migrated local Hub drafts (`kind='doc'`) and todos
  * (`kind='task'`, plus any attachments) into Offdesk Cloud, stamping `cloud_id`,
  * `cloud_ref`, and `cloud_synced_at` back onto each local row so retries never duplicate.
+ * Enforces a module-level concurrency lock so concurrent calls never race and duplicate.
  */
 export async function migrateLocalDataToCloud(
+  options: MigrateLocalDataOptions,
+): Promise<CloudMigrationResult> {
+  if (activeMigrationLock) {
+    return {
+      migratedDrafts: 0,
+      migratedTodos: 0,
+      migratedAttachments: 0,
+      skippedDrafts: options.drafts.length,
+      skippedTodos: options.todos.length,
+      errors: [],
+    };
+  }
+  activeMigrationLock = true;
+  try {
+    return await runMigrateLocalDataToCloud(options);
+  } finally {
+    activeMigrationLock = false;
+  }
+}
+
+async function runMigrateLocalDataToCloud(
   options: MigrateLocalDataOptions,
 ): Promise<CloudMigrationResult> {
   const { cloud, todos, drafts, onProgress } = options;
@@ -228,6 +268,21 @@ export async function migrateLocalDataToCloud(
   let migratedAttachments = 0;
   const errors: CloudMigrationResult["errors"] = [];
 
+  const existingDocByTitle = new Map<string, ExistingCloudItemSummary>();
+  for (const doc of options.existingCloudDocs ?? []) {
+    const key = normalizeDedupTitle(doc.title);
+    if (key && !existingDocByTitle.has(key)) {
+      existingDocByTitle.set(key, doc);
+    }
+  }
+  const existingTaskByTitle = new Map<string, ExistingCloudItemSummary>();
+  for (const task of options.existingCloudTasks ?? []) {
+    const key = normalizeDedupTitle(task.title);
+    if (key && !existingTaskByTitle.has(key)) {
+      existingTaskByTitle.set(key, task);
+    }
+  }
+
   // Map local draft ID -> Cloud doc ID (including already-migrated drafts) so linked todos preserve sourceId
   const draftToCloudId = new Map<string, string>();
   for (const d of drafts) {
@@ -247,15 +302,34 @@ export async function migrateLocalDataToCloud(
       currentTitle: title,
     });
     try {
-      const payload = buildCloudDocCreatePayload(draft);
-      const created = await createCloudTaskRecord(cloud, payload);
+      const dedupKey = normalizeDedupTitle(draft.title);
+      const existingMatch = dedupKey ? existingDocByTitle.get(dedupKey) : undefined;
+      let targetCloudId: string;
+      let targetCloudRef: string;
+      if (existingMatch) {
+        // Already exists in Cloud (e.g. uploaded by another device) — link instead of duplicating
+        targetCloudId = existingMatch.id;
+        targetCloudRef = existingMatch.ref || "";
+      } else {
+        const payload = buildCloudDocCreatePayload(draft);
+        const created = await createCloudTaskRecord(cloud, payload);
+        targetCloudId = created.id;
+        targetCloudRef = created.ref;
+        if (dedupKey) {
+          existingDocByTitle.set(dedupKey, {
+            id: targetCloudId,
+            title: draft.title,
+            ref: targetCloudRef,
+          });
+        }
+      }
       const syncedAt = Date.now();
       await stampDraft(draft.id, {
-        cloud_id: created.id,
-        cloud_ref: created.ref,
+        cloud_id: targetCloudId,
+        cloud_ref: targetCloudRef,
         cloud_synced_at: syncedAt,
       });
-      draftToCloudId.set(draft.id, created.id);
+      draftToCloudId.set(draft.id, targetCloudId);
       migratedDrafts += 1;
     } catch (err) {
       errors.push({
@@ -280,15 +354,33 @@ export async function migrateLocalDataToCloud(
       currentTitle: todo.title,
     });
     try {
-      const sourceDocCloudId = todo.draft_id
-        ? (draftToCloudId.get(todo.draft_id) ?? null)
-        : null;
-      const payload = buildCloudTaskCreatePayload(todo, { sourceDocCloudId });
-      const created = await createCloudTaskRecord(cloud, payload);
+      const dedupKey = normalizeDedupTitle(todo.title);
+      const existingMatch = dedupKey ? existingTaskByTitle.get(dedupKey) : undefined;
+      let targetCloudId: string;
+      let targetCloudRef: string;
+      if (existingMatch) {
+        targetCloudId = existingMatch.id;
+        targetCloudRef = existingMatch.ref || "";
+      } else {
+        const sourceDocCloudId = todo.draft_id
+          ? (draftToCloudId.get(todo.draft_id) ?? null)
+          : null;
+        const payload = buildCloudTaskCreatePayload(todo, { sourceDocCloudId });
+        const created = await createCloudTaskRecord(cloud, payload);
+        targetCloudId = created.id;
+        targetCloudRef = created.ref;
+        if (dedupKey) {
+          existingTaskByTitle.set(dedupKey, {
+            id: targetCloudId,
+            title: todo.title,
+            ref: targetCloudRef,
+          });
+        }
+      }
       const syncedAt = Date.now();
       await stampTodo(todo.id, {
-        cloud_id: created.id,
-        cloud_ref: created.ref,
+        cloud_id: targetCloudId,
+        cloud_ref: targetCloudRef,
         cloud_synced_at: syncedAt,
       });
       migratedTodos += 1;
@@ -307,7 +399,7 @@ export async function migrateLocalDataToCloud(
         });
         try {
           const data = await loadTodoAttachment(todo.id, att.id);
-          await uploadCloudAttachment(cloud, created.id, {
+          await uploadCloudAttachment(cloud, targetCloudId, {
             filename: data.filename || att.filename,
             mime: data.mime || att.mime,
             bytes: decodeBase64ToBytes(data.data_base64),
