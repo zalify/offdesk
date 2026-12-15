@@ -356,6 +356,207 @@ function statusDotClass(status: CloudTaskStatus): string {
   }
 }
 
+function TaskStatusIcon({
+  status,
+  size = 15,
+}: {
+  status: CloudTaskStatus;
+  size?: number;
+}) {
+  switch (status) {
+    case "done":
+      return (
+        <svg
+          width={size}
+          height={size}
+          viewBox="0 0 16 16"
+          fill="none"
+          aria-hidden="true"
+          className="shrink-0 text-emerald-500"
+        >
+          <circle cx="8" cy="8" r="6.5" fill="currentColor" />
+          <path
+            d="M5.2 8.2L7.1 10.1L10.9 6.2"
+            stroke="white"
+            strokeWidth="1.6"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+          />
+        </svg>
+      );
+    case "in-progress":
+      return (
+        <svg
+          width={size}
+          height={size}
+          viewBox="0 0 16 16"
+          fill="none"
+          aria-hidden="true"
+          className="shrink-0 text-brand"
+        >
+          <circle
+            cx="8"
+            cy="8"
+            r="6.25"
+            stroke="currentColor"
+            strokeWidth="1.5"
+          />
+          <path
+            d="M8 3.75A4.25 4.25 0 0 0 8 12.25Z"
+            fill="currentColor"
+          />
+        </svg>
+      );
+    case "in-review":
+      return (
+        <svg
+          width={size}
+          height={size}
+          viewBox="0 0 16 16"
+          fill="none"
+          aria-hidden="true"
+          className="shrink-0 text-amber-500"
+        >
+          <circle
+            cx="8"
+            cy="8"
+            r="6.25"
+            stroke="currentColor"
+            strokeWidth="1.5"
+          />
+          <circle cx="8" cy="8" r="2.75" fill="currentColor" />
+        </svg>
+      );
+    case "not-started":
+    default:
+      return (
+        <svg
+          width={size}
+          height={size}
+          viewBox="0 0 16 16"
+          fill="none"
+          aria-hidden="true"
+          className="shrink-0 text-foreground-muted/60"
+        >
+          <circle
+            cx="8"
+            cy="8"
+            r="6.25"
+            stroke="currentColor"
+            strokeWidth="1.5"
+          />
+        </svg>
+      );
+  }
+}
+
+export interface FormattedDueDate {
+  label: string;
+  tone: "overdue" | "today" | "soon" | "default";
+}
+
+const EN_SHORT_MONTHS = [
+  "Jan",
+  "Feb",
+  "Mar",
+  "Apr",
+  "May",
+  "Jun",
+  "Jul",
+  "Aug",
+  "Sep",
+  "Oct",
+  "Nov",
+  "Dec",
+] as const;
+
+/**
+ * Format an ISO or YYYY-MM-DD due date string into a clean, human-readable label
+ * (e.g. `今天` / `昨天` / `12月11日` / `Dec 11`, never raw `2026-12-11T00:00:00.000Z`).
+ */
+export function formatTaskDueDateLabel(
+  raw: string | null | undefined,
+  opts: {
+    isZh: boolean;
+    dueHasTime?: boolean;
+    isDone?: boolean;
+    now?: Date;
+  },
+): FormattedDueDate | null {
+  if (!raw) return null;
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+
+  const now = opts.now ?? new Date();
+  const todayMs = localDateStartMs(now);
+
+  let y: number;
+  let m: number;
+  let d: number;
+  let timeSuffix = "";
+
+  const isoPrefix = /^(\d{4})-(\d{2})-(\d{2})(?:[T ](\d{2}):(\d{2}))?/.exec(
+    trimmed,
+  );
+  if (isoPrefix) {
+    y = Number(isoPrefix[1]);
+    m = Number(isoPrefix[2]) - 1;
+    d = Number(isoPrefix[3]);
+    const hh = isoPrefix[4];
+    const mm = isoPrefix[5];
+    if (opts.dueHasTime && hh && mm && !(hh === "00" && mm === "00")) {
+      timeSuffix = ` ${hh}:${mm}`;
+    }
+  } else {
+    const parsed = new Date(trimmed);
+    if (Number.isNaN(parsed.getTime())) {
+      return { label: trimmed, tone: "default" };
+    }
+    y = parsed.getFullYear();
+    m = parsed.getMonth();
+    d = parsed.getDate();
+    if (
+      opts.dueHasTime &&
+      (parsed.getHours() !== 0 || parsed.getMinutes() !== 0)
+    ) {
+      timeSuffix = ` ${String(parsed.getHours()).padStart(2, "0")}:${String(
+        parsed.getMinutes(),
+      ).padStart(2, "0")}`;
+    }
+  }
+
+  const targetMs = new Date(y, m, d).getTime();
+  const diffDays = Math.round((targetMs - todayMs) / 86_400_000);
+  const tone: FormattedDueDate["tone"] = opts.isDone
+    ? "default"
+    : diffDays < 0
+      ? "overdue"
+      : diffDays === 0
+        ? "today"
+        : diffDays <= 2
+          ? "soon"
+          : "default";
+
+  let baseLabel: string;
+  if (diffDays === 0) {
+    baseLabel = opts.isZh ? "今天" : "Today";
+  } else if (diffDays === 1) {
+    baseLabel = opts.isZh ? "明天" : "Tomorrow";
+  } else if (diffDays === -1) {
+    baseLabel = opts.isZh ? "昨天" : "Yesterday";
+  } else if (y === now.getFullYear()) {
+    baseLabel = opts.isZh
+      ? `${m + 1}月${d}日`
+      : `${EN_SHORT_MONTHS[m]} ${d}`;
+  } else {
+    baseLabel = opts.isZh
+      ? `${y}/${m + 1}/${d}`
+      : `${EN_SHORT_MONTHS[m]} ${d}, ${y}`;
+  }
+
+  return { label: `${baseLabel}${timeSuffix}`, tone };
+}
+
 function statusLabel(status: CloudTaskStatus, isZh: boolean): string {
   switch (status) {
     case "in-progress":
@@ -1932,12 +2133,9 @@ export function CloudMultiListView({
                                 <MenuTrigger
                                   aria-label={statusLabel(task.status, isZh)}
                                   title={statusLabel(task.status, isZh)}
-                                  className={cn(
-                                    "inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-full border text-[11px] font-bold transition-transform hover:scale-105",
-                                    statusBadgeToneClass(task.status),
-                                  )}
+                                  className="inline-flex size-6 shrink-0 cursor-pointer items-center justify-center rounded-md transition-colors hover:bg-accent"
                                 >
-                                  {statusGlyph(task.status)}
+                                  <TaskStatusIcon status={task.status} size={15} />
                                 </MenuTrigger>
                                 <MenuPopup align="start">
                                   {ALL_TASK_STATUSES.map((st) => (
@@ -1949,9 +2147,7 @@ export function CloudMultiListView({
                                         })
                                       }
                                     >
-                                      <span className="mr-1.5">
-                                        {statusGlyph(st)}
-                                      </span>
+                                      <TaskStatusIcon status={st} size={14} />
                                       <span>{statusLabel(st, isZh)}</span>
                                     </MenuItem>
                                   ))}
@@ -1959,14 +2155,11 @@ export function CloudMultiListView({
                               </Menu>
                             ) : (
                               <span
-                                className={cn(
-                                  "inline-flex h-4 w-4 shrink-0 items-center justify-center rounded-full border text-[10px]",
-                                  statusBadgeToneClass(task.status),
-                                )}
+                                className="inline-flex size-6 shrink-0 items-center justify-center"
                                 title={statusLabel(task.status, isZh)}
                                 aria-label={statusLabel(task.status, isZh)}
                               >
-                                {statusGlyph(task.status)}
+                                <TaskStatusIcon status={task.status} size={15} />
                               </span>
                             )}
 
@@ -1976,19 +2169,27 @@ export function CloudMultiListView({
                                 setSelectedTaskId(task.id);
                                 onSelectTask?.(task);
                               }}
-                              className="flex min-w-0 flex-1 flex-col gap-0.5 text-left"
+                              className="flex min-w-0 flex-1 flex-col gap-1 text-left"
                             >
-                              <span className="truncate font-sans text-[13.5px] font-medium text-foreground">
+                              <span
+                                className={cn(
+                                  "truncate font-sans text-[13.5px] font-medium leading-snug",
+                                  task.status === "done"
+                                    ? "text-foreground-muted line-through"
+                                    : "text-foreground",
+                                )}
+                              >
                                 {task.title}
                               </span>
                               <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-foreground-muted">
-                                <span className="font-mono font-medium">
+                                <span className="font-mono text-[10.5px] tracking-tight text-foreground-muted/85">
                                   {task.ref}
                                 </span>
                                 {showOriginTag ? (
                                   <Badge
                                     variant="secondary"
-                                    className="px-1.5 py-0 text-[10px]"
+                                    size="sm"
+                                    className="font-normal"
                                   >
                                     {originList
                                       ? originList.name
@@ -2003,11 +2204,37 @@ export function CloudMultiListView({
                                     #{tag}
                                   </span>
                                 ))}
-                                {rowDue ? (
-                                  <span className="font-mono text-[10.5px]">
-                                    {rowDue}
-                                  </span>
-                                ) : null}
+                                {(() => {
+                                  const formattedDue = formatTaskDueDateLabel(
+                                    rowDue,
+                                    {
+                                      isZh,
+                                      dueHasTime: localTodo?.due_has_time,
+                                      isDone: task.status === "done",
+                                    },
+                                  );
+                                  if (!formattedDue) return null;
+                                  return (
+                                    <span
+                                      className={cn(
+                                        "inline-flex items-center gap-1 font-sans text-[11px]",
+                                        formattedDue.tone === "overdue"
+                                          ? "font-medium text-danger"
+                                          : formattedDue.tone === "today"
+                                            ? "font-medium text-brand"
+                                            : "text-foreground-muted",
+                                      )}
+                                      title={rowDue ?? undefined}
+                                    >
+                                      <Calendar
+                                        size={10.5}
+                                        strokeWidth={1.8}
+                                        className="shrink-0 opacity-80"
+                                      />
+                                      <span>{formattedDue.label}</span>
+                                    </span>
+                                  );
+                                })()}
                               </div>
                             </UnstyledAction>
 
