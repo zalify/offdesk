@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from "react";
 import { isImeComposingEvent } from "@/lib/imeGuard";
-import { PanelRight, Pencil, SlidersHorizontal, Terminal } from "lucide-react";
+import { PanelRight, Pencil, SlidersHorizontal, Terminal, UserCheck } from "lucide-react";
 import type { LocalAgentTaskRecord } from "@offdesk/shared";
 import { useI18n } from "@/lib/i18n";
 import { isTauri, isTauriMobile } from "@/lib/platform";
@@ -31,6 +31,8 @@ export interface PrecisionLiveChatHeaderProps {
   onSelectStageTab: (tab: PrecisionStageTab) => void;
   onToggleStage: () => void;
   onRenameThread?: (record: LocalAgentTaskRecord, nextTitle: string) => void;
+  /** Opens the "Hand off to Agent" picker for the active conversation. */
+  onHandoffThread?: (record: LocalAgentTaskRecord) => void;
 }
 
 const DOT_TONE: Record<string, StatusDotTone> = {
@@ -54,6 +56,7 @@ export function PrecisionLiveChatHeader({
   onSelectStageTab,
   onToggleStage,
   onRenameThread,
+  onHandoffThread,
 }: PrecisionLiveChatHeaderProps) {
   const { locale } = useI18n();
   const isZh = locale === "zh-CN";
@@ -213,6 +216,22 @@ export function PrecisionLiveChatHeader({
               >
                 <SlidersHorizontal size={13} strokeWidth={1.8} />
                 <span>{isZh ? "档案与记忆" : "Profile"}</span>
+              </Button>
+            ) : activeThread && onHandoffThread ? (
+              <Button
+                variant="outline"
+                size="sm"
+                data-testid="precision-header-handoff-btn"
+                onClick={() => onHandoffThread(activeThread)}
+                style={{ WebkitAppRegion: "no-drag" } as React.CSSProperties}
+                title={
+                  isZh
+                    ? "将此对话交给已有智能体接管"
+                    : "Hand off this chat to an existing Agent"
+                }
+              >
+                <UserCheck size={13} strokeWidth={1.8} />
+                <span>{isZh ? "交给 Agent" : "Hand off"}</span>
               </Button>
             ) : null}
 

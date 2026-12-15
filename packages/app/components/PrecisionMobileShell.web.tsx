@@ -18,6 +18,7 @@ import {
   Shapes,
   SlidersHorizontal,
   Sparkles,
+  UserCheck,
   X,
 } from "lucide-react";
 import type { LocalAgentTaskRecord, SpaceInfo } from "@offdesk/shared";
@@ -108,6 +109,7 @@ export interface PrecisionMobileShellProps {
   onPromoteSpaceToCloud?: (space: UnifiedSpace) => Promise<void>;
   cloudTeamMembers?: readonly CloudTeamMember[];
   onSelectAgent?: (agent: PrecisionAgentMember) => void;
+  onHandoffThread?: (record: LocalAgentTaskRecord) => void;
   relay?: PrecisionRelayStatus;
   onRelayClick?: () => void;
   renderChat?: (ctx: {
@@ -176,6 +178,7 @@ export function PrecisionMobileShell({
   onPromoteSpaceToCloud,
   cloudTeamMembers = [],
   onSelectAgent,
+  onHandoffThread,
   relay,
   onRelayClick,
   renderChat,
@@ -1489,6 +1492,16 @@ export function PrecisionMobileShell({
               aria-label={isZh ? "档案与记忆" : "Profile"}
             >
               <SlidersHorizontal size={15} strokeWidth={1.8} />
+            </IconButton>
+          ) : showingConversation && activeThread && onHandoffThread ? (
+            <IconButton
+              variant="outline"
+              size="icon-sm"
+              data-testid="precision-mobile-handoff-btn"
+              onClick={() => onHandoffThread(activeThread)}
+              aria-label={isZh ? "交给 Agent" : "Hand off to Agent"}
+            >
+              <UserCheck size={15} strokeWidth={1.8} />
             </IconButton>
           ) : null}
           {showingConversation ? (

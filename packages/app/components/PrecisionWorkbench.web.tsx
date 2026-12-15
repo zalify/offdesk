@@ -115,6 +115,7 @@ export interface PrecisionWorkbenchProps {
   onSelectAgent?: (agent: PrecisionAgentMember) => void;
   /** Called when the user promotes a regular conversation into an AI Member. */
   onAdoptThread?: (record: LocalAgentTaskRecord) => void;
+  onHandoffThread?: (record: LocalAgentTaskRecord) => void;
   /** Called when the user archives an AI Member. */
   onArchiveAgent?: (agent: PrecisionAgentMember) => void;
   /** Called when an AI Member's name/role is updated from the Dossier panel. */
@@ -267,6 +268,7 @@ export function PrecisionWorkbench({
   cloudTeamMembers = [],
   onSelectAgent,
   onAdoptThread,
+  onHandoffThread,
   onArchiveAgent,
   onAgentUpdated,
   onStartAgentSession,
@@ -883,6 +885,7 @@ export function PrecisionWorkbench({
         onPromoteSpaceToCloud={onPromoteSpaceToCloud}
         cloudTeamMembers={cloudTeamMembers}
         onSelectAgent={onSelectAgent}
+        onHandoffThread={onHandoffThread}
         relay={resolvedRelay}
         onRelayClick={onRelayClick}
         {...sharedSlots}
@@ -916,6 +919,7 @@ export function PrecisionWorkbench({
       cloudTeamMembers={cloudTeamMembers}
       onSelectAgent={onSelectAgent}
       onAdoptThread={onAdoptThread}
+      onHandoffThread={onHandoffThread}
       onArchiveAgent={onArchiveAgent}
       relay={resolvedRelay}
       onRelayClick={onRelayClick}

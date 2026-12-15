@@ -354,6 +354,32 @@ export function buildAgentSessionInitialPrompt(params: {
   return truncateUtf8Bytes(combined, MAX_AGENT_START_PROMPT_BYTES);
 }
 
+/**
+ * Build the takeover handoff prompt injected into an existing Ad-hoc chat when
+ * the user hands it over to an existing Agent, so the running CLI session adopts
+ * that Agent's identity, rules, and long-term memory while keeping full chat context.
+ */
+export function buildAgentTakeoverPrompt(params: {
+  agentName: string;
+  agentRole?: string | null;
+  dossierText?: string | null;
+  isZh: boolean;
+}): string {
+  const roleSuffix = params.agentRole?.trim()
+    ? params.isZh
+      ? `（${params.agentRole.trim()}）`
+      : ` (${params.agentRole.trim()})`
+    : "";
+  const header = params.isZh
+    ? `[对话接管] 从现在起，此对话正式交由智能体「${params.agentName}」${roleSuffix}接管。请保留当前对话的全部上下文，按以下人设、规则与记忆继续协助，并简短确认已接管。`
+    : `[Chat Handoff] From now on, this conversation is taken over by Agent "${params.agentName}"${roleSuffix}. Keep all existing conversation context, follow the profile/rules/memory below going forward, and briefly confirm the handoff.`;
+  const cleanDossier = params.dossierText
+    ? stripDisallowedPromptControls(params.dossierText)
+    : "";
+  const combined = cleanDossier ? `${header}\n\n---\n\n${cleanDossier}` : header;
+  return truncateUtf8Bytes(combined, MAX_AGENT_START_PROMPT_BYTES);
+}
+
 export function usePrecisionHubState({
   taskRefStore,
   seedIfEmpty,
@@ -991,6 +1017,72 @@ export function usePrecisionHubState({
     [isZh, setActiveThreadId, taskRefStore],
   );
 
+  const handoffThreadToAgent = useCallback(
+    async (
+      thread: LocalAgentTaskRecord,
+      agent: PrecisionAgentMember,
+      options?: {
+        injectContext?: boolean;
+        onSendPrompt?: (thread: LocalAgentTaskRecord, prompt: string) => void;
+      },
+    ): Promise<void> => {
+      const link = {
+        terminal_id: thread.id,
+        task_ref: thread.cloudBinding?.cloudRef ?? thread.ref ?? null,
+        created_at: Date.now(),
+      };
+      removeLocalAgentSession(thread.id);
+      recordLocalAgentSession(agent.id, link);
+      setHubBots((prev) =>
+        prev.map((b) => {
+          const withoutThread = (b.sessions ?? []).filter(
+            (s) => s.terminal_id !== thread.id,
+          );
+          if (b.id === agent.id) {
+            return {
+              ...b,
+              sessions: [link, ...withoutThread],
+            };
+          }
+          if (withoutThread.length !== (b.sessions ?? []).length) {
+            return { ...b, sessions: withoutThread };
+          }
+          return b;
+        }),
+      );
+
+      try {
+        const updated = await attachBotSession(agent.id, {
+          terminal_id: thread.id,
+          task_ref: link.task_ref,
+        });
+        setHubBots((prev) =>
+          prev.map((b) => (b.id === updated.id ? updated : b)),
+        );
+      } catch {
+        // Older Hub without /sessions route falls back to local agentSessionsStore
+      }
+
+      if (options?.injectContext !== false && options?.onSendPrompt) {
+        let dossierText: string | null = null;
+        try {
+          const dossier = await getDossier(agent.id);
+          dossierText = dossier.text?.trim() || null;
+        } catch {
+          dossierText = null;
+        }
+        const prompt = buildAgentTakeoverPrompt({
+          agentName: agent.name,
+          agentRole: agent.role,
+          dossierText,
+          isZh,
+        });
+        options.onSendPrompt(thread, prompt);
+      }
+    },
+    [isZh],
+  );
+
   return {
     hubSnapshot,
     setHubSnapshot,
@@ -1013,6 +1105,7 @@ export function usePrecisionHubState({
     updateAgent,
     launchNewChat,
     startAgentSession,
+    handoffThreadToAgent,
   };
 }
 
