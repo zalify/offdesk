@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
+import { isImeComposingEvent } from "@/lib/imeGuard";
 import {
   CheckSquare,
   ChevronDown,
@@ -1404,6 +1405,7 @@ export function PrecisionSidebar({
         className="max-w-[400px]"
       >
         <form
+          className="flex min-h-0 flex-1 flex-col"
           onSubmit={(e) => {
             e.preventDefault();
             if (!renameTarget || !onRenameThread) return;
@@ -1422,6 +1424,11 @@ export function PrecisionSidebar({
             <Input
               value={renameDraft}
               onChange={(e) => setRenameDraft(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === "Enter" && isImeComposingEvent(e)) {
+                  e.preventDefault();
+                }
+              }}
               placeholder={isZh ? "输入新标题…" : "Enter new title…"}
               autoFocus
               data-testid="precision-rename-dialog-input"
@@ -1455,6 +1462,7 @@ export function PrecisionSidebar({
         className="max-w-[400px]"
       >
         <form
+          className="flex min-h-0 flex-1 flex-col"
           onSubmit={(e) => {
             e.preventDefault();
             const next = orgNameDraft.trim();
@@ -1472,6 +1480,11 @@ export function PrecisionSidebar({
             <Input
               value={orgNameDraft}
               onChange={(e) => setOrgNameDraft(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === "Enter" && isImeComposingEvent(e)) {
+                  e.preventDefault();
+                }
+              }}
               placeholder={isZh ? "例如：Zalify / 我的总部" : "e.g. Zalify / My HQ"}
               autoFocus
               data-testid="precision-rename-org-input"
@@ -1506,6 +1519,7 @@ export function PrecisionSidebar({
         className="max-w-[400px]"
       >
         <form
+          className="flex min-h-0 flex-1 flex-col"
           onSubmit={async (e) => {
             e.preventDefault();
             const trimmed = newSpaceName.trim();
@@ -1543,6 +1557,11 @@ export function PrecisionSidebar({
             <Input
               value={newSpaceName}
               onChange={(e) => setNewSpaceName(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === "Enter" && isImeComposingEvent(e)) {
+                  e.preventDefault();
+                }
+              }}
               placeholder={isZh ? "例如：ODK / 独立站增长" : "e.g. ODK / Growth"}
               autoFocus
               data-testid="precision-new-space-input"
