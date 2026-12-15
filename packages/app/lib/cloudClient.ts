@@ -150,6 +150,7 @@ export interface CloudWorkspaceSnapshot {
   tasks: CloudTaskItem[]
   docs: CloudDocSummary[]
   canvases: CloudCanvasSummary[]
+  membersByTeamId: Record<string, CloudTeamMember[]>
   error: string | null
   lastSyncedAt: number | null
 }
@@ -1043,6 +1044,7 @@ function buildLoggedOutSnapshot(
       tasks: MOCK_CLOUD_TASKS.map((t) => ({ ...t })),
       docs: MOCK_CLOUD_DOCS.map((d) => ({ ...d })),
       canvases: MOCK_CLOUD_CANVASES.map((c) => ({ ...c })),
+      membersByTeamId: {},
       error: null,
       lastSyncedAt: null,
     }
@@ -1058,6 +1060,7 @@ function buildLoggedOutSnapshot(
     tasks: [],
     docs: [],
     canvases: [],
+    membersByTeamId: {},
     error: null,
     lastSyncedAt: null,
   }
@@ -1167,11 +1170,12 @@ export function createCloudWorkspaceController(
         client.fetchDocs(),
         client.fetchCanvases(),
         ...teamLists.map(async (team) => {
-          const [tTasks, tDocs] = await Promise.all([
+          const [tTasks, tDocs, tMembers] = await Promise.all([
             client.fetchTasks(team.id).catch(() => [] as CloudTaskItem[]),
             client.fetchDocs(team.id).catch(() => [] as CloudDocSummary[]),
+            client.fetchTeamMembers(team.id).catch(() => [] as CloudTeamMember[]),
           ])
-          return { team, tTasks, tDocs }
+          return { team, tTasks, tDocs, tMembers }
         }),
       ])
 
@@ -1227,6 +1231,11 @@ export function createCloudWorkspaceController(
         return { ...list, openCount }
       })
 
+      const membersByTeamId: Record<string, CloudTeamMember[]> = {}
+      for (const { team, tMembers } of teamResults) {
+        membersByTeamId[team.id] = tMembers
+      }
+
       setSnapshot({
         status: 'connected',
         isPreview: false,
@@ -1237,6 +1246,7 @@ export function createCloudWorkspaceController(
         tasks,
         docs,
         canvases,
+        membersByTeamId,
         error: null,
         lastSyncedAt: Date.now(),
       })
@@ -1264,6 +1274,7 @@ export function createCloudWorkspaceController(
           tasks: MOCK_CLOUD_TASKS.map((t) => ({ ...t })),
           docs: MOCK_CLOUD_DOCS.map((d) => ({ ...d })),
           canvases: MOCK_CLOUD_CANVASES.map((c) => ({ ...c })),
+          membersByTeamId: {},
           error: apiErr.message,
           lastSyncedAt: snapshot.lastSyncedAt,
         })
@@ -1347,12 +1358,32 @@ export function createCloudWorkspaceController(
     const prevTasks = snapshot.tasks
     const existing = prevTasks.find((t) => t.id === taskId)
     if (existing) {
+      let optimisticAssigneeName = existing.assigneeName
+      if (patch.assigneeId !== undefined) {
+        if (patch.assigneeId === null) {
+          optimisticAssigneeName = null
+        } else {
+          const teamMembers = existing.teamId
+            ? (snapshot.membersByTeamId[existing.teamId] ?? [])
+            : []
+          const matchedMember = teamMembers.find(
+            (m) => (m.userId || m.id) === patch.assigneeId,
+          )
+          if (matchedMember) {
+            optimisticAssigneeName = matchedMember.name
+          } else if (snapshot.me && snapshot.me.id === patch.assigneeId) {
+            optimisticAssigneeName = snapshot.me.name
+          }
+        }
+      }
       const optimistic: CloudTaskItem = {
         ...existing,
         ...(patch.title !== undefined ? { title: patch.title } : {}),
         ...(patch.description !== undefined ? { description: patch.description } : {}),
         ...(patch.status !== undefined ? { status: patch.status } : {}),
-        ...(patch.assigneeId !== undefined ? { assigneeId: patch.assigneeId } : {}),
+        ...(patch.assigneeId !== undefined
+          ? { assigneeId: patch.assigneeId, assigneeName: optimisticAssigneeName }
+          : {}),
         ...(patch.tags !== undefined ? { tags: patch.tags } : {}),
         ...(patch.startDate !== undefined ? { startDate: patch.startDate } : {}),
         ...(patch.dueDate !== undefined ? { dueDate: patch.dueDate } : {}),
