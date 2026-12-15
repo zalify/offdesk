@@ -11,6 +11,7 @@ import {
   ChevronDown,
   ChevronRight,
   Paperclip,
+  Send,
 } from "lucide-react";
 import type { AgentRunInfo, LocalAgentTaskRecord } from "@offdesk/shared";
 import { pathBasename } from "@/lib/assistantAttach";
@@ -44,7 +45,15 @@ import type {
 import type { QuestionAnswerSelection } from "@/lib/questionKeystrokes";
 import type { HubChatMessage } from "@/lib/usePrecisionHubChat";
 import type { BotAskInfo } from "@/lib/botAsksApi";
-import { ActionChip, Badge, Button, Input, UnstyledAction } from "@/components/odk-ui";
+import {
+  ActionChip,
+  Badge,
+  Button,
+  Input,
+  Radio,
+  RadioGroup,
+  UnstyledAction,
+} from "@/components/odk-ui";
 import type { SessionUsageSummary } from "@/lib/composerEngineControls";
 import {
   ConversationAgentLogo,
@@ -317,6 +326,12 @@ export function PrecisionChatPane({
   const [botAskDraftById, setBotAskDraftById] = useState<Record<string, string>>(
     {},
   );
+  const [botAskChoiceById, setBotAskChoiceById] = useState<
+    Record<string, string>
+  >({});
+  const [waitingChoiceByRequestId, setWaitingChoiceByRequestId] = useState<
+    Record<string, string>
+  >({});
 
   useEffect(() => {
     if (!agentActivity?.busy) return;
@@ -1001,58 +1016,105 @@ export function PrecisionChatPane({
                   </div>
                 </div>
               ) : activeWaitingRequest.kind === "question" ? (
-                <div
-                  className="flex flex-col gap-2.5 rounded-xl border border-border-outline bg-background p-3.5"
-                  data-testid="chat-pending-question"
-                >
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="inline-flex items-center gap-2 text-xs font-medium text-foreground">
-                      <span className="odk-dot wa" aria-hidden="true" />
-                      {isZh ? "需要你选择一个选项" : "Waiting for your choice"}
-                    </span>
-                    {onOpenTerminal ? (
-                      <Button
-                        variant="ghost"
-                        size="xs"
-                        onClick={onOpenTerminal}
-                      >
-                        {isZh ? "打开终端" : "Open terminal"}
-                      </Button>
-                    ) : null}
-                  </div>
-                  {activeWaitingRequest.prompt ? (
-                    <p className="text-[13px] leading-[1.5] text-foreground-secondary">
-                      {activeWaitingRequest.prompt}
-                    </p>
-                  ) : null}
-                  {activeWaitingRequest.options &&
-                  activeWaitingRequest.options.length > 0 ? (
-                    <div className="flex flex-wrap gap-2">
-                      {activeWaitingRequest.options.map((opt) => (
-                        <Button
-                          key={opt.id}
-                          variant="outline"
-                          size="xs"
-                          disabled={
-                            answeringRequestId === activeWaitingRequest.id
-                          }
-                          onClick={() =>
-                            onAnswerRunRequest?.(waitingRun, {
-                              option_id: opt.id,
-                            })
-                          }
+                (() => {
+                  const reqId = activeWaitingRequest.id;
+                  const busy = answeringRequestId === reqId;
+                  const chosenOptId = waitingChoiceByRequestId[reqId] ?? "";
+                  const hasOptions =
+                    Boolean(activeWaitingRequest.options) &&
+                    (activeWaitingRequest.options?.length ?? 0) > 0;
+                  return (
+                    <div
+                      className="flex flex-col gap-3 rounded-xl border border-border-outline bg-surface px-3.5 py-3 shadow-2xs"
+                      data-testid="chat-pending-question"
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="inline-flex items-center gap-2 text-xs font-medium text-foreground">
+                          <span className="odk-dot wa" aria-hidden="true" />
+                          {isZh ? "需要你选择一个选项" : "Waiting for your choice"}
+                        </span>
+                        {onOpenTerminal ? (
+                          <Button
+                            variant="ghost"
+                            size="xs"
+                            onClick={onOpenTerminal}
+                          >
+                            {isZh ? "打开终端" : "Open terminal"}
+                          </Button>
+                        ) : null}
+                      </div>
+                      {activeWaitingRequest.prompt ? (
+                        <div className="break-words text-[13.5px] font-medium leading-snug text-foreground">
+                          {activeWaitingRequest.prompt}
+                        </div>
+                      ) : null}
+                      {hasOptions ? (
+                        <RadioGroup
+                          value={chosenOptId}
+                          disabled={busy}
+                          onValueChange={(val) => {
+                            if (busy || typeof val !== "string") return;
+                            setWaitingChoiceByRequestId((prev) => ({
+                              ...prev,
+                              [reqId]: val,
+                            }));
+                          }}
+                          className="flex min-w-0 flex-col gap-1.5"
                         >
-                          {opt.label}
-                        </Button>
-                      ))}
+                          {activeWaitingRequest.options!.map((opt) => {
+                            const checked = chosenOptId === opt.id;
+                            return (
+                              <label
+                                key={opt.id}
+                                className={cn(
+                                  "flex w-full min-w-0 items-start gap-2.5 rounded-lg border px-3 py-2 text-left transition-colors",
+                                  busy
+                                    ? "cursor-default opacity-80"
+                                    : "cursor-pointer hover:bg-surface-hover/50",
+                                  checked
+                                    ? "border-brand/50 bg-brand-soft/35"
+                                    : "border-border-outline bg-background/60",
+                                )}
+                              >
+                                <Radio
+                                  value={opt.id}
+                                  disabled={busy}
+                                  className="mt-0.5 shrink-0"
+                                />
+                                <span className="min-w-0 flex-1 whitespace-normal break-words text-[13px] leading-snug text-foreground">
+                                  {opt.label}
+                                </span>
+                              </label>
+                            );
+                          })}
+                        </RadioGroup>
+                      ) : null}
+                      {hasOptions ? (
+                        <div className="flex justify-end pt-0.5">
+                          <Button
+                            variant="default"
+                            size="xs"
+                            disabled={busy || !chosenOptId}
+                            onClick={() => {
+                              if (!chosenOptId) return;
+                              onAnswerRunRequest?.(waitingRun, {
+                                option_id: chosenOptId,
+                              });
+                            }}
+                          >
+                            <Send size={11} />
+                            <span>{isZh ? "确认选择" : "Submit"}</span>
+                          </Button>
+                        </div>
+                      ) : null}
+                      {answerRequestError ? (
+                        <span className="text-xs text-danger" role="alert">
+                          {answerRequestError}
+                        </span>
+                      ) : null}
                     </div>
-                  ) : null}
-                  {answerRequestError ? (
-                    <span className="text-xs text-danger" role="alert">
-                      {answerRequestError}
-                    </span>
-                  ) : null}
-                </div>
+                  );
+                })()
               ) : (
                 <div
                   className="flex flex-col gap-2 rounded-xl border border-border-outline bg-background p-3.5"
@@ -1087,10 +1149,30 @@ export function PrecisionChatPane({
                 {openBotAsks.map((ask) => {
                   const busy = answeringBotAskId === ask.id;
                   const draft = botAskDraftById[ask.id] ?? "";
+                  const trimmedDraft = draft.trim();
+                  const selectedOptId =
+                    botAskChoiceById[ask.id] ?? ask.recommended ?? "";
+                  const canSubmit =
+                    !busy &&
+                    (Boolean(trimmedDraft) || Boolean(selectedOptId));
+
+                  const handleSubmitBotAsk = () => {
+                    if (!canSubmit || !onAnswerBotAsk) return;
+                    if (trimmedDraft) {
+                      onAnswerBotAsk(ask, { text: trimmedDraft });
+                      setBotAskDraftById((prev) => ({
+                        ...prev,
+                        [ask.id]: "",
+                      }));
+                    } else if (selectedOptId) {
+                      onAnswerBotAsk(ask, { option_id: selectedOptId });
+                    }
+                  };
+
                   return (
                     <div
                       key={ask.id}
-                      className="flex flex-col gap-2.5 rounded-xl border border-border-outline bg-background p-3.5"
+                      className="flex flex-col gap-3 rounded-xl border border-border-outline bg-surface px-3.5 py-3 shadow-2xs"
                       data-testid={`chat-bot-ask-${ask.id}`}
                     >
                       <div className="flex items-center justify-between gap-2">
@@ -1115,85 +1197,119 @@ export function PrecisionChatPane({
                         ) : null}
                       </div>
 
-                      <p className="text-[13px] leading-[1.5] text-foreground-secondary">
+                      <div className="break-words text-[13.5px] font-medium leading-snug text-foreground">
                         {ask.question}
-                      </p>
+                      </div>
 
                       {ask.options.length > 0 ? (
-                        <div className="flex flex-wrap gap-2">
-                          {ask.options.map((opt) => {
-                            const isRec = ask.recommended === opt.id;
-                            return (
-                              <Button
-                                key={opt.id}
-                                variant={isRec ? "default" : "outline"}
-                                size="xs"
-                                disabled={busy}
-                                onClick={() =>
-                                  onAnswerBotAsk?.(ask, { option_id: opt.id })
-                                }
-                              >
-                                <span>{opt.label}</span>
-                                {isRec ? (
-                                  <span className="rounded bg-white/20 px-1.5 py-0.5 text-[10px] font-medium text-white">
-                                    {isZh ? "推荐" : "Recommended"}
-                                  </span>
-                                ) : null}
-                              </Button>
-                            );
-                          })}
-                        </div>
-                      ) : null}
-
-                      {ask.allow_free_text && onAnswerBotAsk ? (
-                        <div className="flex items-center gap-2">
-                          <Input
-                            size="sm"
-                            value={draft}
-                            disabled={busy}
-                            onChange={(e) =>
-                              setBotAskDraftById((prev) => ({
-                                ...prev,
-                                [ask.id]: e.target.value,
-                              }))
-                            }
-                            onKeyDown={(e) => {
-                              if (isImeComposingEvent(e)) return;
-                              if (
-                                e.key === "Enter" &&
-                                !e.shiftKey &&
-                                draft.trim()
-                              ) {
-                                e.preventDefault();
-                                onAnswerBotAsk(ask, { text: draft.trim() });
-                                setBotAskDraftById((prev) => ({
-                                  ...prev,
-                                  [ask.id]: "",
-                                }));
-                              }
-                            }}
-                            placeholder={
-                              isZh
-                                ? "或直接输入你的答复，按回车发送…"
-                                : "Or type a custom answer and press Enter…"
-                            }
-                            className="flex-1"
-                          />
-                          <Button
-                            variant="outline"
-                            size="sm"
-                            disabled={busy || !draft.trim()}
-                            onClick={() => {
-                              const text = draft.trim();
-                              if (!text) return;
-                              onAnswerBotAsk(ask, { text });
+                        <RadioGroup
+                          value={trimmedDraft ? "" : selectedOptId}
+                          disabled={busy}
+                          onValueChange={(val) => {
+                            if (busy || typeof val !== "string") return;
+                            setBotAskChoiceById((prev) => ({
+                              ...prev,
+                              [ask.id]: val,
+                            }));
+                            if (draft) {
                               setBotAskDraftById((prev) => ({
                                 ...prev,
                                 [ask.id]: "",
                               }));
-                            }}
+                            }
+                          }}
+                          className="flex min-w-0 flex-col gap-1.5"
+                        >
+                          {ask.options.map((opt) => {
+                            const isRec = ask.recommended === opt.id;
+                            const checked =
+                              !trimmedDraft && selectedOptId === opt.id;
+                            return (
+                              <label
+                                key={opt.id}
+                                className={cn(
+                                  "flex w-full min-w-0 items-start gap-2.5 rounded-lg border px-3 py-2 text-left transition-colors",
+                                  busy
+                                    ? "cursor-default opacity-80"
+                                    : "cursor-pointer hover:bg-surface-hover/50",
+                                  checked
+                                    ? "border-brand/50 bg-brand-soft/35"
+                                    : "border-border-outline bg-background/60",
+                                )}
+                              >
+                                <Radio
+                                  value={opt.id}
+                                  disabled={busy}
+                                  className="mt-0.5 shrink-0"
+                                />
+                                <span className="flex min-w-0 flex-1 items-start justify-between gap-2">
+                                  <span className="min-w-0 flex-1 whitespace-normal break-words text-[13px] leading-snug text-foreground">
+                                    {opt.label}
+                                  </span>
+                                  {isRec ? (
+                                    <Badge
+                                      variant="info"
+                                      size="sm"
+                                      className="shrink-0"
+                                    >
+                                      {isZh ? "推荐" : "Recommended"}
+                                    </Badge>
+                                  ) : null}
+                                </span>
+                              </label>
+                            );
+                          })}
+                        </RadioGroup>
+                      ) : null}
+
+                      {onAnswerBotAsk ? (
+                        <div className="flex items-center justify-end gap-2 pt-0.5">
+                          {ask.allow_free_text ? (
+                            <Input
+                              size="sm"
+                              value={draft}
+                              disabled={busy}
+                              onChange={(e) =>
+                                setBotAskDraftById((prev) => ({
+                                  ...prev,
+                                  [ask.id]: e.target.value,
+                                }))
+                              }
+                              onKeyDown={(e) => {
+                                if (isImeComposingEvent(e)) return;
+                                if (
+                                  e.key === "Enter" &&
+                                  !e.shiftKey &&
+                                  trimmedDraft
+                                ) {
+                                  e.preventDefault();
+                                  handleSubmitBotAsk();
+                                }
+                              }}
+                              placeholder={
+                                isZh
+                                  ? "或输入自定义答复…"
+                                  : "Or type a custom answer…"
+                              }
+                              className="min-w-0 flex-1"
+                            />
+                          ) : null}
+                          <Button
+                            variant="default"
+                            size="xs"
+                            disabled={!canSubmit}
+                            onClick={handleSubmitBotAsk}
                           >
-                            {isZh ? "发送" : "Reply"}
+                            <Send size={11} />
+                            <span>
+                              {trimmedDraft
+                                ? isZh
+                                  ? "发送"
+                                  : "Reply"
+                                : isZh
+                                  ? "确认选择"
+                                  : "Submit"}
+                            </span>
                           </Button>
                         </div>
                       ) : null}
