@@ -968,9 +968,11 @@ export function PrecisionDesktopShell({
         activeNav={activeNav}
         onSelectNav={handleSelectNav}
         orgName={orgName}
+        onRenameOrg={onRenameOrg}
         unifiedSpaces={unifiedSpaces}
         activeSpaceId={activeOfficeSpaceId}
         onSelectSpace={handleSelectOfficeSpace}
+        onCreateSpace={onCreateSpace}
         agents={scopedAgents}
         selectedAgentId={agentViewMode === "office" ? null : (workspaceAgent?.id ?? null)}
         isPixelOfficeOpen={activeNav === "bots" && agentViewMode === "office"}
