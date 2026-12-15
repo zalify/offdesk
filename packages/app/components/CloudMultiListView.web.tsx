@@ -813,6 +813,7 @@ export function CloudMultiListView({
   const [newNotes, setNewNotes] = useState("");
   const [creating, setCreating] = useState(false);
   const [editTitle, setEditTitle] = useState("");
+  const [editingTitle, setEditingTitle] = useState(false);
   const [editNotes, setEditNotes] = useState("");
   const [editStartDate, setEditStartDate] = useState("");
   const [editDueDate, setEditDueDate] = useState("");
@@ -1083,6 +1084,7 @@ export function CloudMultiListView({
   // Hydrate Cloud task attachments & followers
   useEffect(() => {
     setShareCopied(false);
+    setEditingTitle(false);
     if (!selectedTask) {
       setTaskAttachments([]);
       setTaskFollowers(null);
@@ -1373,12 +1375,16 @@ export function CloudMultiListView({
       <div className="flex h-full min-h-0 flex-col bg-background-secondary text-foreground">
         {/* Section 1A: Detail Header with Actions */}
         <div className="flex h-12 shrink-0 items-center justify-between gap-2 px-4">
-          <div className="flex min-w-0 items-center gap-1.5">
+          <div className="flex min-w-0 flex-1 items-center gap-1.5 overflow-hidden">
             <span className="shrink-0 font-mono text-xs font-semibold text-foreground">
               {task.ref}
             </span>
-            <span className="text-foreground-muted/60">·</span>
-            <Badge variant="secondary" size="sm" className="max-w-[100px] truncate text-[11px]">
+            <span className="shrink-0 text-foreground-muted/60">·</span>
+            <Badge
+              variant="secondary"
+              size="sm"
+              className="min-w-0 max-w-[110px] truncate text-[11px]"
+            >
               {promotable
                 ? isZh
                   ? "本地"
@@ -1387,27 +1393,18 @@ export function CloudMultiListView({
                   ? originList.name
                   : task.listKey}
             </Badge>
-            {!promotable ? (
-              <Badge
-                variant="secondary"
-                size="sm"
-                className="shrink-0 border-brand/25 bg-brand/10 text-[10.5px] text-brand"
-              >
-                Cloud
-              </Badge>
-            ) : null}
           </div>
 
-          <div className="flex shrink-0 items-center gap-1.5">
+          <div className="flex shrink-0 items-center gap-1">
             <Button
               type="button"
-              variant="default"
+              variant="outline"
               size="xs"
               data-testid={`chat-action-${task.ref}`}
               onClick={() => onOpenChat?.(task)}
               className="gap-1"
             >
-              <MessageSquare size={12} strokeWidth={1.9} />
+              <MessageSquare size={12} strokeWidth={1.8} />
               <span>{t("tasks.openChat")}</span>
             </Button>
 
@@ -1559,11 +1556,12 @@ export function CloudMultiListView({
               </div>
             </div>
           ) : null}
-          {/* Section 1B: Borderless Wrapping Page Title + Flat Lark/Cloud Property Rows */}
-          <div className="flex flex-col gap-3.5">
-            {canEdit ? (
-              <Textarea
-                rows={2}
+          {/* Section 1B: Click-to-Edit Wrapping Page Title + Flat Lark/Cloud Property Rows */}
+          <div className="flex flex-col gap-3">
+            {canEdit && editingTitle ? (
+              <Input
+                size="lg"
+                autoFocus
                 value={editTitle}
                 onChange={(e) => setEditTitle(e.target.value)}
                 onBlur={() => {
@@ -1571,19 +1569,37 @@ export function CloudMultiListView({
                   if (trimmed && trimmed !== baselineTitle && onUpdateLocalTask) {
                     void onUpdateLocalTask(task.id, { title: trimmed });
                   }
+                  setEditingTitle(false);
                 }}
                 onKeyDown={(e) => {
                   if (isImeComposingEvent(e)) return;
-                  if (e.key === "Enter" && !e.shiftKey) {
+                  if (e.key === "Enter") {
                     e.preventDefault();
-                    (e.currentTarget as HTMLTextAreaElement).blur();
+                    (e.currentTarget as HTMLInputElement).blur();
+                  } else if (e.key === "Escape") {
+                    e.preventDefault();
+                    setEditTitle(baselineTitle);
+                    setEditingTitle(false);
                   }
                 }}
                 placeholder={isZh ? "任务标题" : "Task title"}
-                className="min-h-0 resize-none border-transparent bg-transparent px-0 py-0 font-sans text-[17px] font-semibold leading-snug text-foreground shadow-none focus-visible:border-transparent focus-visible:ring-0"
               />
+            ) : canEdit ? (
+              <UnstyledAction
+                onClick={() => setEditingTitle(true)}
+                className="group -mx-1.5 flex w-full items-start gap-1.5 rounded-lg px-1.5 py-1 text-left transition-colors hover:bg-surface-hover/50"
+                title={isZh ? "点击编辑标题" : "Click to edit title"}
+              >
+                <h3 className="m-0 min-w-0 flex-1 break-words font-sans text-[18px] font-semibold leading-snug text-foreground">
+                  {editTitle || task.title}
+                </h3>
+                <Pencil
+                  size={13}
+                  className="mt-1 shrink-0 text-foreground-muted opacity-0 transition-opacity group-hover:opacity-70"
+                />
+              </UnstyledAction>
             ) : (
-              <h3 className="m-0 font-sans text-[17px] font-semibold leading-snug text-foreground">
+              <h3 className="m-0 break-words font-sans text-[18px] font-semibold leading-snug text-foreground">
                 {task.title}
               </h3>
             )}
@@ -3140,7 +3156,8 @@ export function CloudMultiListView({
         <SheetPopup
           side="bottom"
           showCloseButton={false}
-          className="h-[72dvh] rounded-t-2xl md:hidden"
+          initialFocus={false}
+          className="h-[76dvh] rounded-t-2xl md:hidden"
         >
           {selectedTask ? renderTaskDetail(selectedTask) : null}
         </SheetPopup>
