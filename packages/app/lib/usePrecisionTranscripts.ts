@@ -184,6 +184,9 @@ export function usePrecisionTranscripts({
   const [sendErrorByThread, setSendErrorByThread] = useState<
     Record<string, string | null>
   >({});
+  const [unconfirmedTextByThread, setUnconfirmedTextByThread] = useState<
+    Record<string, string>
+  >({});
   const [stoppingByThread, setStoppingByThread] = useState<
     Record<string, boolean>
   >({});
@@ -601,6 +604,7 @@ export function usePrecisionTranscripts({
       const pendingSince = pendingTurnSinceByThread[thread.id] ?? null;
       const isSending = Boolean(sendingByThread[thread.id]);
       const sendError = sendErrorByThread[thread.id] ?? null;
+      const canRetrySend = Boolean(unconfirmedTextByThread[thread.id]);
       const isStopping = Boolean(stoppingByThread[thread.id]);
       const interruptedAt = interruptedAtByThread[thread.id] ?? null;
 
@@ -637,6 +641,7 @@ export function usePrecisionTranscripts({
           startedAtMs: null,
           interruptedAtMs: interruptedAt,
           sendError,
+          canRetrySend,
         };
       }
 
@@ -661,6 +666,7 @@ export function usePrecisionTranscripts({
           phase: "idle",
           startedAtMs: null,
           sendError,
+          canRetrySend,
         };
       }
 
@@ -725,7 +731,13 @@ export function usePrecisionTranscripts({
       // A brand-new conversation with zero messages and no pending user turn
       // is idle and ready for the first message — never show "thinking" or
       // queue the user's first prompt just because the CLI process is booting.
-      return { busy: false, phase: "idle", startedAtMs: null, sendError };
+      return {
+        busy: false,
+        phase: "idle",
+        startedAtMs: null,
+        sendError,
+        canRetrySend,
+      };
     },
     [
       hubSnapshot?.agent_runs,
@@ -736,6 +748,7 @@ export function usePrecisionTranscripts({
       sendingByThread,
       stoppingByThread,
       transcriptsByThread,
+      unconfirmedTextByThread,
     ],
   );
 
@@ -753,6 +766,12 @@ export function usePrecisionTranscripts({
       });
       setSendErrorByThread((prev) => {
         if (!prev[targetThread.id]) return prev;
+        const next = { ...prev };
+        delete next[targetThread.id];
+        return next;
+      });
+      setUnconfirmedTextByThread((prev) => {
+        if (!(targetThread.id in prev)) return prev;
         const next = { ...prev };
         delete next[targetThread.id];
         return next;
@@ -854,10 +873,20 @@ export function usePrecisionTranscripts({
             ),
           );
           if (stillUnconfirmed && !hasWorkingRun) {
+            setPendingTurnSinceByThread((prev) => {
+              if (!(targetThread.id in prev)) return prev;
+              const next = { ...prev };
+              delete next[targetThread.id];
+              return next;
+            });
+            setUnconfirmedTextByThread((prev) => ({
+              ...prev,
+              [targetThread.id]: text,
+            }));
             setSendErrorByThread((prev) => ({
               ...prev,
               [targetThread.id]:
-                "消息已写入终端但 15 秒内未收到响应，终端可能停留在交互弹窗（如 /usage，按 Esc 可退出）或进程已停止，请打开终端查看。",
+                "消息可能未被终端接收（终端长时间空闲、刚重连或停留在交互弹窗），可点击重试或打开终端查看。",
             }));
           }
         }, 15_000);
@@ -1278,6 +1307,38 @@ export function usePrecisionTranscripts({
     });
   }, []);
 
+  const retryLastUnconfirmed = useCallback(
+    (thread: LocalAgentTaskRecord) => {
+      const text = unconfirmedTextByThread[thread.id];
+      if (!text) return;
+      setUnconfirmedTextByThread((prev) => {
+        if (!(thread.id in prev)) return prev;
+        const next = { ...prev };
+        delete next[thread.id];
+        return next;
+      });
+      setSendErrorByThread((prev) => {
+        if (!prev[thread.id]) return prev;
+        const next = { ...prev };
+        delete next[thread.id];
+        return next;
+      });
+      const trimmed = text.trim();
+      setTranscriptsByThread((prev) => {
+        const existing = prev[thread.id];
+        if (!existing) return prev;
+        const filtered = existing.filter(
+          (m) => !(m.id.startsWith("optimistic-send-") && m.text.trim() === trimmed),
+        );
+        return filtered.length === existing.length
+          ? prev
+          : { ...prev, [thread.id]: filtered };
+      });
+      void sendPromptToLiveTerminal(thread, text, { forceSteer: true });
+    },
+    [sendPromptToLiveTerminal, unconfirmedTextByThread],
+  );
+
   return {
     transcriptsByThread,
     transcriptLoadingId: effectiveTranscriptLoadingId,
@@ -1286,6 +1347,7 @@ export function usePrecisionTranscripts({
     queuedByThread,
     resolveThreadAgentActivity,
     sendPromptToLiveTerminal,
+    retryLastUnconfirmed,
     steerQueuedItem,
     removeQueuedItem,
     interruptThread,
