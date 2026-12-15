@@ -629,10 +629,6 @@ export class CloudClient {
 
   async fetchTeamsAndLists(): Promise<CloudTaskList[]> {
     try {
-      const payload = await this.requestJson<unknown>('GET', '/lists')
-      return extractArrayPayload<CloudTaskList>(payload, 'lists')
-    } catch (err) {
-      if (!(err instanceof CloudApiError) || err.status !== 404) throw err
       const payload = await this.requestDirectJson<{
         teams?: Array<{
           id: string
@@ -663,6 +659,10 @@ export class CloudClient {
           org: team.org ?? null,
         })),
       ]
+    } catch (err) {
+      if (!(err instanceof CloudApiError) || err.status !== 404) throw err
+      const payload = await this.requestJson<unknown>('GET', '/lists')
+      return extractArrayPayload<CloudTaskList>(payload, 'lists')
     }
   }
 
@@ -717,30 +717,24 @@ export class CloudClient {
   async fetchTasks(listId?: string): Promise<CloudTaskItem[]> {
     const teamId = listId && listId !== 'personal' ? listId : null
     try {
-      const payload = await this.requestJson<unknown>('GET', '/tasks', {
-        query: { listId },
-      })
-      return extractArrayPayload<CloudTaskItem>(payload, 'tasks')
-    } catch (err) {
-      if (!(err instanceof CloudApiError) || err.status !== 404) throw err
       const payload = await this.requestDirectJson<unknown>('GET', '/tasks', {
         query: { kind: 'task' },
         teamId,
       })
       const records = extractArrayPayload<CloudTaskRecord>(payload, 'tasks')
       return records.map((rec) => cloudTaskRecordToItem(rec, teamId))
+    } catch (err) {
+      if (!(err instanceof CloudApiError) || err.status !== 404) throw err
+      const payload = await this.requestJson<unknown>('GET', '/tasks', {
+        query: { listId },
+      })
+      return extractArrayPayload<CloudTaskItem>(payload, 'tasks')
     }
   }
 
   async fetchDocs(teamId?: string): Promise<CloudDocSummary[]> {
     const scopedTeamId = teamId && teamId !== 'personal' ? teamId : null
     try {
-      const payload = await this.requestJson<unknown>('GET', '/docs', {
-        query: { teamId },
-      })
-      return extractArrayPayload<CloudDocSummary>(payload, 'docs')
-    } catch (err) {
-      if (!(err instanceof CloudApiError) || err.status !== 404) throw err
       const payload = await this.requestDirectJson<unknown>('GET', '/tasks', {
         query: { kind: 'doc' },
         teamId: scopedTeamId,
@@ -757,6 +751,12 @@ export class CloudClient {
         excerpt: rec.description?.slice(0, 200) ?? '',
         publicToken: rec.publicToken ?? null,
       }))
+    } catch (err) {
+      if (!(err instanceof CloudApiError) || err.status !== 404) throw err
+      const payload = await this.requestJson<unknown>('GET', '/docs', {
+        query: { teamId },
+      })
+      return extractArrayPayload<CloudDocSummary>(payload, 'docs')
     }
   }
 
@@ -1322,43 +1322,101 @@ export function createCloudWorkspaceController(
           ? { ...list, key: me.personalKey.toUpperCase() }
           : { ...list },
       )
+      if (epoch !== requestEpoch) return
 
       const teamLists = lists.filter((l) => l.kind === 'team')
-      const [personalTasks, personalDocs, canvases, ...teamResults] = await Promise.all([
-        client.fetchTasks(),
-        client.fetchDocs(),
-        client.fetchCanvases(),
+      const personalKey = me?.personalKey?.toUpperCase() || 'ME'
+      const taskMap = new Map<string, CloudTaskItem>()
+      const computeEnrichedLists = (currentTasks: CloudTaskItem[]) =>
+        lists.map((list) => {
+          const openCount = currentTasks.filter(
+            (t) =>
+              t.status !== 'done' &&
+              (list.kind === 'personal'
+                ? !t.teamId || t.listKey === list.key
+                : t.teamId === list.id || t.listKey === list.key),
+          ).length
+          return { ...list, openCount }
+        })
+
+      // Stage 0: immediately surface `me` + Space/list bar before tasks finish
+      setSnapshot({
+        ...snapshot,
+        status: snapshot.tasks.length > 0 ? 'connected' : snapshot.status,
+        isPreview: false,
+        baseUrl: client.baseUrl,
+        isSelfHosted: client.isSelfHosted,
+        me,
+        lists,
+        error: null,
+      })
+
+      // Stage 1 (Fast First Paint): fetch ONLY tasks (personal + each team) in
+      // parallel and stream each list straight into `snapshot` as it arrives,
+      // without waiting for docs, canvases, or team members.
+      const publishTasks = () => {
+        if (epoch !== requestEpoch) return
+        const currentTasks = Array.from(taskMap.values())
+        setSnapshot({
+          ...snapshot,
+          status: 'connected',
+          isPreview: false,
+          baseUrl: client.baseUrl,
+          isSelfHosted: client.isSelfHosted,
+          me,
+          lists: computeEnrichedLists(currentTasks),
+          tasks: currentTasks,
+          error: null,
+          lastSyncedAt: Date.now(),
+        })
+      }
+
+      await Promise.all([
+        client.fetchTasks().then((personalTasks) => {
+          for (const task of personalTasks) {
+            taskMap.set(task.id, {
+              ...task,
+              listKey: task.listKey || personalKey,
+              teamId: task.teamId ?? null,
+            })
+          }
+          publishTasks()
+        }),
+        ...teamLists.map((team) =>
+          client
+            .fetchTasks(team.id)
+            .then((tTasks) => {
+              for (const task of tTasks) {
+                taskMap.set(task.id, {
+                  ...task,
+                  listKey: task.listKey || team.key,
+                  teamId: task.teamId ?? team.id,
+                })
+              }
+              publishTasks()
+            })
+            .catch(() => {}),
+        ),
+      ])
+
+      if (epoch !== requestEpoch) return
+      publishTasks()
+
+      // Stage 2 (Background Secondary Hydrate): fetch docs, canvases, and team
+      // members after tasks are already visible on screen.
+      const [personalDocs, canvases, ...teamMeta] = await Promise.all([
+        client.fetchDocs().catch(() => [] as CloudDocSummary[]),
+        client.fetchCanvases().catch(() => [] as CloudCanvasSummary[]),
         ...teamLists.map(async (team) => {
-          const [tTasks, tDocs, tMembers] = await Promise.all([
-            client.fetchTasks(team.id).catch(() => [] as CloudTaskItem[]),
+          const [tDocs, tMembers] = await Promise.all([
             client.fetchDocs(team.id).catch(() => [] as CloudDocSummary[]),
             client.fetchTeamMembers(team.id).catch(() => [] as CloudTeamMember[]),
           ])
-          return { team, tTasks, tDocs, tMembers }
+          return { team, tDocs, tMembers }
         }),
       ])
 
       if (epoch !== requestEpoch) return
-
-      const taskMap = new Map<string, CloudTaskItem>()
-      const personalKey = me?.personalKey?.toUpperCase() || 'ME'
-      for (const task of personalTasks) {
-        taskMap.set(task.id, {
-          ...task,
-          listKey: task.listKey || personalKey,
-          teamId: task.teamId ?? null,
-        })
-      }
-      for (const { team, tTasks } of teamResults) {
-        for (const task of tTasks) {
-          taskMap.set(task.id, {
-            ...task,
-            listKey: task.listKey || team.key,
-            teamId: task.teamId ?? team.id,
-          })
-        }
-      }
-      const tasks = Array.from(taskMap.values())
 
       const docMap = new Map<string, CloudDocSummary>()
       for (const doc of personalDocs) {
@@ -1368,7 +1426,8 @@ export function createCloudWorkspaceController(
           teamId: doc.teamId ?? null,
         })
       }
-      for (const { team, tDocs } of teamResults) {
+      const membersByTeamId: Record<string, CloudTeamMember[]> = {}
+      for (const { team, tDocs, tMembers } of teamMeta) {
         for (const doc of tDocs) {
           docMap.set(doc.id, {
             ...doc,
@@ -1376,33 +1435,19 @@ export function createCloudWorkspaceController(
             teamId: doc.teamId ?? team.id,
           })
         }
+        membersByTeamId[team.id] = tMembers
       }
       const docs = Array.from(docMap.values())
 
-      const enrichedLists = lists.map((list) => {
-        const openCount = tasks.filter(
-          (t) =>
-            t.status !== 'done' &&
-            (list.kind === 'personal'
-              ? !t.teamId || t.listKey === list.key
-              : t.teamId === list.id || t.listKey === list.key),
-        ).length
-        return { ...list, openCount }
-      })
-
-      const membersByTeamId: Record<string, CloudTeamMember[]> = {}
-      for (const { team, tMembers } of teamResults) {
-        membersByTeamId[team.id] = tMembers
-      }
-
       setSnapshot({
+        ...snapshot,
         status: 'connected',
         isPreview: false,
         baseUrl: client.baseUrl,
         isSelfHosted: client.isSelfHosted,
         me,
-        lists: enrichedLists,
-        tasks,
+        lists: computeEnrichedLists(Array.from(taskMap.values())),
+        tasks: Array.from(taskMap.values()),
         docs,
         canvases,
         membersByTeamId,
