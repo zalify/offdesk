@@ -21,6 +21,7 @@ import {
 } from "./CloudMultiListView.web";
 import { LiveCanvasStage } from "./LiveCanvasStage.web";
 import { TaskDocStage } from "./TaskDocStage.web";
+import { splitMarkdownWithCloudCanvases } from "./CloudCanvasEmbed.web";
 
 describe("CloudMultiListView pure helpers", () => {
   it("identifies promotable local ODK-* tasks accurately", () => {
@@ -294,5 +295,24 @@ describe("OFF-167 stage & degraded view SSR smoke tests", () => {
     expect(formatRecurrenceLabel("FREQ=YEARLY;BYMONTH=11;BYMONTHDAY=10", false)).toBe(
       "Yearly (11/10)",
     );
+  });
+
+  it("splits embedded Offdesk Cloud wireframe canvas lines out of task description markdown", () => {
+    const md = [
+      "Intro paragraph.",
+      "",
+      "![GRO-61 · Mero AI Data-Loop Homepage Wireframe](/api/canvases/c6288d7f-361b-426a-8cd8-2a07e8f97a27)",
+      "",
+      "Closing notes.",
+    ].join("\n");
+    expect(splitMarkdownWithCloudCanvases(md)).toEqual([
+      { kind: "markdown", content: "Intro paragraph." },
+      {
+        kind: "canvas",
+        id: "c6288d7f-361b-426a-8cd8-2a07e8f97a27",
+        title: "GRO-61 · Mero AI Data-Loop Homepage Wireframe",
+      },
+      { kind: "markdown", content: "Closing notes." },
+    ]);
   });
 });

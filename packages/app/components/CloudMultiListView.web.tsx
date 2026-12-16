@@ -75,7 +75,7 @@ import { MOCK_CLOUD_TASK_LISTS, MOCK_CLOUD_TASKS } from "@/lib/cloudMockData";
 import { cn } from "@/lib/cn";
 import { useI18n } from "@/lib/i18n";
 import type { PrecisionAgentMember } from "./PrecisionDesktopShell.web";
-import { renderSafeMarkdownHtml } from "./PrecisionChatPane.web";
+import { CloudMarkdownWithCanvases } from "./CloudCanvasEmbed.web";
 import {
   classifyAttachmentKind,
   TaskAttachmentPreviewDialog,
@@ -3000,12 +3000,13 @@ export function CloudMultiListView({
                 ) : null}
               </div>
             ) : editNotes.trim() ? (
-              <div
-                className="prose prose-xs dark:prose-invert max-w-none rounded-xl border border-border-outline bg-background/50 p-3 text-xs leading-relaxed"
-                dangerouslySetInnerHTML={{
-                  __html: renderSafeMarkdownHtml(editNotes),
-                }}
-              />
+              <div className="rounded-xl border border-border-outline bg-background/50 p-3">
+                <CloudMarkdownWithCanvases
+                  markdown={editNotes}
+                  cloudWorkspace={cloudWorkspace}
+                  isZh={isZh}
+                />
+              </div>
             ) : (
               <UnstyledAction
                 onClick={() => canEdit && setDescMode("edit")}
@@ -3075,9 +3076,19 @@ export function CloudMultiListView({
                             <Trash2 size={12} />
                           </UnstyledAction>
                         </div>
-                        <p className="mt-1 whitespace-pre-wrap break-words text-[12.5px] leading-relaxed text-foreground-secondary">
-                          {c.body}
-                        </p>
+                        {c.body.includes("/api/canvases/") ? (
+                          <div className="mt-1">
+                            <CloudMarkdownWithCanvases
+                              markdown={c.body}
+                              cloudWorkspace={cloudWorkspace}
+                              isZh={isZh}
+                            />
+                          </div>
+                        ) : (
+                          <p className="mt-1 whitespace-pre-wrap break-words text-[12.5px] leading-relaxed text-foreground-secondary">
+                            {c.body}
+                          </p>
+                        )}
                       </div>
                     </div>
                   );
