@@ -73,6 +73,26 @@ export interface LiveHubThreadItem {
   createdAt: number;
   spaceId: string | null;
   groupId: string | null;
+  cloudBinding?: LocalAgentTaskRecord["cloudBinding"];
+}
+
+const CLOUD_TASK_REF_RE = /^([A-Z][A-Z0-9]{1,9})-(\d+)$/i;
+
+export function parseCloudTaskRefBinding(
+  rawRef: string | null | undefined,
+  terminalId: string,
+): LocalAgentTaskRecord["cloudBinding"] | undefined {
+  const trimmed = rawRef?.trim();
+  if (!trimmed) return undefined;
+  const match = CLOUD_TASK_REF_RE.exec(trimmed);
+  if (!match) return undefined;
+  const listKey = match[1].toUpperCase();
+  if (listKey === "ODK") return undefined;
+  return {
+    cloudRef: `${listKey}-${match[2]}`,
+    listKey,
+    taskId: terminalId,
+  };
 }
 
 /**
@@ -158,7 +178,10 @@ export function buildLiveItemsFromSnapshot(params: {
   bots?: readonly TerminalBot[] | null;
   existingById?: ReadonlyMap<
     string,
-    Pick<LocalAgentTaskRecord, "agentKind" | "spaceId" | "groupId">
+    Pick<
+      LocalAgentTaskRecord,
+      "agentKind" | "spaceId" | "groupId" | "cloudBinding"
+    >
   >;
   lastTranscriptMessageAtById?: ReadonlyMap<string, number>;
 }): {
@@ -213,24 +236,39 @@ export function buildLiveItemsFromSnapshot(params: {
     }
   }
 
+  const taskRefByTerminalId = new Map<string, string>();
   for (const bot of bots ?? []) {
-    if (!bot.space_id) continue;
-    if (bot.terminal_id && !termSpaceById.has(bot.terminal_id)) {
+    if (bot.space_id && bot.terminal_id && !termSpaceById.has(bot.terminal_id)) {
       termSpaceById.set(bot.terminal_id, bot.space_id);
     }
     for (const link of bot.sessions ?? []) {
-      if (link.terminal_id && !termSpaceById.has(link.terminal_id)) {
-        termSpaceById.set(link.terminal_id, bot.space_id);
+      if (link.terminal_id) {
+        if (bot.space_id && !termSpaceById.has(link.terminal_id)) {
+          termSpaceById.set(link.terminal_id, bot.space_id);
+        }
+        const ref = link.task_ref?.trim();
+        if (ref && !taskRefByTerminalId.has(link.terminal_id)) {
+          taskRefByTerminalId.set(link.terminal_id, ref);
+        }
       }
     }
   }
 
   const runAgentByTerminalId = new Map<string, string>();
+  const runLabelByTerminalId = new Map<string, string>();
   for (const run of snapshot.agent_runs ?? []) {
     if (run.terminal_id && run.agent && run.agent !== "other") {
       runAgentByTerminalId.set(run.terminal_id, run.agent);
     }
     if (run.terminal_id) {
+      const extRef = (run as { external_ref?: string | null }).external_ref?.trim();
+      if (extRef && !taskRefByTerminalId.has(run.terminal_id)) {
+        taskRefByTerminalId.set(run.terminal_id, extRef);
+      }
+      const lbl = (run as { label?: string | null }).label?.trim();
+      if (lbl && !runLabelByTerminalId.has(run.terminal_id)) {
+        runLabelByTerminalId.set(run.terminal_id, lbl);
+      }
       recordMax(agentRunActivityByTerminalId, run.terminal_id, run.updated_at_ms);
       recordMax(agentRunActivityByTerminalId, run.terminal_id, run.ended_at_ms);
       recordMax(agentRunActivityByTerminalId, run.terminal_id, run.started_at_ms);
@@ -263,9 +301,17 @@ export function buildLiveItemsFromSnapshot(params: {
   const mergedById = new Map<string, LiveHubThreadItem>();
 
   for (const s of sessions) {
+    const derivedBinding =
+      parseCloudTaskRefBinding(taskRefByTerminalId.get(s.id), s.id) ??
+      existingById?.get(s.id)?.cloudBinding;
     mergedById.set(s.id, {
       id: s.id,
-      title: customTitleById.get(s.id) || s.title || s.cwd || s.agent_kind,
+      title:
+        customTitleById.get(s.id) ||
+        runLabelByTerminalId.get(s.id) ||
+        s.title ||
+        s.cwd ||
+        s.agent_kind,
       cwd: s.cwd || "~",
       machineId: s.machine_id,
       agentKind: s.agent_kind,
@@ -275,6 +321,7 @@ export function buildLiveItemsFromSnapshot(params: {
         termSpaceById.get(s.id) ?? existingById?.get(s.id)?.spaceId ?? null,
       groupId:
         termGroupById.get(s.id) ?? existingById?.get(s.id)?.groupId ?? null,
+      ...(derivedBinding ? { cloudBinding: derivedBinding } : null),
     });
   }
 
@@ -302,10 +349,17 @@ export function buildLiveItemsFromSnapshot(params: {
         : prevKind && prevKind !== "terminal"
           ? prevKind
           : "terminal";
+    const derivedBinding =
+      parseCloudTaskRefBinding(taskRefByTerminalId.get(term.id), term.id) ??
+      existingById?.get(term.id)?.cloudBinding;
     mergedById.set(term.id, {
       id: term.id,
       title:
-        term.custom_title?.trim() || term.title || term.cwd || "Terminal",
+        term.custom_title?.trim() ||
+        runLabelByTerminalId.get(term.id) ||
+        term.title ||
+        term.cwd ||
+        "Terminal",
       cwd: term.cwd || "~",
       machineId: term.machine_id,
       agentKind,
@@ -319,6 +373,7 @@ export function buildLiveItemsFromSnapshot(params: {
         termGroupById.get(term.id) ??
         existingById?.get(term.id)?.groupId ??
         null,
+      ...(derivedBinding ? { cloudBinding: derivedBinding } : null),
     });
   }
 
@@ -555,6 +610,14 @@ export function usePrecisionHubState({
                     hubRec.updated_at ?? 0,
                     createdAt,
                   );
+            const resolvedCloudBinding =
+              hubRec.promoted_cloud_ref && hubRec.promoted_list_id
+                ? {
+                    cloudRef: hubRec.promoted_cloud_ref,
+                    listKey: hubRec.promoted_list_id,
+                    taskId: item.id,
+                  }
+                : item.cloudBinding;
             reconciled.push({
               id: item.id,
               ref: hubRec.local_ref,
@@ -567,14 +630,8 @@ export function usePrecisionHubState({
               updatedAt: freshestActivity || nowMs,
               spaceId: item.spaceId,
               groupId: item.groupId,
-              ...(hubRec.promoted_cloud_ref && hubRec.promoted_list_id
-                ? {
-                    cloudBinding: {
-                      cloudRef: hubRec.promoted_cloud_ref,
-                      listKey: hubRec.promoted_list_id,
-                      taskId: item.id,
-                    },
-                  }
+              ...(resolvedCloudBinding
+                ? { cloudBinding: resolvedCloudBinding }
                 : null),
             });
           }
@@ -605,6 +662,7 @@ export function usePrecisionHubState({
                 updatedAt: freshestActivity || nowMs,
                 spaceId: item.spaceId,
                 groupId: item.groupId,
+                ...(item.cloudBinding ? { cloudBinding: item.cloudBinding } : null),
               };
             },
           );
@@ -1090,6 +1148,14 @@ export function usePrecisionHubState({
           agentKind: engine,
           status: "in-progress",
         });
+
+      const taskCloudBinding = parseCloudTaskRefBinding(
+        options?.taskRef,
+        term.id,
+      );
+      if (taskCloudBinding) {
+        taskRefStore.promoteToCloud(record.ref, taskCloudBinding);
+      }
 
       setHubSnapshot((prev) =>
         prev

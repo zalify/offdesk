@@ -211,10 +211,17 @@ export function filterThreadsByUnifiedScope(
   if (space?.localSpaceId) matchingSpaceIds.add(space.localSpaceId);
   if (space?.cloudListId) matchingSpaceIds.add(space.cloudListId);
 
+  const cloudRefRegex = cloudKey
+    ? new RegExp(`\\b${cloudKey.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}-\\d+\\b`, "i")
+    : null;
+
   return threads.filter((t) => {
     if (scopedTermIds.has(t.id)) return true;
     if (t.spaceId && matchingSpaceIds.has(t.spaceId)) return true;
     if (cloudKey && t.cloudBinding?.listKey?.toUpperCase() === cloudKey) {
+      return true;
+    }
+    if (cloudRefRegex && cloudRefRegex.test(t.title)) {
       return true;
     }
     return false;
