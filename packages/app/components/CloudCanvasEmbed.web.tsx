@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import {
   ChevronLeft,
@@ -21,12 +21,9 @@ import { odkQueryClient, odkQueryKeys } from "@/lib/queryClient";
 import { cn } from "@/lib/cn";
 import {
   ActionChip,
-  Badge,
   Button,
-  Dialog,
-  DialogBody,
-  DialogHeader,
-  DialogTitle,
+  Sheet,
+  SheetPopup,
   UnstyledAction,
 } from "@/components/odk-ui";
 import { renderSafeMarkdownHtml } from "./PrecisionChatPane.web";
@@ -79,6 +76,28 @@ export function splitMarkdownWithCloudCanvases(
 }
 
 const STRIP_HEIGHT = 220;
+const MIN_Z = 0.08;
+const MAX_Z = 3;
+
+interface PositionedBoard extends CloudCanvasBoard {
+  rx: number;
+  ry: number;
+  rw: number;
+  rh: number;
+}
+
+interface CanvasViewState {
+  x: number;
+  y: number;
+  z: number;
+}
+
+interface Rect {
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+}
 
 function boardDisplayName(board: CloudCanvasBoard, index: number): string {
   return (
@@ -94,16 +113,69 @@ function resolveBoardDims(board: CloudCanvasBoard): { w: number; h: number } {
   return { w, h };
 }
 
-function ArtboardFrame({
+function layoutCanvasBoards(boards: readonly CloudCanvasBoard[]): PositionedBoard[] {
+  let cursorX = 0;
+  return boards.map((board) => {
+    const { w, h } = resolveBoardDims(board);
+    const hasCoords =
+      typeof board.x === "number" &&
+      Number.isFinite(board.x) &&
+      typeof board.y === "number" &&
+      Number.isFinite(board.y);
+    const rx = hasCoords ? board.x! : cursorX;
+    const ry = hasCoords ? board.y! : 0;
+    cursorX = Math.max(cursorX + w + 80, rx + w + 80);
+    return { ...board, rx, ry, rw: w, rh: h };
+  });
+}
+
+function computeBounds(rects: readonly Rect[]): Rect {
+  const minX = Math.min(...rects.map((r) => r.x));
+  const minY = Math.min(...rects.map((r) => r.y));
+  const maxX = Math.max(...rects.map((r) => r.x + r.w));
+  const maxY = Math.max(...rects.map((r) => r.y + r.h));
+  return {
+    x: minX,
+    y: minY,
+    w: Math.max(1, maxX - minX),
+    h: Math.max(1, maxY - minY),
+  };
+}
+
+/**
+ * Fit a rect inside `size` with padding.
+ * When `preferWidth` is true (single tall artboard focus), fit width cleanly and
+ * align near the top so tall web pages are immediately readable without clipping.
+ */
+function computeFitView(
+  rect: Rect,
+  size: { w: number; h: number },
+  options?: { pad?: number; preferWidth?: boolean },
+): CanvasViewState {
+  const pad = options?.pad ?? 24;
+  const availW = Math.max(80, size.w - pad * 2);
+  const availH = Math.max(80, size.h - pad * 2);
+  const zW = availW / rect.w;
+  const zH = availH / rect.h;
+  const z = options?.preferWidth
+    ? Math.min(Math.max(zW, MIN_Z), 1.25)
+    : Math.min(Math.max(Math.min(zW, zH), MIN_Z), 1.5);
+  const x = (size.w - rect.w * z) / 2 - rect.x * z;
+  const y =
+    options?.preferWidth && rect.h * z > availH
+      ? pad + 24 - rect.y * z
+      : (size.h - rect.h * z) / 2 - rect.y * z;
+  return { x, y, z };
+}
+
+function StripArtboardFrame({
   board,
   index,
   scale,
-  interactive = false,
 }: {
   board: CloudCanvasBoard;
   index: number;
   scale: number;
-  interactive?: boolean;
 }) {
   const { w, h } = resolveBoardDims(board);
   const label = boardDisplayName(board, index);
@@ -138,7 +210,7 @@ function ArtboardFrame({
             width: `${w}px`,
             height: `${h}px`,
             transform: `scale(${scale})`,
-            pointerEvents: interactive ? "auto" : "none",
+            pointerEvents: "none",
           }}
         />
       ) : (
@@ -150,74 +222,260 @@ function ArtboardFrame({
   );
 }
 
-function CloudCanvasViewerDialog({
+/**
+ * Full-viewport interactive pan & zoom wireframe viewer modeled after
+ * `offdesk-cloud/web/src/components/canvas/canvas.tsx`:
+ * - True full-screen overlay (zero duplicate close buttons, zero boxed clipping)
+ * - Callback-ref ResizeObserver so initial Fit always matches actual screen width
+ * - Infinite 2D canvas with all artboards at 1:1 inside a GPU-scaled layer
+ * - Drag to pan, 2-finger pinch to zoom, wheel pan/zoom, board focus & Fit All
+ */
+function CloudCanvasViewerOverlay({
   canvas,
-  open,
   initialBoardIndex,
   isZh,
   onClose,
 }: {
   canvas: CloudFullCanvas;
-  open: boolean;
-  initialBoardIndex: number;
+  initialBoardIndex: number | null;
   isZh: boolean;
   onClose: () => void;
 }) {
-  const [activeIndex, setActiveIndex] = useState(initialBoardIndex);
-  const [zoomMode, setZoomMode] = useState<"fit" | number>("fit");
-  const stageRef = useRef<HTMLDivElement | null>(null);
-  const [stageWidth, setStageWidth] = useState(960);
+  const boards = useMemo(
+    () => layoutCanvasBoards(canvas.boards),
+    [canvas.boards],
+  );
+  const [focusIdx, setFocusIdx] = useState<number | null>(initialBoardIndex);
+  const [stageEl, setStageEl] = useState<HTMLDivElement | null>(null);
+  const stageSizeRef = useRef<{ w: number; h: number }>({ w: 0, h: 0 });
+  const [view, setView] = useState<CanvasViewState>({ x: 0, y: 0, z: 0.4 });
+  const viewRef = useRef<CanvasViewState>(view);
+  viewRef.current = view;
+  const didInitialFitRef = useRef(false);
 
-  useEffect(() => {
-    if (open) {
-      setActiveIndex(
-        Math.max(0, Math.min(initialBoardIndex, Math.max(0, canvas.boards.length - 1))),
-      );
-      setZoomMode("fit");
-    }
-  }, [canvas.boards.length, initialBoardIndex, open]);
+  // Active pointer tracking for 1-finger pan + 2-finger pinch zoom
+  const pointersRef = useRef<Map<number, { x: number; y: number }>>(new Map());
+  const pinchRef = useRef<{ dist: number; midX: number; midY: number } | null>(
+    null,
+  );
 
+  const fitTarget = useCallback(
+    (targetIdx: number | null, size?: { w: number; h: number }) => {
+      const s = size ?? stageSizeRef.current;
+      if (s.w <= 0 || s.h <= 0 || boards.length === 0) return;
+      if (targetIdx !== null && boards[targetIdx]) {
+        const b = boards[targetIdx];
+        setView(
+          computeFitView(
+            { x: b.rx, y: b.ry, w: b.rw, h: b.rh },
+            s,
+            { pad: s.w < 540 ? 12 : 28, preferWidth: true },
+          ),
+        );
+      } else {
+        const allRect = computeBounds(
+          boards.map((b) => ({ x: b.rx, y: b.ry - 28, w: b.rw, h: b.rh + 28 })),
+        );
+        setView(computeFitView(allRect, s, { pad: s.w < 540 ? 16 : 36 }));
+      }
+    },
+    [boards],
+  );
+
+  const selectBoard = useCallback(
+    (nextIdx: number | null) => {
+      setFocusIdx(nextIdx);
+      fitTarget(nextIdx);
+    },
+    [fitTarget],
+  );
+
+  const zoomAtCenter = useCallback((factor: number) => {
+    const s = stageSizeRef.current;
+    if (s.w <= 0 || s.h <= 0) return;
+    const cx = s.w / 2;
+    const cy = s.h / 2;
+    setView((prev) => {
+      const nextZ = Math.min(MAX_Z, Math.max(MIN_Z, prev.z * factor));
+      const ratio = nextZ / prev.z;
+      return {
+        z: nextZ,
+        x: cx - (cx - prev.x) * ratio,
+        y: cy - (cy - prev.y) * ratio,
+      };
+    });
+  }, []);
+
+  // Measure actual mounted stage via callback-ref state + ResizeObserver
   useEffect(() => {
-    const el = stageRef.current;
-    if (!el || typeof ResizeObserver === "undefined") return;
+    if (!stageEl) return;
     const measure = () => {
-      if (el.clientWidth > 0) setStageWidth(el.clientWidth);
+      const rect = stageEl.getBoundingClientRect();
+      if (rect.width <= 0 || rect.height <= 0) return;
+      const next = { w: rect.width, h: rect.height };
+      stageSizeRef.current = next;
+      if (!didInitialFitRef.current) {
+        didInitialFitRef.current = true;
+        fitTarget(focusIdx, next);
+      }
     };
     measure();
+    if (typeof ResizeObserver === "undefined") return;
     const ro = new ResizeObserver(measure);
-    ro.observe(el);
+    ro.observe(stageEl);
     return () => ro.disconnect();
-  }, [open]);
+  }, [fitTarget, focusIdx, stageEl]);
 
-  const activeBoard = canvas.boards[activeIndex] ?? canvas.boards[0];
-  const dims = activeBoard ? resolveBoardDims(activeBoard) : { w: 1440, h: 900 };
-  const fitScale = Math.min(1, Math.max(0.18, (stageWidth - 32) / dims.w));
-  const effectiveScale = zoomMode === "fit" ? fitScale : zoomMode;
+  // Wheel pan & pinch/ctrl-wheel zoom on stage
+  useEffect(() => {
+    if (!stageEl) return;
+    const onWheel = (e: WheelEvent) => {
+      e.preventDefault();
+      const rect = stageEl.getBoundingClientRect();
+      const px = e.clientX - rect.left;
+      const py = e.clientY - rect.top;
+      if (e.ctrlKey || e.metaKey) {
+        const factor = Math.exp(-e.deltaY * 0.005);
+        setView((prev) => {
+          const nextZ = Math.min(MAX_Z, Math.max(MIN_Z, prev.z * factor));
+          const ratio = nextZ / prev.z;
+          return {
+            z: nextZ,
+            x: px - (px - prev.x) * ratio,
+            y: py - (py - prev.y) * ratio,
+          };
+        });
+      } else {
+        setView((prev) => ({
+          ...prev,
+          x: prev.x - e.deltaX,
+          y: prev.y - e.deltaY,
+        }));
+      }
+    };
+    stageEl.addEventListener("wheel", onWheel, { passive: false });
+    return () => stageEl.removeEventListener("wheel", onWheel);
+  }, [stageEl]);
 
-  const stepZoom = (delta: number) => {
-    const base = zoomMode === "fit" ? fitScale : zoomMode;
-    const next = Math.min(1.5, Math.max(0.2, Math.round((base + delta) * 10) / 10));
-    setZoomMode(next);
+  // Keyboard shortcuts
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        onClose();
+      } else if (e.key === "+" || e.key === "=") {
+        e.preventDefault();
+        zoomAtCenter(1.2);
+      } else if (e.key === "-") {
+        e.preventDefault();
+        zoomAtCenter(0.82);
+      } else if (e.key === "0") {
+        e.preventDefault();
+        selectBoard(null);
+      } else if (e.key === "ArrowLeft" && boards.length > 1) {
+        e.preventDefault();
+        const cur = focusIdx ?? 0;
+        selectBoard(Math.max(0, cur - 1));
+      } else if (e.key === "ArrowRight" && boards.length > 1) {
+        e.preventDefault();
+        const cur = focusIdx ?? -1;
+        selectBoard(Math.min(boards.length - 1, cur + 1));
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [boards.length, focusIdx, onClose, selectBoard, zoomAtCenter]);
+
+  const handlePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    e.currentTarget.setPointerCapture(e.pointerId);
+    pointersRef.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    if (pointersRef.current.size === 2) {
+      const [a, b] = Array.from(pointersRef.current.values());
+      pinchRef.current = {
+        dist: Math.hypot(b.x - a.x, b.y - a.y) || 1,
+        midX: (a.x + b.x) / 2,
+        midY: (a.y + b.y) / 2,
+      };
+    }
   };
 
+  const handlePointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
+    const prevPt = pointersRef.current.get(e.pointerId);
+    if (!prevPt) return;
+    pointersRef.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
+
+    if (pointersRef.current.size === 1) {
+      const dx = e.clientX - prevPt.x;
+      const dy = e.clientY - prevPt.y;
+      setView((prev) => ({ ...prev, x: prev.x + dx, y: prev.y + dy }));
+    } else if (pointersRef.current.size === 2 && stageEl) {
+      const [a, b] = Array.from(pointersRef.current.values());
+      const dist = Math.hypot(b.x - a.x, b.y - a.y) || 1;
+      const midX = (a.x + b.x) / 2;
+      const midY = (a.y + b.y) / 2;
+      const last = pinchRef.current;
+      if (last) {
+        const rect = stageEl.getBoundingClientRect();
+        const px = midX - rect.left;
+        const py = midY - rect.top;
+        const factor = dist / last.dist;
+        const panX = midX - last.midX;
+        const panY = midY - last.midY;
+        setView((prev) => {
+          const nextZ = Math.min(MAX_Z, Math.max(MIN_Z, prev.z * factor));
+          const ratio = nextZ / prev.z;
+          return {
+            z: nextZ,
+            x: px - (px - prev.x) * ratio + panX,
+            y: py - (py - prev.y) * ratio + panY,
+          };
+        });
+      }
+      pinchRef.current = { dist, midX, midY };
+    }
+  };
+
+  const handlePointerUp = (e: React.PointerEvent<HTMLDivElement>) => {
+    pointersRef.current.delete(e.pointerId);
+    if (pointersRef.current.size < 2) {
+      pinchRef.current = null;
+    }
+  };
+
+  const activeBoard =
+    focusIdx !== null ? (boards[focusIdx] ?? boards[0]) : boards[0];
+
   return (
-    <Dialog
-      open={open}
+    <Sheet
+      open
       onOpenChange={(next) => {
         if (!next) onClose();
       }}
-      maxWidth="lg"
-      className="max-w-[96vw] sm:max-w-[92vw]"
     >
-      <DialogHeader className="flex flex-row items-center justify-between gap-2 border-b border-border-outline/80 py-3">
-        <div className="flex min-w-0 items-center gap-2">
+      <SheetPopup
+        side="bottom"
+        showCloseButton={false}
+        initialFocus={false}
+        data-testid={`cloud-canvas-viewer-${canvas.id}`}
+        className="flex h-[100dvh] max-h-[100dvh] w-screen max-w-none flex-col overflow-hidden rounded-none border-0 bg-background-secondary p-0 text-foreground"
+        onClick={(e) => e.stopPropagation()}
+      >
+      {/* Clean single-row top bar with safe-area padding & ONE close button */}
+      <header className="flex shrink-0 items-center justify-between gap-2 border-b border-border-outline bg-surface px-3 py-2 pt-[max(0.5rem,env(safe-area-inset-top))]">
+        <div className="flex min-w-0 flex-1 items-center gap-2">
           <LayoutGrid size={15} className="shrink-0 text-brand" />
-          <DialogTitle className="truncate text-sm">
-            {canvas.title}
-          </DialogTitle>
-          <Badge variant="secondary" size="sm" className="shrink-0 font-mono text-[10.5px]">
-            {activeIndex + 1}/{canvas.boards.length}
-          </Badge>
+          <div className="flex min-w-0 flex-col">
+            <span className="truncate text-xs font-semibold text-foreground sm:text-sm">
+              {canvas.title}
+            </span>
+            <span className="truncate text-[11px] text-foreground-muted">
+              {focusIdx !== null && boards[focusIdx]
+                ? `${boardDisplayName(boards[focusIdx], focusIdx)} · ${focusIdx + 1}/${boards.length}`
+                : isZh
+                  ? `全部 ${boards.length} 个画板 · 拖拽平移，双指缩放`
+                  : `${boards.length} boards · Drag to pan, pinch to zoom`}
+            </span>
+          </div>
         </div>
 
         <div className="flex shrink-0 items-center gap-1">
@@ -225,44 +483,42 @@ function CloudCanvasViewerDialog({
             type="button"
             variant="ghost"
             size="icon-xs"
-            onClick={() => stepZoom(-0.15)}
+            onClick={() => zoomAtCenter(0.82)}
             aria-label={isZh ? "缩小" : "Zoom out"}
           >
             <Minus size={13} />
           </Button>
           <Button
             type="button"
-            variant={zoomMode === "fit" ? "secondary" : "ghost"}
+            variant="outline"
             size="xs"
-            onClick={() => setZoomMode("fit")}
-            className="px-2 font-mono text-[11px]"
+            onClick={() => fitTarget(focusIdx)}
+            className="min-w-[46px] px-1.5 font-mono text-[11px]"
+            title={isZh ? "适配窗口" : "Fit to screen"}
           >
-            {zoomMode === "fit"
-              ? isZh
-                ? "适配"
-                : "Fit"
-              : `${Math.round(effectiveScale * 100)}%`}
+            {Math.round(view.z * 100)}%
           </Button>
           <Button
             type="button"
             variant="ghost"
             size="icon-xs"
-            onClick={() => stepZoom(0.15)}
+            onClick={() => zoomAtCenter(1.22)}
             aria-label={isZh ? "放大" : "Zoom in"}
           >
             <Plus size={13} />
           </Button>
 
-          {canvas.boards.length > 1 ? (
+          {boards.length > 1 ? (
             <>
-              <span className="mx-0.5 h-3.5 w-px bg-border-outline/80" />
+              <span className="mx-0.5 hidden h-3.5 w-px bg-border-outline/80 sm:inline-block" />
               <Button
                 type="button"
                 variant="ghost"
                 size="icon-xs"
-                disabled={activeIndex <= 0}
-                onClick={() => setActiveIndex((i) => Math.max(0, i - 1))}
+                disabled={focusIdx !== null && focusIdx <= 0}
+                onClick={() => selectBoard(Math.max(0, (focusIdx ?? 1) - 1))}
                 aria-label={isZh ? "上一画板" : "Previous board"}
+                className="hidden sm:inline-flex"
               >
                 <ChevronLeft size={14} />
               </Button>
@@ -270,11 +526,14 @@ function CloudCanvasViewerDialog({
                 type="button"
                 variant="ghost"
                 size="icon-xs"
-                disabled={activeIndex >= canvas.boards.length - 1}
+                disabled={focusIdx !== null && focusIdx >= boards.length - 1}
                 onClick={() =>
-                  setActiveIndex((i) => Math.min(canvas.boards.length - 1, i + 1))
+                  selectBoard(
+                    Math.min(boards.length - 1, (focusIdx ?? -1) + 1),
+                  )
                 }
                 aria-label={isZh ? "下一画板" : "Next board"}
+                className="hidden sm:inline-flex"
               >
                 <ChevronRight size={14} />
               </Button>
@@ -289,35 +548,45 @@ function CloudCanvasViewerDialog({
               onClick={() =>
                 window.open(activeBoard.url!, "_blank", "noopener,noreferrer")
               }
-              aria-label={isZh ? "在浏览器中打开" : "Open in browser"}
-              title={isZh ? "在浏览器中打开" : "Open in browser"}
+              aria-label={isZh ? "在浏览器打开" : "Open in browser"}
+              title={isZh ? "在浏览器打开" : "Open in browser"}
             >
               <ExternalLink size={13} />
             </Button>
           ) : null}
+
+          <span className="mx-0.5 h-3.5 w-px bg-border-outline/80" />
 
           <Button
             type="button"
             variant="ghost"
             size="icon-xs"
             onClick={onClose}
-            aria-label={isZh ? "关闭" : "Close"}
+            aria-label={isZh ? "关闭画布" : "Close canvas"}
           >
-            <X size={14} />
+            <X size={15} />
           </Button>
         </div>
-      </DialogHeader>
+      </header>
 
-      {canvas.boards.length > 1 ? (
-        <div className="flex shrink-0 items-center gap-1.5 overflow-x-auto border-b border-border-outline/70 bg-background-secondary/50 px-4 py-2">
-          {canvas.boards.map((b, idx) => (
+      {/* Artboard switcher bar (All + each individual board) */}
+      {boards.length > 1 ? (
+        <div className="flex shrink-0 items-center gap-1.5 overflow-x-auto border-b border-border-outline/70 bg-surface/80 px-3 py-1.5">
+          <ActionChip
+            active={focusIdx === null}
+            onClick={() => selectBoard(null)}
+            className="h-7 shrink-0 rounded-lg px-2.5 text-[11.5px]"
+          >
+            <span>{isZh ? "全部画板" : "All"}</span>
+          </ActionChip>
+          {boards.map((b, idx) => (
             <ActionChip
               key={b.name}
-              active={idx === activeIndex}
-              onClick={() => setActiveIndex(idx)}
+              active={focusIdx === idx}
+              onClick={() => selectBoard(idx)}
               className="h-7 shrink-0 rounded-lg px-2.5 text-[11.5px]"
             >
-              <span className="max-w-[220px] truncate">
+              <span className="max-w-[200px] truncate">
                 {boardDisplayName(b, idx)}
               </span>
             </ActionChip>
@@ -325,28 +594,89 @@ function CloudCanvasViewerDialog({
         </div>
       ) : null}
 
-      <DialogBody className="p-0">
+      {/* Infinite pan & zoom canvas plane (exact offdesk-cloud architecture) */}
+      <div
+        ref={setStageEl}
+        onPointerDown={handlePointerDown}
+        onPointerMove={handlePointerMove}
+        onPointerUp={handlePointerUp}
+        onPointerCancel={handlePointerUp}
+        className="relative min-h-0 flex-1 cursor-grab touch-none select-none overflow-hidden bg-background-secondary active:cursor-grabbing"
+      >
         <div
-          ref={stageRef}
-          className="flex max-h-[75vh] min-h-[360px] w-full items-start justify-center overflow-auto bg-background-secondary/60 p-4"
+          className="absolute top-0 left-0 origin-top-left will-change-transform"
+          style={
+            {
+              transform: `translate3d(${view.x}px, ${view.y}px, 0) scale(${view.z})`,
+              "--z": view.z,
+            } as React.CSSProperties
+          }
         >
-          {activeBoard ? (
-            <ArtboardFrame
-              board={activeBoard}
-              index={activeIndex}
-              scale={effectiveScale}
-            />
-          ) : null}
+          {boards.map((board, idx) => {
+            const label = boardDisplayName(board, idx);
+            const hasContent = Boolean(board.url || board.html?.trim());
+            return (
+              <div
+                key={board.name}
+                className="absolute"
+                style={{ left: `${board.rx}px`, top: `${board.ry}px` }}
+              >
+                <div
+                  className="pointer-events-none absolute bottom-full left-0 whitespace-nowrap font-medium text-foreground-muted"
+                  style={{
+                    fontSize: `calc(13px / var(--z))`,
+                    paddingBottom: `calc(6px / var(--z))`,
+                    lineHeight: 1.2,
+                  }}
+                >
+                  {label}
+                </div>
+                <div
+                  className="relative overflow-hidden bg-white"
+                  style={{
+                    width: `${board.rw}px`,
+                    height: `${board.rh}px`,
+                    boxShadow:
+                      "0 0 0 1px rgba(17, 17, 17, 0.08), 0 8px 30px rgba(17, 17, 17, 0.08)",
+                  }}
+                >
+                  {hasContent ? (
+                    <iframe
+                      title={label}
+                      {...(board.html?.trim()
+                        ? { srcDoc: board.html }
+                        : { src: board.url ?? undefined })}
+                      sandbox=""
+                      referrerPolicy="no-referrer"
+                      tabIndex={-1}
+                      width={board.rw}
+                      height={board.rh}
+                      className="pointer-events-none block border-0 bg-white"
+                      style={{
+                        width: `${board.rw}px`,
+                        height: `${board.rh}px`,
+                      }}
+                    />
+                  ) : (
+                    <div className="flex h-full w-full items-center justify-center text-lg text-foreground-muted">
+                      {label}
+                    </div>
+                  )}
+                </div>
+              </div>
+            );
+          })}
         </div>
-      </DialogBody>
-    </Dialog>
+      </div>
+      </SheetPopup>
+    </Sheet>
   );
 }
 
 /**
  * Offdesk Cloud-parity inline wireframe canvas strip card.
  * Shows all artboards side-by-side at a crisp 220px strip height with horizontal
- * scroll, plus 1-tap fullscreen viewer with board switching and zoom controls.
+ * scroll, plus 1-tap full-viewport pan/zoom viewer.
  */
 export function CloudCanvasEmbedCard({
   canvasId,
@@ -359,7 +689,9 @@ export function CloudCanvasEmbedCard({
   cloudWorkspace?: CloudWorkspaceState;
   isZh: boolean;
 }) {
-  const [viewerBoardIdx, setViewerBoardIdx] = useState<number | null>(null);
+  const [viewerOpen, setViewerOpen] = useState<{ board: number | null } | null>(
+    null,
+  );
 
   const canvasQuery = useQuery<CloudFullCanvas, Error>(
     {
@@ -431,7 +763,7 @@ export function CloudCanvasEmbedCard({
           variant="ghost"
           size="icon-xs"
           disabled={!canvas || canvas.boards.length === 0}
-          onClick={() => setViewerBoardIdx(0)}
+          onClick={() => setViewerOpen({ board: null })}
           aria-label={isZh ? "全屏查看画布" : "Open canvas"}
           title={isZh ? "全屏查看画布" : "Open canvas"}
         >
@@ -474,7 +806,7 @@ export function CloudCanvasEmbedCard({
                 key={board.name}
                 className="relative flex shrink-0 flex-col gap-1.5"
               >
-                <ArtboardFrame board={board} index={idx} scale={scale} />
+                <StripArtboardFrame board={board} index={idx} scale={scale} />
                 <span
                   className="truncate text-[11px] text-foreground-muted"
                   style={{ maxWidth: `${scaledW}px` }}
@@ -482,7 +814,7 @@ export function CloudCanvasEmbedCard({
                   {label}
                 </span>
                 <UnstyledAction
-                  onClick={() => setViewerBoardIdx(idx)}
+                  onClick={() => setViewerOpen({ board: idx })}
                   aria-label={
                     isZh ? `查看画板 ${label}` : `Open artboard ${label}`
                   }
@@ -494,13 +826,12 @@ export function CloudCanvasEmbedCard({
         </div>
       )}
 
-      {canvas && viewerBoardIdx !== null ? (
-        <CloudCanvasViewerDialog
+      {canvas && viewerOpen !== null ? (
+        <CloudCanvasViewerOverlay
           canvas={canvas}
-          open
-          initialBoardIndex={viewerBoardIdx}
+          initialBoardIndex={viewerOpen.board}
           isZh={isZh}
-          onClose={() => setViewerBoardIdx(null)}
+          onClose={() => setViewerOpen(null)}
         />
       ) : null}
     </div>
