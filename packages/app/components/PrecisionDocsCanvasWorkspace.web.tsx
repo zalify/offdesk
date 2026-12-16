@@ -168,7 +168,7 @@ function formatShortDate(ms: number): string {
  */
 function cloudCanvasToArtboards(canvas: CloudFullCanvas): CanvasArtboard[] {
   return canvas.boards
-    .filter((b) => Boolean(b.html?.trim()))
+    .filter((b) => Boolean(b.html?.trim() || b.url?.trim()))
     .map((b, idx) => {
       const width = b.w && b.w > 0 ? b.w : 1440;
       const height = b.h && b.h > 0 ? b.h : 900;
@@ -179,7 +179,7 @@ function cloudCanvasToArtboards(canvas: CloudFullCanvas): CanvasArtboard[] {
         height,
         dimensions: `${width}×${height}`,
         viewport: width <= 500 ? "mobile" : "desktop",
-        srcDoc: b.html!,
+        srcDoc: b.html?.trim() || undefined,
       };
     });
 }
@@ -223,6 +223,7 @@ function CloudCanvasEmbedCard({
   }, []);
 
   const activeBoard = artboards[activeIdx] ?? artboards[0];
+  const activeRawBoard = canvas?.boards[activeIdx] ?? canvas?.boards[0];
   const boardW = activeBoard?.width ?? 1440;
   const boardH = activeBoard?.height ?? 900;
   const scale = Math.min(1, containerWidth / boardW);
@@ -279,14 +280,16 @@ function CloudCanvasEmbedCard({
             <Loader2 size={14} className="animate-spin" />
             <span>{isZh ? "正在加载 Wireframe 画布…" : "Loading wireframe canvas…"}</span>
           </div>
-        ) : activeBoard?.srcDoc ? (
+        ) : activeBoard?.srcDoc || activeRawBoard?.url ? (
           <div
             className="relative w-full overflow-hidden"
             style={{ height: `${scaledHeight}px` }}
           >
             <iframe
-              title={activeBoard.label}
-              srcDoc={activeBoard.srcDoc}
+              title={activeBoard?.label || embedRef.title}
+              {...(activeBoard?.srcDoc
+                ? { srcDoc: activeBoard.srcDoc }
+                : { src: activeRawBoard?.url ?? undefined })}
               sandbox="allow-scripts allow-same-origin"
               className="pointer-events-none origin-top-left border-0 bg-white"
               style={{
@@ -300,8 +303,8 @@ function CloudCanvasEmbedCard({
           <div className="flex h-[160px] flex-col items-center justify-center gap-2 px-4 text-center text-xs text-foreground-muted">
             <span>
               {isZh
-                ? "未能加载云端 Wireframe 画布（请确认已连接 Offdesk Cloud）"
-                : "Could not load Cloud wireframe canvas (check Cloud connection)."}
+                ? "暂未获取到云端 Wireframe 画板内容"
+                : "Cloud wireframe artboards are unavailable."}
             </span>
           </div>
         )}
