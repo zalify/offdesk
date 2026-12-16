@@ -24,10 +24,7 @@ reqwest = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 toml = "0.8"
-dirs = { workspace = true }
-tracing = { workspace = true }
 url = "2"
-uuid = { workspace = true }
 rustls = { version = "0.23", default-features = false, features = ["ring"] }
 
 [target.'cfg(target_os = "android")'.dependencies]

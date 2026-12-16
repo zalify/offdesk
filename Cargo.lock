@@ -2714,7 +2714,6 @@ dependencies = [
  "libc",
  "offdesk-protocol",
  "offdesk-secure",
- "portable-pty",
  "qrcode",
  "r2d2",
  "r2d2_sqlite",
@@ -2735,7 +2734,6 @@ dependencies = [
  "url",
  "urlencoding",
  "uuid",
- "vt100",
  "zeroize",
 ]
 
@@ -2769,7 +2767,6 @@ dependencies = [
  "tracing",
  "tracing-subscriber",
  "trash",
- "url",
  "uuid",
  "vt100",
  "zip",
@@ -2782,10 +2779,8 @@ dependencies = [
  "arboard",
  "clap",
  "offdesk-native-term",
- "offdesk-protocol",
  "rustls",
  "tokio",
- "tracing",
  "tracing-subscriber",
  "wgpu",
  "winit",
@@ -2797,7 +2792,6 @@ version = "0.50.4"
 dependencies = [
  "alacritty_terminal",
  "bytemuck",
- "dirs",
  "futures",
  "glyphon",
  "jni 0.21.1",
@@ -2812,9 +2806,7 @@ dependencies = [
  "tokio",
  "tokio-tungstenite",
  "toml",
- "tracing",
  "url",
- "uuid",
  "wgpu",
 ]
 
