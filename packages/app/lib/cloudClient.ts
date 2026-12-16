@@ -1099,7 +1099,7 @@ export class CloudClient {
   }
 
   async fetchCanvas(canvasId: string): Promise<CloudFullCanvas> {
-    const payload = await this.requestJson<Record<string, unknown>>(
+    const payload = await this.requestDirectJson<Record<string, unknown>>(
       'GET',
       `/canvases/${encodeURIComponent(canvasId)}`,
     )
