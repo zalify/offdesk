@@ -1,7 +1,6 @@
 target/
 node_modules/
 packages/app/dist/
-packages/app/.expo/
 packages/app/android/
 packages/app/ios/
 packages/shared/dist/

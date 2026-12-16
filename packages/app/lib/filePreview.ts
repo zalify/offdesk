@@ -58,8 +58,8 @@ export function imageMimeFor(name: string, mime: string): string | null {
 
 /**
  * Whether the built-in FilePreview can render this file in-app (image,
- * markdown, PDF, docx, or text/code). Non-previewable binaries (archives,
- * installers, etc.) return false so callers can download them directly.
+ * markdown, PDF, or text/code). Non-previewable binaries (archives, office
+ * documents, installers, etc.) return false so callers can download them directly.
  */
 export function isPreviewableFile(name: string, mime = ""): boolean {
   const ext = extensionOf(name);
@@ -69,12 +69,6 @@ export function isPreviewableFile(name: string, mime = ""): boolean {
     return true;
   }
   if (ext === "pdf" || lowerMime === "application/pdf") return true;
-  if (
-    ext === "docx" ||
-    lowerMime === "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
-  ) {
-    return true;
-  }
   const base = (name.split(/[\\/]/).pop() ?? name).toLowerCase();
   if (
     TEXT_EXTS.has(ext) ||

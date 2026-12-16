@@ -13,9 +13,9 @@
   hub. Binary: `offdesk`.
 - `crates/protocol` — wire types shared by all three, plus the config-directory
   helper.
-- `packages/app` — the only frontend. Expo Router + React Native Web +
-  xterm.js 6. Built with `expo export --platform web`, served by the hub,
-  wrapped by Tauri for desktop (`packages/desktop`) and Android.
+- `packages/app` — the only frontend. React 19 + Vite 8 + Tailwind CSS v4 +
+  WASM terminal renderer. Built with `pnpm build`, served by the hub,
+  wrapped by Tauri for desktop (`packages/desktop`), iOS, and Android.
 - `packages/shared` — TypeScript wire contracts.
 
 The Cargo workspace is `crates/*`. `packages/desktop/src-tauri` is excluded
@@ -31,8 +31,8 @@ OFFDESK_DEV_MODE=true cargo run -p offdesk-hub
 offdesk-node register --hub-url http://127.0.0.1:4317 --token <register-token>
 offdesk-node start
 
-# web app — Expo dev server; proxy.mjs forwards /api and /ws to the hub
-pnpm install && pnpm --filter app dev:web
+# web app — Vite dev server; proxy.mjs forwards /api and /ws to the hub
+pnpm install && pnpm --filter @offdesk/app dev:web
 node proxy.mjs
 ```
 

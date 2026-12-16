@@ -14,6 +14,7 @@ import type { User } from "@offdesk/shared";
 import { storage } from "./storage";
 import { getServerUrl, setServerUrl } from "./serverUrl";
 import { isTauri, isTauriMobile } from "./platform";
+import { openExternalUrlAsync } from "./openExternalUrl";
 
 export type { User };
 
@@ -146,7 +147,6 @@ async function tauriDesktopLogin(
   onToken: (token: string) => void,
 ): Promise<void> {
   const { invoke } = await import("@tauri-apps/api/core");
-  const { open } = await import("@tauri-apps/plugin-shell");
   const { listen } = await import("@tauri-apps/api/event");
 
   const port: number = await invoke("start_oauth_listener");
@@ -159,7 +159,12 @@ async function tauriDesktopLogin(
     onToken(event.payload);
   });
 
-  await open(connectUrl);
+  try {
+    await openExternalUrlAsync(connectUrl);
+  } catch (err) {
+    unlisten();
+    throw err;
+  }
 }
 
 // ── Provider ──

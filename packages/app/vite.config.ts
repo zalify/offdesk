@@ -1,3 +1,4 @@
+import tailwindcss from "@tailwindcss/vite";
 import { defineConfig } from "vite";
 import { fileURLToPath, URL } from "node:url";
 
@@ -7,6 +8,7 @@ const sharedSrc = fileURLToPath(new URL("../shared/src", import.meta.url));
 export default defineConfig({
   root: appDir,
   publicDir: "public",
+  plugins: [tailwindcss()],
   resolve: {
     alias: {
       "@": appDir,

@@ -159,3 +159,24 @@ const defaultOpener = createAppExternalUrlOpener();
 export function openExternalUrl(url: string): void {
   defaultOpener(url);
 }
+
+/**
+ * Opens an external URL in the user's real system browser on Tauri and rejects
+ * if both `@tauri-apps/plugin-opener` and the legacy `plugin:shell|open`
+ * fallback fail (so callers like OAuth login can clean up listeners).
+ */
+export async function openExternalUrlAsync(rawUrl: string): Promise<void> {
+  const url = rawUrl.trim();
+  if (!isExternalNavigableUrl(url)) {
+    throw new Error(`Refusing to open non-external URL: ${rawUrl}`);
+  }
+  try {
+    await openViaTauriOpener(url);
+  } catch (openerErr) {
+    try {
+      await invokeTauri("plugin:shell|open", { path: url });
+    } catch {
+      throw openerErr instanceof Error ? openerErr : new Error(String(openerErr));
+    }
+  }
+}
