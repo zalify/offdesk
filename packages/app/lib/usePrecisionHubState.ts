@@ -237,7 +237,11 @@ export function buildLiveItemsFromSnapshot(params: {
   }
 
   const taskRefByTerminalId = new Map<string, string>();
+  const botLastAtByTerminalId = new Map<string, number>();
   for (const bot of bots ?? []) {
+    if (bot.terminal_id) {
+      recordMax(botLastAtByTerminalId, bot.terminal_id, bot.last_at);
+    }
     if (bot.space_id && bot.terminal_id && !termSpaceById.has(bot.terminal_id)) {
       termSpaceById.set(bot.terminal_id, bot.space_id);
     }
@@ -256,11 +260,15 @@ export function buildLiveItemsFromSnapshot(params: {
 
   const runAgentByTerminalId = new Map<string, string>();
   const runLabelByTerminalId = new Map<string, string>();
+  const workingTerminalIds = new Set<string>();
   for (const run of snapshot.agent_runs ?? []) {
     if (run.terminal_id && run.agent && run.agent !== "other") {
       runAgentByTerminalId.set(run.terminal_id, run.agent);
     }
     if (run.terminal_id) {
+      if (run.status === "working" || run.status === "starting") {
+        workingTerminalIds.add(run.terminal_id);
+      }
       const extRef = (run as { external_ref?: string | null }).external_ref?.trim();
       if (extRef && !taskRefByTerminalId.has(run.terminal_id)) {
         taskRefByTerminalId.set(run.terminal_id, extRef);
@@ -275,10 +283,10 @@ export function buildLiveItemsFromSnapshot(params: {
     }
   }
 
-  // Prefer real last-message transcript timestamps & agent_run timestamps over
+  // Prefer real last-message transcript timestamps, Bot last_at & agent_run timestamps over
   // raw PTY last_activity_ms so node/hub restarts, tmux re-attaches, or screen
-  // redraws never reset idle conversations to "just now" / "1h". Fall back to
-  // PTY activity only when neither transcript nor agent_run time is known.
+  // redraws never reset idle conversations to "just now" / "1h". For actively working/streaming
+  // terminals, include live PTY/transcript-mtime activity so active chats immediately show fresh time.
   const lastActivityByTerminalId = new Map<string, number>();
   for (const [id, ts] of ptyActivityByTerminalId.entries()) {
     lastActivityByTerminalId.set(id, ts);
@@ -288,11 +296,16 @@ export function buildLiveItemsFromSnapshot(params: {
   const knownIds = new Set<string>([
     ...ptyActivityByTerminalId.keys(),
     ...agentRunActivityByTerminalId.keys(),
+    ...botLastAtByTerminalId.keys(),
   ]);
   for (const id of knownIds) {
     const transcriptTs = transcriptMap.get(id) ?? 0;
     const runTs = agentRunActivityByTerminalId.get(id) ?? 0;
-    const realTs = Math.max(transcriptTs, runTs);
+    const botTs = botLastAtByTerminalId.get(id) ?? 0;
+    const ptyTs = workingTerminalIds.has(id)
+      ? (ptyActivityByTerminalId.get(id) ?? 0)
+      : 0;
+    const realTs = Math.max(transcriptTs, runTs, botTs, ptyTs);
     if (realTs > 0) {
       lastActivityByTerminalId.set(id, realTs);
     }
