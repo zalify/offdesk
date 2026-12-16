@@ -198,11 +198,11 @@ describe("OFF-167 stage & degraded view SSR smoke tests", () => {
       createElement(I18nProvider, { initialPreference: "en-US", children: node }),
     );
 
-  it("renders CloudMultiListView (D5) with clean per-list task rows (no ALL view) and no status tabs or inline row clutter", () => {
+  it("renders CloudMultiListView (D5) with ALL view and per-list filtering without status tabs or inline row clutter", () => {
     const html = wrapEn(createElement(CloudMultiListView));
     expect(html).toContain('data-testid="cloud-multi-list-view"');
+    expect(html).toContain('data-testid="task-row-ODK-1"');
     expect(html).toContain('data-testid="task-row-OFF-159"');
-    expect(html).not.toContain('data-testid="task-row-ODK-1"');
     expect(html).not.toContain('data-testid="status-tab-in-progress"');
     expect(html).not.toContain('data-testid="move-to-cloud-ODK-1"');
     expect(html).not.toContain('data-testid="chat-action-ODK-1"');

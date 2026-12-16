@@ -331,7 +331,6 @@ export function PrecisionWorkbench({
 
   const resolveListKeyForSpace = (
     spaceId: string | undefined,
-    fallbackCurrent?: TaskListFilter,
   ): TaskListFilter => {
     if (spaceId && spaceId !== ORG_OVERVIEW_SCOPE_ID) {
       const matched = unifiedSpaces.find((s) => s.id === spaceId);
@@ -346,15 +345,7 @@ export function PrecisionWorkbench({
       }
       if (matched) return "ODK";
     }
-    if (
-      fallbackCurrent &&
-      fallbackCurrent !== "ALL" &&
-      (fallbackCurrent === "ODK" ||
-        effectiveTaskLists.some((l) => l.key === fallbackCurrent))
-    ) {
-      return fallbackCurrent;
-    }
-    return cloudTeamTaskLists[0]?.key ?? "ODK";
+    return "ALL";
   };
 
   const [selectedTaskListKey, setSelectedTaskListKey] =
@@ -364,15 +355,8 @@ export function PrecisionWorkbench({
   // Keep Tasks list strictly in sync with the currently selected Space,
   // including when `unifiedSpaces` / `cloudLists` finish hydrating after mount.
   useEffect(() => {
-    if (!activeSpaceId || activeSpaceId === ORG_OVERVIEW_SCOPE_ID) {
-      lastSpaceSyncKeyRef.current = ORG_OVERVIEW_SCOPE_ID;
-      setSelectedTaskListKey((prev) =>
-        resolveListKeyForSpace(ORG_OVERVIEW_SCOPE_ID, prev),
-      );
-      return;
-    }
     const targetKey = resolveListKeyForSpace(activeSpaceId);
-    const syncSig = `${activeSpaceId}::${targetKey}`;
+    const syncSig = `${activeSpaceId ?? ORG_OVERVIEW_SCOPE_ID}::${targetKey}`;
     if (lastSpaceSyncKeyRef.current === syncSig) return;
     lastSpaceSyncKeyRef.current = syncSig;
     setSelectedTaskListKey(targetKey);
@@ -380,6 +364,12 @@ export function PrecisionWorkbench({
 
   const handleSelectTaskListKey = (nextKey: TaskListFilter) => {
     setSelectedTaskListKey(nextKey);
+    if (nextKey === "ALL") {
+      if (activeSpaceId && activeSpaceId !== ORG_OVERVIEW_SCOPE_ID) {
+        onSelectSpace?.(ORG_OVERVIEW_SCOPE_ID);
+      }
+      return;
+    }
     if (nextKey === "ODK") return;
     const matchedSpace = unifiedSpaces.find(
       (s) => s.cloudListKey === nextKey,
@@ -669,8 +659,20 @@ export function PrecisionWorkbench({
       <div className="flex flex-col gap-3">
         <div className="flex flex-col gap-0.5">
           <div className="px-2.5 pb-1 font-sans text-xs font-medium text-foreground-muted">
-            {isZh ? "个人清单" : "Personal"}
+            {isZh ? "空间（Spaces）" : "Spaces"}
           </div>
+          <NavRow
+            active={selectedTaskListKey === "ALL"}
+            onClick={() => handleSelectTaskListKey("ALL")}
+            className="text-[13px]"
+            trailing={
+              <span className="shrink-0 font-mono text-[11px] text-foreground-muted">
+                {taskListCounts.ALL ?? 0}
+              </span>
+            }
+          >
+            <span className="truncate">{orgName || t("tasks.all")}</span>
+          </NavRow>
           <NavRow
             active={selectedTaskListKey === "ODK"}
             onClick={() => handleSelectTaskListKey("ODK")}

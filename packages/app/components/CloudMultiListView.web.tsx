@@ -770,7 +770,7 @@ export function CloudMultiListView({
   localRecords,
   hubTodos,
   agents,
-  initialListKey,
+  initialListKey = "ALL",
   selectedListKey: controlledListKey,
   onSelectListKey,
   searchQuery,
@@ -789,23 +789,11 @@ export function CloudMultiListView({
   const { locale, t } = useI18n();
   const isZh = locale === "zh-CN";
 
-  const defaultListKey = useMemo<TaskListFilter>(() => {
-    if (initialListKey && initialListKey !== "ALL") return initialListKey;
-    return (
-      lists.find((l) => l.kind === "team")?.key ??
-      lists[0]?.key ??
-      "ODK"
-    );
-  }, [initialListKey, lists]);
-
-  const [internalListKey, setInternalListKey] = useState<TaskListFilter>(defaultListKey);
-  const rawSelectedListKey = controlledListKey ?? internalListKey;
-  const selectedListKey: TaskListFilter =
-    rawSelectedListKey === "ALL" ? defaultListKey : rawSelectedListKey;
+  const [internalListKey, setInternalListKey] = useState<TaskListFilter>(initialListKey);
+  const selectedListKey: TaskListFilter = controlledListKey ?? internalListKey;
   const setSelectedListKey = (next: TaskListFilter) => {
-    const resolved = next === "ALL" ? defaultListKey : next;
-    setInternalListKey(resolved);
-    onSelectListKey?.(resolved);
+    setInternalListKey(next);
+    onSelectListKey?.(next);
   };
   const [localQuery, setLocalQuery] = useState("");
   const [selectedTaskId, setSelectedTaskId] = useState<string | null>(null);
@@ -936,6 +924,7 @@ export function CloudMultiListView({
           cloudWorkspace.status === "connected" &&
           typeof cloudWorkspace.fetchTasksForList === "function" &&
           activeCloudListObj &&
+          selectedListKey !== "ALL" &&
           selectedListKey !== "ODK",
       ),
       staleTime: 60_000,
@@ -950,7 +939,7 @@ export function CloudMultiListView({
   );
 
   const mergedSourceTasks = useMemo(() => {
-    if (!perListTasksQuery.data) return tasks;
+    if (!perListTasksQuery.data || selectedListKey === "ALL") return tasks;
     const otherTasks = tasks.filter((t) => t.listKey !== selectedListKey);
     return [...otherTasks, ...perListTasksQuery.data];
   }, [perListTasksQuery.data, selectedListKey, tasks]);
@@ -2588,6 +2577,21 @@ export function CloudMultiListView({
             aria-label={isZh ? "任务清单" : "Task lists"}
             className="flex shrink-0 items-center gap-1.5 overflow-x-auto border-b border-border-outline bg-background px-3 py-2 md:hidden"
           >
+            <ActionChip
+              active={selectedListKey === "ALL"}
+              onClick={() => setSelectedListKey("ALL")}
+              className={cn(
+                "h-7 shrink-0 rounded-lg px-2.5",
+                selectedListKey === "ALL"
+                  ? "font-semibold"
+                  : "border-transparent bg-transparent",
+              )}
+            >
+              <span>{t("tasks.all")}</span>
+              <span className="font-mono text-[11px] text-foreground-muted">
+                {listCounts.ALL ?? 0}
+              </span>
+            </ActionChip>
             <ActionChip
               active={selectedListKey === "ODK"}
               onClick={() => setSelectedListKey("ODK")}
