@@ -2044,8 +2044,12 @@ export function CloudMultiListView({
                   items={{
                     none: isZh ? "不重复" : "Does not repeat",
                     "FREQ=DAILY": isZh ? "每天" : "Daily",
+                    "FREQ=WEEKLY;BYDAY=MO,TU,WE,TH,FR": isZh
+                      ? "每个工作日"
+                      : "Weekdays",
                     "FREQ=WEEKLY": isZh ? "每周" : "Weekly",
                     "FREQ=MONTHLY": isZh ? "每月" : "Monthly",
+                    "FREQ=YEARLY": isZh ? "每年" : "Yearly",
                   }}
                   value={editRecurrence || "none"}
                   disabled={!canEdit}
@@ -2063,17 +2067,27 @@ export function CloudMultiListView({
                         ? isZh
                           ? "每天"
                           : "Daily"
-                        : editRecurrence === "FREQ=WEEKLY"
+                        : editRecurrence === "FREQ=WEEKLY;BYDAY=MO,TU,WE,TH,FR"
                           ? isZh
-                            ? "每周"
-                            : "Weekly"
-                          : editRecurrence === "FREQ=MONTHLY"
+                            ? "每个工作日"
+                            : "Weekdays"
+                          : editRecurrence === "FREQ=WEEKLY"
                             ? isZh
-                              ? "每月"
-                              : "Monthly"
-                            : isZh
-                              ? "不重复"
-                              : "Does not repeat"}
+                              ? "每周"
+                              : "Weekly"
+                            : editRecurrence === "FREQ=MONTHLY"
+                              ? isZh
+                                ? "每月"
+                                : "Monthly"
+                              : editRecurrence === "FREQ=YEARLY"
+                                ? isZh
+                                  ? "每年"
+                                  : "Yearly"
+                                : editRecurrence
+                                  ? editRecurrence
+                                  : isZh
+                                    ? "不重复"
+                                    : "Does not repeat"}
                     </SelectValue>
                   </SelectTrigger>
                   <SelectPopup>
@@ -2083,11 +2097,17 @@ export function CloudMultiListView({
                     <SelectItem value="FREQ=DAILY">
                       {isZh ? "每天" : "Daily"}
                     </SelectItem>
+                    <SelectItem value="FREQ=WEEKLY;BYDAY=MO,TU,WE,TH,FR">
+                      {isZh ? "每个工作日" : "Weekdays"}
+                    </SelectItem>
                     <SelectItem value="FREQ=WEEKLY">
                       {isZh ? "每周" : "Weekly"}
                     </SelectItem>
                     <SelectItem value="FREQ=MONTHLY">
                       {isZh ? "每月" : "Monthly"}
+                    </SelectItem>
+                    <SelectItem value="FREQ=YEARLY">
+                      {isZh ? "每年" : "Yearly"}
                     </SelectItem>
                   </SelectPopup>
                 </Select>

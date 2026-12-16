@@ -845,6 +845,7 @@ export function PrecisionLiveBridge({
         }));
         const taskIdForClosure = createdTaskId;
         const baseTags = input.tags ?? [];
+        const baseStartDate = input.startDate ?? null;
         const baseDueDate = input.dueDate ?? null;
 
         void runBackgroundTaskAiEnrich({
@@ -867,20 +868,26 @@ export function PrecisionLiveBridge({
             const mergedTags = Array.from(
               new Set([...baseTags, ...(draft.tags ?? [])]),
             ).slice(0, 6);
+            const nextStartDate = baseStartDate ?? draft.start_date ?? null;
             const nextDueDate = baseDueDate ?? draft.due_date ?? null;
+            const nextRecurrence = draft.recurrence?.trim() || null;
             if (isCloud) {
               await cloudWorkspace.updateTask(taskIdForClosure, {
                 title: draft.title,
                 description: mergedDescription,
                 ...(mergedTags.length > 0 ? { tags: mergedTags } : {}),
+                ...(nextStartDate ? { startDate: nextStartDate } : {}),
                 ...(nextDueDate ? { dueDate: nextDueDate } : {}),
+                ...(nextRecurrence ? { recurrence: nextRecurrence } : {}),
               });
             } else {
               await patchTodo(taskIdForClosure, {
                 title: draft.title,
                 notes: mergedDescription,
                 ...(mergedTags.length > 0 ? { tags: mergedTags } : {}),
+                ...(nextStartDate ? { start_date: nextStartDate } : {}),
                 ...(nextDueDate ? { due_date: nextDueDate } : {}),
+                ...(nextRecurrence ? { recurrence: nextRecurrence } : {}),
               });
               await syncFromRealHub();
             }

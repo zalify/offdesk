@@ -1482,7 +1482,9 @@ export interface TaskAiDraftOutput {
   title: string;
   description: string;
   tags: string[];
+  start_date?: string | null;
   due_date?: string | null;
+  recurrence?: string | null;
   suggested_bot_id?: string | null;
   suggested_bot_reason?: string | null;
   related_files?: string[];
