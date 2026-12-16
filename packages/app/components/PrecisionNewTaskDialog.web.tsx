@@ -1,4 +1,5 @@
-import React, { useCallback, useEffect, useRef, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import type { CloudTaskList } from "@offdesk/shared";
 import { isImeComposingEvent } from "@/lib/imeGuard";
 import { ImagePlus, Loader2, Plus, Sparkles, X } from "lucide-react";
 import { cn } from "@/lib/cn";
@@ -17,6 +18,11 @@ import {
   FileInput,
   Input,
   Kbd,
+  Select,
+  SelectItem,
+  SelectPopup,
+  SelectTrigger,
+  SelectValue,
   Textarea,
   UnstyledAction,
 } from "@/components/odk-ui";
@@ -25,6 +31,7 @@ import { parseQuickAddInput } from "./CloudMultiListView.web";
 export interface NewTaskSubmitPayload {
   title: string;
   notes?: string;
+  projectGroup?: string;
   tags?: string[];
   attachments?: File[];
   aiEnrich?: boolean;
@@ -33,6 +40,8 @@ export interface NewTaskSubmitPayload {
 export interface PrecisionNewTaskDialogProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
+  lists?: readonly CloudTaskList[];
+  defaultListKey?: string | null;
   onCreate: (payload: NewTaskSubmitPayload) => Promise<void>;
 }
 
@@ -45,13 +54,38 @@ interface StagedImage {
 export function PrecisionNewTaskDialog({
   open,
   onOpenChange,
+  lists = [],
+  defaultListKey = null,
   onCreate,
 }: PrecisionNewTaskDialogProps) {
   const { locale } = useI18n();
   const isZh = locale === "zh-CN";
 
+  const selectableLists = useMemo(
+    () =>
+      lists.filter(
+        (l) => l.kind === "team" || (l.kind === "personal" && l.id !== "local-odk"),
+      ),
+    [lists],
+  );
+  const personalList = useMemo(
+    () =>
+      selectableLists.find((l) => l.kind === "personal") ??
+      lists.find((l) => l.kind === "personal") ??
+      null,
+    [lists, selectableLists],
+  );
+  const resolvedDefaultKey =
+    (defaultListKey &&
+    selectableLists.some((l) => l.key === defaultListKey)
+      ? defaultListKey
+      : personalList?.key) ??
+    selectableLists[0]?.key ??
+    "";
+
   const [title, setTitle] = useState("");
   const [notes, setNotes] = useState("");
+  const [targetListKey, setTargetListKey] = useState(resolvedDefaultKey);
   const [images, setImages] = useState<StagedImage[]>([]);
   const [aiEnrich, setAiEnrich] = useState(false);
   const [aiEnrichTouched, setAiEnrichTouched] = useState(false);
@@ -75,6 +109,7 @@ export function PrecisionNewTaskDialog({
     if (!open) return;
     setTitle("");
     setNotes("");
+    setTargetListKey(resolvedDefaultKey);
     setImages((prev) => {
       revokeAll(prev);
       return [];
@@ -87,7 +122,7 @@ export function PrecisionNewTaskDialog({
       titleInputRef.current?.focus();
     }, 30);
     return () => window.clearTimeout(timer);
-  }, [open, revokeAll]);
+  }, [open, resolvedDefaultKey, revokeAll]);
 
   const addImageFiles = useCallback(
     async (rawFiles: File[]) => {
@@ -136,6 +171,7 @@ export function PrecisionNewTaskDialog({
       await onCreate({
         title: fallbackTitle,
         notes: notes.trim() || undefined,
+        projectGroup: targetListKey || undefined,
         tags: parsed.tags.length > 0 ? parsed.tags : undefined,
         attachments: images.length > 0 ? images.map((i) => i.file) : undefined,
         aiEnrich: effectiveAiEnrich,
@@ -255,6 +291,48 @@ export function PrecisionNewTaskDialog({
             data-testid="precision-new-task-notes"
           />
         </div>
+
+        {/* Target list selector (when multiple Cloud lists exist) */}
+        {selectableLists.length > 1 ? (
+          <div className="flex flex-col gap-1.5">
+            <label className="text-[11px] font-medium text-foreground-secondary">
+              {isZh ? "创建到列表" : "Target list"}
+            </label>
+            {(() => {
+              const activeKey = targetListKey || resolvedDefaultKey;
+              const matched = selectableLists.find((l) => l.key === activeKey);
+              const label = matched
+                ? `${matched.key} · ${matched.kind === "personal" ? (isZh ? "个人" : "Personal") : matched.name}`
+                : activeKey;
+              return (
+                <Select
+                  value={activeKey}
+                  onValueChange={(val) => {
+                    if (typeof val === "string" && val) {
+                      setTargetListKey(val);
+                    }
+                  }}
+                >
+                  <SelectTrigger size="sm" className="w-full">
+                    <SelectValue>{label}</SelectValue>
+                  </SelectTrigger>
+                  <SelectPopup>
+                    {selectableLists.map((list) => (
+                      <SelectItem key={list.id} value={list.key}>
+                        {list.key} ·{" "}
+                        {list.kind === "personal"
+                          ? isZh
+                            ? "个人"
+                            : "Personal"
+                          : list.name}
+                      </SelectItem>
+                    ))}
+                  </SelectPopup>
+                </Select>
+              );
+            })()}
+          </div>
+        ) : null}
 
         {/* Screenshot attachments + Local PM AI toggle */}
         <div className="flex flex-col gap-2">
