@@ -39,7 +39,6 @@ import { useTheme } from "@/lib/theme";
 import { ACCENT_DEFINITIONS } from "@/lib/themes";
 import {
   calculateHingeSafeSplit,
-  FOLDABLE_HINGE_WIDTH,
   FOLDABLE_RAIL_WIDTH,
   resolveMobileFormFactor,
 } from "@/lib/mobileFormFactor";
@@ -1221,26 +1220,31 @@ export function PrecisionMobileShell({
     </>
   );
 
-  // ── Foldable unfolded layout (680px–1024px): 56px rail + hinge-safe split ──
+  // ── Foldable unfolded layout (680px–1024px): 56px rail + unified desktop-parity Frame Card ──
   if (isFoldable) {
     const split = calculateHingeSafeSplit(viewportWidth, {
       railWidth: FOLDABLE_RAIL_WIDTH,
-      hingeWidth: FOLDABLE_HINGE_WIDTH,
+      hingeWidth: 1,
     });
+    const foldableShowingConversation =
+      activeNav === "chat" || (activeNav === "bots" && botChatOpen);
+    const showFoldableSplitStage =
+      foldableShowingConversation && foldableStageOpen;
 
     return (
       <div
         data-testid="precision-mobile-foldable"
-        className="flex h-[100dvh] w-screen overflow-hidden bg-sidebar font-sans text-foreground"
+        data-active-nav={activeNav}
+        className={cn(
+          "box-border flex h-[100dvh] w-screen overflow-hidden bg-sidebar py-2 pr-2 pl-0 font-sans text-foreground",
+          !nativeSafeAreaHandled &&
+            "pt-[max(8px,env(safe-area-inset-top))] pb-[max(8px,env(safe-area-inset-bottom))]",
+        )}
       >
-        {/* 56px thumb rail */}
+        {/* 56px thumb rail on recessed sidebar chrome (matches PrecisionDesktopShell) */}
         <aside
           style={{ width: split.railWidth }}
-          className={cn(
-            "flex shrink-0 flex-col items-center justify-between border-r border-border-outline bg-sidebar pt-2.5 pb-3",
-            !nativeSafeAreaHandled &&
-              "pt-[max(10px,env(safe-area-inset-top))] pb-[max(12px,env(safe-area-inset-bottom))]",
-          )}
+          className="flex shrink-0 flex-col items-center justify-between bg-sidebar py-1"
         >
           <div className="flex flex-col items-center gap-2">
             <IconButton
@@ -1287,138 +1291,157 @@ export function PrecisionMobileShell({
           </div>
           <IconButton
             variant="ghost"
-            size="icon-sm"
+            size="icon-lg"
+            active={activeNav === "settings"}
             data-testid="precision-nav-settings"
             onClick={() => setActiveNav("settings")}
             aria-label={isZh ? "设置" : "Settings"}
+            title={isZh ? "设置" : "Settings"}
+            className={cn(
+              "h-10 w-10 rounded-xl border",
+              activeNav === "settings"
+                ? "border-border-outline bg-surface text-brand shadow-xs"
+                : "border-transparent text-foreground-muted",
+            )}
           >
             <Settings size={17} strokeWidth={1.8} />
           </IconButton>
         </aside>
 
-        {/* Main foldable body */}
-        {activeNav === "chat" || activeNav === "bots" ? (
-          <div className="flex min-w-0 flex-1 overflow-hidden p-2">
-            <section
-              style={foldableStageOpen ? { width: split.leftPaneWidth } : undefined}
-              className={cn(
-                "flex min-h-0 flex-col overflow-hidden rounded-2xl border border-border-outline bg-surface shadow-xs",
-                foldableStageOpen ? "shrink-0" : "min-w-0 flex-1",
-              )}
-            >
-              {activeNav === "bots" && !botChatOpen && !agentWorkspaceOpen ? (
-                <PrecisionPixelOffice
-                  agents={agents}
-                  spaces={spaces}
-                  unifiedSpaces={unifiedSpaces}
-                  orgName={orgName}
-                  onRenameOrg={onRenameOrg}
-                  threads={threads}
-                  selectedSpaceId={activeOfficeSpaceId}
-                  onSelectSpace={handleSelectOfficeSpace}
-                  onCreateSpace={onCreateSpace}
-                  onMoveAgentToSpace={onMoveAgentToSpace}
-                  cloudSignedIn={cloudSignedIn}
-                  onPromoteSpaceToCloud={onPromoteSpaceToCloud}
-                  cloudTeamMembers={cloudTeamMembers}
-                  onOpenAgentWorkspace={(agent) => {
-                    setSelectedAgentId(agent.id);
-                    onSelectAgent?.(agent);
-                    if (renderAgentWorkspace) {
-                      setAgentWorkspaceOpen(true);
-                      setBotChatOpen(false);
-                    } else {
-                      setBotChatOpen(true);
-                    }
-                  }}
-                  onOpenAgentChat={(agent) => {
-                    setSelectedAgentId(agent.id);
-                    onSelectAgent?.(agent);
-                    const matched = threads.find(
-                      (t) =>
-                        t.id === agent.terminalId ||
-                        agent.sessionIds?.includes(t.id),
-                    );
-                    if (matched) onSelectThread(matched);
-                    setAgentWorkspaceOpen(false);
+        {/* Unified single rounded Frame Card across every nav tab (matches PrecisionDesktopShell) */}
+        <main
+          data-testid="precision-main-panel"
+          className="box-border flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden rounded-2xl border border-border-outline bg-background-secondary bg-clip-padding shadow-sm"
+        >
+          {activeNav === "bots" && !botChatOpen && !agentWorkspaceOpen ? (
+            <PrecisionPixelOffice
+              agents={agents}
+              spaces={spaces}
+              unifiedSpaces={unifiedSpaces}
+              orgName={orgName}
+              onRenameOrg={onRenameOrg}
+              threads={threads}
+              selectedSpaceId={activeOfficeSpaceId}
+              onSelectSpace={handleSelectOfficeSpace}
+              onCreateSpace={onCreateSpace}
+              onMoveAgentToSpace={onMoveAgentToSpace}
+              cloudSignedIn={cloudSignedIn}
+              onPromoteSpaceToCloud={onPromoteSpaceToCloud}
+              cloudTeamMembers={cloudTeamMembers}
+              onOpenAgentWorkspace={(agent) => {
+                setSelectedAgentId(agent.id);
+                onSelectAgent?.(agent);
+                if (renderAgentWorkspace) {
+                  setAgentWorkspaceOpen(true);
+                  setBotChatOpen(false);
+                } else {
+                  setBotChatOpen(true);
+                }
+              }}
+              onOpenAgentChat={(agent) => {
+                setSelectedAgentId(agent.id);
+                onSelectAgent?.(agent);
+                const matched = threads.find(
+                  (t) =>
+                    t.id === agent.terminalId ||
+                    agent.sessionIds?.includes(t.id),
+                );
+                if (matched) onSelectThread(matched);
+                setAgentWorkspaceOpen(false);
+                setBotChatOpen(true);
+              }}
+              onNewAgent={onNewAgent}
+              onNewTask={onNewTask}
+            />
+          ) : activeNav === "bots" &&
+          !botChatOpen &&
+          agentWorkspaceOpen &&
+          workspaceAgent &&
+          renderAgentWorkspace ? (
+            <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
+              <div className="flex shrink-0 items-center justify-between gap-2 border-b border-border-outline bg-surface/90 px-3 py-2">
+                <Button
+                  variant="ghost"
+                  size="xs"
+                  onClick={() => setAgentWorkspaceOpen(false)}
+                  className="gap-1 px-1.5 font-semibold text-foreground-secondary hover:text-foreground"
+                >
+                  <ChevronLeft size={14} />
+                  <span>{isZh ? "像素空间" : "Pixel Space"}</span>
+                </Button>
+                <span className="truncate text-xs font-medium text-foreground-muted">
+                  {workspaceAgent.name}
+                </span>
+              </div>
+              <div className="min-h-0 flex-1 overflow-hidden">
+                {renderAgentWorkspace({
+                  agent: workspaceAgent,
+                  onOpenThread: (record) => {
+                    onSelectThread(record);
                     setBotChatOpen(true);
-                  }}
-                  onNewAgent={onNewAgent}
-                  onNewTask={onNewTask}
-                />
-              ) : activeNav === "bots" &&
-              !botChatOpen &&
-              agentWorkspaceOpen &&
-              workspaceAgent &&
-              renderAgentWorkspace ? (
-                <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
+                  },
+                  onEnterThreadMode: () => setBotChatOpen(true),
+                })}
+              </div>
+            </div>
+          ) : foldableShowingConversation ? (
+            <div
+              className="flex min-h-0 min-w-0 flex-1 overflow-hidden"
+              data-testid="precision-chat-split"
+            >
+              <section
+                style={
+                  showFoldableSplitStage
+                    ? { width: split.leftPaneWidth }
+                    : undefined
+                }
+                className={cn(
+                  "box-border flex min-h-0 flex-col overflow-hidden bg-background-secondary",
+                  showFoldableSplitStage
+                    ? "shrink-0 border-r border-border-outline"
+                    : "min-w-0 flex-1",
+                )}
+              >
+                {activeNav === "bots" &&
+                botChatOpen &&
+                workspaceAgent &&
+                renderAgentWorkspace ? (
                   <div className="flex shrink-0 items-center justify-between gap-2 border-b border-border-outline bg-surface/90 px-3 py-2">
                     <Button
                       variant="ghost"
                       size="xs"
-                      onClick={() => setAgentWorkspaceOpen(false)}
+                      onClick={() => setBotChatOpen(false)}
                       className="gap-1 px-1.5 font-semibold text-foreground-secondary hover:text-foreground"
                     >
                       <ChevronLeft size={14} />
-                      <span>{isZh ? "像素空间" : "Pixel Space"}</span>
+                      <span>{workspaceAgent.name}</span>
                     </Button>
-                    <span className="truncate text-xs font-medium text-foreground-muted">
-                      {workspaceAgent.name}
-                    </span>
+                    <Button
+                      variant="outline"
+                      size="xs"
+                      onClick={() => setBotChatOpen(false)}
+                    >
+                      {isZh
+                        ? `全部对话 (${workspaceAgent.sessionIds?.length ?? 1})`
+                        : `All chats (${workspaceAgent.sessionIds?.length ?? 1})`}
+                    </Button>
                   </div>
-                  <div className="min-h-0 flex-1 overflow-hidden">
-                    {renderAgentWorkspace({
-                      agent: workspaceAgent,
-                      onOpenThread: (record) => {
-                        onSelectThread(record);
-                        setBotChatOpen(true);
-                      },
-                      onEnterThreadMode: () => setBotChatOpen(true),
-                    })}
-                  </div>
-                </div>
-              ) : (
-                <>
-                  {activeNav === "bots" &&
-                  botChatOpen &&
-                  workspaceAgent &&
-                  renderAgentWorkspace ? (
-                    <div className="flex shrink-0 items-center justify-between gap-2 border-b border-border-outline bg-surface/90 px-3 py-2">
-                      <Button
-                        variant="ghost"
-                        size="xs"
-                        onClick={() => setBotChatOpen(false)}
-                        className="gap-1 px-1.5 font-semibold text-foreground-secondary hover:text-foreground"
-                      >
-                        <ChevronLeft size={14} />
-                        <span>{workspaceAgent.name}</span>
-                      </Button>
-                      <Button
-                        variant="outline"
-                        size="xs"
-                        onClick={() => setBotChatOpen(false)}
-                      >
-                        {isZh
-                          ? `全部对话 (${workspaceAgent.sessionIds?.length ?? 1})`
-                          : `All chats (${workspaceAgent.sessionIds?.length ?? 1})`}
-                      </Button>
-                    </div>
-                  ) : null}
-                  {renderChat?.({
-                    activeThread,
-                    activeStageTab,
-                    onSelectStageTab: handleOpenStageTab,
-                    stageOpen: foldableStageOpen,
-                    onToggleStage: () => setFoldableStageOpen((prev) => !prev),
-                  })}
-                </>
-              )}
-            </section>
-            {foldableStageOpen ? (
-              <>
-                <div style={{ width: split.hingeWidth }} className="shrink-0" aria-hidden="true" />
-                <section className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden rounded-2xl border border-border-outline bg-background shadow-xs">
-                  <div className="flex h-12 shrink-0 items-center justify-between gap-1 px-2.5">
+                ) : null}
+                {renderChat?.({
+                  activeThread,
+                  activeStageTab,
+                  onSelectStageTab: handleOpenStageTab,
+                  stageOpen: foldableStageOpen,
+                  onToggleStage: () => setFoldableStageOpen((prev) => !prev),
+                })}
+              </section>
+              {showFoldableSplitStage ? (
+                <section
+                  className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-background-secondary"
+                  aria-label="Live stage"
+                  data-testid="precision-live-stage"
+                >
+                  <div className="box-border flex h-12 shrink-0 items-center justify-between gap-1 bg-transparent px-3">
                     <Tabs
                       value={activeStageTab}
                       onValueChange={(val) =>
@@ -1447,31 +1470,36 @@ export function PrecisionMobileShell({
                       <X size={14} strokeWidth={1.8} />
                     </IconButton>
                   </div>
-                  <div className="-mx-px -mb-px min-h-0 flex-1 overflow-hidden rounded-t-xl border-t border-border-outline bg-surface">
+                  <div className="-mx-px -mb-px flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden rounded-t-xl border-t border-border-outline bg-surface bg-clip-padding shadow-[0_-1px_2px_rgb(0_0_0/0.02)]">
                     {renderStageBody()}
                   </div>
                 </section>
-              </>
-            ) : null}
-          </div>
-        ) : (
-          <main className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-surface">
-            {activeNav === "tasks"
-              ? renderMultiList?.({
-                  activeThread,
-                  onOpenThread: (id) => {
-                    const matched = sortedThreads.find((r) => r.id === id || r.ref === id);
-                    if (matched) onSelectThread(matched);
-                    setActiveNav("chat");
-                  },
-                })
-              : activeNav === "docs"
-                ? renderTaskDoc?.({ mode: "doc", activeThread, surface: "nav" })
-                : activeNav === "files"
-                  ? renderFiles?.({ activeThread, surface: "nav" })
-                  : renderSettings?.({ onClose: () => setActiveNav("chat") })}
-          </main>
-        )}
+              ) : null}
+            </div>
+          ) : (
+            <div
+              className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden"
+              data-testid={`precision-view-${activeNav}`}
+            >
+              {activeNav === "tasks"
+                ? renderMultiList?.({
+                    activeThread,
+                    onOpenThread: (id) => {
+                      const matched = sortedThreads.find(
+                        (r) => r.id === id || r.ref === id,
+                      );
+                      if (matched) onSelectThread(matched);
+                      setActiveNav("chat");
+                    },
+                  })
+                : activeNav === "docs"
+                  ? renderTaskDoc?.({ mode: "doc", activeThread, surface: "nav" })
+                  : activeNav === "files"
+                    ? renderFiles?.({ activeThread, surface: "nav" })
+                    : renderSettings?.({ onClose: () => setActiveNav("chat") })}
+            </div>
+          )}
+        </main>
 
         {drawerOverlay}
       </div>
