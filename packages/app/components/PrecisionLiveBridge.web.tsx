@@ -37,7 +37,13 @@ import {
   skipBotAsk,
   type BotAskInfo,
 } from "@/lib/botAsksApi";
-import { patchTerminalBot } from "@/lib/terminalBotsApi";
+import {
+  adoptTerminalBot,
+  patchTerminalBot,
+  startAgentRun,
+} from "@/lib/terminalBotsApi";
+import { putSoul } from "@/lib/botDossierApi";
+import { runBackgroundTaskAiEnrich } from "@/lib/taskAiEnrich";
 import {
   ORG_OVERVIEW_SCOPE_ID,
   deriveActiveOrgName,
@@ -765,38 +771,205 @@ export function PrecisionLiveBridge({
       startDate?: string | null;
       dueDate?: string | null;
       status?: CloudTaskStatus;
+      attachments?: File[];
+      aiEnrich?: boolean;
     }) => {
-      if (cloudWorkspace.status === "connected") {
-        await cloudWorkspace.createTask({
+      const attachments = input.attachments ?? [];
+      const isCloud = cloudWorkspace.status === "connected";
+      let createdTaskId: string | null = null;
+      let resolvedTeamId: string | null = null;
+
+      if (isCloud) {
+        if (input.projectGroup) {
+          const matchedList = cloudWorkspace.lists.find(
+            (l) =>
+              l.key === input.projectGroup || l.id === input.projectGroup,
+          );
+          if (matchedList) {
+            resolvedTeamId =
+              matchedList.kind === "team" ? matchedList.id : null;
+          }
+        } else if (activeUnifiedSpace?.cloudListId) {
+          resolvedTeamId = activeUnifiedSpace.cloudListId;
+        }
+        const created = await cloudWorkspace.createTask({
           title: input.title,
           description: input.notes ?? null,
           status: input.status ?? "not-started",
           tags: input.tags ?? [],
           startDate: input.startDate ?? null,
           dueDate: input.dueDate ?? null,
+          teamId: resolvedTeamId,
         });
-        return;
-      }
-      const created = await createTodo({
-        title: input.title,
-        notes: input.notes,
-        project_group: input.projectGroup,
-        due_date: input.dueDate ?? null,
-        tags: input.tags ?? [],
-      });
-      if (
-        (input.status && input.status !== "not-started") ||
-        input.startDate
-      ) {
-        await patchTodo(created.id, {
-          ...(input.status ? { status: input.status } : {}),
-          ...(input.startDate ? { start_date: input.startDate } : {}),
+        createdTaskId = created.id;
+      } else {
+        const created = await createTodo({
+          title: input.title,
+          notes: input.notes,
+          project_group: input.projectGroup,
+          due_date: input.dueDate ?? null,
+          tags: input.tags ?? [],
         });
+        createdTaskId = created.id;
+        if (
+          (input.status && input.status !== "not-started") ||
+          input.startDate
+        ) {
+          await patchTodo(created.id, {
+            ...(input.status ? { status: input.status } : {}),
+            ...(input.startDate ? { start_date: input.startDate } : {}),
+          });
+        }
+        await syncFromRealHub();
       }
-      await syncFromRealHub();
+
+      if (!createdTaskId) return;
+
+      if (input.aiEnrich) {
+        const targetMachineId =
+          primaryMachine?.id ??
+          resolvedMachines.find((m) => m.online)?.id ??
+          null;
+        const targetCwd =
+          effectiveActiveThread?.cwd || recentCwds[0] || undefined;
+        const recentTitles = cloudTasks
+          .filter((t) => t.status !== "done" && t.id !== createdTaskId)
+          .slice(0, 15)
+          .map((t) => t.title)
+          .filter(Boolean);
+        const availableBots = agentMembers.slice(0, 12).map((a) => ({
+          id: a.id,
+          name: a.name,
+          role: a.role,
+          cwd: a.cwd ?? null,
+        }));
+        const taskIdForClosure = createdTaskId;
+        const baseTags = input.tags ?? [];
+        const baseDueDate = input.dueDate ?? null;
+
+        void runBackgroundTaskAiEnrich({
+          taskId: taskIdForClosure,
+          originalTitle: input.title,
+          originalNotes: input.notes ?? "",
+          attachments,
+          machineId: targetMachineId,
+          cwd: targetCwd,
+          spaceName: activeUnifiedSpace?.name ?? input.projectGroup,
+          recentTaskTitles: recentTitles,
+          availableBots,
+          locale,
+          onUploadTaskAttachment: isCloud
+            ? async (file) => {
+                await cloudWorkspace.uploadAttachment(taskIdForClosure, file);
+              }
+            : undefined,
+          onApplyEnriched: async (draft, mergedDescription) => {
+            const mergedTags = Array.from(
+              new Set([...baseTags, ...(draft.tags ?? [])]),
+            ).slice(0, 6);
+            const nextDueDate = baseDueDate ?? draft.due_date ?? null;
+            if (isCloud) {
+              await cloudWorkspace.updateTask(taskIdForClosure, {
+                title: draft.title,
+                description: mergedDescription,
+                ...(mergedTags.length > 0 ? { tags: mergedTags } : {}),
+                ...(nextDueDate ? { dueDate: nextDueDate } : {}),
+              });
+            } else {
+              await patchTodo(taskIdForClosure, {
+                title: draft.title,
+                notes: mergedDescription,
+                ...(mergedTags.length > 0 ? { tags: mergedTags } : {}),
+                ...(nextDueDate ? { due_date: nextDueDate } : {}),
+              });
+              await syncFromRealHub();
+            }
+          },
+        });
+      } else if (attachments.length > 0 && isCloud) {
+        const taskIdForClosure = createdTaskId;
+        void Promise.all(
+          attachments.map((file) =>
+            cloudWorkspace
+              .uploadAttachment(taskIdForClosure, file)
+              .catch(() => {}),
+          ),
+        );
+      }
     },
-    [cloudWorkspace, syncFromRealHub],
+    [
+      activeUnifiedSpace?.cloudListId,
+      activeUnifiedSpace?.name,
+      agentMembers,
+      cloudTasks,
+      cloudWorkspace,
+      effectiveActiveThread?.cwd,
+      locale,
+      primaryMachine?.id,
+      recentCwds,
+      resolvedMachines,
+      syncFromRealHub,
+    ],
   );
+
+  const handleCreatePmBot = useCallback(async (): Promise<string | null> => {
+    const targetMachine =
+      primaryMachine ?? resolvedMachines.find((m) => m.online) ?? null;
+    if (!targetMachine) {
+      throw new Error(
+        isZh
+          ? "当前没有在线的本机节点，请先连接一台设备。"
+          : "No online machine found. Connect a machine first.",
+      );
+    }
+    const deviceId = getDeviceId();
+    try {
+      await requestControl(targetMachine.id, deviceId);
+    } catch {
+      // Best-effort lease acquisition
+    }
+    const cwd = effectiveActiveThread?.cwd || recentCwds[0] || "~";
+    const name = isZh ? "PM 助手" : "Task PM";
+    const role = isZh
+      ? "负责分析任务截图、梳理需求与生成结构化任务描述的本机 PM 智能体"
+      : "Local PM agent for analyzing task screenshots and drafting structured task specs";
+    const started = await startAgentRun({
+      machine_id: targetMachine.id,
+      agent: "claude",
+      cwd,
+      label: name,
+      device_id: deviceId,
+      bot: true,
+    });
+    const createdBot = await adoptTerminalBot({
+      terminal_id: started.terminal.id,
+      name,
+      role,
+    });
+    const pmSoul = isZh
+      ? [
+          "你是用户的专属本地产品经理（PM）智能体，专门负责在新建任务时分析截图、用户速记与项目上下文，产出清晰、可执行、简洁的任务标题和结构化 Markdown 描述。",
+          "- 标题简明扼要、动词开头、不含多余前缀。",
+          "- 描述分「背景 / 现象」「目标 / 验收标准」等要点，紧扣截图细节与现有代码/业务上下文。",
+          "- 永远保持只读分析，不修改代码、不执行破坏性操作。",
+        ].join("\n")
+      : [
+          "You are the user's dedicated local Product Manager (PM) agent, specialized in turning rough notes and screenshots into clear, actionable task titles and structured Markdown descriptions.",
+          "- Keep titles crisp and action-oriented.",
+          "- Organize descriptions into clear sections (Context/Observation, Goal/Acceptance Criteria) grounded in screenshots and project context.",
+          "- Stay strictly read-only; never edit files or run destructive commands.",
+        ].join("\n");
+    await putSoul(createdBot.id, pmSoul).catch(() => {});
+    await syncFromRealHub();
+    return createdBot.id;
+  }, [
+    effectiveActiveThread?.cwd,
+    isZh,
+    primaryMachine,
+    recentCwds,
+    resolvedMachines,
+    syncFromRealHub,
+  ]);
 
   const handleUpdateLocalTask = useCallback(
     async (
@@ -1577,6 +1750,7 @@ export function PrecisionLiveBridge({
         cloudTasks={cloudTasks}
         hubTodos={hubTodos}
         onCreateLocalTask={handleCreateLocalTask}
+        onCreatePmBot={handleCreatePmBot}
         onUpdateLocalTask={handleUpdateLocalTask}
         onDeleteLocalTask={handleDeleteLocalTask}
         onAssignTaskToBot={handleAssignTaskToBot}

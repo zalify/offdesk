@@ -555,8 +555,193 @@ async fn delete_todo_comment(
     Ok(StatusCode::NO_CONTENT)
 }
 
+#[derive(Debug, Deserialize)]
+struct AiDraftTaskRequest {
+    #[serde(default)]
+    machine_id: Option<String>,
+    #[serde(default)]
+    cwd: Option<String>,
+    #[serde(default)]
+    prompt: String,
+    #[serde(default)]
+    image_paths: Vec<String>,
+    #[serde(default)]
+    context_mode: Option<offdesk_protocol::TaskDraftContextMode>,
+    #[serde(default)]
+    pm_bot_id: Option<String>,
+    #[serde(default)]
+    space_name: Option<String>,
+    #[serde(default)]
+    recent_task_titles: Vec<String>,
+    #[serde(default)]
+    available_bots: Vec<offdesk_protocol::TaskDraftBotHint>,
+    #[serde(default)]
+    locale: Option<String>,
+}
+
+fn parse_engine_str(raw: Option<&str>) -> Option<offdesk_protocol::RunAgent> {
+    match raw?.trim().to_lowercase().as_str() {
+        "claude" | "claude-code" => Some(offdesk_protocol::RunAgent::Claude),
+        "codex" => Some(offdesk_protocol::RunAgent::Codex),
+        "antigravity" | "agy" => Some(offdesk_protocol::RunAgent::Antigravity),
+        _ => None,
+    }
+}
+
+async fn ai_draft_task(
+    State(state): State<AppState>,
+    auth_user: AuthUser,
+    Json(body): Json<AiDraftTaskRequest>,
+) -> Result<Json<serde_json::Value>, ApiErr> {
+    let snapshot = state.manager.snapshot_for_user(&auth_user.user_id).await;
+
+    let (saved_pm_bot_id, saved_context_mode) = {
+        let conn = state.db.get().map_err(db_err)?;
+        let pm = crate::db::settings::get_user_setting(
+            &conn,
+            &auth_user.user_id,
+            "tasks.ai_pm_bot_id",
+        )
+        .ok()
+        .flatten()
+        .or_else(|| crate::db::settings::get_setting(&conn, "tasks.ai_pm_bot_id").ok().flatten())
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+        let mode = crate::db::settings::get_user_setting(
+            &conn,
+            &auth_user.user_id,
+            "tasks.ai_context_mode",
+        )
+        .ok()
+        .flatten()
+        .or_else(|| crate::db::settings::get_setting(&conn, "tasks.ai_context_mode").ok().flatten());
+        (pm, mode)
+    };
+
+    let effective_pm_bot_id = body
+        .pm_bot_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToOwned::to_owned)
+        .or(saved_pm_bot_id);
+
+    let effective_context_mode = body.context_mode.unwrap_or_else(|| {
+        match saved_context_mode.as_deref().map(str::trim) {
+            Some("codebase") => offdesk_protocol::TaskDraftContextMode::Codebase,
+            _ => offdesk_protocol::TaskDraftContextMode::Light,
+        }
+    });
+
+    let mut bot_machine_id: Option<String> = None;
+    let mut bot_cwd: Option<String> = None;
+    let mut bot_engine: Option<offdesk_protocol::RunAgent> = None;
+    let mut bot_soul: Option<String> = None;
+
+    if let Some(ref bot_id) = effective_pm_bot_id {
+        let conn = state.db.get().map_err(db_err)?;
+        if let Ok(Some(bot)) = crate::db::terminal_bots::get_bot(&conn, &auth_user.user_id, bot_id) {
+            bot_machine_id = Some(bot.machine_id.clone());
+            bot_engine = parse_engine_str(bot.engine.as_deref());
+            if let Some(term) = snapshot.terminals.iter().find(|t| t.id == bot.terminal_id) {
+                if !term.cwd.trim().is_empty() {
+                    bot_cwd = Some(term.cwd.clone());
+                }
+            }
+            if let Ok(soul_row) = crate::db::bot_dossier::get_soul(
+                &conn,
+                &auth_user.user_id,
+                &crate::db::terminal_bots::Actor::Owner,
+                &bot.id,
+            ) {
+                if !soul_row.text.trim().is_empty() {
+                    bot_soul = Some(soul_row.text);
+                }
+            }
+        }
+    }
+
+    // Prefer explicit request machine_id (where screenshots were uploaded), else PM Bot's machine,
+    // else the first online machine for this user.
+    let target_machine = body
+        .machine_id
+        .as_deref()
+        .filter(|id| snapshot.machines.iter().any(|m| m.id == *id))
+        .map(ToOwned::to_owned)
+        .or_else(|| {
+            bot_machine_id
+                .as_deref()
+                .filter(|id| snapshot.machines.iter().any(|m| m.id == *id))
+                .map(ToOwned::to_owned)
+        })
+        .or_else(|| snapshot.machines.first().map(|m| m.id.clone()));
+
+    let Some(machine_id) = target_machine else {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({
+                "ok": false,
+                "error": "No online machine available for local AI task analysis"
+            })),
+        ));
+    };
+
+    let default_home = snapshot
+        .machines
+        .iter()
+        .find(|m| m.id == machine_id)
+        .map(|m| m.home_dir.clone())
+        .filter(|h| !h.trim().is_empty())
+        .unwrap_or_else(|| "~".to_string());
+
+    let effective_cwd = body
+        .cwd
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToOwned::to_owned)
+        .or(bot_cwd)
+        .unwrap_or(default_home);
+
+    let payload = offdesk_protocol::TaskDraftPayload {
+        cwd: effective_cwd,
+        prompt: body.prompt,
+        image_paths: body.image_paths,
+        context_mode: effective_context_mode,
+        preferred_agent: bot_engine,
+        preferred_model: None,
+        bot_soul,
+        space_name: body.space_name,
+        recent_task_titles: body.recent_task_titles,
+        available_bots: body.available_bots,
+        locale: body.locale,
+    };
+
+    let reply = state
+        .manager
+        .draft_task(&auth_user.user_id, &machine_id, payload)
+        .await
+        .map_err(|msg| {
+            (
+                StatusCode::BAD_GATEWAY,
+                Json(serde_json::json!({ "ok": false, "error": msg })),
+            )
+        })?;
+
+    Ok(Json(serde_json::json!({
+        "ok": reply.ok,
+        "result": reply.result,
+        "error": reply.error,
+        "engine": reply.engine,
+        "duration_ms": reply.duration_ms,
+        "machine_id": machine_id,
+        "pm_bot_id": effective_pm_bot_id,
+    })))
+}
+
 pub fn router() -> Router<AppState> {
     Router::new()
+        .route("/api/tasks/ai-draft", post(ai_draft_task))
         .route("/api/todos", get(list_todos).post(create_todo))
         .route("/api/todos/counts", get(todo_counts))
         .route(

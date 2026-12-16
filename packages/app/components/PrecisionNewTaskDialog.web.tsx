@@ -1,8 +1,12 @@
-import React, { useEffect, useRef, useState } from "react";
+import React, { useCallback, useEffect, useRef, useState } from "react";
 import { isImeComposingEvent } from "@/lib/imeGuard";
-import { Loader2, Plus } from "lucide-react";
+import { ImagePlus, Loader2, Plus, Sparkles, X } from "lucide-react";
+import { cn } from "@/lib/cn";
 import { useI18n } from "@/lib/i18n";
+import { extractClipboardImageFiles } from "@/lib/assistantAttach";
+import { cloneFileToMemory } from "@/lib/taskAiEnrich";
 import {
+  ActionChip,
   Button,
   Dialog,
   DialogBody,
@@ -10,9 +14,11 @@ import {
   DialogFooter,
   DialogHeader,
   DialogTitle,
+  FileInput,
   Input,
   Kbd,
   Textarea,
+  UnstyledAction,
 } from "@/components/odk-ui";
 import { parseQuickAddInput } from "./CloudMultiListView.web";
 
@@ -20,12 +26,20 @@ export interface NewTaskSubmitPayload {
   title: string;
   notes?: string;
   tags?: string[];
+  attachments?: File[];
+  aiEnrich?: boolean;
 }
 
 export interface PrecisionNewTaskDialogProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   onCreate: (payload: NewTaskSubmitPayload) => Promise<void>;
+}
+
+interface StagedImage {
+  id: string;
+  file: File;
+  previewUrl: string;
 }
 
 export function PrecisionNewTaskDialog({
@@ -38,33 +52,93 @@ export function PrecisionNewTaskDialog({
 
   const [title, setTitle] = useState("");
   const [notes, setNotes] = useState("");
+  const [images, setImages] = useState<StagedImage[]>([]);
+  const [aiEnrich, setAiEnrich] = useState(false);
+  const [aiEnrichTouched, setAiEnrichTouched] = useState(false);
+  const [dragging, setDragging] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const titleInputRef = useRef<HTMLInputElement | null>(null);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+
+  const revokeAll = useCallback((list: StagedImage[]) => {
+    for (const item of list) {
+      try {
+        URL.revokeObjectURL(item.previewUrl);
+      } catch {
+        // ignore
+      }
+    }
+  }, []);
 
   useEffect(() => {
     if (!open) return;
     setTitle("");
     setNotes("");
+    setImages((prev) => {
+      revokeAll(prev);
+      return [];
+    });
+    setAiEnrich(false);
+    setAiEnrichTouched(false);
+    setDragging(false);
     setError(null);
     const timer = window.setTimeout(() => {
       titleInputRef.current?.focus();
     }, 30);
     return () => window.clearTimeout(timer);
-  }, [open]);
+  }, [open, revokeAll]);
+
+  const addImageFiles = useCallback(
+    async (rawFiles: File[]) => {
+      const imageFiles = rawFiles.filter(
+        (f) => f.type.startsWith("image/") || /\.(png|jpe?g|webp|gif|bmp)$/i.test(f.name),
+      );
+      if (imageFiles.length === 0) return;
+      const cloned = await Promise.all(imageFiles.slice(0, 4).map(cloneFileToMemory));
+      const nextItems: StagedImage[] = cloned.map((file, i) => ({
+        id: `${Date.now()}-${i}-${Math.random().toString(36).slice(2, 6)}`,
+        file,
+        previewUrl: URL.createObjectURL(file),
+      }));
+      setImages((prev) => [...prev, ...nextItems].slice(0, 4));
+      if (!aiEnrichTouched) {
+        setAiEnrich(true);
+      }
+    },
+    [aiEnrichTouched],
+  );
+
+  const handlePaste = useCallback(
+    (e: React.ClipboardEvent) => {
+      const pasted = extractClipboardImageFiles(e.clipboardData);
+      if (pasted.length > 0) {
+        e.preventDefault();
+        void addImageFiles(pasted);
+      }
+    },
+    [addImageFiles],
+  );
 
   const parsed = parseQuickAddInput(title);
-  const canSubmit = !submitting && Boolean(parsed.title.trim());
+  const hasContent = Boolean(parsed.title.trim()) || images.length > 0;
+  const canSubmit = !submitting && hasContent;
+  const effectiveAiEnrich = aiEnrich || (images.length > 0 && !parsed.title.trim());
 
   const handleSubmit = async () => {
     if (!canSubmit) return;
     setSubmitting(true);
     setError(null);
     try {
+      const fallbackTitle =
+        parsed.title.trim() ||
+        (isZh ? "✨ 正在分析截图…" : "✨ Analyzing screenshot…");
       await onCreate({
-        title: parsed.title,
+        title: fallbackTitle,
         notes: notes.trim() || undefined,
         tags: parsed.tags.length > 0 ? parsed.tags : undefined,
+        attachments: images.length > 0 ? images.map((i) => i.file) : undefined,
+        aiEnrich: effectiveAiEnrich,
       });
       onOpenChange(false);
     } catch (err) {
@@ -93,12 +167,40 @@ export function PrecisionNewTaskDialog({
         <DialogTitle>{isZh ? "新建任务" : "New Task"}</DialogTitle>
         <DialogDescription>
           {isZh
-            ? "输入任务标题（支持 #标签），按回车快速创建。"
-            : "Enter a task title (supports #tags) and press Enter to create."}
+            ? "输入标题或直接 ⌘V 粘贴截图；开启本机 PM AI 后秒建卡片并在后台自动补全。"
+            : "Type a title or paste screenshots (⌘V). Local PM AI enriches details in the background."}
         </DialogDescription>
       </DialogHeader>
 
-      <DialogBody className="flex flex-col gap-3">
+      <DialogBody
+        className={cn(
+          "flex flex-col gap-3 transition-colors",
+          dragging && "rounded-xl bg-brand/5 ring-1 ring-brand/40",
+        )}
+        onPaste={handlePaste}
+        onDragOver={(e) => {
+          e.preventDefault();
+          if (!dragging) setDragging(true);
+        }}
+        onDragLeave={() => setDragging(false)}
+        onDrop={(e) => {
+          e.preventDefault();
+          setDragging(false);
+          const dropped = Array.from(e.dataTransfer.files ?? []);
+          if (dropped.length > 0) void addImageFiles(dropped);
+        }}
+      >
+        <FileInput
+          inputRef={fileInputRef}
+          multiple
+          accept="image/*"
+          onChange={(e) => {
+            const picked = Array.from(e.currentTarget.files ?? []);
+            e.currentTarget.value = "";
+            if (picked.length > 0) void addImageFiles(picked);
+          }}
+        />
+
         <div className="flex flex-col gap-1.5">
           <label className="text-xs font-medium text-foreground-secondary">
             {isZh ? "任务标题" : "Title"}
@@ -117,9 +219,13 @@ export function PrecisionNewTaskDialog({
               }
             }}
             placeholder={
-              isZh
-                ? "例如：完善快捷键支持 #odk"
-                : "e.g. Add keyboard shortcuts #odk"
+              images.length > 0
+                ? isZh
+                  ? "可留空，由本机 PM AI 根据截图自动生成标题…"
+                  : "Optional — local PM AI will draft title from screenshot…"
+                : isZh
+                  ? "例如：完善快捷键支持 #odk（支持直接 ⌘V 贴图）"
+                  : "e.g. Add keyboard shortcuts #odk (or ⌘V paste screenshot)"
             }
             data-testid="precision-new-task-title"
           />
@@ -150,6 +256,83 @@ export function PrecisionNewTaskDialog({
           />
         </div>
 
+        {/* Screenshot attachments + Local PM AI toggle */}
+        <div className="flex flex-col gap-2">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <Button
+              type="button"
+              variant="outline"
+              size="xs"
+              disabled={submitting || images.length >= 4}
+              onClick={() => fileInputRef.current?.click()}
+              className="gap-1.5"
+              data-testid="precision-new-task-add-image"
+            >
+              <ImagePlus size={12} strokeWidth={1.9} />
+              <span>
+                {isZh
+                  ? images.length > 0
+                    ? `添加截图 (${images.length}/4)`
+                    : "添加截图 / ⌘V 粘贴"
+                  : images.length > 0
+                    ? `Add screenshot (${images.length}/4)`
+                    : "Add screenshot / ⌘V"}
+              </span>
+            </Button>
+
+            <ActionChip
+              active={effectiveAiEnrich}
+              onClick={() => {
+                setAiEnrichTouched(true);
+                setAiEnrich((prev) => !prev);
+              }}
+              data-testid="precision-new-task-ai-toggle"
+              className={cn(
+                "h-7 rounded-lg px-2.5 text-[11.5px]",
+                effectiveAiEnrich
+                  ? "border-brand/40 bg-brand/10 font-medium text-brand"
+                  : "text-foreground-secondary",
+              )}
+            >
+              <Sparkles size={12} strokeWidth={1.9} />
+              <span>
+                {isZh ? "本机 PM AI 自动完善" : "Local PM AI enrich"}
+              </span>
+            </ActionChip>
+          </div>
+
+          {images.length > 0 ? (
+            <div className="flex flex-wrap gap-2">
+              {images.map((item) => (
+                <div
+                  key={item.id}
+                  className="group relative size-16 overflow-hidden rounded-lg border border-border-outline bg-background"
+                >
+                  <img
+                    src={item.previewUrl}
+                    alt={item.file.name}
+                    className="size-full object-cover"
+                  />
+                  <UnstyledAction
+                    onClick={() => {
+                      try {
+                        URL.revokeObjectURL(item.previewUrl);
+                      } catch {
+                        // ignore
+                      }
+                      setImages((prev) => prev.filter((x) => x.id !== item.id));
+                    }}
+                    aria-label={isZh ? "移除截图" : "Remove screenshot"}
+                    className="absolute top-0.5 right-0.5 flex size-5 items-center justify-center rounded-full bg-black/65 text-white transition-opacity hover:bg-black/85"
+                  >
+                    <X size={11} />
+                  </UnstyledAction>
+                </div>
+              ))}
+            </div>
+          ) : null}
+        </div>
+
         {error ? (
           <div className="rounded-lg bg-danger/10 px-3 py-2 text-xs text-danger">
             {error}
@@ -158,13 +341,14 @@ export function PrecisionNewTaskDialog({
       </DialogBody>
 
       <DialogFooter className="items-center sm:justify-between">
-        <div className="hidden items-center gap-1.5 text-xs text-foreground-muted sm:flex">
-          <Kbd>⌘T</Kbd>
-          <span>{isZh ? "随时打开" : "Quick open"}</span>
-        </div>
+        <span className="hidden items-center gap-1 text-[11px] text-foreground-muted sm:inline-flex">
+          <Kbd>Enter</Kbd>
+          <span>{isZh ? "立即创建" : "to create"}</span>
+        </span>
         <div className="flex items-center gap-2">
           <Button
-            variant="outline"
+            type="button"
+            variant="ghost"
             size="sm"
             disabled={submitting}
             onClick={() => onOpenChange(false)}
@@ -172,6 +356,7 @@ export function PrecisionNewTaskDialog({
             {isZh ? "取消" : "Cancel"}
           </Button>
           <Button
+            type="button"
             variant="default"
             size="sm"
             disabled={!canSubmit}
@@ -179,21 +364,24 @@ export function PrecisionNewTaskDialog({
             data-testid="precision-new-task-submit"
           >
             {submitting ? (
-              <>
-                <Loader2 size={13} className="animate-spin" />
-                <span>{isZh ? "创建中…" : "Creating…"}</span>
-              </>
+              <Loader2 size={13} className="animate-spin" />
+            ) : effectiveAiEnrich ? (
+              <Sparkles size={13} strokeWidth={2} />
             ) : (
-              <>
-                <Plus size={13} strokeWidth={2} />
-                <span>{isZh ? "创建任务" : "Create task"}</span>
-              </>
+              <Plus size={13} strokeWidth={2} />
             )}
+            <span>
+              {effectiveAiEnrich
+                ? isZh
+                  ? "AI 创建任务"
+                  : "Create with AI"
+                : isZh
+                  ? "创建任务"
+                  : "Create Task"}
+            </span>
           </Button>
         </div>
       </DialogFooter>
     </Dialog>
   );
 }
-
-export default PrecisionNewTaskDialog;

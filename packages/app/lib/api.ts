@@ -1459,6 +1459,48 @@ export const getSettings = () =>
 export const updateSettings = (settings: Record<string, string>) =>
   request<{ settings: Record<string, string> }>("PUT", "/api/settings", { settings });
 
+export interface TaskAiDraftBotHint {
+  id: string;
+  name: string;
+  role?: string;
+}
+
+export interface TaskAiDraftRequest {
+  machine_id?: string;
+  cwd?: string;
+  prompt: string;
+  image_paths?: string[];
+  context_mode?: "light" | "codebase";
+  pm_bot_id?: string | null;
+  space_name?: string;
+  recent_task_titles?: string[];
+  available_bots?: TaskAiDraftBotHint[];
+  locale?: string;
+}
+
+export interface TaskAiDraftOutput {
+  title: string;
+  description: string;
+  tags: string[];
+  due_date?: string | null;
+  suggested_bot_id?: string | null;
+  suggested_bot_reason?: string | null;
+  related_files?: string[];
+}
+
+export interface TaskAiDraftResponse {
+  ok: boolean;
+  result?: TaskAiDraftOutput | null;
+  error?: string | null;
+  engine?: string | null;
+  duration_ms?: number;
+  machine_id?: string;
+  pm_bot_id?: string | null;
+}
+
+export const draftTaskWithLocalAi = (body: TaskAiDraftRequest) =>
+  request<TaskAiDraftResponse>("POST", "/api/tasks/ai-draft", body);
+
 // WebSocket URLs
 export function terminalWsUrl(
   machineId: string,

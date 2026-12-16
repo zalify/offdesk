@@ -642,6 +642,70 @@ pub const AGENT_KEYS_CAPABILITY: &str = "agent-keys-v1";
 /// A node that types `AgentKey::Choose`: it reads the screen to move a menu's highlight.
 pub const AGENT_CHOOSE_CAPABILITY: &str = "agent-choose-v1";
 
+/// Context depth for local AI-assisted task creation (`HubToMachine::DraftTask`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TaskDraftContextMode {
+    /// Fast mode: read uploaded screenshots + Space/task metadata only (no codebase search).
+    #[default]
+    Light,
+    /// Read-only codebase inspection (`Read`, `Grep`, `Glob`) in the Space/Bot working directory.
+    Codebase,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TaskDraftBotHint {
+    pub id: String,
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub role: Option<String>,
+}
+
+/// Request payload sent to a node (`HubToMachine::DraftTask`) to analyze
+/// screenshots / rough notes using a local CLI agent and return a structured task.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TaskDraftPayload {
+    pub cwd: String,
+    #[serde(default)]
+    pub prompt: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub image_paths: Vec<String>,
+    #[serde(default)]
+    pub context_mode: TaskDraftContextMode,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub preferred_agent: Option<RunAgent>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub preferred_model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bot_soul: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub space_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub recent_task_titles: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub available_bots: Vec<TaskDraftBotHint>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub locale: Option<String>,
+}
+
+/// Structured output produced by the local AI agent for task enrichment.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TaskDraftOutput {
+    pub title: String,
+    #[serde(default)]
+    pub description: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tags: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub due_date: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub suggested_bot_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub suggested_bot_reason: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub related_files: Vec<String>,
+}
+
 /// A node that runs a Bot routine headless (`HubToMachine::RunRoutine`, answered by
 /// `MachineToHub::RoutineResult`).
 pub const ROUTINE_RUN_CAPABILITY: &str = "routine-run-v1";
@@ -2703,6 +2767,13 @@ pub enum HubToMachine {
         prompt: String,
         mode: RoutineMode,
     },
+    /// Analyze screenshots and rough notes with a local read-only headless CLI
+    /// agent (`claude -p` or `codex exec`) and return structured task fields.
+    #[serde(rename = "draft_task")]
+    DraftTask {
+        request_id: String,
+        payload: TaskDraftPayload,
+    },
     #[serde(rename = "attach_resize")]
     AttachResize {
         attach_id: String,
@@ -2888,6 +2959,20 @@ pub enum MachineToHub {
     /// `ok` is false, why it failed.
     #[serde(rename = "routine_result")]
     RoutineResult { run_id: String, ok: bool, output: String },
+    /// Reply to `HubToMachine::DraftTask`.
+    #[serde(rename = "task_draft_result")]
+    TaskDraftResult {
+        request_id: String,
+        ok: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        result: Option<TaskDraftOutput>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        error: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        engine: Option<RunAgent>,
+        #[serde(default)]
+        duration_ms: u64,
+    },
     #[serde(rename = "local_sessions_result")]
     LocalSessionsResult {
         request_id: String,

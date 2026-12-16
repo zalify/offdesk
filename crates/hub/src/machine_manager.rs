@@ -146,6 +146,17 @@ pub enum PendingResult {
     Upload(Result<UploadReply, UploadFailure>),
     /// Node's reply to an agent browser command: its `data`, or its error text.
     AgentBrowser(Result<serde_json::Value, String>),
+    /// Node's reply to `HubToMachine::DraftTask`.
+    TaskDraft(TaskDraftReply),
+}
+
+#[derive(Debug, Clone)]
+pub struct TaskDraftReply {
+    pub ok: bool,
+    pub result: Option<offdesk_protocol::TaskDraftOutput>,
+    pub error: Option<String>,
+    pub engine: Option<offdesk_protocol::RunAgent>,
+    pub duration_ms: u64,
 }
 
 /// A machine's answer to one chunked-upload step.
@@ -3523,6 +3534,24 @@ impl MachineManager {
                     let _ = tx.send(Err(error));
                 }
             }
+            MachineToHub::TaskDraftResult {
+                request_id,
+                ok,
+                result,
+                error,
+                engine,
+                duration_ms,
+            } => {
+                if let Some(tx) = self.pending.lock().await.remove(&request_id) {
+                    let _ = tx.send(Ok(PendingResult::TaskDraft(TaskDraftReply {
+                        ok,
+                        result,
+                        error,
+                        engine,
+                        duration_ms,
+                    })));
+                }
+            }
             MachineToHub::AgentTranscriptDelta {
                 terminal_id,
                 messages,
@@ -4741,6 +4770,47 @@ impl MachineManager {
         let (tx, rx) = oneshot::channel();
         self.pending.lock().await.insert(request_id.to_string(), tx);
         rx
+    }
+
+    pub async fn draft_task(
+        &self,
+        user_id: &str,
+        machine_id: &str,
+        payload: offdesk_protocol::TaskDraftPayload,
+    ) -> Result<TaskDraftReply, String> {
+        let request_id = format!("task-draft-{}", uuid::Uuid::new_v4());
+        let rx = self.register_pending(&request_id).await;
+        let cmd_tx = {
+            let machines = self.machines.lock().await;
+            machines
+                .get(machine_id)
+                .filter(|conn| conn.user_id.as_deref() == Some(user_id))
+                .map(|conn| conn.cmd_tx.clone())
+        };
+        let sent = match cmd_tx {
+            Some(tx) => tx
+                .send(HubToMachine::DraftTask {
+                    request_id: request_id.clone(),
+                    payload,
+                })
+                .await
+                .is_ok(),
+            None => false,
+        };
+        if !sent {
+            self.remove_pending(&request_id).await;
+            return Err("Target machine is offline or unavailable".into());
+        }
+        match tokio::time::timeout(std::time::Duration::from_secs(50), rx).await {
+            Ok(Ok(Ok(PendingResult::TaskDraft(reply)))) => Ok(reply),
+            Ok(Ok(Err(err))) => Err(err),
+            Ok(Ok(_)) => Err("Unexpected reply type for draft_task".into()),
+            Ok(Err(_)) => Err("Machine disconnected while analyzing task".into()),
+            Err(_) => {
+                self.remove_pending(&request_id).await;
+                Err("Local AI task analysis timed out".into())
+            }
+        }
     }
 
     async fn remove_pending(&self, request_id: &str) {
