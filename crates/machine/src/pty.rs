@@ -2894,7 +2894,11 @@ pub fn spawn_tmux_attach(session_id: &str, cols: u16, rows: u16) -> Result<TmuxA
     // -u for the same reason as in tmux_base_args: the attaching client is
     // what decides how the screen is drawn, and this one is always UTF-8.
     cmd.args(["-u", "-L", tmux_socket(), "attach-session", "-t", &tmux_name]);
-    let term = std::env::var("TERM").unwrap_or_else(|_| "xterm-256color".to_string());
+    let term = std::env::var("TERM")
+        .ok()
+        .map(|t| t.trim().to_string())
+        .filter(|t| !t.is_empty() && t != "dumb")
+        .unwrap_or_else(|| "xterm-256color".to_string());
     cmd.env("TERM", term);
     if std::env::var("LANG").is_err() {
         cmd.env("LANG", "en_US.UTF-8");
