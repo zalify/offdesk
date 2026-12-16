@@ -560,7 +560,7 @@ class MuxTerminalSocket extends EventTarget {
     this.finish(1006, "Multiplexed connection closed", false);
   }
 
-  send(data: string | ArrayBufferLike | Blob | ArrayBufferView) {
+  send(data: string | Blob | BufferSource) {
     if (this.readyState !== 1) {
       throw new DOMException("WebSocket is not open", "InvalidStateError");
     }
