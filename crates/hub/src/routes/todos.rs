@@ -566,6 +566,7 @@ struct AiDraftTaskRequest {
     #[serde(default)]
     image_paths: Vec<String>,
     #[serde(default)]
+    #[allow(dead_code)]
     context_mode: Option<offdesk_protocol::TaskDraftContextMode>,
     #[serde(default)]
     pm_bot_id: Option<String>,
@@ -650,12 +651,9 @@ async fn prepare_ai_draft(
         .map(ToOwned::to_owned)
         .or(saved_pm_bot_id);
 
-    let effective_context_mode = body.context_mode.unwrap_or_else(|| {
-        match saved_context_mode.as_deref().map(str::trim) {
-            Some("codebase") => offdesk_protocol::TaskDraftContextMode::Codebase,
-            _ => offdesk_protocol::TaskDraftContextMode::Light,
-        }
-    });
+    // Always run fast lightweight mode (no repo crawling) for crisp turnaround.
+    let _ = saved_context_mode;
+    let effective_context_mode = offdesk_protocol::TaskDraftContextMode::Light;
 
     let mut bot_machine_id: Option<String> = None;
     let mut bot_cwd: Option<String> = None;

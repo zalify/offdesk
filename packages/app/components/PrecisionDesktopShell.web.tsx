@@ -322,6 +322,8 @@ export interface PrecisionDesktopShellProps {
   activeNav?: PrecisionPrimaryView;
   defaultNav?: PrecisionPrimaryView;
   onSelectNav?: (nav: PrecisionPrimaryView) => void;
+  /** Imperative one-shot request to switch the active primary nav view (e.g., jumping to Tasks after ⌘T creation). */
+  focusNavRequest?: { nav: PrecisionPrimaryView; seq: number } | null;
 
   /** Controlled active right-stage tab when in chat split view. */
   activeStageTab?: PrecisionStageTab;
@@ -444,6 +446,7 @@ export function PrecisionDesktopShell({
   activeNav: controlledNav,
   defaultNav = "chat",
   onSelectNav,
+  focusNavRequest,
   activeStageTab: controlledStageTab,
   defaultStageTab = "doc",
   onSelectStageTab,
@@ -640,6 +643,12 @@ export function PrecisionDesktopShell({
   );
 
   const activeNav = controlledNav ?? internalState.activeNav;
+
+  useEffect(() => {
+    if (!focusNavRequest?.seq) return;
+    setInternalState((prev) => selectPrecisionNav(prev, focusNavRequest.nav));
+    onSelectNav?.(focusNavRequest.nav);
+  }, [focusNavRequest?.nav, focusNavRequest?.seq, onSelectNav]);
   const activeStageTab = controlledStageTab ?? internalState.activeStageTab;
   const activeThreadId =
     controlledThreadId !== undefined

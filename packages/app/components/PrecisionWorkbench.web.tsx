@@ -65,8 +65,6 @@ import {
   CardPanel,
   MachineModelUsagePanel,
   NavRow,
-  SegmentedControl,
-  SegmentedControlItem,
   Select,
   SelectItem,
   SelectPopup,
@@ -75,7 +73,7 @@ import {
   Spinner,
 } from "@/components/odk-ui";
 import { useMachineModelUsage } from "@/lib/useMachineModelUsage";
-import { useTaskAiSettings, type TaskAiContextMode } from "@/lib/taskAiEnrich";
+import { useTaskAiSettings } from "@/lib/taskAiEnrich";
 
 export interface PrecisionWorkbenchProps {
   /** Whether the user is signed in to offdesk.so (or a self-hosted server). */
@@ -143,7 +141,7 @@ export interface PrecisionWorkbenchProps {
   cloudTasks?: CloudTaskItem[];
   /** Optional raw Hub personal todos (enables local CRUD + notes editing). */
   hubTodos?: readonly TodoInfo[];
-  /** Create a new local Hub or Cloud task. */
+  /** Create a new local Hub or Cloud task. Returns the created task ID when available. */
   onCreateLocalTask?: (input: {
     title: string;
     notes?: string;
@@ -154,7 +152,13 @@ export interface PrecisionWorkbenchProps {
     status?: CloudTaskStatus;
     attachments?: File[];
     aiEnrich?: boolean;
-  }) => Promise<void> | void;
+  }) => Promise<string | void> | string | void;
+  /** Newly created task to immediately focus in the Tasks detail view (desktop & mobile). */
+  focusedTaskTarget?: {
+    taskId: string;
+    listKey?: string;
+    seq: number;
+  } | null;
   /** One-click create a dedicated local PM Agent for task screenshot/context drafting. */
   onCreatePmBot?: () => Promise<string | null>;
   /** Retry / run local PM AI enrichment on an existing task (re-analyzing its screenshots & text). */
@@ -294,6 +298,7 @@ export function PrecisionWorkbench({
   cloudTasks,
   hubTodos,
   onCreateLocalTask,
+  focusedTaskTarget,
   onCreatePmBot,
   onRetryTaskAiEnrich,
   onUpdateLocalTask,
@@ -408,6 +413,25 @@ export function PrecisionWorkbench({
       onSelectSpace?.(matchedSpace.id);
     }
   };
+
+  useEffect(() => {
+    if (!focusedTaskTarget?.seq) return;
+    if (
+      focusedTaskTarget.listKey &&
+      selectedTaskListKey !== "ALL" &&
+      selectedTaskListKey !== focusedTaskTarget.listKey
+    ) {
+      setSelectedTaskListKey(focusedTaskTarget.listKey);
+    }
+  }, [focusedTaskTarget?.listKey, focusedTaskTarget?.seq, selectedTaskListKey]);
+
+  const focusTasksNavRequest = useMemo(
+    () =>
+      focusedTaskTarget?.seq
+        ? { nav: "tasks" as const, seq: focusedTaskTarget.seq }
+        : null,
+    [focusedTaskTarget?.seq],
+  );
 
   const cloudMigrationAuth = useMemo(() => {
     if (cloudWorkspace?.status !== "connected") return null;
@@ -664,6 +688,8 @@ export function PrecisionWorkbench({
             selectedListKey={selectedTaskListKey}
             onSelectListKey={handleSelectTaskListKey}
             onCreateLocalTask={onCreateLocalTask}
+            focusedTaskId={focusedTaskTarget?.taskId ?? null}
+            focusedTaskSeq={focusedTaskTarget?.seq ?? 0}
             onRetryTaskAiEnrich={onRetryTaskAiEnrich}
             onUpdateLocalTask={onUpdateLocalTask}
             conversationThreads={threads}
@@ -1026,8 +1052,8 @@ export function PrecisionWorkbench({
                         </Select>
                         <p className="m-0 text-[11px] leading-relaxed text-foreground-muted">
                           {isZh
-                            ? "指定智能体后将复用其引擎、工作目录与人设（SOUL）；未指定时自动回退到本机已安装的 Claude Code 或 Codex。"
-                            : "Inherits the selected agent's engine, working directory, and SOUL. Falls back to the machine's installed Claude Code or Codex when set to Auto."}
+                            ? "轻量极速模式：仅读取截图、Space、近期任务标题与智能体列表（不扫描代码库），快速生成结构化标题、描述、标签、排期与重复规则。"
+                            : "Fast lightweight mode: reads screenshots, Space, recent titles, and agent roster (without scanning the repo) for quick structured drafting."}
                         </p>
                         {pmBotError ? (
                           <div className="text-xs text-rose-600 dark:text-rose-400">
@@ -1037,39 +1063,6 @@ export function PrecisionWorkbench({
                       </div>
                     );
                   })()}
-
-                  <div className="flex flex-col gap-1.5 border-t border-border-outline/60 pt-3">
-                    <span className="text-xs font-medium text-foreground">
-                      {isZh ? "分析深度" : "Context Depth"}
-                    </span>
-                    <SegmentedControl>
-                      <SegmentedControlItem
-                        aria-pressed={taskAi.settings.contextMode === "light"}
-                        onClick={() =>
-                          void taskAi.update({ contextMode: "light" })
-                        }
-                      >
-                        {isZh ? "轻量极速（默认）" : "Lightweight (Default)"}
-                      </SegmentedControlItem>
-                      <SegmentedControlItem
-                        aria-pressed={taskAi.settings.contextMode === "codebase"}
-                        onClick={() =>
-                          void taskAi.update({ contextMode: "codebase" })
-                        }
-                      >
-                        {isZh ? "代码库检索（只读）" : "Codebase Search (Read-only)"}
-                      </SegmentedControlItem>
-                    </SegmentedControl>
-                    <p className="m-0 text-[11px] leading-relaxed text-foreground-muted">
-                      {taskAi.settings.contextMode === "codebase"
-                        ? isZh
-                          ? "只读模式（Read / Grep / Glob）：允许本机 AI 定位截图对应的组件与文件路径，耗时略长（约 8–18s），绝不修改代码。"
-                          : "Read-only mode (Read / Grep / Glob): lets local AI locate matching files and components (~8–18s), never edits files."
-                        : isZh
-                          ? "极速模式（约 3–6s）：仅读取截图、当前 Space、近期任务标题与智能体列表，快速生成结构化描述。"
-                          : "Fast mode (~3–6s): reads screenshots, Space context, recent open titles, and agent roster without scanning the repo."}
-                    </p>
-                  </div>
                 </CardPanel>
               </CardFrame>
             ) : null}
@@ -1118,6 +1111,7 @@ export function PrecisionWorkbench({
         onHandoffThread={onHandoffThread}
         relay={resolvedRelay}
         onRelayClick={onRelayClick}
+        focusNavRequest={focusTasksNavRequest}
         {...sharedSlots}
       />
     );
@@ -1160,6 +1154,7 @@ export function PrecisionWorkbench({
       accent={accent}
       onSelectAccent={setAccent}
       onOpenCommandPalette={onOpenCommandPalette}
+      focusNavRequest={focusTasksNavRequest}
       {...sharedSlots}
     />
   );

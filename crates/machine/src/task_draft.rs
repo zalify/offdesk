@@ -17,7 +17,7 @@ use offdesk_protocol::{
 use serde_json::Value;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
-pub const DRAFT_TIMEOUT: Duration = Duration::from_secs(90);
+pub const DRAFT_TIMEOUT: Duration = Duration::from_secs(60);
 const MAX_STDOUT_BYTES: usize = 256 * 1024;
 const MAX_STDERR_TAIL: usize = 1_500;
 
@@ -167,17 +167,7 @@ pub fn build_prompt(payload: &TaskDraftPayload, for_codex: bool) -> String {
         }
     }
 
-    match payload.context_mode {
-        TaskDraftContextMode::Light => {
-            out.push_str("\n## Mode\nLIGHTWEIGHT & FAST: Do NOT crawl or grep the codebase. Only inspect the attached screenshot(s) (if any) and immediately return the JSON output.\n");
-        }
-        TaskDraftContextMode::Codebase => {
-            out.push_str(&format!(
-                "\n## Mode\nREAD-ONLY CODEBASE CONTEXT (cwd: {}): After reading any screenshot(s), you may do 1-2 quick read-only Grep/Glob/Read lookups to pinpoint relevant file paths and include them in `related_files` and the description. Never edit files.\n",
-                payload.cwd
-            ));
-        }
-    }
+    out.push_str("\n## Mode\nLIGHTWEIGHT & FAST: Do NOT crawl or grep the codebase. Only inspect the attached screenshot(s) (if any) and immediately return the JSON output.\n");
 
     out.push_str("\n## User Input\n");
     let raw = payload.prompt.trim();
@@ -195,15 +185,10 @@ pub fn build_prompt(payload: &TaskDraftPayload, for_codex: bool) -> String {
 pub fn build_claude_args(payload: &TaskDraftPayload, settings_file: &Path) -> Vec<String> {
     let img_count = payload.image_paths.len();
     let has_images = img_count > 0;
-    let max_turns = match payload.context_mode {
-        TaskDraftContextMode::Light => {
-            if has_images {
-                std::cmp::max(6, img_count + 4).to_string()
-            } else {
-                "2".to_string()
-            }
-        }
-        TaskDraftContextMode::Codebase => std::cmp::max(10, img_count + 6).to_string(),
+    let max_turns = if has_images {
+        std::cmp::max(6, img_count + 4).to_string()
+    } else {
+        "2".to_string()
     };
 
     let mut args = vec![
@@ -231,28 +216,15 @@ pub fn build_claude_args(payload: &TaskDraftPayload, settings_file: &Path) -> Ve
         args.push(model.to_string());
     }
 
-    match payload.context_mode {
-        TaskDraftContextMode::Light if has_images => {
-            args.extend([
-                "--tools".to_string(),
-                "Read".to_string(),
-                "--allowedTools".to_string(),
-                "Read".to_string(),
-            ]);
-        }
-        TaskDraftContextMode::Light => {
-            args.extend(["--tools".to_string(), String::new()]);
-        }
-        TaskDraftContextMode::Codebase => {
-            args.extend([
-                "--tools".to_string(),
-                "Read,Grep,Glob".to_string(),
-                "--allowedTools".to_string(),
-                "Read".to_string(),
-                "Grep".to_string(),
-                "Glob".to_string(),
-            ]);
-        }
+    if has_images {
+        args.extend([
+            "--tools".to_string(),
+            "Read".to_string(),
+            "--allowedTools".to_string(),
+            "Read".to_string(),
+        ]);
+    } else {
+        args.extend(["--tools".to_string(), String::new()]);
     }
 
     args

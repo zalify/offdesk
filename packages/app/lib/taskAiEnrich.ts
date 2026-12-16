@@ -68,7 +68,7 @@ function readCachedSettings(): TaskAiSettings {
     const parsed = JSON.parse(raw) as Partial<TaskAiSettings>;
     return {
       pmBotId: typeof parsed.pmBotId === "string" && parsed.pmBotId.trim() ? parsed.pmBotId.trim() : null,
-      contextMode: parsed.contextMode === "codebase" ? "codebase" : "light",
+      contextMode: "light",
     };
   } catch {
     return { pmBotId: null, contextMode: "light" };
@@ -168,9 +168,7 @@ export function useTaskAiSettings(enabled = true) {
         if (cancelled) return;
         const map = res.settings ?? {};
         const pmBotId = map["tasks.ai_pm_bot_id"]?.trim() || null;
-        const contextMode: TaskAiContextMode =
-          map["tasks.ai_context_mode"] === "codebase" ? "codebase" : "light";
-        const next: TaskAiSettings = { pmBotId, contextMode };
+        const next: TaskAiSettings = { pmBotId, contextMode: "light" };
         setSettings(next);
         writeCachedSettings(next);
       })
@@ -188,7 +186,7 @@ export function useTaskAiSettings(enabled = true) {
       writeCachedSettings(merged);
       await updateSettings({
         "tasks.ai_pm_bot_id": merged.pmBotId ?? "",
-        "tasks.ai_context_mode": merged.contextMode,
+        "tasks.ai_context_mode": "light",
       }).catch(() => {});
     } finally {
       setSaving(false);
@@ -244,7 +242,7 @@ async function executeDraftWithPolling(
     throw err;
   }
 
-  const deadline = Date.now() + 105_000;
+  const deadline = Date.now() + 72_000;
   let transientFailures = 0;
   while (Date.now() < deadline) {
     await new Promise((r) => setTimeout(r, 1800));
@@ -350,7 +348,7 @@ export async function runBackgroundTaskAiEnrich(
       cwd: cwd || undefined,
       prompt: promptParts.join("\n\n"),
       image_paths: uploadedPaths,
-      context_mode: settings.contextMode,
+      context_mode: "light",
       pm_bot_id: settings.pmBotId,
       space_name: spaceName,
       recent_task_titles: recentTaskTitles.slice(0, 15),
