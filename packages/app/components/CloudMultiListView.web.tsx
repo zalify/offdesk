@@ -1,5 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
+import { useQuery } from "@tanstack/react-query";
 import { isImeComposingEvent } from "@/lib/imeGuard";
+import { odkQueryClient, odkQueryKeys } from "@/lib/queryClient";
 import {
   ArrowUpRight,
   Bell,
@@ -768,7 +770,7 @@ export function CloudMultiListView({
   localRecords,
   hubTodos,
   agents,
-  initialListKey = "ALL",
+  initialListKey,
   selectedListKey: controlledListKey,
   onSelectListKey,
   searchQuery,
@@ -787,11 +789,23 @@ export function CloudMultiListView({
   const { locale, t } = useI18n();
   const isZh = locale === "zh-CN";
 
-  const [internalListKey, setInternalListKey] = useState<TaskListFilter>(initialListKey);
-  const selectedListKey = controlledListKey ?? internalListKey;
+  const defaultListKey = useMemo<TaskListFilter>(() => {
+    if (initialListKey && initialListKey !== "ALL") return initialListKey;
+    return (
+      lists.find((l) => l.kind === "team")?.key ??
+      lists[0]?.key ??
+      "ODK"
+    );
+  }, [initialListKey, lists]);
+
+  const [internalListKey, setInternalListKey] = useState<TaskListFilter>(defaultListKey);
+  const rawSelectedListKey = controlledListKey ?? internalListKey;
+  const selectedListKey: TaskListFilter =
+    rawSelectedListKey === "ALL" ? defaultListKey : rawSelectedListKey;
   const setSelectedListKey = (next: TaskListFilter) => {
-    setInternalListKey(next);
-    onSelectListKey?.(next);
+    const resolved = next === "ALL" ? defaultListKey : next;
+    setInternalListKey(resolved);
+    onSelectListKey?.(resolved);
   };
   const [localQuery, setLocalQuery] = useState("");
   const [selectedTaskId, setSelectedTaskId] = useState<string | null>(null);
@@ -898,9 +912,55 @@ export function CloudMultiListView({
 
   const effectiveQuery = searchQuery ?? localQuery;
 
+  const activeCloudListObj = useMemo(
+    () => lists.find((l) => l.key === selectedListKey) ?? null,
+    [lists, selectedListKey],
+  );
+
+  // Per-list TanStack React Query cache so switching tabs/pages and coming back
+  // renders instantly from cache without clearing or re-fetching all lists.
+  const seededTasksForActiveList = useMemo(() => {
+    const matched = tasks.filter((t) => t.listKey === selectedListKey);
+    return matched.length > 0 ? matched : undefined;
+  }, [selectedListKey, tasks]);
+
+  const perListTasksQuery = useQuery<CloudTaskItem[], Error>(
+    {
+      queryKey: odkQueryKeys.cloudListTasks(
+        cloudWorkspace?.baseUrl ?? "",
+        selectedListKey,
+      ),
+      queryFn: () => cloudWorkspace!.fetchTasksForList(selectedListKey),
+      enabled: Boolean(
+        cloudWorkspace &&
+          cloudWorkspace.status === "connected" &&
+          typeof cloudWorkspace.fetchTasksForList === "function" &&
+          activeCloudListObj &&
+          selectedListKey !== "ODK",
+      ),
+      staleTime: 60_000,
+      gcTime: 30 * 60_000,
+      refetchOnWindowFocus: true,
+      initialData: seededTasksForActiveList,
+      initialDataUpdatedAt: seededTasksForActiveList
+        ? (cloudWorkspace?.lastSyncedAt ?? undefined)
+        : undefined,
+    },
+    odkQueryClient,
+  );
+
+  const mergedSourceTasks = useMemo(() => {
+    if (!perListTasksQuery.data) return tasks;
+    const otherTasks = tasks.filter((t) => t.listKey !== selectedListKey);
+    return [...otherTasks, ...perListTasksQuery.data];
+  }, [perListTasksQuery.data, selectedListKey, tasks]);
+
   const allTasks = useMemo(
-    () => (localRecords ? mergeLocalTasksWithCloudTasks(localRecords, tasks) : tasks),
-    [localRecords, tasks],
+    () =>
+      localRecords
+        ? mergeLocalTasksWithCloudTasks(localRecords, mergedSourceTasks)
+        : mergedSourceTasks,
+    [localRecords, mergedSourceTasks],
   );
 
   const listCounts = useMemo(
@@ -2529,21 +2589,6 @@ export function CloudMultiListView({
             className="flex shrink-0 items-center gap-1.5 overflow-x-auto border-b border-border-outline bg-background px-3 py-2 md:hidden"
           >
             <ActionChip
-              active={selectedListKey === "ALL"}
-              onClick={() => setSelectedListKey("ALL")}
-              className={cn(
-                "h-7 shrink-0 rounded-lg px-2.5",
-                selectedListKey === "ALL"
-                  ? "font-semibold"
-                  : "border-transparent bg-transparent",
-              )}
-            >
-              <span>{t("tasks.all")}</span>
-              <span className="font-mono text-[11px] text-foreground-muted">
-                {listCounts.ALL ?? 0}
-              </span>
-            </ActionChip>
-            <ActionChip
               active={selectedListKey === "ODK"}
               onClick={() => setSelectedListKey("ODK")}
               className={cn(
@@ -2771,8 +2816,19 @@ export function CloudMultiListView({
           ) : null}
 
           {visibleTasks.length === 0 ? (
-            <div className="px-4 py-8 text-center font-sans text-[12.5px] text-foreground-muted">
-              {isZh ? "当前筛选条件下暂无任务" : "No tasks match the current filter."}
+            <div className="flex items-center justify-center gap-2 px-4 py-8 text-center font-sans text-[12.5px] text-foreground-muted">
+              {perListTasksQuery.isLoading ? (
+                <>
+                  <Loader2 size={14} className="animate-spin" />
+                  <span>{isZh ? "正在加载任务…" : "Loading tasks…"}</span>
+                </>
+              ) : (
+                <span>
+                  {isZh
+                    ? "当前筛选条件下暂无任务"
+                    : "No tasks match the current filter."}
+                </span>
+              )}
             </div>
           ) : (
             (groupBy === "due_date"

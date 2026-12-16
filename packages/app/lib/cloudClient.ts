@@ -13,6 +13,7 @@ import {
   MOCK_CLOUD_TASK_LISTS,
   MOCK_CLOUD_TASKS,
 } from './cloudMockData'
+import { odkQueryClient, odkQueryKeys } from './queryClient'
 import type { StorageAdapter } from './localTaskRefs'
 import { refreshCloudAccessToken } from './cloudOAuth'
 import {
@@ -191,6 +192,7 @@ export interface CloudWorkspaceState extends CloudWorkspaceSnapshot {
   connect(config: CloudClientConfig): Promise<void>
   disconnect(): void
   refresh(options?: { silent?: boolean }): Promise<void>
+  fetchTasksForList(listKey: string): Promise<CloudTaskItem[]>
   promoteLocalTask(params: PromoteLocalTaskParams): Promise<PromoteLocalTaskResult>
   createTask(input: CloudCreateTaskInput): Promise<CloudTaskItem>
   updateTask(taskId: string, patch: CloudUpdateTaskInput): Promise<CloudTaskItem>
@@ -1165,6 +1167,7 @@ export interface CloudWorkspaceController {
   connect(config: CloudClientConfig): Promise<void>
   disconnect(): void
   refresh(options?: { silent?: boolean }): Promise<void>
+  fetchTasksForList(listKey: string): Promise<CloudTaskItem[]>
   pollActivities(since?: string): Promise<string | null>
   promoteLocalTask(params: PromoteLocalTaskParams): Promise<PromoteLocalTaskResult>
   createTask(input: CloudCreateTaskInput): Promise<CloudTaskItem>
@@ -1277,7 +1280,21 @@ export function createCloudWorkspaceController(
   let requestEpoch = 0
 
   function setSnapshot(next: CloudWorkspaceSnapshot): void {
+    const prevTasks = snapshot.tasks
     snapshot = next
+    if (next.status === 'connected' && next.tasks !== prevTasks && next.lists.length > 0) {
+      for (const list of next.lists) {
+        const listTasks = next.tasks.filter((t) =>
+          list.kind === 'personal'
+            ? !t.teamId || t.listKey === list.key
+            : t.teamId === list.id || t.listKey === list.key,
+        )
+        const qKey = odkQueryKeys.cloudListTasks(next.baseUrl, list.key)
+        if (listTasks.length > 0 || odkQueryClient.getQueryData(qKey) !== undefined) {
+          odkQueryClient.setQueryData(qKey, listTasks)
+        }
+      }
+    }
     for (const listener of listeners) {
       listener()
     }
@@ -1339,6 +1356,43 @@ export function createCloudWorkspaceController(
           return { ...list, openCount }
         })
 
+      // Seed taskMap from existing snapshot tasks so refreshing never wipes a
+      // slower list (e.g. ZAL) back to 0 while its request is still in flight.
+      for (const existingTask of snapshot.tasks) {
+        taskMap.set(existingTask.id, existingTask)
+      }
+
+      const replaceListTasksInMap = (
+        targetList: CloudTaskList,
+        incoming: CloudTaskItem[],
+      ) => {
+        for (const [id, existing] of taskMap.entries()) {
+          const belongsToTarget =
+            targetList.kind === 'personal'
+              ? !existing.teamId || existing.listKey === targetList.key
+              : existing.teamId === targetList.id || existing.listKey === targetList.key
+          if (belongsToTarget) {
+            taskMap.delete(id)
+          }
+        }
+        for (const task of incoming) {
+          taskMap.set(task.id, {
+            ...task,
+            listKey: task.listKey || targetList.key,
+            teamId: targetList.kind === 'personal' ? (task.teamId ?? null) : (task.teamId ?? targetList.id),
+          })
+        }
+      }
+
+      const personalListObj: CloudTaskList = lists.find((l) => l.kind === 'personal') ?? {
+        id: 'personal',
+        key: personalKey,
+        name: 'Personal',
+        orgSlug: '',
+        kind: 'personal',
+        openCount: 0,
+      }
+
       // Stage 0: immediately surface `me` + Space/list bar before tasks finish
       setSnapshot({
         ...snapshot,
@@ -1347,13 +1401,13 @@ export function createCloudWorkspaceController(
         baseUrl: client.baseUrl,
         isSelfHosted: client.isSelfHosted,
         me,
-        lists,
+        lists: computeEnrichedLists(Array.from(taskMap.values())),
         error: null,
       })
 
-      // Stage 1 (Fast First Paint): fetch ONLY tasks (personal + each team) in
-      // parallel and stream each list straight into `snapshot` as it arrives,
-      // without waiting for docs, canvases, or team members.
+      // Stage 1 (Fast First Paint): fetch tasks per list in parallel and
+      // replace ONLY that list's slice as each response arrives — never
+      // clearing other lists that are still loading or already cached.
       const publishTasks = () => {
         if (epoch !== requestEpoch) return
         const currentTasks = Array.from(taskMap.values())
@@ -1373,26 +1427,14 @@ export function createCloudWorkspaceController(
 
       await Promise.all([
         client.fetchTasks().then((personalTasks) => {
-          for (const task of personalTasks) {
-            taskMap.set(task.id, {
-              ...task,
-              listKey: task.listKey || personalKey,
-              teamId: task.teamId ?? null,
-            })
-          }
+          replaceListTasksInMap(personalListObj, personalTasks)
           publishTasks()
         }),
         ...teamLists.map((team) =>
           client
             .fetchTasks(team.id)
             .then((tTasks) => {
-              for (const task of tTasks) {
-                taskMap.set(task.id, {
-                  ...task,
-                  listKey: task.listKey || team.key,
-                  teamId: task.teamId ?? team.id,
-                })
-              }
+              replaceListTasksInMap(team, tTasks)
               publishTasks()
             })
             .catch(() => {}),
@@ -1495,6 +1537,53 @@ export function createCloudWorkspaceController(
         error: apiErr.message,
       })
     }
+  }
+
+  async function fetchTasksForList(listKey: string): Promise<CloudTaskItem[]> {
+    await ensureFreshToken()
+    if (!activeConfig.token) return []
+    const client = createActiveClient()
+    const targetList = snapshot.lists.find(
+      (l) => l.key === listKey || l.id === listKey,
+    )
+    const isPersonal = !targetList || targetList.kind === 'personal'
+    const rawTasks = isPersonal
+      ? await client.fetchTasks()
+      : await client.fetchTasks(targetList.id)
+    const resolvedKey = targetList?.key ?? listKey
+    const normalized: CloudTaskItem[] = rawTasks.map((task) => ({
+      ...task,
+      listKey: task.listKey || resolvedKey,
+      teamId: isPersonal ? (task.teamId ?? null) : (task.teamId ?? targetList.id),
+    }))
+
+    // Merge ONLY this list's slice into snapshot.tasks so other lists stay cached untouched
+    const nextTasks = [
+      ...snapshot.tasks.filter((existing) =>
+        isPersonal
+          ? Boolean(existing.teamId) && existing.listKey !== resolvedKey
+          : existing.teamId !== targetList.id && existing.listKey !== resolvedKey,
+      ),
+      ...normalized,
+    ]
+    const nextLists = snapshot.lists.map((list) => {
+      const matches =
+        isPersonal
+          ? list.kind === 'personal'
+          : list.id === targetList.id || list.key === resolvedKey
+      if (!matches) return list
+      return {
+        ...list,
+        openCount: normalized.filter((t) => t.status !== 'done').length,
+      }
+    })
+    setSnapshot({
+      ...snapshot,
+      lists: nextLists,
+      tasks: nextTasks,
+      lastSyncedAt: Date.now(),
+    })
+    return normalized
   }
 
   async function pollActivities(since?: string): Promise<string | null> {
@@ -1827,6 +1916,7 @@ export function createCloudWorkspaceController(
     connect,
     disconnect,
     refresh,
+    fetchTasksForList,
     pollActivities,
     promoteLocalTask,
     createTask,
@@ -1905,6 +1995,10 @@ export function useCloudWorkspace(
   const disconnect = useCallback(() => controller.disconnect(), [controller])
   const refresh = useCallback(
     (refreshOptions?: { silent?: boolean }) => controller.refresh(refreshOptions),
+    [controller],
+  )
+  const fetchTasksForList = useCallback(
+    (listKey: string) => controller.fetchTasksForList(listKey),
     [controller],
   )
   const promoteLocalTask = useCallback(
@@ -1993,6 +2087,7 @@ export function useCloudWorkspace(
     connect,
     disconnect,
     refresh,
+    fetchTasksForList,
     promoteLocalTask,
     createTask,
     updateTask,

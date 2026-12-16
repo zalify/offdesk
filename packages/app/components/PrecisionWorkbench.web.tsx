@@ -318,45 +318,6 @@ export function PrecisionWorkbench({
     return () => clearTimeout(timer);
   }, [confirmHubUpgrade]);
   const [terminalDark, setTerminalDark] = useState<boolean>(readTerminalDark);
-  const [selectedTaskListKey, setSelectedTaskListKey] =
-    useState<TaskListFilter>(() => {
-      if (!activeSpaceId || activeSpaceId === ORG_OVERVIEW_SCOPE_ID) {
-        return "ALL";
-      }
-      const matched = unifiedSpaces.find((s) => s.id === activeSpaceId);
-      if (matched?.cloudListKey) return matched.cloudListKey;
-      return matched ? "ODK" : "ALL";
-    });
-  const prevActiveSpaceIdRef = useRef<string | undefined>(activeSpaceId);
-
-  // Keep Tasks Space filter in sync ONLY when the global Org → Space switcher
-  // actually changes (never reset the user's chosen task list when `unifiedSpaces`
-  // recomputes after a task status update or Cloud refresh).
-  useEffect(() => {
-    if (prevActiveSpaceIdRef.current === activeSpaceId) return;
-    prevActiveSpaceIdRef.current = activeSpaceId;
-    if (!activeSpaceId || activeSpaceId === ORG_OVERVIEW_SCOPE_ID) {
-      setSelectedTaskListKey("ALL");
-      return;
-    }
-    const matched = unifiedSpaces.find((s) => s.id === activeSpaceId);
-    if (matched?.cloudListKey) {
-      setSelectedTaskListKey(matched.cloudListKey);
-    } else if (matched) {
-      setSelectedTaskListKey("ODK");
-    }
-  }, [activeSpaceId, unifiedSpaces]);
-
-  const cloudMigrationAuth = useMemo(() => {
-    if (cloudWorkspace?.status !== "connected") return null;
-    const persisted = loadCloudConfig();
-    if (!persisted?.token) return null;
-    return {
-      baseUrl: cloudWorkspace.baseUrl || persisted.baseUrl,
-      token: persisted.token,
-    };
-  }, [cloudWorkspace?.baseUrl, cloudWorkspace?.status]);
-
   const effectiveTaskLists = cloudLists ?? MOCK_CLOUD_TASK_LISTS;
   const effectiveMergedTasks = cloudTasks ?? MOCK_CLOUD_TASKS;
   const taskListCounts = countTasksByList(
@@ -367,6 +328,76 @@ export function PrecisionWorkbench({
   const cloudTeamTaskLists = effectiveTaskLists.filter(
     (l) => l.kind === "team",
   );
+
+  const resolveListKeyForSpace = (
+    spaceId: string | undefined,
+    fallbackCurrent?: TaskListFilter,
+  ): TaskListFilter => {
+    if (spaceId && spaceId !== ORG_OVERVIEW_SCOPE_ID) {
+      const matched = unifiedSpaces.find((s) => s.id === spaceId);
+      if (matched?.cloudListKey) return matched.cloudListKey;
+      // Direct fallback for `cloud:<teamId|key>` IDs before unifiedSpaces hydrates
+      if (spaceId.startsWith("cloud:")) {
+        const suffix = spaceId.slice("cloud:".length);
+        const byList = effectiveTaskLists.find(
+          (l) => l.id === suffix || l.key === suffix,
+        );
+        if (byList) return byList.key;
+      }
+      if (matched) return "ODK";
+    }
+    if (
+      fallbackCurrent &&
+      fallbackCurrent !== "ALL" &&
+      (fallbackCurrent === "ODK" ||
+        effectiveTaskLists.some((l) => l.key === fallbackCurrent))
+    ) {
+      return fallbackCurrent;
+    }
+    return cloudTeamTaskLists[0]?.key ?? "ODK";
+  };
+
+  const [selectedTaskListKey, setSelectedTaskListKey] =
+    useState<TaskListFilter>(() => resolveListKeyForSpace(activeSpaceId));
+  const lastSpaceSyncKeyRef = useRef<string>("");
+
+  // Keep Tasks list strictly in sync with the currently selected Space,
+  // including when `unifiedSpaces` / `cloudLists` finish hydrating after mount.
+  useEffect(() => {
+    if (!activeSpaceId || activeSpaceId === ORG_OVERVIEW_SCOPE_ID) {
+      lastSpaceSyncKeyRef.current = ORG_OVERVIEW_SCOPE_ID;
+      setSelectedTaskListKey((prev) =>
+        resolveListKeyForSpace(ORG_OVERVIEW_SCOPE_ID, prev),
+      );
+      return;
+    }
+    const targetKey = resolveListKeyForSpace(activeSpaceId);
+    const syncSig = `${activeSpaceId}::${targetKey}`;
+    if (lastSpaceSyncKeyRef.current === syncSig) return;
+    lastSpaceSyncKeyRef.current = syncSig;
+    setSelectedTaskListKey(targetKey);
+  }, [activeSpaceId, effectiveTaskLists, unifiedSpaces]);
+
+  const handleSelectTaskListKey = (nextKey: TaskListFilter) => {
+    setSelectedTaskListKey(nextKey);
+    if (nextKey === "ODK") return;
+    const matchedSpace = unifiedSpaces.find(
+      (s) => s.cloudListKey === nextKey,
+    );
+    if (matchedSpace && matchedSpace.id !== activeSpaceId) {
+      onSelectSpace?.(matchedSpace.id);
+    }
+  };
+
+  const cloudMigrationAuth = useMemo(() => {
+    if (cloudWorkspace?.status !== "connected") return null;
+    const persisted = loadCloudConfig();
+    if (!persisted?.token) return null;
+    return {
+      baseUrl: cloudWorkspace.baseUrl || persisted.baseUrl,
+      token: persisted.token,
+    };
+  }, [cloudWorkspace?.baseUrl, cloudWorkspace?.status]);
 
   const appearance =
     theme === "system" ? "system" : theme === "paper" ? "light" : "dark";
@@ -611,7 +642,7 @@ export function PrecisionWorkbench({
             hubTodos={hubTodos}
             agents={agents}
             selectedListKey={selectedTaskListKey}
-            onSelectListKey={setSelectedTaskListKey}
+            onSelectListKey={handleSelectTaskListKey}
             onCreateLocalTask={onCreateLocalTask}
             onUpdateLocalTask={onUpdateLocalTask}
             conversationThreads={threads}
@@ -638,26 +669,11 @@ export function PrecisionWorkbench({
       <div className="flex flex-col gap-3">
         <div className="flex flex-col gap-0.5">
           <div className="px-2.5 pb-1 font-sans text-xs font-medium text-foreground-muted">
-            {isZh ? "空间（Spaces）" : "Spaces"}
+            {isZh ? "个人清单" : "Personal"}
           </div>
           <NavRow
-            active={selectedTaskListKey === "ALL"}
-            onClick={() => {
-              setSelectedTaskListKey("ALL");
-              onSelectSpace?.(ORG_OVERVIEW_SCOPE_ID);
-            }}
-            className="text-[13px]"
-            trailing={
-              <span className="shrink-0 font-mono text-[11px] text-foreground-muted">
-                {taskListCounts.ALL ?? 0}
-              </span>
-            }
-          >
-            <span className="truncate">{orgName || t("tasks.all")}</span>
-          </NavRow>
-          <NavRow
             active={selectedTaskListKey === "ODK"}
-            onClick={() => setSelectedTaskListKey("ODK")}
+            onClick={() => handleSelectTaskListKey("ODK")}
             className="text-[13px]"
             trailing={
               <span className="shrink-0 font-mono text-[11px] text-foreground-muted">
@@ -685,7 +701,7 @@ export function PrecisionWorkbench({
                 <NavRow
                   key={list.id}
                   active={active}
-                  onClick={() => setSelectedTaskListKey(list.key)}
+                  onClick={() => handleSelectTaskListKey(list.key)}
                   className="text-[13px]"
                   trailing={
                     <span className="shrink-0 font-mono text-[11px] text-foreground-muted">

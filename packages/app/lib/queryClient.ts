@@ -22,4 +22,6 @@ export const odkQueryKeys = {
   transcript: (machineId: string, terminalId: string) =>
     ["odk", "transcript", machineId, terminalId] as const,
   hubBootstrap: () => ["odk", "hub-bootstrap"] as const,
+  cloudListTasks: (baseUrl: string, listKey: string) =>
+    ["odk", "cloud-list-tasks", baseUrl, listKey] as const,
 } as const;
