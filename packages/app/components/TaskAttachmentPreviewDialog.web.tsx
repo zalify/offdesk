@@ -124,7 +124,8 @@ interface PdfCanvasViewerProps {
 interface PdfPageHandle {
   getViewport: (opts: { scale: number }) => { width: number; height: number };
   render: (opts: {
-    canvasContext: CanvasRenderingContext2D;
+    canvas: HTMLCanvasElement;
+    canvasContext?: CanvasRenderingContext2D;
     viewport: { width: number; height: number };
     transform?: number[];
   }) => { promise: Promise<void>; cancel?: () => void };
@@ -133,7 +134,7 @@ interface PdfPageHandle {
 interface PdfDocumentHandle {
   numPages: number;
   getPage: (pageNumber: number) => Promise<PdfPageHandle>;
-  destroy: () => Promise<void>;
+  destroy?: () => Promise<void>;
 }
 
 function PdfPageCanvas({
@@ -173,13 +174,11 @@ function PdfPageCanvas({
       canvas.style.width = `${Math.floor(layout.cssWidth)}px`;
       canvas.style.height = `${Math.floor(layout.cssHeight)}px`;
 
-      const ctx = canvas.getContext("2d");
-      if (!ctx) return;
       const viewport = page.getViewport({ scale: layout.scale });
       const transform =
         outputScale !== 1 ? [outputScale, 0, 0, outputScale, 0, 0] : undefined;
       renderTask = page.render({
-        canvasContext: ctx,
+        canvas,
         viewport,
         transform,
       });
@@ -234,7 +233,7 @@ function PdfCanvasViewer({
 
   useEffect(() => {
     let cancelled = false;
-    let activeDoc: PdfDocumentHandle | null = null;
+    let activeTask: { destroy: () => Promise<void> } | null = null;
     setLoading(true);
     setError(null);
     setPdfDoc(null);
@@ -259,12 +258,12 @@ function PdfCanvasViewer({
           data: new Uint8Array(buf),
           ...assets,
         });
+        activeTask = loadingTask;
         const loaded = (await loadingTask.promise) as unknown as PdfDocumentHandle;
         if (cancelled) {
-          void loaded.destroy().catch(() => {});
+          void loadingTask.destroy().catch(() => {});
           return;
         }
-        activeDoc = loaded;
         setPdfDoc(loaded);
         onPageCount?.(loaded.numPages);
       } catch (err) {
@@ -285,8 +284,8 @@ function PdfCanvasViewer({
 
     return () => {
       cancelled = true;
-      if (activeDoc) {
-        void activeDoc.destroy().catch(() => {});
+      if (activeTask) {
+        void activeTask.destroy().catch(() => {});
       }
     };
   }, [blobUrl, isZh, onPageCount]);

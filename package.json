@@ -20,8 +20,8 @@
     "desktop:build": "pnpm --filter @offdesk/desktop build"
   },
   "devDependencies": {
-    "@playwright/test": "^1.59.1",
-    "typescript": "~5.9.3",
-    "vitest": "^4.1.12"
+    "@playwright/test": "^1.66.0",
+    "typescript": "~7.0.2",
+    "vitest": "^5.1.2"
   }
 }
