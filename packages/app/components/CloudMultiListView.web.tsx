@@ -36,6 +36,7 @@ import {
   Paperclip,
   Pencil,
   Plus,
+  RefreshCw,
   Repeat,
   RotateCcw,
   Save,
@@ -1219,6 +1220,8 @@ export function CloudMultiListView({
       ),
       staleTime: 60_000,
       gcTime: 30 * 60_000,
+      retry: 1,
+      retryDelay: 1000,
       refetchOnWindowFocus: true,
       initialData: seededTasksForActiveList,
       initialDataUpdatedAt: seededTasksForActiveList
@@ -3275,6 +3278,30 @@ export function CloudMultiListView({
                 className="min-w-0 flex-1 md:w-52 md:flex-none"
               />
             ) : null}
+            {cloudWorkspace?.status === "connected" ? (
+              <Button
+                type="button"
+                variant="ghost"
+                size="icon-sm"
+                disabled={perListTasksQuery.isFetching}
+                aria-label={isZh ? "刷新任务列表" : "Refresh tasks"}
+                title={isZh ? "刷新任务列表" : "Refresh tasks"}
+                onClick={() => {
+                  if (selectedListKey === "ALL") {
+                    void cloudWorkspace.refresh({ silent: true });
+                  } else {
+                    void perListTasksQuery.refetch();
+                  }
+                }}
+                className="shrink-0 text-foreground-muted hover:text-foreground"
+              >
+                <RefreshCw
+                  size={14}
+                  strokeWidth={1.8}
+                  className={cn(perListTasksQuery.isFetching && "animate-spin")}
+                />
+              </Button>
+            ) : null}
             {onCreateLocalTask ? (
               <Button
                 type="button"
@@ -3560,18 +3587,63 @@ export function CloudMultiListView({
           ) : null}
 
           {visibleTasks.length === 0 ? (
-            <div className="flex items-center justify-center gap-2 px-4 py-8 text-center font-sans text-[12.5px] text-foreground-muted">
-              {perListTasksQuery.isLoading ? (
-                <>
+            <div className="flex flex-col items-center justify-center gap-2.5 px-4 py-10 text-center font-sans text-[12.5px] text-foreground-muted">
+              {perListTasksQuery.isLoading || perListTasksQuery.isFetching ? (
+                <div className="flex items-center gap-2">
                   <Loader2 size={14} className="animate-spin" />
                   <span>{isZh ? "正在加载任务…" : "Loading tasks…"}</span>
+                </div>
+              ) : perListTasksQuery.isError ? (
+                <>
+                  <span className="max-w-xs text-danger">
+                    {isZh
+                      ? `加载任务失败：${perListTasksQuery.error?.message || "请求超时或网络异常"}`
+                      : `Failed to load tasks: ${perListTasksQuery.error?.message || "Request timed out"}`}
+                  </span>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    onClick={() => {
+                      if (selectedListKey === "ALL") {
+                        void cloudWorkspace?.refresh();
+                      } else {
+                        void perListTasksQuery.refetch();
+                      }
+                    }}
+                    className="gap-1.5"
+                  >
+                    <RefreshCw size={12} strokeWidth={1.9} />
+                    <span>{isZh ? "重试" : "Retry"}</span>
+                  </Button>
                 </>
               ) : (
-                <span>
-                  {isZh
-                    ? "当前筛选条件下暂无任务"
-                    : "No tasks match the current filter."}
-                </span>
+                <>
+                  <span>
+                    {isZh
+                      ? "当前筛选条件下暂无任务"
+                      : "No tasks match the current filter."}
+                  </span>
+                  {cloudWorkspace?.status === "connected" &&
+                  !effectiveQuery.trim() ? (
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="xs"
+                      onClick={() => {
+                        if (selectedListKey === "ALL") {
+                          void cloudWorkspace.refresh();
+                        } else {
+                          void perListTasksQuery.refetch();
+                        }
+                      }}
+                      className="gap-1.5"
+                    >
+                      <RefreshCw size={11} strokeWidth={1.9} />
+                      <span>{isZh ? "重新加载" : "Reload"}</span>
+                    </Button>
+                  ) : null}
+                </>
               )}
             </div>
           ) : (
