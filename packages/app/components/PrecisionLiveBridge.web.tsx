@@ -980,6 +980,130 @@ export function PrecisionLiveBridge({
     syncFromRealHub,
   ]);
 
+  const handleRetryTaskAiEnrich = useCallback(
+    async (task: CloudTaskItem) => {
+      const isCloud =
+        cloudWorkspace.status === "connected" &&
+        !hubTodos.some((t) => t.id === task.id);
+      const targetMachineId =
+        primaryMachine?.id ??
+        resolvedMachines.find((m) => m.online)?.id ??
+        null;
+      const targetCwd =
+        effectiveActiveThread?.cwd || recentCwds[0] || undefined;
+
+      // Download existing image attachments from Cloud so local PM AI can inspect them
+      const imageFiles: File[] = [];
+      if (isCloud) {
+        try {
+          const atts = await cloudWorkspace.listAttachments(task.id);
+          const imgs = atts
+            .filter(
+              (a) =>
+                a.contentType?.startsWith("image/") ||
+                /\.(png|jpe?g|webp|gif|bmp)$/i.test(a.name ?? ""),
+            )
+            .slice(0, 4);
+          await Promise.all(
+            imgs.map(async (att) => {
+              try {
+                const blobUrl = await cloudWorkspace.fetchAttachmentBlobUrl(
+                  att.url,
+                );
+                try {
+                  const res = await fetch(blobUrl);
+                  const blob = await res.blob();
+                  imageFiles.push(
+                    new File([blob], att.name || "screenshot.png", {
+                      type: att.contentType || blob.type || "image/png",
+                    }),
+                  );
+                } finally {
+                  URL.revokeObjectURL(blobUrl);
+                }
+              } catch {
+                // ignore individual attachment download failure
+              }
+            }),
+          );
+        } catch {
+          // proceed with text-only if attachment listing fails
+        }
+      }
+
+      const recentTitles = cloudTasks
+        .filter((t) => t.status !== "done" && t.id !== task.id)
+        .slice(0, 15)
+        .map((t) => t.title)
+        .filter(Boolean);
+      const availableBots = agentMembers.slice(0, 12).map((a) => ({
+        id: a.id,
+        name: a.name,
+        role: a.role,
+        cwd: a.cwd ?? null,
+      }));
+      const baseTags = task.tags ?? [];
+      const baseStartDate = task.startDate ?? null;
+      const baseDueDate = task.dueDate ?? null;
+
+      await runBackgroundTaskAiEnrich({
+        taskId: task.id,
+        originalTitle: task.title,
+        originalNotes: task.description ?? "",
+        attachments: imageFiles,
+        machineId: targetMachineId,
+        cwd: targetCwd,
+        spaceName: activeUnifiedSpace?.name ?? task.listKey,
+        recentTaskTitles: recentTitles,
+        availableBots,
+        locale,
+        // Attachments are already on the Cloud task; only upload to machine /tmp.
+        onUploadTaskAttachment: undefined,
+        onApplyEnriched: async (draft, mergedDescription) => {
+          const mergedTags = Array.from(
+            new Set([...baseTags, ...(draft.tags ?? [])]),
+          ).slice(0, 6);
+          const nextStartDate = baseStartDate ?? draft.start_date ?? null;
+          const nextDueDate = baseDueDate ?? draft.due_date ?? null;
+          const nextRecurrence = draft.recurrence?.trim() || null;
+          if (isCloud) {
+            await cloudWorkspace.updateTask(task.id, {
+              title: draft.title,
+              description: mergedDescription,
+              ...(mergedTags.length > 0 ? { tags: mergedTags } : {}),
+              ...(nextStartDate ? { startDate: nextStartDate } : {}),
+              ...(nextDueDate ? { dueDate: nextDueDate } : {}),
+              ...(nextRecurrence ? { recurrence: nextRecurrence } : {}),
+            });
+          } else {
+            await patchTodo(task.id, {
+              title: draft.title,
+              notes: mergedDescription,
+              ...(mergedTags.length > 0 ? { tags: mergedTags } : {}),
+              ...(nextStartDate ? { start_date: nextStartDate } : {}),
+              ...(nextDueDate ? { due_date: nextDueDate } : {}),
+              ...(nextRecurrence ? { recurrence: nextRecurrence } : {}),
+            });
+            await syncFromRealHub();
+          }
+        },
+      });
+    },
+    [
+      activeUnifiedSpace?.name,
+      agentMembers,
+      cloudTasks,
+      cloudWorkspace,
+      effectiveActiveThread?.cwd,
+      hubTodos,
+      locale,
+      primaryMachine?.id,
+      recentCwds,
+      resolvedMachines,
+      syncFromRealHub,
+    ],
+  );
+
   const handleUpdateLocalTask = useCallback(
     async (
       taskId: string,
@@ -1777,6 +1901,7 @@ export function PrecisionLiveBridge({
         hubTodos={hubTodos}
         onCreateLocalTask={handleCreateLocalTask}
         onCreatePmBot={handleCreatePmBot}
+        onRetryTaskAiEnrich={handleRetryTaskAiEnrich}
         onUpdateLocalTask={handleUpdateLocalTask}
         onDeleteLocalTask={handleDeleteLocalTask}
         onAssignTaskToBot={handleAssignTaskToBot}

@@ -4801,7 +4801,7 @@ impl MachineManager {
             self.remove_pending(&request_id).await;
             return Err("Target machine is offline or unavailable".into());
         }
-        match tokio::time::timeout(std::time::Duration::from_secs(50), rx).await {
+        match tokio::time::timeout(std::time::Duration::from_secs(95), rx).await {
             Ok(Ok(Ok(PendingResult::TaskDraft(reply)))) => Ok(reply),
             Ok(Ok(Err(err))) => Err(err),
             Ok(Ok(_)) => Err("Unexpected reply type for draft_task".into()),
