@@ -1207,6 +1207,17 @@ export function PrecisionLiveBridge({
       setBotAskError(null);
       try {
         await answerBotAsk(ask.id, answer);
+        const replyLabel =
+          answer.text?.trim() ||
+          (answer.option_id
+            ? (ask.options.find((o) => o.id === answer.option_id)?.label ??
+              answer.option_id)
+            : "");
+        const targetThreadId =
+          effectiveActiveThread?.id || ask.terminal_id || "";
+        if (targetThreadId && replyLabel) {
+          seedOptimisticTurn(targetThreadId, replyLabel);
+        }
         setHubBotAsks((prev) => prev.filter((item) => item.id !== ask.id));
         void syncFromRealHub();
       } catch (err) {
@@ -1226,7 +1237,13 @@ export function PrecisionLiveBridge({
         setAnsweringBotAskId(null);
       }
     },
-    [isZh, setHubBotAsks, syncFromRealHub],
+    [
+      effectiveActiveThread?.id,
+      isZh,
+      seedOptimisticTurn,
+      setHubBotAsks,
+      syncFromRealHub,
+    ],
   );
 
   const handleSkipBotAsk = useCallback(
