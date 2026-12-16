@@ -571,18 +571,33 @@ export class CloudClient {
       headers['X-Offdesk-Team'] = options.teamId
     }
     let response: Response
+    const controller =
+      typeof AbortController !== 'undefined' ? new AbortController() : null
+    const timeoutId = controller
+      ? setTimeout(() => controller.abort(), 20_000)
+      : null
     try {
       response = await this.fetchImpl(url, {
         method,
         headers,
         ...(hasBody ? { body: JSON.stringify(options.body) } : {}),
+        ...(controller ? { signal: controller.signal } : {}),
       })
     } catch (err) {
-      const message = err instanceof Error ? err.message : 'Network request failed'
+      const isAbort =
+        err instanceof Error &&
+        (err.name === 'AbortError' || err.message.toLowerCase().includes('abort'))
+      const message = isAbort
+        ? 'Request timed out after 20s'
+        : err instanceof Error
+          ? err.message
+          : 'Network request failed'
       throw new CloudApiError(`Cloud request failed (${url}): ${message}`, {
         isNetworkError: true,
         cause: err,
       })
+    } finally {
+      if (timeoutId !== null) clearTimeout(timeoutId)
     }
     let parsedBody: unknown = null
     try {
@@ -1481,14 +1496,25 @@ export function createCloudWorkspaceController(
         })
       }
 
+      const fetchTeamTasksWithRetry = async (team: CloudTaskList) => {
+        try {
+          return await client.fetchTasks(team.id)
+        } catch {
+          await new Promise((r) => setTimeout(r, 400))
+          return await client.fetchTasks(team.id)
+        }
+      }
+
       await Promise.all([
-        client.fetchTasks().then((personalTasks) => {
-          replaceListTasksInMap(personalListObj, personalTasks)
-          publishTasks()
-        }),
+        client
+          .fetchTasks()
+          .then((personalTasks) => {
+            replaceListTasksInMap(personalListObj, personalTasks)
+            publishTasks()
+          })
+          .catch(() => {}),
         ...teamLists.map((team) =>
-          client
-            .fetchTasks(team.id)
+          fetchTeamTasksWithRetry(team)
             .then((tTasks) => {
               replaceListTasksInMap(team, tTasks)
               publishTasks()
@@ -1597,7 +1623,12 @@ export function createCloudWorkspaceController(
 
   async function fetchTasksForList(listKey: string): Promise<CloudTaskItem[]> {
     await ensureFreshToken()
-    if (!activeConfig.token) return []
+    if (!activeConfig.token) {
+      throw new CloudApiError('Cloud session unavailable', {
+        status: 401,
+        code: 'UNAUTHENTICATED',
+      })
+    }
     const client = createActiveClient()
     const targetList = snapshot.lists.find(
       (l) => l.key === listKey || l.id === listKey,
