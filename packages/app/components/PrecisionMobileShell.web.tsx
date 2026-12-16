@@ -775,7 +775,7 @@ export function PrecisionMobileShell({
         ) : activeNav === "chat" ? (
           /* Chats list */
           <div
-            className="flex min-h-0 flex-1 flex-col gap-0.5 overflow-y-auto border-t border-border-outline pt-2"
+            className="flex min-h-0 flex-1 flex-col gap-0.5 overflow-x-hidden overflow-y-auto border-t border-border-outline pt-2"
             data-thread-view={threadViewMode}
           >
           <div className="flex items-center justify-between gap-1 px-2 pb-1">
@@ -1004,7 +1004,10 @@ export function PrecisionMobileShell({
                                     }}
                                     className="min-h-[38px] min-w-0 flex-1 px-2 text-[13px]"
                                   >
-                                    {linkedRef ? (
+                                    {linkedRef &&
+                                    !cleanTitle
+                                      .toUpperCase()
+                                      .startsWith(linkedRef.toUpperCase()) ? (
                                       <span className="shrink-0 font-mono text-[11px] font-semibold text-foreground-muted">
                                         {linkedRef}
                                       </span>
@@ -1070,7 +1073,10 @@ export function PrecisionMobileShell({
                       }}
                       className="min-h-[38px] min-w-0 flex-1 text-[13px]"
                     >
-                      {linkedRef ? (
+                      {linkedRef &&
+                      !cleanTitle
+                        .toUpperCase()
+                        .startsWith(linkedRef.toUpperCase()) ? (
                         <span className="shrink-0 font-mono text-[11px] font-semibold text-foreground-muted">
                           {linkedRef}
                         </span>
@@ -1586,18 +1592,6 @@ export function PrecisionMobileShell({
         </div>
 
         <div className="flex shrink-0 items-center gap-1">
-          {showingBotsRoster && onNewAgent ? (
-            <Button
-              variant="outline"
-              size="xs"
-              className="h-7 gap-1 px-2.5 text-xs"
-              data-testid="precision-mobile-bots-header-new-btn"
-              onClick={onNewAgent}
-            >
-              <Plus size={13} strokeWidth={2} />
-              <span>{isZh ? "新建智能体" : "New Agent"}</span>
-            </Button>
-          ) : null}
           {showingConversation && activeAgent && renderAgentDossier ? (
             <IconButton
               variant="outline"

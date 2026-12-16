@@ -1,0 +1,523 @@
+import http from "node:http";
+import fs from "node:fs";
+import path from "node:path";
+import { expect, test, type Page } from "@playwright/test";
+
+const DIST_DIR = path.resolve(process.cwd(), "packages/app/dist");
+
+const MIME: Record<string, string> = {
+  ".html": "text/html; charset=utf-8",
+  ".js": "application/javascript; charset=utf-8",
+  ".css": "text/css; charset=utf-8",
+  ".json": "application/json; charset=utf-8",
+  ".png": "image/png",
+  ".svg": "image/svg+xml",
+  ".ico": "image/x-icon",
+  ".woff2": "font/woff2",
+  ".wasm": "application/wasm",
+};
+
+function startStaticDistServer(): Promise<{ server: http.Server; baseUrl: string }> {
+  return new Promise((resolve, reject) => {
+    if (!fs.existsSync(path.join(DIST_DIR, "index.html"))) {
+      reject(
+        new Error(
+          `Web bundle not found at ${DIST_DIR}. Run "pnpm build" before running layout-guard.`,
+        ),
+      );
+      return;
+    }
+    const server = http.createServer((req, res) => {
+      const urlPath = (req.url || "/").split("?")[0];
+      let filePath = path.join(DIST_DIR, urlPath === "/" ? "index.html" : urlPath);
+      if (!fs.existsSync(filePath) || fs.statSync(filePath).isDirectory()) {
+        filePath = path.join(DIST_DIR, "index.html");
+      }
+      const ext = path.extname(filePath);
+      res.writeHead(200, {
+        "Content-Type": MIME[ext] || "application/octet-stream",
+      });
+      fs.createReadStream(filePath).pipe(res);
+    });
+    server.listen(0, "127.0.0.1", () => {
+      const addr = server.address();
+      if (!addr || typeof addr === "string") {
+        reject(new Error("Failed to bind ephemeral HTTP server"));
+        return;
+      }
+      resolve({ server, baseUrl: `http://127.0.0.1:${addr.port}` });
+    });
+  });
+}
+
+function buildMockFixture() {
+  const nowMs = Date.now();
+  const nowSec = Math.floor(nowMs / 1000);
+  const terminals = [
+    { id: "term-1", machine_id: "m1", title: "OFF-173 盘点旧组件与遗留样式彻底清理", cwd: "/Users/dev/workspaces/ODK", cols: 120, rows: 36, reachable: true, last_active_at: nowMs - 120_000, created_at: nowSec - 3600 },
+    { id: "term-2", machine_id: "m1", title: "ODK重构", cwd: "/Users/dev/workspaces/ODK", cols: 120, rows: 36, reachable: true, last_active_at: nowMs - 660_000, created_at: nowSec - 7200 },
+    { id: "term-3", machine_id: "m1", title: "ZAL-363 广州胖思贸易有限公司独立站增长方案", cwd: "/Users/dev/workspaces/Zalify", cols: 120, rows: 36, reachable: true, last_active_at: nowMs - 1_300_000, created_at: nowSec - 9000 },
+    { id: "term-4", machine_id: "m1", title: "CAN-45 提取视频提示词与多镜头分镜脚本", cwd: "/Users/dev/workspaces/Canva", cols: 120, rows: 36, reachable: true, last_active_at: nowMs - 2_700_000, created_at: nowSec - 10000 },
+    { id: "term-5", machine_id: "m1", title: "这里升级的时候会报404需要排查原因", cwd: "/Users/dev/workspaces/ODK", cols: 120, rows: 36, reachable: true, last_active_at: nowMs - 3_600_000, created_at: nowSec - 11000 },
+    { id: "term-6", machine_id: "m1", title: "horow theme update and cart drawer styling", cwd: "/Users/dev/workspaces/Horow", cols: 120, rows: 36, reachable: true, last_active_at: nowMs - 7_200_000, created_at: nowSec - 12000 },
+    { id: "term-7", machine_id: "m1", title: "ZAL-365 排查 flow 编辑器 show panel 异常", cwd: "/Users/dev/workspaces/Zalify", cols: 120, rows: 36, reachable: true, last_active_at: nowMs - 10_800_000, created_at: nowSec - 13000 },
+    { id: "term-8", machine_id: "m1", title: "MOG-42 重新设计 onboarding 引导流程与埋点", cwd: "/Users/dev/workspaces/Mogiu", cols: 120, rows: 36, reachable: true, last_active_at: nowMs - 14_400_000, created_at: nowSec - 14000 },
+    { id: "term-9", machine_id: "m1", title: "请检查 MCP 工具的连接状态并修复认证超时", cwd: "/Users/dev/workspaces/ODK", cols: 120, rows: 36, reachable: true, last_active_at: nowMs - 18_000_000, created_at: nowSec - 15000 },
+  ];
+
+  const localTaskRefs = terminals.map((t, i) => ({
+    local_ref: `ODK-${100 + i}`,
+    seq: 100 + i,
+    session_id: t.id,
+    title: t.title,
+    created_at: t.created_at,
+    updated_at: Math.floor(t.last_active_at / 1000),
+  }));
+
+  const machines = [
+    {
+      id: "m1",
+      name: "Mac-mini-2.local",
+      os: "macos",
+      status: "online",
+      online: true,
+      connection_visible_to: "all",
+      last_seen: nowSec,
+      capabilities: { pty: true, fs: true },
+    },
+  ];
+
+  const spaces = [
+    { id: "sp-odk", name: "ODK", color: "#2563eb", created_at: nowSec - 86400 },
+    { id: "sp-zalify", name: "Zalify", color: "#16a34a", created_at: nowSec - 86400 },
+  ];
+
+  const bots = [
+    { id: "bot-1", handle: "odk", name: "ODK开发", role: "ODK全栈主程", space_id: "sp-odk", machine_id: "m1", terminal_id: "term-2", status: "working", sessions: [], archived_at: null, created_at: nowSec - 86400 },
+    { id: "bot-2", handle: "odk-pm", name: "ODK PM", role: "项目经理", space_id: "sp-odk", machine_id: "m1", terminal_id: null, status: "idle", sessions: [], archived_at: null, created_at: nowSec - 86400 },
+    { id: "bot-3", handle: "zalify-sales", name: "销售", role: "独立站增长顾问", space_id: "sp-zalify", machine_id: "m1", terminal_id: null, status: "idle", sessions: [], archived_at: null, created_at: nowSec - 86400 },
+    { id: "bot-4", handle: "app-dev", name: "app全栈工程师", role: "移动端研发", space_id: "sp-odk", machine_id: "m1", terminal_id: null, status: "working", sessions: [], archived_at: null, created_at: nowSec - 86400 },
+  ];
+
+  const todos = [
+    {
+      id: "todo-1",
+      ref: "ODK-101",
+      title: "搭建竞品广告监控 API (Meta Ads Library, 基于 Apify)",
+      notes: "需要先确认 Apify Actor 的并发配额与每日拉取频率。",
+      status: "in-progress",
+      start_date: "2026-11-01",
+      due_date: "2026-11-10",
+      recurrence: "FREQ=WEEKLY;BYDAY=TU",
+      tags: ["API", "P0"],
+      created_at: nowSec - 86400,
+      updated_at: nowSec - 300,
+    },
+    {
+      id: "todo-2",
+      ref: "ODK-102",
+      title: "手机端：今日和待确认两页视觉精修",
+      notes: "",
+      status: "not-started",
+      due_date: "2026-12-20",
+      tags: ["Mobile"],
+      created_at: nowSec - 40000,
+      updated_at: nowSec - 1000,
+    },
+  ];
+
+  const drafts = [
+    {
+      id: "draft-1",
+      title: "ODK 对比 Offdesk Cloud 功能与 UI 差距清单",
+      body: "# ODK 对比 Offdesk Cloud\n\n## 核心结论\n- 任务详情已对齐\n- 附件支持应用内预览",
+      status: "active",
+      tags: ["PRD"],
+      created_at: nowSec - 7200,
+      updated_at: nowSec - 600,
+    },
+  ];
+
+  const bootstrap = {
+    snapshot_seq: 1,
+    last_focused_terminal_id: "term-1",
+    machines,
+    terminals,
+    workspace_groups: [],
+    workspace_layouts: [],
+    machine_stats: [],
+    control_leases: [],
+    agent_sessions: [],
+    agent_session_seen: {},
+    agent_browsers: [],
+    agent_runs: [
+      { id: "run-1", terminal_id: "term-1", machine_id: "m1", agent: "claude", status: "working", cwd: "/Users/dev/workspaces/ODK", started_at: nowSec - 300, updated_at: nowSec - 10 },
+      { id: "run-2", terminal_id: "term-2", machine_id: "m1", agent: "antigravity", status: "idle", cwd: "/Users/dev/workspaces/ODK", started_at: nowSec - 7200, updated_at: nowSec - 120 },
+    ],
+    spaces,
+  };
+
+  return {
+    user: { id: "u1", email: "dev@zalify.com", name: "Renyuan Zou" },
+    bootstrap,
+    machines,
+    terminals,
+    spaces,
+    bots,
+    todos,
+    drafts,
+    localTaskRefs,
+  };
+}
+
+async function setupApiMocks(page: Page) {
+  const f = buildMockFixture();
+  await page.route("**/api/**", async (route) => {
+    const p = new URL(route.request().url()).pathname;
+    const json = (data: unknown) =>
+      route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify(data),
+      });
+
+    if (p === "/api/auth/me") return json(f.user);
+    if (p === "/api/bootstrap") return json(f.bootstrap);
+    if (p === "/api/machines") return json(f.machines);
+    if (p === "/api/terminals") return json(f.terminals);
+    if (p === "/api/spaces") return json(f.spaces);
+    if (p === "/api/bots" || p === "/api/agent-sessions" || p === "/api/terminal-bots") return json(f.bots);
+    if (p === "/api/todos") return json(f.todos);
+    if (p === "/api/drafts") return json(f.drafts);
+    if (p === "/api/draft-databases") return json([]);
+    if (p === "/api/local-task-refs") return json(f.localTaskRefs);
+    if (p === "/api/bot-asks" || p === "/api/asks") return json([]);
+    if (p === "/api/settings") return json({ settings: { locale: "zh" } });
+    if (p === "/api/version") return json({ version: "0.50.4", commit: "layout-guard" });
+    if (p === "/api/machines/versions") return json([]);
+    if (p.includes("/usage") || p.includes("/models") || p.includes("/agents")) return json([]);
+    if (p.includes("/fs/list")) {
+      return json({
+        path: "/Users/dev/workspaces/ODK",
+        entries: [
+          { name: "packages", is_dir: true, size: 0 },
+          { name: "README.md", is_dir: false, size: 2048 },
+        ],
+      });
+    }
+    if (
+      p.includes("/comments") ||
+      p.includes("/channels") ||
+      p.includes("/vault") ||
+      p.includes("/devices") ||
+      p.includes("/integrations") ||
+      p.includes("/tokens")
+    ) {
+      return json([]);
+    }
+    if (p.includes("/messages") || p.includes("/transcript")) return json({ messages: [] });
+    return json({});
+  });
+}
+
+interface LayoutFinding {
+  type:
+    | "ERROR_BOUNDARY"
+    | "ROOT_H_OVERFLOW"
+    | "UNINTENDED_H_SCROLLBAR"
+    | "CLIPPED_CONTROL"
+    | "CRUSHED_INPUT"
+    | "OVERLAPPING_CONTROLS";
+  state: string;
+  detail: string;
+}
+
+async function auditLayout(page: Page, stateLabel: string): Promise<LayoutFinding[]> {
+  return page.evaluate((label) => {
+    const findings: LayoutFinding[] = [];
+    const vw = window.innerWidth;
+    const vh = window.innerHeight;
+
+    // 0. Guard against React ErrorBoundary crash screen
+    if ((document.body.innerText || "").includes("error: the app stopped")) {
+      findings.push({
+        type: "ERROR_BOUNDARY",
+        state: label,
+        detail: (document.body.innerText || "").slice(0, 180).replace(/\s+/g, " "),
+      });
+      return findings;
+    }
+
+    const isVisible = (el: Element): boolean => {
+      const style = window.getComputedStyle(el);
+      if (
+        style.display === "none" ||
+        style.visibility === "hidden" ||
+        parseFloat(style.opacity) === 0
+      ) {
+        return false;
+      }
+      const r = el.getBoundingClientRect();
+      return r.width > 1 && r.height > 1;
+    };
+
+    const describeEl = (el: Element): string => {
+      const tid = el.getAttribute("data-testid");
+      const aria = el.getAttribute("aria-label");
+      const tag = el.tagName.toLowerCase();
+      const cls =
+        typeof el.className === "string"
+          ? el.className.split(/\s+/).slice(0, 4).join(".")
+          : "";
+      const text = (el.textContent || "").trim().replace(/\s+/g, " ").slice(0, 28);
+      return `${tag}${tid ? `[data-testid="${tid}"]` : ""}${aria ? `[aria-label="${aria}"]` : ""}${cls ? `.${cls}` : ""}${text ? ` ("${text}")` : ""}`;
+    };
+
+    // Compute visible rectangle after intersecting all overflow clipping ancestors
+    const getVisibleRect = (el: Element) => {
+      const r = el.getBoundingClientRect();
+      let left = Math.max(0, r.left);
+      let right = Math.min(vw, r.right);
+      let top = Math.max(0, r.top);
+      let bottom = Math.min(vh, r.bottom);
+      let cur = el.parentElement;
+      while (cur && cur !== document.body) {
+        const cs = window.getComputedStyle(cur);
+        const cr = cur.getBoundingClientRect();
+        if (/(hidden|auto|scroll|clip)/.test(cs.overflowX)) {
+          left = Math.max(left, cr.left);
+          right = Math.min(right, cr.right);
+        }
+        if (/(hidden|auto|scroll|clip)/.test(cs.overflowY)) {
+          top = Math.max(top, cr.top);
+          bottom = Math.min(bottom, cr.bottom);
+        }
+        cur = cur.parentElement;
+      }
+      return { left, right, top, bottom, width: Math.max(0, right - left), height: Math.max(0, bottom - top) };
+    };
+
+    // 1. Root horizontal overflow
+    if (document.documentElement.scrollWidth > vw + 2) {
+      findings.push({
+        type: "ROOT_H_OVERFLOW",
+        state: label,
+        detail: `document scrollWidth=${document.documentElement.scrollWidth}px > viewport=${vw}px (+${document.documentElement.scrollWidth - vw}px)`,
+      });
+    }
+
+    // 2. Unintended horizontal scrollbar (catches touch pointer-coarse ::after overflows too!)
+    const containers = document.querySelectorAll(
+      "div, aside, header, nav, section, main, [role='dialog']",
+    );
+    const seen = new Set<string>();
+    for (const el of containers) {
+      if (!isVisible(el)) continue;
+      const style = window.getComputedStyle(el);
+      const clsStr = typeof el.className === "string" ? el.className : "";
+      const isIntentionalHScroll =
+        el.tagName === "PRE" ||
+        el.tagName === "CODE" ||
+        el.tagName === "TABLE" ||
+        el.getAttribute("role") === "tablist" ||
+        style.textOverflow === "ellipsis" ||
+        /\b(overflow-x-auto|truncate)\b/.test(clsStr);
+      if (isIntentionalHScroll) continue;
+
+      if (style.overflowX === "auto" || style.overflowX === "scroll") {
+        const diff = Math.round(el.scrollWidth - el.clientWidth);
+        if (diff > 3 && el.clientWidth > 80 && el.children.length > 0) {
+          const key = `${el.tagName}:${el.getAttribute("data-testid") || el.getAttribute("data-thread-view") || clsStr.slice(0, 60)}`;
+          if (seen.has(key)) continue;
+          seen.add(key);
+          findings.push({
+            type: "UNINTENDED_H_SCROLLBAR",
+            state: label,
+            detail: `${describeEl(el)} overflowX=${style.overflowX}: scrollWidth=${el.scrollWidth}px > clientWidth=${el.clientWidth}px (+${diff}px)`,
+          });
+        }
+      }
+    }
+
+    // 3. Interactive controls: clipped horizontally, crushed inputs, or visually overlapping
+    const interactives = document.querySelectorAll(
+      "button, a, input, select, [role='button'], [role='tab']",
+    );
+    const visibleItems: Array<{ el: Element; vr: ReturnType<typeof getVisibleRect> }> = [];
+    for (const el of interactives) {
+      if (!isVisible(el)) continue;
+      const vr = getVisibleRect(el);
+      if (vr.width <= 2 || vr.height <= 2) continue;
+      visibleItems.push({ el, vr });
+
+      if (
+        el.tagName === "INPUT" &&
+        !["checkbox", "radio", "hidden", "file"].includes((el as HTMLInputElement).type) &&
+        el.getBoundingClientRect().width < 44
+      ) {
+        findings.push({
+          type: "CRUSHED_INPUT",
+          state: label,
+          detail: `${describeEl(el)} has narrow width=${Math.round(el.getBoundingClientRect().width)}px`,
+        });
+      }
+    }
+
+    for (let i = 0; i < visibleItems.length; i++) {
+      for (let j = i + 1; j < visibleItems.length; j++) {
+        const a = visibleItems[i];
+        const b = visibleItems[j];
+        if (a.el.contains(b.el) || b.el.contains(a.el)) continue;
+        const aDialog = a.el.closest("[role='dialog']");
+        const bDialog = b.el.closest("[role='dialog']");
+        if (aDialog !== bDialog) continue;
+        const ox = Math.min(a.vr.right, b.vr.right) - Math.max(a.vr.left, b.vr.left);
+        const oy = Math.min(a.vr.bottom, b.vr.bottom) - Math.max(a.vr.top, b.vr.top);
+        if (ox > 6 && oy > 6) {
+          findings.push({
+            type: "OVERLAPPING_CONTROLS",
+            state: label,
+            detail: `${describeEl(a.el)} overlaps ${describeEl(b.el)} by ${Math.round(ox)}x${Math.round(oy)}px`,
+          });
+        }
+      }
+    }
+
+    return findings;
+  }, stateLabel);
+}
+
+const MAC_CHROME = "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome";
+if (!process.env.CI && process.platform === "darwin" && fs.existsSync(MAC_CHROME)) {
+  test.use({ launchOptions: { executablePath: MAC_CHROME } });
+}
+
+test.describe("3-Viewport Touch & Desktop Layout Guard", () => {
+  let server: http.Server;
+  let baseUrl: string;
+
+  test.beforeAll(async () => {
+    const started = await startStaticDistServer();
+    server = started.server;
+    baseUrl = started.baseUrl;
+  });
+
+  test.afterAll(async () => {
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  });
+
+  test("Phone (390x844, pointer:coarse touch) has zero overflow or overlap bugs", async ({
+    browser,
+  }) => {
+    const context = await browser.newContext({
+      viewport: { width: 390, height: 844 },
+      hasTouch: true,
+      isMobile: true,
+    });
+    const page = await context.newPage();
+    await setupApiMocks(page);
+    await page.goto(`${baseUrl}/?token=layout-guard`, { waitUntil: "networkidle" });
+    await page.waitForTimeout(800);
+
+    const allFindings: LayoutFinding[] = [];
+    allFindings.push(...(await auditLayout(page, "phone/chat-initial")));
+
+    // Open mobile Chats drawer (flat & project-grouped)
+    await page.locator('[data-testid="precision-mobile-menu-btn"]').click();
+    await page.waitForTimeout(350);
+    allFindings.push(...(await auditLayout(page, "phone/drawer-flat")));
+
+    const groupBtn = page
+      .locator('[aria-label*="分组"], [aria-label*="Group by project"]')
+      .first();
+    if (await groupBtn.isVisible().catch(() => false)) {
+      await groupBtn.click();
+      await page.waitForTimeout(250);
+      allFindings.push(...(await auditLayout(page, "phone/drawer-grouped")));
+    }
+    await page.keyboard.press("Escape");
+    await page.waitForTimeout(250);
+
+    // Visit primary bottom tabs
+    for (const [nav, labelRe] of [
+      ["bots", /^(Agents|智能体)$/i],
+      ["tasks", /^(Tasks|任务)$/i],
+      ["files", /^(Files|文件)$/i],
+    ] as const) {
+      const btn = page.getByRole("button", { name: labelRe }).first();
+      if (await btn.isVisible().catch(() => false)) {
+        await btn.click();
+        await page.waitForTimeout(400);
+        allFindings.push(...(await auditLayout(page, `phone/nav-${nav}`)));
+      }
+    }
+
+    await context.close();
+    expect(allFindings).toEqual([]);
+  });
+
+  test("Foldable (768x960, pointer:coarse touch) has zero overflow or overlap bugs", async ({
+    browser,
+  }) => {
+    const context = await browser.newContext({
+      viewport: { width: 768, height: 960 },
+      hasTouch: true,
+      isMobile: true,
+    });
+    const page = await context.newPage();
+    await setupApiMocks(page);
+    await page.goto(`${baseUrl}/?token=layout-guard`, { waitUntil: "networkidle" });
+    await page.waitForTimeout(800);
+
+    const allFindings: LayoutFinding[] = [];
+    allFindings.push(...(await auditLayout(page, "foldable/chat-initial")));
+
+    for (const nav of ["bots", "tasks", "files", "settings"] as const) {
+      const btn = page.locator(`[data-testid="precision-nav-${nav}"]`).first();
+      if (await btn.isVisible().catch(() => false)) {
+        await btn.click();
+        await page.waitForTimeout(400);
+        allFindings.push(...(await auditLayout(page, `foldable/nav-${nav}`)));
+      }
+    }
+
+    await context.close();
+    expect(allFindings).toEqual([]);
+  });
+
+  test("Desktop (1440x900) has zero overflow or overlap bugs", async ({ browser }) => {
+    const context = await browser.newContext({
+      viewport: { width: 1440, height: 900 },
+      hasTouch: false,
+      isMobile: false,
+    });
+    const page = await context.newPage();
+    await setupApiMocks(page);
+    await page.goto(`${baseUrl}/?token=layout-guard`, { waitUntil: "networkidle" });
+    await page.waitForTimeout(800);
+
+    const allFindings: LayoutFinding[] = [];
+    allFindings.push(...(await auditLayout(page, "desktop/chat-initial")));
+
+    const groupBtn = page
+      .locator('[aria-label*="分组"], [aria-label*="Group by project"]')
+      .first();
+    if (await groupBtn.isVisible().catch(() => false)) {
+      await groupBtn.click();
+      await page.waitForTimeout(250);
+      allFindings.push(...(await auditLayout(page, "desktop/sidebar-grouped")));
+    }
+
+    for (const nav of ["bots", "tasks", "files", "settings"] as const) {
+      const btn = page.locator(`[data-testid="precision-nav-${nav}"]`).first();
+      if (await btn.isVisible().catch(() => false)) {
+        await btn.click();
+        await page.waitForTimeout(400);
+        allFindings.push(...(await auditLayout(page, `desktop/nav-${nav}`)));
+      }
+    }
+
+    await context.close();
+    expect(allFindings).toEqual([]);
+  });
+});
