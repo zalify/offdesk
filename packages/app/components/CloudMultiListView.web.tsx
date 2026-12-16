@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { isImeComposingEvent } from "@/lib/imeGuard";
 import { extractClipboardImageFiles } from "@/lib/assistantAttach";
@@ -20,6 +20,9 @@ import {
   Cloud,
   Copy,
   Eye,
+  FileAudio,
+  FileText,
+  Film,
   FolderInput,
   Globe,
   ImagePlus,
@@ -69,6 +72,10 @@ import { cn } from "@/lib/cn";
 import { useI18n } from "@/lib/i18n";
 import type { PrecisionAgentMember } from "./PrecisionDesktopShell.web";
 import { renderSafeMarkdownHtml } from "./PrecisionChatPane.web";
+import {
+  classifyAttachmentKind,
+  TaskAttachmentPreviewDialog,
+} from "./TaskAttachmentPreviewDialog.web";
 import {
   ActionChip,
   Badge,
@@ -775,6 +782,29 @@ export interface CloudMultiListViewProps {
   className?: string;
 }
 
+// Module-level blob URL cache for Cloud task attachments so thumbnails and
+// full-resolution previews survive background polling and task switches without flickering.
+const cloudAttachmentBlobCache = new Map<string, string>();
+
+function evictCloudAttachmentBlob(baseUrl: string, attachmentId: string): void {
+  const thumbKey = `${baseUrl}:${attachmentId}:thumb`;
+  const fullKey = `${baseUrl}:${attachmentId}:full`;
+  const urls = new Set<string>();
+  const thumbUrl = cloudAttachmentBlobCache.get(thumbKey);
+  const fullUrl = cloudAttachmentBlobCache.get(fullKey);
+  if (thumbUrl) urls.add(thumbUrl);
+  if (fullUrl) urls.add(fullUrl);
+  cloudAttachmentBlobCache.delete(thumbKey);
+  cloudAttachmentBlobCache.delete(fullKey);
+  for (const url of urls) {
+    try {
+      URL.revokeObjectURL(url);
+    } catch {
+      // Ignore revoke errors.
+    }
+  }
+}
+
 export function CloudMultiListView({
   lists = MOCK_CLOUD_TASK_LISTS,
   tasks = MOCK_CLOUD_TASKS,
@@ -849,8 +879,13 @@ export function CloudMultiListView({
   const [attachmentBlobUrls, setAttachmentBlobUrls] = useState<
     Record<string, string>
   >({});
+  const [previewAttachmentIndex, setPreviewAttachmentIndex] = useState<
+    number | null
+  >(null);
   const [uploadingAttachment, setUploadingAttachment] = useState(false);
   const attachmentInputRef = useRef<HTMLInputElement | null>(null);
+  const cloudWorkspaceRef = useRef(cloudWorkspace);
+  cloudWorkspaceRef.current = cloudWorkspace;
   const [taskFollowers, setTaskFollowers] =
     useState<CloudFollowersResult | null>(null);
   const [togglingFollow, setTogglingFollow] = useState(false);
@@ -1163,27 +1198,40 @@ export function CloudMultiListView({
     }
   };
 
+  const selectedTaskKey = selectedTask?.id ?? null;
+  const cloudBaseUrl = cloudWorkspace?.baseUrl ?? "";
+  const isSelectedTaskCloud = Boolean(
+    selectedTask &&
+      !selectedHubTodo &&
+      !isPromotableLocalTask(selectedTask) &&
+      cloudWorkspace?.status === "connected",
+  );
+
+  // Reset transient per-task UI state only when switching to a different task
+  useEffect(() => {
+    setShareCopied(false);
+    setEditingTitle(false);
+    setPreviewAttachmentIndex(null);
+  }, [selectedTaskKey]);
+
   // Hydrate task comments (Cloud API when connected & cloud task; local Hub SQLite otherwise)
   useEffect(() => {
-    if (!selectedTask) {
+    if (!selectedTaskKey) {
       setTaskComments([]);
       return;
     }
     let cancelled = false;
-    const isCloudTask =
-      !selectedHubTodo &&
-      !isPromotableLocalTask(selectedTask) &&
-      cloudWorkspace?.status === "connected";
-    if (isCloudTask && cloudWorkspace) {
-      void cloudWorkspace
-        .listComments(selectedTask.id)
+    const cw = cloudWorkspaceRef.current;
+    if (isSelectedTaskCloud && cw) {
+      void cw
+        .listComments(selectedTaskKey)
         .then((rows) => {
           if (cancelled) return;
           setTaskComments(
             rows.map((r) => ({
               id: r.id,
               target_kind: "todo",
-              target_id: selectedTask.id,
+              target_id: selectedTaskKey,
               body: r.body,
               author_name: r.authorName,
               via: r.via,
@@ -1193,7 +1241,7 @@ export function CloudMultiListView({
         })
         .catch(() => {});
     } else {
-      void listItemComments("todo", selectedTask.id)
+      void listItemComments("todo", selectedTaskKey)
         .then((rows) => {
           if (!cancelled) setTaskComments(rows);
         })
@@ -1202,43 +1250,54 @@ export function CloudMultiListView({
     return () => {
       cancelled = true;
     };
-  }, [cloudWorkspace, selectedHubTodo, selectedTask?.id]);
+  }, [selectedTaskKey, isSelectedTaskCloud, cloudBaseUrl]);
 
-  // Hydrate Cloud task attachments & followers
+  // Hydrate Cloud task attachments & followers (keyed by task ID + connection, never on every poll)
   useEffect(() => {
-    setShareCopied(false);
-    setEditingTitle(false);
-    if (!selectedTask) {
+    if (!selectedTaskKey || !isSelectedTaskCloud) {
       setTaskAttachments([]);
       setTaskFollowers(null);
       return;
     }
-    const isCloudTask =
-      !selectedHubTodo &&
-      !isPromotableLocalTask(selectedTask) &&
-      cloudWorkspace?.status === "connected";
-    if (!isCloudTask || !cloudWorkspace) {
+    const cw = cloudWorkspaceRef.current;
+    if (!cw) {
       setTaskAttachments([]);
       setTaskFollowers(null);
       return;
     }
     let cancelled = false;
-    const createdBlobUrls: string[] = [];
-    void cloudWorkspace
-      .listAttachments(selectedTask.id)
+    void cw
+      .listAttachments(selectedTaskKey)
       .then(async (items) => {
         if (cancelled) return;
         setTaskAttachments(items);
-        const imageItems = items.filter((a) =>
-          a.contentType.startsWith("image/"),
+        const imageItems = items.filter(
+          (a) => classifyAttachmentKind(a) === "image",
         );
+        // Seed any already-cached thumbnails immediately to avoid flicker
+        const seeded: Record<string, string> = {};
+        const missing: CloudAttachmentItem[] = [];
+        for (const att of imageItems) {
+          const cacheKey = `${cloudBaseUrl}:${att.id}:thumb`;
+          const cached = cloudAttachmentBlobCache.get(cacheKey);
+          if (cached) {
+            seeded[att.id] = cached;
+          } else {
+            missing.push(att);
+          }
+        }
+        if (Object.keys(seeded).length > 0) {
+          setAttachmentBlobUrls((prev) => ({ ...prev, ...seeded }));
+        }
+        if (missing.length === 0) return;
         const pairs = await Promise.all(
-          imageItems.map(async (att) => {
+          missing.map(async (att) => {
             try {
-              const url = await cloudWorkspace.fetchAttachmentBlobUrl(
+              const url = await cw.fetchAttachmentBlobUrl(
                 att.thumbUrl || att.url,
               );
-              createdBlobUrls.push(url);
+              const cacheKey = `${cloudBaseUrl}:${att.id}:thumb`;
+              cloudAttachmentBlobCache.set(cacheKey, url);
               return [att.id, url] as const;
             } catch {
               return null;
@@ -1246,17 +1305,19 @@ export function CloudMultiListView({
           }),
         );
         if (cancelled) return;
-        const map: Record<string, string> = {};
+        const fetched: Record<string, string> = {};
         for (const pair of pairs) {
-          if (pair) map[pair[0]] = pair[1];
+          if (pair) fetched[pair[0]] = pair[1];
         }
-        setAttachmentBlobUrls(map);
+        if (Object.keys(fetched).length > 0) {
+          setAttachmentBlobUrls((prev) => ({ ...prev, ...fetched }));
+        }
       })
       .catch(() => {
         if (!cancelled) setTaskAttachments([]);
       });
-    void cloudWorkspace
-      .listFollowers(selectedTask.id)
+    void cw
+      .listFollowers(selectedTaskKey)
       .then((res) => {
         if (!cancelled) setTaskFollowers(res);
       })
@@ -1265,16 +1326,8 @@ export function CloudMultiListView({
       });
     return () => {
       cancelled = true;
-      for (const url of createdBlobUrls) {
-        try {
-          URL.revokeObjectURL(url);
-        } catch {
-          // Ignore revoke errors.
-        }
-      }
-      setAttachmentBlobUrls({});
     };
-  }, [cloudWorkspace, selectedHubTodo, selectedTask?.id]);
+  }, [selectedTaskKey, isSelectedTaskCloud, cloudBaseUrl]);
 
   const handleUploadTaskAttachments = async (
     task: CloudTaskItem,
@@ -1286,8 +1339,16 @@ export function CloudMultiListView({
       for (const file of Array.from(files)) {
         const created = await cloudWorkspace.uploadAttachment(task.id, file);
         setTaskAttachments((prev) => [...prev, created]);
-        if (created.contentType.startsWith("image/")) {
+        if (classifyAttachmentKind(created) === "image") {
           const blobUrl = URL.createObjectURL(file);
+          cloudAttachmentBlobCache.set(
+            `${cloudBaseUrl}:${created.id}:thumb`,
+            blobUrl,
+          );
+          cloudAttachmentBlobCache.set(
+            `${cloudBaseUrl}:${created.id}:full`,
+            blobUrl,
+          );
           setAttachmentBlobUrls((prev) => ({ ...prev, [created.id]: blobUrl }));
         }
       }
@@ -1305,18 +1366,26 @@ export function CloudMultiListView({
   ) => {
     if (!cloudWorkspace) return;
     setTaskAttachments((prev) => prev.filter((a) => a.id !== attachmentId));
+    setPreviewAttachmentIndex(null);
+    evictCloudAttachmentBlob(cloudBaseUrl, attachmentId);
     await cloudWorkspace.deleteAttachment(task.id, attachmentId).catch(() => {});
   };
 
-  const handleOpenTaskAttachment = async (att: CloudAttachmentItem) => {
-    if (!cloudWorkspace) return;
-    try {
-      const blobUrl = await cloudWorkspace.fetchAttachmentBlobUrl(att.url);
-      window.open(blobUrl, "_blank", "noopener,noreferrer");
-    } catch {
-      // Ignore fetch failure
-    }
-  };
+  const resolveTaskAttachmentFullBlobUrl = useCallback(
+    async (att: CloudAttachmentItem): Promise<string> => {
+      const cacheKey = `${cloudBaseUrl}:${att.id}:full`;
+      const cached = cloudAttachmentBlobCache.get(cacheKey);
+      if (cached) return cached;
+      const cw = cloudWorkspaceRef.current;
+      if (!cw) {
+        throw new Error("Cloud workspace unavailable");
+      }
+      const url = await cw.fetchAttachmentBlobUrl(att.url);
+      cloudAttachmentBlobCache.set(cacheKey, url);
+      return url;
+    },
+    [cloudBaseUrl],
+  );
 
   const handleToggleFollowTask = async (task: CloudTaskItem) => {
     if (!cloudWorkspace || togglingFollow) return;
@@ -2315,18 +2384,24 @@ export function CloudMultiListView({
               </div>
               {taskAttachments.length > 0 ? (
                 <div className="flex flex-wrap gap-2">
-                  {taskAttachments.map((att) => {
-                    const isImg = att.contentType.startsWith("image/");
+                  {taskAttachments.map((att, attIdx) => {
+                    const kind = classifyAttachmentKind(att);
+                    const isImg = kind === "image";
                     const thumb = attachmentBlobUrls[att.id];
                     const sizeKb = Math.max(1, Math.round(att.size / 1024));
                     return (
                       <div
                         key={att.id}
-                        className="group relative flex items-center gap-2 rounded-lg border border-border-outline bg-surface px-2 py-1.5 text-xs"
+                        className="group relative flex items-center gap-2 rounded-lg border border-border-outline bg-surface px-2 py-1.5 text-xs transition-colors hover:border-border-strong hover:bg-surface-hover"
                       >
                         <UnstyledAction
-                          onClick={() => void handleOpenTaskAttachment(att)}
-                          className="flex min-w-0 items-center gap-2 text-left"
+                          onClick={() => setPreviewAttachmentIndex(attIdx)}
+                          className="flex min-w-0 cursor-pointer items-center gap-2 text-left"
+                          aria-label={
+                            isZh
+                              ? `预览附件 ${att.name || ""}`
+                              : `Preview attachment ${att.name || ""}`
+                          }
                         >
                           {isImg && thumb ? (
                             <img
@@ -2334,11 +2409,22 @@ export function CloudMultiListView({
                               alt={att.name || "attachment"}
                               className="h-9 w-9 shrink-0 rounded object-cover"
                             />
+                          ) : kind === "video" ? (
+                            <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded bg-surface-muted text-foreground-muted">
+                              <Film size={15} />
+                            </span>
+                          ) : kind === "audio" ? (
+                            <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded bg-surface-muted text-foreground-muted">
+                              <FileAudio size={15} />
+                            </span>
+                          ) : kind === "pdf" || kind === "text" ? (
+                            <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded bg-surface-muted text-foreground-muted">
+                              <FileText size={15} />
+                            </span>
                           ) : (
-                            <Paperclip
-                              size={13}
-                              className="shrink-0 text-foreground-muted"
-                            />
+                            <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded bg-surface-muted text-foreground-muted">
+                              <Paperclip size={14} />
+                            </span>
                           )}
                           <span className="flex min-w-0 flex-col">
                             <span className="max-w-[160px] truncate font-medium text-foreground">
@@ -2347,9 +2433,15 @@ export function CloudMultiListView({
                                   ? isZh
                                     ? "图片附件"
                                     : "Image"
-                                  : isZh
-                                    ? "文件附件"
-                                    : "File")}
+                                  : kind === "video"
+                                    ? isZh
+                                      ? "视频附件"
+                                      : "Video"
+                                    : kind === "pdf"
+                                      ? "PDF"
+                                      : isZh
+                                        ? "文件附件"
+                                        : "File")}
                             </span>
                             <span className="font-mono text-[10px] text-foreground-muted">
                               {sizeKb >= 1024
@@ -3568,6 +3660,19 @@ export function CloudMultiListView({
           {selectedTask ? renderTaskDetail(selectedTask) : null}
         </SheetPopup>
       </Sheet>
+
+      {/* In-app Task Attachment Preview Dialog (images, videos, PDFs, audio, text & download) */}
+      <TaskAttachmentPreviewDialog
+        open={previewAttachmentIndex !== null}
+        onOpenChange={(nextOpen) => {
+          if (!nextOpen) setPreviewAttachmentIndex(null);
+        }}
+        attachments={taskAttachments}
+        activeIndex={previewAttachmentIndex ?? -1}
+        onSelectIndex={(idx) => setPreviewAttachmentIndex(idx)}
+        resolveBlobUrl={resolveTaskAttachmentFullBlobUrl}
+        isZh={isZh}
+      />
     </section>
   );
 }
