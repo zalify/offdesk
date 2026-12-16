@@ -1109,6 +1109,7 @@ export function PrecisionWorkbench({
         cloudTeamMembers={cloudTeamMembers}
         onSelectAgent={onSelectAgent}
         onHandoffThread={onHandoffThread}
+        onDeleteThread={onDeleteThread}
         relay={resolvedRelay}
         onRelayClick={onRelayClick}
         focusNavRequest={focusTasksNavRequest}

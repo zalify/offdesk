@@ -18,6 +18,7 @@ import {
   Shapes,
   SlidersHorizontal,
   Sparkles,
+  Trash2,
   UserCheck,
   X,
 } from "lucide-react";
@@ -64,6 +65,11 @@ import {
   ActionChip,
   Badge,
   Button,
+  Dialog,
+  DialogBody,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
   IconButton,
   NavRow,
   Popover,
@@ -110,6 +116,7 @@ export interface PrecisionMobileShellProps {
   cloudTeamMembers?: readonly CloudTeamMember[];
   onSelectAgent?: (agent: PrecisionAgentMember) => void;
   onHandoffThread?: (record: LocalAgentTaskRecord) => void;
+  onDeleteThread?: (record: LocalAgentTaskRecord) => void;
   relay?: PrecisionRelayStatus;
   onRelayClick?: () => void;
   renderChat?: (ctx: {
@@ -181,6 +188,7 @@ export function PrecisionMobileShell({
   cloudTeamMembers = [],
   onSelectAgent,
   onHandoffThread,
+  onDeleteThread,
   relay,
   onRelayClick,
   renderChat,
@@ -203,6 +211,8 @@ export function PrecisionMobileShell({
   const [activeNav, setActiveNav] = useState<PrecisionPrimaryView>("chat");
   const [activeStageTab, setActiveStageTab] = useState<PrecisionStageTab>("task");
   const [drawerOpen, setDrawerOpen] = useState(false);
+  const [deleteConfirmThread, setDeleteConfirmThread] =
+    useState<LocalAgentTaskRecord | null>(null);
   const [stageSheetOpen, setStageSheetOpen] = useState(false);
 
   useEffect(() => {
@@ -463,6 +473,7 @@ export function PrecisionMobileShell({
 
   // Slide-over drawer backed by official Coss UI Sheet (native slide motion + Esc + backdrop blur)
   const drawerOverlay = (
+    <>
     <Sheet open={drawerOpen} onOpenChange={setDrawerOpen}>
       <SheetPopup
         side="left"
@@ -967,38 +978,58 @@ export function PrecisionMobileShell({
                                 isZh,
                               );
                               return (
-                                <NavRow
+                                <div
                                   key={rec.id}
-                                  active={active}
-                                  leading={
-                                    <ConversationAgentLogo
-                                      agent={agentBrand}
-                                      size={14}
-                                    />
-                                  }
-                                  trailing={
-                                    ageLabel ? (
-                                      <span className="shrink-0 font-mono text-[11px] tabular-nums text-foreground-muted">
-                                        {ageLabel}
-                                      </span>
-                                    ) : undefined
-                                  }
-                                  onClick={() => {
-                                    onSelectThread(rec);
-                                    setActiveNav("chat");
-                                    setDrawerOpen(false);
-                                  }}
-                                  className="min-h-[38px] shrink-0 px-2 text-[13px]"
+                                  className="flex items-center gap-0.5"
                                 >
-                                  {linkedRef ? (
-                                    <span className="shrink-0 font-mono text-[11px] font-semibold text-foreground-muted">
-                                      {linkedRef}
+                                  <NavRow
+                                    active={active}
+                                    leading={
+                                      <ConversationAgentLogo
+                                        agent={agentBrand}
+                                        size={14}
+                                      />
+                                    }
+                                    trailing={
+                                      ageLabel ? (
+                                        <span className="shrink-0 font-mono text-[11px] tabular-nums text-foreground-muted">
+                                          {ageLabel}
+                                        </span>
+                                      ) : undefined
+                                    }
+                                    onClick={() => {
+                                      onSelectThread(rec);
+                                      setActiveNav("chat");
+                                      setDrawerOpen(false);
+                                    }}
+                                    className="min-h-[38px] min-w-0 flex-1 px-2 text-[13px]"
+                                  >
+                                    {linkedRef ? (
+                                      <span className="shrink-0 font-mono text-[11px] font-semibold text-foreground-muted">
+                                        {linkedRef}
+                                      </span>
+                                    ) : null}
+                                    <span className="min-w-0 flex-1 truncate">
+                                      {cleanTitle}
                                     </span>
+                                  </NavRow>
+                                  {onDeleteThread ? (
+                                    <IconButton
+                                      variant="ghost"
+                                      size="icon-xs"
+                                      data-testid={`precision-mobile-delete-thread-${rec.ref}`}
+                                      onClick={() => setDeleteConfirmThread(rec)}
+                                      aria-label={
+                                        isZh
+                                          ? `关闭并删除对话 ${cleanTitle}`
+                                          : `Close and delete conversation ${cleanTitle}`
+                                      }
+                                      className="h-7 w-7 shrink-0 text-foreground-muted/65 hover:text-danger"
+                                    >
+                                      <Trash2 size={13} strokeWidth={1.8} />
+                                    </IconButton>
                                   ) : null}
-                                  <span className="min-w-0 flex-1 truncate">
-                                    {cleanTitle}
-                                  </span>
-                                </NavRow>
+                                </div>
                               );
                             })}
                           </div>
@@ -1019,35 +1050,52 @@ export function PrecisionMobileShell({
                   isZh,
                 );
                 return (
-                  <NavRow
-                    key={rec.id}
-                    active={active}
-                    leading={
-                      <ConversationAgentLogo agent={agentBrand} size={14} />
-                    }
-                    trailing={
-                      ageLabel ? (
-                        <span className="shrink-0 font-mono text-[11px] tabular-nums text-foreground-muted">
-                          {ageLabel}
+                  <div key={rec.id} className="flex items-center gap-0.5">
+                    <NavRow
+                      active={active}
+                      leading={
+                        <ConversationAgentLogo agent={agentBrand} size={14} />
+                      }
+                      trailing={
+                        ageLabel ? (
+                          <span className="shrink-0 font-mono text-[11px] tabular-nums text-foreground-muted">
+                            {ageLabel}
+                          </span>
+                        ) : undefined
+                      }
+                      onClick={() => {
+                        onSelectThread(rec);
+                        setActiveNav("chat");
+                        setDrawerOpen(false);
+                      }}
+                      className="min-h-[38px] min-w-0 flex-1 text-[13px]"
+                    >
+                      {linkedRef ? (
+                        <span className="shrink-0 font-mono text-[11px] font-semibold text-foreground-muted">
+                          {linkedRef}
                         </span>
-                      ) : undefined
-                    }
-                    onClick={() => {
-                      onSelectThread(rec);
-                      setActiveNav("chat");
-                      setDrawerOpen(false);
-                    }}
-                    className="min-h-[38px] shrink-0 text-[13px]"
-                  >
-                    {linkedRef ? (
-                      <span className="shrink-0 font-mono text-[11px] font-semibold text-foreground-muted">
-                        {linkedRef}
+                      ) : null}
+                      <span className="min-w-0 flex-1 truncate">
+                        {cleanTitle}
                       </span>
+                    </NavRow>
+                    {onDeleteThread ? (
+                      <IconButton
+                        variant="ghost"
+                        size="icon-xs"
+                        data-testid={`precision-mobile-delete-thread-${rec.ref}`}
+                        onClick={() => setDeleteConfirmThread(rec)}
+                        aria-label={
+                          isZh
+                            ? `关闭并删除对话 ${cleanTitle}`
+                            : `Close and delete conversation ${cleanTitle}`
+                        }
+                        className="h-7 w-7 shrink-0 text-foreground-muted/65 hover:text-danger"
+                      >
+                        <Trash2 size={13} strokeWidth={1.8} />
+                      </IconButton>
                     ) : null}
-                    <span className="min-w-0 flex-1 truncate">
-                      {cleanTitle}
-                    </span>
-                  </NavRow>
+                  </div>
                 );
               })}
           </div>
@@ -1109,6 +1157,62 @@ export function PrecisionMobileShell({
         </aside>
       </SheetPopup>
     </Sheet>
+
+    <Dialog
+      open={Boolean(deleteConfirmThread)}
+      onOpenChange={(nextOpen) => {
+        if (!nextOpen) setDeleteConfirmThread(null);
+      }}
+      maxWidth="sm"
+      data-testid="precision-mobile-delete-thread-dialog"
+    >
+      {deleteConfirmThread ? (
+        <>
+          <DialogHeader>
+            <DialogTitle>
+              {isZh ? "关闭并删除对话？" : "Close & delete conversation?"}
+            </DialogTitle>
+          </DialogHeader>
+          <DialogBody className="flex flex-col gap-2 text-sm text-foreground-secondary">
+            <p className="font-medium text-foreground">
+              {cleanConversationTitle(
+                deleteConfirmThread.title,
+                formatThreadDisplayRef(deleteConfirmThread),
+              )}
+            </p>
+            <p className="text-xs text-foreground-muted">
+              {isZh
+                ? "将终止该对话对应的后台会话并从列表中移除，此操作无法撤销。"
+                : "This will terminate the background session and remove the conversation from your list."}
+            </p>
+          </DialogBody>
+          <DialogFooter>
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              onClick={() => setDeleteConfirmThread(null)}
+            >
+              {isZh ? "取消" : "Cancel"}
+            </Button>
+            <Button
+              type="button"
+              variant="destructive"
+              size="sm"
+              data-testid="precision-mobile-confirm-delete-thread"
+              onClick={() => {
+                const target = deleteConfirmThread;
+                setDeleteConfirmThread(null);
+                onDeleteThread?.(target);
+              }}
+            >
+              {isZh ? "关闭并删除" : "Close & delete"}
+            </Button>
+          </DialogFooter>
+        </>
+      ) : null}
+    </Dialog>
+    </>
   );
 
   // ── Foldable unfolded layout (680px–1024px): 56px rail + hinge-safe split ──
@@ -1512,6 +1616,18 @@ export function PrecisionMobileShell({
               aria-label={isZh ? "交给 Agent" : "Hand off to Agent"}
             >
               <UserCheck size={15} strokeWidth={1.8} />
+            </IconButton>
+          ) : null}
+          {showingConversation && !activeAgent && activeThread && onDeleteThread ? (
+            <IconButton
+              variant="outline"
+              size="icon-sm"
+              data-testid="precision-mobile-header-delete-thread-btn"
+              onClick={() => setDeleteConfirmThread(activeThread)}
+              aria-label={isZh ? "关闭并删除对话" : "Close and delete conversation"}
+              className="text-foreground-muted hover:text-danger"
+            >
+              <Trash2 size={15} strokeWidth={1.8} />
             </IconButton>
           ) : null}
           {showingConversation ? (
