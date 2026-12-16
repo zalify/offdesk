@@ -17,7 +17,9 @@ import {
   CardFrameHeader,
   CardPanel,
   Input,
+  StatusDot,
   UnstyledAction,
+  type StatusDotTone,
 } from "@/components/odk-ui";
 
 export interface TaskDocChecklistItem {
@@ -111,17 +113,17 @@ const DEFAULT_TASK_DOC: TaskDocData = {
   ],
 };
 
-function getStatusMeta(status: CloudTaskStatus, isZh: boolean): { dotClass: string; label: string } {
+function getStatusMeta(status: CloudTaskStatus, isZh: boolean): { dotTone: StatusDotTone; label: string } {
   switch (status) {
     case "in-progress":
-      return { dotClass: "odk-dot run", label: isZh ? "进行中" : "In Progress" };
+      return { dotTone: "run", label: isZh ? "进行中" : "In Progress" };
     case "in-review":
-      return { dotClass: "odk-dot wa", label: isZh ? "评审中" : "In Review" };
+      return { dotTone: "wa", label: isZh ? "评审中" : "In Review" };
     case "done":
-      return { dotClass: "odk-dot ok", label: isZh ? "已完成" : "Done" };
+      return { dotTone: "ok", label: isZh ? "已完成" : "Done" };
     case "not-started":
     default:
-      return { dotClass: "odk-dot", label: isZh ? "未开始" : "Not Started" };
+      return { dotTone: "idle", label: isZh ? "未开始" : "Not Started" };
   }
 }
 
@@ -315,7 +317,7 @@ export function TaskDocStage({
             data-testid="task-doc-status"
             className="inline-flex items-center gap-1.5 font-sans text-xs text-foreground-secondary"
           >
-            <span className={statusMeta.dotClass} aria-hidden="true" />
+            <StatusDot tone={statusMeta.dotTone} size="xs" />
             <span>{statusMeta.label}</span>
           </span>
         </div>
@@ -346,10 +348,7 @@ export function TaskDocStage({
               {isZh ? "Agent 与节点" : "Agent & Node"}
             </dt>
             <dd className="m-0 flex min-w-0 items-center gap-1.5 font-mono text-[11.5px] text-foreground-secondary">
-              <span
-                className={task.agentName ? "odk-dot run" : "odk-dot"}
-                aria-hidden="true"
-              />
+              <StatusDot tone={task.agentName ? "run" : "idle"} size="xs" />
               <span className="truncate">
                 {task.agentName
                   ? task.machineName

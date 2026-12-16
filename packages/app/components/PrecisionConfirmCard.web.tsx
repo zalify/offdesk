@@ -1,9 +1,7 @@
 import React, { type CSSProperties } from "react";
-import { colors } from "@/lib/colors";
+import { cn } from "@/lib/cn";
 import { useI18n } from "@/lib/i18n";
-import { rem } from "@/lib/rem";
-import { Button } from "@/components/odk-ui";
-import "./Primitives.css";
+import { Button, StatusDot } from "@/components/odk-ui";
 
 export interface PrecisionConfirmCardProps {
   /** Shell command or tool invocation awaiting approval. */
@@ -28,10 +26,8 @@ export interface PrecisionConfirmCardProps {
 }
 
 /**
- * Offdesk Precision v3 anti-boilerplate neutral confirmation sheet.
- * Pure neutral card surface + 1px hairline border + 6px `.odk-dot.wa` indicator,
- * recessed monospace command tray, and clean footer actions.
- * Zero colored left border, zero yellow alert fill.
+ * Coss UI neutral confirmation card for shell / tool approval.
+ * Built strictly with Coss UI surface tokens + `StatusDot` + `Button`.
  */
 export function PrecisionConfirmCard({
   command,
@@ -52,50 +48,26 @@ export function PrecisionConfirmCard({
   const headerMeta = meta ?? t("confirm.runCommand");
   const accessiblePrompt = t("confirm.runCommandPrompt", { command });
 
-  const rootClassName = className ? `odk-confirm ${className}` : "odk-confirm";
-
   return (
     <section
-      className={rootClassName}
+      className={cn(
+        "flex flex-col overflow-hidden rounded-xl border border-border bg-card text-card-foreground shadow-xs/5",
+        className,
+      )}
       role="region"
       aria-label={accessiblePrompt}
       aria-live="polite"
       data-testid={testId}
       style={style}
     >
-      <header className="odk-confirm-hd">
-        <span
-          style={{
-            display: "inline-flex",
-            alignItems: "center",
-            gap: 8,
-            minWidth: 0,
-          }}
-        >
-          <span className="odk-dot wa" aria-hidden="true" />
-          <span
-            style={{
-              overflow: "hidden",
-              textOverflow: "ellipsis",
-              whiteSpace: "nowrap",
-            }}
-          >
-            {headerTitle}
-          </span>
+      <header className="flex items-center justify-between gap-2 border-b border-border px-3 py-2.5 text-xs font-medium text-foreground">
+        <span className="inline-flex min-w-0 items-center gap-2">
+          <StatusDot tone="wa" size="xs" />
+          <span className="truncate">{headerTitle}</span>
         </span>
         {headerMeta ? (
           <span
-            style={{
-              flexShrink: 0,
-              fontFamily: "var(--font-mono)",
-              fontSize: rem(11),
-              fontWeight: 400,
-              color: colors.fg3,
-              maxWidth: "48%",
-              overflow: "hidden",
-              textOverflow: "ellipsis",
-              whiteSpace: "nowrap",
-            }}
+            className="max-w-[48%] shrink-0 truncate font-mono text-[11px] font-normal text-muted-foreground"
             title={headerMeta}
           >
             {headerMeta}
@@ -104,25 +76,19 @@ export function PrecisionConfirmCard({
       </header>
 
       {detail ? (
-        <div
-          style={{
-            padding: "8px 12px 0",
-            background: colors.bg1,
-            fontFamily: "var(--font-sans)",
-            fontSize: rem(12),
-            lineHeight: 1.45,
-            color: colors.fg2,
-          }}
-        >
+        <div className="bg-muted/50 px-3 pt-2 text-xs leading-relaxed text-muted-foreground">
           {detail}
         </div>
       ) : null}
 
-      <pre className="odk-confirm-cmd" data-testid={`${testId}-command`}>
+      <pre
+        className="m-0 overflow-x-auto whitespace-pre-wrap break-words bg-muted/50 px-3 py-2.5 font-mono text-xs leading-relaxed text-foreground"
+        data-testid={`${testId}-command`}
+      >
         <code>{command}</code>
       </pre>
 
-      <footer className="odk-confirm-ft">
+      <footer className="flex items-center justify-end gap-2 border-t border-border bg-card px-3 py-2">
         {onAllowSession ? (
           <Button
             variant="ghost"

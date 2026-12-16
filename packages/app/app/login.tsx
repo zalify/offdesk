@@ -1,24 +1,55 @@
-import { HubPickerPanel } from "../components/HubPickerPanel";
-import { openOutside } from "../components/DesktopSetup.web";
-import { OldHubNotice } from "../components/OldHubNotice.web";
-import { hubHost, plainScanVerdict, probeHubVersion } from "../lib/hubVersionCheck";
-import { scanWithCleanup } from "../lib/scanLifecycle";
-import { ConnectionRoutesPanel } from "../components/ConnectionRoutesPanel";
-import { isPairingUri, isSecureConnection, secureConnectionStatus, secureConnectionError, forgetSecureConnection } from "../lib/secureTransport";
-import { useEffect, useState } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import { Platform } from "react-native";
-import { getAuthProviders, redeemLoginCode, type AuthProviders } from "../lib/api";
+import {
+  AlertCircle,
+  ArrowLeft,
+  ExternalLink,
+  QrCode,
+  Server,
+} from "lucide-react";
+import { HubPickerPanel } from "../components/HubPickerPanel";
+import { OldHubNotice } from "../components/OldHubNotice.web";
+import { ConnectionRoutesPanel } from "../components/ConnectionRoutesPanel";
+import {
+  Alert,
+  AlertDescription,
+  Badge,
+  Button,
+  CardFrame,
+  CardPanel,
+  Input,
+  Separator,
+  StatusDot,
+  Wordmark,
+} from "@/components/odk-ui";
+import {
+  hubHost,
+  plainScanVerdict,
+  probeHubVersion,
+} from "../lib/hubVersionCheck";
+import { scanWithCleanup } from "../lib/scanLifecycle";
+import {
+  isPairingUri,
+  isSecureConnection,
+  secureConnectionStatus,
+  secureConnectionError,
+  forgetSecureConnection,
+} from "../lib/secureTransport";
+import {
+  getAuthProviders,
+  redeemLoginCode,
+  type AuthProviders,
+} from "../lib/api";
 import { useAuth } from "../lib/auth";
 import { codeFromLink, tokenFromLink } from "../lib/desktopHub";
+import { openExternalUrl } from "../lib/openExternalUrl";
 import { isBundledOrigin, isTauri, isTauriMobile } from "../lib/platform";
 import { getServerUrl, setServerUrl } from "../lib/serverUrl";
 import { useMobileHubSwitch } from "../lib/useMobileHubSwitch";
-import { Body, Button, Card, Display, Eyebrow, Wordmark, fontDisplay, inputStyle } from "../components/Primitives.web";
-import { colors } from "../lib/colors";
-import { rem } from "../lib/rem";
 
 // The LAN setup guide's sign-in step: where the link comes from.
-const SIGN_IN_DOC_URL = "https://github.com/zalify/offdesk/blob/main/docs/setup-lan.md#3-open-it-on-your-phone";
+const SIGN_IN_DOC_URL =
+  "https://github.com/zalify/offdesk/blob/main/docs/setup-lan.md#3-open-it-on-your-phone";
 
 type OAuthProvider = "github" | "google";
 
@@ -26,6 +57,14 @@ const PROVIDERS: { value: OAuthProvider; label: string }[] = [
   { value: "github", label: "Sign in with GitHub" },
   { value: "google", label: "Sign in with Google" },
 ];
+
+function formatHost(url: string): string {
+  try {
+    return new URL(url).host || url;
+  } catch {
+    return url.replace(/^https?:\/\//i, "").replace(/\/+$/, "");
+  }
+}
 
 export default function LoginScreen({
   onBecomeHub,
@@ -88,7 +127,9 @@ export default function LoginScreen({
         // buttons that could not work.
         if (!cancelled) {
           setProviders({ github: false, google: false, link: false });
-          setProvidersError("Could not ask this hub how it signs people in. Is it running?");
+          setProvidersError(
+            "Could not ask this Hub how it signs people in. Is it running?",
+          );
         }
       });
     return () => {
@@ -98,9 +139,14 @@ export default function LoginScreen({
 
   const [pairingUri, setPairingUri] = useState<string | null>(null);
   const [showSavedHubs, setShowSavedHubs] = useState(false);
-  const pair = async (uri: string) => { setPairingUri(uri); };
+  const pair = async (uri: string) => {
+    setPairingUri(uri);
+  };
   const handleHubConnect = () => {
-    if (isPairingUri(serverUrlInput)) { void pair(serverUrlInput.trim()); return; }
+    if (isPairingUri(serverUrlInput)) {
+      void pair(serverUrlInput.trim());
+      return;
+    }
     setConnecting(true);
     setHubError(null);
     void import("@tauri-apps/api/core")
@@ -126,18 +172,24 @@ export default function LoginScreen({
   const handleOpenLink = () => openLink(pastedLink.trim());
   const openLink = (raw: string) => {
     if (isPairingUri(raw)) {
-      setLinkError("This is an encrypted pairing code. Open the Offdesk app’s connection screen and choose Scan QR Code, or paste the pairing link there. It cannot sign in to this browser page.");
+      setLinkError(
+        "This is an encrypted pairing code. Open the Offdesk app’s connection screen and choose Scan QR Code, or paste the pairing link there. It cannot sign in to this browser page.",
+      );
       return;
     }
     let url: URL;
     try {
       url = new URL(raw);
     } catch {
-      setLinkError("That is not a link. Paste the whole thing, starting with http.");
+      setLinkError(
+        "That is not a link. Paste the whole thing, starting with http.",
+      );
       return;
     }
     if (!url.searchParams.has("token") && !url.searchParams.has("code")) {
-      setLinkError("That link has no ?token= or ?code= in it. Copy the whole line the hub printed.");
+      setLinkError(
+        "That link has no ?token= or ?code= in it. Copy the whole line the Hub printed.",
+      );
       return;
     }
     if (url.origin === window.location.origin) {
@@ -146,30 +198,31 @@ export default function LoginScreen({
     }
     setLinkError(
       inMobileApp
-        ? `That link is for ${url.origin}, not this hub. Switch hub, then paste it there.`
-        : `That link is for ${url.origin}, not this hub. Open it in the browser instead.`,
+        ? `That link is for ${url.origin}, not this Hub. Switch Hub, then paste it there.`
+        : `That link is for ${url.origin}, not this Hub. Open it in the browser instead.`,
     );
   };
+
   // iOS keeps the local-network switch in the app's Settings page; the
   // scanner plugin already knows how to open it, and the app's own origin
   // is allowed to ask.
   const openSettings = async () => {
     try {
-      const { openAppSettings } = await import("@tauri-apps/plugin-barcode-scanner");
+      const { openAppSettings } = await import(
+        "@tauri-apps/plugin-barcode-scanner"
+      );
       await openAppSettings();
     } catch {
       // Nothing to do: the message already says where the switch is.
     }
   };
-  const { switchHub: handleSwitchHub, switching: switchingHub, error: switchHubError } = useMobileHubSwitch();
+  const {
+    switchHub: handleSwitchHub,
+    switching: switchingHub,
+    error: switchHubError,
+  } = useMobileHubSwitch();
 
-  // The phone's camera, in the app: reads the code the hub's page shows —
-  // the sign-in link, with the token on it — so nothing is typed. Only the
-  // app has a camera to offer; a browser tab uses the system camera app,
-  // which opens the link by itself.
   const [scanError, setScanError] = useState<string | null>(null);
-  // Errors from the plugin arrive as objects, not Error instances; String()
-  // on those is "[object Object]", which tells nobody anything.
   const describe = (error: unknown): string => {
     if (error instanceof Error) return error.message;
     if (typeof error === "string") return error;
@@ -185,11 +238,14 @@ export default function LoginScreen({
   const scanCode = async (): Promise<string | null> => {
     setScanError(null);
     try {
-      const { scan, cancel, Format, checkPermissions, requestPermissions, openAppSettings } =
-        await import("@tauri-apps/plugin-barcode-scanner");
-      // The camera has to be asked for before it is used; scan() alone does
-      // not put the system prompt up. Denied once, the prompt is gone for
-      // good on Android and only the app's settings page can undo it.
+      const {
+        scan,
+        cancel,
+        Format,
+        checkPermissions,
+        requestPermissions,
+        openAppSettings,
+      } = await import("@tauri-apps/plugin-barcode-scanner");
       let permission = await checkPermissions();
       if (permission !== "granted") {
         permission = await requestPermissions();
@@ -208,12 +264,11 @@ export default function LoginScreen({
       return result.content?.trim() || null;
     } catch (error) {
       const text = describe(error);
-      setScanError(
-        /cancel/i.test(text) ? null : `Could not scan: ${text}`,
-      );
+      setScanError(/cancel/i.test(text) ? null : `Could not scan: ${text}`);
       return null;
     }
   };
+
   const openScannedHub = (url: string) => {
     setConnecting(true);
     setHubError(null);
@@ -224,10 +279,13 @@ export default function LoginScreen({
         setConnecting(false);
       });
   };
-  // A browser code hands this WebView to the hub, which then shows the
-  // interface built into it. An older hub gets P01 first instead of quietly
-  // showing an older interface; a hub that cannot be asked opens as before.
-  const [oldHub, setOldHub] = useState<{ url: string; host: string; hub: string | null; target: string } | null>(null);
+
+  const [oldHub, setOldHub] = useState<{
+    url: string;
+    host: string;
+    hub: string | null;
+    target: string;
+  } | null>(null);
   const [appVersion, setAppVersion] = useState<string | null>(null);
   useEffect(() => {
     if (!needsHub) return;
@@ -236,19 +294,29 @@ export default function LoginScreen({
       .then(setAppVersion)
       .catch(() => {});
   }, [needsHub]);
+
   const connectScanned = async (content: string) => {
     setServerUrlInput(content);
-    if (isPairingUri(content)) { await pair(content); return; }
+    if (isPairingUri(content)) {
+      await pair(content);
+      return;
+    }
     setConnecting(true);
     setHubError(null);
     const verdict = plainScanVerdict(await probeHubVersion(content));
     if (verdict.kind === "older") {
       setConnecting(false);
-      setOldHub({ url: content, host: hubHost(content), hub: verdict.hub, target: verdict.target });
+      setOldHub({
+        url: content,
+        host: hubHost(content),
+        hub: verdict.hub,
+        target: verdict.target,
+      });
       return;
     }
     openScannedHub(content);
   };
+
   const handleScanForHub = async () => {
     const content = await scanCode();
     if (content) await connectScanned(content);
@@ -256,10 +324,10 @@ export default function LoginScreen({
   const handleScanEncrypted = async () => {
     const content = await scanCode();
     if (!content) return;
-    // The same hub's browser code again is not what the notice asked for;
-    // any other code (encrypted, or another hub) starts over as a scan.
     if (!isPairingUri(content) && oldHub && hubHost(content) === oldHub.host) {
-      setScanError(`That is the browser code again. On ${oldHub.host}, open settings › phone and scan the encrypted code.`);
+      setScanError(
+        `That is the browser code again. On ${oldHub.host}, open Settings → Phone and scan the encrypted code.`,
+      );
       return;
     }
     setOldHub(null);
@@ -280,32 +348,38 @@ export default function LoginScreen({
     });
   };
 
-  // The desktop app, handed the link the hub printed: the origin is the hub,
-  // and the token (or the code the QR carries) is the sign-in. Nothing else
-  // to type, and no browser round-trip.
   const [desktopLink, setDesktopLink] = useState("");
   const [desktopLinkError, setDesktopLinkError] = useState<string | null>(null);
   const handleDesktopLink = () => {
     const raw = desktopLink.trim();
-    if (isPairingUri(raw)) { void pair(raw); return; }
+    if (isPairingUri(raw)) {
+      void pair(raw);
+      return;
+    }
     let origin: string;
     try {
       origin = new URL(raw).origin;
     } catch {
-      setDesktopLinkError("That is not a link. Paste the whole thing, starting with http.");
+      setDesktopLinkError(
+        "That is not a link. Paste the whole thing, starting with http.",
+      );
       return;
     }
     const token = tokenFromLink(raw);
     const code = codeFromLink(raw);
     if (!token && !code) {
-      setDesktopLinkError("That link has no ?token= or ?code= in it. Copy the whole line the hub printed.");
+      setDesktopLinkError(
+        "That link has no ?token= or ?code= in it. Copy the whole line the Hub printed.",
+      );
       return;
     }
     setDesktopLinkError(null);
     setConnecting(true);
     const signIn = token
       ? loginWithToken(origin, token)
-      : redeemLoginCode(origin, code as string).then((redeemed) => loginWithToken(origin, redeemed));
+      : redeemLoginCode(origin, code as string).then((redeemed) =>
+          loginWithToken(origin, redeemed),
+        );
     signIn.catch((error: unknown) => {
       setDesktopLinkError(String(error));
       setConnecting(false);
@@ -325,58 +399,66 @@ export default function LoginScreen({
       });
   };
 
-  // One frame for every sign-in (D11): a 6px panel on wide screens, the
-  // whole screen on a phone (P01/P02).
-  const frame = (children: React.ReactNode) => (
-    <div
-      style={{
-        flex: 1,
-        minHeight: "100vh",
-        display: "flex",
-        flexDirection: "column",
-        background: colors.bg0,
-        boxSizing: "border-box",
-        overflow: "auto",
-      }}
-    >
-      <div style={{ margin: "auto", width: "100%", maxWidth: 480, padding: "32px 16px", boxSizing: "border-box" }}>
-        <div className="odk-panel odk-signin" style={{ display: "flex", flexDirection: "column", gap: 16, padding: 40 }}>{children}</div>
+  const frame = (children: ReactNode) => (
+    <div className="flex min-h-screen flex-1 flex-col overflow-auto bg-background font-sans text-foreground">
+      <div className="mx-auto my-auto w-full max-w-[460px] px-4 pt-[calc(env(safe-area-inset-top)+20px)] pb-[calc(env(safe-area-inset-bottom)+28px)] sm:px-6 sm:py-10">
+        <div className="flex flex-col gap-5 sm:rounded-2xl sm:border sm:border-border sm:bg-card sm:p-7 sm:shadow-xs/5">
+          {children}
+        </div>
       </div>
     </div>
   );
+
   const rule = (text: string) => (
-    <div style={{ display: "flex", alignItems: "center", gap: 12, margin: "4px 0" }}>
-      <div style={{ flexGrow: 1, height: 1, background: colors.lineSoft }} />
-      <span style={{ fontFamily: fontDisplay, fontSize: rem(12), color: colors.fg3 }}>{text}</span>
-      <div style={{ flexGrow: 1, height: 1, background: colors.lineSoft }} />
+    <div className="my-1 flex items-center gap-3">
+      <Separator className="flex-1" />
+      <span className="shrink-0 text-xs text-muted-foreground">{text}</span>
+      <Separator className="flex-1" />
     </div>
   );
-  const note = (text: string, tone: "muted" | "error" = "muted") => (
-    <Body size={13} style={{ color: tone === "error" ? colors.err : colors.fg2 }}>
-      {text}
-    </Body>
+
+  const errorBanner = (text: string) => (
+    <Alert variant="error">
+      <AlertCircle aria-hidden="true" />
+      <AlertDescription>{text}</AlertDescription>
+    </Alert>
   );
 
-  // The phone app with a hub it could not reach: name what is in the way
-  // before offering the address field again. iOS answers a refused Local
-  // Network permission with "no route to host", which mobile_hub.rs turns
-  // into a message naming the switches; anything else is the hub or the
-  // network.
   const [retyping, setRetyping] = useState(false);
   const blockedMessage = hubError ?? (savedHub && !retyping ? "launch" : null);
-  const permissionBlocked = blockedMessage !== null && /Local Network/.test(blockedMessage);
+  const permissionBlocked =
+    blockedMessage !== null && /Local Network/.test(blockedMessage);
   const handleRetry = () => {
     setHubError(null);
     handleHubConnect();
   };
 
-  if (pairingUri !== null || showSavedHubs) return frame(<>
-    <Wordmark />
-    <Eyebrow prompt>hubs</Eyebrow>
-    <Display size={30}>Hubs & connections</Display>
-    <HubPickerPanel initialUri={pairingUri ?? ""} />
-    <Button kind="ghost" onClick={() => { setPairingUri(null); setShowSavedHubs(false); }}>Back</Button>
-  </>);
+  if (pairingUri !== null || showSavedHubs) {
+    return frame(
+      <>
+        <div className="flex items-center justify-between gap-2">
+          <Wordmark size={16} />
+          <Button
+            variant="ghost"
+            size="sm"
+            onClick={() => {
+              setPairingUri(null);
+              setShowSavedHubs(false);
+            }}
+          >
+            <ArrowLeft aria-hidden="true" />
+            <span>Back</span>
+          </Button>
+        </div>
+        <div className="flex flex-col gap-1">
+          <h1 className="m-0 text-xl font-semibold tracking-tight text-foreground">
+            Hubs &amp; connections
+          </h1>
+        </div>
+        <HubPickerPanel initialUri={pairingUri ?? ""} />
+      </>,
+    );
+  }
 
   if (needsHub && oldHub) {
     return (
@@ -403,87 +485,205 @@ export default function LoginScreen({
   }
 
   if (isSecureConnection()) {
-    return frame(<>
-      <Wordmark />
-      <Eyebrow prompt>reconnecting</Eyebrow>
-      <Display size={28}>Encrypted connection</Display>
-      <Body>{secureConnectionStatus()?.endpoint.hub_url ?? "Your paired Hub"}</Body>
-      <Body size={14}>{secureConnectionError() ?? "Could not reconnect. Check that your Hub is running, then try again."}</Body>
-      <ConnectionRoutesPanel onSwitched={() => {
-        const url = secureConnectionStatus()?.endpoint.hub_url;
-        if (url) void loginWithToken(url, "secure-session").catch(error => setHubError(String(error)));
-      }} />
-      <Button onClick={() => window.location.reload()}>Try again</Button>
-      <Button kind="secondary" onClick={() => setShowSavedHubs(true)}>Choose another Hub</Button>
-      <Button kind="ghost" disabled={connecting} onClick={() => {
-        setConnecting(true);
-        void forgetSecureConnection().then(async () => {
-          localStorage.removeItem("offdesk:server_url");
-          if (isTauriMobile()) { const { invoke } = await import("@tauri-apps/api/core"); await invoke("clear_mobile_hub_url"); }
-          else window.location.reload();
-        }).catch((error) => { setHubError(String(error)); setConnecting(false); });
-      }}>Forget connection and pair again</Button>
-      {hubError ? note(hubError, "error") : null}
-    </>);
+    const hubUrl = secureConnectionStatus()?.endpoint.hub_url ?? null;
+    const statusErr =
+      secureConnectionError() ??
+      "Could not reconnect. Check that your Hub is running, then try again.";
+
+    return frame(
+      <>
+        <div className="flex items-center justify-between gap-2">
+          <Wordmark size={16} />
+          <Badge variant="warning">
+            <StatusDot tone="wa" size="xs" />
+            <span>Reconnecting</span>
+          </Badge>
+        </div>
+
+        <div className="flex flex-col gap-1">
+          <h1 className="m-0 text-2xl font-semibold tracking-tight text-foreground">
+            Encrypted connection
+          </h1>
+          <p
+            className="m-0 truncate font-mono text-xs text-muted-foreground"
+            title={hubUrl ?? undefined}
+          >
+            {hubUrl ? formatHost(hubUrl) : "Your paired Hub"}
+          </p>
+        </div>
+
+        <Alert variant="error">
+          <AlertCircle aria-hidden="true" />
+          <AlertDescription>{statusErr}</AlertDescription>
+        </Alert>
+
+        <ConnectionRoutesPanel
+          onSwitched={() => {
+            const url = secureConnectionStatus()?.endpoint.hub_url;
+            if (url) {
+              void loginWithToken(url, "secure-session").catch((error) =>
+                setHubError(String(error)),
+              );
+            }
+          }}
+        />
+
+        <div className="flex flex-col gap-2 pt-1">
+          <Button
+            variant="primary"
+            size="lg"
+            fullWidth
+            onClick={() => window.location.reload()}
+          >
+            Try again
+          </Button>
+          <Button
+            variant="outline"
+            size="lg"
+            fullWidth
+            onClick={() => setShowSavedHubs(true)}
+          >
+            Choose another Hub
+          </Button>
+          <Button
+            variant="ghost"
+            fullWidth
+            disabled={connecting}
+            onClick={() => {
+              setConnecting(true);
+              void forgetSecureConnection()
+                .then(async () => {
+                  localStorage.removeItem("offdesk:server_url");
+                  if (isTauriMobile()) {
+                    const { invoke } = await import("@tauri-apps/api/core");
+                    await invoke("clear_mobile_hub_url");
+                  } else {
+                    window.location.reload();
+                  }
+                })
+                .catch((error) => {
+                  setHubError(String(error));
+                  setConnecting(false);
+                });
+            }}
+          >
+            Forget connection and pair again
+          </Button>
+        </div>
+
+        {hubError ? errorBanner(hubError) : null}
+      </>,
+    );
   }
 
-  if (needsHub && blockedMessage && !retyping && !isPairingUri(serverUrlInput)) {
+  if (
+    needsHub &&
+    blockedMessage &&
+    !retyping &&
+    !isPairingUri(serverUrlInput)
+  ) {
     const address = (() => {
       try {
-        return new URL(serverUrlInput.includes("://") ? serverUrlInput : `http://${serverUrlInput}`).host;
+        return new URL(
+          serverUrlInput.includes("://")
+            ? serverUrlInput
+            : `http://${serverUrlInput}`,
+        ).host;
       } catch {
         return serverUrlInput;
       }
     })();
-    const step = (n: string, title: string, sub: string) => (
-      <div style={{ display: "flex", gap: 12, alignItems: "flex-start" }}>
-        <span style={{ flexShrink: 0, fontFamily: fontDisplay, fontSize: rem(14), fontWeight: 500, color: colors.accent }}>{n}.</span>
-        <div style={{ display: "flex", flexDirection: "column", gap: 4 }}>
-          <div style={{ fontFamily: fontDisplay, fontSize: rem(14), fontWeight: 600, color: colors.fg0 }}>{title}</div>
-          <Body size={13}>{sub}</Body>
+
+    const stepRow = (n: string, title: string, sub: string) => (
+      <div className="flex items-start gap-3">
+        <Badge variant="secondary" className="mt-0.5 shrink-0 font-mono">
+          {n}
+        </Badge>
+        <div className="flex min-w-0 flex-1 flex-col gap-0.5">
+          <div className="text-sm font-medium text-foreground">{title}</div>
+          <p className="m-0 text-xs leading-relaxed text-muted-foreground">
+            {sub}
+          </p>
         </div>
       </div>
     );
+
     return frame(
       <>
-        <Wordmark />
-        <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
-          <Eyebrow color={colors.err}>error: can't reach the hub</Eyebrow>
-          <Display size={28}>
+        <div className="flex items-center justify-between gap-2">
+          <Wordmark size={16} />
+          <Badge variant="error">Can’t reach Hub</Badge>
+        </div>
+
+        <div className="flex flex-col gap-2">
+          <h1 className="m-0 text-2xl font-semibold tracking-tight text-foreground">
             {permissionBlocked
-              ? "The hub is there. This phone isn't allowed to see it yet."
+              ? "The Hub is there. This phone isn’t allowed to see it yet."
               : "Nothing answered at that address."}
-          </Display>
-          <div style={{ alignSelf: "flex-start", maxWidth: "100%", boxSizing: "border-box", display: "flex", alignItems: "center", gap: 8, padding: "6px 12px", borderRadius: 3, border: `1px dashed ${colors.line}`, fontFamily: fontDisplay, fontSize: rem(12), color: colors.fg2 }}>
-            <span aria-hidden="true" style={{ color: colors.fg3 }}>○</span>
-            <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{address}</span>
-            <span style={{ color: colors.fg3, flexShrink: 0 }}>
-              · {blockedMessage === "launch" ? "not reached on launch" : "not reached"}
+          </h1>
+          <div className="inline-flex max-w-full items-center gap-2 self-start rounded-lg border border-dashed border-border bg-muted/40 px-3 py-1.5 font-mono text-xs text-muted-foreground">
+            <StatusDot tone="offline" size="xs" />
+            <span className="truncate">{address}</span>
+            <span className="shrink-0">
+              ·{" "}
+              {blockedMessage === "launch"
+                ? "Not reached on launch"
+                : "Not reached"}
             </span>
           </div>
         </div>
+
         {permissionBlocked ? (
-          <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
-            <Body size={14}>Two switches on a phone can block a hub on your own Wi-Fi:</Body>
-            {step("1", "allow local network", "Settings → Apps → Offdesk Dev → Local Network. iOS asks once, and a No sticks until you flip it here.")}
-            {step("2", "allow wi‑fi and mobile data", "On phones sold in China: Settings → Offdesk Dev → Wireless Data → WLAN & Cellular.")}
-          </div>
+          <CardFrame>
+            <CardPanel className="flex flex-col gap-3">
+              <p className="m-0 text-xs text-muted-foreground">
+                Two switches on a phone can block a Hub on your own Wi-Fi:
+              </p>
+              {stepRow(
+                "1",
+                "Allow Local Network",
+                "Settings → Apps → Offdesk Dev → Local Network. iOS asks once, and a No sticks until you flip it here.",
+              )}
+              {stepRow(
+                "2",
+                "Allow Wi-Fi and mobile data",
+                "On phones sold in China: Settings → Offdesk Dev → Wireless Data → WLAN & Cellular.",
+              )}
+            </CardPanel>
+          </CardFrame>
         ) : (
-          <Body size={14}>
+          <p className="m-0 text-sm leading-relaxed text-muted-foreground">
             {blockedMessage === "launch"
-              ? "Check that the hub is running and that this phone is on the same network as it."
+              ? "Check that the Hub is running and that this phone is on the same network as it."
               : blockedMessage}
-          </Body>
+          </p>
         )}
-        <div style={{ display: "flex", flexDirection: "column", gap: 8, marginTop: 8 }}>
+
+        <div className="flex flex-col gap-2 pt-1">
           {permissionBlocked ? (
-            <Button onClick={() => void openSettings()} style={{ height: 48 }}>Open Settings</Button>
+            <Button
+              variant="primary"
+              size="lg"
+              fullWidth
+              onClick={() => void openSettings()}
+            >
+              Open Settings
+            </Button>
           ) : null}
-          <div style={{ display: "grid", gridTemplateColumns: "repeat(2, minmax(0, 1fr))", gap: 8 }}>
-            <Button kind={permissionBlocked ? "secondary" : "primary"} onClick={handleRetry} disabled={connecting} style={{ height: 44 }}>
+          <div className="grid grid-cols-2 gap-2">
+            <Button
+              variant={permissionBlocked ? "outline" : "primary"}
+              size="lg"
+              onClick={handleRetry}
+              disabled={connecting}
+            >
               {connecting ? "Trying…" : "Try again"}
             </Button>
-            <Button kind="ghost" onClick={() => setRetyping(true)} style={{ height: 44 }}>
+            <Button
+              variant="ghost"
+              size="lg"
+              onClick={() => setRetyping(true)}
+            >
               Use another address
             </Button>
           </div>
@@ -495,43 +695,76 @@ export default function LoginScreen({
   if (needsHub) {
     return frame(
       <>
-        <Wordmark />
-        <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
-          <Eyebrow prompt>welcome</Eyebrow>
-          <Display size={32} cursor>Your terminal stays home.</Display>
-          <Body>
-            Point this at the code your hub shows: on the Mac's screen, or in its menu bar under Show the phone
-            code. That's the sign-in, nothing to type.
-          </Body>
+        <Wordmark size={16} />
+        <div className="flex flex-col gap-1.5">
+          <h1 className="m-0 text-2xl font-semibold tracking-tight text-foreground">
+            Your terminal stays home.
+          </h1>
+          <p className="m-0 text-sm leading-relaxed text-muted-foreground">
+            Point this at the code your Hub shows: on the Mac’s screen, or in
+            its menu bar under Show the phone code. That’s the sign-in, nothing
+            to type.
+          </p>
         </div>
-        <Button onClick={() => void handleScanForHub()} disabled={connecting} style={{ height: 48 }}>
-          Scan the code
-        </Button>
-        <Button kind="secondary" onClick={() => setShowSavedHubs(true)} style={{ height: 48 }}>Saved Hubs</Button>
-        {scanError ? note(scanError, "error") : null}
-        {hubError ? note(hubError, "error") : null}
-        {rule("no code handy?")}
-        <label htmlFor="hub-address" className="odk-label">hub address or pairing link</label>
-        <div style={{ display: "flex", gap: 8 }}>
-        <input
-          id="hub-address"
-          type="url"
-          value={serverUrlInput}
-          onChange={(event) => setServerUrlInput(event.target.value)}
-          onKeyDown={(event) => {
-            if (event.key === "Enter") handleHubConnect();
-          }}
-          placeholder="Hub address or offdesk://pair?…"
-          autoCapitalize="none"
-          autoCorrect="off"
-          spellCheck={false}
-          inputMode="url"
-          className="odk-input"
-          style={{ flex: 1, minWidth: 0, height: 44 }}
-        />
-        <Button kind="secondary" onClick={handleHubConnect} disabled={connecting || !serverUrlInput.trim()} style={{ height: 44 }}>
-          {connecting ? "Connecting…" : "Connect"}
-        </Button>
+
+        <div className="flex flex-col gap-2">
+          <Button
+            variant="primary"
+            size="lg"
+            fullWidth
+            onClick={() => void handleScanForHub()}
+            disabled={connecting}
+          >
+            <QrCode aria-hidden="true" />
+            <span>Scan the code</span>
+          </Button>
+          <Button
+            variant="outline"
+            size="lg"
+            fullWidth
+            onClick={() => setShowSavedHubs(true)}
+          >
+            <Server aria-hidden="true" />
+            <span>Saved Hubs</span>
+          </Button>
+        </div>
+
+        {scanError ? errorBanner(scanError) : null}
+        {hubError ? errorBanner(hubError) : null}
+
+        {rule("No code handy?")}
+
+        <div className="flex flex-col gap-2">
+          <label
+            htmlFor="hub-address"
+            className="text-xs font-medium text-foreground"
+          >
+            Hub address or pairing link
+          </label>
+          <div className="flex items-center gap-2">
+            <Input
+              id="hub-address"
+              type="url"
+              value={serverUrlInput}
+              onChange={(event) => setServerUrlInput(event.target.value)}
+              onKeyDown={(event) => {
+                if (event.key === "Enter") handleHubConnect();
+              }}
+              placeholder="Hub address or offdesk://pair?…"
+              autoCapitalize="none"
+              autoCorrect="off"
+              spellCheck={false}
+              inputMode="url"
+              className="min-w-0 flex-1"
+            />
+            <Button
+              variant="outline"
+              onClick={handleHubConnect}
+              disabled={connecting || !serverUrlInput.trim()}
+            >
+              {connecting ? "Connecting…" : "Connect"}
+            </Button>
+          </div>
         </div>
       </>,
     );
@@ -539,111 +772,169 @@ export default function LoginScreen({
 
   if (isDesktop) {
     return (
-      <div
-        style={{
-          flex: 1,
-          minHeight: 0,
-          display: "flex",
-          flexDirection: "column",
-          alignItems: "center",
-          padding: "40px 32px",
-          background: colors.bg0,
-          boxSizing: "border-box",
-          overflow: "auto",
-        }}
-      >
-        <div style={{ width: "100%", maxWidth: 600, flexShrink: 0, margin: "0 auto auto", display: "flex", flexDirection: "column", gap: 18 }}>
+      <div className="flex min-h-0 flex-1 flex-col items-center overflow-auto bg-background px-6 py-10 font-sans text-foreground">
+        <div className="mx-auto mb-auto flex w-full max-w-[560px] shrink-0 flex-col gap-5">
           {onBackToSetup ? (
-            <button type="button" className="odk-text-btn" onClick={onBackToSetup} disabled={connecting} style={{ alignSelf: "flex-start", padding: 0, fontSize: rem(13), color: colors.fg2 }} data-testid="login-back-to-setup">
-              ← back to setup
-            </button>
-          ) : null}
-          {onBecomeHub ? (
-            <div style={{ padding: "12px 16px", border: `1px solid ${colors.lineSoft}`, borderRadius: 4, display: "flex", alignItems: "center", gap: 12, flexWrap: "wrap" }}>
-              <Body size={13} style={{ flex: 1, minWidth: 200 }}>Want to reach this Mac from your phone instead?</Body>
-              <Button kind="secondary" size="sm" onClick={onBecomeHub} disabled={connecting} testId="login-become-hub">
-                Set up a hub on this Mac
+            <div>
+              <Button
+                variant="ghost"
+                size="sm"
+                onClick={onBackToSetup}
+                disabled={connecting}
+                data-testid="login-back-to-setup"
+              >
+                <ArrowLeft aria-hidden="true" />
+                <span>Back to setup</span>
               </Button>
             </div>
           ) : null}
-          <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
-            <Eyebrow prompt>connect to another hub</Eyebrow>
-            <Display size={36}>Point it at your hub</Display>
-          </div>
-          <label htmlFor="desktop-link" className="odk-label">hub sign-in link or pairing link</label>
-          <input
-            id="desktop-link"
-            type="text"
-            value={desktopLink}
-            onChange={(event) => {
-              setDesktopLink(event.target.value);
-              setDesktopLinkError(null);
-            }}
-            onKeyDown={(event) => {
-              if (event.key === "Enter") handleDesktopLink();
-            }}
-            placeholder="Hub sign-in link or offdesk://pair?…"
-            autoCapitalize="none"
-            autoCorrect="off"
-            spellCheck={false}
-            data-testid="desktop-link-input"
-            className="odk-input"
-            style={{ height: 40, marginTop: -12 }}
-          />
-          <Body size={12} style={{ color: colors.fg3, marginTop: -12 }}>
-            The hub's menu bar icon shows it, or run{" "}
-            <code style={{ fontFamily: fontDisplay, color: colors.fg0 }}>offdesk link</code>{" "}
-            on the hub.
-          </Body>
-          {desktopLinkError ? <Body size={13} style={{ color: colors.err }}>{desktopLinkError}</Body> : null}
-          <div>
-            <Button onClick={handleDesktopLink} disabled={connecting || !desktopLink.trim()} testId="desktop-link-connect">
-              {connecting ? "Connecting…" : "Connect"}
-            </Button>
+
+          {onBecomeHub ? (
+            <CardFrame>
+              <CardPanel className="flex flex-wrap items-center justify-between gap-3 py-3">
+                <span className="min-w-[200px] flex-1 text-xs text-muted-foreground">
+                  Want to reach this Mac from your phone instead?
+                </span>
+                <Button
+                  variant="outline"
+                  size="sm"
+                  onClick={onBecomeHub}
+                  disabled={connecting}
+                  data-testid="login-become-hub"
+                >
+                  Set up a Hub on this Mac
+                </Button>
+              </CardPanel>
+            </CardFrame>
+          ) : null}
+
+          <div className="flex flex-col gap-1.5">
+            <div>
+              <Badge variant="secondary">Connect to another Hub</Badge>
+            </div>
+            <h1 className="m-0 text-2xl font-semibold tracking-tight text-foreground">
+              Point it at your Hub
+            </h1>
           </div>
 
-          {rule("or a hub address and an account")}
+          <CardFrame>
+            <CardPanel className="flex flex-col gap-4">
+              <div className="flex flex-col gap-1.5">
+                <label
+                  htmlFor="desktop-link"
+                  className="text-xs font-medium text-foreground"
+                >
+                  Hub sign-in link or pairing link
+                </label>
+                <Input
+                  id="desktop-link"
+                  type="text"
+                  value={desktopLink}
+                  onChange={(event) => {
+                    setDesktopLink(event.target.value);
+                    setDesktopLinkError(null);
+                  }}
+                  onKeyDown={(event) => {
+                    if (event.key === "Enter") handleDesktopLink();
+                  }}
+                  placeholder="Hub sign-in link or offdesk://pair?…"
+                  autoCapitalize="none"
+                  autoCorrect="off"
+                  spellCheck={false}
+                  data-testid="desktop-link-input"
+                />
+                <p className="m-0 text-xs text-muted-foreground">
+                  The Hub’s menu bar icon shows it, or run{" "}
+                  <code className="rounded bg-muted px-1 py-0.5 font-mono text-foreground">
+                    offdesk link
+                  </code>{" "}
+                  on the Hub.
+                </p>
+              </div>
 
-          <div style={{ display: "flex", gap: 8, alignItems: "flex-end" }}>
-          <div style={{ flex: 1, display: "flex", flexDirection: "column", gap: 6 }}>
-          <label htmlFor="desktop-address" className="odk-label">hub address</label>
-          <input
-            id="desktop-address"
-            type="text"
-            value={serverUrlInput}
-            onChange={(event) => setServerUrlInput(event.target.value)}
-            onKeyDown={(event) => {
-              if (event.key === "Enter") handleDesktopConnect();
-            }}
-            placeholder="https://hub.example.dev"
-            autoCapitalize="none"
-            autoCorrect="off"
-            spellCheck={false}
-            data-testid="desktop-server-url"
-            className="odk-input"
-            style={{ height: 40 }}
-          />
-          </div>
-          <Button kind="secondary" onClick={handleDesktopConnect} disabled={connecting || !serverUrlInput.trim()}>
-            Sign in in the browser
-          </Button>
-          </div>
-          <Body size={12} style={{ color: colors.fg3 }}>
-            Only hubs reachable from outside your network have GitHub or Google sign-in. At home, the link is the sign-in.
-          </Body>
+              {desktopLinkError ? errorBanner(desktopLinkError) : null}
+
+              <div>
+                <Button
+                  variant="primary"
+                  onClick={handleDesktopLink}
+                  disabled={connecting || !desktopLink.trim()}
+                  data-testid="desktop-link-connect"
+                >
+                  {connecting ? "Connecting…" : "Connect"}
+                </Button>
+              </div>
+
+              {rule("Or a Hub address and an account")}
+
+              <div className="flex flex-col gap-2 sm:flex-row sm:items-end">
+                <div className="flex min-w-0 flex-1 flex-col gap-1.5">
+                  <label
+                    htmlFor="desktop-address"
+                    className="text-xs font-medium text-foreground"
+                  >
+                    Hub address
+                  </label>
+                  <Input
+                    id="desktop-address"
+                    type="text"
+                    value={serverUrlInput}
+                    onChange={(event) => setServerUrlInput(event.target.value)}
+                    onKeyDown={(event) => {
+                      if (event.key === "Enter") handleDesktopConnect();
+                    }}
+                    placeholder="https://hub.example.dev"
+                    autoCapitalize="none"
+                    autoCorrect="off"
+                    spellCheck={false}
+                    data-testid="desktop-server-url"
+                  />
+                </div>
+                <Button
+                  variant="outline"
+                  onClick={handleDesktopConnect}
+                  disabled={connecting || !serverUrlInput.trim()}
+                >
+                  Sign in in the browser
+                </Button>
+              </div>
+
+              <p className="m-0 text-xs text-muted-foreground">
+                Only Hubs reachable from outside your network have GitHub or
+                Google sign-in. At home, the link is the sign-in.
+              </p>
+            </CardPanel>
+          </CardFrame>
         </div>
       </div>
     );
   }
 
   const link = providers?.link ? (
-    <>
-      <Body>
-        The Hub address alone does not sign you in. Get the sign-in link from the computer running the Hub:
-      </Body>
-      <ol data-testid="sign-in-link-steps" style={{ margin: 0, paddingLeft: 20, display: "flex", flexDirection: "column", gap: 6, fontFamily: "var(--font-sans)", fontSize: rem(14), lineHeight: 1.5, color: colors.fg2 }}>
-        <li>In the Offdesk app, open Settings → Phone and choose <b>browser access</b>. Scan its QR code with your phone’s camera, or choose Copy link and paste it below.</li>
-        <li>Installed the Hub from the command line? Run <code style={{ fontFamily: "var(--font-mono)", fontSize: rem(13) }}>offdesk-hub link</code> on that computer.</li>
+    <div className="flex flex-col gap-4">
+      <p className="m-0 text-sm leading-relaxed text-muted-foreground">
+        The Hub address alone does not sign you in. Get the sign-in link from
+        the computer running the Hub:
+      </p>
+      <ol
+        data-testid="sign-in-link-steps"
+        className="m-0 flex list-decimal flex-col gap-1.5 pl-5 text-sm leading-relaxed text-muted-foreground"
+      >
+        <li>
+          In the Offdesk app, open Settings → Phone and choose{" "}
+          <strong className="font-medium text-foreground">
+            browser access
+          </strong>
+          . Scan its QR code with your phone’s camera, or choose Copy link and
+          paste it below.
+        </li>
+        <li>
+          Installed the Hub from the command line? Run{" "}
+          <code className="rounded bg-muted px-1 py-0.5 font-mono text-xs text-foreground">
+            offdesk-hub link
+          </code>{" "}
+          on that computer.
+        </li>
       </ol>
       <a
         href={SIGN_IN_DOC_URL}
@@ -651,85 +942,131 @@ export default function LoginScreen({
         rel="noreferrer"
         onClick={(event) => {
           event.preventDefault();
-          void openOutside(SIGN_IN_DOC_URL);
+          openExternalUrl(SIGN_IN_DOC_URL);
         }}
-        style={{ alignSelf: "flex-start", fontFamily: fontDisplay, fontSize: rem(13), color: colors.accent, padding: "10px 0" }}
+        className="inline-flex items-center gap-1.5 self-start text-xs font-medium text-primary hover:underline"
       >
-        how to sign in on your phone →
+        <span>Learn how to sign in on your phone</span>
+        <ExternalLink className="size-3.5" aria-hidden="true" />
       </a>
-      <Body size={13}>Paste the complete link, including the token or code:</Body>
-      <input
-        type="url"
-        value={pastedLink}
-        onChange={(event) => {
-          setPastedLink(event.target.value);
-          setLinkError(null);
-        }}
-        onKeyDown={(event) => {
-          if (event.key === "Enter") handleOpenLink();
-        }}
-        placeholder="http://192.168.1.10:4317/?token=…"
-        autoCapitalize="none"
-        autoCorrect="off"
-        spellCheck={false}
-        inputMode="url"
-        aria-label="Sign-in link"
-        className="odk-input"
-        style={{ height: 40 }}
-      />
-      {linkError ? note(linkError, "error") : null}
-      <Button onClick={handleOpenLink} disabled={!pastedLink.trim()}>
+      <div className="flex flex-col gap-2">
+        <label
+          htmlFor="sign-in-link-input"
+          className="text-xs font-medium text-foreground"
+        >
+          Paste the complete link, including the token or code
+        </label>
+        <Input
+          id="sign-in-link-input"
+          type="url"
+          value={pastedLink}
+          onChange={(event) => {
+            setPastedLink(event.target.value);
+            setLinkError(null);
+          }}
+          onKeyDown={(event) => {
+            if (event.key === "Enter") handleOpenLink();
+          }}
+          placeholder="http://192.168.1.10:4317/?token=…"
+          autoCapitalize="none"
+          autoCorrect="off"
+          spellCheck={false}
+          inputMode="url"
+          aria-label="Sign-in link"
+        />
+      </div>
+      {linkError ? errorBanner(linkError) : null}
+      <Button
+        variant="primary"
+        size="lg"
+        fullWidth
+        onClick={handleOpenLink}
+        disabled={!pastedLink.trim()}
+      >
         Open the link
       </Button>
-      <Body size={13}>For an end-to-end encrypted connection, use Scan QR Code on the Offdesk app’s connection screen. The encrypted pairing code cannot sign in to a browser.</Body>
+      <p className="m-0 text-xs leading-relaxed text-muted-foreground">
+        For an end-to-end encrypted connection, use Scan QR Code on the Offdesk
+        app’s connection screen. The encrypted pairing code cannot sign in to a
+        browser.
+      </p>
       {inMobileApp ? (
-        <Button kind="secondary" onClick={() => void handleScanForLink()}>
-          Scan the code instead
+        <Button
+          variant="outline"
+          size="lg"
+          fullWidth
+          onClick={() => void handleScanForLink()}
+        >
+          <QrCode aria-hidden="true" />
+          <span>Scan the code instead</span>
         </Button>
       ) : null}
-      {scanError && inMobileApp ? note(scanError, "error") : null}
-      {switchHubError && inMobileApp ? <div role="alert">{note(switchHubError, "error")}</div> : null}
+      {scanError && inMobileApp ? errorBanner(scanError) : null}
+      {switchHubError && inMobileApp ? errorBanner(switchHubError) : null}
       {inMobileApp ? (
-        <Button kind="ghost" onClick={() => void handleSwitchHub()} disabled={switchingHub} style={{ alignSelf: "center", height: 36, fontSize: rem(13) }}>
-          {switchingHub ? "Switching…" : "Use a different hub"}
+        <Button
+          variant="ghost"
+          size="sm"
+          onClick={() => void handleSwitchHub()}
+          disabled={switchingHub}
+          className="self-center"
+        >
+          {switchingHub ? "Switching…" : "Use a different Hub"}
         </Button>
       ) : null}
-    </>
+    </div>
   ) : null;
 
-  const oauth = PROVIDERS.filter((provider) => (providers === null ? false : providers[provider.value]));
+  const oauth = PROVIDERS.filter((provider) =>
+    providers === null ? false : providers[provider.value],
+  );
 
   return frame(
     <>
-      <Wordmark />
-      <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
-        <Display size={32} cursor style={{ marginTop: 8 }}>Your terminal stays home.</Display>
-        {providers === null ? <Body>Asking this hub how it signs people in…</Body> : null}
+      <Wordmark size={16} />
+      <div className="flex flex-col gap-1.5">
+        <h1 className="m-0 text-2xl font-semibold tracking-tight text-foreground">
+          Your terminal stays home.
+        </h1>
+        {providers === null ? (
+          <p className="m-0 text-sm text-muted-foreground">
+            Asking this Hub how it signs people in…
+          </p>
+        ) : null}
         {providersError ? (
-          <Body size={13} style={{ color: colors.err }}>
-            {providersError}
-          </Body>
+          errorBanner(providersError)
         ) : providers && !providers.link && oauth.length === 0 ? (
-          <Body size={13}>This hub offers no way to sign in here. Its owner can add GitHub or Google sign-in, or hand you its link.</Body>
+          <p className="m-0 text-sm leading-relaxed text-muted-foreground">
+            This Hub offers no way to sign in here. Ask the Hub administrator to
+            enable GitHub or Google sign-in, or share a sign-in link.
+          </p>
         ) : null}
       </div>
+
       {providersError ? (
-        <Button kind="secondary" onClick={() => setProvidersAttempt((n) => n + 1)}>
+        <Button
+          variant="outline"
+          fullWidth
+          onClick={() => setProvidersAttempt((n) => n + 1)}
+        >
           Try again
         </Button>
       ) : null}
+
       {link}
+
       {oauth.length > 0 ? (
-        <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
+        <div className="flex flex-col gap-2.5">
           {oauth.map((provider, index) => {
             const active = activeProvider === provider.value;
             return (
               <Button
                 key={provider.value}
-                kind={index === 0 ? "primary" : "secondary"}
+                variant={index === 0 ? "primary" : "outline"}
+                size="lg"
+                fullWidth
                 onClick={() => handleWebLogin(provider.value)}
                 disabled={activeProvider !== null}
-                style={{ height: 44 }}
               >
                 {active ? "Opening…" : provider.label}
               </Button>

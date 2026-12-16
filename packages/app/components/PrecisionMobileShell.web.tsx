@@ -72,6 +72,7 @@ import {
   DialogTitle,
   IconButton,
   NavRow,
+  Logo,
   Popover,
   PopoverPopup,
   PopoverTrigger,
@@ -84,7 +85,6 @@ import {
   TabsTab,
   UnstyledAction,
 } from "@/components/odk-ui";
-import { Logo } from "./Primitives.web";
 import {
   ConversationAgentLogo,
   cleanConversationTitle,
