@@ -144,6 +144,8 @@ export function StatusDot({
   return (
     <span
       aria-hidden="true"
+      data-slot="odk-status-dot"
+      data-tone={tone}
       className={cn(
         "inline-block shrink-0 rounded-full",
         size === "xs" && "size-1.5",

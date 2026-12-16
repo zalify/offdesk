@@ -1,11 +1,9 @@
-// P02: a newer phone app, as a floating card above the key bar. Android
+// A newer phone app, as a floating Coss UI card above the key bar. Android
 // installs it in place; iPhone hands over to TestFlight.
 
 import type { ReactNode } from "react";
-import { colors } from "@/lib/colors";
 import { useKeyBarClearance } from "@/lib/updateCardPlacement";
-import { Button, FloatCard, fontDisplay, fontProse } from "./Primitives.web";
-import { rem } from "@/lib/rem";
+import { Badge, Button, CardFrame, CardPanel } from "@/components/odk-ui";
 
 export function AppUpdateCard({
   version,
@@ -32,41 +30,58 @@ export function AppUpdateCard({
 }) {
   const bottom = useKeyBarClearance(true);
   return (
-    <FloatCard
-      testId={testId}
+    <div
+      data-testid={testId}
+      className="fixed inset-x-3 z-[10000] mx-auto max-w-[440px] font-sans"
       style={{
-        position: "fixed",
-        left: 12,
-        right: 12,
-        bottom: bottom === null ? "max(12px, env(safe-area-inset-bottom))" : bottom,
-        zIndex: 10000,
-        padding: 16,
-        display: "flex",
-        flexDirection: "column",
-        gap: 10,
+        bottom:
+          bottom === null
+            ? "max(12px, env(safe-area-inset-bottom))"
+            : bottom,
       }}
     >
-      <div role="status" aria-live="polite" style={{ display: "flex", alignItems: "baseline", gap: 8 }}>
-        <span style={{ flexGrow: 1, minWidth: 0, fontFamily: fontDisplay, fontSize: rem(14), fontWeight: 600, color: colors.fg0 }}>
-          Offdesk Dev {version}
-        </span>
-        {current ? (
-          <span style={{ flexShrink: 0, whiteSpace: "nowrap", fontFamily: fontDisplay, fontSize: rem(12), color: colors.fg3 }}>
-            you have {current}
-          </span>
-        ) : null}
-      </div>
-      <div style={{ fontFamily: fontProse, fontSize: rem(13), lineHeight: rem(20), color: colors.fg2 }}>{note}</div>
-      {status}
-      <div style={{ display: "flex", gap: 8 }}>
-        {/* Labels arrive lowercase already; this keeps "open TestFlight" as written. */}
-        <Button onClick={onAction} disabled={busy} style={{ height: 44, flexGrow: 1, textTransform: "none" }}>
-          {actionLabel}
-        </Button>
-        <Button kind="secondary" onClick={onLater} disabled={busy} style={{ height: 44, flexShrink: 0 }}>
-          later
-        </Button>
-      </div>
-    </FloatCard>
+      <CardFrame className="shadow-lg/10">
+        <CardPanel className="flex flex-col gap-3 p-4">
+          <div
+            role="status"
+            aria-live="polite"
+            className="flex items-center justify-between gap-2"
+          >
+            <span className="min-w-0 truncate text-sm font-semibold text-foreground">
+              ODK {version}
+            </span>
+            {current ? (
+              <Badge variant="secondary" className="shrink-0 font-mono">
+                You have {current}
+              </Badge>
+            ) : null}
+          </div>
+          <p className="m-0 text-xs leading-relaxed text-muted-foreground">
+            {note}
+          </p>
+          {status}
+          <div className="flex items-center gap-2 pt-0.5">
+            <Button
+              variant="primary"
+              size="default"
+              onClick={onAction}
+              disabled={busy}
+              className="flex-1"
+            >
+              {actionLabel}
+            </Button>
+            <Button
+              variant="outline"
+              size="default"
+              onClick={onLater}
+              disabled={busy}
+              className="shrink-0"
+            >
+              Later
+            </Button>
+          </div>
+        </CardPanel>
+      </CardFrame>
+    </div>
   );
 }

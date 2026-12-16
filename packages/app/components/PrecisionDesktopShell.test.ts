@@ -439,7 +439,7 @@ describe("matchPrecisionGlobalShortcut", () => {
 });
 
 describe("PrecisionConfirmCard", () => {
-  it("renders neutral .odk-confirm markup with .odk-dot.wa and localized i18n actions", () => {
+  it("renders Coss UI confirmation markup with warning StatusDot and localized i18n actions", () => {
     const html = renderToStaticMarkup(
       createElement(I18nProvider, {
         initialPreference: "en-US",
@@ -452,11 +452,10 @@ describe("PrecisionConfirmCard", () => {
       }),
     );
 
-    expect(html).toContain('class="odk-confirm"');
-    expect(html).toContain('class="odk-confirm-hd"');
-    expect(html).toContain('class="odk-dot wa"');
-    expect(html).toContain('class="odk-confirm-cmd"');
-    expect(html).toContain('class="odk-confirm-ft"');
+    expect(html).toContain('data-testid="precision-confirm-card"');
+    expect(html).toContain('data-testid="precision-confirm-card-command"');
+    expect(html).toContain('data-slot="odk-status-dot"');
+    expect(html).toContain('data-tone="wa"');
     expect(html).toContain("Approval required");
     expect(html).toContain("pnpm --filter @offdesk/app test");
     expect(html).toContain("Approve");

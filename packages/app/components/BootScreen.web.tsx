@@ -2,7 +2,7 @@ import { useLayoutEffect, useRef, useState } from "react";
 import { useI18n } from "@/lib/i18n";
 import { cn } from "@/lib/cn";
 import { type BootStep } from "@/lib/bootScreen";
-import { Logo } from "./Primitives.web";
+import { Logo } from "@/components/odk-ui";
 
 /**
  * ODK Plan 1 Minimal Breathing BootScreen:

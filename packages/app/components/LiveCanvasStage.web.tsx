@@ -25,6 +25,7 @@ import {
   DialogTitle,
   IconButton,
   Input,
+  StatusDot,
 } from "@/components/odk-ui";
 
 export type CanvasZoomLevel = 75 | 100 | 125;
@@ -672,12 +673,12 @@ export function LiveCanvasStage({
     window.setTimeout(() => setJustSent(false), 1800);
   };
 
-  const dotClass =
+  const dotTone =
     syncState === "updating"
-      ? "odk-dot run"
+      ? "run"
       : syncState === "synced"
-        ? "odk-dot ok"
-        : "odk-dot";
+        ? "ok"
+        : "idle";
 
   const resolvedNote =
     note ??
@@ -747,7 +748,7 @@ export function LiveCanvasStage({
         className="flex shrink-0 items-center justify-between gap-2 border-t border-border-outline bg-surface px-3 py-1.5 font-sans text-[11px] text-foreground-muted"
       >
         <div className="flex min-w-0 items-center gap-1.5">
-          <span className={dotClass} aria-hidden="true" />
+          <StatusDot tone={dotTone} size="xs" />
           <span className="truncate">{resolvedNote}</span>
         </div>
         <div className="inline-flex shrink-0 items-center gap-1.5 font-mono text-[11px]">

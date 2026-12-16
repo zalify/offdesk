@@ -250,7 +250,7 @@ describe("OFF-167 stage & degraded view SSR smoke tests", () => {
     const docHtml = wrapEn(createElement(TaskDocStage));
     expect(docHtml).toContain('data-testid="task-doc-stage"');
     expect(docHtml).toContain("OFF-159");
-    expect(docHtml).toContain("odk-dot run");
+    expect(docHtml).toContain('data-tone="run"');
     expect(docHtml).toContain("Acceptance Checklist");
     expect(docHtml).toContain("Comments");
   });

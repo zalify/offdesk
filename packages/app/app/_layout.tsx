@@ -1,11 +1,23 @@
 import "../global.css";
-import { UiUpdateLifecycle } from "../components/UiUpdateNotification";
-import { getUiUpdateState, recoverUi } from "../lib/uiUpdates";
+import {
+  getUiUpdateState,
+  recoverUi,
+  startUiUpdateLifecycle,
+} from "../lib/uiUpdates";
 import "../lib/legacyStorageMigration";
 // Before Expo Router mounts: its popstate listener must come second.
 import "../lib/samePagePops";
-import { Component, useLayoutEffect, type ErrorInfo, type ReactNode } from "react";
-import { applyUiFontPreferences, subscribeFontPreferences } from "../lib/fontPreferences";
+import {
+  Component,
+  useEffect,
+  useLayoutEffect,
+  type ErrorInfo,
+  type ReactNode,
+} from "react";
+import {
+  applyUiFontPreferences,
+  subscribeFontPreferences,
+} from "../lib/fontPreferences";
 import { preventIosFocusZoom } from "../lib/iosFocusZoom";
 import { Slot } from "expo-router";
 import { SafeAreaProvider } from "react-native-safe-area-context";
@@ -13,6 +25,7 @@ import { QueryClientProvider } from "@tanstack/react-query";
 import { odkQueryClient } from "../lib/queryClient";
 import { AuthProvider, useAuth } from "../lib/auth";
 import { isDesktopShell } from "../lib/desktopHub";
+import { isTauri } from "../lib/platform";
 import { ThemeProvider } from "../lib/theme";
 import { I18nProvider } from "../lib/i18n";
 import LoginScreen from "./login";
@@ -20,6 +33,13 @@ import { DesktopGate } from "../components/DesktopSetup.web";
 import { BootScreen } from "../components/BootScreen.web";
 import { AndroidUpdateNotification } from "../components/AndroidUpdateNotification";
 import { IosUpdateNotification } from "../components/IosUpdateNotification";
+import {
+  Badge,
+  Button,
+  CardFrame,
+  CardPanel,
+  Wordmark,
+} from "@/components/odk-ui";
 
 // Decided once: the shell a page runs in does not change while it is open,
 // and Tauri's bridge is there before any script runs. Reading it per render
@@ -27,6 +47,15 @@ import { IosUpdateNotification } from "../components/IosUpdateNotification";
 const DESKTOP_SHELL = isDesktopShell();
 
 preventIosFocusZoom();
+
+/** Only this successfully mounted subtree acknowledges the new UI, not its error boundary. */
+function UiUpdateLifecycle() {
+  useEffect(() => {
+    if (!isTauri()) return;
+    return startUiUpdateLifecycle();
+  }, []);
+  return null;
+}
 
 interface AppErrorBoundaryProps {
   children: ReactNode;
@@ -64,37 +93,40 @@ class AppErrorBoundary extends Component<
 
     return (
       <div className="flex min-h-screen w-full flex-1 items-center justify-center bg-background px-6 py-10 font-sans text-foreground">
-        <div className="flex w-full max-w-2xl flex-col gap-4">
-          <div className="font-display text-sm text-danger">
-            error: the app stopped
+        <div className="flex w-full max-w-2xl flex-col gap-5">
+          <div className="flex items-center justify-between gap-2">
+            <Wordmark size={16} />
+            <Badge variant="error">Unexpected error</Badge>
           </div>
-          <div className="font-display text-3xl font-semibold tracking-tight text-foreground">
-            Something went wrong
+          <div className="flex flex-col gap-1.5">
+            <h1 className="m-0 text-2xl font-semibold tracking-tight text-foreground">
+              Something went wrong
+            </h1>
+            <p className="m-0 text-sm text-muted-foreground">
+              The interface hit an unexpected error. Reload to continue.
+            </p>
           </div>
           <div className="flex flex-wrap gap-2">
-            <button
-              type="button"
-              className="cursor-pointer rounded-lg border-0 bg-brand px-5 py-2.5 font-sans text-sm font-semibold text-on-brand"
-              onClick={this.reload}
-            >
+            <Button variant="primary" onClick={this.reload}>
               Reload
-            </button>
+            </Button>
             {getUiUpdateState().status?.enabled ? (
-              <button
-                type="button"
-                className="cursor-pointer rounded-lg border border-border bg-surface px-5 py-2.5 font-sans text-sm text-foreground"
+              <Button
+                variant="outline"
                 onClick={() => void recoverUi().catch(() => this.reload())}
               >
                 Restore previous interface
-              </button>
+              </Button>
             ) : null}
           </div>
-          <div className="mt-4 w-full overflow-auto rounded-lg border border-border-outline bg-surface p-4">
-            <pre className="m-0 whitespace-pre-wrap font-mono text-xs text-foreground-muted">
-              {error.message}
-              {error.stack ? `\n\n${error.stack}` : ""}
-            </pre>
-          </div>
+          <CardFrame>
+            <CardPanel className="max-h-72 overflow-auto">
+              <pre className="m-0 whitespace-pre-wrap break-words font-mono text-xs text-muted-foreground">
+                {error.message}
+                {error.stack ? `\n\n${error.stack}` : ""}
+              </pre>
+            </CardPanel>
+          </CardFrame>
         </div>
       </div>
     );

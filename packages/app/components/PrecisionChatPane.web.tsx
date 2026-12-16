@@ -52,6 +52,7 @@ import {
   Input,
   Radio,
   RadioGroup,
+  StatusDot,
   UnstyledAction,
 } from "@/components/odk-ui";
 import type { SessionUsageSummary } from "@/lib/composerEngineControls";
@@ -1032,7 +1033,7 @@ export function PrecisionChatPane({
                     >
                       <div className="flex items-center justify-between gap-2">
                         <span className="inline-flex items-center gap-2 text-xs font-medium text-foreground">
-                          <span className="odk-dot wa" aria-hidden="true" />
+                          <StatusDot tone="wa" size="xs" />
                           {isZh ? "需要你选择一个选项" : "Waiting for your choice"}
                         </span>
                         {onOpenTerminal ? (
@@ -1124,7 +1125,7 @@ export function PrecisionChatPane({
                 >
                   <div className="flex items-center justify-between gap-2">
                     <span className="inline-flex items-center gap-2 text-xs font-medium text-foreground">
-                      <span className="odk-dot wa" aria-hidden="true" />
+                      <StatusDot tone="wa" size="xs" />
                       {isZh ? "代理正在等待你的输入" : "Waiting for your input"}
                     </span>
                     {onOpenTerminal ? (
@@ -1179,7 +1180,7 @@ export function PrecisionChatPane({
                     >
                       <div className="flex items-center justify-between gap-2">
                         <div className="flex min-w-0 items-center gap-2">
-                          <span className="odk-dot wa shrink-0" aria-hidden="true" />
+                          <StatusDot tone="wa" size="xs" />
                           <span className="truncate text-xs font-semibold text-foreground">
                             {ask.bot_name || activeBotName || "Bot"}
                           </span>

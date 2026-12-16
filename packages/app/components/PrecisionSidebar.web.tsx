@@ -58,7 +58,6 @@ import {
   type SidebarThreadViewMode,
 } from "@/lib/precisionThreadGrouping";
 import { cn } from "@/lib/cn";
-import { Logo } from "./Primitives.web";
 import {
   ConversationAgentLogo,
   cleanConversationTitle,
@@ -68,6 +67,7 @@ import {
   ActionChip,
   Badge,
   Button,
+  Logo,
   Dialog,
   DialogBody,
   DialogFooter,
