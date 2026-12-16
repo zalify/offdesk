@@ -840,7 +840,7 @@ export function PrecisionLiveBridge({
 
       if (input.aiEnrich) {
         const targetMachineId =
-          primaryMachine?.id ??
+          (primaryMachine?.online ? primaryMachine.id : null) ??
           resolvedMachines.find((m) => m.online)?.id ??
           null;
         const targetCwd =
@@ -936,7 +936,9 @@ export function PrecisionLiveBridge({
 
   const handleCreatePmBot = useCallback(async (): Promise<string | null> => {
     const targetMachine =
-      primaryMachine ?? resolvedMachines.find((m) => m.online) ?? null;
+      (primaryMachine?.online ? primaryMachine : null) ??
+      resolvedMachines.find((m) => m.online) ??
+      null;
     if (!targetMachine) {
       throw new Error(
         isZh
@@ -999,7 +1001,7 @@ export function PrecisionLiveBridge({
         cloudWorkspace.status === "connected" &&
         !hubTodos.some((t) => t.id === task.id);
       const targetMachineId =
-        primaryMachine?.id ??
+        (primaryMachine?.online ? primaryMachine.id : null) ??
         resolvedMachines.find((m) => m.online)?.id ??
         null;
       const targetCwd =

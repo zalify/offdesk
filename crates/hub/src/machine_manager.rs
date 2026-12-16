@@ -4784,7 +4784,7 @@ impl MachineManager {
             let machines = self.machines.lock().await;
             machines
                 .get(machine_id)
-                .filter(|conn| conn.user_id.as_deref() == Some(user_id))
+                .filter(|conn| connection_visible_to(conn, user_id))
                 .map(|conn| conn.cmd_tx.clone())
         };
         let sent = match cmd_tx {
