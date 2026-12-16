@@ -8,10 +8,6 @@ import {
   useState,
 } from "react";
 import type { ReactNode } from "react";
-import { Platform } from "react-native";
-// The imperative singleton, not the hook: useRouter() hands back a fresh
-// object per render, and an effect that depends on it re-runs forever.
-import { router } from "expo-router";
 
 import { ApiError, configure, devLogin, getMe, redeemLoginCode } from "./api";
 import type { User } from "@offdesk/shared";
@@ -53,14 +49,9 @@ export function useAuth(): AuthContextType {
 
 // ── URL & desktop callback helpers ──
 
-// Read once, at module load, and kept in memory for the one render that
-// needs it. It cannot be *removed* from the address bar here: expo-router's
-// entry recorded the initial URL before any of this ran, and writes it back
-// when it mounts — a plain history.replaceState loses that race, which is
-// how a session ended up sitting in the address bar, in browser history, in
-// the next screenshot. The router has to do the removing; see AuthProvider.
+// Read once at module load and keep in memory for the single restore pass.
 let pendingUrlToken: string | null = (() => {
-  if (Platform.OS !== "web" || typeof window === "undefined") return null;
+  if (typeof window === "undefined") return null;
   return new URLSearchParams(window.location.search).get("token");
 })();
 
@@ -77,7 +68,7 @@ function takeUrlToken(): string | null {
 // The QR code carries `?code=` — short, single-use — instead of a token.
 // Same one-shot handling: it is redeemed once, and it comes off the URL.
 let pendingUrlCode: string | null = (() => {
-  if (Platform.OS !== "web" || typeof window === "undefined") return null;
+  if (typeof window === "undefined") return null;
   return new URLSearchParams(window.location.search).get("code");
 })();
 function takeUrlCode(): string | null {
@@ -87,12 +78,12 @@ function takeUrlCode(): string | null {
 }
 
 function getUrlParam(name: string): string | null {
-  if (Platform.OS !== "web" || typeof window === "undefined") return null;
+  if (typeof window === "undefined") return null;
   return new URLSearchParams(window.location.search).get(name);
 }
 
 function removeUrlParams(...names: string[]): void {
-  if (Platform.OS !== "web" || typeof window === "undefined") return;
+  if (typeof window === "undefined") return;
   const url = new URL(window.location.href);
   for (const n of names) url.searchParams.delete(n);
   window.history.replaceState({}, "", url.pathname + url.search + url.hash);
@@ -103,7 +94,7 @@ function removeUrlParams(...names: string[]): void {
  * (persisted across the OAuth redirect round-trip).
  */
 function getDesktopCallback(): string | null {
-  if (Platform.OS !== "web" || typeof sessionStorage === "undefined") return null;
+  if (typeof sessionStorage === "undefined") return null;
   try {
     const fromUrl = getUrlParam("desktop_callback");
     if (fromUrl) {
@@ -118,7 +109,7 @@ function getDesktopCallback(): string | null {
 }
 
 function clearDesktopCallback(): void {
-  if (Platform.OS !== "web" || typeof sessionStorage === "undefined") return;
+  if (typeof sessionStorage === "undefined") return;
   try { sessionStorage.removeItem(DESKTOP_CALLBACK_KEY); } catch { /* */ }
 }
 
@@ -136,7 +127,7 @@ function isLoopbackUrl(raw: string): boolean {
  * Returns true if redirect was performed.
  */
 function redirectTokenToDesktop(jwt: string): boolean {
-  if (Platform.OS !== "web" || typeof window === "undefined") return false;
+  if (typeof window === "undefined") return false;
   const callback = getDesktopCallback();
   if (!callback || !isLoopbackUrl(callback)) {
     clearDesktopCallback();
@@ -180,12 +171,12 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const [loginAttempt, setLoginAttempt] = useState(0);
 
   const isAuthenticated = !!user && !!token;
-  const currentServerUrl = useCallback(() => getServerUrl(Platform.OS), []);
+  const currentServerUrl = useCallback(() => getServerUrl("web"), []);
 
   // On mount: persist desktop_callback from URL to sessionStorage so it
   // survives the OAuth redirect round-trip.
   useEffect(() => {
-    if (Platform.OS === "web" && !isTauri()) {
+    if (!isTauri()) {
       getDesktopCallback();
     }
   }, []);
@@ -219,13 +210,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         let urlToken = takeUrlToken();
         const urlCode = urlToken ? null : takeUrlCode();
         if (urlCode) {
-          if (
-            Platform.OS === "web" &&
-            typeof window !== "undefined" &&
-            new URLSearchParams(window.location.search).has("code")
-          ) {
-            router.replace(window.location.pathname);
-          }
+          removeUrlParams("code");
           try {
             urlToken = await redeemLoginCode(currentServerUrl(), urlCode);
           } catch {
@@ -233,16 +218,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
           }
         }
         if (urlToken) {
-          // Through the router, so its own idea of the URL loses the token
-          // too — a plain history.replaceState is overwritten the next time
-          // the router syncs its state to the address bar.
-          if (
-            Platform.OS === "web" &&
-            typeof window !== "undefined" &&
-            new URLSearchParams(window.location.search).has("token")
-          ) {
-            router.replace(window.location.pathname);
-          }
+          removeUrlParams("token");
           await storage.set(TOKEN_KEY, urlToken);
           if (!cancelled) {
             configure(currentServerUrl(), urlToken);
@@ -263,7 +239,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
         // 3. Development login belongs to a browser-served Hub. The
         // bundled App has no Hub to contact before the user chooses one.
-        if (Platform.OS === "web" && !isTauri()) {
+        if (!isTauri()) {
           try {
             const result = await devLogin();
             if (result?.token) {
@@ -307,7 +283,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         if (cancelled) return;
         setUser(me);
         setIsLoading(false);
-        if (Platform.OS === "web" && !isTauri()) redirectTokenToDesktop(token);
+        if (!isTauri()) redirectTokenToDesktop(token);
       } catch (error) {
         if (cancelled) return;
         // Native failures (changed key, revoked device, locked credentials or
@@ -347,7 +323,6 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
   const login = useCallback(async (provider?: "github" | "google") => {
     if (
-      Platform.OS === "web" &&
       typeof window !== "undefined" &&
       isTauri() &&
       !isTauriMobile()

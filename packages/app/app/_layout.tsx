@@ -19,8 +19,6 @@ import {
   subscribeFontPreferences,
 } from "../lib/fontPreferences";
 import { preventIosFocusZoom } from "../lib/iosFocusZoom";
-import { Slot } from "expo-router";
-import { SafeAreaProvider } from "react-native-safe-area-context";
 import { QueryClientProvider } from "@tanstack/react-query";
 import { odkQueryClient } from "../lib/queryClient";
 import { AuthProvider, useAuth } from "../lib/auth";
@@ -28,6 +26,7 @@ import { isDesktopShell } from "../lib/desktopHub";
 import { isTauri } from "../lib/platform";
 import { ThemeProvider } from "../lib/theme";
 import { I18nProvider } from "../lib/i18n";
+import HomeScreen from "./index";
 import LoginScreen from "./login";
 import { DesktopGate } from "../components/DesktopSetup.web";
 import { BootScreen } from "../components/BootScreen.web";
@@ -136,12 +135,18 @@ class AppErrorBoundary extends Component<
 function AuthGate() {
   const { isLoading, isAuthenticated } = useAuth();
 
+  useEffect(() => {
+    if (typeof window !== "undefined" && window.location.pathname === "/auth") {
+      window.history.replaceState({}, "", "/" + window.location.search + window.location.hash);
+    }
+  }, []);
+
   // The desktop app asks which machine this is before anything else, and
   // may have a hub to set up before there is anything to sign in to.
   if (DESKTOP_SHELL) {
     return (
       <DesktopGate>
-        <Slot />
+        <HomeScreen />
       </DesktopGate>
     );
   }
@@ -154,7 +159,7 @@ function AuthGate() {
     return <LoginScreen />;
   }
 
-  return <Slot />;
+  return <HomeScreen />;
 }
 
 export default function RootLayout() {
@@ -165,18 +170,16 @@ export default function RootLayout() {
   return (
     <AppErrorBoundary>
       <QueryClientProvider client={odkQueryClient}>
-        <SafeAreaProvider>
-          <I18nProvider>
-            <ThemeProvider>
-              <AuthProvider>
-                <AuthGate />
-                <AndroidUpdateNotification />
-                <IosUpdateNotification />
-                <UiUpdateLifecycle />
-              </AuthProvider>
-            </ThemeProvider>
-          </I18nProvider>
-        </SafeAreaProvider>
+        <I18nProvider>
+          <ThemeProvider>
+            <AuthProvider>
+              <AuthGate />
+              <AndroidUpdateNotification />
+              <IosUpdateNotification />
+              <UiUpdateLifecycle />
+            </AuthProvider>
+          </ThemeProvider>
+        </I18nProvider>
       </QueryClientProvider>
     </AppErrorBoundary>
   );

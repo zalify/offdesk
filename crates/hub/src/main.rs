@@ -694,7 +694,8 @@ fn static_file_service(static_dir: impl AsRef<Path>) -> Router {
         let index = index.clone();
         async move {
             let path = request.uri().path();
-            let looks_like_asset = path.starts_with("/_expo/")
+            let looks_like_asset = path.starts_with("/assets/")
+                || path.starts_with("/_expo/")
                 || path
                     .rsplit('/')
                     .next()
@@ -759,6 +760,29 @@ mod tests {
             .oneshot(
                 Request::builder()
                     .uri("/_expo/static/js/web/x.js")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+
+        assert_eq!(response.status(), StatusCode::NOT_FOUND);
+        assert_ne!(
+            response.headers().get(header::CONTENT_TYPE),
+            Some(&HeaderValue::from_static("text/html"))
+        );
+
+        fs::remove_dir_all(static_dir).expect("static fixture should be removed");
+    }
+
+    #[tokio::test]
+    async fn missing_vite_asset_returns_real_not_found() {
+        let static_dir = static_fixture();
+
+        let response = static_file_service(&static_dir)
+            .oneshot(
+                Request::builder()
+                    .uri("/assets/index-missing")
                     .body(Body::empty())
                     .unwrap(),
             )

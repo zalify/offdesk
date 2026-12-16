@@ -1,9 +1,4 @@
-import { describe, expect, it, vi } from "vitest";
-
-vi.mock("react-native", () => ({
-  Platform: { OS: "web" },
-  useColorScheme: () => "light",
-}));
+import { describe, expect, it } from "vitest";
 
 import { DEFAULT_CLOUD_BASE_URL } from "../lib/cloudClient";
 import {

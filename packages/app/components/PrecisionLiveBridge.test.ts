@@ -1,11 +1,6 @@
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it } from "vitest";
 // @ts-ignore Vitest runs in Node; app tsconfig omits @types/node.
 import { readFileSync } from "node:fs";
-
-vi.mock("react-native", () => ({
-  Platform: { OS: "web" },
-  useColorScheme: () => "light",
-}));
 
 import type { CloudTaskItem } from "@offdesk/shared";
 import {

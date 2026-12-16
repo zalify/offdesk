@@ -1,4 +1,4 @@
-# Stage 1: Build Expo Web frontend
+# Stage 1: Build Vite Web frontend
 # Note: Tauri Android remote-HTTPS mode and desktop OAuth login both navigate to
 # the Hub origin, so the production Hub image continues serving the web bundle.
 FROM node:22-slim AS frontend

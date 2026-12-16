@@ -1,4 +1,4 @@
-// Copies pdf.js's CMaps, standard fonts and wasm decoders (JPEG2000/ICC) into public/pdfjs/ so `expo export`
+// Copies pdf.js's CMaps, standard fonts and wasm decoders (JPEG2000/ICC) into public/pdfjs/ so `vite build`
 // ships them in dist/. Needed for PDFs with non-embedded CJK fonts. The copy is
 // gitignored; every web build (`pnpm build`, desktop build:web, Docker, CI) runs
 // through the app's `build` / `dev:web` scripts, which call this first.

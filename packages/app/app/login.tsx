@@ -1,5 +1,4 @@
 import { useEffect, useState, type ReactNode } from "react";
-import { Platform } from "react-native";
 import {
   AlertCircle,
   ArrowLeft,
@@ -79,9 +78,7 @@ export default function LoginScreen({
   const [activeProvider, setActiveProvider] = useState<OAuthProvider | null>(
     null,
   );
-  const [serverUrlInput, setServerUrlInput] = useState(
-    getServerUrl(Platform.OS),
-  );
+  const [serverUrlInput, setServerUrlInput] = useState(getServerUrl());
   const [hubError, setHubError] = useState<string | null>(null);
   // Tauri-on-mobile (Android/iOS WebView) takes the same provider-button
   // path as plain mobile-web; only Tauri desktop uses the loopback flow.
@@ -388,15 +385,9 @@ export default function LoginScreen({
 
   const handleWebLogin = (provider: OAuthProvider) => {
     setActiveProvider(provider);
-    void login(provider)
-      .then(() => {
-        if (Platform.OS !== "web") {
-          setActiveProvider(null);
-        }
-      })
-      .catch(() => {
-        setActiveProvider(null);
-      });
+    void login(provider).catch(() => {
+      setActiveProvider(null);
+    });
   };
 
   const frame = (children: ReactNode) => (

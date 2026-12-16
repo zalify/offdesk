@@ -1,11 +1,11 @@
 // Dev proxy for local development.
-// Proxies /api/* and /ws/* to the Rust hub server, everything else to Expo dev server.
+// Proxies /api/* and /ws/* to the Rust hub server, everything else to Vite dev server.
 // Usage: OFFDESK_PROXY_TARGET=http://127.0.0.1:4317 node proxy.mjs
 
 import http from 'node:http'
 import { URL } from 'node:url'
 
-const EXPO_PORT = 8081
+const VITE_PORT = 8081
 const PROXY_PORT = parseInt(process.env.PROXY_PORT || '4000', 10)
 const BACKEND = process.env.OFFDESK_PROXY_TARGET || 'http://127.0.0.1:4317'
 const backendUrl = new URL(BACKEND)
@@ -45,7 +45,7 @@ const server = http.createServer((req, res) => {
   } else if (req.url.startsWith('/ws/') || req.url.startsWith('/ws?')) {
     proxyRequest(req, res, BACKEND)
   } else {
-    proxyRequest(req, res, `http://127.0.0.1:${EXPO_PORT}`)
+    proxyRequest(req, res, `http://127.0.0.1:${VITE_PORT}`)
   }
 })
 
@@ -55,7 +55,7 @@ server.on('upgrade', (req, socket, head) => {
     req.url.startsWith('/ws/') || req.url.startsWith('/ws?') ||
     req.url.startsWith('/api/') || req.url.startsWith('/api?')
 
-  const target = isBackend ? backendUrl : new URL(`http://127.0.0.1:${EXPO_PORT}`)
+  const target = isBackend ? backendUrl : new URL(`http://127.0.0.1:${VITE_PORT}`)
 
   const options = {
     hostname: target.hostname,
@@ -94,5 +94,5 @@ server.on('upgrade', (req, socket, head) => {
 server.listen(PROXY_PORT, () => {
   console.log(`Dev proxy listening on http://localhost:${PROXY_PORT}`)
   console.log(`  /api/* /ws/* → ${BACKEND}`)
-  console.log(`  everything else → http://localhost:${EXPO_PORT}`)
+  console.log(`  everything else → http://localhost:${VITE_PORT}`)
 })

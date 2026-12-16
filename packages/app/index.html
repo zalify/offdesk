@@ -1,0 +1,52 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta http-equiv="X-UA-Compatible" content="IE=edge" />
+    <meta
+      name="viewport"
+      content="width=device-width, initial-scale=1, shrink-to-fit=no, viewport-fit=cover"
+    />
+    <title>ODK</title>
+    <style id="odk-root-reset">
+      html,
+      body {
+        height: 100%;
+      }
+      body {
+        overflow: hidden;
+      }
+      #root {
+        display: flex;
+        height: 100%;
+        flex: 1;
+      }
+    </style>
+    <script>
+      (function () {
+        try {
+          var r = document.documentElement,
+            m = window.matchMedia("(prefers-color-scheme:dark)").matches,
+            c = JSON.parse(localStorage.getItem("offdesk:theme-css") || "null"),
+            e = c && (c.fixed || (c.system && c.system[m ? "dark" : "light"]));
+          if (e && e.vars) {
+            for (var k in e.vars) r.style.setProperty(k, e.vars[k]);
+            r.dataset.theme = e.id;
+            r.classList.toggle("dark", e.scheme === "dark");
+            r.style.colorScheme = e.scheme;
+            return;
+          }
+          var t = localStorage.getItem("offdesk:theme");
+          var d = t === "dark" || ((t === "system" || !t) && m);
+          r.classList.toggle("dark", d);
+          r.style.colorScheme = d ? "dark" : "light";
+        } catch (x) {}
+      })();
+    </script>
+  </head>
+  <body>
+    <noscript>You need to enable JavaScript to run this app.</noscript>
+    <div id="root"></div>
+    <script type="module" src="/main.tsx"></script>
+  </body>
+</html>
