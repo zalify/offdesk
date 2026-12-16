@@ -238,4 +238,78 @@ describe("buildLiveItemsFromSnapshot", () => {
       status: "in-progress",
     });
   });
+
+  it("uses bot.last_at and live PTY activity for actively working runs without letting restarts bump idle threads", () => {
+    const fiveHoursAgo = 1_700_000_000_000;
+    const nowMs = fiveHoursAgo + 5 * 3_600_000;
+
+    const { lastActivityByTerminalId } = buildLiveItemsFromSnapshot({
+      snapshot: {
+        agent_sessions: [],
+        workspace_groups: [],
+        terminals: [
+          {
+            id: "working-bot-term",
+            machine_id: "m1",
+            title: "app全栈工程师",
+            cwd: "/repo",
+            cols: 80,
+            rows: 24,
+            reachable: true,
+            last_activity_ms: nowMs,
+          },
+          {
+            id: "idle-term",
+            machine_id: "m1",
+            title: "idle chat",
+            cwd: "/repo",
+            cols: 80,
+            rows: 24,
+            reachable: true,
+            last_activity_ms: nowMs,
+          },
+        ],
+        agent_runs: [
+          {
+            id: "r1",
+            machine_id: "m1",
+            terminal_id: "working-bot-term",
+            agent: "claude",
+            cwd: "/repo",
+            status: "working",
+            started_at_ms: fiveHoursAgo,
+            updated_at_ms: fiveHoursAgo,
+          },
+          {
+            id: "r2",
+            machine_id: "m1",
+            terminal_id: "idle-term",
+            agent: "claude",
+            cwd: "/repo",
+            status: "idle",
+            started_at_ms: fiveHoursAgo,
+            updated_at_ms: fiveHoursAgo,
+          },
+        ],
+      },
+      bots: [
+        {
+          id: "bot-1",
+          space_id: null,
+          terminal_id: "working-bot-term",
+          machine_id: "m1",
+          name: "app全栈工程师",
+          handle: "app",
+          role: "",
+          created_at: fiveHoursAgo,
+          updated_at: nowMs - 10_000,
+          last_at: nowMs - 10_000,
+        },
+      ],
+      lastTranscriptMessageAtById: new Map(),
+    });
+
+    expect(lastActivityByTerminalId.get("working-bot-term")).toBe(nowMs);
+    expect(lastActivityByTerminalId.get("idle-term")).toBe(fiveHoursAgo);
+  });
 });

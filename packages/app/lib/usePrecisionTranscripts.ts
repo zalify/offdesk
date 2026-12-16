@@ -221,6 +221,26 @@ export function usePrecisionTranscripts({
       if (incoming.length === 0) return;
       wsLiveThreadsRef.current.add(terminalId);
       transcriptLoadedRef.current.add(terminalId);
+      let latestIncomingAtMs = 0;
+      let hasRealMessage = false;
+      for (const m of incoming) {
+        if (!m.id.startsWith("optimistic-")) {
+          hasRealMessage = true;
+        }
+        if (
+          typeof m.at_ms === "number" &&
+          Number.isFinite(m.at_ms) &&
+          m.at_ms > latestIncomingAtMs
+        ) {
+          latestIncomingAtMs = m.at_ms;
+        }
+      }
+      if (hasRealMessage) {
+        recordLastTranscriptMessageAt(
+          terminalId,
+          latestIncomingAtMs > 0 ? latestIncomingAtMs : Date.now(),
+        );
+      }
       setTranscriptLoadedByThread((prev) =>
         prev[terminalId] ? prev : { ...prev, [terminalId]: true },
       );
@@ -319,6 +339,21 @@ export function usePrecisionTranscripts({
           }));
         }
         if (res.messages.length > 0) {
+          let latestIncomingAtMs = 0;
+          for (const m of res.messages) {
+            if (
+              typeof m.at_ms === "number" &&
+              Number.isFinite(m.at_ms) &&
+              m.at_ms > latestIncomingAtMs
+            ) {
+              latestIncomingAtMs = m.at_ms;
+            }
+          }
+          if (latestIncomingAtMs > 0) {
+            recordLastTranscriptMessageAt(thread.id, latestIncomingAtMs);
+          } else if (!needsFullHistory) {
+            recordLastTranscriptMessageAt(thread.id, Date.now());
+          }
           setTranscriptsByThread((prev) => {
             const merged = mergeTranscriptMessages(
               prev[thread.id] ?? [],
@@ -327,19 +362,6 @@ export function usePrecisionTranscripts({
             );
             if (merged === prev[thread.id]) {
               return prev;
-            }
-            let latestMsgAtMs = 0;
-            for (const m of merged) {
-              if (
-                typeof m.at_ms === "number" &&
-                Number.isFinite(m.at_ms) &&
-                m.at_ms > latestMsgAtMs
-              ) {
-                latestMsgAtMs = m.at_ms;
-              }
-            }
-            if (latestMsgAtMs > 0) {
-              recordLastTranscriptMessageAt(thread.id, latestMsgAtMs);
             }
             const last = merged[merged.length - 1];
             if (last && !last.id.startsWith("optimistic-")) {
@@ -822,6 +844,7 @@ export function usePrecisionTranscripts({
         }
         try {
           await steerTerminalPrompt(targetThread.id, text, getDeviceId());
+          recordLastTranscriptMessageAt(targetThread.id, Date.now());
         } catch (err) {
           // Only fall back to enqueueing when the server explicitly says the
           // terminal is busy (409/429) — never blindly re-enqueue after a network
@@ -1274,6 +1297,7 @@ export function usePrecisionTranscripts({
       const trimmed = promptText.trim();
       if (!threadId || !trimmed) return;
       const now = Date.now();
+      recordLastTranscriptMessageAt(threadId, now);
       const optimisticMsg: TerminalTranscriptMessage = {
         id: `optimistic-assign-${now}`,
         role: "user",
