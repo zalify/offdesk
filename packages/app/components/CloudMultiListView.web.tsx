@@ -865,7 +865,7 @@ export function CloudMultiListView({
   );
   const [isMobileViewport, setIsMobileViewport] = useState(() =>
     typeof window !== "undefined" && typeof window.matchMedia === "function"
-      ? window.matchMedia("(max-width: 767px)").matches
+      ? window.matchMedia("(max-width: 639px)").matches
       : false,
   );
 
@@ -873,7 +873,7 @@ export function CloudMultiListView({
     if (typeof window === "undefined" || typeof window.matchMedia !== "function") {
       return;
     }
-    const mq = window.matchMedia("(max-width: 767px)");
+    const mq = window.matchMedia("(max-width: 639px)");
     setIsMobileViewport(mq.matches);
     const onChange = (event: MediaQueryListEvent) => {
       setIsMobileViewport(event.matches);
@@ -3454,7 +3454,7 @@ export function CloudMultiListView({
             }}
             onDoubleClick={() => setDetailWidth(DEFAULT_DETAIL_WIDTH)}
             className={cn(
-              "group relative z-10 hidden w-2.5 shrink-0 cursor-col-resize select-none items-center justify-center bg-transparent transition-colors md:flex",
+              "group relative z-10 hidden w-2.5 shrink-0 cursor-col-resize select-none items-center justify-center bg-transparent transition-colors sm:flex",
             )}
           >
             {/* Always-clear 1px hairline that highlights to 2px brand on hover/drag */}
@@ -3479,7 +3479,7 @@ export function CloudMultiListView({
           <aside
             data-testid="task-detail-panel"
             style={{ width: detailWidth }}
-            className="hidden shrink-0 flex-col overflow-hidden bg-background md:flex"
+            className="hidden max-w-[56%] shrink-0 flex-col overflow-hidden bg-background sm:flex lg:max-w-[65%]"
           >
             {renderTaskDetail(selectedTask)}
           </aside>
@@ -3497,7 +3497,7 @@ export function CloudMultiListView({
           side="bottom"
           showCloseButton={false}
           initialFocus={false}
-          className="h-[76dvh] rounded-t-2xl md:hidden"
+          className="h-[76dvh] rounded-t-2xl sm:hidden"
         >
           {selectedTask ? renderTaskDetail(selectedTask) : null}
         </SheetPopup>
