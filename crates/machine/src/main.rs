@@ -27,6 +27,7 @@ mod self_upgrade;
 mod service;
 mod session_watcher;
 mod stats;
+mod task_draft;
 mod upload;
 
 use std::sync::Arc;

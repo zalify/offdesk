@@ -53,7 +53,7 @@ import { resolveMobileFormFactor } from "@/lib/mobileFormFactor";
 import { PrecisionAppearancePanel } from "./PrecisionAppearancePanel.web";
 import { PrecisionCloudConnectPanel } from "./PrecisionCloudConnectPanel.web";
 import { PrecisionRemoteFilePreview } from "./PrecisionRemoteFilePreview.web";
-import { ArrowUpCircle, RefreshCw } from "lucide-react";
+import { ArrowUpCircle, Plus, RefreshCw, Sparkles } from "lucide-react";
 import { PrecisionUiUpdateCard } from "./PrecisionUiUpdateCard.web";
 import {
   Badge,
@@ -65,9 +65,17 @@ import {
   CardPanel,
   MachineModelUsagePanel,
   NavRow,
+  SegmentedControl,
+  SegmentedControlItem,
+  Select,
+  SelectItem,
+  SelectPopup,
+  SelectTrigger,
+  SelectValue,
   Spinner,
 } from "@/components/odk-ui";
 import { useMachineModelUsage } from "@/lib/useMachineModelUsage";
+import { useTaskAiSettings, type TaskAiContextMode } from "@/lib/taskAiEnrich";
 
 export interface PrecisionWorkbenchProps {
   /** Whether the user is signed in to offdesk.so (or a self-hosted server). */
@@ -144,7 +152,11 @@ export interface PrecisionWorkbenchProps {
     startDate?: string | null;
     dueDate?: string | null;
     status?: CloudTaskStatus;
+    attachments?: File[];
+    aiEnrich?: boolean;
   }) => Promise<void> | void;
+  /** One-click create a dedicated local PM Agent for task screenshot/context drafting. */
+  onCreatePmBot?: () => Promise<string | null>;
   /** Update a local Hub or Cloud task. */
   onUpdateLocalTask?: (
     taskId: string,
@@ -280,6 +292,7 @@ export function PrecisionWorkbench({
   cloudTasks,
   hubTodos,
   onCreateLocalTask,
+  onCreatePmBot,
   onUpdateLocalTask,
   onDeleteLocalTask,
   onAssignTaskToBot,
@@ -310,6 +323,9 @@ export function PrecisionWorkbench({
   const { locale, t } = useI18n();
   const isZh = locale === "zh-CN";
   const modelUsage = useMachineModelUsage(Boolean(hubConnected));
+  const taskAi = useTaskAiSettings(Boolean(hubConnected));
+  const [creatingPmBot, setCreatingPmBot] = useState(false);
+  const [pmBotError, setPmBotError] = useState<string | null>(null);
   const [confirmHubUpgrade, setConfirmHubUpgrade] = useState(false);
 
   useEffect(() => {
@@ -896,6 +912,160 @@ export function PrecisionWorkbench({
                     onUpgradeMachine={modelUsage.upgradeMachine}
                     locale={isZh ? "zh" : "en"}
                   />
+                </CardPanel>
+              </CardFrame>
+            ) : null}
+            {hubConnected ? (
+              <CardFrame>
+                <CardFrameHeader>
+                  <div className="flex items-center justify-between gap-3">
+                    <div className="flex min-w-0 flex-col gap-0.5">
+                      <CardFrameTitle className="flex items-center gap-1.5">
+                        <Sparkles size={15} className="text-brand" />
+                        <span>
+                          {isZh
+                            ? "任务 AI（本机 PM 智能体）"
+                            : "Task AI (Local PM Agent)"}
+                        </span>
+                      </CardFrameTitle>
+                      <CardFrameDescription>
+                        {isZh
+                          ? "新建任务粘贴截图或开启 AI 完善时，由本机 PM 智能体在后台分析截图并自动补全标题、描述与标签。"
+                          : "When creating tasks with screenshots or AI enrich enabled, your local PM agent drafts the title, description, and tags in the background."}
+                      </CardFrameDescription>
+                    </div>
+                  </div>
+                </CardFrameHeader>
+                <CardPanel className="flex flex-col gap-4 p-4">
+                  {(() => {
+                    const availableAgents = agents ?? [];
+                    const selectedBot =
+                      availableAgents.find(
+                        (a) => a.id === taskAi.settings.pmBotId,
+                      ) ?? null;
+                    const selectValue = selectedBot ? selectedBot.id : "__auto__";
+                    const selectLabel = selectedBot
+                      ? `${selectedBot.name}${selectedBot.engine ? ` (${selectedBot.engine})` : ""}`
+                      : isZh
+                        ? "自动选择在线本机 CLI（Claude / Codex）"
+                        : "Auto-select online local CLI (Claude / Codex)";
+                    return (
+                      <div className="flex flex-col gap-1.5">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-xs font-medium text-foreground">
+                            {isZh ? "负责梳理任务的 PM 智能体" : "PM Agent for Task Drafting"}
+                          </span>
+                          {onCreatePmBot ? (
+                            <Button
+                              type="button"
+                              variant="outline"
+                              size="xs"
+                              disabled={creatingPmBot}
+                              onClick={async () => {
+                                setCreatingPmBot(true);
+                                setPmBotError(null);
+                                try {
+                                  const newId = await onCreatePmBot();
+                                  if (newId) {
+                                    await taskAi.update({ pmBotId: newId });
+                                  }
+                                } catch (err) {
+                                  setPmBotError(
+                                    err instanceof Error
+                                      ? err.message
+                                      : isZh
+                                        ? "创建 PM 智能体失败"
+                                        : "Failed to create PM agent",
+                                  );
+                                } finally {
+                                  setCreatingPmBot(false);
+                                }
+                              }}
+                            >
+                              {creatingPmBot ? (
+                                <Spinner className="size-3" />
+                              ) : (
+                                <Plus size={12} />
+                              )}
+                              <span>
+                                {isZh ? "一键创建 PM 智能体" : "Create PM Agent"}
+                              </span>
+                            </Button>
+                          ) : null}
+                        </div>
+                        <Select
+                          value={selectValue}
+                          onValueChange={(nextVal) => {
+                            if (typeof nextVal !== "string") return;
+                            void taskAi.update({
+                              pmBotId: nextVal === "__auto__" ? null : nextVal,
+                            });
+                          }}
+                        >
+                          <SelectTrigger size="sm" className="w-full">
+                            <SelectValue>{selectLabel}</SelectValue>
+                          </SelectTrigger>
+                          <SelectPopup>
+                            <SelectItem value="__auto__">
+                              {isZh
+                                ? "自动选择在线本机 CLI（Claude / Codex）"
+                                : "Auto-select online local CLI (Claude / Codex)"}
+                            </SelectItem>
+                            {availableAgents.map((agent) => (
+                              <SelectItem key={agent.id} value={agent.id}>
+                                {agent.name}
+                                {agent.engine ? ` (${agent.engine})` : ""}
+                                {agent.role ? ` · ${agent.role.slice(0, 24)}` : ""}
+                              </SelectItem>
+                            ))}
+                          </SelectPopup>
+                        </Select>
+                        <p className="m-0 text-[11px] leading-relaxed text-foreground-muted">
+                          {isZh
+                            ? "指定智能体后将复用其引擎、工作目录与人设（SOUL）；未指定时自动回退到本机已安装的 Claude Code 或 Codex。"
+                            : "Inherits the selected agent's engine, working directory, and SOUL. Falls back to the machine's installed Claude Code or Codex when set to Auto."}
+                        </p>
+                        {pmBotError ? (
+                          <div className="text-xs text-rose-600 dark:text-rose-400">
+                            {pmBotError}
+                          </div>
+                        ) : null}
+                      </div>
+                    );
+                  })()}
+
+                  <div className="flex flex-col gap-1.5 border-t border-border-outline/60 pt-3">
+                    <span className="text-xs font-medium text-foreground">
+                      {isZh ? "分析深度" : "Context Depth"}
+                    </span>
+                    <SegmentedControl>
+                      <SegmentedControlItem
+                        aria-pressed={taskAi.settings.contextMode === "light"}
+                        onClick={() =>
+                          void taskAi.update({ contextMode: "light" })
+                        }
+                      >
+                        {isZh ? "轻量极速（默认）" : "Lightweight (Default)"}
+                      </SegmentedControlItem>
+                      <SegmentedControlItem
+                        aria-pressed={taskAi.settings.contextMode === "codebase"}
+                        onClick={() =>
+                          void taskAi.update({ contextMode: "codebase" })
+                        }
+                      >
+                        {isZh ? "代码库检索（只读）" : "Codebase Search (Read-only)"}
+                      </SegmentedControlItem>
+                    </SegmentedControl>
+                    <p className="m-0 text-[11px] leading-relaxed text-foreground-muted">
+                      {taskAi.settings.contextMode === "codebase"
+                        ? isZh
+                          ? "只读模式（Read / Grep / Glob）：允许本机 AI 定位截图对应的组件与文件路径，耗时略长（约 8–18s），绝不修改代码。"
+                          : "Read-only mode (Read / Grep / Glob): lets local AI locate matching files and components (~8–18s), never edits files."
+                        : isZh
+                          ? "极速模式（约 3–6s）：仅读取截图、当前 Space、近期任务标题与智能体列表，快速生成结构化描述。"
+                          : "Fast mode (~3–6s): reads screenshots, Space context, recent open titles, and agent roster without scanning the repo."}
+                    </p>
+                  </div>
                 </CardPanel>
               </CardFrame>
             ) : null}

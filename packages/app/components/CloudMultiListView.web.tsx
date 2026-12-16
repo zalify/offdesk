@@ -1,6 +1,13 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { isImeComposingEvent } from "@/lib/imeGuard";
+import { extractClipboardImageFiles } from "@/lib/assistantAttach";
+import {
+  clearTaskAiRewrite,
+  cloneFileToMemory,
+  useEnrichingTaskMap,
+  useTaskAiRewriteMap,
+} from "@/lib/taskAiEnrich";
 import { odkQueryClient, odkQueryKeys } from "@/lib/queryClient";
 import {
   ArrowUpRight,
@@ -15,6 +22,7 @@ import {
   Eye,
   FolderInput,
   Globe,
+  ImagePlus,
   KeyRound,
   Laptop,
   Loader2,
@@ -23,6 +31,7 @@ import {
   Pencil,
   Plus,
   Repeat,
+  RotateCcw,
   Save,
   Send,
   Server,
@@ -726,6 +735,8 @@ export interface CloudMultiListViewProps {
     startDate?: string | null;
     dueDate?: string | null;
     status?: CloudTaskStatus;
+    attachments?: File[];
+    aiEnrich?: boolean;
   }) => Promise<void> | void;
   /** Called when the user updates a local Hub or Cloud task. */
   onUpdateLocalTask?: (
@@ -813,7 +824,15 @@ export function CloudMultiListView({
   }, []);
   const [newTitle, setNewTitle] = useState("");
   const [newNotes, setNewNotes] = useState("");
+  const [newImages, setNewImages] = useState<
+    Array<{ id: string; file: File; previewUrl: string }>
+  >([]);
+  const [newAiEnrich, setNewAiEnrich] = useState(false);
+  const [newAiEnrichTouched, setNewAiEnrichTouched] = useState(false);
+  const newImageInputRef = useRef<HTMLInputElement | null>(null);
   const [creating, setCreating] = useState(false);
+  const enrichingTaskMap = useEnrichingTaskMap();
+  const aiRewriteMap = useTaskAiRewriteMap();
   const [editTitle, setEditTitle] = useState("");
   const [editingTitle, setEditingTitle] = useState(false);
   const [editNotes, setEditNotes] = useState("");
@@ -1074,9 +1093,34 @@ export function CloudMultiListView({
     }
   };
 
+  const addNewCreateImages = React.useCallback(
+    async (rawFiles: File[]) => {
+      const imageFiles = rawFiles.filter(
+        (f) =>
+          f.type.startsWith("image/") ||
+          /\.(png|jpe?g|webp|gif|bmp)$/i.test(f.name),
+      );
+      if (imageFiles.length === 0) return;
+      const cloned = await Promise.all(
+        imageFiles.slice(0, 4).map(cloneFileToMemory),
+      );
+      const staged = cloned.map((file, i) => ({
+        id: `${Date.now()}-${i}-${Math.random().toString(36).slice(2, 6)}`,
+        file,
+        previewUrl: URL.createObjectURL(file),
+      }));
+      setNewImages((prev) => [...prev, ...staged].slice(0, 4));
+      if (!newAiEnrichTouched) {
+        setNewAiEnrich(true);
+      }
+    },
+    [newAiEnrichTouched],
+  );
+
   const handleCreateSubmit = async () => {
     const parsed = parseQuickAddInput(newTitle);
-    if (!parsed.title || !onCreateLocalTask || creating) return;
+    const hasTitleOrImages = Boolean(parsed.title) || newImages.length > 0;
+    if (!hasTitleOrImages || !onCreateLocalTask || creating) return;
     setCreating(true);
     try {
       const projectGroup =
@@ -1085,14 +1129,32 @@ export function CloudMultiListView({
         selectedListKey !== personalListKey
           ? (listMap.get(selectedListKey)?.name ?? selectedListKey)
           : undefined;
+      const effectiveAi =
+        newAiEnrich || (newImages.length > 0 && !parsed.title.trim());
+      const fallbackTitle =
+        parsed.title.trim() ||
+        (isZh ? "✨ 正在分析截图…" : "✨ Analyzing screenshot…");
       await onCreateLocalTask({
-        title: parsed.title,
+        title: fallbackTitle,
         notes: newNotes.trim() || undefined,
         tags: parsed.tags.length > 0 ? parsed.tags : undefined,
         projectGroup,
+        attachments:
+          newImages.length > 0 ? newImages.map((i) => i.file) : undefined,
+        aiEnrich: effectiveAi,
       });
+      for (const img of newImages) {
+        try {
+          URL.revokeObjectURL(img.previewUrl);
+        } catch {
+          // ignore
+        }
+      }
       setNewTitle("");
       setNewNotes("");
+      setNewImages([]);
+      setNewAiEnrich(false);
+      setNewAiEnrichTouched(false);
       setCreateOpen(false);
     } finally {
       setCreating(false);
@@ -1662,6 +1724,68 @@ export function CloudMultiListView({
                 {task.title}
               </h3>
             )}
+
+            {enrichingTaskMap[task.id] ? (
+              <div className="flex items-center gap-2 rounded-lg border border-brand/25 bg-brand/5 px-3 py-2 text-xs text-brand">
+                <Loader2 size={13} className="shrink-0 animate-spin" />
+                <span className="min-w-0 flex-1">
+                  {enrichingTaskMap[task.id].phase === "uploading"
+                    ? isZh
+                      ? "正在上传截图到本机与任务附件…"
+                      : "Uploading screenshots to machine and task…"
+                    : enrichingTaskMap[task.id].phase === "saving"
+                      ? isZh
+                        ? "本机 AI 已生成结构化内容，正在写回任务…"
+                        : "Saving structured draft back to task…"
+                      : isZh
+                        ? "本机 PM AI 正在分析截图与上下文，完成后自动写回标题与描述…"
+                        : "Local PM AI is analyzing screenshots and context…"}
+                </span>
+              </div>
+            ) : aiRewriteMap[task.id] ? (
+              <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-brand/20 bg-brand/5 px-3 py-2 text-xs">
+                <div className="flex min-w-0 items-center gap-1.5 text-foreground">
+                  <Sparkles size={13} className="shrink-0 text-brand" />
+                  <span className="truncate">
+                    {isZh
+                      ? `已由本机 AI${aiRewriteMap[task.id].engine ? ` (${aiRewriteMap[task.id].engine})` : ""} 自动完善标题与描述`
+                      : `Auto-enriched by local AI${aiRewriteMap[task.id].engine ? ` (${aiRewriteMap[task.id].engine})` : ""}`}
+                  </span>
+                </div>
+                <div className="flex items-center gap-1.5">
+                  {canEdit && onUpdateLocalTask ? (
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="xs"
+                      onClick={async () => {
+                        const rec = aiRewriteMap[task.id];
+                        if (!rec) return;
+                        setEditTitle(rec.originalTitle);
+                        setEditNotes(rec.originalNotes);
+                        clearTaskAiRewrite(task.id);
+                        await onUpdateLocalTask(task.id, {
+                          title: rec.originalTitle,
+                          notes: rec.originalNotes,
+                        });
+                      }}
+                    >
+                      <RotateCcw size={11} />
+                      <span>{isZh ? "撤回改写" : "Undo"}</span>
+                    </Button>
+                  ) : null}
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="icon-xs"
+                    aria-label={isZh ? "忽略提示" : "Dismiss"}
+                    onClick={() => clearTaskAiRewrite(task.id)}
+                  >
+                    <X size={12} />
+                  </Button>
+                </div>
+              </div>
+            ) : null}
 
             {/* Flat 2-column Property Rows (Offdesk Cloud / Lark style) */}
             <div className="grid grid-cols-[76px_minmax(0,1fr)] items-center gap-x-3 gap-y-2.5 border-y border-border-outline/60 py-3.5 text-xs">
@@ -2748,7 +2872,26 @@ export function CloudMultiListView({
           className="-mx-px -mb-px flex min-h-0 flex-1 flex-col overflow-y-auto rounded-t-xl border-t border-border-outline bg-surface shadow-xs"
         >
           {createOpen && onCreateLocalTask ? (
-            <div className="flex flex-col gap-2.5 border-b border-border-outline bg-background/60 px-4 py-3">
+            <div
+              className="flex flex-col gap-2.5 border-b border-border-outline bg-background/60 px-4 py-3"
+              onPaste={(e) => {
+                const pasted = extractClipboardImageFiles(e.clipboardData);
+                if (pasted.length > 0) {
+                  e.preventDefault();
+                  void addNewCreateImages(pasted);
+                }
+              }}
+            >
+              <FileInput
+                inputRef={newImageInputRef}
+                multiple
+                accept="image/*"
+                onChange={(e) => {
+                  const picked = Array.from(e.currentTarget.files ?? []);
+                  e.currentTarget.value = "";
+                  if (picked.length > 0) void addNewCreateImages(picked);
+                }}
+              />
               <Input
                 size="sm"
                 value={newTitle}
@@ -2761,7 +2904,13 @@ export function CloudMultiListView({
                   }
                 }}
                 placeholder={
-                  isZh ? "输入任务标题，按回车创建..." : "Task title, press Enter..."
+                  newImages.length > 0
+                    ? isZh
+                      ? "可留空，由本机 PM AI 根据截图自动生成标题…"
+                      : "Optional — local PM AI will draft title…"
+                    : isZh
+                      ? "输入任务标题或 ⌘V 粘贴截图，按回车创建..."
+                      : "Task title or ⌘V screenshot, press Enter..."
                 }
               />
               <Textarea
@@ -2775,33 +2924,125 @@ export function CloudMultiListView({
                 }
                 className="text-xs"
               />
-              <div className="flex items-center justify-end gap-1.5">
-                <Button
-                  type="button"
-                  variant="ghost"
-                  size="xs"
-                  onClick={() => {
-                    setCreateOpen(false);
-                    setNewTitle("");
-                    setNewNotes("");
-                  }}
-                >
-                  {isZh ? "取消" : "Cancel"}
-                </Button>
-                <Button
-                  type="button"
-                  variant="default"
-                  size="xs"
-                  disabled={!newTitle.trim() || creating}
-                  onClick={() => void handleCreateSubmit()}
-                >
-                  {creating ? (
-                    <Loader2 size={12} className="animate-spin" />
-                  ) : (
-                    <Plus size={12} strokeWidth={2} />
-                  )}
-                  <span>{isZh ? "创建" : "Create"}</span>
-                </Button>
+              {newImages.length > 0 ? (
+                <div className="flex flex-wrap gap-2">
+                  {newImages.map((img) => (
+                    <div
+                      key={img.id}
+                      className="relative size-14 overflow-hidden rounded-lg border border-border-outline bg-surface"
+                    >
+                      <img
+                        src={img.previewUrl}
+                        alt={img.file.name}
+                        className="size-full object-cover"
+                      />
+                      <UnstyledAction
+                        onClick={() => {
+                          try {
+                            URL.revokeObjectURL(img.previewUrl);
+                          } catch {
+                            // ignore
+                          }
+                          setNewImages((prev) =>
+                            prev.filter((x) => x.id !== img.id),
+                          );
+                        }}
+                        aria-label={isZh ? "移除截图" : "Remove screenshot"}
+                        className="absolute top-0.5 right-0.5 flex size-4 items-center justify-center rounded-full bg-black/65 text-white"
+                      >
+                        <X size={10} />
+                      </UnstyledAction>
+                    </div>
+                  ))}
+                </div>
+              ) : null}
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="xs"
+                    disabled={creating || newImages.length >= 4}
+                    onClick={() => newImageInputRef.current?.click()}
+                    className="gap-1"
+                  >
+                    <ImagePlus size={12} strokeWidth={1.9} />
+                    <span>
+                      {isZh
+                        ? newImages.length > 0
+                          ? `截图 (${newImages.length}/4)`
+                          : "添加截图"
+                        : newImages.length > 0
+                          ? `Images (${newImages.length}/4)`
+                          : "Screenshot"}
+                    </span>
+                  </Button>
+                  <ActionChip
+                    active={
+                      newAiEnrich ||
+                      (newImages.length > 0 && !newTitle.trim())
+                    }
+                    onClick={() => {
+                      setNewAiEnrichTouched(true);
+                      setNewAiEnrich((prev) => !prev);
+                    }}
+                    className={cn(
+                      "h-7 rounded-lg px-2 text-[11px]",
+                      newAiEnrich ||
+                        (newImages.length > 0 && !newTitle.trim())
+                        ? "border-brand/40 bg-brand/10 font-medium text-brand"
+                        : "text-foreground-secondary",
+                    )}
+                  >
+                    <Sparkles size={11} strokeWidth={1.9} />
+                    <span>{isZh ? "本机 PM AI 完善" : "Local PM AI"}</span>
+                  </ActionChip>
+                </div>
+                <div className="flex items-center gap-1.5">
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="xs"
+                    onClick={() => {
+                      setCreateOpen(false);
+                      setNewTitle("");
+                      setNewNotes("");
+                      setNewImages([]);
+                      setNewAiEnrich(false);
+                      setNewAiEnrichTouched(false);
+                    }}
+                  >
+                    {isZh ? "取消" : "Cancel"}
+                  </Button>
+                  <Button
+                    type="button"
+                    variant="default"
+                    size="xs"
+                    disabled={
+                      (!newTitle.trim() && newImages.length === 0) || creating
+                    }
+                    onClick={() => void handleCreateSubmit()}
+                  >
+                    {creating ? (
+                      <Loader2 size={12} className="animate-spin" />
+                    ) : newAiEnrich ||
+                      (newImages.length > 0 && !newTitle.trim()) ? (
+                      <Sparkles size={12} strokeWidth={2} />
+                    ) : (
+                      <Plus size={12} strokeWidth={2} />
+                    )}
+                    <span>
+                      {newAiEnrich ||
+                      (newImages.length > 0 && !newTitle.trim())
+                        ? isZh
+                          ? "AI 创建"
+                          : "AI Create"
+                        : isZh
+                          ? "创建"
+                          : "Create"}
+                    </span>
+                  </Button>
+                </div>
               </div>
             </div>
           ) : null}
@@ -3001,13 +3242,25 @@ export function CloudMultiListView({
                             >
                               <span
                                 className={cn(
-                                  "truncate font-sans text-[13.5px] font-medium leading-snug",
+                                  "inline-flex min-w-0 items-center gap-1.5 font-sans text-[13.5px] font-medium leading-snug",
                                   task.status === "done"
                                     ? "text-foreground-muted line-through"
                                     : "text-foreground",
                                 )}
                               >
-                                {task.title}
+                                <span className="truncate">{task.title}</span>
+                                {enrichingTaskMap[task.id] ? (
+                                  <Badge
+                                    variant="brand"
+                                    size="sm"
+                                    className="shrink-0 gap-1 text-[10px]"
+                                  >
+                                    <Sparkles size={10} className="animate-pulse" />
+                                    <span>
+                                      {isZh ? "AI 完善中" : "AI drafting"}
+                                    </span>
+                                  </Badge>
+                                ) : null}
                               </span>
                               <div className="flex min-w-0 items-center gap-2 overflow-hidden text-[11px] text-foreground-muted">
                                 <span className="shrink-0 font-mono text-[10.5px] tracking-tight text-foreground-muted/85">

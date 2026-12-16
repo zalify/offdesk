@@ -1122,6 +1122,22 @@ async fn handle_hub_message(
                     .await;
             });
         }
+        HubToMachine::DraftTask { request_id, payload } => {
+            let send_tx = send_tx.clone();
+            tokio::spawn(async move {
+                let outcome = crate::task_draft::run(&payload).await;
+                let _ = send_tx
+                    .send(OutboundHubMessage::Json(MachineToHub::TaskDraftResult {
+                        request_id,
+                        ok: outcome.ok,
+                        result: outcome.result,
+                        error: outcome.error,
+                        engine: outcome.engine,
+                        duration_ms: outcome.duration_ms,
+                    }))
+                    .await;
+            });
+        }
         // The conversation of the agent in a terminal, from its session file
         HubToMachine::AgentTranscript {
             request_id,
