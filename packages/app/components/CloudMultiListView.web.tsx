@@ -900,6 +900,17 @@ export function CloudMultiListView({
 
   const effectiveQuery = searchQuery ?? localQuery;
 
+  const personalList = useMemo(
+    () =>
+      lists.find((list) => list.kind === "personal" && list.id !== "local-odk") ??
+      lists.find((list) => list.kind === "personal" || list.key === "ODK"),
+    [lists],
+  );
+  const personalListKey = personalList?.key ?? "ODK";
+  const isCloudPersonal = Boolean(
+    personalList && personalList.id !== "local-odk",
+  );
+
   const activeCloudListObj = useMemo(
     () => lists.find((l) => l.key === selectedListKey) ?? null,
     [lists, selectedListKey],
@@ -925,7 +936,7 @@ export function CloudMultiListView({
           typeof cloudWorkspace.fetchTasksForList === "function" &&
           activeCloudListObj &&
           selectedListKey !== "ALL" &&
-          selectedListKey !== "ODK",
+          activeCloudListObj.id !== "local-odk",
       ),
       staleTime: 60_000,
       gcTime: 30 * 60_000,
@@ -979,11 +990,6 @@ export function CloudMultiListView({
 
   const cloudTeamLists = useMemo(
     () => lists.filter((list) => list.kind === "team"),
-    [lists],
-  );
-
-  const personalList = useMemo(
-    () => lists.find((list) => list.kind === "personal" || list.key === "ODK"),
     [lists],
   );
 
@@ -1052,7 +1058,9 @@ export function CloudMultiListView({
     setQuickAdding(true);
     try {
       const projectGroup =
-        selectedListKey !== "ALL" && selectedListKey !== "ODK"
+        selectedListKey !== "ALL" &&
+        selectedListKey !== "ODK" &&
+        selectedListKey !== personalListKey
           ? (listMap.get(selectedListKey)?.name ?? selectedListKey)
           : undefined;
       await onCreateLocalTask({
@@ -1072,7 +1080,9 @@ export function CloudMultiListView({
     setCreating(true);
     try {
       const projectGroup =
-        selectedListKey !== "ALL" && selectedListKey !== "ODK"
+        selectedListKey !== "ALL" &&
+        selectedListKey !== "ODK" &&
+        selectedListKey !== personalListKey
           ? (listMap.get(selectedListKey)?.name ?? selectedListKey)
           : undefined;
       await onCreateLocalTask({
@@ -2593,21 +2603,34 @@ export function CloudMultiListView({
               </span>
             </ActionChip>
             <ActionChip
-              active={selectedListKey === "ODK"}
-              onClick={() => setSelectedListKey("ODK")}
+              active={selectedListKey === personalListKey}
+              onClick={() => setSelectedListKey(personalListKey)}
               className={cn(
                 "h-7 shrink-0 rounded-lg px-2.5",
-                selectedListKey === "ODK"
+                selectedListKey === personalListKey
                   ? "font-semibold"
                   : "border-transparent bg-transparent",
               )}
             >
-              <span className="font-mono text-[10.5px] text-foreground-muted">
-                {personalList?.key ?? "ODK"}
+              <span
+                className={cn(
+                  "font-mono text-[10.5px]",
+                  selectedListKey === personalListKey
+                    ? "text-brand"
+                    : "text-foreground-muted",
+                )}
+              >
+                {personalListKey}
               </span>
-              <span>{t("tasks.personalLocal")}</span>
+              <span>
+                {isCloudPersonal
+                  ? isZh
+                    ? "个人"
+                    : "Personal"
+                  : t("tasks.personalLocal")}
+              </span>
               <span className="font-mono text-[11px] text-foreground-muted">
-                {listCounts.ODK ?? 0}
+                {listCounts[personalListKey] ?? 0}
               </span>
             </ActionChip>
             {cloudTeamLists.map((list) => {
@@ -2652,8 +2675,12 @@ export function CloudMultiListView({
             <h2 className="m-0 truncate font-sans text-[15px] font-semibold text-foreground">
               {selectedListKey === "ALL"
                 ? t("tasks.all")
-                : selectedListKey === "ODK"
-                  ? t("tasks.personalLocal")
+                : selectedListKey === personalListKey
+                  ? isCloudPersonal
+                    ? isZh
+                      ? "个人任务"
+                      : "Personal"
+                    : t("tasks.personalLocal")
                   : (listMap.get(selectedListKey)?.name ?? selectedListKey)}
             </h2>
             <Badge variant="mono" className="shrink-0">

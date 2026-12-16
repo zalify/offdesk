@@ -204,6 +204,10 @@ export function deriveMergedListsAndTasks(params: {
 
   const cloudIdSet = new Set(cloudTasks.map((t) => t.id));
   const cloudRefSet = new Set(cloudTasks.map((t) => t.ref));
+  const cloudPersonalList = cloudLists.find(
+    (l) => l.kind === "personal" && l.id !== "local-odk",
+  );
+  const unifiedPersonalKey = cloudPersonalList?.key ?? "ODK";
 
   const hubTaskItems: CloudTaskItem[] = hubTodos
     .filter(
@@ -218,7 +222,9 @@ export function deriveMergedListsAndTasks(params: {
       return {
         id: todo.id,
         ref: todo.cloud_ref || `ODK-${idx + 1}`,
-        listKey: isDefaultGroup ? "ODK" : rawGroup.toUpperCase().slice(0, 6),
+        listKey: isDefaultGroup
+          ? unifiedPersonalKey
+          : rawGroup.toUpperCase().slice(0, 6),
         title: todo.title,
         status: mapTodoStatusToCloud(todo.status),
         isLocalOnly: !todo.cloud_id,
@@ -227,16 +233,19 @@ export function deriveMergedListsAndTasks(params: {
     });
 
   const hubGroupLists = new Map<string, CloudTaskList>();
-  hubGroupLists.set("local-odk", {
-    id: "local-odk",
-    orgSlug: "local",
-    key: "ODK",
-    name: isZh ? "个人（本地）" : "Personal (Local)",
-    kind: "personal",
-    openCount: hubTaskItems.filter(
-      (t) => t.listKey === "ODK" && t.status !== "done",
-    ).length,
-  });
+  const localPersonalOpenCount = hubTaskItems.filter(
+    (t) => t.listKey === unifiedPersonalKey && t.status !== "done",
+  ).length;
+  if (!cloudPersonalList) {
+    hubGroupLists.set("local-odk", {
+      id: "local-odk",
+      orgSlug: "local",
+      key: "ODK",
+      name: isZh ? "个人（本地）" : "Personal (Local)",
+      kind: "personal",
+      openCount: localPersonalOpenCount,
+    });
+  }
 
   for (const todo of hubTodos) {
     const rawGroup = todo.project_group?.trim() ?? "";
@@ -261,9 +270,17 @@ export function deriveMergedListsAndTasks(params: {
     }
   }
 
+  const normalizedCloudLists = cloudLists
+    .filter((l) => l.id !== "local-odk")
+    .map((l) =>
+      cloudPersonalList && l.id === cloudPersonalList.id
+        ? { ...l, openCount: l.openCount + localPersonalOpenCount }
+        : l,
+    );
+
   const mergedLists: CloudTaskList[] = [
     ...Array.from(hubGroupLists.values()),
-    ...cloudLists.filter((l) => l.id !== "local-odk"),
+    ...normalizedCloudLists,
   ];
   const mergedTasks: CloudTaskItem[] = [...hubTaskItems, ...cloudTasks];
   return { mergedLists, mergedTasks };

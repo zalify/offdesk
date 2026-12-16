@@ -328,6 +328,17 @@ export function PrecisionWorkbench({
   const cloudTeamTaskLists = effectiveTaskLists.filter(
     (l) => l.kind === "team",
   );
+  const personalTaskList =
+    effectiveTaskLists.find(
+      (l) => l.kind === "personal" && l.id !== "local-odk",
+    ) ??
+    effectiveTaskLists.find(
+      (l) => l.kind === "personal" || l.key === "ODK",
+    );
+  const personalTaskListKey = personalTaskList?.key ?? "ODK";
+  const isCloudPersonalTaskList = Boolean(
+    personalTaskList && personalTaskList.id !== "local-odk",
+  );
 
   const resolveListKeyForSpace = (
     spaceId: string | undefined,
@@ -343,7 +354,7 @@ export function PrecisionWorkbench({
         );
         if (byList) return byList.key;
       }
-      if (matched) return "ODK";
+      if (matched) return personalTaskListKey;
     }
     return "ALL";
   };
@@ -370,7 +381,7 @@ export function PrecisionWorkbench({
       }
       return;
     }
-    if (nextKey === "ODK") return;
+    if (nextKey === "ODK" || nextKey === personalTaskListKey) return;
     const matchedSpace = unifiedSpaces.find(
       (s) => s.cloudListKey === nextKey,
     );
@@ -674,20 +685,33 @@ export function PrecisionWorkbench({
             <span className="truncate">{orgName || t("tasks.all")}</span>
           </NavRow>
           <NavRow
-            active={selectedTaskListKey === "ODK"}
-            onClick={() => handleSelectTaskListKey("ODK")}
+            active={selectedTaskListKey === personalTaskListKey}
+            onClick={() => handleSelectTaskListKey(personalTaskListKey)}
             className="text-[13px]"
             trailing={
               <span className="shrink-0 font-mono text-[11px] text-foreground-muted">
-                {taskListCounts.ODK ?? 0}
+                {taskListCounts[personalTaskListKey] ?? 0}
               </span>
             }
           >
             <span className="inline-flex min-w-0 items-center gap-1.5">
-              <span className="shrink-0 font-mono text-[11px] text-foreground-muted">
-                ODK
+              <span
+                className={cn(
+                  "shrink-0 font-mono text-[11px]",
+                  selectedTaskListKey === personalTaskListKey
+                    ? "text-brand"
+                    : "text-foreground-muted",
+                )}
+              >
+                {personalTaskListKey}
               </span>
-              <span className="truncate">{t("tasks.personalLocal")}</span>
+              <span className="truncate">
+                {isCloudPersonalTaskList
+                  ? isZh
+                    ? "个人"
+                    : "Personal"
+                  : t("tasks.personalLocal")}
+              </span>
             </span>
           </NavRow>
         </div>
