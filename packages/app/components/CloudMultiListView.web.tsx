@@ -824,6 +824,7 @@ export function CloudMultiListView({
   }, []);
   const [newTitle, setNewTitle] = useState("");
   const [newNotes, setNewNotes] = useState("");
+  const [newTargetListKey, setNewTargetListKey] = useState<string>("");
   const [newImages, setNewImages] = useState<
     Array<{ id: string; file: File; previewUrl: string }>
   >([]);
@@ -929,6 +930,14 @@ export function CloudMultiListView({
   const isCloudPersonal = Boolean(
     personalList && personalList.id !== "local-odk",
   );
+
+  // Keep the inline create card's target list synced with the active view:
+  // specific list -> that list; ALL view -> Personal list by default (user can switch in dropdown).
+  useEffect(() => {
+    setNewTargetListKey(
+      selectedListKey === "ALL" ? personalListKey : selectedListKey,
+    );
+  }, [createOpen, personalListKey, selectedListKey]);
 
   const activeCloudListObj = useMemo(
     () => lists.find((l) => l.key === selectedListKey) ?? null,
@@ -1076,16 +1085,12 @@ export function CloudMultiListView({
     if (!parsed.title || !onCreateLocalTask || quickAdding) return;
     setQuickAdding(true);
     try {
-      const projectGroup =
-        selectedListKey !== "ALL" &&
-        selectedListKey !== "ODK" &&
-        selectedListKey !== personalListKey
-          ? (listMap.get(selectedListKey)?.name ?? selectedListKey)
-          : undefined;
+      const targetKey =
+        selectedListKey === "ALL" ? personalListKey : selectedListKey;
       await onCreateLocalTask({
         title: parsed.title,
         tags: parsed.tags.length > 0 ? parsed.tags : undefined,
-        projectGroup,
+        projectGroup: targetKey,
       });
       setQuickAddValue("");
     } finally {
@@ -1123,12 +1128,9 @@ export function CloudMultiListView({
     if (!hasTitleOrImages || !onCreateLocalTask || creating) return;
     setCreating(true);
     try {
-      const projectGroup =
-        selectedListKey !== "ALL" &&
-        selectedListKey !== "ODK" &&
-        selectedListKey !== personalListKey
-          ? (listMap.get(selectedListKey)?.name ?? selectedListKey)
-          : undefined;
+      const effectiveTargetKey =
+        newTargetListKey ||
+        (selectedListKey === "ALL" ? personalListKey : selectedListKey);
       const effectiveAi =
         newAiEnrich || (newImages.length > 0 && !parsed.title.trim());
       const fallbackTitle =
@@ -1138,7 +1140,7 @@ export function CloudMultiListView({
         title: fallbackTitle,
         notes: newNotes.trim() || undefined,
         tags: parsed.tags.length > 0 ? parsed.tags : undefined,
-        projectGroup,
+        projectGroup: effectiveTargetKey,
         attachments:
           newImages.length > 0 ? newImages.map((i) => i.file) : undefined,
         aiEnrich: effectiveAi,
@@ -2978,6 +2980,50 @@ export function CloudMultiListView({
               ) : null}
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div className="flex flex-wrap items-center gap-1.5">
+                  {cloudTeamLists.length > 0 ? (
+                    (() => {
+                      const activeTargetKey =
+                        newTargetListKey ||
+                        (selectedListKey === "ALL"
+                          ? personalListKey
+                          : selectedListKey);
+                      const targetListObj = listMap.get(activeTargetKey);
+                      const targetLabel =
+                        activeTargetKey === personalListKey
+                          ? `${personalListKey} · ${isZh ? "个人" : "Personal"}`
+                          : targetListObj
+                            ? `${targetListObj.key} · ${targetListObj.name}`
+                            : activeTargetKey;
+                      return (
+                        <Select
+                          value={activeTargetKey}
+                          onValueChange={(val) => {
+                            if (typeof val === "string" && val) {
+                              setNewTargetListKey(val);
+                            }
+                          }}
+                        >
+                          <SelectTrigger
+                            size="sm"
+                            aria-label={isZh ? "目标列表" : "Target list"}
+                            className="h-7 w-auto min-w-[118px] max-w-[180px] text-[11.5px]"
+                          >
+                            <SelectValue>{targetLabel}</SelectValue>
+                          </SelectTrigger>
+                          <SelectPopup>
+                            <SelectItem value={personalListKey}>
+                              {personalListKey} · {isZh ? "个人" : "Personal"}
+                            </SelectItem>
+                            {cloudTeamLists.map((list) => (
+                              <SelectItem key={list.id} value={list.key}>
+                                {list.key} · {list.name}
+                              </SelectItem>
+                            ))}
+                          </SelectPopup>
+                        </Select>
+                      );
+                    })()
+                  ) : null}
                   <Button
                     type="button"
                     variant="outline"

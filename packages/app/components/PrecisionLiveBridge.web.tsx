@@ -783,7 +783,9 @@ export function PrecisionLiveBridge({
         if (input.projectGroup) {
           const matchedList = cloudWorkspace.lists.find(
             (l) =>
-              l.key === input.projectGroup || l.id === input.projectGroup,
+              l.key === input.projectGroup ||
+              l.id === input.projectGroup ||
+              l.name === input.projectGroup,
           );
           if (matchedList) {
             resolvedTeamId =
@@ -1824,6 +1826,13 @@ export function PrecisionLiveBridge({
       <PrecisionNewTaskDialog
         open={newTaskOpen}
         onOpenChange={setNewTaskOpen}
+        lists={cloudLists}
+        defaultListKey={
+          activeUnifiedSpace?.cloudListKey ??
+          cloudLists.find((l) => l.kind === "personal" && l.id !== "local-odk")
+            ?.key ??
+          null
+        }
         onCreate={handleCreateLocalTask}
       />
 
