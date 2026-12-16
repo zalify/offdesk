@@ -1,11 +1,12 @@
 import { describe, expect, it } from "vitest";
-import type { CloudTaskList, SpaceInfo } from "@offdesk/shared";
+import type { CloudTaskList, LocalAgentTaskRecord, SpaceInfo } from "@offdesk/shared";
 import type { PrecisionAgentMember } from "@/components/PrecisionDesktopShell.web";
 import {
   ORG_OVERVIEW_SCOPE_ID,
   deriveActiveOrgName,
   deriveUnifiedSpaces,
   filterAgentsByUnifiedScope,
+  filterThreadsByUnifiedScope,
 } from "./unifiedSpaces";
 
 const HUB_SPACES: SpaceInfo[] = [
@@ -119,5 +120,53 @@ describe("deriveUnifiedSpaces & deriveActiveOrgName", () => {
     ];
     expect(filterAgentsByUnifiedScope(agents, ORG_OVERVIEW_SCOPE_ID, spaces)).toHaveLength(2);
     expect(filterAgentsByUnifiedScope(agents, "sp-odk", spaces).map((a) => a.id)).toEqual(["a1"]);
+  });
+
+  it("includes task-assigned conversations matching the Cloud Space key even when the Bot belongs to another Space", () => {
+    const spaces = deriveUnifiedSpaces(HUB_SPACES, CLOUD_LISTS);
+    const threads: LocalAgentTaskRecord[] = [
+      {
+        id: "t-zal-binding",
+        ref: "ODK-60",
+        title: "广州胖思贸易有限公司",
+        cwd: "~/Zalify",
+        machineId: "m1",
+        agentKind: "claude",
+        status: "in-progress",
+        createdAt: 1000,
+        updatedAt: 2000,
+        cloudBinding: { cloudRef: "ZAL-363", listKey: "ZAL", taskId: "t-zal-binding" },
+      },
+      {
+        id: "t-zal-title",
+        ref: "ODK-61",
+        title: "ZAL-365 排查 flow 编辑器",
+        cwd: "~/Zalify",
+        machineId: "m1",
+        agentKind: "claude",
+        status: "in-progress",
+        createdAt: 1000,
+        updatedAt: 2000,
+      },
+      {
+        id: "t-can",
+        ref: "ODK-62",
+        title: "CAN-45 提取视频提示词",
+        cwd: "~/Canvas",
+        machineId: "m1",
+        agentKind: "claude",
+        status: "in-progress",
+        createdAt: 1000,
+        updatedAt: 2000,
+        cloudBinding: { cloudRef: "CAN-45", listKey: "CAN", taskId: "t-can" },
+      },
+    ];
+    const filtered = filterThreadsByUnifiedScope(
+      threads,
+      "cloud:team-growth",
+      [],
+      spaces,
+    );
+    expect(filtered.map((t) => t.id)).toEqual(["t-zal-binding", "t-zal-title"]);
   });
 });
