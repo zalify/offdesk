@@ -2,6 +2,7 @@
 // builder lives in a bottom sheet behind one button; on desktop it expands
 // inline under the toolbar.
 import { useEffect, useRef, useState } from "react";
+import { useI18n } from "@/lib/i18n";
 import { ListFilter, Trash2, X } from "lucide-react";
 
 import type { DraftDatabase, DraftDbFilter, DraftDbSort, DraftDbView } from "@/lib/api";
@@ -57,6 +58,8 @@ export function ViewToolbar({ db, view, compact, onSearch, onChangeView, selecte
   const [text, setText] = useState("");
   const [open, setOpen] = useState(false);
   const [confirmBulk, setConfirmBulk] = useState(false);
+  const { locale } = useI18n();
+  const isZh = locale === "zh-CN";
   const onSearchRef = useRef(onSearch);
   onSearchRef.current = onSearch;
 
@@ -81,7 +84,7 @@ export function ViewToolbar({ db, view, compact, onSearch, onChangeView, selecte
           data-testid="draftdb-search"
           value={text}
           onChange={(e) => setText(e.target.value)}
-          placeholder="search titles"
+          placeholder={isZh ? "搜索标题…" : "Search titles…"}
         />
         <Button
           type="button"
@@ -91,7 +94,7 @@ export function ViewToolbar({ db, view, compact, onSearch, onChangeView, selecte
           onClick={() => setOpen((o) => !o)}
         >
           <ListFilter size={13} />
-          {compact ? "filter / sort" : "filter · sort"}
+          {isZh ? "筛选 / 排序" : compact ? "Filter / Sort" : "Filter · Sort"}
           {active > 0 ? ` (${active})` : ""}
         </Button>
         {!compact && extra}

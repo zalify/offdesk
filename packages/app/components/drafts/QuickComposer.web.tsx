@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useI18n } from "@/lib/i18n";
 import type { KeyboardEvent } from "react";
 import { Hash, SendHorizontal, Type } from "lucide-react";
 
@@ -33,6 +34,8 @@ export function QuickComposer({
   focusNonce = 0,
   onSubmit,
 }: QuickComposerProps) {
+  const { locale } = useI18n();
+  const isZh = locale === "zh-CN";
   const [content, setContent] = useState("");
   const [title, setTitle] = useState("");
   const [showTitle, setShowTitle] = useState(false);
@@ -223,9 +226,9 @@ export function QuickComposer({
         unstyled
         data-testid="draft-quick-composer-input"
         value={content}
-        placeholder="Write a note… use #tag/subtag"
-        aria-label="Quick note composer"
-        rows={2}
+        placeholder={isZh ? "记一条笔记… 支持 #标签" : "Write a note… use #tag/subtag"}
+        aria-label={isZh ? "快速记录笔记" : "Quick note composer"}
+        rows={focused || content.length > 0 || showTitle ? 2 : 1}
         onChange={(e) => {
           setContent(e.target.value);
           setCaret(e.target.selectionStart ?? e.target.value.length);
@@ -240,7 +243,7 @@ export function QuickComposer({
         style={{
           resize: "none",
           padding: "2px 2px",
-          minHeight: compact ? 64 : 56,
+          minHeight: focused || content.length > 0 || showTitle ? (compact ? 56 : 52) : 28,
           maxHeight: 220,
           lineHeight: 1.55,
         }}
@@ -282,12 +285,13 @@ export function QuickComposer({
         </div>
       )}
 
+      {(focused || content.length > 0 || title.length > 0 || showTitle) && (
       <div style={{ display: "flex", alignItems: "center", gap: 4, borderTop: `1px solid ${colors.lineSoft}`, paddingTop: 5 }}>
         <IconButton
           variant="ghost"
           size={compact ? "icon-sm" : "icon-xs"}
-          title="Insert #tag"
-          aria-label="Insert tag"
+          title={isZh ? "插入 #标签" : "Insert #tag"}
+          aria-label={isZh ? "插入标签" : "Insert tag"}
           onMouseDown={(e) => {
             e.preventDefault();
             insertHash();
@@ -299,14 +303,14 @@ export function QuickComposer({
           variant={showTitle ? "secondary" : "ghost"}
           size={compact ? "sm" : "xs"}
           data-testid="draft-quick-composer-title-toggle"
-          title={showTitle ? "Hide title" : "Add optional title"}
-          aria-label="Toggle optional title"
+          title={showTitle ? (isZh ? "隐藏标题" : "Hide title") : (isZh ? "添加可选标题" : "Add optional title")}
+          aria-label={isZh ? "切换可选标题" : "Toggle optional title"}
           aria-pressed={showTitle}
+          onMouseDown={(e) => e.preventDefault()}
           onClick={() => setShowTitle((v) => !v)}
-          className="font-mono"
         >
           <Type className="size-3.5" />
-          {!compact && <span>Title</span>}
+          {!compact && <span>{isZh ? "标题" : "Title"}</span>}
         </Button>
         {activeTag && !content.toLowerCase().includes(`#${activeTag.toLowerCase()}`) && (
           <ActionChip
@@ -315,7 +319,7 @@ export function QuickComposer({
               e.preventDefault();
               insertTagLiteral(activeTag);
             }}
-            className="max-w-[140px] border-dashed px-2 py-0.5 font-mono text-[11.5px]"
+            className="max-w-[140px] border-dashed px-2 py-0.5 text-[11.5px]"
           >
             <span className="truncate">+#{activeTag}</span>
           </ActionChip>
@@ -331,12 +335,14 @@ export function QuickComposer({
           size={compact ? "sm" : "xs"}
           data-testid="draft-quick-composer-submit"
           disabled={!canSubmit}
+          onMouseDown={(e) => e.preventDefault()}
           onClick={() => void handleSubmit()}
         >
           <SendHorizontal className="size-3" />
-          {submitting ? "Saving…" : "Memo"}
+          {submitting ? (isZh ? "保存中…" : "Saving…") : isZh ? "记录" : "Memo"}
         </Button>
       </div>
+      )}
     </div>
   );
 }

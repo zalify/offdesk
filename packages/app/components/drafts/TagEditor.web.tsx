@@ -1,4 +1,5 @@
 import { useMemo, useState } from "react";
+import { useI18n } from "@/lib/i18n";
 import { X } from "lucide-react";
 import type { KeyboardEvent } from "react";
 
@@ -23,6 +24,8 @@ export function TagEditor({ tags, inlineTags, allPaths, compact, onChange }: Tag
   const [focused, setFocused] = useState(false);
   const [active, setActive] = useState(-1);
 
+  const { locale } = useI18n();
+  const isZh = locale === "zh-CN";
   const explicit = useMemo(() => explicitTags(tags, inlineTags), [tags, inlineTags]);
   const inlineSet = useMemo(() => new Set(inlineTags.map((t) => t.toLowerCase())), [inlineTags]);
   const suggestions = useMemo(
@@ -115,14 +118,14 @@ export function TagEditor({ tags, inlineTags, allPaths, compact, onChange }: Tag
             </Badge>
           );
         })}
-        <div className="relative min-w-[120px] max-w-[260px] flex-[1_1_140px]">
+        <div className="relative w-[112px] max-w-[180px] focus-within:w-[172px] transition-[width]">
           <Input
             size="sm"
             data-testid="draft-tag-input"
             value={text}
             readOnly={busy}
-            placeholder="+ add tag  (topic/sub)"
-            aria-label="Add tag"
+            placeholder={isZh ? "+ 标签" : "+ Tag"}
+            aria-label={isZh ? "添加标签" : "Add tag"}
             autoCapitalize="none"
             autoCorrect="off"
             spellCheck={false}
@@ -134,7 +137,7 @@ export function TagEditor({ tags, inlineTags, allPaths, compact, onChange }: Tag
             onKeyDown={onKeyDown}
             onFocus={() => setFocused(true)}
             onBlur={() => setFocused(false)}
-            className="font-mono text-xs sm:text-xs"
+            className="text-xs"
           />
           {suggestions.length > 0 && (
             <div
