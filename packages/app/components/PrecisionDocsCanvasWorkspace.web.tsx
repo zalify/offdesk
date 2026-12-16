@@ -1,5 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useQuery } from "@tanstack/react-query";
 import { isImeComposingEvent } from "@/lib/imeGuard";
+import { odkQueryClient, odkQueryKeys } from "@/lib/queryClient";
 import {
   AtSign,
   Check,
@@ -41,14 +43,19 @@ import {
   type DraftVersion,
   type ItemCommentInfo,
 } from "@/lib/api";
-import type { CloudWorkspaceState } from "@/lib/cloudClient";
+import type { CloudFullCanvas, CloudWorkspaceState } from "@/lib/cloudClient";
 import {
   extractCloudDocId,
   isCloudOnlyDocId,
   mergeLocalAndCloudDocs,
   type UnifiedDocDraft,
 } from "@/lib/cloudSyncEngine";
-import { extractWireframeArtboardsFromMarkdown } from "@/lib/canvasArtifacts";
+import {
+  extractCloudCanvasRefsFromMarkdown,
+  extractWireframeArtboardsFromMarkdown,
+  stripCloudCanvasEmbedsFromMarkdown,
+  type CloudCanvasEmbedRef,
+} from "@/lib/canvasArtifacts";
 import { cn } from "@/lib/cn";
 import { subscribeDraftSyncEvents } from "@/lib/draftEvents";
 import {
@@ -159,6 +166,150 @@ function formatShortDate(ms: number): string {
  * Extract real HTML / SVG / Claude-Artifact wireframe artboards from a doc's
  * Markdown or raw HTML/SVG content for sandboxed iframe rendering in LiveCanvasStage.
  */
+function cloudCanvasToArtboards(canvas: CloudFullCanvas): CanvasArtboard[] {
+  return canvas.boards
+    .filter((b) => Boolean(b.html?.trim()))
+    .map((b, idx) => {
+      const width = b.w && b.w > 0 ? b.w : 1440;
+      const height = b.h && b.h > 0 ? b.h : 900;
+      return {
+        id: `cloud-${canvas.id}-${idx + 1}`,
+        label: b.title?.trim() || b.name.replace(/\.html?$/i, "") || `Artboard ${idx + 1}`,
+        width,
+        height,
+        dimensions: `${width}×${height}`,
+        viewport: width <= 500 ? "mobile" : "desktop",
+        srcDoc: b.html!,
+      };
+    });
+}
+
+function CloudCanvasEmbedCard({
+  embedRef,
+  canvas,
+  loading,
+  isZh,
+  onOpenCanvas,
+}: {
+  embedRef: CloudCanvasEmbedRef;
+  canvas?: CloudFullCanvas;
+  loading: boolean;
+  isZh: boolean;
+  onOpenCanvas: () => void;
+}) {
+  const artboards = useMemo(
+    () => (canvas ? cloudCanvasToArtboards(canvas) : []),
+    [canvas],
+  );
+  const [activeIdx, setActiveIdx] = useState(0);
+  const frameBoxRef = useRef<HTMLDivElement | null>(null);
+  const [containerWidth, setContainerWidth] = useState(680);
+
+  useEffect(() => {
+    setActiveIdx(0);
+  }, [embedRef.id]);
+
+  useEffect(() => {
+    const el = frameBoxRef.current;
+    if (!el || typeof ResizeObserver === "undefined") return;
+    const update = () => {
+      const w = el.clientWidth;
+      if (w > 0) setContainerWidth(w);
+    };
+    update();
+    const ro = new ResizeObserver(update);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, []);
+
+  const activeBoard = artboards[activeIdx] ?? artboards[0];
+  const boardW = activeBoard?.width ?? 1440;
+  const boardH = activeBoard?.height ?? 900;
+  const scale = Math.min(1, containerWidth / boardW);
+  const scaledHeight = Math.max(220, Math.round(boardH * scale));
+
+  return (
+    <div
+      data-testid={`cloud-canvas-embed-${embedRef.id}`}
+      className="mt-5 overflow-hidden rounded-xl border border-border-outline bg-background-secondary/50"
+    >
+      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border-outline/80 bg-surface px-3.5 py-2.5">
+        <div className="flex min-w-0 items-center gap-2">
+          <Layers size={14} strokeWidth={1.9} className="shrink-0 text-brand" />
+          <span className="truncate text-[13px] font-semibold text-foreground">
+            {canvas?.title || embedRef.title}
+          </span>
+          {artboards.length > 0 ? (
+            <Badge variant="secondary" size="sm" className="shrink-0 font-mono text-[10.5px]">
+              {isZh ? `${artboards.length} 个画板` : `${artboards.length} boards`}
+              {canvas?.version ? ` · v${canvas.version}` : ""}
+            </Badge>
+          ) : null}
+        </div>
+        <Button
+          type="button"
+          variant="outline"
+          size="xs"
+          onClick={onOpenCanvas}
+          className="shrink-0 gap-1"
+        >
+          <Maximize2 size={11} strokeWidth={1.9} />
+          <span>{isZh ? "在画布中查看" : "Open Canvas"}</span>
+        </Button>
+      </div>
+
+      {artboards.length > 1 ? (
+        <div className="flex items-center gap-1.5 overflow-x-auto border-b border-border-outline/70 bg-surface/60 px-3 py-2">
+          {artboards.map((board, idx) => (
+            <ActionChip
+              key={board.id}
+              active={idx === activeIdx}
+              onClick={() => setActiveIdx(idx)}
+              className="h-7 shrink-0 rounded-lg px-2.5 text-[11.5px]"
+            >
+              <span className="max-w-[200px] truncate">{board.label}</span>
+            </ActionChip>
+          ))}
+        </div>
+      ) : null}
+
+      <div ref={frameBoxRef} className="relative w-full overflow-hidden bg-surface">
+        {loading && artboards.length === 0 ? (
+          <div className="flex h-[240px] items-center justify-center gap-2 text-xs text-foreground-muted">
+            <Loader2 size={14} className="animate-spin" />
+            <span>{isZh ? "正在加载 Wireframe 画布…" : "Loading wireframe canvas…"}</span>
+          </div>
+        ) : activeBoard?.srcDoc ? (
+          <div
+            className="relative w-full overflow-hidden"
+            style={{ height: `${scaledHeight}px` }}
+          >
+            <iframe
+              title={activeBoard.label}
+              srcDoc={activeBoard.srcDoc}
+              sandbox="allow-scripts allow-same-origin"
+              className="pointer-events-none origin-top-left border-0 bg-white"
+              style={{
+                width: `${boardW}px`,
+                height: `${boardH}px`,
+                transform: `scale(${scale})`,
+              }}
+            />
+          </div>
+        ) : (
+          <div className="flex h-[160px] flex-col items-center justify-center gap-2 px-4 text-center text-xs text-foreground-muted">
+            <span>
+              {isZh
+                ? "未能加载云端 Wireframe 画布（请确认已连接 Offdesk Cloud）"
+                : "Could not load Cloud wireframe canvas (check Cloud connection)."}
+            </span>
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
+
 function buildArtboardFromDoc(
   title: string,
   markdown: string,
@@ -869,15 +1020,73 @@ export function PrecisionDocsCanvasWorkspace({
     return raw;
   }, [activePreviewTitle, contentDraft, viewingVersion]);
 
-  const previewHtml = useMemo(
-    () => renderSafeMarkdownHtml(activePreviewMarkdown),
+  const cloudCanvasRefs = useMemo(
+    () => extractCloudCanvasRefsFromMarkdown(activePreviewMarkdown),
     [activePreviewMarkdown],
   );
-
-  const canvasArtboards = useMemo(
-    () => buildArtboardFromDoc(titleDraft, contentDraft),
-    [contentDraft, titleDraft],
+  const cloudCanvasKey = useMemo(
+    () => cloudCanvasRefs.map((r) => r.id).join(","),
+    [cloudCanvasRefs],
   );
+
+  const cloudCanvasesQuery = useQuery<CloudFullCanvas[], Error>(
+    {
+      queryKey: odkQueryKeys.cloudCanvas(
+        cloudWorkspace?.baseUrl ?? "",
+        cloudCanvasKey,
+      ),
+      queryFn: async () => {
+        if (!cloudWorkspace?.fetchCanvas) return [];
+        const results = await Promise.all(
+          cloudCanvasRefs.map((ref) =>
+            cloudWorkspace.fetchCanvas(ref.id).catch(() => null),
+          ),
+        );
+        return results.filter((c): c is CloudFullCanvas => c !== null);
+      },
+      enabled: Boolean(
+        cloudCanvasRefs.length > 0 &&
+          cloudWorkspace &&
+          cloudWorkspace.status === "connected" &&
+          typeof cloudWorkspace.fetchCanvas === "function",
+      ),
+      staleTime: 5 * 60_000,
+      gcTime: 30 * 60_000,
+    },
+    odkQueryClient,
+  );
+
+  const cloudCanvasById = useMemo(() => {
+    const map = new Map<string, CloudFullCanvas>();
+    for (const c of cloudCanvasesQuery.data ?? []) {
+      map.set(c.id, c);
+    }
+    return map;
+  }, [cloudCanvasesQuery.data]);
+
+  const cleanedPreviewMarkdown = useMemo(
+    () =>
+      cloudCanvasRefs.length > 0
+        ? stripCloudCanvasEmbedsFromMarkdown(activePreviewMarkdown)
+        : activePreviewMarkdown,
+    [activePreviewMarkdown, cloudCanvasRefs.length],
+  );
+
+  const previewHtml = useMemo(
+    () => renderSafeMarkdownHtml(cleanedPreviewMarkdown),
+    [cleanedPreviewMarkdown],
+  );
+
+  const canvasArtboards = useMemo(() => {
+    const cloudBoards = (cloudCanvasesQuery.data ?? []).flatMap(
+      cloudCanvasToArtboards,
+    );
+    const inlineBoards = buildArtboardFromDoc(titleDraft, contentDraft);
+    if (cloudBoards.length > 0) {
+      return [...cloudBoards, ...inlineBoards];
+    }
+    return inlineBoards;
+  }, [cloudCanvasesQuery.data, contentDraft, titleDraft]);
 
   const isMobileNavReader =
     compact && surface === "nav" && workspaceMode === "docs" && mobileDocOpen;
@@ -1387,7 +1596,7 @@ export function PrecisionDocsCanvasWorkspace({
             ) : null}
             {selectedLocalDraft ? (
               <DraftArtifactPreview
-                content={activePreviewMarkdown}
+                content={cleanedPreviewMarkdown}
                 projectGroup={selectedLocalDraft.project_group}
                 sourceMachineId={selectedLocalDraft.source_machine_id}
                 activeMachineId={activeMachineId}
@@ -1406,6 +1615,16 @@ export function PrecisionDocsCanvasWorkspace({
                 dangerouslySetInnerHTML={{ __html: previewHtml }}
               />
             )}
+            {cloudCanvasRefs.map((ref) => (
+              <CloudCanvasEmbedCard
+                key={ref.id}
+                embedRef={ref}
+                canvas={cloudCanvasById.get(ref.id)}
+                loading={cloudCanvasesQuery.isLoading}
+                isZh={isZh}
+                onOpenCanvas={() => setViewMode("canvas")}
+              />
+            ))}
           </div>
         </div>
       ) : (

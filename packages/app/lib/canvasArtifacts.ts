@@ -1,3 +1,48 @@
+export interface CloudCanvasEmbedRef {
+  id: string;
+  title: string;
+}
+
+const CLOUD_CANVAS_EMBED_RE =
+  /!\[([^\]]*)\]\(\s*(?:https?:\/\/[^/\s]+)?\/api\/canvases\/([0-9a-zA-Z_-]{8,})\s*\)/g;
+
+/**
+ * Extract Offdesk Cloud interactive canvas embeds (`![Title](/api/canvases/<id>)`)
+ * referenced in a Markdown document.
+ */
+export function extractCloudCanvasRefsFromMarkdown(
+  source: string,
+): CloudCanvasEmbedRef[] {
+  if (!source) return [];
+  const seen = new Set<string>();
+  const refs: CloudCanvasEmbedRef[] = [];
+  for (const match of source.matchAll(CLOUD_CANVAS_EMBED_RE)) {
+    const title = (match[1] ?? "").trim();
+    const id = (match[2] ?? "").trim();
+    if (!id || seen.has(id)) continue;
+    seen.add(id);
+    refs.push({ id, title: title || "Wireframe Canvas" });
+  }
+  return refs;
+}
+
+/**
+ * Remove `![Title](/api/canvases/<id>)` embeds from Markdown before HTML
+ * rendering so they don't render as broken `<img>` icons; the caller renders
+ * interactive Cloud canvas preview cards instead.
+ */
+export function stripCloudCanvasEmbedsFromMarkdown(source: string): string {
+  if (!source) return source;
+  return source
+    .replace(
+      /^[ \t]*!\[[^\]]*\]\(\s*(?:https?:\/\/[^/\s]+)?\/api\/canvases\/[0-9a-zA-Z_-]{8,}\s*\)[ \t]*$/gm,
+      "",
+    )
+    .replace(CLOUD_CANVAS_EMBED_RE, "")
+    .replace(/\n{3,}/g, "\n\n")
+    .trim();
+}
+
 export interface WireframeArtboard {
   id: string;
   label: string;
