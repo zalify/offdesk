@@ -37,11 +37,19 @@ const OUTPUT_JSON_SCHEMA: &str = r#"{
     "tags": {
       "type": "array",
       "items": { "type": "string" },
-      "description": "1 to 3 short lowercase tags without leading #."
+      "description": "1 to 3 short lowercase topic tags without leading #. Never put recurrence labels like 每日重复/daily into tags; use the recurrence field instead."
+    },
+    "start_date": {
+      "type": ["string", "null"],
+      "description": "Optional start date YYYY-MM-DD only if a start date or date range is mentioned, else null."
     },
     "due_date": {
       "type": ["string", "null"],
-      "description": "Optional ISO date YYYY-MM-DD only if explicitly mentioned in notes or screenshot, else null."
+      "description": "Optional ISO date YYYY-MM-DD when a deadline, relative date (today/tomorrow/next Monday), or recurring schedule is mentioned (for recurring tasks, set to the first upcoming occurrence date), else null."
+    },
+    "recurrence": {
+      "type": ["string", "null"],
+      "description": "Optional iCal RRULE string ONLY when the user expresses a recurring/repeating schedule: 'FREQ=DAILY' (every day / 每天 / 每日), 'FREQ=WEEKLY;BYDAY=MO,TU,WE,TH,FR' (weekdays / 每个工作日), 'FREQ=WEEKLY' (every week / 每周), 'FREQ=MONTHLY' (every month / 每月), 'FREQ=YEARLY' (every year / 每年). Set null for one-off tasks."
     },
     "suggested_bot_id": {
       "type": ["string", "null"],
@@ -92,23 +100,28 @@ pub fn build_prompt(payload: &TaskDraftPayload, for_codex: bool) -> String {
         .map(|l| l.to_lowercase().starts_with("zh"))
         .unwrap_or(true);
 
+    let today_str = chrono::Local::now().format("%Y-%m-%d (%A)").to_string();
     let mut out = String::new();
     if is_zh {
-        out.push_str(
-            "你是用户的任务整理 PM 助手。请结合用户的简短输入、附带截图与空间上下文，输出结构化的 JSON 任务草稿。\n\
+        out.push_str(&format!(
+            "你是用户的任务整理 PM 助手。当前本地日期为 {today_str}。请结合用户的简短输入、附带截图与空间上下文，输出结构化的 JSON 任务草稿。\n\
              要求：\n\
              1. 标题简明可执行（尽量 35 字以内，不要句号），准确抓住核心诉求或问题。\n\
              2. 描述使用简洁 Markdown：包含「背景/现象」和「验收标准（- [ ] 列表）」，不要废话。\n\
-             3. tags 给出 1-3 个简短标签（不含 #）；未明确提到截止日期时 due_date 返回 null。\n",
-        );
+             3. tags 给出 1-3 个简短主题标签（不含 #）；不要把「每日重复 / 每周重复」之类写进 tags。\n\
+             4. 若用户表达了周期性/重复性需求（如「每天/每日」「每个工作日」「每周」「每月」「每年」），必须设置 `recurrence` 为标准 iCal RRULE（`FREQ=DAILY`、`FREQ=WEEKLY;BYDAY=MO,TU,WE,TH,FR`、`FREQ=WEEKLY`、`FREQ=MONTHLY`、`FREQ=YEARLY`），同时把 `due_date` 设为首次执行日期（YYYY-MM-DD，例如今天或明天）。\n\
+             5. 若用户提到具体或相对日期（如今天、明天、本周五、下周一），结合当前日期换算为 `due_date`（YYYY-MM-DD）；未提及任何日期或周期时 `due_date` 与 `recurrence` 返回 null。\n"
+        ));
     } else {
-        out.push_str(
-            "You are the user's PM task-triage assistant. Turn the user's rough note, screenshots, and workspace context into a crisp structured JSON task draft.\n\
+        out.push_str(&format!(
+            "You are the user's PM task-triage assistant. Today's local date is {today_str}. Turn the user's rough note, screenshots, and workspace context into a crisp structured JSON task draft.\n\
              Rules:\n\
              1. Concise, actionable title (<60 chars, no trailing period).\n\
              2. Clean Markdown description with Context/Issue and an Acceptance Criteria checklist (- [ ]).\n\
-             3. Provide 1-3 short tags (without #); set due_date to null unless explicitly stated.\n",
-        );
+             3. Provide 1-3 short topic tags (without #); never put recurrence words like 'daily' into tags.\n\
+             4. If the user asks for a recurring/repeating task (daily, every morning, weekdays, weekly, monthly, yearly), set `recurrence` to a canonical iCal RRULE (`FREQ=DAILY`, `FREQ=WEEKLY;BYDAY=MO,TU,WE,TH,FR`, `FREQ=WEEKLY`, `FREQ=MONTHLY`, `FREQ=YEARLY`) AND set `due_date` to the first upcoming occurrence (YYYY-MM-DD).\n\
+             5. Resolve relative dates (today, tomorrow, Friday, next Monday) against today's date into `due_date` (YYYY-MM-DD); otherwise return null for `due_date` and `recurrence`.\n"
+        ));
     }
 
     if let Some(soul) = payload.bot_soul.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
@@ -313,6 +326,38 @@ pub fn parse_claude_json_envelope(stdout: &str) -> Result<TaskDraftOutput, Strin
     })
 }
 
+fn normalize_recurrence(raw: Option<String>) -> Option<String> {
+    let s = raw?.trim().to_string();
+    if s.is_empty() || s.eq_ignore_ascii_case("null") || s.eq_ignore_ascii_case("none") {
+        return None;
+    }
+    let stripped = s
+        .strip_prefix("RRULE:")
+        .or_else(|| s.strip_prefix("rrule:"))
+        .unwrap_or(&s)
+        .trim();
+    let upper = stripped.to_ascii_uppercase();
+    match upper.as_str() {
+        "DAILY" | "EVERYDAY" | "EVERY DAY" => Some("FREQ=DAILY".into()),
+        "WEEKDAYS" | "WORKDAYS" | "EVERY WEEKDAY" => {
+            Some("FREQ=WEEKLY;BYDAY=MO,TU,WE,TH,FR".into())
+        }
+        "WEEKLY" | "EVERY WEEK" => Some("FREQ=WEEKLY".into()),
+        "MONTHLY" | "EVERY MONTH" => Some("FREQ=MONTHLY".into()),
+        "YEARLY" | "ANNUALLY" | "EVERY YEAR" => Some("FREQ=YEARLY".into()),
+        _ if upper.starts_with("FREQ=") => Some(upper),
+        _ => None,
+    }
+}
+
+fn normalize_iso_date(raw: Option<String>) -> Option<String> {
+    let s = raw?.trim().to_string();
+    if s.is_empty() || s.eq_ignore_ascii_case("null") {
+        return None;
+    }
+    Some(s)
+}
+
 fn sanitize_output(mut output: TaskDraftOutput) -> TaskDraftOutput {
     output.title = output.title.trim().to_string();
     output.description = output.description.trim().to_string();
@@ -323,11 +368,9 @@ fn sanitize_output(mut output: TaskDraftOutput) -> TaskDraftOutput {
         .filter(|t| !t.is_empty())
         .take(5)
         .collect();
-    if let Some(d) = output.due_date.as_deref().map(str::trim) {
-        if d.is_empty() || d.eq_ignore_ascii_case("null") {
-            output.due_date = None;
-        }
-    }
+    output.start_date = normalize_iso_date(output.start_date);
+    output.due_date = normalize_iso_date(output.due_date);
+    output.recurrence = normalize_recurrence(output.recurrence);
     output
 }
 
@@ -581,6 +624,31 @@ mod tests {
         assert_eq!(parsed.tags, vec!["ui", "bug"]);
         assert_eq!(parsed.suggested_bot_id.as_deref(), Some("bot-1"));
         assert_eq!(parsed.related_files.len(), 1);
+        assert_eq!(parsed.recurrence, None);
+    }
+
+    #[test]
+    fn normalizes_recurrence_and_dates() {
+        let envelope = r###"{
+            "type": "result",
+            "structured_output": {
+                "title": "每日早上检查 Gmail 待回复邮件并写总结",
+                "description": "## 目标\n每天早上梳理待回复邮件",
+                "tags": ["gmail", "邮件总结"],
+                "start_date": "2026-12-16",
+                "due_date": "2026-12-17",
+                "recurrence": "RRULE:freq=daily"
+            }
+        }"###;
+        let parsed = sanitize_output(parse_claude_json_envelope(envelope).unwrap());
+        assert_eq!(parsed.start_date.as_deref(), Some("2026-12-16"));
+        assert_eq!(parsed.due_date.as_deref(), Some("2026-12-17"));
+        assert_eq!(parsed.recurrence.as_deref(), Some("FREQ=DAILY"));
+        assert_eq!(
+            normalize_recurrence(Some("weekdays".into())).as_deref(),
+            Some("FREQ=WEEKLY;BYDAY=MO,TU,WE,TH,FR")
+        );
+        assert_eq!(normalize_recurrence(Some("none".into())), None);
     }
 
     #[test]
