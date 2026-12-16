@@ -588,18 +588,42 @@ fn parse_engine_str(raw: Option<&str>) -> Option<offdesk_protocol::RunAgent> {
     }
 }
 
-async fn ai_draft_task(
-    State(state): State<AppState>,
-    auth_user: AuthUser,
-    Json(body): Json<AiDraftTaskRequest>,
-) -> Result<Json<serde_json::Value>, ApiErr> {
-    let snapshot = state.manager.snapshot_for_user(&auth_user.user_id).await;
+#[derive(Clone)]
+struct AiDraftJobRecord {
+    user_id: String,
+    status: &'static str, // "running" | "done" | "error"
+    ok: bool,
+    result: Option<offdesk_protocol::TaskDraftOutput>,
+    error: Option<String>,
+    engine: Option<offdesk_protocol::RunAgent>,
+    duration_ms: u64,
+    machine_id: String,
+    pm_bot_id: Option<String>,
+    created_at: std::time::Instant,
+}
+
+static AI_DRAFT_JOBS: std::sync::LazyLock<
+    std::sync::Mutex<std::collections::HashMap<String, AiDraftJobRecord>>,
+> = std::sync::LazyLock::new(|| std::sync::Mutex::new(std::collections::HashMap::new()));
+
+struct PreparedAiDraft {
+    machine_id: String,
+    pm_bot_id: Option<String>,
+    payload: offdesk_protocol::TaskDraftPayload,
+}
+
+async fn prepare_ai_draft(
+    state: &AppState,
+    user_id: &str,
+    body: AiDraftTaskRequest,
+) -> Result<PreparedAiDraft, ApiErr> {
+    let snapshot = state.manager.snapshot_for_user(user_id).await;
 
     let (saved_pm_bot_id, saved_context_mode) = {
         let conn = state.db.get().map_err(db_err)?;
         let pm = crate::db::settings::get_user_setting(
             &conn,
-            &auth_user.user_id,
+            user_id,
             "tasks.ai_pm_bot_id",
         )
         .ok()
@@ -609,7 +633,7 @@ async fn ai_draft_task(
         .filter(|s| !s.is_empty());
         let mode = crate::db::settings::get_user_setting(
             &conn,
-            &auth_user.user_id,
+            user_id,
             "tasks.ai_context_mode",
         )
         .ok()
@@ -640,7 +664,7 @@ async fn ai_draft_task(
 
     if let Some(ref bot_id) = effective_pm_bot_id {
         let conn = state.db.get().map_err(db_err)?;
-        if let Ok(Some(bot)) = crate::db::terminal_bots::get_bot(&conn, &auth_user.user_id, bot_id) {
+        if let Ok(Some(bot)) = crate::db::terminal_bots::get_bot(&conn, user_id, bot_id) {
             bot_machine_id = Some(bot.machine_id.clone());
             bot_engine = parse_engine_str(bot.engine.as_deref());
             if let Some(term) = snapshot.terminals.iter().find(|t| t.id == bot.terminal_id) {
@@ -650,7 +674,7 @@ async fn ai_draft_task(
             }
             if let Ok(soul_row) = crate::db::bot_dossier::get_soul(
                 &conn,
-                &auth_user.user_id,
+                user_id,
                 &crate::db::terminal_bots::Actor::Owner,
                 &bot.id,
             ) {
@@ -661,8 +685,6 @@ async fn ai_draft_task(
         }
     }
 
-    // Prefer explicit request machine_id (where screenshots were uploaded), else PM Bot's machine,
-    // else the first online machine for this user.
     let target_machine = body
         .machine_id
         .as_deref()
@@ -717,11 +739,25 @@ async fn ai_draft_task(
         locale: body.locale,
     };
 
+    Ok(PreparedAiDraft {
+        machine_id,
+        pm_bot_id: effective_pm_bot_id,
+        payload,
+    })
+}
+
+async fn ai_draft_task(
+    State(state): State<AppState>,
+    auth_user: AuthUser,
+    Json(body): Json<AiDraftTaskRequest>,
+) -> Result<Json<serde_json::Value>, ApiErr> {
+    let prepared = prepare_ai_draft(&state, &auth_user.user_id, body).await?;
     let reply = state
         .manager
-        .draft_task(&auth_user.user_id, &machine_id, payload)
+        .draft_task(&auth_user.user_id, &prepared.machine_id, prepared.payload)
         .await
         .map_err(|msg| {
+            tracing::warn!(machine_id = %prepared.machine_id, error = %msg, "ai_draft_task failed");
             (
                 StatusCode::BAD_GATEWAY,
                 Json(serde_json::json!({ "ok": false, "error": msg })),
@@ -734,14 +770,128 @@ async fn ai_draft_task(
         "error": reply.error,
         "engine": reply.engine,
         "duration_ms": reply.duration_ms,
+        "machine_id": prepared.machine_id,
+        "pm_bot_id": prepared.pm_bot_id,
+    })))
+}
+
+async fn start_ai_draft_job(
+    State(state): State<AppState>,
+    auth_user: AuthUser,
+    Json(body): Json<AiDraftTaskRequest>,
+) -> Result<Json<serde_json::Value>, ApiErr> {
+    let prepared = prepare_ai_draft(&state, &auth_user.user_id, body).await?;
+    let job_id = format!("aidraft-{}", uuid::Uuid::new_v4());
+    let machine_id = prepared.machine_id.clone();
+    let pm_bot_id = prepared.pm_bot_id.clone();
+
+    tracing::info!(
+        job_id = %job_id,
+        machine_id = %machine_id,
+        images = prepared.payload.image_paths.len(),
+        mode = ?prepared.payload.context_mode,
+        "ai_draft_job started"
+    );
+
+    {
+        let mut jobs = AI_DRAFT_JOBS.lock().unwrap_or_else(|e| e.into_inner());
+        let now = std::time::Instant::now();
+        jobs.retain(|_, v| now.duration_since(v.created_at).as_secs() < 900);
+        jobs.insert(
+            job_id.clone(),
+            AiDraftJobRecord {
+                user_id: auth_user.user_id.clone(),
+                status: "running",
+                ok: false,
+                result: None,
+                error: None,
+                engine: None,
+                duration_ms: 0,
+                machine_id: machine_id.clone(),
+                pm_bot_id: pm_bot_id.clone(),
+                created_at: now,
+            },
+        );
+    }
+
+    let manager = state.manager.clone();
+    let user_id = auth_user.user_id.clone();
+    let job_id_bg = job_id.clone();
+    let machine_id_bg = machine_id.clone();
+    tokio::spawn(async move {
+        let res = manager
+            .draft_task(&user_id, &machine_id_bg, prepared.payload)
+            .await;
+        let mut jobs = AI_DRAFT_JOBS.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(rec) = jobs.get_mut(&job_id_bg) {
+            match res {
+                Ok(reply) if reply.ok => {
+                    tracing::info!(job_id = %job_id_bg, duration_ms = reply.duration_ms, "ai_draft_job completed");
+                    rec.status = "done";
+                    rec.ok = true;
+                    rec.result = reply.result;
+                    rec.error = reply.error;
+                    rec.engine = reply.engine;
+                    rec.duration_ms = reply.duration_ms;
+                }
+                Ok(reply) => {
+                    tracing::warn!(job_id = %job_id_bg, error = ?reply.error, "ai_draft_job returned error");
+                    rec.status = "error";
+                    rec.ok = false;
+                    rec.error = reply.error.or_else(|| Some("Local AI failed to draft task".into()));
+                    rec.engine = reply.engine;
+                    rec.duration_ms = reply.duration_ms;
+                }
+                Err(err) => {
+                    tracing::warn!(job_id = %job_id_bg, error = %err, "ai_draft_job transport error");
+                    rec.status = "error";
+                    rec.ok = false;
+                    rec.error = Some(err);
+                }
+            }
+        }
+    });
+
+    Ok(Json(serde_json::json!({
+        "job_id": job_id,
+        "status": "running",
         "machine_id": machine_id,
-        "pm_bot_id": effective_pm_bot_id,
+        "pm_bot_id": pm_bot_id,
+    })))
+}
+
+async fn get_ai_draft_job(
+    auth_user: AuthUser,
+    Path(id): Path<String>,
+) -> Result<Json<serde_json::Value>, ApiErr> {
+    let rec = {
+        let jobs = AI_DRAFT_JOBS.lock().unwrap_or_else(|e| e.into_inner());
+        jobs.get(&id).cloned()
+    };
+    let Some(rec) = rec.filter(|r| r.user_id == auth_user.user_id) else {
+        return Err((
+            StatusCode::NOT_FOUND,
+            Json(serde_json::json!({ "ok": false, "error": "AI draft job not found" })),
+        ));
+    };
+    Ok(Json(serde_json::json!({
+        "job_id": id,
+        "status": rec.status,
+        "ok": rec.ok,
+        "result": rec.result,
+        "error": rec.error,
+        "engine": rec.engine,
+        "duration_ms": rec.duration_ms,
+        "machine_id": rec.machine_id,
+        "pm_bot_id": rec.pm_bot_id,
     })))
 }
 
 pub fn router() -> Router<AppState> {
     Router::new()
         .route("/api/tasks/ai-draft", post(ai_draft_task))
+        .route("/api/tasks/ai-draft/jobs", post(start_ai_draft_job))
+        .route("/api/tasks/ai-draft/jobs/{id}", get(get_ai_draft_job))
         .route("/api/todos", get(list_todos).post(create_todo))
         .route("/api/todos/counts", get(todo_counts))
         .route(

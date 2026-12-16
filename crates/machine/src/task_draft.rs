@@ -17,7 +17,7 @@ use offdesk_protocol::{
 use serde_json::Value;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
-pub const DRAFT_TIMEOUT: Duration = Duration::from_secs(45);
+pub const DRAFT_TIMEOUT: Duration = Duration::from_secs(90);
 const MAX_STDOUT_BYTES: usize = 256 * 1024;
 const MAX_STDERR_TAIL: usize = 1_500;
 
@@ -160,7 +160,7 @@ pub fn build_prompt(payload: &TaskDraftPayload, for_codex: bool) -> String {
         if for_codex {
             out.push_str("The screenshots are attached to this prompt directly. Inspect every image carefully.\n");
         } else {
-            out.push_str("Use the Read tool to inspect these local screenshot image files before drafting the task:\n");
+            out.push_str("Call the Read tool IN PARALLEL for ALL attached screenshot files in a SINGLE turn before drafting the task:\n");
             for p in &payload.image_paths {
                 out.push_str(&format!("- {p}\n"));
             }
@@ -193,16 +193,17 @@ pub fn build_prompt(payload: &TaskDraftPayload, for_codex: bool) -> String {
 }
 
 pub fn build_claude_args(payload: &TaskDraftPayload, settings_file: &Path) -> Vec<String> {
-    let has_images = !payload.image_paths.is_empty();
+    let img_count = payload.image_paths.len();
+    let has_images = img_count > 0;
     let max_turns = match payload.context_mode {
         TaskDraftContextMode::Light => {
             if has_images {
-                "3"
+                std::cmp::max(6, img_count + 4).to_string()
             } else {
-                "1"
+                "2".to_string()
             }
         }
-        TaskDraftContextMode::Codebase => "5",
+        TaskDraftContextMode::Codebase => std::cmp::max(10, img_count + 6).to_string(),
     };
 
     let mut args = vec![
@@ -213,7 +214,7 @@ pub fn build_claude_args(payload: &TaskDraftPayload, settings_file: &Path) -> Ve
         "--permission-mode".to_string(),
         "dontAsk".to_string(),
         "--max-turns".to_string(),
-        max_turns.to_string(),
+        max_turns,
         "--json-schema".to_string(),
         OUTPUT_JSON_SCHEMA.to_string(),
         "--settings".to_string(),
@@ -316,6 +317,11 @@ pub fn parse_claude_json_envelope(stdout: &str) -> Result<TaskDraftOutput, Strin
                 return Ok(parsed);
             }
         }
+        if let Some(subtype) = val.get("subtype").and_then(Value::as_str) {
+            if subtype == "error_max_turns" {
+                return Err("local AI hit max turns before finishing task draft".into());
+            }
+        }
         if let Some(err) = val.get("error").and_then(Value::as_str) {
             return Err(err.to_string());
         }
@@ -402,6 +408,13 @@ pub async fn run(payload: &TaskDraftPayload) -> DraftRunOutcome {
     };
 
     let cwd = effective_cwd(&payload.cwd);
+    tracing::info!(
+        engine = ?engine,
+        mode = ?payload.context_mode,
+        images = payload.image_paths.len(),
+        cwd = %cwd.display(),
+        "task_draft: starting local AI task draft"
+    );
     let tmp_dir = std::env::temp_dir().join(format!("offdesk-task-draft-{}", uuid::Uuid::new_v4()));
     let _ = std::fs::create_dir_all(&tmp_dir);
 
@@ -414,20 +427,38 @@ pub async fn run(payload: &TaskDraftPayload) -> DraftRunOutcome {
     let _ = std::fs::remove_dir_all(&tmp_dir);
     let duration_ms = started.elapsed().as_millis() as u64;
     match outcome {
-        Ok(res) => DraftRunOutcome {
-            ok: true,
-            result: Some(sanitize_output(res)),
-            error: None,
-            engine: Some(engine),
-            duration_ms,
-        },
-        Err(err) => DraftRunOutcome {
-            ok: false,
-            result: None,
-            error: Some(err),
-            engine: Some(engine),
-            duration_ms,
-        },
+        Ok(res) => {
+            let sanitized = sanitize_output(res);
+            tracing::info!(
+                engine = ?engine,
+                duration_ms,
+                title = %sanitized.title,
+                recurrence = ?sanitized.recurrence,
+                "task_draft: completed local AI task draft"
+            );
+            DraftRunOutcome {
+                ok: true,
+                result: Some(sanitized),
+                error: None,
+                engine: Some(engine),
+                duration_ms,
+            }
+        }
+        Err(err) => {
+            tracing::warn!(
+                engine = ?engine,
+                duration_ms,
+                error = %err,
+                "task_draft: local AI task draft failed"
+            );
+            DraftRunOutcome {
+                ok: false,
+                result: None,
+                error: Some(err),
+                engine: Some(engine),
+                duration_ms,
+            }
+        }
     }
 }
 

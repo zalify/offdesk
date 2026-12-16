@@ -3,9 +3,12 @@ import { useQuery } from "@tanstack/react-query";
 import { isImeComposingEvent } from "@/lib/imeGuard";
 import { extractClipboardImageFiles } from "@/lib/assistantAttach";
 import {
+  clearTaskAiError,
   clearTaskAiRewrite,
   cloneFileToMemory,
+  isPlaceholderAiTitle,
   useEnrichingTaskMap,
+  useTaskAiErrorMap,
   useTaskAiRewriteMap,
 } from "@/lib/taskAiEnrich";
 import { odkQueryClient, odkQueryKeys } from "@/lib/queryClient";
@@ -944,6 +947,8 @@ export interface CloudMultiListViewProps {
     attachments?: File[];
     aiEnrich?: boolean;
   }) => Promise<void> | void;
+  /** Retry or trigger local PM AI enrichment on an existing task. */
+  onRetryTaskAiEnrich?: (task: CloudTaskItem) => Promise<void> | void;
   /** Called when the user updates a local Hub or Cloud task. */
   onUpdateLocalTask?: (
     taskId: string,
@@ -1015,6 +1020,7 @@ export function CloudMultiListView({
   onSelectListKey,
   searchQuery,
   onCreateLocalTask,
+  onRetryTaskAiEnrich,
   onUpdateLocalTask,
   conversationThreads,
   onOpenConversationThread,
@@ -1063,6 +1069,7 @@ export function CloudMultiListView({
   const [creating, setCreating] = useState(false);
   const enrichingTaskMap = useEnrichingTaskMap();
   const aiRewriteMap = useTaskAiRewriteMap();
+  const aiErrorMap = useTaskAiErrorMap();
   const [editTitle, setEditTitle] = useState("");
   const [editingTitle, setEditingTitle] = useState(false);
   const [editNotes, setEditNotes] = useState("");
@@ -2081,6 +2088,56 @@ export function CloudMultiListView({
                     <X size={12} />
                   </Button>
                 </div>
+              </div>
+            ) : aiErrorMap[task.id] ? (
+              <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-danger/30 bg-danger/5 px-3 py-2 text-xs">
+                <div className="min-w-0 flex-1 text-danger">
+                  {isZh
+                    ? `本机 PM AI 分析失败：${aiErrorMap[task.id].message}`
+                    : `Local PM AI failed: ${aiErrorMap[task.id].message}`}
+                </div>
+                <div className="flex shrink-0 items-center gap-1.5">
+                  {onRetryTaskAiEnrich ? (
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="xs"
+                      onClick={() => void onRetryTaskAiEnrich(task)}
+                    >
+                      <RotateCcw size={11} />
+                      <span>{isZh ? "重试 AI 分析" : "Retry AI"}</span>
+                    </Button>
+                  ) : null}
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="icon-xs"
+                    aria-label={isZh ? "忽略错误" : "Dismiss"}
+                    onClick={() => clearTaskAiError(task.id)}
+                  >
+                    <X size={12} />
+                  </Button>
+                </div>
+              </div>
+            ) : isPlaceholderAiTitle(task.title) && onRetryTaskAiEnrich ? (
+              <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs">
+                <div className="flex min-w-0 flex-1 items-center gap-1.5 text-amber-700 dark:text-amber-300">
+                  <Sparkles size={13} className="shrink-0" />
+                  <span>
+                    {isZh
+                      ? "上次本机 AI 分析未完成（可能因切后台或超时中断）"
+                      : "Previous AI screenshot analysis did not finish"}
+                  </span>
+                </div>
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="xs"
+                  onClick={() => void onRetryTaskAiEnrich(task)}
+                >
+                  <Sparkles size={11} />
+                  <span>{isZh ? "重新 AI 分析" : "Analyze now"}</span>
+                </Button>
               </div>
             ) : null}
 

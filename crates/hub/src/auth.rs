@@ -315,6 +315,8 @@ fn scoped_route(
         ("POST", "/api/machines/usage/refresh") => Some(ANY),
         ("POST", "/api/machines/{machine_id}/usage/refresh") => Some(ANY),
         ("POST", "/api/tasks/ai-draft") => Some(ANY),
+        ("POST", "/api/tasks/ai-draft/jobs") => Some(ANY),
+        ("GET", "/api/tasks/ai-draft/jobs/{id}") => Some(ANY),
         _ => None,
     }
 }

@@ -1500,8 +1500,29 @@ export interface TaskAiDraftResponse {
   pm_bot_id?: string | null;
 }
 
+export interface TaskAiDraftJobStartResponse {
+  job_id: string;
+  status: "running";
+  machine_id?: string;
+  pm_bot_id?: string | null;
+}
+
+export interface TaskAiDraftJobPollResponse extends TaskAiDraftResponse {
+  job_id: string;
+  status: "running" | "done" | "error";
+}
+
 export const draftTaskWithLocalAi = (body: TaskAiDraftRequest) =>
   request<TaskAiDraftResponse>("POST", "/api/tasks/ai-draft", body);
+
+export const startTaskAiDraftJob = (body: TaskAiDraftRequest) =>
+  request<TaskAiDraftJobStartResponse>("POST", "/api/tasks/ai-draft/jobs", body);
+
+export const getTaskAiDraftJob = (jobId: string) =>
+  request<TaskAiDraftJobPollResponse>(
+    "GET",
+    `/api/tasks/ai-draft/jobs/${encodeURIComponent(jobId)}`,
+  );
 
 // WebSocket URLs
 export function terminalWsUrl(

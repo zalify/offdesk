@@ -157,6 +157,8 @@ export interface PrecisionWorkbenchProps {
   }) => Promise<void> | void;
   /** One-click create a dedicated local PM Agent for task screenshot/context drafting. */
   onCreatePmBot?: () => Promise<string | null>;
+  /** Retry / run local PM AI enrichment on an existing task (re-analyzing its screenshots & text). */
+  onRetryTaskAiEnrich?: (task: CloudTaskItem) => Promise<void> | void;
   /** Update a local Hub or Cloud task. */
   onUpdateLocalTask?: (
     taskId: string,
@@ -293,6 +295,7 @@ export function PrecisionWorkbench({
   hubTodos,
   onCreateLocalTask,
   onCreatePmBot,
+  onRetryTaskAiEnrich,
   onUpdateLocalTask,
   onDeleteLocalTask,
   onAssignTaskToBot,
@@ -661,6 +664,7 @@ export function PrecisionWorkbench({
             selectedListKey={selectedTaskListKey}
             onSelectListKey={handleSelectTaskListKey}
             onCreateLocalTask={onCreateLocalTask}
+            onRetryTaskAiEnrich={onRetryTaskAiEnrich}
             onUpdateLocalTask={onUpdateLocalTask}
             conversationThreads={threads}
             onOpenConversationThread={onOpenThread}
