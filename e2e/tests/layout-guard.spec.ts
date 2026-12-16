@@ -393,17 +393,23 @@ if (!process.env.CI && process.platform === "darwin" && fs.existsSync(MAC_CHROME
 }
 
 test.describe("3-Viewport Touch & Desktop Layout Guard", () => {
-  let server: http.Server;
+  let server: http.Server | undefined;
   let baseUrl: string;
 
   test.beforeAll(async () => {
+    const externalUrl = process.env.PLAYWRIGHT_BASE_URL?.trim();
+    if (externalUrl && !fs.existsSync(path.join(DIST_DIR, "index.html"))) {
+      baseUrl = externalUrl.replace(/\/+$/, "");
+      return;
+    }
     const started = await startStaticDistServer();
     server = started.server;
     baseUrl = started.baseUrl;
   });
 
   test.afterAll(async () => {
-    await new Promise<void>((resolve) => server.close(() => resolve()));
+    if (!server) return;
+    await new Promise<void>((resolve) => server!.close(() => resolve()));
   });
 
   test("Phone (390x844, pointer:coarse touch) has zero overflow or overlap bugs", async ({
