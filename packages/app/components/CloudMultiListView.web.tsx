@@ -1774,18 +1774,20 @@ export function CloudMultiListView({
     };
 
     return (
-      <div className="flex h-full min-h-0 flex-col bg-background-secondary text-foreground">
+      <div className="@container flex h-full min-h-0 flex-col bg-background-secondary text-foreground">
         {/* Section 1A: Detail Header with Actions */}
-        <div className="flex h-12 shrink-0 items-center justify-between gap-2 px-4">
+        <div className="flex h-12 shrink-0 items-center justify-between gap-2 px-3.5">
           <div className="flex min-w-0 flex-1 items-center gap-1.5 overflow-hidden">
-            <span className="shrink-0 font-mono text-xs font-semibold text-foreground">
+            <span className="shrink-0 font-mono text-xs font-semibold leading-none text-foreground">
               {task.ref}
             </span>
-            <span className="shrink-0 text-foreground-muted/60">·</span>
+            <span className="hidden shrink-0 leading-none text-foreground-muted/60 @[440px]:inline">
+              ·
+            </span>
             <Badge
               variant="secondary"
               size="sm"
-              className="min-w-0 max-w-[110px] truncate text-[11px]"
+              className="hidden min-w-0 max-w-[120px] truncate text-[11px] @[440px]:inline-flex"
             >
               {promotable
                 ? isZh
@@ -1804,10 +1806,13 @@ export function CloudMultiListView({
               size="xs"
               data-testid={`chat-action-${task.ref}`}
               onClick={() => onOpenChat?.(task)}
-              className="gap-1"
+              title={t("tasks.openChat")}
+              className="gap-1 px-2"
             >
               <MessageSquare size={12} strokeWidth={1.8} />
-              <span>{t("tasks.openChat")}</span>
+              <span className="hidden leading-none @[330px]:inline">
+                {t("tasks.openChat")}
+              </span>
             </Button>
 
             {promotable && cloudTeamLists.length > 0 ? (
@@ -1825,18 +1830,20 @@ export function CloudMultiListView({
                     );
                   }
                 }}
-                className="gap-1"
+                className="gap-1 px-2"
                 title={t("tasks.moveToCloud")}
               >
                 <ArrowUpRight size={12} strokeWidth={1.8} />
-                <span>{isZh ? "转云端" : "Cloud"}</span>
+                <span className="hidden leading-none @[420px]:inline">
+                  {isZh ? "转云端" : "Cloud"}
+                </span>
               </Button>
             ) : null}
 
             {!localTodo &&
             !promotable &&
             cloudWorkspace?.status === "connected" ? (
-              <div className="inline-flex items-center gap-1">
+              <div className="inline-flex items-center gap-0.5">
                 <Button
                   type="button"
                   variant={task.publicToken ? "secondary" : "ghost"}
@@ -1844,6 +1851,15 @@ export function CloudMultiListView({
                   disabled={shareBusy}
                   onClick={() => void handleToggleTaskPublicShare(task)}
                   data-testid="task-detail-public-share-toggle"
+                  aria-label={
+                    task.publicToken
+                      ? isZh
+                        ? "关闭公开只读链接"
+                        : "Stop public sharing"
+                      : isZh
+                        ? "开启公开只读链接并复制"
+                        : "Share public read-only link"
+                  }
                   title={
                     task.publicToken
                       ? isZh
@@ -1854,14 +1870,14 @@ export function CloudMultiListView({
                         : "Share public read-only link"
                   }
                   className={cn(
-                    "gap-1",
+                    "size-7 gap-1 px-0 @[480px]:w-auto @[480px]:px-2",
                     task.publicToken
                       ? "text-brand"
                       : "text-foreground-muted hover:text-foreground",
                   )}
                 >
-                  <Globe size={12} strokeWidth={1.8} />
-                  <span className="hidden sm:inline">
+                  <Globe size={13} strokeWidth={1.8} />
+                  <span className="hidden leading-none @[480px]:inline">
                     {task.publicToken
                       ? isZh
                         ? "已公开"
@@ -2278,42 +2294,54 @@ export function CloudMultiListView({
                 );
               })()}
 
-              <span className="inline-flex items-center gap-1.5 whitespace-nowrap text-foreground-muted">
+              <span className="inline-flex items-center gap-1.5 self-start pt-1.5 whitespace-nowrap text-foreground-muted @[460px]:self-center @[460px]:pt-0">
                 <Calendar size={12} />
                 <span>{isZh ? "排期" : "Dates"}</span>
               </span>
-              <div className="grid min-w-0 grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] items-center gap-1.5">
-                <Input
-                  size="sm"
-                  type="date"
-                  value={editStartDate}
-                  disabled={!canEdit}
-                  onChange={(e) => {
-                    const next = e.target.value;
-                    setEditStartDate(next);
-                    void onUpdateLocalTask?.(task.id, {
-                      startDate: next || null,
-                    });
-                  }}
-                  aria-label={isZh ? "开始日期" : "Start date"}
-                  className="w-full min-w-0 px-2 text-xs"
-                />
-                <span className="text-foreground-muted/70">→</span>
-                <Input
-                  size="sm"
-                  type="date"
-                  value={editDueDate}
-                  disabled={!canEdit}
-                  onChange={(e) => {
-                    const next = e.target.value;
-                    setEditDueDate(next);
-                    void onUpdateLocalTask?.(task.id, {
-                      dueDate: next || null,
-                    });
-                  }}
-                  aria-label={isZh ? "截止日期" : "Due date"}
-                  className="w-full min-w-0 px-2 text-xs"
-                />
+              <div className="grid min-w-0 grid-cols-1 gap-1.5 @[460px]:grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] @[460px]:items-center">
+                <div className="flex min-w-0 items-center gap-1.5">
+                  <span className="w-8 shrink-0 text-[11px] text-foreground-muted @[460px]:hidden">
+                    {isZh ? "开始" : "Start"}
+                  </span>
+                  <Input
+                    size="sm"
+                    type="date"
+                    value={editStartDate}
+                    disabled={!canEdit}
+                    onChange={(e) => {
+                      const next = e.target.value;
+                      setEditStartDate(next);
+                      void onUpdateLocalTask?.(task.id, {
+                        startDate: next || null,
+                      });
+                    }}
+                    aria-label={isZh ? "开始日期" : "Start date"}
+                    className="w-full min-w-0 px-2 text-xs"
+                  />
+                </div>
+                <span className="hidden text-foreground-muted/70 @[460px]:inline">
+                  →
+                </span>
+                <div className="flex min-w-0 items-center gap-1.5">
+                  <span className="w-8 shrink-0 text-[11px] text-foreground-muted @[460px]:hidden">
+                    {isZh ? "截止" : "Due"}
+                  </span>
+                  <Input
+                    size="sm"
+                    type="date"
+                    value={editDueDate}
+                    disabled={!canEdit}
+                    onChange={(e) => {
+                      const next = e.target.value;
+                      setEditDueDate(next);
+                      void onUpdateLocalTask?.(task.id, {
+                        dueDate: next || null,
+                      });
+                    }}
+                    aria-label={isZh ? "截止日期" : "Due date"}
+                    className="w-full min-w-0 px-2 text-xs"
+                  />
+                </div>
               </div>
 
               <span className="inline-flex items-center gap-1.5 whitespace-nowrap text-foreground-muted">
@@ -3025,24 +3053,24 @@ export function CloudMultiListView({
     >
       {/* Main full-width task list pane (no inner left sidebar, no status tabs) */}
       <div className="flex min-h-0 min-w-0 flex-1 flex-col">
-        {/* Mobile-only list switcher strip (only shown when Cloud team lists exist) */}
+        {/* Mobile-only list switcher strip (matches right detail drawer's exact h-12 header) */}
         {cloudTeamLists.length > 0 ? (
           <div
             aria-label={isZh ? "任务清单" : "Task lists"}
-            className="flex shrink-0 items-center gap-1.5 overflow-x-auto border-b border-border-outline bg-background px-3 py-2 md:hidden"
+            className="flex h-12 shrink-0 items-center gap-1.5 overflow-x-auto border-b border-border-outline/70 bg-background-secondary px-3 md:hidden"
           >
             <ActionChip
               active={selectedListKey === "ALL"}
               onClick={() => setSelectedListKey("ALL")}
               className={cn(
-                "h-7 shrink-0 rounded-lg px-2.5",
+                "h-7 shrink-0 items-center rounded-lg px-2.5 leading-none",
                 selectedListKey === "ALL"
                   ? "font-semibold"
                   : "border-transparent bg-transparent",
               )}
             >
-              <span>{t("tasks.all")}</span>
-              <span className="font-mono text-[11px] text-foreground-muted">
+              <span className="leading-none">{t("tasks.all")}</span>
+              <span className="font-mono text-[11px] leading-none text-foreground-muted">
                 {listCounts.ALL ?? 0}
               </span>
             </ActionChip>
@@ -3050,7 +3078,7 @@ export function CloudMultiListView({
               active={selectedListKey === personalListKey}
               onClick={() => setSelectedListKey(personalListKey)}
               className={cn(
-                "h-7 shrink-0 rounded-lg px-2.5",
+                "h-7 shrink-0 items-center rounded-lg px-2.5 leading-none",
                 selectedListKey === personalListKey
                   ? "font-semibold"
                   : "border-transparent bg-transparent",
@@ -3058,7 +3086,7 @@ export function CloudMultiListView({
             >
               <span
                 className={cn(
-                  "font-mono text-[10.5px]",
+                  "font-mono text-[10.5px] leading-none",
                   selectedListKey === personalListKey
                     ? "text-brand"
                     : "text-foreground-muted",
@@ -3066,14 +3094,14 @@ export function CloudMultiListView({
               >
                 {personalListKey}
               </span>
-              <span>
+              <span className="leading-none">
                 {isCloudPersonal
                   ? isZh
                     ? "个人"
                     : "Personal"
                   : t("tasks.personalLocal")}
               </span>
-              <span className="font-mono text-[11px] text-foreground-muted">
+              <span className="font-mono text-[11px] leading-none text-foreground-muted">
                 {listCounts[personalListKey] ?? 0}
               </span>
             </ActionChip>
@@ -3085,7 +3113,7 @@ export function CloudMultiListView({
                   active={active}
                   onClick={() => setSelectedListKey(list.key)}
                   className={cn(
-                    "h-7 shrink-0 rounded-lg px-2.5",
+                    "h-7 shrink-0 items-center rounded-lg px-2.5 leading-none",
                     active
                       ? "font-semibold"
                       : "border-transparent bg-transparent",
@@ -3093,14 +3121,14 @@ export function CloudMultiListView({
                 >
                   <span
                     className={cn(
-                      "font-mono text-[10.5px]",
+                      "font-mono text-[10.5px] leading-none",
                       active ? "text-brand" : "text-foreground-muted",
                     )}
                   >
                     {list.key}
                   </span>
-                  <span>{list.name}</span>
-                  <span className="font-mono text-[11px] text-foreground-muted">
+                  <span className="leading-none">{list.name}</span>
+                  <span className="font-mono text-[11px] leading-none text-foreground-muted">
                     {listCounts[list.key] ?? 0}
                   </span>
                 </ActionChip>

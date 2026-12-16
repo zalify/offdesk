@@ -1117,9 +1117,9 @@ export function PrecisionMobileShell({
         <aside
           style={{ width: split.railWidth }}
           className={cn(
-            "flex shrink-0 flex-col items-center justify-between border-r border-border-outline bg-sidebar py-3",
+            "flex shrink-0 flex-col items-center justify-between border-r border-border-outline bg-sidebar pt-2.5 pb-3",
             !nativeSafeAreaHandled &&
-              "pt-[max(12px,env(safe-area-inset-top))] pb-[max(12px,env(safe-area-inset-bottom))]",
+              "pt-[max(10px,env(safe-area-inset-top))] pb-[max(12px,env(safe-area-inset-bottom))]",
           )}
         >
           <div className="flex flex-col items-center gap-2">
