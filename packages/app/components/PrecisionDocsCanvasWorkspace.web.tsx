@@ -853,9 +853,25 @@ export function PrecisionDocsCanvasWorkspace({
     [contentDraft, onDraftsChanged, selectedLocalDraft, titleDraft],
   );
 
+  const activePreviewTitle =
+    (viewingVersion ? viewingVersion.title : titleDraft) || "";
+  const activePreviewMarkdown = useMemo(() => {
+    const raw = viewingVersion ? viewingVersion.content : contentDraft;
+    const normalizedTitle = activePreviewTitle.trim().toLowerCase();
+    if (!normalizedTitle) return raw;
+    const lines = raw.split(/\r?\n/);
+    const firstIdx = lines.findIndex((line) => line.trim().length > 0);
+    if (firstIdx === -1) return raw;
+    const m = lines[firstIdx].trim().match(/^#\s+(.+?)\s*#*$/);
+    if (m && m[1].trim().toLowerCase() === normalizedTitle) {
+      return lines.slice(firstIdx + 1).join("\n").replace(/^\s+/, "");
+    }
+    return raw;
+  }, [activePreviewTitle, contentDraft, viewingVersion]);
+
   const previewHtml = useMemo(
-    () => renderSafeMarkdownHtml(viewingVersion ? viewingVersion.content : contentDraft),
-    [contentDraft, viewingVersion],
+    () => renderSafeMarkdownHtml(activePreviewMarkdown),
+    [activePreviewMarkdown],
   );
 
   const canvasArtboards = useMemo(
@@ -957,26 +973,27 @@ export function PrecisionDocsCanvasWorkspace({
                 }
               }}
               title={isZh ? "从当前产出拆出一条任务" : "Spawn a task from this doc"}
-              className="px-1.5 sm:px-2"
+              className="hidden px-2 xl:inline-flex"
             >
               <CheckSquare size={12} />
-              <span className="hidden sm:inline">{isZh ? "拆任务" : "Task"}</span>
+              <span>{isZh ? "拆任务" : "Task"}</span>
             </Button>
           ) : null}
 
-          {!compact && selectedDoc ? (
+          {selectedDoc ? (
             <Button
               variant={commentsOpen ? "secondary" : "ghost"}
               size="xs"
               onClick={() => setCommentsOpen((prev) => !prev)}
               title={isZh ? "查看或添加评论" : "Comments"}
-              className="px-1.5 sm:px-2"
+              className="gap-1 px-1.5 sm:px-2"
             >
               <MessageSquare size={12} />
-              <span className="hidden sm:inline">
-                {isZh ? "评论" : "Comments"}
-                {docComments.length > 0 ? ` (${docComments.length})` : ""}
-              </span>
+              {docComments.length > 0 ? (
+                <span className="font-mono text-[11px]">{docComments.length}</span>
+              ) : (
+                <span className="hidden xl:inline">{isZh ? "评论" : "Comments"}</span>
+              )}
             </Button>
           ) : null}
 
@@ -986,36 +1003,40 @@ export function PrecisionDocsCanvasWorkspace({
               size="xs"
               onClick={() => onReferenceDocInChat(titleDraft || selectedDoc.title)}
               title={isZh ? "在对话中引用此文档" : "Reference doc in chat"}
-              className="px-1.5 sm:px-2"
+              className="hidden px-2 xl:inline-flex"
             >
               <AtSign size={12} />
-              <span className="hidden sm:inline">{isZh ? "引用" : "Cite"}</span>
+              <span>{isZh ? "引用" : "Cite"}</span>
             </Button>
           ) : null}
 
           {!compact && selectedLocalDraft && dbState.available === true ? (
-            <EmbedTableButton
-              databases={dbState.databases}
-              defaultProject={selectedLocalDraft.project_group || defaultProject || "~"}
-              defaultSpaceId={activeSpaceId}
-              compact={compact}
-              iconOnly
-              onEmbed={handleEmbedTableInDoc}
-              onDatabaseCreated={() => void dbState.refresh()}
-            />
+            <span className="hidden xl:inline-flex">
+              <EmbedTableButton
+                databases={dbState.databases}
+                defaultProject={selectedLocalDraft.project_group || defaultProject || "~"}
+                defaultSpaceId={activeSpaceId}
+                compact={compact}
+                iconOnly
+                onEmbed={handleEmbedTableInDoc}
+                onDatabaseCreated={() => void dbState.refresh()}
+              />
+            </span>
           ) : null}
 
           {!compact && selectedLocalDraft ? (
-            <LazyShareButton
-              targetId={selectedLocalDraft.id}
-              compact={compact}
-              testId="doc-share-button"
-              onCreated={() => void syncDrafts(true)}
-            >
-              <Share2 size={13} strokeWidth={1.8} />
-            </LazyShareButton>
+            <span className="hidden xl:inline-flex">
+              <LazyShareButton
+                targetId={selectedLocalDraft.id}
+                compact={compact}
+                testId="doc-share-button"
+                onCreated={() => void syncDrafts(true)}
+              >
+                <Share2 size={13} strokeWidth={1.8} />
+              </LazyShareButton>
+            </span>
           ) : !compact && selectedCloudDocSummary && cloudWorkspace ? (
-            <div className="inline-flex items-center gap-0.5">
+            <div className="hidden items-center gap-0.5 xl:inline-flex">
               <Button
                 type="button"
                 variant={selectedCloudDocSummary.publicToken ? "secondary" : "ghost"}
@@ -1033,14 +1054,14 @@ export function PrecisionDocsCanvasWorkspace({
                       : "Share public read-only link"
                 }
                 className={cn(
-                  "gap-1 px-1.5 sm:px-2",
+                  "gap-1 px-2",
                   selectedCloudDocSummary.publicToken
                     ? "text-brand"
                     : "text-foreground-muted hover:text-foreground",
                 )}
               >
                 <Globe size={12} strokeWidth={1.8} />
-                <span className="hidden sm:inline">
+                <span>
                   {selectedCloudDocSummary.publicToken
                     ? isZh
                       ? "已公开"
@@ -1069,14 +1090,16 @@ export function PrecisionDocsCanvasWorkspace({
           ) : null}
 
           {!compact && selectedLocalDraft ? (
-            <HistoryButton
-              draftId={selectedLocalDraft.id}
-              currentTitle={titleDraft}
-              compact={compact}
-              iconOnly
-              refreshKey={selectedLocalDraft.updated_at}
-              onView={(v) => setViewingVersion(v)}
-            />
+            <span className="hidden xl:inline-flex">
+              <HistoryButton
+                draftId={selectedLocalDraft.id}
+                currentTitle={titleDraft}
+                compact={compact}
+                iconOnly
+                refreshKey={selectedLocalDraft.updated_at}
+                onView={(v) => setViewingVersion(v)}
+              />
+            </span>
           ) : null}
 
           {!compact && selectedDoc ? (
@@ -1085,6 +1108,7 @@ export function PrecisionDocsCanvasWorkspace({
               size="icon-xs"
               data-testid="docs-workspace-fullscreen-btn"
               onClick={() => setFullscreen((prev) => !prev)}
+              className="hidden xl:inline-flex"
               aria-label={
                 fullscreen
                   ? isZh
@@ -1118,7 +1142,7 @@ export function PrecisionDocsCanvasWorkspace({
               size="xs"
               disabled={!isDirty || saving}
               onClick={() => void handleSave()}
-              className={cn(!isDirty && "hidden sm:inline-flex")}
+              className={cn(!isDirty && "hidden xl:inline-flex")}
             >
               {saving ? (
                 <Loader2 size={12} className="animate-spin" />
@@ -1129,12 +1153,15 @@ export function PrecisionDocsCanvasWorkspace({
             </Button>
           ) : null}
 
-          {/* Mobile consolidated actions menu (replaces 5 cryptic icon buttons) */}
-          {compact && selectedDoc ? (
+          {/* Consolidated overflow menu on phone, foldable, and narrow desktop panes (< xl) */}
+          {selectedDoc ? (
             <Menu>
               <MenuTrigger
                 aria-label={isZh ? "更多操作" : "More actions"}
-                className="inline-flex h-7 w-7 shrink-0 cursor-pointer items-center justify-center rounded-md text-foreground-muted transition-colors hover:bg-surface-hover hover:text-foreground"
+                className={cn(
+                  "inline-flex h-7 w-7 shrink-0 cursor-pointer items-center justify-center rounded-md text-foreground-muted transition-colors hover:bg-surface-hover hover:text-foreground",
+                  !compact && "xl:hidden",
+                )}
                 data-testid="artifacts-mobile-more-menu"
               >
                 <MoreHorizontal size={16} strokeWidth={1.8} />
@@ -1360,7 +1387,7 @@ export function PrecisionDocsCanvasWorkspace({
             ) : null}
             {selectedLocalDraft ? (
               <DraftArtifactPreview
-                content={viewingVersion ? viewingVersion.content : contentDraft}
+                content={activePreviewMarkdown}
                 projectGroup={selectedLocalDraft.project_group}
                 sourceMachineId={selectedLocalDraft.source_machine_id}
                 activeMachineId={activeMachineId}
@@ -1856,30 +1883,34 @@ export function PrecisionDocsCanvasWorkspace({
                     )}
                   >
                     <div className="min-w-0 flex-1">
-                      <div className="truncate text-[13px] font-medium">
+                      <div className="line-clamp-2 text-[13px] font-medium leading-snug">
                         {doc.title || (isZh ? "未命名文档" : "Untitled Doc")}
                       </div>
-                      <div className="mt-0.5 flex items-center gap-1.5 text-[11px] text-foreground-muted">
+                      <div className="mt-1 flex items-center gap-1.5 text-[11px] text-foreground-muted">
                         {doc.origin !== "local" ? (
-                          <span className="inline-flex shrink-0 items-center gap-0.5 text-brand">
-                            <Cloud size={10} />
-                            <span>
-                              {doc.origin === "cloud"
+                          <span
+                            className="inline-flex shrink-0 items-center text-brand"
+                            title={
+                              doc.origin === "cloud"
                                 ? isZh
-                                  ? "云端"
-                                  : "Cloud"
+                                  ? "云端文档"
+                                  : "Cloud doc"
                                 : isZh
-                                  ? "已同步"
-                                  : "Synced"}
-                            </span>
+                                  ? "已同步云端"
+                                  : "Synced to Cloud"
+                            }
+                          >
+                            <Cloud size={11} />
                           </span>
                         ) : null}
                         {doc.project_group ? (
-                          <span className="truncate font-mono">
+                          <span className="min-w-0 truncate">
                             {doc.project_group}
                           </span>
                         ) : null}
-                        <span>{formatShortDate(doc.updated_at)}</span>
+                        <span className="ml-auto shrink-0 font-mono text-[10.5px]">
+                          {formatShortDate(doc.updated_at)}
+                        </span>
                       </div>
                     </div>
                     <IconButton

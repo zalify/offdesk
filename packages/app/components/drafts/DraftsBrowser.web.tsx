@@ -1,4 +1,5 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useI18n } from "@/lib/i18n";
 import { Calendar, Search, Tag, X } from "lucide-react";
 
 import {
@@ -114,6 +115,8 @@ export function DraftsBrowser({
   const wide = !compact && width >= WIDE_LAYOUT_MIN;
   const tagsSupported = hubSupportsTags(drafts);
 
+  const { locale } = useI18n();
+  const isZh = locale === "zh-CN";
   const activeDrafts = useMemo(() => drafts.filter((d) => !d.archived), [drafts]);
   const archivedDrafts = useMemo(() => drafts.filter((d) => d.archived), [drafts]);
 
@@ -221,8 +224,12 @@ export function DraftsBrowser({
         : smartView !== "all"
           ? smartView
           : tagsSupported
-            ? "tags"
-            : "projects";
+            ? isZh
+              ? "标签"
+              : "Tags"
+            : isZh
+              ? "项目"
+              : "Projects";
 
   const emptyState = () => {
     if (loading && drafts.length === 0) {
@@ -327,7 +334,7 @@ export function DraftsBrowser({
                 if (!treeOpen && Date.now() - closedAt.current < 250) return;
                 setTreeOpen((o) => !o);
               }}
-              className="max-w-[45%] min-w-0 font-mono"
+              className="max-w-[45%] min-w-0"
             >
               <Tag className="size-3 shrink-0" />
               <span className="truncate">{buttonLabel}</span>
@@ -342,8 +349,8 @@ export function DraftsBrowser({
               size={compact ? "default" : "sm"}
               data-testid="drafts-search-input"
               value={query}
-              placeholder="Search notes or #tag…"
-              aria-label="Search notes"
+              placeholder={isZh ? "搜索笔记或 #标签…" : "Search notes or #tag…"}
+              aria-label={isZh ? "搜索笔记" : "Search notes"}
               onChange={(e) => setQuery(e.target.value)}
             />
             {query && (

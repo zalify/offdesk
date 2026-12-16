@@ -2,6 +2,7 @@
 // in (and just around) the viewport are mounted; their data comes from the
 // paged cache in useDatabaseRows, so a 100k-row table costs one spacer div.
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useI18n } from "@/lib/i18n";
 import { ArrowUpRight, Plus } from "lucide-react";
 
 import {
@@ -96,6 +97,8 @@ export function DatabaseTable({ db, view, compact, active, onViewChange, onSchem
   const STICKY_W = SEL_W + TITLE_W;
 
   const [search, setSearch] = useState("");
+  const { locale } = useI18n();
+  const isZh = locale === "zh-CN";
   const rows = useDatabaseRows(db.id, view, search);
   const columns = useMemo(() => visibleColumns(db.columns, view), [db.columns, view]);
   const totalWidth = STICKY_W + columns.reduce((w, c) => w + columnWidth(c.type), 0) + 56;
@@ -449,7 +452,9 @@ export function DatabaseTable({ db, view, compact, active, onViewChange, onSchem
           </div>
         )}
         {total === null && !rows.error && (
-          <div style={{ position: "sticky", left: 0, padding: 24, color: colors.fg2, fontFamily: MONO, fontSize: rem(12.5) }}>Loading rows…</div>
+          <div style={{ position: "sticky", left: 0, padding: 24, color: colors.fg2, fontSize: rem(12.5) }}>
+            {isZh ? "正在加载…" : "Loading rows…"}
+          </div>
         )}
       </div>
 
@@ -458,7 +463,15 @@ export function DatabaseTable({ db, view, compact, active, onViewChange, onSchem
           size={compact ? "default" : "sm"}
           data-testid="draftdb-new-row"
           value={newTitle}
-          placeholder={compact ? "+ new row" : "+ new row — type a title, press enter"}
+          placeholder={
+            isZh
+              ? compact
+                ? "+ 新增行"
+                : "+ 新增行 — 输入标题，按回车添加"
+              : compact
+                ? "+ New row"
+                : "+ New row — type a title, press Enter"
+          }
           enterKeyHint="done"
           onChange={(e) => setNewTitle(e.target.value)}
           onKeyDown={(e) => {
@@ -474,10 +487,14 @@ export function DatabaseTable({ db, view, compact, active, onViewChange, onSchem
           disabled={!newTitle.trim() || adding}
           onClick={() => void addRow()}
         >
-          add
+          {isZh ? "添加" : "Add"}
         </Button>
         <span style={{ fontFamily: MONO, fontSize: rem(11.5), color: colors.fg2, whiteSpace: "nowrap" }} data-testid="draftdb-total">
-          {total === null ? "…" : `${total.toLocaleString()} ${total === 1 ? "row" : "rows"}`}
+          {total === null
+            ? "…"
+            : isZh
+              ? `${total.toLocaleString()} 条`
+              : `${total.toLocaleString()} ${total === 1 ? "row" : "rows"}`}
         </span>
       </div>
 

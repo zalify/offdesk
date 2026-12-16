@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
+import { useI18n } from "@/lib/i18n";
 import {
   Archive,
   Check,
@@ -100,6 +101,8 @@ export function DraftCard({
   onOpenStage,
   onSend,
 }: DraftCardProps) {
+  const { locale } = useI18n();
+  const isZh = locale === "zh-CN";
   const shortMemo = useMemo(() => isShortMemo(d), [d.title, d.content]);
   const stageable = useMemo(() => hasStageableArtifact(d.content), [d.content]);
   const excerpt = useMemo(() => (shortMemo ? "" : excerptFromMarkdown(d.content)), [shortMemo, d.content]);
@@ -596,7 +599,7 @@ export function DraftCard({
               }}
             >
               <Maximize2 size={10} />
-              Open
+              {isZh ? "打开" : "Open"}
             </span>
           </div>
           <div

@@ -295,15 +295,17 @@ export function DatabaseView({
               setNameDraft(db.name);
               setRenaming(true);
             }}
-            style={{ flex: 1, minWidth: 0, textAlign: "left", border: "none", background: "transparent", color: colors.fg0, fontFamily: MONO, fontSize: rem(14), fontWeight: 600, cursor: "text", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", minHeight: compact ? 36 : undefined }}
+            style={{ flex: 1, minWidth: 0, textAlign: "left", border: "none", background: "transparent", color: colors.fg0, fontSize: rem(14), fontWeight: 600, cursor: "text", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", minHeight: compact ? 36 : undefined }}
           >
             {db.name}
           </UnstyledAction>
         )}
         <ShareControl kind="database" targetId={db.id} viewId={activeView.id} compact={compact} />
-        <span style={{ fontSize: rem(11.5), color: colors.fg2, whiteSpace: "nowrap" }}>
-          {db.project_group} · {db.row_count.toLocaleString()} {db.row_count === 1 ? "row" : "rows"}
-        </span>
+        {!compact && (
+          <span style={{ fontSize: rem(11.5), color: colors.fg2, whiteSpace: "nowrap" }}>
+            {db.project_group}
+          </span>
+        )}
       </div>
 
       <div style={{ display: "flex", alignItems: "center", gap: 4, padding: "6px 12px", overflowX: "auto", flexShrink: 0, borderBottom: `1px solid ${colors.lineSoft}` }}>
