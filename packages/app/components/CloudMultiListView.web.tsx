@@ -548,6 +548,205 @@ function commentAuthorInitial(name: string): string {
   return Array.from(trimmed)[0]?.toUpperCase() ?? "?";
 }
 
+/**
+ * Normalize a task date string (YYYY-MM-DD or full ISO-8601 timestamp from Cloud,
+ * e.g. "2026-11-10T00:00:00.000Z") into the strict "YYYY-MM-DD" value required by
+ * HTML date inputs.
+ */
+export function toDateInputValue(
+  raw?: string | null,
+  dueHasTime?: boolean,
+): string {
+  if (!raw) return "";
+  const trimmed = raw.trim();
+  if (!trimmed) return "";
+  if (/^\d{4}-\d{2}-\d{2}$/.test(trimmed)) return trimmed;
+  if (dueHasTime && trimmed.includes("T")) {
+    const parsed = new Date(trimmed);
+    if (!Number.isNaN(parsed.getTime())) {
+      const y = parsed.getFullYear();
+      const m = String(parsed.getMonth() + 1).padStart(2, "0");
+      const d = String(parsed.getDate()).padStart(2, "0");
+      return `${y}-${m}-${d}`;
+    }
+  }
+  const isoDayMatch = trimmed.match(/^(\d{4}-\d{2}-\d{2})/);
+  if (isoDayMatch) return isoDayMatch[1];
+  const parsed = new Date(trimmed);
+  if (Number.isNaN(parsed.getTime())) return "";
+  const y = parsed.getFullYear();
+  const m = String(parsed.getMonth() + 1).padStart(2, "0");
+  const d = String(parsed.getDate()).padStart(2, "0");
+  return `${y}-${m}-${d}`;
+}
+
+const RECURRENCE_PRESET_VALUES = new Set([
+  "none",
+  "FREQ=DAILY",
+  "FREQ=WEEKLY;BYDAY=MO,TU,WE,TH,FR",
+  "FREQ=WEEKLY",
+  "FREQ=MONTHLY",
+  "FREQ=YEARLY",
+]);
+
+const WEEKDAY_LABELS_ZH: Record<string, string> = {
+  SU: "周日",
+  MO: "周一",
+  TU: "周二",
+  WE: "周三",
+  TH: "周四",
+  FR: "周五",
+  SA: "周六",
+};
+const WEEKDAY_LABELS_EN: Record<string, string> = {
+  SU: "Sun",
+  MO: "Mon",
+  TU: "Tue",
+  WE: "Wed",
+  TH: "Thu",
+  FR: "Fri",
+  SA: "Sat",
+};
+
+function parseSimpleRrule(raw?: string | null): {
+  freq: string;
+  interval: number;
+  byDay: string[];
+  byMonth: number | null;
+  byMonthDay: number | null;
+} | null {
+  if (!raw) return null;
+  const cleaned = raw.trim().replace(/^RRULE:/i, "").toUpperCase();
+  if (!cleaned) return null;
+  let freq = "";
+  let interval = 1;
+  let byDay: string[] = [];
+  let byMonth: number | null = null;
+  let byMonthDay: number | null = null;
+  for (const part of cleaned.split(";").filter(Boolean)) {
+    const [k, v = ""] = part.split("=");
+    if (k === "FREQ") freq = v;
+    else if (k === "INTERVAL") {
+      const n = Number(v);
+      if (Number.isInteger(n) && n >= 1) interval = n;
+    } else if (k === "BYDAY") {
+      byDay = v
+        .split(",")
+        .map((d) => d.trim())
+        .filter(Boolean);
+    } else if (k === "BYMONTH") {
+      const n = Number(v);
+      if (Number.isInteger(n) && n >= 1 && n <= 12) byMonth = n;
+    } else if (k === "BYMONTHDAY") {
+      const n = Number(v);
+      if (Number.isInteger(n) && n >= 1 && n <= 31) byMonthDay = n;
+    }
+  }
+  if (!freq) return null;
+  return { freq, interval, byDay, byMonth, byMonthDay };
+}
+
+/**
+ * Map a stored RRULE (including Cloud's anchorRule-expanded rules such as
+ * "FREQ=WEEKLY;BYDAY=TU" or "FREQ=MONTHLY;BYMONTHDAY=10") to the matching
+ * Select value, or preserve the exact custom RRULE when it's not a simple preset.
+ */
+export function normalizeRecurrenceSelectValue(raw?: string | null): string {
+  if (!raw || !raw.trim()) return "none";
+  const cleaned = raw.trim().replace(/^RRULE:/i, "").toUpperCase();
+  if (RECURRENCE_PRESET_VALUES.has(cleaned)) return cleaned;
+  const parsed = parseSimpleRrule(cleaned);
+  if (!parsed) return cleaned;
+  const { freq, interval, byDay } = parsed;
+  if (interval === 1) {
+    if (freq === "DAILY") return "FREQ=DAILY";
+    if (freq === "WEEKLY") {
+      const sorted = [...byDay].sort().join(",");
+      if (sorted === "FR,MO,TH,TU,WE") {
+        return "FREQ=WEEKLY;BYDAY=MO,TU,WE,TH,FR";
+      }
+      if (byDay.length <= 1) return "FREQ=WEEKLY";
+    }
+    if (freq === "MONTHLY") return "FREQ=MONTHLY";
+    if (freq === "YEARLY") return "FREQ=YEARLY";
+  }
+  return cleaned;
+}
+
+/**
+ * Human-readable label for a task recurrence RRULE (including Cloud-anchored rules
+ * and custom intervals like "FREQ=MONTHLY;INTERVAL=3;BYMONTHDAY=1").
+ */
+export function formatRecurrenceLabel(
+  raw: string | null | undefined,
+  isZh: boolean,
+): string {
+  if (!raw || !raw.trim() || raw === "none") {
+    return isZh ? "不重复" : "Does not repeat";
+  }
+  const parsed = parseSimpleRrule(raw);
+  if (!parsed) return raw;
+  const { freq, interval, byDay, byMonth, byMonthDay } = parsed;
+  const dayNames = byDay.map((d) =>
+    isZh ? (WEEKDAY_LABELS_ZH[d] ?? d) : (WEEKDAY_LABELS_EN[d] ?? d),
+  );
+  if (freq === "DAILY") {
+    if (interval === 1) return isZh ? "每天" : "Daily";
+    return isZh ? `每 ${interval} 天` : `Every ${interval} days`;
+  }
+  if (freq === "WEEKLY") {
+    const sorted = [...byDay].sort().join(",");
+    if (interval === 1 && sorted === "FR,MO,TH,TU,WE") {
+      return isZh ? "每个工作日" : "Weekdays";
+    }
+    const base =
+      interval === 1
+        ? isZh
+          ? "每周"
+          : "Weekly"
+        : isZh
+          ? `每 ${interval} 周`
+          : `Every ${interval} weeks`;
+    return dayNames.length > 0
+      ? isZh
+        ? `${base} (${dayNames.join("、")})`
+        : `${base} (${dayNames.join(", ")})`
+      : base;
+  }
+  if (freq === "MONTHLY") {
+    const base =
+      interval === 1
+        ? isZh
+          ? "每月"
+          : "Monthly"
+        : isZh
+          ? `每 ${interval} 个月`
+          : `Every ${interval} months`;
+    return byMonthDay
+      ? isZh
+        ? `${base} (${byMonthDay}日)`
+        : `${base} (day ${byMonthDay})`
+      : base;
+  }
+  if (freq === "YEARLY") {
+    const base =
+      interval === 1
+        ? isZh
+          ? "每年"
+          : "Yearly"
+        : isZh
+          ? `每 ${interval} 年`
+          : `Every ${interval} years`;
+    if (byMonth && byMonthDay) {
+      return isZh
+        ? `${base} (${byMonth}月${byMonthDay}日)`
+        : `${base} (${byMonth}/${byMonthDay})`;
+    }
+    return base;
+  }
+  return raw;
+}
+
 export function formatTaskDueDateLabel(
   raw: string | null | undefined,
   opts: {
@@ -1094,8 +1293,18 @@ export function CloudMultiListView({
     const nextNotes = selectedHubTodo?.notes ?? selectedTask.description ?? "";
     setEditTitle(selectedHubTodo?.title ?? selectedTask.title);
     setEditNotes(nextNotes);
-    setEditStartDate(selectedHubTodo?.start_date ?? selectedTask.startDate ?? "");
-    setEditDueDate(selectedHubTodo?.due_date ?? selectedTask.dueDate ?? "");
+    setEditStartDate(
+      toDateInputValue(
+        selectedHubTodo?.start_date ?? selectedTask.startDate ?? null,
+        false,
+      ),
+    );
+    setEditDueDate(
+      toDateInputValue(
+        selectedHubTodo?.due_date ?? selectedTask.dueDate ?? null,
+        selectedTask.dueHasTime,
+      ),
+    );
     setEditRecurrence(selectedHubTodo?.recurrence ?? selectedTask.recurrence ?? "");
     setEditTags(selectedHubTodo?.tags ?? selectedTask.tags ?? []);
     setNewTagInput("");
@@ -1106,6 +1315,7 @@ export function CloudMultiListView({
     selectedTask?.description,
     selectedTask?.startDate,
     selectedTask?.dueDate,
+    selectedTask?.dueHasTime,
     selectedTask?.recurrence,
     selectedHubTodo?.id,
     selectedHubTodo?.title,
@@ -2086,7 +2296,7 @@ export function CloudMultiListView({
                     });
                   }}
                   aria-label={isZh ? "开始日期" : "Start date"}
-                  className="w-full min-w-0 text-xs"
+                  className="w-full min-w-0 px-2 text-xs"
                 />
                 <span className="text-foreground-muted/70">→</span>
                 <Input
@@ -2102,7 +2312,7 @@ export function CloudMultiListView({
                     });
                   }}
                   aria-label={isZh ? "截止日期" : "Due date"}
-                  className="w-full min-w-0 text-xs"
+                  className="w-full min-w-0 px-2 text-xs"
                 />
               </div>
 
@@ -2111,8 +2321,10 @@ export function CloudMultiListView({
                 <span>{isZh ? "重复" : "Repeat"}</span>
               </span>
               <div className="min-w-0">
-                <Select
-                  items={{
+                {(() => {
+                  const selectValue = normalizeRecurrenceSelectValue(editRecurrence);
+                  const isCustomRule = !RECURRENCE_PRESET_VALUES.has(selectValue);
+                  const selectItems: Record<string, string> = {
                     none: isZh ? "不重复" : "Does not repeat",
                     "FREQ=DAILY": isZh ? "每天" : "Daily",
                     "FREQ=WEEKLY;BYDAY=MO,TU,WE,TH,FR": isZh
@@ -2121,67 +2333,61 @@ export function CloudMultiListView({
                     "FREQ=WEEKLY": isZh ? "每周" : "Weekly",
                     "FREQ=MONTHLY": isZh ? "每月" : "Monthly",
                     "FREQ=YEARLY": isZh ? "每年" : "Yearly",
-                  }}
-                  value={editRecurrence || "none"}
-                  disabled={!canEdit}
-                  onValueChange={(val) => {
-                    const next = val === "none" ? "" : (val ?? "");
-                    setEditRecurrence(next);
-                    void onUpdateLocalTask?.(task.id, {
-                      recurrence: next || null,
-                    });
-                  }}
-                >
-                  <SelectTrigger size="sm" className="w-full max-w-[220px]">
-                    <SelectValue>
-                      {editRecurrence === "FREQ=DAILY"
-                        ? isZh
-                          ? "每天"
-                          : "Daily"
-                        : editRecurrence === "FREQ=WEEKLY;BYDAY=MO,TU,WE,TH,FR"
-                          ? isZh
-                            ? "每个工作日"
-                            : "Weekdays"
-                          : editRecurrence === "FREQ=WEEKLY"
-                            ? isZh
-                              ? "每周"
-                              : "Weekly"
-                            : editRecurrence === "FREQ=MONTHLY"
-                              ? isZh
-                                ? "每月"
-                                : "Monthly"
-                              : editRecurrence === "FREQ=YEARLY"
-                                ? isZh
-                                  ? "每年"
-                                  : "Yearly"
-                                : editRecurrence
-                                  ? editRecurrence
-                                  : isZh
-                                    ? "不重复"
-                                    : "Does not repeat"}
-                    </SelectValue>
-                  </SelectTrigger>
-                  <SelectPopup>
-                    <SelectItem value="none">
-                      {isZh ? "不重复" : "Does not repeat"}
-                    </SelectItem>
-                    <SelectItem value="FREQ=DAILY">
-                      {isZh ? "每天" : "Daily"}
-                    </SelectItem>
-                    <SelectItem value="FREQ=WEEKLY;BYDAY=MO,TU,WE,TH,FR">
-                      {isZh ? "每个工作日" : "Weekdays"}
-                    </SelectItem>
-                    <SelectItem value="FREQ=WEEKLY">
-                      {isZh ? "每周" : "Weekly"}
-                    </SelectItem>
-                    <SelectItem value="FREQ=MONTHLY">
-                      {isZh ? "每月" : "Monthly"}
-                    </SelectItem>
-                    <SelectItem value="FREQ=YEARLY">
-                      {isZh ? "每年" : "Yearly"}
-                    </SelectItem>
-                  </SelectPopup>
-                </Select>
+                    ...(isCustomRule
+                      ? {
+                          [selectValue]: formatRecurrenceLabel(
+                            editRecurrence,
+                            isZh,
+                          ),
+                        }
+                      : {}),
+                  };
+                  return (
+                    <Select
+                      items={selectItems}
+                      value={selectValue}
+                      disabled={!canEdit}
+                      onValueChange={(val) => {
+                        const next = val === "none" ? "" : (val ?? "");
+                        setEditRecurrence(next);
+                        void onUpdateLocalTask?.(task.id, {
+                          recurrence: next || null,
+                        });
+                      }}
+                    >
+                      <SelectTrigger size="sm" className="w-full max-w-[220px]">
+                        <SelectValue>
+                          {formatRecurrenceLabel(editRecurrence, isZh)}
+                        </SelectValue>
+                      </SelectTrigger>
+                      <SelectPopup>
+                        <SelectItem value="none">
+                          {isZh ? "不重复" : "Does not repeat"}
+                        </SelectItem>
+                        <SelectItem value="FREQ=DAILY">
+                          {isZh ? "每天" : "Daily"}
+                        </SelectItem>
+                        <SelectItem value="FREQ=WEEKLY;BYDAY=MO,TU,WE,TH,FR">
+                          {isZh ? "每个工作日" : "Weekdays"}
+                        </SelectItem>
+                        <SelectItem value="FREQ=WEEKLY">
+                          {isZh ? "每周" : "Weekly"}
+                        </SelectItem>
+                        <SelectItem value="FREQ=MONTHLY">
+                          {isZh ? "每月" : "Monthly"}
+                        </SelectItem>
+                        <SelectItem value="FREQ=YEARLY">
+                          {isZh ? "每年" : "Yearly"}
+                        </SelectItem>
+                        {isCustomRule ? (
+                          <SelectItem value={selectValue}>
+                            {formatRecurrenceLabel(editRecurrence, isZh)}
+                          </SelectItem>
+                        ) : null}
+                      </SelectPopup>
+                    </Select>
+                  );
+                })()}
               </div>
 
               <span className="inline-flex items-center gap-1 text-foreground-muted">

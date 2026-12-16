@@ -11,10 +11,13 @@ import {
   countTasksByList,
   countTasksByStatusTab,
   filterCloudTasks,
+  formatRecurrenceLabel,
   groupTasksByList,
   isMineTask,
   isPromotableLocalTask,
   mergeLocalTasksWithCloudTasks,
+  normalizeRecurrenceSelectValue,
+  toDateInputValue,
 } from "./CloudMultiListView.web";
 import { LiveCanvasStage } from "./LiveCanvasStage.web";
 import { TaskDocStage } from "./TaskDocStage.web";
@@ -249,5 +252,47 @@ describe("OFF-167 stage & degraded view SSR smoke tests", () => {
     expect(docHtml).toContain("odk-dot run");
     expect(docHtml).toContain("Acceptance Checklist");
     expect(docHtml).toContain("Comments");
+  });
+
+  it("normalizes Cloud ISO timestamps to YYYY-MM-DD for HTML date inputs", () => {
+    expect(toDateInputValue(null)).toBe("");
+    expect(toDateInputValue("2026-11-10")).toBe("2026-11-10");
+    expect(toDateInputValue("2026-11-10T00:00:00.000Z", false)).toBe(
+      "2026-11-10",
+    );
+    expect(toDateInputValue("2026-11-10T00:00:00Z", false)).toBe("2026-11-10");
+  });
+
+  it("maps Cloud-anchored and custom RRULE recurrence strings accurately", () => {
+    expect(normalizeRecurrenceSelectValue(null)).toBe("none");
+    expect(normalizeRecurrenceSelectValue("FREQ=DAILY")).toBe("FREQ=DAILY");
+    expect(normalizeRecurrenceSelectValue("FREQ=WEEKLY;BYDAY=TU")).toBe(
+      "FREQ=WEEKLY",
+    );
+    expect(normalizeRecurrenceSelectValue("FREQ=MONTHLY;BYMONTHDAY=10")).toBe(
+      "FREQ=MONTHLY",
+    );
+    expect(
+      normalizeRecurrenceSelectValue("FREQ=YEARLY;BYMONTH=11;BYMONTHDAY=10"),
+    ).toBe("FREQ=YEARLY");
+    expect(
+      normalizeRecurrenceSelectValue("FREQ=WEEKLY;BYDAY=FR,MO,TH,TU,WE"),
+    ).toBe("FREQ=WEEKLY;BYDAY=MO,TU,WE,TH,FR");
+    expect(
+      normalizeRecurrenceSelectValue("FREQ=MONTHLY;INTERVAL=3;BYMONTHDAY=1"),
+    ).toBe("FREQ=MONTHLY;INTERVAL=3;BYMONTHDAY=1");
+
+    expect(formatRecurrenceLabel("FREQ=WEEKLY;BYDAY=TU", true)).toBe(
+      "每周 (周二)",
+    );
+    expect(formatRecurrenceLabel("FREQ=MONTHLY;BYMONTHDAY=10", true)).toBe(
+      "每月 (10日)",
+    );
+    expect(
+      formatRecurrenceLabel("FREQ=MONTHLY;INTERVAL=3;BYMONTHDAY=1", true),
+    ).toBe("每 3 个月 (1日)");
+    expect(formatRecurrenceLabel("FREQ=YEARLY;BYMONTH=11;BYMONTHDAY=10", false)).toBe(
+      "Yearly (11/10)",
+    );
   });
 });
