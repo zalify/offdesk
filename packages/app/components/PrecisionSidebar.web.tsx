@@ -737,7 +737,7 @@ export function PrecisionSidebar({
 
         {activeNav === "bots" ? (
           <div
-            className="-ml-3 -mr-2.5 flex min-h-0 flex-1 flex-col gap-0.5 overflow-y-auto border-t border-border-outline pt-2.5 pr-2.5 pl-3"
+            className="-ml-3 -mr-2.5 flex min-h-0 flex-1 flex-col gap-0.5 overflow-x-hidden overflow-y-auto border-t border-border-outline pt-2.5 pr-2.5 pl-3"
             role="list"
             aria-label={isZh ? "智能体" : "Agents"}
             data-testid="precision-agents-list"
@@ -859,7 +859,7 @@ export function PrecisionSidebar({
           </div>
         ) : activeNav === "tasks" && renderTasksSidebar ? (
           <div
-            className="-ml-3 -mr-2.5 flex min-h-0 flex-1 flex-col gap-0.5 overflow-y-auto border-t border-border-outline pt-2.5 pr-2.5 pl-3"
+            className="-ml-3 -mr-2.5 flex min-h-0 flex-1 flex-col gap-0.5 overflow-x-hidden overflow-y-auto border-t border-border-outline pt-2.5 pr-2.5 pl-3"
             aria-label={isZh ? "任务清单" : "Task lists"}
             data-testid="precision-tasks-sidebar"
           >
@@ -867,7 +867,7 @@ export function PrecisionSidebar({
           </div>
         ) : activeNav === "chat" ? (
           <div
-            className="-ml-3 -mr-2.5 flex min-h-0 flex-1 flex-col gap-0.5 overflow-y-auto border-t border-border-outline pt-2.5 pr-2.5 pl-3"
+            className="-ml-3 -mr-2.5 flex min-h-0 flex-1 flex-col gap-0.5 overflow-x-hidden overflow-y-auto border-t border-border-outline pt-2.5 pr-2.5 pl-3"
             role="list"
             aria-label="Active threads"
             data-testid="precision-threads-list"
@@ -1152,7 +1152,10 @@ export function PrecisionSidebar({
                                       ) : undefined
                                     }
                                   >
-                                    {linkedRef ? (
+                                    {linkedRef &&
+                                    !cleanTitle
+                                      .toUpperCase()
+                                      .startsWith(linkedRef.toUpperCase()) ? (
                                       <span
                                         className={cn(
                                           "shrink-0 font-mono text-[11px] font-medium",
@@ -1238,7 +1241,10 @@ export function PrecisionSidebar({
                         ) : undefined
                       }
                     >
-                      {linkedRef ? (
+                      {linkedRef &&
+                      !cleanTitle
+                        .toUpperCase()
+                        .startsWith(linkedRef.toUpperCase()) ? (
                         <span
                           className={cn(
                             "shrink-0 font-mono text-[11px] font-medium",
