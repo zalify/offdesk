@@ -147,6 +147,8 @@ export interface PrecisionMobileShellProps {
     onOpenThread: (threadId: string) => void;
   }) => ReactNode;
   renderSettings?: (ctx: { onClose: () => void }) => ReactNode;
+  /** Imperative one-shot request to switch the active mobile primary view (e.g., jumping to Tasks after creating a task). */
+  focusNavRequest?: { nav: PrecisionPrimaryView; seq: number } | null;
 }
 
 /**
@@ -190,6 +192,7 @@ export function PrecisionMobileShell({
   renderTerminal,
   renderMultiList,
   renderSettings,
+  focusNavRequest,
 }: PrecisionMobileShellProps) {
   const { locale } = useI18n();
   const isZh = locale === "zh-CN";
@@ -201,6 +204,13 @@ export function PrecisionMobileShell({
   const [activeStageTab, setActiveStageTab] = useState<PrecisionStageTab>("task");
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [stageSheetOpen, setStageSheetOpen] = useState(false);
+
+  useEffect(() => {
+    if (!focusNavRequest?.seq) return;
+    setActiveNav(focusNavRequest.nav);
+    setDrawerOpen(false);
+    setStageSheetOpen(false);
+  }, [focusNavRequest?.nav, focusNavRequest?.seq]);
   const [foldableStageOpen, setFoldableStageOpen] = useState(false);
   const [botChatOpen, setBotChatOpen] = useState(false);
   const [internalSpaceId, setInternalSpaceId] = useState<string>(

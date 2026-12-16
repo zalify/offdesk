@@ -946,7 +946,10 @@ export interface CloudMultiListViewProps {
     status?: CloudTaskStatus;
     attachments?: File[];
     aiEnrich?: boolean;
-  }) => Promise<void> | void;
+  }) => Promise<string | void> | string | void;
+  /** Optional externally requested task ID to focus in the detail pane/sheet. */
+  focusedTaskId?: string | null;
+  focusedTaskSeq?: number;
   /** Retry or trigger local PM AI enrichment on an existing task. */
   onRetryTaskAiEnrich?: (task: CloudTaskItem) => Promise<void> | void;
   /** Called when the user updates a local Hub or Cloud task. */
@@ -1020,6 +1023,8 @@ export function CloudMultiListView({
   onSelectListKey,
   searchQuery,
   onCreateLocalTask,
+  focusedTaskId,
+  focusedTaskSeq,
   onRetryTaskAiEnrich,
   onUpdateLocalTask,
   conversationThreads,
@@ -1180,6 +1185,11 @@ export function CloudMultiListView({
     );
   }, [createOpen, personalListKey, selectedListKey]);
 
+  useEffect(() => {
+    if (!focusedTaskId || !focusedTaskSeq) return;
+    setSelectedTaskId(focusedTaskId);
+  }, [focusedTaskId, focusedTaskSeq]);
+
   const activeCloudListObj = useMemo(
     () => lists.find((l) => l.key === selectedListKey) ?? null,
     [lists, selectedListKey],
@@ -1339,12 +1349,15 @@ export function CloudMultiListView({
     try {
       const targetKey =
         selectedListKey === "ALL" ? personalListKey : selectedListKey;
-      await onCreateLocalTask({
+      const createdId = await onCreateLocalTask({
         title: parsed.title,
         tags: parsed.tags.length > 0 ? parsed.tags : undefined,
         projectGroup: targetKey,
       });
       setQuickAddValue("");
+      if (typeof createdId === "string" && createdId) {
+        setSelectedTaskId(createdId);
+      }
     } finally {
       setQuickAdding(false);
     }
@@ -1388,7 +1401,7 @@ export function CloudMultiListView({
       const fallbackTitle =
         parsed.title.trim() ||
         (isZh ? "✨ 正在分析截图…" : "✨ Analyzing screenshot…");
-      await onCreateLocalTask({
+      const createdId = await onCreateLocalTask({
         title: fallbackTitle,
         notes: newNotes.trim() || undefined,
         tags: parsed.tags.length > 0 ? parsed.tags : undefined,
@@ -1410,6 +1423,16 @@ export function CloudMultiListView({
       setNewAiEnrich(false);
       setNewAiEnrichTouched(false);
       setCreateOpen(false);
+      if (
+        selectedListKey !== "ALL" &&
+        effectiveTargetKey &&
+        effectiveTargetKey !== selectedListKey
+      ) {
+        setSelectedListKey(effectiveTargetKey);
+      }
+      if (typeof createdId === "string" && createdId) {
+        setSelectedTaskId(createdId);
+      }
     } finally {
       setCreating(false);
     }

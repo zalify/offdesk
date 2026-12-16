@@ -259,6 +259,11 @@ export function PrecisionLiveBridge({
     path: string;
     cwd?: string;
   } | null>(null);
+  const [focusedTaskTarget, setFocusedTaskTarget] = useState<{
+    taskId: string;
+    listKey?: string;
+    seq: number;
+  } | null>(null);
   const [focusedWorkItemNumber, setFocusedWorkItemNumber] = useState<
     number | null
   >(null);
@@ -827,6 +832,12 @@ export function PrecisionLiveBridge({
 
       if (!createdTaskId) return;
 
+      setFocusedTaskTarget({
+        taskId: createdTaskId,
+        listKey: input.projectGroup,
+        seq: Date.now(),
+      });
+
       if (input.aiEnrich) {
         const targetMachineId =
           primaryMachine?.id ??
@@ -905,6 +916,8 @@ export function PrecisionLiveBridge({
           ),
         );
       }
+
+      return createdTaskId;
     },
     [
       activeUnifiedSpace?.cloudListId,
@@ -1912,6 +1925,7 @@ export function PrecisionLiveBridge({
         filesTreesByMachine={filesTreesByMachine}
         focusedFileTarget={focusedFileTarget}
         onClearFocusedFile={() => setFocusedFileTarget(null)}
+        focusedTaskTarget={focusedTaskTarget}
         focusedWorkItemNumber={focusedWorkItemNumber}
         onSelectWorkItemNumber={setFocusedWorkItemNumber}
         taskDocData={activeTaskDocData}

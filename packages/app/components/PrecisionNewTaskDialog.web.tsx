@@ -42,7 +42,7 @@ export interface PrecisionNewTaskDialogProps {
   onOpenChange: (open: boolean) => void;
   lists?: readonly CloudTaskList[];
   defaultListKey?: string | null;
-  onCreate: (payload: NewTaskSubmitPayload) => Promise<void>;
+  onCreate: (payload: NewTaskSubmitPayload) => Promise<string | void> | void;
 }
 
 interface StagedImage {
