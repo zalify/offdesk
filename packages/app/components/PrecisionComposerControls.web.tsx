@@ -8,6 +8,7 @@ import {
   Paperclip,
   Plus,
   Terminal,
+  X,
 } from "lucide-react";
 import { cn } from "@/lib/cn";
 import {
@@ -21,6 +22,7 @@ import {
 import {
   Badge,
   Button,
+  IconButton,
   Menu,
   MenuGroup,
   MenuGroupLabel,
@@ -34,7 +36,6 @@ import {
   SegmentedControl,
   SegmentedControlItem,
   Sheet,
-  SheetHeader,
   SheetPanel,
   SheetPopup,
   SheetTitle,
@@ -522,11 +523,11 @@ export function PrecisionComposerControls({
                   if (!isMobile) setConfigOpen(false);
                 }}
                 className={cn(
-                  "flex w-full items-center justify-between gap-2 rounded-lg px-2.5 text-left transition-colors",
-                  isMobile ? "min-h-[46px] text-[13.5px]" : "min-h-[34px] text-xs",
+                  "flex w-full items-center justify-between gap-2 rounded-lg px-2.5 text-left transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring",
+                  isMobile ? "min-h-[38px] text-[13.5px]" : "min-h-[32px] text-xs",
                   isSelected
-                    ? "bg-brand/10 font-medium text-foreground"
-                    : "text-foreground-secondary hover:bg-surface-hover hover:text-foreground",
+                    ? "bg-accent/80 font-medium text-foreground"
+                    : "text-foreground-secondary hover:bg-surface-hover/70 hover:text-foreground",
                 )}
               >
                 <span className="truncate">{item.label}</span>
@@ -617,13 +618,27 @@ export function PrecisionComposerControls({
             <Plus size={18} strokeWidth={2} />
           </Button>
           <Sheet open={plusSheetOpen} onOpenChange={setPlusSheetOpen}>
-            <SheetPopup side="bottom" showCloseButton>
-              <SheetHeader>
-                <SheetTitle>
+            <SheetPopup
+              side="bottom"
+              showCloseButton={false}
+              initialFocus={false}
+              className="rounded-t-2xl bg-background-secondary p-0"
+            >
+              <div className="mx-auto mt-2 h-1 w-9 shrink-0 rounded-full bg-border-outline/90" />
+              <div className="flex h-11 shrink-0 items-center justify-between gap-2 px-4">
+                <SheetTitle className="font-sans text-[14px] font-semibold text-foreground">
                   {isZh ? "添加与快捷指令" : "Attach & Commands"}
                 </SheetTitle>
-              </SheetHeader>
-              <SheetPanel className="flex flex-col gap-3 pb-[max(1rem,env(safe-area-inset-bottom))]">
+                <IconButton
+                  variant="ghost"
+                  size="icon-xs"
+                  onClick={() => setPlusSheetOpen(false)}
+                  aria-label={isZh ? "关闭" : "Close"}
+                >
+                  <X size={15} strokeWidth={1.8} />
+                </IconButton>
+              </div>
+              <SheetPanel className="flex flex-col gap-3 rounded-t-xl border-t border-border-outline bg-surface px-3.5 pt-3 pb-[max(1.25rem,env(safe-area-inset-bottom))]">
                 {onAttachClick ? (
                   <UnstyledAction
                     onClick={() => {
@@ -820,13 +835,27 @@ export function PrecisionComposerControls({
             />
           </Button>
           <Sheet open={configOpen} onOpenChange={setConfigOpen}>
-            <SheetPopup side="bottom" showCloseButton>
-              <SheetHeader>
-                <SheetTitle>
+            <SheetPopup
+              side="bottom"
+              showCloseButton={false}
+              initialFocus={false}
+              className="rounded-t-2xl bg-background-secondary p-0"
+            >
+              <div className="mx-auto mt-2 h-1 w-9 shrink-0 rounded-full bg-border-outline/90" />
+              <div className="flex h-11 shrink-0 items-center justify-between gap-2 px-4">
+                <SheetTitle className="font-sans text-[14px] font-semibold text-foreground">
                   {isZh ? "模型与思考强度" : "Model & Reasoning"}
                 </SheetTitle>
-              </SheetHeader>
-              <SheetPanel className="pb-[max(1rem,env(safe-area-inset-bottom))]">
+                <IconButton
+                  variant="ghost"
+                  size="icon-xs"
+                  onClick={() => setConfigOpen(false)}
+                  aria-label={isZh ? "关闭" : "Close"}
+                >
+                  <X size={15} strokeWidth={1.8} />
+                </IconButton>
+              </div>
+              <SheetPanel className="rounded-t-xl border-t border-border-outline bg-surface px-4 pt-3.5 pb-[max(1.25rem,env(safe-area-inset-bottom))]">
                 {configContent}
               </SheetPanel>
             </SheetPopup>
