@@ -24,4 +24,6 @@ export const odkQueryKeys = {
   hubBootstrap: () => ["odk", "hub-bootstrap"] as const,
   cloudListTasks: (baseUrl: string, listKey: string) =>
     ["odk", "cloud-list-tasks", baseUrl, listKey] as const,
+  cloudCanvas: (baseUrl: string, canvasId: string) =>
+    ["odk", "cloud-canvas", baseUrl, canvasId] as const,
 } as const;

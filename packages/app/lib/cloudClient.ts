@@ -188,11 +188,31 @@ export interface CloudWorkspaceSnapshot {
   lastSyncedAt: number | null
 }
 
+export interface CloudCanvasBoard {
+  name: string
+  title?: string | null
+  x?: number
+  y?: number
+  w?: number
+  h?: number
+  url?: string | null
+  html?: string | null
+}
+
+export interface CloudFullCanvas {
+  id: string
+  taskId?: string | null
+  title: string
+  version?: number
+  boards: CloudCanvasBoard[]
+}
+
 export interface CloudWorkspaceState extends CloudWorkspaceSnapshot {
   connect(config: CloudClientConfig): Promise<void>
   disconnect(): void
   refresh(options?: { silent?: boolean }): Promise<void>
   fetchTasksForList(listKey: string): Promise<CloudTaskItem[]>
+  fetchCanvas(canvasId: string): Promise<CloudFullCanvas>
   promoteLocalTask(params: PromoteLocalTaskParams): Promise<PromoteLocalTaskResult>
   createTask(input: CloudCreateTaskInput): Promise<CloudTaskItem>
   updateTask(taskId: string, patch: CloudUpdateTaskInput): Promise<CloudTaskItem>
@@ -1078,6 +1098,41 @@ export class CloudClient {
     }
   }
 
+  async fetchCanvas(canvasId: string): Promise<CloudFullCanvas> {
+    const payload = await this.requestJson<Record<string, unknown>>(
+      'GET',
+      `/canvases/${encodeURIComponent(canvasId)}`,
+    )
+    const raw =
+      payload && typeof payload.canvas === 'object' && payload.canvas !== null
+        ? (payload.canvas as Record<string, unknown>)
+        : payload
+    const rawBoards = Array.isArray(raw?.boards)
+      ? raw.boards
+      : Array.isArray(raw?.artboards)
+        ? raw.artboards
+        : []
+    const boards: CloudCanvasBoard[] = rawBoards
+      .filter((b): b is Record<string, unknown> => Boolean(b && typeof b === 'object'))
+      .map((b, idx) => ({
+        name: typeof b.name === 'string' && b.name ? b.name : `board-${idx + 1}.html`,
+        title: typeof b.title === 'string' ? b.title : null,
+        x: typeof b.x === 'number' ? b.x : undefined,
+        y: typeof b.y === 'number' ? b.y : undefined,
+        w: typeof b.w === 'number' ? b.w : typeof b.width === 'number' ? b.width : undefined,
+        h: typeof b.h === 'number' ? b.h : typeof b.height === 'number' ? b.height : undefined,
+        url: typeof b.url === 'string' ? b.url : null,
+        html: typeof b.html === 'string' ? b.html : null,
+      }))
+    return {
+      id: typeof raw?.id === 'string' ? raw.id : canvasId,
+      taskId: typeof raw?.taskId === 'string' ? raw.taskId : null,
+      title: typeof raw?.title === 'string' && raw.title ? raw.title : 'Wireframe Canvas',
+      version: typeof raw?.version === 'number' ? raw.version : undefined,
+      boards,
+    }
+  }
+
   async promoteLocalTask(params: PromoteLocalTaskParams): Promise<PromoteLocalTaskResult> {
     if (!isOdkRef(params.localRef)) {
       throw new CloudApiError(
@@ -1168,6 +1223,7 @@ export interface CloudWorkspaceController {
   disconnect(): void
   refresh(options?: { silent?: boolean }): Promise<void>
   fetchTasksForList(listKey: string): Promise<CloudTaskItem[]>
+  fetchCanvas(canvasId: string): Promise<CloudFullCanvas>
   pollActivities(since?: string): Promise<string | null>
   promoteLocalTask(params: PromoteLocalTaskParams): Promise<PromoteLocalTaskResult>
   createTask(input: CloudCreateTaskInput): Promise<CloudTaskItem>
@@ -1586,6 +1642,11 @@ export function createCloudWorkspaceController(
     return normalized
   }
 
+  async function fetchCanvas(canvasId: string): Promise<CloudFullCanvas> {
+    await ensureFreshToken()
+    return createActiveClient().fetchCanvas(canvasId)
+  }
+
   async function pollActivities(since?: string): Promise<string | null> {
     await ensureFreshToken()
     if (!activeConfig.token) return null
@@ -1917,6 +1978,7 @@ export function createCloudWorkspaceController(
     disconnect,
     refresh,
     fetchTasksForList,
+    fetchCanvas,
     pollActivities,
     promoteLocalTask,
     createTask,
@@ -1999,6 +2061,10 @@ export function useCloudWorkspace(
   )
   const fetchTasksForList = useCallback(
     (listKey: string) => controller.fetchTasksForList(listKey),
+    [controller],
+  )
+  const fetchCanvas = useCallback(
+    (canvasId: string) => controller.fetchCanvas(canvasId),
     [controller],
   )
   const promoteLocalTask = useCallback(
@@ -2088,6 +2154,7 @@ export function useCloudWorkspace(
     disconnect,
     refresh,
     fetchTasksForList,
+    fetchCanvas,
     promoteLocalTask,
     createTask,
     updateTask,
