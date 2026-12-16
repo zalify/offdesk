@@ -6,9 +6,10 @@ WORKDIR /app
 COPY package.json pnpm-lock.yaml pnpm-workspace.yaml ./
 COPY packages/shared packages/shared
 COPY packages/app packages/app
+COPY scripts/stamp-build.mjs scripts/stamp-build.mjs
 RUN pnpm install --frozen-lockfile
 RUN pnpm build
-RUN BUILD_ID="${BUILD_ID:-$(date +%s)}" node -e "const fs=require('fs');const p='packages/app/dist/index.html';const html=fs.readFileSync(p,'utf8');const stamped=html.replace(/(<script\\b[^>]*\\bsrc=[\"'])(\\/_expo\\/static\\/[^\"'?]+)(?:\\?[^\"']*)?([\"'])/g,(_match,prefix,url,quote)=>prefix+url+'?v='+encodeURIComponent(process.env.BUILD_ID)+quote);if(stamped===html)throw new Error('No /_expo/static script src attributes found');fs.writeFileSync(p,stamped);"
+RUN node scripts/stamp-build.mjs packages/app/dist "${BUILD_ID:-$(date +%s)}"
 
 # Stage 2: Build Tauri desktop binary
 FROM rust:bookworm AS builder

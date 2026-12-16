@@ -6,7 +6,6 @@ import React, {
   useMemo,
   useState,
 } from "react";
-import { Platform, useColorScheme } from "react-native";
 import { paletteAlpha, paletteColors } from "./themePalette";
 import {
   ACCENT_DEFINITIONS,
@@ -37,7 +36,7 @@ type ResolvedTheme = ThemeScheme;
 const STORAGE_KEY = "offdesk:theme";
 const SYSTEM_KEY = "offdesk:theme-system";
 const ACCENT_KEY = "offdesk:accent";
-// What app.config.js's head script paints before this bundle loads.
+// What index.html's head script paints before this bundle loads.
 const CSS_CACHE_KEY = "offdesk:theme-css";
 const DARK_MEDIA = "(prefers-color-scheme: dark)";
 
@@ -69,7 +68,7 @@ function readSystemTheme(): ResolvedTheme {
 }
 
 function applyTheme(theme: ThemeDefinition, accent: AccentPreset) {
-  if (Platform.OS !== "web" || typeof document === "undefined") return;
+  if (typeof document === "undefined") return;
   const root = document.documentElement;
   root.classList.toggle("dark", theme.scheme === "dark");
   root.dataset.theme = theme.id;
@@ -87,7 +86,7 @@ function cacheThemeCss(theme: Theme, pair: SystemThemes) {
 }
 
 // Apply the saved choice as the app loads, before React mounts its screens.
-if (Platform.OS === "web" && typeof window !== "undefined") {
+if (typeof window !== "undefined") {
   applyTheme(
     THEMES[resolveThemeId(readTheme(), readSystemTheme(), readSystemThemes())],
     readAccent(),
@@ -125,28 +124,24 @@ export function ThemeProvider({ children }: { children: React.ReactNode }) {
   const [theme, updateTheme] = useState<Theme>(readTheme);
   const [systemThemes, updateSystemThemes] = useState<SystemThemes>(readSystemThemes);
   const [accent, updateAccent] = useState<AccentPreset>(readAccent);
-  const nativeSystemTheme = useColorScheme();
-  const [webSystemTheme, setWebSystemTheme] = useState(readSystemTheme);
-  const systemTheme = Platform.OS === "web" ? webSystemTheme : nativeSystemTheme;
-  const themeId = resolveThemeId(theme, systemTheme === "dark" ? "dark" : "light", systemThemes);
+  const [systemTheme, setSystemTheme] = useState<ResolvedTheme>(readSystemTheme);
+  const themeId = resolveThemeId(theme, systemTheme, systemThemes);
   const definition = THEMES[themeId];
 
   useBrowserLayoutEffect(() => applyTheme(definition, accent), [definition, accent]);
   useEffect(() => cacheThemeCss(theme, systemThemes), [theme, systemThemes]);
 
   useEffect(() => {
-    if (Platform.OS !== "web") return;
-    // NativeWind's class-based color scheme can override Appearance on web.
-    // Read the OS media query directly so our own dark class cannot pin it.
+    if (typeof window === "undefined" || typeof window.matchMedia !== "function") return;
     const media = window.matchMedia(DARK_MEDIA);
-    const sync = () => setWebSystemTheme(media.matches ? "dark" : "light");
+    const sync = () => setSystemTheme(media.matches ? "dark" : "light");
     sync();
     media.addEventListener("change", sync);
     return () => media.removeEventListener("change", sync);
   }, []);
 
   useEffect(() => {
-    if (Platform.OS !== "web") return;
+    if (typeof window === "undefined") return;
     const sync = (event: StorageEvent) => {
       if (event.key === STORAGE_KEY || event.key === null) updateTheme(readTheme());
       if (event.key === SYSTEM_KEY || event.key === null) updateSystemThemes(readSystemThemes());

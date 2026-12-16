@@ -47,9 +47,17 @@ function getRuntimePlatformOs(): string {
 }
 
 function getConfiguredDefaultServerUrl(): string | null {
+  const viteEnv =
+    typeof import.meta !== "undefined"
+      ? (import.meta as { env?: Record<string, string | undefined> }).env
+      : undefined;
+  const nodeEnv = (
+    globalThis as { process?: { env?: Record<string, string | undefined> } }
+  ).process?.env;
   return (
-    process.env.EXPO_PUBLIC_OFFDESK_DEFAULT_SERVER_URL ||
-    process.env.OFFDESK_DEFAULT_SERVER_URL ||
+    viteEnv?.VITE_OFFDESK_DEFAULT_SERVER_URL ||
+    nodeEnv?.VITE_OFFDESK_DEFAULT_SERVER_URL ||
+    nodeEnv?.OFFDESK_DEFAULT_SERVER_URL ||
     null
   );
 }

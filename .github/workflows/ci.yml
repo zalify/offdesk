@@ -120,7 +120,7 @@ jobs:
       - run: pnpm typecheck
       - run: pnpm test
 
-      - run: cd packages/app && npx expo export --platform web
+      - run: pnpm --filter @offdesk/app build
 
   # The Rust binaries the E2E images run, compiled once per change to the
   # Rust sources (or their build stage) and cached by that content: a change

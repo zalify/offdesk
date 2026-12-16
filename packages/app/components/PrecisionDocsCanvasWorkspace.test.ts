@@ -1,9 +1,4 @@
-import { afterEach, describe, expect, it, vi } from "vitest";
-
-vi.mock("react-native", () => ({
-  Platform: { OS: "web" },
-  useColorScheme: () => "light",
-}));
+import { afterEach, describe, expect, it } from "vitest";
 
 import {
   ARTIFACTS_WORKSPACE_MODE_STORAGE_KEY,

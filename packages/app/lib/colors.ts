@@ -1,3 +1,2 @@
-// Platform-resolved module: Metro resolves to colors.web.ts or colors.native.ts at runtime.
-// This file exists so TypeScript can resolve `@/lib/colors` for type-checking.
+// Semantic theme colors backed by CSS custom properties in global.css.
 export { colors, colorAlpha, terminalTheme } from './colors.web';
