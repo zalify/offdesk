@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import {
   CheckSquare,
   ChevronDown,
@@ -12,6 +12,7 @@ import {
   List,
   Menu,
   MessageSquare,
+  MoreHorizontal,
   PanelRight,
   Plus,
   Settings,
@@ -73,6 +74,10 @@ import {
   DialogHeader,
   DialogTitle,
   IconButton,
+  Menu as DropdownMenu,
+  MenuItem,
+  MenuPopup,
+  MenuTrigger,
   NavRow,
   Logo,
   Popover,
@@ -223,8 +228,53 @@ export function PrecisionMobileShell({
   const selectedAgentId = useOdkUiStore((s) => s.selectedAgentId);
   const setSelectedAgentId = useOdkUiStore((s) => s.setSelectedAgentId);
   const [drawerOpen, setDrawerOpen] = useState(false);
+  const [threadActionTarget, setThreadActionTarget] =
+    useState<LocalAgentTaskRecord | null>(null);
   const [deleteConfirmThread, setDeleteConfirmThread] =
     useState<LocalAgentTaskRecord | null>(null);
+  const longPressTimerRef = useRef<number | null>(null);
+  const longPressOriginRef = useRef<{ x: number; y: number } | null>(null);
+  const longPressFiredRef = useRef(false);
+
+  const clearLongPress = useCallback(() => {
+    if (longPressTimerRef.current !== null) {
+      window.clearTimeout(longPressTimerRef.current);
+      longPressTimerRef.current = null;
+    }
+    longPressOriginRef.current = null;
+  }, []);
+
+  useEffect(() => clearLongPress, [clearLongPress]);
+
+  const startThreadLongPress = useCallback(
+    (rec: LocalAgentTaskRecord, e: React.PointerEvent) => {
+      if (!onDeleteThread && !onHandoffThread) return;
+      if (e.pointerType === "mouse" && e.button !== 0) return;
+      clearLongPress();
+      longPressFiredRef.current = false;
+      longPressOriginRef.current = { x: e.clientX, y: e.clientY };
+      longPressTimerRef.current = window.setTimeout(() => {
+        longPressTimerRef.current = null;
+        longPressFiredRef.current = true;
+        setThreadActionTarget(rec);
+      }, 480);
+    },
+    [clearLongPress, onDeleteThread, onHandoffThread],
+  );
+
+  const moveThreadLongPress = useCallback(
+    (e: React.PointerEvent) => {
+      const origin = longPressOriginRef.current;
+      if (!origin) return;
+      if (
+        Math.abs(e.clientX - origin.x) > 8 ||
+        Math.abs(e.clientY - origin.y) > 8
+      ) {
+        clearLongPress();
+      }
+    },
+    [clearLongPress],
+  );
   const [stageSheetOpen, setStageSheetOpen] = useState(false);
 
   useEffect(() => {
@@ -1037,75 +1087,69 @@ export function PrecisionMobileShell({
                                 isZh,
                               );
                               return (
-                                <div
+                                <NavRow
                                   key={rec.id}
-                                  className="flex items-center gap-0.5"
-                                >
-                                  <NavRow
-                                    active={active}
-                                    leading={
-                                      <ConversationAgentLogo
-                                        agent={agentBrand}
-                                        size={14}
-                                      />
-                                    }
-                                    trailing={
-                                      ageLabel ? (
-                                        <span className="shrink-0 font-mono text-[11px] tabular-nums text-foreground-muted">
-                                          {ageLabel}
-                                        </span>
-                                      ) : undefined
-                                    }
-                                    onClick={() => {
-                                      onSelectThread(rec);
-                                      setActiveNav("chat");
-                                      setDrawerOpen(false);
-                                    }}
-                                    className={cn(
-                                      "min-w-0 flex-1 px-2 text-[13px]",
-                                      ownerAgent || liveActivity
-                                        ? "h-auto min-h-[42px] py-1.5"
-                                        : "min-h-[38px]",
-                                    )}
-                                  >
-                                    <span className="flex min-w-0 flex-1 flex-col">
-                                      <span className="flex min-w-0 items-center gap-1.5">
-                                        {linkedRef &&
-                                        !cleanTitle
-                                          .toUpperCase()
-                                          .startsWith(linkedRef.toUpperCase()) ? (
-                                          <span className="shrink-0 font-mono text-[11px] font-semibold text-foreground-muted">
-                                            {linkedRef}
-                                          </span>
-                                        ) : null}
-                                        <span className="min-w-0 flex-1 truncate">
-                                          {cleanTitle}
-                                        </span>
+                                  active={active}
+                                  leading={
+                                    <ConversationAgentLogo
+                                      agent={agentBrand}
+                                      size={14}
+                                    />
+                                  }
+                                  trailing={
+                                    ageLabel ? (
+                                      <span className="shrink-0 font-mono text-[11px] tabular-nums text-foreground-muted">
+                                        {ageLabel}
                                       </span>
-                                      <SidebarThreadMetaRow
-                                        ownerAgent={ownerAgent}
-                                        liveActivity={liveActivity}
-                                        testId={`precision-mobile-thread-agent-${rec.ref}`}
-                                      />
+                                    ) : undefined
+                                  }
+                                  onPointerDown={(e) => startThreadLongPress(rec, e)}
+                                  onPointerMove={moveThreadLongPress}
+                                  onPointerUp={clearLongPress}
+                                  onPointerCancel={clearLongPress}
+                                  onContextMenu={(e) => {
+                                    if (!onDeleteThread && !onHandoffThread) return;
+                                    e.preventDefault();
+                                    clearLongPress();
+                                    setThreadActionTarget(rec);
+                                  }}
+                                  onClick={() => {
+                                    if (longPressFiredRef.current) {
+                                      longPressFiredRef.current = false;
+                                      return;
+                                    }
+                                    onSelectThread(rec);
+                                    setActiveNav("chat");
+                                    setDrawerOpen(false);
+                                  }}
+                                  className={cn(
+                                    "w-full min-w-0 px-2 text-[13px]",
+                                    ownerAgent || liveActivity
+                                      ? "h-auto min-h-[42px] py-1.5"
+                                      : "min-h-[38px]",
+                                  )}
+                                >
+                                  <span className="flex min-w-0 flex-1 flex-col">
+                                    <span className="flex min-w-0 items-center gap-1.5">
+                                      {linkedRef &&
+                                      !cleanTitle
+                                        .toUpperCase()
+                                        .startsWith(linkedRef.toUpperCase()) ? (
+                                        <span className="shrink-0 font-mono text-[11px] font-semibold text-foreground-muted">
+                                          {linkedRef}
+                                        </span>
+                                      ) : null}
+                                      <span className="min-w-0 flex-1 truncate">
+                                        {cleanTitle}
+                                      </span>
                                     </span>
-                                  </NavRow>
-                                  {onDeleteThread ? (
-                                    <IconButton
-                                      variant="ghost"
-                                      size="icon-xs"
-                                      data-testid={`precision-mobile-delete-thread-${rec.ref}`}
-                                      onClick={() => setDeleteConfirmThread(rec)}
-                                      aria-label={
-                                        isZh
-                                          ? `关闭并删除对话 ${cleanTitle}`
-                                          : `Close and delete conversation ${cleanTitle}`
-                                      }
-                                      className="h-7 w-7 shrink-0 text-foreground-muted/65 hover:text-danger"
-                                    >
-                                      <Trash2 size={13} strokeWidth={1.8} />
-                                    </IconButton>
-                                  ) : null}
-                                </div>
+                                    <SidebarThreadMetaRow
+                                      ownerAgent={ownerAgent}
+                                      liveActivity={liveActivity}
+                                      testId={`precision-mobile-thread-agent-${rec.ref}`}
+                                    />
+                                  </span>
+                                </NavRow>
                               );
                             })}
                           </div>
@@ -1129,69 +1173,66 @@ export function PrecisionMobileShell({
                   isZh,
                 );
                 return (
-                  <div key={rec.id} className="flex items-center gap-0.5">
-                    <NavRow
-                      active={active}
-                      leading={
-                        <ConversationAgentLogo agent={agentBrand} size={14} />
-                      }
-                      trailing={
-                        ageLabel ? (
-                          <span className="shrink-0 font-mono text-[11px] tabular-nums text-foreground-muted">
-                            {ageLabel}
-                          </span>
-                        ) : undefined
-                      }
-                      onClick={() => {
-                        onSelectThread(rec);
-                        setActiveNav("chat");
-                        setDrawerOpen(false);
-                      }}
-                      className={cn(
-                        "min-w-0 flex-1 text-[13px]",
-                        ownerAgent || liveActivity
-                          ? "h-auto min-h-[42px] py-1.5"
-                          : "min-h-[38px]",
-                      )}
-                    >
-                      <span className="flex min-w-0 flex-1 flex-col">
-                        <span className="flex min-w-0 items-center gap-1.5">
-                          {linkedRef &&
-                          !cleanTitle
-                            .toUpperCase()
-                            .startsWith(linkedRef.toUpperCase()) ? (
-                            <span className="shrink-0 font-mono text-[11px] font-semibold text-foreground-muted">
-                              {linkedRef}
-                            </span>
-                          ) : null}
-                          <span className="min-w-0 flex-1 truncate">
-                            {cleanTitle}
-                          </span>
+                  <NavRow
+                    key={rec.id}
+                    active={active}
+                    leading={
+                      <ConversationAgentLogo agent={agentBrand} size={14} />
+                    }
+                    trailing={
+                      ageLabel ? (
+                        <span className="shrink-0 font-mono text-[11px] tabular-nums text-foreground-muted">
+                          {ageLabel}
                         </span>
-                        <SidebarThreadMetaRow
-                          ownerAgent={ownerAgent}
-                          liveActivity={liveActivity}
-                          testId={`precision-mobile-thread-agent-${rec.ref}`}
-                        />
+                      ) : undefined
+                    }
+                    onPointerDown={(e) => startThreadLongPress(rec, e)}
+                    onPointerMove={moveThreadLongPress}
+                    onPointerUp={clearLongPress}
+                    onPointerCancel={clearLongPress}
+                    onContextMenu={(e) => {
+                      if (!onDeleteThread && !onHandoffThread) return;
+                      e.preventDefault();
+                      clearLongPress();
+                      setThreadActionTarget(rec);
+                    }}
+                    onClick={() => {
+                      if (longPressFiredRef.current) {
+                        longPressFiredRef.current = false;
+                        return;
+                      }
+                      onSelectThread(rec);
+                      setActiveNav("chat");
+                      setDrawerOpen(false);
+                    }}
+                    className={cn(
+                      "w-full min-w-0 text-[13px]",
+                      ownerAgent || liveActivity
+                        ? "h-auto min-h-[42px] py-1.5"
+                        : "min-h-[38px]",
+                    )}
+                  >
+                    <span className="flex min-w-0 flex-1 flex-col">
+                      <span className="flex min-w-0 items-center gap-1.5">
+                        {linkedRef &&
+                        !cleanTitle
+                          .toUpperCase()
+                          .startsWith(linkedRef.toUpperCase()) ? (
+                          <span className="shrink-0 font-mono text-[11px] font-semibold text-foreground-muted">
+                            {linkedRef}
+                          </span>
+                        ) : null}
+                        <span className="min-w-0 flex-1 truncate">
+                          {cleanTitle}
+                        </span>
                       </span>
-                    </NavRow>
-                    {onDeleteThread ? (
-                      <IconButton
-                        variant="ghost"
-                        size="icon-xs"
-                        data-testid={`precision-mobile-delete-thread-${rec.ref}`}
-                        onClick={() => setDeleteConfirmThread(rec)}
-                        aria-label={
-                          isZh
-                            ? `关闭并删除对话 ${cleanTitle}`
-                            : `Close and delete conversation ${cleanTitle}`
-                        }
-                        className="h-7 w-7 shrink-0 text-foreground-muted/65 hover:text-danger"
-                      >
-                        <Trash2 size={13} strokeWidth={1.8} />
-                      </IconButton>
-                    ) : null}
-                  </div>
+                      <SidebarThreadMetaRow
+                        ownerAgent={ownerAgent}
+                        liveActivity={liveActivity}
+                        testId={`precision-mobile-thread-agent-${rec.ref}`}
+                      />
+                    </span>
+                  </NavRow>
                 );
               })}
           </div>
@@ -1251,6 +1292,99 @@ export function PrecisionMobileShell({
           </ActionChip>
         ) : null}
         </aside>
+      </SheetPopup>
+    </Sheet>
+
+    {/* Long-press / context action sheet for mobile sidebar threads (prevents accidental delete) */}
+    <Sheet
+      open={Boolean(threadActionTarget)}
+      onOpenChange={(nextOpen) => {
+        if (!nextOpen) setThreadActionTarget(null);
+      }}
+    >
+      <SheetPopup
+        side="bottom"
+        showCloseButton={false}
+        data-testid="precision-mobile-thread-actions-sheet"
+        className={cn(
+          "flex w-full flex-col gap-2 rounded-t-2xl border-t border-border-outline bg-background p-4",
+          !nativeSafeAreaHandled &&
+            "pb-[max(16px,env(safe-area-inset-bottom))]",
+        )}
+      >
+        {threadActionTarget ? (() => {
+          const targetOwner = agentByTerminalId.get(threadActionTarget.id) ?? null;
+          const targetTitle = cleanConversationTitle(threadActionTarget.title);
+          return (
+            <>
+              <div className="flex items-center justify-between gap-2 pb-1">
+                <div className="min-w-0 flex-1">
+                  <div className="truncate text-sm font-semibold text-foreground">
+                    {targetTitle}
+                  </div>
+                  <div className="truncate font-mono text-[11px] text-foreground-muted">
+                    {threadActionTarget.ref}
+                  </div>
+                </div>
+                <IconButton
+                  variant="ghost"
+                  size="icon-xs"
+                  onClick={() => setThreadActionTarget(null)}
+                  aria-label={isZh ? "关闭" : "Close"}
+                >
+                  <X size={15} />
+                </IconButton>
+              </div>
+
+              <div className="flex flex-col gap-1.5">
+                {!targetOwner && onHandoffThread ? (
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    className="h-10 w-full justify-start gap-2.5"
+                    onClick={() => {
+                      const target = threadActionTarget;
+                      setThreadActionTarget(null);
+                      setDrawerOpen(false);
+                      onHandoffThread(target);
+                    }}
+                  >
+                    <UserCheck size={15} strokeWidth={1.8} />
+                    <span>{isZh ? "交给 Agent 接管" : "Hand off to Agent"}</span>
+                  </Button>
+                ) : null}
+
+                {onDeleteThread ? (
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    data-testid="precision-mobile-sheet-delete-thread-btn"
+                    className="h-10 w-full justify-start gap-2.5 border-danger/30 text-danger hover:bg-danger/10"
+                    onClick={() => {
+                      const target = threadActionTarget;
+                      setThreadActionTarget(null);
+                      setDeleteConfirmThread(target);
+                    }}
+                  >
+                    <Trash2 size={15} strokeWidth={1.8} />
+                    <span>
+                      {isZh ? "关闭并删除对话" : "Close & delete conversation"}
+                    </span>
+                  </Button>
+                ) : null}
+
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  className="h-10 w-full"
+                  onClick={() => setThreadActionTarget(null)}
+                >
+                  {isZh ? "取消" : "Cancel"}
+                </Button>
+              </div>
+            </>
+          );
+        })() : null}
       </SheetPopup>
     </Sheet>
 
@@ -1763,28 +1897,36 @@ export function PrecisionMobileShell({
             >
               <SlidersHorizontal size={15} strokeWidth={1.8} />
             </IconButton>
-          ) : showingConversation && activeThread && onHandoffThread ? (
-            <IconButton
-              variant="outline"
-              size="icon-sm"
-              data-testid="precision-mobile-handoff-btn"
-              onClick={() => onHandoffThread(activeThread)}
-              aria-label={isZh ? "交给 Agent" : "Hand off to Agent"}
-            >
-              <UserCheck size={15} strokeWidth={1.8} />
-            </IconButton>
           ) : null}
-          {showingConversation && !activeAgent && activeThread && onDeleteThread ? (
-            <IconButton
-              variant="outline"
-              size="icon-sm"
-              data-testid="precision-mobile-header-delete-thread-btn"
-              onClick={() => setDeleteConfirmThread(activeThread)}
-              aria-label={isZh ? "关闭并删除对话" : "Close and delete conversation"}
-              className="text-foreground-muted hover:text-danger"
-            >
-              <Trash2 size={15} strokeWidth={1.8} />
-            </IconButton>
+          {showingConversation &&
+          activeThread &&
+          ((!activeAgent && onHandoffThread) || onDeleteThread) ? (
+            <DropdownMenu>
+              <MenuTrigger
+                aria-label={isZh ? "更多对话操作" : "More chat actions"}
+                data-testid="precision-mobile-header-more-menu"
+                className="inline-flex h-8 w-8 shrink-0 cursor-pointer items-center justify-center rounded-lg border border-border-outline bg-surface text-foreground-muted transition-colors hover:text-foreground"
+              >
+                <MoreHorizontal size={16} strokeWidth={1.85} />
+              </MenuTrigger>
+              <MenuPopup align="end">
+                {!activeAgent && onHandoffThread ? (
+                  <MenuItem onClick={() => onHandoffThread(activeThread)}>
+                    <UserCheck size={14} />
+                    <span>{isZh ? "交给 Agent 接管" : "Hand off to Agent"}</span>
+                  </MenuItem>
+                ) : null}
+                {onDeleteThread ? (
+                  <MenuItem
+                    variant="destructive"
+                    onClick={() => setDeleteConfirmThread(activeThread)}
+                  >
+                    <Trash2 size={14} />
+                    <span>{isZh ? "关闭并删除对话" : "Close & delete chat"}</span>
+                  </MenuItem>
+                ) : null}
+              </MenuPopup>
+            </DropdownMenu>
           ) : null}
           {showingConversation ? (
             <IconButton
