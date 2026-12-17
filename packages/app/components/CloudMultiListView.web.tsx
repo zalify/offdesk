@@ -3085,19 +3085,14 @@ export function CloudMultiListView({
                             <Trash2 size={12} />
                           </UnstyledAction>
                         </div>
-                        {c.body.includes("/api/canvases/") ? (
-                          <div className="mt-1">
-                            <CloudMarkdownWithCanvases
-                              markdown={c.body}
-                              cloudWorkspace={cloudWorkspace}
-                              isZh={isZh}
-                            />
-                          </div>
-                        ) : (
-                          <p className="mt-1 whitespace-pre-wrap break-words text-[12.5px] leading-relaxed text-foreground-secondary">
-                            {c.body}
-                          </p>
-                        )}
+                        <div className="mt-1">
+                          <CloudMarkdownWithCanvases
+                            markdown={c.body}
+                            cloudWorkspace={cloudWorkspace}
+                            isZh={isZh}
+                            className="coss-comment-prose"
+                          />
+                        </div>
                       </div>
                     </div>
                   );

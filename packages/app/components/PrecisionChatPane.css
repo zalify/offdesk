@@ -283,11 +283,64 @@
   margin: 12px 0 4px;
 }
 
-/* GFM task lists: `- [ ] item` */
+/* GFM task lists: `- [ ] item` — checkbox hangs in the gutter so wrapped
+   lines align with the text, styled as a Coss-style rounded square. */
 .coss-chat-prose li:has(> input[type="checkbox"]),
 .coss-chat-prose li:has(> p > input[type="checkbox"]) {
+  position: relative;
   list-style: none;
-  margin-left: -18px;
+  margin-left: -22px;
+  padding-left: 24px;
+}
+
+.coss-chat-prose li > input[type="checkbox"],
+.coss-chat-prose li > p > input[type="checkbox"] {
+  -webkit-appearance: none;
+  appearance: none;
+  position: absolute;
+  left: 2px;
+  top: 0.32em;
+  width: 14px;
+  height: 14px;
+  margin: 0;
+  border: 1px solid rgb(var(--color-fg-3) / 0.7);
+  border-radius: 4px;
+  background: rgb(var(--color-bg-1, 255 255 255));
+  opacity: 1;
+  cursor: default;
+}
+
+.coss-chat-prose li > input[type="checkbox"]:checked,
+.coss-chat-prose li > p > input[type="checkbox"]:checked {
+  border-color: rgb(var(--color-fg-0));
+  background-color: rgb(var(--color-fg-0));
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='white' stroke-width='2.4' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M3.5 8.5l3 3 6-7'/%3E%3C/svg%3E");
+  background-size: 11px 11px;
+  background-position: center;
+  background-repeat: no-repeat;
+}
+
+:root.dark .coss-chat-prose li > input[type="checkbox"]:checked,
+.dark .coss-chat-prose li > input[type="checkbox"]:checked,
+.dark .coss-chat-prose li > p > input[type="checkbox"]:checked {
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='black' stroke-width='2.4' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M3.5 8.5l3 3 6-7'/%3E%3C/svg%3E");
+}
+
+/* Completed items read slightly muted */
+.coss-chat-prose li:has(> input[type="checkbox"]:checked),
+.coss-chat-prose li:has(> p > input[type="checkbox"]:checked) {
+  color: rgb(var(--color-fg-2));
+}
+
+/* Comment bodies: compact, secondary tone */
+.coss-comment-prose {
+  font-size: 0.78125rem;
+  line-height: 1.6;
+  color: rgb(var(--color-fg-1, var(--color-fg-0)));
+}
+
+.coss-comment-prose p {
+  margin: 0 0 6px;
 }
 
 @keyframes coss-thinking-pulse {
