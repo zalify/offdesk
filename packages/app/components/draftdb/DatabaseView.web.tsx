@@ -27,6 +27,7 @@ import {
   NavRow,
   UnstyledAction,
 } from "@/components/odk-ui";
+import { useI18n } from "@/lib/i18n";
 import { colors, colorAlpha } from "@/lib/colors";
 import { rem } from "@/lib/rem";
 import { DatabaseBoard } from "./DatabaseBoard.web";
@@ -53,6 +54,8 @@ export function DatabaseView({
   /** The database list is stale (renamed, row count changed). */
   onChanged: () => void;
 }) {
+  const { locale } = useI18n();
+  const isZh = locale === "zh-CN";
   const [db, setDb] = useState<DraftDatabase | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -227,10 +230,10 @@ export function DatabaseView({
       <div style={{ ...header, padding: 16, fontSize: rem(13), color: colors.fg2 }}>
         <Button type="button" size={compact ? "sm" : "xs"} variant="outline" onClick={onBack}>
           <ChevronLeft size={13} />
-          back
+          {isZh ? "返回" : "Back"}
         </Button>
         <div style={{ marginTop: 12 }} role={loadError ? "alert" : undefined}>
-          {loadError ?? "Loading database…"}
+          {loadError ?? (isZh ? "正在加载表格…" : "Loading table…")}
         </div>
       </div>
     );
@@ -240,14 +243,14 @@ export function DatabaseView({
 
   return (
     <div style={{ flex: 1, minHeight: 0, display: "flex", flexDirection: "column", position: "relative", ...header }}>
-      <div style={{ display: "flex", alignItems: "center", gap: 8, padding: "8px 12px", borderBottom: `1px solid ${colors.lineSoft}`, flexShrink: 0 }}>
+      <div className="flex shrink-0 items-center gap-2 border-b border-border px-3 py-2">
         {compact ? (
           <IconButton
             type="button"
             size="icon-sm"
             variant="outline"
             data-testid="draftdb-back"
-            aria-label="Back to databases"
+            aria-label={isZh ? "返回表格列表" : "Back to tables"}
             onClick={onBack}
           >
             <ChevronLeft size={13} />
@@ -258,11 +261,11 @@ export function DatabaseView({
             size="xs"
             variant="outline"
             data-testid="draftdb-back"
-            aria-label="Back to databases"
+            aria-label={isZh ? "返回表格列表" : "Back to tables"}
             onClick={onBack}
           >
             <ChevronLeft size={13} />
-            back
+            {isZh ? "返回" : "Back"}
           </Button>
         )}
         {renaming ? (
@@ -308,7 +311,7 @@ export function DatabaseView({
         )}
       </div>
 
-      <div style={{ display: "flex", alignItems: "center", gap: 4, padding: "6px 12px", overflowX: "auto", flexShrink: 0, borderBottom: `1px solid ${colors.lineSoft}` }}>
+      <div className="scrollbar-hidden flex shrink-0 items-center gap-1 overflow-x-auto border-b border-border/70 px-3 py-1.5">
         {db.views.map((v) => {
           const on = v.id === activeView.id;
           return (
@@ -320,7 +323,7 @@ export function DatabaseView({
                 if (on) setTabMenu({ id: v.id, anchor: e.currentTarget });
                 else setViewId(v.id);
               }}
-              className={compact ? "min-h-9 shrink-0 px-3" : "min-h-[26px] shrink-0 px-2.5"}
+              className={compact ? "h-8 shrink-0 items-center px-3 leading-none" : "h-7 shrink-0 items-center px-2.5 leading-none"}
             >
               {v.name}
             </ActionChip>
@@ -331,7 +334,7 @@ export function DatabaseView({
           size={compact ? "icon-sm" : "icon-xs"}
           variant="outline"
           data-testid="draftdb-add-view"
-          aria-label="Add view"
+          aria-label={isZh ? "新建视图" : "Add view"}
           onClick={(e) => setAddAnchor(e.currentTarget)}
         >
           <Plus size={13} />

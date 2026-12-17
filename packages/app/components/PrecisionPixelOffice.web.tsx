@@ -651,7 +651,7 @@ export function PrecisionPixelOffice({
         {/* Single crisp h-12 Space switcher strip (matches Tasks & Detail header height) */}
         <div
           aria-label={isZh ? "空间筛选" : "Spaces"}
-          className="flex h-12 shrink-0 items-center gap-1 overflow-x-auto border-b border-border-outline/70 bg-background-secondary px-2.5"
+          className="scrollbar-hidden flex h-12 shrink-0 items-center gap-1 overflow-x-auto border-b border-border-outline/70 bg-background-secondary px-2.5"
         >
           <ActionChip
             active={activeSpaceId === PIXEL_OFFICE_ALL_SPACE_ID}
@@ -809,7 +809,7 @@ export function PrecisionPixelOffice({
         </div>
 
         {/* Compact Status Filter Strip + Optional Sync Space to Cloud */}
-        <div className="flex shrink-0 items-center justify-between gap-1.5 overflow-x-auto px-2.5 pb-2">
+        <div className="scrollbar-hidden flex shrink-0 items-center justify-between gap-1.5 overflow-x-auto px-2.5 pb-2">
           <div className="flex items-center gap-1">
             {statusChips.map((chip) => {
               const active = statusFilter === chip.id;

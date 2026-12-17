@@ -3152,7 +3152,7 @@ export function CloudMultiListView({
         {cloudTeamLists.length > 0 ? (
           <div
             aria-label={isZh ? "任务清单" : "Task lists"}
-            className="flex h-12 shrink-0 items-center gap-1.5 overflow-x-auto border-b border-border-outline/70 bg-background-secondary px-3 md:hidden"
+            className="scrollbar-hidden flex h-12 shrink-0 items-center gap-1.5 overflow-x-auto border-b border-border-outline/70 bg-background-secondary px-3 md:hidden"
           >
             <ActionChip
               active={selectedListKey === "ALL"}

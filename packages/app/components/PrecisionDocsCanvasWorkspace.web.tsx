@@ -368,6 +368,8 @@ export function PrecisionDocsCanvasWorkspace({
     viewId?: string;
     nonce: number;
   } | null>(null);
+  const [tableCreateNonce, setTableCreateNonce] = useState(0);
+  const [tableDetailOpen, setTableDetailOpen] = useState(false);
   const [viewingVersion, setViewingVersion] = useState<DraftVersion | null>(null);
 
   const [drafts, setDrafts] = useState<DraftInfo[]>(() =>
@@ -1787,15 +1789,16 @@ export function PrecisionDocsCanvasWorkspace({
     );
   }
 
-  // Full-page `nav` mode: Coss UI CardFrame header with Notes / Docs / Tables switcher
+  // Full-page `nav` mode: Coss UI CardFrame muted header with Notes / Docs / Tables switcher
   return (
     <div
       data-testid="precision-docs-canvas-workspace"
-      className="flex h-full min-h-0 flex-col bg-background font-sans text-foreground"
+      className="flex h-full min-h-0 flex-col bg-background-secondary font-sans text-foreground"
     >
       {/* 48px Coss CardFrame header (hidden while reading a doc full-screen on mobile) */}
       {!isMobileNavReader ? (
       <div
+        data-testid="artifacts-workspace-header"
         data-tauri-drag-region={tauriDesktop ? true : undefined}
         className="flex h-12 shrink-0 select-none items-center justify-between gap-2 px-3 sm:px-4"
         style={
@@ -1805,19 +1808,22 @@ export function PrecisionDocsCanvasWorkspace({
         }
       >
         <div
-          className="flex min-w-0 items-center gap-2"
+          className="scrollbar-hidden flex min-w-0 items-center gap-2 overflow-x-auto"
           style={{ WebkitAppRegion: "no-drag" } as React.CSSProperties}
         >
-          <SegmentedControl size="sm" className="shrink-0">
+          <SegmentedControl
+            size="sm"
+            className="shrink-0 border border-border-outline/70 bg-background/70 p-0.5"
+          >
             <SegmentedControlItem
               data-testid="artifacts-mode-notes"
               aria-pressed={workspaceMode === "notes"}
               onClick={() => handleSelectWorkspaceMode("notes")}
-              className="gap-1.5 px-2.5 text-xs"
+              className="h-7 gap-1.5 px-2.5 text-xs leading-none"
             >
-              <StickyNote size={12} strokeWidth={1.8} />
-              <span>{isZh ? "笔记" : "Notes"}</span>
-              <span className="font-mono text-[11px] opacity-70">
+              <StickyNote size={12.5} strokeWidth={1.85} />
+              <span className="leading-none">{isZh ? "笔记" : "Notes"}</span>
+              <span className="font-mono text-[11px] leading-none opacity-65">
                 {activeHubDrafts.length}
               </span>
             </SegmentedControlItem>
@@ -1825,11 +1831,11 @@ export function PrecisionDocsCanvasWorkspace({
               data-testid="artifacts-mode-docs"
               aria-pressed={workspaceMode === "docs"}
               onClick={() => handleSelectWorkspaceMode("docs")}
-              className="gap-1.5 px-2.5 text-xs"
+              className="h-7 gap-1.5 px-2.5 text-xs leading-none"
             >
-              <FileText size={12} strokeWidth={1.8} />
-              <span>{isZh ? "文档" : "Docs"}</span>
-              <span className="font-mono text-[11px] opacity-70">
+              <FileText size={12.5} strokeWidth={1.85} />
+              <span className="leading-none">{isZh ? "文档" : "Docs"}</span>
+              <span className="font-mono text-[11px] leading-none opacity-65">
                 {unifiedDrafts.length}
               </span>
             </SegmentedControlItem>
@@ -1838,53 +1844,71 @@ export function PrecisionDocsCanvasWorkspace({
                 data-testid="artifacts-mode-tables"
                 aria-pressed={workspaceMode === "tables"}
                 onClick={() => handleSelectWorkspaceMode("tables")}
-                className="gap-1.5 px-2.5 text-xs"
+                className="h-7 gap-1.5 px-2.5 text-xs leading-none"
               >
-                <Table2 size={12} strokeWidth={1.8} />
-                <span>{isZh ? "表格" : "Tables"}</span>
+                <Table2 size={12.5} strokeWidth={1.85} />
+                <span className="leading-none">{isZh ? "表格" : "Tables"}</span>
                 {dbState.databases.length > 0 ? (
-                  <span className="font-mono text-[11px] opacity-70">
+                  <span className="font-mono text-[11px] leading-none opacity-65">
                     {dbState.databases.length}
                   </span>
                 ) : null}
               </SegmentedControlItem>
             ) : null}
           </SegmentedControl>
-
-          {cloudConnected && !compact ? (
-            <Badge variant="info" size="sm">
-              <Cloud size={10} className="mr-1" />
-              {isZh ? "云端已连接" : "Cloud synced"}
-            </Badge>
-          ) : null}
         </div>
 
         <div
           className="flex shrink-0 items-center gap-1.5"
           style={{ WebkitAppRegion: "no-drag" } as React.CSSProperties}
         >
-          <Button
+          {cloudConnected && !compact ? (
+            <span
+              data-testid="artifacts-cloud-status"
+              className="hidden items-center gap-1 rounded-md px-2 py-1 text-[11.5px] font-medium text-foreground-muted sm:inline-flex"
+            >
+              <Cloud size={12} className="shrink-0 text-brand" />
+              <span>{isZh ? "云端已连接" : "Cloud synced"}</span>
+            </span>
+          ) : null}
+          <IconButton
             variant="ghost"
             size="icon-sm"
             onClick={() => {
               void syncDrafts(true);
               if (dbState.available !== false) void dbState.refresh();
             }}
+            aria-label={isZh ? "刷新" : "Refresh"}
             title={isZh ? "刷新" : "Refresh"}
+            className="text-foreground-muted hover:text-foreground"
           >
             <RotateCcw size={14} strokeWidth={1.8} />
-          </Button>
+          </IconButton>
           {workspaceMode === "docs" ? (
             <Button
-              variant="default"
-              size="sm"
+              variant="primary"
+              size="xs"
               disabled={saving}
               onClick={() => void handleCreateDoc()}
               data-testid="precision-new-doc-btn"
+              className="h-8 gap-1 px-2.5"
             >
-              <Plus size={14} strokeWidth={2} />
+              <Plus size={13.5} strokeWidth={2.1} />
               <span className={compact ? "hidden sm:inline" : undefined}>
                 {isZh ? "新建文档" : "New doc"}
+              </span>
+            </Button>
+          ) : workspaceMode === "tables" && !tableDetailOpen ? (
+            <Button
+              variant="primary"
+              size="xs"
+              onClick={() => setTableCreateNonce((n) => n + 1)}
+              data-testid="precision-new-table-btn"
+              className="h-8 gap-1 px-2.5"
+            >
+              <Plus size={13.5} strokeWidth={2.1} />
+              <span className={compact ? "hidden sm:inline" : undefined}>
+                {isZh ? "新建表格" : "New table"}
               </span>
             </Button>
           ) : null}
@@ -1892,8 +1916,8 @@ export function PrecisionDocsCanvasWorkspace({
       </div>
       ) : null}
 
-      {/* Flush inner rounded-t-xl pure white CardPanel */}
-      <div className="-mx-px -mb-px flex min-h-0 flex-1 overflow-hidden rounded-t-xl border-t border-border-outline bg-surface">
+      {/* Flush inner rounded-t-xl pure white CardPanel (matches Chat & Tasks frame) */}
+      <div className="-mx-px -mb-px flex min-h-0 flex-1 overflow-hidden rounded-t-xl border-t border-border-outline bg-surface shadow-xs">
         {workspaceMode === "notes" ? (
           <div
             data-testid="precision-notes-browser"
@@ -1958,9 +1982,11 @@ export function PrecisionDocsCanvasWorkspace({
               defaultProject={defaultProject || "~"}
               defaultSpaceId={activeSpaceId}
               compact={compact}
+              createNonce={tableCreateNonce}
+              hideCreateButton
               onRefresh={() => void dbState.refresh()}
               openRequest={dbOpenRequest}
-              onOpenChange={() => {}}
+              onOpenChange={setTableDetailOpen}
             />
           </div>
         ) : compact && !mobileDocOpen ? (
@@ -2055,14 +2081,14 @@ export function PrecisionDocsCanvasWorkspace({
           </div>
         ) : (
           <>
-            {/* Left docs list column (hidden on phone compact; 200px on foldable, 252px on desktop) */}
+            {/* Left docs list column (hidden on phone compact; crisp divider & generous width) */}
             {!compact ? (
-              <aside className="flex w-[200px] shrink-0 flex-col border-r border-border-outline bg-sidebar lg:w-[252px]">
-          <div className="border-b border-border-outline p-2.5">
+              <aside className="flex w-[248px] shrink-0 flex-col border-r border-border bg-background-secondary/45 md:w-[268px] lg:w-[296px]">
+          <div className="border-b border-border/70 p-2.5">
             <SearchInput
               value={search}
               onChange={(e) => setSearch(e.target.value)}
-              placeholder={isZh ? "搜索产出…" : "Search Artifacts…"}
+              placeholder={isZh ? "搜索文档…" : "Search docs…"}
             />
           </div>
 

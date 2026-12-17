@@ -233,28 +233,24 @@ export function DraftsBrowser({
 
   const emptyState = () => {
     if (loading && drafts.length === 0) {
-      return <div style={{ color: colors.fg2, fontSize: rem(13), padding: 16 }}>Loading notes…</div>;
+      return (
+        <div className="px-4 py-10 text-center text-xs text-foreground-muted">
+          {isZh ? "正在加载笔记…" : "Loading notes…"}
+        </div>
+      );
     }
     if (scope.length === 0) {
       return (
-        <div style={{ color: colors.fg2, fontSize: rem(13), padding: 20, textAlign: "center", lineHeight: 1.6 }}>
+        <div className="px-5 py-10 text-center text-xs leading-relaxed text-foreground-muted">
           {smartView === "archived"
-            ? "No archived notes."
-            : "No notes yet. Jot a thought above or push from CLI:"}
+            ? isZh
+              ? "暂无已归档笔记"
+              : "No archived notes."
+            : isZh
+              ? "还没有笔记。在上方随手记一条，或通过命令行写入："
+              : "No notes yet. Jot a thought above or push from CLI:"}
           {smartView !== "archived" && (
-            <pre
-              style={{
-                marginTop: 10,
-                padding: "8px 10px",
-                borderRadius: 6,
-                background: colors.bg0,
-                color: colors.fg1,
-                fontFamily: "var(--font-mono)",
-                fontSize: rem(11.5),
-                textAlign: "left",
-                overflowX: "auto",
-              }}
-            >
+            <pre className="mx-auto mt-3 max-w-md overflow-x-auto rounded-lg border border-border/70 bg-background-secondary px-3 py-2 text-left font-mono text-[11.5px] text-foreground-secondary">
               {`offdesk memo "Quick thought #ideas/product"\noffdesk note write "Report" < report.md`}
             </pre>
           )}
@@ -262,13 +258,11 @@ export function DraftsBrowser({
       );
     }
     return (
-      <div style={{ color: colors.fg2, fontSize: rem(13), padding: 20, textAlign: "center", lineHeight: 1.8 }}>
-        No notes match.
-        <div className="mt-1">
-          <Button variant="outline" size={compact ? "sm" : "xs"} data-testid="drafts-clear-filters" onClick={clearAll}>
-            clear filters
-          </Button>
-        </div>
+      <div className="flex flex-col items-center gap-2 px-5 py-10 text-center text-xs text-foreground-muted">
+        <span>{isZh ? "没有匹配的笔记" : "No notes match."}</span>
+        <Button variant="outline" size={compact ? "sm" : "xs"} data-testid="drafts-clear-filters" onClick={clearAll}>
+          {isZh ? "清除筛选" : "Clear filters"}
+        </Button>
       </div>
     );
   };
@@ -302,17 +296,9 @@ export function DraftsBrowser({
     selectedDate !== null || (!wide && (project !== null || tag !== null || smartView !== "all"));
 
   return (
-    <div ref={rootRef} style={{ flex: 1, minHeight: 0, display: "flex", minWidth: 0 }}>
+    <div ref={rootRef} className="flex min-h-0 min-w-0 flex-1 bg-surface">
       {wide && (
-        <div
-          style={{
-            width: 224,
-            flexShrink: 0,
-            overflowY: "auto",
-            padding: "4px 6px",
-            borderRight: `1px solid ${colors.lineSoft}`,
-          }}
-        >
+        <div className="w-[232px] shrink-0 overflow-y-auto border-r border-border bg-background-secondary/40 px-2 py-1.5">
           {treeEl()}
         </div>
       )}
@@ -432,7 +418,19 @@ export function DraftsBrowser({
       </div>
 
       {treeOpen && !wide && compact && (
-        <Sheet title={tagsSupported ? "tags & stats" : "projects"} onClose={closeTree} testId="drafts-tag-sheet">
+        <Sheet
+          title={
+            tagsSupported
+              ? isZh
+                ? "标签与统计"
+                : "Tags & stats"
+              : isZh
+                ? "项目"
+                : "Projects"
+          }
+          onClose={closeTree}
+          testId="drafts-tag-sheet"
+        >
           {treeEl(closeTree)}
         </Sheet>
       )}
