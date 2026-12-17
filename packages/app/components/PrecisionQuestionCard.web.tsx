@@ -16,6 +16,8 @@ export interface PrecisionQuestionCardProps {
   messageId: string;
   questions: readonly TerminalTranscriptQuestion[];
   answeredQuestions: Record<string, string>;
+  /** True when subsequent messages/tool calls already exist in the transcript after this question. */
+  resolved?: boolean;
   onSubmitQuestions: (
     messageId: string,
     questions: readonly TerminalTranscriptQuestion[],
@@ -27,6 +29,7 @@ export function PrecisionQuestionCard({
   messageId,
   questions,
   answeredQuestions,
+  resolved = false,
   onSubmitQuestions,
 }: PrecisionQuestionCardProps) {
   const { locale } = useI18n();
@@ -40,8 +43,11 @@ export function PrecisionQuestionCard({
 
   const isBatch = questions.length > 1;
   const allAnswered =
-    questions.length > 0 &&
-    questions.every((_, qIdx) => Boolean(answeredQuestions[`${messageId}:${qIdx}`]));
+    resolved ||
+    (questions.length > 0 &&
+      questions.every((_, qIdx) =>
+        Boolean(answeredQuestions[`${messageId}:${qIdx}`]),
+      ));
 
   const resolveSelection = (
     q: TerminalTranscriptQuestion,
@@ -95,7 +101,7 @@ export function PrecisionQuestionCard({
       {questions.map((q, qIdx) => {
         const qKey = `${messageId}:${qIdx}`;
         const chosen = answeredQuestions[qKey];
-        const isAnswered = Boolean(chosen);
+        const isAnswered = Boolean(chosen) || resolved;
         const isMulti = Boolean(q.multi_select);
 
         const selectedSingle = isAnswered
@@ -137,9 +143,19 @@ export function PrecisionQuestionCard({
                 {q.question}
               </div>
               {isAnswered ? (
-                <Badge variant="success" size="sm" className="shrink-0">
+                <Badge
+                  variant={chosen ? "success" : "secondary"}
+                  size="sm"
+                  className="shrink-0"
+                >
                   <Check size={10} className="mr-0.5" />
-                  {isZh ? "已回复" : "Answered"}
+                  {chosen
+                    ? isZh
+                      ? "已回复"
+                      : "Answered"
+                    : isZh
+                      ? "已处理"
+                      : "Resolved"}
                 </Badge>
               ) : isMulti ? (
                 <Badge variant="outline" size="sm" className="shrink-0">

@@ -500,7 +500,7 @@ export function PrecisionChatPane({
           {isZh ? "正在同步终端对话记录…" : "Syncing terminal conversation…"}
         </div>
       ) : blocks.length > 0 ? (
-        blocks.map((block) => {
+        blocks.map((block, blockIdx) => {
           if (block.kind === "tool-group") {
             const open = Boolean(expandedToolGroups[block.id]);
             const uniqueNames = Array.from(
@@ -691,6 +691,7 @@ export function PrecisionChatPane({
                         messageId={msg.id}
                         questions={msg.questions}
                         answeredQuestions={answeredQuestions}
+                        resolved={blockIdx < blocks.length - 1}
                         onSubmitQuestions={handleSubmitQuestionsStable}
                       />
                     ) : null}
