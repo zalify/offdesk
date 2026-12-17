@@ -98,8 +98,8 @@ jobs:
       - name: Tauri CLI
         run: |
           cargo install cargo-binstall --locked
-          cargo binstall -y --locked tauri-cli --version "=2.10.1" \
-            || cargo install tauri-cli --version "=2.10.1" --locked
+          cargo binstall -y --locked tauri-cli --version "=2.13.1" \
+            || cargo install tauri-cli --version "=2.13.1" --locked
 
       - name: Build shared package
         run: pnpm --filter @offdesk/shared build

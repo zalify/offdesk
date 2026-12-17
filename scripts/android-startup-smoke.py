@@ -98,7 +98,14 @@ def check_webview_input():
         # If the first tap only focused the outer WebView container (common on
         # fast first paint), re-tap the EditText using its latest bounds.
         for attempt in range(15):
-            focused = hierarchy()
+            try:
+                focused = hierarchy()
+            except (ET.ParseError, subprocess.SubprocessError):
+                time.sleep(1)
+                continue
+            if dismiss_update(focused) or dismiss_foreign_anr(focused):
+                time.sleep(1)
+                continue
             if any(n.get("class") == "android.widget.EditText"
                    and n.get("focused") == "true" for n in focused.iter("node")):
                 time.sleep(2)
@@ -115,7 +122,15 @@ def check_webview_input():
         for character in "http://example.invalid":
             adb("shell", "input", "text", character)
             time.sleep(0.1)
-        root = hierarchy()
+        root = None
+        for _ in range(5):
+            try:
+                root = hierarchy()
+                break
+            except (ET.ParseError, subprocess.SubprocessError):
+                time.sleep(1)
+        if root is None:
+            raise AssertionError("uiautomator dump failed after WebView input")
         if dismiss_update(root) or dismiss_foreign_anr(root):
             continue  # Retry only an action interrupted by a known prompt.
         assert any(n.get("text") == "http://example.invalid" for n in root.iter("node")), "WebView input is unresponsive"
