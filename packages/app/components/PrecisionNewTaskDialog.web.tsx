@@ -1,9 +1,10 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import React, { useCallback, useMemo, useRef, useState } from "react";
 import type { CloudTaskList } from "@offdesk/shared";
 import { isImeComposingEvent } from "@/lib/imeGuard";
 import { ImagePlus, Loader2, Plus, Sparkles, X } from "lucide-react";
 import { cn } from "@/lib/cn";
 import { useI18n } from "@/lib/i18n";
+import { useDialogOpenInit } from "@/lib/useDialogOpenInit";
 import { extractClipboardImageFiles } from "@/lib/assistantAttach";
 import { cloneFileToMemory } from "@/lib/taskAiEnrich";
 import {
@@ -105,8 +106,7 @@ export function PrecisionNewTaskDialog({
     }
   }, []);
 
-  useEffect(() => {
-    if (!open) return;
+  useDialogOpenInit(open, null, () => {
     setTitle("");
     setNotes("");
     setTargetListKey(resolvedDefaultKey);
@@ -122,7 +122,7 @@ export function PrecisionNewTaskDialog({
       titleInputRef.current?.focus();
     }, 30);
     return () => window.clearTimeout(timer);
-  }, [open, resolvedDefaultKey, revokeAll]);
+  });
 
   const addImageFiles = useCallback(
     async (rawFiles: File[]) => {

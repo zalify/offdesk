@@ -74,6 +74,7 @@ import type {
 import { MOCK_CLOUD_TASK_LISTS, MOCK_CLOUD_TASKS } from "@/lib/cloudMockData";
 import { cn } from "@/lib/cn";
 import { useI18n } from "@/lib/i18n";
+import { useDialogOpenInit } from "@/lib/useDialogOpenInit";
 import type { PrecisionAgentMember } from "./PrecisionDesktopShell.web";
 import { CloudMarkdownWithCanvases } from "./CloudCanvasEmbed.web";
 import {
@@ -1180,11 +1181,11 @@ export function CloudMultiListView({
 
   // Keep the inline create card's target list synced with the active view:
   // specific list -> that list; ALL view -> Personal list by default (user can switch in dropdown).
-  useEffect(() => {
+  useDialogOpenInit(createOpen, selectedListKey, () => {
     setNewTargetListKey(
       selectedListKey === "ALL" ? personalListKey : selectedListKey,
     );
-  }, [createOpen, personalListKey, selectedListKey]);
+  });
 
   useEffect(() => {
     if (!focusedTaskId || !focusedTaskSeq) return;

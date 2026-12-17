@@ -171,4 +171,29 @@ describe("ODK UI architecture boundary (Coss UI -> odk-ui -> screens)", () => {
     }
     expect(violations).toEqual([]);
   });
+
+  it("forbids Dialog form-reset useEffects that depend on unstable live-synced object/array props (use useDialogOpenInit instead)", () => {
+    const violations: string[] = [];
+    const dialogFiles = ALL_GUARDED_FILES.filter((f) =>
+      /Dialog[^/]*\.tsx$/i.test(f.label),
+    );
+    const effectDepsPattern =
+      /useEffect\s*\([\s\S]*?,\s*\[([^\]]*)\]\s*\)/g;
+    const unstableEntityDep =
+      /\b(agent|agents|selectableAgents|thread|threads|task|tasks|record|lists|spaces)\b/;
+
+    for (const file of dialogFiles) {
+      const src: string = fs.readFileSync(file.fullPath, "utf8");
+      let match: RegExpExecArray | null;
+      effectDepsPattern.lastIndex = 0;
+      while ((match = effectDepsPattern.exec(src)) !== null) {
+        const deps = match[1] ?? "";
+        const body = match[0];
+        if (unstableEntityDep.test(deps) && /\bset[A-Z]\w*\s*\(/.test(body)) {
+          violations.push(`${file.label}: useEffect deps [${deps.trim()}]`);
+        }
+      }
+    }
+    expect(violations).toEqual([]);
+  });
 });
