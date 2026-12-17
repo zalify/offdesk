@@ -14,6 +14,8 @@ import {
 } from "@/lib/precisionThreadGrouping";
 import { resolveEffectiveActiveThread } from "@/lib/precisionLiveDerivations";
 import { PrecisionConfirmCard } from "./PrecisionConfirmCard.web";
+import { PrecisionLiveChatHeader } from "./PrecisionLiveChatHeader.web";
+import { PrecisionMobileShell } from "./PrecisionMobileShell.web";
 import {
   PRECISION_CHAT_COLUMN_WIDTH,
   PRECISION_NAV_ITEMS,
@@ -479,5 +481,118 @@ describe("formatThreadActivityAge", () => {
     expect(formatThreadActivityAge(0, now, true)).toBeNull();
     expect(formatThreadActivityAge(null, now, false)).toBeNull();
     expect(formatThreadActivityAge(undefined, now, true)).toBeNull();
+  });
+});
+
+describe("Agent-owned thread title & owner badge visibility", () => {
+  const agent = {
+    id: "bot-fullstack",
+    name: "app全栈工程师",
+    role: "负责 App 与插件全栈交付",
+    status: "working" as const,
+    machineId: "mac-1",
+    terminalId: "term-main",
+    sessionIds: ["term-main", "term-can45"],
+  };
+
+  const thread: LocalAgentTaskRecord = {
+    id: "term-can45",
+    ref: "ODK-45",
+    title: "CAN-45 提取视频提示词",
+    cwd: "/srv/zalify",
+    machineId: "mac-1",
+    agentKind: "claude",
+    status: "in-progress",
+    createdAt: 1_700_000_000_000,
+    updatedAt: 1_700_000_100_000,
+  };
+
+  it("shows both thread title and owner agent in PrecisionLiveChatHeader", () => {
+    const html = renderToStaticMarkup(
+      createElement(I18nProvider, {
+        initialPreference: "zh-CN",
+        children: createElement(PrecisionLiveChatHeader, {
+          activeThread: thread,
+          activeAgent: agent,
+          displayRef: "CAN-45",
+          dotVariant: "run",
+          stageOpen: false,
+          hideHeader: false,
+          onSelectStageTab: () => {},
+          onToggleStage: () => {},
+          onRenameThread: () => {},
+        }),
+      }),
+    );
+
+    expect(html).toContain('data-testid="precision-header-thread-title"');
+    expect(html).toContain("CAN-45 提取视频提示词");
+    expect(html).toContain('data-testid="precision-header-agent-name"');
+    expect(html).toContain("app全栈工程师");
+    expect(html).toContain('data-testid="precision-header-rename-btn"');
+  });
+
+  it("does not duplicate agent name when thread title equals agent name", () => {
+    const html = renderToStaticMarkup(
+      createElement(I18nProvider, {
+        initialPreference: "zh-CN",
+        children: createElement(PrecisionLiveChatHeader, {
+          activeThread: { ...thread, id: "term-main", title: "app全栈工程师" },
+          activeAgent: agent,
+          displayRef: "",
+          dotVariant: "idle",
+          stageOpen: false,
+          hideHeader: false,
+          onSelectStageTab: () => {},
+          onToggleStage: () => {},
+        }),
+      }),
+    );
+
+    expect(html).toContain("app全栈工程师");
+    expect(html).not.toContain('data-testid="precision-header-agent-name"');
+  });
+
+  it("renders owner agent under thread title in Desktop sidebar", () => {
+    const html = renderToStaticMarkup(
+      createElement(I18nProvider, {
+        initialPreference: "zh-CN",
+        children: createElement(PrecisionDesktopShell, {
+          threads: [thread],
+          agents: [agent],
+          activeThreadId: thread.id,
+          activeNav: "chat",
+          renderChat: () => createElement("div", null, "chat"),
+        }),
+      }),
+    );
+
+    expect(html).toContain('data-testid="precision-thread-ODK-45"');
+    expect(html).toContain("CAN-45 提取视频提示词");
+    expect(html).toContain('data-testid="precision-thread-agent-ODK-45"');
+    expect(html).toContain("app全栈工程师");
+  });
+
+  it("shows both thread title and owner agent in Mobile phone header", () => {
+    const html = renderToStaticMarkup(
+      createElement(I18nProvider, {
+        initialPreference: "zh-CN",
+        children: createElement(PrecisionMobileShell, {
+          viewportWidth: 390,
+          viewportHeight: 844,
+          threads: [thread],
+          agents: [agent],
+          activeThreadId: thread.id,
+          onSelectThread: () => {},
+          onNewChat: () => {},
+          renderChat: () => createElement("div", null, "chat"),
+        }),
+      }),
+    );
+
+    expect(html).toContain('data-testid="precision-mobile-header-thread-title"');
+    expect(html).toContain("CAN-45 提取视频提示词");
+    expect(html).toContain('data-testid="precision-mobile-header-agent-name"');
+    expect(html).toContain("app全栈工程师");
   });
 });

@@ -63,6 +63,7 @@ import {
   cleanConversationTitle,
   resolveConversationAgent,
 } from "./PrecisionAgentIcon.web";
+import { AgentAvatarBadge } from "./PrecisionAgentDialogs.web";
 import {
   ActionChip,
   Badge,
@@ -1109,6 +1110,8 @@ export function PrecisionSidebar({
                                   record.cloudBinding?.cloudRef ?? null;
                                 const agentBrand = resolveConversationAgent(record);
                                 const cleanTitle = cleanConversationTitle(record.title);
+                                const ownerAgent =
+                                  agentByTerminalId?.get(record.id) ?? null;
                                 const ageLabel = formatThreadActivityAge(
                                   record.updatedAt,
                                   nowMs,
@@ -1119,7 +1122,10 @@ export function PrecisionSidebar({
                                     key={record.id}
                                     role="listitem"
                                     active={isActive}
-                                    className="px-2 text-[13px]"
+                                    className={cn(
+                                      "px-2 text-[13px]",
+                                      ownerAgent && "h-auto py-1.5",
+                                    )}
                                     data-active={isActive ? "true" : "false"}
                                     data-testid={`precision-thread-${record.ref}`}
                                     onClick={() => onSelectThread(record)}
@@ -1134,9 +1140,11 @@ export function PrecisionSidebar({
                                       });
                                     }}
                                     title={
-                                      linkedRef
-                                        ? `${linkedRef} · ${cleanTitle}`
-                                        : cleanTitle
+                                      ownerAgent
+                                        ? `${ownerAgent.name} · ${cleanTitle}`
+                                        : linkedRef
+                                          ? `${linkedRef} · ${cleanTitle}`
+                                          : cleanTitle
                                     }
                                     leading={
                                       <ConversationAgentLogo
@@ -1152,23 +1160,42 @@ export function PrecisionSidebar({
                                       ) : undefined
                                     }
                                   >
-                                    {linkedRef &&
-                                    !cleanTitle
-                                      .toUpperCase()
-                                      .startsWith(linkedRef.toUpperCase()) ? (
-                                      <span
-                                        className={cn(
-                                          "shrink-0 font-mono text-[11px] font-medium",
-                                          isActive
-                                            ? "text-brand"
-                                            : "text-foreground-muted",
-                                        )}
-                                      >
-                                        {linkedRef}
+                                    <span className="flex min-w-0 flex-1 flex-col">
+                                      <span className="flex min-w-0 items-center gap-1.5">
+                                        {linkedRef &&
+                                        !cleanTitle
+                                          .toUpperCase()
+                                          .startsWith(linkedRef.toUpperCase()) ? (
+                                          <span
+                                            className={cn(
+                                              "shrink-0 font-mono text-[11px] font-medium",
+                                              isActive
+                                                ? "text-brand"
+                                                : "text-foreground-muted",
+                                            )}
+                                          >
+                                            {linkedRef}
+                                          </span>
+                                        ) : null}
+                                        <span className="min-w-0 flex-1 truncate">
+                                          {cleanTitle}
+                                        </span>
                                       </span>
-                                    ) : null}
-                                    <span className="min-w-0 flex-1 truncate">
-                                      {cleanTitle}
+                                      {ownerAgent ? (
+                                        <span
+                                          data-testid={`precision-thread-agent-${record.ref}`}
+                                          className="mt-0.5 inline-flex min-w-0 items-center gap-1 text-[11px] leading-tight text-foreground-muted"
+                                        >
+                                          <AgentAvatarBadge
+                                            agent={ownerAgent}
+                                            size="xs"
+                                            className="size-3.5 rounded-[4px] text-[8.5px]"
+                                          />
+                                          <span className="truncate">
+                                            {ownerAgent.name}
+                                          </span>
+                                        </span>
+                                      ) : null}
                                     </span>
                                   </NavRow>
                                 );
@@ -1196,7 +1223,10 @@ export function PrecisionSidebar({
                       key={record.id}
                       role="listitem"
                       active={isActive}
-                      className="text-[13px]"
+                      className={cn(
+                        "text-[13px]",
+                        ownerAgent && "h-auto py-1.5",
+                      )}
                       data-active={isActive ? "true" : "false"}
                       data-testid={`precision-thread-${record.ref}`}
                       onClick={() => onSelectThread(record)}
@@ -1221,40 +1251,46 @@ export function PrecisionSidebar({
                         <ConversationAgentLogo agent={agentBrand} size={14} />
                       }
                       trailing={
-                        ownerAgent || ageLabel ? (
-                          <span className="inline-flex shrink-0 items-center gap-1.5">
-                            {ownerAgent ? (
-                              <Badge
-                                variant="info"
-                                size="sm"
-                                className="max-w-[72px] shrink-0 truncate text-[10px]"
-                              >
-                                {ownerAgent.name}
-                              </Badge>
-                            ) : null}
-                            {ageLabel ? (
-                              <span className="shrink-0 font-mono text-[10.5px] tabular-nums text-foreground-muted">
-                                {ageLabel}
-                              </span>
-                            ) : null}
+                        ageLabel ? (
+                          <span className="shrink-0 font-mono text-[10.5px] tabular-nums text-foreground-muted">
+                            {ageLabel}
                           </span>
                         ) : undefined
                       }
                     >
-                      {linkedRef &&
-                      !cleanTitle
-                        .toUpperCase()
-                        .startsWith(linkedRef.toUpperCase()) ? (
-                        <span
-                          className={cn(
-                            "shrink-0 font-mono text-[11px] font-medium",
-                            isActive ? "text-brand" : "text-foreground-muted",
-                          )}
-                        >
-                          {linkedRef}
+                      <span className="flex min-w-0 flex-1 flex-col">
+                        <span className="flex min-w-0 items-center gap-1.5">
+                          {linkedRef &&
+                          !cleanTitle
+                            .toUpperCase()
+                            .startsWith(linkedRef.toUpperCase()) ? (
+                            <span
+                              className={cn(
+                                "shrink-0 font-mono text-[11px] font-medium",
+                                isActive ? "text-brand" : "text-foreground-muted",
+                              )}
+                            >
+                              {linkedRef}
+                            </span>
+                          ) : null}
+                          <span className="min-w-0 flex-1 truncate">
+                            {cleanTitle}
+                          </span>
                         </span>
-                      ) : null}
-                      <span className="min-w-0 flex-1 truncate">{cleanTitle}</span>
+                        {ownerAgent ? (
+                          <span
+                            data-testid={`precision-thread-agent-${record.ref}`}
+                            className="mt-0.5 inline-flex min-w-0 items-center gap-1 text-[11px] leading-tight text-foreground-muted"
+                          >
+                            <AgentAvatarBadge
+                              agent={ownerAgent}
+                              size="xs"
+                              className="size-3.5 rounded-[4px] text-[8.5px]"
+                            />
+                            <span className="truncate">{ownerAgent.name}</span>
+                          </span>
+                        ) : null}
+                      </span>
                     </NavRow>
                   );
                 })}
