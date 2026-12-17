@@ -1,28 +1,27 @@
 @import "tailwindcss";
 @custom-variant dark (&:where(.dark, .dark *));
 
-/* 1:1 Official Coss UI (`coss.com/ui/docs/styling`) light & dark design tokens,
-   matched with Offdesk's app styling (`packages/app/global.css`).
-   Default is crisp Light Coss UI; toggling `.dark` on <html> switches to Dark
-   without touching localStorage. */
+/* 1:1 Official Coss UI (`coss.com/ui/docs/styling`) light & dark design tokens
+   fused with Vercel/GitHub-inspired architectural grid rails, corner crosshairs,
+   and subtle atmospheric lighting. */
 
 :root {
   color-scheme: light;
   --radius: 0.625rem;
   --background: #ffffff;
-  --foreground: #171717;
+  --foreground: #0f1115;
   --card: #ffffff;
-  --card-foreground: #171717;
+  --card-foreground: #0f1115;
   --popover: #ffffff;
-  --popover-foreground: #171717;
+  --popover-foreground: #0f1115;
   --primary: #111318;
   --primary-foreground: #ffffff;
-  --secondary: rgb(0 0 0 / 0.04);
-  --secondary-foreground: #171717;
+  --secondary: rgb(0 0 0 / 0.045);
+  --secondary-foreground: #0f1115;
   --muted: rgb(0 0 0 / 0.045);
-  --muted-foreground: #6b6b6b;
-  --accent: rgb(0 0 0 / 0.04);
-  --accent-foreground: #171717;
+  --muted-foreground: #646770;
+  --accent: rgb(0 0 0 / 0.045);
+  --accent-foreground: #0f1115;
   --destructive: #ef4444;
   --destructive-foreground: #b91c1c;
   --info: #3b82f6;
@@ -32,30 +31,33 @@
   --warning: #f59e0b;
   --warning-foreground: #b45309;
   --border: rgb(0 0 0 / 0.09);
-  --input: rgb(0 0 0 / 0.11);
+  --input: rgb(0 0 0 / 0.12);
   --ring: #a3a3a3;
   --sidebar: #fafafa;
-  --sidebar-foreground: #525252;
-  --sidebar-border: rgb(0 0 0 / 0.06);
-  --header-bg: rgb(255 255 255 / 0.84);
+  --sidebar-foreground: #52525b;
+  --sidebar-border: rgb(0 0 0 / 0.07);
+  --header-bg: rgb(255 255 255 / 0.94);
+  --grid-line: rgb(15 17 21 / 0.055);
+  --crosshair-color: rgb(15 17 21 / 0.28);
 }
 
-:root.dark {
+:root.dark,
+.dark {
   color-scheme: dark;
-  --background: #111112;
-  --foreground: #f5f5f5;
-  --card: #161618;
-  --card-foreground: #f5f5f5;
-  --popover: #1a1a1d;
-  --popover-foreground: #f5f5f5;
-  --primary: #f5f5f5;
-  --primary-foreground: #111318;
+  --background: #09090b;
+  --foreground: #f4f4f6;
+  --card: #111114;
+  --card-foreground: #f4f4f6;
+  --popover: #16161a;
+  --popover-foreground: #f4f4f6;
+  --primary: #f4f4f6;
+  --primary-foreground: #09090b;
   --secondary: rgb(255 255 255 / 0.06);
-  --secondary-foreground: #f5f5f5;
-  --muted: rgb(255 255 255 / 0.05);
-  --muted-foreground: #9a9aa2;
-  --accent: rgb(255 255 255 / 0.06);
-  --accent-foreground: #f5f5f5;
+  --secondary-foreground: #f4f4f6;
+  --muted: rgb(255 255 255 / 0.055);
+  --muted-foreground: #9898a3;
+  --accent: rgb(255 255 255 / 0.07);
+  --accent-foreground: #f4f4f6;
   --destructive: #f05252;
   --destructive-foreground: #f87171;
   --info: #3b82f6;
@@ -64,13 +66,15 @@
   --success-foreground: #34d399;
   --warning: #f59e0b;
   --warning-foreground: #fbbf24;
-  --border: rgb(255 255 255 / 0.09);
-  --input: rgb(255 255 255 / 0.13);
-  --ring: #737373;
-  --sidebar: #141416;
-  --sidebar-foreground: #a3a3a3;
-  --sidebar-border: rgb(255 255 255 / 0.07);
-  --header-bg: rgb(17 17 18 / 0.82);
+  --border: rgb(255 255 255 / 0.095);
+  --input: rgb(255 255 255 / 0.14);
+  --ring: #71717a;
+  --sidebar: #0d0d10;
+  --sidebar-foreground: #a1a1aa;
+  --sidebar-border: rgb(255 255 255 / 0.075);
+  --header-bg: rgb(9 9 11 / 0.92);
+  --grid-line: rgb(255 255 255 / 0.055);
+  --crosshair-color: rgb(255 255 255 / 0.3);
 }
 
 @theme inline {
@@ -170,7 +174,7 @@
     color: var(--primary-foreground);
   }
   [id] {
-    scroll-margin-top: 80px;
+    scroll-margin-top: 72px;
   }
 }
 
@@ -188,30 +192,122 @@
   display: none;
 }
 
+@keyframes offdeskFlow {
+  from {
+    stroke-dashoffset: 32;
+  }
+  to {
+    stroke-dashoffset: 0;
+  }
+}
+
+@keyframes offdeskPulse {
+  0%, 100% {
+    opacity: 1;
+    transform: scale(1);
+  }
+  50% {
+    opacity: 0.45;
+    transform: scale(0.85);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .flow-dash,
+  .pulse-dot {
+    animation: none !important;
+  }
+}
+
 @layer components {
   .wrap {
     @apply mx-auto w-full max-w-[1140px] px-4 sm:px-6 lg:px-8;
   }
 
+  /* Vercel-inspired structural outer guide rails */
+  .arch-rail {
+    @apply mx-auto w-full max-w-[1140px] md:border-x md:border-border;
+  }
+
   .site-header {
     background-color: var(--header-bg);
-    backdrop-filter: saturate(180%) blur(14px);
-    -webkit-backdrop-filter: saturate(180%) blur(14px);
+    backdrop-filter: saturate(180%) blur(16px);
+    -webkit-backdrop-filter: saturate(180%) blur(16px);
+  }
+
+  /* Engineered 1px blueprint grid backdrop (Vercel style) */
+  .hero-grid {
+    background-image:
+      linear-gradient(to right, var(--grid-line) 1px, transparent 1px),
+      linear-gradient(to bottom, var(--grid-line) 1px, transparent 1px);
+    background-size: 48px 48px;
+    mask-image: radial-gradient(ellipse 90% 78% at 50% 24%, #000 35%, transparent 100%);
+    -webkit-mask-image: radial-gradient(ellipse 90% 78% at 50% 24%, #000 35%, transparent 100%);
+  }
+
+  /* Restrained atmospheric prism glow behind focal hero stage (Vercel / GitHub style) */
+  .hero-prism {
+    background:
+      radial-gradient(46% 42% at 50% 18%, rgb(56 189 248 / 0.14), transparent 72%),
+      radial-gradient(38% 36% at 24% 62%, rgb(99 102 241 / 0.12), transparent 74%),
+      radial-gradient(38% 36% at 76% 62%, rgb(16 185 129 / 0.11), transparent 74%);
+    filter: blur(28px);
+  }
+  :root.dark .hero-prism {
+    background:
+      radial-gradient(46% 42% at 50% 18%, rgb(56 189 248 / 0.2), transparent 72%),
+      radial-gradient(38% 36% at 24% 62%, rgb(129 140 248 / 0.18), transparent 74%),
+      radial-gradient(38% 36% at 76% 62%, rgb(16 185 129 / 0.15), transparent 74%);
+  }
+
+  /* Precision + corner registration crosshair */
+  .crosshair {
+    position: absolute;
+    width: 11px;
+    height: 11px;
+    pointer-events: none;
+  }
+  .crosshair::before,
+  .crosshair::after {
+    content: "";
+    position: absolute;
+    background-color: var(--crosshair-color);
+  }
+  .crosshair::before {
+    top: 5px;
+    left: 0;
+    right: 0;
+    height: 1px;
+  }
+  .crosshair::after {
+    left: 5px;
+    top: 0;
+    bottom: 0;
+    width: 1px;
+  }
+
+  .flow-dash {
+    stroke-dasharray: 4 4;
+    animation: offdeskFlow 1.6s linear infinite;
+  }
+
+  .pulse-dot {
+    animation: offdeskPulse 2.2s ease-in-out infinite;
   }
 
   .display {
-    @apply font-heading font-semibold tracking-[-0.036em] text-foreground;
+    @apply font-heading font-semibold tracking-[-0.04em] text-foreground;
     text-wrap: balance;
   }
   .h2 {
-    @apply font-heading text-[26px] leading-[1.18] font-semibold tracking-[-0.028em] text-foreground sm:text-[32px];
+    @apply font-heading text-[26px] leading-[1.16] font-semibold tracking-[-0.03em] text-foreground sm:text-[34px];
     text-wrap: balance;
   }
   .h3 {
     @apply font-heading text-[16px] leading-[1.35] font-semibold tracking-[-0.015em] text-foreground;
   }
   .prose-lead {
-    @apply font-sans text-[16.5px] leading-[1.6] text-muted-foreground sm:text-[18px];
+    @apply font-sans text-[16px] leading-[1.6] text-muted-foreground sm:text-[18px];
     text-wrap: pretty;
   }
   .prose-body {
@@ -228,18 +324,6 @@
   }
   .inline-code {
     @apply rounded-sm border bg-muted px-1.5 py-0.5 font-mono text-[0.84em] text-foreground;
-  }
-
-  /* Pure-CSS Coss UI button helpers for static Astro links */
-  .coss-btn-primary {
-    @apply relative inline-flex h-9 shrink-0 cursor-pointer items-center justify-center gap-2 whitespace-nowrap rounded-lg border border-primary bg-primary px-3.5 font-medium text-sm text-primary-foreground no-underline shadow-xs shadow-primary/24 transition-all hover:bg-primary/90 sm:h-8;
-    box-shadow: inset 0 1px 0 rgb(255 255 255 / 0.16), 0 1px 2px rgb(0 0 0 / 0.12);
-  }
-  .coss-btn-outline {
-    @apply relative inline-flex h-9 shrink-0 cursor-pointer items-center justify-center gap-2 whitespace-nowrap rounded-lg border border-input bg-popover bg-clip-padding px-3.5 font-medium text-sm text-foreground no-underline shadow-xs/5 transition-all hover:bg-accent/50 dark:bg-input/32 dark:hover:bg-input/64 sm:h-8;
-  }
-  .coss-btn-lg {
-    @apply h-10 px-4 text-sm sm:h-9;
   }
 
   /* Long-form documentation pages (/docs/mac and /tunnel) */

@@ -1,5 +1,6 @@
 ---
-// The frame every page shares: fonts, meta, sticky Coss UI header, footer.
+// Shared site chrome: crisp single-row 56px sticky header (clean mobile menu
+// drawer, zero wrapped rows) + architectural footer.
 import "@fontsource-variable/geist";
 import "@fontsource-variable/geist-mono";
 import "../styles/global.css";
@@ -100,51 +101,54 @@ const jsonLd = {
   <body class="min-h-screen bg-background text-foreground antialiased">
     <a href="#main" class="sr-only focus:not-sr-only focus:absolute focus:top-3 focus:left-3 focus:z-50 focus:rounded-lg focus:bg-primary focus:px-3 focus:py-2 focus:text-xs focus:font-medium focus:text-primary-foreground">{chrome.skip}</a>
 
-    <header class="site-header sticky top-0 z-30 border-b">
-      <div class="wrap flex flex-wrap items-center gap-x-6 gap-y-2 py-2.5">
-        <a href={href("/")} aria-label={chrome.homeLabel} class="flex items-center gap-2.5 text-foreground no-underline">
-          <!-- The mark (site/scripts/brand.mjs; packages/app/lib/brandMark.test.ts
-               keeps it in sync with docs/media/mark.svg): Direction C2 Floating O
-               over a grounded desk bar. -->
-          <svg width="26" height="26" viewBox="0 0 160 160" fill="none" aria-hidden="true" class="shrink-0">
-            <defs>
-              <linearGradient id="site-nav-bg" x1="0" y1="0" x2="0" y2="1">
-                <stop offset="0%" stop-color="#27272E" />
-                <stop offset="50%" stop-color="#151518" />
-                <stop offset="100%" stop-color="#0B0B0D" />
-              </linearGradient>
-              <linearGradient id="site-nav-rim" x1="0.2" y1="0" x2="0.8" y2="1">
-                <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.46" />
-                <stop offset="30%" stop-color="#FFFFFF" stop-opacity="0.16" />
-                <stop offset="100%" stop-color="#FFFFFF" stop-opacity="0.10" />
-              </linearGradient>
-            </defs>
-            <rect x="2" y="2" width="156" height="156" rx="38" fill="url(#site-nav-bg)" />
-            <rect x="3" y="3" width="154" height="154" rx="37" stroke="url(#site-nav-rim)" stroke-width="3" />
-            <g transform="translate(22 22) scale(0.725)">
-              <path d="M32 119H96A11 11 0 0 1 96 141H32A11 11 0 0 1 32 119Z" fill="#A4A4AE" />
-              <path d="M96 17A43 43 0 1 1 96 103A43 43 0 1 1 96 17ZM96 41A19 19 0 1 0 96 79A19 19 0 1 0 96 41Z" fill="#FFFFFF" fill-rule="evenodd" />
-            </g>
-          </svg>
-          <span class="font-heading text-[16px] font-semibold tracking-[-0.02em]">Offdesk</span>
-        </a>
+    <!-- Single-row 56px sticky header (Vercel/GitHub style — never wraps on mobile) -->
+    <header class="site-header sticky top-0 z-40 h-14 border-b">
+      <div class="wrap flex h-full items-center justify-between gap-4">
+        <div class="flex items-center gap-6">
+          <a href={href("/")} aria-label={chrome.homeLabel} class="flex shrink-0 items-center gap-2.5 text-foreground no-underline">
+            <!-- The mark (site/scripts/brand.mjs; packages/app/lib/brandMark.test.ts
+                 keeps it in sync with docs/media/mark.svg): Direction C2 Floating O
+                 over a grounded desk bar. -->
+            <svg width="26" height="26" viewBox="0 0 160 160" fill="none" aria-hidden="true" class="shrink-0">
+              <defs>
+                <linearGradient id="site-nav-bg" x1="0" y1="0" x2="0" y2="1">
+                  <stop offset="0%" stop-color="#27272E" />
+                  <stop offset="50%" stop-color="#151518" />
+                  <stop offset="100%" stop-color="#0B0B0D" />
+                </linearGradient>
+                <linearGradient id="site-nav-rim" x1="0.2" y1="0" x2="0.8" y2="1">
+                  <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.46" />
+                  <stop offset="30%" stop-color="#FFFFFF" stop-opacity="0.16" />
+                  <stop offset="100%" stop-color="#FFFFFF" stop-opacity="0.10" />
+                </linearGradient>
+              </defs>
+              <rect x="2" y="2" width="156" height="156" rx="38" fill="url(#site-nav-bg)" />
+              <rect x="3" y="3" width="154" height="154" rx="37" stroke="url(#site-nav-rim)" stroke-width="3" />
+              <g transform="translate(22 22) scale(0.725)">
+                <path d="M32 119H96A11 11 0 0 1 96 141H32A11 11 0 0 1 32 119Z" fill="#A4A4AE" />
+                <path d="M96 17A43 43 0 1 1 96 103A43 43 0 1 1 96 17ZM96 41A19 19 0 1 0 96 79A19 19 0 1 0 96 41Z" fill="#FFFFFF" fill-rule="evenodd" />
+              </g>
+            </svg>
+            <span class="font-heading text-[16px] font-semibold tracking-[-0.025em]">Offdesk</span>
+          </a>
 
-        <nav aria-label={chrome.navLabel} class="order-last flex w-full flex-wrap items-center gap-0.5 text-[13.5px] md:order-none md:w-auto md:flex-1">
-          {nav.map((item) => (
-            <a
-              href={item.href}
-              aria-current={item.docs && inDocs ? "page" : undefined}
-              class:list={[
-                "rounded-lg px-2.5 py-1.5 no-underline transition-colors",
-                item.docs && inDocs
-                  ? "bg-muted font-medium text-foreground"
-                  : "text-muted-foreground hover:bg-accent hover:text-foreground",
-              ]}
-            >{item.label}</a>
-          ))}
-        </nav>
+          <nav aria-label={chrome.navLabel} class="hidden items-center gap-0.5 text-[13.5px] md:flex">
+            {nav.map((item) => (
+              <a
+                href={item.href}
+                aria-current={item.docs && inDocs ? "page" : undefined}
+                class:list={[
+                  "rounded-lg px-2.5 py-1.5 no-underline transition-colors",
+                  item.docs && inDocs
+                    ? "bg-muted font-medium text-foreground"
+                    : "text-muted-foreground hover:bg-accent hover:text-foreground",
+                ]}
+              >{item.label}</a>
+            ))}
+          </nav>
+        </div>
 
-        <div class="ml-auto flex items-center gap-1 md:ml-0">
+        <div class="flex items-center gap-1">
           <LanguageSwitcher page={page} locale={locale} />
           <button
             type="button"
@@ -157,16 +161,51 @@ const jsonLd = {
           </button>
           <a
             href={discord}
-            class="inline-flex size-8 items-center justify-center rounded-lg text-muted-foreground no-underline transition-colors hover:bg-accent hover:text-foreground"
+            class="hidden size-8 items-center justify-center rounded-lg text-muted-foreground no-underline transition-colors hover:bg-accent hover:text-foreground sm:inline-flex"
             aria-label={chrome.discordLabel}
             title="Discord"
           >
             <Icon name="discord" class="size-4" />
           </a>
-          <LinkButton href={repo} variant="outline" size="sm" ariaLabel={chrome.githubLabel} className="ml-1">
+          <LinkButton href={repo} variant="outline" size="sm" ariaLabel={chrome.githubLabel} className="ml-1 hidden sm:inline-flex">
             <Icon name="github" class="size-3.5" />
-            <span class="hidden sm:inline">GitHub</span>
+            <span>GitHub</span>
           </LinkButton>
+
+          <!-- Clean single-button mobile nav popover -->
+          <details class="relative md:hidden" data-menu>
+            <summary
+              aria-label={chrome.navLabel}
+              class="inline-flex size-8 cursor-pointer list-none items-center justify-center rounded-lg border bg-popover text-foreground shadow-xs/5 transition-colors hover:bg-accent"
+            >
+              <Icon name="menu" class="size-4" />
+            </summary>
+            <div class="absolute right-0 z-50 mt-2 w-56 rounded-xl border bg-popover p-1.5 shadow-xl">
+              <nav aria-label={chrome.navLabel} class="flex flex-col gap-0.5">
+                {nav.map((item) => (
+                  <a
+                    href={item.href}
+                    data-mobile-nav-link
+                    class:list={[
+                      "rounded-lg px-3 py-2 text-sm no-underline transition-colors",
+                      item.docs && inDocs
+                        ? "bg-accent font-medium text-foreground"
+                        : "text-muted-foreground hover:bg-accent hover:text-foreground",
+                    ]}
+                  >{item.label}</a>
+                ))}
+              </nav>
+              <div class="my-1.5 h-px bg-border"></div>
+              <div class="flex items-center gap-1 px-1 py-0.5">
+                <a href={repo} class="flex flex-1 items-center justify-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-medium text-foreground no-underline hover:bg-accent">
+                  <Icon name="github" class="size-3.5" /> GitHub
+                </a>
+                <a href={discord} class="flex flex-1 items-center justify-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-medium text-muted-foreground no-underline hover:bg-accent hover:text-foreground">
+                  <Icon name="discord" class="size-3.5" /> Discord
+                </a>
+              </div>
+            </div>
+          </details>
         </div>
       </div>
     </header>
@@ -224,6 +263,12 @@ const jsonLd = {
       </div>
     </footer>
 
+    <style>
+      summary::-webkit-details-marker {
+        display: none;
+      }
+    </style>
+
     <script is:inline>
       // Default Light Coss UI; clicking toggles `.dark` in-memory (never touches localStorage).
       const themeBtn = document.querySelector("[data-theme-toggle]");
@@ -232,11 +277,16 @@ const jsonLd = {
           document.documentElement.classList.toggle("dark");
         });
       }
-      // Close language menu on outside click or Escape.
+      // Close menus on outside click, link tap, or Escape.
       for (const menu of document.querySelectorAll("details[data-menu]")) {
         document.addEventListener("click", (event) => {
           if (menu.open && !menu.contains(event.target)) menu.open = false;
         });
+        for (const link of menu.querySelectorAll("[data-mobile-nav-link]")) {
+          link.addEventListener("click", () => {
+            menu.open = false;
+          });
+        }
         menu.addEventListener("keydown", (event) => {
           if (event.key === "Escape" && menu.open) {
             menu.open = false;
