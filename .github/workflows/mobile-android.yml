@@ -78,12 +78,14 @@ jobs:
           if [ -n "${{ steps.source.outputs.tag }}" ]; then
             {
               echo 'rust=aarch64-linux-android,x86_64-linux-android'
+              echo 'cache_key=release-arm64-x86_64'
               echo 'tauri=-t aarch64 -t x86_64'
               echo 'gradle="arm64-v8a", "x86_64"'
             } >> "$GITHUB_OUTPUT"
           else
             {
               echo 'rust=aarch64-linux-android'
+              echo 'cache_key=adhoc-arm64'
               echo 'tauri=-t aarch64'
               echo 'gradle="arm64-v8a"'
             } >> "$GITHUB_OUTPUT"
@@ -132,9 +134,8 @@ jobs:
         uses: Swatinem/rust-cache@v2
         with:
           workspaces: packages/desktop/src-tauri
-          # Keyed on the ABI set: a dispatch build and a tag build compile
-          # different targets and should not evict each other.
-          key: android-${{ steps.abi.outputs.rust }}
+          # Keyed on the ABI set (comma-free for GitHub Actions cache API).
+          key: android-${{ steps.abi.outputs.cache_key }}
 
       - name: Install workspace deps
         run: pnpm install --frozen-lockfile=false
@@ -290,9 +291,15 @@ jobs:
           name: offdesk-android-apks
           path: artifacts/*.apk
 
-      - name: Enable emulator acceleration
+      - name: Enable emulator acceleration and free build memory
         if: steps.source.outputs.tag != ''
-        run: sudo chmod a+rw /dev/kvm
+        run: |
+          sudo chmod a+rw /dev/kvm
+          (cd packages/desktop/src-tauri/gen/android && ./gradlew --stop) || true
+          pkill -f 'GradleDaemon|KotlinCompileDaemon' || true
+          rm -rf packages/desktop/src-tauri/gen/android/app/build/intermediates
+          free -h
+          df -h
 
       - name: Verify signed release APK starts before publishing
         if: steps.source.outputs.tag != ''
