@@ -40,7 +40,7 @@ const jsonLd = {
     {
       "@type": "WebSite",
       "@id": `${origin}/#website`,
-      name: "Offdesk Dev",
+      name: "Offdesk",
       url: `${origin}/`,
       inLanguage: locales.map((l) => l.htmlLang),
       publisher: { "@id": org["@id"] },
@@ -48,8 +48,8 @@ const jsonLd = {
     {
       "@type": "SoftwareApplication",
       "@id": `${origin}/#software`,
-      name: "Offdesk Dev",
-      alternateName: "Offdesk",
+      name: "Offdesk",
+      alternateName: "Offdesk Dev",
       description: home.description,
       url: pageUrl("home", locale),
       applicationCategory: "DeveloperApplication",
@@ -77,14 +77,14 @@ const jsonLd = {
     <link rel="alternate" hreflang="x-default" href={pageUrl(page, "en")} />
     <!-- The query string is a cache key: browsers hold on to a favicon long
          after the file behind it changed. -->
-    <link rel="icon" href="/favicon.svg?v=dev1" type="image/svg+xml" />
-    <link rel="icon" href="/brand/favicon-32.png?v=dev1" sizes="32x32" type="image/png" />
-    <link rel="icon" href="/brand/favicon-16.png?v=dev1" sizes="16x16" type="image/png" />
-    <link rel="apple-touch-icon" href="/brand/apple-touch-icon.png?v=dev1" />
+    <link rel="icon" href="/favicon.svg?v=c2" type="image/svg+xml" />
+    <link rel="icon" href="/brand/favicon-32.png?v=c2" sizes="32x32" type="image/png" />
+    <link rel="icon" href="/brand/favicon-16.png?v=c2" sizes="16x16" type="image/png" />
+    <link rel="apple-touch-icon" href="/brand/apple-touch-icon.png?v=c2" />
     <meta name="color-scheme" content="dark" />
     <meta name="theme-color" content="#0c0c0b" />
     <meta property="og:type" content="website" />
-    <meta property="og:site_name" content="Offdesk Dev" />
+    <meta property="og:site_name" content="Offdesk" />
     <meta property="og:url" content={canonical} />
     <meta property="og:title" content={title} />
     <meta property="og:description" content={description} />
@@ -106,18 +106,29 @@ const jsonLd = {
       <div class="wrap flex flex-wrap items-center gap-x-7 gap-y-3 py-4">
         <a href={href("/")} aria-label={chrome.homeLabel} class="flex items-center gap-2.5 text-text no-underline hover:text-text">
           <!-- The mark (site/scripts/brand.mjs; packages/app/lib/brandMark.test.ts
-               keeps it the same as docs/media/mark.svg): Offdesk's desk, and a
-               terminal window flying off it with the prompt in lime. -->
-          <svg width="32" height="26" viewBox="0 0 40 32" fill="none" aria-hidden="true">
-            <g transform="translate(-10.166 -12.133) scale(0.057)">
-              <g transform="translate(513.875 495.125) scale(2.211) translate(-143.79 -105.01)"><g transform="translate(0 -20) scale(0.3486512205789726)"><g transform="translate(-218.585787,966.764618) scale(0.1,-0.1)" fill="currentColor"><path d="M3325 4991 c-437 -12 -944 -40 -1002 -57 -162 -46 -187 -260 -40 -336 43 -22 175 -28 283 -12 l42 6 8 -339 c5 -186 7 -522 4 -748 -3 -225 -5 -514 -5 -641 l0 -231 30 -48 c70 -113 218 -118 301 -10 42 56 47 174 41 1161 l-6 872 97 6 c169 11 595 14 952 5 190 -4 660 -7 1045 -6 792 2 1327 -1 1334 -9 3 -2 6 -429 7 -947 1 -698 4 -957 13 -1000 42 -198 298 -217 360 -26 9 27 9 94 1 270 -5 129 -10 562 -10 962 l0 729 158 -7 c180 -8 219 1 271 61 79 90 58 220 -46 281 -39 23 -61 27 -176 34 -352 23 -3085 45 -3662 30z" /><path d="M6563 7695 c-59 -26 -556 -383 -702 -504 -97 -82 -124 -166 -81 -251 28 -56 72 -83 141 -88 74 -5 79 -3 290 155 96 72 251 183 344 248 200 139 211 148 236 197 75 146 -77 309 -228 243z" /><path d="M6663 6931 c-53 -25 -611 -398 -741 -496 -137 -103 -177 -189 -129 -281 56 -109 177 -124 300 -36 99 71 517 352 654 439 136 88 165 123 171 203 10 139 -127 231 -255 171z" /><path d="M7114 6396 c-37 -17 -476 -314 -692 -469 -186 -133 -207 -160 -207 -258 0 -102 64 -168 163 -169 63 0 89 14 292 160 102 72 284 199 406 280 233 157 267 186 284 251 38 139 -114 265 -246 205z" /></g></g></g>
-              <g transform="translate(20 -14) rotate(-14 704.79 348.71)" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round">
-                <path d="M 616.75 269.21 C 604.90 269.71 597.70 279.71 597.70 293.71 L 597.70 388.71 C 598.13 411.71 611.67 428.21 635.38 428.21 L 791.56 428.21 C 804.68 427.71 811.88 417.71 811.88 403.21 L 811.88 294.21 C 811.45 279.71 802.99 269.21 790.29 269.21 Z" stroke-width="24.9" />
-                <path d="M 646.20 321.71 L 675.20 349.21 L 644.70 375.71 M 704.20 375.71 C 723.20 377.21 743.20 374.71 763.20 376.21" stroke="#d4ff3a" stroke-width="26" />
-              </g>
+               keeps it in sync with docs/media/mark.svg): Direction C2 Floating O
+               over a grounded desk bar. -->
+          <svg width="26" height="26" viewBox="0 0 160 160" fill="none" aria-hidden="true">
+            <defs>
+              <linearGradient id="site-nav-bg" x1="0" y1="0" x2="0" y2="1">
+                <stop offset="0%" stop-color="#27272E" />
+                <stop offset="50%" stop-color="#151518" />
+                <stop offset="100%" stop-color="#0B0B0D" />
+              </linearGradient>
+              <linearGradient id="site-nav-rim" x1="0.2" y1="0" x2="0.8" y2="1">
+                <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.46" />
+                <stop offset="30%" stop-color="#FFFFFF" stop-opacity="0.16" />
+                <stop offset="100%" stop-color="#FFFFFF" stop-opacity="0.10" />
+              </linearGradient>
+            </defs>
+            <rect x="2" y="2" width="156" height="156" rx="38" fill="url(#site-nav-bg)" />
+            <rect x="3" y="3" width="154" height="154" rx="37" stroke="url(#site-nav-rim)" stroke-width="3" />
+            <g transform="translate(22 22) scale(0.725)">
+              <path d="M32 119H96A11 11 0 0 1 96 141H32A11 11 0 0 1 32 119Z" fill="#A4A4AE" />
+              <path d="M96 17A43 43 0 1 1 96 103A43 43 0 1 1 96 17ZM96 41A19 19 0 1 0 96 79A19 19 0 1 0 96 41Z" fill="currentColor" fill-rule="evenodd" />
             </g>
           </svg>
-          <span class="font-mono text-[18px] font-semibold tracking-[-0.02em]">offdesk<span class="text-accent">/dev</span></span>
+          <span class="font-sans text-[18px] font-bold tracking-[-0.025em]">Offdesk</span>
         </a>
         <nav aria-label={chrome.navLabel} class="order-last flex w-full flex-wrap gap-x-5 gap-y-1 font-mono text-[13px] md:order-none md:w-auto md:flex-1">
           {nav.map((item) => (

@@ -1,6 +1,6 @@
 {
   "identifier": "ios-tabbar",
-  "description": "Native iOS UITabBar chrome for the ODK mobile shell.",
+  "description": "Native iOS UITabBar chrome for the Offdesk mobile shell.",
   "platforms": ["iOS"],
   "local": true,
   "windows": ["main"],

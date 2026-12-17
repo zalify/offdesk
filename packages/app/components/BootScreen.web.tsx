@@ -5,9 +5,9 @@ import { type BootStep } from "@/lib/bootScreen";
 import { Logo } from "@/components/odk-ui";
 
 /**
- * ODK Plan 1 Minimal Breathing BootScreen:
- * - Centered 48px Plan B squircle ODK Logo with subtle breathing pulse
- * - Clean `ODK` wordmark
+ * Offdesk Plan 1 Minimal Breathing BootScreen:
+ * - Centered 48px C2 Precision Glass Bevel Logo with subtle breathing pulse
+ * - Clean `Offdesk` wordmark
  * - 112px sleek indeterminate scanning progress bar
  * - Single muted status line
  */
@@ -68,7 +68,7 @@ export function BootScreen({
         }}
       >
         <div
-          aria-label="ODK"
+          aria-label="Offdesk"
           role="img"
           className="flex flex-col items-center gap-3.5"
         >
@@ -77,13 +77,13 @@ export function BootScreen({
               animation: "odkBootBreath 2.2s ease-in-out infinite",
             }}
           >
-            <Logo size={48} title="ODK" />
+            <Logo size={48} title="Offdesk" />
           </div>
           <span
             aria-hidden="true"
-            className="font-heading text-[17px] leading-none font-bold tracking-[0.06em] text-foreground"
+            className="font-heading text-[17px] leading-none font-bold tracking-[-0.02em] text-foreground"
           >
-            ODK
+            Offdesk
           </span>
         </div>
 

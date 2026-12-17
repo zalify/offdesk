@@ -51,7 +51,7 @@ export function AppUpdateCard({
             className="flex items-center justify-between gap-2"
           >
             <span className="min-w-0 truncate text-sm font-semibold text-foreground">
-              ODK {version}
+              Offdesk {version}
             </span>
             {current ? (
               <Badge variant="secondary" className="shrink-0 font-mono">

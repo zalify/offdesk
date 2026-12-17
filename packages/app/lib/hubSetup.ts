@@ -33,7 +33,7 @@ export function portFailure({ port, holder, next_free }: HubPortCheck): SetupFai
     eyebrow: "error: the hub didn’t start",
     title: `Port ${port} is in use by ${by}.`,
     detail: next_free
-      ? "Another hub or a dev server may be running. Offdesk Dev can use the next free port instead."
+      ? "Another hub or a dev server may be running. Offdesk can use the next free port instead."
       : "Another hub or a dev server may be running. Stop it, then retry.",
     fix: next_free ? { label: `Use port ${next_free} and retry`, port: next_free } : undefined,
   };
@@ -47,7 +47,7 @@ export function setupFailure(error: string, status: HubStatus): SetupFailure {
       step,
       eyebrow: "error: tmux didn’t start",
       title: "tmux can’t run from where the app is now.",
-      detail: "The copy bundled with Offdesk Dev usually breaks when the app moves after setup. Setting the hub up again points it at the right place.",
+      detail: "The copy bundled with Offdesk usually breaks when the app moves after setup. Setting the hub up again points it at the right place.",
       fix: { label: "Repair tmux and retry" },
     };
   }
@@ -63,7 +63,7 @@ export function setupDiagnostics(status: HubStatus, failure: SetupFailure, appVe
   const names = ["hub running", "machine registered", "node online", "tmux available"];
   const checks = setupProgress(status).map((done, index) => `${done ? "[x]" : "[ ]"} ${names[index]}`);
   return [
-    `Offdesk Dev ${appVersion ?? "(version unknown)"}`,
+    `Offdesk ${appVersion ?? "(version unknown)"}`,
     navigator.userAgent,
     `port ${status.port ?? 4317}, ${status.listening ? "something answers" : "nothing answers"}`,
     `hub service ${status.hub_installed ? "installed" : "not installed"}, node service ${status.node_installed ? "installed" : "not installed"}`,

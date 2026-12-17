@@ -122,14 +122,16 @@ pub fn build_legacy_upgrade_command(version: &str, os: &str) -> String {
                 "if [ \"$ARCH\" = \"arm64\" ]; then TARGET=darwin-arm64; else TARGET=darwin-x64; fi; ",
                 "TMP=$(mktemp -d /tmp/odk-upgrade-XXXXXX); ",
                 "PLIST=\"$HOME/Library/LaunchAgents/dev.offdesk.node.plist\"; ",
-                "if [ -f \"$PLIST\" ] && grep -q '/Applications/ODK.app' \"$PLIST\"; then ",
-                "  (curl -fSL \"https://offdesk.dev/download/v$VER/ODK_universal.app.tar.gz\" -o \"$TMP/ODK.tar.gz\" || curl -fSL \"https://github.com/zalify/ODK/releases/download/v$VER/ODK_universal.app.tar.gz\" -o \"$TMP/ODK.tar.gz\"); ",
-                "  tar -xzf \"$TMP/ODK.tar.gz\" -C \"$TMP\"; ",
-                "  test -x \"$TMP/ODK.app/Contents/MacOS/offdesk-node\"; ",
-                "  rm -rf /Applications/ODK.app.bak; ",
-                "  mv /Applications/ODK.app /Applications/ODK.app.bak; ",
-                "  mv \"$TMP/ODK.app\" /Applications/ODK.app; ",
-                "  rm -rf /Applications/ODK.app.bak; ",
+                "if [ -f \"$PLIST\" ] && grep -qE '/Applications/(Offdesk|ODK)\\.app' \"$PLIST\"; then ",
+                "  APP_DEST=$(grep -q '/Applications/Offdesk.app' \"$PLIST\" && echo '/Applications/Offdesk.app' || echo '/Applications/ODK.app'); ",
+                "  (curl -fSL \"https://offdesk.dev/download/v$VER/Offdesk_universal.app.tar.gz\" -o \"$TMP/app.tar.gz\" || curl -fSL \"https://github.com/zalify/ODK/releases/download/v$VER/Offdesk_universal.app.tar.gz\" -o \"$TMP/app.tar.gz\" || curl -fSL \"https://offdesk.dev/download/v$VER/ODK_universal.app.tar.gz\" -o \"$TMP/app.tar.gz\" || curl -fSL \"https://github.com/zalify/ODK/releases/download/v$VER/ODK_universal.app.tar.gz\" -o \"$TMP/app.tar.gz\"); ",
+                "  tar -xzf \"$TMP/app.tar.gz\" -C \"$TMP\"; ",
+                "  SRC_APP=$(test -d \"$TMP/Offdesk.app\" && echo \"$TMP/Offdesk.app\" || echo \"$TMP/ODK.app\"); ",
+                "  test -x \"$SRC_APP/Contents/MacOS/offdesk-node\"; ",
+                "  rm -rf \"$APP_DEST.bak\"; ",
+                "  mv \"$APP_DEST\" \"$APP_DEST.bak\"; ",
+                "  mv \"$SRC_APP\" \"$APP_DEST\"; ",
+                "  rm -rf \"$APP_DEST.bak\"; ",
                 "else ",
                 "  DEST=$(command -v offdesk-node || echo \"$HOME/.local/bin/offdesk-node\"); ",
                 "  mkdir -p \"$(dirname \"$DEST\")\"; ",
@@ -382,13 +384,19 @@ async fn perform_hub_self_upgrade(
         .map_err(|e| format!("http client error: {e}"))?;
 
     if let Some(app_path) = app_bundle {
-        let bytes = fetch_release_asset(&client, version, "ODK_universal.app.tar.gz").await?;
+        let (asset_name, bytes) = match fetch_release_asset(&client, version, "Offdesk_universal.app.tar.gz").await {
+            Ok(b) => ("Offdesk_universal.app.tar.gz", b),
+            Err(_) => (
+                "ODK_universal.app.tar.gz",
+                fetch_release_asset(&client, version, "ODK_universal.app.tar.gz").await?,
+            ),
+        };
         manager.broadcast_to_user(
             user_id.to_string(),
             BrowserEvent::HubUpgradeProgress {
                 target_version: version.to_string(),
                 stage: UpgradeStage::Installing,
-                message: Some(format!("Installing ODK.app v{version}")),
+                message: Some(format!("Installing Offdesk.app v{version}")),
             },
         );
         let tmp_dir = std::env::temp_dir().join(format!(
@@ -398,7 +406,7 @@ async fn perform_hub_self_upgrade(
         tokio::fs::create_dir_all(&tmp_dir)
             .await
             .map_err(|e| format!("failed to create temp dir: {e}"))?;
-        let tar_path = tmp_dir.join("ODK_universal.app.tar.gz");
+        let tar_path = tmp_dir.join(asset_name);
         tokio::fs::write(&tar_path, &bytes)
             .await
             .map_err(|e| format!("failed to write archive: {e}"))?;
@@ -412,22 +420,25 @@ async fn perform_hub_self_upgrade(
             .map_err(|e| format!("failed to run tar: {e}"))?;
         if !status.success() {
             let _ = tokio::fs::remove_dir_all(&tmp_dir).await;
-            return Err("failed to extract ODK_universal.app.tar.gz".to_string());
+            return Err(format!("failed to extract {asset_name}"));
         }
-        let extracted = tmp_dir.join("ODK.app");
-        if !extracted.join("Contents/MacOS/offdesk-hub").is_file() {
+        let extracted = ["Offdesk.app", "ODK.app"]
+            .into_iter()
+            .map(|name| tmp_dir.join(name))
+            .find(|dir| dir.join("Contents/MacOS/offdesk-hub").is_file());
+        let Some(extracted) = extracted else {
             let _ = tokio::fs::remove_dir_all(&tmp_dir).await;
-            return Err("extracted archive missing ODK.app/Contents/MacOS/offdesk-hub".to_string());
-        }
+            return Err("extracted archive missing Offdesk.app/Contents/MacOS/offdesk-hub".to_string());
+        };
         let bak = app_path.with_extension("app.bak");
         let _ = tokio::fs::remove_dir_all(&bak).await;
         tokio::fs::rename(&app_path, &bak)
             .await
-            .map_err(|e| format!("failed to move existing ODK.app: {e}"))?;
+            .map_err(|e| format!("failed to move existing app bundle: {e}"))?;
         if let Err(err) = tokio::fs::rename(&extracted, &app_path).await {
             let _ = tokio::fs::rename(&bak, &app_path).await;
             let _ = tokio::fs::remove_dir_all(&tmp_dir).await;
-            return Err(format!("failed to replace ODK.app: {err}"));
+            return Err(format!("failed to replace app bundle: {err}"));
         }
         let _ = tokio::fs::remove_dir_all(&bak).await;
         let _ = tokio::fs::remove_dir_all(&tmp_dir).await;

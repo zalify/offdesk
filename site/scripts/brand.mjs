@@ -1,201 +1,281 @@
-// The brand, drawn: Offdesk's desk, and a terminal window flying off it with
-// a lime prompt in it; "offdesk/dev" in Geist Mono SemiBold as outlines, so
-// the lockup renders anywhere without the font.
+// The Offdesk brand, drawn: Direction C2 (Off the Desk · Floating O) with
+// Precision Glass Bevel specular rim.
 //
-//   node site/scripts/brand.mjs        (from the repo root, after
-//                                       `pnpm install` in site/)
+//   node site/scripts/brand.mjs
 //
-// Every vector the repo ships is written here, from the one mark below:
+// Every vector the repo ships is written here, from the single mark below:
 // docs/media/{mark,mark-light,logo,logo-dark,favicon}.svg, their copies for
 // the site and the web app, and the app icon sources in
 // packages/desktop/icon/. Run scripts/app-icons.sh afterwards for every PNG,
 // ICO and ICNS, and site/scripts/brand/render.mjs for the banner, the share
 // card, the avatar and the DMG background.
-import opentype from "opentype.js";
-import { readFileSync, writeFileSync, mkdirSync, copyFileSync } from "node:fs";
+import { writeFileSync, mkdirSync, copyFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..", "..");
-const fontFile = readFileSync(
-  join(root, "site/node_modules/@fontsource/geist-mono/files/geist-mono-latin-600-normal.woff"),
-);
-const font = opentype.parse(fontFile.buffer.slice(fontFile.byteOffset, fontFile.byteOffset + fontFile.byteLength));
 
-const BG = "#0c0c0b", TEXT = "#ecebe6", LIME = "#d4ff3a", INK = "#111111", CONTROL = "#3a3936";
-
-// The mark, the Offdesk icon's composition: the same hand-drawn desk and
-// three speed lines (the Offdesk app's traced paths, filled), and in place of
-// its checked box a terminal window, about 1.3 : 1, tilted −14° (left low,
-// right high) with the `>_` prompt in it. Light on the dark ground where
-// Offdesk is black on white. Drawn in the 1024 space of the app icon; small
-// sizes drop detail rather than blur it:
-//   full    everything                       64px and up
-//   medium  no speed lines, `>` without `_`  16–48px, with heavier strokes
-const SPEED = [
-  "M6563 7695 c-59 -26 -556 -383 -702 -504 -97 -82 -124 -166 -81 -251 28 -56 72 -83 141 -88 74 -5 79 -3 290 155 96 72 251 183 344 248 200 139 211 148 236 197 75 146 -77 309 -228 243z",
-  "M6663 6931 c-53 -25 -611 -398 -741 -496 -137 -103 -177 -189 -129 -281 56 -109 177 -124 300 -36 99 71 517 352 654 439 136 88 165 123 171 203 10 139 -127 231 -255 171z",
-  "M7114 6396 c-37 -17 -476 -314 -692 -469 -186 -133 -207 -160 -207 -258 0 -102 64 -168 163 -169 63 0 89 14 292 160 102 72 284 199 406 280 233 157 267 186 284 251 38 139 -114 265 -246 205z",
-];
-const DESK = "M3325 4991 c-437 -12 -944 -40 -1002 -57 -162 -46 -187 -260 -40 -336 43 -22 175 -28 283 -12 l42 6 8 -339 c5 -186 7 -522 4 -748 -3 -225 -5 -514 -5 -641 l0 -231 30 -48 c70 -113 218 -118 301 -10 42 56 47 174 41 1161 l-6 872 97 6 c169 11 595 14 952 5 190 -4 660 -7 1045 -6 792 2 1327 -1 1334 -9 3 -2 6 -429 7 -947 1 -698 4 -957 13 -1000 42 -198 298 -217 360 -26 9 27 9 94 1 270 -5 129 -10 562 -10 962 l0 729 158 -7 c180 -8 219 1 271 61 79 90 58 220 -46 281 -39 23 -61 27 -176 34 -352 23 -3085 45 -3662 30z";
-// The traced paths' own coordinates, placed as on the Offdesk icon
-const TRACED = ["translate(513.875 495.125) scale(2.211) translate(-143.79 -105.01)",
-  "translate(0 -20) scale(0.3486512205789726)", "translate(-218.585787,966.764618) scale(0.1,-0.1)"];
-const TRACED_SCALE = 2.211 * 0.3486512205789726 * 0.1;
-const WINDOW = "M 616.75 269.21 C 604.90 269.71 597.70 279.71 597.70 293.71 L 597.70 388.71 C 598.13 411.71 611.67 428.21 635.38 428.21 L 791.56 428.21 C 804.68 427.71 811.88 417.71 811.88 403.21 L 811.88 294.21 C 811.45 279.71 802.99 269.21 790.29 269.21 Z";
-const CHEVRON = "M 646.20 321.71 L 675.20 349.21 L 644.70 375.71";
-const UNDERSCORE = "M 704.20 375.71 C 723.20 377.21 743.20 374.71 763.20 376.21";
-const TILT = "translate(20 -14) rotate(-14 704.79 348.71)";
-// Stroke widths at `stroke` 2.2 (the weight the icon is drawn at): the
-// window as heavy as the desk, the prompt a little heavier.
-const WINDOW_STROKE = 24.9, PROMPT_STROKE = 26, UNIT = WINDOW_STROKE / 2.2;
-// Where the mark sits: CENTER lands on the centre of a tile (as the icon has
-// it, a little up and right of the drawing's middle, like Offdesk's); WIDTH is
-// what `width` sizes, the drawn width. VISUAL is the drawing's own middle,
-// for setting it beside type.
-const CENTER = [512, 512], WIDTH = 667, VISUAL = [529.5, 493.8];
-
-/** The mark in icon units. `stroke` thickens everything from its drawn 2.2;
- *  `halo` draws a wider outline in `haloInk` first. */
-function markPaths({ ink, accent = ink, detail = "full", stroke = 2.2, halo = 0, haloInk = BG }) {
-  const f = stroke / 2.2;
-  const prompt = detail === "full" ? CHEVRON + " " + UNDERSCORE : CHEVRON;
-  const layer = (grow, body, promptInk) => {
-    // The traced shapes are fills: a stroke of their own ink makes them heavier
-    const extra = WINDOW_STROKE * (f - 1) + grow;
-    const outline = extra > 0
-      ? ` stroke="${body}" stroke-width="${r(extra / TRACED_SCALE)}" stroke-linejoin="round"` : "";
-    const traced = [DESK, ...(detail === "full" ? SPEED : [])].map((d) => `<path d="${d}"/>`).join("");
-    return `<g transform="${TRACED[0]}"><g transform="${TRACED[1]}"><g transform="${TRACED[2]}" fill="${body}"${outline}>${traced}</g></g></g>` +
-      `<g transform="${TILT}" fill="none" stroke="${body}" stroke-linecap="round" stroke-linejoin="round">` +
-      `<path d="${WINDOW}" stroke-width="${r(WINDOW_STROKE * f + grow)}"/>` +
-      `<path d="${prompt}" stroke="${promptInk}" stroke-width="${r(PROMPT_STROKE * f + grow)}"/></g>`;
-  };
-  return (halo ? layer(halo * UNIT * 2, haloInk, haloInk) : "") + layer(0, ink, accent);
-}
+// Single source of truth in 160x160 coordinates (kept in sync with
+// packages/app/lib/brandMark.ts and packages/app/lib/brandMark.test.ts).
+const MARK_DESK_BAR =
+  "M32 119H96A11 11 0 0 1 96 141H32A11 11 0 0 1 32 119Z";
+const MARK_FLOATING_O =
+  "M96 17A43 43 0 1 1 96 103A43 43 0 1 1 96 17ZM96 41A19 19 0 1 0 96 79A19 19 0 1 0 96 41Z";
 
 const r = (v) => Math.round(v * 1000) / 1000;
 
-/** The mark, `width` wide, its anchor on (cx, cy) in the caller's units:
- *  CENTER (as on the icon), or with `visual` the drawing's own middle. */
-function mark(opts, cx, cy, width, { visual = false } = {}) {
-  const s = width / WIDTH, [ax, ay] = visual ? VISUAL : CENTER;
-  return `<g transform="translate(${r(cx - ax * s)} ${r(cy - ay * s)}) scale(${r(s)})">${markPaths(opts)}</g>`;
-}
-
 const svg = (w, h, body, label) =>
-  `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${w} ${h}" width="${w}" height="${h}"` +
+  `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${w} ${h}" width="${w}" height="${h}" fill="none"` +
   (label ? ` role="img" aria-label="${label}"><title>${label}</title>` : ">") +
-  body + `</svg>\n`;
+  body +
+  `</svg>\n`;
 
-// --- the lockup -----------------------------------------------------------
+/**
+ * C2 Precision Glass Bevel tile in any square size.
+ * - `detail: "full"` (64px+): glass gradient, O spotlight, dual rim bevel,
+ *   metallic silver desk bar with specular top rim, subtle floating O drop shadow.
+ * - `detail: "compact"` (16–32px): crisp dark gradient, bright specular rim,
+ *   flat high-contrast foreground for zero small-size blur.
+ */
+function tile(
+  size,
+  {
+    inset = 0,
+    radius = 0,
+    detail = "full",
+    markScale = 0.725,
+    round = false,
+  } = {},
+) {
+  const id = `c2_${size}_${detail}`;
+  const box = size * (1 - inset * 2);
+  const o = size * inset;
+  const rx = size * radius;
+  const full = detail === "full";
+  const rimWidth = full ? Math.max(1.5, box * (2.2 / 156)) : Math.max(1, box * (3 / 156));
+  const innerInset = rimWidth + box * (1.4 / 156);
+  const innerWidth = Math.max(0.75, box * (1 / 156));
 
-/** `text` as one path at font size `size`, tracked by `tracking` em. */
-function word(text, x, size, tracking) {
-  const scale = size / font.unitsPerEm;
-  let d = "", pen = x;
-  for (const ch of text) {
-    const glyph = font.charToGlyph(ch);
-    d += glyph.getPath(pen, 0, size).toPathData(2);
-    pen += glyph.advanceWidth * scale + tracking * size;
+  // Scale mark (160x160 coordinate space) inside box
+  const mSize = box * markScale;
+  const mScale = mSize / 160;
+  const mOffset = o + (box - mSize) / 2;
+
+  const defs = [
+    `<linearGradient id="${id}-bg" x1="0" y1="0" x2="0" y2="1">` +
+      `<stop offset="0%" stop-color="#27272E"/>` +
+      `<stop offset="45%" stop-color="#151518"/>` +
+      `<stop offset="100%" stop-color="#0B0B0D"/>` +
+      `</linearGradient>`,
+    full
+      ? `<radialGradient id="${id}-spot" cx="62%" cy="38%" r="54%">` +
+        `<stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.14"/>` +
+        `<stop offset="55%" stop-color="#FFFFFF" stop-opacity="0.03"/>` +
+        `<stop offset="100%" stop-color="#FFFFFF" stop-opacity="0"/>` +
+        `</radialGradient>`
+      : "",
+    radius > 0 || round
+      ? `<linearGradient id="${id}-rim" x1="0.2" y1="0" x2="0.8" y2="1">` +
+        `<stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.46"/>` +
+        `<stop offset="28%" stop-color="#FFFFFF" stop-opacity="0.16"/>` +
+        `<stop offset="72%" stop-color="#FFFFFF" stop-opacity="0.04"/>` +
+        `<stop offset="100%" stop-color="#FFFFFF" stop-opacity="0.12"/>` +
+        `</linearGradient>`
+      : "",
+    full && radius > 0
+      ? `<linearGradient id="${id}-inner" x1="0" y1="0" x2="0" y2="1">` +
+        `<stop offset="0%" stop-color="#000000" stop-opacity="0.45"/>` +
+        `<stop offset="100%" stop-color="#000000" stop-opacity="0.1"/>` +
+        `</linearGradient>`
+      : "",
+    full
+      ? `<linearGradient id="${id}-bar" x1="0" y1="0" x2="1" y2="1">` +
+        `<stop offset="0%" stop-color="#A8A8B4"/>` +
+        `<stop offset="100%" stop-color="#767682"/>` +
+        `</linearGradient>` +
+        `<linearGradient id="${id}-bar-rim" x1="0" y1="0" x2="0" y2="1">` +
+        `<stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.58"/>` +
+        `<stop offset="50%" stop-color="#FFFFFF" stop-opacity="0.14"/>` +
+        `<stop offset="100%" stop-color="#FFFFFF" stop-opacity="0.04"/>` +
+        `</linearGradient>` +
+        `<filter id="${id}-sh" x="-25%" y="-25%" width="150%" height="160%">` +
+        `<feDropShadow dx="-2" dy="9" stdDeviation="8" flood-color="#000000" flood-opacity="0.65"/>` +
+        `</filter>`
+      : "",
+  ].join("");
+
+  let ground = "";
+  if (round) {
+    const cx = size / 2;
+    const rad = size / 2;
+    ground =
+      `<circle cx="${r(cx)}" cy="${r(cx)}" r="${r(rad)}" fill="url(#${id}-bg)"/>` +
+      (full ? `<circle cx="${r(cx)}" cy="${r(cx)}" r="${r(rad)}" fill="url(#${id}-spot)"/>` : "") +
+      `<circle cx="${r(cx)}" cy="${r(cx)}" r="${r(rad - rimWidth / 2)}" stroke="url(#${id}-rim)" stroke-width="${r(rimWidth)}"/>`;
+  } else {
+    ground =
+      `<rect x="${r(o)}" y="${r(o)}" width="${r(box)}" height="${r(box)}"${rx ? ` rx="${r(rx)}"` : ""} fill="url(#${id}-bg)"/>` +
+      (full
+        ? `<rect x="${r(o)}" y="${r(o)}" width="${r(box)}" height="${r(box)}"${rx ? ` rx="${r(rx)}"` : ""} fill="url(#${id}-spot)"/>`
+        : "") +
+      (rx
+        ? `<rect x="${r(o + rimWidth / 2)}" y="${r(o + rimWidth / 2)}" width="${r(box - rimWidth)}" height="${r(box - rimWidth)}" rx="${r(rx - rimWidth / 2)}" stroke="url(#${id}-rim)" stroke-width="${r(rimWidth)}"/>`
+        : "") +
+      (full && rx
+        ? `<rect x="${r(o + innerInset)}" y="${r(o + innerInset)}" width="${r(box - innerInset * 2)}" height="${r(box - innerInset * 2)}" rx="${r(Math.max(1, rx - innerInset))}" stroke="url(#${id}-inner)" stroke-width="${r(innerWidth)}"/>`
+        : "");
   }
-  return { d, end: pen - tracking * size };
+
+  const foreground = full
+    ? `<g transform="translate(${r(mOffset)} ${r(mOffset)}) scale(${r(mScale)})">` +
+      `<path d="${MARK_DESK_BAR}" fill="url(#${id}-bar)"/>` +
+      `<rect x="21.9" y="119.9" width="84.2" height="20.2" rx="10.1" stroke="url(#${id}-bar-rim)" stroke-width="1.8"/>` +
+      `<path filter="url(#${id}-sh)" d="${MARK_FLOATING_O}" fill="#FFFFFF" fill-rule="evenodd"/>` +
+      `</g>`
+    : `<g transform="translate(${r(mOffset)} ${r(mOffset)}) scale(${r(mScale)})">` +
+      `<path d="${MARK_DESK_BAR}" fill="#A4A4AE"/>` +
+      `<path d="${MARK_FLOATING_O}" fill="#FFFFFF" fill-rule="evenodd"/>` +
+      `</g>`;
+
+  return svg(size, size, `<defs>${defs}</defs>${ground}${foreground}`, "Offdesk");
 }
 
-/** Mark + "offdesk/dev", as the design canvas sets it: a 40×32 mark, 10
- *  apart from 20px type tracked −0.02em. `light` is for light grounds, where
- *  "/dev" sits on a lime block instead of being lime. */
 function lockup({ light }) {
-  const size = 20, tracking = -0.02, gap = 10;
-  const ink = light ? INK : TEXT;
-  const tx = 40 + gap;
-  const base = word("offdesk", tx, size, tracking);
-  const dev = word("/dev", base.end + tracking * size, size, tracking);
-  // Centre the caps on the mark: Geist Mono's cap height is 0.71em.
-  const baseline = 16 + (0.71 * size) / 2;
-  const pad = 3, w = Math.ceil(dev.end + (light ? pad : 0) + 2);
-  const devX = base.end + tracking * size;
-  const block = light
-    ? `<rect x="${r(devX - pad)}" y="${r(baseline - 0.92 * size)}" width="${r(dev.end - devX + pad * 2)}" height="${r(1.2 * size)}" fill="${LIME}"/>`
-    : "";
-  return svg(w, 32,
-    mark({ ink, accent: light ? INK : LIME }, 20, 16, 38, { visual: true }) +
-    block +
-    `<g transform="translate(0 ${r(baseline)})"><path fill="${ink}" d="${base.d}"/><path fill="${light ? INK : LIME}" d="${dev.d}"/></g>`,
-    "Offdesk Dev");
+  const id = light ? "lockup-light" : "lockup-dark";
+  const textFill = light ? "#111318" : "#FAFAFA";
+  const rimStroke = light ? "rgba(255,255,255,0.22)" : "url(#" + id + "-rim)";
+  return svg(
+    144,
+    32,
+    `<defs>` +
+      `<linearGradient id="${id}-bg" x1="0" y1="0" x2="0" y2="1">` +
+      `<stop offset="0%" stop-color="#27272E"/>` +
+      `<stop offset="50%" stop-color="#151518"/>` +
+      `<stop offset="100%" stop-color="#0B0B0D"/>` +
+      `</linearGradient>` +
+      `<linearGradient id="${id}-rim" x1="0.2" y1="0" x2="0.8" y2="1">` +
+      `<stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.46"/>` +
+      `<stop offset="30%" stop-color="#FFFFFF" stop-opacity="0.16"/>` +
+      `<stop offset="100%" stop-color="#FFFFFF" stop-opacity="0.10"/>` +
+      `</linearGradient>` +
+      `</defs>` +
+      `<g transform="translate(0 0) scale(0.2)">` +
+      `<rect x="2" y="2" width="156" height="156" rx="38" fill="url(#${id}-bg)"/>` +
+      `<rect x="3" y="3" width="154" height="154" rx="37" stroke="${rimStroke}" stroke-width="3"/>` +
+      `<g transform="translate(22 22) scale(0.725)">` +
+      `<path d="${MARK_DESK_BAR}" fill="#A4A4AE"/>` +
+      `<path d="${MARK_FLOATING_O}" fill="#FFFFFF" fill-rule="evenodd"/>` +
+      `</g></g>` +
+      `<text x="42" y="23" fill="${textFill}" font-family="Geist, Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="21" font-weight="700" letter-spacing="-0.03em">Offdesk</text>`,
+    "Offdesk",
+  );
 }
-
-// --- tiles ----------------------------------------------------------------
-
-/** The app icon: the mark on the dark ground. `inset` and `radius` are
- *  fractions of `size`; detail and stroke follow the size it is drawn at. */
-function tile(size, { inset = 0, radius = 0, detail = "full", stroke = 2.2, markWidth = WIDTH / 1024, round = false } = {}) {
-  // Small sizes have no room for the icon's off-centre composition: the drawing
-  // itself goes in the middle.
-  const visual = detail !== "full";
-  const box = size * (1 - inset * 2), o = size * inset;
-  // A rounded tile gets a hairline edge, so it doesn't dissolve into a dark
-  // Dock or taskbar.
-  const edge = Math.max(0.75, size * 0.006);
-  const ground = round
-    ? `<circle cx="${size / 2}" cy="${size / 2}" r="${size / 2}" fill="${BG}"/>`
-    : `<rect x="${r(o)}" y="${r(o)}" width="${r(box)}" height="${r(box)}"${radius ? ` rx="${r(size * radius)}"` : ""} fill="${BG}"/>` +
-      (radius ? `<rect x="${r(o + edge / 2)}" y="${r(o + edge / 2)}" width="${r(box - edge)}" height="${r(box - edge)}" rx="${r(size * radius - edge / 2)}" fill="none" stroke="${CONTROL}" stroke-width="${r(edge)}"/>` : "");
-  return svg(size, size, ground + mark({ ink: TEXT, accent: LIME, detail, stroke }, o + box / 2, o + box / 2, box * markWidth, { visual }));
-}
-
-// --- write ----------------------------------------------------------------
 
 const write = (path, body) => {
   mkdirSync(dirname(join(root, path)), { recursive: true });
   writeFileSync(join(root, path), body);
 };
 
-// docs/media: the mark, the lockups, the favicon.
-write("docs/media/mark.svg", svg(40, 32, mark({ ink: TEXT, accent: LIME }, 20, 16, 38, { visual: true }), "Offdesk Dev"));
-write("docs/media/mark-light.svg", svg(40, 32, mark({ ink: INK }, 20, 16, 38, { visual: true }), "Offdesk Dev"));
+// docs/media: standalone marks, wordmark lockups, favicon.
+write(
+  "docs/media/mark.svg",
+  svg(
+    160,
+    160,
+    `<path d="${MARK_DESK_BAR}" fill="#A4A4AE"/><path d="${MARK_FLOATING_O}" fill="#FFFFFF" fill-rule="evenodd"/>`,
+    "Offdesk",
+  ),
+);
+write(
+  "docs/media/mark-light.svg",
+  svg(
+    160,
+    160,
+    `<path d="${MARK_DESK_BAR}" fill="#71717A"/><path d="${MARK_FLOATING_O}" fill="#111318" fill-rule="evenodd"/>`,
+    "Offdesk",
+  ),
+);
 write("docs/media/logo.svg", lockup({ light: true }));
 write("docs/media/logo-dark.svg", lockup({ light: false }));
-// Browsers draw the SVG favicon at 16–32px, so it carries the medium mark.
-write("docs/media/favicon.svg", tile(32, { radius: 0.22, detail: "medium", stroke: 3, markWidth: 0.8 }));
+write("docs/media/favicon.svg", tile(32, { radius: 0.2375, detail: "compact", markScale: 0.76 }));
 
 const icon = "packages/desktop/icon";
-// The master: full bleed, so iOS and Android can mask it, the mark inside
-// every mask's safe area. tauri icon renders everything else from it.
-write(`${icon}/icon.svg`, tile(1024));
-// Android: the legacy round icon, and the adaptive foreground on
-// transparent — the mark inside the central 66 of 108dp that every mask
-// keeps. The background layer is ic_launcher_background.xml, the same dark.
-write(`${icon}/icon-round.svg`, tile(108, { round: true, markWidth: 0.61 }));
-write(`${icon}/icon-foreground.svg`, svg(108, 108, mark({ ink: TEXT, accent: LIME }, 54, 54, 54)));
-// macOS draws icons as they are, so its tile carries the margins and the
-// corner radius of the system grid (824 of 1024, 184 radius).
+// Master full-bleed square for iOS and Android (OS masks corners).
+write(`${icon}/icon.svg`, tile(1024, { radius: 0, detail: "full", markScale: 0.68 }));
+// Android legacy round icon + adaptive foreground inside central safe zone.
+write(`${icon}/icon-round.svg`, tile(108, { round: true, detail: "full", markScale: 0.64 }));
+write(
+  `${icon}/icon-foreground.svg`,
+  svg(
+    108,
+    108,
+    `<g transform="translate(23 23) scale(0.3875)">` +
+      `<path d="${MARK_DESK_BAR}" fill="#A4A4AE"/>` +
+      `<path d="${MARK_FLOATING_O}" fill="#FFFFFF" fill-rule="evenodd"/>` +
+      `</g>`,
+    "Offdesk",
+  ),
+);
+
+// macOS system grid (824 of 1024 box, 184 corner radius).
 const mac = { inset: 100 / 1024, radius: 184 / 1024 };
-write(`${icon}/icon-macos.svg`, tile(1024, mac));
-// The small sizes, with less detail and heavier strokes: macOS's 16 and 32
-// in icon.icns, and the full-bleed rounded tile Windows and the favicons use.
-write(`${icon}/icon-macos-32.svg`, tile(32, { ...mac, detail: "medium", stroke: 3, markWidth: 0.74 }));
-write(`${icon}/icon-macos-16.svg`, tile(16, { ...mac, detail: "medium", stroke: 3.4, markWidth: 0.84 }));
-write(`${icon}/icon-tile.svg`, tile(1024, { radius: 0.22, markWidth: 0.74 }));
-write(`${icon}/icon-tile-32.svg`, tile(32, { radius: 0.22, detail: "medium", stroke: 3, markWidth: 0.8 }));
-write(`${icon}/icon-tile-16.svg`, tile(16, { radius: 0.22, detail: "medium", stroke: 3.4, markWidth: 0.86 }));
-// The menu bar item on macOS: a template image, black with alpha, tinted
-// for a light or dark bar. 22pt, the mark 20 wide.
-write(`${icon}/tray.svg`, svg(22, 22, mark({ ink: "#000", detail: "medium", stroke: 3 }, 11, 11, 20, { visual: true })));
-// Where the tray draws colour (Windows, Linux): the mark alone, no tile, in
-// the dark ink with the lime prompt and a light halo, so it reads on a light
-// taskbar and a dark one.
-write(`${icon}/tray-color.svg`, svg(32, 32, mark({ ink: BG, accent: LIME, detail: "medium", stroke: 3.6, halo: 1.7, haloInk: TEXT }, 16, 16, 29, { visual: true })));
+write(`${icon}/icon-macos.svg`, tile(1024, { ...mac, detail: "full", markScale: 0.725 }));
+write(`${icon}/icon-macos-32.svg`, tile(32, { ...mac, detail: "compact", markScale: 0.76 }));
+write(`${icon}/icon-macos-16.svg`, tile(16, { ...mac, detail: "compact", markScale: 0.8 }));
+
+// Rounded tile for Windows, Linux, Store logos, and favicons.
+write(`${icon}/icon-tile.svg`, tile(1024, { radius: 0.2375, detail: "full", markScale: 0.725 }));
+write(`${icon}/icon-tile-32.svg`, tile(32, { radius: 0.2375, detail: "compact", markScale: 0.76 }));
+write(`${icon}/icon-tile-16.svg`, tile(16, { radius: 0.2375, detail: "compact", markScale: 0.8 }));
+
+// macOS menu bar template (monochrome black + alpha, tinted by OS).
+write(
+  `${icon}/tray.svg`,
+  svg(
+    22,
+    22,
+    `<g transform="translate(1.5 1.5) scale(0.11875)">` +
+      `<path d="${MARK_DESK_BAR}" fill="#000000" fill-opacity="0.58"/>` +
+      `<path d="${MARK_FLOATING_O}" fill="#000000" fill-rule="evenodd"/>` +
+      `</g>`,
+    "Offdesk",
+  ),
+);
+
+// Windows / Linux color tray icon (rimmed dark squircle reads on light & dark bars).
+write(`${icon}/tray-color.svg`, tile(32, { radius: 0.2375, detail: "compact", markScale: 0.78 }));
+
+// Web app public brand assets (light-ground vector mark + wordmark).
+write(
+  "packages/app/public/brand/mark.svg",
+  svg(
+    160,
+    160,
+    `<path d="${MARK_DESK_BAR}" fill="#71717A"/><path d="${MARK_FLOATING_O}" fill="#111318" fill-rule="evenodd"/>`,
+    "Offdesk",
+  ),
+);
+write(
+  "packages/app/public/brand/wordmark.svg",
+  svg(
+    180,
+    32,
+    `<g transform="translate(2 3) scale(0.1625)">` +
+      `<path d="${MARK_DESK_BAR}" fill="#71717A"/>` +
+      `<path d="${MARK_FLOATING_O}" fill="#111318" fill-rule="evenodd"/>` +
+      `</g>` +
+      `<text x="38" y="22.5" fill="#111318" font-family="Geist, Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="20" font-weight="600" letter-spacing="-0.03em">Offdesk</text>`,
+    "Offdesk",
+  ),
+);
 
 for (const [from, to] of [
   ["docs/media/logo.svg", "site/public/brand/logo.svg"],
   ["docs/media/logo-dark.svg", "site/public/brand/logo-dark.svg"],
   ["docs/media/mark.svg", "site/public/brand/mark.svg"],
   ["docs/media/favicon.svg", "site/public/favicon.svg"],
-  ["docs/media/logo-dark.svg", "packages/app/public/brand/wordmark.svg"],
-  ["docs/media/mark.svg", "packages/app/public/brand/mark.svg"],
 ]) {
   mkdirSync(dirname(join(root, to)), { recursive: true });
   copyFileSync(join(root, from), join(root, to));
 }
-console.log("wrote docs/media/*.svg, packages/desktop/icon/*.svg and their copies");
+console.log("wrote Offdesk C2 brand SVGs across docs/media, packages/desktop/icon, site, and packages/app");

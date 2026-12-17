@@ -44,7 +44,7 @@ describe("a stopped setup", () => {
 describe("diagnostics", () => {
   it("reports the checks and the stop, and nothing secret", () => {
     const report = setupDiagnostics(status({ node_online: false, error: "Waiting for the local Hub to respond…" }), { step: 2, eyebrow: "", title: "Stopped" }, "0.25.8");
-    expect(report).toContain("Offdesk Dev 0.25.8");
+    expect(report).toContain("Offdesk 0.25.8");
     expect(report).toContain("[ ] node online");
     expect(report).toContain("stopped at step 3 of 4: Stopped");
     expect(report).not.toMatch(/token|code=/);

@@ -238,8 +238,8 @@ export function PrecisionCommandPalette({
           <CommandInput
             placeholder={
               isZh
-                ? "搜索 Bot、ODK 对话或命令…"
-                : "Search Bots, ODK chats, or commands…"
+                ? "搜索 Bot、Offdesk 对话或命令…"
+                : "Search Bots, Offdesk chats, or commands…"
             }
           />
           <CommandPanel>
