@@ -1,4 +1,5 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import React, { useCallback, useMemo, useRef, useState } from "react";
+import { useDialogOpenSeed } from "@/lib/useDialogOpenSeed";
 import type { CloudTaskList } from "@offdesk/shared";
 import { isImeComposingEvent } from "@/lib/imeGuard";
 import { ImagePlus, Loader2, Plus, Sparkles, X } from "lucide-react";
@@ -105,8 +106,7 @@ export function PrecisionNewTaskDialog({
     }
   }, []);
 
-  useEffect(() => {
-    if (!open) return;
+  useDialogOpenSeed(open, null, () => {
     setTitle("");
     setNotes("");
     setTargetListKey(resolvedDefaultKey);
@@ -122,7 +122,7 @@ export function PrecisionNewTaskDialog({
       titleInputRef.current?.focus();
     }, 30);
     return () => window.clearTimeout(timer);
-  }, [open, resolvedDefaultKey, revokeAll]);
+  });
 
   const addImageFiles = useCallback(
     async (rawFiles: File[]) => {

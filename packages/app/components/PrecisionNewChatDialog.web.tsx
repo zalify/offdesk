@@ -14,6 +14,7 @@ import type { InstalledAgent } from "@offdesk/shared";
 import { cn } from "@/lib/cn";
 import { getComposerEngineSpec } from "@/lib/composerEngineControls";
 import { useI18n } from "@/lib/i18n";
+import { useDialogOpenSeed } from "@/lib/useDialogOpenSeed";
 import { listMachineAgents, upgradeMachineAgentCli } from "@/lib/terminalBotsApi";
 import { useMachineModelUsage } from "@/lib/useMachineModelUsage";
 import {
@@ -121,14 +122,9 @@ export function PrecisionNewChatDialog({
   const [submitting, setSubmitting] = useState<boolean>(false);
   const [error, setError] = useState<string | null>(null);
 
-  const wasOpenRef = React.useRef(false);
-
   // Reset form defaults ONLY on false -> true transition of `open`
   // (never on background Hub poll re-renders while the user is filling the form!)
-  useEffect(() => {
-    const justOpened = open && !wasOpenRef.current;
-    wasOpenRef.current = open;
-    if (!justOpened) return;
+  useDialogOpenSeed(open, null, () => {
     setError(null);
     setSubmitting(false);
     setLabel("");
@@ -143,7 +139,7 @@ export function PrecisionNewChatDialog({
         : selectableMachines[0]?.id) || "";
     setMachineId(nextMachine);
     setCwd(defaultCwd || recentCwds[0] || "~");
-  }, [defaultCwd, defaultMachineId, defaultPinAsAgent, open, recentCwds, selectableMachines]);
+  });
 
   // Query installed agent CLIs on the selected machine
   useEffect(() => {

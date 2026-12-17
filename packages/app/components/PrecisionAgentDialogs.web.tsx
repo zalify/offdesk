@@ -1,4 +1,5 @@
-import React, { useEffect, useState } from "react";
+import React, { useState } from "react";
+import { useDialogOpenSeed } from "@/lib/useDialogOpenSeed";
 import { AlertTriangle, Check, Loader2, ShieldAlert } from "lucide-react";
 import {
   AGENT_AVATAR_COLOR_PRESETS,
@@ -137,8 +138,8 @@ export function PrecisionAgentEditDialog({
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  useEffect(() => {
-    if (!open || !agent) return;
+  useDialogOpenSeed(open, agent?.id ?? null, () => {
+    if (!agent) return;
     setName(agent.name ?? "");
     setRole(agent.role ?? "");
     setEmoji(savedAvatar?.emoji ?? null);
@@ -146,7 +147,7 @@ export function PrecisionAgentEditDialog({
     setSpaceVal(agent.spaceId ?? UNASSIGNED_SPACE_VAL);
     setKeepAwake(Boolean(agent.keepAwake));
     setError(null);
-  }, [agent, open, savedAvatar?.color, savedAvatar?.emoji]);
+  });
 
   if (!agent) return null;
 

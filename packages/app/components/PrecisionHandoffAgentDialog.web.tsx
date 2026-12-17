@@ -1,4 +1,5 @@
-import React, { useEffect, useMemo, useState } from "react";
+import React, { useMemo, useState } from "react";
+import { useDialogOpenSeed } from "@/lib/useDialogOpenSeed";
 import { Check, UserCheck, UserPlus } from "lucide-react";
 import type { LocalAgentTaskRecord } from "@offdesk/shared";
 import { cn } from "@/lib/cn";
@@ -52,13 +53,13 @@ export function PrecisionHandoffAgentDialog({
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  useEffect(() => {
+  useDialogOpenSeed(Boolean(thread), thread?.id ?? null, () => {
     if (!thread) return;
     setSelectedAgentId(selectableAgents[0]?.id ?? null);
     setInjectContext(true);
     setSaving(false);
     setError(null);
-  }, [thread, selectableAgents]);
+  });
 
   const selectedAgent = useMemo(
     () => selectableAgents.find((a) => a.id === selectedAgentId) ?? null,

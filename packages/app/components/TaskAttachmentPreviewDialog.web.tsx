@@ -385,9 +385,15 @@ export function TaskAttachmentPreviewDialog({
   const canPrev = activeIndex > 0;
   const canNext = activeIndex >= 0 && activeIndex < attachments.length - 1;
 
-  // Reset per-attachment view state and load full-res blob URL
+  const activeAttRef = useRef(activeAtt);
+  activeAttRef.current = activeAtt;
+  const activeAttId = activeAtt?.id ?? null;
+  const activeAttUrl = activeAtt?.url ?? null;
+
+  // Reset per-attachment view state and load full-res blob URL (keyed by ID/URL, not object identity)
   useEffect(() => {
-    if (!open || !activeAtt) {
+    const currentAtt = activeAttRef.current;
+    if (!open || !currentAtt || !activeAttId || !activeAttUrl) {
       setBlobUrl(null);
       setTextPreview(null);
       setError(null);
@@ -407,11 +413,11 @@ export function TaskAttachmentPreviewDialog({
     setPdfPageCount(null);
     setDownloadNote(null);
 
-    void resolveBlobUrl(activeAtt)
+    void resolveBlobUrl(currentAtt)
       .then(async (url) => {
         if (cancelled) return;
         setBlobUrl(url);
-        if (classifyAttachmentKind(activeAtt) === "text") {
+        if (classifyAttachmentKind(currentAtt) === "text") {
           try {
             const res = await fetch(url);
             const raw = await res.text();
@@ -439,7 +445,7 @@ export function TaskAttachmentPreviewDialog({
     return () => {
       cancelled = true;
     };
-  }, [open, activeAtt, resolveBlobUrl, isZh]);
+  }, [open, activeAttId, activeAttUrl, resolveBlobUrl, isZh]);
 
   // Keyboard navigation (Left / Right) when dialog is open
   useEffect(() => {

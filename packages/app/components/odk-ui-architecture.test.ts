@@ -171,4 +171,35 @@ describe("ODK UI architecture boundary (Coss UI -> odk-ui -> screens)", () => {
     }
     expect(violations).toEqual([]);
   });
+
+  it("forbids Dialog useEffect hooks from depending on raw polled objects/arrays alongside open (use useDialogOpenSeed instead)", () => {
+    const dialogFiles = GUARDED_COMPONENT_FILES.filter((rel) =>
+      /Dialog.*\.web\.tsx$/i.test(path.basename(rel)),
+    );
+    const unstablePropRe =
+      /\b(agent|agents|thread|threads|bot|bots|task|tasks|draft|drafts|activeAtt|selectableAgents|selectableMachines|recentCwds)\b/;
+    const effectDepsRe = /useEffect\s*\([\s\S]*?\},\s*\[([^\]]*)\]\s*\)/g;
+    const violations: string[] = [];
+
+    for (const rel of dialogFiles) {
+      const src = fs.readFileSync(path.join(COMPONENTS_DIR, rel), "utf8");
+      for (const match of src.matchAll(effectDepsRe)) {
+        const deps = match[1] ?? "";
+        if (!/\bopen\b/.test(deps)) continue;
+        // Strip property accesses like `agent?.id` so primitive IDs are allowed,
+        // while bare object/array references like `agent` or `selectableMachines` fail.
+        const bareDeps = deps
+          .split(",")
+          .map((d: string) => d.trim())
+          .filter((d: string) => !d.includes(".") && !d.includes("?."));
+        const bad = bareDeps.filter((d: string) => unstablePropRe.test(d));
+        if (bad.length > 0) {
+          violations.push(
+            `${rel}: useEffect depends on [${bad.join(", ")}] alongside open (use useDialogOpenSeed or primitive IDs)`,
+          );
+        }
+      }
+    }
+    expect(violations).toEqual([]);
+  });
 });
