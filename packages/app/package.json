@@ -27,7 +27,8 @@
     "qrcode": "^1.5.4",
     "react": "~19.2.5",
     "react-dom": "~19.2.5",
-    "tailwind-merge": "^3.7.3"
+    "tailwind-merge": "^3.7.3",
+    "zustand": "^5.1.0"
   },
   "devDependencies": {
     "@tailwindcss/vite": "^4.3.5",
