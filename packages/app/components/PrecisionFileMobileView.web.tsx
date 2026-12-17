@@ -9,7 +9,9 @@ import {
   FileText,
   Folder,
   FolderPlus,
+  Laptop,
   Loader2,
+  MoreHorizontal,
   Pin,
   RefreshCw,
   Upload,
@@ -28,8 +30,18 @@ import {
   ActionChip,
   Button,
   IconButton,
+  Menu,
+  MenuItem,
+  MenuPopup,
+  MenuSeparator,
+  MenuTrigger,
   NavRow,
   SearchInput,
+  Select,
+  SelectItem,
+  SelectPopup,
+  SelectTrigger,
+  SelectValue,
   StatusDot,
   UnstyledAction,
 } from "@/components/odk-ui";
@@ -135,69 +147,112 @@ export function PrecisionFileMobileView({
     >
       {hiddenUploadInput}
 
-      {/* Machine chips + toolbar */}
-      <div className="flex shrink-0 items-center justify-between gap-2 border-b border-border-outline bg-surface px-3 py-2">
-        <div className="flex min-w-0 items-center gap-1.5 overflow-x-auto">
-          {machines.map((m) => {
-            const active = m.id === machineId;
-            return (
-              <ActionChip
-                key={m.id}
-                active={active}
-                onClick={() => onNavigateDir("~", m.id)}
-                className={cn(
-                  "h-7 shrink-0 px-2.5",
-                  !active &&
-                    "border-transparent bg-transparent text-foreground-muted",
-                )}
+      {/* Machine Select switcher + streamlined toolbar */}
+      <div className="flex h-12 shrink-0 items-center justify-between gap-2 border-b border-border-outline bg-background-secondary px-3">
+        {machines.length > 0 ? (
+          <div className="min-w-0 shrink-0">
+            <Select
+              value={machineId}
+              items={Object.fromEntries(machines.map((m) => [m.id, m.label]))}
+              onValueChange={(val) => {
+                if (typeof val === "string" && val && val !== machineId) {
+                  onNavigateDir("~", val);
+                }
+              }}
+            >
+              <SelectTrigger
+                size="sm"
+                data-testid="files-mobile-machine-select"
+                aria-label={isZh ? "切换设备" : "Switch machine"}
+                className="h-8 w-auto min-w-0 max-w-[180px] gap-1.5 bg-surface px-2.5 text-xs font-medium"
               >
-                <StatusDot tone={m.online ? "online" : "offline"} size="xs" />
-                <span>{m.label}</span>
-              </ActionChip>
-            );
-          })}
-        </div>
+                <Laptop
+                  size={12.5}
+                  strokeWidth={1.85}
+                  className="shrink-0 text-foreground-muted"
+                />
+                <StatusDot
+                  tone={
+                    machines.find((m) => m.id === machineId)?.online
+                      ? "online"
+                      : "offline"
+                  }
+                  size="xs"
+                />
+                <span className="min-w-0 truncate">
+                  <SelectValue>
+                    {machines.find((m) => m.id === machineId)?.label ??
+                      (isZh ? "选择设备" : "Select machine")}
+                  </SelectValue>
+                </span>
+              </SelectTrigger>
+              <SelectPopup>
+                {machines.map((m) => (
+                  <SelectItem key={m.id} value={m.id}>
+                    <span className="inline-flex min-w-0 items-center gap-2">
+                      <StatusDot
+                        tone={m.online ? "online" : "offline"}
+                        size="xs"
+                      />
+                      <span className="truncate">{m.label}</span>
+                    </span>
+                  </SelectItem>
+                ))}
+              </SelectPopup>
+            </Select>
+          </div>
+        ) : (
+          <div />
+        )}
         <div className="flex shrink-0 items-center gap-1">
-          <Button
-            variant="ghost"
-            size="icon-xs"
-            onClick={onToggleHidden}
-            title={isZh ? "显示/隐藏点文件" : "Toggle hidden files"}
-          >
-            {showHidden ? <Eye size={14} /> : <EyeOff size={14} />}
-          </Button>
           {liveMode ? (
-            <>
-              <Button
-                variant="ghost"
-                size="icon-xs"
-                onClick={onToggleCreateFolder}
-                title={isZh ? "新建文件夹" : "New folder"}
-              >
-                <FolderPlus size={14} />
-              </Button>
-              <Button
-                variant="ghost"
-                size="icon-xs"
-                disabled={busyAction}
-                onClick={onTriggerUpload}
-                title={isZh ? "上传文件" : "Upload file"}
-              >
-                <Upload size={14} />
-              </Button>
-            </>
+            <IconButton
+              variant="outline"
+              size="icon-sm"
+              disabled={busyAction}
+              onClick={onTriggerUpload}
+              aria-label={isZh ? "上传文件" : "Upload file"}
+              title={isZh ? "上传文件" : "Upload file"}
+            >
+              <Upload size={14} />
+            </IconButton>
           ) : null}
-          <Button
-            variant="ghost"
-            size="icon-xs"
-            onClick={onRefresh}
-            title={isZh ? "刷新" : "Refresh"}
-          >
-            <RefreshCw
-              size={14}
-              className={isRootLoading ? "animate-spin" : undefined}
-            />
-          </Button>
+          <Menu>
+            <MenuTrigger
+              aria-label={isZh ? "更多文件操作" : "More file actions"}
+              className="inline-flex h-8 w-8 shrink-0 cursor-pointer items-center justify-center rounded-lg text-foreground-muted transition-colors hover:bg-surface hover:text-foreground"
+            >
+              <MoreHorizontal size={16} strokeWidth={1.85} />
+            </MenuTrigger>
+            <MenuPopup align="end">
+              {liveMode ? (
+                <MenuItem onClick={onToggleCreateFolder}>
+                  <FolderPlus size={13.5} />
+                  <span>{isZh ? "新建文件夹" : "New folder"}</span>
+                </MenuItem>
+              ) : null}
+              <MenuItem onClick={onToggleHidden}>
+                {showHidden ? <EyeOff size={13.5} /> : <Eye size={13.5} />}
+                <span>
+                  {showHidden
+                    ? isZh
+                      ? "隐藏以 . 开头的文件"
+                      : "Hide dotfiles"
+                    : isZh
+                      ? "显示隐藏文件"
+                      : "Show hidden files"}
+                </span>
+              </MenuItem>
+              <MenuSeparator />
+              <MenuItem onClick={onRefresh}>
+                <RefreshCw
+                  size={13.5}
+                  className={isRootLoading ? "animate-spin" : undefined}
+                />
+                <span>{isZh ? "刷新目录" : "Refresh"}</span>
+              </MenuItem>
+            </MenuPopup>
+          </Menu>
         </div>
       </div>
 

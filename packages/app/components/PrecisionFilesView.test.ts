@@ -142,6 +142,10 @@ describe("PrecisionFilesView SSR", () => {
     );
 
     expect(html).toContain('data-testid="precision-files-full"');
+    expect(html).toContain('data-testid="files-machine-select"');
+    expect(html).toContain('data-testid="files-breadcrumbs"');
+    expect(html).toContain('data-testid="files-toolbar-upload-btn"');
+    expect(html).toContain('data-testid="files-toolbar-more-menu"');
     expect(html).toContain("Mac mini");
     expect(html).toContain("offdesk.dev");
     expect(html).not.toContain("zalify-infra");
