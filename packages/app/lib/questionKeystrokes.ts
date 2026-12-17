@@ -23,10 +23,13 @@ const ARROW_RIGHT = "\x1b[C";
 const ENTER = "\r";
 const SPACE = " ";
 
-const MOVE_DELAY_MS = 45;
-const TOGGLE_DELAY_MS = 65;
-const ADVANCE_DELAY_MS = 240;
-const FINAL_SUBMIT_DELAY_MS = 280;
+const MOVE_DELAY_MS = 70;
+const TOGGLE_DELAY_MS = 90;
+// Generous spacing between question transitions so mobile 5G / Cloud Relay
+// network jitter cannot coalesce two Enter frames into the same TUI render
+// tick (which can swallow the final "Submit All" Enter in agy/claude).
+const ADVANCE_DELAY_MS = 480;
+const FINAL_SUBMIT_DELAY_MS = 520;
 
 /**
  * Builds the exact PTY keystroke sequence to answer Claude Code's interactive

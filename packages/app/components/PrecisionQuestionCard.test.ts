@@ -58,5 +58,56 @@ describe("PrecisionQuestionCard", () => {
     );
     expect(html).toContain("Active question?");
     expect(html).toContain('data-testid="question-submit-0"');
+    expect(html).not.toContain('data-testid="question-nudge-confirm"');
+  });
+
+  it("shows fallback Send Enter button when answered but still unresolved past stall threshold", () => {
+    const html = renderToStaticMarkup(
+      createElement(
+        I18nProvider,
+        null,
+        createElement(PrecisionQuestionCard, {
+          messageId: "msg-3",
+          resolved: false,
+          answeredQuestions: { "msg-3:0": "Yes" },
+          questions: [
+            {
+              question: "Stuck question?",
+              multi_select: false,
+              options: [{ label: "Yes" }, { label: "No" }],
+            },
+          ],
+          onSubmitQuestions: () => {},
+          onNudgeConfirm: () => {},
+          nudgeDelayMs: 0,
+        }),
+      ),
+    );
+    expect(html).toContain('data-testid="question-nudge-confirm"');
+  });
+
+  it("hides fallback Send Enter button once subsequent agent progress resolves the question", () => {
+    const html = renderToStaticMarkup(
+      createElement(
+        I18nProvider,
+        null,
+        createElement(PrecisionQuestionCard, {
+          messageId: "msg-4",
+          resolved: true,
+          answeredQuestions: { "msg-4:0": "Yes" },
+          questions: [
+            {
+              question: "Resolved question?",
+              multi_select: false,
+              options: [{ label: "Yes" }, { label: "No" }],
+            },
+          ],
+          onSubmitQuestions: () => {},
+          onNudgeConfirm: () => {},
+          nudgeDelayMs: 0,
+        }),
+      ),
+    );
+    expect(html).not.toContain('data-testid="question-nudge-confirm"');
   });
 });

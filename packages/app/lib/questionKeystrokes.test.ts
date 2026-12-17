@@ -150,5 +150,9 @@ describe("buildQuestionKeystrokes", () => {
       // Q3: idx 0 + Enter (submits immediately, no extra Enter)
       "\r",
     ]);
+    // Every question-transition Enter must wait >= 400ms so 5G/Relay jitter
+    // does not coalesce consecutive Enters in Ink TUI prompts.
+    const enterSteps = steps.filter((s) => s.data === "\r");
+    expect(enterSteps.every((s) => s.delayAfterMs >= 400)).toBe(true);
   });
 });
