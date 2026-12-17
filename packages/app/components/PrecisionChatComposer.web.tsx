@@ -95,6 +95,8 @@ export interface ChatAgentActivity {
   stopping?: boolean;
   /** Timestamp when the user interrupted the latest turn (cleared on next prompt or reply). */
   interruptedAtMs?: number | null;
+  /** Concise live activity summary (e.g. active tool call or progress step) synced with the sidebar. */
+  detail?: string | null;
 }
 
 export interface ChatQueuedPrompt {

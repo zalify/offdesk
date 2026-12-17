@@ -136,18 +136,162 @@ describe("buildThreadLiveActivityMap", () => {
       nowMs: now,
     });
 
-    expect(map.get("t-wait")).toEqual({
+    expect(map.get("t-wait")).toMatchObject({
       state: "waiting",
       summary: "允许运行 git push origin main？",
     });
-    expect(map.get("t-work")).toEqual({
+    expect(map.get("t-work")).toMatchObject({
       state: "working",
       summary: "2/4 运行 pnpm typecheck && vitest",
+      isTooling: true,
     });
-    expect(map.get("t-tool")).toEqual({
+    expect(map.get("t-tool")).toMatchObject({
       state: "working",
       summary: "Edit: PrecisionFileToolbar.web.tsx",
+      isTooling: true,
     });
     expect(map.has("t-idle")).toBe(false);
+  });
+
+  it("ignores stale working runs (>3m idle) and uses backgroundTail + dynamic terminal titles", () => {
+    const snapshot: BrowserStateSnapshot = {
+      snapshot_seq: 2,
+      machines: [],
+      terminals: [
+        {
+          id: "t-stale",
+          machine_id: "mac-1",
+          title: "ZAL-36",
+          cwd: "/srv/app",
+          cols: 120,
+          rows: 30,
+          reachable: true,
+          last_activity_ms: now - 36 * 60_000,
+        },
+        {
+          id: "t-bg-tool",
+          machine_id: "mac-1",
+          title: "claude",
+          cwd: "/srv/app",
+          cols: 120,
+          rows: 30,
+          reachable: true,
+          last_activity_ms: now - 8_000,
+        },
+        {
+          id: "t-title",
+          machine_id: "mac-1",
+          title: "✳ Checking Shopify metafield cache",
+          cwd: "/srv/app",
+          cols: 120,
+          rows: 30,
+          reachable: true,
+          last_activity_ms: now - 5_000,
+        },
+        {
+          id: "t-finished",
+          machine_id: "mac-1",
+          title: "horow theme update",
+          cwd: "/srv/app",
+          cols: 120,
+          rows: 30,
+          reachable: true,
+          last_activity_ms: now - 60_000,
+        },
+      ],
+      machine_stats: [],
+      control_leases: [],
+      agent_runs: [
+        {
+          id: "r-stale",
+          machine_id: "mac-1",
+          terminal_id: "t-stale",
+          agent: "claude",
+          cwd: "/srv/app",
+          status: "working",
+          started_at_ms: now - 40 * 60_000,
+          updated_at_ms: now - 36 * 60_000,
+        },
+        {
+          id: "r-bg-tool",
+          machine_id: "mac-1",
+          terminal_id: "t-bg-tool",
+          agent: "claude",
+          cwd: "/srv/app",
+          status: "working",
+          started_at_ms: now - 30_000,
+          updated_at_ms: now - 8_000,
+        },
+        {
+          id: "r-title",
+          machine_id: "mac-1",
+          terminal_id: "t-title",
+          agent: "claude",
+          cwd: "/srv/app",
+          status: "working",
+          started_at_ms: now - 25_000,
+          updated_at_ms: now - 5_000,
+        },
+        {
+          id: "r-finished",
+          machine_id: "mac-1",
+          terminal_id: "t-finished",
+          agent: "claude",
+          cwd: "/srv/app",
+          status: "working",
+          started_at_ms: now - 120_000,
+          updated_at_ms: now - 60_000,
+        },
+      ],
+    };
+
+    const map = buildThreadLiveActivityMap({
+      threads: [
+        makeThread("t-stale", "ZAL-36"),
+        makeThread("t-bg-tool", "Background task"),
+        makeThread("t-title", "horow theme update"),
+        makeThread("t-finished", "horow theme update"),
+      ],
+      hubSnapshot: snapshot,
+      transcriptsByThread: {
+        "t-finished": [
+          {
+            id: "m-done",
+            role: "agent",
+            text: "还没好，metafield 还没写入。",
+            at_ms: now - 59_000,
+          },
+        ],
+      },
+      backgroundTailByThread: {
+        "t-bg-tool": [
+          {
+            id: "m-bg",
+            role: "tool",
+            tool_name: "Bash",
+            text: "curl -s https://app.zalify.com/health",
+            at_ms: now - 6_000,
+          },
+        ],
+      },
+      isZh: true,
+      nowMs: now,
+    });
+
+    // 36-minute-old stale `working` run is NOT falsely marked working
+    expect(map.has("t-stale")).toBe(false);
+    // Finished agent reply newer than run.updated_at_ms is NOT falsely marked working
+    expect(map.has("t-finished")).toBe(false);
+    // Background non-active thread gets exact tool summary from backgroundTail
+    expect(map.get("t-bg-tool")).toMatchObject({
+      state: "working",
+      summary: "Bash: curl -s https://app.zalify.com/health",
+      isTooling: true,
+    });
+    // Live CLI terminal title surfaces cleanly (with spinner glyph stripped)
+    expect(map.get("t-title")).toMatchObject({
+      state: "working",
+      summary: "Checking Shopify metafield cache",
+    });
   });
 });

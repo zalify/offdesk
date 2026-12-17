@@ -71,6 +71,7 @@ import {
   resolveApprovalPromptPreview,
 } from "@/lib/chatApprovalAndMcp";
 import { PrecisionChatStepsPanel } from "./PrecisionChatStepsPanel.web";
+import { AiWaveLoader } from "./PrecisionThreadActivity.web";
 import { PrecisionConfirmCard } from "./PrecisionConfirmCard.web";
 import { PrecisionQuestionCard } from "./PrecisionQuestionCard.web";
 import "./PrecisionChatPane.css";
@@ -886,36 +887,19 @@ export function PrecisionChatPane({
             {agentActivity?.busy ? (
               <div
                 className={cn(
-                  "inline-flex w-fit items-center gap-2.5 rounded-xl border border-border-outline bg-background px-3 py-2 text-[13px] font-medium text-foreground-muted",
+                  "inline-flex max-w-full w-fit items-center gap-2.5 rounded-xl border border-border-outline bg-background px-3 py-2 text-[13px] font-medium text-foreground-muted",
                   agentActivity.sending &&
                     "self-end rounded-[16px_6px_16px_16px] border-transparent bg-surface-hover/65 text-foreground-secondary",
                 )}
                 data-testid="coss-agent-thinking"
               >
-                <span
-                  className="inline-flex items-center gap-1"
-                  aria-hidden="true"
-                >
-                  <span
-                    className={cn(
-                      "h-[5px] w-[5px] rounded-full animate-[coss-thinking-pulse_1.3s_infinite_ease-in-out]",
-                      agentActivity.stopping ? "bg-danger" : "bg-brand",
-                    )}
-                  />
-                  <span
-                    className={cn(
-                      "h-[5px] w-[5px] rounded-full animate-[coss-thinking-pulse_1.3s_infinite_ease-in-out] [animation-delay:0.16s]",
-                      agentActivity.stopping ? "bg-danger" : "bg-brand",
-                    )}
-                  />
-                  <span
-                    className={cn(
-                      "h-[5px] w-[5px] rounded-full animate-[coss-thinking-pulse_1.3s_infinite_ease-in-out] [animation-delay:0.32s]",
-                      agentActivity.stopping ? "bg-danger" : "bg-brand",
-                    )}
-                  />
-                </span>
-                <span>
+                <AiWaveLoader
+                  className={cn(
+                    "h-3",
+                    agentActivity.stopping ? "text-danger" : "text-brand",
+                  )}
+                />
+                <span className="min-w-0 truncate">
                   {agentActivity.sending
                     ? isZh
                       ? "正在发送消息…"
@@ -924,18 +908,20 @@ export function PrecisionChatPane({
                       ? isZh
                         ? "正在发送停止信号…"
                         : "Stopping…"
-                      : agentActivity.phase === "tooling"
-                        ? isZh
-                          ? `${activeBotName ? `${activeBotName} ` : ""}正在执行工具…`
-                          : `${activeBotName ? `${activeBotName} is running` : "Running"} tools…`
-                        : isZh
-                          ? `${activeBotName ? `${activeBotName} ` : ""}正在思考…`
-                          : `${activeBotName ? `${activeBotName} is thinking…` : "Thinking…"}`}
+                      : agentActivity.detail
+                        ? agentActivity.detail
+                        : agentActivity.phase === "tooling"
+                          ? isZh
+                            ? `${activeBotName ? `${activeBotName} ` : ""}正在执行工具…`
+                            : `${activeBotName ? `${activeBotName} is running` : "Running"} tools…`
+                          : isZh
+                            ? `${activeBotName ? `${activeBotName} ` : ""}正在思考…`
+                            : `${activeBotName ? `${activeBotName} is thinking…` : "Thinking…"}`}
                 </span>
                 {!agentActivity.sending &&
                 !agentActivity.stopping &&
                 agentActivity.startedAtMs ? (
-                  <span className="font-mono text-[11.5px] text-foreground-muted">
+                  <span className="shrink-0 font-mono text-[11.5px] text-foreground-muted">
                     {Math.max(1, Math.floor((nowTick - agentActivity.startedAtMs) / 1000))}s
                   </span>
                 ) : null}

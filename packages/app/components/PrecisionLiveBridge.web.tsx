@@ -368,9 +368,11 @@ export function PrecisionLiveBridge({
 
   const {
     transcriptsByThread,
+    backgroundTailByThread,
     transcriptLoadingId,
     pendingTurnSinceByThread,
     sendingByThread,
+    interruptedAtByThread,
     usageByThread,
     answeredQuestions,
     queuedByThread,
@@ -406,12 +408,16 @@ export function PrecisionLiveBridge({
         threads: records,
         hubSnapshot,
         transcriptsByThread,
+        backgroundTailByThread,
         pendingTurnSinceByThread,
         sendingByThread,
+        interruptedAtByThread,
         isZh,
       }),
     [
+      backgroundTailByThread,
       hubSnapshot,
+      interruptedAtByThread,
       isZh,
       pendingTurnSinceByThread,
       records,
@@ -1568,7 +1574,16 @@ export function PrecisionLiveBridge({
                 transcriptMessages={transcriptMessages}
                 fallbackMessages={threadMessages}
                 isLoadingTranscript={isLoadingTranscript}
-                agentActivity={resolveThreadAgentActivity(activeThread)}
+                agentActivity={(() => {
+                  const base = resolveThreadAgentActivity(activeThread);
+                  const live = activeThread
+                    ? threadLiveActivityById.get(activeThread.id)
+                    : undefined;
+                  if (base.busy && live?.summary) {
+                    return { ...base, detail: live.summary };
+                  }
+                  return base;
+                })()}
                 sessionUsage={
                   activeThread ? (usageByThread[activeThread.id] ?? null) : null
                 }
