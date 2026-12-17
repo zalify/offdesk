@@ -1,9 +1,37 @@
 ---
-// The homepage, in any language. The words are in src/i18n/<lang>.ts; the
-// pages under src/pages/ only pick the language.
+// The homepage, in any language. Built directly with Offdesk's authentic
+// Coss UI (@base-ui/react) primitives: Frame, FramePanel, CardFrame, Card,
+// Tabs, Table (card variant), Badge, Button, and Kbd.
 import { existsSync } from "node:fs";
 import Site from "../layouts/Site.astro";
 import Icon from "./Icon.astro";
+import { HeroWorkbench } from "./HeroWorkbench";
+import { CommandBar } from "./CommandBar";
+import { LinkButton } from "./LinkButton";
+import { Badge } from "./ui/badge";
+import {
+  Card,
+  CardFrame,
+  CardFrameAction,
+  CardFrameHeader,
+  CardFrameTitle,
+  CardPanel,
+} from "./ui/card";
+import {
+  Frame,
+  FrameFooter,
+  FrameHeader,
+  FramePanel,
+  FrameTitle,
+} from "./ui/frame";
+import {
+  Table,
+  TableBody,
+  TableCell,
+  TableHead,
+  TableHeader,
+  TableRow,
+} from "./ui/table";
 import { t, around, localize, type Locale } from "../i18n";
 import en from "../i18n/en";
 
@@ -12,10 +40,7 @@ interface Props {
 }
 const { locale } = Astro.props;
 const { chrome, home: c } = t(locale);
-const copyLabel = chrome.copy.replace(/^\[|\]$/g, "");
 
-// The hero GIF is not committed yet (see docs/media/README.md). Until it is,
-// a real phone screenshot stands in; the GIF wins when it appears.
 const hasHero = existsSync(new URL("../../public/media/hero.gif", import.meta.url));
 const hasStill = existsSync(new URL("../../public/media/phone-terminal.png", import.meta.url));
 const hasIphone = existsSync(new URL("../../public/media/phone-ios.jpg", import.meta.url));
@@ -39,518 +64,570 @@ const join = [
   "  --token <token>",
 ].join("\n");
 
-const orchestration = `T=$(offdesk open nas --cwd ~/app --cmd claude --json | jq -r .id)
-offdesk send $T \\
-  "fix the type errors in src/auth.ts; stop when tests pass"
-offdesk wait $T --silence 5000 --timeout 600
-offdesk read $T --lines 80`;
+const agentCli = `# Agents collaborate natively with the workspace
+offdesk item create "Ship v0.51.0 release"
+offdesk draft write --title "Release Plan" < plan.md
+offdesk ask "Publish v0.51.0 to TestFlight?" --options "Approve,Hold"
+offdesk memory add "release-signing" "Always notarize universal DMG"`;
 
-const agents = ["Claude Code", "Codex", "OpenCode", "Gemini CLI", "Aider", "vim", "htop", "pnpm dev", c.more.agents.anyCli];
+const agents = [
+  "Claude Code",
+  "Codex",
+  "Gemini CLI",
+  "OpenCode",
+  "Aider",
+  "MCP Servers",
+  "Git Worktrees",
+  "tmux",
+  c.more.agents.anyCli,
+];
 
-// Every cell is from the vendor's own documentation, checked 2026-09-01.
-// Sources are in README.md, under the same table. The first row is Offdesk.
-const projects = ["Offdesk", "Claude Code Remote Control", "VibeTunnel", "Happy Coder", "Omnara", "Orca"];
+const projects = [
+  "Offdesk",
+  "Claude Code Remote Control",
+  "VibeTunnel",
+  "Happy Coder",
+  "Omnara",
+  "Orca",
+];
 const rows = projects.map((name, i) => ({
   name,
   self: i === 0,
-  cells: c.compare.rows[i].map((html, j) => ({ html, dim: /not documented/i.test(en.home.compare.rows[i][j]) })),
+  cells: c.compare.rows[i].map((html, j) => ({
+    html,
+    dim: /not documented/i.test(en.home.compare.rows[i][j]),
+  })),
 }));
 
 const how = [
-  { label: "01", code: "offdesk-hub", icon: "server" as const },
-  { label: "02", code: "offdesk-node · tmux", icon: "cpu" as const },
-  { label: "03", code: "browser · phone · desktop · offdesk", icon: "layers" as const },
+  { label: "01", code: "offdesk-hub · SQLite", icon: "server" as const },
+  { label: "02", code: "offdesk-node · WebSocket", icon: "cpu" as const },
+  { label: "03", code: "Coss UI · Tauri · Swift · CLI", icon: "layers" as const },
 ].map((item, i) => ({ ...item, ...c.how.items[i] }));
 
 const [releaseBefore, releaseAfter] = around(c.download.linux.meta, "release");
 ---
 
 <Site title={c.title} description={c.description} page="home" locale={locale}>
-  <!-- Hero: precision monochrome editorial claim + live dual-device showcase -->
-  <section class="relative overflow-hidden">
-    <div class="hero-backdrop pointer-events-none absolute inset-0" aria-hidden="true"></div>
-    <div class="wrap relative grid grid-cols-1 items-center gap-12 pt-14 pb-16 md:pt-20 md:pb-20 lg:grid-cols-12 lg:gap-10">
-      <div class="flex min-w-0 flex-col gap-6 lg:col-span-6">
-        <div class="eyebrow">
-          <span class="live-dot" aria-hidden="true"></span>
-          <span>open source · tmux · websocket</span>
-        </div>
+  <!-- Hero: Editorial centered/split Coss UI pitch + Interactive Workbench -->
+  <section class="border-b">
+    <div class="wrap flex min-w-0 flex-col gap-10 pt-14 pb-16 md:pt-20 md:pb-20">
+      <div class="mx-auto flex w-full min-w-0 max-w-[880px] flex-col items-center gap-5 text-center">
+        <Badge variant="outline" size="lg" className="gap-2 rounded-full px-3 font-mono text-xs text-muted-foreground">
+          <span class="size-1.5 rounded-full bg-success" aria-hidden="true"></span>
+          <span>{c.hero.badge}</span>
+        </Badge>
 
-        <h1 class="display text-[38px] leading-[1.06] sm:text-[48px] lg:text-[54px]">
+        <h1 class="display text-[34px] leading-[1.08] sm:text-[48px] lg:text-[56px]">
           <Fragment set:html={c.hero.title} />
         </h1>
 
-        <p class="prose-lead max-w-[540px]" set:html={c.hero.lead} />
+        <p class="prose-lead max-w-[640px]" set:html={c.hero.lead} />
 
-        <div class="flex flex-wrap items-center gap-3 pt-1">
-          <a href="/mac" class="btn-primary btn-lg">
-            <Icon name="apple" class="h-4 w-4" />
+        <div class="flex flex-wrap items-center justify-center gap-2.5 pt-1">
+          <LinkButton href="/mac" variant="default" size="lg">
+            <Icon name="apple" class="size-4" />
             <span>{c.hero.downloadMac}</span>
-          </a>
-          <a href="#download" class="btn btn-lg">
+          </LinkButton>
+          <LinkButton href="#download" variant="outline" size="lg">
             <span>{c.hero.allDownloads}</span>
-            <Icon name="arrow-right" class="h-4 w-4 text-subtle" />
-          </a>
+            <Icon name="arrow-right" class="size-4" />
+          </LinkButton>
         </div>
 
-        <div class="flex flex-col gap-2.5 pt-1">
-          <div class="cmd cmd-dark max-w-[520px]">
-            <pre><code><span class="cmd-prompt">$ </span>{install}</code></pre>
-            <button type="button" class="cmd-copy" data-copy={install} aria-label={c.hero.copyInstallLabel}>
-              <Icon name="copy" class="h-3.5 w-3.5" />
-              <span data-copy-label>{copyLabel}</span>
-            </button>
-          </div>
-          <p class="max-w-[520px] text-[13px] leading-[1.55] text-subtle" set:html={c.hero.note} />
+        <div class="flex w-full min-w-0 max-w-[540px] flex-col items-center gap-2 pt-1">
+          <CommandBar
+            client:visible
+            command={install}
+            copyLabel={chrome.copy}
+            copiedLabel={chrome.copied}
+            copyFailedLabel={chrome.copyFailed}
+            ariaLabel={c.hero.copyInstallLabel}
+            className="w-full text-left"
+          />
+          <p class="text-[12.5px] leading-[1.55] text-muted-foreground" set:html={c.hero.note} />
         </div>
       </div>
 
-      <figure class="flex min-w-0 flex-col gap-3 lg:col-span-6">
-        <!-- Precision dual-pane product showcase: CLI agent + phone companion -->
-        <div class="term-frame" lang="en">
-          <div class="flex items-center justify-between border-b border-white/[0.08] bg-white/[0.025] px-4 py-2.5">
-            <div class="flex items-center gap-1.5" aria-hidden="true">
-              <span class="h-2.5 w-2.5 rounded-full bg-white/15"></span>
-              <span class="h-2.5 w-2.5 rounded-full bg-white/15"></span>
-              <span class="h-2.5 w-2.5 rounded-full bg-white/15"></span>
-            </div>
-            <span class="font-mono text-[11px] text-zinc-400">offdesk · shared session</span>
-            <span class="inline-flex items-center gap-1.5 rounded-full border border-emerald-500/25 bg-emerald-500/10 px-2 py-0.5 font-mono text-[10.5px] text-emerald-400">
-              <span class="h-1.5 w-1.5 rounded-full bg-emerald-400"></span>
-              live
-            </span>
-          </div>
-
-          <div class="grid grid-cols-1 sm:grid-cols-2">
-            <!-- Left pane: agent via CLI -->
-            <div class="flex flex-col border-b border-white/[0.08] sm:border-r sm:border-b-0">
-              <div class="flex items-center justify-between border-b border-white/[0.06] px-3.5 py-2 text-[11px] text-zinc-400">
-                <span class="font-medium text-zinc-300">agent@laptop</span>
-                <span class="text-zinc-500">cli</span>
-              </div>
-              <div class="flex flex-col gap-1 px-3.5 py-4 text-[11.5px] leading-[19.5px] text-zinc-200">
-                <div><span class="text-zinc-500">$</span> <span class="text-white">T=$(offdesk open nas \</span></div>
-                <div class="pl-3.5 text-zinc-300">--cwd ~/app --cmd claude \</div>
-                <div class="pl-3.5 text-zinc-300">--json | jq -r .id)</div>
-                <div class="mt-1"><span class="text-zinc-500">$</span> <span class="text-white">offdesk send $T \</span></div>
-                <div class="pl-3.5 text-zinc-400">"fix the type errors in</div>
-                <div class="pl-3.5 text-zinc-400">&nbsp;src/auth.ts; stop when</div>
-                <div class="pl-3.5 text-zinc-400">&nbsp;tests pass"</div>
-                <div class="mt-1"><span class="text-zinc-500">$</span> <span class="text-white">offdesk wait $T --silence 5000</span></div>
-                <div class="mt-1 inline-flex items-center gap-1.5 text-zinc-500">
-                  <span class="h-1.5 w-1.5 rounded-full bg-zinc-500"></span>
-                  waiting…
-                </div>
-              </div>
-            </div>
-
-            <!-- Right pane: you on phone -->
-            <div class="flex flex-col bg-white/[0.015]">
-              <div class="flex items-center justify-between border-b border-white/[0.06] px-3.5 py-2 text-[11px]">
-                <span class="inline-flex items-center gap-1.5 font-medium text-zinc-200">
-                  <svg width="14" height="14" viewBox="0 0 160 160" fill="none" aria-hidden="true">
-                    <rect x="2" y="2" width="156" height="156" rx="38" fill="#242429" />
-                    <g transform="translate(22 22) scale(0.725)">
-                      <path d="M32 119H96A11 11 0 0 1 96 141H32A11 11 0 0 1 32 119Z" fill="#A4A4AE" />
-                      <path d="M96 17A43 43 0 1 1 96 103A43 43 0 1 1 96 17ZM96 41A19 19 0 1 0 96 79A19 19 0 1 0 96 41Z" fill="#FFFFFF" fill-rule="evenodd" />
-                    </g>
-                  </svg>
-                  you@phone
-                </span>
-                <span class="text-emerald-400">● same terminal</span>
-              </div>
-              <div class="flex min-h-[296px] flex-1 flex-col gap-1 px-3.5 py-4 text-[11.5px] leading-[19.5px] sm:min-h-[330px]">
-                <div class="text-zinc-500">claude · ~/app · nas</div>
-                <div class="my-1 inline-flex items-center gap-1.5 self-start rounded-[6px] border border-white/[0.1] bg-white/[0.04] px-2 py-0.5 text-[10.5px] text-zinc-300">
-                  <span class="h-1.5 w-1.5 rounded-full bg-emerald-400" aria-hidden="true"></span>
-                  opened by agent · cli
-                </div>
-                <div class="text-zinc-500">&gt; fix the type errors…</div>
-                <div class="text-zinc-200">● Edited src/auth.ts <span class="text-emerald-400">+6</span> <span class="text-rose-400">−3</span></div>
-                <div class="text-zinc-200">● Bash pnpm install</div>
-
-                <div class="mt-2.5 rounded-[9px] border border-amber-400/25 bg-amber-400/[0.08] px-3 py-2 text-[11px] leading-[17px]">
-                  <div class="font-medium text-amber-300">? Allow network access for npm install?</div>
-                  <div class="mt-0.5 text-zinc-400">❯ 1. Yes&nbsp;&nbsp;&nbsp;2. No</div>
-                </div>
-
-                <div class="grow"></div>
-                <div class="mt-3 grid grid-cols-2 gap-2 font-sans" aria-hidden="true">
-                  <span class="flex h-[34px] items-center justify-center rounded-[8px] border border-white/[0.14] bg-white/[0.04] font-mono text-[11.5px] font-medium text-zinc-200">Enter ↵</span>
-                  <span class="flex h-[34px] items-center justify-center rounded-[8px] bg-white text-[12px] font-semibold text-zinc-950">Take control</span>
-                </div>
-              </div>
-            </div>
-          </div>
-        </div>
-        <figcaption class="text-center text-[12.5px] text-subtle lg:text-left" set:html={c.hero.figcaption} />
+      <!-- Interactive Coss UI Offdesk Workbench Showcase -->
+      <figure class="mx-auto flex w-full max-w-[1000px] flex-col gap-3">
+        <HeroWorkbench client:load labels={c.workbench} />
+        <figcaption class="text-center text-xs text-muted-foreground" set:html={c.hero.figcaption} />
       </figure>
     </div>
   </section>
 
-  <!-- Proof strip: 5 key facts at a glance -->
-  <section aria-label={c.proofLabel} class="border-y border-line bg-bg-subtle">
-    <ul class="wrap grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5">
-      {c.proof.map((p, i) => (
-        <li class:list={[
-          "flex flex-col gap-1 py-4 lg:py-5",
-          i > 0 && "border-t border-line sm:border-t-0",
-          i % 2 === 1 && "sm:border-l sm:border-line sm:pl-5",
-          i >= 2 && "sm:border-t sm:border-line lg:border-t-0",
-          i > 0 && "lg:border-l lg:border-line lg:pl-5",
-        ]}>
-          <span class="font-mono text-[11.5px] font-medium tracking-[0.02em] text-subtle" set:html={p.key} />
-          <span class="text-[14px] font-medium text-text" set:html={p.value} />
-        </li>
-      ))}
-    </ul>
+  <!-- Proof strip: 5 Coss FramePanels inside one unified Frame -->
+  <section aria-label={c.proofLabel} class="wrap pt-12">
+    <Frame>
+      <ul class="grid grid-cols-1 gap-1 sm:grid-cols-2 lg:grid-cols-5">
+        {c.proof.map((p) => (
+          <li class="flex">
+            <FramePanel className="flex w-full flex-col gap-1 p-4">
+              <span class="font-mono text-[11.5px] font-medium text-muted-foreground" set:html={p.key} />
+              <span class="text-sm font-medium text-foreground" set:html={p.value} />
+            </FramePanel>
+          </li>
+        ))}
+      </ul>
+    </Frame>
   </section>
 
-  <!-- Three beats: who does what with the one terminal -->
-  <section class="wrap flex flex-col gap-8 py-20 md:py-24">
-    <div class="flex flex-col gap-3">
+  <!-- Three Core Pillars: Coss CardFrame grid -->
+  <section class="wrap flex flex-col gap-7 py-20">
+    <div class="flex flex-col gap-2.5">
+      <Badge variant="secondary" className="self-start font-mono text-[11px]">{c.beats.kicker}</Badge>
       <h2 class="h2 max-w-[680px]" set:html={c.beats.title} />
     </div>
-    <ol class="bento-grid grid-cols-1 md:grid-cols-3">
+    <ol class="grid grid-cols-1 gap-4 md:grid-cols-3">
       {c.beats.items.map((b) => (
-        <li class="flex flex-col gap-3 p-7">
-          <span class="inline-flex self-start rounded-[6px] border border-line bg-bg-subtle px-2 py-0.5 font-mono text-[11px] font-medium text-subtle" set:html={b.label} />
-          <h3 class="h3 mt-1" set:html={b.title} />
-          <p class="prose-body" set:html={b.body} />
+        <li class="flex">
+          <CardFrame className="w-full">
+            <CardFrameHeader className="px-5 py-3">
+              <CardFrameTitle className="font-mono text-xs font-medium text-muted-foreground">
+                <Fragment set:html={b.label} />
+              </CardFrameTitle>
+            </CardFrameHeader>
+            <Card className="flex-1">
+              <CardPanel className="flex flex-col gap-2.5 p-5">
+                <h3 class="h3" set:html={b.title} />
+                <p class="prose-body" set:html={b.body} />
+              </CardPanel>
+            </Card>
+          </CardFrame>
         </li>
       ))}
     </ol>
   </section>
 
-  <!-- First setup, on the machine at home -->
-  <section id="start" class="border-t border-line">
-    <div class="wrap flex flex-col gap-8 py-20 md:py-24">
-      <div class="flex flex-col gap-3">
-        <p class="section-kicker">get-started</p>
+  <!-- First setup: 3 steps inside a Coss Frame -->
+  <section id="start" class="border-t bg-sidebar/50">
+    <div class="wrap flex flex-col gap-7 py-20">
+      <div class="flex flex-col gap-2.5">
+        <Badge variant="outline" className="self-start font-mono text-[11px]">Quickstart</Badge>
         <h2 class="h2 max-w-[680px]" set:html={c.start.title} />
       </div>
-      <ol class="bento-grid grid-cols-1 lg:grid-cols-3">
-        {c.start.steps.map((step, i) => (
-          <li class="flex min-w-0 flex-col gap-3 p-7">
-            <span class="inline-flex self-start rounded-[6px] border border-line bg-bg-subtle px-2 py-0.5 font-mono text-[11px] font-medium text-subtle" set:html={step.label} />
-            <h3 class="h3 mt-1" set:html={step.title} />
-            <p class="prose-body" set:html={step.body} />
-            {i === 0 && (
-              <div class="cmd cmd-dark mt-2">
-                <pre class="text-[12px]"><code><span class="cmd-prompt">$ </span>{install}</code></pre>
-                <button type="button" class="cmd-copy" data-copy={install} aria-label={c.hero.copyInstallLabel}>
-                  <Icon name="copy" class="h-3.5 w-3.5" />
-                  <span data-copy-label>{copyLabel}</span>
-                </button>
-              </div>
-            )}
-          </li>
-        ))}
-      </ol>
-      <div class="flex flex-wrap items-center gap-2.5">
-        <a href={docs} class="btn-primary">
-          <span>{c.start.readGuide}</span>
-          <Icon name="arrow-right" class="h-4 w-4" />
-        </a>
-        <a href={ios} class="btn">{c.start.iphone}</a>
-        <a href={apk} class="btn">{c.start.android}</a>
-        <span class="ml-1 text-[13.5px] text-subtle" set:html={c.start.orBrowser} />
-      </div>
+
+      <Frame>
+        <ol class="grid grid-cols-1 gap-1 lg:grid-cols-3">
+          {c.start.steps.map((step, i) => (
+            <li class="flex min-w-0">
+              <FramePanel className="flex w-full min-w-0 flex-col gap-3 p-6">
+                <Badge variant="secondary" size="sm" className="self-start font-mono">
+                  <Fragment set:html={step.label} />
+                </Badge>
+                <h3 class="h3" set:html={step.title} />
+                <p class="prose-body grow" set:html={step.body} />
+                {i === 0 && (
+                  <CommandBar
+                    client:visible
+                    command={install}
+                    copyLabel={chrome.copy}
+                    copiedLabel={chrome.copied}
+                    copyFailedLabel={chrome.copyFailed}
+                    ariaLabel={c.hero.copyInstallLabel}
+                    className="mt-1"
+                  />
+                )}
+              </FramePanel>
+            </li>
+          ))}
+        </ol>
+        <FrameFooter className="flex flex-wrap items-center gap-2.5 px-4 py-3">
+          <LinkButton href={docs} variant="default" size="sm">
+            <span>{c.start.readGuide}</span>
+            <Icon name="arrow-right" class="size-3.5" />
+          </LinkButton>
+          <LinkButton href={ios} variant="outline" size="sm">{c.start.iphone}</LinkButton>
+          <LinkButton href={apk} variant="outline" size="sm">{c.start.android}</LinkButton>
+          <span class="ml-1 text-xs text-muted-foreground" set:html={c.start.orBrowser} />
+        </FrameFooter>
+      </Frame>
     </div>
   </section>
 
-  <!-- Download: every client, one place -->
-  <section id="download" class="border-y border-line bg-bg-subtle">
-    <div class="wrap flex flex-col gap-8 py-20 md:py-24">
-      <div class="flex flex-col gap-3">
-        <p class="section-kicker">download</p>
+  <!-- Download: Every client inside a Coss Frame matrix -->
+  <section id="download" class="border-t">
+    <div class="wrap flex flex-col gap-7 py-20">
+      <div class="flex flex-col gap-2.5">
+        <Badge variant="outline" className="self-start font-mono text-[11px]">Download</Badge>
         <h2 class="h2 max-w-[680px]" set:html={c.download.title} />
         <p class="prose-lead max-w-2xl" set:html={c.download.lead} />
       </div>
 
-      <div class="grid grid-cols-1 gap-4 md:grid-cols-2 lg:grid-cols-3">
-        <!-- macOS (featured) -->
-        <div class="panel panel-interactive flex flex-col gap-3.5 p-6 ring-1 ring-control/40">
-          <div class="flex items-center justify-between gap-2">
-            <div class="flex items-center gap-2.5">
-              <span class="inline-flex h-8 w-8 items-center justify-center rounded-[8px] border border-line bg-bg-subtle text-text">
-                <Icon name="apple" class="h-4 w-4" />
-              </span>
-              <h3 class="h3">macOS</h3>
+      <Frame>
+        <div class="grid grid-cols-1 gap-1 md:grid-cols-2 lg:grid-cols-3">
+          <!-- macOS -->
+          <FramePanel className="flex flex-col gap-3.5 p-5">
+            <div class="flex items-center justify-between gap-2">
+              <div class="flex items-center gap-2.5">
+                <span class="flex size-8 items-center justify-center rounded-lg border bg-muted/60 text-foreground">
+                  <Icon name="apple" class="size-4" />
+                </span>
+                <h3 class="h3">macOS</h3>
+              </div>
+              <Badge variant="default" size="sm">Hub + Client</Badge>
             </div>
-            <span class="rounded-full border border-line bg-bg-subtle px-2 py-0.5 font-mono text-[10.5px] text-subtle">Hub + Client</span>
-          </div>
-          <p class="prose-body grow" set:html={c.download.mac.body} />
-          <div class="flex flex-col gap-2 pt-1">
-            <a href="/mac" class="btn-primary self-start">{c.download.mac.button}</a>
-            <p class="font-mono text-[11.5px] text-subtle" set:html={c.download.mac.meta} />
-          </div>
-        </div>
+            <p class="prose-body grow" set:html={c.download.mac.body} />
+            <div class="flex flex-col gap-2 pt-1">
+              <LinkButton href="/mac" variant="default" className="self-start">
+                <span>{c.download.mac.button}</span>
+                <Icon name="arrow-right" class="size-3.5" />
+              </LinkButton>
+              <p class="font-mono text-[11.5px] text-muted-foreground" set:html={c.download.mac.meta} />
+            </div>
+          </FramePanel>
 
-        <!-- Windows -->
-        <div class="panel panel-interactive flex flex-col gap-3.5 p-6">
-          <div class="flex items-center gap-2.5">
-            <span class="inline-flex h-8 w-8 items-center justify-center rounded-[8px] border border-line bg-bg-subtle text-text">
-              <Icon name="windows" class="h-4 w-4" />
-            </span>
-            <h3 class="h3">Windows</h3>
-          </div>
-          <p class="prose-body grow" set:html={c.download.windows.body} />
-          <div class="flex flex-col gap-2 pt-1">
-            <a href="/windows" class="btn self-start">{c.download.windows.button}</a>
-            <p class="font-mono text-[11.5px] text-subtle">x64 · .msi</p>
-          </div>
-        </div>
+          <!-- Windows -->
+          <FramePanel className="flex flex-col gap-3.5 p-5">
+            <div class="flex items-center gap-2.5">
+              <span class="flex size-8 items-center justify-center rounded-lg border bg-muted/60 text-foreground">
+                <Icon name="windows" class="size-4" />
+              </span>
+              <h3 class="h3">Windows</h3>
+            </div>
+            <p class="prose-body grow" set:html={c.download.windows.body} />
+            <div class="flex flex-col gap-2 pt-1">
+              <LinkButton href="/windows" variant="outline" className="self-start">
+                <span>{c.download.windows.button}</span>
+                <Icon name="arrow-right" class="size-3.5" />
+              </LinkButton>
+              <p class="font-mono text-[11.5px] text-muted-foreground">x64 · .msi</p>
+            </div>
+          </FramePanel>
 
-        <!-- Linux -->
-        <div class="panel panel-interactive flex flex-col gap-3.5 p-6">
-          <div class="flex items-center gap-2.5">
-            <span class="inline-flex h-8 w-8 items-center justify-center rounded-[8px] border border-line bg-bg-subtle text-text">
-              <Icon name="linux" class="h-4 w-4" />
-            </span>
-            <h3 class="h3">Linux</h3>
-          </div>
-          <p class="prose-body grow" set:html={c.download.linux.body} />
-          <div class="flex flex-col gap-2 pt-1">
-            <a href="/linux" class="btn self-start">{c.download.linux.button}</a>
-            <p class="font-mono text-[11.5px] text-subtle">
-              <Fragment set:html={releaseBefore} /><a href="/desktop" class="text-text underline decoration-control underline-offset-4 hover:decoration-text" set:html={c.download.linux.release} /><Fragment set:html={releaseAfter} />
-            </p>
-          </div>
-        </div>
+          <!-- Linux -->
+          <FramePanel className="flex flex-col gap-3.5 p-5">
+            <div class="flex items-center gap-2.5">
+              <span class="flex size-8 items-center justify-center rounded-lg border bg-muted/60 text-foreground">
+                <Icon name="linux" class="size-4" />
+              </span>
+              <h3 class="h3">Linux</h3>
+            </div>
+            <p class="prose-body grow" set:html={c.download.linux.body} />
+            <div class="flex flex-col gap-2 pt-1">
+              <LinkButton href="/linux" variant="outline" className="self-start">
+                <span>{c.download.linux.button}</span>
+                <Icon name="arrow-right" class="size-3.5" />
+              </LinkButton>
+              <p class="font-mono text-[11.5px] text-muted-foreground">
+                <Fragment set:html={releaseBefore} /><a href="/desktop" class="font-medium text-foreground underline decoration-input underline-offset-4 hover:decoration-foreground" set:html={c.download.linux.release} /><Fragment set:html={releaseAfter} />
+              </p>
+            </div>
+          </FramePanel>
 
-        <!-- iPhone -->
-        <div class="panel panel-interactive flex flex-col gap-3.5 p-6">
-          <div class="flex items-center gap-2.5">
-            <span class="inline-flex h-8 w-8 items-center justify-center rounded-[8px] border border-line bg-bg-subtle text-text">
-              <Icon name="apple" class="h-4 w-4" />
-            </span>
-            <h3 class="h3">iPhone</h3>
-          </div>
-          <p class="prose-body grow" set:html={c.download.iphone.body} />
-          <a href={ios} class="btn self-start">{c.download.iphone.button}</a>
-        </div>
+          <!-- iPhone -->
+          <FramePanel className="flex flex-col gap-3.5 p-5">
+            <div class="flex items-center justify-between gap-2">
+              <div class="flex items-center gap-2.5">
+                <span class="flex size-8 items-center justify-center rounded-lg border bg-muted/60 text-foreground">
+                  <Icon name="apple" class="size-4" />
+                </span>
+                <h3 class="h3">iPhone &amp; iPad</h3>
+              </div>
+              <Badge variant="outline" size="sm">TestFlight</Badge>
+            </div>
+            <p class="prose-body grow" set:html={c.download.iphone.body} />
+            <LinkButton href={ios} variant="outline" className="self-start">
+              <span>{c.download.iphone.button}</span>
+              <Icon name="arrow-up-right" class="size-3.5" />
+            </LinkButton>
+          </FramePanel>
 
-        <!-- Android -->
-        <div class="panel panel-interactive flex flex-col gap-3.5 p-6">
-          <div class="flex items-center gap-2.5">
-            <span class="inline-flex h-8 w-8 items-center justify-center rounded-[8px] border border-line bg-bg-subtle text-text">
-              <Icon name="smartphone" class="h-4 w-4" />
-            </span>
-            <h3 class="h3">Android</h3>
-          </div>
-          <p class="prose-body grow" set:html={c.download.android.body} />
-          <a href={apk} class="btn self-start">{c.download.android.button}</a>
-        </div>
+          <!-- Android -->
+          <FramePanel className="flex flex-col gap-3.5 p-5">
+            <div class="flex items-center justify-between gap-2">
+              <div class="flex items-center gap-2.5">
+                <span class="flex size-8 items-center justify-center rounded-lg border bg-muted/60 text-foreground">
+                  <Icon name="smartphone" class="size-4" />
+                </span>
+                <h3 class="h3">Android</h3>
+              </div>
+              <Badge variant="outline" size="sm">APK</Badge>
+            </div>
+            <p class="prose-body grow" set:html={c.download.android.body} />
+            <LinkButton href={apk} variant="outline" className="self-start">
+              <span>{c.download.android.button}</span>
+              <Icon name="arrow-right" class="size-3.5" />
+            </LinkButton>
+          </FramePanel>
 
-        <!-- CLI & Server -->
-        <div class="panel panel-interactive flex min-w-0 flex-col gap-3.5 p-6">
-          <div class="flex items-center gap-2.5">
-            <span class="inline-flex h-8 w-8 items-center justify-center rounded-[8px] border border-line bg-bg-subtle text-text">
-              <Icon name="terminal" class="h-4 w-4" />
-            </span>
-            <h3 class="h3" set:html={c.download.cli.title} />
-          </div>
-          <p class="prose-body grow" set:html={c.download.cli.body} />
-          <div class="cmd cmd-dark">
-            <pre class="text-[12px]"><code><span class="cmd-prompt">$ </span>{install}</code></pre>
-            <button type="button" class="cmd-copy" data-copy={install} aria-label={c.hero.copyInstallLabel}>
-              <Icon name="copy" class="h-3.5 w-3.5" />
-              <span data-copy-label>{copyLabel}</span>
-            </button>
-          </div>
+          <!-- Hub, Node & CLI -->
+          <FramePanel className="flex min-w-0 flex-col gap-3.5 p-5">
+            <div class="flex items-center justify-between gap-2">
+              <div class="flex items-center gap-2.5">
+                <span class="flex size-8 items-center justify-center rounded-lg border bg-muted/60 text-foreground">
+                  <Icon name="terminal" class="size-4" />
+                </span>
+                <h3 class="h3" set:html={c.download.cli.title} />
+              </div>
+              <Badge variant="secondary" size="sm">MIT</Badge>
+            </div>
+            <p class="prose-body grow" set:html={c.download.cli.body} />
+            <CommandBar
+              client:visible
+              command={install}
+              copyLabel={chrome.copy}
+              copiedLabel={chrome.copied}
+              copyFailedLabel={chrome.copyFailed}
+              ariaLabel={c.hero.copyInstallLabel}
+            />
+          </FramePanel>
         </div>
+      </Frame>
+    </div>
+  </section>
+
+  <!-- Architecture: Local-first Hub, Outbound Nodes, Native Clients -->
+  <section id="how" class="border-t bg-sidebar/50">
+    <div class="wrap flex flex-col gap-7 py-20">
+      <div class="flex flex-col gap-2.5">
+        <Badge variant="outline" className="self-start font-mono text-[11px]">Architecture</Badge>
+        <h2 class="h2 max-w-[680px]" set:html={c.how.title} />
       </div>
+
+      <Frame>
+        <ol class="grid grid-cols-1 gap-1 lg:grid-cols-3">
+          {how.map((item) => (
+            <li class="flex">
+              <FramePanel className="flex w-full flex-col gap-3 p-6">
+                <div class="flex items-center justify-between">
+                  <span class="flex size-8 items-center justify-center rounded-lg border bg-muted/60 text-foreground">
+                    <Icon name={item.icon} class="size-4" />
+                  </span>
+                  <span class="font-mono text-xs text-muted-foreground">{item.label}</span>
+                </div>
+                <h3 class="h3 mt-0.5" set:html={item.title} />
+                <p class="prose-body grow" set:html={item.body} />
+                <Badge variant="secondary" size="sm" className="mt-1 self-start font-mono">
+                  {item.code}
+                </Badge>
+              </FramePanel>
+            </li>
+          ))}
+        </ol>
+        <FrameFooter className="px-5 py-3.5">
+          <p class="prose-body max-w-3xl text-xs sm:text-[13.5px]" set:html={c.how.note} />
+        </FrameFooter>
+      </Frame>
     </div>
   </section>
 
-  <!-- How it works -->
-  <section id="how" class="wrap flex flex-col gap-8 py-20 md:py-24">
-    <div class="flex flex-col gap-3">
-      <p class="section-kicker">how-it-works</p>
-      <h2 class="h2 max-w-[680px]" set:html={c.how.title} />
-    </div>
-    <ol class="bento-grid grid-cols-1 lg:grid-cols-3">
-      {how.map((item) => (
-        <li class="flex flex-col gap-3 p-7">
-          <div class="flex items-center justify-between">
-            <span class="inline-flex h-8 w-8 items-center justify-center rounded-[8px] border border-line bg-bg-subtle text-text">
-              <Icon name={item.icon} class="h-4 w-4" />
-            </span>
-            <span class="font-mono text-[12px] text-subtle">{item.label}</span>
-          </div>
-          <h3 class="h3 mt-1" set:html={item.title} />
-          <p class="prose-body grow" set:html={item.body} />
-          <code class="mt-2 inline-flex self-start rounded-[6px] border border-line bg-bg-subtle px-2 py-0.5 font-mono text-[11.5px] text-subtle">{item.code}</code>
-        </li>
-      ))}
-    </ol>
-    <p class="prose-body max-w-2xl" set:html={c.how.note} />
-  </section>
-
-  <!-- Away from home: deployment, encryption, the tunnel -->
-  <section id="away" class="border-y border-line bg-bg-subtle">
-    <div class="wrap py-20 md:py-24">
-      <div class="grid grid-cols-1 items-start gap-10 lg:grid-cols-12 lg:gap-12">
+  <!-- Remote Access & Privacy -->
+  <section id="away" class="border-t">
+    <div class="wrap py-20">
+      <div class="grid grid-cols-1 items-start gap-10 lg:grid-cols-12">
         <div class="flex min-w-0 flex-col gap-4 lg:col-span-6">
-          <p class="section-kicker">remote-access</p>
+          <Badge variant="outline" className="self-start font-mono text-[11px]">Remote Access</Badge>
           <h2 class="h2" set:html={c.away.title} />
           {c.away.body.map((p) => <p class="prose-body" set:html={p} />)}
-          <div class="flex flex-wrap gap-2.5 pt-2">
-            <a href={localize("/tunnel/", locale)} class="btn-primary">
+          <div class="flex flex-wrap gap-2 pt-2">
+            <LinkButton href={localize("/tunnel/", locale)} variant="default" size="sm">
               <span>{c.away.tunnelGuide}</span>
-              <Icon name="arrow-right" class="h-4 w-4" />
-            </a>
-            <a href={`${repo}/blob/main/docs/setup-lan.md`} class="btn">{c.away.lanSetup}</a>
-            <a href={`${repo}/blob/main/docs/encrypted-connections.md`} class="btn">{c.away.pairing}</a>
-            <a href={`${repo}/blob/main/docs/managed-connections.md`} class="btn">{c.away.cloudSetup}</a>
+              <Icon name="arrow-right" class="size-3.5" />
+            </LinkButton>
+            <LinkButton href={`${repo}/blob/main/docs/setup-lan.md`} variant="outline" size="sm">{c.away.lanSetup}</LinkButton>
+            <LinkButton href={`${repo}/blob/main/docs/encrypted-connections.md`} variant="outline" size="sm">{c.away.pairing}</LinkButton>
+            <LinkButton href={`${repo}/blob/main/docs/managed-connections.md`} variant="outline" size="sm">{c.away.cloudSetup}</LinkButton>
           </div>
         </div>
 
         <div class="flex min-w-0 flex-col gap-4 lg:col-span-6">
-          <div class="panel flex min-w-0 flex-col gap-3.5 p-6">
-            <div class="flex items-center gap-2">
-              <Icon name="shield" class="h-4 w-4 text-subtle" />
-              <h3 class="h3 text-[15.5px]" set:html={c.away.homeTitle} />
-            </div>
-            <p class="prose-body" set:html={c.away.homeBody} />
-            <div class="cmd cmd-dark items-start">
-              <pre class="text-[12px]"><code>{tunnel.split("\n").map((line) => (<span class="block"><span class="cmd-prompt">$ </span>{line}</span>))}</code></pre>
-              <button type="button" class="cmd-copy" data-copy={tunnel} aria-label={c.away.copyTunnelLabel}>
-                <Icon name="copy" class="h-3.5 w-3.5" />
-                <span data-copy-label>{copyLabel}</span>
-              </button>
-            </div>
-            <p class="prose-body" set:html={c.away.homeAfter} />
-          </div>
+          <CardFrame>
+            <CardFrameHeader className="px-5 py-3">
+              <CardFrameTitle className="flex items-center gap-2 text-xs">
+                <Icon name="shield" class="size-3.5 text-muted-foreground" />
+                <span set:html={c.away.homeTitle} />
+              </CardFrameTitle>
+            </CardFrameHeader>
+            <Card>
+              <CardPanel className="flex flex-col gap-3.5 p-5">
+                <p class="prose-body" set:html={c.away.homeBody} />
+                <CommandBar
+                  client:visible
+                  command={tunnel}
+                  copyLabel={chrome.copy}
+                  copiedLabel={chrome.copied}
+                  copyFailedLabel={chrome.copyFailed}
+                  ariaLabel={c.away.copyTunnelLabel}
+                  multiline
+                />
+                <p class="prose-body text-[13.5px]" set:html={c.away.homeAfter} />
+              </CardPanel>
+            </Card>
+          </CardFrame>
 
-          <div class="panel flex flex-col gap-2.5 p-6">
-            <div class="flex items-center gap-2">
-              <h3 class="font-mono text-[15px] font-semibold text-text">offdesk.so</h3>
-              <span class="rounded-full border border-line bg-bg-subtle px-2.5 py-0.5 font-mono text-[11px] font-medium text-subtle" set:html={c.away.cloudBadge} />
-            </div>
-            <p class="prose-body" set:html={c.away.cloudBody} />
-          </div>
+          <CardFrame>
+            <CardFrameHeader className="px-5 py-3">
+              <CardFrameTitle className="font-mono text-xs">offdesk.so</CardFrameTitle>
+              <CardFrameAction>
+                <Badge variant="secondary" size="sm" set:html={c.away.cloudBadge} />
+              </CardFrameAction>
+            </CardFrameHeader>
+            <Card>
+              <CardPanel className="p-5">
+                <p class="prose-body" set:html={c.away.cloudBody} />
+              </CardPanel>
+            </Card>
+          </CardFrame>
         </div>
       </div>
     </div>
   </section>
 
-  <!-- More: other machines, any agent, the phone -->
-  <section id="more" class="wrap flex flex-col gap-8 py-20 md:py-24">
-    <div class="flex flex-col gap-3">
-      <p class="section-kicker">more</p>
-      <h2 class="h2 max-w-[680px]" set:html={c.more.title} />
-    </div>
+  <!-- More: Machines, Runtimes & Mobile Companion -->
+  <section id="more" class="border-t bg-sidebar/50">
+    <div class="wrap flex flex-col gap-7 py-20">
+      <div class="flex flex-col gap-2.5">
+        <Badge variant="outline" className="self-start font-mono text-[11px]">Ecosystem</Badge>
+        <h2 class="h2 max-w-[680px]" set:html={c.more.title} />
+      </div>
 
-    <div class="grid grid-cols-1 gap-4 lg:grid-cols-2">
-      <div class="panel flex min-w-0 flex-col gap-3.5 p-6">
-        <h3 class="h3" set:html={c.more.machines.title} />
-        <p class="prose-body" set:html={c.more.machines.body} />
-        <pre class="term-frame mt-auto overflow-x-auto rounded-[11px] px-4 py-3.5 text-[12px] leading-[20px]"><code>{join}</code></pre>
-      </div>
-      <div class="panel flex min-w-0 flex-col gap-3.5 p-6">
-        <h3 class="h3" set:html={c.more.agents.title} />
-        <p class="prose-body" set:html={c.more.agents.body} />
-        <ul class="mt-auto flex flex-wrap gap-2 pt-2">
-          {agents.map((a, i) => (
-            <li
-              class:list={[
-                "chip",
-                i === agents.length - 1 && "border-control bg-surface-2 font-semibold text-text",
-              ]}
-              set:html={a}
-            />
-          ))}
-        </ul>
-      </div>
-    </div>
+      <div class="grid grid-cols-1 gap-4 lg:grid-cols-2">
+        <CardFrame>
+          <CardFrameHeader className="px-5 py-3">
+            <CardFrameTitle className="text-xs font-medium text-muted-foreground">Multi-Machine Nodes</CardFrameTitle>
+          </CardFrameHeader>
+          <Card className="flex-1">
+            <CardPanel className="flex min-w-0 flex-col gap-3.5 p-5">
+              <h3 class="h3" set:html={c.more.machines.title} />
+              <p class="prose-body" set:html={c.more.machines.body} />
+              <CommandBar
+                client:visible
+                command={join}
+                copyLabel={chrome.copy}
+                copiedLabel={chrome.copied}
+                copyFailedLabel={chrome.copyFailed}
+                ariaLabel={c.hero.copyInstallLabel}
+                multiline
+                className="mt-auto"
+              />
+            </CardPanel>
+          </Card>
+        </CardFrame>
 
-    <div id="phone" class="panel flex flex-wrap items-center gap-x-12 gap-y-8 p-7 md:p-10">
-      <div class="flex min-w-0 flex-[999_1_400px] flex-col gap-4">
-        <h3 class="h2 text-[24px] md:text-[28px]" set:html={c.more.phone.title} />
-        {c.more.phone.body.map((p) => <p class="prose-body" set:html={p} />)}
-        <div class="flex flex-wrap gap-2.5 pt-2">
-          <a href={apk} class="btn-primary">{c.more.phone.android}</a>
-          <a href="https://offdesk.dev/apk/universal" class="btn">{c.more.phone.universal}</a>
-          <a href={ios} class="btn">{c.more.phone.iphone}</a>
-        </div>
+        <CardFrame>
+          <CardFrameHeader className="px-5 py-3">
+            <CardFrameTitle className="text-xs font-medium text-muted-foreground">AI Runtimes &amp; Tools</CardFrameTitle>
+          </CardFrameHeader>
+          <Card className="flex-1">
+            <CardPanel className="flex min-w-0 flex-col gap-3.5 p-5">
+              <h3 class="h3" set:html={c.more.agents.title} />
+              <p class="prose-body" set:html={c.more.agents.body} />
+              <ul class="mt-auto flex flex-wrap gap-2 pt-2">
+                {agents.map((a, i) => (
+                  <li>
+                    <Badge
+                      variant={i === agents.length - 1 ? "default" : "outline"}
+                      size="lg"
+                      className="font-mono text-xs"
+                    >
+                      <Fragment set:html={a} />
+                    </Badge>
+                  </li>
+                ))}
+              </ul>
+            </CardPanel>
+          </Card>
+        </CardFrame>
       </div>
-      {
-        hasHero ? (
-          <figure class="min-w-0 flex-[1_1_360px] overflow-hidden rounded-[14px] border border-line">
-            <img src="/media/hero.gif" alt={c.more.phone.heroAlt} width="1200" height="750" loading="lazy" class="block w-full" />
-          </figure>
-        ) : hasIphone || hasStill ? (
-          <figure class="mx-auto flex w-full max-w-[15.5rem] flex-[0_1_15.5rem] flex-col gap-3">
-            <div class="overflow-hidden rounded-[2.2rem] border border-white/15 bg-[#111113] p-2 shadow-[0_24px_48px_-14px_rgba(0,0,0,0.45)]">
-              {hasIphone ? (
-                <img src="/media/phone-ios.jpg" alt={c.more.phone.iosAlt} width="1179" height="2556" loading="lazy" class="block w-full rounded-[1.7rem]" />
-              ) : (
-                <img src="/media/phone-terminal.png" alt={c.more.phone.stillAlt} width="390" height="844" loading="lazy" class="block w-full rounded-[1.7rem]" />
-              )}
+
+      <Frame id="phone">
+        <FramePanel className="flex flex-wrap items-center gap-x-12 gap-y-8 p-6 md:p-9">
+          <div class="flex min-w-0 flex-[999_1_400px] flex-col gap-4">
+            <Badge variant="secondary" className="self-start font-mono text-[11px]">Mobile Companion</Badge>
+            <h3 class="h2 text-[24px] md:text-[28px]" set:html={c.more.phone.title} />
+            {c.more.phone.body.map((p) => <p class="prose-body" set:html={p} />)}
+            <div class="flex flex-wrap gap-2 pt-1">
+              <LinkButton href={apk} variant="default" size="sm">{c.more.phone.android}</LinkButton>
+              <LinkButton href="https://offdesk.dev/apk/universal" variant="outline" size="sm">{c.more.phone.universal}</LinkButton>
+              <LinkButton href={ios} variant="outline" size="sm">{c.more.phone.iphone}</LinkButton>
             </div>
-            <figcaption class="text-center text-[12.5px] text-subtle" set:html={c.more.phone.caption} />
-          </figure>
-        ) : null
-      }
+          </div>
+
+          {
+            hasHero ? (
+              <figure class="min-w-0 flex-[1_1_360px] overflow-hidden rounded-xl border">
+                <img src="/media/hero.gif" alt={c.more.phone.heroAlt} width="1200" height="750" loading="lazy" class="block w-full" />
+              </figure>
+            ) : hasIphone || hasStill ? (
+              <figure class="mx-auto flex w-full max-w-[15rem] flex-[0_1_15rem] flex-col gap-2.5">
+                <div class="overflow-hidden rounded-[2rem] border bg-[#111113] p-1.5 shadow-lg">
+                  {hasIphone ? (
+                    <img src="/media/phone-ios.jpg" alt={c.more.phone.iosAlt} width="1179" height="2556" loading="lazy" class="block w-full rounded-[1.6rem]" />
+                  ) : (
+                    <img src="/media/phone-terminal.png" alt={c.more.phone.stillAlt} width="390" height="844" loading="lazy" class="block w-full rounded-[1.6rem]" />
+                  )}
+                </div>
+                <figcaption class="text-center text-xs text-muted-foreground" set:html={c.more.phone.caption} />
+              </figure>
+            ) : null
+          }
+        </FramePanel>
+      </Frame>
     </div>
   </section>
 
-  <!-- For agents -->
-  <section id="agents" class="border-y border-line bg-bg-subtle">
-    <div class="wrap py-20 md:py-24">
-      <div class="grid grid-cols-1 items-center gap-10 lg:grid-cols-12 lg:gap-12">
+  <!-- For Agents: Native CLI & MCP Workflow -->
+  <section id="agents" class="border-t">
+    <div class="wrap py-20">
+      <div class="grid grid-cols-1 items-center gap-10 lg:grid-cols-12">
         <div id="cli" class="flex min-w-0 flex-col gap-4 lg:col-span-5">
-          <p class="section-kicker">for-agents</p>
+          <Badge variant="outline" className="self-start font-mono text-[11px]">Agents &amp; CLI</Badge>
           <h2 class="h2" set:html={c.cli.title} />
           <p class="prose-lead" set:html={c.cli.lead} />
           <p class="prose-body" set:html={c.cli.body} />
         </div>
 
-        <div class="term-frame min-w-0 lg:col-span-7" lang="en">
-          <div class="flex items-center justify-between border-b border-white/[0.08] bg-white/[0.025] px-4 py-2.5">
-            <div class="flex items-center gap-1.5" aria-hidden="true">
-              <span class="h-2.5 w-2.5 rounded-full bg-white/15"></span>
-              <span class="h-2.5 w-2.5 rounded-full bg-white/15"></span>
-              <span class="h-2.5 w-2.5 rounded-full bg-white/15"></span>
-            </div>
-            <span class="font-mono text-[11px] text-zinc-400">offdesk-cli · orchestration</span>
-            <button type="button" class="cmd-copy !border-white/10 !bg-white/[0.06] !px-2 !py-0.5 !text-[11px] !text-zinc-300 hover:!bg-white/[0.12] hover:!text-white" data-copy={orchestration} aria-label={c.cli.copyLabel}>
-              <Icon name="copy" class="h-3 w-3" />
-              <span data-copy-label>{copyLabel}</span>
-            </button>
-          </div>
-          <pre class="overflow-x-auto px-5 py-4 font-mono text-[12.5px] leading-[22px] text-zinc-100"><code>{orchestration.split("\n").map((line) => (
-            <span class="block">{line.startsWith(" ") ? line : (<><span class="select-none text-zinc-500">$ </span>{line}</>)}</span>
-          ))}</code></pre>
+        <div class="min-w-0 lg:col-span-7">
+          <Frame>
+            <FrameHeader className="flex-row items-center justify-between px-4 py-2.5">
+              <FrameTitle className="font-mono text-xs text-muted-foreground">offdesk-cli · workspace &amp; mcp</FrameTitle>
+              <Badge variant="outline" size="sm">JSON · Scoped Tokens</Badge>
+            </FrameHeader>
+            <FramePanel className="p-3.5">
+              <CommandBar
+                client:visible
+                command={agentCli}
+                copyLabel={chrome.copy}
+                copiedLabel={chrome.copied}
+                copyFailedLabel={chrome.copyFailed}
+                ariaLabel={c.cli.copyLabel}
+                multiline
+                className="border-0 bg-transparent p-0 shadow-none before:hidden"
+              />
+            </FramePanel>
+          </Frame>
         </div>
       </div>
     </div>
   </section>
 
-  <!-- Compare -->
-  <section id="compare" class="wrap flex flex-col gap-6 py-20 md:py-24">
-    <div class="flex flex-col gap-3">
-      <p class="section-kicker">compare</p>
-      <h2 class="h2 max-w-[680px]" set:html={c.compare.title} />
-      <p class="prose-body max-w-2xl" set:html={c.compare.note} />
-    </div>
-    <div class="panel overflow-hidden">
-      <div class="overflow-x-auto">
-        <table class="w-full min-w-[56rem] border-collapse text-left font-sans text-[14px]">
-          <thead>
-            <tr class="border-b border-line bg-bg-subtle">
-              <th scope="col" class="px-5 py-3.5"><span class="sr-only">{c.compare.project}</span></th>
+  <!-- Compare: Authentic Coss UI Frame + Table variant="card" -->
+  <section id="compare" class="border-t bg-sidebar/50">
+    <div class="wrap flex flex-col gap-6 py-20">
+      <div class="flex flex-col gap-2.5">
+        <Badge variant="outline" className="self-start font-mono text-[11px]">Compare</Badge>
+        <h2 class="h2 max-w-[680px]" set:html={c.compare.title} />
+        <p class="prose-body max-w-2xl" set:html={c.compare.note} />
+      </div>
+
+      <Frame>
+        <Table variant="card" className="min-w-[54rem]">
+          <TableHeader>
+            <TableRow>
+              <TableHead className="px-4"><span class="sr-only">{c.compare.project}</span></TableHead>
               {c.compare.columns.map((col) => (
-                <th scope="col" class="px-4 py-3.5 align-bottom font-mono text-[11.5px] font-medium text-subtle" set:html={col} />
+                <TableHead className="px-3.5 font-mono text-xs">
+                  <Fragment set:html={col} />
+                </TableHead>
               ))}
-            </tr>
-          </thead>
-          <tbody>
+            </TableRow>
+          </TableHeader>
+          <TableBody>
             {rows.map((row) => (
-              <tr class:list={["border-t border-line transition-colors", row.self ? "bg-surface-2/70" : "hover:bg-surface-hover"]}>
-                <th scope="row" class:list={["px-5 py-3.5 align-top font-sans text-[14px] font-semibold", row.self ? "text-text" : "text-muted"]}>
+              <TableRow data-state={row.self ? "selected" : undefined}>
+                <TableCell className="whitespace-normal px-4 py-3.5 align-top font-semibold text-foreground">
                   {row.self ? (
                     <span class="inline-flex items-center gap-2">
                       <svg width="16" height="16" viewBox="0 0 160 160" fill="none" aria-hidden="true" class="shrink-0">
@@ -563,70 +640,84 @@ const [releaseBefore, releaseAfter] = around(c.download.linux.meta, "release");
                       <span>{row.name}</span>
                     </span>
                   ) : (
-                    row.name
+                    <span class="font-medium text-muted-foreground">{row.name}</span>
                   )}
-                </th>
+                </TableCell>
                 {row.cells.map((cell) => (
-                  <td class:list={["px-4 py-3.5 align-top leading-snug", cell.dim ? "text-subtle" : row.self ? "font-medium text-text" : "text-muted"]} set:html={cell.html} />
+                  <TableCell
+                    className={`whitespace-normal px-3.5 py-3.5 align-top leading-snug ${
+                      cell.dim
+                        ? "text-muted-foreground/70"
+                        : row.self
+                          ? "font-medium text-foreground"
+                          : "text-muted-foreground"
+                    }`}
+                  >
+                    <Fragment set:html={cell.html} />
+                  </TableCell>
                 ))}
-              </tr>
+              </TableRow>
             ))}
-          </tbody>
-        </table>
-      </div>
+          </TableBody>
+        </Table>
+      </Frame>
     </div>
   </section>
 
-  <!-- Close -->
-  <section class="relative overflow-hidden border-t border-line">
-    <div class="hero-backdrop pointer-events-none absolute inset-0" aria-hidden="true"></div>
-    <div class="wrap relative flex flex-col items-center gap-6 py-24 text-center">
-      <!-- Direction C2 emblem -->
-      <svg width="52" height="52" viewBox="0 0 160 160" fill="none" aria-hidden="true" class="shadow-[0_14px_34px_-10px_rgba(0,0,0,0.45)] rounded-[13px]">
-        <defs>
-          <linearGradient id="close-mark-bg" x1="0" y1="0" x2="0" y2="1">
-            <stop offset="0%" stop-color="#27272E" />
-            <stop offset="50%" stop-color="#151518" />
-            <stop offset="100%" stop-color="#0B0B0D" />
-          </linearGradient>
-          <linearGradient id="close-mark-rim" x1="0.2" y1="0" x2="0.8" y2="1">
-            <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.46" />
-            <stop offset="30%" stop-color="#FFFFFF" stop-opacity="0.16" />
-            <stop offset="100%" stop-color="#FFFFFF" stop-opacity="0.10" />
-          </linearGradient>
-        </defs>
-        <rect x="2" y="2" width="156" height="156" rx="38" fill="url(#close-mark-bg)" />
-        <rect x="3" y="3" width="154" height="154" rx="37" stroke="url(#close-mark-rim)" stroke-width="3" />
-        <g transform="translate(22 22) scale(0.725)">
-          <path d="M32 119H96A11 11 0 0 1 96 141H32A11 11 0 0 1 32 119Z" fill="#A4A4AE" />
-          <path d="M96 17A43 43 0 1 1 96 103A43 43 0 1 1 96 17ZM96 41A19 19 0 1 0 96 79A19 19 0 1 0 96 41Z" fill="#FFFFFF" fill-rule="evenodd" />
-        </g>
-      </svg>
+  <!-- Close: Centered Coss UI Frame CTA -->
+  <section class="border-t">
+    <div class="wrap py-20">
+      <Frame>
+        <FramePanel className="flex flex-col items-center gap-5 px-6 py-14 text-center sm:px-12">
+          <svg width="48" height="48" viewBox="0 0 160 160" fill="none" aria-hidden="true" class="rounded-[12px] shadow-md">
+            <defs>
+              <linearGradient id="close-mark-bg" x1="0" y1="0" x2="0" y2="1">
+                <stop offset="0%" stop-color="#27272E" />
+                <stop offset="50%" stop-color="#151518" />
+                <stop offset="100%" stop-color="#0B0B0D" />
+              </linearGradient>
+              <linearGradient id="close-mark-rim" x1="0.2" y1="0" x2="0.8" y2="1">
+                <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.46" />
+                <stop offset="30%" stop-color="#FFFFFF" stop-opacity="0.16" />
+                <stop offset="100%" stop-color="#FFFFFF" stop-opacity="0.10" />
+              </linearGradient>
+            </defs>
+            <rect x="2" y="2" width="156" height="156" rx="38" fill="url(#close-mark-bg)" />
+            <rect x="3" y="3" width="154" height="154" rx="37" stroke="url(#close-mark-rim)" stroke-width="3" />
+            <g transform="translate(22 22) scale(0.725)">
+              <path d="M32 119H96A11 11 0 0 1 96 141H32A11 11 0 0 1 32 119Z" fill="#A4A4AE" />
+              <path d="M96 17A43 43 0 1 1 96 103A43 43 0 1 1 96 17ZM96 41A19 19 0 1 0 96 79A19 19 0 1 0 96 41Z" fill="#FFFFFF" fill-rule="evenodd" />
+            </g>
+          </svg>
 
-      <h2 class="display max-w-[680px] text-[34px] leading-[1.08] md:text-[46px]" set:html={c.close.title} />
-      <p class="prose-lead max-w-xl" set:html={c.close.lead} />
+          <h2 class="display max-w-[640px] text-[30px] leading-[1.1] md:text-[42px]" set:html={c.close.title} />
+          <p class="prose-lead max-w-xl" set:html={c.close.lead} />
 
-      <div class="cmd cmd-dark max-w-full text-left">
-        <pre><code><span class="cmd-prompt">$ </span>{install}</code></pre>
-        <button type="button" class="cmd-copy" data-copy={install} aria-label={c.hero.copyInstallLabel}>
-          <Icon name="copy" class="h-3.5 w-3.5" />
-          <span data-copy-label>{copyLabel}</span>
-        </button>
-      </div>
+          <CommandBar
+            client:visible
+            command={install}
+            copyLabel={chrome.copy}
+            copiedLabel={chrome.copied}
+            copyFailedLabel={chrome.copyFailed}
+            ariaLabel={c.hero.copyInstallLabel}
+            className="w-full max-w-[500px] text-left"
+          />
 
-      <div class="flex flex-wrap justify-center gap-2.5 pt-1">
-        <a href={repo} class="btn-primary">
-          <Icon name="github" class="h-4 w-4" />
-          <span>GitHub</span>
-          <Icon name="arrow-up-right" class="h-3.5 w-3.5 opacity-75" />
-        </a>
-        <a href={discord} class="btn">
-          <Icon name="discord" class="h-4 w-4" />
-          <span>Discord</span>
-        </a>
-        <a href={ios} class="btn">{c.close.iphone}</a>
-        <a href={apk} class="btn">{c.close.android}</a>
-      </div>
+          <div class="flex flex-wrap justify-center gap-2 pt-1">
+            <LinkButton href={repo} variant="default" size="lg">
+              <Icon name="github" class="size-4" />
+              <span>GitHub</span>
+              <Icon name="arrow-up-right" class="size-3.5" />
+            </LinkButton>
+            <LinkButton href={discord} variant="outline" size="lg">
+              <Icon name="discord" class="size-4" />
+              <span>Discord</span>
+            </LinkButton>
+            <LinkButton href={ios} variant="outline" size="lg">{c.close.iphone}</LinkButton>
+            <LinkButton href={apk} variant="outline" size="lg">{c.close.android}</LinkButton>
+          </div>
+        </FramePanel>
+      </Frame>
     </div>
   </section>
 </Site>

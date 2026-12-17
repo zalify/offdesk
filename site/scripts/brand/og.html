@@ -3,54 +3,53 @@
 <style>
   html,body{margin:0}
   .og{
-    position:relative;width:1200px;height:630px;overflow:hidden;
-    background:radial-gradient(ellipse 80% 70% at 80% 10%, rgba(255,255,255,0.06), transparent 65%), #0e0e10;
-    color:#f5f5f7;font-family:"Geist",sans-serif;
+    position:relative;width:1200px;height:630px;box-sizing:border-box;padding:36px;
+    background:#f4f4f5;color:#171717;font-family:"Geist",sans-serif;display:flex;
   }
-  .grid{
-    position:absolute;inset:0;
-    background-image:radial-gradient(rgba(255,255,255,0.08) 1px, transparent 1px);
-    background-size:24px 24px;
-    mask-image:radial-gradient(ellipse 85% 75% at 50% 35%, #000 30%, transparent 100%);
+  .frame{
+    flex:1;display:flex;flex-direction:column;border-radius:24px;
+    background:rgba(0,0,0,0.045);padding:8px;
   }
-  .top{position:absolute;left:72px;right:72px;top:60px;display:flex;align-items:center;justify-content:space-between}
-  .logo{height:48px;display:block}
+  .panel{
+    flex:1;position:relative;display:flex;flex-direction:column;justify-content:space-between;
+    border-radius:18px;background:#ffffff;border:1px solid rgba(0,0,0,0.09);
+    box-shadow:0 2px 6px rgba(0,0,0,0.04);padding:48px 54px;
+  }
+  .top{display:flex;align-items:center;justify-content:space-between}
+  .logo{height:44px;display:block}
   .pill{
-    display:inline-flex;align-items:center;gap:10px;padding:8px 16px;border-radius:999px;
-    border:1px solid rgba(255,255,255,0.12);background:rgba(255,255,255,0.04);
-    font-family:"Geist Mono",monospace;font-size:17px;color:#a1a1aa;
+    display:inline-flex;align-items:center;gap:10px;padding:7px 15px;border-radius:999px;
+    border:1px solid rgba(0,0,0,0.1);background:#ffffff;
+    font-family:"Geist Mono",monospace;font-size:16px;color:#52525b;
   }
   .pill i{width:9px;height:9px;border-radius:999px;background:#10b981;display:block}
-  h1{
-    position:absolute;left:72px;top:168px;margin:0;width:1020px;
-    font-weight:600;font-size:66px;line-height:1.06;letter-spacing:-.04em;color:#f5f5f7;
-  }
-  p{
-    position:absolute;left:72px;top:346px;margin:0;width:900px;
-    font-size:26px;line-height:1.48;color:#a1a1aa;
-  }
-  .cmd{
-    position:absolute;left:72px;top:454px;display:inline-flex;align-items:center;gap:22px;
-    padding:12px 22px;border-radius:12px;border:1px solid rgba(255,255,255,0.12);
-    background:#17171a;font-family:"Geist Mono",monospace;font-size:20px;color:#d4d4d8;
-  }
-  .cmd b{color:#71717a;font-weight:500}
-  .status{
-    position:absolute;left:0;right:0;bottom:0;height:54px;display:flex;align-items:center;gap:22px;
-    padding:0 72px;background:#141416;border-top:1px solid rgba(255,255,255,0.08);
-    font-family:"Geist Mono",monospace;font-size:18px;color:#71717a;
-  }
-  .status .on{color:#111113;background:#f5f5f7;padding:3px 10px;border-radius:6px;font-weight:600}
-  .status .r{margin-left:auto;color:#d4d4d8}
+  h1{margin:0;font-weight:600;font-size:66px;line-height:1.06;letter-spacing:-.04em;color:#111318}
+  p{margin:20px 0 0;max-width:860px;font-size:25px;line-height:1.48;color:#6b6b6b}
+  .chips{display:flex;align-items:center;justify-content:space-between;padding-top:24px;border-top:1px solid rgba(0,0,0,0.08)}
+  .tags{display:flex;gap:10px;font-family:"Geist Mono",monospace;font-size:16px}
+  .tag{padding:6px 12px;border-radius:8px;border:1px solid rgba(0,0,0,0.09);background:#fafafa;color:#171717}
+  .url{font-family:"Geist Mono",monospace;font-size:18px;font-weight:500;color:#6b6b6b}
 </style>
 <div class="og">
-  <div class="grid"></div>
-  <div class="top">
-    <img class="logo" src="logo-dark.svg">
-    <span class="pill"><i></i>open source · MIT Hub · tmux</span>
+  <div class="frame">
+    <div class="panel">
+      <div class="top">
+        <img class="logo" src="logo.svg">
+        <span class="pill"><i></i>Open Source · Local-First AI Workspace</span>
+      </div>
+      <div>
+        <h1>Your AI team, off the desk.</h1>
+        <p>Spaces, agent dossiers, live threads, docs, canvases, and tasks—self-hosted on your machines, synced to desktop &amp; phone.</p>
+      </div>
+      <div class="chips">
+        <div class="tags">
+          <span class="tag">Agents &amp; Chat</span>
+          <span class="tag">Docs &amp; Canvas</span>
+          <span class="tag">Tasks</span>
+          <span class="tag">Machines</span>
+        </div>
+        <span class="url">offdesk.dev</span>
+      </div>
+    </div>
   </div>
-  <h1>One terminal, shared by you and your agents.</h1>
-  <p>Any program in tmux, on all your machines, behind one hub you run. Open source, MIT.</p>
-  <div class="cmd"><span><b>$</b> offdesk open</span><span>send</span><span>wait</span><span>read</span></div>
-  <div class="status"><span>offdesk</span><span class="on">0:app</span><span>1:nas</span><span>2:agent</span><span class="r">offdesk.dev</span></div>
 </div>
