@@ -13,7 +13,8 @@ import {
   MOCK_CLOUD_TASK_LISTS,
   MOCK_CLOUD_TASKS,
 } from './cloudMockData'
-import { odkQueryClient, odkQueryKeys } from './queryClient'
+import { replaceEqualDeep } from '@tanstack/react-query'
+import { odkQueryClient, odkQueryKeys, setSharedQueryData } from './queryClient'
 import type { StorageAdapter } from './localTaskRefs'
 import { refreshCloudAccessToken } from './cloudOAuth'
 import {
@@ -1351,18 +1352,26 @@ export function createCloudWorkspaceController(
   let requestEpoch = 0
 
   function setSnapshot(next: CloudWorkspaceSnapshot): void {
-    const prevTasks = snapshot.tasks
-    snapshot = next
-    if (next.status === 'connected' && next.tasks !== prevTasks && next.lists.length > 0) {
-      for (const list of next.lists) {
-        const listTasks = next.tasks.filter((t) =>
+    const prev = snapshot
+    const shared: CloudWorkspaceSnapshot = {
+      ...next,
+      lists: replaceEqualDeep(prev.lists, next.lists),
+      tasks: replaceEqualDeep(prev.tasks, next.tasks),
+      docs: replaceEqualDeep(prev.docs, next.docs),
+      canvases: replaceEqualDeep(prev.canvases, next.canvases),
+    }
+    const prevTasks = prev.tasks
+    snapshot = shared
+    if (shared.status === 'connected' && shared.tasks !== prevTasks && shared.lists.length > 0) {
+      for (const list of shared.lists) {
+        const listTasks = shared.tasks.filter((t) =>
           list.kind === 'personal'
             ? !t.teamId || t.listKey === list.key
             : t.teamId === list.id || t.listKey === list.key,
         )
-        const qKey = odkQueryKeys.cloudListTasks(next.baseUrl, list.key)
+        const qKey = odkQueryKeys.cloudListTasks(shared.baseUrl, list.key)
         if (listTasks.length > 0 || odkQueryClient.getQueryData(qKey) !== undefined) {
-          odkQueryClient.setQueryData(qKey, listTasks)
+          setSharedQueryData(qKey, listTasks, [])
         }
       }
     }

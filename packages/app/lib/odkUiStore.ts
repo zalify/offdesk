@@ -39,14 +39,36 @@ export interface FocusedTaskTarget {
   seq: number;
 }
 
+export type OdkPrimaryNav =
+  | "chat"
+  | "bots"
+  | "tasks"
+  | "docs"
+  | "files"
+  | "settings";
+
+export type OdkStageTab =
+  | "agent"
+  | "canvas"
+  | "doc"
+  | "task"
+  | "files"
+  | "terminal";
+
 export interface OdkUiState {
-  // ── Navigation & Scope ────────────────────────────────────────────────
+  // ── Navigation, Stage & Scope ─────────────────────────────────────────
+  activeNav: OdkPrimaryNav;
+  activeStageTab: OdkStageTab;
+  stageOpen: boolean;
+  stageMaximized: boolean;
+  selectedAgentId: string | null;
   activeThreadId: string | null;
   activeSpaceId: string;
   customOrgName: string | null;
   focusedFileTarget: FocusedFileTarget | null;
   focusedTaskTarget: FocusedTaskTarget | null;
   focusedWorkItemNumber: number | null;
+  composerDraftsByThread: Record<string, string>;
 
   // ── Global Dialogs & Overlays ─────────────────────────────────────────
   newChatOpen: boolean;
@@ -58,6 +80,11 @@ export interface OdkUiState {
   adoptDialog: AdoptAgentDialogState | null;
 
   // ── Unified Dispatcher Actions ────────────────────────────────────────
+  setActiveNav: (nav: OdkPrimaryNav) => void;
+  setActiveStageTab: (tab: OdkStageTab) => void;
+  setStageOpen: (open: boolean | ((prev: boolean) => boolean)) => void;
+  setStageMaximized: (max: boolean | ((prev: boolean) => boolean)) => void;
+  setSelectedAgentId: (agentId: string | null) => void;
   setActiveThreadId: (
     next: string | null | ((prev: string | null) => string | null),
   ) => void;
@@ -67,6 +94,10 @@ export interface OdkUiState {
   focusTask: (taskId: string, listKey?: string) => void;
   clearFocusedTask: () => void;
   setFocusedWorkItemNumber: (num: number | null) => void;
+  setComposerDraft: (
+    threadKey: string,
+    next: string | ((prev: string) => string),
+  ) => void;
 
   openNewChatDialog: (opts?: { asAgent?: boolean; cwd?: string | null }) => void;
   closeNewChatDialog: () => void;
@@ -87,12 +118,18 @@ export interface OdkUiState {
 
 function createInitialDataState() {
   return {
+    activeNav: "chat" as OdkPrimaryNav,
+    activeStageTab: "doc" as OdkStageTab,
+    stageOpen: false,
+    stageMaximized: false,
+    selectedAgentId: null as string | null,
     activeThreadId: readInitialActiveThreadId(),
     activeSpaceId: ORG_OVERVIEW_SCOPE_ID,
     customOrgName: readCustomOrgName(),
     focusedFileTarget: null as FocusedFileTarget | null,
     focusedTaskTarget: null as FocusedTaskTarget | null,
     focusedWorkItemNumber: null as number | null,
+    composerDraftsByThread: {} as Record<string, string>,
     newChatOpen: false,
     newChatDefaultAgent: false,
     newChatDefaultCwd: null as string | null,
@@ -115,6 +152,35 @@ function createInitialDataState() {
  */
 export const useOdkUiStore = create<OdkUiState>((set) => ({
   ...createInitialDataState(),
+
+  setActiveNav: (nav) =>
+    set((state) => (state.activeNav === nav ? state : { activeNav: nav })),
+
+  setActiveStageTab: (tab) =>
+    set((state) =>
+      state.activeStageTab === tab ? state : { activeStageTab: tab },
+    ),
+
+  setStageOpen: (open) =>
+    set((state) => {
+      const next = typeof open === "function" ? open(state.stageOpen) : open;
+      if (next === state.stageOpen) return state;
+      return next
+        ? { stageOpen: true }
+        : { stageOpen: false, stageMaximized: false };
+    }),
+
+  setStageMaximized: (max) =>
+    set((state) => {
+      const next =
+        typeof max === "function" ? max(state.stageMaximized) : max;
+      return next === state.stageMaximized ? state : { stageMaximized: next };
+    }),
+
+  setSelectedAgentId: (agentId) =>
+    set((state) =>
+      state.selectedAgentId === agentId ? state : { selectedAgentId: agentId },
+    ),
 
   setActiveThreadId: (next) =>
     set((state) => {
@@ -154,6 +220,19 @@ export const useOdkUiStore = create<OdkUiState>((set) => ({
         ? state
         : { focusedWorkItemNumber: num },
     ),
+
+  setComposerDraft: (threadKey, next) =>
+    set((state) => {
+      const cur = state.composerDraftsByThread[threadKey] ?? "";
+      const resolved = typeof next === "function" ? next(cur) : next;
+      if (resolved === cur) return state;
+      return {
+        composerDraftsByThread: {
+          ...state.composerDraftsByThread,
+          [threadKey]: resolved,
+        },
+      };
+    }),
 
   openNewChatDialog: (opts) =>
     set({
@@ -201,12 +280,18 @@ export const useOdkUiStore = create<OdkUiState>((set) => ({
 
   resetUiStore: () =>
     set({
+      activeNav: "chat",
+      activeStageTab: "doc",
+      stageOpen: false,
+      stageMaximized: false,
+      selectedAgentId: null,
       activeThreadId: null,
       activeSpaceId: ORG_OVERVIEW_SCOPE_ID,
       customOrgName: null,
       focusedFileTarget: null,
       focusedTaskTarget: null,
       focusedWorkItemNumber: null,
+      composerDraftsByThread: {},
       newChatOpen: false,
       newChatDefaultAgent: false,
       newChatDefaultCwd: null,

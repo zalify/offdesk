@@ -31,6 +31,7 @@ import {
   type UnifiedSpace,
 } from "@/lib/unifiedSpaces";
 import { cn } from "@/lib/cn";
+import { useOdkUiStore } from "@/lib/odkUiStore";
 import { useVisualViewport } from "@/lib/hooks";
 import { useI18n } from "@/lib/i18n";
 import { useNativeIosTabBar, type NativeIosTabItem } from "@/lib/iosTabBar";
@@ -208,8 +209,15 @@ export function PrecisionMobileShell({
   const formFactor = resolveMobileFormFactor(viewportWidth, viewportHeight);
   const isFoldable = formFactor === "foldable";
 
-  const [activeNav, setActiveNav] = useState<PrecisionPrimaryView>("chat");
-  const [activeStageTab, setActiveStageTab] = useState<PrecisionStageTab>("task");
+  // Unified navigation, stage, and selected-agent state in Zustand (`useOdkUiStore`)
+  const activeNav = useOdkUiStore((s) => s.activeNav);
+  const setActiveNav = useOdkUiStore((s) => s.setActiveNav);
+  const activeStageTab = useOdkUiStore((s) => s.activeStageTab);
+  const setActiveStageTab = useOdkUiStore((s) => s.setActiveStageTab);
+  const foldableStageOpen = useOdkUiStore((s) => s.stageOpen);
+  const setFoldableStageOpen = useOdkUiStore((s) => s.setStageOpen);
+  const selectedAgentId = useOdkUiStore((s) => s.selectedAgentId);
+  const setSelectedAgentId = useOdkUiStore((s) => s.setSelectedAgentId);
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [deleteConfirmThread, setDeleteConfirmThread] =
     useState<LocalAgentTaskRecord | null>(null);
@@ -220,8 +228,7 @@ export function PrecisionMobileShell({
     setActiveNav(focusNavRequest.nav);
     setDrawerOpen(false);
     setStageSheetOpen(false);
-  }, [focusNavRequest?.nav, focusNavRequest?.seq]);
-  const [foldableStageOpen, setFoldableStageOpen] = useState(false);
+  }, [focusNavRequest?.nav, focusNavRequest?.seq, setActiveNav]);
   const [botChatOpen, setBotChatOpen] = useState(false);
   const [internalSpaceId, setInternalSpaceId] = useState<string>(
     ORG_OVERVIEW_SCOPE_ID,
@@ -348,7 +355,6 @@ export function PrecisionMobileShell({
     typeof navigator !== "undefined" &&
     /Android/i.test(navigator.userAgent);
 
-  const [selectedAgentId, setSelectedAgentId] = useState<string | null>(null);
   const [agentWorkspaceOpen, setAgentWorkspaceOpen] = useState(false);
 
   const sortedThreads = useMemo(() => sortActiveThreads(threads), [threads]);

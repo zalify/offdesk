@@ -196,4 +196,28 @@ describe("ODK UI architecture boundary (Coss UI -> odk-ui -> screens)", () => {
     }
     expect(violations).toEqual([]);
   });
+
+  it("enforces TanStack Query for core server hooks and Zustand for unified client stores", () => {
+    const queryBackedFiles = [
+      path.join(APP_ROOT, "lib/usePrecisionHubState.ts"),
+      path.join(APP_ROOT, "lib/usePrecisionRemoteFiles.ts"),
+      path.join(COMPONENTS_DIR, "PrecisionAgentDossierPanel.web.tsx"),
+    ];
+    for (const filePath of queryBackedFiles) {
+      const src: string = fs.readFileSync(filePath, "utf8");
+      expect(src).toContain("@tanstack/react-query");
+      expect(src).toContain("odkQueryClient");
+    }
+
+    const zustandStores = [
+      path.join(APP_ROOT, "lib/odkUiStore.ts"),
+      path.join(APP_ROOT, "lib/agentAvatarPrefs.ts"),
+      path.join(APP_ROOT, "lib/taskAiEnrich.ts"),
+    ];
+    for (const filePath of zustandStores) {
+      const src: string = fs.readFileSync(filePath, "utf8");
+      expect(src).toContain('from "zustand"');
+      expect(src).not.toContain("useSyncExternalStore");
+    }
+  });
 });

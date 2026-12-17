@@ -1,4 +1,5 @@
-import React, { useCallback, useEffect, useState } from "react";
+import React, { useCallback, useState } from "react";
+import { useQuery } from "@tanstack/react-query";
 import {
   Brain,
   Check,
@@ -27,6 +28,11 @@ import {
   type SoulRow,
 } from "@/lib/botDossierApi";
 import { useI18n } from "@/lib/i18n";
+import {
+  odkQueryClient,
+  odkQueryKeys,
+  setSharedQueryData,
+} from "@/lib/queryClient";
 import { sendToBot } from "@/lib/terminalBotsApi";
 import {
   Badge,
@@ -47,6 +53,18 @@ export interface PrecisionAgentDossierPanelProps {
 
 type DossierSubTab = "soul" | "rules" | "memory";
 
+interface AgentDossierCache {
+  soul: SoulRow | null;
+  rules: RuleRow[];
+  memories: MemoryRow[];
+}
+
+const EMPTY_DOSSIER: AgentDossierCache = {
+  soul: null,
+  rules: [],
+  memories: [],
+};
+
 export function PrecisionAgentDossierPanel({
   agent,
   onPromptBot,
@@ -56,34 +74,65 @@ export function PrecisionAgentDossierPanel({
   const isZh = locale === "zh-CN";
 
   const [subTab, setSubTab] = useState<DossierSubTab>("soul");
-  const [loading, setLoading] = useState(true);
   const [notice, setNotice] = useState<string | null>(null);
 
-  const [soul, setSoul] = useState<SoulRow | null>(null);
-  const [rules, setRules] = useState<RuleRow[]>([]);
-  const [memories, setMemories] = useState<MemoryRow[]>([]);
+  const dossierQuery = useQuery<AgentDossierCache>(
+    {
+      queryKey: odkQueryKeys.agentDossier(agent.id),
+      staleTime: 30_000,
+      queryFn: async () => {
+        const [soulRes, rulesRes, memRes] = await Promise.all([
+          getSoul(agent.id).catch(() => null),
+          listRules(agent.id).catch(() => [] as RuleRow[]),
+          listMemories(agent.id, true).catch(() => [] as MemoryRow[]),
+        ]);
+        return {
+          soul: soulRes,
+          rules: rulesRes.filter(
+            (r) => r.status === "active" || r.status === "proposed",
+          ),
+          memories: memRes,
+        };
+      },
+    },
+    odkQueryClient,
+  );
 
-  const loadAll = useCallback(async () => {
-    setLoading(true);
-    try {
-      const [soulRes, rulesRes, memRes] = await Promise.all([
-        getSoul(agent.id).catch(() => null),
-        listRules(agent.id).catch(() => [] as RuleRow[]),
-        listMemories(agent.id, true).catch(() => [] as MemoryRow[]),
-      ]);
-      setSoul(soulRes);
-      setRules(
-        rulesRes.filter((r) => r.status === "active" || r.status === "proposed"),
+  const loading = dossierQuery.isPending && !dossierQuery.data;
+  const soul = dossierQuery.data?.soul ?? null;
+  const rules = dossierQuery.data?.rules ?? EMPTY_DOSSIER.rules;
+  const memories = dossierQuery.data?.memories ?? EMPTY_DOSSIER.memories;
+
+  const setSoul = useCallback(
+    (next: SoulRow | null) => {
+      setSharedQueryData<AgentDossierCache>(
+        odkQueryKeys.agentDossier(agent.id),
+        (prev) => ({ ...prev, soul: next }),
+        EMPTY_DOSSIER,
       );
-      setMemories(memRes);
-    } finally {
-      setLoading(false);
-    }
-  }, [agent.id]);
-
-  useEffect(() => {
-    void loadAll();
-  }, [loadAll]);
+    },
+    [agent.id],
+  );
+  const setRules = useCallback(
+    (updater: (prev: RuleRow[]) => RuleRow[]) => {
+      setSharedQueryData<AgentDossierCache>(
+        odkQueryKeys.agentDossier(agent.id),
+        (prev) => ({ ...prev, rules: updater(prev.rules) }),
+        EMPTY_DOSSIER,
+      );
+    },
+    [agent.id],
+  );
+  const setMemories = useCallback(
+    (updater: (prev: MemoryRow[]) => MemoryRow[]) => {
+      setSharedQueryData<AgentDossierCache>(
+        odkQueryKeys.agentDossier(agent.id),
+        (prev) => ({ ...prev, memories: updater(prev.memories) }),
+        EMPTY_DOSSIER,
+      );
+    },
+    [agent.id],
+  );
 
   const flashNotice = useCallback((msg: string) => {
     setNotice(msg);

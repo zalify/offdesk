@@ -1,4 +1,4 @@
-import { useSyncExternalStore } from "react";
+import { create } from "zustand";
 
 export type AgentAvatarColorId =
   | "default"
@@ -103,86 +103,78 @@ export const AGENT_AVATAR_COLOR_PRESETS: ReadonlyArray<{
 ];
 
 const STORAGE_KEY = "odk:agent-avatars:v1";
-const EMPTY_MAP: Record<string, AgentAvatarPref> = {};
 
-let cachedMap: Record<string, AgentAvatarPref> | null = null;
-const listeners = new Set<() => void>();
-
-function readStorage(): Record<string, AgentAvatarPref> {
-  if (cachedMap !== null) return cachedMap;
-  if (typeof window === "undefined") return EMPTY_MAP;
+function readInitialStorage(): Record<string, AgentAvatarPref> {
+  if (typeof window === "undefined") return {};
   try {
     const raw = window.localStorage.getItem(STORAGE_KEY);
-    if (!raw) {
-      cachedMap = {};
-      return cachedMap;
-    }
+    if (!raw) return {};
     const parsed = JSON.parse(raw);
     if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
-      cachedMap = parsed as Record<string, AgentAvatarPref>;
-      return cachedMap;
+      return parsed as Record<string, AgentAvatarPref>;
     }
   } catch {
     // Ignore storage read errors
   }
-  cachedMap = {};
-  return cachedMap;
+  return {};
 }
 
-function emit(): void {
-  for (const fn of listeners) fn();
+interface AgentAvatarStoreState {
+  prefs: Record<string, AgentAvatarPref>;
+  setPref: (agentId: string, pref: AgentAvatarPref | null) => void;
 }
+
+export const useAgentAvatarStore = create<AgentAvatarStoreState>((set) => ({
+  prefs: readInitialStorage(),
+  setPref: (agentId, pref) =>
+    set((state) => {
+      const next: Record<string, AgentAvatarPref> = { ...state.prefs };
+      const cleanEmoji = pref?.emoji?.trim() || null;
+      const cleanColor =
+        pref?.color && pref.color !== "default" ? pref.color : null;
+      if (!cleanEmoji && !cleanColor) {
+        delete next[agentId];
+      } else {
+        next[agentId] = {
+          ...(cleanEmoji ? { emoji: cleanEmoji } : {}),
+          ...(cleanColor ? { color: cleanColor } : {}),
+        };
+      }
+      if (typeof window !== "undefined") {
+        try {
+          window.localStorage.setItem(STORAGE_KEY, JSON.stringify(next));
+        } catch {
+          // Ignore quota/storage errors
+        }
+      }
+      return { prefs: next };
+    }),
+}));
 
 export function subscribeAgentAvatars(listener: () => void): () => void {
-  listeners.add(listener);
-  return () => {
-    listeners.delete(listener);
-  };
+  return useAgentAvatarStore.subscribe(listener);
 }
 
 export function getAgentAvatarsSnapshot(): Record<string, AgentAvatarPref> {
-  return readStorage();
+  return useAgentAvatarStore.getState().prefs;
 }
 
 export function getAgentAvatarPref(agentId: string): AgentAvatarPref | null {
-  return readStorage()[agentId] ?? null;
+  return useAgentAvatarStore.getState().prefs[agentId] ?? null;
 }
 
 export function setAgentAvatarPref(
   agentId: string,
   pref: AgentAvatarPref | null,
 ): void {
-  const prev = readStorage();
-  const next: Record<string, AgentAvatarPref> = { ...prev };
-  const cleanEmoji = pref?.emoji?.trim() || null;
-  const cleanColor =
-    pref?.color && pref.color !== "default" ? pref.color : null;
-  if (!cleanEmoji && !cleanColor) {
-    delete next[agentId];
-  } else {
-    next[agentId] = {
-      ...(cleanEmoji ? { emoji: cleanEmoji } : {}),
-      ...(cleanColor ? { color: cleanColor } : {}),
-    };
-  }
-  cachedMap = next;
-  if (typeof window !== "undefined") {
-    try {
-      window.localStorage.setItem(STORAGE_KEY, JSON.stringify(next));
-    } catch {
-      // Ignore quota/storage errors
-    }
-  }
-  emit();
+  useAgentAvatarStore.getState().setPref(agentId, pref);
 }
 
 export function useAgentAvatarPref(agentId: string): AgentAvatarPref | null {
-  const map = useSyncExternalStore(
-    subscribeAgentAvatars,
-    getAgentAvatarsSnapshot,
-    getAgentAvatarsSnapshot,
-  );
-  return map[agentId] ?? null;
+  const subscribed = useAgentAvatarStore((state) => state.prefs[agentId] ?? null);
+  return typeof window === "undefined"
+    ? (useAgentAvatarStore.getState().prefs[agentId] ?? null)
+    : subscribed;
 }
 
 export function resolveAgentAvatarColorClass(
