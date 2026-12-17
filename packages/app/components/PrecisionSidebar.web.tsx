@@ -757,7 +757,7 @@ export function PrecisionSidebar({
                   />
                 }
               >
-                <span>{isZh ? "像素空间" : "Pixel Space"}</span>
+                <span>{isZh ? "智能体团队" : "AI Team"}</span>
               </NavRow>
             ) : null}
 

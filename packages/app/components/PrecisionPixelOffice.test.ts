@@ -12,6 +12,7 @@ import {
   computeOfficeAgentCounts,
   computePixelAgentSeat,
   filterAgentsBySpace,
+  sortAgentsByPriority,
 } from "./PrecisionPixelOffice.web";
 
 const SPACES: SpaceInfo[] = [
@@ -110,16 +111,27 @@ describe("PrecisionPixelOffice pure helpers", () => {
     expect(offlineSeat.inLounge).toBe(true);
     expect(idleSeat.agentX).toBeGreaterThan(workingSeat.deskX);
   });
+  it("sorts agents by waiting > working > idle > offline priority", () => {
+    const ordered = sortAgentsByPriority(AGENTS);
+    expect(ordered.map((a) => a.id)).toEqual([
+      "bot-pm",
+      "bot-odk",
+      "bot-sales",
+      "bot-free",
+    ]);
+  });
 });
 
 describe("PrecisionPixelOffice SSR rendering", () => {
-  it("renders Space chips, status summary, pixel canvas, and agent roster", () => {
+  it("renders Space chips, status summary, Master-Detail roster, and embedded workspace", () => {
     const html = renderToStaticMarkup(
       createElement(I18nProvider, {
         initialPreference: "zh-CN",
         children: createElement(PrecisionPixelOffice, {
           agents: AGENTS,
           spaces: SPACES,
+          renderAgentWorkspace: ({ agent }) =>
+            createElement("div", { "data-testid": `ws-${agent.id}` }, agent.name),
           onOpenAgentWorkspace: () => {},
           onOpenAgentChat: () => {},
         }),
@@ -130,9 +142,29 @@ describe("PrecisionPixelOffice SSR rendering", () => {
     expect(html).toContain('data-testid="pixel-office-space-all"');
     expect(html).toContain('data-testid="pixel-office-space-space-odk"');
     expect(html).toContain('data-testid="pixel-office-space-space-zalify"');
-    expect(html).toContain('data-testid="pixel-office-canvas"');
+    expect(html).toContain('data-testid="agents-workbench-detail"');
+    expect(html).toContain('data-testid="ws-bot-pm"');
     expect(html).toContain("ODK开发");
     expect(html).toContain("销售");
+    expect(html).toContain("离线");
+  });
+
+  it("omits right detail column in compact phone mode", () => {
+    const html = renderToStaticMarkup(
+      createElement(I18nProvider, {
+        initialPreference: "zh-CN",
+        children: createElement(PrecisionPixelOffice, {
+          compact: true,
+          agents: AGENTS,
+          spaces: SPACES,
+          onOpenAgentWorkspace: () => {},
+          onOpenAgentChat: () => {},
+        }),
+      }),
+    );
+
+    expect(html).toContain('data-testid="pixel-office-roster-bot-pm"');
+    expect(html).not.toContain('data-testid="agents-workbench-detail"');
   });
 });
 

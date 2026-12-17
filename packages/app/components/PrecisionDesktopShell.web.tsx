@@ -835,7 +835,7 @@ export function PrecisionDesktopShell({
     (agent: PrecisionAgentMember) => {
       setSelectedAgentId(agent.id);
       setAgentWorkspaceInitialTab("sessions");
-      setAgentViewMode(renderAgentWorkspace ? "workspace" : "thread");
+      setAgentViewMode(renderAgentWorkspace ? "office" : "thread");
       if (!renderAgentWorkspace) {
         if (onSelectAgent) {
           onSelectAgent(agent);
@@ -860,7 +860,7 @@ export function PrecisionDesktopShell({
       setSelectedAgentId(agent.id);
       if (renderAgentWorkspace) {
         setAgentWorkspaceInitialTab("dossier");
-        setAgentViewMode("workspace");
+        setAgentViewMode("office");
         if (controlledNav === undefined) {
           setInternalState((prev) => selectPrecisionNav(prev, "bots"));
         }
@@ -1041,6 +1041,14 @@ export function PrecisionDesktopShell({
             cloudSignedIn={cloudSignedIn}
             onPromoteSpaceToCloud={onPromoteSpaceToCloud}
             cloudTeamMembers={cloudTeamMembers}
+            selectedAgentId={selectedAgentId}
+            workspaceInitialTab={agentWorkspaceInitialTab}
+            renderAgentWorkspace={renderAgentWorkspace}
+            onOpenThread={handleOpenAgentThread}
+            onSelectAgent={(agent) => {
+              setSelectedAgentId(agent.id);
+              onSelectAgent?.(agent);
+            }}
             onOpenAgentWorkspace={handleSelectAgentClick}
             onOpenAgentChat={(agent) => {
               setSelectedAgentId(agent.id);
@@ -1103,7 +1111,7 @@ export function PrecisionDesktopShell({
                     <Button
                       variant="ghost"
                       size="xs"
-                      onClick={() => setAgentViewMode("workspace")}
+                      onClick={() => setAgentViewMode("office")}
                       className="gap-1 px-1.5 font-semibold text-foreground-secondary hover:text-foreground"
                     >
                       <ArrowLeft size={13} />
@@ -1128,7 +1136,7 @@ export function PrecisionDesktopShell({
                   <Button
                     variant="outline"
                     size="xs"
-                    onClick={() => setAgentViewMode("workspace")}
+                    onClick={() => setAgentViewMode("office")}
                     className="shrink-0"
                   >
                     {isZh
