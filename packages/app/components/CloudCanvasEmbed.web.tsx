@@ -27,6 +27,25 @@ import {
   UnstyledAction,
 } from "@/components/odk-ui";
 import { renderSafeMarkdownHtml } from "./PrecisionChatPane.web";
+import {
+  isExternalNavigableUrl,
+  openExternalUrl,
+} from "@/lib/openExternalUrl";
+import "./PrecisionChatPane.css";
+
+const TASK_PROSE_CLASS = "coss-chat-prose coss-task-prose";
+
+/** Open http(s) links from rendered task/comment Markdown in the system browser. */
+function handleTaskProseClick(e: React.MouseEvent<HTMLDivElement>) {
+  const target = e.target as HTMLElement | null;
+  const anchor = target?.closest("a[href]") as HTMLAnchorElement | null;
+  if (!anchor) return;
+  const href = anchor.getAttribute("href")?.trim() ?? "";
+  if (!href || !isExternalNavigableUrl(href)) return;
+  e.preventDefault();
+  e.stopPropagation();
+  openExternalUrl(href);
+}
 
 const CANVAS_IMAGE_RE =
   /!\[([^\]]*)\]\((?:https?:\/\/[^/\s)]+)?\/api\/(?:v1\/)?(?:public\/docs\/[A-Za-z0-9_-]+\/)?canvases\/([0-9a-f-]{36})(?:[?#][^)\s]*)?\)/gi;
@@ -862,12 +881,10 @@ export function CloudMarkdownWithCanvases({
   if (!hasCanvases) {
     return (
       <div
-        className={cn(
-          "prose prose-xs dark:prose-invert max-w-none text-xs leading-relaxed",
-          className,
-        )}
+        className={cn(TASK_PROSE_CLASS, className)}
+        onClick={handleTaskProseClick}
         dangerouslySetInnerHTML={{
-          __html: renderSafeMarkdownHtml(markdown),
+          __html: renderSafeMarkdownHtml(markdown, { simplifyLinks: true }),
         }}
       />
     );
@@ -887,9 +904,10 @@ export function CloudMarkdownWithCanvases({
         ) : (
           <div
             key={`md-${idx}`}
-            className="prose prose-xs dark:prose-invert max-w-none text-xs leading-relaxed"
+            className={TASK_PROSE_CLASS}
+            onClick={handleTaskProseClick}
             dangerouslySetInnerHTML={{
-              __html: renderSafeMarkdownHtml(seg.content),
+              __html: renderSafeMarkdownHtml(seg.content, { simplifyLinks: true }),
             }}
           />
         ),
