@@ -312,4 +312,90 @@ describe("buildLiveItemsFromSnapshot", () => {
     expect(lastActivityByTerminalId.get("working-bot-term")).toBe(nowMs);
     expect(lastActivityByTerminalId.get("idle-term")).toBe(fiveHoursAgo);
   });
+
+  it("ignores Hub-restart mass timestamp clusters (>=4 terminals stamped together) and preserves real transcript/start times", () => {
+    const restartMs = 1_797_527_450_000;
+    const threeDaysAgo = restartMs - 3 * 86_400_000;
+    const oneDayAgo = restartMs - 86_400_000;
+    const fiveMinAfter = restartMs + 5 * 60_000;
+
+    const { lastActivityByTerminalId } = buildLiveItemsFromSnapshot({
+      snapshot: {
+        agent_sessions: [],
+        workspace_groups: [],
+        terminals: ["t1", "t2", "t3", "t4", "t-active"].map((id) => ({
+          id,
+          machine_id: "m1",
+          title: id,
+          cwd: "/repo",
+          cols: 80,
+          rows: 24,
+          reachable: true,
+          last_activity_ms: id === "t-active" ? fiveMinAfter : restartMs,
+        })),
+        agent_runs: [
+          {
+            id: "r1",
+            machine_id: "m1",
+            terminal_id: "t1",
+            agent: "antigravity",
+            cwd: "/repo",
+            status: "idle",
+            started_at_ms: threeDaysAgo,
+            updated_at_ms: restartMs,
+          },
+          {
+            id: "r2",
+            machine_id: "m1",
+            terminal_id: "t2",
+            agent: "antigravity",
+            cwd: "/repo",
+            status: "idle",
+            started_at_ms: oneDayAgo,
+            updated_at_ms: restartMs + 100,
+          },
+          {
+            id: "r3",
+            machine_id: "m1",
+            terminal_id: "t3",
+            agent: "claude",
+            cwd: "/repo",
+            status: "idle",
+            started_at_ms: threeDaysAgo,
+            updated_at_ms: restartMs + 200,
+          },
+          {
+            id: "r4",
+            machine_id: "m1",
+            terminal_id: "t4",
+            agent: "claude",
+            cwd: "/repo",
+            status: "idle",
+            started_at_ms: oneDayAgo,
+            updated_at_ms: restartMs + 300,
+          },
+          {
+            id: "r-active",
+            machine_id: "m1",
+            terminal_id: "t-active",
+            agent: "antigravity",
+            cwd: "/repo",
+            status: "idle",
+            started_at_ms: threeDaysAgo,
+            updated_at_ms: fiveMinAfter,
+          },
+        ],
+      },
+      lastTranscriptMessageAtById: new Map([["t1", oneDayAgo + 3_600_000]]),
+    });
+
+    // t1 uses real cached transcript timestamp instead of restartMs
+    expect(lastActivityByTerminalId.get("t1")).toBe(oneDayAgo + 3_600_000);
+    // t2/t3/t4 fall back to their real started_at_ms instead of all showing the same restartMs
+    expect(lastActivityByTerminalId.get("t2")).toBe(oneDayAgo);
+    expect(lastActivityByTerminalId.get("t3")).toBe(threeDaysAgo);
+    expect(lastActivityByTerminalId.get("t4")).toBe(oneDayAgo);
+    // genuinely active thread after restart keeps its fresh timestamp
+    expect(lastActivityByTerminalId.get("t-active")).toBe(fiveMinAfter);
+  });
 });

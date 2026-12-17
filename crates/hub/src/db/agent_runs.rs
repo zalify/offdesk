@@ -252,6 +252,45 @@ fn insert_row(conn: &Connection, row: &AgentRunRow) -> rusqlite::Result<()> {
     Ok(())
 }
 
+/// Sets a run's status without changing `updated_at` (used for transport
+/// bookkeeping like machine disconnect → Gone and reconnect resume so idle
+/// conversations never get stamped with the restart time).
+pub fn set_status_preserving_updated_at(
+    conn: &Connection,
+    id: &str,
+    status: AgentRunStatus,
+) -> rusqlite::Result<Option<AgentRunRow>> {
+    let now = now_ms();
+    conn.execute(
+        "UPDATE agent_runs SET status = ?1,
+             ended_at = CASE WHEN ?3 THEN coalesce(ended_at, ?2) ELSE NULL END
+         WHERE id = ?4",
+        params![status.as_str(), now, status.ends_run(), id],
+    )?;
+    if status.ends_run() {
+        resolve_open_request(conn, id, "ended")?;
+    }
+    find(conn, id)
+}
+
+/// Returns the last recorded status from `agent_run_events`, if any.
+pub fn last_recorded_status(
+    conn: &Connection,
+    run_id: &str,
+) -> rusqlite::Result<Option<AgentRunStatus>> {
+    let raw: Option<String> = conn
+        .query_row(
+            "SELECT json_extract(event_json, '$.status') FROM agent_run_events
+             WHERE run_id = ?1 AND kind = 'status'
+             ORDER BY seq DESC LIMIT 1",
+            params![run_id],
+            |row| row.get(0),
+        )
+        .optional()?
+        .flatten();
+    Ok(raw.as_deref().map(AgentRunStatus::from_name))
+}
+
 /// Sets a run's status: an ending status (Done, Error, Gone) stamps `ended_at` and
 /// resolves its open request; any other status reopens it.
 pub fn set_status(
@@ -401,7 +440,12 @@ pub fn end_open_for_machine(
         .collect::<rusqlite::Result<Vec<_>>>()?;
     let mut ended = Vec::new();
     for id in ids {
-        if let Some(row) = set_status(conn, &id, status)? {
+        let updated = if status == AgentRunStatus::Gone {
+            set_status_preserving_updated_at(conn, &id, status)?
+        } else {
+            set_status(conn, &id, status)?
+        };
+        if let Some(row) = updated {
             ended.push(row);
         }
     }
@@ -793,5 +837,48 @@ mod tests {
         assert!(list_for_user(&conn, "user-a", 0, Some("machine-b"), 50)
             .unwrap()
             .is_empty());
+    }
+
+    #[test]
+    fn disconnect_and_reconnect_preserve_updated_at_and_idle_status() {
+        let conn = test_db();
+        let run = insert(
+            &conn,
+            "machine-a",
+            "t1",
+            RunAgent::Claude,
+            "/w",
+            AgentRunStatus::Idle,
+        )
+        .unwrap();
+        insert_event(
+            &conn,
+            &run.id,
+            "status",
+            &serde_json::json!({ "status": "idle", "source": "hooks" }),
+        )
+        .unwrap();
+        let original_ts: i64 = 1_700_000_000_000;
+        conn.execute(
+            "UPDATE agent_runs SET updated_at = ?1 WHERE id = ?2",
+            params![original_ts, run.id],
+        )
+        .unwrap();
+
+        let ended = end_open_for_machine(&conn, "machine-a", AgentRunStatus::Gone).unwrap();
+        assert_eq!(ended.len(), 1);
+        assert_eq!(ended[0].status, AgentRunStatus::Gone);
+        assert_eq!(ended[0].updated_at, original_ts);
+
+        assert_eq!(
+            last_recorded_status(&conn, &run.id).unwrap(),
+            Some(AgentRunStatus::Idle)
+        );
+        let resumed = set_status_preserving_updated_at(&conn, &run.id, AgentRunStatus::Idle)
+            .unwrap()
+            .unwrap();
+        assert_eq!(resumed.status, AgentRunStatus::Idle);
+        assert_eq!(resumed.ended_at, None);
+        assert_eq!(resumed.updated_at, original_ts);
     }
 }

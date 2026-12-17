@@ -269,6 +269,42 @@ export function buildLiveItemsFromSnapshot(params: {
   const runAgentByTerminalId = new Map<string, string>();
   const runLabelByTerminalId = new Map<string, string>();
   const workingTerminalIds = new Set<string>();
+  const runStartedAtByTerminalId = new Map<string, number>();
+
+  // Detect Hub-restart / machine-reconnect mass timestamp stamps: when >= 4
+  // distinct terminals share `run.updated_at_ms` within a 15-second window,
+  // that cluster is a synthetic reconnect stamp (not real user activity).
+  const RESTART_BUCKET_MS = 15_000;
+  const RESTART_CLUSTER_THRESHOLD = 4;
+  const terminalsPerBucket = new Map<number, Set<string>>();
+  for (const run of snapshot.agent_runs ?? []) {
+    if (!run.terminal_id) continue;
+    const upd = run.updated_at_ms;
+    if (typeof upd === "number" && Number.isFinite(upd) && upd > 0) {
+      const bucket = Math.floor(upd / RESTART_BUCKET_MS);
+      let set = terminalsPerBucket.get(bucket);
+      if (!set) {
+        set = new Set<string>();
+        terminalsPerBucket.set(bucket, set);
+      }
+      set.add(run.terminal_id);
+    }
+  }
+  const restartStampBuckets = new Set<number>();
+  for (const [bucket, termSet] of terminalsPerBucket.entries()) {
+    const neighborCount =
+      termSet.size +
+      (terminalsPerBucket.get(bucket - 1)?.size ?? 0) +
+      (terminalsPerBucket.get(bucket + 1)?.size ?? 0);
+    if (termSet.size >= RESTART_CLUSTER_THRESHOLD || neighborCount >= RESTART_CLUSTER_THRESHOLD + 2) {
+      restartStampBuckets.add(bucket);
+    }
+  }
+  const isRestartStamp = (ts?: number | null): boolean => {
+    if (typeof ts !== "number" || !Number.isFinite(ts) || ts <= 0) return false;
+    return restartStampBuckets.has(Math.floor(ts / RESTART_BUCKET_MS));
+  };
+
   for (const run of snapshot.agent_runs ?? []) {
     if (run.terminal_id && run.agent && run.agent !== "other") {
       runAgentByTerminalId.set(run.terminal_id, run.agent);
@@ -285,19 +321,26 @@ export function buildLiveItemsFromSnapshot(params: {
       if (lbl && !runLabelByTerminalId.has(run.terminal_id)) {
         runLabelByTerminalId.set(run.terminal_id, lbl);
       }
-      recordMax(agentRunActivityByTerminalId, run.terminal_id, run.updated_at_ms);
-      recordMax(agentRunActivityByTerminalId, run.terminal_id, run.ended_at_ms);
+      recordMax(runStartedAtByTerminalId, run.terminal_id, run.started_at_ms);
+      if (!isRestartStamp(run.updated_at_ms)) {
+        recordMax(agentRunActivityByTerminalId, run.terminal_id, run.updated_at_ms);
+      }
+      if (!isRestartStamp(run.ended_at_ms)) {
+        recordMax(agentRunActivityByTerminalId, run.terminal_id, run.ended_at_ms);
+      }
       recordMax(agentRunActivityByTerminalId, run.terminal_id, run.started_at_ms);
     }
   }
 
   // Prefer real last-message transcript timestamps, Bot last_at & agent_run timestamps over
   // raw PTY last_activity_ms so node/hub restarts, tmux re-attaches, or screen
-  // redraws never reset idle conversations to "just now" / "1h". For actively working/streaming
+  // redraws never reset idle conversations to "just now" / "48m". For actively working/streaming
   // terminals, include live PTY/transcript-mtime activity so active chats immediately show fresh time.
   const lastActivityByTerminalId = new Map<string, number>();
   for (const [id, ts] of ptyActivityByTerminalId.entries()) {
-    lastActivityByTerminalId.set(id, ts);
+    if (!isRestartStamp(ts)) {
+      lastActivityByTerminalId.set(id, ts);
+    }
   }
   const transcriptMap =
     params.lastTranscriptMessageAtById ?? loadLastTranscriptMsgAtCache();
@@ -305,14 +348,16 @@ export function buildLiveItemsFromSnapshot(params: {
     ...ptyActivityByTerminalId.keys(),
     ...agentRunActivityByTerminalId.keys(),
     ...botLastAtByTerminalId.keys(),
+    ...runStartedAtByTerminalId.keys(),
   ]);
   for (const id of knownIds) {
     const transcriptTs = transcriptMap.get(id) ?? 0;
     const runTs = agentRunActivityByTerminalId.get(id) ?? 0;
-    const botTs = botLastAtByTerminalId.get(id) ?? 0;
-    const ptyTs = workingTerminalIds.has(id)
-      ? (ptyActivityByTerminalId.get(id) ?? 0)
-      : 0;
+    const rawBotTs = botLastAtByTerminalId.get(id) ?? 0;
+    const botTs = isRestartStamp(rawBotTs) ? 0 : rawBotTs;
+    const rawPtyTs = ptyActivityByTerminalId.get(id) ?? 0;
+    const ptyTs =
+      workingTerminalIds.has(id) && !isRestartStamp(rawPtyTs) ? rawPtyTs : 0;
     const realTs = Math.max(transcriptTs, runTs, botTs, ptyTs);
     if (realTs > 0) {
       lastActivityByTerminalId.set(id, realTs);
