@@ -6,7 +6,10 @@ import { cn } from "@/lib/cn";
 import { useI18n } from "@/lib/i18n";
 import { useDialogOpenInit } from "@/lib/useDialogOpenInit";
 import { extractClipboardImageFiles } from "@/lib/assistantAttach";
-import { cloneFileToMemory } from "@/lib/taskAiEnrich";
+import {
+  cloneFileToMemory,
+  resolveNewTaskDraftPlan,
+} from "@/lib/taskAiEnrich";
 import {
   ActionChip,
   Button,
@@ -156,20 +159,24 @@ export function PrecisionNewTaskDialog({
   );
 
   const parsed = parseQuickAddInput(title);
-  const hasContent = Boolean(parsed.title.trim()) || images.length > 0;
-  const canSubmit = !submitting && hasContent;
-  const effectiveAiEnrich = aiEnrich || (images.length > 0 && !parsed.title.trim());
+  const draftPlan = resolveNewTaskDraftPlan({
+    parsedTitle: parsed.title,
+    rawNotes: notes,
+    imageCount: images.length,
+    aiEnrich,
+    aiEnrichTouched,
+    isZh,
+  });
+  const canSubmit = !submitting && draftPlan.canSubmit;
+  const effectiveAiEnrich = draftPlan.effectiveAiEnrich;
 
   const handleSubmit = async () => {
     if (!canSubmit) return;
     setSubmitting(true);
     setError(null);
     try {
-      const fallbackTitle =
-        parsed.title.trim() ||
-        (isZh ? "✨ 正在分析截图…" : "✨ Analyzing screenshot…");
       await onCreate({
-        title: fallbackTitle,
+        title: draftPlan.resolvedTitle,
         notes: notes.trim() || undefined,
         projectGroup: targetListKey || undefined,
         tags: parsed.tags.length > 0 ? parsed.tags : undefined,
@@ -203,8 +210,8 @@ export function PrecisionNewTaskDialog({
         <DialogTitle>{isZh ? "新建任务" : "New Task"}</DialogTitle>
         <DialogDescription>
           {isZh
-            ? "输入标题或直接 ⌘V 粘贴截图；开启本机 PM AI 后秒建卡片并在后台自动补全。"
-            : "Type a title or paste screenshots (⌘V). Local PM AI enriches details in the background."}
+            ? "输入标题或补充说明即可创建（截图可选，支持 ⌘V 粘贴）；开启本机 PM AI 后，纯文字也能自动整理标题、描述、标签与排期。"
+            : "Enter a title or notes (screenshots optional via ⌘V). Local PM AI enriches details from text alone or with screenshots."}
         </DialogDescription>
       </DialogHeader>
 
@@ -255,10 +262,14 @@ export function PrecisionNewTaskDialog({
               }
             }}
             placeholder={
-              images.length > 0
-                ? isZh
-                  ? "可留空，由本机 PM AI 根据截图自动生成标题…"
-                  : "Optional — local PM AI will draft title from screenshot…"
+              effectiveAiEnrich || images.length > 0
+                ? images.length > 0
+                  ? isZh
+                    ? "可留空，由本机 PM AI 根据截图与说明自动生成标题…"
+                    : "Optional — local PM AI will draft title from screenshot & notes…"
+                  : isZh
+                    ? "可留空，直接写下方补充说明，由本机 PM AI 自动生成标题…"
+                    : "Optional — write notes below and local PM AI will draft the title…"
                 : isZh
                   ? "例如：完善快捷键支持 #odk（支持直接 ⌘V 贴图）"
                   : "e.g. Add keyboard shortcuts #odk (or ⌘V paste screenshot)"
@@ -269,7 +280,13 @@ export function PrecisionNewTaskDialog({
 
         <div className="flex flex-col gap-1.5">
           <label className="text-xs font-medium text-foreground-secondary">
-            {isZh ? "补充说明（可选）" : "Notes (optional)"}
+            {effectiveAiEnrich && !draftPlan.hasTitle && images.length === 0
+              ? isZh
+                ? "任务描述 / 需求速记"
+                : "Task description / rough notes"
+              : isZh
+                ? "补充说明（可选）"
+                : "Notes (optional)"}
           </label>
           <Textarea
             rows={3}
@@ -284,9 +301,13 @@ export function PrecisionNewTaskDialog({
               }
             }}
             placeholder={
-              isZh
-                ? "补充上下文、验收标准或相关链接…"
-                : "Add context, acceptance criteria, or links…"
+              effectiveAiEnrich && !draftPlan.hasTitle && images.length === 0
+                ? isZh
+                  ? "直接写下想法、需求或待办细节（无需截图），AI 会自动提炼标题、验收标准与日期…"
+                  : "Describe your idea or requirement (no screenshot needed) — AI will draft title, checklist, and dates…"
+                : isZh
+                  ? "补充上下文、验收标准或相关链接…"
+                  : "Add context, acceptance criteria, or links…"
             }
             data-testid="precision-new-task-notes"
           />
@@ -362,7 +383,7 @@ export function PrecisionNewTaskDialog({
               active={effectiveAiEnrich}
               onClick={() => {
                 setAiEnrichTouched(true);
-                setAiEnrich((prev) => !prev);
+                setAiEnrich(!effectiveAiEnrich);
               }}
               data-testid="precision-new-task-ai-toggle"
               className={cn(

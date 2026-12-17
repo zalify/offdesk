@@ -971,8 +971,8 @@ export function PrecisionWorkbench({
                       </CardFrameTitle>
                       <CardFrameDescription>
                         {isZh
-                          ? "新建任务粘贴截图或开启 AI 完善时，由本机 PM 智能体在后台分析截图并自动补全标题、描述与标签。"
-                          : "When creating tasks with screenshots or AI enrich enabled, your local PM agent drafts the title, description, and tags in the background."}
+                          ? "新建任务开启 AI 完善（支持纯文字或附带截图）时，由本机 PM 智能体在后台自动补全标题、描述、标签与排期。"
+                          : "When creating tasks with AI enrich enabled (text-only or with screenshots), your local PM agent drafts the title, description, tags, and dates in the background."}
                       </CardFrameDescription>
                     </div>
                   </div>
@@ -1063,8 +1063,8 @@ export function PrecisionWorkbench({
                         </Select>
                         <p className="m-0 text-[11px] leading-relaxed text-foreground-muted">
                           {isZh
-                            ? "轻量极速模式：仅读取截图、Space、近期任务标题与智能体列表（不扫描代码库），快速生成结构化标题、描述、标签、排期与重复规则。"
-                            : "Fast lightweight mode: reads screenshots, Space, recent titles, and agent roster (without scanning the repo) for quick structured drafting."}
+                            ? "轻量极速模式：结合你的文字描述、可选截图、Space 与近期任务标题（不扫描代码库），快速生成结构化标题、描述、标签、排期与重复规则。"
+                            : "Fast lightweight mode: uses your text notes, optional screenshots, Space, recent titles, and agent roster (without scanning the repo) for quick structured drafting."}
                         </p>
                         {pmBotError ? (
                           <div className="text-xs text-rose-600 dark:text-rose-400">

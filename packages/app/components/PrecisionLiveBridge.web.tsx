@@ -43,7 +43,11 @@ import {
   startAgentRun,
 } from "@/lib/terminalBotsApi";
 import { putSoul } from "@/lib/botDossierApi";
-import { runBackgroundTaskAiEnrich } from "@/lib/taskAiEnrich";
+import {
+  getCachedTaskAiSettings,
+  resolveTaskAiTargetMachineId,
+  runBackgroundTaskAiEnrich,
+} from "@/lib/taskAiEnrich";
 import {
   ORG_OVERVIEW_SCOPE_ID,
   deriveActiveOrgName,
@@ -847,10 +851,15 @@ export function PrecisionLiveBridge({
       focusTask(createdTaskId, input.projectGroup);
 
       if (input.aiEnrich) {
-        const targetMachineId =
-          (primaryMachine?.online ? primaryMachine.id : null) ??
-          resolvedMachines.find((m) => m.online)?.id ??
-          null;
+        const pmBotId = getCachedTaskAiSettings().pmBotId;
+        const pmBot = pmBotId
+          ? hubBots.find((b) => b.id === pmBotId) ?? null
+          : null;
+        const targetMachineId = resolveTaskAiTargetMachineId({
+          pmBotMachineId: pmBot?.machine_id ?? null,
+          primaryMachine,
+          machines: resolvedMachines,
+        });
         const targetCwd =
           effectiveActiveThread?.cwd || recentCwds[0] || undefined;
         const recentTitles = cloudTasks
@@ -934,8 +943,9 @@ export function PrecisionLiveBridge({
       cloudTasks,
       cloudWorkspace,
       effectiveActiveThread?.cwd,
+      hubBots,
       locale,
-      primaryMachine?.id,
+      primaryMachine,
       recentCwds,
       resolvedMachines,
       syncFromRealHub,
@@ -1008,10 +1018,15 @@ export function PrecisionLiveBridge({
       const isCloud =
         cloudWorkspace.status === "connected" &&
         !hubTodos.some((t) => t.id === task.id);
-      const targetMachineId =
-        (primaryMachine?.online ? primaryMachine.id : null) ??
-        resolvedMachines.find((m) => m.online)?.id ??
-        null;
+      const pmBotId = getCachedTaskAiSettings().pmBotId;
+      const pmBot = pmBotId
+        ? hubBots.find((b) => b.id === pmBotId) ?? null
+        : null;
+      const targetMachineId = resolveTaskAiTargetMachineId({
+        pmBotMachineId: pmBot?.machine_id ?? null,
+        primaryMachine,
+        machines: resolvedMachines,
+      });
       const targetCwd =
         effectiveActiveThread?.cwd || recentCwds[0] || undefined;
 
@@ -1118,9 +1133,10 @@ export function PrecisionLiveBridge({
       cloudTasks,
       cloudWorkspace,
       effectiveActiveThread?.cwd,
+      hubBots,
       hubTodos,
       locale,
-      primaryMachine?.id,
+      primaryMachine,
       recentCwds,
       resolvedMachines,
       syncFromRealHub,
