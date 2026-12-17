@@ -48,10 +48,9 @@ import {
   ORG_OVERVIEW_SCOPE_ID,
   deriveActiveOrgName,
   deriveUnifiedSpaces,
-  readCustomOrgName,
-  writeCustomOrgName,
   type UnifiedSpace,
 } from "@/lib/unifiedSpaces";
+import { useOdkUiStore } from "@/lib/odkUiStore";
 import { buildMcpConnectPrompt } from "@/lib/chatApprovalAndMcp";
 import { odkQueryClient } from "@/lib/queryClient";
 import {
@@ -186,37 +185,34 @@ export function PrecisionLiveBridge({
     taskRefStore.getSnapshot,
   );
 
-  const [activeThreadId, setActiveThreadId] = useState<string | null>(() => {
-    if (typeof window === "undefined") return null;
-    try {
-      return window.sessionStorage.getItem("odk.precision.activeThreadId");
-    } catch {
-      return null;
-    }
-  });
-  useEffect(() => {
-    if (typeof window === "undefined") return;
-    try {
-      if (activeThreadId) {
-        window.sessionStorage.setItem(
-          "odk.precision.activeThreadId",
-          activeThreadId,
-        );
-      } else {
-        window.sessionStorage.removeItem("odk.precision.activeThreadId");
-      }
-    } catch {
-      // ignore storage errors in restricted WebViews
-    }
-  }, [activeThreadId]);
-  const [newChatOpen, setNewChatOpen] = useState(false);
-  const [newChatDefaultAgent, setNewChatDefaultAgent] = useState(false);
-  const [newChatDefaultCwd, setNewChatDefaultCwd] = useState<string | null>(
-    null,
+  // Client UI state & unified dispatchers live in Zustand (`useOdkUiStore`)
+  const activeThreadId = useOdkUiStore((s) => s.activeThreadId);
+  const setActiveThreadId = useOdkUiStore((s) => s.setActiveThreadId);
+  const newChatOpen = useOdkUiStore((s) => s.newChatOpen);
+  const newChatDefaultAgent = useOdkUiStore((s) => s.newChatDefaultAgent);
+  const newChatDefaultCwd = useOdkUiStore((s) => s.newChatDefaultCwd);
+  const openNewChatDialog = useOdkUiStore((s) => s.openNewChatDialog);
+  const setNewChatOpen = useOdkUiStore((s) => s.setNewChatOpen);
+  const connectionDialogOpen = useOdkUiStore((s) => s.connectionDialogOpen);
+  const setConnectionDialogOpen = useOdkUiStore(
+    (s) => s.setConnectionDialogOpen,
   );
-  const [connectionDialogOpen, setConnectionDialogOpen] = useState(false);
-  const [handoffTargetThread, setHandoffTargetThread] =
-    useState<LocalAgentTaskRecord | null>(null);
+  const handoffTargetThread = useOdkUiStore((s) => s.handoffTargetThread);
+  const setHandoffTargetThread = useOdkUiStore((s) => s.setHandoffTargetThread);
+  const focusedFileTarget = useOdkUiStore((s) => s.focusedFileTarget);
+  const setFocusedFileTarget = useOdkUiStore((s) => s.setFocusedFileTarget);
+  const focusedTaskTarget = useOdkUiStore((s) => s.focusedTaskTarget);
+  const focusTask = useOdkUiStore((s) => s.focusTask);
+  const focusedWorkItemNumber = useOdkUiStore((s) => s.focusedWorkItemNumber);
+  const setFocusedWorkItemNumber = useOdkUiStore(
+    (s) => s.setFocusedWorkItemNumber,
+  );
+  const newTaskOpen = useOdkUiStore((s) => s.newTaskOpen);
+  const setNewTaskOpen = useOdkUiStore((s) => s.setNewTaskOpen);
+  const activeSpaceId = useOdkUiStore((s) => s.activeSpaceId);
+  const setActiveSpaceId = useOdkUiStore((s) => s.setActiveSpaceId);
+  const customOrgName = useOdkUiStore((s) => s.customOrgName);
+  const setCustomOrgName = useOdkUiStore((s) => s.setCustomOrgName);
   const secureConnection = useSecureConnectionStatus();
 
   const {
@@ -255,26 +251,6 @@ export function PrecisionLiveBridge({
     setComposerValueForThread,
     appendFileReference: handleReferenceFileInChat,
   } = usePrecisionComposerDrafts(activeThreadId);
-  const [focusedFileTarget, setFocusedFileTarget] = useState<{
-    machineId: string;
-    path: string;
-    cwd?: string;
-  } | null>(null);
-  const [focusedTaskTarget, setFocusedTaskTarget] = useState<{
-    taskId: string;
-    listKey?: string;
-    seq: number;
-  } | null>(null);
-  const [focusedWorkItemNumber, setFocusedWorkItemNumber] = useState<
-    number | null
-  >(null);
-  const [newTaskOpen, setNewTaskOpen] = useState(false);
-  const [activeSpaceId, setActiveSpaceId] = useState<string>(
-    ORG_OVERVIEW_SCOPE_ID,
-  );
-  const [customOrgName, setCustomOrgName] = useState<string | null>(() =>
-    readCustomOrgName(),
-  );
 
   const effectiveActiveThread = useMemo(
     () => resolveEffectiveActiveThread(records, activeThreadId),
@@ -599,11 +575,12 @@ export function PrecisionLiveBridge({
       }),
     [cloudLists, customOrgName, isZh],
   );
-  const handleRenameOrg = useCallback((nextName: string) => {
-    const trimmed = nextName.trim() || null;
-    setCustomOrgName(trimmed);
-    writeCustomOrgName(trimmed);
-  }, []);
+  const handleRenameOrg = useCallback(
+    (nextName: string) => {
+      setCustomOrgName(nextName.trim() || null);
+    },
+    [setCustomOrgName],
+  );
 
   const [cloudTeamMembersBySpace, setCloudTeamMembersBySpace] = useState<
     Record<string, CloudTeamMember[]>
@@ -839,11 +816,7 @@ export function PrecisionLiveBridge({
 
       if (!createdTaskId) return;
 
-      setFocusedTaskTarget({
-        taskId: createdTaskId,
-        listKey: input.projectGroup,
-        seq: Date.now(),
-      });
+      focusTask(createdTaskId, input.projectGroup);
 
       if (input.aiEnrich) {
         const targetMachineId =
@@ -1873,15 +1846,11 @@ export function PrecisionLiveBridge({
         onRenameThread={handleRenameThread}
         onNewChat={() => {
           setNewTaskOpen(false);
-          setNewChatDefaultAgent(false);
-          setNewChatDefaultCwd(null);
-          setNewChatOpen(true);
+          openNewChatDialog({ asAgent: false, cwd: null });
         }}
         onNewChatInCwd={(cwd) => {
           setNewTaskOpen(false);
-          setNewChatDefaultAgent(false);
-          setNewChatDefaultCwd(cwd);
-          setNewChatOpen(true);
+          openNewChatDialog({ asAgent: false, cwd });
         }}
         onNewTask={() => {
           setNewChatOpen(false);
@@ -1889,9 +1858,7 @@ export function PrecisionLiveBridge({
         }}
         onNewAgent={() => {
           setNewTaskOpen(false);
-          setNewChatDefaultAgent(true);
-          setNewChatDefaultCwd(null);
-          setNewChatOpen(true);
+          openNewChatDialog({ asAgent: true, cwd: null });
         }}
         agents={agentMembers}
         spaces={hubSpaces}

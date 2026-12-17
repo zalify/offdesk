@@ -1,10 +1,11 @@
-import { QueryClient } from "@tanstack/react-query";
+import { QueryClient, replaceEqualDeep } from "@tanstack/react-query";
 
 /**
- * Shared TanStack Query client for ODK client-side SWR caching.
+ * Shared TanStack Query client for ODK server-state caching.
  * - Defaults to instant cache hits (`staleTime: 15s`, `gcTime: 10m`)
+ * - Structural sharing (`replaceEqualDeep`) preserves JS references for unchanged
+ *   records across live Hub WebSocket / refetch snapshots
  * - Automatically revalidates from the network on window focus & reconnect
- * - Live mutations arrive via Hub WebSocket `/ws/events` push (`transcript_delta` & state events)
  */
 export const odkQueryClient = new QueryClient({
   defaultOptions: {
@@ -21,9 +22,39 @@ export const odkQueryClient = new QueryClient({
 export const odkQueryKeys = {
   transcript: (machineId: string, terminalId: string) =>
     ["odk", "transcript", machineId, terminalId] as const,
-  hubBootstrap: () => ["odk", "hub-bootstrap"] as const,
+  hubBootstrap: () => ["odk", "hub", "bootstrap"] as const,
+  hubTodos: () => ["odk", "hub", "todos"] as const,
+  hubDrafts: () => ["odk", "hub", "drafts"] as const,
+  hubBots: () => ["odk", "hub", "bots"] as const,
+  hubSpaces: () => ["odk", "hub", "spaces"] as const,
+  hubBotAsks: () => ["odk", "hub", "bot-asks"] as const,
   cloudListTasks: (baseUrl: string, listKey: string) =>
     ["odk", "cloud-list-tasks", baseUrl, listKey] as const,
   cloudCanvas: (baseUrl: string, canvasId: string) =>
     ["odk", "cloud-canvas", baseUrl, canvasId] as const,
 } as const;
+
+/**
+ * Write or update a server-state cache entry in `odkQueryClient` while guaranteeing
+ * deep structural sharing (`replaceEqualDeep`) so unchanged objects/arrays retain
+ * their exact JS identity (`===`) and never trigger unnecessary React re-renders.
+ */
+export function setSharedQueryData<T>(
+  queryKey: readonly unknown[],
+  nextOrUpdater: T | ((prev: T) => T),
+  fallback: T,
+): T {
+  const prev = odkQueryClient.getQueryData<T>(queryKey);
+  const base = prev !== undefined ? prev : fallback;
+  const candidate =
+    typeof nextOrUpdater === "function"
+      ? (nextOrUpdater as (curr: T) => T)(base)
+      : nextOrUpdater;
+  const shared =
+    prev !== undefined ? (replaceEqualDeep(prev, candidate) as T) : candidate;
+  if (prev !== undefined && Object.is(shared, prev)) {
+    return prev;
+  }
+  odkQueryClient.setQueryData<T>(queryKey, shared);
+  return shared;
+}

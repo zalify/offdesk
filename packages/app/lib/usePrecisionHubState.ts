@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useQuery } from "@tanstack/react-query";
 import {
   formatOdkRef,
   isOdkRef,
@@ -9,6 +10,12 @@ import {
   type LocalAgentTaskStatus,
   type SpaceInfo,
 } from "@offdesk/shared";
+import {
+  odkQueryClient,
+  odkQueryKeys,
+  setSharedQueryData,
+} from "@/lib/queryClient";
+import { useOdkUiStore } from "@/lib/odkUiStore";
 import {
   assignLocalTaskRef,
   destroyTerminal,
@@ -530,23 +537,169 @@ export function buildAgentTakeoverPrompt(params: {
   return truncateUtf8Bytes(combined, MAX_AGENT_START_PROMPT_BYTES);
 }
 
+const EMPTY_TODOS: TodoInfo[] = [];
+const EMPTY_DRAFTS: DraftInfo[] = [];
+const EMPTY_BOTS: TerminalBot[] = [];
+const EMPTY_SPACES: SpaceInfo[] = [];
+const EMPTY_BOT_ASKS: BotAskInfo[] = [];
+
 export function usePrecisionHubState({
   taskRefStore,
   seedIfEmpty,
   isZh,
   setActiveThreadId,
 }: UsePrecisionHubStateOptions) {
-  const [hubSnapshot, setHubSnapshot] = useState<BrowserStateSnapshot | null>(
-    null,
+  // Server state lives in TanStack Query (odkQueryClient) with structural sharing
+  const hubSnapshotQuery = useQuery<BrowserStateSnapshot | null>(
+    {
+      queryKey: odkQueryKeys.hubBootstrap(),
+      queryFn: () =>
+        odkQueryClient.getQueryData<BrowserStateSnapshot | null>(
+          odkQueryKeys.hubBootstrap(),
+        ) ?? null,
+      enabled: false,
+      staleTime: Infinity,
+      gcTime: Infinity,
+    },
+    odkQueryClient,
   );
-  const [hubTodos, setHubTodos] = useState<TodoInfo[]>([]);
-  const [hubDrafts, setHubDrafts] = useState<DraftInfo[]>([]);
-  const [hubBots, setHubBots] = useState<TerminalBot[]>([]);
-  const [hubSpaces, setHubSpaces] = useState<SpaceInfo[]>([]);
-  const [hubBotAsks, setHubBotAsks] = useState<BotAskInfo[]>([]);
-  const [adoptDialog, setAdoptDialog] = useState<AdoptAgentDialogState | null>(
-    null,
+  const hubTodosQuery = useQuery<TodoInfo[]>(
+    {
+      queryKey: odkQueryKeys.hubTodos(),
+      queryFn: () =>
+        odkQueryClient.getQueryData<TodoInfo[]>(odkQueryKeys.hubTodos()) ??
+        EMPTY_TODOS,
+      enabled: false,
+      staleTime: Infinity,
+      gcTime: Infinity,
+    },
+    odkQueryClient,
   );
+  const hubDraftsQuery = useQuery<DraftInfo[]>(
+    {
+      queryKey: odkQueryKeys.hubDrafts(),
+      queryFn: () =>
+        odkQueryClient.getQueryData<DraftInfo[]>(odkQueryKeys.hubDrafts()) ??
+        EMPTY_DRAFTS,
+      enabled: false,
+      staleTime: Infinity,
+      gcTime: Infinity,
+    },
+    odkQueryClient,
+  );
+  const hubBotsQuery = useQuery<TerminalBot[]>(
+    {
+      queryKey: odkQueryKeys.hubBots(),
+      queryFn: () =>
+        odkQueryClient.getQueryData<TerminalBot[]>(odkQueryKeys.hubBots()) ??
+        EMPTY_BOTS,
+      enabled: false,
+      staleTime: Infinity,
+      gcTime: Infinity,
+    },
+    odkQueryClient,
+  );
+  const hubSpacesQuery = useQuery<SpaceInfo[]>(
+    {
+      queryKey: odkQueryKeys.hubSpaces(),
+      queryFn: () =>
+        odkQueryClient.getQueryData<SpaceInfo[]>(odkQueryKeys.hubSpaces()) ??
+        EMPTY_SPACES,
+      enabled: false,
+      staleTime: Infinity,
+      gcTime: Infinity,
+    },
+    odkQueryClient,
+  );
+  const hubBotAsksQuery = useQuery<BotAskInfo[]>(
+    {
+      queryKey: odkQueryKeys.hubBotAsks(),
+      queryFn: () =>
+        odkQueryClient.getQueryData<BotAskInfo[]>(odkQueryKeys.hubBotAsks()) ??
+        EMPTY_BOT_ASKS,
+      enabled: false,
+      staleTime: Infinity,
+      gcTime: Infinity,
+    },
+    odkQueryClient,
+  );
+
+  const hubSnapshot = hubSnapshotQuery.data ?? null;
+  const hubTodos = hubTodosQuery.data ?? EMPTY_TODOS;
+  const hubDrafts = hubDraftsQuery.data ?? EMPTY_DRAFTS;
+  const hubBots = hubBotsQuery.data ?? EMPTY_BOTS;
+  const hubSpaces = hubSpacesQuery.data ?? EMPTY_SPACES;
+  const hubBotAsks = hubBotAsksQuery.data ?? EMPTY_BOT_ASKS;
+
+  const setHubSnapshot = useCallback(
+    (
+      next:
+        | BrowserStateSnapshot
+        | null
+        | ((prev: BrowserStateSnapshot | null) => BrowserStateSnapshot | null),
+    ) => {
+      setSharedQueryData<BrowserStateSnapshot | null>(
+        odkQueryKeys.hubBootstrap(),
+        next,
+        null,
+      );
+    },
+    [],
+  );
+  const setHubTodos = useCallback(
+    (next: TodoInfo[] | ((prev: TodoInfo[]) => TodoInfo[])) => {
+      setSharedQueryData<TodoInfo[]>(
+        odkQueryKeys.hubTodos(),
+        next,
+        EMPTY_TODOS,
+      );
+    },
+    [],
+  );
+  const setHubDrafts = useCallback(
+    (next: DraftInfo[] | ((prev: DraftInfo[]) => DraftInfo[])) => {
+      setSharedQueryData<DraftInfo[]>(
+        odkQueryKeys.hubDrafts(),
+        next,
+        EMPTY_DRAFTS,
+      );
+    },
+    [],
+  );
+  const setHubBots = useCallback(
+    (next: TerminalBot[] | ((prev: TerminalBot[]) => TerminalBot[])) => {
+      setSharedQueryData<TerminalBot[]>(
+        odkQueryKeys.hubBots(),
+        next,
+        EMPTY_BOTS,
+      );
+    },
+    [],
+  );
+  const setHubSpaces = useCallback(
+    (next: SpaceInfo[] | ((prev: SpaceInfo[]) => SpaceInfo[])) => {
+      setSharedQueryData<SpaceInfo[]>(
+        odkQueryKeys.hubSpaces(),
+        next,
+        EMPTY_SPACES,
+      );
+    },
+    [],
+  );
+  const setHubBotAsks = useCallback(
+    (next: BotAskInfo[] | ((prev: BotAskInfo[]) => BotAskInfo[])) => {
+      setSharedQueryData<BotAskInfo[]>(
+        odkQueryKeys.hubBotAsks(),
+        next,
+        EMPTY_BOT_ASKS,
+      );
+    },
+    [],
+  );
+
+  // Global dialog state lives in Zustand (useOdkUiStore)
+  const adoptDialog = useOdkUiStore((s) => s.adoptDialog);
+  const setAdoptDialog = useOdkUiStore((s) => s.setAdoptDialog);
 
   useEffect(() => {
     if (seedIfEmpty) {
