@@ -1,6 +1,7 @@
 ---
-// The Cloudflare Tunnel guide, in any language. Words in src/i18n/<lang>.ts.
+// The Cloudflare Tunnel guide, in any language.
 import Site from "../layouts/Site.astro";
+import { Badge } from "./ui/badge";
 import { t, type Locale } from "../i18n";
 
 interface Props {
@@ -22,8 +23,8 @@ curl -sf -o /dev/null -w "%{http_code}\\n" https://offdesk.example.com/`;
 
 <Site title={c.title} description={c.description} page="tunnel" locale={locale}>
   <article class="doc mx-auto max-w-[740px] px-4 pt-12 pb-24 sm:px-6 md:pt-16">
-    <p class="section-kicker">remote-access · cloudflare-tunnel</p>
-    <h1 class="display mt-4 text-[34px] leading-[1.1] md:text-[44px]" set:html={c.heading} />
+    <Badge variant="outline" className="font-mono text-xs">remote-access · cloudflare-tunnel</Badge>
+    <h1 class="display mt-4 text-[32px] leading-[1.12] md:text-[42px]" set:html={c.heading} />
     <p class="prose-lead mt-5" set:html={c.lead} />
     <p set:html={c.intro} />
     <p set:html={c.needDomain} />

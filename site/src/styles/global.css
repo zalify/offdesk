@@ -1,213 +1,155 @@
 @import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
 
-/* Offdesk Precision Monochrome (aligned with the app's Coss UI design system
-   and Direction C2 Floating-O glass-bevel mark).
-
-   - Sans-serif (Geist) for display, headings, navigation and prose.
-   - Monospace (Geist Mono) strictly for code, CLI commands, technical labels
-     and live terminal frames.
-   - Crisp Paper Light by default; Carbon Dark via system preference or the
-     in-page theme toggle (no localStorage).
-   - Semantic accents strictly for status: emerald = live/connected,
-     amber = waiting for your input. */
+/* 1:1 Official Coss UI (`coss.com/ui/docs/styling`) light & dark design tokens,
+   matched with Offdesk's app styling (`packages/app/global.css`).
+   Default is crisp Light Coss UI; toggling `.dark` on <html> switches to Dark
+   without touching localStorage. */
 
 :root {
-  color-scheme: light dark;
-  --bg: #ffffff;
-  --bg-subtle: #fafafa;
-  --surface: #ffffff;
-  --surface-2: #f4f4f5;
-  --surface-hover: #f4f4f5;
-  --line: rgb(0 0 0 / 0.085);
-  --line-strong: rgb(0 0 0 / 0.14);
-  --text: #141416;
-  --muted: #52525b;
-  --subtle: #71717a;
-  --brand: #141416;
-  --brand-hover: #27272a;
-  --on-brand: #ffffff;
-  --emerald: #10b981;
-  --emerald-text: #047857;
-  --emerald-soft: rgb(16 185 129 / 0.1);
-  --amber: #f59e0b;
-  --amber-text: #b45309;
-  --amber-soft: rgb(245 158 11 / 0.11);
-  --ring: rgb(20 20 22 / 0.25);
-
-  /* Terminal & product showcase stays deep carbon in both themes, matching
-     Offdesk's Paper/Graphite terminal aesthetic. */
-  --term-bg: #111113;
-  --term-surface: #18181b;
-  --term-elevated: #202024;
-  --term-line: rgb(255 255 255 / 0.09);
-  --term-line-strong: rgb(255 255 255 / 0.15);
-  --term-text: #f4f4f5;
-  --term-muted: #a1a1aa;
-  --term-subtle: #7c7c85;
-
-  /* Exact Coss UI whisper-light elevation scale */
-  --shadow-xs: 0 1px 2px 0 rgb(0 0 0 / 0.03);
-  --shadow-sm: 0 1px 2px 0 rgb(0 0 0 / 0.04), 0 1px 3px 0 rgb(0 0 0 / 0.03);
-  --shadow-md: 0 4px 16px -4px rgb(0 0 0 / 0.07), 0 1px 2px 0 rgb(0 0 0 / 0.04);
-  --shadow-lg: 0 16px 40px -12px rgb(0 0 0 / 0.14), 0 2px 6px -1px rgb(0 0 0 / 0.05);
-  --header-bg: rgb(255 255 255 / 0.82);
-  --card-bevel: inset 0 1px 0 rgb(255 255 255 / 0.9);
-  --btn-bevel: inset 0 1px 0 rgb(255 255 255 / 0.16);
-  --grid-dot: rgb(0 0 0 / 0.07);
-}
-
-@media (prefers-color-scheme: dark) {
-  :root:not([data-theme="light"]) {
-    --bg: #0e0e10;
-    --bg-subtle: #141416;
-    --surface: #17171a;
-    --surface-2: #222226;
-    --surface-hover: rgb(255 255 255 / 0.05);
-    --line: rgb(255 255 255 / 0.085);
-    --line-strong: rgb(255 255 255 / 0.15);
-    --text: #f5f5f7;
-    --muted: #a1a1aa;
-    --subtle: #8b8b94;
-    --brand: #f5f5f7;
-    --brand-hover: #e4e4e7;
-    --on-brand: #111113;
-    --emerald: #10b981;
-    --emerald-text: #34d399;
-    --emerald-soft: rgb(16 185 129 / 0.14);
-    --amber: #f59e0b;
-    --amber-text: #fbbf24;
-    --amber-soft: rgb(245 158 11 / 0.14);
-    --ring: rgb(245 245 247 / 0.28);
-
-    --term-bg: #0a0a0c;
-    --term-surface: #131316;
-    --term-elevated: #1c1c20;
-    --term-line: rgb(255 255 255 / 0.085);
-    --term-line-strong: rgb(255 255 255 / 0.15);
-
-    --shadow-xs: 0 1px 2px 0 rgb(0 0 0 / 0.35);
-    --shadow-sm: 0 1px 3px 0 rgb(0 0 0 / 0.45);
-    --shadow-md: 0 8px 24px -6px rgb(0 0 0 / 0.55);
-    --shadow-lg: 0 24px 56px -14px rgb(0 0 0 / 0.72);
-    --header-bg: rgb(14 14 16 / 0.8);
-    --card-bevel: inset 0 1px 0 rgb(255 255 255 / 0.06);
-    --btn-bevel: inset 0 1px 0 rgb(255 255 255 / 0.4);
-    --grid-dot: rgb(255 255 255 / 0.065);
-  }
-}
-
-:root[data-theme="dark"] {
-  color-scheme: dark;
-  --bg: #0e0e10;
-  --bg-subtle: #141416;
-  --surface: #17171a;
-  --surface-2: #222226;
-  --surface-hover: rgb(255 255 255 / 0.05);
-  --line: rgb(255 255 255 / 0.085);
-  --line-strong: rgb(255 255 255 / 0.15);
-  --text: #f5f5f7;
-  --muted: #a1a1aa;
-  --subtle: #8b8b94;
-  --brand: #f5f5f7;
-  --brand-hover: #e4e4e7;
-  --on-brand: #111113;
-  --emerald: #10b981;
-  --emerald-text: #34d399;
-  --emerald-soft: rgb(16 185 129 / 0.14);
-  --amber: #f59e0b;
-  --amber-text: #fbbf24;
-  --amber-soft: rgb(245 158 11 / 0.14);
-  --ring: rgb(245 245 247 / 0.28);
-
-  --term-bg: #0a0a0c;
-  --term-surface: #131316;
-  --term-elevated: #1c1c20;
-  --term-line: rgb(255 255 255 / 0.085);
-  --term-line-strong: rgb(255 255 255 / 0.15);
-
-  --shadow-xs: 0 1px 2px 0 rgb(0 0 0 / 0.35);
-  --shadow-sm: 0 1px 3px 0 rgb(0 0 0 / 0.45);
-  --shadow-md: 0 8px 24px -6px rgb(0 0 0 / 0.55);
-  --shadow-lg: 0 24px 56px -14px rgb(0 0 0 / 0.72);
-  --header-bg: rgb(14 14 16 / 0.8);
-  --card-bevel: inset 0 1px 0 rgb(255 255 255 / 0.06);
-  --btn-bevel: inset 0 1px 0 rgb(255 255 255 / 0.4);
-  --grid-dot: rgb(255 255 255 / 0.065);
-}
-
-:root[data-theme="light"] {
   color-scheme: light;
+  --radius: 0.625rem;
+  --background: #ffffff;
+  --foreground: #171717;
+  --card: #ffffff;
+  --card-foreground: #171717;
+  --popover: #ffffff;
+  --popover-foreground: #171717;
+  --primary: #111318;
+  --primary-foreground: #ffffff;
+  --secondary: rgb(0 0 0 / 0.04);
+  --secondary-foreground: #171717;
+  --muted: rgb(0 0 0 / 0.045);
+  --muted-foreground: #6b6b6b;
+  --accent: rgb(0 0 0 / 0.04);
+  --accent-foreground: #171717;
+  --destructive: #ef4444;
+  --destructive-foreground: #b91c1c;
+  --info: #3b82f6;
+  --info-foreground: #1d4ed8;
+  --success: #10b981;
+  --success-foreground: #047857;
+  --warning: #f59e0b;
+  --warning-foreground: #b45309;
+  --border: rgb(0 0 0 / 0.09);
+  --input: rgb(0 0 0 / 0.11);
+  --ring: #a3a3a3;
+  --sidebar: #fafafa;
+  --sidebar-foreground: #525252;
+  --sidebar-border: rgb(0 0 0 / 0.06);
+  --header-bg: rgb(255 255 255 / 0.84);
 }
 
-/* Header theme toggle icons (unscoped so they match child Icon.astro SVGs) */
-.theme-toggle .icon-sun {
-  display: none;
-}
-.theme-toggle .icon-moon {
-  display: block;
-}
-@media (prefers-color-scheme: dark) {
-  :root:not([data-theme="light"]) .theme-toggle .icon-sun {
-    display: block;
-  }
-  :root:not([data-theme="light"]) .theme-toggle .icon-moon {
-    display: none;
-  }
-}
-:root[data-theme="dark"] .theme-toggle .icon-sun {
-  display: block;
-}
-:root[data-theme="dark"] .theme-toggle .icon-moon {
-  display: none;
-}
-:root[data-theme="light"] .theme-toggle .icon-sun {
-  display: none;
-}
-:root[data-theme="light"] .theme-toggle .icon-moon {
-  display: block;
+:root.dark {
+  color-scheme: dark;
+  --background: #111112;
+  --foreground: #f5f5f5;
+  --card: #161618;
+  --card-foreground: #f5f5f5;
+  --popover: #1a1a1d;
+  --popover-foreground: #f5f5f5;
+  --primary: #f5f5f5;
+  --primary-foreground: #111318;
+  --secondary: rgb(255 255 255 / 0.06);
+  --secondary-foreground: #f5f5f5;
+  --muted: rgb(255 255 255 / 0.05);
+  --muted-foreground: #9a9aa2;
+  --accent: rgb(255 255 255 / 0.06);
+  --accent-foreground: #f5f5f5;
+  --destructive: #f05252;
+  --destructive-foreground: #f87171;
+  --info: #3b82f6;
+  --info-foreground: #60a5fa;
+  --success: #10b981;
+  --success-foreground: #34d399;
+  --warning: #f59e0b;
+  --warning-foreground: #fbbf24;
+  --border: rgb(255 255 255 / 0.09);
+  --input: rgb(255 255 255 / 0.13);
+  --ring: #737373;
+  --sidebar: #141416;
+  --sidebar-foreground: #a3a3a3;
+  --sidebar-border: rgb(255 255 255 / 0.07);
+  --header-bg: rgb(17 17 18 / 0.82);
 }
 
 @theme inline {
-  --color-bg: var(--bg);
-  --color-bg-subtle: var(--bg-subtle);
-  --color-surface: var(--surface);
-  --color-surface-2: var(--surface-2);
-  --color-surface-hover: var(--surface-hover);
-  --color-line: var(--line);
-  --color-control: var(--line-strong);
-  --color-text: var(--text);
+  --color-background: var(--background);
+  --color-foreground: var(--foreground);
+  --color-card: var(--card);
+  --color-card-foreground: var(--card-foreground);
+  --color-popover: var(--popover);
+  --color-popover-foreground: var(--popover-foreground);
+  --color-primary: var(--primary);
+  --color-primary-foreground: var(--primary-foreground);
+  --color-secondary: var(--secondary);
+  --color-secondary-foreground: var(--secondary-foreground);
   --color-muted: var(--muted);
-  --color-subtle: var(--subtle);
-  --color-accent: var(--brand);
-  --color-on-accent: var(--on-brand);
-  --color-emerald: var(--emerald);
-  --color-emerald-text: var(--emerald-text);
-  --color-emerald-soft: var(--emerald-soft);
-  --color-waiting: var(--amber);
-  --color-waiting-text: var(--amber-text);
-  --color-waiting-soft: var(--amber-soft);
+  --color-muted-foreground: var(--muted-foreground);
+  --color-accent: var(--accent);
+  --color-accent-foreground: var(--accent-foreground);
+  --color-destructive: var(--destructive);
+  --color-destructive-foreground: var(--destructive-foreground);
+  --color-info: var(--info);
+  --color-info-foreground: var(--info-foreground);
+  --color-success: var(--success);
+  --color-success-foreground: var(--success-foreground);
+  --color-warning: var(--warning);
+  --color-warning-foreground: var(--warning-foreground);
+  --color-border: var(--border);
+  --color-input: var(--input);
+  --color-ring: var(--ring);
+  --color-sidebar: var(--sidebar);
+  --color-sidebar-foreground: var(--sidebar-foreground);
+  --color-sidebar-border: var(--sidebar-border);
+
+  /* Legacy semantic aliases used by docs pages */
+  --color-bg: var(--background);
+  --color-bg-subtle: var(--sidebar);
+  --color-surface: var(--card);
+  --color-surface-2: var(--muted);
+  --color-line: var(--border);
+  --color-control: var(--input);
+  --color-text: var(--foreground);
+  --color-subtle: var(--muted-foreground);
+
+  --radius-sm: calc(var(--radius) - 4px);
+  --radius-md: calc(var(--radius) - 2px);
+  --radius-lg: var(--radius);
+  --radius-xl: calc(var(--radius) + 4px);
+  --radius-2xl: calc(var(--radius) + 6px);
 
   --font-sans: "Geist Variable", "Geist", ui-sans-serif, -apple-system, BlinkMacSystemFont, system-ui, sans-serif;
+  --font-heading: "Geist Variable", "Geist", ui-sans-serif, -apple-system, BlinkMacSystemFont, system-ui, sans-serif;
   --font-mono: "Geist Mono Variable", "Geist Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
 }
 
-/* Geist has no CJK glyphs. Each language names its own system fonts after
-   Geist, so Latin words keep Geist and the rest gets a font drawn for that
-   script. */
+/* Script-specific CJK fallbacks after Geist */
 :lang(zh) {
   --font-sans: "Geist Variable", "Geist", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Noto Sans CJK SC", "Noto Sans SC", "Source Han Sans SC", sans-serif;
+  --font-heading: "Geist Variable", "Geist", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Noto Sans CJK SC", "Noto Sans SC", "Source Han Sans SC", sans-serif;
   --font-mono: "Geist Mono Variable", "Geist Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, "PingFang SC", "Microsoft YaHei", "Noto Sans CJK SC", "Noto Sans SC", monospace;
 }
 :lang(ja) {
   --font-sans: "Geist Variable", "Geist", "Hiragino Sans", "Hiragino Kaku Gothic ProN", "Yu Gothic UI", "Meiryo", "Noto Sans CJK JP", "Noto Sans JP", sans-serif;
+  --font-heading: "Geist Variable", "Geist", "Hiragino Sans", "Hiragino Kaku Gothic ProN", "Yu Gothic UI", "Meiryo", "Noto Sans CJK JP", "Noto Sans JP", sans-serif;
   --font-mono: "Geist Mono Variable", "Geist Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, "Hiragino Sans", "Yu Gothic UI", "Meiryo", "Noto Sans CJK JP", "Noto Sans JP", monospace;
 }
 :lang(ko) {
   --font-sans: "Geist Variable", "Geist", "Apple SD Gothic Neo", "Malgun Gothic", "Noto Sans CJK KR", "Noto Sans KR", sans-serif;
+  --font-heading: "Geist Variable", "Geist", "Apple SD Gothic Neo", "Malgun Gothic", "Noto Sans CJK KR", "Noto Sans KR", sans-serif;
   --font-mono: "Geist Mono Variable", "Geist Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, "Apple SD Gothic Neo", "Malgun Gothic", "Noto Sans CJK KR", "Noto Sans KR", monospace;
 }
 
 @layer base {
+  *,
+  ::after,
+  ::before,
+  ::backdrop,
+  ::file-selector-button {
+    border-color: var(--border);
+    outline-color: var(--ring);
+  }
   html {
     scroll-behavior: smooth;
     -webkit-font-smoothing: antialiased;
@@ -219,46 +161,36 @@
     overflow-x: clip;
   }
   body {
-    background-color: var(--bg);
-    color: var(--text);
+    background-color: var(--background);
+    color: var(--foreground);
     font-family: var(--font-sans);
   }
   ::selection {
-    background-color: var(--brand);
-    color: var(--on-brand);
-  }
-  a {
-    @apply transition-colors duration-150;
-  }
-  :focus-visible {
-    outline: 2px solid var(--ring);
-    outline-offset: 2px;
+    background-color: var(--primary);
+    color: var(--primary-foreground);
   }
   [id] {
-    scroll-margin-top: 84px;
+    scroll-margin-top: 80px;
   }
 }
 
-@keyframes offdeskPulse {
-  0%, 100% {
-    opacity: 1;
-    transform: scale(1);
-  }
-  50% {
-    opacity: 0.45;
-    transform: scale(0.86);
-  }
+/* Header theme toggle icons */
+.theme-toggle .icon-sun {
+  display: none;
 }
-
-@media (prefers-reduced-motion: reduce) {
-  .live-dot {
-    animation: none !important;
-  }
+.theme-toggle .icon-moon {
+  display: block;
+}
+:root.dark .theme-toggle .icon-sun {
+  display: block;
+}
+:root.dark .theme-toggle .icon-moon {
+  display: none;
 }
 
 @layer components {
   .wrap {
-    @apply mx-auto w-full max-w-[1160px] px-4 sm:px-6 lg:px-8;
+    @apply mx-auto w-full max-w-[1140px] px-4 sm:px-6 lg:px-8;
   }
 
   .site-header {
@@ -267,238 +199,91 @@
     -webkit-backdrop-filter: saturate(180%) blur(14px);
   }
 
-  /* Subtle precision dot backdrop for hero / feature stage */
-  .hero-backdrop {
-    background-image: radial-gradient(var(--grid-dot) 1px, transparent 1px);
-    background-size: 24px 24px;
-    mask-image: radial-gradient(ellipse 80% 70% at 50% 25%, #000 35%, transparent 100%);
-    -webkit-mask-image: radial-gradient(ellipse 80% 70% at 50% 25%, #000 35%, transparent 100%);
-  }
-
-  /* Architectural section eyebrow pill */
-  .eyebrow {
-    @apply inline-flex items-center gap-2 self-start rounded-full border border-line bg-surface px-3 py-1 font-mono text-[11.5px] font-medium tracking-[0.02em] text-muted;
-    box-shadow: var(--shadow-xs), var(--card-bevel);
-  }
-
-  /* Subtle mono section tag above headings */
-  .section-kicker {
-    @apply inline-flex items-center gap-2 font-mono text-[12px] font-medium tracking-[0.03em] text-subtle;
-  }
-  .section-kicker::before {
-    content: "";
-    width: 6px;
-    height: 6px;
-    border-radius: 9999px;
-    background-color: var(--text);
-    opacity: 0.35;
-  }
-
-  .live-dot {
-    width: 7px;
-    height: 7px;
-    border-radius: 9999px;
-    background-color: var(--emerald);
-    box-shadow: 0 0 0 3px var(--emerald-soft);
-    animation: offdeskPulse 2.4s ease-in-out infinite;
-  }
-
-  /* Display & heading scale — Geist Sans, crisp architectural tracking */
   .display {
-    @apply font-sans font-semibold tracking-[-0.038em] text-text;
+    @apply font-heading font-semibold tracking-[-0.036em] text-foreground;
     text-wrap: balance;
   }
   .h2 {
-    @apply font-sans text-[28px] leading-[1.16] font-semibold tracking-[-0.03em] text-text md:text-[36px] md:leading-[1.12];
+    @apply font-heading text-[26px] leading-[1.18] font-semibold tracking-[-0.028em] text-foreground sm:text-[32px];
     text-wrap: balance;
   }
   .h3 {
-    @apply font-sans text-[17px] leading-[1.32] font-semibold tracking-[-0.018em] text-text md:text-[18px];
+    @apply font-heading text-[16px] leading-[1.35] font-semibold tracking-[-0.015em] text-foreground;
   }
-  .label {
-    @apply font-mono text-[11.5px] font-medium tracking-[0.04em] text-subtle;
-  }
-
-  /* Coss UI Buttons */
-  .btn-primary {
-    @apply inline-flex h-10 items-center justify-center gap-2 rounded-[10px] px-4 font-sans text-[14px] font-medium no-underline transition-all duration-150;
-    background-color: var(--brand);
-    color: var(--on-brand);
-    box-shadow: var(--shadow-sm), var(--btn-bevel);
-  }
-  .btn-primary:hover {
-    background-color: var(--brand-hover);
-    transform: translateY(-0.5px);
-  }
-  .btn-primary:active {
-    transform: translateY(0);
-  }
-
-  .btn {
-    @apply inline-flex h-10 items-center justify-center gap-2 rounded-[10px] border border-control bg-surface px-4 font-sans text-[14px] font-medium text-text no-underline transition-all duration-150;
-    box-shadow: var(--shadow-xs), var(--card-bevel);
-  }
-  .btn:hover {
-    background-color: var(--surface-hover);
-    border-color: var(--text);
-  }
-
-  .btn-sm {
-    @apply h-[34px] rounded-[8px] px-3 text-[13px];
-  }
-
-  .btn-lg {
-    @apply h-[44px] rounded-[10px] px-5 text-[14.5px];
-  }
-
-  /* Elevated Coss Card */
-  .panel {
-    @apply rounded-[14px] border border-line bg-surface transition-colors duration-150;
-    box-shadow: var(--shadow-sm), var(--card-bevel);
-  }
-  .panel-interactive:hover {
-    border-color: var(--line-strong);
-  }
-
-  /* Hairline Bento Grid */
-  .bento-grid {
-    @apply grid gap-px overflow-hidden rounded-[16px] border border-line bg-line;
-    box-shadow: var(--shadow-sm);
-  }
-  .bento-grid > * {
-    background-color: var(--surface);
-  }
-
-  /* Copyable CLI Command Bar */
-  .cmd {
-    @apply flex max-w-full items-center gap-3 rounded-[11px] border border-line bg-surface px-3.5 py-2.5 font-mono text-[13px] leading-[22px] text-text;
-    box-shadow: var(--shadow-xs), var(--card-bevel);
-  }
-  .cmd-dark {
-    background-color: var(--term-bg);
-    border-color: var(--term-line);
-    color: var(--term-text);
-    box-shadow: var(--shadow-md), inset 0 1px 0 rgb(255 255 255 / 0.06);
-  }
-  .cmd pre {
-    @apply min-w-0 flex-1 overflow-x-auto whitespace-pre py-0.5;
-    scrollbar-width: none;
-  }
-  .cmd pre::-webkit-scrollbar {
-    display: none;
-  }
-  .cmd-prompt {
-    @apply select-none;
-    color: var(--subtle);
-  }
-  .cmd-dark .cmd-prompt {
-    color: var(--term-subtle);
-  }
-  .cmd-copy {
-    @apply inline-flex shrink-0 cursor-pointer items-center gap-1.5 rounded-[7px] border border-line bg-surface-2 px-2.5 py-1 font-sans text-[12px] font-medium text-muted transition-all duration-150;
-  }
-  .cmd-copy:hover {
-    border-color: var(--line-strong);
-    color: var(--text);
-  }
-  .cmd-copy[data-copied="true"] {
-    color: var(--emerald-text);
-    border-color: var(--emerald);
-  }
-  .cmd-dark .cmd-copy {
-    background-color: rgb(255 255 255 / 0.07);
-    border-color: rgb(255 255 255 / 0.12);
-    color: #d4d4d8;
-  }
-  .cmd-dark .cmd-copy:hover {
-    background-color: rgb(255 255 255 / 0.13);
-    color: #ffffff;
-  }
-  .cmd-dark .cmd-copy[data-copied="true"] {
-    color: #34d399;
-    border-color: rgb(52 211 153 / 0.45);
-  }
-
-  /* Precision Carbon Terminal Frame (matches C2 Glass Bevel aesthetic) */
-  .term-frame {
-    @apply overflow-hidden rounded-[16px] font-mono text-[12.5px] leading-[20px];
-    background-color: var(--term-bg);
-    color: var(--term-text);
-    border: 1px solid var(--term-line-strong);
-    box-shadow:
-      var(--shadow-lg),
-      inset 0 1px 0 rgb(255 255 255 / 0.1);
-  }
-
   .prose-lead {
-    @apply font-sans text-[17px] leading-[1.6] text-muted md:text-[18.5px] md:leading-[1.58];
+    @apply font-sans text-[16.5px] leading-[1.6] text-muted-foreground sm:text-[18px];
     text-wrap: pretty;
   }
   .prose-body {
-    @apply font-sans text-[14.5px] leading-[1.65] text-muted md:text-[15px];
+    @apply font-sans text-[14.5px] leading-[1.65] text-muted-foreground;
     text-wrap: pretty;
   }
   .prose-body a,
   .prose-lead a {
-    @apply font-medium text-text underline decoration-control underline-offset-4 hover:decoration-text;
+    @apply font-medium text-foreground underline decoration-input underline-offset-4 hover:decoration-foreground;
   }
   .prose-body strong,
   .prose-lead strong {
-    @apply font-semibold text-text;
+    @apply font-semibold text-foreground;
   }
   .inline-code {
-    @apply rounded-[6px] border border-line bg-surface-2 px-1.5 py-0.5 font-mono text-[0.84em] text-text;
+    @apply rounded-sm border bg-muted px-1.5 py-0.5 font-mono text-[0.84em] text-foreground;
   }
-  .chip {
-    @apply inline-flex items-center rounded-[8px] border border-line bg-bg-subtle px-2.5 py-1 font-mono text-[12.5px] font-medium text-text;
+
+  /* Pure-CSS Coss UI button helpers for static Astro links */
+  .coss-btn-primary {
+    @apply relative inline-flex h-9 shrink-0 cursor-pointer items-center justify-center gap-2 whitespace-nowrap rounded-lg border border-primary bg-primary px-3.5 font-medium text-sm text-primary-foreground no-underline shadow-xs shadow-primary/24 transition-all hover:bg-primary/90 sm:h-8;
+    box-shadow: inset 0 1px 0 rgb(255 255 255 / 0.16), 0 1px 2px rgb(0 0 0 / 0.12);
+  }
+  .coss-btn-outline {
+    @apply relative inline-flex h-9 shrink-0 cursor-pointer items-center justify-center gap-2 whitespace-nowrap rounded-lg border border-input bg-popover bg-clip-padding px-3.5 font-medium text-sm text-foreground no-underline shadow-xs/5 transition-all hover:bg-accent/50 dark:bg-input/32 dark:hover:bg-input/64 sm:h-8;
+  }
+  .coss-btn-lg {
+    @apply h-10 px-4 text-sm sm:h-9;
   }
 
   /* Long-form documentation pages (/docs/mac and /tunnel) */
   .doc h2 {
-    @apply mt-12 border-t border-line pt-7 font-sans text-[23px] leading-[1.24] font-semibold tracking-[-0.025em] text-text md:text-[26px];
+    @apply mt-12 border-t pt-7 font-heading text-[22px] leading-[1.24] font-semibold tracking-[-0.025em] text-foreground md:text-[25px];
   }
   .doc h3 {
-    @apply mt-8 font-sans text-[18px] font-semibold tracking-[-0.015em] text-text;
+    @apply mt-8 font-heading text-[17px] font-semibold tracking-[-0.015em] text-foreground;
   }
   .doc p,
   .doc li {
-    @apply mt-4 font-sans text-[15.5px] leading-[1.7] text-muted;
+    @apply mt-4 font-sans text-[15px] leading-[1.7] text-muted-foreground;
   }
   .doc a {
-    @apply font-medium text-text underline decoration-control underline-offset-4 hover:decoration-text;
+    @apply font-medium text-foreground underline decoration-input underline-offset-4 hover:decoration-foreground;
   }
   .doc strong {
-    @apply font-semibold text-text;
+    @apply font-semibold text-foreground;
   }
   .doc ul {
-    @apply list-disc pl-5 marker:text-subtle;
+    @apply list-disc pl-5 marker:text-muted-foreground;
   }
   .doc pre {
-    @apply mt-4 overflow-x-auto rounded-[12px] px-4 py-3.5 font-mono text-[13px] leading-[22px];
-    background-color: var(--term-bg);
-    color: var(--term-text);
-    border: 1px solid var(--term-line);
-    box-shadow: var(--shadow-sm);
+    @apply mt-4 overflow-x-auto rounded-xl border bg-muted/60 px-4 py-3.5 font-mono text-[13px] leading-[22px] text-foreground;
   }
   .doc code:not(pre code) {
-    @apply rounded-[6px] border border-line bg-surface-2 px-1.5 py-0.5 font-mono text-[0.84em] text-text;
+    @apply rounded-sm border bg-muted px-1.5 py-0.5 font-mono text-[0.84em] text-foreground;
   }
   .doc table {
-    @apply mt-5 w-full border-collapse overflow-hidden rounded-[12px] border border-line font-sans text-[14.5px];
+    @apply mt-5 w-full border-collapse overflow-hidden rounded-xl border font-sans text-[14px];
   }
   .doc th,
   .doc td {
-    @apply border-b border-line px-4 py-2.5 text-left align-top;
+    @apply border-b px-4 py-2.5 text-left align-top;
   }
   .doc th {
-    @apply bg-bg-subtle font-mono text-[12px] font-medium text-subtle;
+    @apply bg-muted/60 font-medium text-xs text-muted-foreground;
   }
   .doc td {
-    @apply text-muted;
+    @apply text-muted-foreground;
   }
 }
 
-/* Per-language typesetting. Unlayered, so it wins over component classes. */
+/* Per-language typesetting */
 :lang(zh) :is(.display, .h2, .h3, .doc h2, .doc h3),
 :lang(ja) :is(.display, .h2, .h3, .doc h2, .doc h3),
 :lang(ko) :is(.display, .h2, .h3, .doc h2, .doc h3) {

@@ -1,11 +1,19 @@
 import { defineConfig } from "astro/config";
+import react from "@astrojs/react";
 import tailwindcss from "@tailwindcss/vite";
 
-// One page, no framework components, no client-side framework runtime.
-// Tailwind runs at build time only; `astro build` writes a plain static
-// directory to site/dist, which is what Cloudflare Pages serves.
+// Astro static site with interactive Coss UI (@base-ui/react) islands.
+// Builds a plain static directory to site/dist for Cloudflare Workers static assets.
 export default defineConfig({
   site: "https://offdesk.dev",
   compressHTML: true,
-  vite: { plugins: [tailwindcss()] },
+  integrations: [react()],
+  vite: {
+    plugins: [tailwindcss()],
+    resolve: {
+      alias: {
+        "@": new URL("./src", import.meta.url).pathname,
+      },
+    },
+  },
 });

@@ -1,6 +1,6 @@
 # offdesk.dev
 
-The public website and illustrated setup guides. Astro, no framework components, no client-side framework.
+The public website and illustrated setup guides. Astro with interactive Coss UI (`@astrojs/react` + `@base-ui/react`) islands, built to static assets.
 
 ```bash
 pnpm install
