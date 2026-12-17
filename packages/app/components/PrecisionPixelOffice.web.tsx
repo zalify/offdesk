@@ -211,7 +211,7 @@ export function sortAgentsByPriority(
 function statusDotTone(status: PrecisionAgentMember["status"]): StatusDotTone {
   switch (status) {
     case "working":
-      return "run";
+      return "online";
     case "waiting":
       return "wa";
     case "offline":
@@ -640,11 +640,12 @@ export function PrecisionPixelOffice({
     >
       {/* ── Left Master Column: Space Strip + Search + Live AI Employee Roster ── */}
       <div
+        data-testid="agents-workbench-roster"
         className={cn(
           "flex min-h-0 flex-col bg-background-secondary",
           compact
             ? "min-w-0 flex-1"
-            : "min-w-0 flex-1 @[600px]:w-[236px] @[600px]:flex-none @[600px]:shrink-0 @[600px]:border-r @[600px]:border-border-outline @[740px]:w-[268px] @[960px]:w-[296px] @[1160px]:w-[320px]",
+            : "min-w-0 flex-1 @[600px]:w-[42%] @[600px]:min-w-[276px] @[600px]:max-w-[348px] @[600px]:flex-none @[600px]:shrink-0 @[840px]:w-[324px] @[1040px]:w-[352px] @[1240px]:w-[376px]",
         )}
       >
         {/* Single crisp h-12 Space switcher strip (matches Tasks & Detail header height) */}
@@ -777,7 +778,7 @@ export function PrecisionPixelOffice({
               size="sm"
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
-              placeholder={isZh ? "搜索智能体或任务…" : "Search agents…"}
+              placeholder={isZh ? "搜索智能体…" : "Search agents…"}
               className="pl-7 pr-7"
               data-testid="agents-roster-search"
             />
@@ -905,11 +906,11 @@ export function PrecisionPixelOffice({
           </div>
         ) : null}
 
-        {/* Live AI Employees Roster (inside raised white surface card, matching Tasks UI) */}
+        {/* Live AI Employees Roster (clean flush white surface; never overlaps right split divider) */}
         <div
           role="list"
           aria-label={isZh ? "AI 员工列表" : "AI Employees"}
-          className="-mx-px -mb-px flex min-h-0 flex-1 flex-col overflow-y-auto rounded-t-xl border-t border-border-outline bg-surface"
+          className="flex min-h-0 flex-1 flex-col overflow-y-auto border-t border-border bg-surface"
         >
           {visibleAgents.length === 0 ? (
             <div className="flex flex-1 flex-col items-center justify-center gap-2.5 px-4 py-10 text-center">
@@ -952,11 +953,24 @@ export function PrecisionPixelOffice({
                 const latestTaskRef =
                   (latestThread && agent.sessionTaskRefs?.[latestThread.id]) ||
                   null;
-                const latestSummary = latestThread
+                const rawLatestTitle = latestThread
                   ? cleanConversationTitle(latestThread.title) ||
                     latestThread.ref
+                  : "";
+                const latestTitleDistinct =
+                  rawLatestTitle &&
+                  rawLatestTitle.trim().toLowerCase() !==
+                    agent.name.trim().toLowerCase();
+                const latestSummary = latestTitleDistinct
+                  ? rawLatestTitle
                   : agent.role?.trim() ||
                     (isZh ? "在线待命，随时派活" : "Ready for assignment");
+                const showLatestRef = Boolean(
+                  latestTaskRef &&
+                    !latestSummary
+                      .toUpperCase()
+                      .startsWith(latestTaskRef.toUpperCase()),
+                );
                 const spaceObj = agent.spaceId
                   ? spaceById.get(agent.spaceId)
                   : undefined;
@@ -980,7 +994,7 @@ export function PrecisionPixelOffice({
                     onClick={() => handleSelectRow(agent)}
                     data-testid={`pixel-office-roster-${agent.id}`}
                     className={cn(
-                      "group relative flex w-full items-start gap-2.5 px-2.5 py-2.5 text-left transition-colors",
+                      "group relative flex w-full items-start gap-2.5 px-3 py-2.5 text-left transition-colors",
                       isSel
                         ? "bg-brand-soft/65 shadow-[inset_2px_0_0_var(--color-brand)]"
                         : "hover:bg-background-secondary/70",
@@ -1006,15 +1020,15 @@ export function PrecisionPixelOffice({
 
                     {/* Employee Name, Live Activity, & Session Meta */}
                     <div className="flex min-w-0 flex-1 flex-col gap-0.5">
-                      <div className="flex items-center justify-between gap-1.5">
+                      <div className="flex items-center justify-between gap-2">
                         <div className="flex min-w-0 items-center gap-1.5">
                           <span className="truncate text-[13.5px] font-semibold text-foreground">
                             {agent.name}
                           </span>
                           <ConversationAgentLogo
                             agent={agentBrand}
-                            size={12}
-                            className="shrink-0 opacity-80"
+                            size={11}
+                            className="shrink-0 opacity-65"
                           />
                         </div>
                         <div className="flex shrink-0 items-center gap-1">
@@ -1022,25 +1036,21 @@ export function PrecisionPixelOffice({
                             <Badge variant="warning" size="sm">
                               {isZh ? "等你确认" : "Needs you"}
                             </Badge>
-                          ) : agent.status === "working" ? (
-                            <span className="rounded-md bg-emerald-500/12 px-1.5 py-0.5 text-[10.5px] font-medium text-emerald-700 dark:text-emerald-300">
-                              {meta && meta.activeCount > 1
-                                ? isZh
-                                  ? `${meta.activeCount} 并行`
-                                  : `${meta.activeCount} active`
-                                : isZh
-                                  ? "工作中"
-                                  : "Active"}
+                          ) : meta && meta.activeCount > 1 ? (
+                            <span className="font-mono text-[11px] font-medium text-foreground-secondary">
+                              {isZh
+                                ? `${meta.activeCount} 并行`
+                                : `${meta.activeCount} active`}
+                            </span>
+                          ) : agent.status === "offline" ? (
+                            <span className="text-[11px] text-foreground-muted">
+                              {isZh ? "离线" : "Offline"}
                             </span>
                           ) : activityAge ? (
-                            <span className="font-mono text-[10.5px] text-foreground-muted">
+                            <span className="font-mono text-[11px] tabular-nums text-foreground-muted">
                               {activityAge}
                             </span>
-                          ) : (
-                            <span className="text-[10.5px] text-foreground-muted">
-                              {statusLabel(agent.status, isZh)}
-                            </span>
-                          )}
+                          ) : null}
                           {compact ? (
                             <ChevronRight
                               size={13}
@@ -1052,47 +1062,44 @@ export function PrecisionPixelOffice({
 
                       {/* Live task / conversation line */}
                       <div className="flex min-w-0 items-center gap-1.5 text-[12px] text-foreground-secondary">
-                        {latestTaskRef ? (
-                          <span className="shrink-0 rounded bg-brand/10 px-1 py-px font-mono text-[10px] font-semibold text-brand">
+                        {showLatestRef ? (
+                          <span className="shrink-0 font-mono text-[11px] font-medium text-foreground-muted">
                             {latestTaskRef}
                           </span>
                         ) : null}
                         <span className="truncate">{latestSummary}</span>
                       </div>
 
-                      {/* Micro-meta: Space + Session count + Role handle */}
-                      <div className="mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] text-foreground-muted">
+                      {/* Quiet single-line micro-meta: Space · Session count */}
+                      <div className="mt-0.5 flex min-w-0 items-center gap-1.5 truncate text-[11px] text-foreground-muted">
                         {activeSpaceId === PIXEL_OFFICE_ALL_SPACE_ID &&
                         spaceObj ? (
-                          <span className="inline-flex items-center gap-1">
-                            <span
-                              className="size-1.5 rounded-full"
-                              style={{
-                                backgroundColor: spaceObj.color || "#2563eb",
-                              }}
-                            />
-                            <span className="max-w-[76px] truncate">
-                              {spaceObj.name}
+                          <>
+                            <span className="inline-flex min-w-0 items-center gap-1">
+                              <span
+                                className="size-1.5 shrink-0 rounded-full"
+                                style={{
+                                  backgroundColor: spaceObj.color || "#2563eb",
+                                }}
+                              />
+                              <span className="max-w-[96px] truncate">
+                                {spaceObj.name}
+                              </span>
                             </span>
-                          </span>
+                            <span aria-hidden="true" className="opacity-50">
+                              ·
+                            </span>
+                          </>
                         ) : null}
-                        <span className="inline-flex items-center gap-1">
-                          <MessageSquare size={10} className="opacity-70" />
-                          <span>
-                            {isZh
-                              ? `${meta?.totalSessions ?? 1} 对话`
-                              : `${meta?.totalSessions ?? 1} ${
-                                  (meta?.totalSessions ?? 1) === 1
-                                    ? "chat"
-                                    : "chats"
-                                }`}
-                          </span>
+                        <span className="shrink-0">
+                          {isZh
+                            ? `${meta?.totalSessions ?? 1} 对话`
+                            : `${meta?.totalSessions ?? 1} ${
+                                (meta?.totalSessions ?? 1) === 1
+                                  ? "chat"
+                                  : "chats"
+                              }`}
                         </span>
-                        {agent.handle ? (
-                          <span className="truncate font-mono text-[10.5px] opacity-80">
-                            @{agent.handle}
-                          </span>
-                        ) : null}
                       </div>
                     </div>
                   </UnstyledAction>
@@ -1129,6 +1136,15 @@ export function PrecisionPixelOffice({
           ) : null}
         </div>
       </div>
+
+      {/* Crisp 1px Master-Detail hairline divider (never overlapped by child cards) */}
+      {!compact ? (
+        <div
+          aria-hidden="true"
+          data-testid="agents-workbench-divider"
+          className="hidden w-px shrink-0 bg-border @[600px]:block"
+        />
+      ) : null}
 
       {/* ── Right Detail Column (Foldable & Desktop): Embedded Full 1:N Agent Workspace ── */}
       {!compact ? (

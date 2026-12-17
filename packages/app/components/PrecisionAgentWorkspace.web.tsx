@@ -483,32 +483,32 @@ export function PrecisionAgentWorkspace({
                           className="block w-full text-left"
                           data-testid={`agent-session-card-${rec.id}`}
                         >
-                          <CardPanel className="flex flex-row items-center justify-between gap-4 px-4 py-3.5 transition-colors hover:bg-surface-hover/50">
+                          <CardPanel className="flex flex-row items-center justify-between gap-3 px-4 py-3 transition-colors hover:bg-surface-hover/50">
                             <div className="min-w-0 flex-1">
-                              <div className="flex flex-wrap items-center gap-2">
-                                <StatusDot tone={isWaiting ? "wa" : "run"} />
-                                <span className="truncate text-[13.5px] font-semibold text-foreground">
+                              <div className="flex min-w-0 items-center gap-2">
+                                <StatusDot
+                                  tone={isWaiting ? "wa" : "online"}
+                                />
+                                <span className="min-w-0 flex-1 truncate text-[13.5px] font-semibold text-foreground">
                                   {cleanConversationTitle(rec.title) || rec.ref}
                                 </span>
-                                {taskRef ? (
-                                  <Badge variant="info" size="sm">
-                                    {isZh ? `任务 ${taskRef}` : `Task ${taskRef}`}
+                                {isWaiting ? (
+                                  <Badge variant="warning" size="sm">
+                                    {isZh ? "等待决策" : "Needs decision"}
                                   </Badge>
                                 ) : null}
-                                <Badge
-                                  variant={isWaiting ? "warning" : "success"}
-                                  size="sm"
-                                >
-                                  {isWaiting
-                                    ? isZh
-                                      ? "等待决策"
-                                      : "Needs decision"
-                                    : isZh
-                                      ? "运行中"
-                                      : "Running"}
-                                </Badge>
                               </div>
-                              <div className="mt-1 flex items-center gap-2 font-mono text-[11px] text-foreground-muted">
+                              <div className="mt-1 flex items-center gap-1.5 font-mono text-[11px] text-foreground-muted">
+                                {taskRef ? (
+                                  <>
+                                    <span className="shrink-0 font-medium text-foreground-secondary">
+                                      {taskRef}
+                                    </span>
+                                    <span aria-hidden="true" className="opacity-50">
+                                      ·
+                                    </span>
+                                  </>
+                                ) : null}
                                 <span className="truncate">
                                   {shortenCwd(rec.cwd)}
                                 </span>
@@ -565,13 +565,11 @@ export function PrecisionAgentWorkspace({
                             className="block w-full text-left"
                             data-testid={`agent-session-card-${rec.id}`}
                           >
-                            <CardPanel className="flex flex-row items-center justify-between gap-4 px-4 py-3.5 transition-colors hover:bg-surface-hover/50">
+                            <CardPanel className="flex flex-row items-center justify-between gap-3 px-4 py-3 transition-colors hover:bg-surface-hover/50">
                               <div className="min-w-0 flex-1">
-                                <div className="flex flex-wrap items-center gap-2">
-                                  <StatusDot
-                                    tone={statusToneForThread(rec.status)}
-                                  />
-                                  <span className="truncate text-[13.5px] font-medium text-foreground">
+                                <div className="flex min-w-0 items-center gap-2">
+                                  <StatusDot tone="idle" />
+                                  <span className="min-w-0 flex-1 truncate text-[13.5px] font-medium text-foreground">
                                     {cleanConversationTitle(rec.title) || rec.ref}
                                   </span>
                                   {taskRef ? (
@@ -580,9 +578,11 @@ export function PrecisionAgentWorkspace({
                                     </Badge>
                                   ) : null}
                                 </div>
-                                <div className="mt-1 flex items-center gap-2 font-mono text-[11px] text-foreground-muted">
+                                <div className="mt-1 flex items-center gap-1.5 font-mono text-[11px] text-foreground-muted">
                                   <span>{rec.ref}</span>
-                                  <span>·</span>
+                                  <span aria-hidden="true" className="opacity-50">
+                                    ·
+                                  </span>
                                   <span className="truncate">
                                     {shortenCwd(rec.cwd)}
                                   </span>

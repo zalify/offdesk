@@ -147,11 +147,14 @@ describe("PrecisionPixelOffice SSR rendering", () => {
     expect(html).toContain('data-testid="pixel-office-space-all"');
     expect(html).toContain('data-testid="pixel-office-space-space-odk"');
     expect(html).toContain('data-testid="pixel-office-space-space-zalify"');
+    expect(html).toContain('data-testid="agents-workbench-roster"');
+    expect(html).toContain('data-testid="agents-workbench-divider"');
     expect(html).toContain('data-testid="agents-workbench-detail"');
     expect(html).toContain('data-testid="ws-bot-pm"');
     expect(html).toContain("ODK开发");
     expect(html).toContain("销售");
     expect(html).toContain("离线");
+    expect(html).not.toContain("bg-emerald-500/12");
   });
 
   it("omits right detail column in compact phone mode", () => {
