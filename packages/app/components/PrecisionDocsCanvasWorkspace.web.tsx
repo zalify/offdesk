@@ -1811,19 +1811,16 @@ export function PrecisionDocsCanvasWorkspace({
           className="scrollbar-hidden flex min-w-0 items-center gap-2 overflow-x-auto"
           style={{ WebkitAppRegion: "no-drag" } as React.CSSProperties}
         >
-          <SegmentedControl
-            size="sm"
-            className="shrink-0 border border-border-outline/70 bg-background/70 p-0.5"
-          >
+          <SegmentedControl size="sm" className="shrink-0">
             <SegmentedControlItem
               data-testid="artifacts-mode-notes"
               aria-pressed={workspaceMode === "notes"}
               onClick={() => handleSelectWorkspaceMode("notes")}
-              className="h-7 gap-1.5 px-2.5 text-xs leading-none"
+              className="gap-1.5 px-2.5 text-xs"
             >
               <StickyNote size={12.5} strokeWidth={1.85} />
-              <span className="leading-none">{isZh ? "笔记" : "Notes"}</span>
-              <span className="font-mono text-[11px] leading-none opacity-65">
+              <span>{isZh ? "笔记" : "Notes"}</span>
+              <span className="font-mono text-[11px] opacity-65">
                 {activeHubDrafts.length}
               </span>
             </SegmentedControlItem>
@@ -1831,11 +1828,11 @@ export function PrecisionDocsCanvasWorkspace({
               data-testid="artifacts-mode-docs"
               aria-pressed={workspaceMode === "docs"}
               onClick={() => handleSelectWorkspaceMode("docs")}
-              className="h-7 gap-1.5 px-2.5 text-xs leading-none"
+              className="gap-1.5 px-2.5 text-xs"
             >
               <FileText size={12.5} strokeWidth={1.85} />
-              <span className="leading-none">{isZh ? "文档" : "Docs"}</span>
-              <span className="font-mono text-[11px] leading-none opacity-65">
+              <span>{isZh ? "文档" : "Docs"}</span>
+              <span className="font-mono text-[11px] opacity-65">
                 {unifiedDrafts.length}
               </span>
             </SegmentedControlItem>
@@ -1844,12 +1841,12 @@ export function PrecisionDocsCanvasWorkspace({
                 data-testid="artifacts-mode-tables"
                 aria-pressed={workspaceMode === "tables"}
                 onClick={() => handleSelectWorkspaceMode("tables")}
-                className="h-7 gap-1.5 px-2.5 text-xs leading-none"
+                className="gap-1.5 px-2.5 text-xs"
               >
                 <Table2 size={12.5} strokeWidth={1.85} />
-                <span className="leading-none">{isZh ? "表格" : "Tables"}</span>
+                <span>{isZh ? "表格" : "Tables"}</span>
                 {dbState.databases.length > 0 ? (
-                  <span className="font-mono text-[11px] leading-none opacity-65">
+                  <span className="font-mono text-[11px] opacity-65">
                     {dbState.databases.length}
                   </span>
                 ) : null}
@@ -2124,13 +2121,13 @@ export function PrecisionDocsCanvasWorkspace({
                       }
                     }}
                     className={cn(
-                      "group flex cursor-pointer items-start justify-between gap-2 rounded-lg border px-2.5 py-2 text-left transition-colors",
+                      "group relative flex w-full cursor-pointer flex-col rounded-lg border px-2.5 py-2 text-left transition-colors",
                       active
                         ? "border-border-outline bg-surface text-foreground shadow-xs"
                         : "border-transparent bg-transparent text-foreground-secondary hover:bg-surface-hover/50 hover:text-foreground",
                     )}
                   >
-                    <div className="min-w-0 flex-1">
+                    <div className="min-w-0 w-full">
                       <div className="line-clamp-2 text-[13px] font-medium leading-snug">
                         {doc.title || (isZh ? "未命名文档" : "Untitled Doc")}
                       </div>
@@ -2169,7 +2166,7 @@ export function PrecisionDocsCanvasWorkspace({
                         e.stopPropagation();
                         void handleDeleteDoc(doc.id);
                       }}
-                      className="h-6 w-6 shrink-0 text-foreground-muted opacity-0 transition-opacity hover:bg-danger/10 hover:text-danger group-hover:opacity-100"
+                      className="absolute right-1.5 top-1.5 hidden h-6 w-6 bg-surface/95 text-foreground-muted shadow-2xs transition-opacity hover:bg-danger/10 hover:text-danger [@media(hover:hover)]:group-hover:inline-flex"
                       title={isZh ? "删除文档" : "Delete doc"}
                     >
                       <Trash2 size={12} />
