@@ -21,10 +21,10 @@ curl -sf -o /dev/null -w "%{http_code}\\n" https://offdesk.example.com/`;
 ---
 
 <Site title={c.title} description={c.description} page="tunnel" locale={locale}>
-  <article class="doc mx-auto max-w-3xl px-4 pt-12 pb-20 sm:px-6">
-    <div class="prompt">remote-access --cloudflare-tunnel</div>
-    <h1 class="display mt-3 text-[34px] leading-[40px] md:text-[44px] md:leading-[50px]" set:html={c.heading} />
-    <p class="prose-lead mt-6" set:html={c.lead} />
+  <article class="doc mx-auto max-w-[740px] px-4 pt-12 pb-24 sm:px-6 md:pt-16">
+    <p class="section-kicker">remote-access · cloudflare-tunnel</p>
+    <h1 class="display mt-4 text-[34px] leading-[1.1] md:text-[44px]" set:html={c.heading} />
+    <p class="prose-lead mt-5" set:html={c.lead} />
     <p set:html={c.intro} />
     <p set:html={c.needDomain} />
 

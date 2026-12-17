@@ -2,6 +2,7 @@
 // The Mac setup guide, in any language. Words in src/i18n/<lang>.ts; the
 // screenshots, the command and the step order are the same in every one.
 import Site from "../layouts/Site.astro";
+import Icon from "./Icon.astro";
 import { t, localize, type Locale } from "../i18n";
 
 interface Props {
@@ -37,7 +38,7 @@ const steps = order.map((o) => {
 const repo = "https://github.com/zalify/offdesk";
 ---
 <Site title={`${c.title} · Offdesk`} description={c.description} page="mac" locale={locale}>
-  <div class="wrap guide-layout pt-10 pb-20 md:pt-12">
+  <div class="wrap guide-layout pt-12 pb-24 md:pt-16">
     <aside class="guide-toc">
       <nav aria-label={c.contents}>
         <p class="toc-title">{c.contents}</p>
@@ -45,11 +46,18 @@ const repo = "https://github.com/zalify/offdesk";
       </nav>
     </aside>
     <article class="doc guide min-w-0">
-      <span class="label">{c.eyebrow}</span>
-      <div class="prompt mt-5">docs/getting-started --mac</div>
-      <h1 class="display mt-3 text-[34px] leading-[40px] md:text-[44px] md:leading-[50px]" set:html={c.title} />
+      <div class="eyebrow">
+        <span>{c.eyebrow}</span>
+      </div>
+      <h1 class="display mt-5 text-[34px] leading-[1.1] md:text-[44px]" set:html={c.title} />
       <p class="prose-lead mt-4" set:html={c.lead} />
-      <div class="guide-actions"><a href="/mac" class="btn-primary">{c.download}</a><a href={localize("/#download", locale)} class="btn">{c.phone}</a></div>
+      <div class="guide-actions">
+        <a href="/mac" class="btn-primary">
+          <Icon name="apple" class="h-4 w-4" />
+          <span>{c.download}</span>
+        </a>
+        <a href={localize("/#download", locale)} class="btn">{c.phone}</a>
+      </div>
       <aside class="version-note"><strong set:html={c.preview} /><p set:html={c.previewText} /></aside>
       <h2 set:html={c.before} /><ul>{c.needs.map((n) => <li set:html={n} />)}</ul><p set:html={c.terms} />
       {steps.map((s) => <section aria-labelledby={s.id}>
@@ -77,35 +85,39 @@ const repo = "https://github.com/zalify/offdesk";
   </div>
 </Site>
 <style>
-  .guide-layout{display:flex;flex-wrap:wrap;gap:48px}
-  .guide-toc{flex:1 1 220px;font-family:var(--font-mono);font-size:13px}
-  .guide-toc nav{position:sticky;top:24px}
-  .guide{flex:999 1 560px;max-width:760px}
-  .toc-title{font-size:12px;font-weight:500;color:var(--color-subtle);margin-bottom:8px}
-  .guide-toc ol{list-style:none;padding:0;margin:0;display:flex;flex-direction:column;gap:8px}
-  .guide-toc a{display:flex;gap:10px;color:var(--color-muted);text-decoration:none;line-height:20px}
-  .guide-toc a:hover{color:var(--color-accent)}
-  .toc-n{color:var(--color-subtle);min-width:1ch}
-  .guide-toc a:hover .toc-n{color:var(--color-accent)}
-  .guide-actions{display:flex;align-items:center;flex-wrap:wrap;gap:12px;margin:24px 0 28px}
-  .guide :global(a.btn-primary),.guide :global(a.btn){text-decoration:none}.guide :global(a.btn-primary){color:var(--color-on-accent)}.guide :global(a.btn){color:var(--color-text)}
-  .step-label{margin-top:48px;padding-top:24px;border-top:1px solid var(--color-line);font-family:var(--font-mono);font-size:12px;font-weight:500;color:var(--color-accent)}
+  .guide-layout{display:flex;flex-wrap:wrap;gap:56px}
+  .guide-toc{flex:1 1 220px;font-family:var(--font-sans);font-size:13.5px}
+  .guide-toc nav{position:sticky;top:84px}
+  .guide{flex:999 1 560px;max-width:740px}
+  .toc-title{font-family:var(--font-mono);font-size:11.5px;font-weight:500;letter-spacing:0.04em;text-transform:uppercase;color:var(--subtle);margin-bottom:12px}
+  .guide-toc ol{list-style:none;padding:0;margin:0;display:flex;flex-direction:column;gap:4px;border-left:1px solid var(--line);padding-left:12px}
+  .guide-toc a{display:flex;gap:10px;padding:4px 8px;border-radius:7px;color:var(--muted);text-decoration:none;line-height:20px;transition:background-color 150ms,color 150ms}
+  .guide-toc a:hover{background:var(--surface-hover);color:var(--text)}
+  .toc-n{font-family:var(--font-mono);font-size:12px;color:var(--subtle);min-width:1.4ch}
+  .guide-toc a:hover .toc-n{color:var(--text)}
+  .guide-actions{display:flex;align-items:center;flex-wrap:wrap;gap:10px;margin:26px 0 28px}
+  .guide :global(a.btn-primary),.guide :global(a.btn){text-decoration:none}
+  .guide :global(a.btn-primary){color:var(--on-brand)}
+  .guide :global(a.btn){color:var(--text)}
+  .step-label{margin-top:48px;padding-top:26px;border-top:1px solid var(--line);font-family:var(--font-mono);font-size:11.5px;font-weight:500;letter-spacing:0.04em;color:var(--subtle)}
   .step-label + h2{margin-top:8px;padding-top:0;border-top:0}
-  .guide :global(h2[id]){scroll-margin-top:24px}
-  .version-note{padding:14px 16px;border:1px solid var(--color-line);border-radius:4px;background:var(--color-surface);margin-top:8px}
-  .version-note strong{font-family:var(--font-mono);font-size:13px;font-weight:600}
-  .version-note p{margin-top:6px;font-size:15px;line-height:23px}
-  .checks{padding:4px 16px 14px 36px;border:1px solid var(--color-line);border-left:2px solid var(--color-accent);background:var(--color-surface);border-radius:0 4px 4px 0;margin-top:16px}
-  .screenshot{margin:24px 0 0}.screenshot img{display:block;width:100%;height:auto;border:1px solid var(--color-line);border-radius:6px;background:var(--color-surface)}.screenshot.portrait{max-width:460px;margin-left:auto;margin-right:auto}
-  figcaption{color:var(--color-subtle);font-family:var(--font-sans);font-size:14px;line-height:1.6;margin-top:12px}
-  .faqs{margin-top:16px;border:1px solid var(--color-line);border-radius:6px;overflow:hidden}
-  .faq{padding:0 16px}.faq + .faq{border-top:1px solid var(--color-line)}.faq p{margin:0 0 16px}
-  summary{display:flex;gap:12px;padding:14px 0;cursor:pointer;color:var(--color-text);font-family:var(--font-mono);font-size:14px;line-height:1.6;list-style:none}
+  .guide :global(h2[id]){scroll-margin-top:88px}
+  .version-note{padding:16px 18px;border:1px solid var(--line);border-radius:12px;background:var(--bg-subtle);margin-top:8px;box-shadow:var(--shadow-xs)}
+  .version-note strong{font-family:var(--font-sans);font-size:13.5px;font-weight:600;color:var(--text)}
+  .version-note p{margin-top:6px;font-size:14.5px;line-height:1.6}
+  .checks{padding:8px 18px 16px 36px;border:1px solid var(--line);border-left:2px solid var(--text);background:var(--bg-subtle);border-radius:0 12px 12px 0;margin-top:18px}
+  .screenshot{margin:24px 0 0}
+  .screenshot img{display:block;width:100%;height:auto;border:1px solid var(--line);border-radius:12px;background:var(--bg-subtle);box-shadow:var(--shadow-md)}
+  .screenshot.portrait{max-width:440px;margin-left:auto;margin-right:auto}
+  figcaption{color:var(--subtle);font-family:var(--font-sans);font-size:13.5px;line-height:1.6;margin-top:12px}
+  .faqs{margin-top:18px;border:1px solid var(--line);border-radius:14px;overflow:hidden;background:var(--surface);box-shadow:var(--shadow-xs)}
+  .faq{padding:0 18px}.faq + .faq{border-top:1px solid var(--line)}.faq p{margin:0 0 18px}
+  summary{display:flex;align-items:center;gap:12px;padding:15px 0;cursor:pointer;color:var(--text);font-family:var(--font-sans);font-size:14.5px;font-weight:500;line-height:1.5;list-style:none}
   summary::-webkit-details-marker{display:none}
-  summary::after{content:"[+]";margin-left:auto;color:var(--color-subtle);flex-shrink:0}
-  details[open]>summary::after{content:"[−]"}
-  .acceptance{margin-top:24px;padding:0 16px 4px;border:1px solid var(--color-line);border-radius:6px;background:var(--color-surface)}
+  summary::after{content:"+";margin-left:auto;color:var(--subtle);font-family:var(--font-mono);font-size:16px;font-weight:400;flex-shrink:0}
+  details[open]>summary::after{content:"−"}
+  .acceptance{margin-top:24px;padding:0 18px 6px;border:1px solid var(--line);border-radius:14px;background:var(--bg-subtle)}
   .guide code{overflow-wrap:anywhere}
-  @media(max-width:860px){.guide-toc nav{position:static}.guide-toc{padding:14px 16px;border:1px solid var(--color-line);border-radius:6px;background:var(--color-surface);order:0}}
-  @media(max-width:600px){.guide-actions{align-items:stretch}.guide-actions a{flex:1 1 180px}.screenshot img{border-radius:4px}}
+  @media(max-width:860px){.guide-toc nav{position:static}.guide-toc{padding:16px 18px;border:1px solid var(--line);border-radius:14px;background:var(--bg-subtle);order:0}.guide-toc ol{border-left:0;padding-left:0}}
+  @media(max-width:600px){.guide-actions{align-items:stretch}.guide-actions a{flex:1 1 180px}.screenshot img{border-radius:10px}}
 </style>
