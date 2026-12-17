@@ -135,6 +135,8 @@ export interface AdoptBotInput {
   terminal_id: string;
   name: string;
   role?: string;
+  /** Compact <=6-char lowercase handle (e.g. "odk", "app", "sales"). */
+  handle?: string;
   /** Omit for the Default Space. */
   space_id?: string | null;
   /** Make it the Space's manager; the current manager becomes a regular Bot. */
@@ -170,6 +172,7 @@ export function adoptTerminalBot(input: AdoptBotInput): Promise<TerminalBot> {
   const body: AdoptBotInput = { ...input };
   if (!body.space_id) delete body.space_id;
   if (!body.role?.trim()) delete body.role;
+  if (!body.handle?.trim()) delete body.handle;
   if (!body.is_manager) delete body.is_manager;
   return orchRequest<TerminalBot>("POST", "/api/terminal-bots", body);
 }

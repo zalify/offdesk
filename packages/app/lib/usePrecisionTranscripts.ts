@@ -1429,6 +1429,8 @@ export function usePrecisionTranscripts({
   return {
     transcriptsByThread,
     transcriptLoadingId: effectiveTranscriptLoadingId,
+    pendingTurnSinceByThread,
+    sendingByThread,
     usageByThread,
     answeredQuestions,
     queuedByThread,

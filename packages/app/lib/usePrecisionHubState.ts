@@ -16,6 +16,7 @@ import {
   setSharedQueryData,
 } from "@/lib/queryClient";
 import { useOdkUiStore } from "@/lib/odkUiStore";
+import { setAgentAvatarPref } from "@/lib/agentAvatarPrefs";
 import {
   assignLocalTaskRef,
   destroyTerminal,
@@ -1189,8 +1190,12 @@ export function usePrecisionHubState({
           const createdBot = await adoptTerminalBot({
             terminal_id: term.id,
             name: payload.asAgent.name,
+            handle: payload.asAgent.handle,
             role: payload.asAgent.role,
           });
+          if (payload.asAgent.handle) {
+            setAgentAvatarPref(createdBot.id, { handle: payload.asAgent.handle });
+          }
           setHubBots((prev) => [
             createdBot,
             ...prev.filter(

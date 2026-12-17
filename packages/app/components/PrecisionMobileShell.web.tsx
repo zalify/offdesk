@@ -32,6 +32,8 @@ import {
 } from "@/lib/unifiedSpaces";
 import { cn } from "@/lib/cn";
 import { useOdkUiStore } from "@/lib/odkUiStore";
+import type { ThreadLiveActivity } from "@/lib/threadLiveActivity";
+import { SidebarThreadMetaRow } from "./PrecisionThreadActivity.web";
 import { useVisualViewport } from "@/lib/hooks";
 import { useI18n } from "@/lib/i18n";
 import { useNativeIosTabBar, type NativeIosTabItem } from "@/lib/iosTabBar";
@@ -104,6 +106,7 @@ export interface PrecisionMobileShellProps {
   onNewTask?: () => void;
   onNewAgent?: () => void;
   agents?: readonly PrecisionAgentMember[];
+  threadLiveActivityById?: ReadonlyMap<string, ThreadLiveActivity>;
   spaces?: readonly SpaceInfo[];
   unifiedSpaces?: readonly UnifiedSpace[];
   orgName?: string;
@@ -176,6 +179,7 @@ export function PrecisionMobileShell({
   onNewTask,
   onNewAgent,
   agents = [],
+  threadLiveActivityById,
   spaces = [],
   unifiedSpaces = [],
   orgName,
@@ -1025,6 +1029,8 @@ export function PrecisionMobileShell({
                               const agentBrand = resolveConversationAgent(rec);
                               const cleanTitle = cleanConversationTitle(rec.title);
                               const ownerAgent = agentByTerminalId.get(rec.id) ?? null;
+                              const liveActivity =
+                                threadLiveActivityById?.get(rec.id) ?? null;
                               const ageLabel = formatThreadActivityAge(
                                 rec.updatedAt,
                                 nowMs,
@@ -1057,7 +1063,7 @@ export function PrecisionMobileShell({
                                     }}
                                     className={cn(
                                       "min-w-0 flex-1 px-2 text-[13px]",
-                                      ownerAgent
+                                      ownerAgent || liveActivity
                                         ? "h-auto min-h-[42px] py-1.5"
                                         : "min-h-[38px]",
                                     )}
@@ -1076,21 +1082,11 @@ export function PrecisionMobileShell({
                                           {cleanTitle}
                                         </span>
                                       </span>
-                                      {ownerAgent ? (
-                                        <span
-                                          data-testid={`precision-mobile-thread-agent-${rec.ref}`}
-                                          className="mt-0.5 inline-flex min-w-0 items-center gap-1 text-[11px] leading-tight text-foreground-muted"
-                                        >
-                                          <AgentAvatarBadge
-                                            agent={ownerAgent}
-                                            size="xs"
-                                            className="size-3.5 rounded-[4px] text-[8.5px]"
-                                          />
-                                          <span className="truncate">
-                                            {ownerAgent.name}
-                                          </span>
-                                        </span>
-                                      ) : null}
+                                      <SidebarThreadMetaRow
+                                        ownerAgent={ownerAgent}
+                                        liveActivity={liveActivity}
+                                        testId={`precision-mobile-thread-agent-${rec.ref}`}
+                                      />
                                     </span>
                                   </NavRow>
                                   {onDeleteThread ? (
@@ -1125,6 +1121,8 @@ export function PrecisionMobileShell({
                 const agentBrand = resolveConversationAgent(rec);
                 const cleanTitle = cleanConversationTitle(rec.title);
                 const ownerAgent = agentByTerminalId.get(rec.id) ?? null;
+                const liveActivity =
+                  threadLiveActivityById?.get(rec.id) ?? null;
                 const ageLabel = formatThreadActivityAge(
                   rec.updatedAt,
                   nowMs,
@@ -1151,7 +1149,7 @@ export function PrecisionMobileShell({
                       }}
                       className={cn(
                         "min-w-0 flex-1 text-[13px]",
-                        ownerAgent
+                        ownerAgent || liveActivity
                           ? "h-auto min-h-[42px] py-1.5"
                           : "min-h-[38px]",
                       )}
@@ -1170,19 +1168,11 @@ export function PrecisionMobileShell({
                             {cleanTitle}
                           </span>
                         </span>
-                        {ownerAgent ? (
-                          <span
-                            data-testid={`precision-mobile-thread-agent-${rec.ref}`}
-                            className="mt-0.5 inline-flex min-w-0 items-center gap-1 text-[11px] leading-tight text-foreground-muted"
-                          >
-                            <AgentAvatarBadge
-                              agent={ownerAgent}
-                              size="xs"
-                              className="size-3.5 rounded-[4px] text-[8.5px]"
-                            />
-                            <span className="truncate">{ownerAgent.name}</span>
-                          </span>
-                        ) : null}
+                        <SidebarThreadMetaRow
+                          ownerAgent={ownerAgent}
+                          liveActivity={liveActivity}
+                          testId={`precision-mobile-thread-agent-${rec.ref}`}
+                        />
                       </span>
                     </NavRow>
                     {onDeleteThread ? (

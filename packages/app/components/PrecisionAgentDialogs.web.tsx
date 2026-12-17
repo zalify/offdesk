@@ -9,6 +9,12 @@ import {
   useAgentAvatarPref,
   type AgentAvatarColorId,
 } from "@/lib/agentAvatarPrefs";
+import {
+  formatCompactAgentHandle,
+  MAX_AGENT_HANDLE_LENGTH,
+  normalizeCompactAgentHandle,
+  suggestCompactAgentHandle,
+} from "@/lib/agentHandle";
 import { cn } from "@/lib/cn";
 import { useI18n } from "@/lib/i18n";
 import type { UnifiedSpace } from "@/lib/unifiedSpaces";
@@ -130,6 +136,7 @@ export function PrecisionAgentEditDialog({
   const savedAvatar = useAgentAvatarPref(agent?.id ?? "");
 
   const [name, setName] = useState("");
+  const [handle, setHandle] = useState("");
   const [role, setRole] = useState("");
   const [emoji, setEmoji] = useState<string | null>(null);
   const [color, setColor] = useState<AgentAvatarColorId>("default");
@@ -141,6 +148,10 @@ export function PrecisionAgentEditDialog({
   useDialogOpenInit(open, agent?.id ?? null, () => {
     if (!agent) return;
     setName(agent.name ?? "");
+    setHandle(
+      savedAvatar?.handle ??
+        suggestCompactAgentHandle(agent.name ?? "", agent.handle),
+    );
     setRole(agent.role ?? "");
     setEmoji(savedAvatar?.emoji ?? null);
     setColor(savedAvatar?.color ?? "default");
@@ -166,8 +177,13 @@ export function PrecisionAgentEditDialog({
     if (!trimmedName || saving) return;
     setSaving(true);
     setError(null);
+    const normalizedHandle = normalizeCompactAgentHandle(handle);
     try {
-      setAgentAvatarPref(agent.id, { emoji, color });
+      setAgentAvatarPref(agent.id, {
+        emoji,
+        color,
+        handle: normalizedHandle || null,
+      });
       if (onSaveProfile) {
         await onSaveProfile(agent.id, {
           name: trimmedName,
@@ -226,7 +242,10 @@ export function PrecisionAgentEditDialog({
                 {name.trim() || agent.name}
               </div>
               <div className="truncate font-mono text-[11px] text-foreground-muted">
-                {agent.handle ? `@${agent.handle}` : agent.id.slice(0, 8)}
+                {formatCompactAgentHandle(
+                  { id: agent.id, name: name || agent.name, handle: agent.handle },
+                  handle,
+                )}
               </div>
             </div>
             {emoji ? (
@@ -297,22 +316,52 @@ export function PrecisionAgentEditDialog({
           </div>
         </div>
 
-        {/* Name */}
-        <div className="flex flex-col gap-1.5">
-          <label
-            htmlFor="edit-agent-name-input"
-            className="text-xs font-medium text-foreground-secondary"
-          >
-            {isZh ? "智能体姓名" : "Agent Name"}
-          </label>
-          <Input
-            id="edit-agent-name-input"
-            size="sm"
-            value={name}
-            onChange={(e) => setName(e.target.value)}
-            placeholder={isZh ? "例如：ODK开发" : "e.g. Frontend Engineer"}
-            data-testid="edit-agent-name-input"
-          />
+        {/* Name + Compact <=6-char Handle */}
+        <div className="grid grid-cols-1 gap-3 sm:grid-cols-[minmax(0,1fr)_156px]">
+          <div className="flex flex-col gap-1.5">
+            <label
+              htmlFor="edit-agent-name-input"
+              className="text-xs font-medium text-foreground-secondary"
+            >
+              {isZh ? "智能体姓名" : "Agent Name"}
+            </label>
+            <Input
+              id="edit-agent-name-input"
+              size="sm"
+              value={name}
+              onChange={(e) => setName(e.target.value)}
+              placeholder={isZh ? "例如：ODK开发" : "e.g. Frontend Engineer"}
+              data-testid="edit-agent-name-input"
+            />
+          </div>
+          <div className="flex flex-col gap-1.5">
+            <label
+              htmlFor="edit-agent-handle-input"
+              className="text-xs font-medium text-foreground-secondary"
+            >
+              {isZh ? "短代号 (≤6字母)" : "Handle (≤6 chars)"}
+            </label>
+            <div className="relative">
+              <span
+                aria-hidden="true"
+                className="pointer-events-none absolute top-1/2 left-2.5 z-10 -translate-y-1/2 font-mono text-xs text-foreground-muted"
+              >
+                @
+              </span>
+              <Input
+                id="edit-agent-handle-input"
+                size="sm"
+                maxLength={MAX_AGENT_HANDLE_LENGTH}
+                value={handle}
+                onChange={(e) =>
+                  setHandle(normalizeCompactAgentHandle(e.target.value))
+                }
+                placeholder="odk"
+                className="pl-6 font-mono text-xs"
+                data-testid="edit-agent-handle-input"
+              />
+            </div>
+          </div>
         </div>
 
         {/* Role */}

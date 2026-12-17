@@ -1,4 +1,5 @@
 import { create } from "zustand";
+import { normalizeCompactAgentHandle } from "./agentHandle";
 
 export type AgentAvatarColorId =
   | "default"
@@ -13,6 +14,8 @@ export type AgentAvatarColorId =
 export interface AgentAvatarPref {
   emoji?: string | null;
   color?: AgentAvatarColorId | null;
+  /** Optional compact <=6-char ASCII handle override (synced immediately via OTA). */
+  handle?: string | null;
 }
 
 export const AGENT_AVATAR_EMOJI_PRESETS = [
@@ -132,12 +135,16 @@ export const useAgentAvatarStore = create<AgentAvatarStoreState>((set) => ({
       const cleanEmoji = pref?.emoji?.trim() || null;
       const cleanColor =
         pref?.color && pref.color !== "default" ? pref.color : null;
-      if (!cleanEmoji && !cleanColor) {
+      const cleanHandle = pref?.handle
+        ? normalizeCompactAgentHandle(pref.handle) || null
+        : null;
+      if (!cleanEmoji && !cleanColor && !cleanHandle) {
         delete next[agentId];
       } else {
         next[agentId] = {
           ...(cleanEmoji ? { emoji: cleanEmoji } : {}),
           ...(cleanColor ? { color: cleanColor } : {}),
+          ...(cleanHandle ? { handle: cleanHandle } : {}),
         };
       }
       if (typeof window !== "undefined") {
