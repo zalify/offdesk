@@ -310,6 +310,7 @@ jobs:
           arch: x86_64
           profile: Nexus 6
           disable-animations: true
+          emulator-options: -no-window -gpu swiftshader_indirect -feature -Vulkan -no-snapshot -noaudio -no-boot-anim
           script: python3 "$RUNNER_TEMP/android-startup-smoke.py" artifacts/offdesk-${{ steps.version.outputs.version }}-x86_64.apk
 
       - name: Upload startup evidence

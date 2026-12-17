@@ -248,6 +248,7 @@ jobs:
           arch: x86_64
           profile: Nexus 6
           disable-animations: true
+          emulator-options: -no-window -gpu swiftshader_indirect -feature -Vulkan -no-snapshot -noaudio -no-boot-anim
           script: python3 scripts/android-startup-smoke.py packages/desktop/src-tauri/gen/android/app/build/outputs/apk/universal/debug/app-universal-debug.apk
       - name: Upload startup evidence
         if: always()

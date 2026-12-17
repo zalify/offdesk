@@ -79,6 +79,7 @@ jobs:
           arch: x86_64
           profile: Nexus 6
           disable-animations: true
+          emulator-options: -no-window -gpu swiftshader_indirect -feature -Vulkan -no-snapshot -noaudio -no-boot-anim
           script: python3 scripts/ui-updates/android-smoke.py $(find packages/desktop/src-tauri/gen/android/app/build/outputs/apk -name '*release.apk' | head -1) /tmp/offdesk-ui-fixtures
       - uses: actions/upload-artifact@v7
         if: always()
