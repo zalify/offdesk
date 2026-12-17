@@ -267,7 +267,7 @@ export function PrecisionConnectionDialog({
                   className={cn(
                     "flex items-center justify-between gap-2.5 rounded-xl border px-3 py-2.5 transition-colors",
                     isCurrent
-                      ? "border-brand bg-brand-soft/60"
+                      ? "border-brand bg-card ring-1 ring-brand/20 shadow-xs/5"
                       : "border-border-outline bg-background",
                   )}
                 >

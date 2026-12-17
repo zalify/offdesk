@@ -80,8 +80,8 @@ export const SelectableCard = React.forwardRef<
     className={cn(
       "relative flex cursor-pointer items-center justify-between gap-2 rounded-lg border px-2.5 py-2 text-left font-sans outline-none transition-colors focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-1 focus-visible:ring-offset-background disabled:pointer-events-none disabled:opacity-50",
       selected
-        ? "border-primary bg-card text-foreground ring-1 ring-primary shadow-xs/5"
-        : "border-border bg-muted/60 text-foreground-secondary hover:bg-accent hover:text-foreground",
+        ? "border-brand bg-card text-foreground ring-1 ring-brand/20 shadow-xs/5"
+        : "border-border-outline bg-background text-foreground-secondary hover:border-border-strong hover:bg-surface-hover/50 hover:text-foreground",
       className,
     )}
     {...props}
@@ -185,13 +185,13 @@ export const ActionChip = React.forwardRef<HTMLButtonElement, ActionChipProps>(
       className={cn(
         "inline-flex cursor-pointer items-center gap-1.5 rounded-full border font-sans text-xs font-medium outline-none transition-colors focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-1 focus-visible:ring-offset-background disabled:pointer-events-none disabled:opacity-50",
         tone === "brand" &&
-          "border-primary/30 bg-primary/8 text-foreground hover:bg-primary/14",
+          "border-brand bg-card text-foreground ring-1 ring-brand/20 shadow-2xs hover:bg-surface-hover/40",
         tone === "danger" &&
           "border-destructive/30 bg-destructive/8 text-destructive-foreground hover:bg-destructive/14",
         tone === "default" &&
           (active
-            ? "border-border bg-card text-foreground shadow-xs/5"
-            : "border-border bg-card text-foreground-secondary hover:bg-accent hover:text-foreground"),
+            ? "border-brand bg-card text-foreground ring-1 ring-brand/20 shadow-2xs"
+            : "border-border-outline bg-surface text-foreground-secondary hover:border-border-strong hover:bg-surface-hover/50 hover:text-foreground"),
         className,
       )}
       {...props}

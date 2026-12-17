@@ -177,7 +177,7 @@ export function PrecisionQuestionCard({
                           ? "cursor-default opacity-80"
                           : "cursor-pointer hover:bg-surface-hover/50",
                         checked
-                          ? "border-brand/50 bg-brand-soft/35"
+                          ? "border-brand bg-card ring-1 ring-brand/20"
                           : "border-border-outline bg-background/60",
                       )}
                     >
@@ -231,7 +231,7 @@ export function PrecisionQuestionCard({
                           ? "cursor-default opacity-80"
                           : "cursor-pointer hover:bg-surface-hover/50",
                         checked
-                          ? "border-brand/50 bg-brand-soft/35"
+                          ? "border-brand bg-card ring-1 ring-brand/20"
                           : "border-border-outline bg-background/60",
                       )}
                     >

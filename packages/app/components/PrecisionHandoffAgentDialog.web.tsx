@@ -158,7 +158,7 @@ export function PrecisionHandoffAgentDialog({
                         className={cn(
                           "flex w-full items-center gap-2.5 rounded-xl border px-3 py-2.5 text-left transition-colors",
                           isSelected
-                            ? "border-brand bg-brand-soft/45 text-foreground"
+                            ? "border-brand bg-card text-foreground ring-1 ring-brand/20 shadow-xs/5"
                             : "border-border-outline bg-background hover:bg-surface-hover/60",
                         )}
                       >

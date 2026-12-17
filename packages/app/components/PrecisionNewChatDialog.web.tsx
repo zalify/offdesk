@@ -359,14 +359,8 @@ export function PrecisionNewChatDialog({
                   <ActionChip
                     key={m.id}
                     active={selected}
-                    tone={selected ? "brand" : "default"}
                     onClick={() => setMachineId(m.id)}
-                    className={cn(
-                      "h-8 rounded-lg px-2.5 text-[13px]",
-                      selected
-                        ? "border-brand bg-brand-soft text-brand"
-                        : "border-border-outline bg-surface text-foreground-secondary hover:bg-background hover:text-foreground",
-                    )}
+                    className="h-8 rounded-lg px-2.5 text-[13px]"
                   >
                     <span
                       className={cn(
@@ -434,12 +428,7 @@ export function PrecisionNewChatDialog({
                   key={opt.id}
                   selected={selected}
                   onClick={() => setEngine(opt.id)}
-                  className={cn(
-                    "min-w-0 flex-col items-start justify-start gap-0.5 overflow-hidden rounded-xl px-2.5 py-2",
-                    selected
-                      ? "border-brand bg-brand-soft text-foreground ring-0 shadow-none"
-                      : "border-border-outline bg-background text-foreground-secondary hover:bg-surface-hover/50 hover:text-foreground",
-                  )}
+                  className="min-w-0 flex-col items-start justify-start gap-0.5 overflow-hidden rounded-xl px-2.5 py-2"
                 >
                   <span className="w-full truncate text-[12.5px] font-semibold leading-tight">
                     {opt.id === "antigravity"
@@ -566,15 +555,9 @@ export function PrecisionNewChatDialog({
                 <ActionChip
                   key={dir}
                   active={cwd === dir}
-                  tone={cwd === dir ? "brand" : "default"}
                   onClick={() => setCwd(dir)}
                   title={dir}
-                  className={cn(
-                    "max-w-full truncate rounded-md px-2 py-0.5 font-mono text-[11px] font-normal sm:max-w-[200px]",
-                    cwd === dir
-                      ? "border-brand bg-brand-soft text-brand"
-                      : "border-border-outline bg-background text-foreground-muted hover:text-foreground",
-                  )}
+                  className="max-w-full truncate rounded-md px-2 py-0.5 font-mono text-[11px] font-normal sm:max-w-[200px]"
                 >
                   <span className="truncate">
                     {dir.split("/").filter(Boolean).slice(-2).join("/") || dir}
@@ -601,31 +584,27 @@ export function PrecisionNewChatDialog({
           <div className="flex flex-wrap items-center gap-2 pt-0.5">
             <ActionChip
               active={createAsAgent}
-              tone={createAsAgent ? "brand" : "default"}
               onClick={() => setCreateAsAgent((v) => !v)}
-              className={cn(
-                "h-7 rounded-lg px-2.5 text-xs",
-                createAsAgent
-                  ? "border-brand bg-brand-soft text-brand"
-                  : "border-border-outline bg-background text-foreground-secondary hover:text-foreground",
-              )}
+              className="h-7 rounded-lg px-2.5 text-xs"
             >
-              <Sparkles size={13} strokeWidth={1.8} />
+              <Sparkles
+                size={13}
+                strokeWidth={1.8}
+                className={createAsAgent ? "text-brand" : undefined}
+              />
               <span>{isZh ? "设为常驻智能体" : "Pin as Agent"}</span>
             </ActionChip>
 
             <ActionChip
               active={worktree}
-              tone={worktree ? "brand" : "default"}
               onClick={() => setWorktree((v) => !v)}
-              className={cn(
-                "h-7 rounded-lg px-2.5 text-xs",
-                worktree
-                  ? "border-brand bg-brand-soft text-brand"
-                  : "border-border-outline bg-background text-foreground-secondary hover:text-foreground",
-              )}
+              className="h-7 rounded-lg px-2.5 text-xs"
             >
-              <GitBranch size={13} strokeWidth={1.8} />
+              <GitBranch
+                size={13}
+                strokeWidth={1.8}
+                className={worktree ? "text-brand" : undefined}
+              />
               <span>{isZh ? "独立 Git Worktree" : "Isolated Git Worktree"}</span>
             </ActionChip>
           </div>
