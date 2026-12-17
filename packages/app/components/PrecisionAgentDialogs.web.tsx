@@ -274,7 +274,7 @@ export function PrecisionAgentEditDialog({
                     className={cn(
                       "flex size-8 items-center justify-center rounded-lg border text-base transition-colors",
                       selected
-                        ? "border-brand bg-brand-soft/70"
+                        ? "border-brand bg-card ring-1 ring-brand/20 shadow-xs/5"
                         : "border-border-outline bg-surface hover:bg-background-secondary",
                     )}
                   >
