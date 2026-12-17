@@ -1,15 +1,23 @@
-// The "databases" side of the drawer list: one card per database plus a
-// "new database" form. Empty states say how databases get created.
-import { useState } from "react";
-import { Plus } from "lucide-react";
+// Structured tables / databases list inside Artifacts ("Tables" tab).
+import { useEffect, useMemo, useRef, useState } from "react";
+import { ChevronRight, Loader2, Plus, Table2 } from "lucide-react";
 
 import { createDraftDatabase } from "@/lib/api";
 import type { DraftDatabase } from "@/lib/api";
-import { hubErrorMessage, relativeTime } from "@/lib/draftDatabases";
-import { Badge, Button, Input, NavRow } from "@/components/odk-ui";
-import { colors } from "@/lib/colors";
-import { rem } from "@/lib/rem";
-import { MONO } from "./ui.web";
+import { hubErrorMessage } from "@/lib/draftDatabases";
+import { useI18n } from "@/lib/i18n";
+import { formatThreadActivityAge } from "@/lib/precisionThreadGrouping";
+import {
+  Alert,
+  AlertDescription,
+  Badge,
+  Button,
+  CardFrame,
+  CardPanel,
+  Input,
+  SearchInput,
+  UnstyledAction,
+} from "@/components/odk-ui";
 
 export function DatabaseList({
   databases,
@@ -18,6 +26,8 @@ export function DatabaseList({
   defaultProject,
   defaultSpaceId,
   compact,
+  createNonce = 0,
+  hideCreateButton = false,
   onOpen,
   onCreated,
 }: {
@@ -27,14 +37,41 @@ export function DatabaseList({
   defaultProject: string;
   defaultSpaceId?: string | null;
   compact: boolean;
+  createNonce?: number;
+  hideCreateButton?: boolean;
   onOpen: (id: string) => void;
   onCreated: (db: DraftDatabase) => void;
 }) {
+  const { locale } = useI18n();
+  const isZh = locale === "zh-CN";
   const [creating, setCreating] = useState(false);
   const [name, setName] = useState("");
   const [project, setProject] = useState(defaultProject);
+  const [query, setQuery] = useState("");
   const [busy, setBusy] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
+  const lastCreateNonceRef = useRef(createNonce);
+
+  useEffect(() => {
+    if (createNonce > 0 && createNonce !== lastCreateNonceRef.current) {
+      lastCreateNonceRef.current = createNonce;
+      setProject(defaultProject);
+      setFormError(null);
+      setCreating(true);
+    }
+  }, [createNonce, defaultProject]);
+
+  const filtered = useMemo(() => {
+    const q = query.trim().toLowerCase();
+    if (!q) return databases;
+    return databases.filter(
+      (d) =>
+        d.name.toLowerCase().includes(q) ||
+        (d.project_group ?? "").toLowerCase().includes(q),
+    );
+  }, [databases, query]);
+
+  const nowMs = Date.now();
 
   const submit = async () => {
     const n = name.trim();
@@ -58,109 +95,237 @@ export function DatabaseList({
   };
 
   return (
-    <div style={{ flex: 1, overflowY: "auto", padding: 12, display: "flex", flexDirection: "column", gap: 8, fontFamily: MONO }}>
-      {creating ? (
-        <div style={{ display: "flex", flexDirection: "column", gap: 6, padding: 10, borderRadius: 6, border: `1px solid ${colors.line}`, background: colors.bg0 }}>
-          <Input
-            autoFocus
-            size={compact ? "default" : "sm"}
-            data-testid="draftdb-new-name"
-            value={name}
-            placeholder="database name"
-            onChange={(e) => setName(e.target.value)}
-            onKeyDown={(e) => {
-              if (e.key === "Enter") void submit();
-              else if (e.key === "Escape") setCreating(false);
-            }}
+    <div
+      data-testid="draftdb-list"
+      className="flex min-h-0 flex-1 flex-col overflow-hidden bg-surface"
+    >
+      {/* Clean toolbar matching Tasks & Agents */}
+      <div className="flex shrink-0 items-center gap-2 border-b border-border/70 px-3 py-2 sm:px-4">
+        <div className="min-w-0 flex-1">
+          <SearchInput
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+            placeholder={
+              isZh
+                ? `搜索 ${databases.length} 张表格…`
+                : `Search ${databases.length} tables…`
+            }
+            aria-label={isZh ? "搜索表格" : "Search tables"}
+            data-testid="draftdb-search-input"
           />
-          <Input
-            size={compact ? "default" : "sm"}
-            data-testid="draftdb-new-project"
-            value={project}
-            placeholder="project"
-            onChange={(e) => setProject(e.target.value)}
-            onKeyDown={(e) => {
-              if (e.key === "Enter") void submit();
-            }}
-          />
-          {formError && (
-            <div role="alert" style={{ fontSize: rem(12), color: colors.err }}>
-              {formError}
-            </div>
-          )}
-          <div style={{ display: "flex", gap: 6 }}>
-            <Button
-              type="button"
-              size={compact ? "sm" : "xs"}
-              variant="primary"
-              data-testid="draftdb-new-submit"
-              disabled={!name.trim() || busy}
-              onClick={() => void submit()}
-            >
-              {busy ? "creating…" : "create"}
-            </Button>
-            <Button
-              type="button"
-              size={compact ? "sm" : "xs"}
-              variant="outline"
-              onClick={() => setCreating(false)}
-            >
-              cancel
-            </Button>
-          </div>
         </div>
-      ) : (
-        <div>
+        {!hideCreateButton && !creating ? (
           <Button
             type="button"
-            size={compact ? "sm" : "xs"}
+            size="xs"
             variant="primary"
             data-testid="draftdb-new"
+            className="h-8 shrink-0 gap-1 px-2.5"
             onClick={() => {
               setProject(defaultProject);
+              setFormError(null);
               setCreating(true);
             }}
           >
-            <Plus size={13} />
-            new database
+            <Plus size={13.5} strokeWidth={2.1} />
+            <span>{isZh ? "新建表格" : "New table"}</span>
           </Button>
-        </div>
-      )}
+        ) : null}
+      </div>
 
-      {error && (
-        <div role="alert" style={{ fontSize: rem(12), color: colors.err }}>
-          {error}
-        </div>
-      )}
+      {/* Scrollable body */}
+      <div className="min-h-0 flex-1 overflow-y-auto bg-background-secondary/30 px-3 py-3 sm:px-5 sm:py-4">
+        <div className="mx-auto flex w-full max-w-[840px] flex-col gap-3">
+          {creating ? (
+            <CardFrame>
+              <CardPanel className="flex flex-col gap-3 p-4">
+                <div className="flex items-center gap-2 text-[13px] font-semibold text-foreground">
+                  <Table2 size={15} className="text-brand" />
+                  <span>{isZh ? "新建数据表" : "Create table"}</span>
+                </div>
+                <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                  <Input
+                    autoFocus
+                    size={compact ? "default" : "sm"}
+                    data-testid="draftdb-new-name"
+                    value={name}
+                    placeholder={isZh ? "表格名称，例如：达人池" : "Table name"}
+                    onChange={(e) => setName(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter") void submit();
+                      else if (e.key === "Escape") setCreating(false);
+                    }}
+                  />
+                  <Input
+                    size={compact ? "default" : "sm"}
+                    data-testid="draftdb-new-project"
+                    value={project}
+                    placeholder={isZh ? "所属项目（可选）" : "Project (optional)"}
+                    onChange={(e) => setProject(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter") void submit();
+                      else if (e.key === "Escape") setCreating(false);
+                    }}
+                  />
+                </div>
+                {formError ? (
+                  <Alert variant="error" className="py-1.5">
+                    <AlertDescription className="text-xs">
+                      {formError}
+                    </AlertDescription>
+                  </Alert>
+                ) : null}
+                <div className="flex items-center justify-end gap-1.5">
+                  <Button
+                    type="button"
+                    size="xs"
+                    variant="outline"
+                    onClick={() => setCreating(false)}
+                  >
+                    {isZh ? "取消" : "Cancel"}
+                  </Button>
+                  <Button
+                    type="button"
+                    size="xs"
+                    variant="primary"
+                    data-testid="draftdb-new-submit"
+                    disabled={!name.trim() || busy}
+                    onClick={() => void submit()}
+                  >
+                    {busy
+                      ? isZh
+                        ? "创建中…"
+                        : "Creating…"
+                      : isZh
+                        ? "创建表格"
+                        : "Create"}
+                  </Button>
+                </div>
+              </CardPanel>
+            </CardFrame>
+          ) : null}
 
-      {loading && databases.length === 0 ? (
-        <div style={{ color: colors.fg2, fontSize: rem(13), padding: 16 }}>Loading databases…</div>
-      ) : databases.length === 0 ? (
-        <div style={{ color: colors.fg2, fontSize: rem(13), padding: 20, textAlign: "center", lineHeight: 1.6 }}>
-          No databases yet. Create one here, or let an agent create it with:
-          <pre style={{ marginTop: 10, padding: "8px 10px", borderRadius: 6, background: colors.bg0, color: colors.fg1, fontSize: rem(11.5), textAlign: "left", overflowX: "auto" }}>
-            {`offdesk db create tasks`}
-          </pre>
+          {error ? (
+            <Alert variant="error" className="py-2">
+              <AlertDescription className="text-xs">{error}</AlertDescription>
+            </Alert>
+          ) : null}
+
+          {loading && databases.length === 0 ? (
+            <div className="flex items-center justify-center gap-2 py-12 text-xs text-foreground-muted">
+              <Loader2 size={14} className="animate-spin" />
+              <span>{isZh ? "正在加载表格…" : "Loading tables…"}</span>
+            </div>
+          ) : databases.length === 0 ? (
+            <CardFrame>
+              <CardPanel className="flex flex-col items-center justify-center gap-2.5 px-6 py-10 text-center">
+                <div className="flex size-10 items-center justify-center rounded-xl border border-border bg-background-secondary text-foreground-muted">
+                  <Table2 size={18} strokeWidth={1.7} />
+                </div>
+                <div className="text-[13.5px] font-semibold text-foreground">
+                  {isZh ? "还没有结构化表格" : "No tables yet"}
+                </div>
+                <p className="max-w-sm text-xs leading-relaxed text-foreground-muted">
+                  {isZh
+                    ? "点击右上角新建数据表，或让 Agent 通过命令行直接沉淀结构化数据："
+                    : "Create a table above, or let an Agent create one via CLI:"}
+                </p>
+                <pre className="mt-1 rounded-lg border border-border/70 bg-background-secondary px-3 py-2 font-mono text-[11.5px] text-foreground-secondary">
+                  offdesk db create tasks
+                </pre>
+                {!creating ? (
+                  <Button
+                    type="button"
+                    size="xs"
+                    variant="outline"
+                    data-testid="draftdb-new"
+                    className="mt-1 gap-1"
+                    onClick={() => {
+                      setProject(defaultProject);
+                      setFormError(null);
+                      setCreating(true);
+                    }}
+                  >
+                    <Plus size={13} />
+                    <span>{isZh ? "新建表格" : "New table"}</span>
+                  </Button>
+                ) : null}
+              </CardPanel>
+            </CardFrame>
+          ) : filtered.length === 0 ? (
+            <div className="flex flex-col items-center justify-center gap-2 py-12 text-center text-xs text-foreground-muted">
+              <span>{isZh ? "没有匹配的表格" : "No matching tables"}</span>
+              <Button
+                type="button"
+                variant="outline"
+                size="xs"
+                onClick={() => setQuery("")}
+              >
+                {isZh ? "清除搜索" : "Clear search"}
+              </Button>
+            </div>
+          ) : (
+            <CardFrame>
+              <CardPanel className="divide-y divide-border/60 p-0">
+                {filtered.map((d) => {
+                  const ageLabel =
+                    formatThreadActivityAge(d.updated_at, nowMs, isZh) ?? "";
+                  const rowText = isZh
+                    ? `${d.row_count.toLocaleString()} 行`
+                    : `${d.row_count.toLocaleString()} ${d.row_count === 1 ? "row" : "rows"}`;
+                  return (
+                    <UnstyledAction
+                      key={d.id}
+                      data-testid={`draftdb-list-item-${d.id}`}
+                      onClick={() => onOpen(d.id)}
+                      className="group flex w-full items-center gap-3 px-4 py-3 text-left transition-colors hover:bg-background-secondary/60"
+                    >
+                      <span className="flex size-9 shrink-0 items-center justify-center rounded-xl border border-border/70 bg-background-secondary text-foreground-secondary transition-colors group-hover:border-border group-hover:text-foreground">
+                        <Table2 size={16} strokeWidth={1.75} />
+                      </span>
+                      <span className="flex min-w-0 flex-1 flex-col gap-0.5">
+                        <span className="truncate text-[14px] font-semibold text-foreground">
+                          {d.name}
+                        </span>
+                        <span className="flex min-w-0 items-center gap-1.5 text-[11.5px] text-foreground-muted">
+                          {d.project_group ? (
+                            <>
+                              <Badge
+                                variant="secondary"
+                                size="sm"
+                                className="max-w-[120px] truncate font-mono text-[10.5px]"
+                              >
+                                {d.project_group}
+                              </Badge>
+                              <span aria-hidden="true" className="opacity-45">
+                                ·
+                              </span>
+                            </>
+                          ) : null}
+                          <span className="shrink-0 font-mono tabular-nums">
+                            {rowText}
+                          </span>
+                        </span>
+                      </span>
+                      <span className="flex shrink-0 items-center gap-1.5">
+                        {ageLabel ? (
+                          <span className="font-mono text-[11px] tabular-nums text-foreground-muted">
+                            {ageLabel}
+                          </span>
+                        ) : null}
+                        <ChevronRight
+                          size={14}
+                          className="text-foreground-muted/60 transition-transform group-hover:translate-x-0.5 group-hover:text-foreground"
+                        />
+                      </span>
+                    </UnstyledAction>
+                  );
+                })}
+              </CardPanel>
+            </CardFrame>
+          )}
         </div>
-      ) : (
-        databases.map((d) => (
-          <NavRow
-            key={d.id}
-            density={compact ? "comfortable" : "default"}
-            data-testid={`draftdb-list-item-${d.id}`}
-            onClick={() => onOpen(d.id)}
-            className="border-border/70 bg-background px-3 py-2"
-            style={{ fontFamily: MONO }}
-          >
-            <span style={{ flex: 1, minWidth: 0, fontWeight: 600, fontSize: rem(13.5), overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{d.name}</span>
-            <Badge variant="secondary" size="sm">{d.project_group}</Badge>
-            <span style={{ fontSize: rem(11.5), color: colors.fg1, whiteSpace: "nowrap" }}>
-              {d.row_count.toLocaleString()} {d.row_count === 1 ? "row" : "rows"}
-            </span>
-            <span style={{ fontSize: rem(11), color: colors.fg2, whiteSpace: "nowrap" }}>{relativeTime(d.updated_at)}</span>
-          </NavRow>
-        ))
-      )}
+      </div>
     </div>
   );
 }

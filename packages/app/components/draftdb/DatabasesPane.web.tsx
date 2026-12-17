@@ -12,6 +12,8 @@ export function DatabasesPane({
   defaultProject,
   defaultSpaceId,
   compact,
+  createNonce,
+  hideCreateButton,
   onRefresh,
   openRequest,
   onOpenChange,
@@ -22,6 +24,10 @@ export function DatabasesPane({
   defaultProject: string;
   defaultSpaceId?: string | null;
   compact: boolean;
+  /** Increment to open the inline create-table form from an external header action. */
+  createNonce?: number;
+  /** Hides the body create button when the parent header already renders it. */
+  hideCreateButton?: boolean;
   onRefresh: () => void;
   /** Asks the pane to open a database (and view), e.g. from an embed in a draft. */
   openRequest?: { id: string; viewId?: string; nonce: number } | null;
@@ -68,6 +74,8 @@ export function DatabasesPane({
       defaultProject={defaultProject}
       defaultSpaceId={defaultSpaceId}
       compact={compact}
+      createNonce={createNonce}
+      hideCreateButton={hideCreateButton}
       onOpen={(id) => {
         setOpenViewId(undefined);
         setOpenId(id);
