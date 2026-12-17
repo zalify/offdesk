@@ -242,6 +242,8 @@ export interface PrecisionChatPaneProps {
     questions: readonly TerminalTranscriptQuestion[],
     answers: QuestionAnswerSelection[],
   ) => void;
+  /** Sends a bare Enter keystroke when an answered question card appears stuck in the TUI. */
+  onNudgeQuestionConfirm?: () => Promise<void> | void;
   /** Called when the user clicks a `file://` link inside a chat message. */
   onOpenFileLink?: (filePath: string, machineId: string) => void;
   /** Called when the user clicks a `#N` Hub work-item reference inside chat. */
@@ -298,6 +300,7 @@ export function PrecisionChatPane({
   onSwitchEffort,
   onRunSlashCommand,
   onSubmitQuestions,
+  onNudgeQuestionConfirm,
   onOpenFileLink,
   onOpenWorkItem,
   answeredQuestions,
@@ -430,6 +433,8 @@ export function PrecisionChatPane({
   onOpenWorkItemRef.current = onOpenWorkItem;
   const onSubmitQuestionsRef = useRef(onSubmitQuestions);
   onSubmitQuestionsRef.current = onSubmitQuestions;
+  const onNudgeQuestionConfirmRef = useRef(onNudgeQuestionConfirm);
+  onNudgeQuestionConfirmRef.current = onNudgeQuestionConfirm;
   const activeThreadCwdRef = useRef(activeThread?.cwd);
   activeThreadCwdRef.current = activeThread?.cwd;
 
@@ -443,6 +448,10 @@ export function PrecisionChatPane({
     },
     [],
   );
+
+  const handleNudgeQuestionConfirmStable = useCallback(() => {
+    return onNudgeQuestionConfirmRef.current?.();
+  }, []);
 
   const handleProseClick = useCallback(
     (e: React.MouseEvent<HTMLDivElement>) => {
@@ -692,8 +701,17 @@ export function PrecisionChatPane({
                         messageId={msg.id}
                         questions={msg.questions}
                         answeredQuestions={answeredQuestions}
-                        resolved={blockIdx < blocks.length - 1}
+                        resolved={blocks.slice(blockIdx + 1).some((later) => {
+                          if (later.kind === "tool-group") return true;
+                          if (later.message.role !== "user") return true;
+                          return !later.message.id.startsWith("optimistic-send-");
+                        })}
                         onSubmitQuestions={handleSubmitQuestionsStable}
+                        onNudgeConfirm={
+                          onNudgeQuestionConfirm
+                            ? handleNudgeQuestionConfirmStable
+                            : undefined
+                        }
                       />
                     ) : null}
                   </div>

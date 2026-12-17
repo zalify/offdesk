@@ -387,6 +387,7 @@ export function PrecisionLiveBridge({
     removeQueuedItem,
     interruptThread,
     submitQuestions,
+    nudgeQuestionConfirm,
     seedOptimisticTurn,
     clearThreadTranscript,
     ingestTranscriptDelta,
@@ -1635,6 +1636,11 @@ export function PrecisionLiveBridge({
                     void submitQuestions(activeThread, msgId, questions, answers);
                   }
                 }}
+                onNudgeQuestionConfirm={
+                  activeThread
+                    ? () => nudgeQuestionConfirm(activeThread)
+                    : undefined
+                }
                 onOpenFileLink={(filePath, targetMachineId) => {
                   const resolvedMachineId =
                     targetMachineId ||
@@ -1702,6 +1708,7 @@ export function PrecisionLiveBridge({
       agentMembers,
       retryLastUnconfirmed,
       submitQuestions,
+      nudgeQuestionConfirm,
       answerRequestErrorByRun,
       answeredQuestions,
       answeringBotAskId,

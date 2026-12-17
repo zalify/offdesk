@@ -1,5 +1,5 @@
-import React, { useState } from "react";
-import { Check, Send } from "lucide-react";
+import React, { useEffect, useState } from "react";
+import { Check, CornerDownLeft, Loader2, Send } from "lucide-react";
 import type { TerminalTranscriptQuestion } from "@/lib/terminalTranscriptApi";
 import type { QuestionAnswerSelection } from "@/lib/questionKeystrokes";
 import { cn } from "@/lib/cn";
@@ -23,6 +23,10 @@ export interface PrecisionQuestionCardProps {
     questions: readonly TerminalTranscriptQuestion[],
     answers: QuestionAnswerSelection[],
   ) => void;
+  /** Sends a clean bare Enter to unstick a TUI modal if the final Submit Enter was lost over Relay/5G. */
+  onNudgeConfirm?: () => Promise<void> | void;
+  /** Override stall threshold (ms) before showing the fallback confirm button. Defaults to 10_000. */
+  nudgeDelayMs?: number;
 }
 
 export function PrecisionQuestionCard({
@@ -31,6 +35,8 @@ export function PrecisionQuestionCard({
   answeredQuestions,
   resolved = false,
   onSubmitQuestions,
+  onNudgeConfirm,
+  nudgeDelayMs = 10_000,
 }: PrecisionQuestionCardProps) {
   const { locale } = useI18n();
   const isZh = locale === "zh-CN";
@@ -40,7 +46,6 @@ export function PrecisionQuestionCard({
   const [multiDraftByKey, setMultiDraftByKey] = useState<
     Record<string, string[]>
   >({});
-
   const isBatch = questions.length > 1;
   const allAnswered =
     resolved ||
@@ -48,6 +53,38 @@ export function PrecisionQuestionCard({
       questions.every((_, qIdx) =>
         Boolean(answeredQuestions[`${messageId}:${qIdx}`]),
       ));
+  const waitingAfterSubmit = allAnswered && !resolved && Boolean(onNudgeConfirm);
+  const [showNudge, setShowNudge] = useState(
+    () => waitingAfterSubmit && nudgeDelayMs <= 0,
+  );
+  const [nudging, setNudging] = useState(false);
+  const [nudgeSentCount, setNudgeSentCount] = useState(0);
+
+  useEffect(() => {
+    if (!waitingAfterSubmit) {
+      setShowNudge(false);
+      return;
+    }
+    if (nudgeDelayMs <= 0) {
+      setShowNudge(true);
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      setShowNudge(true);
+    }, nudgeDelayMs);
+    return () => window.clearTimeout(timer);
+  }, [waitingAfterSubmit, nudgeDelayMs, nudgeSentCount]);
+
+  const handleNudgeConfirm = async () => {
+    if (!onNudgeConfirm || nudging) return;
+    setNudging(true);
+    try {
+      await onNudgeConfirm();
+      setNudgeSentCount((c) => c + 1);
+    } finally {
+      setNudging(false);
+    }
+  };
 
   const resolveSelection = (
     q: TerminalTranscriptQuestion,
@@ -290,6 +327,34 @@ export function PrecisionQuestionCard({
           >
             <Send size={11} />
             <span>{isZh ? "提交全部回答" : "Submit answers"}</span>
+          </Button>
+        </div>
+      ) : null}
+
+      {waitingAfterSubmit && showNudge ? (
+        <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border-outline/60 pt-2">
+          <span className="text-[11.5px] text-foreground-muted">
+            {nudgeSentCount > 0
+              ? isZh
+                ? "已补发回车，若终端仍停在最后一题可再试一次"
+                : "Enter sent. Tap again if the prompt is still waiting."
+              : isZh
+                ? "长时间无响应？可能漏掉了最后一次回车确认"
+                : "Still waiting? The final Enter confirmation may have been dropped."}
+          </span>
+          <Button
+            variant="outline"
+            size="xs"
+            disabled={nudging}
+            onClick={() => void handleNudgeConfirm()}
+            data-testid="question-nudge-confirm"
+          >
+            {nudging ? (
+              <Loader2 size={11} className="animate-spin" />
+            ) : (
+              <CornerDownLeft size={11} />
+            )}
+            <span>{isZh ? "补发回车确认" : "Send Enter"}</span>
           </Button>
         </div>
       ) : null}
