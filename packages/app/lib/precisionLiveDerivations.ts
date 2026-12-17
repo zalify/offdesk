@@ -402,6 +402,7 @@ export function deriveAgentMembers(
         role: bot.role,
         engine: bot.engine,
         isManager: Boolean(bot.is_manager),
+        keepAwake: Boolean(bot.keep_awake),
         status,
         unread: Boolean(bot.unread),
         cwd: bot.cwd,

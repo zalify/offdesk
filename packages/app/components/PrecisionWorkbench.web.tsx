@@ -123,9 +123,12 @@ export interface PrecisionWorkbenchProps {
   onAdoptThread?: (record: LocalAgentTaskRecord) => void;
   onHandoffThread?: (record: LocalAgentTaskRecord) => void;
   /** Called when the user archives an AI Member. */
-  onArchiveAgent?: (agent: PrecisionAgentMember) => void;
-  /** Called when an AI Member's name/role is updated from the Dossier panel. */
-  onAgentUpdated?: (agentId: string, patch: { name: string; role: string }) => void;
+  onArchiveAgent?: (agent: PrecisionAgentMember) => Promise<void> | void;
+  /** Called when an AI Member's name/role/keepAwake is updated. */
+  onAgentUpdated?: (
+    agentId: string,
+    patch: { name: string; role: string; keepAwake?: boolean },
+  ) => Promise<void> | void;
   /** Spawn a brand-new independent conversation under an AI Member (1:N). */
   onStartAgentSession?: (
     agent: PrecisionAgentMember,
@@ -491,6 +494,7 @@ export function PrecisionWorkbench({
         threads={threads ?? []}
         tasks={cloudTasks ?? []}
         drafts={hubDrafts ?? []}
+        spaces={unifiedSpaces}
         initialTab={initialTab}
         machineName={resolvedRelay.machineName}
         onOpenThread={onOpenThread}
@@ -512,6 +516,8 @@ export function PrecisionWorkbench({
             : undefined
         }
         onAgentUpdated={onAgentUpdated}
+        onMoveAgentToSpace={onMoveAgentToSpace}
+        onArchiveAgent={onArchiveAgent}
       />
     ),
     renderCanvas: ({ activeThread }: { activeThread: LocalAgentTaskRecord | null }) => (

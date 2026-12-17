@@ -6,21 +6,25 @@ import {
   FileText,
   Folder,
   MessageSquare,
+  Pencil,
   Plus,
   Send,
   Shapes,
   Sparkles,
+  Trash2,
   User,
 } from "lucide-react";
 import type { CloudTaskItem, LocalAgentTaskRecord } from "@offdesk/shared";
 import type { DraftInfo } from "@/lib/api";
 import { useI18n } from "@/lib/i18n";
 import { cn } from "@/lib/cn";
+import type { UnifiedSpace } from "@/lib/unifiedSpaces";
 import {
   Badge,
   Button,
   CardFrame,
   CardPanel,
+  IconButton,
   Input,
   StatusDot,
   Tabs,
@@ -30,6 +34,11 @@ import {
   type StatusDotTone,
 } from "@/components/odk-ui";
 import { cleanConversationTitle } from "./PrecisionAgentIcon.web";
+import {
+  AgentAvatarBadge,
+  PrecisionAgentArchiveDialog,
+  PrecisionAgentEditDialog,
+} from "./PrecisionAgentDialogs.web";
 import { PrecisionAgentDossierPanel } from "./PrecisionAgentDossierPanel.web";
 import type { PrecisionAgentMember } from "./PrecisionDesktopShell.web";
 
@@ -43,6 +52,8 @@ export interface PrecisionAgentWorkspaceProps {
   tasks?: readonly CloudTaskItem[];
   /** Optional Hub drafts/artifacts produced across this Agent's sessions. */
   drafts?: readonly DraftInfo[];
+  /** Optional unified Spaces list for displaying & editing the Agent's Space. */
+  spaces?: readonly UnifiedSpace[];
   /** Optional controlled initial sub-tab. */
   initialTab?: AgentWorkspaceTab;
   /** Open one of this Agent's conversations. */
@@ -54,11 +65,18 @@ export interface PrecisionAgentWorkspaceProps {
   ) => Promise<void> | void;
   /** Dispatch a task to this Agent (spawns a dedicated task session). */
   onAssignTask?: (task: CloudTaskItem, agent: PrecisionAgentMember) => void;
-  /** Called when the Agent's name/role is edited in the Dossier tab. */
+  /** Called when the Agent's name/role/keepAwake is edited. */
   onAgentUpdated?: (
     agentId: string,
-    patch: { name: string; role: string },
-  ) => void;
+    patch: { name: string; role: string; keepAwake?: boolean },
+  ) => Promise<void> | void;
+  /** Called when the Agent is moved to another Space from the Edit dialog. */
+  onMoveAgentToSpace?: (
+    agentId: string,
+    spaceId: string | null,
+  ) => Promise<void>;
+  /** Called when the user confirms archiving/removing this Agent. */
+  onArchiveAgent?: (agent: PrecisionAgentMember) => Promise<void> | void;
   /** Optional callback to open an artifact/draft in Docs & Canvas. */
   onOpenArtifact?: (draft: DraftInfo) => void;
   /** Optional machine display label. */
@@ -100,11 +118,14 @@ export function PrecisionAgentWorkspace({
   threads,
   tasks = [],
   drafts = [],
+  spaces = [],
   initialTab = "sessions",
   onOpenThread,
   onStartNewSession,
   onAssignTask,
   onAgentUpdated,
+  onMoveAgentToSpace,
+  onArchiveAgent,
   onOpenArtifact,
   machineName,
 }: PrecisionAgentWorkspaceProps) {
@@ -113,6 +134,8 @@ export function PrecisionAgentWorkspace({
   const [activeTab, setActiveTab] = useState<AgentWorkspaceTab>(initialTab);
   const [quickPrompt, setQuickPrompt] = useState("");
   const [launching, setLaunching] = useState(false);
+  const [editOpen, setEditOpen] = useState(false);
+  const [archiveOpen, setArchiveOpen] = useState(false);
 
   const sessionIdSet = useMemo(() => {
     const set = new Set<string>();
@@ -197,168 +220,245 @@ export function PrecisionAgentWorkspace({
     }
   };
 
-  const avatarGlyph = (agent.name.trim()[0] || "A").toUpperCase();
   const engineLabel = formatEngineLabel(agent.engine);
+  const agentSpace = useMemo(
+    () =>
+      agent.spaceId
+        ? spaces.find(
+            (s) =>
+              s.id === agent.spaceId ||
+              s.localSpaceId === agent.spaceId ||
+              s.cloudListId === agent.spaceId,
+          ) ?? null
+        : null,
+    [agent.spaceId, spaces],
+  );
+  const latestThread = agentThreads[0] ?? null;
 
   return (
     <div
       className="@container flex h-full min-h-0 flex-1 flex-col overflow-hidden bg-background-secondary"
       data-testid="precision-agent-workspace"
     >
-      {/* Top Identity Header */}
-      <header className="shrink-0 border-b border-border-outline bg-surface px-4 pt-3.5 pb-3 @[600px]:px-6 @[600px]:pt-5 @[600px]:pb-3.5">
-        <div className="flex flex-wrap items-start justify-between gap-3">
-          <div className="flex min-w-0 items-center gap-3">
-            <span className="inline-flex size-10 shrink-0 items-center justify-center rounded-xl bg-foreground text-base font-bold text-background shadow-xs">
-              {avatarGlyph}
+      {/* Unified h-12 top bar (aligns flush with Master column's h-12 Space strip) */}
+      <header className="flex h-12 shrink-0 items-center justify-between gap-2 bg-background-secondary px-3.5 @[600px]:px-5">
+        <div className="flex min-w-0 items-center gap-2">
+          <AgentAvatarBadge agent={agent} size="sm" />
+          <h1 className="truncate text-[14px] font-semibold tracking-tight text-foreground">
+            {agent.name}
+          </h1>
+          {agent.handle ? (
+            <span className="hidden truncate font-mono text-[11.5px] text-foreground-muted @[500px]:inline">
+              @{agent.handle}
             </span>
-            <div className="min-w-0">
-              <div className="flex flex-wrap items-center gap-2">
-                <h1 className="truncate text-[16px] font-semibold tracking-tight text-foreground">
-                  {agent.name}
-                </h1>
-                <Badge variant="outline" size="sm">
-                  <StatusDot
-                    tone={
-                      agent.status === "working"
-                        ? "run"
-                        : agent.status === "waiting"
-                          ? "wa"
-                          : agent.status === "offline"
-                            ? "offline"
-                            : "ok"
-                    }
-                    className="mr-1"
-                  />
-                  {engineLabel}
-                  {machineName ? ` · ${machineName}` : ""}
-                </Badge>
-                {agent.cwd ? (
-                  <Badge variant="outline" size="sm" className="hidden sm:inline-flex">
-                    <Folder size={11} className="mr-1 opacity-70" />
-                    {shortenCwd(agent.cwd)}
-                  </Badge>
-                ) : null}
-              </div>
-              <p className="mt-0.5 truncate text-[12px] text-foreground-secondary">
-                {agent.role?.trim() ||
-                  (isZh
-                    ? "拥有独立人设、长期记忆与工具能力，可并行处理多条任务对话"
-                    : "Independent SOUL, memory & tools across multiple parallel conversations")}
-              </p>
-            </div>
-          </div>
-
-          <Button
-            variant="default"
+          ) : null}
+          <Badge
+            variant="outline"
             size="sm"
+            className="hidden shrink-0 @[420px]:inline-flex"
+          >
+            <StatusDot
+              tone={
+                agent.status === "working"
+                  ? "run"
+                  : agent.status === "waiting"
+                    ? "wa"
+                    : agent.status === "offline"
+                      ? "offline"
+                      : "ok"
+              }
+              className="mr-1"
+            />
+            {engineLabel}
+          </Badge>
+        </div>
+
+        <div className="flex shrink-0 items-center gap-1">
+          {latestThread ? (
+            <Button
+              variant="outline"
+              size="xs"
+              onClick={() => onOpenThread(latestThread)}
+              data-testid="agent-workspace-open-latest"
+              className="hidden gap-1 @[460px]:inline-flex"
+            >
+              <MessageSquare size={12} strokeWidth={1.9} />
+              <span>{isZh ? "进入对话" : "Chat"}</span>
+            </Button>
+          ) : null}
+          <IconButton
+            variant="ghost"
+            size="icon-xs"
+            onClick={() => setEditOpen(true)}
+            aria-label={isZh ? "编辑智能体资料" : "Edit agent"}
+            title={isZh ? "编辑智能体资料" : "Edit agent"}
+            data-testid="agent-workspace-edit-btn"
+          >
+            <Pencil size={13} strokeWidth={1.85} />
+          </IconButton>
+          {onArchiveAgent ? (
+            <IconButton
+              variant="ghost"
+              size="icon-xs"
+              onClick={() => setArchiveOpen(true)}
+              aria-label={isZh ? "移除智能体" : "Archive agent"}
+              title={isZh ? "移除智能体" : "Archive agent"}
+              data-testid="agent-workspace-archive-btn"
+              className="text-foreground-muted hover:text-danger"
+            >
+              <Trash2 size={13} strokeWidth={1.85} />
+            </IconButton>
+          ) : null}
+          <Button
+            variant="primary"
+            size="xs"
             disabled={launching}
             onClick={() => void handleQuickLaunch()}
             data-testid="agent-workspace-new-session"
+            className="ml-0.5 gap-1"
           >
-            <Plus size={14} strokeWidth={2.2} />
+            <Plus size={13} strokeWidth={2.2} />
             <span>
               {launching
                 ? isZh
-                  ? "正在启动…"
+                  ? "启动中…"
                   : "Starting…"
                 : isZh
-                  ? "给 TA 开新对话"
-                  : "New conversation"}
+                  ? "新对话"
+                  : "New"}
             </span>
           </Button>
         </div>
-
-        {/* Workspace Sub-tabs */}
-        <div className="mt-3 overflow-x-auto @[600px]:mt-4">
-          <Tabs
-            value={activeTab}
-            onValueChange={(v) => setActiveTab(v as AgentWorkspaceTab)}
-          >
-            <TabsList size="sm" className="w-fit">
-              <TabsTab
-                value="sessions"
-                data-testid="agent-ws-tab-sessions"
-                className="gap-1.5 px-2.5"
-              >
-                <MessageSquare size={13} className="opacity-75" />
-                <span>{isZh ? "对话" : "Chats"}</span>
-                <span className="rounded-full bg-foreground/[0.06] px-1.5 py-0.5 font-mono text-[10px] text-foreground-muted">
-                  {agentThreads.length}
-                </span>
-              </TabsTab>
-              <TabsTab
-                value="tasks"
-                data-testid="agent-ws-tab-tasks"
-                className="gap-1.5 px-2.5"
-              >
-                <CheckSquare size={13} className="opacity-75" />
-                <span>{isZh ? "任务" : "Tasks"}</span>
-                <span className="rounded-full bg-foreground/[0.06] px-1.5 py-0.5 font-mono text-[10px] text-foreground-muted">
-                  {openTasks.length}
-                </span>
-              </TabsTab>
-              <TabsTab
-                value="dossier"
-                data-testid="agent-ws-tab-dossier"
-                className="gap-1.5 px-2.5"
-              >
-                <User size={13} className="opacity-75" />
-                <span>{isZh ? "档案与记忆" : "Profile & Memory"}</span>
-              </TabsTab>
-              <TabsTab
-                value="artifacts"
-                data-testid="agent-ws-tab-artifacts"
-                className="gap-1.5 px-2.5"
-              >
-                <Shapes size={13} className="opacity-75" />
-                <span>{isZh ? "产出" : "Artifacts"}</span>
-                <span className="rounded-full bg-foreground/[0.06] px-1.5 py-0.5 font-mono text-[10px] text-foreground-muted">
-                  {agentDrafts.length}
-                </span>
-              </TabsTab>
-            </TabsList>
-          </Tabs>
-        </div>
       </header>
 
-      {/* Body */}
-      <div className="min-h-0 flex-1 overflow-y-auto">
-        {activeTab === "sessions" ? (
-          <div className="mx-auto flex w-full max-w-[820px] flex-col gap-4 px-4 py-4 @[600px]:gap-5 @[600px]:px-6 @[600px]:py-5">
-            {/* Quick-launch bar — native Coss UI Input + Button */}
-            <div className="flex items-center gap-2">
-              <div className="min-w-0 flex-1">
-                <Input
-                  size="lg"
-                  value={quickPrompt}
-                  onChange={(e) => setQuickPrompt(e.target.value)}
-                  onKeyDown={(e) => {
-                    if (isImeComposingEvent(e)) return;
-                    if (e.key === "Enter" && !e.shiftKey) {
-                      e.preventDefault();
-                      void handleQuickLaunch();
-                    }
-                  }}
-                  placeholder={
-                    isZh
-                      ? `给 ${agent.name} 交代一件新事，回车带着 SOUL 与记忆新开独立对话…`
-                      : `Give ${agent.name} a new assignment to start a parallel session…`
-                  }
-                  data-testid="agent-workspace-quick-input"
-                />
+      {/* Raised white surface body (matches Tasks detail & Stage cards) */}
+      <div className="-mx-px -mb-px flex min-h-0 flex-1 flex-col overflow-hidden rounded-t-xl border-t border-border-outline bg-surface">
+        {/* Compact role / metadata + single-row scrollable sub-tabs */}
+        <div className="shrink-0 border-b border-border-outline/70 px-3.5 pt-2.5 pb-2 @[600px]:px-5">
+          {agent.role?.trim() || agentSpace || agent.cwd || machineName ? (
+            <div className="mb-2 flex flex-wrap items-center justify-between gap-x-2 gap-y-1">
+              <p className="min-w-0 flex-1 truncate text-[12px] text-foreground-secondary">
+                {agent.role?.trim() ||
+                  (isZh
+                    ? "独立人设、长期记忆与工具权限，支持多对话并行"
+                    : "Independent SOUL, memory & tools across parallel chats")}
+              </p>
+              <div className="flex shrink-0 items-center gap-1.5">
+                {agentSpace ? (
+                  <UnstyledAction
+                    onClick={() => setEditOpen(true)}
+                    className="inline-flex items-center gap-1 rounded-md border border-border-outline bg-background-secondary/70 px-1.5 py-0.5 text-[11px] font-medium text-foreground-secondary hover:text-foreground"
+                  >
+                    <span
+                      className="size-1.5 rounded-full"
+                      style={{ backgroundColor: agentSpace.color || "#2563eb" }}
+                    />
+                    <span className="max-w-[90px] truncate">
+                      {agentSpace.name}
+                    </span>
+                  </UnstyledAction>
+                ) : null}
+                {agent.cwd ? (
+                  <span className="hidden items-center gap-1 rounded-md border border-border-outline/70 bg-background-secondary/50 px-1.5 py-0.5 font-mono text-[10.5px] text-foreground-muted @[520px]:inline-flex">
+                    <Folder size={10} className="opacity-70" />
+                    <span className="max-w-[140px] truncate">
+                      {shortenCwd(agent.cwd)}
+                    </span>
+                  </span>
+                ) : null}
               </div>
-              <Button
-                variant="default"
-                size="default"
-                disabled={launching}
-                onClick={() => void handleQuickLaunch()}
-                className="shrink-0"
-              >
-                <Send size={13} />
-                <span>{isZh ? "新开对话" : "Start"}</span>
-              </Button>
             </div>
+          ) : null}
+
+          <div className="overflow-x-auto">
+            <Tabs
+              value={activeTab}
+              onValueChange={(v) => setActiveTab(v as AgentWorkspaceTab)}
+            >
+              <TabsList size="sm" className="w-max">
+                <TabsTab
+                  value="sessions"
+                  data-testid="agent-ws-tab-sessions"
+                  className="shrink-0 gap-1.5 whitespace-nowrap px-2.5 text-xs"
+                >
+                  <MessageSquare size={12.5} className="opacity-75" />
+                  <span>{isZh ? "对话" : "Chats"}</span>
+                  <span className="rounded-full bg-foreground/[0.06] px-1.5 py-0.5 font-mono text-[10px] text-foreground-muted">
+                    {agentThreads.length}
+                  </span>
+                </TabsTab>
+                <TabsTab
+                  value="tasks"
+                  data-testid="agent-ws-tab-tasks"
+                  className="shrink-0 gap-1.5 whitespace-nowrap px-2.5 text-xs"
+                >
+                  <CheckSquare size={12.5} className="opacity-75" />
+                  <span>{isZh ? "任务" : "Tasks"}</span>
+                  <span className="rounded-full bg-foreground/[0.06] px-1.5 py-0.5 font-mono text-[10px] text-foreground-muted">
+                    {openTasks.length}
+                  </span>
+                </TabsTab>
+                <TabsTab
+                  value="dossier"
+                  data-testid="agent-ws-tab-dossier"
+                  className="shrink-0 gap-1.5 whitespace-nowrap px-2.5 text-xs"
+                >
+                  <User size={12.5} className="opacity-75" />
+                  <span>{isZh ? "档案" : "Profile"}</span>
+                </TabsTab>
+                <TabsTab
+                  value="artifacts"
+                  data-testid="agent-ws-tab-artifacts"
+                  className="shrink-0 gap-1.5 whitespace-nowrap px-2.5 text-xs"
+                >
+                  <Shapes size={12.5} className="opacity-75" />
+                  <span>{isZh ? "产出" : "Artifacts"}</span>
+                  <span className="rounded-full bg-foreground/[0.06] px-1.5 py-0.5 font-mono text-[10px] text-foreground-muted">
+                    {agentDrafts.length}
+                  </span>
+                </TabsTab>
+              </TabsList>
+            </Tabs>
+          </div>
+        </div>
+
+        {/* Body */}
+        <div className="min-h-0 flex-1 overflow-y-auto bg-background-secondary/35">
+          {activeTab === "sessions" ? (
+            <div className="mx-auto flex w-full max-w-[820px] flex-col gap-4 px-3.5 py-3.5 @[600px]:gap-5 @[600px]:px-5 @[600px]:py-4">
+              {/* Quick-launch bar — compact so it never overflows on phone or foldable */}
+              <div className="flex items-center gap-1.5">
+                <div className="min-w-0 flex-1">
+                  <Input
+                    size="sm"
+                    value={quickPrompt}
+                    onChange={(e) => setQuickPrompt(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (isImeComposingEvent(e)) return;
+                      if (e.key === "Enter" && !e.shiftKey) {
+                        e.preventDefault();
+                        void handleQuickLaunch();
+                      }
+                    }}
+                    placeholder={
+                      isZh
+                        ? `给 ${agent.name} 交代新事，回车新开对话…`
+                        : `Assign ${agent.name} a new parallel session…`
+                    }
+                    data-testid="agent-workspace-quick-input"
+                  />
+                </div>
+                <Button
+                  variant="default"
+                  size="sm"
+                  disabled={launching}
+                  onClick={() => void handleQuickLaunch()}
+                  className="h-8 shrink-0 gap-1 px-3"
+                >
+                  <Send size={12} />
+                  <span>{isZh ? "派活" : "Start"}</span>
+                </Button>
+              </div>
 
             {/* Active / Running sessions */}
             {activeThreads.length > 0 ? (
@@ -505,7 +605,7 @@ export function PrecisionAgentWorkspace({
         ) : null}
 
         {activeTab === "tasks" ? (
-          <div className="mx-auto flex w-full max-w-[820px] flex-col gap-2.5 px-6 py-5">
+          <div className="mx-auto flex w-full max-w-[820px] flex-col gap-2.5 px-3.5 py-3.5 @[600px]:px-5 @[600px]:py-4">
             <div className="px-1 text-[12px] font-medium text-foreground-muted">
               {isZh
                 ? `可指派给 ${agent.name} 执行的任务 (${openTasks.length})`
@@ -606,12 +706,15 @@ export function PrecisionAgentWorkspace({
 
         {activeTab === "dossier" ? (
           <div className="h-full min-h-0">
-            <PrecisionAgentDossierPanel agent={agent} />
+            <PrecisionAgentDossierPanel
+              agent={agent}
+              onEditProfile={() => setEditOpen(true)}
+            />
           </div>
         ) : null}
 
         {activeTab === "artifacts" ? (
-          <div className="mx-auto flex w-full max-w-[820px] flex-col gap-2.5 px-6 py-5">
+          <div className="mx-auto flex w-full max-w-[820px] flex-col gap-2.5 px-3.5 py-3.5 @[600px]:px-5 @[600px]:py-4">
             <div className="px-1 text-[12px] font-medium text-foreground-muted">
               {isZh
                 ? `${agent.name} 跨对话沉淀的产出 (${agentDrafts.length})`
@@ -667,7 +770,28 @@ export function PrecisionAgentWorkspace({
             )}
           </div>
         ) : null}
+        </div>
       </div>
+
+      {/* Edit Agent Profile (Name, Avatar Emoji/Color, Role, Space, Keep-Awake) */}
+      <PrecisionAgentEditDialog
+        open={editOpen}
+        onOpenChange={setEditOpen}
+        agent={agent}
+        spaces={spaces}
+        onSaveProfile={onAgentUpdated}
+        onMoveAgentToSpace={onMoveAgentToSpace}
+      />
+
+      {/* Archive / Remove Agent Confirmation with explicit resource impact summary */}
+      {onArchiveAgent ? (
+        <PrecisionAgentArchiveDialog
+          open={archiveOpen}
+          onOpenChange={setArchiveOpen}
+          agent={agent}
+          onConfirmArchive={onArchiveAgent}
+        />
+      ) : null}
     </div>
   );
 }

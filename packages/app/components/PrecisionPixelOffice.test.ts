@@ -4,6 +4,11 @@ import { describe, expect, it } from "vitest";
 import type { SpaceInfo } from "@offdesk/shared";
 import { I18nProvider } from "@/lib/i18n";
 import { mergeTranscriptMessages } from "@/lib/terminalTranscriptApi";
+import {
+  getAgentAvatarPref,
+  setAgentAvatarPref,
+} from "@/lib/agentAvatarPrefs";
+import { PrecisionAgentWorkspace } from "./PrecisionAgentWorkspace.web";
 import type { PrecisionAgentMember } from "./PrecisionDesktopShell.web";
 import {
   PIXEL_OFFICE_ALL_SPACE_ID,
@@ -165,6 +170,29 @@ describe("PrecisionPixelOffice SSR rendering", () => {
 
     expect(html).toContain('data-testid="pixel-office-roster-bot-pm"');
     expect(html).not.toContain('data-testid="agents-workbench-detail"');
+  });
+
+  it("renders unified workspace header with edit, archive, and custom avatar emoji", () => {
+    setAgentAvatarPref("bot-odk", { emoji: "🚀", color: "blue" });
+    expect(getAgentAvatarPref("bot-odk")).toEqual({ emoji: "🚀", color: "blue" });
+    const html = renderToStaticMarkup(
+      createElement(I18nProvider, {
+        initialPreference: "zh-CN",
+        children: createElement(PrecisionAgentWorkspace, {
+          agent: AGENTS[0],
+          threads: [],
+          onOpenThread: () => {},
+          onStartNewSession: () => {},
+          onAgentUpdated: () => {},
+          onArchiveAgent: () => {},
+        }),
+      }),
+    );
+
+    expect(html).toContain('data-testid="agent-workspace-edit-btn"');
+    expect(html).toContain('data-testid="agent-workspace-archive-btn"');
+    expect(html).toContain("🚀");
+    setAgentAvatarPref("bot-odk", null);
   });
 });
 

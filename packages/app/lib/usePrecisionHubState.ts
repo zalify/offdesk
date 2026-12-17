@@ -937,24 +937,39 @@ export function usePrecisionHubState({
   }, []);
 
   const updateAgent = useCallback(
-    (agentId: string, patch: { name: string; role: string }) => {
+    async (
+      agentId: string,
+      patch: { name: string; role: string; keepAwake?: boolean },
+    ) => {
       setHubBots((prev) =>
         prev.map((b) =>
-          b.id === agentId ? { ...b, name: patch.name, role: patch.role } : b,
+          b.id === agentId
+            ? {
+                ...b,
+                name: patch.name,
+                role: patch.role,
+                ...(patch.keepAwake !== undefined
+                  ? { keep_awake: patch.keepAwake }
+                  : {}),
+              }
+            : b,
         ),
       );
-      void patchTerminalBot(agentId, {
-        name: patch.name,
-        role: patch.role,
-      })
-        .then((updated) => {
-          setHubBots((prev) =>
-            prev.map((b) => (b.id === updated.id ? updated : b)),
-          );
-        })
-        .catch(() => {
-          void syncFromRealHub();
+      try {
+        const updated = await patchTerminalBot(agentId, {
+          name: patch.name,
+          role: patch.role,
+          ...(patch.keepAwake !== undefined
+            ? { keep_awake: patch.keepAwake }
+            : {}),
         });
+        setHubBots((prev) =>
+          prev.map((b) => (b.id === updated.id ? updated : b)),
+        );
+      } catch (err) {
+        void syncFromRealHub();
+        throw err;
+      }
     },
     [syncFromRealHub],
   );

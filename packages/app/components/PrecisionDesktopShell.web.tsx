@@ -71,6 +71,7 @@ export interface PrecisionAgentMember {
   role?: string;
   engine?: string | null;
   isManager?: boolean;
+  keepAwake?: boolean;
   status: "working" | "waiting" | "idle" | "offline";
   unread?: boolean;
   cwd?: string | null;
@@ -373,7 +374,7 @@ export interface PrecisionDesktopShellProps {
   onAdoptThread?: (record: LocalAgentTaskRecord) => void;
   onHandoffThread?: (record: LocalAgentTaskRecord) => void;
   /** Called when the user archives an AI Member from its context menu. */
-  onArchiveAgent?: (agent: PrecisionAgentMember) => void;
+  onArchiveAgent?: (agent: PrecisionAgentMember) => Promise<void> | void;
   /** Render-prop for the AI Member dossier (Soul / Rules / Memory) stage. */
   renderAgentDossier?: (ctx: {
     agent: PrecisionAgentMember;
