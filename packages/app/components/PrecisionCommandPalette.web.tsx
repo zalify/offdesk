@@ -10,12 +10,15 @@ import {
 } from "lucide-react";
 import type { LocalAgentTaskRecord } from "@offdesk/shared";
 import { useI18n } from "@/lib/i18n";
+import { useAgentAvatarStore } from "@/lib/agentAvatarPrefs";
+import { formatCompactAgentHandle } from "@/lib/agentHandle";
 import {
   cleanConversationTitle,
   ConversationAgentLogo,
   resolveConversationAgent,
   type ConversationAgentBrand,
 } from "./PrecisionAgentIcon.web";
+import { AgentAvatarBadge } from "./PrecisionAgentDialogs.web";
 import {
   Command,
   CommandCollection,
@@ -59,6 +62,7 @@ interface PaletteItem {
   badge?: string;
   icon: "plus" | "chat" | "tasks" | "docs" | "files" | "settings" | "agent" | "thread";
   initial?: string;
+  agent?: PrecisionAgentMember;
   agentBrand?: ConversationAgentBrand;
   onSelect: () => void;
 }
@@ -81,6 +85,7 @@ export function PrecisionCommandPalette({
 }: PrecisionCommandPaletteProps) {
   const { locale } = useI18n();
   const isZh = locale === "zh-CN";
+  const avatarPrefs = useAgentAvatarStore((s) => s.prefs);
 
   const groupedItems = useMemo<PaletteGroup[]>(() => {
     const agentTermIds = new Set(agents.map((a) => a.terminalId));
@@ -141,19 +146,26 @@ export function PrecisionCommandPalette({
       },
     ];
 
-    const botItems: PaletteItem[] = agents.map((agent) => ({
-      value: `bot:${agent.id}`,
-      label: agent.name,
-      searchText: `${agent.name} ${agent.role ?? ""} ${agent.handle ?? ""} bot`,
-      subtitle: agent.role || (agent.handle ? `@${agent.handle}` : undefined),
-      badge: "Bot",
-      icon: "agent",
-      initial: (agent.name.trim()[0] ?? "B").toUpperCase(),
-      onSelect: () => {
-        onSelectAgent(agent);
-        onSelectNav("chat");
-      },
-    }));
+    const agentItems: PaletteItem[] = agents.map((agent) => {
+      const compactHandle = formatCompactAgentHandle(
+        agent,
+        avatarPrefs[agent.id]?.handle,
+      );
+      return {
+        value: `agent:${agent.id}`,
+        label: agent.name,
+        searchText: `${agent.name} ${agent.role ?? ""} ${agent.handle ?? ""} ${compactHandle} agent 智能体`,
+        subtitle: agent.role || compactHandle,
+        badge: compactHandle,
+        icon: "agent",
+        agent,
+        initial: (agent.name.trim()[0] ?? "A").toUpperCase(),
+        onSelect: () => {
+          onSelectAgent(agent);
+          onSelectNav("chat");
+        },
+      };
+    });
 
     const chatItems: PaletteItem[] = threads
       .filter((t) => !agentTermIds.has(t.id))
@@ -176,8 +188,8 @@ export function PrecisionCommandPalette({
       });
 
     const groups: PaletteGroup[] = [];
-    if (botItems.length > 0) {
-      groups.push({ value: "Bots", items: botItems });
+    if (agentItems.length > 0) {
+      groups.push({ value: isZh ? "智能体" : "Agents", items: agentItems });
     }
     if (chatItems.length > 0) {
       groups.push({ value: isZh ? "对话" : "Chats", items: chatItems });
@@ -187,13 +199,22 @@ export function PrecisionCommandPalette({
       items: quickItems,
     });
     return groups;
-  }, [agents, isZh, onNewChat, onNewTask, onSelectAgent, onSelectNav, onSelectThread, threads]);
+  }, [agents, avatarPrefs, isZh, onNewChat, onNewTask, onSelectAgent, onSelectNav, onSelectThread, threads]);
 
   const renderIcon = (item: PaletteItem) => {
     if (item.icon === "agent") {
+      if (item.agent) {
+        return (
+          <AgentAvatarBadge
+            agent={item.agent}
+            size="xs"
+            className="size-5 rounded-md text-[10.5px]"
+          />
+        );
+      }
       return (
         <span className="inline-flex size-5 shrink-0 items-center justify-center rounded-full bg-brand-soft text-[11px] font-semibold text-brand">
-          {item.initial ?? "B"}
+          {item.initial ?? "A"}
         </span>
       );
     }
@@ -238,15 +259,15 @@ export function PrecisionCommandPalette({
           <CommandInput
             placeholder={
               isZh
-                ? "搜索 Bot、Offdesk 对话或命令…"
-                : "Search Bots, Offdesk chats, or commands…"
+                ? "搜索智能体、对话或命令…"
+                : "Search Agents, chats, or commands…"
             }
           />
           <CommandPanel>
             <CommandEmpty>
               {isZh
-                ? "没有匹配的 Bot、对话或命令"
-                : "No matching Bots, chats, or commands"}
+                ? "没有匹配的智能体、对话或命令"
+                : "No matching Agents, chats, or commands"}
             </CommandEmpty>
             <CommandList>
               {(group: PaletteGroup, groupIndex: number) => (

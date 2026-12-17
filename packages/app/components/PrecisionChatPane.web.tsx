@@ -1169,7 +1169,7 @@ export function PrecisionChatPane({
                         <div className="flex min-w-0 items-center gap-2">
                           <StatusDot tone="wa" size="xs" />
                           <span className="truncate text-xs font-semibold text-foreground">
-                            {ask.bot_name || activeBotName || "Bot"}
+                            {ask.bot_name || activeBotName || (isZh ? "智能体" : "Agent")}
                           </span>
                           <Badge variant="warning" size="sm">
                             {isZh ? "待你拍板" : "Decision needed"}
