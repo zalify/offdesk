@@ -4,6 +4,7 @@ import {
   Check,
   Loader2,
   MessageSquare,
+  Pencil,
   RotateCcw,
   ShieldCheck,
   Sparkles,
@@ -33,12 +34,15 @@ import {
   SegmentedControl,
   SegmentedControlItem,
 } from "@/components/odk-ui";
+import { AgentAvatarBadge } from "./PrecisionAgentDialogs.web";
 import type { PrecisionAgentMember } from "./PrecisionDesktopShell.web";
 
 export interface PrecisionAgentDossierPanelProps {
   agent: PrecisionAgentMember;
   /** Sends a conversational prompt to this Bot so it interviews the user and updates its own dossier via CLI/MCP. */
   onPromptBot?: (prompt: string) => void;
+  /** Opens the Edit Agent dialog for name, avatar, role, space, and sleep settings. */
+  onEditProfile?: () => void;
 }
 
 type DossierSubTab = "soul" | "rules" | "memory";
@@ -46,6 +50,7 @@ type DossierSubTab = "soul" | "rules" | "memory";
 export function PrecisionAgentDossierPanel({
   agent,
   onPromptBot,
+  onEditProfile,
 }: PrecisionAgentDossierPanelProps) {
   const { locale } = useI18n();
   const isZh = locale === "zh-CN";
@@ -105,7 +110,6 @@ export function PrecisionAgentDossierPanel({
     [agent.id, flashNotice, isZh, onPromptBot],
   );
 
-  const initial = (agent.name.trim()[0] ?? "B").toUpperCase();
   const activeMemories = memories.filter((m) => !m.forgotten_at);
   const forgottenMemories = memories.filter((m) => Boolean(m.forgotten_at));
   const soulText = soul?.text?.trim() ?? "";
@@ -118,9 +122,7 @@ export function PrecisionAgentDossierPanel({
       {/* 40px flush sub-header */}
       <div className="box-border flex h-10 shrink-0 items-center justify-between gap-2.5 border-b border-border-outline bg-surface px-3.5">
         <div className="flex min-w-0 items-center gap-2">
-          <span className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-brand-soft text-xs font-semibold text-brand">
-            {initial}
-          </span>
+          <AgentAvatarBadge agent={agent} size="xs" />
           <span className="truncate text-[13.5px] font-semibold">
             {agent.name}
           </span>
@@ -139,15 +141,31 @@ export function PrecisionAgentDossierPanel({
 
       {/* Scrollable body */}
       <div className="flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto px-4 pb-6 pt-4">
-        {/* Read-only identity summary card */}
+        {/* Identity summary card with direct Edit trigger */}
         <div className="flex flex-col gap-1.5 rounded-xl border border-border-outline bg-background p-3.5">
           <div className="flex items-center justify-between gap-2">
-            <span className="text-[13.5px] font-semibold text-foreground">
-              {agent.name}
-            </span>
-            <span className="text-[11px] text-foreground-muted">
-              {isZh ? "由对话自动维护" : "Maintained via chat"}
-            </span>
+            <div className="flex min-w-0 items-center gap-2">
+              <AgentAvatarBadge agent={agent} size="sm" />
+              <span className="truncate text-[13.5px] font-semibold text-foreground">
+                {agent.name}
+              </span>
+            </div>
+            {onEditProfile ? (
+              <Button
+                variant="outline"
+                size="xs"
+                onClick={onEditProfile}
+                data-testid="dossier-edit-profile-btn"
+                className="shrink-0 gap-1"
+              >
+                <Pencil size={11} strokeWidth={1.9} />
+                <span>{isZh ? "编辑资料" : "Edit"}</span>
+              </Button>
+            ) : (
+              <span className="text-[11px] text-foreground-muted">
+                {isZh ? "由对话自动维护" : "Maintained via chat"}
+              </span>
+            )}
           </div>
           <p className="text-[12.5px] leading-relaxed text-foreground-secondary">
             {agent.role?.trim()

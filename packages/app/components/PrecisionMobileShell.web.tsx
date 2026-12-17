@@ -90,6 +90,7 @@ import {
   resolveConversationAgent,
 } from "./PrecisionAgentIcon.web";
 import { PrecisionPixelOffice } from "./PrecisionPixelOffice.web";
+import { AgentAvatarBadge } from "./PrecisionAgentDialogs.web";
 
 export interface PrecisionMobileShellProps {
   viewportWidth: number;
@@ -403,6 +404,15 @@ export function PrecisionMobileShell({
     }
     return activeAgent ?? agents[0] ?? null;
   }, [activeAgent, agents, selectedAgentId]);
+
+  useEffect(() => {
+    if (!selectedAgentId) return;
+    if (!agents.some((a) => a.id === selectedAgentId)) {
+      setSelectedAgentId(null);
+      setAgentWorkspaceOpen(false);
+      setBotChatOpen(false);
+    }
+  }, [agents, selectedAgentId]);
 
   const handleOpenStageTab = (tab: PrecisionStageTab) => {
     setActiveStageTab(tab);
@@ -1596,36 +1606,38 @@ export function PrecisionMobileShell({
           )}
           <div className="flex min-w-0 items-center gap-1.5">
             {showingConversation && activeAgent ? (
-              <span className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-brand-soft text-xs font-semibold text-brand">
-                {(activeAgent.name.trim()[0] ?? "A").toUpperCase()}
-              </span>
+              <AgentAvatarBadge agent={activeAgent} size="xs" />
+            ) : showingBotsWorkspace && workspaceAgent ? (
+              <AgentAvatarBadge agent={workspaceAgent} size="xs" />
             ) : null}
             <span className="truncate text-sm font-semibold text-foreground">
               {showingBotsRoster
                 ? `${isZh ? "智能体" : "Agents"}${scopedAgents.length > 0 ? ` (${scopedAgents.length})` : ""}`
-                : showingConversation
-                  ? activeAgent?.name ??
-                    (activeThread
-                      ? cleanConversationTitle(
-                          activeThread.title,
-                          formatThreadDisplayRef(activeThread),
-                        )
-                      : "ODK")
-                  : activeNav === "tasks"
-                    ? isZh
-                      ? "任务"
-                      : "Tasks"
-                    : activeNav === "docs"
+                : showingBotsWorkspace
+                  ? workspaceAgent?.name ?? (isZh ? "智能体" : "Agent")
+                  : showingConversation
+                    ? activeAgent?.name ??
+                      (activeThread
+                        ? cleanConversationTitle(
+                            activeThread.title,
+                            formatThreadDisplayRef(activeThread),
+                          )
+                        : "ODK")
+                    : activeNav === "tasks"
                       ? isZh
-                        ? "产出"
-                        : "Artifacts"
-                      : activeNav === "files"
+                        ? "任务"
+                        : "Tasks"
+                      : activeNav === "docs"
                         ? isZh
-                          ? "文件"
-                          : "Files"
-                        : isZh
-                          ? "设置"
-                          : "Settings"}
+                          ? "产出"
+                          : "Artifacts"
+                        : activeNav === "files"
+                          ? isZh
+                            ? "文件"
+                            : "Files"
+                          : isZh
+                            ? "设置"
+                            : "Settings"}
             </span>
           </div>
         </div>

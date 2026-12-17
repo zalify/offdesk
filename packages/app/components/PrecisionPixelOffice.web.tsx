@@ -50,6 +50,7 @@ import {
   ConversationAgentLogo,
   resolveConversationAgent,
 } from "./PrecisionAgentIcon.web";
+import { AgentAvatarBadge } from "./PrecisionAgentDialogs.web";
 import type { AgentWorkspaceTab } from "./PrecisionAgentWorkspace.web";
 import type { PrecisionAgentMember } from "./PrecisionDesktopShell.web";
 
@@ -643,7 +644,7 @@ export function PrecisionPixelOffice({
           "flex min-h-0 flex-col bg-background-secondary",
           compact
             ? "min-w-0 flex-1"
-            : "min-w-0 flex-1 @[600px]:w-[258px] @[600px]:flex-none @[600px]:shrink-0 @[600px]:border-r @[600px]:border-border-outline @[780px]:w-[292px] @[1080px]:w-[324px]",
+            : "min-w-0 flex-1 @[600px]:w-[236px] @[600px]:flex-none @[600px]:shrink-0 @[600px]:border-r @[600px]:border-border-outline @[740px]:w-[268px] @[960px]:w-[296px] @[1160px]:w-[320px]",
         )}
       >
         {/* Single crisp h-12 Space switcher strip (matches Tasks & Detail header height) */}
@@ -971,7 +972,6 @@ export function PrecisionPixelOffice({
                         isZh,
                       ) ?? "")
                     : "";
-                const avatarGlyph = (agent.name.trim()[0] || "A").toUpperCase();
 
                 return (
                   <UnstyledAction
@@ -980,7 +980,7 @@ export function PrecisionPixelOffice({
                     onClick={() => handleSelectRow(agent)}
                     data-testid={`pixel-office-roster-${agent.id}`}
                     className={cn(
-                      "group relative flex w-full items-start gap-2.5 px-3 py-2.5 text-left transition-colors",
+                      "group relative flex w-full items-start gap-2.5 px-2.5 py-2.5 text-left transition-colors",
                       isSel
                         ? "bg-brand-soft/65 shadow-[inset_2px_0_0_var(--color-brand)]"
                         : "hover:bg-background-secondary/70",
@@ -988,20 +988,11 @@ export function PrecisionPixelOffice({
                   >
                     {/* Employee Avatar + Live Status Indicator */}
                     <div className="relative mt-0.5 shrink-0">
-                      <div
-                        className={cn(
-                          "flex size-9 items-center justify-center rounded-xl border text-[13px] font-bold transition-colors",
-                          isSel
-                            ? "border-brand/30 bg-brand text-white shadow-2xs"
-                            : agent.status === "waiting"
-                              ? "border-amber-500/35 bg-amber-500/10 text-amber-700 dark:text-amber-300"
-                              : agent.status === "working"
-                                ? "border-border-outline bg-background-secondary text-foreground"
-                                : "border-border-outline/70 bg-background-secondary/60 text-foreground-muted",
-                        )}
-                      >
-                        {avatarGlyph}
-                      </div>
+                      <AgentAvatarBadge
+                        agent={agent}
+                        size="md"
+                        active={isSel}
+                      />
                       <span
                         aria-hidden="true"
                         className="absolute -right-0.5 -bottom-0.5 flex size-3 items-center justify-center rounded-full bg-surface"
@@ -1146,8 +1137,20 @@ export function PrecisionPixelOffice({
           className="hidden min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-background-secondary @[600px]:flex"
         >
           {selectedAgent ? (
+            renderAgentWorkspace ? (
+              <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
+                <React.Fragment key={selectedAgent.id}>
+                  {renderAgentWorkspace({
+                    agent: selectedAgent,
+                    initialTab: workspaceInitialTab,
+                    onOpenThread: handleWorkspaceOpenThread,
+                    onEnterThreadMode: () => onOpenAgentChat(selectedAgent),
+                  })}
+                </React.Fragment>
+              </div>
+            ) : (
             <>
-              {/* Top h-12 Detail Bar (aligned with Left Space Strip & Tasks Detail Header) */}
+              {/* Standalone Fallback Header Bar (only when renderAgentWorkspace is not provided) */}
               <div className="flex h-12 shrink-0 items-center justify-between gap-2 border-b border-border-outline bg-background-secondary px-3.5">
                 <div className="flex min-w-0 items-center gap-2">
                   <StatusDot tone={statusDotTone(selectedAgent.status)} />
@@ -1256,19 +1259,9 @@ export function PrecisionPixelOffice({
                 </div>
               ) : null}
 
-              {/* Embedded Full 1:N Agent Workspace (or clean fallback detail card) */}
+              {/* Fallback detail card when renderAgentWorkspace is omitted */}
               <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
-                {renderAgentWorkspace ? (
-                  <React.Fragment key={selectedAgent.id}>
-                    {renderAgentWorkspace({
-                      agent: selectedAgent,
-                      initialTab: workspaceInitialTab,
-                      onOpenThread: handleWorkspaceOpenThread,
-                      onEnterThreadMode: () => onOpenAgentChat(selectedAgent),
-                    })}
-                  </React.Fragment>
-                ) : (
-                  <div className="flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto bg-surface p-5">
+                <div className="flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto bg-surface p-5">
                     <div className="flex items-start justify-between gap-3">
                       <div className="min-w-0">
                         <div className="flex items-center gap-2">
@@ -1360,9 +1353,9 @@ export function PrecisionPixelOffice({
                       </Button>
                     </div>
                   </div>
-                )}
               </div>
             </>
+            )
           ) : (
             <div className="flex flex-1 flex-col items-center justify-center gap-3 p-6 text-center">
               <div className="flex size-12 items-center justify-center rounded-2xl border border-border-outline bg-surface text-foreground-muted shadow-2xs">

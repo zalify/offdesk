@@ -158,7 +158,7 @@ export interface PrecisionSidebarProps {
   onSelectAgent: (agent: PrecisionAgentMember) => void;
   onOpenAgentProfile: (agent: PrecisionAgentMember) => void;
   onNewAgent?: () => void;
-  onArchiveAgent?: (agent: PrecisionAgentMember) => void;
+  onArchiveAgent?: (agent: PrecisionAgentMember) => Promise<void> | void;
 
   onNewChat?: () => void;
   onNewChatInCwd?: (cwd: string) => void;

@@ -1,0 +1,529 @@
+import React, { useEffect, useState } from "react";
+import { AlertTriangle, Check, Loader2, ShieldAlert } from "lucide-react";
+import {
+  AGENT_AVATAR_COLOR_PRESETS,
+  AGENT_AVATAR_EMOJI_PRESETS,
+  resolveAgentAvatarColorClass,
+  setAgentAvatarPref,
+  useAgentAvatarPref,
+  type AgentAvatarColorId,
+} from "@/lib/agentAvatarPrefs";
+import { cn } from "@/lib/cn";
+import { useI18n } from "@/lib/i18n";
+import type { UnifiedSpace } from "@/lib/unifiedSpaces";
+import {
+  Button,
+  Checkbox,
+  Dialog,
+  DialogBody,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+  Input,
+  Select,
+  SelectItem,
+  SelectPopup,
+  SelectTrigger,
+  SelectValue,
+  Textarea,
+  UnstyledAction,
+} from "@/components/odk-ui";
+import type { PrecisionAgentMember } from "./PrecisionDesktopShell.web";
+
+const UNASSIGNED_SPACE_VAL = "__unassigned__";
+
+export interface AgentAvatarBadgeProps {
+  agent: Pick<PrecisionAgentMember, "id" | "name" | "status">;
+  size?: "xs" | "sm" | "md" | "lg";
+  active?: boolean;
+  /** Optional preview override (used inside the Edit Agent dialog before saving). */
+  previewEmoji?: string | null;
+  previewColor?: AgentAvatarColorId | null;
+  className?: string;
+}
+
+const SIZE_CLASSES: Record<NonNullable<AgentAvatarBadgeProps["size"]>, string> =
+  {
+    xs: "size-6 rounded-lg text-[11px]",
+    sm: "size-7 rounded-lg text-[12px]",
+    md: "size-9 rounded-xl text-[13.5px]",
+    lg: "size-11 rounded-xl text-[18px]",
+  };
+
+/**
+ * Shared Agent avatar tile supporting custom Emoji + accent color presets
+ * (reactive across Roster, Workspace, Dossier, and Sidebar via agentAvatarPrefs).
+ */
+export function AgentAvatarBadge({
+  agent,
+  size = "md",
+  active = false,
+  previewEmoji,
+  previewColor,
+  className,
+}: AgentAvatarBadgeProps) {
+  const saved = useAgentAvatarPref(agent.id);
+  const emoji =
+    previewEmoji !== undefined ? previewEmoji : (saved?.emoji ?? null);
+  const color =
+    previewColor !== undefined ? previewColor : (saved?.color ?? null);
+  const glyph =
+    emoji?.trim() || (Array.from(agent.name.trim())[0] || "A").toUpperCase();
+
+  const toneClass =
+    color && color !== "default"
+      ? resolveAgentAvatarColorClass(color)
+      : active
+        ? "border-brand/30 bg-brand text-white shadow-2xs"
+        : agent.status === "waiting"
+          ? "border-amber-500/35 bg-amber-500/10 text-amber-700 dark:text-amber-300"
+          : agent.status === "working"
+            ? "border-border-outline bg-background-secondary text-foreground"
+            : "border-border-outline/70 bg-background-secondary/60 text-foreground-muted";
+
+  return (
+    <span
+      className={cn(
+        "inline-flex shrink-0 items-center justify-center border font-bold select-none transition-colors",
+        SIZE_CLASSES[size],
+        emoji ? "leading-none" : "",
+        toneClass,
+        className,
+      )}
+    >
+      {glyph}
+    </span>
+  );
+}
+
+export interface PrecisionAgentEditDialogProps {
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+  agent: PrecisionAgentMember | null;
+  spaces?: readonly UnifiedSpace[];
+  onSaveProfile?: (
+    agentId: string,
+    patch: { name: string; role: string; keepAwake?: boolean },
+  ) => Promise<void> | void;
+  onMoveAgentToSpace?: (
+    agentId: string,
+    spaceId: string | null,
+  ) => Promise<void>;
+}
+
+/**
+ * Coss UI dialog to edit an AI Employee's Name, Avatar (Emoji + Color),
+ * Role/Bio, Space assignment, and Keep-Awake preference.
+ */
+export function PrecisionAgentEditDialog({
+  open,
+  onOpenChange,
+  agent,
+  spaces = [],
+  onSaveProfile,
+  onMoveAgentToSpace,
+}: PrecisionAgentEditDialogProps) {
+  const { locale } = useI18n();
+  const isZh = locale === "zh-CN";
+  const savedAvatar = useAgentAvatarPref(agent?.id ?? "");
+
+  const [name, setName] = useState("");
+  const [role, setRole] = useState("");
+  const [emoji, setEmoji] = useState<string | null>(null);
+  const [color, setColor] = useState<AgentAvatarColorId>("default");
+  const [spaceVal, setSpaceVal] = useState<string>(UNASSIGNED_SPACE_VAL);
+  const [keepAwake, setKeepAwake] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!open || !agent) return;
+    setName(agent.name ?? "");
+    setRole(agent.role ?? "");
+    setEmoji(savedAvatar?.emoji ?? null);
+    setColor(savedAvatar?.color ?? "default");
+    setSpaceVal(agent.spaceId ?? UNASSIGNED_SPACE_VAL);
+    setKeepAwake(Boolean(agent.keepAwake));
+    setError(null);
+  }, [agent, open, savedAvatar?.color, savedAvatar?.emoji]);
+
+  if (!agent) return null;
+
+  const unassignedLabel = isZh ? "未分组（默认空间）" : "Unassigned (Default)";
+  const spaceItems: Record<string, string> = {
+    [UNASSIGNED_SPACE_VAL]: unassignedLabel,
+  };
+  for (const s of spaces) {
+    spaceItems[s.id] =
+      s.kind === "cloud" ? `${s.name} (${isZh ? "云端" : "Cloud"})` : s.name;
+  }
+  const currentSpaceLabel = spaceItems[spaceVal] ?? unassignedLabel;
+
+  const handleSave = async () => {
+    const trimmedName = name.trim();
+    if (!trimmedName || saving) return;
+    setSaving(true);
+    setError(null);
+    try {
+      setAgentAvatarPref(agent.id, { emoji, color });
+      if (onSaveProfile) {
+        await onSaveProfile(agent.id, {
+          name: trimmedName,
+          role: role.trim(),
+          keepAwake,
+        });
+      }
+      const nextSpaceId =
+        spaceVal === UNASSIGNED_SPACE_VAL ? null : spaceVal;
+      const prevSpaceId = agent.spaceId ?? null;
+      if (onMoveAgentToSpace && nextSpaceId !== prevSpaceId) {
+        await onMoveAgentToSpace(agent.id, nextSpaceId);
+      }
+      onOpenChange(false);
+    } catch (err) {
+      setError(
+        err instanceof Error
+          ? err.message
+          : isZh
+            ? "保存失败，请稍后重试"
+            : "Failed to save changes",
+      );
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return (
+    <Dialog
+      open={open}
+      onOpenChange={onOpenChange}
+      data-testid="precision-agent-edit-dialog"
+      maxWidth="md"
+    >
+      <DialogHeader>
+        <DialogTitle>{isZh ? "编辑智能体资料" : "Edit Agent"}</DialogTitle>
+        <DialogDescription>
+          {isZh
+            ? "修改姓名、头像样式、职责简介与所属空间。"
+            : "Update name, avatar appearance, role summary, and space assignment."}
+        </DialogDescription>
+      </DialogHeader>
+
+      <DialogBody className="flex flex-col gap-4">
+        {/* Live Avatar Preview + Emoji & Color pickers */}
+        <div className="flex flex-col gap-3 rounded-xl border border-border-outline bg-background-secondary/60 p-3">
+          <div className="flex items-center gap-3">
+            <AgentAvatarBadge
+              agent={{ id: agent.id, name: name || agent.name, status: agent.status }}
+              size="lg"
+              previewEmoji={emoji}
+              previewColor={color}
+            />
+            <div className="min-w-0 flex-1">
+              <div className="truncate text-sm font-semibold text-foreground">
+                {name.trim() || agent.name}
+              </div>
+              <div className="truncate font-mono text-[11px] text-foreground-muted">
+                {agent.handle ? `@${agent.handle}` : agent.id.slice(0, 8)}
+              </div>
+            </div>
+            {emoji ? (
+              <Button
+                variant="ghost"
+                size="xs"
+                onClick={() => setEmoji(null)}
+              >
+                {isZh ? "恢复首字母" : "Use initial"}
+              </Button>
+            ) : null}
+          </div>
+
+          <div className="flex flex-col gap-1.5">
+            <span className="text-[11px] font-medium text-foreground-muted">
+              {isZh ? "头像图标（可选）" : "Avatar Icon (optional)"}
+            </span>
+            <div className="flex flex-wrap gap-1.5">
+              {AGENT_AVATAR_EMOJI_PRESETS.map((item) => {
+                const selected = emoji === item;
+                return (
+                  <UnstyledAction
+                    key={item}
+                    onClick={() => setEmoji(selected ? null : item)}
+                    aria-label={item}
+                    className={cn(
+                      "flex size-8 items-center justify-center rounded-lg border text-base transition-colors",
+                      selected
+                        ? "border-brand bg-brand-soft/70"
+                        : "border-border-outline bg-surface hover:bg-background-secondary",
+                    )}
+                  >
+                    {item}
+                  </UnstyledAction>
+                );
+              })}
+            </div>
+          </div>
+
+          <div className="flex flex-col gap-1.5">
+            <span className="text-[11px] font-medium text-foreground-muted">
+              {isZh ? "头像配色" : "Avatar Color"}
+            </span>
+            <div className="flex flex-wrap items-center gap-2">
+              {AGENT_AVATAR_COLOR_PRESETS.map((preset) => {
+                const selected = color === preset.id;
+                return (
+                  <UnstyledAction
+                    key={preset.id}
+                    onClick={() => setColor(preset.id)}
+                    aria-label={isZh ? preset.labelZh : preset.labelEn}
+                    title={isZh ? preset.labelZh : preset.labelEn}
+                    className={cn(
+                      "flex size-6 items-center justify-center rounded-full border-2 transition-transform",
+                      preset.swatchClass,
+                      selected
+                        ? "scale-110 border-foreground ring-2 ring-brand/30"
+                        : "border-transparent opacity-80 hover:opacity-100",
+                    )}
+                  >
+                    {selected ? (
+                      <Check size={11} strokeWidth={3} className="text-white" />
+                    ) : null}
+                  </UnstyledAction>
+                );
+              })}
+            </div>
+          </div>
+        </div>
+
+        {/* Name */}
+        <div className="flex flex-col gap-1.5">
+          <label
+            htmlFor="edit-agent-name-input"
+            className="text-xs font-medium text-foreground-secondary"
+          >
+            {isZh ? "智能体姓名" : "Agent Name"}
+          </label>
+          <Input
+            id="edit-agent-name-input"
+            size="sm"
+            value={name}
+            onChange={(e) => setName(e.target.value)}
+            placeholder={isZh ? "例如：ODK开发" : "e.g. Frontend Engineer"}
+            data-testid="edit-agent-name-input"
+          />
+        </div>
+
+        {/* Role */}
+        <div className="flex flex-col gap-1.5">
+          <label
+            htmlFor="edit-agent-role-input"
+            className="text-xs font-medium text-foreground-secondary"
+          >
+            {isZh ? "职责简介" : "Role Summary"}
+          </label>
+          <Textarea
+            id="edit-agent-role-input"
+            rows={2}
+            value={role}
+            onChange={(e) => setRole(e.target.value)}
+            placeholder={
+              isZh
+                ? "简要描述这个 AI 员工负责的领域与工作边界…"
+                : "Brief description of what this AI employee owns…"
+            }
+            data-testid="edit-agent-role-input"
+          />
+        </div>
+
+        {/* Space selector */}
+        {onMoveAgentToSpace && spaces.length > 0 ? (
+          <div className="flex flex-col gap-1.5">
+            <span className="text-xs font-medium text-foreground-secondary">
+              {isZh ? "所属空间" : "Space"}
+            </span>
+            <Select
+              items={spaceItems}
+              value={spaceVal}
+              onValueChange={(v) => {
+                if (v) setSpaceVal(v);
+              }}
+            >
+              <SelectTrigger size="sm" data-testid="edit-agent-space-select">
+                <SelectValue placeholder={isZh ? "选择空间" : "Select space"}>
+                  {currentSpaceLabel}
+                </SelectValue>
+              </SelectTrigger>
+              <SelectPopup>
+                <SelectItem value={UNASSIGNED_SPACE_VAL}>
+                  {unassignedLabel}
+                </SelectItem>
+                {spaces.map((s) => (
+                  <SelectItem key={s.id} value={s.id}>
+                    {spaceItems[s.id]}
+                  </SelectItem>
+                ))}
+              </SelectPopup>
+            </Select>
+          </div>
+        ) : null}
+
+        {/* Keep awake toggle */}
+        <label className="flex cursor-pointer items-start gap-2.5 rounded-lg border border-border-outline bg-background-secondary/40 px-3 py-2.5 text-xs">
+          <Checkbox
+            checked={keepAwake}
+            onCheckedChange={(checked) => setKeepAwake(checked === true)}
+            className="mt-0.5"
+          />
+          <span className="flex flex-col gap-0.5">
+            <span className="font-medium text-foreground">
+              {isZh ? "保持常驻不自动休眠" : "Keep awake (disable auto-hibernation)"}
+            </span>
+            <span className="text-[11px] text-foreground-muted">
+              {isZh
+                ? "开启后空闲超时也不会回收该智能体的常驻终端会话。"
+                : "Prevent the idle reaper from hibernating this agent's active session."}
+            </span>
+          </span>
+        </label>
+
+        {error ? (
+          <p className="text-xs text-danger" role="alert">
+            {error}
+          </p>
+        ) : null}
+      </DialogBody>
+
+      <DialogFooter>
+        <Button
+          variant="outline"
+          size="sm"
+          onClick={() => onOpenChange(false)}
+          disabled={saving}
+        >
+          {isZh ? "取消" : "Cancel"}
+        </Button>
+        <Button
+          variant="primary"
+          size="sm"
+          disabled={!name.trim() || saving}
+          onClick={() => void handleSave()}
+          data-testid="edit-agent-save-btn"
+        >
+          {saving ? <Loader2 size={13} className="animate-spin" /> : null}
+          <span>{isZh ? "保存修改" : "Save changes"}</span>
+        </Button>
+      </DialogFooter>
+    </Dialog>
+  );
+}
+
+export interface PrecisionAgentArchiveDialogProps {
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+  agent: PrecisionAgentMember | null;
+  onConfirmArchive: (agent: PrecisionAgentMember) => Promise<void> | void;
+}
+
+/**
+ * Confirmation dialog for archiving/removing an AI Employee with an explicit
+ * breakdown of what stays intact (terminals, chats, tasks, artifacts) and what stops.
+ */
+export function PrecisionAgentArchiveDialog({
+  open,
+  onOpenChange,
+  agent,
+  onConfirmArchive,
+}: PrecisionAgentArchiveDialogProps) {
+  const { locale } = useI18n();
+  const isZh = locale === "zh-CN";
+  const [archiving, setArchiving] = useState(false);
+
+  if (!agent) return null;
+
+  const handleConfirm = async () => {
+    if (archiving) return;
+    setArchiving(true);
+    try {
+      await onConfirmArchive(agent);
+      onOpenChange(false);
+    } finally {
+      setArchiving(false);
+    }
+  };
+
+  return (
+    <Dialog
+      open={open}
+      onOpenChange={onOpenChange}
+      data-testid="precision-agent-archive-dialog"
+      maxWidth="sm"
+    >
+      <DialogHeader>
+        <DialogTitle className="flex items-center gap-2 text-danger">
+          <ShieldAlert size={16} strokeWidth={2} />
+          <span>
+            {isZh
+              ? `移除智能体「${agent.name}」？`
+              : `Archive agent "${agent.name}"?`}
+          </span>
+        </DialogTitle>
+        <DialogDescription>
+          {isZh
+            ? "该操作会归档此智能体并从团队列表中移除（软归档，不会销毁底层数据）。"
+            : "This soft-archives the agent and removes it from your active team roster."}
+        </DialogDescription>
+      </DialogHeader>
+
+      <DialogBody className="flex flex-col gap-2.5 text-xs">
+        <div className="rounded-xl border border-border-outline bg-background-secondary/50 p-3">
+          <div className="mb-1.5 font-semibold text-foreground">
+            {isZh ? "以下关联资源会安全保留：" : "Safely preserved:"}
+          </div>
+          <ul className="flex list-disc flex-col gap-1 pl-4 text-foreground-secondary">
+            <li>
+              {isZh
+                ? "底层终端进程与全部聊天记录不删除，原对话会还原为普通对话留在对话列表中。"
+                : "Terminal processes and chat transcripts stay intact as regular conversations."}
+            </li>
+            <li>
+              {isZh
+                ? "关联的任务、文档产出与 Wireframe 均完整保留。"
+                : "All linked tasks, docs, and wireframe artifacts remain untouched."}
+            </li>
+          </ul>
+        </div>
+
+        <div className="flex items-start gap-2 rounded-xl border border-amber-500/30 bg-amber-500/8 p-3 text-amber-800 dark:text-amber-300">
+          <AlertTriangle size={14} className="mt-0.5 shrink-0" />
+          <span>
+            {isZh
+              ? `未回复的待确认提问与通知会被关闭，关联定时任务将停止触发，句柄 ${agent.handle ? `@${agent.handle}` : ""} 会释放。`
+              : `Pending asks and notices will be closed, scheduled routines will stop, and ${agent.handle ? `@${agent.handle}` : "its handle"} will be released.`}
+          </span>
+        </div>
+      </DialogBody>
+
+      <DialogFooter>
+        <Button
+          variant="outline"
+          size="sm"
+          onClick={() => onOpenChange(false)}
+          disabled={archiving}
+        >
+          {isZh ? "取消" : "Cancel"}
+        </Button>
+        <Button
+          variant="destructive"
+          size="sm"
+          disabled={archiving}
+          onClick={() => void handleConfirm()}
+          data-testid="archive-agent-confirm-btn"
+        >
+          {archiving ? <Loader2 size={13} className="animate-spin" /> : null}
+          <span>{isZh ? "确认移除" : "Archive agent"}</span>
+        </Button>
+      </DialogFooter>
+    </Dialog>
+  );
+}
