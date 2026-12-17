@@ -175,10 +175,11 @@ impl MachineManager {
                 // It handed its work over and stays in the terminal: no new work yet
                 (Some(run), Some(agent)) if run.agent == agent && handed_over(&run) => {}
                 // Its machine came back with the same agent in the terminal: carry the run on
+                // without overwriting its real last activity timestamp.
                 (Some(run), Some(agent))
                     if run.agent == agent && run.status == AgentRunStatus::Gone =>
                 {
-                    changed.extend(begin(&db, &run.id, attention)?);
+                    changed.extend(resume_from_gone(&db, &run.id, attention)?);
                 }
                 (latest, Some(agent)) => {
                     if let Some(open) = latest.as_ref().filter(|run| run.ended_at.is_none()) {
@@ -1264,6 +1265,40 @@ fn inherit(
         )
     } else {
         Ok(())
+    }
+}
+
+/// Reopens a `Gone` run after a machine reconnect or Hub restart without
+/// overwriting `updated_at`. Runs whose last recorded status was `Idle` resume
+/// directly as `Idle` so the subsequent idle hook heartbeat is a no-op.
+fn resume_from_gone(
+    db: &rusqlite::Connection,
+    run_id: &str,
+    attention: Option<TerminalAttention>,
+) -> rusqlite::Result<Option<AgentRunRow>> {
+    match attention {
+        Some(TerminalAttention::Confirmation) => {
+            agent_runs::insert_request(db, run_id, AgentRequestKind::Approval, None, &[], "screen")?;
+            agent_runs::set_status_preserving_updated_at(db, run_id, AgentRunStatus::Waiting)
+        }
+        Some(TerminalAttention::FolderTrust) => {
+            agent_runs::insert_request(
+                db,
+                run_id,
+                AgentRequestKind::Approval,
+                Some(FOLDER_TRUST_PROMPT),
+                &[],
+                FOLDER_TRUST_SOURCE,
+            )?;
+            agent_runs::set_status_preserving_updated_at(db, run_id, AgentRunStatus::Waiting)
+        }
+        None => {
+            let resume_status = match agent_runs::last_recorded_status(db, run_id)? {
+                Some(AgentRunStatus::Idle) => AgentRunStatus::Idle,
+                _ => AgentRunStatus::Working,
+            };
+            agent_runs::set_status_preserving_updated_at(db, run_id, resume_status)
+        }
     }
 }
 
