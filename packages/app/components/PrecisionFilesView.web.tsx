@@ -592,7 +592,8 @@ export function PrecisionFilesView({
         isInline ? "precision-files-inline" : "precision-files-full"
       }
       className={cn(
-        "flex h-full min-h-0 w-full flex-col overflow-hidden bg-surface text-foreground",
+        "flex h-full min-h-0 w-full flex-col overflow-hidden text-foreground",
+        isInline ? "bg-surface" : "bg-background-secondary",
         className,
       )}
     >
@@ -619,47 +620,56 @@ export function PrecisionFilesView({
         onRefresh={handleRefresh}
       />
 
-      {createFolderBar}
-      {statusBanners}
+      {/* Flush inner rounded-t-xl pure white CardPanel in full-page mode (matches Chat, Tasks & Artifacts) */}
+      <div
+        className={cn(
+          "flex min-h-0 flex-1 flex-col overflow-hidden bg-surface",
+          !isInline &&
+            "-mx-px -mb-px rounded-t-xl border-t border-border-outline shadow-xs",
+        )}
+      >
+        {createFolderBar}
+        {statusBanners}
 
-      {/* Main split body: Left directory tree + Right live file preview */}
-      <div className="flex min-h-0 flex-1 overflow-hidden">
-        <PrecisionFileSidebar
-          isInline={isInline}
-          isZh={isZh}
-          filterQuery={filterQuery}
-          filterPlaceholder={t("files.filterPlaceholder")}
-          onFilterChange={setFilterQuery}
-          onSubmitPathQuery={(q) => void handleSubmitPathQuery(q)}
-          resolvingPath={resolvingPath}
-          pinnedFolders={pinnedFolders}
-          machineId={machineId}
-          currentPath={currentPath}
-          showHidden={showHidden}
-          liveMode={liveMode}
-          isRootLoading={isRootLoading}
-          filteredRootEntries={filteredRootEntries}
-          expandedDirs={expandedDirs}
-          selectedFilePath={selectedFile?.path}
-          dirCache={dirCache}
-          loadingDirs={loadingDirs}
-          onNavigateDir={handleNavigateDir}
-          onToggleDir={handleToggleDirNode}
-          onSelectFile={handleSelectFileNode}
-          onReferenceInChat={onReferenceInChat}
-          onTrashNode={(node) => void handleTrashNode(node)}
-        />
-
-        {/* Right pane: Live file preview */}
-        <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-surface">
-          <PrecisionFilePreviewPanel
-            selectedFile={selectedFile}
-            liveMode={liveMode}
+        {/* Main split body: Left directory tree + Right live file preview */}
+        <div className="flex min-h-0 flex-1 overflow-hidden">
+          <PrecisionFileSidebar
+            isInline={isInline}
+            isZh={isZh}
+            filterQuery={filterQuery}
+            filterPlaceholder={t("files.filterPlaceholder")}
+            onFilterChange={setFilterQuery}
+            onSubmitPathQuery={(q) => void handleSubmitPathQuery(q)}
+            resolvingPath={resolvingPath}
+            pinnedFolders={pinnedFolders}
             machineId={machineId}
             currentPath={currentPath}
-            isZh={isZh}
+            showHidden={showHidden}
+            liveMode={liveMode}
+            isRootLoading={isRootLoading}
+            filteredRootEntries={filteredRootEntries}
+            expandedDirs={expandedDirs}
+            selectedFilePath={selectedFile?.path}
+            dirCache={dirCache}
+            loadingDirs={loadingDirs}
+            onNavigateDir={handleNavigateDir}
+            onToggleDir={handleToggleDirNode}
+            onSelectFile={handleSelectFileNode}
             onReferenceInChat={onReferenceInChat}
+            onTrashNode={(node) => void handleTrashNode(node)}
           />
+
+          {/* Right pane: Live file preview */}
+          <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-surface">
+            <PrecisionFilePreviewPanel
+              selectedFile={selectedFile}
+              liveMode={liveMode}
+              machineId={machineId}
+              currentPath={currentPath}
+              isZh={isZh}
+              onReferenceInChat={onReferenceInChat}
+            />
+          </div>
         </div>
       </div>
     </section>
