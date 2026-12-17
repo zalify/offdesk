@@ -1467,7 +1467,7 @@ export function PrecisionPixelOffice({
                   void handleCreateSpaceSubmit();
                 }
               }}
-              placeholder={isZh ? "例如：ODK / Growth" : "e.g. ODK / Growth"}
+              placeholder={isZh ? "例如：Offdesk / Growth" : "e.g. Offdesk / Growth"}
               data-testid="pixel-office-new-space-name"
             />
           </div>

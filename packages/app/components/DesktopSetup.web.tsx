@@ -1023,7 +1023,7 @@ export function HubSetup({
         {!failure ? (
           <Alert variant="info" className="mt-auto">
             <AlertDescription>
-              macOS may ask whether ODK can accept incoming connections. Choose
+              macOS may ask whether Offdesk can accept incoming connections. Choose
               Allow so your phone can reach this Mac.
             </AlertDescription>
           </Alert>
@@ -1337,10 +1337,10 @@ function PurposeSwitch({
         aria-pressed={purpose === "app"}
         onClick={() => onChange("app")}
         data-testid="phone-purpose-app"
-        aria-label="ODK app, recommended"
+        aria-label="Offdesk app, recommended"
         className="w-full justify-center"
       >
-        ODK App
+        Offdesk App
       </SegmentedControlItem>
       <SegmentedControlItem
         aria-pressed={purpose === "browser"}
@@ -1523,7 +1523,7 @@ function PhonePairingCard({
       <CardFrameHeader>
         <CardFrameTitle>Connect your phone</CardFrameTitle>
         <CardFrameDescription>
-          Scan with the ODK mobile app for end-to-end encryption, or open in a
+          Scan with the Offdesk mobile app for end-to-end encryption, or open in a
           browser.
         </CardFrameDescription>
       </CardFrameHeader>

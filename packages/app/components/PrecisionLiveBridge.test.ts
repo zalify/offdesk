@@ -5,8 +5,8 @@ import { readFileSync } from "node:fs";
 import type { CloudTaskItem } from "@offdesk/shared";
 import {
   MARK_DEFAULT_BRAND_HEX,
-  MARK_LOWER_ARC,
-  MARK_UPPER_ARC,
+  MARK_DESK_BAR,
+  MARK_FLOATING_O,
 } from "../lib/brandMark";
 import {
   createLocalTaskRefStore,
@@ -164,27 +164,27 @@ describe("resolveRelayStatus", () => {
   });
 });
 
-describe("public brand SVG assets (Offset O Direction A)", () => {
+describe("public brand SVG assets (Direction C2 Floating O)", () => {
   const readPublic = (rel: string): string =>
     readFileSync(
       decodeURIComponent(new URL(`../public/brand/${rel}`, import.meta.url).pathname),
       "utf8",
     );
 
-  it("mark.svg uses the finalized Offset O arcs with #0F1117 and #4F46E5", () => {
+  it("mark.svg uses the finalized Direction C2 paths with #71717A and #111318", () => {
     const svg = readPublic("mark.svg");
     expect(svg).toContain('viewBox="0 0 160 160"');
-    expect(svg).toContain(MARK_UPPER_ARC);
-    expect(svg).toContain(MARK_LOWER_ARC);
-    expect(svg).toContain('fill="#0F1117"');
+    expect(svg).toContain(MARK_DESK_BAR);
+    expect(svg).toContain(MARK_FLOATING_O);
+    expect(svg).toContain('fill="#71717A"');
     expect(svg).toContain(`fill="${MARK_DEFAULT_BRAND_HEX}"`);
   });
 
-  it("wordmark.svg pairs Offset O with Offdesk typography in 180x32 viewBox", () => {
+  it("wordmark.svg pairs Direction C2 mark with Offdesk typography in 180x32 viewBox", () => {
     const svg = readPublic("wordmark.svg");
     expect(svg).toContain('viewBox="0 0 180 32"');
-    expect(svg).toContain(MARK_UPPER_ARC);
-    expect(svg).toContain(MARK_LOWER_ARC);
+    expect(svg).toContain(MARK_DESK_BAR);
+    expect(svg).toContain(MARK_FLOATING_O);
     expect(svg).toContain("Offdesk");
   });
 });

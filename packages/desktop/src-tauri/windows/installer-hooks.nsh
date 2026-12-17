@@ -1,24 +1,18 @@
 ; Hooks for Tauri's NSIS installer (tauri.conf.json bundle.windows.nsis.installerHooks).
 ;
-; The app was "Offdesk" up to 0.7.11, "Offdesk DEV" from 0.7.12, and is "Offdesk Dev"
-; after 0.24 (only the case changed: the same folder and registry key on Windows).
-; Tauri's installer keys an install on the product name (its Add/Remove
-; Programs entry, install folder and shortcuts), so without this the new
-; installer would not see the old install and would put a second copy beside
-; it. Before installing, remove the old one the way its own uninstaller does,
-; silently. A silent uninstall never deletes app data, and the data lives
-; under the identifier (dev.offdesk.desktop), which did not change.
-;
-; Only an install of this app is touched: its entry names this app's binary.
-; Tauri installs per user by default (HKCU); that is the entry checked.
+; The app was "Offdesk" up to 0.7.11, "Offdesk DEV"/"Offdesk Dev" from 0.7.12,
+; "ODK" briefly, and is now "Offdesk" again. Tauri's installer keys an install
+; on the product name (its Add/Remove Programs entry, install folder and
+; shortcuts), so without this the new installer would put a second copy beside
+; older "Offdesk Dev" or "ODK" installs. Before installing, silently remove any
+; previous install under those old names (only when it is this app's binary);
+; app data lives under dev.offdesk.desktop and is kept intact.
 
-!define OFFDESK_OLD_UNINSTKEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\Offdesk"
-
-!macro NSIS_HOOK_PREINSTALL
-  ReadRegStr $R8 HKCU "${OFFDESK_OLD_UNINSTKEY}" "MainBinaryName"
+!macro OFFDESK_REMOVE_OLD_INSTALL OLD_NAME
+  ReadRegStr $R8 HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\${OLD_NAME}" "MainBinaryName"
   ${If} $R8 == "${MAINBINARYNAME}.exe"
-    ReadRegStr $R9 HKCU "${OFFDESK_OLD_UNINSTKEY}" "UninstallString"
-    ReadRegStr $R7 HKCU "${OFFDESK_OLD_UNINSTKEY}" "InstallLocation"
+    ReadRegStr $R9 HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\${OLD_NAME}" "UninstallString"
+    ReadRegStr $R7 HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\${OLD_NAME}" "InstallLocation"
     ; InstallLocation is written quoted; `_?=` takes the bare folder.
     StrCpy $R6 $R7 1
     ${If} $R6 == '"'
@@ -26,13 +20,15 @@
     ${EndIf}
     ${If} $R9 != ""
     ${AndIf} $R7 != ""
-      DetailPrint "Removing the previous install, Offdesk (now Offdesk Dev)"
-      ; `_?=` runs the uninstaller in place and waits for it, like Tauri's
-      ; own upgrade path. Without /UPDATE it also removes the old shortcuts.
+      DetailPrint "Removing the previous install, ${OLD_NAME} (now Offdesk)"
       ExecWait '$R9 /S _?=$R7' $R6
-      ; Running in place, the uninstaller can't delete itself.
       Delete "$R7\uninstall.exe"
       RMDir "$R7"
     ${EndIf}
   ${EndIf}
+!macroend
+
+!macro NSIS_HOOK_PREINSTALL
+  !insertmacro OFFDESK_REMOVE_OLD_INSTALL "Offdesk Dev"
+  !insertmacro OFFDESK_REMOVE_OLD_INSTALL "ODK"
 !macroend

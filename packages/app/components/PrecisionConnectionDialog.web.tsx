@@ -359,8 +359,8 @@ export function PrecisionConnectionDialog({
                   </li>
                   <li>
                     {isZh
-                      ? "确认电脑端 ODK Hub 正在运行，且手机已开启 ODK 的「本地网络」权限。"
-                      : "Ensure ODK Hub is running on your computer and Local Network permission is enabled."}
+                      ? "确认电脑端 Offdesk Hub 正在运行，且手机已开启 Offdesk 的「本地网络」权限。"
+                      : "Ensure Offdesk Hub is running on your computer and Local Network permission is enabled."}
                   </li>
                   <li>
                     {isZh

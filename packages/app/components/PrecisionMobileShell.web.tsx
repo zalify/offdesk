@@ -521,8 +521,8 @@ export function PrecisionMobileShell({
         >
         <div className="flex items-center justify-between px-1">
           <span className="inline-flex items-center gap-2">
-            <Logo size={20} title="ODK" />
-            <span className="text-[15px] font-semibold tracking-[0.01em]">ODK</span>
+            <Logo size={20} title="Offdesk" />
+            <span className="text-[15px] font-semibold tracking-[-0.015em]">Offdesk</span>
           </span>
           <div className="flex items-center gap-1">
             <IconButton
@@ -1741,7 +1741,7 @@ export function PrecisionMobileShell({
                       ? workspaceAgent?.name ?? (isZh ? "智能体" : "Agent")
                       : showingConversation
                         ? activeAgent?.name ??
-                          (mobileThreadTitle || "ODK")
+                          (mobileThreadTitle || "Offdesk")
                         : activeNav === "tasks"
                           ? isZh
                             ? "任务"

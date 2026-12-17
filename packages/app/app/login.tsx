@@ -633,12 +633,12 @@ export default function LoginScreen({
               {stepRow(
                 "1",
                 "Allow Local Network",
-                "Settings → Apps → Offdesk Dev → Local Network. iOS asks once, and a No sticks until you flip it here.",
+                "Settings → Apps → Offdesk → Local Network. iOS asks once, and a No sticks until you flip it here.",
               )}
               {stepRow(
                 "2",
                 "Allow Wi-Fi and mobile data",
-                "On phones sold in China: Settings → Offdesk Dev → Wireless Data → WLAN & Cellular.",
+                "On phones sold in China: Settings → Offdesk → Wireless Data → WLAN & Cellular.",
               )}
             </CardPanel>
           </CardFrame>

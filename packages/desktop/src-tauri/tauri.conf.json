@@ -1,5 +1,5 @@
 {
-  "productName": "ODK",
+  "productName": "Offdesk",
   "version": "0.50.4",
   "identifier": "dev.offdesk.desktop",
   "build": {
@@ -11,7 +11,7 @@
   "app": {
     "windows": [
       {
-        "title": "ODK",
+        "title": "Offdesk",
         "width": 1200,
         "height": 800,
         "minWidth": 800,
@@ -46,11 +46,11 @@
     },
     "linux": {
       "deb": {
-        "conflicts": ["offdesk"],
-        "replaces": ["offdesk"]
+        "conflicts": ["offdesk-dev", "odk"],
+        "replaces": ["offdesk-dev", "odk"]
       },
       "rpm": {
-        "obsoletes": ["offdesk"]
+        "obsoletes": ["offdesk-dev", "odk"]
       }
     },
     "macOS": {

@@ -435,9 +435,9 @@ export function PrecisionSidebar({
           data-tauri-drag-region={tauriDesktop ? true : undefined}
         >
           <div className="inline-flex min-w-0 items-center gap-2">
-            <Logo size={22} title="ODK" />
-            <span className="whitespace-nowrap font-sans text-[15px] font-semibold tracking-[0.02em] text-foreground">
-              ODK
+            <Logo size={22} title="Offdesk" />
+            <span className="whitespace-nowrap font-sans text-[15px] font-semibold tracking-[-0.015em] text-foreground">
+              Offdesk
             </span>
           </div>
           <Button
@@ -1774,7 +1774,7 @@ export function PrecisionSidebar({
                   e.preventDefault();
                 }
               }}
-              placeholder={isZh ? "例如：ODK / 独立站增长" : "e.g. ODK / Growth"}
+              placeholder={isZh ? "例如：Offdesk / 独立站增长" : "e.g. Offdesk / Growth"}
               autoFocus
               data-testid="precision-new-space-input"
             />

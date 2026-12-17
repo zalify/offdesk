@@ -163,14 +163,20 @@ async fn upgrade_mac_app_bundle(
     request_id: &str,
     send_tx: &mpsc::Sender<OutboundHubMessage>,
 ) -> Result<(), String> {
-    let bytes = download_release_asset(client, version, "ODK_universal.app.tar.gz").await?;
+    let (asset_name, bytes) = match download_release_asset(client, version, "Offdesk_universal.app.tar.gz").await {
+        Ok(b) => ("Offdesk_universal.app.tar.gz", b),
+        Err(_) => (
+            "ODK_universal.app.tar.gz",
+            download_release_asset(client, version, "ODK_universal.app.tar.gz").await?,
+        ),
+    };
 
     emit_progress(
         send_tx,
         request_id,
         version,
         UpgradeStage::Installing,
-        Some(format!("Installing ODK.app v{version}")),
+        Some(format!("Installing Offdesk.app v{version}")),
     )
     .await;
 
@@ -178,7 +184,7 @@ async fn upgrade_mac_app_bundle(
     tokio::fs::create_dir_all(&tmp_dir)
         .await
         .map_err(|e| format!("failed to create temp dir: {e}"))?;
-    let tar_path = tmp_dir.join("ODK_universal.app.tar.gz");
+    let tar_path = tmp_dir.join(asset_name);
     tokio::fs::write(&tar_path, &bytes)
         .await
         .map_err(|e| format!("failed to write archive: {e}"))?;
@@ -193,14 +199,17 @@ async fn upgrade_mac_app_bundle(
         .map_err(|e| format!("failed to run tar: {e}"))?;
     if !status.success() {
         let _ = tokio::fs::remove_dir_all(&tmp_dir).await;
-        return Err("failed to extract ODK_universal.app.tar.gz".to_string());
+        return Err(format!("failed to extract {asset_name}"));
     }
 
-    let extracted_app = tmp_dir.join("ODK.app");
-    if !extracted_app.join("Contents/MacOS/offdesk-node").is_file() {
+    let extracted_app = ["Offdesk.app", "ODK.app"]
+        .into_iter()
+        .map(|name| tmp_dir.join(name))
+        .find(|dir| dir.join("Contents/MacOS/offdesk-node").is_file());
+    let Some(extracted_app) = extracted_app else {
         let _ = tokio::fs::remove_dir_all(&tmp_dir).await;
-        return Err("extracted archive missing ODK.app/Contents/MacOS/offdesk-node".to_string());
-    }
+        return Err("extracted archive missing Offdesk.app/Contents/MacOS/offdesk-node".to_string());
+    };
 
     let backup_path = app_path.with_extension("app.bak");
     let _ = tokio::fs::remove_dir_all(&backup_path).await;
