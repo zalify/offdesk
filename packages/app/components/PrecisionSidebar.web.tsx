@@ -314,7 +314,7 @@ export function PrecisionSidebar({
   );
   const otaTitle = otaInProgress
     ? otaStatus && otaPhase === "downloading"
-      ? formatUiProgress(otaStatus)
+      ? formatUiProgress(otaStatus, isZh)
       : isZh
         ? "正在检查/更新界面…"
         : "Checking for UI update…"

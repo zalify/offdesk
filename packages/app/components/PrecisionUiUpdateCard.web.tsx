@@ -48,7 +48,7 @@ export function PrecisionUiUpdateCard({ className }: { className?: string }) {
   if (applying || phase === "applying") {
     statusText = isZh ? "正在重新加载界面…" : "Reloading interface…";
   } else if (phase === "downloading") {
-    statusText = formatUiProgress(status);
+    statusText = formatUiProgress(status, isZh);
   } else if (phase === "verifying") {
     statusText = isZh ? "正在校验界面更新包…" : "Verifying UI update…";
   } else if (busy || status.checking || phase === "checking") {
@@ -57,13 +57,21 @@ export function PrecisionUiUpdateCard({ className }: { className?: string }) {
       : "Checking for interface updates…";
   } else if (status.pendingVersion) {
     if (countdownSec !== null) {
-      statusText = `Interface ${status.pendingVersion} is ready · reloading in ${countdownSec}s…`;
+      statusText = isZh
+        ? `新界面 ${status.pendingVersion} 已就绪 · ${countdownSec} 秒后自动重载…`
+        : `Interface ${status.pendingVersion} is ready · reloading in ${countdownSec}s…`;
     } else if (canApply) {
       statusText = deferredByBlocker
-        ? `Interface ${status.pendingVersion} is ready (waiting for active edits to finish).`
-        : `Interface ${status.pendingVersion} is ready to reload.`;
+        ? isZh
+          ? `新界面 ${status.pendingVersion} 已就绪（等待当前编辑完成后重载）。`
+          : `Interface ${status.pendingVersion} is ready (waiting for active edits to finish).`
+        : isZh
+          ? `新界面 ${status.pendingVersion} 已就绪，可立即重载应用。`
+          : `Interface ${status.pendingVersion} is ready to reload.`;
     } else {
-      statusText = `Interface ${status.pendingVersion} is ready. Restart the app to apply.`;
+      statusText = isZh
+        ? `新界面 ${status.pendingVersion} 已就绪，重启应用即可生效。`
+        : `Interface ${status.pendingVersion} is ready. Restart the app to apply.`;
     }
   } else {
     statusText =
@@ -110,7 +118,7 @@ export function PrecisionUiUpdateCard({ className }: { className?: string }) {
       {/* Version & status inset strip */}
       <div className="flex flex-col gap-1.5 rounded-xl border border-border-outline bg-background-secondary/70 px-3.5 py-2.5">
         <div className="font-mono text-[11.5px] text-foreground-muted">
-          Interface: {status.currentVersion} · {status.channel}
+          {isZh ? "当前界面" : "Interface"}: {status.currentVersion} · {status.channel}
         </div>
         <div
           role="status"
