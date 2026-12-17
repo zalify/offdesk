@@ -2,6 +2,7 @@ import type {
   AgentRunInfo,
   BrowserStateSnapshot,
   LocalAgentTaskRecord,
+  TerminalInfo,
 } from "@offdesk/shared";
 import type { TerminalTranscriptMessage } from "./terminalTranscriptApi";
 
@@ -11,7 +12,32 @@ export interface ThreadLiveActivity {
   state: ThreadLiveActivityState;
   /** Concise single-line human-readable description of what the AI is doing now. */
   summary: string;
+  /** Best timestamp (epoch ms) for when this active turn/activity started or refreshed. */
+  startedAtMs?: number | null;
+  /** True when the live signal points to active tool execution. */
+  isTooling?: boolean;
 }
+
+/**
+ * Maximum age of a Hub `working` / `starting` run without any fresh signal
+ * (`updated_at_ms`, `terminal.last_activity_ms`, `progress.current`, or recent
+ * transcript turn) before we treat it as stale/idle rather than spinning forever.
+ */
+const STALE_WORKING_RUN_MS = 3 * 60_000;
+
+const GENERIC_TITLES = new Set([
+  "claude",
+  "claude code",
+  "codex",
+  "antigravity",
+  "agy",
+  "zsh",
+  "bash",
+  "fish",
+  "sh",
+  "terminal",
+  "offdesk",
+]);
 
 function cleanSingleLine(raw?: string | null): string {
   if (!raw) return "";
@@ -21,7 +47,16 @@ function cleanSingleLine(raw?: string | null): string {
     .trim();
 }
 
-function summarizeToolMessage(msg: TerminalTranscriptMessage, isZh: boolean): string {
+function stripLeadingSpinnerGlyphs(raw: string): string {
+  return raw
+    .replace(/^[\u2800-\u28ff✳✦✱✴✻✽⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏●○•·⏳🔄✨\s]+/u, "")
+    .trim();
+}
+
+function summarizeToolMessage(
+  msg: TerminalTranscriptMessage,
+  isZh: boolean,
+): string {
   const toolName = cleanSingleLine(msg.tool_name);
   const body = cleanSingleLine(msg.text);
   if (toolName && body && body.toLowerCase() !== toolName.toLowerCase()) {
@@ -37,7 +72,55 @@ function summarizeToolMessage(msg: TerminalTranscriptMessage, isZh: boolean): st
   return isZh ? "正在执行工具…" : "Running tool…";
 }
 
-function pickBestOpenRun(
+function extractDynamicRunTitle(
+  run: AgentRunInfo | null,
+  term: TerminalInfo | undefined,
+  thread: LocalAgentTaskRecord,
+): string {
+  const candidates = [run?.title, term?.title];
+  const threadTitleNorm = stripLeadingSpinnerGlyphs(
+    cleanSingleLine(thread.title),
+  ).toLowerCase();
+  const cwdBase = (thread.cwd || "").split("/").filter(Boolean).pop()?.toLowerCase() ?? "";
+
+  for (const raw of candidates) {
+    const cleaned = stripLeadingSpinnerGlyphs(cleanSingleLine(raw));
+    if (!cleaned || cleaned.length < 2) continue;
+    const lower = cleaned.toLowerCase();
+    if (GENERIC_TITLES.has(lower)) continue;
+    if (lower === threadTitleNorm) continue;
+    if (cwdBase && lower === cwdBase) continue;
+    if (cleaned.startsWith("/") || cleaned.startsWith("~/")) continue;
+    return cleaned.length > 72 ? `${cleaned.slice(0, 72)}…` : cleaned;
+  }
+  return "";
+}
+
+function extractRecentToolMessage(
+  msgs: readonly TerminalTranscriptMessage[],
+  nowMs: number,
+  maxAgeMs = 120_000,
+): TerminalTranscriptMessage | null {
+  for (let i = msgs.length - 1; i >= Math.max(0, msgs.length - 4); i -= 1) {
+    const m = msgs[i];
+    if (m.role === "user") break;
+    if (m.role === "tool" && !m.questions?.length) {
+      if (typeof m.at_ms !== "number" || nowMs - m.at_ms <= maxAgeMs) {
+        return m;
+      }
+    }
+  }
+  return null;
+}
+
+function extractFirstSentence(raw?: string | null): string {
+  const cleaned = cleanSingleLine(raw);
+  if (!cleaned) return "";
+  const first = cleaned.split(/(?<=[。！？.!?])\s+/)[0] ?? cleaned;
+  return first.length > 68 ? `${first.slice(0, 68)}…` : first;
+}
+
+export function pickBestOpenRun(
   runs: readonly AgentRunInfo[] | undefined,
   terminalId: string,
 ): AgentRunInfo | null {
@@ -56,24 +139,33 @@ function pickBestOpenRun(
 export interface BuildThreadLiveActivityOptions {
   threads: readonly LocalAgentTaskRecord[];
   hubSnapshot: BrowserStateSnapshot | null;
-  transcriptsByThread?: Readonly<Record<string, readonly TerminalTranscriptMessage[]>>;
+  transcriptsByThread?: Readonly<
+    Record<string, readonly TerminalTranscriptMessage[]>
+  >;
+  /** Lightweight background tail messages polled for working non-active threads. */
+  backgroundTailByThread?: Readonly<
+    Record<string, readonly TerminalTranscriptMessage[]>
+  >;
   pendingTurnSinceByThread?: Readonly<Record<string, number>>;
   sendingByThread?: Readonly<Record<string, boolean>>;
+  interruptedAtByThread?: Readonly<Record<string, number>>;
   isZh: boolean;
   nowMs?: number;
 }
 
 /**
- * Derive a live per-thread activity map (`working` / `waiting` / `error`)
- * from Hub `agent_runs`, `terminals`, and in-memory live transcripts so
- * sidebar rows can display a real-time AI loader + scrolling status ticker.
+ * Single source of truth for per-thread live activity (`working` / `waiting` / `error`).
+ * Shared by BOTH the sidebar (wave loader + marquee ticker) AND the chat pane
+ * (`resolveThreadAgentActivity`) so sidebar and conversation views never disagree.
  */
 export function buildThreadLiveActivityMap({
   threads,
   hubSnapshot,
   transcriptsByThread = {},
+  backgroundTailByThread = {},
   pendingTurnSinceByThread = {},
   sendingByThread = {},
+  interruptedAtByThread = {},
   isZh,
   nowMs = Date.now(),
 }: BuildThreadLiveActivityOptions): Map<string, ThreadLiveActivity> {
@@ -86,10 +178,22 @@ export function buildThreadLiveActivityMap({
     const id = thread.id;
     const run = pickBestOpenRun(hubSnapshot?.agent_runs, id);
     const term = terminalsById.get(id);
-    const msgs = transcriptsByThread[id] ?? [];
+    const fullMsgs = transcriptsByThread[id];
+    const msgs =
+      fullMsgs && fullMsgs.length > 0
+        ? fullMsgs
+        : (backgroundTailByThread[id] ?? []);
     const lastMsg = msgs[msgs.length - 1];
     const pendingSince = pendingTurnSinceByThread[id] ?? null;
     const isSending = Boolean(sendingByThread[id]);
+    const interruptedAt = interruptedAtByThread[id] ?? null;
+
+    const lastMsgAt = typeof lastMsg?.at_ms === "number" ? lastMsg.at_ms : 0;
+    const recentlyInterrupted =
+      interruptedAt !== null &&
+      (pendingSince === null || pendingSince < interruptedAt) &&
+      !(lastMsg?.role === "agent" && lastMsgAt >= interruptedAt - 1000) &&
+      !(run && run.updated_at_ms > interruptedAt + 3000);
 
     // 1. Waiting for user decision / confirmation
     const openRequest =
@@ -117,6 +221,7 @@ export function buildThreadLiveActivityMap({
       map.set(id, {
         state: "waiting",
         summary: prompt || fallback,
+        startedAtMs: openRequest?.created_at_ms ?? run?.updated_at_ms ?? null,
       });
       continue;
     }
@@ -127,16 +232,21 @@ export function buildThreadLiveActivityMap({
       map.set(id, {
         state: "error",
         summary: text || (isZh ? "执行异常" : "Run error"),
+        startedAtMs: run.updated_at_ms,
       });
       continue;
     }
 
-    // 3. Actively working
+    if (recentlyInterrupted && !isSending) {
+      continue;
+    }
+
+    // 3. Actively working (filtering out stale Hub `working` runs)
     const lastAgentAfterPending =
       pendingSince !== null &&
       lastMsg?.role === "agent" &&
-      typeof lastMsg.at_ms === "number" &&
-      lastMsg.at_ms >= pendingSince - 1000;
+      lastMsgAt > 0 &&
+      lastMsgAt >= pendingSince - 1000;
     const hasFreshPending =
       pendingSince !== null &&
       !lastAgentAfterPending &&
@@ -144,25 +254,51 @@ export function buildThreadLiveActivityMap({
     const hasRecentTool =
       lastMsg?.role === "tool" &&
       !lastMsg.questions?.length &&
-      typeof lastMsg.at_ms === "number" &&
-      nowMs - lastMsg.at_ms < 60_000;
+      lastMsgAt > 0 &&
+      nowMs - lastMsgAt < 90_000;
     const hasRecentUserTurn =
       lastMsg?.role === "user" &&
-      typeof lastMsg.at_ms === "number" &&
-      nowMs - lastMsg.at_ms < 60_000;
-    const runActive =
+      lastMsgAt > 0 &&
+      nowMs - lastMsgAt < 90_000;
+
+    const runStatusWorking =
       run?.status === "working" || run?.status === "starting";
+    const latestRunSignalMs = Math.max(
+      run?.updated_at_ms ?? 0,
+      term?.last_activity_ms ?? 0,
+    );
+    const hasProgressCurrent = Boolean(cleanSingleLine(run?.progress?.current));
+    const hasFreshRunSignal =
+      latestRunSignalMs > 0 && nowMs - latestRunSignalMs < STALE_WORKING_RUN_MS;
+
+    let runGenuinelyWorking = false;
+    if (runStatusWorking) {
+      if (hasProgressCurrent) {
+        runGenuinelyWorking = true;
+      } else if (lastMsg?.role === "agent" && lastMsgAt > 0) {
+        // After an agent reply, only treat as still actively working if the Hub
+        // or terminal recorded fresh activity AFTER that reply (e.g. interim
+        // status update followed by more tool calls / background work).
+        runGenuinelyWorking =
+          hasFreshRunSignal && latestRunSignalMs > lastMsgAt + 3_000;
+      } else {
+        // No final agent reply contradicting it — trust the Hub run as long as
+        // it is fresh (not a 30-minute-old stale `working` row).
+        runGenuinelyWorking = hasFreshRunSignal;
+      }
+    }
 
     if (
       isSending ||
-      runActive ||
+      runGenuinelyWorking ||
       hasFreshPending ||
       hasRecentTool ||
       hasRecentUserTurn
     ) {
       let summary = "";
+      let isTooling = false;
 
-      // Richest signal 1: structured progress.current from hooks
+      // Signal 1: structured progress.current from hooks
       const progressCurrent = cleanSingleLine(run?.progress?.current);
       if (progressCurrent) {
         const prefix =
@@ -170,11 +306,19 @@ export function buildThreadLiveActivityMap({
             ? `${run.progress.done}/${run.progress.total} `
             : "";
         summary = `${prefix}${progressCurrent}`;
+        isTooling = true;
       }
 
-      // Signal 2: live tool call from transcript
-      if (!summary && lastMsg?.role === "tool") {
-        summary = summarizeToolMessage(lastMsg, isZh);
+      // Signal 2: live tool call from transcript or background tail
+      if (!summary) {
+        const recentTool =
+          lastMsg?.role === "tool"
+            ? lastMsg
+            : extractRecentToolMessage(msgs, nowMs, 120_000);
+        if (recentTool) {
+          summary = summarizeToolMessage(recentTool, isZh);
+          isTooling = true;
+        }
       }
 
       // Signal 3: latest live agent report note (within last 10 min)
@@ -187,7 +331,23 @@ export function buildThreadLiveActivityMap({
         summary = cleanSingleLine(run.report.text);
       }
 
-      // Signal 4: explicit sending / starting / thinking fallback
+      // Signal 4: live CLI terminal/run title (e.g. Claude Code live task status)
+      if (!summary) {
+        const dynamicTitle = extractDynamicRunTitle(run, term, thread);
+        if (dynamicTitle) {
+          summary = dynamicTitle;
+        }
+      }
+
+      // Signal 5: interim agent progress sentence when work continues after reply
+      if (!summary && lastMsg?.role === "agent" && runGenuinelyWorking) {
+        const interim = extractFirstSentence(lastMsg.text);
+        if (interim) {
+          summary = interim;
+        }
+      }
+
+      // Signal 6: explicit sending / starting / thinking fallback
       if (!summary) {
         if (isSending) {
           summary = isZh ? "正在发送消息…" : "Sending message…";
@@ -201,6 +361,12 @@ export function buildThreadLiveActivityMap({
       map.set(id, {
         state: "working",
         summary,
+        isTooling,
+        startedAtMs:
+          pendingSince ??
+          (lastMsgAt > 0 && lastMsg?.role !== "agent" ? lastMsgAt : null) ??
+          run?.updated_at_ms ??
+          null,
       });
     }
   }

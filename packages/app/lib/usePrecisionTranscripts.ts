@@ -37,6 +37,7 @@ import {
   type SessionUsageSummary,
 } from "@/lib/composerEngineControls";
 import { recordLastTranscriptMessageAt } from "@/lib/usePrecisionHubState";
+import { buildThreadLiveActivityMap } from "@/lib/threadLiveActivity";
 import type { ChatAgentActivity } from "@/components/PrecisionChatPane.web";
 
 const OPTIMISTIC_TURNS_STORAGE_KEY = "odk:pending-optimistic-turns:v1";
@@ -194,6 +195,10 @@ export function usePrecisionTranscripts({
   >({});
   const [interruptedAtByThread, setInterruptedAtByThread] = useState<
     Record<string, number>
+  >({});
+  /** Lightweight 6-message tails for working non-active threads (sidebar live activity). */
+  const [backgroundTailByThread, setBackgroundTailByThread] = useState<
+    Record<string, TerminalTranscriptMessage[]>
   >({});
 
   const transcriptTailRef = useRef<Record<string, string>>({});
@@ -622,6 +627,76 @@ export function usePrecisionTranscripts({
     });
   }, [activeThread?.id, resolvedActiveMachineId, wsOpenGen]);
 
+  // Lightweight background tail poller (limit=6) for actively working non-active
+  // threads so sidebar rows show real live tool calls & progress instead of a generic fallback.
+  useEffect(() => {
+    const runs = hubSnapshot?.agent_runs;
+    const terminals = hubSnapshot?.terminals;
+    if (!runs || runs.length === 0) return;
+
+    const termMap = new Map((terminals ?? []).map((t) => [t.id, t]));
+    const now = Date.now();
+    const candidates: Array<{ machineId: string; terminalId: string; updatedAt: number }> = [];
+    const seen = new Set<string>();
+
+    for (const run of runs) {
+      if (run.ended_at_ms) continue;
+      if (run.status !== "working" && run.status !== "starting") continue;
+      const tid = run.terminal_id;
+      if (!tid || tid === activeThread?.id || seen.has(tid)) continue;
+      const term = termMap.get(tid);
+      const latestMs = Math.max(run.updated_at_ms, term?.last_activity_ms ?? 0);
+      if (now - latestMs > 5 * 60_000) continue;
+      const machineId = term?.machine_id || run.machine_id;
+      if (!machineId) continue;
+      seen.add(tid);
+      candidates.push({ machineId, terminalId: tid, updatedAt: latestMs });
+    }
+
+    if (candidates.length === 0) return;
+    candidates.sort((a, b) => b.updatedAt - a.updatedAt);
+    const targets = candidates.slice(0, 4);
+
+    let cancelled = false;
+    const pollTails = async () => {
+      await Promise.all(
+        targets.map(async ({ machineId, terminalId }) => {
+          try {
+            const resp = await getTerminalTranscript(machineId, terminalId, {
+              limit: 6,
+            });
+            if (cancelled || !resp?.found || !Array.isArray(resp.messages)) return;
+            setBackgroundTailByThread((prev) => {
+              const cur = prev[terminalId];
+              const next = resp.messages;
+              if (
+                cur &&
+                cur.length === next.length &&
+                cur[cur.length - 1]?.id === next[next.length - 1]?.id &&
+                cur[cur.length - 1]?.text === next[next.length - 1]?.text
+              ) {
+                return prev;
+              }
+              return { ...prev, [terminalId]: next };
+            });
+          } catch {
+            // Best-effort background tail fetch
+          }
+        }),
+      );
+    };
+
+    void pollTails();
+    const timer = window.setInterval(() => {
+      void pollTails();
+    }, 6_000);
+
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+    };
+  }, [activeThread?.id, hubSnapshot?.agent_runs, hubSnapshot?.terminals]);
+
   // Also ensure `transcriptLoadingId` mirrors TanStack Query's true initial-pending
   // state (only when no cached data exists yet — never flashes during background refocus!).
   const effectiveTranscriptLoadingId =
@@ -739,6 +814,29 @@ export function usePrecisionTranscripts({
         }
       }
 
+      // Unify with the single-source-of-truth live activity model so Sidebar
+      // and ChatPane always agree on working status and live tool/progress detail.
+      const liveMap = buildThreadLiveActivityMap({
+        threads: [thread],
+        hubSnapshot,
+        transcriptsByThread,
+        backgroundTailByThread,
+        pendingTurnSinceByThread,
+        sendingByThread,
+        interruptedAtByThread,
+        isZh: true,
+      });
+      const live = liveMap.get(thread.id);
+      if (live?.state === "working") {
+        return {
+          busy: true,
+          phase: live.isTooling ? "tooling" : "thinking",
+          startedAtMs: live.startedAtMs ?? pendingSince ?? lastMsg?.at_ms ?? null,
+          detail: live.summary,
+          sendError,
+        };
+      }
+
       if (lastMsg?.role === "agent") {
         return { busy: false, phase: "idle", startedAtMs: null };
       }
@@ -777,8 +875,8 @@ export function usePrecisionTranscripts({
       };
     },
     [
-      hubSnapshot?.agent_runs,
-      hubSnapshot?.terminals,
+      backgroundTailByThread,
+      hubSnapshot,
       interruptedAtByThread,
       pendingTurnSinceByThread,
       sendErrorByThread,
@@ -1428,9 +1526,11 @@ export function usePrecisionTranscripts({
 
   return {
     transcriptsByThread,
+    backgroundTailByThread,
     transcriptLoadingId: effectiveTranscriptLoadingId,
     pendingTurnSinceByThread,
     sendingByThread,
+    interruptedAtByThread,
     usageByThread,
     answeredQuestions,
     queuedByThread,
