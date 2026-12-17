@@ -8,7 +8,13 @@ import {
 } from "./agentHandle";
 import { buildThreadLiveActivityMap } from "./threadLiveActivity";
 
-function makeThread(id: string, title = "Test thread"): LocalAgentTaskRecord {
+const TEST_NOW = 1_700_000_000_000;
+
+function makeThread(
+  id: string,
+  title = "Test thread",
+  updatedAt = TEST_NOW - 10_000,
+): LocalAgentTaskRecord {
   return {
     id,
     ref: "ODK-1",
@@ -17,8 +23,8 @@ function makeThread(id: string, title = "Test thread"): LocalAgentTaskRecord {
     machineId: "mac-1",
     agentKind: "claude",
     status: "in-progress",
-    createdAt: 1_000,
-    updatedAt: 2_000,
+    createdAt: TEST_NOW - 60_000,
+    updatedAt,
   };
 }
 
@@ -247,10 +253,10 @@ describe("buildThreadLiveActivityMap", () => {
 
     const map = buildThreadLiveActivityMap({
       threads: [
-        makeThread("t-stale", "ZAL-36"),
-        makeThread("t-bg-tool", "Background task"),
-        makeThread("t-title", "horow theme update"),
-        makeThread("t-finished", "horow theme update"),
+        makeThread("t-stale", "ZAL-36", now - 36 * 60_000),
+        makeThread("t-bg-tool", "Background task", now - 8_000),
+        makeThread("t-title", "horow theme update", now - 5_000),
+        makeThread("t-finished", "horow theme update", now - 59_000),
       ],
       hubSnapshot: snapshot,
       transcriptsByThread: {

@@ -263,10 +263,13 @@ export function buildThreadLiveActivityMap({
 
     const runStatusWorking =
       run?.status === "working" || run?.status === "starting";
-    const latestRunSignalMs = Math.max(
-      run?.updated_at_ms ?? 0,
-      term?.last_activity_ms ?? 0,
-    );
+    const threadIsStale =
+      thread.updatedAt > 0 && nowMs - thread.updatedAt > 5 * 60_000;
+    // Ignore raw PTY heartbeats (`term.last_activity_ms`) on conversations whose
+    // actual last chat message is >5 minutes old so idle shells don't spin falsely.
+    const latestRunSignalMs = threadIsStale
+      ? (run?.updated_at_ms ?? 0)
+      : Math.max(run?.updated_at_ms ?? 0, term?.last_activity_ms ?? 0);
     const hasProgressCurrent = Boolean(cleanSingleLine(run?.progress?.current));
     const hasFreshRunSignal =
       latestRunSignalMs > 0 && nowMs - latestRunSignalMs < STALE_WORKING_RUN_MS;
@@ -277,14 +280,15 @@ export function buildThreadLiveActivityMap({
         runGenuinelyWorking = true;
       } else if (lastMsg?.role === "agent" && lastMsgAt > 0) {
         // After an agent reply, only treat as still actively working if the Hub
-        // or terminal recorded fresh activity AFTER that reply (e.g. interim
-        // status update followed by more tool calls / background work).
+        // recorded fresh working progress AFTER that reply.
         runGenuinelyWorking =
-          hasFreshRunSignal && latestRunSignalMs > lastMsgAt + 3_000;
+          hasFreshRunSignal &&
+          !threadIsStale &&
+          latestRunSignalMs > lastMsgAt + 3_000;
       } else {
-        // No final agent reply contradicting it — trust the Hub run as long as
-        // it is fresh (not a 30-minute-old stale `working` row).
-        runGenuinelyWorking = hasFreshRunSignal;
+        // No final agent reply contradicting it — trust the Hub run only while
+        // the conversation itself isn't long-idle with a stale `working` row.
+        runGenuinelyWorking = hasFreshRunSignal && !threadIsStale;
       }
     }
 
