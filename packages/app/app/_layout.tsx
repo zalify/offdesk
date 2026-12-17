@@ -33,6 +33,7 @@ import { BootScreen } from "../components/BootScreen.web";
 import { AndroidUpdateNotification } from "../components/AndroidUpdateNotification";
 import { DesktopUpdateNotification } from "../components/DesktopUpdateNotification.web";
 import { IosUpdateNotification } from "../components/IosUpdateNotification";
+import { WorkspaceNoticeHost } from "../components/WorkspaceNoticeHost.web";
 import {
   Badge,
   Button,
@@ -178,6 +179,7 @@ export default function RootLayout() {
               <AndroidUpdateNotification />
               <IosUpdateNotification />
               <DesktopUpdateNotification />
+              <WorkspaceNoticeHost />
               <UiUpdateLifecycle />
             </AuthProvider>
           </ThemeProvider>
