@@ -1207,9 +1207,17 @@ export function usePrecisionTranscripts({
       const liveTerm = (hubSnapshot?.terminals ?? []).find(
         (t) => t.id === thread.id,
       );
+      const matchingRun = (hubSnapshot?.agent_runs ?? []).find(
+        (r) => r.terminal_id === thread.id,
+      );
       const machineId = thread.machineId || liveTerm?.machine_id || "";
+      const resolvedAgentKind =
+        matchingRun?.agent ||
+        (thread.agentKind && thread.agentKind !== "terminal"
+          ? thread.agentKind
+          : undefined);
       const steps = buildQuestionKeystrokes(questions, answers, {
-        agentKind: thread.agentKind,
+        agentKind: resolvedAgentKind,
       });
 
       if (machineId && steps.length > 0) {
@@ -1226,11 +1234,14 @@ export function usePrecisionTranscripts({
             ws.binaryType = "arraybuffer";
             let started = false;
             let done = false;
+            let drainedAt: number | null = null;
+            let drainInterval: ReturnType<typeof setInterval> | undefined;
             const timers: Array<ReturnType<typeof setTimeout>> = [];
             const finish = () => {
               if (done) return;
               done = true;
               clearTimeout(hardTimer);
+              if (drainInterval !== undefined) clearInterval(drainInterval);
               for (const t of timers) clearTimeout(t);
               ws.onopen = ws.onmessage = ws.onerror = ws.onclose = null;
               try {
@@ -1256,17 +1267,38 @@ export function usePrecisionTranscripts({
                 timers.push(t);
                 offsetMs += step.delayAfterMs;
               }
-              timers.push(setTimeout(finish, offsetMs + 220));
+              // Wait until SecureSocket / WS buffer drains before closing so
+              // keystrokes over mobile 5G / Cloud Relay are never truncated.
+              timers.push(
+                setTimeout(() => {
+                  if (done) return;
+                  drainInterval = setInterval(() => {
+                    if (done) return;
+                    if (ws.bufferedAmount !== 0) {
+                      drainedAt = null;
+                      return;
+                    }
+                    drainedAt ??= Date.now();
+                    if (Date.now() - drainedAt >= 200) finish();
+                  }, 25);
+                }, offsetMs + 80),
+              );
             };
             const hardTimer = setTimeout(
               finish,
-              Math.max(6000, totalDelayMs + 4000),
+              Math.max(10_000, totalDelayMs + 6000),
             );
             ws.onerror = ws.onclose = finish;
+            ws.onmessage = (event) => {
+              // First binary PTY output frame confirms the Node has attached
+              // the PTY writer (sending on ws.onopen alone races over Relay).
+              if (typeof event.data !== "string") {
+                runSequence();
+              }
+            };
             ws.onopen = () => {
-              // Wait briefly after WS open so the Hub/Node PTY attach settles
-              // before sending the very first keystroke (prevents dropping Q1).
-              timers.push(setTimeout(runSequence, 320));
+              // Fallback if the terminal is silent and emits no initial frame.
+              timers.push(setTimeout(runSequence, 1800));
             };
           });
         } catch {
@@ -1289,7 +1321,12 @@ export function usePrecisionTranscripts({
       const combined = answers.map((a) => a.label).join("\n");
       void sendPromptToLiveTerminal(thread, combined, { forceSteer: true });
     },
-    [hubSnapshot?.terminals, pollActiveTranscript, sendPromptToLiveTerminal],
+    [
+      hubSnapshot?.agent_runs,
+      hubSnapshot?.terminals,
+      pollActiveTranscript,
+      sendPromptToLiveTerminal,
+    ],
   );
 
   const seedOptimisticTurn = useCallback(
