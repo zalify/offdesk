@@ -63,7 +63,8 @@ import {
   cleanConversationTitle,
   resolveConversationAgent,
 } from "./PrecisionAgentIcon.web";
-import { AgentAvatarBadge } from "./PrecisionAgentDialogs.web";
+import type { ThreadLiveActivity } from "@/lib/threadLiveActivity";
+import { SidebarThreadMetaRow } from "./PrecisionThreadActivity.web";
 import {
   ActionChip,
   Badge,
@@ -151,6 +152,7 @@ export interface PrecisionSidebarProps {
   isPixelOfficeOpen?: boolean;
   onOpenPixelOffice?: () => void;
   agentByTerminalId?: ReadonlyMap<string, PrecisionAgentMember>;
+  threadLiveActivityById?: ReadonlyMap<string, ThreadLiveActivity>;
   activeThread: LocalAgentTaskRecord | null;
   regularThreads: readonly LocalAgentTaskRecord[];
   formatThreadRef: (record: LocalAgentTaskRecord) => string;
@@ -200,6 +202,7 @@ export function PrecisionSidebar({
   isPixelOfficeOpen = false,
   onOpenPixelOffice,
   agentByTerminalId,
+  threadLiveActivityById,
   activeThread,
   regularThreads,
   formatThreadRef,
@@ -1112,6 +1115,8 @@ export function PrecisionSidebar({
                                 const cleanTitle = cleanConversationTitle(record.title);
                                 const ownerAgent =
                                   agentByTerminalId?.get(record.id) ?? null;
+                                const liveActivity =
+                                  threadLiveActivityById?.get(record.id) ?? null;
                                 const ageLabel = formatThreadActivityAge(
                                   record.updatedAt,
                                   nowMs,
@@ -1124,7 +1129,7 @@ export function PrecisionSidebar({
                                     active={isActive}
                                     className={cn(
                                       "px-2 text-[13px]",
-                                      ownerAgent && "h-auto py-1.5",
+                                      (ownerAgent || liveActivity) && "h-auto py-1.5",
                                     )}
                                     data-active={isActive ? "true" : "false"}
                                     data-testid={`precision-thread-${record.ref}`}
@@ -1181,21 +1186,11 @@ export function PrecisionSidebar({
                                           {cleanTitle}
                                         </span>
                                       </span>
-                                      {ownerAgent ? (
-                                        <span
-                                          data-testid={`precision-thread-agent-${record.ref}`}
-                                          className="mt-0.5 inline-flex min-w-0 items-center gap-1 text-[11px] leading-tight text-foreground-muted"
-                                        >
-                                          <AgentAvatarBadge
-                                            agent={ownerAgent}
-                                            size="xs"
-                                            className="size-3.5 rounded-[4px] text-[8.5px]"
-                                          />
-                                          <span className="truncate">
-                                            {ownerAgent.name}
-                                          </span>
-                                        </span>
-                                      ) : null}
+                                      <SidebarThreadMetaRow
+                                        ownerAgent={ownerAgent}
+                                        liveActivity={liveActivity}
+                                        testId={`precision-thread-agent-${record.ref}`}
+                                      />
                                     </span>
                                   </NavRow>
                                 );
@@ -1213,6 +1208,8 @@ export function PrecisionSidebar({
                   const agentBrand = resolveConversationAgent(record);
                   const cleanTitle = cleanConversationTitle(record.title);
                   const ownerAgent = agentByTerminalId?.get(record.id) ?? null;
+                  const liveActivity =
+                    threadLiveActivityById?.get(record.id) ?? null;
                   const ageLabel = formatThreadActivityAge(
                     record.updatedAt,
                     nowMs,
@@ -1225,7 +1222,7 @@ export function PrecisionSidebar({
                       active={isActive}
                       className={cn(
                         "text-[13px]",
-                        ownerAgent && "h-auto py-1.5",
+                        (ownerAgent || liveActivity) && "h-auto py-1.5",
                       )}
                       data-active={isActive ? "true" : "false"}
                       data-testid={`precision-thread-${record.ref}`}
@@ -1277,19 +1274,11 @@ export function PrecisionSidebar({
                             {cleanTitle}
                           </span>
                         </span>
-                        {ownerAgent ? (
-                          <span
-                            data-testid={`precision-thread-agent-${record.ref}`}
-                            className="mt-0.5 inline-flex min-w-0 items-center gap-1 text-[11px] leading-tight text-foreground-muted"
-                          >
-                            <AgentAvatarBadge
-                              agent={ownerAgent}
-                              size="xs"
-                              className="size-3.5 rounded-[4px] text-[8.5px]"
-                            />
-                            <span className="truncate">{ownerAgent.name}</span>
-                          </span>
-                        ) : null}
+                        <SidebarThreadMetaRow
+                          ownerAgent={ownerAgent}
+                          liveActivity={liveActivity}
+                          testId={`precision-thread-agent-${record.ref}`}
+                        />
                       </span>
                     </NavRow>
                   );

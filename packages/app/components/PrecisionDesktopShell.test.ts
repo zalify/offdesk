@@ -553,13 +553,23 @@ describe("Agent-owned thread title & owner badge visibility", () => {
     expect(html).not.toContain('data-testid="precision-header-agent-name"');
   });
 
-  it("renders owner agent under thread title in Desktop sidebar", () => {
+  it("renders compact @handle and live AI wave loader + marquee in Desktop sidebar", () => {
+    const liveActivity = new Map([
+      [
+        thread.id,
+        {
+          state: "working" as const,
+          summary: "正在运行全量单测并校验 OTA 镜像构建产物状态",
+        },
+      ],
+    ]);
     const html = renderToStaticMarkup(
       createElement(I18nProvider, {
         initialPreference: "zh-CN",
         children: createElement(PrecisionDesktopShell, {
           threads: [thread],
           agents: [agent],
+          threadLiveActivityById: liveActivity,
           activeThreadId: thread.id,
           activeNav: "chat",
           renderChat: () => createElement("div", null, "chat"),
@@ -570,7 +580,10 @@ describe("Agent-owned thread title & owner badge visibility", () => {
     expect(html).toContain('data-testid="precision-thread-ODK-45"');
     expect(html).toContain("CAN-45 提取视频提示词");
     expect(html).toContain('data-testid="precision-thread-agent-ODK-45"');
-    expect(html).toContain("app全栈工程师");
+    expect(html).toContain("@app");
+    expect(html).toContain('data-testid="ai-wave-loader"');
+    expect(html).toContain('data-testid="ai-activity-marquee"');
+    expect(html).toContain("正在运行全量单测并校验 OTA 镜像构建产物状态");
   });
 
   it("shows both thread title and owner agent in Mobile phone header", () => {

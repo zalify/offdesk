@@ -27,6 +27,7 @@ import {
 } from "@/lib/drawerResize";
 import { cn } from "@/lib/cn";
 import { useOdkUiStore } from "@/lib/odkUiStore";
+import type { ThreadLiveActivity } from "@/lib/threadLiveActivity";
 import type { CloudTeamMember } from "@/lib/cloudClient";
 import {
   ORG_OVERVIEW_SCOPE_ID,
@@ -353,6 +354,8 @@ export interface PrecisionDesktopShellProps {
 
   /** Slack-style AI Members (Hub TerminalBots) displayed above regular threads. */
   agents?: readonly PrecisionAgentMember[];
+  /** Live per-thread AI activity map (working/waiting/error) for sidebar loaders & tickers. */
+  threadLiveActivityById?: ReadonlyMap<string, ThreadLiveActivity>;
   /** Hub Spaces for isolating agents by project (e.g. ODK, Zalify). */
   spaces?: readonly SpaceInfo[];
   /** Unified local + Offdesk Cloud spaces (Org → Spaces). */
@@ -463,6 +466,7 @@ export function PrecisionDesktopShell({
   onNewTask,
   onNewAgent,
   agents = [],
+  threadLiveActivityById,
   spaces = [],
   unifiedSpaces = [],
   orgName,
@@ -1000,6 +1004,7 @@ export function PrecisionDesktopShell({
           onSelectNav?.("bots");
         }}
         agentByTerminalId={agentByTerminalId}
+        threadLiveActivityById={threadLiveActivityById}
         activeThread={activeThread}
         regularThreads={regularThreads}
         formatThreadRef={formatThreadDisplayRef}

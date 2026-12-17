@@ -113,6 +113,7 @@ import {
 } from "@/lib/usePrecisionHubState";
 import { usePrecisionRemoteFiles } from "@/lib/usePrecisionRemoteFiles";
 import { usePrecisionTranscripts } from "@/lib/usePrecisionTranscripts";
+import { buildThreadLiveActivityMap } from "@/lib/threadLiveActivity";
 import {
   formatThreadDisplayRef,
   resolveThreadDotVariant,
@@ -368,6 +369,8 @@ export function PrecisionLiveBridge({
   const {
     transcriptsByThread,
     transcriptLoadingId,
+    pendingTurnSinceByThread,
+    sendingByThread,
     usageByThread,
     answeredQuestions,
     queuedByThread,
@@ -396,6 +399,25 @@ export function PrecisionLiveBridge({
   const resolvedMachines = useMemo(
     () => deriveResolvedMachines(hubSnapshot, hubChat.hubStatus.machines),
     [hubChat.hubStatus.machines, hubSnapshot],
+  );
+  const threadLiveActivityById = useMemo(
+    () =>
+      buildThreadLiveActivityMap({
+        threads: records,
+        hubSnapshot,
+        transcriptsByThread,
+        pendingTurnSinceByThread,
+        sendingByThread,
+        isZh,
+      }),
+    [
+      hubSnapshot,
+      isZh,
+      pendingTurnSinceByThread,
+      records,
+      sendingByThread,
+      transcriptsByThread,
+    ],
   );
   const primaryMachine = useMemo(
     () => derivePrimaryMachine(resolvedMachines),
@@ -1861,6 +1883,7 @@ export function PrecisionLiveBridge({
           openNewChatDialog({ asAgent: true, cwd: null });
         }}
         agents={agentMembers}
+        threadLiveActivityById={threadLiveActivityById}
         spaces={hubSpaces}
         unifiedSpaces={unifiedSpaces}
         orgName={activeOrgName}

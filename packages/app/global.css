@@ -713,3 +713,66 @@
     line-height: 1.125rem;
   }
 }
+
+/* ── Live AI sidebar activity animations ──────────────────────────────── */
+@keyframes odkAiWave {
+  0%, 100% {
+    transform: scaleY(0.32);
+    opacity: 0.65;
+  }
+  50% {
+    transform: scaleY(1);
+    opacity: 1;
+  }
+}
+
+@keyframes odkMarquee {
+  0%, 14% {
+    transform: translateX(0);
+  }
+  100% {
+    transform: translateX(-50%);
+  }
+}
+
+.odk-ai-wave-bar {
+  transform-origin: center bottom;
+  animation: odkAiWave 1.05s ease-in-out infinite;
+}
+
+.odk-marquee-mask {
+  mask-image: linear-gradient(
+    to right,
+    transparent 0,
+    black 4px,
+    black calc(100% - 10px),
+    transparent 100%
+  );
+  -webkit-mask-image: linear-gradient(
+    to right,
+    transparent 0,
+    black 4px,
+    black calc(100% - 10px),
+    transparent 100%
+  );
+}
+
+.odk-marquee-track {
+  display: inline-flex;
+  width: max-content;
+  will-change: transform;
+  animation-name: odkMarquee;
+  animation-timing-function: linear;
+  animation-iteration-count: infinite;
+}
+
+.group:hover .odk-marquee-track {
+  animation-play-state: paused;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .odk-ai-wave-bar,
+  .odk-marquee-track {
+    animation: none !important;
+  }
+}

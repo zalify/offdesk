@@ -1,6 +1,12 @@
 import React, { useEffect, useMemo, useState } from "react";
 import { isImeComposingEvent } from "@/lib/imeGuard";
 import {
+  isValidCompactAgentHandle,
+  MAX_AGENT_HANDLE_LENGTH,
+  normalizeCompactAgentHandle,
+  suggestCompactAgentHandle,
+} from "@/lib/agentHandle";
+import {
   ArrowUpCircle,
   Cpu,
   FolderOpen,
@@ -54,6 +60,7 @@ export interface NewChatSubmitPayload {
   effort?: string;
   asAgent?: {
     name: string;
+    handle?: string;
     role?: string;
   };
 }
@@ -110,6 +117,8 @@ export function PrecisionNewChatDialog({
   const [worktree, setWorktree] = useState<boolean>(false);
   const [createAsAgent, setCreateAsAgent] = useState<boolean>(false);
   const [agentName, setAgentName] = useState<string>("");
+  const [agentHandle, setAgentHandle] = useState<string>("");
+  const [agentHandleDirty, setAgentHandleDirty] = useState<boolean>(false);
   const [agentRole, setAgentRole] = useState<string>("");
 
   const [installedAgents, setInstalledAgents] = useState<InstalledAgent[]>([]);
@@ -135,6 +144,8 @@ export function PrecisionNewChatDialog({
     setWorktree(false);
     setCreateAsAgent(Boolean(defaultPinAsAgent));
     setAgentName("");
+    setAgentHandle("");
+    setAgentHandleDirty(false);
     setAgentRole("");
     const nextMachine =
       (defaultMachineId &&
@@ -265,7 +276,8 @@ export function PrecisionNewChatDialog({
     !submitting &&
     Boolean(machineId.trim()) &&
     Boolean(cwd.trim()) &&
-    (!createAsAgent || Boolean(agentName.trim()));
+    (!createAsAgent ||
+      (Boolean(agentName.trim()) && isValidCompactAgentHandle(agentHandle)));
 
   const handleSubmit = async () => {
     if (!canSubmit) return;
@@ -283,6 +295,7 @@ export function PrecisionNewChatDialog({
         asAgent: createAsAgent
           ? {
               name: agentName.trim(),
+              handle: normalizeCompactAgentHandle(agentHandle) || undefined,
               role: agentRole.trim() || undefined,
             }
           : undefined,
@@ -627,12 +640,45 @@ export function PrecisionNewChatDialog({
               </span>
               <Badge variant="neutral">{isZh ? "固定在智能体列表" : "Pinned in Agents"}</Badge>
             </div>
-            <Input
-              size="sm"
-              value={agentName}
-              onChange={(e) => setAgentName(e.target.value)}
-              placeholder={isZh ? "名称（例如：前端架构师 / 合同审阅）" : "Agent name"}
-            />
+            <div className="grid grid-cols-1 gap-2 sm:grid-cols-[minmax(0,1fr)_148px]">
+              <Input
+                size="sm"
+                value={agentName}
+                onChange={(e) => {
+                  const next = e.target.value;
+                  setAgentName(next);
+                  if (!agentHandleDirty) {
+                    setAgentHandle(suggestCompactAgentHandle(next));
+                  }
+                }}
+                placeholder={isZh ? "名称（例如：前端架构师）" : "Agent name"}
+              />
+              <div className="relative">
+                <span
+                  aria-hidden="true"
+                  className="pointer-events-none absolute top-1/2 left-2.5 z-10 -translate-y-1/2 font-mono text-xs text-foreground-muted"
+                >
+                  @
+                </span>
+                <Input
+                  size="sm"
+                  maxLength={MAX_AGENT_HANDLE_LENGTH}
+                  value={agentHandle}
+                  onChange={(e) => {
+                    setAgentHandleDirty(true);
+                    setAgentHandle(normalizeCompactAgentHandle(e.target.value));
+                  }}
+                  placeholder={isZh ? "短代号≤6位" : "handle ≤6"}
+                  className="pl-6 font-mono text-xs"
+                  data-testid="new-agent-handle-input"
+                />
+              </div>
+            </div>
+            <div className="text-[11px] text-foreground-muted">
+              {isZh
+                ? "短代号必填（1–6 位小写字母或数字，如 @odk / @sales），用于在侧边栏精简展示。"
+                : "Required 1–6 char handle (a–z, 0–9, e.g. @odk) shown compactly in the sidebar."}
+            </div>
             <Input
               size="sm"
               value={agentRole}
