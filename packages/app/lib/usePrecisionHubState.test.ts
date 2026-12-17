@@ -307,6 +307,7 @@ describe("buildLiveItemsFromSnapshot", () => {
         },
       ],
       lastTranscriptMessageAtById: new Map(),
+      nowMs,
     });
 
     expect(lastActivityByTerminalId.get("working-bot-term")).toBe(nowMs);
@@ -387,6 +388,7 @@ describe("buildLiveItemsFromSnapshot", () => {
         ],
       },
       lastTranscriptMessageAtById: new Map([["t1", oneDayAgo + 3_600_000]]),
+      nowMs: restartMs + 60 * 60_000,
     });
 
     // t1 uses real cached transcript timestamp instead of restartMs
@@ -397,5 +399,45 @@ describe("buildLiveItemsFromSnapshot", () => {
     expect(lastActivityByTerminalId.get("t4")).toBe(oneDayAgo);
     // genuinely active thread after restart keeps its fresh timestamp
     expect(lastActivityByTerminalId.get("t-active")).toBe(fiveMinAfter);
+  });
+
+  it("ignores stale working runs stamped at Hub restart even when their PTY emitted a slightly later last_activity_ms", () => {
+    const restartMs = 1_797_527_445_000;
+    const oneHourLater = restartMs + 60 * 60_000;
+    const twoDaysAgo = restartMs - 2 * 86_400_000;
+
+    const { lastActivityByTerminalId } = buildLiveItemsFromSnapshot({
+      snapshot: {
+        agent_sessions: [],
+        workspace_groups: [],
+        terminals: ["w1", "w2", "w3", "w4"].map((id, i) => ({
+          id,
+          machine_id: "m1",
+          title: id,
+          cwd: "/repo",
+          cols: 80,
+          rows: 24,
+          reachable: true,
+          // Emitted 20s after restart — outside the old 15s bucket!
+          last_activity_ms: restartMs + 20_000 + i * 500,
+        })),
+        agent_runs: ["w1", "w2", "w3", "w4"].map((id) => ({
+          id: `run-${id}`,
+          machine_id: "m1",
+          terminal_id: id,
+          agent: "antigravity" as const,
+          cwd: "/repo",
+          status: "working" as const,
+          started_at_ms: twoDaysAgo,
+          updated_at_ms: restartMs,
+        })),
+      },
+      lastTranscriptMessageAtById: new Map(),
+      nowMs: oneHourLater,
+    });
+
+    for (const id of ["w1", "w2", "w3", "w4"]) {
+      expect(lastActivityByTerminalId.get(id)).toBe(twoDaysAgo);
+    }
   });
 });

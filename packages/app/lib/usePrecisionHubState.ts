@@ -192,6 +192,8 @@ export function buildLiveItemsFromSnapshot(params: {
     >
   >;
   lastTranscriptMessageAtById?: ReadonlyMap<string, number>;
+  /** Reference wall-clock time (ms) for stale-working checks. Defaults to Date.now(). */
+  nowMs?: number;
 }): {
   liveItems: LiveHubThreadItem[];
   lastActivityByTerminalId: Map<string, number>;
@@ -270,25 +272,33 @@ export function buildLiveItemsFromSnapshot(params: {
   const runLabelByTerminalId = new Map<string, string>();
   const workingTerminalIds = new Set<string>();
   const runStartedAtByTerminalId = new Map<string, number>();
+  const nowMs = params.nowMs ?? Date.now();
+  const FRESH_WORKING_WINDOW_MS = 3 * 60_000;
 
   // Detect Hub-restart / machine-reconnect mass timestamp stamps: when >= 4
-  // distinct terminals share `run.updated_at_ms` within a 15-second window,
-  // that cluster is a synthetic reconnect stamp (not real user activity).
-  const RESTART_BUCKET_MS = 15_000;
+  // distinct terminals share `run.updated_at_ms` or `term.last_activity_ms`
+  // within a 30-second window, that cluster is a synthetic reconnect wave
+  // (not real user activity).
+  const RESTART_BUCKET_MS = 30_000;
   const RESTART_CLUSTER_THRESHOLD = 4;
   const terminalsPerBucket = new Map<number, Set<string>>();
-  for (const run of snapshot.agent_runs ?? []) {
-    if (!run.terminal_id) continue;
-    const upd = run.updated_at_ms;
-    if (typeof upd === "number" && Number.isFinite(upd) && upd > 0) {
-      const bucket = Math.floor(upd / RESTART_BUCKET_MS);
-      let set = terminalsPerBucket.get(bucket);
-      if (!set) {
-        set = new Set<string>();
-        terminalsPerBucket.set(bucket, set);
-      }
-      set.add(run.terminal_id);
+  const recordBucket = (terminalId: string, ts?: number | null) => {
+    if (!terminalId || typeof ts !== "number" || !Number.isFinite(ts) || ts <= 0) return;
+    const bucket = Math.floor(ts / RESTART_BUCKET_MS);
+    let set = terminalsPerBucket.get(bucket);
+    if (!set) {
+      set = new Set<string>();
+      terminalsPerBucket.set(bucket, set);
     }
+    set.add(terminalId);
+  };
+  for (const run of snapshot.agent_runs ?? []) {
+    if (run.terminal_id) {
+      recordBucket(run.terminal_id, run.updated_at_ms);
+    }
+  }
+  for (const term of terminals) {
+    recordBucket(term.id, term.last_activity_ms);
   }
   const restartStampBuckets = new Set<number>();
   for (const [bucket, termSet] of terminalsPerBucket.entries()) {
@@ -310,7 +320,16 @@ export function buildLiveItemsFromSnapshot(params: {
       runAgentByTerminalId.set(run.terminal_id, run.agent);
     }
     if (run.terminal_id) {
-      if (run.status === "working" || run.status === "starting") {
+      const runUpd = run.updated_at_ms ?? 0;
+      const termPty = ptyActivityByTerminalId.get(run.terminal_id) ?? 0;
+      const hasFreshSignal =
+        (!isRestartStamp(runUpd) && nowMs - runUpd <= FRESH_WORKING_WINDOW_MS) ||
+        (!isRestartStamp(termPty) && nowMs - termPty <= FRESH_WORKING_WINDOW_MS);
+      if (
+        (run.status === "working" || run.status === "starting") &&
+        !isRestartStamp(runUpd) &&
+        hasFreshSignal
+      ) {
         workingTerminalIds.add(run.terminal_id);
       }
       const extRef = (run as { external_ref?: string | null }).external_ref?.trim();
@@ -334,7 +353,7 @@ export function buildLiveItemsFromSnapshot(params: {
 
   // Prefer real last-message transcript timestamps, Bot last_at & agent_run timestamps over
   // raw PTY last_activity_ms so node/hub restarts, tmux re-attaches, or screen
-  // redraws never reset idle conversations to "just now" / "48m". For actively working/streaming
+  // redraws never reset idle conversations to "just now" / "1h". For actively working/streaming
   // terminals, include live PTY/transcript-mtime activity so active chats immediately show fresh time.
   const lastActivityByTerminalId = new Map<string, number>();
   for (const [id, ts] of ptyActivityByTerminalId.entries()) {
