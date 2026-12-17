@@ -7,6 +7,7 @@ import {
   clearTaskAiRewrite,
   cloneFileToMemory,
   isPlaceholderAiTitle,
+  resolveNewTaskDraftPlan,
   useEnrichingTaskMap,
   useTaskAiErrorMap,
   useTaskAiRewriteMap,
@@ -1391,28 +1392,31 @@ export function CloudMultiListView({
     [newAiEnrichTouched],
   );
 
+  const createParsed = parseQuickAddInput(newTitle);
+  const createDraftPlan = resolveNewTaskDraftPlan({
+    parsedTitle: createParsed.title,
+    rawNotes: newNotes,
+    imageCount: newImages.length,
+    aiEnrich: newAiEnrich,
+    aiEnrichTouched: newAiEnrichTouched,
+    isZh,
+  });
+
   const handleCreateSubmit = async () => {
-    const parsed = parseQuickAddInput(newTitle);
-    const hasTitleOrImages = Boolean(parsed.title) || newImages.length > 0;
-    if (!hasTitleOrImages || !onCreateLocalTask || creating) return;
+    if (!createDraftPlan.canSubmit || !onCreateLocalTask || creating) return;
     setCreating(true);
     try {
       const effectiveTargetKey =
         newTargetListKey ||
         (selectedListKey === "ALL" ? personalListKey : selectedListKey);
-      const effectiveAi =
-        newAiEnrich || (newImages.length > 0 && !parsed.title.trim());
-      const fallbackTitle =
-        parsed.title.trim() ||
-        (isZh ? "✨ 正在分析截图…" : "✨ Analyzing screenshot…");
       const createdId = await onCreateLocalTask({
-        title: fallbackTitle,
+        title: createDraftPlan.resolvedTitle,
         notes: newNotes.trim() || undefined,
-        tags: parsed.tags.length > 0 ? parsed.tags : undefined,
+        tags: createParsed.tags.length > 0 ? createParsed.tags : undefined,
         projectGroup: effectiveTargetKey,
         attachments:
           newImages.length > 0 ? newImages.map((i) => i.file) : undefined,
-        aiEnrich: effectiveAi,
+        aiEnrich: createDraftPlan.effectiveAiEnrich,
       });
       for (const img of newImages) {
         try {
@@ -2068,9 +2072,13 @@ export function CloudMultiListView({
                       ? isZh
                         ? "本机 AI 已生成结构化内容，正在写回任务…"
                         : "Saving structured draft back to task…"
-                      : isZh
-                        ? "本机 PM AI 正在分析截图与上下文，完成后自动写回标题与描述…"
-                        : "Local PM AI is analyzing screenshots and context…"}
+                      : enrichingTaskMap[task.id].hasImages
+                        ? isZh
+                          ? "本机 PM AI 正在分析截图与上下文，完成后自动写回标题与描述…"
+                          : "Local PM AI is analyzing screenshots and context…"
+                        : isZh
+                          ? "本机 PM AI 正在整理需求与上下文，完成后自动写回标题与描述…"
+                          : "Local PM AI is drafting title and description from your notes…"}
                 </span>
               </div>
             ) : aiRewriteMap[task.id] ? (
@@ -2153,7 +2161,7 @@ export function CloudMultiListView({
                   <span>
                     {isZh
                       ? "上次本机 AI 分析未完成（可能因切后台或超时中断）"
-                      : "Previous AI screenshot analysis did not finish"}
+                      : "Previous local AI analysis did not finish"}
                   </span>
                 </div>
                 <Button
@@ -3371,10 +3379,14 @@ export function CloudMultiListView({
                   }
                 }}
                 placeholder={
-                  newImages.length > 0
-                    ? isZh
-                      ? "可留空，由本机 PM AI 根据截图自动生成标题…"
-                      : "Optional — local PM AI will draft title…"
+                  createDraftPlan.effectiveAiEnrich || newImages.length > 0
+                    ? newImages.length > 0
+                      ? isZh
+                        ? "可留空，由本机 PM AI 根据截图与说明自动生成标题…"
+                        : "Optional — local PM AI will draft title from screenshot & notes…"
+                      : isZh
+                        ? "可留空，直接写下方描述，由本机 PM AI 自动生成标题…"
+                        : "Optional — write notes below and local PM AI will draft title…"
                     : isZh
                       ? "输入任务标题或 ⌘V 粘贴截图，按回车创建..."
                       : "Task title or ⌘V screenshot, press Enter..."
@@ -3384,10 +3396,23 @@ export function CloudMultiListView({
                 rows={2}
                 value={newNotes}
                 onChange={(e) => setNewNotes(e.target.value)}
+                onKeyDown={(e) => {
+                  if (isImeComposingEvent(e)) return;
+                  if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) {
+                    e.preventDefault();
+                    void handleCreateSubmit();
+                  }
+                }}
                 placeholder={
-                  isZh
-                    ? "补充描述或验收标准（可选）..."
-                    : "Description or acceptance criteria (optional)..."
+                  createDraftPlan.effectiveAiEnrich &&
+                  !createDraftPlan.hasTitle &&
+                  newImages.length === 0
+                    ? isZh
+                      ? "直接写下需求或想法（无需截图），⌘+Enter 创建，AI 会自动整理标题与验收标准..."
+                      : "Describe the task (no screenshot needed), ⌘+Enter to create with AI..."
+                    : isZh
+                      ? "补充描述或验收标准（可选，无需截图也可让 AI 自动整理）..."
+                      : "Description or acceptance criteria (optional)..."
                 }
                 className="text-xs"
               />
@@ -3489,18 +3514,14 @@ export function CloudMultiListView({
                     </span>
                   </Button>
                   <ActionChip
-                    active={
-                      newAiEnrich ||
-                      (newImages.length > 0 && !newTitle.trim())
-                    }
+                    active={createDraftPlan.effectiveAiEnrich}
                     onClick={() => {
                       setNewAiEnrichTouched(true);
-                      setNewAiEnrich((prev) => !prev);
+                      setNewAiEnrich(!createDraftPlan.effectiveAiEnrich);
                     }}
                     className={cn(
                       "h-7 rounded-lg px-2 text-[11px]",
-                      newAiEnrich ||
-                        (newImages.length > 0 && !newTitle.trim())
+                      createDraftPlan.effectiveAiEnrich
                         ? "border-brand/40 bg-brand/10 font-medium text-brand"
                         : "text-foreground-secondary",
                     )}
@@ -3529,22 +3550,18 @@ export function CloudMultiListView({
                     type="button"
                     variant="default"
                     size="xs"
-                    disabled={
-                      (!newTitle.trim() && newImages.length === 0) || creating
-                    }
+                    disabled={!createDraftPlan.canSubmit || creating}
                     onClick={() => void handleCreateSubmit()}
                   >
                     {creating ? (
                       <Loader2 size={12} className="animate-spin" />
-                    ) : newAiEnrich ||
-                      (newImages.length > 0 && !newTitle.trim()) ? (
+                    ) : createDraftPlan.effectiveAiEnrich ? (
                       <Sparkles size={12} strokeWidth={2} />
                     ) : (
                       <Plus size={12} strokeWidth={2} />
                     )}
                     <span>
-                      {newAiEnrich ||
-                      (newImages.length > 0 && !newTitle.trim())
+                      {createDraftPlan.effectiveAiEnrich
                         ? isZh
                           ? "AI 创建"
                           : "AI Create"

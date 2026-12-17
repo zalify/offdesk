@@ -33,6 +33,7 @@ export interface EnrichingTaskEntry {
   startedAt: number;
   originalTitle: string;
   phase: "uploading" | "analyzing" | "saving";
+  hasImages?: boolean;
 }
 
 export interface TaskAiRewriteRecord {
@@ -53,10 +54,107 @@ export interface TaskAiErrorRecord {
 
 export function isPlaceholderAiTitle(title: string | null | undefined): boolean {
   const t = (title ?? "").trim();
+  const lower = t.toLowerCase();
   return (
     t.includes("正在分析截图") ||
-    t.toLowerCase().includes("analyzing screenshot")
+    t.includes("正在整理任务") ||
+    lower.includes("analyzing screenshot") ||
+    lower.includes("drafting task with ai")
   );
+}
+
+export interface NewTaskDraftPlanInput {
+  parsedTitle: string;
+  rawNotes: string;
+  imageCount: number;
+  aiEnrich: boolean;
+  aiEnrichTouched: boolean;
+  isZh: boolean;
+}
+
+export interface NewTaskDraftPlan {
+  hasTitle: boolean;
+  hasNotes: boolean;
+  hasImages: boolean;
+  canSubmit: boolean;
+  effectiveAiEnrich: boolean;
+  resolvedTitle: string;
+}
+
+export function deriveFallbackTitleFromNotes(rawNotes: string): string {
+  const firstLine =
+    rawNotes
+      .split(/\r?\n/)
+      .map((line) => line.trim().replace(/^[-*#>\d.\s]+/, "").trim())
+      .find(Boolean) ?? rawNotes.trim();
+  if (firstLine.length <= 60) return firstLine;
+  return `${firstLine.slice(0, 59).trimEnd()}…`;
+}
+
+export function resolveNewTaskDraftPlan(
+  input: NewTaskDraftPlanInput,
+): NewTaskDraftPlan {
+  const trimmedTitle = input.parsedTitle.trim();
+  const trimmedNotes = input.rawNotes.trim();
+  const hasTitle = trimmedTitle.length > 0;
+  const hasNotes = trimmedNotes.length > 0;
+  const hasImages = input.imageCount > 0;
+  const canSubmit = hasTitle || hasNotes || hasImages;
+
+  const autoAiForBlankTitle =
+    !hasTitle &&
+    ((hasImages && !hasNotes) ||
+      ((hasImages || hasNotes) && !input.aiEnrichTouched));
+  const effectiveAiEnrich = input.aiEnrich || autoAiForBlankTitle;
+
+  let resolvedTitle = trimmedTitle;
+  if (!hasTitle) {
+    if (effectiveAiEnrich) {
+      resolvedTitle = hasImages
+        ? input.isZh
+          ? "✨ 正在分析截图…"
+          : "✨ Analyzing screenshot…"
+        : input.isZh
+          ? "✨ AI 正在整理任务…"
+          : "✨ Drafting task with AI…";
+    } else if (hasNotes) {
+      resolvedTitle = deriveFallbackTitleFromNotes(trimmedNotes);
+    } else if (hasImages) {
+      resolvedTitle = input.isZh
+        ? "✨ 正在分析截图…"
+        : "✨ Analyzing screenshot…";
+    }
+  }
+
+  return {
+    hasTitle,
+    hasNotes,
+    hasImages,
+    canSubmit,
+    effectiveAiEnrich,
+    resolvedTitle,
+  };
+}
+
+export function resolveTaskAiTargetMachineId(params: {
+  pmBotMachineId?: string | null;
+  primaryMachine?: { id: string; online: boolean } | null;
+  machines: readonly { id: string; online: boolean }[];
+}): string | null {
+  if (params.pmBotMachineId) {
+    const pmMachine = params.machines.find(
+      (m) => m.id === params.pmBotMachineId && m.online,
+    );
+    if (pmMachine) return pmMachine.id;
+  }
+  if (params.primaryMachine?.online) {
+    return params.primaryMachine.id;
+  }
+  return params.machines.find((m) => m.online)?.id ?? null;
+}
+
+export function getCachedTaskAiSettings(): TaskAiSettings {
+  return readCachedSettings();
 }
 
 const SETTINGS_STORAGE_KEY = "odk:task-ai-settings:v1";
@@ -311,12 +409,14 @@ export async function runBackgroundTaskAiEnrich(
   } = params;
 
   const settings = readCachedSettings();
+  const hasImages = attachments.length > 0;
   clearTaskAiError(taskId);
   setTaskEnrichingState(taskId, {
     taskId,
     startedAt: Date.now(),
     originalTitle,
-    phase: attachments.length > 0 ? "uploading" : "analyzing",
+    phase: hasImages ? "uploading" : "analyzing",
+    hasImages,
   });
 
   try {
@@ -360,6 +460,7 @@ export async function runBackgroundTaskAiEnrich(
       startedAt: Date.now(),
       originalTitle,
       phase: "analyzing",
+      hasImages,
     });
 
     const cleanTitle = isPlaceholderAiTitle(originalTitle)
@@ -392,6 +493,7 @@ export async function runBackgroundTaskAiEnrich(
       startedAt: Date.now(),
       originalTitle,
       phase: "saving",
+      hasImages,
     });
 
     const isZh = locale.toLowerCase().startsWith("zh");

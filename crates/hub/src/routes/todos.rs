@@ -683,18 +683,33 @@ async fn prepare_ai_draft(
         }
     }
 
-    let target_machine = body
-        .machine_id
-        .as_deref()
-        .filter(|id| snapshot.machines.iter().any(|m| m.id == *id))
-        .map(ToOwned::to_owned)
-        .or_else(|| {
-            bot_machine_id
-                .as_deref()
-                .filter(|id| snapshot.machines.iter().any(|m| m.id == *id))
-                .map(ToOwned::to_owned)
-        })
-        .or_else(|| snapshot.machines.first().map(|m| m.id.clone()));
+    // When no local screenshots were pre-uploaded to a specific machine, prefer
+    // the configured PM bot's online machine over a generic primary machine hint.
+    let target_machine = if body.image_paths.is_empty() {
+        bot_machine_id
+            .as_deref()
+            .filter(|id| snapshot.machines.iter().any(|m| m.id == *id))
+            .map(ToOwned::to_owned)
+            .or_else(|| {
+                body.machine_id
+                    .as_deref()
+                    .filter(|id| snapshot.machines.iter().any(|m| m.id == *id))
+                    .map(ToOwned::to_owned)
+            })
+            .or_else(|| snapshot.machines.first().map(|m| m.id.clone()))
+    } else {
+        body.machine_id
+            .as_deref()
+            .filter(|id| snapshot.machines.iter().any(|m| m.id == *id))
+            .map(ToOwned::to_owned)
+            .or_else(|| {
+                bot_machine_id
+                    .as_deref()
+                    .filter(|id| snapshot.machines.iter().any(|m| m.id == *id))
+                    .map(ToOwned::to_owned)
+            })
+            .or_else(|| snapshot.machines.first().map(|m| m.id.clone()))
+    };
 
     let Some(machine_id) = target_machine else {
         return Err((
