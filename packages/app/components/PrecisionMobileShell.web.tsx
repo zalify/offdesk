@@ -356,8 +356,21 @@ export function PrecisionMobileShell({
     /Android/i.test(navigator.userAgent);
 
   const [agentWorkspaceOpen, setAgentWorkspaceOpen] = useState(false);
+  const [threadScopeFilter, setThreadScopeFilter] = useState<
+    "all" | "agent" | "adhoc"
+  >("all");
 
   const sortedThreads = useMemo(() => sortActiveThreads(threads), [threads]);
+  const agentByTerminalId = useMemo(() => {
+    const map = new Map<string, PrecisionAgentMember>();
+    for (const a of agents) {
+      if (a.terminalId) map.set(a.terminalId, a);
+      for (const sid of a.sessionIds ?? []) {
+        if (sid) map.set(sid, a);
+      }
+    }
+    return map;
+  }, [agents]);
   const scopedAgents = useMemo(
     () => filterAgentsByUnifiedScope(agents, activeOfficeSpaceId, unifiedSpaces),
     [activeOfficeSpaceId, agents, unifiedSpaces],
@@ -372,9 +385,16 @@ export function PrecisionMobileShell({
       ),
     [activeOfficeSpaceId, agents, sortedThreads, unifiedSpaces],
   );
+  const scopedThreads = useMemo(() => {
+    if (threadScopeFilter === "all") return regularThreads;
+    if (threadScopeFilter === "agent") {
+      return regularThreads.filter((r) => agentByTerminalId.has(r.id));
+    }
+    return regularThreads.filter((r) => !agentByTerminalId.has(r.id));
+  }, [agentByTerminalId, regularThreads, threadScopeFilter]);
   const orderedFlatThreads = useMemo(
-    () => sortThreadsByMode(regularThreads, threadSortMode),
-    [regularThreads, threadSortMode],
+    () => sortThreadsByMode(scopedThreads, threadSortMode),
+    [scopedThreads, threadSortMode],
   );
 
   const activeThread = useMemo(() => {
@@ -390,18 +410,14 @@ export function PrecisionMobileShell({
 
   const activeAgent = useMemo(() => {
     if (activeThread) {
-      const matched = agents.find(
-        (a) =>
-          a.terminalId === activeThread.id ||
-          Boolean(a.sessionIds?.includes(activeThread.id)),
-      );
+      const matched = agentByTerminalId.get(activeThread.id);
       if (matched) return matched;
     }
     if (selectedAgentId) {
       return agents.find((a) => a.id === selectedAgentId) ?? null;
     }
     return null;
-  }, [activeThread, agents, selectedAgentId]);
+  }, [activeThread, agentByTerminalId, agents, selectedAgentId]);
 
   const workspaceAgent = useMemo(() => {
     if (selectedAgentId) {
@@ -882,8 +898,29 @@ export function PrecisionMobileShell({
             </div>
           </div>
 
+          {agents.length > 0 ? (
+            <div className="flex items-center gap-1 px-2 pb-1.5">
+              {(
+                [
+                  { id: "all", label: isZh ? "全部" : "All" },
+                  { id: "agent", label: isZh ? "智能体" : "Agents" },
+                  { id: "adhoc", label: isZh ? "临时" : "Ad-hoc" },
+                ] as const
+              ).map((tab) => (
+                <ActionChip
+                  key={tab.id}
+                  active={threadScopeFilter === tab.id}
+                  onClick={() => setThreadScopeFilter(tab.id)}
+                  className="h-6 px-2.5 text-[11px]"
+                >
+                  {tab.label}
+                </ActionChip>
+              ))}
+            </div>
+          ) : null}
+
           {threadViewMode === "project"
-            ? groupThreadsByProject(regularThreads).map((group) => {
+            ? groupThreadsByProject(scopedThreads).map((group) => {
                 const isCollapsed = Boolean(collapsedProjects[group.key]);
                 const hasMultipleOrNamedWorktrees =
                   group.worktrees.length > 1 ||
@@ -987,6 +1024,7 @@ export function PrecisionMobileShell({
                               const linkedRef = rec.cloudBinding?.cloudRef ?? null;
                               const agentBrand = resolveConversationAgent(rec);
                               const cleanTitle = cleanConversationTitle(rec.title);
+                              const ownerAgent = agentByTerminalId.get(rec.id) ?? null;
                               const ageLabel = formatThreadActivityAge(
                                 rec.updatedAt,
                                 nowMs,
@@ -1017,18 +1055,42 @@ export function PrecisionMobileShell({
                                       setActiveNav("chat");
                                       setDrawerOpen(false);
                                     }}
-                                    className="min-h-[38px] min-w-0 flex-1 px-2 text-[13px]"
+                                    className={cn(
+                                      "min-w-0 flex-1 px-2 text-[13px]",
+                                      ownerAgent
+                                        ? "h-auto min-h-[42px] py-1.5"
+                                        : "min-h-[38px]",
+                                    )}
                                   >
-                                    {linkedRef &&
-                                    !cleanTitle
-                                      .toUpperCase()
-                                      .startsWith(linkedRef.toUpperCase()) ? (
-                                      <span className="shrink-0 font-mono text-[11px] font-semibold text-foreground-muted">
-                                        {linkedRef}
+                                    <span className="flex min-w-0 flex-1 flex-col">
+                                      <span className="flex min-w-0 items-center gap-1.5">
+                                        {linkedRef &&
+                                        !cleanTitle
+                                          .toUpperCase()
+                                          .startsWith(linkedRef.toUpperCase()) ? (
+                                          <span className="shrink-0 font-mono text-[11px] font-semibold text-foreground-muted">
+                                            {linkedRef}
+                                          </span>
+                                        ) : null}
+                                        <span className="min-w-0 flex-1 truncate">
+                                          {cleanTitle}
+                                        </span>
                                       </span>
-                                    ) : null}
-                                    <span className="min-w-0 flex-1 truncate">
-                                      {cleanTitle}
+                                      {ownerAgent ? (
+                                        <span
+                                          data-testid={`precision-mobile-thread-agent-${rec.ref}`}
+                                          className="mt-0.5 inline-flex min-w-0 items-center gap-1 text-[11px] leading-tight text-foreground-muted"
+                                        >
+                                          <AgentAvatarBadge
+                                            agent={ownerAgent}
+                                            size="xs"
+                                            className="size-3.5 rounded-[4px] text-[8.5px]"
+                                          />
+                                          <span className="truncate">
+                                            {ownerAgent.name}
+                                          </span>
+                                        </span>
+                                      ) : null}
                                     </span>
                                   </NavRow>
                                   {onDeleteThread ? (
@@ -1062,6 +1124,7 @@ export function PrecisionMobileShell({
                 const linkedRef = rec.cloudBinding?.cloudRef ?? null;
                 const agentBrand = resolveConversationAgent(rec);
                 const cleanTitle = cleanConversationTitle(rec.title);
+                const ownerAgent = agentByTerminalId.get(rec.id) ?? null;
                 const ageLabel = formatThreadActivityAge(
                   rec.updatedAt,
                   nowMs,
@@ -1086,18 +1149,40 @@ export function PrecisionMobileShell({
                         setActiveNav("chat");
                         setDrawerOpen(false);
                       }}
-                      className="min-h-[38px] min-w-0 flex-1 text-[13px]"
+                      className={cn(
+                        "min-w-0 flex-1 text-[13px]",
+                        ownerAgent
+                          ? "h-auto min-h-[42px] py-1.5"
+                          : "min-h-[38px]",
+                      )}
                     >
-                      {linkedRef &&
-                      !cleanTitle
-                        .toUpperCase()
-                        .startsWith(linkedRef.toUpperCase()) ? (
-                        <span className="shrink-0 font-mono text-[11px] font-semibold text-foreground-muted">
-                          {linkedRef}
+                      <span className="flex min-w-0 flex-1 flex-col">
+                        <span className="flex min-w-0 items-center gap-1.5">
+                          {linkedRef &&
+                          !cleanTitle
+                            .toUpperCase()
+                            .startsWith(linkedRef.toUpperCase()) ? (
+                            <span className="shrink-0 font-mono text-[11px] font-semibold text-foreground-muted">
+                              {linkedRef}
+                            </span>
+                          ) : null}
+                          <span className="min-w-0 flex-1 truncate">
+                            {cleanTitle}
+                          </span>
                         </span>
-                      ) : null}
-                      <span className="min-w-0 flex-1 truncate">
-                        {cleanTitle}
+                        {ownerAgent ? (
+                          <span
+                            data-testid={`precision-mobile-thread-agent-${rec.ref}`}
+                            className="mt-0.5 inline-flex min-w-0 items-center gap-1 text-[11px] leading-tight text-foreground-muted"
+                          >
+                            <AgentAvatarBadge
+                              agent={ownerAgent}
+                              size="xs"
+                              className="size-3.5 rounded-[4px] text-[8.5px]"
+                            />
+                            <span className="truncate">{ownerAgent.name}</span>
+                          </span>
+                        ) : null}
                       </span>
                     </NavRow>
                     {onDeleteThread ? (
@@ -1610,41 +1695,71 @@ export function PrecisionMobileShell({
               <Menu size={18} strokeWidth={1.8} />
             </IconButton>
           )}
-          <div className="flex min-w-0 items-center gap-1.5">
+          <div className="flex min-w-0 items-center gap-2">
             {showingConversation && activeAgent ? (
               <AgentAvatarBadge agent={activeAgent} size="xs" />
             ) : showingBotsWorkspace && workspaceAgent ? (
               <AgentAvatarBadge agent={workspaceAgent} size="xs" />
             ) : null}
-            <span className="truncate text-sm font-semibold text-foreground">
-              {showingBotsRoster
-                ? `${isZh ? "智能体" : "Agents"}${scopedAgents.length > 0 ? ` (${scopedAgents.length})` : ""}`
-                : showingBotsWorkspace
-                  ? workspaceAgent?.name ?? (isZh ? "智能体" : "Agent")
-                  : showingConversation
-                    ? activeAgent?.name ??
-                      (activeThread
-                        ? cleanConversationTitle(
-                            activeThread.title,
-                            formatThreadDisplayRef(activeThread),
-                          )
-                        : "ODK")
-                    : activeNav === "tasks"
-                      ? isZh
-                        ? "任务"
-                        : "Tasks"
-                      : activeNav === "docs"
-                        ? isZh
-                          ? "产出"
-                          : "Artifacts"
-                        : activeNav === "files"
+            {(() => {
+              const mobileThreadTitle = activeThread
+                ? cleanConversationTitle(
+                    activeThread.title,
+                    formatThreadDisplayRef(activeThread),
+                  )
+                : "";
+              const mobileHasDistinctTitle = Boolean(
+                showingConversation &&
+                  activeAgent &&
+                  mobileThreadTitle &&
+                  mobileThreadTitle.trim().toLowerCase() !==
+                    activeAgent.name.trim().toLowerCase(),
+              );
+              if (showingConversation && activeAgent && mobileHasDistinctTitle) {
+                return (
+                  <div className="flex min-w-0 flex-col justify-center">
+                    <span
+                      data-testid="precision-mobile-header-thread-title"
+                      className="truncate text-[13.5px] font-semibold leading-tight text-foreground"
+                    >
+                      {mobileThreadTitle}
+                    </span>
+                    <span
+                      data-testid="precision-mobile-header-agent-name"
+                      className="truncate text-[11px] leading-tight text-foreground-muted"
+                    >
+                      {activeAgent.name}
+                    </span>
+                  </div>
+                );
+              }
+              return (
+                <span className="truncate text-sm font-semibold text-foreground">
+                  {showingBotsRoster
+                    ? `${isZh ? "智能体" : "Agents"}${scopedAgents.length > 0 ? ` (${scopedAgents.length})` : ""}`
+                    : showingBotsWorkspace
+                      ? workspaceAgent?.name ?? (isZh ? "智能体" : "Agent")
+                      : showingConversation
+                        ? activeAgent?.name ??
+                          (mobileThreadTitle || "ODK")
+                        : activeNav === "tasks"
                           ? isZh
-                            ? "文件"
-                            : "Files"
-                          : isZh
-                            ? "设置"
-                            : "Settings"}
-            </span>
+                            ? "任务"
+                            : "Tasks"
+                          : activeNav === "docs"
+                            ? isZh
+                              ? "产出"
+                              : "Artifacts"
+                            : activeNav === "files"
+                              ? isZh
+                                ? "文件"
+                                : "Files"
+                              : isZh
+                                ? "设置"
+                                : "Settings"}
+                </span>
+              );
+            })()}
           </div>
         </div>
 

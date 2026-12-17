@@ -13,6 +13,7 @@ import {
   cleanConversationTitle,
   resolveConversationAgent,
 } from "./PrecisionAgentIcon.web";
+import { AgentAvatarBadge } from "./PrecisionAgentDialogs.web";
 import {
   Button,
   IconButton,
@@ -86,6 +87,21 @@ export function PrecisionLiveChatHeader({
     }
   };
 
+  const cleanTitle = activeThread
+    ? cleanConversationTitle(activeThread.title, isZh ? "新对话" : "New chat")
+    : "";
+  const showDisplayRef = Boolean(
+    displayRef &&
+      (!cleanTitle ||
+        !cleanTitle.toUpperCase().startsWith(displayRef.toUpperCase())),
+  );
+  const hasDistinctThreadTitle = Boolean(
+    activeAgent &&
+      activeThread &&
+      cleanTitle &&
+      cleanTitle.trim().toLowerCase() !== activeAgent.name.trim().toLowerCase(),
+  );
+
   return (
     <>
       {!hideHeader ? (
@@ -98,20 +114,96 @@ export function PrecisionLiveChatHeader({
               : undefined
           }
         >
-          <div className="flex min-w-0 items-center gap-2">
+          <div className="flex min-w-0 flex-1 items-center gap-2.5">
             {activeAgent ? (
               <>
-                <span className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-[7px] bg-brand-soft text-xs font-semibold text-brand">
-                  {(activeAgent.name.trim()[0] ?? "A").toUpperCase()}
-                </span>
-                <span className="shrink-0 text-sm font-semibold text-foreground">
-                  {activeAgent.name}
-                </span>
-                {activeAgent.role ? (
-                  <span className="truncate text-[12.5px] text-foreground-muted">
-                    · {activeAgent.role}
-                  </span>
-                ) : null}
+                <AgentAvatarBadge agent={activeAgent} size="sm" />
+                <div className="flex min-w-0 flex-1 flex-col justify-center">
+                  {editingTitle && activeThread ? (
+                    <Input
+                      value={titleDraft}
+                      onChange={(e) => setTitleDraft(e.target.value)}
+                      onBlur={commitTitle}
+                      onKeyDown={(e) => {
+                        if (isImeComposingEvent(e)) return;
+                        if (e.key === "Enter") {
+                          e.preventDefault();
+                          commitTitle();
+                        } else if (e.key === "Escape") {
+                          e.preventDefault();
+                          setEditingTitle(false);
+                        }
+                      }}
+                      autoFocus
+                      style={{ WebkitAppRegion: "no-drag" } as React.CSSProperties}
+                      className="h-7 max-w-[280px] text-sm font-semibold"
+                      data-testid="precision-header-rename-input"
+                    />
+                  ) : (
+                    <div
+                      className="group/title flex min-w-0 items-center gap-1.5"
+                      style={
+                        onRenameThread && activeThread
+                          ? ({ WebkitAppRegion: "no-drag" } as React.CSSProperties)
+                          : undefined
+                      }
+                    >
+                      {hasDistinctThreadTitle && showDisplayRef ? (
+                        <span className="shrink-0 font-mono text-xs font-semibold text-foreground-secondary">
+                          {displayRef}
+                        </span>
+                      ) : null}
+                      <span
+                        data-testid="precision-header-thread-title"
+                        onDoubleClick={startEditingTitle}
+                        title={
+                          onRenameThread && activeThread
+                            ? isZh
+                              ? "双击修改对话标题"
+                              : "Double-click to rename"
+                            : hasDistinctThreadTitle
+                              ? cleanTitle
+                              : activeAgent.name
+                        }
+                        className="truncate text-[13.5px] font-semibold leading-tight text-foreground"
+                      >
+                        {hasDistinctThreadTitle ? cleanTitle : activeAgent.name}
+                      </span>
+                      {onRenameThread && activeThread ? (
+                        <IconButton
+                          variant="ghost"
+                          size="icon-xs"
+                          onClick={startEditingTitle}
+                          title={isZh ? "修改对话标题" : "Rename conversation"}
+                          aria-label={isZh ? "修改对话标题" : "Rename conversation"}
+                          data-testid="precision-header-rename-btn"
+                          className="h-5 w-5 shrink-0 rounded text-foreground-muted opacity-0 transition-opacity hover:bg-surface-hover/60 hover:text-foreground group-hover/title:opacity-100 focus-visible:opacity-100"
+                        >
+                          <Pencil size={12} strokeWidth={1.8} />
+                        </IconButton>
+                      ) : null}
+                    </div>
+                  )}
+                  {hasDistinctThreadTitle || activeAgent.role ? (
+                    <div className="flex min-w-0 items-center gap-1 text-[11.5px] leading-tight text-foreground-muted">
+                      {hasDistinctThreadTitle ? (
+                        <span
+                          data-testid="precision-header-agent-name"
+                          className="shrink-0 font-medium text-foreground-secondary"
+                        >
+                          {activeAgent.name}
+                        </span>
+                      ) : null}
+                      {activeAgent.role ? (
+                        <span className="truncate">
+                          {hasDistinctThreadTitle
+                            ? `· ${activeAgent.role}`
+                            : activeAgent.role}
+                        </span>
+                      ) : null}
+                    </div>
+                  ) : null}
+                </div>
               </>
             ) : (
               <>
@@ -126,7 +218,7 @@ export function PrecisionLiveChatHeader({
                     size="xs"
                   />
                 )}
-                {displayRef ? (
+                {showDisplayRef ? (
                   <span className="shrink-0 font-mono text-xs font-semibold text-foreground-secondary">
                     {displayRef}
                   </span>
@@ -161,6 +253,7 @@ export function PrecisionLiveChatHeader({
                     }
                   >
                     <span
+                      data-testid="precision-header-thread-title"
                       onDoubleClick={startEditingTitle}
                       title={
                         onRenameThread && activeThread
@@ -172,10 +265,7 @@ export function PrecisionLiveChatHeader({
                       className="truncate text-sm font-semibold text-foreground"
                     >
                       {activeThread
-                        ? cleanConversationTitle(
-                            activeThread.title,
-                            isZh ? "新对话" : "New chat",
-                          )
+                        ? cleanTitle
                         : isZh
                           ? "新建对话"
                           : "Start a new chat"}
