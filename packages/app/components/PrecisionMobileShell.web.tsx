@@ -1328,6 +1328,17 @@ export function PrecisionMobileShell({
               cloudSignedIn={cloudSignedIn}
               onPromoteSpaceToCloud={onPromoteSpaceToCloud}
               cloudTeamMembers={cloudTeamMembers}
+              selectedAgentId={selectedAgentId}
+              renderAgentWorkspace={renderAgentWorkspace}
+              onSelectAgent={(agent) => {
+                setSelectedAgentId(agent.id);
+                onSelectAgent?.(agent);
+              }}
+              onOpenThread={(record) => {
+                onSelectThread(record);
+                setAgentWorkspaceOpen(false);
+                setBotChatOpen(true);
+              }}
               onOpenAgentWorkspace={(agent) => {
                 setSelectedAgentId(agent.id);
                 onSelectAgent?.(agent);
@@ -1341,7 +1352,7 @@ export function PrecisionMobileShell({
               onOpenAgentChat={(agent) => {
                 setSelectedAgentId(agent.id);
                 onSelectAgent?.(agent);
-                const matched = threads.find(
+                const matched = sortedThreads.find(
                   (t) =>
                     t.id === agent.terminalId ||
                     agent.sessionIds?.includes(t.id),
@@ -1367,7 +1378,7 @@ export function PrecisionMobileShell({
                   className="gap-1 px-1.5 font-semibold text-foreground-secondary hover:text-foreground"
                 >
                   <ChevronLeft size={14} />
-                  <span>{isZh ? "像素空间" : "Pixel Space"}</span>
+                  <span>{isZh ? "智能体团队" : "AI Team"}</span>
                 </Button>
                 <span className="truncate text-xs font-medium text-foreground-muted">
                   {workspaceAgent.name}
@@ -1689,6 +1700,7 @@ export function PrecisionMobileShell({
             data-testid="precision-mobile-bots-page"
           >
             <PrecisionPixelOffice
+              compact
               agents={agents}
               spaces={spaces}
               unifiedSpaces={unifiedSpaces}
@@ -1715,7 +1727,7 @@ export function PrecisionMobileShell({
               onOpenAgentChat={(agent) => {
                 setSelectedAgentId(agent.id);
                 onSelectAgent?.(agent);
-                const matched = threads.find(
+                const matched = sortedThreads.find(
                   (t) =>
                     t.id === agent.terminalId ||
                     agent.sessionIds?.includes(t.id),

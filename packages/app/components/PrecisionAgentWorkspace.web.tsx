@@ -202,11 +202,11 @@ export function PrecisionAgentWorkspace({
 
   return (
     <div
-      className="flex h-full min-h-0 flex-1 flex-col overflow-hidden bg-background-secondary"
+      className="@container flex h-full min-h-0 flex-1 flex-col overflow-hidden bg-background-secondary"
       data-testid="precision-agent-workspace"
     >
       {/* Top Identity Header */}
-      <header className="shrink-0 border-b border-border-outline bg-surface px-6 pt-5 pb-3.5">
+      <header className="shrink-0 border-b border-border-outline bg-surface px-4 pt-3.5 pb-3 @[600px]:px-6 @[600px]:pt-5 @[600px]:pb-3.5">
         <div className="flex flex-wrap items-start justify-between gap-3">
           <div className="flex min-w-0 items-center gap-3">
             <span className="inline-flex size-10 shrink-0 items-center justify-center rounded-xl bg-foreground text-base font-bold text-background shadow-xs">
@@ -270,7 +270,7 @@ export function PrecisionAgentWorkspace({
         </div>
 
         {/* Workspace Sub-tabs */}
-        <div className="mt-4">
+        <div className="mt-3 overflow-x-auto @[600px]:mt-4">
           <Tabs
             value={activeTab}
             onValueChange={(v) => setActiveTab(v as AgentWorkspaceTab)}
@@ -325,7 +325,7 @@ export function PrecisionAgentWorkspace({
       {/* Body */}
       <div className="min-h-0 flex-1 overflow-y-auto">
         {activeTab === "sessions" ? (
-          <div className="mx-auto flex w-full max-w-[820px] flex-col gap-5 px-6 py-5">
+          <div className="mx-auto flex w-full max-w-[820px] flex-col gap-4 px-4 py-4 @[600px]:gap-5 @[600px]:px-6 @[600px]:py-5">
             {/* Quick-launch bar — native Coss UI Input + Button */}
             <div className="flex items-center gap-2">
               <div className="min-w-0 flex-1">
