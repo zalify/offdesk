@@ -153,7 +153,7 @@ describe("buildThreadLiveActivityMap", () => {
     });
     expect(map.get("t-tool")).toMatchObject({
       state: "working",
-      summary: "Edit: PrecisionFileToolbar.web.tsx",
+      summary: "正在编辑 PrecisionFileToolbar.web.tsx",
       isTooling: true,
     });
     expect(map.has("t-idle")).toBe(false);
@@ -288,16 +288,103 @@ describe("buildThreadLiveActivityMap", () => {
     expect(map.has("t-stale")).toBe(false);
     // Finished agent reply newer than run.updated_at_ms is NOT falsely marked working
     expect(map.has("t-finished")).toBe(false);
-    // Background non-active thread gets exact tool summary from backgroundTail
+    // Background non-active thread gets humanized tool summary from backgroundTail
     expect(map.get("t-bg-tool")).toMatchObject({
       state: "working",
-      summary: "Bash: curl -s https://app.zalify.com/health",
+      summary: "正在执行 curl -s https://app.zalify.com/health",
       isTooling: true,
     });
     // Live CLI terminal title surfaces cleanly (with spinner glyph stripped)
     expect(map.get("t-title")).toMatchObject({
       state: "working",
       summary: "Checking Shopify metafield cache",
+    });
+  });
+
+  it("filters out raw env OFFDESK_RUN_ID / CLI launch titles and humanizes JSON tool args", () => {
+    const snapshot: BrowserStateSnapshot = {
+      snapshot_seq: 3,
+      machines: [],
+      terminals: [
+        {
+          id: "t-raw-env",
+          machine_id: "mac-1",
+          title:
+            "env OFFDESK_RUN_ID=ccc50db3-7e38-440c-934d-17789199664e agy -i",
+          cwd: "/srv/app",
+          cols: 120,
+          rows: 30,
+          reachable: true,
+          last_activity_ms: now - 3_000,
+        },
+        {
+          id: "t-json-tool",
+          machine_id: "mac-1",
+          title: "agy --model gemini --effort high",
+          cwd: "/srv/app",
+          cols: 120,
+          rows: 30,
+          reachable: true,
+          last_activity_ms: now - 2_000,
+        },
+      ],
+      machine_stats: [],
+      control_leases: [],
+      agent_runs: [
+        {
+          id: "r-raw-env",
+          machine_id: "mac-1",
+          terminal_id: "t-raw-env",
+          agent: "antigravity",
+          cwd: "/srv/app",
+          status: "working",
+          title:
+            "env OFFDESK_RUN_ID=ccc50db3-7e38-440c-934d-17789199664e agy -i",
+          started_at_ms: now - 15_000,
+          updated_at_ms: now - 3_000,
+        },
+        {
+          id: "r-json-tool",
+          machine_id: "mac-1",
+          terminal_id: "t-json-tool",
+          agent: "antigravity",
+          cwd: "/srv/app",
+          status: "working",
+          started_at_ms: now - 15_000,
+          updated_at_ms: now - 2_000,
+        },
+      ],
+    };
+
+    const map = buildThreadLiveActivityMap({
+      threads: [
+        makeThread("t-raw-env", "OFF-173", now - 3_000),
+        makeThread("t-json-tool", "AI 助手", now - 2_000),
+      ],
+      hubSnapshot: snapshot,
+      transcriptsByThread: {
+        "t-json-tool": [
+          {
+            id: "m-json",
+            role: "tool",
+            tool_name: "read_file",
+            text: JSON.stringify({ Path: "/Users/dev/app/PrecisionSidebar.web.tsx" }),
+            at_ms: now - 2_000,
+          },
+        ],
+      },
+      isZh: true,
+      nowMs: now,
+    });
+
+    expect(map.get("t-raw-env")).toMatchObject({
+      state: "working",
+      summary: "正在思考与执行…",
+    });
+    expect(map.get("t-json-tool")).toMatchObject({
+      state: "working",
+      summary: "正在读取 PrecisionSidebar.web.tsx",
+      isTooling: true,
     });
   });
 });

@@ -39,6 +39,10 @@ const GENERIC_TITLES = new Set([
   "offdesk",
 ]);
 
+const UUID_RE = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i;
+const RAW_CLI_LAUNCH_RE =
+  /^(?:env\s+|(?:\/[^\s]+\/)?(?:agy|claude|codex|zsh|bash|sh|fish|node|npx|pnpm)\b)|(?:OFFDESK_[A-Z0-9_]+=)|(?:--(?:model|effort|resume|permission|session|dangerously|append-system-prompt)\b)|(?:\s-i(?:\s|$))/i;
+
 function cleanSingleLine(raw?: string | null): string {
   if (!raw) return "";
   return raw
@@ -53,21 +57,167 @@ function stripLeadingSpinnerGlyphs(raw: string): string {
     .trim();
 }
 
+function shortBasename(rawPath: string): string {
+  const clean = rawPath.trim().replace(/^["'`]|["'`]$/g, "");
+  if (!clean) return "";
+  const parts = clean.split("/").filter(Boolean);
+  return parts[parts.length - 1] ?? clean;
+}
+
+function cleanShellSnippet(rawCmd: string): string {
+  let cmd = cleanSingleLine(rawCmd);
+  // Strip leading `cd /some/path && ` prefixes and leading `VAR=val ` env assignments
+  cmd = cmd.replace(/^cd\s+(?:"[^"]*"|'[^']*'|[^\s;&]+)\s*&&\s*/i, "");
+  cmd = cmd.replace(/^(?:env\s+)?(?:[A-Z_][A-Z0-9_]*=(?:"[^"]*"|'[^']*'|[^\s]+)\s+)+/i, "");
+  if (!cmd || UUID_RE.test(cmd) || /OFFDESK_RUN_ID/i.test(cmd)) return "";
+  return cmd.length > 42 ? `${cmd.slice(0, 42)}…` : cmd;
+}
+
+function tryParseJsonRecord(raw: string): Record<string, unknown> | null {
+  const trimmed = raw.trim();
+  if (!trimmed.startsWith("{") || !trimmed.endsWith("}")) return null;
+  try {
+    const parsed = JSON.parse(trimmed);
+    if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+      return parsed as Record<string, unknown>;
+    }
+  } catch {
+    // ignore non-JSON body
+  }
+  return null;
+}
+
 function summarizeToolMessage(
   msg: TerminalTranscriptMessage,
   isZh: boolean,
 ): string {
   const toolName = cleanSingleLine(msg.tool_name);
-  const body = cleanSingleLine(msg.text);
-  if (toolName && body && body.toLowerCase() !== toolName.toLowerCase()) {
-    const compactBody = body.length > 72 ? `${body.slice(0, 72)}…` : body;
+  const rawBody = cleanSingleLine(msg.text);
+  const lower = toolName.toLowerCase();
+  const jsonArgs = rawBody ? tryParseJsonRecord(rawBody) : null;
+
+  const strField = (...keys: string[]): string => {
+    if (!jsonArgs) return "";
+    for (const k of keys) {
+      const v = jsonArgs[k];
+      if (typeof v === "string" && v.trim()) return cleanSingleLine(v);
+    }
+    return "";
+  };
+
+  // Explicit human summary field from tool call (e.g. run_command's toolSummary)
+  const explicitSummary = strField("toolSummary", "description", "Description");
+  if (explicitSummary && !RAW_CLI_LAUNCH_RE.test(explicitSummary)) {
+    return explicitSummary.length > 48
+      ? `${explicitSummary.slice(0, 48)}…`
+      : explicitSummary;
+  }
+
+  // Read / view file
+  if (
+    lower === "read" ||
+    lower === "read_file" ||
+    lower === "view_file" ||
+    lower === "view_file_outline"
+  ) {
+    const target = shortBasename(
+      strField("Path", "file_path", "path") || (!jsonArgs ? rawBody : ""),
+    );
+    if (target) return isZh ? `正在读取 ${target}` : `Reading ${target}`;
+    return isZh ? "正在读取文件…" : "Reading file…";
+  }
+
+  // Edit / write file
+  if (
+    lower === "edit" ||
+    lower === "edit_file" ||
+    lower === "multiedit" ||
+    lower === "write" ||
+    lower === "write_file" ||
+    lower === "replace_file_content"
+  ) {
+    const target = shortBasename(
+      strField("Path", "file_path", "path", "TargetFile") ||
+        (!jsonArgs ? rawBody : ""),
+    );
+    if (target) return isZh ? `正在编辑 ${target}` : `Editing ${target}`;
+    return isZh ? "正在修改代码…" : "Editing code…";
+  }
+
+  // Shell / command
+  if (
+    lower === "bash" ||
+    lower === "run_command" ||
+    lower === "shell" ||
+    lower === "exec" ||
+    lower === "terminal"
+  ) {
+    const cmd = cleanShellSnippet(
+      strField("CommandLine", "command", "cmd") || (!jsonArgs ? rawBody : ""),
+    );
+    if (cmd) return isZh ? `正在执行 ${cmd}` : `Running ${cmd}`;
+    return isZh ? "正在执行终端命令…" : "Running command…";
+  }
+
+  // Search / grep / glob
+  if (
+    lower === "grep" ||
+    lower === "glob" ||
+    lower === "grep_search" ||
+    lower === "find_by_name" ||
+    lower === "search"
+  ) {
+    const pattern =
+      strField("Query", "pattern", "query", "Pattern") ||
+      (!jsonArgs ? rawBody : "");
+    const cleanPat = pattern.length > 32 ? `${pattern.slice(0, 32)}…` : pattern;
+    if (cleanPat) return isZh ? `正在搜索 ${cleanPat}` : `Searching ${cleanPat}`;
+    return isZh ? "正在搜索代码…" : "Searching codebase…";
+  }
+
+  // Web search / fetch
+  if (lower.includes("web") || lower === "search_web") {
+    const q = strField("query", "Query", "url");
+    if (q && !q.startsWith("http")) {
+      const compact = q.length > 32 ? `${q.slice(0, 32)}…` : q;
+      return isZh ? `正在检索 ${compact}` : `Searching ${compact}`;
+    }
+    return isZh ? "正在联网检索…" : "Searching web…";
+  }
+
+  // Plan / task updates
+  if (lower === "todowrite" || lower === "update_steps") {
+    return isZh ? "正在更新执行步骤…" : "Updating plan…";
+  }
+
+  // Sub-agent delegation
+  if (lower === "agent" || lower === "task" || lower === "invoke_subagent") {
+    const role = strField("Role", "description", "subagent_type");
+    if (role) return isZh ? `正在协作：${role}` : `Delegating: ${role}`;
+    return isZh ? "正在调度子智能体…" : "Running sub-agent…";
+  }
+
+  // MCP tools (strip `mcp__server__` noise)
+  if (lower.startsWith("mcp__")) {
+    const parts = toolName.split("__").filter(Boolean);
+    const nice = parts[parts.length - 1] ?? toolName;
+    return isZh ? `正在调用 ${nice}` : `Calling ${nice}`;
+  }
+
+  // Generic tool with safe non-JSON non-CLI body
+  if (
+    toolName &&
+    rawBody &&
+    !jsonArgs &&
+    !RAW_CLI_LAUNCH_RE.test(rawBody) &&
+    !UUID_RE.test(rawBody) &&
+    rawBody.toLowerCase() !== lower
+  ) {
+    const compactBody = rawBody.length > 42 ? `${rawBody.slice(0, 42)}…` : rawBody;
     return `${toolName}: ${compactBody}`;
   }
   if (toolName) {
     return isZh ? `正在调用 ${toolName}` : `Running ${toolName}`;
-  }
-  if (body) {
-    return body.length > 72 ? `${body.slice(0, 72)}…` : body;
   }
   return isZh ? "正在执行工具…" : "Running tool…";
 }
@@ -91,7 +241,10 @@ function extractDynamicRunTitle(
     if (lower === threadTitleNorm) continue;
     if (cwdBase && lower === cwdBase) continue;
     if (cleaned.startsWith("/") || cleaned.startsWith("~/")) continue;
-    return cleaned.length > 72 ? `${cleaned.slice(0, 72)}…` : cleaned;
+    // Never surface raw PTY launch commands, env vars, UUIDs, or CLI flags
+    if (RAW_CLI_LAUNCH_RE.test(cleaned) || UUID_RE.test(cleaned)) continue;
+    if (/^[a-z0-9._-]+@[a-z0-9._-]+:/i.test(cleaned)) continue;
+    return cleaned.length > 56 ? `${cleaned.slice(0, 56)}…` : cleaned;
   }
   return "";
 }
