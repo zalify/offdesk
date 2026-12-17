@@ -31,6 +31,7 @@ import LoginScreen from "./login";
 import { DesktopGate } from "../components/DesktopSetup.web";
 import { BootScreen } from "../components/BootScreen.web";
 import { AndroidUpdateNotification } from "../components/AndroidUpdateNotification";
+import { DesktopUpdateNotification } from "../components/DesktopUpdateNotification.web";
 import { IosUpdateNotification } from "../components/IosUpdateNotification";
 import {
   Badge,
@@ -176,6 +177,7 @@ export default function RootLayout() {
               <AuthGate />
               <AndroidUpdateNotification />
               <IosUpdateNotification />
+              <DesktopUpdateNotification />
               <UiUpdateLifecycle />
             </AuthProvider>
           </ThemeProvider>
