@@ -2,6 +2,7 @@
 // installs it in place; iPhone hands over to TestFlight.
 
 import type { ReactNode } from "react";
+import { useI18n } from "@/lib/i18n";
 import { useKeyBarClearance } from "@/lib/updateCardPlacement";
 import { Badge, Button, CardFrame, CardPanel } from "@/components/odk-ui";
 
@@ -28,6 +29,8 @@ export function AppUpdateCard({
   onLater: () => void;
   testId?: string;
 }) {
+  const { locale } = useI18n();
+  const isZh = locale === "zh-CN";
   const bottom = useKeyBarClearance(true);
   return (
     <div
@@ -52,7 +55,7 @@ export function AppUpdateCard({
             </span>
             {current ? (
               <Badge variant="secondary" className="shrink-0 font-mono">
-                You have {current}
+                {isZh ? `当前 v${current}` : `You have ${current}`}
               </Badge>
             ) : null}
           </div>
@@ -77,7 +80,7 @@ export function AppUpdateCard({
               disabled={busy}
               className="shrink-0"
             >
-              Later
+              {isZh ? "稍后" : "Later"}
             </Button>
           </div>
         </CardPanel>

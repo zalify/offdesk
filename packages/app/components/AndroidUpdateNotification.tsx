@@ -1,4 +1,5 @@
 import { useEffect, useState, useSyncExternalStore } from "react";
+import { useI18n } from "@/lib/i18n";
 import {
   isAndroidApp,
   getAndroidUpdateState,
@@ -11,6 +12,8 @@ import { AppUpdateCard } from "./AppUpdateCard.web";
 
 /** Mounted above auth so an outdated App can update even without a working Hub. */
 export function AndroidUpdateNotification() {
+  const { locale } = useI18n();
+  const isZh = locale === "zh-CN";
   const state = useSyncExternalStore(
     subscribeAndroidUpdates,
     getAndroidUpdateState,
@@ -45,7 +48,9 @@ export function AndroidUpdateNotification() {
 
   const progress =
     state.busy === "installing"
-      ? "Preparing update… Confirm on Android and wait for the download."
+      ? isZh
+        ? "正在准备更新… 请在系统弹窗中确认并等待下载完成。"
+        : "Preparing update… Confirm on Android and wait for the download."
       : null;
   const status = progress ?? state.message;
 
@@ -54,7 +59,11 @@ export function AndroidUpdateNotification() {
       testId="android-update-toast"
       version={state.version}
       current={current}
-      note="Signed and checked before it installs; pairing is kept."
+      note={
+        isZh
+          ? "安装包已签名校验，更新后配对与会话配置保持不变。"
+          : "Signed and checked before it installs; pairing is kept."
+      }
       status={
         status || state.error ? (
           <div className="flex flex-col gap-1 text-xs leading-relaxed text-foreground">
@@ -70,7 +79,15 @@ export function AndroidUpdateNotification() {
           </div>
         ) : null
       }
-      actionLabel={state.busy === "installing" ? "Installing…" : "Install"}
+      actionLabel={
+        state.busy === "installing"
+          ? isZh
+            ? "正在安装…"
+            : "Installing…"
+          : isZh
+            ? "立即安装"
+            : "Install"
+      }
       busy={!!state.busy}
       onAction={() => void installAndroidUpdate()}
       onLater={dismissAndroidUpdate}

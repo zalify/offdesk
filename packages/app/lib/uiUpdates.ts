@@ -98,28 +98,34 @@ export function getUiDownloadPercent(status: UiStatus | null): number | null {
   return Math.min(100, Math.round((downloaded / total) * 100));
 }
 
+function isZhUiLocale(): boolean {
+  if (typeof document === "undefined") return false;
+  return (document.documentElement?.lang || "").toLowerCase().startsWith("zh");
+}
+
 /** Format human-readable OTA download progress (e.g. `Updating UI 42% (1.2 / 2.8 MB)…`). */
-export function formatUiProgress(status: UiStatus): string {
+export function formatUiProgress(status: UiStatus, isZh = isZhUiLocale()): string {
   const downloaded = Math.max(0, status.downloadedBytes ?? 0);
   const total = status.totalBytes;
+  const prefix = isZh ? "正在更新界面" : "Updating UI";
   if (typeof total === "number" && total > 0) {
     const pct = Math.min(100, Math.round((downloaded / total) * 100));
     if (total >= 1024 * 1024) {
       const dlMb = (downloaded / (1024 * 1024)).toFixed(1);
       const totalMb = (total / (1024 * 1024)).toFixed(1);
-      return `Updating UI ${pct}% (${dlMb} / ${totalMb} MB)…`;
+      return `${prefix} ${pct}% (${dlMb} / ${totalMb} MB)…`;
     }
     const dlKb = Math.round(downloaded / 1024);
     const totalKb = Math.max(1, Math.round(total / 1024));
-    return `Updating UI ${pct}% (${dlKb} / ${totalKb} KB)…`;
+    return `${prefix} ${pct}% (${dlKb} / ${totalKb} KB)…`;
   }
   if (downloaded > 0) {
     if (downloaded >= 1024 * 1024) {
-      return `Updating UI (${(downloaded / (1024 * 1024)).toFixed(1)} MB)…`;
+      return `${prefix} (${(downloaded / (1024 * 1024)).toFixed(1)} MB)…`;
     }
-    return `Updating UI (${Math.round(downloaded / 1024)} KB)…`;
+    return `${prefix} (${Math.round(downloaded / 1024)} KB)…`;
   }
-  return "Updating UI…";
+  return `${prefix}…`;
 }
 
 /**
@@ -143,15 +149,19 @@ function stopCountdown() {
 }
 
 function showCountdownNotice(version: string, seconds: number) {
-  showNotice(`UI updated · reloading in ${seconds}s…`, {
-    id: UI_OTA_NOTICE_ID,
-    timeoutMs: 0,
-    dismissOnClick: false,
-    action: {
-      label: "Cancel",
-      run: () => cancelAutoReload(version),
+  const zh = isZhUiLocale();
+  showNotice(
+    zh ? `界面已更新 · ${seconds} 秒后重载…` : `UI updated · reloading in ${seconds}s…`,
+    {
+      id: UI_OTA_NOTICE_ID,
+      timeoutMs: 0,
+      dismissOnClick: false,
+      action: {
+        label: zh ? "取消" : "Cancel",
+        run: () => cancelAutoReload(version),
+      },
     },
-  });
+  );
 }
 
 function syncOtaUx() {
@@ -173,7 +183,7 @@ function syncOtaUx() {
     if (state.countdownSec !== null || state.deferredByBlocker) {
       publish({ countdownSec: null, deferredByBlocker: false });
     }
-    showNotice("Reloading UI…", {
+    showNotice(isZhUiLocale() ? "正在重载界面…" : "Reloading UI…", {
       id: UI_OTA_NOTICE_ID,
       timeoutMs: 0,
       dismissOnClick: false,
@@ -199,7 +209,7 @@ function syncOtaUx() {
     if (state.countdownSec !== null || state.deferredByBlocker) {
       publish({ countdownSec: null, deferredByBlocker: false });
     }
-    showNotice("Verifying UI update…", {
+    showNotice(isZhUiLocale() ? "正在校验界面更新包…" : "Verifying UI update…", {
       id: UI_OTA_NOTICE_ID,
       timeoutMs: 0,
       dismissOnClick: false,
@@ -223,15 +233,21 @@ function syncOtaUx() {
       if (state.countdownSec !== null || state.deferredByBlocker) {
         publish({ countdownSec: null, deferredByBlocker: false });
       }
-      showNotice(`Interface ${pending} is ready. Restart the app to apply.`, {
-        id: UI_OTA_NOTICE_ID,
-        timeoutMs: 0,
-        dismissOnClick: false,
-        action: {
-          label: "Got it",
-          run: () => cancelAutoReload(pending),
+      const zh = isZhUiLocale();
+      showNotice(
+        zh
+          ? `新界面 ${pending} 已就绪，重启应用即可生效。`
+          : `Interface ${pending} is ready. Restart the app to apply.`,
+        {
+          id: UI_OTA_NOTICE_ID,
+          timeoutMs: 0,
+          dismissOnClick: false,
+          action: {
+            label: zh ? "知道了" : "Got it",
+            run: () => cancelAutoReload(pending),
+          },
         },
-      });
+      );
       return;
     }
 
@@ -342,15 +358,26 @@ export async function checkUiUpdate() {
   if (!isTauri() || state.busy) return;
   publish({ busy: true, message: null });
   try {
+    const zh = isZhUiLocale();
     const status = await invoke<UiStatus>("ui_check");
     const readyMessage = status.pendingVersion
       ? canAutoApplyUiUpdate(status)
-        ? `Interface ${status.pendingVersion} is ready to reload.`
-        : `Interface ${status.pendingVersion} is ready. Restart the app to apply.`
-      : "Your interface is up to date.";
+        ? zh
+          ? `新界面 ${status.pendingVersion} 已就绪，可立即重载应用。`
+          : `Interface ${status.pendingVersion} is ready to reload.`
+        : zh
+          ? `新界面 ${status.pendingVersion} 已就绪，重启应用即可生效。`
+          : `Interface ${status.pendingVersion} is ready. Restart the app to apply.`
+      : zh
+        ? "当前界面已是最新版本。"
+        : "Your interface is up to date.";
     handleUiStatusUpdate(status, { message: readyMessage });
   } catch (error) {
-    publish({ message: `Could not check for interface updates: ${String(error)}` });
+    publish({
+      message: isZhUiLocale()
+        ? `检查界面更新失败：${String(error)}`
+        : `Could not check for interface updates: ${String(error)}`,
+    });
   } finally {
     publish({ busy: false });
   }
@@ -387,7 +414,9 @@ export async function applyUiUpdate(): Promise<ApplyUiResult> {
     } catch (error) {
       publish({
         applying: false,
-        message: `Could not reload interface: ${String(error)}`,
+        message: isZhUiLocale()
+          ? `界面重载失败：${String(error)}`
+          : `Could not reload interface: ${String(error)}`,
       });
       dismissNotice(UI_OTA_NOTICE_ID);
       return "noop";
@@ -402,7 +431,9 @@ export async function applyUiUpdate(): Promise<ApplyUiResult> {
     } catch (error) {
       publish({
         applying: false,
-        message: `Could not restart to apply update: ${String(error)}`,
+        message: isZhUiLocale()
+          ? `重启应用失败：${String(error)}`
+          : `Could not restart to apply update: ${String(error)}`,
       });
       dismissNotice(UI_OTA_NOTICE_ID);
       return "noop";
