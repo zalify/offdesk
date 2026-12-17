@@ -28,6 +28,10 @@ export const odkQueryKeys = {
   hubBots: () => ["odk", "hub", "bots"] as const,
   hubSpaces: () => ["odk", "hub", "spaces"] as const,
   hubBotAsks: () => ["odk", "hub", "bot-asks"] as const,
+  taskAiSettings: () => ["odk", "hub", "task-ai-settings"] as const,
+  agentDossier: (agentId: string) => ["odk", "hub", "agent-dossier", agentId] as const,
+  remoteFilesDir: (machineId: string, path: string, showHidden: boolean) =>
+    ["odk", "hub", "remote-files-dir", machineId, path, showHidden] as const,
   cloudListTasks: (baseUrl: string, listKey: string) =>
     ["odk", "cloud-list-tasks", baseUrl, listKey] as const,
   cloudCanvas: (baseUrl: string, canvasId: string) =>

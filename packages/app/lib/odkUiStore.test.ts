@@ -1,10 +1,23 @@
 import { beforeEach, describe, expect, it } from "vitest";
+import {
+  getAgentAvatarPref,
+  setAgentAvatarPref,
+  useAgentAvatarStore,
+} from "./agentAvatarPrefs";
 import { useOdkUiStore } from "./odkUiStore";
 import {
   odkQueryClient,
   odkQueryKeys,
   setSharedQueryData,
 } from "./queryClient";
+import {
+  clearTaskAiError,
+  clearTaskAiRewrite,
+  recordTaskAiError,
+  recordTaskAiRewrite,
+  setTaskEnrichingState,
+  useTaskAiEnrichStore,
+} from "./taskAiEnrich";
 import { ORG_OVERVIEW_SCOPE_ID } from "./unifiedSpaces";
 
 describe("useOdkUiStore (Zustand client UI dispatcher)", () => {
@@ -75,6 +88,75 @@ describe("useOdkUiStore (Zustand client UI dispatcher)", () => {
       .getState()
       .setAdoptDialog((prev) => (prev ? { ...prev, saving: true } : null));
     expect(useOdkUiStore.getState().adoptDialog?.saving).toBe(true);
+  });
+
+  it("manages unified shell nav, stage, selected agent, and composer drafts", () => {
+    const s = useOdkUiStore.getState();
+    s.setActiveNav("bots");
+    s.setSelectedAgentId("bot-odk");
+    s.setStageOpen(true);
+    s.setStageMaximized(true);
+    s.setComposerDraft("term-1", "hello");
+    s.setComposerDraft("term-1", (prev) => `${prev} @README.md`);
+
+    const cur = useOdkUiStore.getState();
+    expect(cur.activeNav).toBe("bots");
+    expect(cur.selectedAgentId).toBe("bot-odk");
+    expect(cur.stageOpen).toBe(true);
+    expect(cur.stageMaximized).toBe(true);
+    expect(cur.composerDraftsByThread["term-1"]).toBe("hello @README.md");
+
+    // Closing stage automatically clears stageMaximized
+    cur.setStageOpen(false);
+    expect(useOdkUiStore.getState().stageOpen).toBe(false);
+    expect(useOdkUiStore.getState().stageMaximized).toBe(false);
+  });
+});
+
+describe("Zustand domain stores (agentAvatarPrefs & taskAiEnrich)", () => {
+  it("stores and clears agent avatar preferences reactively in Zustand", () => {
+    setAgentAvatarPref("bot-test", { emoji: "🎨", color: "violet" });
+    expect(getAgentAvatarPref("bot-test")).toEqual({
+      emoji: "🎨",
+      color: "violet",
+    });
+    expect(useAgentAvatarStore.getState().prefs["bot-test"]?.emoji).toBe("🎨");
+
+    setAgentAvatarPref("bot-test", null);
+    expect(getAgentAvatarPref("bot-test")).toBeNull();
+  });
+
+  it("tracks task AI enriching, rewrite, and error states in Zustand", () => {
+    setTaskEnrichingState("t-1", {
+      taskId: "t-1",
+      startedAt: 100,
+      originalTitle: "Analyzing...",
+      phase: "analyzing",
+    });
+    expect(useTaskAiEnrichStore.getState().enrichingMap["t-1"]?.phase).toBe(
+      "analyzing",
+    );
+    setTaskEnrichingState("t-1", null);
+    expect(useTaskAiEnrichStore.getState().enrichingMap["t-1"]).toBeUndefined();
+
+    recordTaskAiRewrite({
+      taskId: "t-1",
+      originalTitle: "old",
+      originalNotes: "",
+      at: 200,
+    });
+    expect(useTaskAiEnrichStore.getState().rewriteMap["t-1"]?.originalTitle).toBe(
+      "old",
+    );
+    clearTaskAiRewrite("t-1");
+    expect(useTaskAiEnrichStore.getState().rewriteMap["t-1"]).toBeUndefined();
+
+    recordTaskAiError("t-1", "timeout");
+    expect(useTaskAiEnrichStore.getState().errorMap["t-1"]?.message).toBe(
+      "timeout",
+    );
+    clearTaskAiError("t-1");
+    expect(useTaskAiEnrichStore.getState().errorMap["t-1"]).toBeUndefined();
   });
 });
 

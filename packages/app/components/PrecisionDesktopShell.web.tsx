@@ -26,6 +26,7 @@ import {
   writeStoredDrawerWidth,
 } from "@/lib/drawerResize";
 import { cn } from "@/lib/cn";
+import { useOdkUiStore } from "@/lib/odkUiStore";
 import type { CloudTeamMember } from "@/lib/cloudClient";
 import {
   ORG_OVERVIEW_SCOPE_ID,
@@ -613,7 +614,8 @@ export function PrecisionDesktopShell({
     [chatSplitWidth, clampChatSplitWidth, handleSplitDoubleClick],
   );
   const [paletteOpen, setPaletteOpen] = useState<boolean>(false);
-  const [selectedAgentId, setSelectedAgentId] = useState<string | null>(null);
+  const selectedAgentId = useOdkUiStore((s) => s.selectedAgentId);
+  const setSelectedAgentId = useOdkUiStore((s) => s.setSelectedAgentId);
   const [agentViewMode, setAgentViewMode] = useState<
     "office" | "workspace" | "thread"
   >("office");
@@ -723,6 +725,7 @@ export function PrecisionDesktopShell({
       if (controlledNav === undefined) {
         setInternalState((prev) => selectPrecisionNav(prev, nav));
       }
+      useOdkUiStore.getState().setActiveNav(nav);
       onSelectNav?.(nav);
       if (nav === "bots") {
         const target =

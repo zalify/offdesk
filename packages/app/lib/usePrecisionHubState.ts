@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef } from "react";
 import { useQuery } from "@tanstack/react-query";
 import {
   formatOdkRef,
@@ -1514,22 +1514,11 @@ export function usePrecisionRelayStatus(params: {
 }
 
 export function usePrecisionComposerDrafts(activeThreadId: string | null) {
-  const [composerDraftsByThread, setComposerDraftsByThread] = useState<
-    Record<string, string>
-  >({});
-  const activeDraftKey = activeThreadId ?? "__new__";
-
-  const setComposerValueForThread = useCallback(
-    (threadKey: string, next: string | ((prev: string) => string)) => {
-      setComposerDraftsByThread((prevMap) => {
-        const cur = prevMap[threadKey] ?? "";
-        const resolved = typeof next === "function" ? next(cur) : next;
-        if (resolved === cur) return prevMap;
-        return { ...prevMap, [threadKey]: resolved };
-      });
-    },
-    [],
+  const composerDraftsByThread = useOdkUiStore(
+    (s) => s.composerDraftsByThread,
   );
+  const setComposerValueForThread = useOdkUiStore((s) => s.setComposerDraft);
+  const activeDraftKey = activeThreadId ?? "__new__";
 
   const appendFileReference = useCallback(
     (path: string) => {

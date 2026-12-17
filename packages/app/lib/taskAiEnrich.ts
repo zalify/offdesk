@@ -1,4 +1,6 @@
-import { useCallback, useEffect, useState, useSyncExternalStore } from "react";
+import { useCallback, useState } from "react";
+import { useQuery } from "@tanstack/react-query";
+import { create } from "zustand";
 import {
   ApiError,
   draftTaskWithLocalAi,
@@ -17,6 +19,7 @@ import {
 } from "./api";
 import { ASSISTANT_UPLOAD_DIR } from "./assistantAttach";
 import { uploadToDirectory } from "./fileManager";
+import { odkQueryClient, odkQueryKeys, setSharedQueryData } from "./queryClient";
 
 export type TaskAiContextMode = "light" | "codebase";
 
@@ -84,105 +87,125 @@ function writeCachedSettings(next: TaskAiSettings): void {
   }
 }
 
-let enrichingMap: Record<string, EnrichingTaskEntry> = {};
-let rewriteMap: Record<string, TaskAiRewriteRecord> = {};
-let errorMap: Record<string, TaskAiErrorRecord> = {};
-const listeners = new Set<() => void>();
-
-function notify(): void {
-  for (const fn of listeners) fn();
+interface TaskAiEnrichStoreState {
+  enrichingMap: Record<string, EnrichingTaskEntry>;
+  rewriteMap: Record<string, TaskAiRewriteRecord>;
+  errorMap: Record<string, TaskAiErrorRecord>;
+  setEnriching: (taskId: string, entry: EnrichingTaskEntry | null) => void;
+  recordRewrite: (record: TaskAiRewriteRecord) => void;
+  clearRewrite: (taskId: string) => void;
+  recordError: (taskId: string, message: string) => void;
+  clearError: (taskId: string) => void;
 }
 
-function subscribe(listener: () => void): () => void {
-  listeners.add(listener);
-  return () => {
-    listeners.delete(listener);
-  };
-}
+export const useTaskAiEnrichStore = create<TaskAiEnrichStoreState>((set) => ({
+  enrichingMap: {},
+  rewriteMap: {},
+  errorMap: {},
+  setEnriching: (taskId, entry) =>
+    set((state) => {
+      if (!entry) {
+        if (!(taskId in state.enrichingMap)) return state;
+        const next = { ...state.enrichingMap };
+        delete next[taskId];
+        return { enrichingMap: next };
+      }
+      return { enrichingMap: { ...state.enrichingMap, [taskId]: entry } };
+    }),
+  recordRewrite: (record) =>
+    set((state) => ({
+      rewriteMap: { ...state.rewriteMap, [record.taskId]: record },
+    })),
+  clearRewrite: (taskId) =>
+    set((state) => {
+      if (!(taskId in state.rewriteMap)) return state;
+      const next = { ...state.rewriteMap };
+      delete next[taskId];
+      return { rewriteMap: next };
+    }),
+  recordError: (taskId, message) =>
+    set((state) => ({
+      errorMap: {
+        ...state.errorMap,
+        [taskId]: { taskId, message, at: Date.now() },
+      },
+    })),
+  clearError: (taskId) =>
+    set((state) => {
+      if (!(taskId in state.errorMap)) return state;
+      const next = { ...state.errorMap };
+      delete next[taskId];
+      return { errorMap: next };
+    }),
+}));
 
 export function setTaskEnrichingState(
   taskId: string,
   entry: EnrichingTaskEntry | null,
 ): void {
-  if (!entry) {
-    if (!(taskId in enrichingMap)) return;
-    const next = { ...enrichingMap };
-    delete next[taskId];
-    enrichingMap = next;
-  } else {
-    enrichingMap = { ...enrichingMap, [taskId]: entry };
-  }
-  notify();
+  useTaskAiEnrichStore.getState().setEnriching(taskId, entry);
 }
 
 export function recordTaskAiRewrite(record: TaskAiRewriteRecord): void {
-  rewriteMap = { ...rewriteMap, [record.taskId]: record };
-  notify();
+  useTaskAiEnrichStore.getState().recordRewrite(record);
 }
 
 export function clearTaskAiRewrite(taskId: string): void {
-  if (!(taskId in rewriteMap)) return;
-  const next = { ...rewriteMap };
-  delete next[taskId];
-  rewriteMap = next;
-  notify();
+  useTaskAiEnrichStore.getState().clearRewrite(taskId);
 }
 
 export function recordTaskAiError(taskId: string, message: string): void {
-  errorMap = {
-    ...errorMap,
-    [taskId]: { taskId, message, at: Date.now() },
-  };
-  notify();
+  useTaskAiEnrichStore.getState().recordError(taskId, message);
 }
 
 export function clearTaskAiError(taskId: string): void {
-  if (!(taskId in errorMap)) return;
-  const next = { ...errorMap };
-  delete next[taskId];
-  errorMap = next;
-  notify();
+  useTaskAiEnrichStore.getState().clearError(taskId);
 }
 
 export function useEnrichingTaskMap(): Readonly<Record<string, EnrichingTaskEntry>> {
-  return useSyncExternalStore(subscribe, () => enrichingMap, () => enrichingMap);
+  return useTaskAiEnrichStore((state) => state.enrichingMap);
 }
 
 export function useTaskAiRewriteMap(): Readonly<Record<string, TaskAiRewriteRecord>> {
-  return useSyncExternalStore(subscribe, () => rewriteMap, () => rewriteMap);
+  return useTaskAiEnrichStore((state) => state.rewriteMap);
 }
 
 export function useTaskAiErrorMap(): Readonly<Record<string, TaskAiErrorRecord>> {
-  return useSyncExternalStore(subscribe, () => errorMap, () => errorMap);
+  return useTaskAiEnrichStore((state) => state.errorMap);
 }
 
 export function useTaskAiSettings(enabled = true) {
-  const [settings, setSettings] = useState<TaskAiSettings>(readCachedSettings);
   const [saving, setSaving] = useState(false);
 
-  useEffect(() => {
-    if (!enabled) return;
-    let cancelled = false;
-    void getSettings()
-      .then((res) => {
-        if (cancelled) return;
+  const settingsQuery = useQuery<TaskAiSettings>(
+    {
+      queryKey: odkQueryKeys.taskAiSettings(),
+      enabled,
+      initialData: readCachedSettings,
+      staleTime: 60_000,
+      queryFn: async () => {
+        const res = await getSettings();
         const map = res.settings ?? {};
         const pmBotId = map["tasks.ai_pm_bot_id"]?.trim() || null;
         const next: TaskAiSettings = { pmBotId, contextMode: "light" };
-        setSettings(next);
         writeCachedSettings(next);
-      })
-      .catch(() => {});
-    return () => {
-      cancelled = true;
-    };
-  }, [enabled]);
+        return next;
+      },
+    },
+    odkQueryClient,
+  );
+
+  const settings = settingsQuery.data ?? readCachedSettings();
 
   const update = useCallback(async (patch: Partial<TaskAiSettings>) => {
     setSaving(true);
     try {
       const merged: TaskAiSettings = { ...readCachedSettings(), ...patch };
-      setSettings(merged);
+      setSharedQueryData(
+        odkQueryKeys.taskAiSettings(),
+        merged,
+        merged,
+      );
       writeCachedSettings(merged);
       await updateSettings({
         "tasks.ai_pm_bot_id": merged.pmBotId ?? "",

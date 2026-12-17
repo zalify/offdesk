@@ -1,6 +1,8 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useState } from "react";
+import { useQuery } from "@tanstack/react-query";
 import type { DirEntry } from "@offdesk/shared";
 import { listDirectory, readFile, type RemoteFile } from "./api";
+import { odkQueryClient, odkQueryKeys } from "./queryClient";
 import type {
   GitFileMarker,
   PrecisionFileNode,
@@ -635,6 +637,8 @@ export async function fetchPrecisionRemotePreview(
  * `PrecisionFilesView`'s node model. Gracefully degrades to `isLive: false`
  * when no machine is selected, `enabled` is false, or the Hub is unreachable.
  */
+const EMPTY_FILE_NODES: PrecisionFileNode[] = [];
+
 export function usePrecisionRemoteFiles(
   options: UsePrecisionRemoteFilesOptions,
 ): UsePrecisionRemoteFilesResult {
@@ -647,50 +651,39 @@ export function usePrecisionRemoteFiles(
   } = options;
 
   const [path, setPathState] = useState<string>(initialPath);
-  const [entries, setEntries] = useState<PrecisionFileNode[]>([]);
-  const [loading, setLoading] = useState<boolean>(false);
-  const [error, setError] = useState<string | null>(null);
-  const [isLive, setIsLive] = useState<boolean>(false);
+  const [previewError, setPreviewError] = useState<string | null>(null);
 
-  const requestSeqRef = useRef<number>(0);
   const listDirImpl = api?.listDirectory ?? listDirectory;
   const readFileImpl = api?.readFile ?? readFile;
+  const queryEnabled = Boolean(enabled && machineId);
+
+  const dirQuery = useQuery<FetchPrecisionEntriesResult>(
+    {
+      queryKey: odkQueryKeys.remoteFilesDir(machineId ?? "", path, showHidden),
+      enabled: queryEnabled,
+      staleTime: 10_000,
+      queryFn: () =>
+        fetchPrecisionRemoteEntries({
+          machineId,
+          path,
+          enabled: queryEnabled,
+          showHidden,
+          listDir: listDirImpl,
+        }),
+    },
+    odkQueryClient,
+  );
 
   const setPath = useCallback((nextPath: string) => {
+    setPreviewError(null);
     setPathState(nextPath);
   }, []);
 
   const refresh = useCallback(async () => {
-    const seq = ++requestSeqRef.current;
-
-    if (!enabled || !machineId) {
-      setEntries([]);
-      setIsLive(false);
-      setError(null);
-      setLoading(false);
-      return;
-    }
-
-    setLoading(true);
-    const result = await fetchPrecisionRemoteEntries({
-      machineId,
-      path,
-      enabled,
-      showHidden,
-      listDir: listDirImpl,
-    });
-
-    if (requestSeqRef.current !== seq) return;
-
-    setEntries(result.entries);
-    setIsLive(result.isLive);
-    setError(result.error);
-    setLoading(false);
-  }, [enabled, machineId, path, showHidden, listDirImpl]);
-
-  useEffect(() => {
-    void refresh();
-  }, [refresh]);
+    setPreviewError(null);
+    if (!queryEnabled) return;
+    await dirQuery.refetch();
+  }, [dirQuery, queryEnabled]);
 
   const loadPreview = useCallback(
     async (filePath: string): Promise<RemoteFilePreview | null> => {
@@ -702,12 +695,20 @@ export function usePrecisionRemoteFiles(
         readRemoteFile: readFileImpl,
       });
       if (readError) {
-        setError(readError);
+        setPreviewError(readError);
       }
       return preview;
     },
     [machineId, path, enabled, readFileImpl],
   );
+
+  const entries = queryEnabled
+    ? (dirQuery.data?.entries ?? EMPTY_FILE_NODES)
+    : EMPTY_FILE_NODES;
+  const isLive = queryEnabled ? Boolean(dirQuery.data?.isLive) : false;
+  const loading = queryEnabled ? dirQuery.isFetching && !dirQuery.data : false;
+  const error =
+    previewError ?? (queryEnabled ? (dirQuery.data?.error ?? null) : null);
 
   return {
     path,
