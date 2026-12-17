@@ -242,13 +242,42 @@ fn fence_of(line: &str) -> Option<(char, usize)> {
     }
 }
 
+/// True when the whole draft is a raw HTML / SVG document rather than Markdown.
+/// CSS colours like `#fff` / `#eee` in such documents must never become tags.
+fn is_raw_markup_document(content: &str) -> bool {
+    let head: String = content.trim_start().chars().take(200).collect::<String>().to_ascii_lowercase();
+    head.starts_with("<!doctype html")
+        || ["<html", "<svg", "<head", "<style", "<body", "<meta"].iter().any(|p| {
+            head.strip_prefix(p)
+                .map(|rest| rest.starts_with(|c: char| c.is_whitespace() || c == '>'))
+                .unwrap_or(false)
+        })
+}
+
 /// Extract inline tags from markdown content (de-duplicated, at most 20).
 pub fn extract_inline_tags(content: &str) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
+    if is_raw_markup_document(content) {
+        return out;
+    }
     let mut seen = std::collections::HashSet::new();
     let mut fence: Option<(char, usize)> = None;
+    let mut in_style = false;
 
     'lines: for line in content.lines() {
+        let lower = line.to_ascii_lowercase();
+        if in_style {
+            if lower.contains("</style>") || lower.contains("</script>") {
+                in_style = false;
+            }
+            continue;
+        }
+        if (lower.contains("<style") || lower.contains("<script"))
+            && !(lower.contains("</style>") || lower.contains("</script>"))
+        {
+            in_style = true;
+            continue;
+        }
         if let Some((fc, flen)) = fence {
             // Inside a fence: only a matching closing fence ends it.
             if let Some((c, len)) = fence_of(line) {
@@ -312,6 +341,14 @@ mod tests {
 
     fn v(items: &[&str]) -> Vec<String> {
         items.iter().map(|s| s.to_string()).collect()
+    }
+
+    #[test]
+    fn raw_html_documents_and_style_blocks_yield_no_css_colour_tags() {
+        let html = "<!doctype html><html><head><style>body{color:#fff;background:#eee}</style></head><body>#real</body></html>";
+        assert!(ex(html).is_empty());
+        let md = "note #keep\n<style>\n.a{color:#fafafa;border:#dcdcde}\n</style>\nend";
+        assert_eq!(ex(md), v(&["keep"]));
     }
 
     #[test]

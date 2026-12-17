@@ -200,8 +200,11 @@ const INLINE_TAG_RE = /(^|[^\p{L}\p{N}_/\\&#])#([\p{L}\p{N}_-][\p{L}\p{N}_/-]*)/
  * code blocks, inline code spans, URLs, and hex color tokens.
  */
 export function extractInlineTags(markdown: string): string[] {
+  // Raw HTML/SVG documents: `#fff` / `#eee` in CSS are colours, never tags.
+  if (isRawMarkupDocument(markdown)) return [];
   // Mask fenced code blocks and inline code spans with spaces.
   let masked = markdown
+    .replace(/<(style|script)\b[^>]*>[\s\S]*?<\/\1>/gi, (m) => " ".repeat(m.length))
     .replace(/(^|\n)[ \t]*(```|~~~)[^\n]*\n[\s\S]*?(?:\n[ \t]*\2[^\n]*|$)/g, (m) => " ".repeat(m.length))
     .replace(/`[^`\n]+`/g, (m) => " ".repeat(m.length))
     .replace(/https?:\/\/\S+/gi, (m) => " ".repeat(m.length));
@@ -228,6 +231,17 @@ const INLINE_DB_RE = /!\[\[db:[^\]\n]+\]\]/i;
 const INLINE_SVG_RE = /<svg\b[^>]*>[\s\S]*?<\/svg>/i;
 const TABLE_SEP_RE = /^[ \t]*\|?[ \t]*:?-{2,}:?[ \t]*(\|[ \t]*:?-{2,}:?[ \t]*)+(\|[ \t]*)?$/m;
 const IMAGE_MD_RE = /!\[[^\]]*\]\([^)]+\)|\[[^\]]+\.(?:png|jpe?g|webp|gif|bmp|avif|svg)\]\(file:\/\/[^)]+\)/i;
+
+/** True when the whole draft is a raw HTML or SVG document (not Markdown). */
+export function isRawMarkupDocument(content: string): boolean {
+  const head = content.trimStart().slice(0, 200).toLowerCase();
+  return (
+    head.startsWith("<!doctype html") ||
+    /^<html[\s>]/.test(head) ||
+    /^<svg[\s>]/.test(head) ||
+    (/^<(head|style|body|meta)[\s>]/.test(head))
+  );
+}
 
 /** True if the content contains heavy artifacts (diagrams, HTML/SVG, database embeds, or GFM tables). */
 export function hasHeavyArtifacts(content: string): boolean {
@@ -293,6 +307,7 @@ export function excerptFromMarkdown(markdown: string, max: number = EXCERPT_MAX)
     return DROPPED_FENCE_LANGS.has(lang) ? `${lead} ` : `${lead}${body}`;
   });
   text = text
+    .replace(/<(style|script|head|template)\b[^>]*>[\s\S]*?(?:<\/\1>|$)/gi, " ")
     .replace(/<!--[\s\S]*?-->/g, " ")
     .replace(/<[^>\n]+>/g, " ")
     .replace(/!\[([^\]]*)\]\([^)]*\)/g, "$1")

@@ -566,7 +566,7 @@ export function PrecisionWorkbench({
       ) : hubConnected ? (
         <div className="flex h-full min-h-0 flex-col">
           {(surface ?? "stage") === "nav" && cloudMigrationAuth ? (
-            <div className="shrink-0 px-4 pt-3">
+            <div className="shrink-0 bg-background-secondary px-4 pt-3 empty:hidden">
               <CloudMigrationBanner
                 cloudBaseUrl={cloudMigrationAuth.baseUrl}
                 cloudToken={cloudMigrationAuth.token}
