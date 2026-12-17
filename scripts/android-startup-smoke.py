@@ -54,16 +54,23 @@ def dismiss_update(root):
 def dismiss_foreign_anr(root):
     # The emulator's own apps (the launcher, system UI) sometimes stop
     # responding during first boot, and their dialog covers an app that has
-    # rendered fine. Wait on those; an "Offdesk isn't responding" still fails.
+    # rendered fine. Close those foreign processes (falling back to Wait) so
+    # they don't keep re-prompting every 5s; an "Offdesk isn't responding" still fails.
     titles = [m.group(1) for n in root.iter("node")
               if (m := re.fullmatch(r"(.+) (?:isn't|is not) responding", n.get("text", "")))]
     if not titles or any("offdesk" in t.casefold() for t in titles):
         return False
-    wait = next((n for n in root.iter("node") if n.get("text", "").casefold() == "wait"), None)
-    if wait is None:
+    action = next(
+        (n for n in root.iter("node") if n.get("text", "").casefold() == "close app"),
+        None,
+    ) or next(
+        (n for n in root.iter("node") if n.get("text", "").casefold() == "wait"),
+        None,
+    )
+    if action is None:
         return False
-    print(f"Dismissing a system dialog: {titles[0]} isn't responding")
-    left, top, right, bottom = map(int, re.findall(r"\d+", wait.attrib["bounds"]))
+    print(f"Dismissing a system dialog: {titles[0]} isn't responding ({action.get('text')})", flush=True)
+    left, top, right, bottom = map(int, re.findall(r"\d+", action.attrib["bounds"]))
     adb("shell", "input", "tap", str((left + right) // 2), str((top + bottom) // 2))
     return True
 
