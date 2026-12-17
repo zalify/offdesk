@@ -376,6 +376,10 @@ export function createLocalTaskRefStore(
             prevRec.machineId !== nextRec.machineId ||
             prevRec.agentKind !== nextRec.agentKind ||
             prevRec.status !== nextRec.status ||
+            prevRec.updatedAt !== nextRec.updatedAt ||
+            prevRec.createdAt !== nextRec.createdAt ||
+            prevRec.spaceId !== nextRec.spaceId ||
+            prevRec.groupId !== nextRec.groupId ||
             prevRec.cloudBinding?.cloudRef !== nextRec.cloudBinding?.cloudRef
           ) {
             changed = true

@@ -425,4 +425,39 @@ describe('createLocalTaskRefStore', () => {
     storage.removeItem?.('ssr-probe')
     expect(storage.getItem('ssr-probe')).toBeNull()
   })
+
+  it('reconcile emits and persists when only updatedAt or spaceId changes on existing records', () => {
+    const storage = createMemoryStorage()
+    const store = createLocalTaskRefStore({ storage })
+    const initial = {
+      id: 'sess-1',
+      ref: 'ODK-1' as const,
+      title: 'Playwright thread',
+      cwd: '/repo',
+      machineId: 'm1',
+      agentKind: 'antigravity',
+      status: 'in-progress' as const,
+      createdAt: 1_797_000_000_000,
+      updatedAt: 1_797_527_450_000, // stale Hub-restart timestamp (1h ago)
+      spaceId: null,
+      groupId: null,
+    }
+    store.reconcile([initial])
+    const listener = vi.fn()
+    store.subscribe(listener)
+
+    // Reconcile with the exact same metadata except corrected updatedAt (3 days ago)
+    store.reconcile([{ ...initial, updatedAt: 1_797_260_417_000 }])
+    expect(listener).toHaveBeenCalledTimes(1)
+    expect(store.getBySessionId('sess-1')?.updatedAt).toBe(1_797_260_417_000)
+
+    // Reconcile with only spaceId change
+    store.reconcile([{ ...initial, updatedAt: 1_797_260_417_000, spaceId: 'sp-1' }])
+    expect(listener).toHaveBeenCalledTimes(2)
+    expect(store.getBySessionId('sess-1')?.spaceId).toBe('sp-1')
+
+    // Reconcile with identical fields does not emit
+    store.reconcile([{ ...initial, updatedAt: 1_797_260_417_000, spaceId: 'sp-1' }])
+    expect(listener).toHaveBeenCalledTimes(2)
+  })
 })
