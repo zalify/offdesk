@@ -105,10 +105,10 @@ export function PrecisionQuestionCard({
         const isMulti = Boolean(q.multi_select);
 
         const selectedSingle = isAnswered
-          ? chosen
+          ? (chosen ?? "")
           : (singleDraftByKey[qKey] ?? "");
         const selectedMulti = isAnswered
-          ? chosen
+          ? (chosen ?? "")
               .split(",")
               .map((s) => s.trim())
               .filter(Boolean)
