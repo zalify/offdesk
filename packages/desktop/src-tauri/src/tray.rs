@@ -134,18 +134,14 @@ pub fn show_update<R: Runtime>(app: &AppHandle<R>, version: Option<&str>) {
         let _ = tray.set_menu(Some(menu));
     }
     if let Ok(image) = icon(version.is_some()) {
-        let _ = tray.set_icon(Some(image));
-        #[cfg(target_os = "macos")]
-        let _ = tray.set_icon_as_template(true);
+        let _ = tray.set_icon_templated(Some(image));
     }
 }
 
 pub fn setup_tray(app: &AppHandle) -> tauri::Result<()> {
     let menu = build_menu(app, None)?;
-    let builder = TrayIconBuilder::with_id(TRAY_ID).icon(icon(false)?);
-    #[cfg(target_os = "macos")]
-    let builder = builder.icon_as_template(true);
-    builder
+    TrayIconBuilder::with_id(TRAY_ID)
+        .icon_templated(icon(false)?)
         .menu(&menu)
         .on_menu_event(|app, event| match event.id.as_ref() {
             "open" => show_window(app),
