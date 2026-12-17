@@ -416,6 +416,86 @@ export function deriveAgentMembers(
     });
 }
 
+function stringArraysEqual(
+  a?: readonly string[],
+  b?: readonly string[],
+): boolean {
+  if (a === b) return true;
+  if (!a || !b || a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i += 1) {
+    if (a[i] !== b[i]) return false;
+  }
+  return true;
+}
+
+function stringRecordsEqual(
+  a?: Readonly<Record<string, string>>,
+  b?: Readonly<Record<string, string>>,
+): boolean {
+  if (a === b) return true;
+  if (!a || !b) return false;
+  const aKeys = Object.keys(a);
+  const bKeys = Object.keys(b);
+  if (aKeys.length !== bKeys.length) return false;
+  for (const k of aKeys) {
+    if (a[k] !== b[k]) return false;
+  }
+  return true;
+}
+
+function agentMemberEqual(
+  a: PrecisionAgentMember,
+  b: PrecisionAgentMember,
+): boolean {
+  return (
+    a.id === b.id &&
+    a.terminalId === b.terminalId &&
+    a.machineId === b.machineId &&
+    a.name === b.name &&
+    a.handle === b.handle &&
+    a.role === b.role &&
+    a.engine === b.engine &&
+    a.isManager === b.isManager &&
+    a.keepAwake === b.keepAwake &&
+    a.status === b.status &&
+    a.unread === b.unread &&
+    a.cwd === b.cwd &&
+    a.spaceId === b.spaceId &&
+    a.runningCount === b.runningCount &&
+    a.waitingCount === b.waitingCount &&
+    stringArraysEqual(a.sessionIds, b.sessionIds) &&
+    stringRecordsEqual(a.sessionTaskRefs, b.sessionTaskRefs) &&
+    stringRecordsEqual(a.sessionStatuses, b.sessionStatuses)
+  );
+}
+
+/**
+ * Preserve JS object references for unchanged `PrecisionAgentMember` entries across
+ * live Hub WebSocket / polling snapshots so unrelated agent updates never churn
+ * downstream React memos or effects.
+ */
+export function stabilizeAgentMembers(
+  prev: readonly PrecisionAgentMember[],
+  next: PrecisionAgentMember[],
+): PrecisionAgentMember[] {
+  if (prev.length === 0) return next;
+  const prevById = new Map<string, PrecisionAgentMember>();
+  for (const item of prev) prevById.set(item.id, item);
+
+  let allSame = prev.length === next.length;
+  const stabilized = next.map((item, idx) => {
+    const existing = prevById.get(item.id);
+    if (existing && agentMemberEqual(existing, item)) {
+      if (allSame && prev[idx] !== existing) allSame = false;
+      return existing;
+    }
+    allSame = false;
+    return item;
+  });
+
+  return allSame ? (prev as PrecisionAgentMember[]) : stabilized;
+}
+
 export function deriveRecentCwds(params: {
   records: readonly LocalAgentTaskRecord[];
   activeThreadId: string | null;

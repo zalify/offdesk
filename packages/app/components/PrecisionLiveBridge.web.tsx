@@ -88,6 +88,7 @@ import {
   deriveResolvedMachines,
   resolveEffectiveActiveThread,
   resolveTerminalSlotConfig,
+  stabilizeAgentMembers,
 } from "@/lib/precisionLiveDerivations";
 import {
   bindCloudTaskToLocalSession,
@@ -671,10 +672,16 @@ export function PrecisionLiveBridge({
     [cloudWorkspace, isZh, syncFromRealHub, unifiedSpaces],
   );
 
-  const agentMembers = useMemo(
-    () => deriveAgentMembers(hubBots, hubSnapshot?.agent_runs),
-    [hubBots, hubSnapshot?.agent_runs],
-  );
+  const prevAgentMembersRef = useRef<PrecisionAgentMember[]>([]);
+  const agentMembers = useMemo(() => {
+    const derived = deriveAgentMembers(hubBots, hubSnapshot?.agent_runs);
+    const stabilized = stabilizeAgentMembers(
+      prevAgentMembersRef.current,
+      derived,
+    );
+    prevAgentMembersRef.current = stabilized;
+    return stabilized;
+  }, [hubBots, hubSnapshot?.agent_runs]);
 
   const recentCwds = useMemo(
     () =>
