@@ -1,13 +1,15 @@
 ---
-// The homepage, in any language. Built directly with Offdesk's authentic
-// Coss UI (@base-ui/react) primitives: Frame, FramePanel, CardFrame, Card,
-// Tabs, Table (card variant), Badge, Button, and Kbd.
+// The homepage, in any language. Combines authentic Coss UI (@base-ui/react)
+// primitives (Frame, FramePanel, CardFrame, Card, Tabs, Table, Badge, Button)
+// with Vercel/GitHub-inspired architectural grid rails, corner crosshairs,
+// high-contrast obsidian focal stages, and live topology visuals.
 import { existsSync } from "node:fs";
 import Site from "../layouts/Site.astro";
 import Icon from "./Icon.astro";
 import { HeroWorkbench } from "./HeroWorkbench";
 import { CommandBar } from "./CommandBar";
 import { LinkButton } from "./LinkButton";
+import { HubTopologyVisual, PillarVisual } from "./TechVisuals";
 import { Badge } from "./ui/badge";
 import {
   Card,
@@ -109,16 +111,21 @@ const [releaseBefore, releaseAfter] = around(c.download.linux.meta, "release");
 ---
 
 <Site title={c.title} description={c.description} page="home" locale={locale}>
-  <!-- Hero: Editorial centered/split Coss UI pitch + Interactive Workbench -->
-  <section class="border-b">
-    <div class="wrap flex min-w-0 flex-col gap-10 pt-14 pb-16 md:pt-20 md:pb-20">
+  <!-- Hero inside Vercel-style 1px architectural rail frame + blueprint grid -->
+  <section class="relative overflow-hidden border-b">
+    <div class="hero-grid pointer-events-none absolute inset-0" aria-hidden="true"></div>
+    <div class="arch-rail relative px-4 pt-12 pb-16 sm:px-6 md:pt-20 md:pb-24 lg:px-10">
+      <!-- Corner registration crosshairs -->
+      <span class="crosshair -bottom-[6px] -left-[6px] hidden md:block" aria-hidden="true"></span>
+      <span class="crosshair -right-[6px] -bottom-[6px] hidden md:block" aria-hidden="true"></span>
+
       <div class="mx-auto flex w-full min-w-0 max-w-[880px] flex-col items-center gap-5 text-center">
-        <Badge variant="outline" size="lg" className="gap-2 rounded-full px-3 font-mono text-xs text-muted-foreground">
-          <span class="size-1.5 rounded-full bg-success" aria-hidden="true"></span>
+        <Badge variant="outline" size="lg" className="gap-2 rounded-full bg-background/90 px-3.5 font-mono text-xs text-muted-foreground shadow-xs/5 backdrop-blur-sm">
+          <span class="pulse-dot size-1.5 rounded-full bg-success" aria-hidden="true"></span>
           <span>{c.hero.badge}</span>
         </Badge>
 
-        <h1 class="display text-[34px] leading-[1.08] sm:text-[48px] lg:text-[56px]">
+        <h1 class="display text-[34px] leading-[1.06] sm:text-[50px] lg:text-[60px]">
           <Fragment set:html={c.hero.title} />
         </h1>
 
@@ -149,60 +156,110 @@ const [releaseBefore, releaseAfter] = around(c.download.linux.meta, "release");
         </div>
       </div>
 
-      <!-- Interactive Coss UI Offdesk Workbench Showcase -->
-      <figure class="mx-auto flex w-full max-w-[1000px] flex-col gap-3">
+      <!-- Focal Obsidian Coss UI Workbench floating over atmospheric prism aura -->
+      <figure class="mx-auto mt-10 flex w-full max-w-[1000px] flex-col gap-3 md:mt-14">
         <HeroWorkbench client:load labels={c.workbench} />
         <figcaption class="text-center text-xs text-muted-foreground" set:html={c.hero.figcaption} />
       </figure>
     </div>
   </section>
 
-  <!-- Proof strip: 5 Coss FramePanels inside one unified Frame -->
-  <section aria-label={c.proofLabel} class="wrap pt-12">
-    <Frame>
-      <ul class="grid grid-cols-1 gap-1 sm:grid-cols-2 lg:grid-cols-5">
-        {c.proof.map((p) => (
-          <li class="flex">
-            <FramePanel className="flex w-full flex-col gap-1 p-4">
-              <span class="font-mono text-[11.5px] font-medium text-muted-foreground" set:html={p.key} />
-              <span class="text-sm font-medium text-foreground" set:html={p.value} />
-            </FramePanel>
-          </li>
-        ))}
-      </ul>
-    </Frame>
+  <!-- Proof strip: 5 Coss FramePanels aligned inside architectural rail -->
+  <section aria-label={c.proofLabel} class="border-b bg-sidebar/40">
+    <div class="arch-rail px-4 py-8 sm:px-6 lg:px-10">
+      <Frame>
+        <ul class="grid grid-cols-1 gap-1 sm:grid-cols-2 lg:grid-cols-5">
+          {c.proof.map((p) => (
+            <li class="flex">
+              <FramePanel className="flex w-full flex-col gap-1 p-4">
+                <span class="font-mono text-[11px] font-medium tracking-[0.02em] text-muted-foreground" set:html={p.key} />
+                <span class="text-sm font-medium text-foreground" set:html={p.value} />
+              </FramePanel>
+            </li>
+          ))}
+        </ul>
+      </Frame>
+    </div>
   </section>
 
-  <!-- Three Core Pillars: Coss CardFrame grid -->
-  <section class="wrap flex flex-col gap-7 py-20">
-    <div class="flex flex-col gap-2.5">
-      <Badge variant="secondary" className="self-start font-mono text-[11px]">{c.beats.kicker}</Badge>
-      <h2 class="h2 max-w-[680px]" set:html={c.beats.title} />
+  <!-- Three Core Pillars: Coss CardFrame Bento Cards with bespoke mini UI artifacts -->
+  <section class="border-b">
+    <div class="arch-rail relative flex flex-col gap-8 px-4 py-16 sm:px-6 md:py-20 lg:px-10">
+      <span class="crosshair -bottom-[6px] -left-[6px] hidden md:block" aria-hidden="true"></span>
+      <span class="crosshair -right-[6px] -bottom-[6px] hidden md:block" aria-hidden="true"></span>
+
+      <div class="flex flex-col gap-2.5">
+        <Badge variant="secondary" className="self-start font-mono text-[11px]">{c.beats.kicker}</Badge>
+        <h2 class="h2 max-w-[680px]" set:html={c.beats.title} />
+      </div>
+
+      <ol class="grid grid-cols-1 gap-4 md:grid-cols-3">
+        {c.beats.items.map((b, idx) => (
+          <li class="flex">
+            <CardFrame className="w-full">
+              <CardFrameHeader className="px-5 py-3">
+                <CardFrameTitle className="font-mono text-xs font-medium text-muted-foreground">
+                  <Fragment set:html={b.label} />
+                </CardFrameTitle>
+              </CardFrameHeader>
+              <Card className="flex-1">
+                <CardPanel className="flex flex-col gap-2.5 p-5">
+                  <PillarVisual index={idx} />
+                  <h3 class="h3" set:html={b.title} />
+                  <p class="prose-body" set:html={b.body} />
+                </CardPanel>
+              </Card>
+            </CardFrame>
+          </li>
+        ))}
+      </ol>
     </div>
-    <ol class="grid grid-cols-1 gap-4 md:grid-cols-3">
-      {c.beats.items.map((b) => (
-        <li class="flex">
-          <CardFrame className="w-full">
-            <CardFrameHeader className="px-5 py-3">
-              <CardFrameTitle className="font-mono text-xs font-medium text-muted-foreground">
-                <Fragment set:html={b.label} />
-              </CardFrameTitle>
-            </CardFrameHeader>
-            <Card className="flex-1">
-              <CardPanel className="flex flex-col gap-2.5 p-5">
-                <h3 class="h3" set:html={b.title} />
-                <p class="prose-body" set:html={b.body} />
-              </CardPanel>
-            </Card>
-          </CardFrame>
-        </li>
-      ))}
-    </ol>
+  </section>
+
+  <!-- Architecture: Animated Topology Diagram + 3-layer Hub/Node/Client breakdown -->
+  <section id="how" class="border-b bg-sidebar/40">
+    <div class="arch-rail relative flex flex-col gap-8 px-4 py-16 sm:px-6 md:py-20 lg:px-10">
+      <span class="crosshair -bottom-[6px] -left-[6px] hidden md:block" aria-hidden="true"></span>
+      <span class="crosshair -right-[6px] -bottom-[6px] hidden md:block" aria-hidden="true"></span>
+
+      <div class="flex flex-col gap-2.5">
+        <Badge variant="outline" className="self-start font-mono text-[11px]">Architecture</Badge>
+        <h2 class="h2 max-w-[680px]" set:html={c.how.title} />
+      </div>
+
+      <Frame>
+        <FramePanel className="p-2 sm:p-2.5">
+          <HubTopologyVisual />
+        </FramePanel>
+        <ol class="mt-1 grid grid-cols-1 gap-1 lg:grid-cols-3">
+          {how.map((item) => (
+            <li class="flex">
+              <FramePanel className="flex w-full flex-col gap-3 p-6">
+                <div class="flex items-center justify-between">
+                  <span class="flex size-8 items-center justify-center rounded-lg border bg-muted/60 text-foreground">
+                    <Icon name={item.icon} class="size-4" />
+                  </span>
+                  <span class="font-mono text-xs text-muted-foreground">{item.label}</span>
+                </div>
+                <h3 class="h3 mt-0.5" set:html={item.title} />
+                <p class="prose-body grow" set:html={item.body} />
+                <Badge variant="secondary" size="sm" className="mt-1 self-start font-mono">
+                  {item.code}
+                </Badge>
+              </FramePanel>
+            </li>
+          ))}
+        </ol>
+        <FrameFooter className="px-5 py-3.5">
+          <p class="prose-body max-w-3xl text-xs sm:text-[13.5px]" set:html={c.how.note} />
+        </FrameFooter>
+      </Frame>
+    </div>
   </section>
 
   <!-- First setup: 3 steps inside a Coss Frame -->
-  <section id="start" class="border-t bg-sidebar/50">
-    <div class="wrap flex flex-col gap-7 py-20">
+  <section id="start" class="border-b">
+    <div class="arch-rail flex flex-col gap-7 px-4 py-16 sm:px-6 md:py-20 lg:px-10">
       <div class="flex flex-col gap-2.5">
         <Badge variant="outline" className="self-start font-mono text-[11px]">Quickstart</Badge>
         <h2 class="h2 max-w-[680px]" set:html={c.start.title} />
@@ -247,8 +304,8 @@ const [releaseBefore, releaseAfter] = around(c.download.linux.meta, "release");
   </section>
 
   <!-- Download: Every client inside a Coss Frame matrix -->
-  <section id="download" class="border-t">
-    <div class="wrap flex flex-col gap-7 py-20">
+  <section id="download" class="border-b bg-sidebar/40">
+    <div class="arch-rail flex flex-col gap-7 px-4 py-16 sm:px-6 md:py-20 lg:px-10">
       <div class="flex flex-col gap-2.5">
         <Badge variant="outline" className="self-start font-mono text-[11px]">Download</Badge>
         <h2 class="h2 max-w-[680px]" set:html={c.download.title} />
@@ -257,7 +314,6 @@ const [releaseBefore, releaseAfter] = around(c.download.linux.meta, "release");
 
       <Frame>
         <div class="grid grid-cols-1 gap-1 md:grid-cols-2 lg:grid-cols-3">
-          <!-- macOS -->
           <FramePanel className="flex flex-col gap-3.5 p-5">
             <div class="flex items-center justify-between gap-2">
               <div class="flex items-center gap-2.5">
@@ -278,7 +334,6 @@ const [releaseBefore, releaseAfter] = around(c.download.linux.meta, "release");
             </div>
           </FramePanel>
 
-          <!-- Windows -->
           <FramePanel className="flex flex-col gap-3.5 p-5">
             <div class="flex items-center gap-2.5">
               <span class="flex size-8 items-center justify-center rounded-lg border bg-muted/60 text-foreground">
@@ -296,7 +351,6 @@ const [releaseBefore, releaseAfter] = around(c.download.linux.meta, "release");
             </div>
           </FramePanel>
 
-          <!-- Linux -->
           <FramePanel className="flex flex-col gap-3.5 p-5">
             <div class="flex items-center gap-2.5">
               <span class="flex size-8 items-center justify-center rounded-lg border bg-muted/60 text-foreground">
@@ -316,7 +370,6 @@ const [releaseBefore, releaseAfter] = around(c.download.linux.meta, "release");
             </div>
           </FramePanel>
 
-          <!-- iPhone -->
           <FramePanel className="flex flex-col gap-3.5 p-5">
             <div class="flex items-center justify-between gap-2">
               <div class="flex items-center gap-2.5">
@@ -334,7 +387,6 @@ const [releaseBefore, releaseAfter] = around(c.download.linux.meta, "release");
             </LinkButton>
           </FramePanel>
 
-          <!-- Android -->
           <FramePanel className="flex flex-col gap-3.5 p-5">
             <div class="flex items-center justify-between gap-2">
               <div class="flex items-center gap-2.5">
@@ -352,7 +404,6 @@ const [releaseBefore, releaseAfter] = around(c.download.linux.meta, "release");
             </LinkButton>
           </FramePanel>
 
-          <!-- Hub, Node & CLI -->
           <FramePanel className="flex min-w-0 flex-col gap-3.5 p-5">
             <div class="flex items-center justify-between gap-2">
               <div class="flex items-center gap-2.5">
@@ -378,44 +429,9 @@ const [releaseBefore, releaseAfter] = around(c.download.linux.meta, "release");
     </div>
   </section>
 
-  <!-- Architecture: Local-first Hub, Outbound Nodes, Native Clients -->
-  <section id="how" class="border-t bg-sidebar/50">
-    <div class="wrap flex flex-col gap-7 py-20">
-      <div class="flex flex-col gap-2.5">
-        <Badge variant="outline" className="self-start font-mono text-[11px]">Architecture</Badge>
-        <h2 class="h2 max-w-[680px]" set:html={c.how.title} />
-      </div>
-
-      <Frame>
-        <ol class="grid grid-cols-1 gap-1 lg:grid-cols-3">
-          {how.map((item) => (
-            <li class="flex">
-              <FramePanel className="flex w-full flex-col gap-3 p-6">
-                <div class="flex items-center justify-between">
-                  <span class="flex size-8 items-center justify-center rounded-lg border bg-muted/60 text-foreground">
-                    <Icon name={item.icon} class="size-4" />
-                  </span>
-                  <span class="font-mono text-xs text-muted-foreground">{item.label}</span>
-                </div>
-                <h3 class="h3 mt-0.5" set:html={item.title} />
-                <p class="prose-body grow" set:html={item.body} />
-                <Badge variant="secondary" size="sm" className="mt-1 self-start font-mono">
-                  {item.code}
-                </Badge>
-              </FramePanel>
-            </li>
-          ))}
-        </ol>
-        <FrameFooter className="px-5 py-3.5">
-          <p class="prose-body max-w-3xl text-xs sm:text-[13.5px]" set:html={c.how.note} />
-        </FrameFooter>
-      </Frame>
-    </div>
-  </section>
-
   <!-- Remote Access & Privacy -->
-  <section id="away" class="border-t">
-    <div class="wrap py-20">
+  <section id="away" class="border-b">
+    <div class="arch-rail px-4 py-16 sm:px-6 md:py-20 lg:px-10">
       <div class="grid grid-cols-1 items-start gap-10 lg:grid-cols-12">
         <div class="flex min-w-0 flex-col gap-4 lg:col-span-6">
           <Badge variant="outline" className="self-start font-mono text-[11px]">Remote Access</Badge>
@@ -476,8 +492,8 @@ const [releaseBefore, releaseAfter] = around(c.download.linux.meta, "release");
   </section>
 
   <!-- More: Machines, Runtimes & Mobile Companion -->
-  <section id="more" class="border-t bg-sidebar/50">
-    <div class="wrap flex flex-col gap-7 py-20">
+  <section id="more" class="border-b bg-sidebar/40">
+    <div class="arch-rail flex flex-col gap-7 px-4 py-16 sm:px-6 md:py-20 lg:px-10">
       <div class="flex flex-col gap-2.5">
         <Badge variant="outline" className="self-start font-mono text-[11px]">Ecosystem</Badge>
         <h2 class="h2 max-w-[680px]" set:html={c.more.title} />
@@ -534,7 +550,7 @@ const [releaseBefore, releaseAfter] = around(c.download.linux.meta, "release");
 
       <Frame id="phone">
         <FramePanel className="flex flex-wrap items-center gap-x-12 gap-y-8 p-6 md:p-9">
-          <div class="flex min-w-0 flex-[999_1_400px] flex-col gap-4">
+          <div class="flex min-w-0 flex-[999_1_380px] flex-col gap-4">
             <Badge variant="secondary" className="self-start font-mono text-[11px]">Mobile Companion</Badge>
             <h3 class="h2 text-[24px] md:text-[28px]" set:html={c.more.phone.title} />
             {c.more.phone.body.map((p) => <p class="prose-body" set:html={p} />)}
@@ -547,12 +563,12 @@ const [releaseBefore, releaseAfter] = around(c.download.linux.meta, "release");
 
           {
             hasHero ? (
-              <figure class="min-w-0 flex-[1_1_360px] overflow-hidden rounded-xl border">
+              <figure class="min-w-0 flex-[1_1_340px] overflow-hidden rounded-xl border">
                 <img src="/media/hero.gif" alt={c.more.phone.heroAlt} width="1200" height="750" loading="lazy" class="block w-full" />
               </figure>
             ) : hasIphone || hasStill ? (
               <figure class="mx-auto flex w-full max-w-[15rem] flex-[0_1_15rem] flex-col gap-2.5">
-                <div class="overflow-hidden rounded-[2rem] border bg-[#111113] p-1.5 shadow-lg">
+                <div class="overflow-hidden rounded-[2rem] border bg-[#111113] p-1.5 shadow-xl">
                   {hasIphone ? (
                     <img src="/media/phone-ios.jpg" alt={c.more.phone.iosAlt} width="1179" height="2556" loading="lazy" class="block w-full rounded-[1.6rem]" />
                   ) : (
@@ -568,9 +584,9 @@ const [releaseBefore, releaseAfter] = around(c.download.linux.meta, "release");
     </div>
   </section>
 
-  <!-- For Agents: Native CLI & MCP Workflow -->
-  <section id="agents" class="border-t">
-    <div class="wrap py-20">
+  <!-- For Agents: High-Contrast Obsidian CLI & MCP Window -->
+  <section id="agents" class="border-b">
+    <div class="arch-rail px-4 py-16 sm:px-6 md:py-20 lg:px-10">
       <div class="grid grid-cols-1 items-center gap-10 lg:grid-cols-12">
         <div id="cli" class="flex min-w-0 flex-col gap-4 lg:col-span-5">
           <Badge variant="outline" className="self-start font-mono text-[11px]">Agents &amp; CLI</Badge>
@@ -579,13 +595,20 @@ const [releaseBefore, releaseAfter] = around(c.download.linux.meta, "release");
           <p class="prose-body" set:html={c.cli.body} />
         </div>
 
-        <div class="min-w-0 lg:col-span-7">
-          <Frame>
+        <div class="dark min-w-0 lg:col-span-7">
+          <Frame className="border border-white/12 bg-[#141418] p-1.5 shadow-xl">
             <FrameHeader className="flex-row items-center justify-between px-4 py-2.5">
-              <FrameTitle className="font-mono text-xs text-muted-foreground">offdesk-cli · workspace &amp; mcp</FrameTitle>
+              <div class="flex items-center gap-2">
+                <div class="flex items-center gap-1.5" aria-hidden="true">
+                  <span class="size-2.5 rounded-full bg-white/15"></span>
+                  <span class="size-2.5 rounded-full bg-white/15"></span>
+                  <span class="size-2.5 rounded-full bg-white/15"></span>
+                </div>
+                <FrameTitle className="font-mono text-xs text-zinc-400">offdesk-cli · workspace &amp; mcp</FrameTitle>
+              </div>
               <Badge variant="outline" size="sm">JSON · Scoped Tokens</Badge>
             </FrameHeader>
-            <FramePanel className="p-3.5">
+            <FramePanel className="border-white/10 bg-[#0b0b0e] p-3.5">
               <CommandBar
                 client:visible
                 command={agentCli}
@@ -594,7 +617,7 @@ const [releaseBefore, releaseAfter] = around(c.download.linux.meta, "release");
                 copyFailedLabel={chrome.copyFailed}
                 ariaLabel={c.cli.copyLabel}
                 multiline
-                className="border-0 bg-transparent p-0 shadow-none before:hidden"
+                className="border-0 bg-transparent p-0 text-zinc-100 shadow-none before:hidden"
               />
             </FramePanel>
           </Frame>
@@ -604,8 +627,8 @@ const [releaseBefore, releaseAfter] = around(c.download.linux.meta, "release");
   </section>
 
   <!-- Compare: Authentic Coss UI Frame + Table variant="card" -->
-  <section id="compare" class="border-t bg-sidebar/50">
-    <div class="wrap flex flex-col gap-6 py-20">
+  <section id="compare" class="border-b bg-sidebar/40">
+    <div class="arch-rail flex flex-col gap-6 px-4 py-16 sm:px-6 md:py-20 lg:px-10">
       <div class="flex flex-col gap-2.5">
         <Badge variant="outline" className="self-start font-mono text-[11px]">Compare</Badge>
         <h2 class="h2 max-w-[680px]" set:html={c.compare.title} />
@@ -664,11 +687,12 @@ const [releaseBefore, releaseAfter] = around(c.download.linux.meta, "release");
     </div>
   </section>
 
-  <!-- Close: Centered Coss UI Frame CTA -->
-  <section class="border-t">
-    <div class="wrap py-20">
+  <!-- Close: Architectural grid + centered Coss UI Frame CTA -->
+  <section class="relative overflow-hidden">
+    <div class="hero-grid pointer-events-none absolute inset-0" aria-hidden="true"></div>
+    <div class="arch-rail relative px-4 py-16 sm:px-6 md:py-24 lg:px-10">
       <Frame>
-        <FramePanel className="flex flex-col items-center gap-5 px-6 py-14 text-center sm:px-12">
+        <FramePanel className="flex flex-col items-center gap-5 px-5 py-12 text-center sm:px-12 sm:py-16">
           <svg width="48" height="48" viewBox="0 0 160 160" fill="none" aria-hidden="true" class="rounded-[12px] shadow-md">
             <defs>
               <linearGradient id="close-mark-bg" x1="0" y1="0" x2="0" y2="1">

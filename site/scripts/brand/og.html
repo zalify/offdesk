@@ -3,38 +3,53 @@
 <style>
   html,body{margin:0}
   .og{
-    position:relative;width:1200px;height:630px;box-sizing:border-box;padding:36px;
-    background:#f4f4f5;color:#171717;font-family:"Geist",sans-serif;display:flex;
+    position:relative;width:1200px;height:630px;box-sizing:border-box;padding:38px;
+    background:#09090b;color:#f4f4f6;font-family:"Geist",sans-serif;display:flex;overflow:hidden;
+  }
+  .grid{
+    position:absolute;inset:0;
+    background-image:linear-gradient(to right, rgba(255,255,255,0.05) 1px, transparent 1px),
+      linear-gradient(to bottom, rgba(255,255,255,0.05) 1px, transparent 1px);
+    background-size:48px 48px;
+    mask-image:radial-gradient(ellipse 90% 80% at 50% 40%, #000 35%, transparent 100%);
+  }
+  .glow{
+    position:absolute;inset:-40px;
+    background:radial-gradient(45% 45% at 75% 20%, rgba(56,189,248,0.22), transparent 70%),
+      radial-gradient(40% 45% at 25% 80%, rgba(129,140,248,0.18), transparent 72%);
+    filter:blur(26px);
   }
   .frame{
-    flex:1;display:flex;flex-direction:column;border-radius:24px;
-    background:rgba(0,0,0,0.045);padding:8px;
+    position:relative;flex:1;display:flex;flex-direction:column;border-radius:24px;
+    background:rgba(255,255,255,0.055);border:1px solid rgba(255,255,255,0.12);padding:8px;
   }
   .panel{
-    flex:1;position:relative;display:flex;flex-direction:column;justify-content:space-between;
-    border-radius:18px;background:#ffffff;border:1px solid rgba(0,0,0,0.09);
-    box-shadow:0 2px 6px rgba(0,0,0,0.04);padding:48px 54px;
+    flex:1;display:flex;flex-direction:column;justify-content:space-between;
+    border-radius:18px;background:rgba(11,11,14,0.92);border:1px solid rgba(255,255,255,0.09);
+    padding:46px 52px;
   }
   .top{display:flex;align-items:center;justify-content:space-between}
   .logo{height:44px;display:block}
   .pill{
-    display:inline-flex;align-items:center;gap:10px;padding:7px 15px;border-radius:999px;
-    border:1px solid rgba(0,0,0,0.1);background:#ffffff;
-    font-family:"Geist Mono",monospace;font-size:16px;color:#52525b;
+    display:inline-flex;align-items:center;gap:10px;padding:7px 16px;border-radius:999px;
+    border:1px solid rgba(255,255,255,0.13);background:rgba(255,255,255,0.04);
+    font-family:"Geist Mono",monospace;font-size:16px;color:#d4d4d8;
   }
-  .pill i{width:9px;height:9px;border-radius:999px;background:#10b981;display:block}
-  h1{margin:0;font-weight:600;font-size:66px;line-height:1.06;letter-spacing:-.04em;color:#111318}
-  p{margin:20px 0 0;max-width:860px;font-size:25px;line-height:1.48;color:#6b6b6b}
-  .chips{display:flex;align-items:center;justify-content:space-between;padding-top:24px;border-top:1px solid rgba(0,0,0,0.08)}
+  .pill i{width:9px;height:9px;border-radius:999px;background:#34d399;display:block}
+  h1{margin:0;font-weight:600;font-size:66px;line-height:1.05;letter-spacing:-.04em;color:#ffffff}
+  p{margin:18px 0 0;max-width:860px;font-size:25px;line-height:1.48;color:#a1a1aa}
+  .chips{display:flex;align-items:center;justify-content:space-between;padding-top:24px;border-top:1px solid rgba(255,255,255,0.09)}
   .tags{display:flex;gap:10px;font-family:"Geist Mono",monospace;font-size:16px}
-  .tag{padding:6px 12px;border-radius:8px;border:1px solid rgba(0,0,0,0.09);background:#fafafa;color:#171717}
-  .url{font-family:"Geist Mono",monospace;font-size:18px;font-weight:500;color:#6b6b6b}
+  .tag{padding:6px 12px;border-radius:8px;border:1px solid rgba(255,255,255,0.11);background:rgba(255,255,255,0.04);color:#e4e4e7}
+  .url{font-family:"Geist Mono",monospace;font-size:18px;font-weight:500;color:#a1a1aa}
 </style>
 <div class="og">
+  <div class="grid"></div>
+  <div class="glow"></div>
   <div class="frame">
     <div class="panel">
       <div class="top">
-        <img class="logo" src="logo.svg">
+        <img class="logo" src="logo-dark.svg">
         <span class="pill"><i></i>Open Source · Local-First AI Workspace</span>
       </div>
       <div>
