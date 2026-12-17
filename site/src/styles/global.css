@@ -1,33 +1,199 @@
 @import "tailwindcss";
 
-/* Direction B, "Terminal". The site looks like the product: a dark page,
-   monospace for anything a machine says (chrome, headings, commands), a
-   sans-serif for anything a person reads at length, and one lime accent for
-   the cursor, the primary action and focus. Red (#ff8a75) only means
-   "waiting on you". #8f8d87 is the darkest grey allowed for small text. */
-@theme {
-  --color-bg: #0c0c0b;
-  --color-surface: #111110;
-  --color-surface-2: #141413;
-  --color-line: #2a2927;
-  --color-control: #3a3936;
-  --color-text: #ecebe6;
-  --color-muted: #aeaca6;
-  --color-subtle: #8f8d87;
-  --color-accent: #d4ff3a;
-  --color-on-accent: #0c0c0b;
-  --color-waiting: #ff8a75;
+/* Offdesk Precision Monochrome (aligned with the app's Coss UI design system
+   and Direction C2 Floating-O glass-bevel mark).
 
-  --font-sans: "Geist Variable", "Geist", ui-sans-serif, system-ui, sans-serif;
-  --font-mono: "Geist Mono Variable", "Geist Mono", ui-monospace, SFMono-Regular,
-    Menlo, Consolas, monospace;
+   - Sans-serif (Geist) for display, headings, navigation and prose.
+   - Monospace (Geist Mono) strictly for code, CLI commands, technical labels
+     and live terminal frames.
+   - Crisp Paper Light by default; Carbon Dark via system preference or the
+     in-page theme toggle (no localStorage).
+   - Semantic accents strictly for status: emerald = live/connected,
+     amber = waiting for your input. */
+
+:root {
+  color-scheme: light dark;
+  --bg: #ffffff;
+  --bg-subtle: #fafafa;
+  --surface: #ffffff;
+  --surface-2: #f4f4f5;
+  --surface-hover: #f4f4f5;
+  --line: rgb(0 0 0 / 0.085);
+  --line-strong: rgb(0 0 0 / 0.14);
+  --text: #141416;
+  --muted: #52525b;
+  --subtle: #71717a;
+  --brand: #141416;
+  --brand-hover: #27272a;
+  --on-brand: #ffffff;
+  --emerald: #10b981;
+  --emerald-text: #047857;
+  --emerald-soft: rgb(16 185 129 / 0.1);
+  --amber: #f59e0b;
+  --amber-text: #b45309;
+  --amber-soft: rgb(245 158 11 / 0.11);
+  --ring: rgb(20 20 22 / 0.25);
+
+  /* Terminal & product showcase stays deep carbon in both themes, matching
+     Offdesk's Paper/Graphite terminal aesthetic. */
+  --term-bg: #111113;
+  --term-surface: #18181b;
+  --term-elevated: #202024;
+  --term-line: rgb(255 255 255 / 0.09);
+  --term-line-strong: rgb(255 255 255 / 0.15);
+  --term-text: #f4f4f5;
+  --term-muted: #a1a1aa;
+  --term-subtle: #7c7c85;
+
+  /* Exact Coss UI whisper-light elevation scale */
+  --shadow-xs: 0 1px 2px 0 rgb(0 0 0 / 0.03);
+  --shadow-sm: 0 1px 2px 0 rgb(0 0 0 / 0.04), 0 1px 3px 0 rgb(0 0 0 / 0.03);
+  --shadow-md: 0 4px 16px -4px rgb(0 0 0 / 0.07), 0 1px 2px 0 rgb(0 0 0 / 0.04);
+  --shadow-lg: 0 16px 40px -12px rgb(0 0 0 / 0.14), 0 2px 6px -1px rgb(0 0 0 / 0.05);
+  --header-bg: rgb(255 255 255 / 0.82);
+  --card-bevel: inset 0 1px 0 rgb(255 255 255 / 0.9);
+  --btn-bevel: inset 0 1px 0 rgb(255 255 255 / 0.16);
+  --grid-dot: rgb(0 0 0 / 0.07);
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --bg: #0e0e10;
+    --bg-subtle: #141416;
+    --surface: #17171a;
+    --surface-2: #222226;
+    --surface-hover: rgb(255 255 255 / 0.05);
+    --line: rgb(255 255 255 / 0.085);
+    --line-strong: rgb(255 255 255 / 0.15);
+    --text: #f5f5f7;
+    --muted: #a1a1aa;
+    --subtle: #8b8b94;
+    --brand: #f5f5f7;
+    --brand-hover: #e4e4e7;
+    --on-brand: #111113;
+    --emerald: #10b981;
+    --emerald-text: #34d399;
+    --emerald-soft: rgb(16 185 129 / 0.14);
+    --amber: #f59e0b;
+    --amber-text: #fbbf24;
+    --amber-soft: rgb(245 158 11 / 0.14);
+    --ring: rgb(245 245 247 / 0.28);
+
+    --term-bg: #0a0a0c;
+    --term-surface: #131316;
+    --term-elevated: #1c1c20;
+    --term-line: rgb(255 255 255 / 0.085);
+    --term-line-strong: rgb(255 255 255 / 0.15);
+
+    --shadow-xs: 0 1px 2px 0 rgb(0 0 0 / 0.35);
+    --shadow-sm: 0 1px 3px 0 rgb(0 0 0 / 0.45);
+    --shadow-md: 0 8px 24px -6px rgb(0 0 0 / 0.55);
+    --shadow-lg: 0 24px 56px -14px rgb(0 0 0 / 0.72);
+    --header-bg: rgb(14 14 16 / 0.8);
+    --card-bevel: inset 0 1px 0 rgb(255 255 255 / 0.06);
+    --btn-bevel: inset 0 1px 0 rgb(255 255 255 / 0.4);
+    --grid-dot: rgb(255 255 255 / 0.065);
+  }
+}
+
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --bg: #0e0e10;
+  --bg-subtle: #141416;
+  --surface: #17171a;
+  --surface-2: #222226;
+  --surface-hover: rgb(255 255 255 / 0.05);
+  --line: rgb(255 255 255 / 0.085);
+  --line-strong: rgb(255 255 255 / 0.15);
+  --text: #f5f5f7;
+  --muted: #a1a1aa;
+  --subtle: #8b8b94;
+  --brand: #f5f5f7;
+  --brand-hover: #e4e4e7;
+  --on-brand: #111113;
+  --emerald: #10b981;
+  --emerald-text: #34d399;
+  --emerald-soft: rgb(16 185 129 / 0.14);
+  --amber: #f59e0b;
+  --amber-text: #fbbf24;
+  --amber-soft: rgb(245 158 11 / 0.14);
+  --ring: rgb(245 245 247 / 0.28);
+
+  --term-bg: #0a0a0c;
+  --term-surface: #131316;
+  --term-elevated: #1c1c20;
+  --term-line: rgb(255 255 255 / 0.085);
+  --term-line-strong: rgb(255 255 255 / 0.15);
+
+  --shadow-xs: 0 1px 2px 0 rgb(0 0 0 / 0.35);
+  --shadow-sm: 0 1px 3px 0 rgb(0 0 0 / 0.45);
+  --shadow-md: 0 8px 24px -6px rgb(0 0 0 / 0.55);
+  --shadow-lg: 0 24px 56px -14px rgb(0 0 0 / 0.72);
+  --header-bg: rgb(14 14 16 / 0.8);
+  --card-bevel: inset 0 1px 0 rgb(255 255 255 / 0.06);
+  --btn-bevel: inset 0 1px 0 rgb(255 255 255 / 0.4);
+  --grid-dot: rgb(255 255 255 / 0.065);
+}
+
+:root[data-theme="light"] {
+  color-scheme: light;
+}
+
+/* Header theme toggle icons (unscoped so they match child Icon.astro SVGs) */
+.theme-toggle .icon-sun {
+  display: none;
+}
+.theme-toggle .icon-moon {
+  display: block;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) .theme-toggle .icon-sun {
+    display: block;
+  }
+  :root:not([data-theme="light"]) .theme-toggle .icon-moon {
+    display: none;
+  }
+}
+:root[data-theme="dark"] .theme-toggle .icon-sun {
+  display: block;
+}
+:root[data-theme="dark"] .theme-toggle .icon-moon {
+  display: none;
+}
+:root[data-theme="light"] .theme-toggle .icon-sun {
+  display: none;
+}
+:root[data-theme="light"] .theme-toggle .icon-moon {
+  display: block;
+}
+
+@theme inline {
+  --color-bg: var(--bg);
+  --color-bg-subtle: var(--bg-subtle);
+  --color-surface: var(--surface);
+  --color-surface-2: var(--surface-2);
+  --color-surface-hover: var(--surface-hover);
+  --color-line: var(--line);
+  --color-control: var(--line-strong);
+  --color-text: var(--text);
+  --color-muted: var(--muted);
+  --color-subtle: var(--subtle);
+  --color-accent: var(--brand);
+  --color-on-accent: var(--on-brand);
+  --color-emerald: var(--emerald);
+  --color-emerald-text: var(--emerald-text);
+  --color-emerald-soft: var(--emerald-soft);
+  --color-waiting: var(--amber);
+  --color-waiting-text: var(--amber-text);
+  --color-waiting-soft: var(--amber-soft);
+
+  --font-sans: "Geist Variable", "Geist", ui-sans-serif, -apple-system, BlinkMacSystemFont, system-ui, sans-serif;
+  --font-mono: "Geist Mono Variable", "Geist Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
 }
 
 /* Geist has no CJK glyphs. Each language names its own system fonts after
    Geist, so Latin words keep Geist and the rest gets a font drawn for that
-   script (a Chinese font draws kanji differently from a Japanese one).
-   :lang() matches the page's <html lang> and any element with its own lang,
-   like the names in the language menu. */
+   script. */
 :lang(zh) {
   --font-sans: "Geist Variable", "Geist", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Noto Sans CJK SC", "Noto Sans SC", "Source Han Sans SC", sans-serif;
   --font-mono: "Geist Mono Variable", "Geist Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, "PingFang SC", "Microsoft YaHei", "Noto Sans CJK SC", "Noto Sans SC", monospace;
@@ -45,170 +211,299 @@
   html {
     scroll-behavior: smooth;
     -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
     text-rendering: optimizeLegibility;
   }
   html,
   body {
-    overflow-x: hidden;
+    overflow-x: clip;
   }
   body {
-    @apply bg-bg font-mono text-text;
+    background-color: var(--bg);
+    color: var(--text);
+    font-family: var(--font-sans);
   }
   ::selection {
-    @apply bg-accent text-on-accent;
+    background-color: var(--brand);
+    color: var(--on-brand);
   }
   a {
-    @apply transition-colors;
+    @apply transition-colors duration-150;
   }
   :focus-visible {
-    outline: 2px solid var(--color-accent);
+    outline: 2px solid var(--ring);
     outline-offset: 2px;
   }
   [id] {
-    scroll-margin-top: 24px;
+    scroll-margin-top: 84px;
+  }
+}
+
+@keyframes offdeskPulse {
+  0%, 100% {
+    opacity: 1;
+    transform: scale(1);
+  }
+  50% {
+    opacity: 0.45;
+    transform: scale(0.86);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .live-dot {
+    animation: none !important;
   }
 }
 
 @layer components {
   .wrap {
-    @apply mx-auto w-full max-w-[1200px] px-4 sm:px-6;
+    @apply mx-auto w-full max-w-[1160px] px-4 sm:px-6 lg:px-8;
   }
-  /* "~ $ download": the line above a heading, like the prompt it was typed at. */
-  .prompt {
-    @apply font-mono text-[13px] text-subtle;
+
+  .site-header {
+    background-color: var(--header-bg);
+    backdrop-filter: saturate(180%) blur(14px);
+    -webkit-backdrop-filter: saturate(180%) blur(14px);
   }
-  .prompt::before {
-    content: "~ $ ";
-    color: var(--color-accent);
-    white-space: pre;
+
+  /* Subtle precision dot backdrop for hero / feature stage */
+  .hero-backdrop {
+    background-image: radial-gradient(var(--grid-dot) 1px, transparent 1px);
+    background-size: 24px 24px;
+    mask-image: radial-gradient(ellipse 80% 70% at 50% 25%, #000 35%, transparent 100%);
+    -webkit-mask-image: radial-gradient(ellipse 80% 70% at 50% 25%, #000 35%, transparent 100%);
   }
+
+  /* Architectural section eyebrow pill */
+  .eyebrow {
+    @apply inline-flex items-center gap-2 self-start rounded-full border border-line bg-surface px-3 py-1 font-mono text-[11.5px] font-medium tracking-[0.02em] text-muted;
+    box-shadow: var(--shadow-xs), var(--card-bevel);
+  }
+
+  /* Subtle mono section tag above headings */
+  .section-kicker {
+    @apply inline-flex items-center gap-2 font-mono text-[12px] font-medium tracking-[0.03em] text-subtle;
+  }
+  .section-kicker::before {
+    content: "";
+    width: 6px;
+    height: 6px;
+    border-radius: 9999px;
+    background-color: var(--text);
+    opacity: 0.35;
+  }
+
+  .live-dot {
+    width: 7px;
+    height: 7px;
+    border-radius: 9999px;
+    background-color: var(--emerald);
+    box-shadow: 0 0 0 3px var(--emerald-soft);
+    animation: offdeskPulse 2.4s ease-in-out infinite;
+  }
+
+  /* Display & heading scale — Geist Sans, crisp architectural tracking */
   .display {
-    @apply font-mono font-semibold tracking-[-0.035em] text-text;
+    @apply font-sans font-semibold tracking-[-0.038em] text-text;
     text-wrap: balance;
   }
-  .cursor {
-    @apply ml-1.5 inline-block h-[0.95em] w-[0.55em] bg-accent align-[-0.12em];
-  }
   .h2 {
-    @apply font-mono text-[26px] leading-[32px] font-semibold tracking-[-0.03em] text-text md:text-[34px] md:leading-[40px];
+    @apply font-sans text-[28px] leading-[1.16] font-semibold tracking-[-0.03em] text-text md:text-[36px] md:leading-[1.12];
     text-wrap: balance;
   }
   .h3 {
-    @apply font-mono text-[18px] leading-[24px] font-semibold tracking-[-0.02em] text-text md:text-[20px];
+    @apply font-sans text-[17px] leading-[1.32] font-semibold tracking-[-0.018em] text-text md:text-[18px];
   }
   .label {
-    @apply font-mono text-[12px] font-medium text-accent;
+    @apply font-mono text-[11.5px] font-medium tracking-[0.04em] text-subtle;
   }
+
+  /* Coss UI Buttons */
   .btn-primary {
-    @apply inline-flex h-10 items-center justify-center gap-2 rounded-[4px] bg-accent px-4 font-mono text-[13px] font-semibold text-on-accent transition-colors hover:bg-text;
+    @apply inline-flex h-10 items-center justify-center gap-2 rounded-[10px] px-4 font-sans text-[14px] font-medium no-underline transition-all duration-150;
+    background-color: var(--brand);
+    color: var(--on-brand);
+    box-shadow: var(--shadow-sm), var(--btn-bevel);
   }
+  .btn-primary:hover {
+    background-color: var(--brand-hover);
+    transform: translateY(-0.5px);
+  }
+  .btn-primary:active {
+    transform: translateY(0);
+  }
+
   .btn {
-    @apply inline-flex h-10 items-center justify-center gap-2 rounded-[4px] border border-control px-4 font-mono text-[13px] font-medium text-text transition-colors hover:border-text;
+    @apply inline-flex h-10 items-center justify-center gap-2 rounded-[10px] border border-control bg-surface px-4 font-sans text-[14px] font-medium text-text no-underline transition-all duration-150;
+    box-shadow: var(--shadow-xs), var(--card-bevel);
   }
+  .btn:hover {
+    background-color: var(--surface-hover);
+    border-color: var(--text);
+  }
+
+  .btn-sm {
+    @apply h-[34px] rounded-[8px] px-3 text-[13px];
+  }
+
   .btn-lg {
-    @apply h-[46px] px-5 text-[14px];
+    @apply h-[44px] rounded-[10px] px-5 text-[14.5px];
   }
+
+  /* Elevated Coss Card */
   .panel {
-    @apply rounded-[6px] border border-line bg-bg;
+    @apply rounded-[14px] border border-line bg-surface transition-colors duration-150;
+    box-shadow: var(--shadow-sm), var(--card-bevel);
   }
-  /* Cells separated by hairlines: the gap shows the line colour through. */
-  .cells {
-    @apply grid gap-px border border-line bg-line;
+  .panel-interactive:hover {
+    border-color: var(--line-strong);
   }
-  .cells > * {
-    @apply bg-bg;
+
+  /* Hairline Bento Grid */
+  .bento-grid {
+    @apply grid gap-px overflow-hidden rounded-[16px] border border-line bg-line;
+    box-shadow: var(--shadow-sm);
   }
-  /* A command to copy: "$ curl ... [copy]". */
+  .bento-grid > * {
+    background-color: var(--surface);
+  }
+
+  /* Copyable CLI Command Bar */
   .cmd {
-    @apply flex max-w-full items-start gap-3 rounded-[4px] border border-line bg-surface px-3.5 py-3 font-mono text-[13px] leading-[22px] text-text;
+    @apply flex max-w-full items-center gap-3 rounded-[11px] border border-line bg-surface px-3.5 py-2.5 font-mono text-[13px] leading-[22px] text-text;
+    box-shadow: var(--shadow-xs), var(--card-bevel);
+  }
+  .cmd-dark {
+    background-color: var(--term-bg);
+    border-color: var(--term-line);
+    color: var(--term-text);
+    box-shadow: var(--shadow-md), inset 0 1px 0 rgb(255 255 255 / 0.06);
   }
   .cmd pre {
-    @apply min-w-0 flex-1 overflow-x-auto whitespace-pre;
+    @apply min-w-0 flex-1 overflow-x-auto whitespace-pre py-0.5;
+    scrollbar-width: none;
+  }
+  .cmd pre::-webkit-scrollbar {
+    display: none;
   }
   .cmd-prompt {
-    @apply text-accent select-none;
+    @apply select-none;
+    color: var(--subtle);
+  }
+  .cmd-dark .cmd-prompt {
+    color: var(--term-subtle);
   }
   .cmd-copy {
-    @apply shrink-0 cursor-pointer rounded-[3px] border-0 bg-transparent px-1 font-mono text-[12px] leading-[22px] text-subtle hover:text-accent;
+    @apply inline-flex shrink-0 cursor-pointer items-center gap-1.5 rounded-[7px] border border-line bg-surface-2 px-2.5 py-1 font-sans text-[12px] font-medium text-muted transition-all duration-150;
   }
-  .term {
-    @apply rounded-[6px] border border-line bg-surface font-mono text-[13px] leading-[22px] text-text;
+  .cmd-copy:hover {
+    border-color: var(--line-strong);
+    color: var(--text);
   }
+  .cmd-copy[data-copied="true"] {
+    color: var(--emerald-text);
+    border-color: var(--emerald);
+  }
+  .cmd-dark .cmd-copy {
+    background-color: rgb(255 255 255 / 0.07);
+    border-color: rgb(255 255 255 / 0.12);
+    color: #d4d4d8;
+  }
+  .cmd-dark .cmd-copy:hover {
+    background-color: rgb(255 255 255 / 0.13);
+    color: #ffffff;
+  }
+  .cmd-dark .cmd-copy[data-copied="true"] {
+    color: #34d399;
+    border-color: rgb(52 211 153 / 0.45);
+  }
+
+  /* Precision Carbon Terminal Frame (matches C2 Glass Bevel aesthetic) */
+  .term-frame {
+    @apply overflow-hidden rounded-[16px] font-mono text-[12.5px] leading-[20px];
+    background-color: var(--term-bg);
+    color: var(--term-text);
+    border: 1px solid var(--term-line-strong);
+    box-shadow:
+      var(--shadow-lg),
+      inset 0 1px 0 rgb(255 255 255 / 0.1);
+  }
+
   .prose-lead {
-    @apply font-sans text-[17px] leading-[27px] text-muted md:text-[18px] md:leading-[28px];
+    @apply font-sans text-[17px] leading-[1.6] text-muted md:text-[18.5px] md:leading-[1.58];
     text-wrap: pretty;
   }
   .prose-body {
-    @apply font-sans text-[15px] leading-[24px] text-muted md:text-[16px] md:leading-[25px];
+    @apply font-sans text-[14.5px] leading-[1.65] text-muted md:text-[15px];
     text-wrap: pretty;
   }
   .prose-body a,
   .prose-lead a {
-    @apply text-text underline decoration-accent/60 underline-offset-4 hover:text-accent hover:decoration-accent;
+    @apply font-medium text-text underline decoration-control underline-offset-4 hover:decoration-text;
   }
   .prose-body strong,
   .prose-lead strong {
     @apply font-semibold text-text;
   }
   .inline-code {
-    @apply rounded-[3px] bg-surface-2 px-1.5 py-0.5 font-mono text-[0.85em] text-text;
+    @apply rounded-[6px] border border-line bg-surface-2 px-1.5 py-0.5 font-mono text-[0.84em] text-text;
   }
   .chip {
-    @apply rounded-[3px] border border-control px-2.5 py-1 font-mono text-[13px] font-medium text-text;
+    @apply inline-flex items-center rounded-[8px] border border-line bg-bg-subtle px-2.5 py-1 font-mono text-[12.5px] font-medium text-text;
   }
 
-  /* Long-form pages: the tunnel guide and the Mac guide. Headings in mono,
-     paragraphs in Geist Sans. */
+  /* Long-form documentation pages (/docs/mac and /tunnel) */
   .doc h2 {
-    @apply mt-12 border-t border-line pt-6 font-mono text-[24px] leading-[30px] font-semibold tracking-[-0.03em] text-text md:text-[26px] md:leading-[32px];
+    @apply mt-12 border-t border-line pt-7 font-sans text-[23px] leading-[1.24] font-semibold tracking-[-0.025em] text-text md:text-[26px];
   }
   .doc h3 {
-    @apply mt-8 font-mono text-[18px] font-semibold tracking-[-0.02em] text-text;
+    @apply mt-8 font-sans text-[18px] font-semibold tracking-[-0.015em] text-text;
   }
   .doc p,
   .doc li {
-    @apply mt-4 font-sans text-[16px] leading-[25px] text-muted;
+    @apply mt-4 font-sans text-[15.5px] leading-[1.7] text-muted;
   }
   .doc a {
-    @apply text-text underline decoration-accent/60 underline-offset-4 hover:text-accent hover:decoration-accent;
+    @apply font-medium text-text underline decoration-control underline-offset-4 hover:decoration-text;
   }
   .doc strong {
     @apply font-semibold text-text;
   }
   .doc ul {
-    @apply list-disc pl-6 marker:text-subtle;
+    @apply list-disc pl-5 marker:text-subtle;
   }
   .doc pre {
-    @apply mt-4 overflow-x-auto rounded-[4px] border border-line bg-surface px-4 py-3 font-mono text-[13px] leading-[22px] text-text;
+    @apply mt-4 overflow-x-auto rounded-[12px] px-4 py-3.5 font-mono text-[13px] leading-[22px];
+    background-color: var(--term-bg);
+    color: var(--term-text);
+    border: 1px solid var(--term-line);
+    box-shadow: var(--shadow-sm);
   }
   .doc code:not(pre code) {
-    @apply rounded-[3px] bg-surface-2 px-1.5 py-0.5 font-mono text-[0.85em] text-text;
+    @apply rounded-[6px] border border-line bg-surface-2 px-1.5 py-0.5 font-mono text-[0.84em] text-text;
   }
   .doc table {
-    @apply mt-4 w-full border-collapse font-sans text-[15px];
+    @apply mt-5 w-full border-collapse overflow-hidden rounded-[12px] border border-line font-sans text-[14.5px];
   }
   .doc th,
   .doc td {
-    @apply border-b border-line px-3 py-2 text-left align-top;
+    @apply border-b border-line px-4 py-2.5 text-left align-top;
   }
   .doc th {
-    @apply font-mono text-[13px] font-medium text-subtle;
+    @apply bg-bg-subtle font-mono text-[12px] font-medium text-subtle;
   }
   .doc td {
     @apply text-muted;
   }
 }
 
-/* Per-language typesetting. Unlayered, so it wins over the component
-   classes above (.display and .h2 set their own tracking). */
-/* Tight negative tracking suits Geist's Latin, not CJK glyphs. */
+/* Per-language typesetting. Unlayered, so it wins over component classes. */
 :lang(zh) :is(.display, .h2, .h3, .doc h2, .doc h3),
 :lang(ja) :is(.display, .h2, .h3, .doc h2, .doc h3),
 :lang(ko) :is(.display, .h2, .h3, .doc h2, .doc h3) {
   letter-spacing: 0;
 }
-/* Japanese: break headings between phrases, not mid-word. Korean: keep
-   words whole, as Korean text wraps at spaces. */
 :lang(ja) :is(.display, .h2, .h3, .doc h2, .doc h3) {
   word-break: auto-phrase;
 }
@@ -216,9 +511,6 @@
   word-break: keep-all;
   overflow-wrap: break-word;
 }
-/* German, French and Spanish words run long. Body text hyphenates; headings
-   and the mono chrome wrap at spaces and only break a word that cannot fit
-   a phone screen at all. */
 :lang(de),
 :lang(fr),
 :lang(es) {

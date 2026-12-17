@@ -1,22 +1,56 @@
 <!doctype html><meta charset="utf-8">
-<link href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500&family=Geist+Mono:wght@400;500;600&display=swap" rel="stylesheet">
+<link href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600&family=Geist+Mono:wght@400;500;600&display=swap" rel="stylesheet">
 <style>
   html,body{margin:0}
-  .og{position:relative;width:1200px;height:630px;overflow:hidden;background:#0c0c0b;color:#ecebe6;font-family:"Geist Mono",monospace}
-  .logo{position:absolute;left:72px;top:64px;height:48px}
-  h1{position:absolute;left:72px;top:168px;margin:0;width:1000px;font-weight:600;font-size:68px;line-height:1.08;letter-spacing:-.035em}
-  h1 i{display:inline-block;width:.55em;height:.9em;margin-left:.12em;vertical-align:-.1em;background:#d4ff3a}
-  p{position:absolute;left:72px;top:356px;margin:0;width:900px;font-family:"Geist",sans-serif;font-size:27px;line-height:1.45;color:#aeaca6}
-  .cmd{position:absolute;left:72px;top:462px;display:flex;gap:28px;font-size:22px;color:#aeaca6}
-  .cmd b{color:#d4ff3a;font-weight:500}
-  .status{position:absolute;left:0;right:0;bottom:0;height:48px;display:flex;align-items:center;gap:22px;padding:0 72px;background:#141413;border-top:1px solid #2a2927;font-size:19px;color:#8f8d87}
-  .status .on{color:#0c0c0b;background:#d4ff3a;padding:2px 8px}
-  .status .r{margin-left:auto;color:#aeaca6}
+  .og{
+    position:relative;width:1200px;height:630px;overflow:hidden;
+    background:radial-gradient(ellipse 80% 70% at 80% 10%, rgba(255,255,255,0.06), transparent 65%), #0e0e10;
+    color:#f5f5f7;font-family:"Geist",sans-serif;
+  }
+  .grid{
+    position:absolute;inset:0;
+    background-image:radial-gradient(rgba(255,255,255,0.08) 1px, transparent 1px);
+    background-size:24px 24px;
+    mask-image:radial-gradient(ellipse 85% 75% at 50% 35%, #000 30%, transparent 100%);
+  }
+  .top{position:absolute;left:72px;right:72px;top:60px;display:flex;align-items:center;justify-content:space-between}
+  .logo{height:48px;display:block}
+  .pill{
+    display:inline-flex;align-items:center;gap:10px;padding:8px 16px;border-radius:999px;
+    border:1px solid rgba(255,255,255,0.12);background:rgba(255,255,255,0.04);
+    font-family:"Geist Mono",monospace;font-size:17px;color:#a1a1aa;
+  }
+  .pill i{width:9px;height:9px;border-radius:999px;background:#10b981;display:block}
+  h1{
+    position:absolute;left:72px;top:168px;margin:0;width:1020px;
+    font-weight:600;font-size:66px;line-height:1.06;letter-spacing:-.04em;color:#f5f5f7;
+  }
+  p{
+    position:absolute;left:72px;top:346px;margin:0;width:900px;
+    font-size:26px;line-height:1.48;color:#a1a1aa;
+  }
+  .cmd{
+    position:absolute;left:72px;top:454px;display:inline-flex;align-items:center;gap:22px;
+    padding:12px 22px;border-radius:12px;border:1px solid rgba(255,255,255,0.12);
+    background:#17171a;font-family:"Geist Mono",monospace;font-size:20px;color:#d4d4d8;
+  }
+  .cmd b{color:#71717a;font-weight:500}
+  .status{
+    position:absolute;left:0;right:0;bottom:0;height:54px;display:flex;align-items:center;gap:22px;
+    padding:0 72px;background:#141416;border-top:1px solid rgba(255,255,255,0.08);
+    font-family:"Geist Mono",monospace;font-size:18px;color:#71717a;
+  }
+  .status .on{color:#111113;background:#f5f5f7;padding:3px 10px;border-radius:6px;font-weight:600}
+  .status .r{margin-left:auto;color:#d4d4d8}
 </style>
 <div class="og">
-  <img class="logo" src="logo-dark.svg">
-  <h1>One terminal, shared by you and your <span style="white-space:nowrap">agents.<i></i></span></h1>
+  <div class="grid"></div>
+  <div class="top">
+    <img class="logo" src="logo-dark.svg">
+    <span class="pill"><i></i>open source · MIT Hub · tmux</span>
+  </div>
+  <h1>One terminal, shared by you and your agents.</h1>
   <p>Any program in tmux, on all your machines, behind one hub you run. Open source, MIT.</p>
   <div class="cmd"><span><b>$</b> offdesk open</span><span>send</span><span>wait</span><span>read</span></div>
-  <div class="status"><span>[offdesk]</span><span class="on">0:app*</span><span>1:nas</span><span>2:agent</span><span class="r">offdesk.dev</span></div>
+  <div class="status"><span>offdesk</span><span class="on">0:app</span><span>1:nas</span><span>2:agent</span><span class="r">offdesk.dev</span></div>
 </div>
