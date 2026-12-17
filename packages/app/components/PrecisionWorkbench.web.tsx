@@ -54,6 +54,7 @@ import { PrecisionAppearancePanel } from "./PrecisionAppearancePanel.web";
 import { PrecisionCloudConnectPanel } from "./PrecisionCloudConnectPanel.web";
 import { PrecisionRemoteFilePreview } from "./PrecisionRemoteFilePreview.web";
 import { ArrowUpCircle, Plus, RefreshCw, Sparkles } from "lucide-react";
+import { PrecisionDesktopUpdateCard } from "./PrecisionDesktopUpdateCard.web";
 import { PrecisionUiUpdateCard } from "./PrecisionUiUpdateCard.web";
 import {
   Badge,
@@ -1082,6 +1083,7 @@ export function PrecisionWorkbench({
               onTerminalDarkChange={handleTerminalDarkChange}
             />
             <PrecisionCloudConnectPanel workspace={cloudWorkspace} />
+            <PrecisionDesktopUpdateCard />
             <PrecisionUiUpdateCard />
           </div>
         </div>
