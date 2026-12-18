@@ -3359,19 +3359,6 @@ export function CloudMultiListView({
                 />
               </IconButton>
             ) : null}
-            {onCreateLocalTask ? (
-              <Button
-                type="button"
-                variant={createOpen ? "outline" : "default"}
-                size="sm"
-                title={isZh ? "新建任务 (⌘T)" : "New Task (⌘T)"}
-                onClick={() => setCreateOpen((prev) => !prev)}
-                className="shrink-0"
-              >
-                <Plus size={14} strokeWidth={1.9} />
-                <span>{isZh ? "新建任务" : "New Task"}</span>
-              </Button>
-            ) : null}
           </div>
         </header>
 

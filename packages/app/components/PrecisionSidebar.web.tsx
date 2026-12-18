@@ -21,12 +21,16 @@ import {
   ChevronRight,
   Clock,
   Copy,
+  FileText,
   Folder,
+  FolderPlus,
   FolderTree,
   GitBranch,
   Hash,
+  Lightbulb,
   List,
   MessageSquare,
+  MessageSquarePlus,
   Moon,
   Palette,
   Pencil,
@@ -37,6 +41,7 @@ import {
   SlidersHorizontal,
   Sparkles,
   Sun,
+  Table2,
   Trash2,
   UserCheck,
   UserPlus,
@@ -87,6 +92,7 @@ import {
   MenuRadioGroup,
   MenuRadioItem,
   MenuSeparator,
+  MenuShortcut,
   MenuTrigger,
   NavRow,
   Popover,
@@ -107,6 +113,7 @@ import type {
   PrecisionNavItemId,
   PrecisionPrimaryView,
 } from "./PrecisionDesktopShell.web";
+import type { ArtifactsWorkspaceMode } from "./PrecisionDocsCanvasWorkspace.web";
 
 const NAV_ICONS: Record<
   PrecisionNavItemId,
@@ -165,6 +172,11 @@ export interface PrecisionSidebarProps {
 
   onNewChat?: () => void;
   onNewChatInCwd?: (cwd: string) => void;
+  onNewTask?: () => void;
+  onNewMemo?: () => void;
+  onNewDoc?: () => void;
+  onNewTable?: () => void;
+  artifactsMode?: ArtifactsWorkspaceMode;
   onSelectThread: (record: LocalAgentTaskRecord) => void;
   onRenameThread?: (record: LocalAgentTaskRecord, nextTitle: string) => void;
   onAdoptThread?: (record: LocalAgentTaskRecord) => void;
@@ -213,6 +225,11 @@ export function PrecisionSidebar({
   onArchiveAgent,
   onNewChat,
   onNewChatInCwd,
+  onNewTask,
+  onNewMemo,
+  onNewDoc,
+  onNewTable,
+  artifactsMode = "docs",
   onSelectThread,
   onRenameThread,
   onAdoptThread,
@@ -231,6 +248,7 @@ export function PrecisionSidebar({
   const isZh = locale === "zh-CN";
 
   const [accentMenuOpen, setAccentMenuOpen] = useState(false);
+  const [createMenuOpen, setCreateMenuOpen] = useState(false);
   const [switcherOpen, setSwitcherOpen] = useState(false);
   const [renameOrgOpen, setRenameOrgOpen] = useState(false);
   const [orgNameDraft, setOrgNameDraft] = useState("");
@@ -664,34 +682,228 @@ export function PrecisionSidebar({
           );
         })() : null}
 
-        {activeNav === "bots" && onNewAgent ? (
-          <Button
-            variant="default"
-            size="sm"
-            className="w-full"
-            data-testid="precision-add-agent-btn"
-            onClick={onNewAgent}
-            title={isZh ? "新建智能体" : "New Agent"}
-          >
-            <Plus size={15} strokeWidth={2} />
-            <span>{isZh ? "新建智能体" : "New Agent"}</span>
-          </Button>
-        ) : activeNav === "chat" && onNewChat ? (
-          <Button
-            variant="default"
-            size="sm"
-            className="w-full"
-            data-testid="precision-new-session-btn"
-            onClick={() => {
-              onNewChat();
-              onSelectNav("chat");
-            }}
-            title={isZh ? "发起新对话 (⌘N)" : "Start a new chat (⌘N)"}
-          >
-            <Plus size={15} strokeWidth={2} />
-            <span>{isZh ? "新对话" : "New chat"}</span>
-          </Button>
-        ) : null}
+        {/* Persistent global Split Create Button (contextual default + Feishu-style full create menu) */}
+        {(() => {
+          const openNewSpaceDialog = () => {
+            setNewSpaceName("");
+            setNewSpaceColor("#2563eb");
+            setNewSpaceError(null);
+            setNewSpaceOpen(true);
+          };
+
+          const triggerNewChat = onNewChat
+            ? () => {
+                onNewChat();
+                onSelectNav("chat");
+              }
+            : undefined;
+
+          const primaryAction: {
+            label: string;
+            title: string;
+            onClick: () => void;
+          } | null = (() => {
+            if (activeNav === "tasks" && onNewTask) {
+              return {
+                label: isZh ? "新建任务" : "New Task",
+                title: isZh ? "新建任务 (⌘T)" : "New Task (⌘T)",
+                onClick: onNewTask,
+              };
+            }
+            if (activeNav === "bots" && onNewAgent) {
+              return {
+                label: isZh ? "新建智能体" : "New Agent",
+                title: isZh ? "新建智能体" : "New Agent",
+                onClick: onNewAgent,
+              };
+            }
+            if (activeNav === "docs") {
+              if (artifactsMode === "notes" && onNewMemo) {
+                return {
+                  label: isZh ? "记闪念" : "New Memo",
+                  title: isZh ? "记一条闪念" : "Capture a memo",
+                  onClick: onNewMemo,
+                };
+              }
+              if (artifactsMode === "tables" && onNewTable) {
+                return {
+                  label: isZh ? "新建表格" : "New Table",
+                  title: isZh ? "新建表格" : "New Table",
+                  onClick: onNewTable,
+                };
+              }
+              if (onNewDoc) {
+                return {
+                  label: isZh ? "新建文档" : "New Doc",
+                  title: isZh ? "新建文档" : "New Doc",
+                  onClick: onNewDoc,
+                };
+              }
+            }
+            if (triggerNewChat) {
+              return {
+                label: isZh ? "新对话" : "New Chat",
+                title: isZh ? "发起新对话 (⌘N)" : "Start a new chat (⌘N)",
+                onClick: triggerNewChat,
+              };
+            }
+            if (onNewTask) {
+              return {
+                label: isZh ? "新建任务" : "New Task",
+                title: isZh ? "新建任务 (⌘T)" : "New Task (⌘T)",
+                onClick: onNewTask,
+              };
+            }
+            if (onNewDoc) {
+              return {
+                label: isZh ? "新建文档" : "New Doc",
+                title: isZh ? "新建文档" : "New Doc",
+                onClick: onNewDoc,
+              };
+            }
+            if (onNewAgent) {
+              return {
+                label: isZh ? "新建智能体" : "New Agent",
+                title: isZh ? "新建智能体" : "New Agent",
+                onClick: onNewAgent,
+              };
+            }
+            if (onCreateSpace) {
+              return {
+                label: isZh ? "新建空间" : "New Space",
+                title: isZh ? "新建空间" : "New Space",
+                onClick: openNewSpaceDialog,
+              };
+            }
+            return null;
+          })();
+
+          if (!primaryAction) return null;
+
+          const hasSecondarySection = Boolean(onNewAgent || onCreateSpace);
+          const hasPrimarySection = Boolean(
+            triggerNewChat || onNewTask || onNewMemo || onNewDoc || onNewTable,
+          );
+
+          return (
+            <div
+              className="flex w-full shrink-0 items-stretch"
+              style={noDragRegionStyle}
+              data-testid="precision-global-create-split"
+            >
+              <Button
+                variant="primary"
+                size="sm"
+                className="h-8 min-w-0 flex-1 justify-center gap-1.5 rounded-r-none px-2.5 text-[13px] font-medium"
+                data-testid="precision-global-create-btn"
+                onClick={primaryAction.onClick}
+                title={primaryAction.title}
+              >
+                <Plus size={14.5} strokeWidth={2.1} className="shrink-0" />
+                <span className="truncate">{primaryAction.label}</span>
+              </Button>
+              <Menu open={createMenuOpen} onOpenChange={setCreateMenuOpen}>
+                <MenuTrigger
+                  render={
+                    <IconButton
+                      variant="primary"
+                      size="icon-sm"
+                      data-testid="precision-global-create-menu-trigger"
+                      aria-label={isZh ? "更多新建选项" : "More create options"}
+                      title={isZh ? "更多新建选项" : "More create options"}
+                      className="h-8 w-8 shrink-0 rounded-l-none border-l border-primary-foreground/20"
+                    />
+                  }
+                >
+                  <ChevronDown
+                    size={13.5}
+                    strokeWidth={2.1}
+                    className={cn(
+                      "transition-transform duration-150",
+                      createMenuOpen && "rotate-180",
+                    )}
+                  />
+                </MenuTrigger>
+                <MenuPopup
+                  side="right"
+                  align="start"
+                  sideOffset={6}
+                  data-testid="precision-global-create-menu"
+                  className="w-52"
+                >
+                  {triggerNewChat ? (
+                    <MenuItem
+                      data-testid="precision-create-menu-chat"
+                      onClick={triggerNewChat}
+                    >
+                      <MessageSquarePlus size={14} />
+                      <span>{isZh ? "新建对话" : "New Chat"}</span>
+                      <MenuShortcut>⌘N</MenuShortcut>
+                    </MenuItem>
+                  ) : null}
+                  {onNewTask ? (
+                    <MenuItem
+                      data-testid="precision-create-menu-task"
+                      onClick={onNewTask}
+                    >
+                      <CheckSquare size={14} />
+                      <span>{isZh ? "新建任务" : "New Task"}</span>
+                      <MenuShortcut>⌘T</MenuShortcut>
+                    </MenuItem>
+                  ) : null}
+                  {onNewMemo ? (
+                    <MenuItem
+                      data-testid="precision-create-menu-memo"
+                      onClick={onNewMemo}
+                    >
+                      <Lightbulb size={14} />
+                      <span>{isZh ? "记一条闪念" : "New Memo"}</span>
+                    </MenuItem>
+                  ) : null}
+                  {onNewDoc ? (
+                    <MenuItem
+                      data-testid="precision-create-menu-doc"
+                      onClick={onNewDoc}
+                    >
+                      <FileText size={14} />
+                      <span>{isZh ? "新建文档" : "New Doc"}</span>
+                    </MenuItem>
+                  ) : null}
+                  {onNewTable ? (
+                    <MenuItem
+                      data-testid="precision-create-menu-table"
+                      onClick={onNewTable}
+                    >
+                      <Table2 size={14} />
+                      <span>{isZh ? "新建表格" : "New Table"}</span>
+                    </MenuItem>
+                  ) : null}
+                  {hasPrimarySection && hasSecondarySection ? (
+                    <MenuSeparator />
+                  ) : null}
+                  {onNewAgent ? (
+                    <MenuItem
+                      data-testid="precision-create-menu-agent"
+                      onClick={onNewAgent}
+                    >
+                      <Sparkles size={14} />
+                      <span>{isZh ? "新建智能体" : "New Agent"}</span>
+                    </MenuItem>
+                  ) : null}
+                  {onCreateSpace ? (
+                    <MenuItem
+                      data-testid="precision-create-menu-space"
+                      onClick={openNewSpaceDialog}
+                    >
+                      <FolderPlus size={14} />
+                      <span>{isZh ? "新建空间" : "New Space"}</span>
+                    </MenuItem>
+                  ) : null}
+                </MenuPopup>
+              </Menu>
+            </div>
+          );
+        })()}
 
         <nav className="flex shrink-0 flex-col gap-0.5" aria-label="Workflow">
           {navItems.map(({ id, labelKey }) => {

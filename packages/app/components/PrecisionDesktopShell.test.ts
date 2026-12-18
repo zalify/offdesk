@@ -608,4 +608,56 @@ describe("Agent-owned thread title & owner badge visibility", () => {
     expect(html).toContain('data-testid="precision-mobile-header-agent-name"');
     expect(html).toContain("app全栈工程师");
   });
+
+  it("keeps the global Split Create button persistent across every nav tab with contextual labels", () => {
+    const renderShell = (
+      activeNav: "chat" | "bots" | "tasks" | "docs" | "files",
+      artifactsMode?: "notes" | "docs" | "tables",
+    ) =>
+      renderToStaticMarkup(
+        createElement(I18nProvider, {
+          initialPreference: "zh-CN",
+          children: createElement(PrecisionDesktopShell, {
+            activeNav,
+            artifactsMode,
+            threads: [],
+            onNewChat: () => {},
+            onNewTask: () => {},
+            onNewMemo: () => {},
+            onNewDoc: () => {},
+            onNewTable: () => {},
+            onNewAgent: () => {},
+            onCreateSpace: async () => {},
+          }),
+        }),
+      );
+
+    const chatHtml = renderShell("chat");
+    expect(chatHtml).toContain('data-testid="precision-global-create-split"');
+    expect(chatHtml).toContain('data-testid="precision-global-create-menu-trigger"');
+    expect(chatHtml).toContain("新对话");
+
+    const tasksHtml = renderShell("tasks");
+    expect(tasksHtml).toContain('data-testid="precision-global-create-split"');
+    expect(tasksHtml).toContain("新建任务");
+
+    const botsHtml = renderShell("bots");
+    expect(botsHtml).toContain('data-testid="precision-global-create-split"');
+    expect(botsHtml).toContain("新建智能体");
+
+    const memosHtml = renderShell("docs", "notes");
+    expect(memosHtml).toContain('data-testid="precision-global-create-split"');
+    expect(memosHtml).toContain("记闪念");
+
+    const docsHtml = renderShell("docs", "docs");
+    expect(docsHtml).toContain('data-testid="precision-global-create-split"');
+    expect(docsHtml).toContain("新建文档");
+
+    const tablesHtml = renderShell("docs", "tables");
+    expect(tablesHtml).toContain('data-testid="precision-global-create-split"');
+    expect(tablesHtml).toContain("新建表格");
+
+    const filesHtml = renderShell("files");
+    expect(filesHtml).toContain('data-testid="precision-global-create-split"');
+  });
 });

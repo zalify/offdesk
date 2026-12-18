@@ -28,7 +28,11 @@ import {
 import type { DraftInfo, TodoInfo } from "@/lib/api";
 import { PrecisionAgentDossierPanel } from "./PrecisionAgentDossierPanel.web";
 import { PrecisionAgentWorkspace } from "./PrecisionAgentWorkspace.web";
-import { PrecisionDocsCanvasWorkspace } from "./PrecisionDocsCanvasWorkspace.web";
+import {
+  PrecisionDocsCanvasWorkspace,
+  readInitialArtifactsWorkspaceMode,
+  type ArtifactsWorkspaceMode,
+} from "./PrecisionDocsCanvasWorkspace.web";
 import { PrecisionMobileShell } from "./PrecisionMobileShell.web";
 import { PrecisionPairMobileCard } from "./PrecisionPairMobileCard.web";
 import { PrecisionWorkItemDetail } from "./PrecisionWorkItemDetail.web";
@@ -422,6 +426,21 @@ export function PrecisionWorkbench({
     }
   };
 
+  const navFocusSeqRef = useRef(0);
+  const artifactCreateSeqRef = useRef(0);
+  const lastFocusedTaskSeqRef = useRef(0);
+  const [focusNavRequest, setFocusNavRequest] = useState<{
+    nav: "chat" | "bots" | "tasks" | "docs" | "files" | "settings";
+    seq: number;
+  } | null>(null);
+  const [artifactsMode, setArtifactsMode] = useState<ArtifactsWorkspaceMode>(
+    readInitialArtifactsWorkspaceMode,
+  );
+  const [artifactsCreateRequest, setArtifactsCreateRequest] = useState<{
+    kind: "memo" | "doc" | "table";
+    seq: number;
+  } | null>(null);
+
   useEffect(() => {
     if (!focusedTaskTarget?.seq) return;
     if (
@@ -431,15 +450,22 @@ export function PrecisionWorkbench({
     ) {
       setSelectedTaskListKey(focusedTaskTarget.listKey);
     }
+    if (focusedTaskTarget.seq !== lastFocusedTaskSeqRef.current) {
+      lastFocusedTaskSeqRef.current = focusedTaskTarget.seq;
+      navFocusSeqRef.current += 1;
+      setFocusNavRequest({ nav: "tasks", seq: navFocusSeqRef.current });
+    }
   }, [focusedTaskTarget?.listKey, focusedTaskTarget?.seq, selectedTaskListKey]);
 
-  const focusTasksNavRequest = useMemo(
-    () =>
-      focusedTaskTarget?.seq
-        ? { nav: "tasks" as const, seq: focusedTaskTarget.seq }
-        : null,
-    [focusedTaskTarget?.seq],
-  );
+  const dispatchArtifactCreate = (kind: "memo" | "doc" | "table") => {
+    navFocusSeqRef.current += 1;
+    artifactCreateSeqRef.current += 1;
+    setArtifactsMode(
+      kind === "memo" ? "notes" : kind === "table" ? "tables" : "docs",
+    );
+    setFocusNavRequest({ nav: "docs", seq: navFocusSeqRef.current });
+    setArtifactsCreateRequest({ kind, seq: artifactCreateSeqRef.current });
+  };
 
   const cloudMigrationAuth = useMemo(() => {
     if (cloudWorkspace?.status !== "connected") return null;
@@ -603,6 +629,12 @@ export function PrecisionWorkbench({
               onReferenceDocInChat={onReferenceFileInChat}
               onSendCanvasInstruction={onSendCanvasInstruction}
               cloudWorkspace={cloudWorkspace}
+              createRequest={
+                (surface ?? "stage") === "nav" ? artifactsCreateRequest : null
+              }
+              onWorkspaceModeChange={
+                (surface ?? "stage") === "nav" ? setArtifactsMode : undefined
+              }
               onSpawnTaskFromDoc={
                 onCreateLocalTask
                   ? async (input) => {
@@ -1125,7 +1157,7 @@ export function PrecisionWorkbench({
         onDeleteThread={onDeleteThread}
         relay={resolvedRelay}
         onRelayClick={onRelayClick}
-        focusNavRequest={focusTasksNavRequest}
+        focusNavRequest={focusNavRequest}
         {...sharedSlots}
       />
     );
@@ -1142,6 +1174,10 @@ export function PrecisionWorkbench({
       onNewChat={onNewChat}
       onNewChatInCwd={onNewChatInCwd}
       onNewTask={onNewTask}
+      onNewMemo={() => dispatchArtifactCreate("memo")}
+      onNewDoc={() => dispatchArtifactCreate("doc")}
+      onNewTable={() => dispatchArtifactCreate("table")}
+      artifactsMode={artifactsMode}
       onNewAgent={onNewAgent}
       agents={agents}
       threadLiveActivityById={threadLiveActivityById}
@@ -1169,7 +1205,7 @@ export function PrecisionWorkbench({
       accent={accent}
       onSelectAccent={setAccent}
       onOpenCommandPalette={onOpenCommandPalette}
-      focusNavRequest={focusTasksNavRequest}
+      focusNavRequest={focusNavRequest}
       {...sharedSlots}
     />
   );
