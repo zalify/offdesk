@@ -9,6 +9,8 @@ import "../lib/legacyStorageMigration";
 import "../lib/samePagePops";
 import {
   Component,
+  lazy,
+  Suspense,
   useEffect,
   useLayoutEffect,
   type ErrorInfo,
@@ -24,10 +26,17 @@ import { odkQueryClient } from "../lib/queryClient";
 import { AuthProvider, useAuth } from "../lib/auth";
 import { isDesktopShell } from "../lib/desktopHub";
 import { isTauri } from "../lib/platform";
+import { resolveRuntimeMode } from "../lib/runtimeMode";
 import { ThemeProvider } from "../lib/theme";
 import { I18nProvider } from "../lib/i18n";
 import HomeScreen from "./index";
 import LoginScreen from "./login";
+
+const CloudWebShell = lazy(() =>
+  import("../components/cloud/CloudWebShell.web").then((module) => ({
+    default: module.CloudWebShell,
+  })),
+);
 import { DesktopGate } from "../components/DesktopSetup.web";
 import { BootScreen } from "../components/BootScreen.web";
 import { AndroidUpdateNotification } from "../components/AndroidUpdateNotification";
@@ -46,6 +55,7 @@ import {
 // and Tauri's bridge is there before any script runs. Reading it per render
 // would let a bridge installed later (a test's stub) swap the whole tree.
 const DESKTOP_SHELL = isDesktopShell();
+const RUNTIME_MODE = resolveRuntimeMode();
 
 preventIosFocusZoom();
 
@@ -169,6 +179,24 @@ export default function RootLayout() {
     applyUiFontPreferences();
     return subscribeFontPreferences(applyUiFontPreferences);
   }, []);
+
+  if (RUNTIME_MODE === "cloud-web") {
+    return (
+      <AppErrorBoundary>
+        <QueryClientProvider client={odkQueryClient}>
+          <I18nProvider>
+            <ThemeProvider>
+              <Suspense fallback={<BootScreen step="signin" />}>
+                <CloudWebShell />
+              </Suspense>
+              <WorkspaceNoticeHost />
+            </ThemeProvider>
+          </I18nProvider>
+        </QueryClientProvider>
+      </AppErrorBoundary>
+    );
+  }
+
   return (
     <AppErrorBoundary>
       <QueryClientProvider client={odkQueryClient}>
