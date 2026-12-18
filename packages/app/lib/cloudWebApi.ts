@@ -19,15 +19,119 @@ export interface CloudWebMe {
   user: CloudWebUser;
   account?: { id: string; enabled: boolean } | null;
   accountId?: string | null;
+  methods?: string[];
+  personalKey?: string | null;
 }
 
 export interface CloudWebTeam {
   id: string;
   name: string;
   slug: string;
+  handle?: string | null;
   key?: string | null;
   role?: string;
   org?: { id: string; name: string; slug: string } | null;
+}
+
+export type CloudRole = "owner" | "admin" | "member";
+
+export interface CloudInviteSlot {
+  slot: number;
+  id?: string | null;
+  state: "available" | "pending" | "joined" | "expired";
+  expiresAt?: string | null;
+  recipientName?: string | null;
+}
+
+export interface CloudInvitesResponse {
+  limit: number;
+  slots: CloudInviteSlot[];
+}
+
+export interface CloudCreatedInvite {
+  id: string;
+  slot: number;
+  code?: string;
+  shareText: string;
+  expiresAt: string;
+}
+
+export interface CloudNotificationSettings {
+  notifyAssigned?: boolean;
+  notifyComments?: boolean;
+  notifyMentions?: boolean;
+  notifyDue?: boolean;
+  notifyReports?: boolean;
+  notifyAgents?: boolean;
+  timeZone?: string | null;
+  locale?: string | null;
+}
+
+export interface CloudApiKey {
+  id: string;
+  name: string;
+  prefix: string;
+  createdAt: string;
+  lastUsedAt?: string | null;
+  revokedAt?: string | null;
+}
+
+export interface CloudOrgRef {
+  id: string;
+  name: string;
+  slug: string;
+  role?: CloudRole;
+  members?: number;
+}
+
+export interface CloudOrgTeam {
+  id: string;
+  name: string;
+  handle: string;
+  slug: string;
+  members: number;
+  role: CloudRole | null;
+  requested: boolean;
+}
+
+export interface CloudOrgDetail {
+  org: CloudOrgRef & { role: CloudRole; members: number };
+  teams: CloudOrgTeam[];
+}
+
+export interface CloudOrgMember {
+  userId: string;
+  name: string;
+  username?: string | null;
+  email: string;
+  image?: string | null;
+  role: CloudRole;
+  teams: Array<{ id: string; name: string; handle: string }>;
+}
+
+export interface CloudTeamMember {
+  userId: string;
+  name: string;
+  username?: string | null;
+  email: string;
+  image?: string | null;
+  role: string;
+}
+
+export interface CloudJoinRequest {
+  userId: string;
+  name: string;
+  username?: string | null;
+  email: string;
+  createdAt: string;
+}
+
+export interface CloudPendingInvitation {
+  id: string;
+  email: string;
+  role: string;
+  status: string;
+  expiresAt: string;
 }
 
 export interface CloudWebTask {
@@ -329,6 +433,114 @@ export function createCloudWebClient(options: CloudWebClientOptions = {}) {
       if (Array.isArray(res)) return res;
       return Array.isArray(res.bridges) ? res.bridges : [];
     },
+
+    linkSocial: (input: { provider: CloudSocialProvider; callbackURL: string; errorCallbackURL: string }) =>
+      request<{ url?: string; redirect?: boolean }>("POST", "/api/auth/link-social", input),
+
+    renameMyKey: (key: string) =>
+      request<{ key: string }>("PATCH", "/api/me/key", { key }),
+
+    listInvites: () => request<CloudInvitesResponse>("GET", "/api/invites"),
+
+    createInvite: (slot: number) =>
+      request<CloudCreatedInvite>("POST", "/api/invites", { slot }),
+
+    revokeInvite: (inviteId: string) =>
+      request<Record<string, unknown>>("DELETE", `/api/invites/${encodeURIComponent(inviteId)}`),
+
+    getNotificationSettings: () =>
+      request<CloudNotificationSettings>("GET", "/api/settings/notifications"),
+
+    async saveNotificationSettings(
+      patch: Partial<CloudNotificationSettings> & { timeZoneConfirmed?: boolean },
+    ): Promise<CloudNotificationSettings> {
+      try {
+        return await request<CloudNotificationSettings>("PATCH", "/api/settings/notifications", patch);
+      } catch (err) {
+        if (err instanceof CloudWebApiError && err.status === 405) {
+          return request<CloudNotificationSettings>("PUT", "/api/settings/notifications", patch);
+        }
+        throw err;
+      }
+    },
+
+    listApiKeys: async (): Promise<CloudApiKey[]> => {
+      const res = await request<{ keys?: CloudApiKey[] }>("GET", "/api/settings/api-keys");
+      return Array.isArray(res.keys) ? res.keys : [];
+    },
+
+    createApiKey: (name: string) =>
+      request<CloudApiKey & { key: string }>("POST", "/api/settings/api-keys", { name }),
+
+    revokeApiKey: (keyId: string) =>
+      request<CloudApiKey>("DELETE", `/api/settings/api-keys/${encodeURIComponent(keyId)}`),
+
+    listOrgs: async (): Promise<CloudOrgRef[]> => {
+      const res = await request<{ orgs?: CloudOrgRef[] }>("GET", "/api/orgs");
+      return Array.isArray(res.orgs) ? res.orgs : [];
+    },
+
+    getOrg: (org: string) =>
+      request<CloudOrgDetail>("GET", `/api/orgs/${encodeURIComponent(org)}`),
+
+    renameOrg: (org: string, data: { name?: string; slug?: string }) =>
+      request<{ org: CloudOrgRef }>("PATCH", `/api/orgs/${encodeURIComponent(org)}`, data),
+
+    listOrgMembers: async (org: string): Promise<CloudOrgMember[]> => {
+      const res = await request<{ members?: CloudOrgMember[] }>("GET", `/api/orgs/${encodeURIComponent(org)}/members`);
+      return Array.isArray(res.members) ? res.members : [];
+    },
+
+    setOrgRole: (org: string, userId: string, role: CloudRole) =>
+      request<Record<string, unknown>>("PATCH", `/api/orgs/${encodeURIComponent(org)}/members/${encodeURIComponent(userId)}`, { role }),
+
+    removeOrgMember: (org: string, userId: string) =>
+      request<Record<string, unknown>>("DELETE", `/api/orgs/${encodeURIComponent(org)}/members/${encodeURIComponent(userId)}`),
+
+    listTeamMembers: async (teamId: string): Promise<CloudTeamMember[]> => {
+      const res = await request<{ members?: CloudTeamMember[] }>("GET", `/api/teams/${encodeURIComponent(teamId)}/members`);
+      return Array.isArray(res.members) ? res.members : [];
+    },
+
+    addTeamMember: (teamId: string, user: string, role: "member" | "admin" = "member") =>
+      request<Record<string, unknown>>("POST", `/api/teams/${encodeURIComponent(teamId)}/members`, { user, role }),
+
+    setTeamRole: (teamId: string, userId: string, role: CloudRole) =>
+      request<Record<string, unknown>>("PATCH", `/api/teams/${encodeURIComponent(teamId)}/members/${encodeURIComponent(userId)}`, { role }),
+
+    removeTeamMember: (teamId: string, userId: string) =>
+      request<Record<string, unknown>>("DELETE", `/api/teams/${encodeURIComponent(teamId)}/members/${encodeURIComponent(userId)}`),
+
+    listJoinRequests: async (teamId: string): Promise<CloudJoinRequest[]> => {
+      const res = await request<{ requests?: CloudJoinRequest[] }>("GET", `/api/teams/${encodeURIComponent(teamId)}/join-requests`);
+      return Array.isArray(res.requests) ? res.requests : [];
+    },
+
+    approveJoinRequest: (teamId: string, userId: string) =>
+      request<Record<string, unknown>>("POST", `/api/teams/${encodeURIComponent(teamId)}/join-requests/${encodeURIComponent(userId)}`),
+
+    declineJoinRequest: (teamId: string, userId: string) =>
+      request<Record<string, unknown>>("DELETE", `/api/teams/${encodeURIComponent(teamId)}/join-requests/${encodeURIComponent(userId)}`),
+
+    listTeamInvitations: async (teamId: string): Promise<CloudPendingInvitation[]> => {
+      const res = await request<{ invitations?: CloudPendingInvitation[] }>("GET", `/api/teams/${encodeURIComponent(teamId)}/invitations`);
+      return Array.isArray(res.invitations) ? res.invitations : [];
+    },
+
+    inviteToTeam: (teamId: string, email: string, role: "member" | "admin") =>
+      request<{ invitation: CloudPendingInvitation }>("POST", `/api/teams/${encodeURIComponent(teamId)}/invitations`, { email, role }),
+
+    cancelTeamInvitation: (teamId: string, invitationId: string) =>
+      request<Record<string, unknown>>("DELETE", `/api/teams/${encodeURIComponent(teamId)}/invitations/${encodeURIComponent(invitationId)}`),
+
+    renameTeam: (teamId: string, data: { name?: string; key?: string; handle?: string }) =>
+      request<{ team: { id: string; name: string; key: string } }>("PATCH", `/api/teams/${encodeURIComponent(teamId)}`, data),
+
+    leaveTeam: (teamId: string) =>
+      request<Record<string, unknown>>("POST", `/api/teams/${encodeURIComponent(teamId)}/leave`),
+
+    deleteTeam: (teamId: string, name: string) =>
+      request<Record<string, unknown>>("DELETE", `/api/teams/${encodeURIComponent(teamId)}`, { name }),
   };
 }
 

@@ -98,4 +98,48 @@ describe("createCloudWebClient", () => {
     expect((await client.getPublicCanvas("ctok")).title).toBe("Hero Concepts");
     expect((await client.getUnifiedAppRelease()).version).toBe("0.51.0");
   });
+
+  it("supports Batch 2 invites, notifications (405 PUT fallback), API keys, org & team admin endpoints", async () => {
+    const methods: Array<{ method?: string; url: string }> = [];
+    const fetchMock = vi.fn<typeof fetch>(async (url, init) => {
+      const s = String(url);
+      methods.push({ method: init?.method, url: s });
+      if (s.endsWith("/api/invites") && init?.method === "GET") {
+        return new Response(JSON.stringify({ limit: 3, slots: [{ slot: 1, state: "available" }] }), { status: 200 });
+      }
+      if (s.endsWith("/api/invites") && init?.method === "POST") {
+        return new Response(JSON.stringify({ id: "i1", slot: 1, shareText: "Join Offdesk", expiresAt: "2026-12-25T00:00:00Z" }), { status: 200 });
+      }
+      if (s.endsWith("/api/settings/notifications") && init?.method === "PATCH") {
+        return new Response(JSON.stringify({ error: "method_not_allowed" }), { status: 405 });
+      }
+      if (s.endsWith("/api/settings/notifications") && init?.method === "PUT") {
+        return new Response(JSON.stringify({ notifyAssigned: false, timeZone: "Asia/Shanghai" }), { status: 200 });
+      }
+      if (s.endsWith("/api/settings/api-keys") && init?.method === "GET") {
+        return new Response(JSON.stringify({ keys: [{ id: "k1", name: "CI", prefix: "odk_1234", createdAt: "2026-12-18T00:00:00Z" }] }), { status: 200 });
+      }
+      if (s.endsWith("/api/settings/api-keys") && init?.method === "POST") {
+        return new Response(JSON.stringify({ id: "k2", name: "Local", prefix: "odk_5678", createdAt: "2026-12-18T00:00:00Z", key: "odk_5678_secret" }), { status: 200 });
+      }
+      if (s.endsWith("/api/orgs/zalify")) {
+        return new Response(JSON.stringify({ org: { id: "o1", name: "Zalify", slug: "zalify", role: "owner", members: 5 }, teams: [] }), { status: 200 });
+      }
+      if (s.endsWith("/api/orgs/zalify/members")) {
+        return new Response(JSON.stringify({ members: [{ userId: "u1", name: "Lin", email: "lin@zalify.com", role: "owner", teams: [] }] }), { status: 200 });
+      }
+      return new Response(JSON.stringify({ ok: true }), { status: 200 });
+    });
+
+    const client = createCloudWebClient({ apiOrigin: "https://offdesk.so", fetchImpl: fetchMock });
+    expect((await client.listInvites()).limit).toBe(3);
+    expect((await client.createInvite(1)).shareText).toBe("Join Offdesk");
+    await client.revokeInvite("i1");
+    expect((await client.saveNotificationSettings({ notifyAssigned: false })).timeZone).toBe("Asia/Shanghai");
+    expect(await client.listApiKeys()).toHaveLength(1);
+    expect((await client.createApiKey("Local")).key).toBe("odk_5678_secret");
+    expect((await client.getOrg("zalify")).org.name).toBe("Zalify");
+    expect(await client.listOrgMembers("zalify")).toHaveLength(1);
+    expect(methods.some((m) => m.method === "PUT" && m.url.endsWith("/api/settings/notifications"))).toBe(true);
+  });
 });

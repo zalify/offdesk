@@ -9,7 +9,44 @@ export type CloudWebRoute =
   | { kind: "shared-canvas"; token: string }
   | { kind: "download" }
   | { kind: "download-android" }
+  | { kind: "account" }
+  | { kind: "invites" }
+  | { kind: "notifications" }
+  | { kind: "mcp" }
+  | { kind: "api-keys" }
+  | { kind: "org-people"; org: string }
+  | { kind: "org-settings"; org: string }
+  | { kind: "team-members"; org: string; team: string }
+  | { kind: "team-settings"; org: string; team: string }
   | { kind: "workspace"; pathname: string };
+
+const RESERVED_TOP_SEGMENTS = new Set([
+  "sign-in",
+  "sign-up",
+  "login",
+  "forgot-password",
+  "reset-password",
+  "oauth",
+  "invite",
+  "invites",
+  "s",
+  "p",
+  "me",
+  "download",
+  "settings",
+  "account",
+  "mcp",
+  "api-keys",
+  "notifications",
+  "needs-you",
+  "computers",
+  "tasks",
+  "docs",
+  "agents",
+  "connect",
+  "activity-log",
+  "whats-new",
+]);
 
 /**
  * Prevents open redirects: only accepts same-origin relative paths starting with a single `/`.
@@ -73,6 +110,56 @@ export function matchCloudWebRoute(pathname: string, search = ""): CloudWebRoute
   const docMatch = /^\/s\/([^/]+)$/.exec(cleanPath);
   if (docMatch?.[1]) {
     return { kind: "shared-doc", token: decodeURIComponent(docMatch[1]) };
+  }
+
+  if (cleanPath === "/account") {
+    return { kind: "account" };
+  }
+  if (cleanPath === "/invites") {
+    return { kind: "invites" };
+  }
+  if (cleanPath === "/settings/notifications" || cleanPath === "/notifications") {
+    return { kind: "notifications" };
+  }
+  if (cleanPath === "/settings/agents" || cleanPath === "/mcp") {
+    return { kind: "mcp" };
+  }
+  if (cleanPath === "/settings/api-keys" || cleanPath === "/api-keys") {
+    return { kind: "api-keys" };
+  }
+
+  const orgPeopleMatch = /^\/([^/]+)\/people$/.exec(cleanPath);
+  if (orgPeopleMatch?.[1]) {
+    const org = decodeURIComponent(orgPeopleMatch[1]).toLowerCase();
+    if (!RESERVED_TOP_SEGMENTS.has(org)) {
+      return { kind: "org-people", org };
+    }
+  }
+
+  const orgSettingsMatch = /^\/([^/]+)\/settings$/.exec(cleanPath);
+  if (orgSettingsMatch?.[1]) {
+    const org = decodeURIComponent(orgSettingsMatch[1]).toLowerCase();
+    if (!RESERVED_TOP_SEGMENTS.has(org)) {
+      return { kind: "org-settings", org };
+    }
+  }
+
+  const teamMembersMatch = /^\/([^/]+)\/([^/]+)\/members$/.exec(cleanPath);
+  if (teamMembersMatch?.[1] && teamMembersMatch?.[2]) {
+    const org = decodeURIComponent(teamMembersMatch[1]).toLowerCase();
+    const team = decodeURIComponent(teamMembersMatch[2]).toLowerCase();
+    if (!RESERVED_TOP_SEGMENTS.has(org)) {
+      return { kind: "team-members", org, team };
+    }
+  }
+
+  const teamSettingsMatch = /^\/([^/]+)\/([^/]+)\/settings$/.exec(cleanPath);
+  if (teamSettingsMatch?.[1] && teamSettingsMatch?.[2]) {
+    const org = decodeURIComponent(teamSettingsMatch[1]).toLowerCase();
+    const team = decodeURIComponent(teamSettingsMatch[2]).toLowerCase();
+    if (!RESERVED_TOP_SEGMENTS.has(org)) {
+      return { kind: "team-settings", org, team };
+    }
   }
 
   return { kind: "workspace", pathname: cleanPath };

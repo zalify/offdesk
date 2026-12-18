@@ -4,14 +4,20 @@ import {
   CheckCircle2,
   Circle,
   FileText,
+  KeyRound,
   Laptop,
   ListTodo,
   LogOut,
   Menu,
   Moon,
+  Plug,
   Plus,
   RefreshCw,
+  Settings,
   Sun,
+  User,
+  UserPlus,
+  Users,
 } from "lucide-react";
 import {
   createCloudWebClient,
@@ -38,6 +44,19 @@ import {
   CloudWebSharedDocView,
 } from "./CloudWebSharedViews.web";
 import { CloudWebDownloadView } from "./CloudWebDownloadView.web";
+import {
+  CloudWebAccountView,
+  CloudWebApiKeysView,
+  CloudWebInvitesView,
+  CloudWebMcpView,
+  CloudWebNotificationsView,
+} from "./CloudWebSettingsViews.web";
+import {
+  CloudWebOrgPeopleView,
+  CloudWebOrgSettingsView,
+  CloudWebTeamMembersView,
+  CloudWebTeamSettingsView,
+} from "./CloudWebOrgViews.web";
 import {
   Badge,
   Button,
@@ -122,6 +141,16 @@ export function CloudWebShell() {
     }
     return "sign-in";
   }, []);
+
+  const uniqueOrgs = useMemo(() => {
+    const seen = new Map<string, { id: string; name: string; slug: string }>();
+    for (const t of teams) {
+      if (t.org?.slug && !seen.has(t.org.slug)) {
+        seen.set(t.org.slug, t.org);
+      }
+    }
+    return Array.from(seen.values());
+  }, [teams]);
 
   const loadWorkspaceData = useCallback(
     async (teamId: string | null) => {
@@ -303,12 +332,61 @@ export function CloudWebShell() {
 
   const selectedTask = tasks.find((t) => t.id === selectedTaskId) ?? tasks[0] ?? null;
   const selectedDoc = docs.find((d) => d.id === selectedDocId) ?? docs[0] ?? null;
+  const activeTeam = teams.find((t) => t.id === activeTeamId) ?? null;
   const activeTeamName =
     activeTeamId === null
       ? isZh
         ? "个人空间"
         : "Personal"
-      : teams.find((t) => t.id === activeTeamId)?.name ?? (isZh ? "团队空间" : "Space");
+      : activeTeam?.name ?? (isZh ? "团队空间" : "Space");
+
+  const isWorkspaceRoute = route.kind === "workspace";
+
+  const openWorkspaceNav = (next: CloudNavView) => {
+    setActiveNav(next);
+    if (!isWorkspaceRoute) navigate("/");
+    setMobileMenuOpen(false);
+  };
+
+  const openRoute = (path: string) => {
+    navigate(path);
+    setMobileMenuOpen(false);
+  };
+
+  const headerTitle = (() => {
+    switch (route.kind) {
+      case "account":
+        return isZh ? "账号设置" : "Account";
+      case "invites":
+        return isZh ? "邀请好友" : "Invite friends";
+      case "notifications":
+        return isZh ? "通知与时区" : "Notifications";
+      case "mcp":
+        return isZh ? "连接 AI 代理（MCP）" : "Connect AI agents (MCP)";
+      case "api-keys":
+        return isZh ? "API 密钥" : "API keys";
+      case "org-people":
+        return isZh ? "组织成员" : "Organization people";
+      case "org-settings":
+        return isZh ? "组织设置" : "Organization settings";
+      case "team-members":
+        return isZh ? "空间成员" : "Space members";
+      case "team-settings":
+        return isZh ? "空间设置" : "Space settings";
+      default:
+        return activeNav === "needs-you"
+          ? isZh
+            ? "待你处理"
+            : "Needs you"
+          : activeNav === "tasks"
+            ? `${activeTeamName} · ${isZh ? "任务" : "Tasks"}`
+            : activeNav === "docs"
+              ? `${activeTeamName} · ${isZh ? "文档" : "Docs"}`
+              : isZh
+                ? "我的电脑"
+                : "Computers";
+    }
+  })();
 
   const sidebarContent = (
     <div className="flex h-full flex-col bg-sidebar text-sidebar-foreground">
@@ -331,7 +409,7 @@ export function CloudWebShell() {
         {/* Primary navigation */}
         <div className="space-y-1">
           <NavRow
-            active={activeNav === "needs-you"}
+            active={isWorkspaceRoute && activeNav === "needs-you"}
             leading={<Bell className="size-4" />}
             trailing={
               needsYou.length > 0 ? (
@@ -340,47 +418,35 @@ export function CloudWebShell() {
                 </Badge>
               ) : undefined
             }
-            onClick={() => {
-              setActiveNav("needs-you");
-              setMobileMenuOpen(false);
-            }}
+            onClick={() => openWorkspaceNav("needs-you")}
           >
             {isZh ? "待你处理" : "Needs you"}
           </NavRow>
           <NavRow
-            active={activeNav === "tasks"}
+            active={isWorkspaceRoute && activeNav === "tasks"}
             leading={<ListTodo className="size-4" />}
             trailing={tasks.length > 0 ? <Badge variant="secondary" size="sm">{tasks.length}</Badge> : undefined}
-            onClick={() => {
-              setActiveNav("tasks");
-              setMobileMenuOpen(false);
-            }}
+            onClick={() => openWorkspaceNav("tasks")}
           >
             {isZh ? "任务" : "Tasks"}
           </NavRow>
           <NavRow
-            active={activeNav === "docs"}
+            active={isWorkspaceRoute && activeNav === "docs"}
             leading={<FileText className="size-4" />}
             trailing={docs.length > 0 ? <Badge variant="secondary" size="sm">{docs.length}</Badge> : undefined}
-            onClick={() => {
-              setActiveNav("docs");
-              setMobileMenuOpen(false);
-            }}
+            onClick={() => openWorkspaceNav("docs")}
           >
             {isZh ? "文档" : "Docs"}
           </NavRow>
           <NavRow
-            active={activeNav === "computers"}
+            active={isWorkspaceRoute && activeNav === "computers"}
             leading={<Laptop className="size-4" />}
             trailing={
               bridges.filter((b) => b.online).length > 0 ? (
                 <StatusDot tone="ok" size="xs" />
               ) : undefined
             }
-            onClick={() => {
-              setActiveNav("computers");
-              setMobileMenuOpen(false);
-            }}
+            onClick={() => openWorkspaceNav("computers")}
           >
             {isZh ? "我的电脑" : "Computers"}
           </NavRow>
@@ -394,9 +460,10 @@ export function CloudWebShell() {
             {isZh ? "工作空间" : "Spaces"}
           </div>
           <NavRow
-            active={activeTeamId === null}
+            active={isWorkspaceRoute && activeTeamId === null}
             onClick={() => {
               setActiveTeamId(null);
+              if (!isWorkspaceRoute) navigate("/");
               setMobileMenuOpen(false);
             }}
           >
@@ -405,10 +472,11 @@ export function CloudWebShell() {
           {teams.map((team) => (
             <NavRow
               key={team.id}
-              active={activeTeamId === team.id}
+              active={isWorkspaceRoute && activeTeamId === team.id}
               trailing={team.key ? <span className="font-mono text-[10px] text-muted-foreground">{team.key}</span> : undefined}
               onClick={() => {
                 setActiveTeamId(team.id);
+                if (!isWorkspaceRoute) navigate("/");
                 setMobileMenuOpen(false);
               }}
             >
@@ -416,15 +484,93 @@ export function CloudWebShell() {
             </NavRow>
           ))}
         </div>
+
+        {uniqueOrgs.length > 0 && (
+          <>
+            <Separator />
+            <div className="space-y-1">
+              <div className="px-2 pb-1 text-[11px] font-medium text-muted-foreground">
+                {isZh ? "组织管理" : "Organizations"}
+              </div>
+              {uniqueOrgs.map((org) => (
+                <React.Fragment key={org.id}>
+                  <NavRow
+                    active={route.kind === "org-people" && route.org === org.slug.toLowerCase()}
+                    leading={<Users className="size-4" />}
+                    onClick={() => openRoute(`/${org.slug}/people`)}
+                  >
+                    {org.name} · {isZh ? "成员" : "People"}
+                  </NavRow>
+                  <NavRow
+                    active={route.kind === "org-settings" && route.org === org.slug.toLowerCase()}
+                    leading={<Settings className="size-4" />}
+                    onClick={() => openRoute(`/${org.slug}/settings`)}
+                  >
+                    {org.name} · {isZh ? "设置" : "Settings"}
+                  </NavRow>
+                </React.Fragment>
+              ))}
+            </div>
+          </>
+        )}
+
+        <Separator />
+
+        {/* Account & Integrations */}
+        <div className="space-y-1">
+          <div className="px-2 pb-1 text-[11px] font-medium text-muted-foreground">
+            {isZh ? "设置与集成" : "Settings"}
+          </div>
+          <NavRow
+            active={route.kind === "account"}
+            leading={<User className="size-4" />}
+            onClick={() => openRoute("/account")}
+          >
+            {isZh ? "账号设置" : "Account"}
+          </NavRow>
+          <NavRow
+            active={route.kind === "invites"}
+            leading={<UserPlus className="size-4" />}
+            onClick={() => openRoute("/invites")}
+          >
+            {isZh ? "邀请好友" : "Invite friends"}
+          </NavRow>
+          <NavRow
+            active={route.kind === "notifications"}
+            leading={<Bell className="size-4" />}
+            onClick={() => openRoute("/settings/notifications")}
+          >
+            {isZh ? "通知与时区" : "Notifications"}
+          </NavRow>
+          <NavRow
+            active={route.kind === "mcp"}
+            leading={<Plug className="size-4" />}
+            onClick={() => openRoute("/settings/agents")}
+          >
+            {isZh ? "连接 AI (MCP)" : "Connect AI (MCP)"}
+          </NavRow>
+          <NavRow
+            active={route.kind === "api-keys"}
+            leading={<KeyRound className="size-4" />}
+            onClick={() => openRoute("/settings/api-keys")}
+          >
+            {isZh ? "API 密钥" : "API keys"}
+          </NavRow>
+        </div>
       </div>
 
       {/* Footer account controls */}
       <div className="border-t border-border p-3">
         <div className="flex items-center justify-between gap-2">
-          <div className="min-w-0 flex-1">
-            <div className="truncate text-xs font-medium text-foreground">{me.user.name}</div>
-            <div className="truncate text-[11px] text-muted-foreground">{me.user.email}</div>
-          </div>
+          <Button
+            variant="ghost"
+            size="default"
+            className="h-auto sm:h-auto min-h-0 min-w-0 flex-1 flex-col items-start gap-0.5 px-1.5 py-1.5 text-left leading-tight"
+            onClick={() => openRoute("/account")}
+          >
+            <span className="w-full truncate text-xs font-medium leading-snug text-foreground">{me.user.name}</span>
+            <span className="w-full truncate text-[11px] font-normal leading-snug text-muted-foreground">{me.user.email}</span>
+          </Button>
           <div className="flex items-center gap-1">
             <IconButton
               aria-label={isZh ? "切换语言" : "Switch language"}
@@ -479,31 +625,90 @@ export function CloudWebShell() {
             >
               <Menu className="size-4" />
             </IconButton>
-            <h1 className="m-0 text-sm font-semibold text-foreground">
-              {activeNav === "needs-you"
-                ? isZh
-                  ? "待你处理"
-                  : "Needs you"
-                : activeNav === "tasks"
-                  ? `${activeTeamName} · ${isZh ? "任务" : "Tasks"}`
-                  : activeNav === "docs"
-                    ? `${activeTeamName} · ${isZh ? "文档" : "Docs"}`
-                    : isZh
-                      ? "我的电脑"
-                      : "Computers"}
-            </h1>
+            <h1 className="m-0 text-sm font-semibold text-foreground">{headerTitle}</h1>
           </div>
-          <Button
-            variant="outline"
-            size="sm"
-            onClick={() => navigate("/download")}
-          >
-            {isZh ? "下载桌面端 / 手机端" : "Get desktop & mobile app"}
-          </Button>
+          <div className="flex items-center gap-2">
+            {isWorkspaceRoute && activeTeam?.org?.slug && (
+              <Button
+                variant="ghost"
+                size="sm"
+                onClick={() =>
+                  openRoute(`/${activeTeam.org!.slug}/${activeTeam.handle ?? activeTeam.slug}/settings`)
+                }
+              >
+                <Settings className="size-3.5" />
+                {isZh ? "空间设置" : "Space settings"}
+              </Button>
+            )}
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={() => navigate("/download")}
+            >
+              {isZh ? "下载桌面端 / 手机端" : "Get desktop & mobile app"}
+            </Button>
+          </div>
         </header>
 
         <main className="flex-1 overflow-y-auto p-4 sm:p-6">
-          {activeNav === "needs-you" && (
+          {route.kind === "account" && (
+            <CloudWebAccountView
+              client={client}
+              me={me}
+              authConfig={authConfig}
+              onNavigate={openRoute}
+              onRefreshMe={bootstrap}
+              onSignOut={handleSignOut}
+            />
+          )}
+          {route.kind === "invites" && <CloudWebInvitesView client={client} />}
+          {route.kind === "notifications" && (
+            <CloudWebNotificationsView client={client} email={me.user.email} />
+          )}
+          {route.kind === "mcp" && <CloudWebMcpView apiOrigin={client.apiOrigin} />}
+          {route.kind === "api-keys" && (
+            <CloudWebApiKeysView client={client} apiOrigin={client.apiOrigin} />
+          )}
+          {route.kind === "org-people" && (
+            <CloudWebOrgPeopleView
+              client={client}
+              orgSlug={route.org}
+              currentUserId={me.user.id}
+              onNavigate={openRoute}
+              onWorkspaceChanged={() => loadWorkspaceData(activeTeamId)}
+            />
+          )}
+          {route.kind === "org-settings" && (
+            <CloudWebOrgSettingsView
+              client={client}
+              orgSlug={route.org}
+              onNavigate={openRoute}
+              onWorkspaceChanged={() => loadWorkspaceData(activeTeamId)}
+            />
+          )}
+          {route.kind === "team-members" && (
+            <CloudWebTeamMembersView
+              client={client}
+              orgSlug={route.org}
+              teamHandle={route.team}
+              teams={teams}
+              currentUserId={me.user.id}
+              onNavigate={openRoute}
+              onWorkspaceChanged={() => loadWorkspaceData(activeTeamId)}
+            />
+          )}
+          {route.kind === "team-settings" && (
+            <CloudWebTeamSettingsView
+              client={client}
+              orgSlug={route.org}
+              teamHandle={route.team}
+              teams={teams}
+              onNavigate={openRoute}
+              onWorkspaceChanged={() => loadWorkspaceData(activeTeamId)}
+            />
+          )}
+
+          {isWorkspaceRoute && activeNav === "needs-you" && (
             <div className="mx-auto max-w-3xl space-y-4">
               {needsYou.length === 0 ? (
                 <EmptyState>
@@ -576,7 +781,7 @@ export function CloudWebShell() {
             </div>
           )}
 
-          {activeNav === "tasks" && (
+          {isWorkspaceRoute && activeNav === "tasks" && (
             <div className="mx-auto grid max-w-5xl gap-5 lg:grid-cols-[1.2fr_1fr]">
               <div className="space-y-4">
                 <form onSubmit={handleCreateTask} className="flex gap-2">
@@ -627,7 +832,7 @@ export function CloudWebShell() {
                               <Button
                                 variant="ghost"
                                 size="sm"
-                                className="h-auto min-w-0 flex-1 justify-start px-1 py-0 text-left font-normal"
+                                className="h-auto sm:h-auto min-w-0 flex-1 justify-start px-1 py-0 text-left font-normal"
                                 onClick={() => setSelectedTaskId(task.id)}
                               >
                                 {task.ref && (
@@ -672,7 +877,7 @@ export function CloudWebShell() {
             </div>
           )}
 
-          {activeNav === "docs" && (
+          {isWorkspaceRoute && activeNav === "docs" && (
             <div className="mx-auto grid max-w-5xl gap-5 lg:grid-cols-[280px_1fr]">
               {docs.length === 0 ? (
                 <div className="lg:col-span-2">
@@ -719,7 +924,7 @@ export function CloudWebShell() {
             </div>
           )}
 
-          {activeNav === "computers" && (
+          {isWorkspaceRoute && activeNav === "computers" && (
             <div className="mx-auto max-w-3xl space-y-4">
               {bridges.length === 0 ? (
                 <EmptyState>

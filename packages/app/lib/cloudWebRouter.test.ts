@@ -49,4 +49,21 @@ describe("matchCloudWebRoute", () => {
     expect(isPublicCloudWebRoute(matchCloudWebRoute("/invite/123"))).toBe(false);
     expect(isPublicCloudWebRoute(matchCloudWebRoute("/"))).toBe(false);
   });
+
+  it("matches Batch 2 account, settings, integrations, org, and team admin routes", () => {
+    expect(matchCloudWebRoute("/account")).toEqual({ kind: "account" });
+    expect(matchCloudWebRoute("/invites")).toEqual({ kind: "invites" });
+    expect(matchCloudWebRoute("/settings/notifications")).toEqual({ kind: "notifications" });
+    expect(matchCloudWebRoute("/notifications")).toEqual({ kind: "notifications" });
+    expect(matchCloudWebRoute("/settings/agents")).toEqual({ kind: "mcp" });
+    expect(matchCloudWebRoute("/mcp")).toEqual({ kind: "mcp" });
+    expect(matchCloudWebRoute("/settings/api-keys")).toEqual({ kind: "api-keys" });
+    expect(matchCloudWebRoute("/api-keys")).toEqual({ kind: "api-keys" });
+    expect(matchCloudWebRoute("/Zalify/people")).toEqual({ kind: "org-people", org: "zalify" });
+    expect(matchCloudWebRoute("/zalify/settings")).toEqual({ kind: "org-settings", org: "zalify" });
+    expect(matchCloudWebRoute("/zalify/offdesk/members")).toEqual({ kind: "team-members", org: "zalify", team: "offdesk" });
+    expect(matchCloudWebRoute("/zalify/offdesk/settings")).toEqual({ kind: "team-settings", org: "zalify", team: "offdesk" });
+    // Reserved segments must not match org routes
+    expect(matchCloudWebRoute("/settings/people")).toEqual({ kind: "workspace", pathname: "/settings/people" });
+  });
 });
