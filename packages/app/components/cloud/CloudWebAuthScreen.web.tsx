@@ -32,7 +32,8 @@ export interface CloudWebAuthScreenProps {
   signedInMe: CloudWebMe | null;
   initialMode?: "sign-in" | "sign-up";
   nextPath?: string;
-  onAuthenticated: () => Promise<void> | void;
+  onNavigate?: (path: string) => void;
+  onAuthenticated: (nextPath?: string) => Promise<void> | void;
   onSignOut: () => Promise<void> | void;
 }
 
@@ -42,6 +43,7 @@ export function CloudWebAuthScreen({
   signedInMe,
   initialMode = "sign-in",
   nextPath = "/",
+  onNavigate,
   onAuthenticated,
   onSignOut,
 }: CloudWebAuthScreenProps) {
@@ -131,7 +133,7 @@ export function CloudWebAuthScreen({
           setMode("sign-in");
           return;
         }
-        await onAuthenticated();
+        await onAuthenticated(nextPath);
       } else {
         const res = await client.signInEmail({
           email: trimmedEmail,
@@ -142,7 +144,7 @@ export function CloudWebAuthScreen({
           window.location.href = res.url;
           return;
         }
-        await onAuthenticated();
+        await onAuthenticated(nextPath);
       }
     } catch (err) {
       if (err instanceof CloudWebApiError) {
@@ -436,9 +438,24 @@ export function CloudWebAuthScreen({
 
                     {mode !== "waitlist" && (
                       <div className="space-y-1.5">
-                        <label className="text-xs font-medium text-foreground">
-                          {isZh ? "密码" : "Password"}
-                        </label>
+                        <div className="flex items-center justify-between">
+                          <label className="text-xs font-medium text-foreground">
+                            {isZh ? "密码" : "Password"}
+                          </label>
+                          {mode === "sign-in" && (
+                            <Button
+                              variant="ghost"
+                              size="xs"
+                              className="h-auto px-1 py-0 text-xs text-muted-foreground"
+                              onClick={() => {
+                                if (onNavigate) onNavigate("/forgot-password");
+                                else window.location.href = "/forgot-password";
+                              }}
+                            >
+                              {isZh ? "忘记密码？" : "Forgot password?"}
+                            </Button>
+                          )}
+                        </div>
                         <Input
                           type="password"
                           value={password}

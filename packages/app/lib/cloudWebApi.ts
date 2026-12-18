@@ -73,6 +73,73 @@ export interface CloudBridgeDevice {
   lastSeenAt?: string | null;
 }
 
+export interface CloudOAuthPublicClient {
+  client_name?: string;
+  client_uri?: string;
+  logo_uri?: string;
+}
+
+export interface CloudTeamInvitation {
+  id?: string;
+  organizationId: string;
+  organizationName: string;
+  inviterEmail: string;
+  email: string;
+}
+
+export interface CloudPublicDoc {
+  title: string;
+  text: string | null;
+  updatedAt: string;
+  images: Array<{ url: string; width: number; height: number }>;
+}
+
+export interface CloudPublicCanvasBoard {
+  id: string;
+  title?: string;
+  name?: string;
+  w?: number;
+  h?: number;
+  width?: number;
+  height?: number;
+  url?: string;
+  src?: string;
+  html?: string;
+}
+
+export interface CloudPublicCanvas {
+  id: string;
+  title: string;
+  updatedAt?: string;
+  boards?: CloudPublicCanvasBoard[];
+  artboards?: CloudPublicCanvasBoard[];
+}
+
+export interface CloudReleaseAsset {
+  name: string;
+  size: number | null;
+  url: string;
+}
+
+export interface CloudUnifiedAppRelease {
+  version: string | null;
+  tag: string | null;
+  releasedAt: string | null;
+  releaseUrl: string;
+  iosTestFlightUrl: string;
+  fallback: boolean;
+  files: {
+    mac?: CloudReleaseAsset;
+    windows?: CloudReleaseAsset;
+    windowsMsi?: CloudReleaseAsset;
+    linuxAppImage?: CloudReleaseAsset;
+    linuxDeb?: CloudReleaseAsset;
+    linuxRpm?: CloudReleaseAsset;
+    androidArm64?: CloudReleaseAsset;
+    androidUniversal?: CloudReleaseAsset;
+  };
+}
+
 export class CloudWebApiError extends Error {
   readonly status: number;
   readonly code?: string;
@@ -173,6 +240,39 @@ export function createCloudWebClient(options: CloudWebClientOptions = {}) {
       request<{ url?: string; redirect?: boolean }>("POST", "/api/auth/sign-in/social", input),
 
     signOut: () => request<Record<string, unknown>>("POST", "/api/auth/sign-out", {}),
+
+    requestPasswordReset: (input: { email: string; redirectTo?: string }) =>
+      request<Record<string, unknown>>("POST", "/api/auth/request-password-reset", {
+        email: input.email,
+        redirectTo: input.redirectTo ?? "/reset-password",
+      }),
+
+    resetPassword: (input: { newPassword: string; token: string }) =>
+      request<Record<string, unknown>>("POST", "/api/auth/reset-password", input),
+
+    getOAuthPublicClient: (clientId: string) =>
+      request<CloudOAuthPublicClient>("GET", `/api/auth/oauth2/public-client?client_id=${encodeURIComponent(clientId)}`),
+
+    respondOAuthConsent: (accept: boolean) =>
+      request<{ redirect?: boolean; url?: string; redirectURI?: string }>("POST", "/api/auth/oauth2/consent", { accept }),
+
+    getTeamInvitation: (id: string) =>
+      request<CloudTeamInvitation>("GET", `/api/auth/organization/get-invitation?id=${encodeURIComponent(id)}`),
+
+    acceptTeamInvitation: (invitationId: string) =>
+      request<Record<string, unknown>>("POST", "/api/auth/organization/accept-invitation", { invitationId }),
+
+    rejectTeamInvitation: (invitationId: string) =>
+      request<Record<string, unknown>>("POST", "/api/auth/organization/reject-invitation", { invitationId }),
+
+    getPublicDoc: (token: string) =>
+      request<CloudPublicDoc>("GET", `/api/public/docs/${encodeURIComponent(token)}`),
+
+    getPublicCanvas: (token: string) =>
+      request<CloudPublicCanvas>("GET", `/api/public/canvases/${encodeURIComponent(token)}`),
+
+    getUnifiedAppRelease: () =>
+      request<CloudUnifiedAppRelease>("GET", "/api/app-release"),
 
     redeemInvitation: (invitation: string) =>
       request<{ account: { id: string; enabled: boolean } }>("POST", "/api/access", { invitation }),

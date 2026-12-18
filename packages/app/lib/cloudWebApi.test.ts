@@ -62,4 +62,40 @@ describe("createCloudWebClient", () => {
     expect(await client.listNeedsYou()).toEqual([]);
     expect(calls[0].method).toBe("POST");
   });
+
+  it("supports password reset, OAuth consent, team invitations, public docs/canvases, and app-release", async () => {
+    const fetchMock = vi.fn<typeof fetch>(async (url) => {
+      const s = String(url);
+      if (s.includes("/oauth2/public-client")) return new Response(JSON.stringify({ client_name: "Claude Code" }), { status: 200 });
+      if (s.includes("/oauth2/consent")) return new Response(JSON.stringify({ redirect: true, url: "http://127.0.0.1/cb" }), { status: 200 });
+      if (s.includes("/get-invitation")) {
+        return new Response(
+          JSON.stringify({ organizationId: "org1", organizationName: "Northstar", inviterEmail: "lin@northstar.studio", email: "maya@northstar.studio" }),
+          { status: 200 },
+        );
+      }
+      if (s.includes("/api/public/docs/")) {
+        return new Response(JSON.stringify({ title: "Brief", text: "# Hi", updatedAt: "2026-12-18T00:00:00Z", images: [] }), { status: 200 });
+      }
+      if (s.includes("/api/public/canvases/")) {
+        return new Response(JSON.stringify({ id: "c1", title: "Hero Concepts", artboards: [] }), { status: 200 });
+      }
+      if (s.includes("/api/app-release")) {
+        return new Response(JSON.stringify({ version: "0.51.0", tag: "v0.51.0", releasedAt: null, releaseUrl: "", iosTestFlightUrl: "", fallback: false, files: {} }), { status: 200 });
+      }
+      return new Response(JSON.stringify({ ok: true }), { status: 200 });
+    });
+
+    const client = createCloudWebClient({ apiOrigin: "https://offdesk.so", fetchImpl: fetchMock });
+    expect((await client.getOAuthPublicClient("claude")).client_name).toBe("Claude Code");
+    expect((await client.respondOAuthConsent(true)).redirect).toBe(true);
+    expect((await client.getTeamInvitation("inv-1")).organizationName).toBe("Northstar");
+    await client.acceptTeamInvitation("inv-1");
+    await client.rejectTeamInvitation("inv-1");
+    await client.requestPasswordReset({ email: "a@b.com" });
+    await client.resetPassword({ token: "t1", newPassword: "password123" });
+    expect((await client.getPublicDoc("tok")).title).toBe("Brief");
+    expect((await client.getPublicCanvas("ctok")).title).toBe("Hero Concepts");
+    expect((await client.getUnifiedAppRelease()).version).toBe("0.51.0");
+  });
 });
