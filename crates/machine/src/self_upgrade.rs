@@ -313,6 +313,77 @@ fn trigger_service_restart() {
     }
 }
 
+/// Extracts the first `major.minor.patch` semver token from CLI `--version` output
+/// (e.g. `"2.1.307 (Claude Code)"` -> `"2.1.307"`, `"codex-cli 0.122.0"` -> `"0.122.0"`).
+pub fn extract_cli_semver(raw: &str) -> Option<String> {
+    for token in raw.split(|c: char| c.is_whitespace() || matches!(c, '(' | ')' | ',' | ';')) {
+        let trimmed = token.trim().trim_start_matches(['v', 'V']);
+        if trimmed.is_empty() {
+            continue;
+        }
+        let core = trimmed.split(['-', '+']).next().unwrap_or("");
+        let mut parts = core.split('.');
+        let (Some(a), Some(b), Some(c), None) =
+            (parts.next(), parts.next(), parts.next(), parts.next())
+        else {
+            continue;
+        };
+        if [a, b, c]
+            .iter()
+            .all(|p| !p.is_empty() && p.bytes().all(|byte| byte.is_ascii_digit()))
+        {
+            return Some(trimmed.to_string());
+        }
+    }
+    None
+}
+
+async fn probe_single_cli_version(agent_name: &str) -> Option<String> {
+    let cmd = format!(
+        "export PATH=\"$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:$PATH\"; {agent_name} --version"
+    );
+    let out = tokio::time::timeout(
+        Duration::from_secs(10),
+        tokio::process::Command::new("sh")
+            .args(["-lc", &cmd])
+            .output(),
+    )
+    .await
+    .ok()?
+    .ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let first_line = stdout.lines().next().unwrap_or("").trim();
+    extract_cli_semver(first_line)
+}
+
+pub fn format_cli_upgrade_outcome(
+    agent_name: &str,
+    before: Option<&str>,
+    after: Option<&str>,
+    combined_output: &str,
+) -> String {
+    let lower = combined_output.to_lowercase();
+    let mentions_up_to_date = lower.contains("already up to date")
+        || lower.contains("already up-to-date")
+        || lower.contains("up to date")
+        || lower.contains("up-to-date")
+        || lower.contains("already installed")
+        || lower.contains("latest version");
+
+    match (before, after) {
+        (Some(b), Some(a)) if b != a => format!("Updated v{b} -> v{a}"),
+        (Some(_), Some(a)) => format!("Already up to date (v{a})"),
+        (None, Some(a)) if mentions_up_to_date => format!("Already up to date (v{a})"),
+        (None, Some(a)) => format!("Updated to v{a}"),
+        (Some(b), None) if mentions_up_to_date => format!("Already up to date (v{b})"),
+        _ if mentions_up_to_date => format!("{agent_name} CLI is already up to date"),
+        _ => format!("{agent_name} CLI updated"),
+    }
+}
+
 pub fn spawn_agent_cli_upgrade(
     request_id: String,
     agent: offdesk_protocol::RunAgent,
@@ -326,6 +397,7 @@ pub fn spawn_agent_cli_upgrade(
             offdesk_protocol::RunAgent::Other => return,
         };
         let target_label = format!("{agent_name}-cli");
+        let before_version = probe_single_cli_version(agent_name).await;
         emit_progress(
             &send_tx,
             &request_id,
@@ -358,19 +430,40 @@ pub fn spawn_agent_cli_upgrade(
 
         match result {
             Ok(Ok(output)) if output.status.success() => {
+                let combined_output = format!(
+                    "{}\n{}",
+                    String::from_utf8_lossy(&output.stdout),
+                    String::from_utf8_lossy(&output.stderr)
+                );
+                let mut probed_after: Option<String> = None;
                 if let Ok(agents) = tokio::task::spawn_blocking(crate::agent_start::probe).await {
+                    probed_after = agents
+                        .iter()
+                        .find(|a| a.agent == agent)
+                        .and_then(|a| a.version.as_deref())
+                        .and_then(extract_cli_semver);
                     let _ = send_tx
                         .send(OutboundHubMessage::Json(MachineToHub::InstalledAgents {
                             agents,
                         }))
                         .await;
                 }
+                let after_version = match probed_after {
+                    Some(v) => Some(v),
+                    None => probe_single_cli_version(agent_name).await,
+                };
+                let summary = format_cli_upgrade_outcome(
+                    agent_name,
+                    before_version.as_deref(),
+                    after_version.as_deref(),
+                    &combined_output,
+                );
                 emit_progress(
                     &send_tx,
                     &request_id,
                     &target_label,
                     UpgradeStage::Completed,
-                    Some(format!("{agent_name} CLI updated")),
+                    Some(summary),
                 )
                 .await;
             }
@@ -426,6 +519,31 @@ mod tests {
         assert!(validate_version("0.49").is_err());
         assert!(validate_version("0.49.5; rm -rf /").is_err());
         assert!(validate_version("../0.49.5").is_err());
+    }
+
+    #[test]
+    fn extracts_semver_and_formats_cli_upgrade_outcome() {
+        assert_eq!(extract_cli_semver("2.1.307 (Claude Code)").as_deref(), Some("2.1.307"));
+        assert_eq!(extract_cli_semver("codex-cli 0.122.0").as_deref(), Some("0.122.0"));
+        assert_eq!(extract_cli_semver("agy v1.4.2-beta.1").as_deref(), Some("1.4.2-beta.1"));
+        assert_eq!(extract_cli_semver("no version here"), None);
+
+        assert_eq!(
+            format_cli_upgrade_outcome("claude", Some("2.1.305"), Some("2.1.307"), ""),
+            "Updated v2.1.305 -> v2.1.307"
+        );
+        assert_eq!(
+            format_cli_upgrade_outcome("claude", Some("2.1.307"), Some("2.1.307"), ""),
+            "Already up to date (v2.1.307)"
+        );
+        assert_eq!(
+            format_cli_upgrade_outcome("codex", None, Some("0.122.0"), "codex 0.122.0 already installed"),
+            "Already up to date (v0.122.0)"
+        );
+        assert_eq!(
+            format_cli_upgrade_outcome("agy", None, Some("1.4.2"), "Downloaded and installed"),
+            "Updated to v1.4.2"
+        );
     }
 
     #[test]

@@ -1065,8 +1065,10 @@ export function PrecisionWorkbench({
                     latestVersion={modelUsage.latestVersion}
                     hubSupportsRemoteUpgrade={modelUsage.hubSupportsRemoteUpgrade}
                     upgradingMachines={modelUsage.upgradingMachines}
+                    cliUpgradeStates={modelUsage.cliUpgradeStates}
                     onRefresh={modelUsage.refresh}
                     onUpgradeMachine={modelUsage.upgradeMachine}
+                    onUpgradeAgentCli={modelUsage.upgradeAgentCli}
                     locale={isZh ? "zh" : "en"}
                   />
                 </CardPanel>

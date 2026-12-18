@@ -464,6 +464,9 @@ export interface ProviderModelUsage {
   source?: string
   error?: string
   updated_at_ms?: number
+  cli_version?: string
+  latest_cli_version?: string
+  active_session_count?: number
 }
 
 /** Aggregated LLM remaining usage snapshot reported by one machine. */

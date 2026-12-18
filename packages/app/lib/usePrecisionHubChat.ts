@@ -15,8 +15,12 @@ import {
   localTaskRefStore,
   type LocalTaskRefStore,
 } from "./localTaskRefs";
-import { routeHubWsEvent } from "./hubEventRouter";
+import { routeHubWsEvent, unwrapHubWsFrame } from "./hubEventRouter";
 import { openSocket } from "./secureTransport";
+import {
+  emitMachineUpgradeProgress,
+  type MachineUpgradeProgressEvent,
+} from "./upgradeProgressEvents";
 
 /**
  * Returns true when a `/ws/events` frame represents a Hub roster/state change.
@@ -1026,15 +1030,22 @@ export function usePrecisionHubChat(
 
       ws.onmessage = (event) => {
         if (disposed || typeof event.data !== "string") return;
-        if (onHubEventRef.current) {
-          try {
-            const raw = JSON.parse(event.data) as unknown;
-            if (raw && typeof raw === "object") {
-              onHubEventRef.current(raw as Record<string, unknown>);
+        try {
+          const raw = JSON.parse(event.data) as unknown;
+          if (raw && typeof raw === "object") {
+            const record = raw as Record<string, unknown>;
+            if (onHubEventRef.current) {
+              onHubEventRef.current(record);
             }
-          } catch {
-            // Ignore malformed JSON frames
+            const unwrapped = unwrapHubWsFrame(record);
+            if (unwrapped.eventType === "machine_upgrade_progress") {
+              emitMachineUpgradeProgress(
+                unwrapped.payload as unknown as MachineUpgradeProgressEvent,
+              );
+            }
           }
+        } catch {
+          // Ignore malformed JSON frames
         }
         const parsed = parseHubWsEvent(event.data);
         if (parsed) {

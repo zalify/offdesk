@@ -1630,6 +1630,15 @@ pub struct ProviderModelUsage {
     /// Unix epoch ms when this provider's data was last updated.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub updated_at_ms: Option<i64>,
+    /// Installed CLI version on this machine (e.g. `"2.1.307"`, `"0.122.0"`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cli_version: Option<String>,
+    /// Latest published CLI version known by the hub (when available from public registry).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub latest_cli_version: Option<String>,
+    /// Number of currently open/active agent runs on this machine using this CLI.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub active_session_count: Option<u32>,
 }
 
 /// Aggregated LLM remaining usage snapshot reported by one machine.

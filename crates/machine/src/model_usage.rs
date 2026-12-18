@@ -197,6 +197,9 @@ pub fn parse_claude_config(raw: &str) -> Option<ProviderModelUsage> {
         source: Some("cache".to_string()),
         error,
         updated_at_ms,
+        cli_version: None,
+        latest_cli_version: None,
+        active_session_count: None,
     })
 }
 
@@ -331,6 +334,9 @@ pub fn parse_codex_wham_response(raw: &str, now_ms: i64) -> Option<ProviderModel
         source: Some("live".to_string()),
         error: None,
         updated_at_ms: Some(now_ms),
+        cli_version: None,
+        latest_cli_version: None,
+        active_session_count: None,
     })
 }
 
@@ -387,6 +393,9 @@ fn read_codex_session_fallback(sessions_dir: &Path) -> Option<ProviderModelUsage
                 source: Some("session_log".to_string()),
                 error: None,
                 updated_at_ms: modified_ms,
+                cli_version: None,
+                latest_cli_version: None,
+                active_session_count: None,
             });
         }
     }
@@ -526,6 +535,9 @@ pub fn parse_agy_usage_json(raw: &str, now_ms: i64) -> Option<ProviderModelUsage
         source: Some("live".to_string()),
         error: None,
         updated_at_ms: Some(now_ms),
+        cli_version: None,
+        latest_cli_version: None,
+        active_session_count: None,
     })
 }
 

@@ -13,10 +13,13 @@
 //! copy may lag a release. The newest version either one names wins.
 
 use std::cmp::Ordering as Order;
+use std::collections::HashMap;
 use std::future::Future;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
+
+use offdesk_protocol::RunAgent;
 
 /// This hub's version, the same one `offdesk-hub --version` prints.
 pub const HUB_VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -191,6 +194,117 @@ fn compare(a: &Version, b: &Version) -> Order {
     })
 }
 
+const CLI_REFRESH_EVERY: Duration = Duration::from_secs(30 * 60);
+const CLI_RETRY_AFTER: Duration = Duration::from_secs(5 * 60);
+
+struct CliVersionEntry {
+    checked: Instant,
+    ok: bool,
+    latest: Option<String>,
+}
+
+static CLI_VERSION_CACHE: OnceLock<Mutex<HashMap<RunAgent, CliVersionEntry>>> = OnceLock::new();
+static CLI_REFRESHING_CLAUDE: AtomicBool = AtomicBool::new(false);
+static CLI_REFRESHING_CODEX: AtomicBool = AtomicBool::new(false);
+
+/// Extracts the first `major.minor.patch` semver token from a CLI `--version` string
+/// (e.g. `"2.1.307 (Claude Code)"` -> `"2.1.307"`, `"codex-cli 0.122.0"` -> `"0.122.0"`).
+pub fn extract_semver(raw: &str) -> Option<String> {
+    for token in raw.split(|c: char| c.is_whitespace() || matches!(c, '(' | ')' | ',' | ';')) {
+        let trimmed = token.trim().trim_start_matches(['v', 'V']);
+        if trimmed.is_empty() {
+            continue;
+        }
+        if parse(trimmed).is_some() {
+            return Some(trimmed.to_string());
+        }
+    }
+    None
+}
+
+fn npm_registry_url(agent: RunAgent) -> Option<&'static str> {
+    match agent {
+        RunAgent::Claude => Some("https://registry.npmjs.org/@anthropic-ai/claude-code/latest"),
+        RunAgent::Codex => Some("https://registry.npmjs.org/@openai/codex/latest"),
+        RunAgent::Antigravity | RunAgent::Other => None,
+    }
+}
+
+fn cli_refresh_flag(agent: RunAgent) -> Option<&'static AtomicBool> {
+    match agent {
+        RunAgent::Claude => Some(&CLI_REFRESHING_CLAUDE),
+        RunAgent::Codex => Some(&CLI_REFRESHING_CODEX),
+        RunAgent::Antigravity | RunAgent::Other => None,
+    }
+}
+
+/// Returns the cached latest published CLI semver for a public coding-agent CLI
+/// (`claude`, `codex`), refreshing asynchronously in the background when stale.
+/// Never blocks the caller and returns `None` when `OFFDESK_NO_UPDATE_CHECK` is set
+/// or when no public registry feed exists (e.g. `antigravity`).
+pub fn latest_cli_version(agent: RunAgent) -> Option<String> {
+    if std::env::var_os("OFFDESK_NO_UPDATE_CHECK").is_some() {
+        return None;
+    }
+    let url = npm_registry_url(agent)?;
+    let flag = cli_refresh_flag(agent)?;
+    let cache_lock = CLI_VERSION_CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+    let (latest, stale) = {
+        let cache = cache_lock.lock().unwrap_or_else(|p| p.into_inner());
+        match cache.get(&agent) {
+            Some(entry) => {
+                let wait = if entry.ok { CLI_REFRESH_EVERY } else { CLI_RETRY_AFTER };
+                (entry.latest.clone(), entry.checked.elapsed() >= wait)
+            }
+            None => (None, true),
+        }
+    };
+    if stale && !flag.swap(true, Ordering::SeqCst) {
+        tokio::spawn(async move {
+            let fetched = fetch_npm_latest(url).await;
+            if let Err(err) = &fetched {
+                tracing::debug!(?agent, "CLI version check failed: {err}");
+            }
+            let cache_lock = CLI_VERSION_CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+            let mut cache = cache_lock.lock().unwrap_or_else(|p| p.into_inner());
+            let prev_latest = cache.get(&agent).and_then(|e| e.latest.clone());
+            cache.insert(
+                agent,
+                CliVersionEntry {
+                    checked: Instant::now(),
+                    ok: fetched.is_ok(),
+                    latest: fetched.ok().or(prev_latest),
+                },
+            );
+            flag.store(false, Ordering::SeqCst);
+        });
+    }
+    latest
+}
+
+async fn fetch_npm_latest(url: &str) -> Result<String, String> {
+    let client = CLIENT
+        .get_or_init(|| {
+            reqwest::Client::builder()
+                .timeout(Duration::from_secs(10))
+                .user_agent(concat!("offdesk-hub/", env!("CARGO_PKG_VERSION")))
+                .build()
+                .ok()
+        })
+        .as_ref()
+        .ok_or("no HTTP client")?;
+    let resp = client.get(url).send().await.map_err(|e| e.to_string())?;
+    if !resp.status().is_success() {
+        return Err(format!("{url} answered {}", resp.status()));
+    }
+    let body: serde_json::Value = resp.json().await.map_err(|e| e.to_string())?;
+    let raw = body
+        .get("version")
+        .and_then(|v| v.as_str())
+        .ok_or("missing version field")?;
+    extract_semver(raw).ok_or_else(|| format!("invalid semver: {raw}"))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -276,5 +390,13 @@ mod tests {
         assert!(!is_newer("latest", "0.22.0"));
         assert!(!is_newer("0.23", "0.22.0"));
         assert!(!is_newer("0.23.0", "dev"));
+    }
+
+    #[test]
+    fn extracts_cli_semver_from_version_strings() {
+        assert_eq!(extract_semver("2.1.307 (Claude Code)").as_deref(), Some("2.1.307"));
+        assert_eq!(extract_semver("codex-cli 0.122.0").as_deref(), Some("0.122.0"));
+        assert_eq!(extract_semver("agy v1.4.2-rc.1").as_deref(), Some("1.4.2-rc.1"));
+        assert_eq!(extract_semver("unknown"), None);
     }
 }
