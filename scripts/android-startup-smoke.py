@@ -75,18 +75,34 @@ def dismiss_foreign_anr(root):
     return True
 
 
+def emulator_alive():
+    try:
+        return adb("get-state", timeout=5, check=False).strip() == "device"
+    except subprocess.SubprocessError:
+        return False
+
+
 def wait_for_screen(text):
     deadline = time.monotonic() + 60
+    offline_streak = 0
     while time.monotonic() < deadline:
         try:
             root = hierarchy()
+            offline_streak = 0
             if dismiss_update(root) or dismiss_foreign_anr(root):
                 continue
             # Chrome is lowercased by CSS, and the WebView reports the rendered text.
             if any(text.casefold() in (n.get("text", "") + n.get("content-desc", "")).casefold() for n in root.iter("node")):
                 return root
         except (ET.ParseError, subprocess.SubprocessError):
-            pass
+            if not emulator_alive():
+                offline_streak += 1
+                if offline_streak >= 5:
+                    raise AssertionError(
+                        f"Emulator {args.serial} disconnected/crashed while waiting for {text!r}"
+                    )
+            else:
+                offline_streak = 0
         time.sleep(1)
     raise AssertionError(f"APK did not render {text!r} within 60 seconds (startup hang/ANR)")
 
@@ -263,6 +279,26 @@ try:
         (args.output / f"recovery-{attempt}.xml").write_text(ET.tostring(recovery, encoding="unicode"))
     print("PASS: APK cold start, WebView input, foreground, retained pairing upgrade and recovery", flush=True)
 finally:
-    (args.output / "logcat.txt").write_text(adb("logcat", "-d", check=False))
-    with (args.output / "screen.png").open("wb") as screenshot:
-        subprocess.run(["adb", "-s", args.serial, "exec-out", "screencap", "-p"], stdout=screenshot, timeout=15, check=False)
+    if emulator_alive():
+        try:
+            (args.output / "logcat.txt").write_text(adb("logcat", "-d", timeout=15, check=False))
+        except subprocess.SubprocessError as exc:
+            (args.output / "logcat.txt").write_text(f"logcat failed: {exc}\n")
+        try:
+            with (args.output / "screen.png").open("wb") as screenshot:
+                subprocess.run(
+                    ["adb", "-s", args.serial, "exec-out", "screencap", "-p"],
+                    stdout=screenshot, timeout=15, check=False,
+                )
+        except subprocess.SubprocessError:
+            pass
+    else:
+        diag = []
+        for cmd in (["adb", "devices", "-l"], ["ps", "-eo", "pid,ppid,stat,rss,comm,args"]):
+            try:
+                res = subprocess.run(cmd, capture_output=True, text=True, timeout=5, check=False)
+                diag.append(f"$ {' '.join(cmd)}\n{res.stdout}{res.stderr}")
+            except subprocess.SubprocessError as exc:
+                diag.append(f"$ {' '.join(cmd)} failed: {exc}")
+        (args.output / "emulator-crash.txt").write_text("\n".join(diag))
+        print(f"Emulator {args.serial} is unreachable during teardown; wrote emulator-crash.txt", flush=True)
