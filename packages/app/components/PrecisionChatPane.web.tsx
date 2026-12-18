@@ -283,6 +283,10 @@ export interface PrecisionChatPaneProps {
   agents?: readonly PrecisionAgentMember[];
   /** Current thread's own Agent ID (so `@self` stays in current thread). */
   activeAgentId?: string | null;
+  /** Active Space ID used to prioritize same-space agents in `@` picker. */
+  currentSpaceId?: string | null;
+  /** Map of spaceId -> display name for compact Space badges in `@` picker. */
+  spaceNameById?: Readonly<Record<string, string>>;
   /** Called when a leading `@agent` message is dispatched directly to another Agent. */
   onDispatchToAgent?: (
     agent: PrecisionAgentMember,
@@ -329,6 +333,8 @@ export function PrecisionChatPane({
   onOpenTerminal,
   agents = [],
   activeAgentId = null,
+  currentSpaceId = null,
+  spaceNameById,
   onDispatchToAgent,
 }: PrecisionChatPaneProps) {
   const { locale, t } = useI18n();
@@ -1446,6 +1452,8 @@ export function PrecisionChatPane({
         onRunSlashCommand={onRunSlashCommand}
         agents={agents}
         activeAgentId={activeAgentId}
+        currentSpaceId={currentSpaceId}
+        spaceNameById={spaceNameById}
         onDispatchToAgent={onDispatchToAgent}
         attachNotice={attachNotice}
         onAttachNoticeChange={setAttachNotice}

@@ -780,6 +780,26 @@ export function PrecisionLiveBridge({
     [activeThreadId, clearThreadTranscript, deleteThread, primaryMachine?.id],
   );
 
+  const spaceNameById = useMemo(() => {
+    const map: Record<string, string> = {};
+    for (const s of hubSpaces) {
+      map[s.id] = s.name;
+    }
+    for (const s of unifiedSpaces) {
+      map[s.id] = s.name;
+      if (s.localSpaceId) map[s.localSpaceId] = s.name;
+    }
+    return map;
+  }, [hubSpaces, unifiedSpaces]);
+
+  const effectiveMentionSpaceId = useMemo(() => {
+    if (activeSpaceId && activeSpaceId !== ORG_OVERVIEW_SCOPE_ID) {
+      const matched = unifiedSpaces.find((s) => s.id === activeSpaceId);
+      return matched?.localSpaceId || matched?.id || activeSpaceId;
+    }
+    return null;
+  }, [activeSpaceId, unifiedSpaces]);
+
   const handleDispatchMentionToAgent = useCallback(
     async (
       sourceThread: LocalAgentTaskRecord | null,
@@ -1818,6 +1838,10 @@ export function PrecisionLiveBridge({
                 }}
                 agents={agentMembers}
                 activeAgentId={activeAgent?.id ?? null}
+                currentSpaceId={
+                  activeAgent?.spaceId ?? effectiveMentionSpaceId
+                }
+                spaceNameById={spaceNameById}
                 onDispatchToAgent={(targetAgent, body) =>
                   handleDispatchMentionToAgent(activeThread, targetAgent, body)
                 }
@@ -1829,6 +1853,8 @@ export function PrecisionLiveBridge({
     },
     [
       agentMembers,
+      effectiveMentionSpaceId,
+      spaceNameById,
       retryLastUnconfirmed,
       submitQuestions,
       nudgeQuestionConfirm,
