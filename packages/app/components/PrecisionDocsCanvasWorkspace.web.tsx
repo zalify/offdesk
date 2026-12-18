@@ -60,6 +60,7 @@ import { cn } from "@/lib/cn";
 import { subscribeDraftSyncEvents } from "@/lib/draftEvents";
 import {
   buildTagTree,
+  excerptFromMarkdown,
   flattenTagPaths,
   hubSupportsTags,
   type DraftSmartView,
@@ -1888,9 +1889,10 @@ export function PrecisionDocsCanvasWorkspace({
               disabled={saving}
               onClick={() => void handleCreateDoc()}
               data-testid="precision-new-doc-btn"
-              className="h-8 gap-1 px-2.5"
+              aria-label={isZh ? "新建文档" : "New doc"}
+              className={cn("h-8 gap-1", compact ? "w-8 px-0 sm:w-auto sm:px-2.5" : "px-2.5")}
             >
-              <Plus size={13.5} strokeWidth={2.1} />
+              <Plus size={14} strokeWidth={2.1} />
               <span className={compact ? "hidden sm:inline" : undefined}>
                 {isZh ? "新建文档" : "New doc"}
               </span>
@@ -1901,9 +1903,10 @@ export function PrecisionDocsCanvasWorkspace({
               size="xs"
               onClick={() => setTableCreateNonce((n) => n + 1)}
               data-testid="precision-new-table-btn"
-              className="h-8 gap-1 px-2.5"
+              aria-label={isZh ? "新建表格" : "New table"}
+              className={cn("h-8 gap-1", compact ? "w-8 px-0 sm:w-auto sm:px-2.5" : "px-2.5")}
             >
-              <Plus size={13.5} strokeWidth={2.1} />
+              <Plus size={14} strokeWidth={2.1} />
               <span className={compact ? "hidden sm:inline" : undefined}>
                 {isZh ? "新建表格" : "New table"}
               </span>
@@ -2023,11 +2026,7 @@ export function PrecisionDocsCanvasWorkspace({
                 </div>
               ) : (
                 filteredDrafts.map((doc) => {
-                  const snippet = (doc.content || "")
-                    .replace(/^[#>*`-\s]+/gm, "")
-                    .replace(/\s+/g, " ")
-                    .trim()
-                    .slice(0, 90);
+                  const snippet = excerptFromMarkdown(doc.content || "", 90);
                   return (
                     <UnstyledAction
                       key={doc.id}

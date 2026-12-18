@@ -1752,9 +1752,10 @@ export function PrecisionMobileShell({
     activeNav === "bots" && !botChatOpen && !showingBotsWorkspace;
   const showingConversation =
     activeNav === "chat" || (activeNav === "bots" && botChatOpen);
-  // Tasks owns its own compact 2-row Coss header on phone (list switcher + actions,
-  // then search + group toggle), so omit the redundant outer "☰ 任务" top bar.
-  const hidePhoneTopBar = activeNav === "tasks";
+  // Tasks and Artifacts each own their own compact 2-row Coss header on phone
+  // (mode/list switcher + actions, then search/controls), so omit the redundant
+  // outer "☰ 任务 / 产出" top bar.
+  const hidePhoneTopBar = activeNav === "tasks" || activeNav === "docs";
 
   // On iOS WKWebView / mobile Safari, `100dvh` does not shrink when the soft
   // keyboard opens; instead iOS pans the visual viewport, pushing the header
@@ -1870,17 +1871,13 @@ export function PrecisionMobileShell({
                       : showingConversation
                         ? activeAgent?.name ??
                           (mobileThreadTitle || "Offdesk")
-                        : activeNav === "docs"
+                        : activeNav === "files"
                           ? isZh
-                            ? "产出"
-                            : "Artifacts"
-                            : activeNav === "files"
-                              ? isZh
-                                ? "文件"
-                                : "Files"
-                              : isZh
-                                ? "设置"
-                                : "Settings"}
+                            ? "文件"
+                            : "Files"
+                          : isZh
+                            ? "设置"
+                            : "Settings"}
                 </span>
               );
             })()}
