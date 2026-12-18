@@ -6,6 +6,7 @@ import {
   Check,
   CheckSquare,
   Copy,
+  FileText,
   MoreHorizontal,
   PanelRight,
   Pencil,
@@ -60,6 +61,7 @@ interface DraftCardProps {
   onAppend: (content: string) => Promise<void>;
   onShareCreated?: () => void;
   onTurnIntoTodo?: () => void;
+  onPromoteToDoc?: () => Promise<void> | void;
   onOpenStage?: () => void;
   onSend?: () => void;
 }
@@ -145,6 +147,7 @@ export function DraftCard({
   onAppend,
   onShareCreated,
   onTurnIntoTodo,
+  onPromoteToDoc,
   onOpenStage,
   onSend,
 }: DraftCardProps) {
@@ -209,7 +212,7 @@ export function DraftCard({
   const saveEdit = async () => {
     if (editBusy) return;
     if (!editTitle.trim() && !editContent.trim()) {
-      setEditErr(t("笔记内容不能为空", "Memo cannot be completely empty."));
+      setEditErr(t("闪念内容不能为空", "Memo cannot be completely empty."));
       return;
     }
     setEditBusy(true);
@@ -329,6 +332,18 @@ export function DraftCard({
           onClick={onOpenStage}
         >
           <PanelRight className="size-3.5" />
+        </IconButton>
+      ) : null}
+      {onPromoteToDoc ? (
+        <IconButton
+          variant="ghost"
+          size="icon-xs"
+          data-testid={`draft-card-promote-doc-${d.id}`}
+          title={t("转为文档", "Promote to doc")}
+          aria-label={t("转为文档", "Promote to doc")}
+          onClick={() => void onPromoteToDoc()}
+        >
+          <FileText className="size-3.5" />
         </IconButton>
       ) : null}
       {onTurnIntoTodo ? (
@@ -546,7 +561,7 @@ export function DraftCard({
           </div>
         ) : !hasExplicitTitle ? (
           <div className="flex items-start gap-2">
-            <span className="flex-1 text-xs text-foreground-muted">{t("（空笔记）", "(empty note)")}</span>
+            <span className="flex-1 text-xs text-foreground-muted">{t("（空闪念）", "(empty memo)")}</span>
             {actions}
           </div>
         ) : null
@@ -734,6 +749,17 @@ export function DraftCard({
                   onClick={() => {
                     setMenuOpen(false);
                     onOpenStage();
+                  }}
+                />
+              ) : null}
+              {onPromoteToDoc ? (
+                <SheetActionRow
+                  testId={`draft-card-promote-doc-${d.id}`}
+                  icon={<FileText className="size-4" />}
+                  label={t("转为文档", "Promote to doc")}
+                  onClick={() => {
+                    setMenuOpen(false);
+                    void onPromoteToDoc();
                   }}
                 />
               ) : null}

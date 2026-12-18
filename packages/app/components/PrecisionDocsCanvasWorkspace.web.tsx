@@ -13,6 +13,7 @@ import {
   FileText,
   Globe,
   Layers,
+  Lightbulb,
   Loader2,
   Maximize2,
   MessageSquare,
@@ -24,7 +25,6 @@ import {
   Save,
   Send,
   Share2,
-  StickyNote,
   Table2,
   Trash2,
 } from "lucide-react";
@@ -59,10 +59,12 @@ import {
 import { cn } from "@/lib/cn";
 import { subscribeDraftSyncEvents } from "@/lib/draftEvents";
 import {
+  buildPromotedDocPatch,
   buildTagTree,
   excerptFromMarkdown,
   flattenTagPaths,
   hubSupportsTags,
+  isMemoDraft,
   type DraftSmartView,
 } from "@/lib/draftTags";
 import { useI18n } from "@/lib/i18n";
@@ -407,6 +409,19 @@ export function PrecisionDocsCanvasWorkspace({
     () => drafts.filter((d) => !d.archived),
     [drafts],
   );
+  // Proposal A split: local quick memos (闪念) vs formal docs (文档) with zero overlap.
+  const memoHubDrafts = useMemo(
+    () => drafts.filter((d) => isMemoDraft(d)),
+    [drafts],
+  );
+  const activeMemoHubDrafts = useMemo(
+    () => memoHubDrafts.filter((d) => !d.archived),
+    [memoHubDrafts],
+  );
+  const activeDocHubDrafts = useMemo(
+    () => activeHubDrafts.filter((d) => !isMemoDraft(d)),
+    [activeHubDrafts],
+  );
   const allTagPaths = useMemo(
     () => flattenTagPaths(buildTagTree(activeHubDrafts)),
     [activeHubDrafts],
@@ -415,8 +430,9 @@ export function PrecisionDocsCanvasWorkspace({
 
   const cloudConnected = cloudWorkspace?.status === "connected";
   const unifiedDrafts: UnifiedDocDraft[] = useMemo(() => {
+    const localSource = surface === "nav" ? activeDocHubDrafts : activeHubDrafts;
     const merged = mergeLocalAndCloudDocs(
-      activeHubDrafts,
+      localSource,
       cloudConnected ? (cloudWorkspace?.docs ?? []) : [],
     );
     return merged.map((item) =>
@@ -424,7 +440,14 @@ export function PrecisionDocsCanvasWorkspace({
         ? { ...item, content: cloudFullContentById[item.id] }
         : item,
     );
-  }, [activeHubDrafts, cloudConnected, cloudFullContentById, cloudWorkspace?.docs]);
+  }, [
+    activeDocHubDrafts,
+    activeHubDrafts,
+    cloudConnected,
+    cloudFullContentById,
+    cloudWorkspace?.docs,
+    surface,
+  ]);
 
   const threadDrafts = useMemo(() => {
     if (!sourceTerminalId) return [];
@@ -451,7 +474,7 @@ export function PrecisionDocsCanvasWorkspace({
       return merged;
     });
     const sorted = [...initialDrafts]
-      .filter((d) => !d.archived)
+      .filter((d) => !d.archived && (surface !== "nav" || !isMemoDraft(d)))
       .sort((a, b) => b.updated_at - a.updated_at);
     setSelectedId((prev) => {
       const visible =
@@ -486,7 +509,9 @@ export function PrecisionDocsCanvasWorkspace({
                 );
                 return matched.length > 0 ? matched : activeOnly;
               })()
-            : activeOnly;
+            : surface === "nav"
+              ? activeOnly.filter((d) => !isMemoDraft(d))
+              : activeOnly;
         setSelectedId((prev) => {
           if (keepSelection && prev && visible.some((d) => d.id === prev)) {
             return prev;
@@ -592,6 +617,28 @@ export function PrecisionDocsCanvasWorkspace({
       });
     },
     [onDraftsChanged],
+  );
+
+  const handlePromoteMemoToDoc = useCallback(
+    async (draft: DraftInfo) => {
+      const patch = buildPromotedDocPatch(
+        draft,
+        isZh ? "未命名文档" : "Untitled Doc",
+      );
+      const updated = await updateDraft(draft.id, patch);
+      setDrafts((prev) => {
+        const next = [updated, ...prev.filter((d) => d.id !== updated.id)].sort(
+          (a, b) => b.updated_at - a.updated_at,
+        );
+        onDraftsChanged?.(next.filter((d) => !d.archived));
+        return next;
+      });
+      setSelectedId(updated.id);
+      setMobileDocOpen(true);
+      setViewMode("preview");
+      handleSelectWorkspaceMode("docs");
+    },
+    [handleSelectWorkspaceMode, isZh, onDraftsChanged],
   );
 
   const handleArchiveNote = useCallback(
@@ -1819,10 +1866,10 @@ export function PrecisionDocsCanvasWorkspace({
               onClick={() => handleSelectWorkspaceMode("notes")}
               className="gap-1.5 px-2.5 text-xs"
             >
-              <StickyNote size={12.5} strokeWidth={1.85} />
-              <span>{isZh ? "笔记" : "Notes"}</span>
+              <Lightbulb size={12.5} strokeWidth={1.85} />
+              <span>{isZh ? "闪念" : "Memos"}</span>
               <span className="font-mono text-[11px] opacity-65">
-                {activeHubDrafts.length}
+                {activeMemoHubDrafts.length}
               </span>
             </SegmentedControlItem>
             <SegmentedControlItem
@@ -1924,7 +1971,7 @@ export function PrecisionDocsCanvasWorkspace({
             className="flex min-h-0 min-w-0 flex-1 overflow-hidden"
           >
             <DraftsBrowser
-              drafts={drafts}
+              drafts={memoHubDrafts}
               loading={loading}
               smartView={notesSmartView}
               compact={compact}
@@ -1941,12 +1988,6 @@ export function PrecisionDocsCanvasWorkspace({
               onDateChange={setNotesDate}
               copiedId={copiedId}
               onQuickCreate={handleQuickCreateNote}
-              onOpen={(draft) => {
-                setSelectedId(draft.id);
-                setMobileDocOpen(true);
-                setViewMode("preview");
-                handleSelectWorkspaceMode("docs");
-              }}
               onCopy={handleCopyNote}
               onArchive={handleArchiveNote}
               onDelete={(draft) => handleDeleteDoc(draft.id)}
@@ -1954,6 +1995,7 @@ export function PrecisionDocsCanvasWorkspace({
               onAppend={handleAppendNote}
               onShareCreated={() => void syncDrafts(true)}
               onTurnIntoTodo={handleTurnNoteIntoTodo}
+              onPromoteToDoc={handlePromoteMemoToDoc}
               onOpenStage={(draft) => {
                 setSelectedId(draft.id);
                 setMobileDocOpen(true);

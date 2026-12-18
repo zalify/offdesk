@@ -278,6 +278,8 @@ export function detectArtifactBadges(content: string): string[] {
   return badges;
 }
 
+const DOC_HEADING_RE = /^[ \t]*#{1,3}[ \t]+\S/m;
+
 /**
  * True when a draft should render directly as a formatted flomo memo card
  * rather than a document-style summary card:
@@ -287,6 +289,48 @@ export function isShortMemo(draft: { title: string; content: string }): boolean 
   if (hasHeavyArtifacts(draft.content)) return false;
   if (draft.title.trim() === "") return true;
   return draft.content.trim().length <= SHORT_MEMO_MAX_CHARS;
+}
+
+/**
+ * Classifies a local Hub draft as a quick memo (闪念) vs a formal document (文档).
+ *
+ * A draft belongs in 文档 (returns `false`) when ANY of the following holds:
+ * - Already synced to Cloud Docs (`cloud_id` present)
+ * - Contains heavy artifacts (HTML/SVG, Mermaid, GFM tables, embedded DBs)
+ * - Contains Markdown document headings (`# ` / `## ` / `### `, never matching `#tag`)
+ * - Has an explicit title and exceeds `SHORT_MEMO_MAX_CHARS`
+ *
+ * Everything else lives exclusively in 闪念 (Memos) so the two tabs never duplicate items.
+ */
+export function isMemoDraft(
+  draft: { title: string; content: string; cloud_id?: string | null },
+): boolean {
+  if (draft.cloud_id) return false;
+  if (hasHeavyArtifacts(draft.content)) return false;
+  if (DOC_HEADING_RE.test(draft.content)) return false;
+  if (draft.title.trim() === "") return true;
+  return draft.content.trim().length <= SHORT_MEMO_MAX_CHARS;
+}
+
+/**
+ * Produces the title + content patch that promotes a 闪念 into a formal 文档.
+ * Ensures a Markdown H1 heading is present so `isMemoDraft` immediately returns `false`
+ * without requiring any backend schema migration (Preview mode strips duplicate leading H1s).
+ */
+export function buildPromotedDocPatch(
+  draft: { title: string; content: string },
+  fallbackTitle = "Untitled Doc",
+): { title: string; content: string } {
+  const rawTitle = draft.title.trim();
+  const derived = excerptFromMarkdown(draft.content, 60).trim();
+  const title = rawTitle || derived || fallbackTitle;
+  const trimmedContent = draft.content.trim();
+  const content = DOC_HEADING_RE.test(trimmedContent)
+    ? trimmedContent
+    : trimmedContent
+      ? `# ${title}\n\n${trimmedContent}`
+      : `# ${title}\n`;
+  return { title, content };
 }
 
 /** Human-readable title fallback for titleless memos (used for aria-label, detail header, etc.). */

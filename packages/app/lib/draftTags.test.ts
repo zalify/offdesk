@@ -3,6 +3,7 @@ import { describe, expect, test } from "vitest";
 import {
   addExplicitTag,
   buildHeatmapGrid,
+  buildPromotedDocPatch,
   buildTagTree,
   detectArtifactBadges,
   draftDisplayTitle,
@@ -15,6 +16,7 @@ import {
   hasHeavyArtifacts,
   hubSupportsTags,
   isHexColorToken,
+  isMemoDraft,
   isShortMemo,
   linkifyInlineTagsInHtml,
   localDateKey,
@@ -229,6 +231,31 @@ describe("flomo memo vs document helpers", () => {
     expect(isShortMemo({ title: "Long Report", content: "a".repeat(450) })).toBe(false);
     expect(isShortMemo({ title: "", content: "```mermaid\ngraph TD; A-->B\n```" })).toBe(false);
     expect(isShortMemo({ title: "", content: "| a | b |\n|---|---|\n| 1 | 2 |" })).toBe(false);
+  });
+
+  test("isMemoDraft cleanly separates 闪念 (memos) from 文档 (formal/cloud/heading docs) with zero overlap", () => {
+    // Memos (闪念)
+    expect(isMemoDraft({ title: "", content: "随手记一条灵感 #ideas/product" })).toBe(true);
+    expect(isMemoDraft({ title: "小想法", content: "下周把支付网关拆分一下" })).toBe(true);
+    expect(isMemoDraft({ title: "", content: "#tag_without_space 开头仍然是闪念" })).toBe(true);
+
+    // Formal docs (文档)
+    expect(isMemoDraft({ title: "", content: "已同步云端的记录", cloud_id: "cloud-1" })).toBe(false);
+    expect(isMemoDraft({ title: "未命名文档", content: "# 新文档\n\n在这里记录需求" })).toBe(false);
+    expect(isMemoDraft({ title: "", content: "## 结论\n\n推荐方案 A" })).toBe(false);
+    expect(isMemoDraft({ title: "Long Spec", content: "a".repeat(450) })).toBe(false);
+    expect(isMemoDraft({ title: "Wireframe", content: "<!doctype html><html><body>hi</body></html>" })).toBe(false);
+  });
+
+  test("buildPromotedDocPatch upgrades a memo so isMemoDraft immediately becomes false", () => {
+    const promoted = buildPromotedDocPatch({ title: "", content: "下周要整理支付网关改造方案 #arch" });
+    expect(promoted.title).toContain("支付网关");
+    expect(promoted.content).toMatch(/^# /);
+    expect(isMemoDraft(promoted)).toBe(false);
+
+    const titled = buildPromotedDocPatch({ title: "网关改造", content: "分阶段切换" });
+    expect(titled).toEqual({ title: "网关改造", content: "# 网关改造\n\n分阶段切换" });
+    expect(isMemoDraft(titled)).toBe(false);
   });
 
   test("hasHeavyArtifacts and detectArtifactBadges identify rich blocks", () => {
