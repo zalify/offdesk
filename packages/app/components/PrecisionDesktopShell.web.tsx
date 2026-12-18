@@ -38,6 +38,7 @@ import {
 import { PrecisionCommandPalette } from "./PrecisionCommandPalette.web";
 import { PrecisionPixelOffice } from "./PrecisionPixelOffice.web";
 import { PrecisionSidebar } from "./PrecisionSidebar.web";
+import type { ArtifactsWorkspaceMode } from "./PrecisionDocsCanvasWorkspace.web";
 import { cleanConversationTitle } from "./PrecisionAgentIcon.web";
 import {
   Badge,
@@ -349,6 +350,14 @@ export interface PrecisionDesktopShellProps {
   onNewChatInCwd?: (cwd: string) => void;
   /** Called when the user triggers New Task (`⌘T` or Command Palette). */
   onNewTask?: () => void;
+  /** Called when the user triggers quick Memo capture from the global Split Create button. */
+  onNewMemo?: () => void;
+  /** Called when the user triggers New Doc from the global Split Create button. */
+  onNewDoc?: () => void;
+  /** Called when the user triggers New Table from the global Split Create button. */
+  onNewTable?: () => void;
+  /** Active Artifacts sub-mode so the Split Create button reflects the current Artifacts tab. */
+  artifactsMode?: ArtifactsWorkspaceMode;
   /** Called when the user clicks the circular `+` button at the end of the Agents strip. */
   onNewAgent?: () => void;
 
@@ -464,6 +473,10 @@ export function PrecisionDesktopShell({
   onNewChat,
   onNewChatInCwd,
   onNewTask,
+  onNewMemo,
+  onNewDoc,
+  onNewTable,
+  artifactsMode,
   onNewAgent,
   agents = [],
   threadLiveActivityById,
@@ -1015,6 +1028,11 @@ export function PrecisionDesktopShell({
         onArchiveAgent={onArchiveAgent}
         onNewChat={onNewChat}
         onNewChatInCwd={onNewChatInCwd}
+        onNewTask={onNewTask}
+        onNewMemo={onNewMemo}
+        onNewDoc={onNewDoc}
+        onNewTable={onNewTable}
+        artifactsMode={artifactsMode}
         onSelectThread={handleSelectThread}
         onRenameThread={onRenameThread}
         onAdoptThread={onAdoptThread}

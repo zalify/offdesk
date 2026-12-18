@@ -146,6 +146,10 @@ export interface PrecisionDocsCanvasWorkspaceProps {
   onSendCanvasInstruction?: (instruction: string, artboardLabel: string) => void;
   /** Optional live Offdesk Cloud workspace for seamless Cloud Docs & Comments sync. */
   cloudWorkspace?: CloudWorkspaceState;
+  /** Imperative one-shot create request from the global sidebar Split Create button. */
+  createRequest?: { kind: "memo" | "doc" | "table"; seq: number } | null;
+  /** Notifies parent when the user switches between 闪念 / 文档 / 表格 so sidebar stays in sync. */
+  onWorkspaceModeChange?: (mode: ArtifactsWorkspaceMode) => void;
   /** Spawn a task linked back to the current Output/Doc (mirrors Cloud `sourceId`). */
   onSpawnTaskFromDoc?: (input: {
     title: string;
@@ -339,6 +343,8 @@ export function PrecisionDocsCanvasWorkspace({
   onReferenceDocInChat,
   onSendCanvasInstruction,
   cloudWorkspace,
+  createRequest,
+  onWorkspaceModeChange,
   onSpawnTaskFromDoc,
 }: PrecisionDocsCanvasWorkspaceProps) {
   const { locale } = useI18n();
@@ -348,22 +354,27 @@ export function PrecisionDocsCanvasWorkspace({
   const [workspaceMode, setWorkspaceMode] = useState<ArtifactsWorkspaceMode>(
     readInitialArtifactsWorkspaceMode,
   );
-  const handleSelectWorkspaceMode = useCallback((next: ArtifactsWorkspaceMode) => {
-    setWorkspaceMode(next);
-    if (typeof window !== "undefined") {
-      try {
-        window.localStorage.setItem(ARTIFACTS_WORKSPACE_MODE_STORAGE_KEY, next);
-      } catch {
-        // ignore storage errors
+  const handleSelectWorkspaceMode = useCallback(
+    (next: ArtifactsWorkspaceMode) => {
+      setWorkspaceMode(next);
+      onWorkspaceModeChange?.(next);
+      if (typeof window !== "undefined") {
+        try {
+          window.localStorage.setItem(ARTIFACTS_WORKSPACE_MODE_STORAGE_KEY, next);
+        } catch {
+          // ignore storage errors
+        }
       }
-    }
-  }, []);
+    },
+    [onWorkspaceModeChange],
+  );
 
   // Flomo Notes filter & interaction state
   const [notesSmartView, setNotesSmartView] = useState<DraftSmartView>("all");
   const [notesProject, setNotesProject] = useState<string | null>(null);
   const [notesTag, setNotesTag] = useState<string | null>(null);
   const [notesDate, setNotesDate] = useState<string | null>(null);
+  const [composerFocusNonce, setComposerFocusNonce] = useState(0);
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const copyTimerRef = useRef<number | null>(null);
   const [dbOpenRequest, setDbOpenRequest] = useState<{
@@ -373,6 +384,7 @@ export function PrecisionDocsCanvasWorkspace({
   } | null>(null);
   const [tableCreateNonce, setTableCreateNonce] = useState(0);
   const [tableDetailOpen, setTableDetailOpen] = useState(false);
+  const lastCreateSeqRef = useRef<number>(0);
   const [viewingVersion, setViewingVersion] = useState<DraftVersion | null>(null);
 
   const [drafts, setDrafts] = useState<DraftInfo[]>(() =>
@@ -978,6 +990,26 @@ export function PrecisionDocsCanvasWorkspace({
       setSaving(false);
     }
   };
+
+  // Handle imperative create requests dispatched from the global sidebar Split Create button
+  const handleCreateDocRef = useRef<() => Promise<void>>(() => Promise.resolve());
+  handleCreateDocRef.current = handleCreateDoc;
+  useEffect(() => {
+    if (!createRequest?.seq || createRequest.seq === lastCreateSeqRef.current) return;
+    lastCreateSeqRef.current = createRequest.seq;
+    if (createRequest.kind === "memo") {
+      setNotesSmartView("all");
+      handleSelectWorkspaceMode("notes");
+      setComposerFocusNonce((n) => n + 1);
+    } else if (createRequest.kind === "doc") {
+      handleSelectWorkspaceMode("docs");
+      void handleCreateDocRef.current();
+    } else if (createRequest.kind === "table") {
+      setTableDetailOpen(false);
+      handleSelectWorkspaceMode("tables");
+      setTableCreateNonce((n) => n + 1);
+    }
+  }, [createRequest?.kind, createRequest?.seq, handleSelectWorkspaceMode]);
 
   const handleDeleteDoc = async (docId: string) => {
     setError(null);
@@ -1929,7 +1961,7 @@ export function PrecisionDocsCanvasWorkspace({
           >
             <RotateCcw size={14} strokeWidth={1.8} />
           </IconButton>
-          {workspaceMode === "docs" ? (
+          {compact && workspaceMode === "docs" ? (
             <Button
               variant="primary"
               size="xs"
@@ -1937,24 +1969,24 @@ export function PrecisionDocsCanvasWorkspace({
               onClick={() => void handleCreateDoc()}
               data-testid="precision-new-doc-btn"
               aria-label={isZh ? "新建文档" : "New doc"}
-              className={cn("h-8 gap-1", compact ? "w-8 px-0 sm:w-auto sm:px-2.5" : "px-2.5")}
+              className="h-8 w-8 gap-1 px-0 sm:w-auto sm:px-2.5"
             >
               <Plus size={14} strokeWidth={2.1} />
-              <span className={compact ? "hidden sm:inline" : undefined}>
+              <span className="hidden sm:inline">
                 {isZh ? "新建文档" : "New doc"}
               </span>
             </Button>
-          ) : workspaceMode === "tables" && !tableDetailOpen ? (
+          ) : compact && workspaceMode === "tables" && !tableDetailOpen ? (
             <Button
               variant="primary"
               size="xs"
               onClick={() => setTableCreateNonce((n) => n + 1)}
               data-testid="precision-new-table-btn"
               aria-label={isZh ? "新建表格" : "New table"}
-              className={cn("h-8 gap-1", compact ? "w-8 px-0 sm:w-auto sm:px-2.5" : "px-2.5")}
+              className="h-8 w-8 gap-1 px-0 sm:w-auto sm:px-2.5"
             >
               <Plus size={14} strokeWidth={2.1} />
-              <span className={compact ? "hidden sm:inline" : undefined}>
+              <span className="hidden sm:inline">
                 {isZh ? "新建表格" : "New table"}
               </span>
             </Button>
@@ -1981,6 +2013,7 @@ export function PrecisionDocsCanvasWorkspace({
               project={notesProject}
               tag={notesTag}
               selectedDate={notesDate}
+              composerFocusNonce={composerFocusNonce}
               onOpenTables={() => handleSelectWorkspaceMode("tables")}
               onSmartViewChange={setNotesSmartView}
               onProjectChange={setNotesProject}

@@ -149,6 +149,32 @@ describe("Artifacts UI polish (header chrome & localized Tables list)", () => {
     expect(html).not.toContain("border:1px solid");
   });
 
+  it("hides top-right New Doc button on desktop while keeping it on compact mobile", () => {
+    const desktopHtml = renderToStaticMarkup(
+      createElement(I18nProvider, {
+        initialPreference: "zh-CN",
+        children: createElement(PrecisionDocsCanvasWorkspace, {
+          surface: "nav",
+          compact: false,
+          initialDrafts: [],
+        }),
+      }),
+    );
+    expect(desktopHtml).not.toContain('data-testid="precision-new-doc-btn"');
+
+    const mobileHtml = renderToStaticMarkup(
+      createElement(I18nProvider, {
+        initialPreference: "zh-CN",
+        children: createElement(PrecisionDocsCanvasWorkspace, {
+          surface: "nav",
+          compact: true,
+          initialDrafts: [],
+        }),
+      }),
+    );
+    expect(mobileHtml).toContain('data-testid="precision-new-doc-btn"');
+  });
+
   it("renders localized Coss UI Tables list without hardcoded English copy", () => {
     const html = renderToStaticMarkup(
       createElement(I18nProvider, {
