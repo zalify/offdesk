@@ -1,9 +1,14 @@
 import React, { useCallback, useEffect, useMemo, useState } from "react";
 import {
+  Activity,
+  Archive,
+  BarChart3,
   Bell,
   CheckCircle2,
   Circle,
+  ExternalLink,
   FileText,
+  FolderKanban,
   KeyRound,
   Laptop,
   ListTodo,
@@ -15,6 +20,7 @@ import {
   RefreshCw,
   Settings,
   Sun,
+  Tag,
   User,
   UserPlus,
   Users,
@@ -57,6 +63,18 @@ import {
   CloudWebTeamMembersView,
   CloudWebTeamSettingsView,
 } from "./CloudWebOrgViews.web";
+import {
+  CloudWebConnectView,
+  CloudWebDocDetailView,
+  CloudWebTopicDetailView,
+  CloudWebTopicsView,
+} from "./CloudWebCollabViews.web";
+import {
+  CloudWebActivityLogView,
+  CloudWebArchiveView,
+  CloudWebReportsView,
+  CloudWebTagsView,
+} from "./CloudWebWorkspaceExtras.web";
 import {
   Badge,
   Button,
@@ -330,6 +348,18 @@ export function CloudWebShell() {
     );
   }
 
+  if (route.kind === "connect") {
+    return (
+      <CloudWebConnectView
+        client={client}
+        me={me}
+        code={route.code}
+        onNavigate={navigate}
+        onConnected={bootstrap}
+      />
+    );
+  }
+
   const selectedTask = tasks.find((t) => t.id === selectedTaskId) ?? tasks[0] ?? null;
   const selectedDoc = docs.find((d) => d.id === selectedDocId) ?? docs[0] ?? null;
   const activeTeam = teams.find((t) => t.id === activeTeamId) ?? null;
@@ -373,6 +403,20 @@ export function CloudWebShell() {
         return isZh ? "空间成员" : "Space members";
       case "team-settings":
         return isZh ? "空间设置" : "Space settings";
+      case "activity-log":
+        return isZh ? "动态日志" : "Activity log";
+      case "doc-detail":
+        return route.ref;
+      case "topics":
+        return isZh ? "跨空间主题" : "Topics";
+      case "topic-detail":
+        return isZh ? "主题详情" : "Topic";
+      case "reports":
+        return isZh ? "进展简报" : "Reports";
+      case "tags":
+        return isZh ? "标签管理" : "Tags";
+      case "archive":
+        return isZh ? "归档任务" : "Archive";
       default:
         return activeNav === "needs-you"
           ? isZh
@@ -387,6 +431,11 @@ export function CloudWebShell() {
                 : "Computers";
     }
   })();
+
+  const activeScopeBase =
+    activeTeam?.org?.slug
+      ? `/${activeTeam.org.slug}/${activeTeam.handle ?? activeTeam.slug}`
+      : "/me";
 
   const sidebarContent = (
     <div className="flex h-full flex-col bg-sidebar text-sidebar-foreground">
@@ -450,6 +499,43 @@ export function CloudWebShell() {
           >
             {isZh ? "我的电脑" : "Computers"}
           </NavRow>
+          <NavRow
+            active={route.kind === "activity-log"}
+            leading={<Activity className="size-4" />}
+            onClick={() => openRoute("/activity-log")}
+          >
+            {isZh ? "动态日志" : "Activity log"}
+          </NavRow>
+        </div>
+
+        <Separator />
+
+        {/* Current scope views */}
+        <div className="space-y-1">
+          <div className="px-2 pb-1 text-[11px] font-medium text-muted-foreground">
+            {activeTeamName}
+          </div>
+          <NavRow
+            active={route.kind === "reports"}
+            leading={<BarChart3 className="size-4" />}
+            onClick={() => openRoute(`${activeScopeBase}/reports`)}
+          >
+            {isZh ? "进展简报" : "Reports"}
+          </NavRow>
+          <NavRow
+            active={route.kind === "tags"}
+            leading={<Tag className="size-4" />}
+            onClick={() => openRoute(`${activeScopeBase}/tags`)}
+          >
+            {isZh ? "标签" : "Tags"}
+          </NavRow>
+          <NavRow
+            active={route.kind === "archive"}
+            leading={<Archive className="size-4" />}
+            onClick={() => openRoute(`${activeScopeBase}/archive`)}
+          >
+            {isZh ? "归档" : "Archive"}
+          </NavRow>
         </div>
 
         <Separator />
@@ -494,6 +580,13 @@ export function CloudWebShell() {
               </div>
               {uniqueOrgs.map((org) => (
                 <React.Fragment key={org.id}>
+                  <NavRow
+                    active={(route.kind === "topics" || route.kind === "topic-detail") && route.org === org.slug.toLowerCase()}
+                    leading={<FolderKanban className="size-4" />}
+                    onClick={() => openRoute(`/${org.slug}/topics`)}
+                  >
+                    {org.name} · {isZh ? "主题" : "Topics"}
+                  </NavRow>
                   <NavRow
                     active={route.kind === "org-people" && route.org === org.slug.toLowerCase()}
                     leading={<Users className="size-4" />}
@@ -707,6 +800,49 @@ export function CloudWebShell() {
               onWorkspaceChanged={() => loadWorkspaceData(activeTeamId)}
             />
           )}
+          {route.kind === "activity-log" && (
+            <CloudWebActivityLogView client={client} onNavigate={openRoute} />
+          )}
+          {route.kind === "doc-detail" && (
+            <CloudWebDocDetailView client={client} docRef={route.ref} onNavigate={openRoute} />
+          )}
+          {route.kind === "topics" && (
+            <CloudWebTopicsView client={client} orgSlug={route.org} onNavigate={openRoute} />
+          )}
+          {route.kind === "topic-detail" && (
+            <CloudWebTopicDetailView
+              client={client}
+              orgSlug={route.org}
+              topicId={route.id}
+              onNavigate={openRoute}
+            />
+          )}
+          {route.kind === "reports" && (
+            <CloudWebReportsView
+              client={client}
+              orgSlug={route.org}
+              teamHandle={route.team}
+              teams={teams}
+              onNavigate={openRoute}
+            />
+          )}
+          {route.kind === "tags" && (
+            <CloudWebTagsView
+              client={client}
+              orgSlug={route.org}
+              teamHandle={route.team}
+              teams={teams}
+            />
+          )}
+          {route.kind === "archive" && (
+            <CloudWebArchiveView
+              client={client}
+              orgSlug={route.org}
+              teamHandle={route.team}
+              teams={teams}
+              onNavigate={openRoute}
+            />
+          )}
 
           {isWorkspaceRoute && activeNav === "needs-you" && (
             <div className="mx-auto max-w-3xl space-y-4">
@@ -860,11 +996,21 @@ export function CloudWebShell() {
                 {selectedTask ? (
                   <CardFrame>
                     <CardFrameHeader>
-                      <div className="flex items-center gap-2">
-                        {selectedTask.ref && <Badge variant="outline" size="sm">{selectedTask.ref}</Badge>}
-                        <Badge variant={selectedTask.status === "done" ? "success" : "secondary"} size="sm">
-                          {selectedTask.status}
-                        </Badge>
+                      <div className="flex items-center justify-between gap-2">
+                        <div className="flex items-center gap-2">
+                          {selectedTask.ref && <Badge variant="outline" size="sm">{selectedTask.ref}</Badge>}
+                          <Badge variant={selectedTask.status === "done" ? "success" : "secondary"} size="sm">
+                            {selectedTask.status}
+                          </Badge>
+                        </div>
+                        <Button
+                          variant="ghost"
+                          size="xs"
+                          onClick={() => openRoute(`/p/${encodeURIComponent(selectedTask.ref || selectedTask.id)}`)}
+                        >
+                          <ExternalLink className="size-3" />
+                          {isZh ? "详情与评论" : "Open"}
+                        </Button>
                       </div>
                       <CardFrameTitle className="mt-2">{selectedTask.title}</CardFrameTitle>
                     </CardFrameHeader>
@@ -909,7 +1055,17 @@ export function CloudWebShell() {
                   {selectedDoc && (
                     <CardFrame>
                       <CardFrameHeader>
-                        <CardFrameTitle>{selectedDoc.title}</CardFrameTitle>
+                        <div className="flex items-center justify-between gap-2">
+                          <CardFrameTitle>{selectedDoc.title}</CardFrameTitle>
+                          <Button
+                            variant="outline"
+                            size="xs"
+                            onClick={() => openRoute(`/p/${encodeURIComponent(selectedDoc.ref || selectedDoc.id)}`)}
+                          >
+                            <ExternalLink className="size-3" />
+                            {isZh ? "全文 / 分享 / 评论" : "Open doc"}
+                          </Button>
+                        </div>
                         {selectedDoc.ref && <CardFrameDescription>{selectedDoc.ref}</CardFrameDescription>}
                       </CardFrameHeader>
                       <CardPanel className="p-5">

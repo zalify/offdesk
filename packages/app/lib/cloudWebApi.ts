@@ -134,6 +134,98 @@ export interface CloudPendingInvitation {
   expiresAt: string;
 }
 
+export interface CloudConnectRequest {
+  code: string;
+  hubIdentity: string;
+  expiresAt: string;
+}
+
+export interface CloudComment {
+  id: string;
+  body: string;
+  createdAt: string;
+  author: { id: string; name: string; username?: string | null; image?: string | null };
+  via?: "app" | "mcp" | "ai";
+  agent?: { id: string; name: string; machine: string } | null;
+}
+
+export interface CloudTopic {
+  id: string;
+  name: string;
+  overview: string | null;
+  org: { id: string; name: string; slug: string };
+  visibility: "org" | "selected";
+  progress: { tasks: number; done: number; docs: number };
+  canManage: boolean;
+  path: string;
+  archivedAt: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface CloudTopicItem {
+  id: string;
+  ref?: string | null;
+  name?: string;
+  title?: string;
+  kind?: "task" | "doc" | string;
+  status: string;
+  path?: string;
+  addedAt?: string;
+}
+
+export interface CloudTopicPage {
+  topic: CloudTopic;
+  items: CloudTopicItem[];
+  hidden?: Array<{ team: { id: string; name: string }; count: number; requested: boolean }>;
+}
+
+export interface CloudReport {
+  id: string;
+  period: "day" | "week";
+  title: string;
+  day: string;
+  body: string | null;
+  doc: { id: string; ref: string } | null;
+  counts: { done?: number; review?: number; overdue?: number; archived?: number };
+  createdAt: string;
+}
+
+export interface CloudTagCount {
+  name: string;
+  count: number;
+}
+
+export interface CloudArchivedTask {
+  id: string;
+  ref?: string | null;
+  name?: string;
+  title?: string;
+  status: string;
+  doneAt?: string | null;
+  archivedAt?: string | null;
+  weeklyReport?: { id: string; ref: string } | null;
+}
+
+export interface CloudActivity {
+  id: string;
+  kind: string;
+  via: "app" | "mcp" | "system";
+  createdAt: string;
+  taskId: string | null;
+  team: string | null;
+  actor: { id: string; name: string } | null;
+  agent: { name: string } | null;
+  data: {
+    ref?: string | null;
+    name?: string;
+    from?: string | null;
+    to?: string | null;
+    fields?: string[];
+    outcome?: string;
+  };
+}
+
 export interface CloudWebTask {
   id: string;
   ref?: string | null;
@@ -416,7 +508,7 @@ export function createCloudWebClient(options: CloudWebClientOptions = {}) {
         ...(input.status ? { status: input.status } : {}),
       }),
 
-    updateTask: (input: { id: string; status?: string; title?: string; description?: string }) =>
+    updateTask: (input: { id: string; status?: string; title?: string; name?: string; description?: string; text?: string }) =>
       request<CloudWebTask>("PUT", "/api/tasks", input),
 
     listNeedsYou: async (): Promise<CloudNeedsYouItem[]> => {
@@ -541,6 +633,105 @@ export function createCloudWebClient(options: CloudWebClientOptions = {}) {
 
     deleteTeam: (teamId: string, name: string) =>
       request<Record<string, unknown>>("DELETE", `/api/teams/${encodeURIComponent(teamId)}`, { name }),
+
+    getConnectRequest: (code: string) =>
+      request<CloudConnectRequest>("GET", `/api/connect/${encodeURIComponent(code)}`),
+
+    approveConnect: (code: string) =>
+      request<{ hub: { id: string; hostname: string } }>("POST", "/api/connect", { code }),
+
+    getTask: (idOrRef: string, team?: string | null) =>
+      request<CloudWebTask & { name?: string; publicToken?: string | null; tags?: string[] }>(
+        "GET",
+        `/api/tasks/${encodeURIComponent(idOrRef)}${team ? `?team=${encodeURIComponent(team)}` : ""}`,
+      ),
+
+    shareDoc: (taskId: string, shared: boolean) =>
+      request<CloudWebTask & { publicToken?: string | null }>(
+        "PUT",
+        `/api/tasks/${encodeURIComponent(taskId)}/public`,
+        { public: shared },
+      ),
+
+    listComments: async (taskId: string): Promise<CloudComment[]> => {
+      const res = await request<CloudComment[] | { comments?: CloudComment[] }>(
+        "GET",
+        `/api/tasks/${encodeURIComponent(taskId)}/comments`,
+      );
+      if (Array.isArray(res)) return res;
+      return Array.isArray(res.comments) ? res.comments : [];
+    },
+
+    addComment: (taskId: string, body: string) =>
+      request<CloudComment>("POST", `/api/tasks/${encodeURIComponent(taskId)}/comments`, {
+        body,
+        attachmentIds: [],
+      }),
+
+    listTopics: async (org: string, archived = false): Promise<CloudTopic[]> => {
+      const params = new URLSearchParams({ org, ...(archived ? { archived: "1" } : {}) });
+      const res = await request<{ topics?: CloudTopic[] }>("GET", `/api/topics?${params.toString()}`);
+      return Array.isArray(res.topics) ? res.topics : [];
+    },
+
+    getTopic: (topicId: string) =>
+      request<CloudTopicPage>("GET", `/api/topics/${encodeURIComponent(topicId)}`),
+
+    createTopic: async (org: string, fields: { name: string; overview?: string | null; visibility?: "org" | "selected" }) => {
+      const res = await request<{ topic: CloudTopic }>("POST", "/api/topics", { org, ...fields });
+      return res.topic;
+    },
+
+    updateTopic: async (topicId: string, fields: { name?: string; overview?: string | null; archived?: boolean }) => {
+      const res = await request<{ topic: CloudTopic }>("PATCH", `/api/topics/${encodeURIComponent(topicId)}`, fields);
+      return res.topic;
+    },
+
+    listReports: (scope: string, before?: string) =>
+      request<{ reports: CloudReport[]; next: string | null }>(
+        "GET",
+        `/api/reports?team=${encodeURIComponent(scope)}${before ? `&before=${encodeURIComponent(before)}` : ""}`,
+      ),
+
+    listTags: async (scope: string): Promise<CloudTagCount[]> => {
+      const res = await request<{ tags?: CloudTagCount[] }>("GET", `/api/tags?team=${encodeURIComponent(scope)}`);
+      return Array.isArray(res.tags) ? res.tags : [];
+    },
+
+    createTag: async (scope: string, name: string): Promise<CloudTagCount[]> => {
+      const res = await request<{ tags?: CloudTagCount[] }>("POST", `/api/tags?team=${encodeURIComponent(scope)}`, { name });
+      return Array.isArray(res.tags) ? res.tags : [];
+    },
+
+    renameTag: async (scope: string, from: string, to: string): Promise<CloudTagCount[]> => {
+      const res = await request<{ tags?: CloudTagCount[] }>("PUT", `/api/tags?team=${encodeURIComponent(scope)}`, { from, to });
+      return Array.isArray(res.tags) ? res.tags : [];
+    },
+
+    deleteTag: async (scope: string, name: string): Promise<CloudTagCount[]> => {
+      const params = new URLSearchParams({ team: scope, name });
+      const res = await request<{ tags?: CloudTagCount[] }>("DELETE", `/api/tags?${params.toString()}`);
+      return Array.isArray(res.tags) ? res.tags : [];
+    },
+
+    listArchived: (scope: string, params: { search?: string; before?: string } = {}) => {
+      const qs = new URLSearchParams({ archived: "only", team: scope });
+      if (params.search) qs.set("search", params.search);
+      if (params.before) qs.set("before", params.before);
+      return request<{ tasks: CloudArchivedTask[]; next: string | null; total?: number }>("GET", `/api/tasks?${qs.toString()}`);
+    },
+
+    unarchiveTask: (taskId: string) =>
+      request<CloudWebTask>("POST", `/api/tasks/${encodeURIComponent(taskId)}/unarchive`),
+
+    listActivityLog: (params: { before?: string; team?: string; via?: "app" | "mcp" } = {}) => {
+      const qs = new URLSearchParams();
+      if (params.before) qs.set("before", params.before);
+      if (params.team) qs.set("team", params.team);
+      if (params.via) qs.set("via", params.via);
+      const suffix = qs.toString() ? `?${qs.toString()}` : "";
+      return request<{ activities: CloudActivity[]; more: boolean }>("GET", `/api/activity-log${suffix}`);
+    },
   };
 }
 
