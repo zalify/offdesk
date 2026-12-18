@@ -6,7 +6,9 @@
   "type": "module",
   "scripts": {
     "dev:web": "node scripts/copy-pdfjs-assets.mjs && vite",
-    "build": "node scripts/copy-pdfjs-assets.mjs && vite build"
+    "dev:cloud-web": "VITE_OFFDESK_MODE=cloud-web vite",
+    "build": "node scripts/copy-pdfjs-assets.mjs && vite build",
+    "build:cloud-web": "VITE_OFFDESK_MODE=cloud-web vite build --outDir dist-cloud-web"
   },
   "dependencies": {
     "@base-ui/react": "^1.9.0",
