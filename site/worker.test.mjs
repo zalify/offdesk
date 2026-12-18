@@ -385,11 +385,23 @@ test("release files get the Content-Type their kind calls for", () => {
   assert.equal(contentTypeFor("Offdesk.DEV_0.24.0_x64_en-US.msi.sig"), "text/plain; charset=utf-8");
 });
 
-test("offdesk.so canonicalizes www, proxies /api/waitlist, and redirects Cloud app paths to app.offdesk.so", async () => {
+test("offdesk.so canonicalizes www, proxies /api/* & /.well-known/*, and redirects Cloud app pages to app.offdesk.so", async () => {
   const realFetch = globalThis.fetch;
   const proxied = [];
-  globalThis.fetch = async (url, init) => {
-    proxied.push({ url: String(url), method: init?.method, headers: init?.headers, body: init?.body });
+  globalThis.fetch = async (input, init) => {
+    if (input instanceof Request) {
+      proxied.push({
+        url: input.url,
+        method: input.method,
+        authorization: input.headers.get("authorization"),
+        upgrade: input.headers.get("upgrade"),
+      });
+      return new Response(JSON.stringify({ proxied: true }), {
+        status: 200,
+        headers: { "content-type": "application/json" },
+      });
+    }
+    proxied.push({ url: String(input), method: init?.method, headers: init?.headers, body: init?.body });
     return new Response(JSON.stringify({ ok: true, already: false }), {
       status: 200,
       headers: { "content-type": "application/json" },
@@ -403,7 +415,7 @@ test("offdesk.so canonicalizes www, proxies /api/waitlist, and redirects Cloud a
     assert.equal(www.status, 301);
     assert.equal(www.headers.get("location"), "https://offdesk.so/features?ref=x");
 
-    // /api/waitlist proxied to app.offdesk.so
+    // /api/waitlist proxied to app.offdesk.so with offdesk.so Origin
     const waitlist = await worker.fetch(
       new Request("https://offdesk.so/api/waitlist", {
         method: "POST",
@@ -417,8 +429,36 @@ test("offdesk.so canonicalizes www, proxies /api/waitlist, and redirects Cloud a
     assert.equal(proxied[0].url, "https://app.offdesk.so/api/waitlist");
     assert.equal(proxied[0].headers?.origin, "https://offdesk.so");
 
-    // Legacy app paths -> 308 to app.offdesk.so
-    for (const path of ["/sign-in?next=%2F", "/download", "/download/android", "/invite/inv-1", "/oauth/consent?client_id=1", "/s/doc-1", "/api/mcp"]) {
+    // Legacy /api/* and /.well-known/* transparently proxied (preserving Authorization & WS Upgrade)
+    const apiTasks = await worker.fetch(
+      new Request("https://offdesk.so/api/v1/tasks?team=abc", {
+        headers: { authorization: "Bearer odk_live_123" },
+      }),
+      env,
+    );
+    assert.equal(apiTasks.status, 200);
+    assert.equal(proxied[1].url, "https://app.offdesk.so/api/v1/tasks?team=abc");
+    assert.equal(proxied[1].authorization, "Bearer odk_live_123");
+
+    const wsBridge = await worker.fetch(
+      new Request("https://offdesk.so/api/bridge", {
+        headers: { upgrade: "websocket", authorization: "Bearer bridge_key" },
+      }),
+      env,
+    );
+    assert.equal(wsBridge.status, 200);
+    assert.equal(proxied[2].url, "https://app.offdesk.so/api/bridge");
+    assert.equal(proxied[2].upgrade, "websocket");
+
+    const wellKnown = await worker.fetch(
+      new Request("https://offdesk.so/.well-known/oauth-authorization-server"),
+      env,
+    );
+    assert.equal(wellKnown.status, 200);
+    assert.equal(proxied[3].url, "https://app.offdesk.so/.well-known/oauth-authorization-server");
+
+    // Legacy app browser pages -> 308 to app.offdesk.so
+    for (const path of ["/sign-in?next=%2F", "/download", "/download/android", "/invite/inv-1", "/oauth/consent?client_id=1", "/s/doc-1"]) {
       const res = await worker.fetch(new Request(`https://offdesk.so${path}`), env);
       assert.equal(res.status, 308, path);
       assert.equal(res.headers.get("location"), `https://app.offdesk.so${path}`);

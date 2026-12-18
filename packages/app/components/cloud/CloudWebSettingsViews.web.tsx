@@ -795,7 +795,7 @@ export function CloudWebMcpView({ apiOrigin }: { apiOrigin: string }) {
   const { locale } = useI18n();
   const isZh = locale === "zh-CN";
 
-  const origin = apiOrigin || (typeof window !== "undefined" ? window.location.origin : "https://offdesk.so");
+  const origin = apiOrigin || (typeof window !== "undefined" ? window.location.origin : "https://app.offdesk.so");
   const mcpUrl = `${origin.replace(/\/+$/, "")}/api/mcp`;
   const copyLabel = isZh ? "复制" : "Copy";
   const copiedLabel = isZh ? "已复制" : "Copied";
@@ -897,7 +897,7 @@ export function CloudWebApiKeysView({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  const origin = apiOrigin || (typeof window !== "undefined" ? window.location.origin : "https://offdesk.so");
+  const origin = apiOrigin || (typeof window !== "undefined" ? window.location.origin : "https://app.offdesk.so");
   const apiUrl = `${origin.replace(/\/+$/, "")}/api/v1`;
 
   useEffect(() => {
