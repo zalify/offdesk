@@ -29,16 +29,17 @@ function jsonResponse(body: unknown, status = 200, statusText = 'OK'): Response 
 }
 
 describe('normalizeCloudBaseUrl', () => {
-  it('defaults to https://offdesk.so when omitted or blank', () => {
+  it('defaults to https://app.offdesk.so when omitted or blank', () => {
     expect(normalizeCloudBaseUrl()).toBe(DEFAULT_CLOUD_BASE_URL)
     expect(normalizeCloudBaseUrl('')).toBe(DEFAULT_CLOUD_BASE_URL)
     expect(normalizeCloudBaseUrl('   ')).toBe(DEFAULT_CLOUD_BASE_URL)
     expect(normalizeCloudBaseUrl(null)).toBe(DEFAULT_CLOUD_BASE_URL)
   })
 
-  it('normalizes trailing slashes, missing schemes, and redundant /api/v1 suffixes', () => {
-    expect(normalizeCloudBaseUrl('https://offdesk.so/')).toBe('https://offdesk.so')
-    expect(normalizeCloudBaseUrl('https://offdesk.so///')).toBe('https://offdesk.so')
+  it('normalizes trailing slashes, legacy offdesk.so, missing schemes, and redundant /api/v1 suffixes', () => {
+    expect(normalizeCloudBaseUrl('https://app.offdesk.so/')).toBe('https://app.offdesk.so')
+    expect(normalizeCloudBaseUrl('https://offdesk.so/')).toBe('https://app.offdesk.so')
+    expect(normalizeCloudBaseUrl('https://www.offdesk.so///')).toBe('https://app.offdesk.so')
     expect(normalizeCloudBaseUrl('cloud.acme.internal/')).toBe('https://cloud.acme.internal')
     expect(normalizeCloudBaseUrl('https://cloud.acme.internal/api/v1/')).toBe(
       'https://cloud.acme.internal',
@@ -111,7 +112,7 @@ describe('CloudClient', () => {
     })
 
     const client = createCloudClient({ token: 'tok_abc', fetchImpl: fetchMock })
-    expect(client.baseUrl).toBe('https://offdesk.so')
+    expect(client.baseUrl).toBe('https://app.offdesk.so')
     expect(client.isSelfHosted).toBe(false)
 
     const lists = await client.fetchTeamsAndLists()
@@ -127,7 +128,7 @@ describe('CloudClient', () => {
     expect(canvases).toEqual(sampleCanvases)
 
     const [firstUrl, firstInit] = fetchMock.mock.calls[0]
-    expect(firstUrl).toBe('https://offdesk.so/api/teams')
+    expect(firstUrl).toBe('https://app.offdesk.so/api/teams')
     expect(firstInit?.headers).toMatchObject({
       Accept: 'application/json',
       Authorization: 'Bearer tok_abc',
@@ -175,7 +176,7 @@ describe('CloudClient', () => {
     })
 
     const [url, init] = fetchMock.mock.calls[0]
-    expect(url).toBe('https://offdesk.so/api/v1/tasks/promote')
+    expect(url).toBe('https://app.offdesk.so/api/v1/tasks/promote')
     expect(init?.method).toBe('POST')
     expect(init?.headers).toMatchObject({
       'Content-Type': 'application/json',

@@ -316,15 +316,37 @@ const APP_REDIRECT_PREFIXES = [
   "/me/",
   "/settings/",
   "/agents/",
-  "/.well-known/",
-  "/api/",
 ];
+
+const APP_PROXY_PREFIXES = [
+  "/api/",
+  "/.well-known/",
+];
+
+export function shouldProxyToApp(pathname) {
+  const clean = pathname.length > 1 ? pathname.replace(/\/+$/, "") : pathname;
+  if (clean === "/api/waitlist") return false;
+  return APP_PROXY_PREFIXES.some((prefix) => pathname.startsWith(prefix));
+}
 
 export function shouldRedirectToApp(pathname) {
   const clean = pathname.length > 1 ? pathname.replace(/\/+$/, "") : pathname;
   if (APP_REDIRECT_EXACT.has(clean)) return true;
   if (clean === "/api/waitlist") return false;
   return APP_REDIRECT_PREFIXES.some((prefix) => pathname.startsWith(prefix));
+}
+
+async function proxyToApp(request, url, appOrigin) {
+  const target = `${appOrigin}${url.pathname}${url.search}`;
+  const headers = new Headers(request.headers);
+  headers.delete("host");
+  const upstreamReq = new Request(target, {
+    method: request.method,
+    headers,
+    body: request.method === "GET" || request.method === "HEAD" ? undefined : request.body,
+    redirect: "manual",
+  });
+  return fetch(upstreamReq);
 }
 
 async function proxyWaitlist(request, appOrigin) {
@@ -381,6 +403,13 @@ export default {
     // Same-origin waitlist form proxy to app.offdesk.so/api/waitlist
     if (url.pathname === "/api/waitlist") {
       return proxyWaitlist(request, appOrigin);
+    }
+
+    // Legacy API, WebSocket bridge (/api/bridge), and /.well-known/* endpoints
+    // are transparently proxied to app.offdesk.so so existing Hub/CLI/Desktop/Mobile
+    // clients keep Authorization headers and WebSocket upgrades intact.
+    if (shouldProxyToApp(url.pathname)) {
+      return proxyToApp(request, url, appOrigin);
     }
 
     // Release mirror (/download/<tag>/<name> & /updates/*.json)

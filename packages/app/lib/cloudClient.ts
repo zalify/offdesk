@@ -23,7 +23,7 @@ import {
   type UnifiedTaskStatus,
 } from './cloudDataSource'
 
-export const DEFAULT_CLOUD_BASE_URL = 'https://offdesk.so'
+export const DEFAULT_CLOUD_BASE_URL = 'https://app.offdesk.so'
 export const CLOUD_CONFIG_STORAGE_KEY = 'offdesk:cloud:config'
 
 export type CloudFetch = (input: string, init?: RequestInit) => Promise<Response>
@@ -268,7 +268,8 @@ export class CloudApiError extends Error {
 
 /**
  * Normalize a Cloud server base URL:
- * - Defaults to `https://offdesk.so` when omitted or blank
+ * - Defaults to `https://app.offdesk.so` when omitted or blank
+ * - Migrates legacy `https://offdesk.so` / `https://www.offdesk.so` to `https://app.offdesk.so`
  * - Prepends `https://` when scheme is omitted
  * - Strips trailing slashes and any redundant `/api/v1` suffix
  */
@@ -282,6 +283,10 @@ export function normalizeCloudBaseUrl(baseUrl?: string | null): string {
   let cleaned = withScheme.replace(/\/+$/, '')
   if (/\/api\/v1$/i.test(cleaned)) {
     cleaned = cleaned.replace(/\/api\/v1$/i, '').replace(/\/+$/, '')
+  }
+
+  if (/^https?:\/\/(?:www\.)?offdesk\.so$/i.test(cleaned)) {
+    return DEFAULT_CLOUD_BASE_URL
   }
 
   return cleaned || DEFAULT_CLOUD_BASE_URL

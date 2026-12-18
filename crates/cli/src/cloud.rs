@@ -16,7 +16,7 @@ use crate::commands::{json_pretty, out_line};
 use crate::config::ConfigFile;
 use crate::CliError;
 
-pub const DEFAULT_URL: &str = "https://offdesk.so";
+pub const DEFAULT_URL: &str = "https://app.offdesk.so";
 const TIMEOUT: Duration = Duration::from_secs(30);
 
 /// The `[cloud]` table of config.toml.
