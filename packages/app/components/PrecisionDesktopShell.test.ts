@@ -660,4 +660,72 @@ describe("Agent-owned thread title & owner badge visibility", () => {
     const filesHtml = renderShell("files");
     expect(filesHtml).toContain('data-testid="precision-global-create-split"');
   });
+
+  it("renders custom square Org and Space logos in the sidebar switcher", () => {
+    const orgDataUrl = "data:image/webp;base64,UklGRh4AAABXRUJQVlA4TBEAAAAvAAAAAAfQ//73v/+BiOh/AAA=";
+    const spaceUrl = "https://offdesk.so/api/logos/team/team-1/0123456789abcdef.webp";
+
+    const orgHtml = renderToStaticMarkup(
+      createElement(I18nProvider, {
+        initialPreference: "zh-CN",
+        children: createElement(PrecisionDesktopShell, {
+          activeNav: "tasks",
+          threads: [],
+          orgName: "Zalify",
+          orgLogo: orgDataUrl,
+          onSelectSpace: () => {},
+          unifiedSpaces: [
+            {
+              id: "cloud:team-1",
+              name: "Videos",
+              kind: "cloud",
+              color: "#2563eb",
+              logo: spaceUrl,
+              localSpaceId: null,
+              cloudListId: "team-1",
+              cloudListKey: "VID",
+              orgId: "org_1",
+              orgName: "Zalify",
+              orgSlug: "zalify",
+              openTaskCount: 5,
+            },
+          ],
+        }),
+      }),
+    );
+    expect(orgHtml).toContain('data-testid="workspace-square-logo-org"');
+    expect(orgHtml).toContain(orgDataUrl);
+
+    const spaceHtml = renderToStaticMarkup(
+      createElement(I18nProvider, {
+        initialPreference: "zh-CN",
+        children: createElement(PrecisionDesktopShell, {
+          activeNav: "tasks",
+          threads: [],
+          orgName: "Zalify",
+          orgLogo: orgDataUrl,
+          activeSpaceId: "cloud:team-1",
+          onSelectSpace: () => {},
+          unifiedSpaces: [
+            {
+              id: "cloud:team-1",
+              name: "Videos",
+              kind: "cloud",
+              color: "#2563eb",
+              logo: spaceUrl,
+              localSpaceId: null,
+              cloudListId: "team-1",
+              cloudListKey: "VID",
+              orgId: "org_1",
+              orgName: "Zalify",
+              orgSlug: "zalify",
+              openTaskCount: 5,
+            },
+          ],
+        }),
+      }),
+    );
+    expect(spaceHtml).toContain('data-testid="workspace-square-logo-space"');
+    expect(spaceHtml).toContain(spaceUrl);
+  });
 });

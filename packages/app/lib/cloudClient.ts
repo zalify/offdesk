@@ -233,6 +233,10 @@ export interface CloudWorkspaceState extends CloudWorkspaceSnapshot {
   setFollowing(taskId: string, following: boolean): Promise<CloudFollowersResult>
   setTaskPublic(taskOrDocId: string, isPublic: boolean): Promise<CloudPublicShareResult>
   setCanvasPublic(canvasId: string, isPublic: boolean): Promise<CloudPublicShareResult>
+  uploadOrgLogo?(orgIdOrSlug: string, blob: Blob, contentType: string): Promise<string>
+  deleteOrgLogo?(orgIdOrSlug: string): Promise<void>
+  uploadTeamLogo?(teamId: string, blob: Blob, contentType: string): Promise<string>
+  deleteTeamLogo?(teamId: string): Promise<void>
 }
 
 export class CloudApiError extends Error {
@@ -665,6 +669,112 @@ export class CloudClient {
     return payload.team
   }
 
+  private resolveAssetUrl(pathOrUrl: string | null | undefined): string | null {
+    if (!pathOrUrl) return null
+    const trimmed = pathOrUrl.trim()
+    if (!trimmed) return null
+    if (
+      trimmed.startsWith('https://') ||
+      trimmed.startsWith('http://') ||
+      trimmed.startsWith('data:image/')
+    ) {
+      return trimmed
+    }
+    return `${this.baseUrl}${trimmed.startsWith('/') ? '' : '/'}${trimmed}`
+  }
+
+  private async requestDirectBinary<T>(
+    method: 'POST',
+    path: string,
+    blob: Blob,
+    contentType: string,
+  ): Promise<T> {
+    const url = `${this.baseUrl}/api${path.startsWith('/') ? path : `/${path}`}`
+    const headers: Record<string, string> = {
+      Accept: 'application/json',
+      'Content-Type': contentType,
+    }
+    if (this.token) {
+      headers.Authorization = `Bearer ${this.token}`
+    }
+    let response: Response
+    try {
+      response = await this.fetchImpl(url, {
+        method,
+        headers,
+        body: blob,
+      })
+    } catch (err) {
+      throw new CloudApiError(
+        err instanceof Error ? err.message : 'Network error reaching Offdesk Cloud',
+        { isNetworkError: true, cause: err },
+      )
+    }
+    const rawText = await response.text()
+    let parsedBody: unknown = null
+    if (rawText) {
+      try {
+        parsedBody = JSON.parse(rawText)
+      } catch {
+        parsedBody = rawText
+      }
+    }
+    if (!response.ok) {
+      const errObj =
+        parsedBody && typeof parsedBody === 'object'
+          ? (parsedBody as Record<string, unknown>)
+          : null
+      const serverMessage =
+        typeof errObj?.message === 'string'
+          ? errObj.message
+          : typeof errObj?.error === 'string'
+            ? errObj.error
+            : response.statusText || `HTTP ${response.status}`
+      throw new CloudApiError(serverMessage, {
+        status: response.status,
+        code: typeof errObj?.code === 'string' ? errObj.code : undefined,
+        isNetworkError: false,
+      })
+    }
+    return parsedBody as T
+  }
+
+  async uploadOrgLogo(orgIdOrSlug: string, blob: Blob, contentType: string): Promise<string> {
+    const payload = await this.requestDirectBinary<{ org?: { logo?: string | null } }>(
+      'POST',
+      `/orgs/${encodeURIComponent(orgIdOrSlug)}/logo`,
+      blob,
+      contentType,
+    )
+    const resolved = this.resolveAssetUrl(payload?.org?.logo)
+    if (!resolved) {
+      throw new CloudApiError('Cloud did not return uploaded org logo', { status: 500 })
+    }
+    return resolved
+  }
+
+  async deleteOrgLogo(orgIdOrSlug: string): Promise<void> {
+    await this.requestDirectJson('DELETE', `/orgs/${encodeURIComponent(orgIdOrSlug)}/logo`)
+  }
+
+  async uploadTeamLogo(teamId: string, blob: Blob, contentType: string): Promise<string> {
+    const payload = await this.requestDirectBinary<{ team?: { logo?: string | null } }>(
+      'POST',
+      `/teams/${encodeURIComponent(teamId)}/logo`,
+      blob,
+      contentType,
+    )
+    const resolved = this.resolveAssetUrl(payload?.team?.logo)
+    if (!resolved) {
+      throw new CloudApiError('Cloud did not return uploaded team logo', { status: 500 })
+    }
+    return resolved
+  }
+
+  async deleteTeamLogo(teamId: string): Promise<void> {
+    await this.requestDirectJson('DELETE', `/teams/${encodeURIComponent(teamId)}/logo`)
+  }
+
   async fetchTeamsAndLists(): Promise<CloudTaskList[]> {
     try {
       const payload = await this.requestDirectJson<{
@@ -673,7 +783,8 @@ export class CloudClient {
           name: string
           slug?: string
           key?: string
-          org?: { id: string; name: string; slug: string } | null
+          logo?: string | null
+          org?: { id: string; name: string; slug: string; logo?: string | null } | null
         }>
       }>('GET', '/teams')
       const teams = Array.isArray(payload?.teams) ? payload.teams : []
@@ -685,6 +796,7 @@ export class CloudClient {
           orgSlug: 'me',
           openCount: 0,
           kind: 'personal',
+          logo: null,
           org: null,
         },
         ...teams.map((team) => ({
@@ -694,7 +806,15 @@ export class CloudClient {
           orgSlug: team.org?.slug || team.slug || team.id,
           openCount: 0,
           kind: 'team' as const,
-          org: team.org ?? null,
+          logo: this.resolveAssetUrl(team.logo),
+          org: team.org
+            ? {
+                id: team.org.id,
+                name: team.org.name,
+                slug: team.org.slug,
+                logo: this.resolveAssetUrl(team.org.logo),
+              }
+            : null,
         })),
       ]
     } catch (err) {
@@ -1260,6 +1380,10 @@ export interface CloudWorkspaceController {
   setFollowing(taskId: string, following: boolean): Promise<CloudFollowersResult>
   setTaskPublic(taskOrDocId: string, isPublic: boolean): Promise<CloudPublicShareResult>
   setCanvasPublic(canvasId: string, isPublic: boolean): Promise<CloudPublicShareResult>
+  uploadOrgLogo(orgIdOrSlug: string, blob: Blob, contentType: string): Promise<string>
+  deleteOrgLogo(orgIdOrSlug: string): Promise<void>
+  uploadTeamLogo(teamId: string, blob: Blob, contentType: string): Promise<string>
+  deleteTeamLogo(teamId: string): Promise<void>
 }
 
 function buildLoggedOutSnapshot(
@@ -2006,6 +2130,68 @@ export function createCloudWorkspaceController(
     return result
   }
 
+  async function uploadOrgLogo(
+    orgIdOrSlug: string,
+    blob: Blob,
+    contentType: string,
+  ): Promise<string> {
+    await ensureFreshToken()
+    const logoUrl = await createActiveClient().uploadOrgLogo(orgIdOrSlug, blob, contentType)
+    setSnapshot({
+      ...snapshot,
+      lists: snapshot.lists.map((l) =>
+        l.org && (l.org.id === orgIdOrSlug || l.org.slug === orgIdOrSlug)
+          ? { ...l, org: { ...l.org, logo: logoUrl } }
+          : l,
+      ),
+      lastSyncedAt: Date.now(),
+    })
+    return logoUrl
+  }
+
+  async function deleteOrgLogo(orgIdOrSlug: string): Promise<void> {
+    await ensureFreshToken()
+    await createActiveClient().deleteOrgLogo(orgIdOrSlug)
+    setSnapshot({
+      ...snapshot,
+      lists: snapshot.lists.map((l) =>
+        l.org && (l.org.id === orgIdOrSlug || l.org.slug === orgIdOrSlug)
+          ? { ...l, org: { ...l.org, logo: null } }
+          : l,
+      ),
+      lastSyncedAt: Date.now(),
+    })
+  }
+
+  async function uploadTeamLogo(
+    teamId: string,
+    blob: Blob,
+    contentType: string,
+  ): Promise<string> {
+    await ensureFreshToken()
+    const logoUrl = await createActiveClient().uploadTeamLogo(teamId, blob, contentType)
+    setSnapshot({
+      ...snapshot,
+      lists: snapshot.lists.map((l) =>
+        l.id === teamId ? { ...l, logo: logoUrl } : l,
+      ),
+      lastSyncedAt: Date.now(),
+    })
+    return logoUrl
+  }
+
+  async function deleteTeamLogo(teamId: string): Promise<void> {
+    await ensureFreshToken()
+    await createActiveClient().deleteTeamLogo(teamId)
+    setSnapshot({
+      ...snapshot,
+      lists: snapshot.lists.map((l) =>
+        l.id === teamId ? { ...l, logo: null } : l,
+      ),
+      lastSyncedAt: Date.now(),
+    })
+  }
+
   return {
     getSnapshot: () => snapshot,
     subscribe(listener: () => void): () => void {
@@ -2039,6 +2225,10 @@ export function createCloudWorkspaceController(
     setFollowing,
     setTaskPublic,
     setCanvasPublic,
+    uploadOrgLogo,
+    deleteOrgLogo,
+    uploadTeamLogo,
+    deleteTeamLogo,
   }
 }
 
@@ -2187,6 +2377,24 @@ export function useCloudWorkspace(
     (canvasId: string, isPublic: boolean) => controller.setCanvasPublic(canvasId, isPublic),
     [controller],
   )
+  const uploadOrgLogo = useCallback(
+    (orgIdOrSlug: string, blob: Blob, contentType: string) =>
+      controller.uploadOrgLogo(orgIdOrSlug, blob, contentType),
+    [controller],
+  )
+  const deleteOrgLogo = useCallback(
+    (orgIdOrSlug: string) => controller.deleteOrgLogo(orgIdOrSlug),
+    [controller],
+  )
+  const uploadTeamLogo = useCallback(
+    (teamId: string, blob: Blob, contentType: string) =>
+      controller.uploadTeamLogo(teamId, blob, contentType),
+    [controller],
+  )
+  const deleteTeamLogo = useCallback(
+    (teamId: string) => controller.deleteTeamLogo(teamId),
+    [controller],
+  )
 
   return useMemo(
     () => ({
@@ -2215,6 +2423,10 @@ export function useCloudWorkspace(
       setFollowing,
       setTaskPublic,
       setCanvasPublic,
+      uploadOrgLogo,
+      deleteOrgLogo,
+      uploadTeamLogo,
+      deleteTeamLogo,
     }),
     [
       snapshot,
@@ -2242,6 +2454,10 @@ export function useCloudWorkspace(
       setFollowing,
       setTaskPublic,
       setCanvasPublic,
+      uploadOrgLogo,
+      deleteOrgLogo,
+      uploadTeamLogo,
+      deleteTeamLogo,
     ],
   )
 }

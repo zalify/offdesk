@@ -371,7 +371,12 @@ export interface PrecisionDesktopShellProps {
   unifiedSpaces?: readonly UnifiedSpace[];
   /** Top-level Org display name (e.g. "Zalify" from Better Auth Org or custom HQ name). */
   orgName?: string;
+  orgLogo?: string | null;
   onRenameOrg?: (nextName: string) => void;
+  onUploadOrgLogo?: (file: File) => Promise<void>;
+  onRemoveOrgLogo?: () => Promise<void>;
+  onUploadSpaceLogo?: (space: UnifiedSpace, file: File) => Promise<void>;
+  onRemoveSpaceLogo?: (space: UnifiedSpace) => Promise<void>;
   activeSpaceId?: string;
   onSelectSpace?: (spaceId: string) => void;
   /** Create a new Hub Space from Pixel Space. */
@@ -483,7 +488,12 @@ export function PrecisionDesktopShell({
   spaces = [],
   unifiedSpaces = [],
   orgName,
+  orgLogo,
   onRenameOrg,
+  onUploadOrgLogo,
+  onRemoveOrgLogo,
+  onUploadSpaceLogo,
+  onRemoveSpaceLogo,
   activeSpaceId: controlledSpaceId,
   onSelectSpace,
   onCreateSpace,
@@ -1001,7 +1011,13 @@ export function PrecisionDesktopShell({
         activeNav={activeNav}
         onSelectNav={handleSelectNav}
         orgName={orgName}
+        orgLogo={orgLogo}
+        cloudSignedIn={cloudSignedIn}
         onRenameOrg={onRenameOrg}
+        onUploadOrgLogo={onUploadOrgLogo}
+        onRemoveOrgLogo={onRemoveOrgLogo}
+        onUploadSpaceLogo={onUploadSpaceLogo}
+        onRemoveSpaceLogo={onRemoveSpaceLogo}
         unifiedSpaces={unifiedSpaces}
         activeSpaceId={activeOfficeSpaceId}
         onSelectSpace={handleSelectOfficeSpace}

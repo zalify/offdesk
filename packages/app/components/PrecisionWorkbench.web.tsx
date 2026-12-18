@@ -33,6 +33,7 @@ import {
   readInitialArtifactsWorkspaceMode,
   type ArtifactsWorkspaceMode,
 } from "./PrecisionDocsCanvasWorkspace.web";
+import { WorkspaceSquareLogo } from "./PrecisionWorkspaceLogo.web";
 import { PrecisionMobileShell } from "./PrecisionMobileShell.web";
 import { PrecisionPairMobileCard } from "./PrecisionPairMobileCard.web";
 import { PrecisionWorkItemDetail } from "./PrecisionWorkItemDetail.web";
@@ -116,7 +117,12 @@ export interface PrecisionWorkbenchProps {
   unifiedSpaces?: readonly UnifiedSpace[];
   /** Top-level Org display name (e.g. "Zalify" from Better Auth Org or custom HQ name). */
   orgName?: string;
+  orgLogo?: string | null;
   onRenameOrg?: (nextName: string) => void;
+  onUploadOrgLogo?: (file: File) => Promise<void>;
+  onRemoveOrgLogo?: () => Promise<void>;
+  onUploadSpaceLogo?: (space: UnifiedSpace, file: File) => Promise<void>;
+  onRemoveSpaceLogo?: (space: UnifiedSpace) => Promise<void>;
   activeSpaceId?: string;
   onSelectSpace?: (spaceId: string) => void;
   /** Create a new Hub Space. */
@@ -291,7 +297,12 @@ export function PrecisionWorkbench({
   spaces,
   unifiedSpaces = [],
   orgName,
+  orgLogo,
   onRenameOrg,
+  onUploadOrgLogo,
+  onRemoveOrgLogo,
+  onUploadSpaceLogo,
+  onRemoveSpaceLogo,
   activeSpaceId = ORG_OVERVIEW_SCOPE_ID,
   onSelectSpace,
   onCreateSpace,
@@ -771,7 +782,18 @@ export function PrecisionWorkbench({
               </span>
             }
           >
-            <span className="truncate">{orgName || t("tasks.all")}</span>
+            <span className="inline-flex min-w-0 items-center gap-1.5">
+              {orgLogo ? (
+                <WorkspaceSquareLogo
+                  kind="org"
+                  name={orgName || t("tasks.all")}
+                  logo={orgLogo}
+                  size="xs"
+                  className="size-4 rounded-[4px]"
+                />
+              ) : null}
+              <span className="truncate">{orgName || t("tasks.all")}</span>
+            </span>
           </NavRow>
           <NavRow
             active={selectedTaskListKey === personalTaskListKey}
@@ -812,6 +834,9 @@ export function PrecisionWorkbench({
             </div>
             {cloudTeamTaskLists.map((list) => {
               const active = selectedTaskListKey === list.key;
+              const matchedSpace = unifiedSpaces.find(
+                (sp) => sp.cloudListId === list.id || sp.cloudListKey === list.key,
+              );
               return (
                 <NavRow
                   key={list.id}
@@ -825,14 +850,25 @@ export function PrecisionWorkbench({
                   }
                 >
                   <span className="inline-flex min-w-0 items-center gap-1.5">
-                    <span
-                      className={cn(
-                        "shrink-0 font-mono text-[11px]",
-                        active ? "text-brand" : "text-foreground-muted",
-                      )}
-                    >
-                      {list.key}
-                    </span>
+                    {matchedSpace?.logo ? (
+                      <WorkspaceSquareLogo
+                        kind="space"
+                        name={list.name}
+                        logo={matchedSpace.logo}
+                        color={matchedSpace.color}
+                        size="xs"
+                        className="size-4 rounded-[4px]"
+                      />
+                    ) : (
+                      <span
+                        className={cn(
+                          "shrink-0 font-mono text-[11px]",
+                          active ? "text-brand" : "text-foreground-muted",
+                        )}
+                      >
+                        {list.key}
+                      </span>
+                    )}
                     <span className="truncate">{list.name}</span>
                   </span>
                 </NavRow>
@@ -1144,7 +1180,12 @@ export function PrecisionWorkbench({
         spaces={spaces}
         unifiedSpaces={unifiedSpaces}
         orgName={orgName}
+        orgLogo={orgLogo}
         onRenameOrg={onRenameOrg}
+        onUploadOrgLogo={onUploadOrgLogo}
+        onRemoveOrgLogo={onRemoveOrgLogo}
+        onUploadSpaceLogo={onUploadSpaceLogo}
+        onRemoveSpaceLogo={onRemoveSpaceLogo}
         activeSpaceId={activeSpaceId}
         onSelectSpace={onSelectSpace}
         onCreateSpace={onCreateSpace}
@@ -1184,7 +1225,12 @@ export function PrecisionWorkbench({
       spaces={spaces}
       unifiedSpaces={unifiedSpaces}
       orgName={orgName}
+      orgLogo={orgLogo}
       onRenameOrg={onRenameOrg}
+      onUploadOrgLogo={onUploadOrgLogo}
+      onRemoveOrgLogo={onRemoveOrgLogo}
+      onUploadSpaceLogo={onUploadSpaceLogo}
+      onRemoveSpaceLogo={onRemoveSpaceLogo}
       activeSpaceId={activeSpaceId}
       onSelectSpace={onSelectSpace}
       onCreateSpace={onCreateSpace}

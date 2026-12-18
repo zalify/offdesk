@@ -53,6 +53,7 @@ export interface CloudOrgRef {
   id: string
   name: string
   slug: string
+  logo?: string | null
 }
 
 export interface CloudTaskList {
@@ -62,6 +63,7 @@ export interface CloudTaskList {
   name: string
   kind: CloudTaskListKind
   openCount: number
+  logo?: string | null
   /** Parent Offdesk Cloud Org (`orgs` table) that owns this Better Auth organization/team. */
   org?: CloudOrgRef | null
 }
