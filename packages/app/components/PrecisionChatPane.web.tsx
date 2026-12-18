@@ -36,6 +36,7 @@ import {
   isExternalNavigableUrl,
   openExternalUrl,
 } from "@/lib/openExternalUrl";
+import { tryOpenInAppCloudLink } from "@/lib/cloudDeepLinks";
 import { cn } from "@/lib/cn";
 import type {
   TerminalPlanStep,
@@ -490,6 +491,10 @@ export function PrecisionChatPane({
       const workItemNum = parseWorkItemHref(href);
       if (workItemNum !== null) {
         onOpenWorkItemRef.current?.(workItemNum);
+        return;
+      }
+
+      if (tryOpenInAppCloudLink(href)) {
         return;
       }
 

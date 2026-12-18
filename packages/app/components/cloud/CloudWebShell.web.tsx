@@ -43,6 +43,8 @@ import {
   isSettingsCloudWebRoute,
   matchCloudWebRoute,
 } from "@/lib/cloudWebRouter";
+import { handleCloudWebMarkdownClick } from "@/lib/cloudDeepLinks";
+import { renderSafeMarkdownHtml } from "@/lib/precisionChatMarkdown";
 import { useI18n } from "@/lib/i18n";
 import { useTheme } from "@/lib/theme";
 import { BootScreen } from "@/components/BootScreen.web";
@@ -1401,7 +1403,19 @@ export function CloudWebShell() {
                       <CardFrameTitle className="mt-2">{selectedTask.title}</CardFrameTitle>
                     </CardFrameHeader>
                     <CardPanel className="p-4 text-sm leading-relaxed text-muted-foreground">
-                      {selectedTask.description || selectedTask.text || (isZh ? "暂无详细说明。" : "No description yet.")}
+                      {selectedTask.description || selectedTask.text ? (
+                        <div
+                          className="odk-md max-w-none space-y-2 text-sm leading-relaxed text-foreground [&_a]:underline [&_a]:underline-offset-2 [&_p]:my-1.5 [&_ul]:my-1.5 [&_ul]:list-disc [&_ul]:pl-5"
+                          onClick={(e) => handleCloudWebMarkdownClick(e, navigate)}
+                          dangerouslySetInnerHTML={{
+                            __html: renderSafeMarkdownHtml(
+                              selectedTask.description || selectedTask.text || "",
+                            ),
+                          }}
+                        />
+                      ) : (
+                        <span>{isZh ? "暂无详细说明。" : "No description yet."}</span>
+                      )}
                     </CardPanel>
                   </CardFrame>
                 ) : null}
@@ -1455,9 +1469,21 @@ export function CloudWebShell() {
                         {selectedDoc.ref && <CardFrameDescription>{selectedDoc.ref}</CardFrameDescription>}
                       </CardFrameHeader>
                       <CardPanel className="p-5">
-                        <pre className="m-0 whitespace-pre-wrap font-sans text-sm leading-relaxed text-foreground">
-                          {selectedDoc.text || selectedDoc.description || (isZh ? "空白文档" : "Empty document")}
-                        </pre>
+                        {selectedDoc.text || selectedDoc.description ? (
+                          <div
+                            className="odk-md max-w-none space-y-2.5 text-sm leading-relaxed text-foreground [&_a]:underline [&_a]:underline-offset-2 [&_h1]:mt-4 [&_h1]:text-lg [&_h1]:font-semibold [&_h2]:mt-4 [&_h2]:text-base [&_h2]:font-semibold [&_p]:my-2 [&_ul]:my-2 [&_ul]:list-disc [&_ul]:pl-5"
+                            onClick={(e) => handleCloudWebMarkdownClick(e, navigate)}
+                            dangerouslySetInnerHTML={{
+                              __html: renderSafeMarkdownHtml(
+                                selectedDoc.text || selectedDoc.description || "",
+                              ),
+                            }}
+                          />
+                        ) : (
+                          <p className="m-0 text-sm text-muted-foreground">
+                            {isZh ? "空白文档" : "Empty document"}
+                          </p>
+                        )}
                       </CardPanel>
                     </CardFrame>
                   )}

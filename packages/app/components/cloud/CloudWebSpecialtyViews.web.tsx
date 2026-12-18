@@ -19,6 +19,7 @@ import {
   type CloudWebTeam,
 } from "@/lib/cloudWebApi";
 import { renderSafeMarkdownHtml } from "@/lib/precisionChatMarkdown";
+import { handleCloudWebMarkdownClick } from "@/lib/cloudDeepLinks";
 import { useI18n } from "@/lib/i18n";
 import {
   Alert,
@@ -361,7 +362,11 @@ export function CloudWebDesignSystemDetailView({
 
               <TabsPanel value="guide">
                 {readmeHtml ? (
-                  <div className={PROSE_CLASS} dangerouslySetInnerHTML={{ __html: readmeHtml }} />
+                  <div
+                    className={PROSE_CLASS}
+                    onClick={(e) => handleCloudWebMarkdownClick(e, onNavigate)}
+                    dangerouslySetInnerHTML={{ __html: readmeHtml }}
+                  />
                 ) : (
                   <p className="m-0 text-xs text-muted-foreground">{isZh ? "暂无规范文档。" : "No brand book README."}</p>
                 )}

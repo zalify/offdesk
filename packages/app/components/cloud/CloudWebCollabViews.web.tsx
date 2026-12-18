@@ -26,6 +26,7 @@ import {
   type CloudWebTask,
 } from "@/lib/cloudWebApi";
 import { renderSafeMarkdownHtml } from "@/lib/precisionChatMarkdown";
+import { handleCloudWebMarkdownClick } from "@/lib/cloudDeepLinks";
 import { useI18n } from "@/lib/i18n";
 import { CloudWebPublicChrome } from "./CloudWebPublicChrome.web";
 import {
@@ -532,7 +533,11 @@ export function CloudWebDocDetailView({
                   </div>
                 </form>
               ) : html ? (
-                <div className={PROSE_CLASS} dangerouslySetInnerHTML={{ __html: html }} />
+                <div
+                  className={PROSE_CLASS}
+                  onClick={(e) => handleCloudWebMarkdownClick(e, onNavigate)}
+                  dangerouslySetInnerHTML={{ __html: html }}
+                />
               ) : (
                 <p className="m-0 text-sm text-muted-foreground">
                   {isZh ? "暂无正文内容，点击右上角「编辑内容」开始撰写。" : "No content yet. Click Edit to start writing."}
@@ -569,9 +574,13 @@ export function CloudWebDocDetailView({
                           {c.via === "mcp" && <Badge variant="outline" size="sm">MCP</Badge>}
                           <span className="text-[11px] text-muted-foreground">{formatDateTime(c.createdAt, isZh)}</span>
                         </div>
-                        <p className="mt-1 mb-0 whitespace-pre-wrap text-sm leading-relaxed text-foreground">
-                          {c.body}
-                        </p>
+                        <div
+                          className={`${PROSE_CLASS} mt-1 text-sm`}
+                          onClick={(e) => handleCloudWebMarkdownClick(e, onNavigate)}
+                          dangerouslySetInnerHTML={{
+                            __html: renderSafeMarkdownHtml(c.body),
+                          }}
+                        />
                       </div>
                     </div>
                   ))}
@@ -871,7 +880,11 @@ export function CloudWebTopicDetailView({
             </CardFrameHeader>
             {overviewHtml && (
               <CardPanel className="p-5">
-                <div className={PROSE_CLASS} dangerouslySetInnerHTML={{ __html: overviewHtml }} />
+                <div
+                  className={PROSE_CLASS}
+                  onClick={(e) => handleCloudWebMarkdownClick(e, onNavigate)}
+                  dangerouslySetInnerHTML={{ __html: overviewHtml }}
+                />
               </CardPanel>
             )}
           </CardFrame>

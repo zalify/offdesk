@@ -15,6 +15,7 @@ import {
 } from "@/lib/artifactSegments";
 import { linkifyInlineTagsInHtml } from "@/lib/draftTags";
 import { isExternalNavigableUrl, openExternalUrl } from "@/lib/openExternalUrl";
+import { tryOpenInAppCloudLink } from "@/lib/cloudDeepLinks";
 import { useOpenDirectory } from "./OpenDirectoryContext";
 import { DatabaseEmbed } from "./draftdb/DatabaseEmbed.web";
 
@@ -390,6 +391,11 @@ const MarkdownSegmentView = memo(function MarkdownSegmentView({
         const link = target.closest("a") as HTMLAnchorElement | null;
         if (!link) return;
         const href = link.getAttribute("href") ?? "";
+        if (tryOpenInAppCloudLink(href)) {
+          e.preventDefault();
+          e.stopPropagation();
+          return;
+        }
         const parsed = parseRemoteFileHref(href, { allowBarePath: true });
         if (parsed) {
           e.preventDefault();
