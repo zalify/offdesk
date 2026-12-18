@@ -290,7 +290,7 @@ export function CloudWebShell() {
         title,
         description: dialogBody.trim() || undefined,
         teamId: activeTeamId,
-        status: createDialogKind === "doc" ? "active" : undefined,
+        kind: createDialogKind,
       });
       setDialogTitle("");
       setDialogBody("");
@@ -312,7 +312,7 @@ export function CloudWebShell() {
   };
 
   const handleToggleTaskDone = async (task: CloudWebTask) => {
-    const nextStatus = task.status === "done" ? "todo" : "done";
+    const nextStatus = task.status === "done" ? "not-started" : "done";
     setTasks((prev) => prev.map((t) => (t.id === task.id ? { ...t, status: nextStatus } : t)));
     try {
       await client.updateTask({ id: task.id, status: nextStatus });
@@ -321,12 +321,44 @@ export function CloudWebShell() {
     }
   };
 
-  const handleAnswerNeedsYou = async (item: CloudNeedsYouItem, optionLabel: string) => {
-    const reqId = item.requestId ?? item.id;
-    setAnsweringId(reqId);
+  const handleSwitchSpace = useCallback(
+    (teamId: string | null) => {
+      setActiveTeamId(teamId);
+      setSpaceSwitcherOpen(false);
+      void client
+        .setActiveTeam(teamId)
+        .catch(() => undefined)
+        .then(() => loadWorkspaceData(teamId));
+      if (route.kind !== "workspace") navigate("/");
+    },
+    [client, loadWorkspaceData, navigate, route.kind],
+  );
+
+  const handleAnswerNeedsYou = async (
+    item: CloudNeedsYouItem,
+    action: { optionId?: string; label?: string; approve?: boolean },
+  ) => {
+    const key = item.id;
+    setAnsweringId(key);
     try {
-      await client.answerRequest(reqId, { option: optionLabel, text: optionLabel, approve: true });
-      setNeedsYou((prev) => prev.filter((x) => (x.requestId ?? x.id) !== reqId));
+      if (item.source === "agent-review" && item.runId) {
+        await client.reviewRun(item.runId, { approve: true });
+      } else if (item.source === "hub" && item.runId) {
+        if (action.optionId) {
+          await client.answerHubRun(item.runId, { optionId: action.optionId });
+        } else if (typeof action.approve === "boolean") {
+          await client.answerHubRun(item.runId, { approve: action.approve });
+        } else if (action.label) {
+          await client.answerHubRun(item.runId, { text: action.label });
+        }
+      } else {
+        const reqId = item.requestId ?? item.id;
+        await client.answerRequest(reqId, {
+          optionId: action.optionId,
+          text: action.label,
+        });
+      }
+      setNeedsYou((prev) => prev.filter((x) => x.id !== key));
     } finally {
       setAnsweringId(null);
     }
@@ -543,11 +575,7 @@ export function CloudWebShell() {
         </div>
         <UnstyledAction
           className="flex w-full items-center justify-between gap-2 rounded-lg px-2 py-1.5 text-left text-[13px] text-foreground transition-colors hover:bg-muted/70"
-          onClick={() => {
-            setActiveTeamId(null);
-            setSpaceSwitcherOpen(false);
-            if (!isWorkspaceRoute) navigate("/");
-          }}
+          onClick={() => handleSwitchSpace(null)}
         >
           <span className="truncate font-medium">{isZh ? "个人空间" : "Personal"}</span>
           {activeTeamId === null && <Check className="size-3.5 shrink-0 text-foreground" />}
@@ -556,11 +584,7 @@ export function CloudWebShell() {
           <UnstyledAction
             key={team.id}
             className="flex w-full items-center justify-between gap-2 rounded-lg px-2 py-1.5 text-left text-[13px] text-foreground transition-colors hover:bg-muted/70"
-            onClick={() => {
-              setActiveTeamId(team.id);
-              setSpaceSwitcherOpen(false);
-              if (!isWorkspaceRoute) navigate("/");
-            }}
+            onClick={() => handleSwitchSpace(team.id)}
           >
             <div className="min-w-0 flex-1">
               <div className="truncate font-medium">{team.name}</div>
@@ -1093,60 +1117,176 @@ export function CloudWebShell() {
                 </EmptyState>
               ) : (
                 needsYou.map((item) => {
-                  const reqId = item.requestId ?? item.id;
+                  const key = item.id;
                   const options = item.options ?? [];
+                  const taskTarget = item.taskRef
+                    ? `/p/${encodeURIComponent(item.taskRef)}`
+                    : item.taskId
+                      ? `/p/${encodeURIComponent(item.taskId)}`
+                      : null;
+                  const kindLabel =
+                    item.source === "agent-review"
+                      ? isZh
+                        ? "待你验收"
+                        : "Ready for review"
+                      : item.source === "agent-blocked"
+                        ? isZh
+                          ? "执行受阻"
+                          : "Blocked"
+                        : item.source === "review-task"
+                          ? isZh
+                            ? "待审核任务"
+                            : "In review"
+                          : item.source === "hub"
+                            ? isZh
+                              ? "电脑请求"
+                              : "Computer prompt"
+                            : isZh
+                              ? "待你拍板"
+                              : "Question";
+                  const bodyText =
+                    item.question ||
+                    item.prompt ||
+                    item.summary ||
+                    (item.source === "agent-review"
+                      ? isZh
+                        ? "AI 队友已提交阶段成果，请验收确认。"
+                        : "AI teammate handed back finished work for your review."
+                      : item.source === "agent-blocked"
+                        ? isZh
+                          ? "AI 队友遇到阻塞，打开任务补充指引后即可继续。"
+                          : "AI teammate is blocked—open the task to add guidance."
+                        : item.source === "review-task"
+                          ? isZh
+                            ? "该任务处于「待审核」状态，点击查看详情。"
+                            : "This task is waiting in review."
+                          : isZh
+                            ? "请确认是否继续执行此操作。"
+                            : "Confirm how to proceed.");
+
                   return (
-                    <CardFrame key={reqId}>
+                    <CardFrame key={key}>
                       <CardFrameHeader>
-                        <div className="flex items-center justify-between gap-2">
-                          <div className="flex items-center gap-2">
-                            <StatusDot tone="wa" size="xs" />
-                            <CardFrameTitle>
-                              {item.taskRef ? `${item.taskRef} · ` : ""}
-                              {item.taskTitle ?? (isZh ? "待你拍板" : "Decision needed")}
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <div className="flex min-w-0 flex-1 items-center gap-2">
+                            <StatusDot tone={item.source === "agent-blocked" ? "err" : "wa"} size="xs" />
+                            <Badge variant="outline" size="sm" className="shrink-0">
+                              {kindLabel}
+                            </Badge>
+                            {item.taskRef && (
+                              <span className="shrink-0 font-mono text-xs text-muted-foreground">
+                                {item.taskRef}
+                              </span>
+                            )}
+                            <CardFrameTitle className="truncate">
+                              {item.taskTitle ?? (isZh ? "待你处理" : "Needs you")}
                             </CardFrameTitle>
                           </div>
-                          {item.agent && (
-                            <Button
-                              variant="ghost"
-                              size="xs"
-                              onClick={() => navigate(`/agents/${encodeURIComponent(item.agent!)}`)}
-                            >
-                              {item.agent}
-                            </Button>
-                          )}
+                          <div className="flex shrink-0 items-center gap-1.5">
+                            {item.teamName && (
+                              <Badge variant="secondary" size="sm">
+                                {item.teamName}
+                              </Badge>
+                            )}
+                            {item.agent && (
+                              <Button
+                                variant="ghost"
+                                size="xs"
+                                onClick={() => navigate(`/agents/${encodeURIComponent(item.agent!)}`)}
+                              >
+                                {item.agent}
+                              </Button>
+                            )}
+                          </div>
                         </div>
                         {item.computer && <CardFrameDescription>{item.computer}</CardFrameDescription>}
                       </CardFrameHeader>
                       <CardPanel className="space-y-3 p-4">
-                        <p className="m-0 text-sm leading-relaxed text-foreground">
-                          {item.question ?? item.prompt ?? (isZh ? "请确认是否继续执行此操作。" : "Confirm how to proceed.")}
+                        <p className="m-0 whitespace-pre-wrap text-sm leading-relaxed text-foreground">
+                          {bodyText}
                         </p>
                         <div className="flex flex-wrap gap-2">
-                          {options.length > 0 ? (
+                          {item.source === "review-task" || item.source === "agent-blocked" ? (
+                            taskTarget && (
+                              <Button variant="primary" size="sm" onClick={() => navigate(taskTarget)}>
+                                <ExternalLink className="size-3.5" />
+                                {isZh ? "打开任务处理" : "Open task"}
+                              </Button>
+                            )
+                          ) : item.source === "agent-review" ? (
+                            <>
+                              <Button
+                                variant="primary"
+                                size="sm"
+                                disabled={answeringId === key}
+                                onClick={() => void handleAnswerNeedsYou(item, { approve: true })}
+                              >
+                                {isZh ? "通过并完成" : "Approve & mark done"}
+                              </Button>
+                              {taskTarget && (
+                                <Button variant="outline" size="sm" onClick={() => navigate(taskTarget)}>
+                                  <ExternalLink className="size-3.5" />
+                                  {isZh ? "查看交付详情" : "View details"}
+                                </Button>
+                              )}
+                            </>
+                          ) : options.length > 0 ? (
                             options.map((opt, idx) => {
                               const label = resolveOptionLabel(opt);
+                              const optionId = typeof opt === "string" ? undefined : opt.id;
                               return (
                                 <Button
-                                  key={idx}
+                                  key={optionId ?? idx}
                                   variant={idx === 0 ? "primary" : "outline"}
                                   size="sm"
-                                  disabled={answeringId === reqId}
-                                  onClick={() => void handleAnswerNeedsYou(item, label)}
+                                  disabled={answeringId === key}
+                                  onClick={() => void handleAnswerNeedsYou(item, { optionId, label })}
                                 >
                                   {label}
                                 </Button>
                               );
                             })
+                          ) : item.source === "hub" ? (
+                            <>
+                              <Button
+                                variant="primary"
+                                size="sm"
+                                disabled={answeringId === key}
+                                onClick={() => void handleAnswerNeedsYou(item, { approve: true })}
+                              >
+                                {isZh ? "允许继续" : "Approve"}
+                              </Button>
+                              <Button
+                                variant="outline"
+                                size="sm"
+                                disabled={answeringId === key}
+                                onClick={() => void handleAnswerNeedsYou(item, { approve: false })}
+                              >
+                                {isZh ? "拒绝" : "Deny"}
+                              </Button>
+                            </>
                           ) : (
-                            <Button
-                              variant="primary"
-                              size="sm"
-                              disabled={answeringId === reqId}
-                              onClick={() => void handleAnswerNeedsYou(item, isZh ? "同意继续" : "Approve")}
-                            >
-                              {isZh ? "同意继续" : "Approve"}
-                            </Button>
+                            <>
+                              <Button
+                                variant="primary"
+                                size="sm"
+                                disabled={answeringId === key}
+                                onClick={() =>
+                                  void handleAnswerNeedsYou(item, {
+                                    approve: true,
+                                    label: isZh ? "同意继续" : "Approve",
+                                  })
+                                }
+                              >
+                                {isZh ? "同意继续" : "Approve"}
+                              </Button>
+                              {taskTarget && (
+                                <Button variant="outline" size="sm" onClick={() => navigate(taskTarget)}>
+                                  <ExternalLink className="size-3.5" />
+                                  {isZh ? "查看任务" : "Open task"}
+                                </Button>
+                              )}
+                            </>
                           )}
                         </div>
                       </CardPanel>
