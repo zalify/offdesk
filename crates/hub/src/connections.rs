@@ -10,18 +10,35 @@ pub fn router(listen: String, remote_url: Option<String>, database: String) -> R
         get(move |State(state): State<AppState>, _user: AuthUser| {
             let listen = listen.clone();
             let remote_url = remote_url.clone();
-            // A managed address first; on the relay, its regional routes after it
-            let managed = crate::cloud::advertised_routes(&database);
+            let database = database.clone();
             async move {
-                Json(advertise(
+                Json(advertised_routes(
                     &listen,
-                    managed.first().or(remote_url.as_ref()).unwrap_or(&state.base_url),
-                    managed.get(1..).unwrap_or_default(),
-                    crate::first_run::local_network_addresses(),
+                    remote_url.as_deref(),
+                    &state.base_url,
+                    &database,
                 ))
             }
         }),
     )
+}
+
+/// Reachable entry points for this Hub: managed relay / configured remote
+/// routes first, followed by bound LAN addresses.
+pub fn advertised_routes(
+    listen: &str,
+    remote_url: Option<&str>,
+    base_url: &str,
+    database: &str,
+) -> Vec<Route> {
+    let managed = crate::cloud::advertised_routes(database);
+    let primary = managed
+        .first()
+        .map(String::as_str)
+        .or(remote_url)
+        .unwrap_or(base_url);
+    let extra = managed.get(1..).unwrap_or_default();
+    advertise(listen, primary, extra, crate::first_run::local_network_addresses())
 }
 
 /// Whether the Hub has an address that works away from home.

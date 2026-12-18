@@ -532,13 +532,22 @@ async fn run(args: Args) -> Option<shutdown::Stopped> {
     // Keeps each Bot's latest-message preview for the 助理 list fresh
     bot_previews::start(state.manager.clone());
 
+    let secure_identity = Arc::new(
+        secure::store::load_identity(&database)
+            .expect("Could not initialize encrypted connections"),
+    );
     let inner = routes::router()
         .merge(connections::router(args.listen.clone(), env_opt("OFFDESK_SECURE_BASE_URL"), database.clone()))
+        .merge(secure::pairing_router(
+            args.listen.clone(),
+            env_opt("OFFDESK_SECURE_BASE_URL"),
+            database.clone(),
+            secure_identity.clone(),
+        ))
         .merge(routes::onboarding::router(env_opt("OFFDESK_SECURE_BASE_URL"), database.clone()))
         .merge(ws::router())
         .with_state(state.clone());
-    let encrypted = secure::router(state.clone(), inner.clone(), &database)
-        .expect("Could not initialize encrypted connections");
+    let encrypted = secure::router_with_identity(state.clone(), inner.clone(), secure_identity);
     let app = inner.merge(encrypted.clone())
         // Outside `inner`, so the encrypted transport can never reach it.
         .merge(healthz::router(state.db.clone()))

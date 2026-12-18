@@ -178,6 +178,14 @@ pub fn pair(
     tx.commit().map_err(|e| e.to_string())?;
     Ok(device)
 }
+pub fn count_active_pairing_codes(conn: &Connection, user: &str, now: i64) -> rusqlite::Result<i64> {
+    conn.query_row(
+        "SELECT COUNT(*) FROM secure_pairing_codes WHERE user_id=?1 AND expires_at > ?2 AND bound_key IS NULL",
+        params![user, now],
+        |row| row.get(0),
+    )
+}
+
 pub fn list(conn: &Connection, user: &str) -> rusqlite::Result<Vec<Device>> {
     let mut statement = conn.prepare("SELECT id,user_id,name,created_at,last_seen_at,revoked_at FROM secure_devices WHERE user_id=?1 ORDER BY created_at DESC")?;
     let result = statement.query_map([user], row)?.collect();

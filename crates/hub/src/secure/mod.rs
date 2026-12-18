@@ -9,7 +9,7 @@ use axum::{
     },
     http::{Request as HttpRequest, StatusCode},
     response::{IntoResponse, Response as HttpResponse},
-    routing::{delete, get},
+    routing::{delete, get, post},
     Json, Router,
 };
 #[cfg(test)]
@@ -17,8 +17,10 @@ use base64::Engine;
 use futures::{SinkExt, StreamExt};
 use offdesk_secure::{
     messages::{Authenticate, AuthenticationResult, Request, Response},
+    routes::Route,
     Channel, Identity, MAX_MESSAGE, MAX_RECORD,
 };
+use serde::{Deserialize, Serialize};
 use std::{
     collections::HashMap,
     sync::{
@@ -47,16 +49,170 @@ struct SecureState {
     handshakes: Arc<Semaphore>,
 }
 
+#[cfg(test)]
 pub fn router(app: AppState, inner: Router, database: &str) -> Result<Router, String> {
+    let identity = Arc::new(store::load_identity(database)?);
+    Ok(router_with_identity(app, inner, identity))
+}
+
+pub fn router_with_identity(app: AppState, inner: Router, identity: Arc<Identity>) -> Router {
     let state = SecureState {
         app,
         inner,
-        identity: Arc::new(store::load_identity(database)?),
+        identity,
         handshakes: Arc::new(Semaphore::new(32)),
     };
-    Ok(Router::new()
+    Router::new()
         .route("/ws/secure", get(upgrade))
-        .with_state(state))
+        .with_state(state)
+}
+
+const MAX_ACTIVE_PAIRING_CODES_PER_USER: i64 = 12;
+
+#[derive(Default, Deserialize)]
+struct CreatePairingCodeRequest {
+    #[serde(default)]
+    hub_url: Option<String>,
+}
+
+#[derive(Serialize)]
+struct CreatePairingCodeResponse {
+    pairing_uri: String,
+    hub_url: String,
+    public_key: String,
+    expires_at: i64,
+    routes: Vec<Route>,
+}
+
+/// Authenticated route for an already-paired / signed-in client (iOS, Android,
+/// Desktop, or Web) to mint a short-lived one-time encrypted pairing code for
+/// another device without needing access to the host computer.
+pub fn pairing_router(
+    listen: String,
+    remote_url: Option<String>,
+    database: String,
+    identity: Arc<Identity>,
+) -> Router<AppState> {
+    Router::new().route(
+        "/api/security/pairing-codes",
+        post(
+            move |State(state): State<AppState>,
+                  user: AuthUser,
+                  body: Option<Json<CreatePairingCodeRequest>>| {
+                let listen = listen.clone();
+                let remote_url = remote_url.clone();
+                let database = database.clone();
+                let identity = identity.clone();
+                async move {
+                    create_pairing_code(
+                        state,
+                        user,
+                        body.map(|Json(req)| req).unwrap_or_default(),
+                        &listen,
+                        remote_url.as_deref(),
+                        &database,
+                        identity,
+                    )
+                    .await
+                }
+            },
+        ),
+    )
+}
+
+async fn create_pairing_code(
+    state: AppState,
+    user: AuthUser,
+    req: CreatePairingCodeRequest,
+    listen: &str,
+    remote_url: Option<&str>,
+    database: &str,
+    identity: Arc<Identity>,
+) -> Result<Json<CreatePairingCodeResponse>, (StatusCode, Json<serde_json::Value>)> {
+    let err = |status: StatusCode, msg: String| (status, Json(serde_json::json!({ "error": msg })));
+
+    // Never allow API tokens (CLI/agent/bridge) to mint new device pairings;
+    // only direct user app sessions (encrypted device or JWT login) may pair.
+    if !user.is_full() || user.api_token_id.is_some() {
+        return Err(err(
+            StatusCode::FORBIDDEN,
+            "Only signed-in app sessions can create device pairing codes".into(),
+        ));
+    }
+
+    let mut routes = crate::connections::advertised_routes(
+        listen,
+        remote_url,
+        &state.base_url,
+        database,
+    );
+    if routes.is_empty() {
+        let fallback = crate::first_run::reachable_base_url(&state.base_url, listen);
+        if let Ok(route) = Route::from_url(&fallback) {
+            routes.push(route);
+        }
+    }
+    if routes.is_empty() {
+        return Err(err(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "No reachable Hub address available for pairing".into(),
+        ));
+    }
+
+    let target_url = match req
+        .hub_url
+        .as_deref()
+        .map(|s| s.trim().trim_end_matches('/'))
+        .filter(|s| !s.is_empty())
+    {
+        Some(requested) => {
+            if let Some(matched) = routes.iter().find(|r| r.hub_url == requested) {
+                matched.hub_url.clone()
+            } else {
+                return Err(err(
+                    StatusCode::BAD_REQUEST,
+                    "Requested hub_url is not one of this Hub's advertised addresses".into(),
+                ));
+            }
+        }
+        None => routes[0].hub_url.clone(),
+    };
+
+    let db = state.db.clone();
+    let user_id = user.user_id;
+    let minted = tokio::task::spawn_blocking(move || {
+        let conn = db
+            .get()
+            .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+        let now = crate::db::now_ms();
+        let active_count = store::count_active_pairing_codes(&conn, &user_id, now)
+            .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+        if active_count >= MAX_ACTIVE_PAIRING_CODES_PER_USER {
+            return Err((
+                StatusCode::TOO_MANY_REQUESTS,
+                "Too many active pairing codes; wait a few minutes before generating another."
+                    .into(),
+            ));
+        }
+        let (descriptor, expires_at) = store::mint(&conn, &user_id, &target_url, &identity, now)
+            .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e))?;
+        let pairing_uri = descriptor
+            .to_url()
+            .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e))?;
+        Ok((pairing_uri, descriptor.endpoint, expires_at))
+    })
+    .await
+    .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
+    .map_err(|(status, msg)| err(status, msg))?;
+
+    let (pairing_uri, endpoint, expires_at) = minted;
+    Ok(Json(CreatePairingCodeResponse {
+        pairing_uri,
+        hub_url: endpoint.hub_url,
+        public_key: endpoint.public_key,
+        expires_at,
+        routes,
+    }))
 }
 pub fn management_router() -> Router<AppState> {
     Router::new()
@@ -770,5 +926,185 @@ mod tests {
             mux.query_pairs().find(|(k, _)| k == "token").unwrap().1,
             "internal"
         );
+    }
+
+    #[tokio::test]
+    async fn authenticated_app_session_mints_pairing_code_and_rejects_api_tokens_and_unknown_hosts() {
+        let root = std::env::temp_dir().join(format!(
+            "offdesk-secure-pairing-api-test-{}",
+            uuid::Uuid::new_v4()
+        ));
+        std::fs::create_dir(&root).unwrap();
+        let database = root.join("hub.db");
+        let database_str = database.to_str().unwrap().to_string();
+        let pool = crate::db::create_pool(&database_str).unwrap();
+        {
+            let conn = pool.get().unwrap();
+            crate::db::init_db(&conn).unwrap();
+            crate::db::users::create_user(
+                &conn,
+                "owner-1",
+                "test",
+                "owner-1",
+                "Owner",
+                None,
+                "admin",
+            )
+            .unwrap();
+        }
+        let state = AppState {
+            manager: Arc::new(crate::MachineManager::new(pool.clone())),
+            router: Arc::new(crate::HubRouter::new()),
+            db: pool.clone(),
+            jwt_secret: "pairing-api-test-secret".into(),
+            base_url: "http://127.0.0.1:4317".into(),
+            dev_mode: false,
+            github_client_id: None,
+            github_client_secret: None,
+            google_client_id: None,
+            google_client_secret: None,
+        };
+        let identity = Arc::new(store::load_identity(&database_str).unwrap());
+        let app = crate::routes::router()
+            .merge(pairing_router(
+                "127.0.0.1:4317".into(),
+                Some("https://remote.example".into()),
+                database_str.clone(),
+                identity.clone(),
+            ))
+            .with_state(state.clone());
+
+        // 1. Unauthenticated request is rejected.
+        let unauth = app
+            .clone()
+            .oneshot(
+                HttpRequest::builder()
+                    .method("POST")
+                    .uri("/api/security/pairing-codes")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(unauth.status(), StatusCode::UNAUTHORIZED);
+
+        // 2. Full API token (`odk_...`) is rejected — only app sessions may mint pairings.
+        let raw_token = "odk_test_full_token_secret_value_123456";
+        {
+            let conn = pool.get().unwrap();
+            crate::db::tokens::create_api_token(
+                &conn,
+                "tok-1",
+                "owner-1",
+                "cli",
+                &crate::auth::hash_token(raw_token),
+                None,
+            )
+            .unwrap();
+        }
+        let api_tok_resp = app
+            .clone()
+            .oneshot(
+                HttpRequest::builder()
+                    .method("POST")
+                    .uri("/api/security/pairing-codes")
+                    .header("authorization", format!("Bearer {raw_token}"))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(api_tok_resp.status(), StatusCode::FORBIDDEN);
+
+        // 3. Spoofed / unadvertised hub_url is rejected with 400.
+        let jwt = crate::auth::sign_jwt("owner-1", &state.jwt_secret);
+        let spoofed = app
+            .clone()
+            .oneshot(
+                HttpRequest::builder()
+                    .method("POST")
+                    .uri("/api/security/pairing-codes")
+                    .header("authorization", format!("Bearer {jwt}"))
+                    .header("content-type", "application/json")
+                    .body(Body::from(r#"{"hub_url":"https://evil.example"}"#))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(spoofed.status(), StatusCode::BAD_REQUEST);
+
+        // 4. Valid app session mints a working pairing URI defaulting to the advertised remote route.
+        let ok = app
+            .clone()
+            .oneshot(
+                HttpRequest::builder()
+                    .method("POST")
+                    .uri("/api/security/pairing-codes")
+                    .header("authorization", format!("Bearer {jwt}"))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(ok.status(), StatusCode::OK);
+        let payload: serde_json::Value =
+            serde_json::from_slice(&to_bytes(ok.into_body(), 64 * 1024).await.unwrap()).unwrap();
+        let uri = payload["pairing_uri"].as_str().unwrap();
+        assert_eq!(payload["hub_url"].as_str().unwrap(), "https://remote.example");
+        let parsed = offdesk_secure::pairing::PairingDescriptor::parse(uri).unwrap();
+        assert_eq!(parsed.endpoint.hub_url, "https://remote.example");
+        assert!(payload["routes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|r| r["hub_url"] == "https://remote.example"));
+
+        // Verify the minted code actually pairs a second device cleanly.
+        let second_phone = Identity::generate().unwrap();
+        let mut conn = pool.get().unwrap();
+        let paired = store::pair(
+            &mut conn,
+            second_phone.public(),
+            &parsed.code,
+            "Second iPhone",
+            crate::db::now_ms(),
+        )
+        .unwrap();
+        assert_eq!(paired.user_id, "owner-1");
+        assert_eq!(paired.name, "Second iPhone");
+        drop(conn);
+
+        // 5. Active unused code rate limit kicks in at MAX_ACTIVE_PAIRING_CODES_PER_USER.
+        for _ in 0..MAX_ACTIVE_PAIRING_CODES_PER_USER {
+            let res = app
+                .clone()
+                .oneshot(
+                    HttpRequest::builder()
+                        .method("POST")
+                        .uri("/api/security/pairing-codes")
+                        .header("authorization", format!("Bearer {jwt}"))
+                        .body(Body::empty())
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(res.status(), StatusCode::OK);
+        }
+        let limited = app
+            .clone()
+            .oneshot(
+                HttpRequest::builder()
+                    .method("POST")
+                    .uri("/api/security/pairing-codes")
+                    .header("authorization", format!("Bearer {jwt}"))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(limited.status(), StatusCode::TOO_MANY_REQUESTS);
+
+        drop(pool);
+        std::fs::remove_dir_all(root).unwrap();
     }
 }
