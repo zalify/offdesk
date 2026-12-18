@@ -347,6 +347,7 @@ async function proxyWaitlist(request, appOrigin) {
     headers: {
       "content-type": request.headers.get("content-type") || "application/json",
       accept: "application/json",
+      origin: "https://offdesk.so",
     },
     body: await request.text(),
   }).catch(() => null);

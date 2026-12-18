@@ -389,7 +389,7 @@ test("offdesk.so canonicalizes www, proxies /api/waitlist, and redirects Cloud a
   const realFetch = globalThis.fetch;
   const proxied = [];
   globalThis.fetch = async (url, init) => {
-    proxied.push({ url: String(url), method: init?.method, body: init?.body });
+    proxied.push({ url: String(url), method: init?.method, headers: init?.headers, body: init?.body });
     return new Response(JSON.stringify({ ok: true, already: false }), {
       status: 200,
       headers: { "content-type": "application/json" },
@@ -415,6 +415,7 @@ test("offdesk.so canonicalizes www, proxies /api/waitlist, and redirects Cloud a
     assert.equal(waitlist.status, 200);
     assert.deepEqual(await waitlist.json(), { ok: true, already: false });
     assert.equal(proxied[0].url, "https://app.offdesk.so/api/waitlist");
+    assert.equal(proxied[0].headers?.origin, "https://offdesk.so");
 
     // Legacy app paths -> 308 to app.offdesk.so
     for (const path of ["/sign-in?next=%2F", "/download", "/download/android", "/invite/inv-1", "/oauth/consent?client_id=1", "/s/doc-1", "/api/mcp"]) {
