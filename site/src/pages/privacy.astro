@@ -1,0 +1,8 @@
+---
+import Legal from "../components/Legal.astro";
+import { strings } from "../strings";
+
+const t = strings("en");
+---
+
+<Legal doc={t.legal.privacy} title={t.meta.privacyTitle} description={t.meta.privacyDescription} path="/privacy" />

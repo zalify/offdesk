@@ -384,3 +384,52 @@ test("release files get the Content-Type their kind calls for", () => {
   assert.equal(contentTypeFor("offdesk-hub-linux-x64"), "application/octet-stream");
   assert.equal(contentTypeFor("Offdesk.DEV_0.24.0_x64_en-US.msi.sig"), "text/plain; charset=utf-8");
 });
+
+test("offdesk.so canonicalizes www, proxies /api/waitlist, and redirects Cloud app paths to app.offdesk.so", async () => {
+  const realFetch = globalThis.fetch;
+  const proxied = [];
+  globalThis.fetch = async (url, init) => {
+    proxied.push({ url: String(url), method: init?.method, body: init?.body });
+    return new Response(JSON.stringify({ ok: true, already: false }), {
+      status: 200,
+      headers: { "content-type": "application/json" },
+    });
+  };
+  try {
+    const env = { ASSETS: { fetch: async (req) => new Response(`static ${new URL(req.url).pathname}`) } };
+
+    // www -> apex
+    const www = await worker.fetch(new Request("https://www.offdesk.so/features?ref=x"), env);
+    assert.equal(www.status, 301);
+    assert.equal(www.headers.get("location"), "https://offdesk.so/features?ref=x");
+
+    // /api/waitlist proxied to app.offdesk.so
+    const waitlist = await worker.fetch(
+      new Request("https://offdesk.so/api/waitlist", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ email: "hi@offdesk.so", lang: "zh" }),
+      }),
+      env,
+    );
+    assert.equal(waitlist.status, 200);
+    assert.deepEqual(await waitlist.json(), { ok: true, already: false });
+    assert.equal(proxied[0].url, "https://app.offdesk.so/api/waitlist");
+
+    // Legacy app paths -> 308 to app.offdesk.so
+    for (const path of ["/sign-in?next=%2F", "/download", "/download/android", "/invite/inv-1", "/oauth/consent?client_id=1", "/s/doc-1", "/api/mcp"]) {
+      const res = await worker.fetch(new Request(`https://offdesk.so${path}`), env);
+      assert.equal(res.status, 308, path);
+      assert.equal(res.headers.get("location"), `https://app.offdesk.so${path}`);
+    }
+
+    // Marketing pages stay static on offdesk.so
+    for (const path of ["/", "/zh", "/features", "/zh/features", "/privacy", "/terms"]) {
+      const res = await worker.fetch(new Request(`https://offdesk.so${path}`), env);
+      assert.equal(res.status, 200, path);
+      assert.equal(await res.text(), `static ${path}`);
+    }
+  } finally {
+    globalThis.fetch = realFetch;
+  }
+});

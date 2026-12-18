@@ -1,4 +1,0 @@
-User-agent: *
-Allow: /
-
-Sitemap: https://offdesk.dev/sitemap.xml
