@@ -29,16 +29,17 @@ export function CloudWebPublicChrome({
   };
 
   return (
-    <div className="flex min-h-dvh w-full flex-col bg-background text-foreground">
-      <header className="sticky top-0 z-20 border-b border-border bg-background/85 backdrop-blur-md">
-        <div className="mx-auto flex h-14 max-w-6xl items-center justify-between px-4 sm:px-6">
-          <a
-            href={isZh ? "/zh" : "/"}
-            className="inline-flex items-center gap-2.5 text-foreground no-underline"
-          >
-            <Logo size={26} />
-            <span className="text-base font-semibold tracking-tight">Offdesk</span>
-          </a>
+    <div className="h-dvh w-full overflow-x-hidden overflow-y-auto bg-background text-foreground">
+      <div className="flex min-h-full w-full flex-col">
+        <header className="sticky top-0 z-20 border-b border-border bg-background/85 backdrop-blur-md">
+          <div className="mx-auto flex h-14 max-w-6xl items-center justify-between px-4 sm:px-6">
+            <a
+              href={isZh ? "https://offdesk.so/zh" : "https://offdesk.so/"}
+              className="inline-flex items-center gap-2.5 text-foreground no-underline"
+            >
+              <Logo size={26} />
+              <span className="text-base font-semibold tracking-tight">Offdesk</span>
+            </a>
           <div className="flex items-center gap-2">
             <Button
               variant="ghost"
@@ -71,14 +72,14 @@ export function CloudWebPublicChrome({
         {children}
       </main>
 
-      <footer className="border-t border-border bg-muted/30">
+      <footer className="border-t border-border bg-muted/30 pb-[env(safe-area-inset-bottom)]">
         <div className="mx-auto flex max-w-6xl flex-wrap items-center justify-between gap-4 px-4 py-5 text-xs text-muted-foreground sm:px-6">
           <div className="flex flex-wrap items-center gap-4">
             <span>{isZh ? "Zalify 出品" : "Made by Zalify"}</span>
-            <a href="/privacy" className="text-muted-foreground no-underline hover:text-foreground">
+            <a href="https://offdesk.so/privacy" className="text-muted-foreground no-underline hover:text-foreground">
               {isZh ? "隐私政策" : "Privacy"}
             </a>
-            <a href="/terms" className="text-muted-foreground no-underline hover:text-foreground">
+            <a href="https://offdesk.so/terms" className="text-muted-foreground no-underline hover:text-foreground">
               {isZh ? "服务条款" : "Terms"}
             </a>
           </div>
@@ -102,6 +103,7 @@ export function CloudWebPublicChrome({
           </div>
         </div>
       </footer>
+      </div>
     </div>
   );
 }
