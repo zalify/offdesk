@@ -287,17 +287,30 @@ export interface CloudNeedsYouOption {
   description?: string | null;
 }
 
+export type CloudNeedsYouSource =
+  | "agent-question"
+  | "agent-review"
+  | "agent-blocked"
+  | "hub"
+  | "review-task";
+
 export interface CloudNeedsYouItem {
   id: string;
+  source?: CloudNeedsYouSource;
+  runId?: string;
   requestId?: string;
+  requestKind?: string;
   taskId?: string | null;
   taskRef?: string | null;
   taskTitle?: string | null;
+  teamName?: string | null;
   agent?: string | null;
   computer?: string | null;
   kind?: string;
   question?: string | null;
   prompt?: string | null;
+  summary?: string | null;
+  links?: string[];
   options?: (string | CloudNeedsYouOption)[];
   createdAt?: string;
 }
@@ -307,7 +320,9 @@ export interface CloudBridgeDevice {
   name?: string | null;
   hostname?: string | null;
   online?: boolean;
+  connected?: boolean;
   lastSeenAt?: string | null;
+  machines?: Array<{ id: string; name: string; os?: string | null; online?: boolean }>;
 }
 
 export interface CloudOAuthPublicClient {
@@ -391,6 +406,127 @@ export class CloudWebApiError extends Error {
 export interface CloudWebClientOptions {
   apiOrigin?: string;
   fetchImpl?: typeof fetch;
+}
+
+function normalizeTask(raw: Record<string, unknown>): CloudWebTask {
+  const title =
+    (typeof raw.title === "string" && raw.title) ||
+    (typeof raw.name === "string" && raw.name) ||
+    (typeof raw.ref === "string" && raw.ref) ||
+    "";
+  const description = typeof raw.description === "string" ? raw.description : null;
+  const text = typeof raw.text === "string" ? raw.text : description;
+  const teamObj = raw.team && typeof raw.team === "object" ? (raw.team as { id?: string }) : null;
+  return {
+    ...(raw as unknown as CloudWebTask),
+    id: String(raw.id ?? ""),
+    ref: typeof raw.ref === "string" ? raw.ref : null,
+    title,
+    description,
+    text,
+    kind: typeof raw.kind === "string" ? raw.kind : undefined,
+    status: typeof raw.status === "string" ? raw.status : "not-started",
+    teamId: typeof raw.teamId === "string" ? raw.teamId : teamObj?.id ?? null,
+  };
+}
+
+function normalizeNeedsYouEntry(raw: Record<string, unknown>): CloudNeedsYouItem {
+  // Real offdesk-cloud nested NeedsYouItem: { kind: "question"|"review"|"blocked", at, task: {...}, run: {...} }
+  const nestedTask = raw.task && typeof raw.task === "object" ? (raw.task as Record<string, unknown>) : null;
+  const nestedRun = raw.run && typeof raw.run === "object" ? (raw.run as Record<string, unknown>) : null;
+
+  if (nestedTask && nestedRun) {
+    const runAgent = nestedRun.agent && typeof nestedRun.agent === "object" ? (nestedRun.agent as Record<string, unknown>) : null;
+    const runReq = nestedRun.request && typeof nestedRun.request === "object" ? (nestedRun.request as Record<string, unknown>) : null;
+    const taskTeam = nestedTask.team && typeof nestedTask.team === "object" ? (nestedTask.team as Record<string, unknown>) : null;
+    const kind = typeof raw.kind === "string" ? raw.kind : "question";
+    const source: CloudNeedsYouSource =
+      kind === "review" ? "agent-review" : kind === "blocked" ? "agent-blocked" : "agent-question";
+    const runId = String(nestedRun.id ?? "");
+    const reqId = runReq?.id ? String(runReq.id) : undefined;
+    const prompt = typeof runReq?.prompt === "string" ? runReq.prompt : null;
+    const summary = typeof nestedRun.summary === "string" ? nestedRun.summary : null;
+    const options = Array.isArray(runReq?.options) ? (runReq.options as CloudNeedsYouOption[]) : undefined;
+    const links = Array.isArray(nestedRun.links) ? (nestedRun.links as string[]) : undefined;
+
+    return {
+      id: `${kind}:${runId}:${reqId ?? ""}`,
+      source,
+      runId,
+      requestId: reqId,
+      requestKind: typeof runReq?.kind === "string" ? runReq.kind : undefined,
+      taskId: nestedTask.id ? String(nestedTask.id) : null,
+      taskRef: typeof nestedTask.ref === "string" ? nestedTask.ref : null,
+      taskTitle: typeof nestedTask.name === "string" ? nestedTask.name : null,
+      teamName: typeof taskTeam?.name === "string" ? taskTeam.name : null,
+      agent: typeof runAgent?.name === "string" ? runAgent.name : null,
+      computer: typeof runAgent?.machine === "string" ? runAgent.machine : null,
+      kind,
+      question: prompt ?? summary,
+      prompt: prompt ?? summary,
+      summary,
+      links,
+      options,
+      createdAt: typeof raw.at === "string" ? raw.at : undefined,
+    };
+  }
+
+  // Fallback for already-flat items (tests or alternate backends)
+  return raw as unknown as CloudNeedsYouItem;
+}
+
+function normalizeHubWaitingRun(raw: Record<string, unknown>): CloudNeedsYouItem | null {
+  const req = raw.request && typeof raw.request === "object" ? (raw.request as Record<string, unknown>) : null;
+  if (!req || req.answer_sent_at_ms) return null;
+  const machine = raw.machine && typeof raw.machine === "object" ? (raw.machine as Record<string, unknown>) : null;
+  const task = raw.task && typeof raw.task === "object" ? (raw.task as Record<string, unknown>) : null;
+  const taskTeam = task?.team && typeof task.team === "object" ? (task.team as Record<string, unknown>) : null;
+  const progress = raw.progress && typeof raw.progress === "object" ? (raw.progress as Record<string, unknown>) : null;
+  const runId = String(raw.id ?? "");
+  const reqId = req.id ? String(req.id) : undefined;
+  const createdMs = typeof req.created_at_ms === "number" ? req.created_at_ms : null;
+
+  return {
+    id: `hub:${runId}:${reqId ?? ""}`,
+    source: "hub",
+    runId,
+    requestId: reqId,
+    requestKind: typeof req.kind === "string" ? req.kind : "approval",
+    taskId: task?.id ? String(task.id) : null,
+    taskRef: typeof task?.ref === "string" ? task.ref : null,
+    taskTitle:
+      (typeof task?.name === "string" && task.name) ||
+      (typeof raw.label === "string" && raw.label) ||
+      (typeof machine?.name === "string" && machine.name) ||
+      null,
+    teamName: typeof taskTeam?.name === "string" ? taskTeam.name : null,
+    agent: typeof raw.agent === "string" ? raw.agent : null,
+    computer: typeof machine?.name === "string" ? machine.name : null,
+    kind: "hub",
+    question:
+      (typeof req.prompt === "string" && req.prompt) ||
+      (typeof progress?.current === "string" && progress.current) ||
+      null,
+    prompt: typeof req.prompt === "string" ? req.prompt : null,
+    options: Array.isArray(req.options) ? (req.options as CloudNeedsYouOption[]) : undefined,
+    createdAt: createdMs ? new Date(createdMs).toISOString() : typeof raw.updatedAt === "string" ? raw.updatedAt : undefined,
+  };
+}
+
+function normalizeReviewTask(raw: Record<string, unknown>): CloudNeedsYouItem | null {
+  const task = raw.task && typeof raw.task === "object" ? (raw.task as Record<string, unknown>) : null;
+  if (!task?.id) return null;
+  const taskTeam = task.team && typeof task.team === "object" ? (task.team as Record<string, unknown>) : null;
+  return {
+    id: `review-task:${String(task.id)}`,
+    source: "review-task",
+    taskId: String(task.id),
+    taskRef: typeof task.ref === "string" ? task.ref : null,
+    taskTitle: typeof task.name === "string" ? task.name : null,
+    teamName: typeof taskTeam?.name === "string" ? taskTeam.name : null,
+    kind: "review",
+    createdAt: typeof raw.at === "string" ? raw.at : undefined,
+  };
 }
 
 export function createCloudWebClient(options: CloudWebClientOptions = {}) {
@@ -522,49 +658,129 @@ export function createCloudWebClient(options: CloudWebClientOptions = {}) {
       return Array.isArray(res.teams) ? res.teams : [];
     },
 
+    setActiveTeam: (teamId: string | null) =>
+      request<Record<string, unknown>>("POST", "/api/auth/organization/set-active", {
+        organizationId: teamId,
+      }),
+
     listTasks: async (teamId?: string | null): Promise<CloudWebTask[]> => {
       const qs = teamId ? `?team=${encodeURIComponent(teamId)}` : "";
-      const res = await request<CloudWebTask[] | { tasks?: CloudWebTask[] }>("GET", `/api/tasks${qs}`);
-      if (Array.isArray(res)) return res;
-      return Array.isArray(res.tasks) ? res.tasks : [];
+      const res = await request<Record<string, unknown>[] | { tasks?: Record<string, unknown>[] }>("GET", `/api/tasks${qs}`);
+      const list = Array.isArray(res) ? res : Array.isArray(res.tasks) ? res.tasks : [];
+      return list.map(normalizeTask);
     },
 
     listDocs: async (teamId?: string | null): Promise<CloudWebTask[]> => {
       const params = new URLSearchParams({ kind: "doc" });
       if (teamId) params.set("team", teamId);
-      const res = await request<CloudWebTask[] | { tasks?: CloudWebTask[]; docs?: CloudWebTask[] }>(
+      const res = await request<Record<string, unknown>[] | { tasks?: Record<string, unknown>[]; docs?: Record<string, unknown>[] }>(
         "GET",
         `/api/tasks?${params.toString()}`,
       );
-      if (Array.isArray(res)) return res;
-      if (Array.isArray(res.docs)) return res.docs;
-      return Array.isArray(res.tasks) ? res.tasks : [];
+      const list = Array.isArray(res)
+        ? res
+        : Array.isArray(res.docs)
+          ? res.docs
+          : Array.isArray(res.tasks)
+            ? res.tasks
+            : [];
+      return list.map(normalizeTask);
     },
 
-    createTask: (input: { title: string; description?: string; teamId?: string | null; status?: string }) =>
-      request<CloudWebTask>("POST", "/api/tasks", {
+    createTask: async (input: {
+      title: string;
+      description?: string;
+      teamId?: string | null;
+      status?: string;
+      kind?: "task" | "doc";
+    }): Promise<CloudWebTask> => {
+      const res = await request<Record<string, unknown>>("POST", "/api/tasks", {
+        name: input.title,
         title: input.title,
+        ...(input.kind ? { kind: input.kind } : {}),
         ...(input.description ? { description: input.description } : {}),
         ...(input.teamId ? { teamId: input.teamId } : {}),
         ...(input.status ? { status: input.status } : {}),
-      }),
-
-    updateTask: (input: { id: string; status?: string; title?: string; name?: string; description?: string; text?: string }) =>
-      request<CloudWebTask>("PUT", "/api/tasks", input),
-
-    listNeedsYou: async (): Promise<CloudNeedsYouItem[]> => {
-      const res = await request<CloudNeedsYouItem[] | { items?: CloudNeedsYouItem[] }>("GET", "/api/needs-you");
-      if (Array.isArray(res)) return res;
-      return Array.isArray(res.items) ? res.items : [];
+      });
+      return normalizeTask(res);
     },
 
-    answerRequest: (requestId: string, body: { option?: string; text?: string; approve?: boolean }) =>
-      request<Record<string, unknown>>("POST", `/api/agent-requests/${encodeURIComponent(requestId)}/answer`, body),
+    updateTask: async (input: {
+      id: string;
+      status?: string;
+      title?: string;
+      name?: string;
+      description?: string;
+      text?: string;
+    }): Promise<CloudWebTask> => {
+      const res = await request<Record<string, unknown>>("PUT", "/api/tasks", {
+        id: input.id,
+        ...(input.status ? { status: input.status } : {}),
+        ...(input.name || input.title ? { name: input.name ?? input.title } : {}),
+        ...(input.description !== undefined || input.text !== undefined
+          ? { description: input.description ?? input.text }
+          : {}),
+      });
+      return normalizeTask(res);
+    },
+
+    listNeedsYou: async (): Promise<CloudNeedsYouItem[]> => {
+      const [agentRes, hubRes, reviewTasksRes] = await Promise.all([
+        request<Record<string, unknown>[] | { items?: Record<string, unknown>[] }>("GET", "/api/needs-you").catch(() => []),
+        request<Record<string, unknown>[] | { runs?: Record<string, unknown>[] }>("GET", "/api/hub-runs?waiting=1").catch(() => []),
+        request<Record<string, unknown>[]>("GET", "/api/needs-you/tasks").catch(() => []),
+      ]);
+      const agentRaw = Array.isArray(agentRes) ? agentRes : Array.isArray(agentRes.items) ? agentRes.items : [];
+      const hubRaw = Array.isArray(hubRes) ? hubRes : Array.isArray(hubRes.runs) ? hubRes.runs : [];
+      const reviewRaw = Array.isArray(reviewTasksRes) ? reviewTasksRes : [];
+
+      const items: CloudNeedsYouItem[] = [
+        ...agentRaw.map(normalizeNeedsYouEntry),
+        ...hubRaw.map(normalizeHubWaitingRun).filter((x): x is CloudNeedsYouItem => x !== null),
+        ...reviewRaw.map(normalizeReviewTask).filter((x): x is CloudNeedsYouItem => x !== null),
+      ];
+      return items.sort((a, b) => (b.createdAt ?? "").localeCompare(a.createdAt ?? ""));
+    },
+
+    answerRequest: (requestId: string, body: { optionId?: string; option?: string; text?: string; approve?: boolean }) =>
+      request<Record<string, unknown>>("POST", `/api/agent-requests/${encodeURIComponent(requestId)}/answer`, {
+        ...(body.optionId ? { optionId: body.optionId } : {}),
+        ...(body.text ? { text: body.text } : {}),
+      }),
+
+    reviewRun: (runId: string, body: { approve: true } | { note: string }) =>
+      request<Record<string, unknown>>("POST", `/api/agent-runs/${encodeURIComponent(runId)}/review`, body),
+
+    answerHubRun: (runId: string, body: { approve: boolean } | { optionId: string } | { text: string }) =>
+      request<Record<string, unknown>>("POST", `/api/hub-runs/${encodeURIComponent(runId)}/answer`, body),
 
     listBridges: async (): Promise<CloudBridgeDevice[]> => {
-      const res = await request<CloudBridgeDevice[] | { bridges?: CloudBridgeDevice[] }>("GET", "/api/bridges");
-      if (Array.isArray(res)) return res;
-      return Array.isArray(res.bridges) ? res.bridges : [];
+      const res = await request<Record<string, unknown>[] | { bridges?: Record<string, unknown>[] }>("GET", "/api/bridges");
+      const list = Array.isArray(res) ? res : Array.isArray(res.bridges) ? res.bridges : [];
+      return list.map((raw) => {
+        const machines = Array.isArray(raw.machines)
+          ? (raw.machines as Array<{ id: string; name: string; os?: string | null; online?: boolean }>)
+          : [];
+        const online =
+          typeof raw.online === "boolean"
+            ? raw.online
+            : typeof raw.connected === "boolean"
+              ? raw.connected
+              : machines.some((m) => m.online);
+        return {
+          id: String(raw.id ?? ""),
+          name:
+            (typeof raw.name === "string" && raw.name) ||
+            machines[0]?.name ||
+            (typeof raw.hostname === "string" && raw.hostname) ||
+            String(raw.id ?? ""),
+          hostname: typeof raw.hostname === "string" ? raw.hostname : machines[0]?.os ?? null,
+          online,
+          connected: typeof raw.connected === "boolean" ? raw.connected : online,
+          lastSeenAt: typeof raw.lastSeenAt === "string" ? raw.lastSeenAt : null,
+          machines,
+        };
+      });
     },
 
     linkSocial: (input: { provider: CloudSocialProvider; callbackURL: string; errorCallbackURL: string }) =>
@@ -681,11 +897,13 @@ export function createCloudWebClient(options: CloudWebClientOptions = {}) {
     approveConnect: (code: string) =>
       request<{ hub: { id: string; hostname: string } }>("POST", "/api/connect", { code }),
 
-    getTask: (idOrRef: string, team?: string | null) =>
-      request<CloudWebTask & { name?: string; publicToken?: string | null; tags?: string[] }>(
+    getTask: async (idOrRef: string, team?: string | null) => {
+      const raw = await request<Record<string, unknown>>(
         "GET",
         `/api/tasks/${encodeURIComponent(idOrRef)}${team ? `?team=${encodeURIComponent(team)}` : ""}`,
-      ),
+      );
+      return normalizeTask(raw) as CloudWebTask & { name?: string; publicToken?: string | null; tags?: string[] };
+    },
 
     shareDoc: (taskId: string, shared: boolean) =>
       request<CloudWebTask & { publicToken?: string | null }>(

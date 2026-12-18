@@ -39,7 +39,7 @@ describe("Offdesk Direction C2 brand mark (Floating O / Desk)", () => {
   });
 
   it("matches the inline mark in the site header", () => {
-    const header = read("site/src/layouts/Site.astro");
+    const header = read("site/src/components/Logo.astro");
     expect(header).toContain(MARK_DESK_BAR);
     expect(header).toContain(MARK_FLOATING_O);
   });

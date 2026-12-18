@@ -198,4 +198,98 @@ describe("createCloudWebClient", () => {
     expect((await client.getDesignSystem("ds1")).readme).toBe("# Tokens");
     expect(await client.listHubRuns()).toHaveLength(1);
   });
+
+  it("normalizes real offdesk-cloud nested /api/needs-you, /api/hub-runs?waiting=1, /api/needs-you/tasks, /api/tasks (name), and /api/bridges (connected)", async () => {
+    const fetchMock = vi.fn<typeof fetch>(async (url) => {
+      const s = String(url);
+      if (s.endsWith("/api/needs-you")) {
+        return new Response(
+          JSON.stringify([
+            {
+              kind: "question",
+              at: "2026-12-18T15:00:00Z",
+              task: { id: "tk1", ref: "OFF-173", name: "统一开源 UI", status: "in-progress", team: { id: "t1", name: "Offdesk" } },
+              run: {
+                id: "run-1",
+                agent: { id: "a1", name: "ODK开发", machine: "Mac Studio" },
+                summary: null,
+                request: {
+                  id: "req-9",
+                  kind: "question",
+                  prompt: "选方案 A 还是方案 B？",
+                  options: [{ id: "opt-a", label: "方案 A" }, { id: "opt-b", label: "方案 B" }],
+                },
+              },
+            },
+            {
+              kind: "review",
+              at: "2026-12-18T14:00:00Z",
+              task: { id: "tk2", ref: "OFF-174", name: "切流方案", status: "in-review", team: null },
+              run: {
+                id: "run-2",
+                agent: { id: "a1", name: "ODK开发", machine: "Mac Studio" },
+                summary: "已完成全部 26 个页面迁移与 Chrome 验收。",
+                request: null,
+              },
+            },
+          ]),
+          { status: 200 },
+        );
+      }
+      if (s.includes("/api/hub-runs?waiting=1")) {
+        return new Response(
+          JSON.stringify([
+            {
+              id: "hrun-1",
+              agent: "claude",
+              label: "Deploy check",
+              machine: { id: "m1", name: "MacBook Pro" },
+              request: { id: "hreq-1", kind: "approval", prompt: "Run pnpm test?", created_at_ms: 1797606600000 },
+            },
+          ]),
+          { status: 200 },
+        );
+      }
+      if (s.endsWith("/api/needs-you/tasks")) {
+        return new Response(
+          JSON.stringify([
+            { at: "2026-12-18T13:00:00Z", task: { id: "tk3", ref: "OFF-175", name: "审核周报", status: "in-review", team: null } },
+          ]),
+          { status: 200 },
+        );
+      }
+      if (s.endsWith("/api/tasks")) {
+        return new Response(
+          JSON.stringify([{ id: "tk1", ref: "OFF-173", name: "统一开源 UI", description: "详情", status: "in-progress" }]),
+          { status: 200 },
+        );
+      }
+      if (s.endsWith("/api/bridges")) {
+        return new Response(
+          JSON.stringify([{ id: "b1", name: "Studio", connected: true, machines: [{ id: "m1", name: "Mac Studio", os: "macos", online: true }] }]),
+          { status: 200 },
+        );
+      }
+      return new Response(JSON.stringify({ ok: true }), { status: 200 });
+    });
+
+    const client = createCloudWebClient({ apiOrigin: "https://offdesk.so", fetchImpl: fetchMock });
+    const waiting = await client.listNeedsYou();
+    expect(waiting).toHaveLength(4);
+    const q = waiting.find((w) => w.source === "agent-question");
+    expect(q?.taskRef).toBe("OFF-173");
+    expect(q?.taskTitle).toBe("统一开源 UI");
+    expect(q?.question).toBe("选方案 A 还是方案 B？");
+    expect(q?.options).toHaveLength(2);
+    const rev = waiting.find((w) => w.source === "agent-review");
+    expect(rev?.summary).toContain("已完成全部 26 个页面迁移");
+    const hub = waiting.find((w) => w.source === "hub");
+    expect(hub?.question).toBe("Run pnpm test?");
+    expect(hub?.computer).toBe("MacBook Pro");
+
+    const tasks = await client.listTasks();
+    expect(tasks[0].title).toBe("统一开源 UI");
+    const bridges = await client.listBridges();
+    expect(bridges[0].online).toBe(true);
+  });
 });
