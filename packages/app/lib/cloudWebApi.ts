@@ -226,6 +226,47 @@ export interface CloudActivity {
   };
 }
 
+export interface CloudDesignSystemSummary {
+  id: string;
+  name: string;
+  description: string | null;
+  version: number;
+  default: boolean;
+  palette?: string[];
+  counts: {
+    colors?: number;
+    textStyles?: number;
+    components?: number;
+    assets?: number;
+  };
+  createdAt?: string;
+  updatedAt?: string;
+}
+
+export interface CloudDesignSystemDetail extends CloudDesignSystemSummary {
+  readme: string;
+  tokens: {
+    themes?: Array<{ id: string; name: string }>;
+    colors?: Array<{ name: string; value: Record<string, string>; usage?: string }>;
+  } | null;
+  components: Array<{ name: string; summary: string | null; group: string | null; preview: string | null; height?: number }>;
+  notes?: string[];
+}
+
+export interface CloudHubRun {
+  id: string;
+  bridgeId?: string;
+  agent?: string;
+  label?: string | null;
+  cwd?: string;
+  status: string;
+  machine?: { id: string; name: string };
+  task?: { id: string; ref?: string | null; name: string } | null;
+  progress?: { current?: string | null; done: number; total: number } | null;
+  endedAt?: string | null;
+  updatedAt?: string;
+}
+
 export interface CloudWebTask {
   id: string;
   ref?: string | null;
@@ -731,6 +772,57 @@ export function createCloudWebClient(options: CloudWebClientOptions = {}) {
       if (params.via) qs.set("via", params.via);
       const suffix = qs.toString() ? `?${qs.toString()}` : "";
       return request<{ activities: CloudActivity[]; more: boolean }>("GET", `/api/activity-log${suffix}`);
+    },
+
+    listDesignSystems: async (teamId: string): Promise<CloudDesignSystemSummary[]> => {
+      const res = await request<{ designSystems?: CloudDesignSystemSummary[] }>(
+        "GET",
+        `/api/teams/${encodeURIComponent(teamId)}/design-systems`,
+      );
+      return Array.isArray(res.designSystems) ? res.designSystems : [];
+    },
+
+    getDesignSystem: (systemId: string) =>
+      request<CloudDesignSystemDetail>("GET", `/api/design-systems/${encodeURIComponent(systemId)}`),
+
+    async importDesignSystem(
+      teamId: string,
+      file: Blob,
+      options: { name?: string; makeDefault?: boolean } = {},
+    ): Promise<CloudDesignSystemDetail> {
+      const qs = new URLSearchParams();
+      if (options.name) qs.set("name", options.name);
+      if (options.makeDefault) qs.set("default", "1");
+      const suffix = qs.toString() ? `?${qs.toString()}` : "";
+      const res = await fetcher(buildUrl(`/api/teams/${encodeURIComponent(teamId)}/design-systems${suffix}`), {
+        method: "POST",
+        credentials: "include",
+        headers: { Accept: "application/json", "Content-Type": "application/zip" },
+        body: file,
+      });
+      const text = await res.text();
+      const parsed = text ? (JSON.parse(text) as Record<string, unknown>) : {};
+      if (!res.ok) {
+        throw new CloudWebApiError(
+          typeof parsed.message === "string" ? parsed.message : `Upload failed (${res.status})`,
+          res.status,
+          typeof parsed.code === "string" ? parsed.code : undefined,
+        );
+      }
+      return parsed as unknown as CloudDesignSystemDetail;
+    },
+
+    updateDesignSystem: (systemId: string, patch: { name?: string; description?: string | null; default?: boolean }) =>
+      request<CloudDesignSystemDetail>("PATCH", `/api/design-systems/${encodeURIComponent(systemId)}`, patch),
+
+    deleteDesignSystem: (systemId: string) =>
+      request<{ deleted: boolean }>("DELETE", `/api/design-systems/${encodeURIComponent(systemId)}`),
+
+    listHubRuns: async (waiting = false): Promise<CloudHubRun[]> => {
+      const suffix = waiting ? "?waiting=1" : "";
+      const res = await request<CloudHubRun[] | { runs?: CloudHubRun[] }>("GET", `/api/hub-runs${suffix}`);
+      if (Array.isArray(res)) return res;
+      return Array.isArray(res.runs) ? res.runs : [];
     },
   };
 }

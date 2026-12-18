@@ -2,23 +2,27 @@ import React, { useCallback, useEffect, useMemo, useState } from "react";
 import {
   Activity,
   Archive,
+  ArrowLeft,
   BarChart3,
   Bell,
+  Check,
   CheckCircle2,
+  CheckSquare,
+  ChevronDown,
   Circle,
   ExternalLink,
   FileText,
   FolderKanban,
   KeyRound,
   Laptop,
-  ListTodo,
   LogOut,
-  Menu,
   Moon,
+  Palette,
   Plug,
   Plus,
   RefreshCw,
   Settings,
+  Shapes,
   Sun,
   Tag,
   User,
@@ -34,7 +38,11 @@ import {
   type CloudWebTask,
   type CloudWebTeam,
 } from "@/lib/cloudWebApi";
-import { isPublicCloudWebRoute, matchCloudWebRoute } from "@/lib/cloudWebRouter";
+import {
+  isPublicCloudWebRoute,
+  isSettingsCloudWebRoute,
+  matchCloudWebRoute,
+} from "@/lib/cloudWebRouter";
 import { useI18n } from "@/lib/i18n";
 import { useTheme } from "@/lib/theme";
 import { BootScreen } from "@/components/BootScreen.web";
@@ -76,6 +84,11 @@ import {
   CloudWebTagsView,
 } from "./CloudWebWorkspaceExtras.web";
 import {
+  CloudWebAgentDetailView,
+  CloudWebDesignSystemDetailView,
+  CloudWebDesignSystemsView,
+} from "./CloudWebSpecialtyViews.web";
+import {
   Badge,
   Button,
   CardFrame,
@@ -83,18 +96,31 @@ import {
   CardFrameHeader,
   CardFrameTitle,
   CardPanel,
-  EmptyState,
+  Dialog,
+  DialogBody,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
   EmptyDescription,
   EmptyHeader,
+  EmptyState,
   EmptyTitle,
   IconButton,
   Input,
   Logo,
+  Menu,
+  MenuItem,
+  MenuPopup,
+  MenuTrigger,
   NavRow,
+  Popover,
+  PopoverPopup,
+  PopoverTrigger,
   Separator,
-  Sheet,
-  SheetPopup,
   StatusDot,
+  Textarea,
+  UnstyledAction,
 } from "@/components/odk-ui";
 
 type CloudNavView = "needs-you" | "tasks" | "docs" | "computers";
@@ -132,6 +158,7 @@ export function CloudWebShell() {
 
   const route = useMemo(() => matchCloudWebRoute(loc.pathname, loc.search), [loc.pathname, loc.search]);
   const isPublicRoute = isPublicCloudWebRoute(route);
+  const isSettingsRoute = isSettingsCloudWebRoute(route);
 
   const [booting, setBooting] = useState(!isPublicRoute);
   const [me, setMe] = useState<CloudWebMe | null>(null);
@@ -151,7 +178,13 @@ export function CloudWebShell() {
   const [creatingTask, setCreatingTask] = useState(false);
   const [answeringId, setAnsweringId] = useState<string | null>(null);
   const [refreshing, setRefreshing] = useState(false);
-  const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+
+  const [spaceSwitcherOpen, setSpaceSwitcherOpen] = useState(false);
+  const [createMenuOpen, setCreateMenuOpen] = useState(false);
+  const [createDialogKind, setCreateDialogKind] = useState<"task" | "doc" | null>(null);
+  const [dialogTitle, setDialogTitle] = useState("");
+  const [dialogBody, setDialogBody] = useState("");
+  const [dialogBusy, setDialogBusy] = useState(false);
 
   const initialAuthMode = useMemo<"sign-in" | "sign-up">(() => {
     if (typeof window !== "undefined" && window.location.pathname === "/sign-up") {
@@ -247,6 +280,37 @@ export function CloudWebShell() {
     }
   };
 
+  const handleDialogCreate = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const title = dialogTitle.trim();
+    if (!title || !createDialogKind || dialogBusy) return;
+    setDialogBusy(true);
+    try {
+      const created = await client.createTask({
+        title,
+        description: dialogBody.trim() || undefined,
+        teamId: activeTeamId,
+        status: createDialogKind === "doc" ? "active" : undefined,
+      });
+      setDialogTitle("");
+      setDialogBody("");
+      const kind = createDialogKind;
+      setCreateDialogKind(null);
+      if (kind === "doc") {
+        setDocs((prev) => [created, ...prev]);
+        setSelectedDocId(created.id);
+        setActiveNav("docs");
+      } else {
+        setTasks((prev) => [created, ...prev]);
+        setSelectedTaskId(created.id);
+        setActiveNav("tasks");
+      }
+      if (route.kind !== "workspace") navigate("/");
+    } finally {
+      setDialogBusy(false);
+    }
+  };
+
   const handleToggleTaskDone = async (task: CloudWebTask) => {
     const nextStatus = task.status === "done" ? "todo" : "done";
     setTasks((prev) => prev.map((t) => (t.id === task.id ? { ...t, status: nextStatus } : t)));
@@ -268,6 +332,7 @@ export function CloudWebShell() {
     }
   };
 
+  /* ---- Public standalone routes ---- */
   if (route.kind === "shared-doc") {
     return <CloudWebSharedDocView client={client} token={route.token} onNavigate={navigate} />;
   }
@@ -360,9 +425,22 @@ export function CloudWebShell() {
     );
   }
 
+  /* ---- Signed-in Precision-aligned shell ---- */
   const selectedTask = tasks.find((t) => t.id === selectedTaskId) ?? tasks[0] ?? null;
   const selectedDoc = docs.find((d) => d.id === selectedDocId) ?? docs[0] ?? null;
   const activeTeam = teams.find((t) => t.id === activeTeamId) ?? null;
+  const routeTeam =
+    route.kind === "team-members" ||
+    route.kind === "team-settings" ||
+    route.kind === "design-systems" ||
+    route.kind === "design-system-detail"
+      ? teams.find(
+          (t) =>
+            (t.org?.slug?.toLowerCase() === route.org || !t.org) &&
+            (t.handle?.toLowerCase() === route.team || t.slug.toLowerCase() === route.team),
+        ) ?? null
+      : null;
+  const settingsTeam = routeTeam ?? activeTeam ?? teams[0] ?? null;
   const activeTeamName =
     activeTeamId === null
       ? isZh
@@ -371,16 +449,20 @@ export function CloudWebShell() {
       : activeTeam?.name ?? (isZh ? "团队空间" : "Space");
 
   const isWorkspaceRoute = route.kind === "workspace";
+  const activeScopeBase = activeTeam?.org?.slug
+    ? `/${activeTeam.org.slug}/${activeTeam.handle ?? activeTeam.slug}`
+    : "/me";
+  const activeOrgSlug = activeTeam?.org?.slug ?? uniqueOrgs[0]?.slug ?? null;
 
   const openWorkspaceNav = (next: CloudNavView) => {
     setActiveNav(next);
     if (!isWorkspaceRoute) navigate("/");
-    setMobileMenuOpen(false);
   };
 
-  const openRoute = (path: string) => {
-    navigate(path);
-    setMobileMenuOpen(false);
+  const openCreateDialog = (kind: "task" | "doc") => {
+    setDialogTitle("");
+    setDialogBody("");
+    setCreateDialogKind(kind);
   };
 
   const headerTitle = (() => {
@@ -403,6 +485,11 @@ export function CloudWebShell() {
         return isZh ? "空间成员" : "Space members";
       case "team-settings":
         return isZh ? "空间设置" : "Space settings";
+      case "design-systems":
+      case "design-system-detail":
+        return isZh ? "设计系统" : "Design systems";
+      case "agent-detail":
+        return isZh ? "AI 队友" : "AI teammate";
       case "activity-log":
         return isZh ? "动态日志" : "Activity log";
       case "doc-detail":
@@ -425,26 +512,203 @@ export function CloudWebShell() {
           : activeNav === "tasks"
             ? `${activeTeamName} · ${isZh ? "任务" : "Tasks"}`
             : activeNav === "docs"
-              ? `${activeTeamName} · ${isZh ? "文档" : "Docs"}`
+              ? `${activeTeamName} · ${isZh ? "文档与画布" : "Docs"}`
               : isZh
-                ? "我的电脑"
+                ? "电脑与 AI"
                 : "Computers";
     }
   })();
 
-  const activeScopeBase =
-    activeTeam?.org?.slug
-      ? `/${activeTeam.org.slug}/${activeTeam.handle ?? activeTeam.slug}`
-      : "/me";
-
-  const sidebarContent = (
-    <div className="flex h-full flex-col bg-sidebar text-sidebar-foreground">
-      <div className="flex h-14 items-center justify-between border-b border-border px-4">
-        <div className="flex items-center gap-2.5">
-          <Logo size={24} />
-          <span className="text-sm font-semibold tracking-tight text-foreground">Offdesk</span>
-          <Badge variant="outline" size="sm">Cloud</Badge>
+  const spaceSwitcherTrigger = (
+    <Popover open={spaceSwitcherOpen} onOpenChange={setSpaceSwitcherOpen}>
+      <PopoverTrigger
+        render={
+          <UnstyledAction className="flex min-w-0 flex-1 items-center gap-2 rounded-lg px-2 py-1.5 text-left transition-colors hover:bg-muted/70" />
+        }
+      >
+        <Logo size={22} />
+        <div className="min-w-0 flex-1">
+          <div className="truncate text-[13px] font-semibold leading-tight text-foreground">
+            {activeTeamName}
+          </div>
+          <div className="truncate text-[11px] leading-tight text-muted-foreground">
+            {activeTeam?.org?.name ?? "Offdesk Cloud"}
+          </div>
         </div>
+        <ChevronDown className="size-3.5 shrink-0 text-muted-foreground" />
+      </PopoverTrigger>
+      <PopoverPopup side="bottom" align="start" sideOffset={6} className="w-60 p-1.5">
+        <div className="px-2 py-1 text-[11px] font-medium text-muted-foreground">
+          {isZh ? "切换工作空间" : "Switch Space"}
+        </div>
+        <UnstyledAction
+          className="flex w-full items-center justify-between gap-2 rounded-lg px-2 py-1.5 text-left text-[13px] text-foreground transition-colors hover:bg-muted/70"
+          onClick={() => {
+            setActiveTeamId(null);
+            setSpaceSwitcherOpen(false);
+            if (!isWorkspaceRoute) navigate("/");
+          }}
+        >
+          <span className="truncate font-medium">{isZh ? "个人空间" : "Personal"}</span>
+          {activeTeamId === null && <Check className="size-3.5 shrink-0 text-foreground" />}
+        </UnstyledAction>
+        {teams.map((team) => (
+          <UnstyledAction
+            key={team.id}
+            className="flex w-full items-center justify-between gap-2 rounded-lg px-2 py-1.5 text-left text-[13px] text-foreground transition-colors hover:bg-muted/70"
+            onClick={() => {
+              setActiveTeamId(team.id);
+              setSpaceSwitcherOpen(false);
+              if (!isWorkspaceRoute) navigate("/");
+            }}
+          >
+            <div className="min-w-0 flex-1">
+              <div className="truncate font-medium">{team.name}</div>
+              {team.org?.name && (
+                <div className="truncate text-[11px] text-muted-foreground">{team.org.name}</div>
+              )}
+            </div>
+            <div className="flex items-center gap-1.5">
+              {team.key && <span className="font-mono text-[10px] text-muted-foreground">{team.key}</span>}
+              {activeTeamId === team.id && <Check className="size-3.5 shrink-0 text-foreground" />}
+            </div>
+          </UnstyledAction>
+        ))}
+        {uniqueOrgs.length > 0 && (
+          <>
+            <Separator className="my-1.5" />
+            <div className="px-2 py-1 text-[11px] font-medium text-muted-foreground">
+              {isZh ? "组织管理" : "Organizations"}
+            </div>
+            {uniqueOrgs.map((org) => (
+              <UnstyledAction
+                key={org.id}
+                className="flex w-full items-center justify-between gap-2 rounded-lg px-2 py-1.5 text-left text-xs text-muted-foreground transition-colors hover:bg-muted/70 hover:text-foreground"
+                onClick={() => {
+                  setSpaceSwitcherOpen(false);
+                  navigate(`/${org.slug}/people`);
+                }}
+              >
+                <span className="truncate">{org.name} · {isZh ? "成员与设置" : "People & settings"}</span>
+                <Settings className="size-3.5 shrink-0" />
+              </UnstyledAction>
+            ))}
+          </>
+        )}
+      </PopoverPopup>
+    </Popover>
+  );
+
+  /* ---- Precision-aligned 236px Desktop Sidebar ---- */
+  const desktopSidebar = isSettingsRoute ? (
+    <div className="flex h-full flex-col bg-sidebar text-sidebar-foreground">
+      <div className="flex h-13 items-center gap-2 border-b border-border px-3">
+        <Button
+          variant="ghost"
+          size="sm"
+          className="w-full justify-start gap-2 px-2 text-[13px]"
+          onClick={() => navigate("/")}
+        >
+          <ArrowLeft className="size-4" />
+          {isZh ? "返回工作台" : "Back to workspace"}
+        </Button>
+      </div>
+
+      <div className="flex-1 space-y-4 overflow-y-auto px-2.5 py-3">
+        <div className="space-y-0.5">
+          <div className="px-2.5 pb-1 text-[11px] font-medium text-muted-foreground">
+            {isZh ? "账号与偏好" : "Account"}
+          </div>
+          <NavRow active={route.kind === "account"} leading={<User className="size-4" />} onClick={() => navigate("/account")}>
+            {isZh ? "账号设置" : "Profile & account"}
+          </NavRow>
+          <NavRow active={route.kind === "invites"} leading={<UserPlus className="size-4" />} onClick={() => navigate("/invites")}>
+            {isZh ? "邀请好友" : "Invite friends"}
+          </NavRow>
+          <NavRow active={route.kind === "notifications"} leading={<Bell className="size-4" />} onClick={() => navigate("/settings/notifications")}>
+            {isZh ? "通知与时区" : "Notifications"}
+          </NavRow>
+        </div>
+
+        <div className="space-y-0.5">
+          <div className="px-2.5 pb-1 text-[11px] font-medium text-muted-foreground">
+            {isZh ? "开发者与集成" : "Integrations"}
+          </div>
+          <NavRow active={route.kind === "mcp"} leading={<Plug className="size-4" />} onClick={() => navigate("/settings/agents")}>
+            {isZh ? "连接 AI (MCP)" : "Connect AI (MCP)"}
+          </NavRow>
+          <NavRow active={route.kind === "api-keys"} leading={<KeyRound className="size-4" />} onClick={() => navigate("/settings/api-keys")}>
+            {isZh ? "API 密钥" : "API keys"}
+          </NavRow>
+        </div>
+
+        {uniqueOrgs.length > 0 && (
+          <div className="space-y-0.5">
+            <div className="px-2.5 pb-1 text-[11px] font-medium text-muted-foreground">
+              {isZh ? "组织管理" : "Organization"}
+            </div>
+            {uniqueOrgs.map((org) => (
+              <React.Fragment key={org.id}>
+                <NavRow
+                  active={route.kind === "org-people" && route.org === org.slug.toLowerCase()}
+                  leading={<Users className="size-4" />}
+                  onClick={() => navigate(`/${org.slug}/people`)}
+                >
+                  {org.name} · {isZh ? "成员" : "People"}
+                </NavRow>
+                <NavRow
+                  active={route.kind === "org-settings" && route.org === org.slug.toLowerCase()}
+                  leading={<Settings className="size-4" />}
+                  onClick={() => navigate(`/${org.slug}/settings`)}
+                >
+                  {org.name} · {isZh ? "设置" : "Settings"}
+                </NavRow>
+              </React.Fragment>
+            ))}
+          </div>
+        )}
+
+        {settingsTeam?.org?.slug && (
+          <div className="space-y-0.5">
+            <div className="px-2.5 pb-1 text-[11px] font-medium text-muted-foreground">
+              {settingsTeam.name}
+            </div>
+            <NavRow
+              active={route.kind === "team-members"}
+              leading={<Users className="size-4" />}
+              onClick={() => navigate(`/${settingsTeam.org!.slug}/${settingsTeam.handle ?? settingsTeam.slug}/members`)}
+            >
+              {isZh ? "空间成员" : "Members"}
+            </NavRow>
+            <NavRow
+              active={route.kind === "team-settings"}
+              leading={<Settings className="size-4" />}
+              onClick={() => navigate(`/${settingsTeam.org!.slug}/${settingsTeam.handle ?? settingsTeam.slug}/settings`)}
+            >
+              {isZh ? "空间设置" : "General"}
+            </NavRow>
+            <NavRow
+              active={route.kind === "design-systems" || route.kind === "design-system-detail"}
+              leading={<Palette className="size-4" />}
+              onClick={() => navigate(`/${settingsTeam.org!.slug}/${settingsTeam.handle ?? settingsTeam.slug}/design-systems`)}
+            >
+              {isZh ? "设计系统" : "Design systems"}
+            </NavRow>
+          </div>
+        )}
+      </div>
+
+      <div className="border-t border-border p-2.5">
+        <NavRow leading={<LogOut className="size-4" />} onClick={() => void handleSignOut()}>
+          {isZh ? "退出登录" : "Sign out"}
+        </NavRow>
+      </div>
+    </div>
+  ) : (
+    <div className="flex h-full flex-col bg-sidebar text-sidebar-foreground">
+      {/* Top Space Switcher — matches PrecisionSidebar */}
+      <div className="flex h-13 items-center gap-1 border-b border-border px-2.5">
+        {spaceSwitcherTrigger}
         <IconButton
           aria-label={isZh ? "刷新" : "Refresh"}
           size="icon-xs"
@@ -454,26 +718,65 @@ export function CloudWebShell() {
         </IconButton>
       </div>
 
-      <div className="flex-1 space-y-5 overflow-y-auto px-3 py-4">
-        {/* Primary navigation */}
-        <div className="space-y-1">
+      <div className="flex flex-1 flex-col gap-3 overflow-y-auto px-2.5 py-3">
+        {/* Persistent Split Create Button — matches PrecisionSidebar */}
+        <div className="flex w-full shrink-0 items-stretch">
+          <Button
+            variant="primary"
+            size="sm"
+            className="h-8 min-w-0 flex-1 justify-center gap-1.5 rounded-r-none px-2.5 text-[13px] font-medium"
+            onClick={() => openCreateDialog(activeNav === "docs" ? "doc" : "task")}
+          >
+            <Plus className="size-3.5 shrink-0" />
+            <span className="truncate">
+              {activeNav === "docs" ? (isZh ? "新建文档" : "New Doc") : isZh ? "新建任务" : "New Task"}
+            </span>
+          </Button>
+          <Menu open={createMenuOpen} onOpenChange={setCreateMenuOpen}>
+            <MenuTrigger
+              render={
+                <IconButton
+                  variant="primary"
+                  size="icon-sm"
+                  aria-label={isZh ? "更多新建选项" : "More create options"}
+                  className="h-8 w-8 shrink-0 rounded-l-none border-l border-primary-foreground/20"
+                />
+              }
+            >
+              <ChevronDown className={`size-3.5 transition-transform duration-150 ${createMenuOpen ? "rotate-180" : ""}`} />
+            </MenuTrigger>
+            <MenuPopup side="right" align="start" sideOffset={6} className="w-48">
+              <MenuItem onClick={() => openCreateDialog("task")}>
+                <CheckSquare className="size-3.5" />
+                <span>{isZh ? "新建任务" : "New Task"}</span>
+              </MenuItem>
+              <MenuItem onClick={() => openCreateDialog("doc")}>
+                <FileText className="size-3.5" />
+                <span>{isZh ? "新建文档" : "New Doc"}</span>
+              </MenuItem>
+              {activeOrgSlug && (
+                <MenuItem onClick={() => navigate(`/${activeOrgSlug}/topics`)}>
+                  <FolderKanban className="size-3.5" />
+                  <span>{isZh ? "跨空间主题" : "Topics"}</span>
+                </MenuItem>
+              )}
+            </MenuPopup>
+          </Menu>
+        </div>
+
+        {/* Clean 5-item primary nav — matches PrecisionSidebar */}
+        <nav className="flex shrink-0 flex-col gap-0.5" aria-label="Workspace">
           <NavRow
             active={isWorkspaceRoute && activeNav === "needs-you"}
             leading={<Bell className="size-4" />}
-            trailing={
-              needsYou.length > 0 ? (
-                <Badge variant="warning" size="sm">
-                  {needsYou.length}
-                </Badge>
-              ) : undefined
-            }
+            trailing={needsYou.length > 0 ? <Badge variant="warning" size="sm">{needsYou.length}</Badge> : undefined}
             onClick={() => openWorkspaceNav("needs-you")}
           >
             {isZh ? "待你处理" : "Needs you"}
           </NavRow>
           <NavRow
             active={isWorkspaceRoute && activeNav === "tasks"}
-            leading={<ListTodo className="size-4" />}
+            leading={<CheckSquare className="size-4" />}
             trailing={tasks.length > 0 ? <Badge variant="secondary" size="sm">{tasks.length}</Badge> : undefined}
             onClick={() => openWorkspaceNav("tasks")}
           >
@@ -481,275 +784,178 @@ export function CloudWebShell() {
           </NavRow>
           <NavRow
             active={isWorkspaceRoute && activeNav === "docs"}
-            leading={<FileText className="size-4" />}
+            leading={<Shapes className="size-4" />}
             trailing={docs.length > 0 ? <Badge variant="secondary" size="sm">{docs.length}</Badge> : undefined}
             onClick={() => openWorkspaceNav("docs")}
           >
-            {isZh ? "文档" : "Docs"}
+            {isZh ? "文档与画布" : "Docs"}
           </NavRow>
           <NavRow
-            active={isWorkspaceRoute && activeNav === "computers"}
+            active={(isWorkspaceRoute && activeNav === "computers") || route.kind === "agent-detail"}
             leading={<Laptop className="size-4" />}
-            trailing={
-              bridges.filter((b) => b.online).length > 0 ? (
-                <StatusDot tone="ok" size="xs" />
-              ) : undefined
-            }
+            trailing={bridges.filter((b) => b.online).length > 0 ? <StatusDot tone="ok" size="xs" /> : undefined}
             onClick={() => openWorkspaceNav("computers")}
           >
-            {isZh ? "我的电脑" : "Computers"}
+            {isZh ? "电脑与 AI" : "Computers"}
           </NavRow>
           <NavRow
             active={route.kind === "activity-log"}
             leading={<Activity className="size-4" />}
-            onClick={() => openRoute("/activity-log")}
+            onClick={() => navigate("/activity-log")}
           >
-            {isZh ? "动态日志" : "Activity log"}
+            {isZh ? "动态" : "Activity"}
           </NavRow>
-        </div>
+        </nav>
 
         <Separator />
 
-        {/* Current scope views */}
-        <div className="space-y-1">
-          <div className="px-2 pb-1 text-[11px] font-medium text-muted-foreground">
+        {/* Contextual Space shortcuts (compact, scoped to active Space) */}
+        <div className="space-y-0.5">
+          <div className="px-2.5 pb-1 text-[11px] font-medium text-muted-foreground">
             {activeTeamName}
           </div>
+          {activeOrgSlug && (
+            <NavRow
+              active={route.kind === "topics" || route.kind === "topic-detail"}
+              leading={<FolderKanban className="size-4" />}
+              onClick={() => navigate(`/${activeOrgSlug}/topics`)}
+            >
+              {isZh ? "跨空间主题" : "Topics"}
+            </NavRow>
+          )}
           <NavRow
             active={route.kind === "reports"}
             leading={<BarChart3 className="size-4" />}
-            onClick={() => openRoute(`${activeScopeBase}/reports`)}
+            onClick={() => navigate(`${activeScopeBase}/reports`)}
           >
             {isZh ? "进展简报" : "Reports"}
           </NavRow>
           <NavRow
             active={route.kind === "tags"}
             leading={<Tag className="size-4" />}
-            onClick={() => openRoute(`${activeScopeBase}/tags`)}
+            onClick={() => navigate(`${activeScopeBase}/tags`)}
           >
             {isZh ? "标签" : "Tags"}
           </NavRow>
           <NavRow
             active={route.kind === "archive"}
             leading={<Archive className="size-4" />}
-            onClick={() => openRoute(`${activeScopeBase}/archive`)}
+            onClick={() => navigate(`${activeScopeBase}/archive`)}
           >
             {isZh ? "归档" : "Archive"}
           </NavRow>
         </div>
-
-        <Separator />
-
-        {/* Spaces / Teams */}
-        <div className="space-y-1">
-          <div className="px-2 pb-1 text-[11px] font-medium text-muted-foreground">
-            {isZh ? "工作空间" : "Spaces"}
-          </div>
-          <NavRow
-            active={isWorkspaceRoute && activeTeamId === null}
-            onClick={() => {
-              setActiveTeamId(null);
-              if (!isWorkspaceRoute) navigate("/");
-              setMobileMenuOpen(false);
-            }}
-          >
-            {isZh ? "个人空间" : "Personal"}
-          </NavRow>
-          {teams.map((team) => (
-            <NavRow
-              key={team.id}
-              active={isWorkspaceRoute && activeTeamId === team.id}
-              trailing={team.key ? <span className="font-mono text-[10px] text-muted-foreground">{team.key}</span> : undefined}
-              onClick={() => {
-                setActiveTeamId(team.id);
-                if (!isWorkspaceRoute) navigate("/");
-                setMobileMenuOpen(false);
-              }}
-            >
-              {team.name}
-            </NavRow>
-          ))}
-        </div>
-
-        {uniqueOrgs.length > 0 && (
-          <>
-            <Separator />
-            <div className="space-y-1">
-              <div className="px-2 pb-1 text-[11px] font-medium text-muted-foreground">
-                {isZh ? "组织管理" : "Organizations"}
-              </div>
-              {uniqueOrgs.map((org) => (
-                <React.Fragment key={org.id}>
-                  <NavRow
-                    active={(route.kind === "topics" || route.kind === "topic-detail") && route.org === org.slug.toLowerCase()}
-                    leading={<FolderKanban className="size-4" />}
-                    onClick={() => openRoute(`/${org.slug}/topics`)}
-                  >
-                    {org.name} · {isZh ? "主题" : "Topics"}
-                  </NavRow>
-                  <NavRow
-                    active={route.kind === "org-people" && route.org === org.slug.toLowerCase()}
-                    leading={<Users className="size-4" />}
-                    onClick={() => openRoute(`/${org.slug}/people`)}
-                  >
-                    {org.name} · {isZh ? "成员" : "People"}
-                  </NavRow>
-                  <NavRow
-                    active={route.kind === "org-settings" && route.org === org.slug.toLowerCase()}
-                    leading={<Settings className="size-4" />}
-                    onClick={() => openRoute(`/${org.slug}/settings`)}
-                  >
-                    {org.name} · {isZh ? "设置" : "Settings"}
-                  </NavRow>
-                </React.Fragment>
-              ))}
-            </div>
-          </>
-        )}
-
-        <Separator />
-
-        {/* Account & Integrations */}
-        <div className="space-y-1">
-          <div className="px-2 pb-1 text-[11px] font-medium text-muted-foreground">
-            {isZh ? "设置与集成" : "Settings"}
-          </div>
-          <NavRow
-            active={route.kind === "account"}
-            leading={<User className="size-4" />}
-            onClick={() => openRoute("/account")}
-          >
-            {isZh ? "账号设置" : "Account"}
-          </NavRow>
-          <NavRow
-            active={route.kind === "invites"}
-            leading={<UserPlus className="size-4" />}
-            onClick={() => openRoute("/invites")}
-          >
-            {isZh ? "邀请好友" : "Invite friends"}
-          </NavRow>
-          <NavRow
-            active={route.kind === "notifications"}
-            leading={<Bell className="size-4" />}
-            onClick={() => openRoute("/settings/notifications")}
-          >
-            {isZh ? "通知与时区" : "Notifications"}
-          </NavRow>
-          <NavRow
-            active={route.kind === "mcp"}
-            leading={<Plug className="size-4" />}
-            onClick={() => openRoute("/settings/agents")}
-          >
-            {isZh ? "连接 AI (MCP)" : "Connect AI (MCP)"}
-          </NavRow>
-          <NavRow
-            active={route.kind === "api-keys"}
-            leading={<KeyRound className="size-4" />}
-            onClick={() => openRoute("/settings/api-keys")}
-          >
-            {isZh ? "API 密钥" : "API keys"}
-          </NavRow>
-        </div>
       </div>
 
-      {/* Footer account controls */}
-      <div className="border-t border-border p-3">
-        <div className="flex items-center justify-between gap-2">
-          <Button
-            variant="ghost"
-            size="default"
-            className="h-auto sm:h-auto min-h-0 min-w-0 flex-1 flex-col items-start gap-0.5 px-1.5 py-1.5 text-left leading-tight"
-            onClick={() => openRoute("/account")}
+      {/* Single Settings entry + compact theme/lang controls — matches PrecisionSidebar */}
+      <div className="border-t border-border p-2.5">
+        <div className="flex items-center justify-between gap-1">
+          <NavRow
+            className="flex-1"
+            leading={<Settings className="size-4" />}
+            onClick={() => navigate("/account")}
           >
-            <span className="w-full truncate text-xs font-medium leading-snug text-foreground">{me.user.name}</span>
-            <span className="w-full truncate text-[11px] font-normal leading-snug text-muted-foreground">{me.user.email}</span>
-          </Button>
-          <div className="flex items-center gap-1">
-            <IconButton
-              aria-label={isZh ? "切换语言" : "Switch language"}
-              size="icon-xs"
-              onClick={() => setLocalePreference(isZh ? "en-US" : "zh-CN")}
-            >
-              <span className="text-[11px] font-medium">{isZh ? "EN" : "中"}</span>
-            </IconButton>
-            <IconButton
-              aria-label={isZh ? "切换明暗主题" : "Toggle theme"}
-              size="icon-xs"
-              onClick={() => setTheme(resolvedTheme === "dark" ? "paper" : "graphite")}
-            >
-              {resolvedTheme === "dark" ? <Sun className="size-3.5" /> : <Moon className="size-3.5" />}
-            </IconButton>
-            <IconButton
-              aria-label={isZh ? "退出登录" : "Sign out"}
-              size="icon-xs"
-              onClick={() => void handleSignOut()}
-            >
-              <LogOut className="size-3.5" />
-            </IconButton>
-          </div>
+            {isZh ? "设置" : "Settings"}
+          </NavRow>
+          <IconButton
+            aria-label={isZh ? "切换语言" : "Switch language"}
+            size="icon-xs"
+            onClick={() => setLocalePreference(isZh ? "en-US" : "zh-CN")}
+          >
+            <span className="text-[11px] font-medium">{isZh ? "EN" : "中"}</span>
+          </IconButton>
+          <IconButton
+            aria-label={isZh ? "切换明暗主题" : "Toggle theme"}
+            size="icon-xs"
+            onClick={() => setTheme(resolvedTheme === "dark" ? "paper" : "graphite")}
+          >
+            {resolvedTheme === "dark" ? <Sun className="size-3.5" /> : <Moon className="size-3.5" />}
+          </IconButton>
         </div>
       </div>
     </div>
   );
 
   return (
-    <div className="flex h-dvh w-full overflow-hidden bg-background text-foreground">
-      {/* Desktop sidebar */}
-      <aside className="hidden w-[248px] shrink-0 border-r border-border md:block">
-        {sidebarContent}
+    <div className="flex h-dvh w-full flex-col overflow-hidden bg-background text-foreground md:flex-row">
+      {/* Desktop 236px sidebar — matches PrecisionDesktopShell */}
+      <aside className="hidden w-[236px] shrink-0 border-r border-border md:block">
+        {desktopSidebar}
       </aside>
 
-      {/* Mobile drawer */}
-      <Sheet open={mobileMenuOpen} onOpenChange={setMobileMenuOpen}>
-        <SheetPopup side="left" className="w-[272px] p-0">
-          {sidebarContent}
-        </SheetPopup>
-      </Sheet>
-
       {/* Main workspace column */}
-      <div className="flex min-w-0 flex-1 flex-col">
-        <header className="flex h-14 shrink-0 items-center justify-between border-b border-border px-4 sm:px-6">
-          <div className="flex items-center gap-2.5">
-            <IconButton
-              aria-label={isZh ? "打开导航" : "Open navigation"}
-              size="icon-sm"
-              className="md:hidden"
-              onClick={() => setMobileMenuOpen(true)}
-            >
-              <Menu className="size-4" />
-            </IconButton>
-            <h1 className="m-0 text-sm font-semibold text-foreground">{headerTitle}</h1>
-          </div>
-          <div className="flex items-center gap-2">
-            {isWorkspaceRoute && activeTeam?.org?.slug && (
-              <Button
-                variant="ghost"
-                size="sm"
-                onClick={() =>
-                  openRoute(`/${activeTeam.org!.slug}/${activeTeam.handle ?? activeTeam.slug}/settings`)
-                }
-              >
-                <Settings className="size-3.5" />
-                {isZh ? "空间设置" : "Space settings"}
-              </Button>
+      <div className="flex min-h-0 min-w-0 flex-1 flex-col">
+        <header className="flex h-13 shrink-0 items-center justify-between gap-2 border-b border-border px-3 sm:px-5">
+          <div className="flex min-w-0 items-center gap-2">
+            {/* Mobile compact space switcher */}
+            <div className="flex items-center md:hidden">
+              {isSettingsRoute ? (
+                <IconButton aria-label={isZh ? "返回工作台" : "Back"} size="icon-sm" onClick={() => navigate("/")}>
+                  <ArrowLeft className="size-4" />
+                </IconButton>
+              ) : (
+                spaceSwitcherTrigger
+              )}
+            </div>
+            <h1 className="m-0 hidden truncate text-sm font-semibold text-foreground md:block">
+              {headerTitle}
+            </h1>
+            {isSettingsRoute && (
+              <h1 className="m-0 truncate text-sm font-semibold text-foreground md:hidden">
+                {headerTitle}
+              </h1>
             )}
-            <Button
-              variant="outline"
-              size="sm"
-              onClick={() => navigate("/download")}
-            >
-              {isZh ? "下载桌面端 / 手机端" : "Get desktop & mobile app"}
+          </div>
+          <div className="flex shrink-0 items-center gap-1.5">
+            {!isSettingsRoute && (
+              <IconButton
+                aria-label={isZh ? "新建" : "New"}
+                size="icon-sm"
+                className="md:hidden"
+                onClick={() => openCreateDialog(activeNav === "docs" ? "doc" : "task")}
+              >
+                <Plus className="size-4" />
+              </IconButton>
+            )}
+            <Button variant="outline" size="sm" onClick={() => navigate("/download")}>
+              {isZh ? "下载客户端" : "Get app"}
             </Button>
           </div>
         </header>
 
-        <main className="flex-1 overflow-y-auto p-4 sm:p-6">
+        {/* Mobile settings sub-nav strip when in Settings mode */}
+        {isSettingsRoute && (
+          <div className="flex shrink-0 items-center gap-1.5 overflow-x-auto border-b border-border bg-muted/30 px-3 py-2 md:hidden">
+            {[
+              { path: "/account", label: isZh ? "账号" : "Account", active: route.kind === "account" },
+              { path: "/invites", label: isZh ? "邀请" : "Invites", active: route.kind === "invites" },
+              { path: "/settings/notifications", label: isZh ? "通知" : "Alerts", active: route.kind === "notifications" },
+              { path: "/settings/agents", label: "MCP", active: route.kind === "mcp" },
+              { path: "/settings/api-keys", label: "API", active: route.kind === "api-keys" },
+              ...(uniqueOrgs[0]
+                ? [{ path: `/${uniqueOrgs[0].slug}/people`, label: isZh ? "组织" : "Org", active: route.kind === "org-people" || route.kind === "org-settings" }]
+                : []),
+            ].map((tab) => (
+              <Button
+                key={tab.path}
+                variant={tab.active ? "primary" : "ghost"}
+                size="xs"
+                className="shrink-0"
+                onClick={() => navigate(tab.path)}
+              >
+                {tab.label}
+              </Button>
+            ))}
+          </div>
+        )}
+
+        <main className="min-h-0 flex-1 overflow-x-hidden overflow-y-auto p-4 sm:p-6">
           {route.kind === "account" && (
             <CloudWebAccountView
               client={client}
               me={me}
               authConfig={authConfig}
-              onNavigate={openRoute}
+              onNavigate={navigate}
               onRefreshMe={bootstrap}
               onSignOut={handleSignOut}
             />
@@ -767,7 +973,7 @@ export function CloudWebShell() {
               client={client}
               orgSlug={route.org}
               currentUserId={me.user.id}
-              onNavigate={openRoute}
+              onNavigate={navigate}
               onWorkspaceChanged={() => loadWorkspaceData(activeTeamId)}
             />
           )}
@@ -775,7 +981,7 @@ export function CloudWebShell() {
             <CloudWebOrgSettingsView
               client={client}
               orgSlug={route.org}
-              onNavigate={openRoute}
+              onNavigate={navigate}
               onWorkspaceChanged={() => loadWorkspaceData(activeTeamId)}
             />
           )}
@@ -786,7 +992,7 @@ export function CloudWebShell() {
               teamHandle={route.team}
               teams={teams}
               currentUserId={me.user.id}
-              onNavigate={openRoute}
+              onNavigate={navigate}
               onWorkspaceChanged={() => loadWorkspaceData(activeTeamId)}
             />
           )}
@@ -796,25 +1002,53 @@ export function CloudWebShell() {
               orgSlug={route.org}
               teamHandle={route.team}
               teams={teams}
-              onNavigate={openRoute}
+              onNavigate={navigate}
               onWorkspaceChanged={() => loadWorkspaceData(activeTeamId)}
             />
           )}
+          {route.kind === "design-systems" && (
+            <CloudWebDesignSystemsView
+              client={client}
+              orgSlug={route.org}
+              teamHandle={route.team}
+              teams={teams}
+              onNavigate={navigate}
+            />
+          )}
+          {route.kind === "design-system-detail" && (
+            <CloudWebDesignSystemDetailView
+              client={client}
+              orgSlug={route.org}
+              teamHandle={route.team}
+              systemId={route.id}
+              teams={teams}
+              onNavigate={navigate}
+            />
+          )}
+          {route.kind === "agent-detail" && (
+            <CloudWebAgentDetailView
+              client={client}
+              agentKey={route.key}
+              needsYou={needsYou}
+              onNavigate={navigate}
+              onRefresh={() => loadWorkspaceData(activeTeamId)}
+            />
+          )}
           {route.kind === "activity-log" && (
-            <CloudWebActivityLogView client={client} onNavigate={openRoute} />
+            <CloudWebActivityLogView client={client} onNavigate={navigate} />
           )}
           {route.kind === "doc-detail" && (
-            <CloudWebDocDetailView client={client} docRef={route.ref} onNavigate={openRoute} />
+            <CloudWebDocDetailView client={client} docRef={route.ref} onNavigate={navigate} />
           )}
           {route.kind === "topics" && (
-            <CloudWebTopicsView client={client} orgSlug={route.org} onNavigate={openRoute} />
+            <CloudWebTopicsView client={client} orgSlug={route.org} onNavigate={navigate} />
           )}
           {route.kind === "topic-detail" && (
             <CloudWebTopicDetailView
               client={client}
               orgSlug={route.org}
               topicId={route.id}
-              onNavigate={openRoute}
+              onNavigate={navigate}
             />
           )}
           {route.kind === "reports" && (
@@ -823,7 +1057,7 @@ export function CloudWebShell() {
               orgSlug={route.org}
               teamHandle={route.team}
               teams={teams}
-              onNavigate={openRoute}
+              onNavigate={navigate}
             />
           )}
           {route.kind === "tags" && (
@@ -840,7 +1074,7 @@ export function CloudWebShell() {
               orgSlug={route.org}
               teamHandle={route.team}
               teams={teams}
-              onNavigate={openRoute}
+              onNavigate={navigate}
             />
           )}
 
@@ -872,11 +1106,17 @@ export function CloudWebShell() {
                               {item.taskTitle ?? (isZh ? "待你拍板" : "Decision needed")}
                             </CardFrameTitle>
                           </div>
-                          {item.agent && <Badge variant="outline" size="sm">{item.agent}</Badge>}
+                          {item.agent && (
+                            <Button
+                              variant="ghost"
+                              size="xs"
+                              onClick={() => navigate(`/agents/${encodeURIComponent(item.agent!)}`)}
+                            >
+                              {item.agent}
+                            </Button>
+                          )}
                         </div>
-                        {item.computer && (
-                          <CardFrameDescription>{item.computer}</CardFrameDescription>
-                        )}
+                        {item.computer && <CardFrameDescription>{item.computer}</CardFrameDescription>}
                       </CardFrameHeader>
                       <CardPanel className="space-y-3 p-4">
                         <p className="m-0 text-sm leading-relaxed text-foreground">
@@ -919,15 +1159,15 @@ export function CloudWebShell() {
 
           {isWorkspaceRoute && activeNav === "tasks" && (
             <div className="mx-auto grid max-w-5xl gap-5 lg:grid-cols-[1.2fr_1fr]">
-              <div className="space-y-4">
-                <form onSubmit={handleCreateTask} className="flex gap-2">
+              <div className="min-w-0 space-y-4">
+                <form onSubmit={handleCreateTask} className="flex min-w-0 gap-2">
                   <Input
                     value={newTaskTitle}
                     onChange={(e) => setNewTaskTitle(e.target.value)}
                     placeholder={isZh ? "新建任务，按回车快速添加…" : "Add a task and press Enter…"}
-                    className="flex-1"
+                    className="min-w-0 flex-1"
                   />
-                  <Button type="submit" variant="primary" size="default" disabled={creatingTask || !newTaskTitle.trim()}>
+                  <Button type="submit" variant="primary" size="default" className="shrink-0" disabled={creatingTask || !newTaskTitle.trim()}>
                     <Plus className="size-4" />
                     {isZh ? "新建" : "Add"}
                   </Button>
@@ -968,20 +1208,26 @@ export function CloudWebShell() {
                               <Button
                                 variant="ghost"
                                 size="sm"
-                                className="h-auto sm:h-auto min-w-0 flex-1 justify-start px-1 py-0 text-left font-normal"
-                                onClick={() => setSelectedTaskId(task.id)}
+                                className="h-auto sm:h-auto min-w-0 flex-1 justify-start overflow-hidden px-1 py-0 text-left font-normal"
+                                onClick={() => {
+                                  if (typeof window !== "undefined" && window.innerWidth < 1024) {
+                                    navigate(`/p/${encodeURIComponent(task.ref || task.id)}`);
+                                  } else {
+                                    setSelectedTaskId(task.id);
+                                  }
+                                }}
                               >
                                 {task.ref && (
-                                  <span className="mr-2 font-mono text-xs text-muted-foreground">
+                                  <span className="mr-2 shrink-0 font-mono text-xs text-muted-foreground">
                                     {task.ref}
                                   </span>
                                 )}
-                                <span className={`truncate text-sm ${done ? "line-through text-muted-foreground" : "text-foreground"}`}>
+                                <span className={`min-w-0 flex-1 truncate text-sm ${done ? "line-through text-muted-foreground" : "text-foreground"}`}>
                                   {task.title}
                                 </span>
                               </Button>
                             </div>
-                            <Badge variant={done ? "success" : "secondary"} size="sm">
+                            <Badge variant={done ? "success" : "secondary"} size="sm" className="shrink-0">
                               {task.status}
                             </Badge>
                           </div>
@@ -1006,7 +1252,7 @@ export function CloudWebShell() {
                         <Button
                           variant="ghost"
                           size="xs"
-                          onClick={() => openRoute(`/p/${encodeURIComponent(selectedTask.ref || selectedTask.id)}`)}
+                          onClick={() => navigate(`/p/${encodeURIComponent(selectedTask.ref || selectedTask.id)}`)}
                         >
                           <ExternalLink className="size-3" />
                           {isZh ? "详情与评论" : "Open"}
@@ -1060,7 +1306,7 @@ export function CloudWebShell() {
                           <Button
                             variant="outline"
                             size="xs"
-                            onClick={() => openRoute(`/p/${encodeURIComponent(selectedDoc.ref || selectedDoc.id)}`)}
+                            onClick={() => navigate(`/p/${encodeURIComponent(selectedDoc.ref || selectedDoc.id)}`)}
                           >
                             <ExternalLink className="size-3" />
                             {isZh ? "全文 / 分享 / 评论" : "Open doc"}
@@ -1121,7 +1367,120 @@ export function CloudWebShell() {
             </div>
           )}
         </main>
+
+        {/* Mobile bottom Tab Bar — matches PrecisionMobileShell */}
+        <nav
+          aria-label="Mobile navigation"
+          className="grid shrink-0 grid-cols-5 border-t border-border bg-background px-1 py-1.5 md:hidden"
+        >
+          {[
+            {
+              id: "needs-you",
+              label: isZh ? "待处理" : "Needs",
+              icon: Bell,
+              active: isWorkspaceRoute && activeNav === "needs-you",
+              badge: needsYou.length > 0 ? needsYou.length : null,
+              onClick: () => openWorkspaceNav("needs-you"),
+            },
+            {
+              id: "tasks",
+              label: isZh ? "任务" : "Tasks",
+              icon: CheckSquare,
+              active: isWorkspaceRoute && activeNav === "tasks",
+              badge: null,
+              onClick: () => openWorkspaceNav("tasks"),
+            },
+            {
+              id: "docs",
+              label: isZh ? "文档" : "Docs",
+              icon: Shapes,
+              active: isWorkspaceRoute && activeNav === "docs",
+              badge: null,
+              onClick: () => openWorkspaceNav("docs"),
+            },
+            {
+              id: "computers",
+              label: isZh ? "电脑" : "Hubs",
+              icon: Laptop,
+              active: isWorkspaceRoute && activeNav === "computers",
+              badge: null,
+              onClick: () => openWorkspaceNav("computers"),
+            },
+            {
+              id: "settings",
+              label: isZh ? "设置" : "Settings",
+              icon: Settings,
+              active: isSettingsRoute,
+              badge: null,
+              onClick: () => navigate("/account"),
+            },
+          ].map((tab) => {
+            const Icon = tab.icon;
+            return (
+              <UnstyledAction
+                key={tab.id}
+                onClick={tab.onClick}
+                className={`relative flex flex-col items-center justify-center gap-0.5 rounded-lg py-1 text-[10px] font-medium transition-colors ${
+                  tab.active ? "text-foreground" : "text-muted-foreground"
+                }`}
+              >
+                <div className="relative">
+                  <Icon className="size-4.5" />
+                  {tab.badge !== null && (
+                    <span className="absolute -top-1 -right-2 flex h-3.5 min-w-3.5 items-center justify-center rounded-full bg-amber-500 px-1 text-[9px] font-semibold text-white">
+                      {tab.badge}
+                    </span>
+                  )}
+                </div>
+                <span>{tab.label}</span>
+              </UnstyledAction>
+            );
+          })}
+        </nav>
       </div>
+
+      {/* Quick Create Task / Doc Dialog */}
+      <Dialog open={createDialogKind !== null} onOpenChange={(open) => { if (!open) setCreateDialogKind(null); }}>
+        <DialogHeader>
+          <DialogTitle>
+            {createDialogKind === "doc"
+              ? isZh
+                ? "新建文档"
+                : "New Document"
+              : isZh
+                ? "新建任务"
+                : "New Task"}
+          </DialogTitle>
+          <DialogDescription>
+            {isZh ? `将创建在「${activeTeamName}」中。` : `Will be added to ${activeTeamName}.`}
+          </DialogDescription>
+        </DialogHeader>
+        <form onSubmit={handleDialogCreate}>
+          <DialogBody className="space-y-3">
+            <Input
+              value={dialogTitle}
+              onChange={(e) => setDialogTitle(e.target.value)}
+              placeholder={createDialogKind === "doc" ? (isZh ? "文档标题…" : "Document title…") : isZh ? "任务标题…" : "Task title…"}
+              required
+              autoFocus
+            />
+            <Textarea
+              value={dialogBody}
+              onChange={(e) => setDialogBody(e.target.value)}
+              rows={4}
+              placeholder={isZh ? "补充说明或 Markdown 正文（可选）…" : "Details or Markdown content (optional)…"}
+            />
+          </DialogBody>
+          <DialogFooter>
+            <Button type="button" variant="ghost" size="sm" onClick={() => setCreateDialogKind(null)}>
+              {isZh ? "取消" : "Cancel"}
+            </Button>
+            <Button type="submit" variant="primary" size="sm" disabled={dialogBusy || !dialogTitle.trim()}>
+              {dialogBusy ? (isZh ? "创建中…" : "Creating…") : isZh ? "创建" : "Create"}
+            </Button>
+          </DialogFooter>
+        </form>
+      </Dialog>
     </div>
   );
 }

@@ -171,4 +171,31 @@ describe("createCloudWebClient", () => {
     expect((await client.listArchived("personal")).tasks).toHaveLength(1);
     expect((await client.listActivityLog({ via: "mcp" })).activities).toHaveLength(1);
   });
+
+  it("supports design-systems CRUD and hub-runs listing", async () => {
+    const fetchMock = vi.fn<typeof fetch>(async (url) => {
+      const s = String(url);
+      if (s.endsWith("/design-systems")) {
+        return new Response(
+          JSON.stringify({ designSystems: [{ id: "ds1", name: "Offdesk Coss", description: null, version: 2, default: true, counts: { colors: 12 } }] }),
+          { status: 200 },
+        );
+      }
+      if (s.endsWith("/api/design-systems/ds1")) {
+        return new Response(
+          JSON.stringify({ id: "ds1", name: "Offdesk Coss", description: null, version: 2, default: true, counts: {}, readme: "# Tokens", tokens: null, components: [] }),
+          { status: 200 },
+        );
+      }
+      if (s.includes("/api/hub-runs")) {
+        return new Response(JSON.stringify([{ id: "run1", agent: "claude", status: "working", machine: { id: "m1", name: "Mac Studio" } }]), { status: 200 });
+      }
+      return new Response(JSON.stringify({ deleted: true }), { status: 200 });
+    });
+
+    const client = createCloudWebClient({ apiOrigin: "https://offdesk.so", fetchImpl: fetchMock });
+    expect(await client.listDesignSystems("t1")).toHaveLength(1);
+    expect((await client.getDesignSystem("ds1")).readme).toBe("# Tokens");
+    expect(await client.listHubRuns()).toHaveLength(1);
+  });
 });

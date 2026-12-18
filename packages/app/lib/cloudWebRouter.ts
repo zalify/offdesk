@@ -26,6 +26,9 @@ export type CloudWebRoute =
   | { kind: "archive"; org: string | null; team: string | null }
   | { kind: "topics"; org: string }
   | { kind: "topic-detail"; org: string; id: string }
+  | { kind: "design-systems"; org: string; team: string }
+  | { kind: "design-system-detail"; org: string; team: string; id: string }
+  | { kind: "agent-detail"; key: string }
   | { kind: "workspace"; pathname: string };
 
 const RESERVED_TOP_SEGMENTS = new Set([
@@ -244,7 +247,46 @@ export function matchCloudWebRoute(pathname: string, search = ""): CloudWebRoute
     }
   }
 
+  const dsListMatch = /^\/([^/]+)\/([^/]+)\/design-systems$/.exec(cleanPath);
+  if (dsListMatch?.[1] && dsListMatch?.[2]) {
+    const org = decodeURIComponent(dsListMatch[1]).toLowerCase();
+    const team = decodeURIComponent(dsListMatch[2]).toLowerCase();
+    if (!RESERVED_TOP_SEGMENTS.has(org)) {
+      return { kind: "design-systems", org, team };
+    }
+  }
+
+  const dsDetailMatch = /^\/([^/]+)\/([^/]+)\/design-systems\/([^/]+)$/.exec(cleanPath);
+  if (dsDetailMatch?.[1] && dsDetailMatch?.[2] && dsDetailMatch?.[3]) {
+    const org = decodeURIComponent(dsDetailMatch[1]).toLowerCase();
+    const team = decodeURIComponent(dsDetailMatch[2]).toLowerCase();
+    if (!RESERVED_TOP_SEGMENTS.has(org)) {
+      return { kind: "design-system-detail", org, team, id: decodeURIComponent(dsDetailMatch[3]) };
+    }
+  }
+
+  const agentMatch = /^\/agents\/(.+)$/.exec(cleanPath);
+  if (agentMatch?.[1]) {
+    return { kind: "agent-detail", key: decodeURIComponent(agentMatch[1]) };
+  }
+
   return { kind: "workspace", pathname: cleanPath };
+}
+
+export function isSettingsCloudWebRoute(route: CloudWebRoute): boolean {
+  return (
+    route.kind === "account" ||
+    route.kind === "invites" ||
+    route.kind === "notifications" ||
+    route.kind === "mcp" ||
+    route.kind === "api-keys" ||
+    route.kind === "org-people" ||
+    route.kind === "org-settings" ||
+    route.kind === "team-members" ||
+    route.kind === "team-settings" ||
+    route.kind === "design-systems" ||
+    route.kind === "design-system-detail"
+  );
 }
 
 export function isPublicCloudWebRoute(route: CloudWebRoute): boolean {
