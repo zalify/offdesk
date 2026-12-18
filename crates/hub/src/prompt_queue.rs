@@ -186,6 +186,57 @@ impl MachineManager {
         db_queue::get_snapshot(&conn, user_id, terminal_id).map_err(|_| AnswerError::Internal)
     }
 
+    /// Inject structured TUI keys (e.g. `ask_question` arrows/space/Enter) directly into a
+    /// terminal via `HubToMachine::SendAgentKeys` (`tmux send-keys`), avoiding a fragile
+    /// short-lived `tmux attach-session` WebSocket.
+    pub async fn send_terminal_keys(
+        &self,
+        user_id: &str,
+        terminal_id: &str,
+        keys: Vec<AgentKey>,
+        device_id: Option<&str>,
+    ) -> Result<(), AnswerError> {
+        if !offdesk_protocol::validate_agent_keys(&keys) {
+            return Err(AnswerError::BadRequest("Invalid key sequence"));
+        }
+        let terminal = self
+            .find_user_terminal(user_id, terminal_id)
+            .await
+            .ok_or(AnswerError::NotFound)?;
+        let device = device_id.filter(|d| !d.is_empty());
+        if !control_action_allowed(
+            self.get_controller(user_id, &terminal.machine_id).as_deref(),
+            device,
+        ) {
+            return Err(AnswerError::Conflict("Take control of the machine first"));
+        }
+        let needs_tui_caps = keys.len() > 8
+            || keys
+                .iter()
+                .any(AgentKey::requires_tui_keys_capability);
+        if needs_tui_caps
+            && !self
+                .machine_supports(
+                    &terminal.machine_id,
+                    offdesk_protocol::AGENT_TUI_KEYS_CAPABILITY,
+                )
+                .await
+        {
+            return Err(AnswerError::Unavailable(
+                "Node does not support TUI navigation keys yet",
+            ));
+        }
+        self.send_to_machine(
+            &terminal.machine_id,
+            HubToMachine::SendAgentKeys {
+                terminal_id: terminal.id.clone(),
+                keys,
+            },
+        )
+        .await
+        .map_err(|_| AnswerError::Unavailable("The machine is offline"))
+    }
+
     /// "Stop & run" (`jump`): send Ctrl+C (`\x03`), pause briefly, then immediately
     /// dispatch the targeted queued prompt and unpause the queue.
     pub async fn jump_queued_prompt(

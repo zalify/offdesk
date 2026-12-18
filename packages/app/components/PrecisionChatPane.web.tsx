@@ -250,6 +250,7 @@ export interface PrecisionChatPaneProps {
   onOpenWorkItem?: (itemNumber: number) => void;
   answeredQuestions: Record<string, string>;
   answeredQuestionAt?: Record<string, number>;
+  questionErrorByMsgId?: Record<string, string | null>;
   /** Open agent run currently waiting on human approval/question/input in this terminal. */
   waitingRun?: AgentRunInfo | null;
   /** Request ID currently being answered (disables buttons while in flight). */
@@ -306,6 +307,7 @@ export function PrecisionChatPane({
   onOpenWorkItem,
   answeredQuestions,
   answeredQuestionAt,
+  questionErrorByMsgId,
   waitingRun = null,
   answeringRequestId = null,
   answerRequestError = null,
@@ -704,6 +706,7 @@ export function PrecisionChatPane({
                         questions={msg.questions}
                         answeredQuestions={answeredQuestions}
                         answeredAt={answeredQuestionAt?.[msg.id]}
+                        deliveryError={questionErrorByMsgId?.[msg.id] ?? null}
                         resolved={blocks.slice(blockIdx + 1).some((later) => {
                           if (later.kind === "tool-group") return true;
                           if (later.message.role !== "user") return true;
@@ -849,6 +852,7 @@ export function PrecisionChatPane({
       activeThread?.title,
       answeredQuestions,
       answeredQuestionAt,
+      questionErrorByMsgId,
       blocks,
       displayRef,
       expandedToolGroups,

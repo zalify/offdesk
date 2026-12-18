@@ -17,6 +17,118 @@ const TMUX_SOCKET_LEGACY: &str = "webmux";
 const TMUX_PREFIX_LEGACY: &str = "wmx_";
 
 static TMUX_NAMING: OnceLock<(&'static str, &'static str)> = OnceLock::new();
+static TMUX_BIN: OnceLock<PathBuf> = OnceLock::new();
+
+/// Path to the `tmux` executable to invoke. Defaults to `"tmux"` (resolved via
+/// `PATH`) unless `resolve_tmux_bin()` pinned a specific binary matching the
+/// version of an already-running `tmux -L <socket>` server.
+pub(crate) fn tmux_bin() -> &'static std::ffi::OsStr {
+    TMUX_BIN
+        .get()
+        .map(|p| p.as_os_str())
+        .unwrap_or_else(|| std::ffi::OsStr::new("tmux"))
+}
+
+fn parse_tmux_version(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let version = trimmed.strip_prefix("tmux ").unwrap_or(trimmed).trim();
+    (!version.is_empty()).then(|| version.to_string())
+}
+
+fn probe_tmux_version(bin: &std::path::Path) -> Option<String> {
+    let out = std::process::Command::new(bin).arg("-V").output().ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    parse_tmux_version(&String::from_utf8_lossy(&out.stdout))
+}
+
+fn candidate_tmux_paths() -> Vec<PathBuf> {
+    let mut candidates = Vec::new();
+    let mut push_unique = |path: PathBuf| {
+        if !candidates.contains(&path) {
+            candidates.push(path);
+        }
+    };
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(dir) = exe.parent() {
+            push_unique(dir.join("tmux"));
+        }
+    }
+    if let Some(path_var) = std::env::var_os("PATH") {
+        for dir in std::env::split_paths(&path_var) {
+            if !dir.as_os_str().is_empty() {
+                push_unique(dir.join("tmux"));
+            }
+        }
+    }
+    #[cfg(target_os = "macos")]
+    {
+        push_unique(PathBuf::from("/Applications/Offdesk.app/Contents/MacOS/tmux"));
+        push_unique(PathBuf::from(
+            "/Applications/Offdesk Dev.app/Contents/MacOS/tmux",
+        ));
+        if let Some(home) = dirs::home_dir() {
+            push_unique(home.join("Applications/Offdesk.app/Contents/MacOS/tmux"));
+            push_unique(home.join("Applications/Offdesk Dev.app/Contents/MacOS/tmux"));
+        }
+    }
+    candidates.into_iter().filter(|p| p.is_file()).collect()
+}
+
+fn select_matching_tmux_bin(
+    server_version: &str,
+    candidates: &[PathBuf],
+    probe: impl Fn(&std::path::Path) -> Option<String>,
+) -> Option<PathBuf> {
+    candidates
+        .iter()
+        .find(|path| probe(path.as_path()).as_deref() == Some(server_version))
+        .cloned()
+}
+
+/// When an existing `tmux -L <socket>` server was started by an older or bundled
+/// `tmux` binary (e.g. bundled `tmux 3.5a` while Homebrew later installed `tmux
+/// 3.7c` earlier in `PATH`), `tmux 3.7c attach-session` exits immediately with
+/// `open terminal failed: not a terminal`. Probe the running server's version
+/// and pin a matching `tmux` binary if the default `PATH` binary differs.
+fn resolve_tmux_bin() {
+    let out = std::process::Command::new("tmux")
+        .args(["-L", tmux_socket(), "display-message", "-p", "#{version}"])
+        .output();
+    let Ok(out) = out else { return };
+    if !out.status.success() {
+        return;
+    }
+    let Some(server_version) = parse_tmux_version(&String::from_utf8_lossy(&out.stdout)) else {
+        return;
+    };
+    let default_version = probe_tmux_version(std::path::Path::new("tmux"));
+    if default_version.as_deref() == Some(server_version.as_str()) {
+        return;
+    }
+    let candidates = candidate_tmux_paths();
+    if let Some(matched) =
+        select_matching_tmux_bin(&server_version, &candidates, probe_tmux_version)
+    {
+        tracing::warn!(
+            default_tmux = ?default_version,
+            server_version = %server_version,
+            matched = %matched.display(),
+            "tmux binary on PATH differs from running tmux server; pinning matching binary"
+        );
+        let _ = TMUX_BIN.set(matched);
+    } else {
+        tracing::warn!(
+            default_tmux = ?default_version,
+            server_version = %server_version,
+            "running tmux server version differs from PATH tmux and no matching binary was found"
+        );
+    }
+}
 
 /// Probe both sockets and pin the naming for the rest of the process.
 /// Called once from `PtyManager::new()`. Deliberately explicit rather than
@@ -201,6 +313,7 @@ impl PtyManager {
             );
         }
         resolve_tmux_naming();
+        resolve_tmux_bin();
         ensure_tmux_config();
         Self {
             codex_titles: Default::default(),
@@ -629,7 +742,7 @@ impl PtyManager {
         if !self.list_terminal_ids().iter().any(|terminal| terminal == id) {
             return Err(format!("no terminal {id}"));
         }
-        if keys.is_empty() || keys.len() > 8 || !keys.iter().all(AgentKey::is_allowed) {
+        if !offdesk_protocol::validate_agent_keys(keys) {
             return Err("keys not allowed".to_string());
         }
         #[cfg(unix)]
@@ -650,6 +763,10 @@ impl PtyManager {
                     after_text = false;
                     continue;
                 }
+                if let AgentKey::PauseMs(ms) = key {
+                    std::thread::sleep(std::time::Duration::from_millis(u64::from(*ms)));
+                    continue;
+                }
                 if after_text && matches!(key, AgentKey::Enter) {
                     std::thread::sleep(std::time::Duration::from_millis(150));
                 }
@@ -662,7 +779,12 @@ impl PtyManager {
                     AgentKey::Enter => crate::pty_daemon::write_input(id, b"\r")?,
                     AgentKey::Escape => crate::pty_daemon::write_input(id, b"\x1b")?,
                     AgentKey::CtrlC => crate::pty_daemon::write_input(id, b"\x03")?,
-                    AgentKey::Choose(_) => unreachable!(),
+                    AgentKey::Up => crate::pty_daemon::write_input(id, b"\x1b[A")?,
+                    AgentKey::Down => crate::pty_daemon::write_input(id, b"\x1b[B")?,
+                    AgentKey::Left => crate::pty_daemon::write_input(id, b"\x1b[D")?,
+                    AgentKey::Right => crate::pty_daemon::write_input(id, b"\x1b[C")?,
+                    AgentKey::Space => crate::pty_daemon::write_input(id, b" ")?,
+                    AgentKey::Choose(_) | AgentKey::PauseMs(_) => unreachable!(),
                 }
                 after_text = matches!(key, AgentKey::Text(_));
             }
@@ -674,6 +796,10 @@ impl PtyManager {
             if let AgentKey::Choose(label) = key {
                 self.choose(&target, label)?;
                 after_text = false;
+                continue;
+            }
+            if let AgentKey::PauseMs(ms) = key {
+                std::thread::sleep(std::time::Duration::from_millis(u64::from(*ms)));
                 continue;
             }
             if after_text && matches!(key, AgentKey::Enter) {
@@ -705,7 +831,12 @@ impl PtyManager {
                 AgentKey::Enter => (false, "Enter".to_string()),
                 AgentKey::Escape => (false, "Escape".to_string()),
                 AgentKey::CtrlC => (false, "C-c".to_string()),
-                AgentKey::Text(_) | AgentKey::Choose(_) => unreachable!(),
+                AgentKey::Up => (false, "Up".to_string()),
+                AgentKey::Down => (false, "Down".to_string()),
+                AgentKey::Left => (false, "Left".to_string()),
+                AgentKey::Right => (false, "Right".to_string()),
+                AgentKey::Space => (false, "Space".to_string()),
+                AgentKey::Text(_) | AgentKey::Choose(_) | AgentKey::PauseMs(_) => unreachable!(),
             };
             let mut args = vec!["-L", tmux_socket(), "send-keys", "-t", &target];
             if literal {
@@ -2387,7 +2518,7 @@ fn tmux_run_error(what: &str, error: &std::io::Error) -> String {
 
 /// Create a tmux Command with TERM set and our config file.
 fn tmux_cmd() -> std::process::Command {
-    let mut cmd = std::process::Command::new("tmux");
+    let mut cmd = std::process::Command::new(tmux_bin());
     set_term_env(&mut cmd);
     cmd.args(tmux_base_args());
     cmd
@@ -2443,10 +2574,11 @@ fn new_session_cmd(tmux_args: &[String]) -> std::process::Command {
 fn build_new_session_cmd(tmux_args: &[String], use_systemd_scope: bool) -> std::process::Command {
     let mut cmd = if use_systemd_scope {
         let mut cmd = std::process::Command::new("systemd-run");
-        cmd.args(["--user", "--scope", "--collect", "--quiet", "--", "tmux"]);
+        cmd.args(["--user", "--scope", "--collect", "--quiet", "--"]);
+        cmd.arg(tmux_bin());
         cmd
     } else {
-        std::process::Command::new("tmux")
+        std::process::Command::new(tmux_bin())
     };
     // --scope passes systemd-run's environment through to the child, so
     // setting TERM on this Command works for both variants.
@@ -2890,7 +3022,7 @@ pub fn spawn_tmux_attach(session_id: &str, cols: u16, rows: u16) -> Result<TmuxA
         .map_err(|e| format!("Failed to open pty: {}", e))?;
     let portable_pty::PtyPair { slave, master } = pair;
 
-    let mut cmd = CommandBuilder::new("tmux");
+    let mut cmd = CommandBuilder::new(tmux_bin());
     // -u for the same reason as in tmux_base_args: the attaching client is
     // what decides how the screen is drawn, and this one is always UTF-8.
     cmd.args(["-u", "-L", tmux_socket(), "attach-session", "-t", &tmux_name]);
@@ -3283,6 +3415,30 @@ mod tests {
             panes.get("ccc").and_then(|info| info.title.as_deref()),
             Some("real title")
         );
+    }
+
+    #[test]
+    fn select_matching_tmux_bin_picks_server_version_when_path_differs() {
+        assert_eq!(parse_tmux_version("tmux 3.7c\n").as_deref(), Some("3.7c"));
+        assert_eq!(parse_tmux_version("3.5a\n").as_deref(), Some("3.5a"));
+        assert_eq!(parse_tmux_version("   "), None);
+
+        let homebrew = PathBuf::from("/opt/homebrew/bin/tmux");
+        let bundled = PathBuf::from("/Applications/Offdesk Dev.app/Contents/MacOS/tmux");
+        let picked = select_matching_tmux_bin(
+            "3.5a",
+            &[homebrew.clone(), bundled.clone()],
+            |path| {
+                if path == homebrew.as_path() {
+                    Some("3.7c".to_string())
+                } else if path == bundled.as_path() {
+                    Some("3.5a".to_string())
+                } else {
+                    None
+                }
+            },
+        );
+        assert_eq!(picked, Some(bundled));
     }
 
     #[test]

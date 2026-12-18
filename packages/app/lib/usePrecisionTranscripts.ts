@@ -17,6 +17,7 @@ import {
   enqueueTerminalPrompt,
   getTerminalPromptQueue,
   removeQueuedTerminalPrompt,
+  sendTerminalKeys,
   steerTerminalPrompt,
   type QueuedPromptInfo,
 } from "@/lib/promptQueueApi";
@@ -30,6 +31,7 @@ import {
 import {
   buildQuestionKeystrokes,
   deliverTerminalKeystrokes,
+  keystrokeStepsToAgentKeys,
   type QuestionAnswerSelection,
 } from "@/lib/questionKeystrokes";
 import {
@@ -171,6 +173,9 @@ export function usePrecisionTranscripts({
   >({});
   const [answeredQuestionAt, setAnsweredQuestionAt] = useState<
     Record<string, number>
+  >({});
+  const [questionErrorByMsgId, setQuestionErrorByMsgId] = useState<
+    Record<string, string | null>
   >({});
   const [queuedByThread, setQueuedByThread] = useState<
     Record<string, QueuedPromptInfo[]>
@@ -776,7 +781,14 @@ export function usePrecisionTranscripts({
                 term.attention === "folder_trust"),
           ),
       );
-      if (hasOpenWaitingRequest) {
+      const waitingOnUnansweredQuestion =
+        lastMsg?.role === "tool" &&
+        (lastMsg.questions?.length ?? 0) > 0 &&
+        !lastMsg.questions!.every((_, idx) =>
+          Boolean(answeredQuestions[`${lastMsg.id}:${idx}`]),
+        );
+
+      if (hasOpenWaitingRequest || waitingOnUnansweredQuestion) {
         return {
           busy: false,
           phase: "idle",
@@ -879,6 +891,7 @@ export function usePrecisionTranscripts({
       };
     },
     [
+      answeredQuestions,
       backgroundTailByThread,
       hubSnapshot,
       interruptedAtByThread,
@@ -1296,6 +1309,28 @@ export function usePrecisionTranscripts({
     ) => {
       if (!machineId || steps.length === 0) return;
       const deviceId = getDeviceId();
+      const agentKeys = keystrokeStepsToAgentKeys(steps);
+      if (agentKeys && agentKeys.length > 0) {
+        await requestControl(machineId, deviceId).catch(() => {});
+        try {
+          await sendTerminalKeys(terminalId, agentKeys, deviceId);
+          return;
+        } catch (err) {
+          const status =
+            err && typeof err === "object" && "status" in err
+              ? Number((err as { status?: unknown }).status)
+              : 0;
+          const msg = err instanceof Error ? err.message : String(err);
+          const canFallbackToWs =
+            status === 404 ||
+            status === 405 ||
+            status === 501 ||
+            (status === 503 && /TUI navigation keys/i.test(msg));
+          if (!canFallbackToWs) {
+            throw err;
+          }
+        }
+      }
       await deliverTerminalKeystrokes({
         steps,
         prepareControl: () => requestControl(machineId, deviceId),
@@ -1327,6 +1362,9 @@ export function usePrecisionTranscripts({
         ...prev,
         [msgId]: prev[msgId] ?? submittedAt,
       }));
+      setQuestionErrorByMsgId((prev) =>
+        prev[msgId] ? { ...prev, [msgId]: null } : prev,
+      );
 
       const liveTerm = (hubSnapshot?.terminals ?? []).find(
         (t) => t.id === thread.id,
@@ -1352,9 +1390,15 @@ export function usePrecisionTranscripts({
         }));
         try {
           await sendRawTerminalKeystrokes(machineId, thread.id, steps);
-        } catch {
-          // Delivery failed even after retry — surface recovery buttons immediately
-          // instead of waiting for the stall timeout.
+        } catch (err) {
+          // Delivery failed even after retry — surface recovery buttons and reason
+          // immediately instead of waiting for the stall timeout.
+          const detail =
+            err instanceof Error ? err.message.trim() : String(err || "").trim();
+          setQuestionErrorByMsgId((prev) => ({
+            ...prev,
+            [msgId]: detail || "Terminal keystroke delivery failed",
+          }));
           setAnsweredQuestionAt((prev) => ({
             ...prev,
             [msgId]: 1,
@@ -1521,6 +1565,7 @@ export function usePrecisionTranscripts({
     usageByThread,
     answeredQuestions,
     answeredQuestionAt,
+    questionErrorByMsgId,
     queuedByThread,
     resolveThreadAgentActivity,
     sendPromptToLiveTerminal,

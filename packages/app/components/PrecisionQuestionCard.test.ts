@@ -165,4 +165,32 @@ describe("PrecisionQuestionCard", () => {
     expect(html).not.toContain('data-testid="question-resend-answer"');
     expect(html).not.toContain('data-testid="question-nudge-confirm"');
   });
+
+  it("surfaces deliveryError immediately in the recovery bar", () => {
+    const html = renderToStaticMarkup(
+      createElement(
+        I18nProvider,
+        null,
+        createElement(PrecisionQuestionCard, {
+          messageId: "msg-5",
+          resolved: false,
+          answeredQuestions: { "msg-5:0": "Yes" },
+          answeredAt: Date.now(),
+          deliveryError: "Terminal WebSocket closed",
+          questions: [
+            {
+              question: "Failed delivery question?",
+              multi_select: false,
+              options: [{ label: "Yes" }, { label: "No" }],
+            },
+          ],
+          onSubmitQuestions: () => {},
+          onNudgeConfirm: () => {},
+        }),
+      ),
+    );
+    expect(html).toContain("Terminal WebSocket closed");
+    expect(html).toContain('data-testid="question-resend-answer"');
+    expect(html).toContain('data-testid="question-nudge-confirm"');
+  });
 });

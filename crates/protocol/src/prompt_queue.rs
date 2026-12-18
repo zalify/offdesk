@@ -79,6 +79,15 @@ pub struct QueueActionRequest {
     pub device_id: Option<String>,
 }
 
+/// Send structured TUI keys (e.g. interactive `ask_question` selection or bare Enter)
+/// directly to a terminal via `HubToMachine::SendAgentKeys` (`tmux send-keys`).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct SendTerminalKeysRequest {
+    pub keys: Vec<crate::AgentKey>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub device_id: Option<String>,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

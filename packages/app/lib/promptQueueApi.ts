@@ -22,9 +22,27 @@ export interface TerminalQueueSnapshot {
   items: QueuedPromptInfo[];
 }
 
+export type AgentKeyPayload =
+  | { key: "text"; value: string }
+  | { key: "digit"; value: number }
+  | { key: "enter" }
+  | { key: "escape" }
+  | { key: "ctrl_c" }
+  | { key: "choose"; value: string }
+  | { key: "up" }
+  | { key: "down" }
+  | { key: "left" }
+  | { key: "right" }
+  | { key: "space" }
+  | { key: "pause_ms"; value: number };
+
 export function buildPromptQueuePath(terminalId: string, suffix = ""): string {
   const base = `/api/terminals/${encodeURIComponent(terminalId)}/queue`;
   return suffix ? `${base}/${suffix}` : base;
+}
+
+export function buildTerminalKeysPath(terminalId: string): string {
+  return `/api/terminals/${encodeURIComponent(terminalId)}/keys`;
 }
 
 function currentAuthToken(): string | null {
@@ -63,6 +81,9 @@ async function queueRequest<T>(
   if (!res.ok) {
     const text = await res.text();
     throw new ApiError(res.status, text);
+  }
+  if (res.status === 204) {
+    return undefined as T;
   }
   return (await res.json()) as T;
 }
@@ -110,6 +131,16 @@ export const resumeTerminalPromptQueue = (terminalId: string, deviceId?: string)
 
 export const discardTerminalPromptQueue = (terminalId: string) =>
   queueRequest<TerminalQueueSnapshot>("POST", buildPromptQueuePath(terminalId, "discard"));
+
+export const sendTerminalKeys = (
+  terminalId: string,
+  keys: readonly AgentKeyPayload[],
+  deviceId?: string,
+) =>
+  queueRequest<void>("POST", buildTerminalKeysPath(terminalId), {
+    keys,
+    ...(deviceId ? { device_id: deviceId } : {}),
+  });
 
 /** Pure helper to move an item up or down by one slot and return the new id order. */
 export function moveQueueItem(
