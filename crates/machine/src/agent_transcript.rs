@@ -582,6 +582,21 @@ pub fn parse(format: Format, bytes: &[u8], base: u64, skip_first: bool) -> Vec<A
         let Ok(value) = serde_json::from_slice::<Value>(line) else {
             continue;
         };
+        if format == Format::Antigravity
+            && value.get("type").and_then(Value::as_str) == Some("GENERIC")
+            && value.get("status").and_then(Value::as_str) == Some("INVALID")
+        {
+            // Antigravity logs rejected tool calls (e.g. schema validation failure on
+            // `ask_question`) as a PLANNER_RESPONSE followed immediately by a GENERIC
+            // step with `status: "INVALID"`. Drop the rejected interactive question
+            // card so the user never sees duplicate cards when the model retries.
+            if messages.last().is_some_and(|m: &AgentMessage| {
+                m.role == AgentMessageRole::Tool && m.questions.is_some()
+            }) {
+                messages.pop();
+            }
+            continue;
+        }
         let entries = match format {
             Format::Claude => claude_entries_rich(&value),
             Format::Codex => codex_entries_rich(&value),
@@ -1267,6 +1282,55 @@ mod tests {
 
     fn parse_agy(values: &[Value]) -> Vec<AgentMessage> {
         parse(Format::Antigravity, &lines(values), 0, false)
+    }
+
+    #[test]
+    fn agy_drops_invalid_ask_question_followed_by_valid_retry() {
+        let messages = parse_agy(&[
+            serde_json::json!({
+                "source": "MODEL",
+                "type": "PLANNER_RESPONSE",
+                "status": "DONE",
+                "tool_calls": [{
+                    "name": "ask_question",
+                    "args": {
+                        "questions": [{
+                            "question": "Pick one?",
+                            "options": [{"label": "A"}, {"label": "B"}]
+                        }]
+                    }
+                }]
+            }),
+            serde_json::json!({
+                "source": "MODEL",
+                "type": "GENERIC",
+                "status": "INVALID",
+                "error": "invalid arguments: got object, want string"
+            }),
+            serde_json::json!({
+                "source": "MODEL",
+                "type": "PLANNER_RESPONSE",
+                "status": "DONE",
+                "tool_calls": [{
+                    "name": "ask_question",
+                    "args": {
+                        "questions": [{
+                            "question": "Pick one?",
+                            "options": ["A", "B"]
+                        }]
+                    }
+                }]
+            }),
+        ]);
+        let question_msgs: Vec<_> = messages
+            .iter()
+            .filter(|m| m.questions.is_some())
+            .collect();
+        assert_eq!(question_msgs.len(), 1);
+        assert_eq!(
+            question_msgs[0].questions.as_ref().unwrap()[0].options[0].label,
+            "A"
+        );
     }
 
     #[test]

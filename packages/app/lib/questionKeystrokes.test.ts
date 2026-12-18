@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   buildQuestionKeystrokes,
   deliverTerminalKeystrokes,
+  keystrokeStepsToAgentKeys,
   type KeystrokeSocketLike,
 } from "./questionKeystrokes";
 import type { TerminalTranscriptQuestion } from "./terminalTranscriptApi";
@@ -327,5 +328,28 @@ describe("deliverTerminalKeystrokes", () => {
     await promise;
     expect(resolved).toBe(true);
     expect(socket.closed).toBe(true);
+  });
+});
+
+describe("keystrokeStepsToAgentKeys", () => {
+  it("maps arrow/space/enter steps and inter-step delays to AgentKey payloads", () => {
+    const keys = keystrokeStepsToAgentKeys([
+      { data: "\x1b[B", delayAfterMs: 70 },
+      { data: " ", delayAfterMs: 90 },
+      { data: "\r", delayAfterMs: 480 },
+    ]);
+    expect(keys).toEqual([
+      { key: "down" },
+      { key: "pause_ms", value: 70 },
+      { key: "space" },
+      { key: "pause_ms", value: 90 },
+      { key: "enter" },
+    ]);
+  });
+
+  it("returns null for unrepresentable raw bytes", () => {
+    expect(
+      keystrokeStepsToAgentKeys([{ data: "\x07", delayAfterMs: 50 }]),
+    ).toBeNull();
   });
 });

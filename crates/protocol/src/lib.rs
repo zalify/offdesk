@@ -20,7 +20,7 @@ pub use orchestration::{
 };
 pub use prompt_queue::{
     EnqueuePromptRequest, QueueActionRequest, QueuedPromptInfo, QueuedPromptStatus,
-    ReorderQueueRequest, SteerPromptRequest, TerminalQueueSnapshot,
+    ReorderQueueRequest, SendTerminalKeysRequest, SteerPromptRequest, TerminalQueueSnapshot,
 };
 pub use task_ref::{
     FileGitStatus, LocalTaskRef, LocalTaskRefRecord, DEFAULT_LOCAL_TASK_PREFIX,
@@ -642,6 +642,16 @@ pub const AGENT_KEYS_CAPABILITY: &str = "agent-keys-v1";
 /// A node that types `AgentKey::Choose`: it reads the screen to move a menu's highlight.
 pub const AGENT_CHOOSE_CAPABILITY: &str = "agent-choose-v1";
 
+/// A node that types interactive TUI navigation/selection keys (`Up`, `Down`,
+/// `Left`, `Right`, `Space`, `PauseMs`) and multi-question batches (up to 64 keys).
+pub const AGENT_TUI_KEYS_CAPABILITY: &str = "agent-tui-keys-v1";
+
+/// Maximum number of keys in a single `SendAgentKeys` batch.
+pub const MAX_AGENT_KEYS: usize = 64;
+
+/// Maximum cumulative `PauseMs` across a single `SendAgentKeys` batch.
+pub const MAX_AGENT_KEYS_PAUSE_MS: u32 = 10_000;
+
 /// Context depth for local AI-assisted task creation (`HubToMachine::DraftTask`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -750,6 +760,14 @@ pub enum AgentKey {
     /// Highlight the menu option whose line reads this, then Enter: for menus without
     /// numbers. The node finds it on the screen (nodes with AGENT_CHOOSE_CAPABILITY).
     Choose(String),
+    /// Interactive TUI navigation & toggle keys (nodes with AGENT_TUI_KEYS_CAPABILITY).
+    Up,
+    Down,
+    Left,
+    Right,
+    Space,
+    /// Pause in milliseconds (10..=2000) between TUI question transitions.
+    PauseMs(u16),
 }
 
 impl AgentKey {
@@ -760,12 +778,54 @@ impl AgentKey {
                 !text.is_empty() && text.chars().count() <= 2000 && !text.chars().any(char::is_control)
             }
             AgentKey::Digit(digit) => (1..=9).contains(digit),
-            AgentKey::Enter | AgentKey::Escape | AgentKey::CtrlC => true,
+            AgentKey::Enter
+            | AgentKey::Escape
+            | AgentKey::CtrlC
+            | AgentKey::Up
+            | AgentKey::Down
+            | AgentKey::Left
+            | AgentKey::Right
+            | AgentKey::Space => true,
+            AgentKey::PauseMs(ms) => (10..=2_000).contains(ms),
             AgentKey::Choose(label) => {
                 !label.trim().is_empty() && label.chars().count() <= 200 && !label.chars().any(char::is_control)
             }
         }
     }
+
+    /// True when this key requires a node advertising `AGENT_TUI_KEYS_CAPABILITY`.
+    pub fn requires_tui_keys_capability(&self) -> bool {
+        matches!(
+            self,
+            AgentKey::Up
+                | AgentKey::Down
+                | AgentKey::Left
+                | AgentKey::Right
+                | AgentKey::Space
+                | AgentKey::PauseMs(_)
+        )
+    }
+}
+
+/// Validates a `SendAgentKeys` batch: non-empty, within max length, every key allowed,
+/// and total pause duration bounded.
+pub fn validate_agent_keys(keys: &[AgentKey]) -> bool {
+    if keys.is_empty() || keys.len() > MAX_AGENT_KEYS {
+        return false;
+    }
+    let mut total_pause_ms: u32 = 0;
+    for key in keys {
+        if !key.is_allowed() {
+            return false;
+        }
+        if let AgentKey::PauseMs(ms) = key {
+            total_pause_ms = total_pause_ms.saturating_add(u32::from(*ms));
+            if total_pause_ms > MAX_AGENT_KEYS_PAUSE_MS {
+                return false;
+            }
+        }
+    }
+    true
 }
 
 /// A person's answer to a run's open request (`POST /api/agent-runs/{id}/answer`).

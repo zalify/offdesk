@@ -6,8 +6,8 @@ use axum::{
     Router,
 };
 use offdesk_protocol::{
-    EnqueuePromptRequest, QueueActionRequest, ReorderQueueRequest, SteerPromptRequest,
-    TerminalQueueSnapshot,
+    EnqueuePromptRequest, QueueActionRequest, ReorderQueueRequest, SendTerminalKeysRequest,
+    SteerPromptRequest, TerminalQueueSnapshot,
 };
 
 use crate::auth::AuthUser;
@@ -44,6 +44,10 @@ pub fn router() -> Router<AppState> {
         .route(
             "/api/terminals/{terminal_id}/queue/discard",
             post(discard_queue),
+        )
+        .route(
+            "/api/terminals/{terminal_id}/keys",
+            post(send_terminal_keys),
         )
 }
 
@@ -193,6 +197,25 @@ async fn steer_prompt(
         )
         .await
         .map(Json)
+        .map_err(map_answer_error)
+}
+
+async fn send_terminal_keys(
+    State(state): State<AppState>,
+    auth_user: AuthUser,
+    Path(terminal_id): Path<String>,
+    Json(req): Json<SendTerminalKeysRequest>,
+) -> Result<StatusCode, Response> {
+    state
+        .manager
+        .send_terminal_keys(
+            &auth_user.user_id,
+            &terminal_id,
+            req.keys,
+            req.device_id.as_deref(),
+        )
+        .await
+        .map(|()| StatusCode::NO_CONTENT)
         .map_err(map_answer_error)
 }
 
@@ -576,5 +599,138 @@ mod tests {
 
         // Suppress unused import warning while exercising AgentSignal/AgentReportKind
         let _ = (AgentSignal::Idle, AgentReportKind::Blocked);
+    }
+
+    #[tokio::test]
+    async fn send_terminal_keys_enforces_capability_and_dispatches_send_agent_keys() {
+        let (state, token_a, token_b) = test_state();
+        let mut rx = register_terminal(&state).await;
+
+        // Cross-user isolation
+        let (status, _) = call(
+            &state,
+            &token_b,
+            "POST",
+            "/api/terminals/term-1/keys",
+            Some(serde_json::json!({ "keys": [{ "key": "enter" }], "device_id": "cli-test" })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+
+        // Missing control lease -> 409 Conflict
+        let (status, _) = call(
+            &state,
+            &token_a,
+            "POST",
+            "/api/terminals/term-1/keys",
+            Some(serde_json::json!({ "keys": [{ "key": "enter" }] })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::CONFLICT);
+
+        // Old node without AGENT_TUI_KEYS_CAPABILITY still accepts bare Enter
+        let (status, _) = call(
+            &state,
+            &token_a,
+            "POST",
+            "/api/terminals/term-1/keys",
+            Some(serde_json::json!({ "keys": [{ "key": "enter" }], "device_id": "cli-test" })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::NO_CONTENT);
+        let Some(HubToMachine::SendAgentKeys { terminal_id, keys }) = rx.recv().await else {
+            panic!("expected SendAgentKeys for bare Enter");
+        };
+        assert_eq!(terminal_id, "term-1");
+        assert_eq!(keys, vec![AgentKey::Enter]);
+
+        // Old node without AGENT_TUI_KEYS_CAPABILITY rejects Down/PauseMs with 503 so client falls back to WS
+        let (status, _) = call(
+            &state,
+            &token_a,
+            "POST",
+            "/api/terminals/term-1/keys",
+            Some(serde_json::json!({
+                "keys": [{ "key": "down" }, { "key": "pause_ms", "value": 70 }, { "key": "enter" }],
+                "device_id": "cli-test"
+            })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+
+        // Re-register machine advertising AGENT_TUI_KEYS_CAPABILITY
+        let (_, mut rx2) = state
+            .manager
+            .register_machine_with_capabilities(
+                MachineInfo {
+                    id: "machine-a".into(),
+                    name: "machine-a".into(),
+                    os: "macos".into(),
+                    home_dir: "/tmp".into(),
+                    production: false,
+                },
+                Some("user-a".into()),
+                vec![
+                    AGENT_KEYS_CAPABILITY.to_string(),
+                    offdesk_protocol::AGENT_TUI_KEYS_CAPABILITY.to_string(),
+                ],
+            )
+            .await;
+        state
+            .manager
+            .handle_machine_message(
+                "machine-a",
+                MachineToHub::ExistingTerminals {
+                    terminals: vec![TerminalInfo {
+                        id: "term-1".into(),
+                        machine_id: "machine-a".into(),
+                        title: "agy".into(),
+                        cwd: "/tmp".into(),
+                        title_source: TerminalTitleSource::None,
+                        workspace_group_id: None,
+                        cols: 120,
+                        rows: 36,
+                        reachable: true,
+                        attention: None,
+                        opened_by: None,
+                        last_activity_ms: None,
+                        custom_title: None,
+                    }],
+                },
+            )
+            .await;
+
+        let (status, _) = call(
+            &state,
+            &token_a,
+            "POST",
+            "/api/terminals/term-1/keys",
+            Some(serde_json::json!({
+                "keys": [
+                    { "key": "down" },
+                    { "key": "pause_ms", "value": 70 },
+                    { "key": "down" },
+                    { "key": "pause_ms", "value": 70 },
+                    { "key": "enter" }
+                ],
+                "device_id": "cli-test"
+            })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::NO_CONTENT);
+        let Some(HubToMachine::SendAgentKeys { terminal_id, keys }) = rx2.recv().await else {
+            panic!("expected SendAgentKeys for TUI keys");
+        };
+        assert_eq!(terminal_id, "term-1");
+        assert_eq!(
+            keys,
+            vec![
+                AgentKey::Down,
+                AgentKey::PauseMs(70),
+                AgentKey::Down,
+                AgentKey::PauseMs(70),
+                AgentKey::Enter,
+            ]
+        );
     }
 }

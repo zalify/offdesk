@@ -387,4 +387,66 @@ describe("buildThreadLiveActivityMap", () => {
       isTooling: true,
     });
   });
+
+  it("marks unanswered trailing ask_question card as waiting instead of spinning working", () => {
+    const snapshot: BrowserStateSnapshot = {
+      snapshot_seq: 4,
+      machines: [],
+      terminals: [
+        {
+          id: "t-ask",
+          machine_id: "mac-1",
+          title: "agy",
+          cwd: "/srv/app",
+          cols: 120,
+          rows: 30,
+          reachable: true,
+          last_activity_ms: now - 2_000,
+        },
+      ],
+      machine_stats: [],
+      control_leases: [],
+      agent_runs: [
+        {
+          id: "r-ask",
+          machine_id: "mac-1",
+          terminal_id: "t-ask",
+          agent: "antigravity",
+          cwd: "/srv/app",
+          status: "working",
+          started_at_ms: now - 20_000,
+          updated_at_ms: now - 2_000,
+        },
+      ],
+    };
+
+    const map = buildThreadLiveActivityMap({
+      threads: [makeThread("t-ask", "ODK重构", now - 2_000)],
+      hubSnapshot: snapshot,
+      transcriptsByThread: {
+        "t-ask": [
+          {
+            id: "m-ask",
+            role: "tool",
+            tool_name: "ask_question",
+            text: "ask_question",
+            at_ms: now - 5_000,
+            questions: [
+              {
+                question: "Pick one",
+                options: [{ label: "A" }, { label: "B" }],
+              },
+            ],
+          },
+        ],
+      },
+      isZh: true,
+      nowMs: now,
+    });
+
+    expect(map.get("t-ask")).toMatchObject({
+      state: "waiting",
+      summary: "等你回复问题",
+    });
+  });
 });

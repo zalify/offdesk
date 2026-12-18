@@ -18,6 +18,8 @@ export interface PrecisionQuestionCardProps {
   answeredQuestions: Record<string, string>;
   /** Epoch ms when this question card was answered (used so recovery bar survives tab remounts). */
   answeredAt?: number;
+  /** Non-empty when keystroke delivery threw an error (surfaces immediately in recovery bar). */
+  deliveryError?: string | null;
   /** True when subsequent messages/tool calls already exist in the transcript after this question. */
   resolved?: boolean;
   onSubmitQuestions: (
@@ -49,6 +51,7 @@ export function PrecisionQuestionCard({
   questions,
   answeredQuestions,
   answeredAt,
+  deliveryError = null,
   resolved = false,
   onSubmitQuestions,
   onNudgeConfirm,
@@ -370,20 +373,29 @@ export function PrecisionQuestionCard({
         </div>
       ) : null}
 
-      {waitingAfterSubmit && showNudge ? (
+      {waitingAfterSubmit && (showNudge || Boolean(deliveryError)) ? (
         <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border-outline/60 pt-2">
-          <span className="text-[11.5px] text-foreground-muted">
-            {lastRecoveryKind === "resent"
+          <span
+            className={cn(
+              "text-[11.5px]",
+              deliveryError ? "text-danger" : "text-foreground-muted",
+            )}
+          >
+            {deliveryError
               ? isZh
-                ? "已重新发送所选答案，若终端仍等待确认可补发回车"
-                : "Answer re-sent. Tap Send Enter if the prompt is still waiting."
-              : lastRecoveryKind === "nudged"
+                ? `终端按键发送失败（${deliveryError}），请点击重新发送或补发回车`
+                : `Failed to deliver answer (${deliveryError}). Tap Resend or Send Enter.`
+              : lastRecoveryKind === "resent"
                 ? isZh
-                  ? "已补发回车，若终端仍停留在选项页可重新发送"
-                  : "Enter sent. Tap Resend if the option selection was missed."
-                : isZh
-                  ? "终端暂未收到确认？可重新发送选择或补发回车"
-                  : "No response yet? Resend your answer or send Enter."}
+                  ? "已重新发送所选答案，若终端仍等待确认可补发回车"
+                  : "Answer re-sent. Tap Send Enter if the prompt is still waiting."
+                : lastRecoveryKind === "nudged"
+                  ? isZh
+                    ? "已补发回车，若终端仍停留在选项页可重新发送"
+                    : "Enter sent. Tap Resend if the option selection was missed."
+                  : isZh
+                    ? "终端暂未收到确认？可重新发送选择或补发回车"
+                    : "No response yet? Resend your answer or send Enter."}
           </span>
           <div className="flex shrink-0 items-center gap-1.5">
             {canResend ? (

@@ -353,14 +353,24 @@ export function buildThreadLiveActivityMap({
       run?.request && !run.request.answer_sent_at_ms ? run.request : null;
     const termNeedsAttention =
       term?.attention === "confirmation" || term?.attention === "folder_trust";
-    if (openRequest || termNeedsAttention || run?.status === "waiting") {
+    const waitingOnQuestionCard =
+      lastMsg?.role === "tool" &&
+      (lastMsg.questions?.length ?? 0) > 0 &&
+      !isSending &&
+      (pendingSince === null || (lastMsgAt > 0 && pendingSince < lastMsgAt));
+    if (
+      openRequest ||
+      termNeedsAttention ||
+      run?.status === "waiting" ||
+      waitingOnQuestionCard
+    ) {
       const prompt = cleanSingleLine(openRequest?.prompt);
       const fallback =
         openRequest?.kind === "approval" || term?.attention === "confirmation"
           ? isZh
             ? "等待审批执行命令"
             : "Waiting for approval"
-          : openRequest?.kind === "question"
+          : openRequest?.kind === "question" || waitingOnQuestionCard
             ? isZh
               ? "等你回复问题"
               : "Waiting for your answer"
@@ -374,7 +384,11 @@ export function buildThreadLiveActivityMap({
       map.set(id, {
         state: "waiting",
         summary: prompt || fallback,
-        startedAtMs: openRequest?.created_at_ms ?? run?.updated_at_ms ?? null,
+        startedAtMs:
+          openRequest?.created_at_ms ??
+          (waitingOnQuestionCard ? lastMsgAt || null : null) ??
+          run?.updated_at_ms ??
+          null,
       });
       continue;
     }

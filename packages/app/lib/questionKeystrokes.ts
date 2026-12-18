@@ -1,3 +1,4 @@
+import type { AgentKeyPayload } from "./promptQueueApi";
 import type { TerminalTranscriptQuestion } from "./terminalTranscriptApi";
 
 export interface QuestionAnswerSelection {
@@ -119,6 +120,62 @@ export function buildQuestionKeystrokes(
   }
 
   return steps;
+}
+
+/**
+ * Converts a `KeystrokeStep[]` sequence into structured `AgentKeyPayload[]` for
+ * `POST /api/terminals/{id}/keys` (`HubToMachine::SendAgentKeys` -> `tmux send-keys`).
+ * Returns `null` if any step cannot be represented as an allowed `AgentKey`.
+ */
+export function keystrokeStepsToAgentKeys(
+  steps: readonly KeystrokeStep[],
+): AgentKeyPayload[] | null {
+  if (steps.length === 0) return [];
+  const keys: AgentKeyPayload[] = [];
+  let totalPauseMs = 0;
+
+  for (let idx = 0; idx < steps.length; idx++) {
+    const step = steps[idx];
+    if (!step) continue;
+    let mapped: AgentKeyPayload | null = null;
+    switch (step.data) {
+      case "\x1b[A":
+        mapped = { key: "up" };
+        break;
+      case "\x1b[B":
+        mapped = { key: "down" };
+        break;
+      case "\x1b[C":
+        mapped = { key: "right" };
+        break;
+      case "\x1b[D":
+        mapped = { key: "left" };
+        break;
+      case " ":
+        mapped = { key: "space" };
+        break;
+      case "\r":
+      case "\n":
+        mapped = { key: "enter" };
+        break;
+      case "\x1b":
+        mapped = { key: "escape" };
+        break;
+      default:
+        return null;
+    }
+    keys.push(mapped);
+    const isLast = idx === steps.length - 1;
+    if (!isLast && step.delayAfterMs >= 10) {
+      const clamped = Math.min(2000, Math.round(step.delayAfterMs));
+      totalPauseMs += clamped;
+      if (totalPauseMs > 10_000) return null;
+      keys.push({ key: "pause_ms", value: clamped });
+    }
+  }
+
+  if (keys.length === 0 || keys.length > 64) return null;
+  return keys;
 }
 
 export interface KeystrokeSocketLike {
