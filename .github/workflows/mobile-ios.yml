@@ -275,8 +275,13 @@ jobs:
             --apiKey "$APP_STORE_CONNECT_KEY_ID" \
             --apiIssuer "$APP_STORE_CONNECT_ISSUER_ID"
 
+      - name: Upload to the release
+        if: env.RELEASE_TAG != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release upload "$RELEASE_TAG" "${{ steps.ipa.outputs.path }}" --clobber
+
       - name: Enable internal TestFlight testing
-        if: github.event_name == 'workflow_dispatch' && env.RELEASE_TAG == ''
         env:
           APP_STORE_CONNECT_KEY_ID: ${{ secrets.APP_STORE_CONNECT_KEY_ID }}
           APP_STORE_CONNECT_ISSUER_ID: ${{ secrets.APP_STORE_CONNECT_ISSUER_ID }}
@@ -287,12 +292,6 @@ jobs:
           fi
           printf '%s' "${{ steps.version.outputs.build_number }}" > "$RUNNER_TEMP/build-number.txt"
           ruby scripts/testflight-internal.rb "$RUNNER_TEMP/build-number.txt"
-
-      - name: Upload to the release
-        if: env.RELEASE_TAG != ''
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: gh release upload "$RELEASE_TAG" "${{ steps.ipa.outputs.path }}" --clobber
 
   sign-prebuilt-rc:
     if: ${{ github.event_name == 'workflow_dispatch' && !inputs.tag && inputs.prebuilt_release && !inputs.existing_build }}
