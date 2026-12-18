@@ -13,6 +13,7 @@ import {
 } from "@/lib/imeGuard";
 import {
   ArrowUp,
+  AtSign,
   FileText,
   Image as ImageIcon,
   Loader2,
@@ -46,6 +47,15 @@ import {
 import { useQuery } from "@tanstack/react-query";
 import { listMachineAgents } from "@/lib/terminalBotsApi";
 import { isAbortError, uploadToDirectory } from "@/lib/fileManager";
+import {
+  applyAgentMention,
+  extractInlineMentionQuery,
+  filterMentionAgents,
+  parseLeadingAgentDispatch,
+  resolveAgentHandle,
+  stripLeadingAgentMention,
+} from "@/lib/composerAgentMention";
+import type { PrecisionAgentMember } from "./PrecisionDesktopShell.web";
 import type { ConversationAgentBrand } from "./PrecisionAgentIcon.web";
 import {
   PrecisionComposerControls,
@@ -77,6 +87,7 @@ import {
   DialogHeader,
   DialogTitle,
   FileInput,
+  StatusDot,
   Textarea,
   UnstyledAction,
 } from "@/components/odk-ui";
@@ -124,6 +135,15 @@ export interface PrecisionChatComposerProps {
   onSwitchModel?: (modelId: string, command: string) => void;
   onSwitchEffort?: (effortId: string, command: string) => void;
   onRunSlashCommand?: (command: string) => void;
+  /** Available AI Agents for `@agent` mention autocomplete & direct leading-`@` dispatch. */
+  agents?: readonly PrecisionAgentMember[];
+  /** Current thread's own Agent ID (if any), so `@self` sends normally in the current thread. */
+  activeAgentId?: string | null;
+  /** Dispatches a leading-`@agent` message directly to the target Agent with context. */
+  onDispatchToAgent?: (
+    agent: PrecisionAgentMember,
+    body: string,
+  ) => Promise<void> | void;
   attachNotice: string | null;
   onAttachNoticeChange: (next: string | null) => void;
   onResize?: () => void;
@@ -211,6 +231,9 @@ export function PrecisionChatComposer({
   onSwitchModel,
   onSwitchEffort,
   onRunSlashCommand,
+  agents = [],
+  activeAgentId = null,
+  onDispatchToAgent,
   attachNotice,
   onAttachNoticeChange,
   onResize,
@@ -265,6 +288,9 @@ export function PrecisionChatComposer({
   }>({});
   const [slashIndex, setSlashIndex] = useState(0);
   const [slashDismissed, setSlashDismissed] = useState(false);
+  const [cursorPos, setCursorPos] = useState<number>(composerValue.length);
+  const [mentionIndex, setMentionIndex] = useState(0);
+  const [mentionDismissed, setMentionDismissed] = useState(false);
   const [inlineConfirmCmd, setInlineConfirmCmd] = useState<string | null>(null);
 
   useEffect(() => {
@@ -711,8 +737,98 @@ export function PrecisionChatComposer({
     !hasUploading &&
     (composerValue.trim().length > 0 || doneAttachments.length > 0);
 
+  const inlineMentionMatch = useMemo(() => {
+    if (showInlineSlash || agents.length === 0) return null;
+    const effectivePos = Math.min(cursorPos, composerValue.length);
+    return extractInlineMentionQuery(composerValue, effectivePos);
+  }, [agents.length, composerValue, cursorPos, showInlineSlash]);
+
+  const filteredMentionAgents = useMemo(() => {
+    if (!inlineMentionMatch) return [];
+    return filterMentionAgents(agents, inlineMentionMatch.query).slice(0, 8);
+  }, [agents, inlineMentionMatch]);
+
+  const showInlineMention =
+    Boolean(inlineMentionMatch) &&
+    filteredMentionAgents.length > 0 &&
+    !mentionDismissed;
+
+  const leadingDispatch = useMemo(() => {
+    if (agents.length === 0) return null;
+    const parsed = parseLeadingAgentDispatch(composerValue, agents);
+    if (!parsed) return null;
+    if (activeAgentId && parsed.agent.id === activeAgentId) return null;
+    return parsed;
+  }, [activeAgentId, agents, composerValue]);
+
+  useEffect(() => {
+    setMentionIndex(0);
+    setMentionDismissed(false);
+  }, [inlineMentionMatch?.query, inlineMentionMatch?.start]);
+
+  const selectMentionAgent = useCallback(
+    (agent: PrecisionAgentMember) => {
+      if (!inlineMentionMatch) return;
+      const handle = resolveAgentHandle(agent);
+      const { nextValue, nextCursor } = applyAgentMention(
+        composerValue,
+        inlineMentionMatch,
+        handle,
+      );
+      onComposerChange(nextValue);
+      setCursorPos(nextCursor);
+      setMentionDismissed(true);
+      window.setTimeout(() => {
+        const ta = textareaRef.current;
+        if (ta) {
+          ta.focus();
+          ta.setSelectionRange(nextCursor, nextCursor);
+        }
+      }, 0);
+    },
+    [composerValue, inlineMentionMatch, onComposerChange],
+  );
+
+  const handleInsertAtTrigger = useCallback(() => {
+    const ta = textareaRef.current;
+    const pos = ta?.selectionStart ?? composerValue.length;
+    const before = composerValue.slice(0, pos);
+    const after = composerValue.slice(pos);
+    const needsSpace = before.length > 0 && !/\s$/.test(before);
+    const insert = needsSpace ? " @" : "@";
+    const nextValue = `${before}${insert}${after}`;
+    const nextPos = before.length + insert.length;
+    onComposerChange(nextValue);
+    setCursorPos(nextPos);
+    setMentionDismissed(false);
+    window.setTimeout(() => {
+      const el = textareaRef.current;
+      if (el) {
+        el.focus();
+        el.setSelectionRange(nextPos, nextPos);
+      }
+    }, 0);
+  }, [composerValue, onComposerChange]);
+
   const handleSubmit = useCallback(() => {
     if (!canSend) return;
+    if (leadingDispatch && onDispatchToAgent) {
+      const dispatchBody = composeMessageWithAttachments(
+        leadingDispatch.body,
+        doneAttachments,
+        isZh,
+      );
+      if (!dispatchBody) return;
+      for (const att of attachments) {
+        if (att.previewUrl) URL.revokeObjectURL(att.previewUrl);
+        uploadMapRef.current.delete(att.id);
+      }
+      updateAttachmentsForThread(threadKey, []);
+      onAttachNoticeChange(null);
+      onComposerChange("");
+      void onDispatchToAgent(leadingDispatch.agent, dispatchBody);
+      return;
+    }
     const finalText = composeMessageWithAttachments(
       composerValue,
       doneAttachments,
@@ -732,9 +848,12 @@ export function PrecisionChatComposer({
     composerValue,
     doneAttachments,
     isZh,
+    leadingDispatch,
     onAttachNoticeChange,
+    onComposerChange,
+    onDispatchToAgent,
     onSend,
-  onRetrySend,
+    onRetrySend,
     threadKey,
     updateAttachmentsForThread,
   ]);
@@ -749,6 +868,36 @@ export function PrecisionChatComposer({
         Date.now() - lastCompositionEndAtRef.current < 120
       ) {
         return;
+      }
+      if (showInlineMention && filteredMentionAgents.length > 0) {
+        if (e.key === "ArrowDown") {
+          e.preventDefault();
+          setMentionIndex((prev) => (prev + 1) % filteredMentionAgents.length);
+          return;
+        }
+        if (e.key === "ArrowUp") {
+          e.preventDefault();
+          setMentionIndex(
+            (prev) =>
+              (prev - 1 + filteredMentionAgents.length) %
+              filteredMentionAgents.length,
+          );
+          return;
+        }
+        if (e.key === "Escape") {
+          e.preventDefault();
+          setMentionDismissed(true);
+          return;
+        }
+        if ((e.key === "Enter" && !e.shiftKey) || e.key === "Tab") {
+          const picked =
+            filteredMentionAgents[mentionIndex] ?? filteredMentionAgents[0];
+          if (picked) {
+            e.preventDefault();
+            selectMentionAgent(picked);
+            return;
+          }
+        }
       }
       if (showInlineSlash && inlineSlashCommands.length > 0) {
         if (e.key === "ArrowDown") {
@@ -787,8 +936,12 @@ export function PrecisionChatComposer({
     },
     [
       executeInlineSlash,
+      filteredMentionAgents,
       handleSubmit,
       inlineSlashCommands,
+      mentionIndex,
+      selectMentionAgent,
+      showInlineMention,
       showInlineSlash,
       slashIndex,
     ],
@@ -1244,6 +1397,119 @@ export function PrecisionChatComposer({
               }}
             />
 
+            {/* Leading @agent direct dispatch indicator strip */}
+            {leadingDispatch && onDispatchToAgent ? (
+              <div
+                data-testid="composer-leading-dispatch-strip"
+                className="mx-2 mt-2 flex items-center justify-between gap-2 rounded-lg border border-brand/35 bg-card px-2.5 py-1.5 text-xs shadow-2xs"
+              >
+                <span className="inline-flex min-w-0 items-center gap-1.5 text-foreground">
+                  <StatusDot
+                    tone={
+                      leadingDispatch.agent.status === "working"
+                        ? "run"
+                        : leadingDispatch.agent.status === "waiting"
+                          ? "wa"
+                          : leadingDispatch.agent.status === "idle"
+                            ? "ok"
+                            : "idle"
+                    }
+                    size="xs"
+                  />
+                  <span className="truncate font-medium">
+                    {isZh
+                      ? `直接派活给 ${leadingDispatch.agent.name}`
+                      : `Dispatch to ${leadingDispatch.agent.name}`}
+                  </span>
+                  <span className="shrink-0 font-mono text-[11px] text-foreground-muted">
+                    @{leadingDispatch.handle}
+                  </span>
+                  <span className="hidden truncate text-[11px] text-foreground-muted sm:inline">
+                    {isZh ? "· 自动附带当前对话上下文" : "· includes recent context"}
+                  </span>
+                </span>
+                <UnstyledAction
+                  onClick={() =>
+                    onComposerChange(stripLeadingAgentMention(composerValue))
+                  }
+                  aria-label={isZh ? "取消派活" : "Cancel dispatch"}
+                  className="shrink-0 rounded p-0.5 text-foreground-muted hover:text-foreground"
+                >
+                  <X size={12} />
+                </UnstyledAction>
+              </div>
+            ) : null}
+
+            {/* Inline `@agent` mention autocomplete */}
+            {showInlineMention ? (
+              <div
+                data-testid="composer-inline-mention-menu"
+                className="mx-2 mt-2 flex max-h-[240px] flex-col gap-0.5 overflow-y-auto rounded-xl border border-border-outline bg-popover p-1.5 shadow-md"
+              >
+                <div className="flex items-center justify-between gap-2 px-2 py-1 text-[11px] text-foreground-muted">
+                  <span>
+                    {inlineMentionMatch?.isLeading
+                      ? isZh
+                        ? "选择智能体 · 行首 @ 将直接派活"
+                        : "Select agent · leading @ dispatches directly"
+                      : isZh
+                        ? "选择智能体 · 句中 @ 作为协同提及"
+                        : "Select agent · inline @ mentions in current chat"}
+                  </span>
+                  <span className="hidden font-mono text-[10px] sm:inline">
+                    ↑↓ · Enter
+                  </span>
+                </div>
+                {filteredMentionAgents.map((agent, idx) => {
+                  const isActive = idx === mentionIndex;
+                  const handle = resolveAgentHandle(agent);
+                  return (
+                    <UnstyledAction
+                      key={agent.id}
+                      data-testid={`composer-mention-item-${handle}`}
+                      onMouseDown={(e) => {
+                        e.preventDefault();
+                        selectMentionAgent(agent);
+                      }}
+                      className={cn(
+                        "flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-2 text-left text-xs transition-colors",
+                        isActive
+                          ? "bg-surface-hover text-foreground"
+                          : "text-foreground-secondary hover:bg-surface-hover/70",
+                      )}
+                    >
+                      <div className="flex min-w-0 items-center gap-2">
+                        <StatusDot
+                          tone={
+                            agent.status === "working"
+                              ? "run"
+                              : agent.status === "waiting"
+                                ? "wa"
+                                : agent.status === "idle"
+                                  ? "ok"
+                                  : "idle"
+                          }
+                          size="xs"
+                          className="shrink-0"
+                        />
+                        <span className="shrink-0 font-semibold text-foreground">
+                          {agent.name}
+                        </span>
+                        <span className="shrink-0 font-mono text-[11px] text-foreground-muted">
+                          @{handle}
+                        </span>
+                      </div>
+                      {agent.role ? (
+                        <span className="hidden max-w-[42%] truncate text-[11px] text-foreground-muted sm:inline">
+                          {agent.role}
+                        </span>
+                      ) : null}
+                    </UnstyledAction>
+                  );
+                })}
+              </div>
+            ) : null}
+
             {/* Inline `/` command autocomplete */}
             {showInlineSlash ? (
               <div
@@ -1306,7 +1572,20 @@ export function PrecisionChatComposer({
               rows={1}
               className="w-full [&_textarea]:box-border [&_textarea]:max-h-[180px] [&_textarea]:min-h-[44px] [&_textarea]:max-sm:min-h-[44px] [&_textarea]:w-full [&_textarea]:resize-none [&_textarea]:border-0 [&_textarea]:bg-transparent [&_textarea]:px-3.5 [&_textarea]:pt-3 [&_textarea]:pb-1.5 [&_textarea]:font-sans [&_textarea]:text-sm [&_textarea]:leading-normal [&_textarea]:text-foreground [&_textarea]:outline-none [&_textarea]:placeholder:text-foreground-muted"
               value={composerValue}
-              onChange={(e) => onComposerChange(e.target.value)}
+              onChange={(e) => {
+                onComposerChange(e.target.value);
+                setCursorPos(e.target.selectionStart ?? e.target.value.length);
+              }}
+              onClick={(e) => {
+                setCursorPos(
+                  e.currentTarget.selectionStart ?? composerValue.length,
+                );
+              }}
+              onKeyUp={(e) => {
+                setCursorPos(
+                  e.currentTarget.selectionStart ?? composerValue.length,
+                );
+              }}
               onCompositionStart={() => {
                 isComposingRef.current = true;
                 markImeCompositionStart();
@@ -1365,6 +1644,19 @@ export function PrecisionChatComposer({
                     <Paperclip size={15} strokeWidth={1.8} />
                   </Button>
                 )}
+                {agents.length > 0 ? (
+                  <Button
+                    variant="ghost"
+                    size="icon-sm"
+                    className="size-8 shrink-0 rounded-full text-foreground-muted hover:bg-surface-hover/65 hover:text-foreground"
+                    data-testid="coss-composer-mention-btn"
+                    onClick={handleInsertAtTrigger}
+                    aria-label={isZh ? "提及或派活给智能体 (@)" : "Mention or dispatch agent (@)"}
+                    title={isZh ? "提及或派活给智能体 (@)" : "Mention or dispatch agent (@)"}
+                  >
+                    <AtSign size={15} strokeWidth={1.8} />
+                  </Button>
+                ) : null}
               </div>
 
               <div className="inline-flex shrink-0 items-center gap-1">

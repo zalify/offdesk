@@ -40,8 +40,14 @@ import {
 import {
   adoptTerminalBot,
   patchTerminalBot,
+  sendToBot,
   startAgentRun,
 } from "@/lib/terminalBotsApi";
+import {
+  buildMentionDispatchPrompt,
+  resolveAgentHandle,
+} from "@/lib/composerAgentMention";
+import { showNotice } from "@/lib/workspaceToast";
 import { putSoul } from "@/lib/botDossierApi";
 import {
   getCachedTaskAiSettings,
@@ -771,6 +777,77 @@ export function PrecisionLiveBridge({
       });
     },
     [activeThreadId, clearThreadTranscript, deleteThread, primaryMachine?.id],
+  );
+
+  const handleDispatchMentionToAgent = useCallback(
+    async (
+      sourceThread: LocalAgentTaskRecord | null,
+      targetAgent: PrecisionAgentMember,
+      body: string,
+    ) => {
+      const handle = resolveAgentHandle(targetAgent);
+      const sourceTranscript = sourceThread
+        ? (transcriptsByThread[sourceThread.id] ?? [])
+        : [];
+      const recentMessages = sourceTranscript
+        .filter(
+          (m) =>
+            (m.role === "user" || m.role === "agent") &&
+            Boolean(m.text?.trim()),
+        )
+        .slice(-3)
+        .map((m) => ({
+          role: (m.role === "user" ? "user" : "assistant") as
+            | "user"
+            | "assistant",
+          text: m.text,
+        }));
+
+      const prompt = buildMentionDispatchPrompt({
+        body,
+        sourceThreadTitle: sourceThread?.title ?? null,
+        sourceThreadRef:
+          sourceThread?.cloudBinding?.cloudRef ?? sourceThread?.ref ?? null,
+        recentMessages,
+        isZh,
+      });
+
+      try {
+        await sendToBot(targetAgent.id, prompt);
+        if (targetAgent.terminalId) {
+          seedOptimisticTurn(targetAgent.terminalId, body);
+        }
+        showNotice(
+          isZh
+            ? `已派活给 ${targetAgent.name} (@${handle})`
+            : `Dispatched to ${targetAgent.name} (@${handle})`,
+          {
+            id: `mention-dispatch-${targetAgent.id}`,
+            timeoutMs: 7000,
+            action: {
+              label: isZh ? "前往查看" : "Open",
+              run: () => selectAgent(targetAgent),
+            },
+          },
+        );
+        void syncFromRealHub();
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        showNotice(
+          isZh
+            ? `派活给 ${targetAgent.name} 失败：${msg}`
+            : `Failed to dispatch to ${targetAgent.name}: ${msg}`,
+          { tone: "error", timeoutMs: 6000 },
+        );
+      }
+    },
+    [
+      isZh,
+      seedOptimisticTurn,
+      selectAgent,
+      syncFromRealHub,
+      transcriptsByThread,
+    ],
   );
 
   const handleOpenTaskChat = useCallback(
@@ -1737,6 +1814,11 @@ export function PrecisionLiveBridge({
                 onOpenTerminal={() => {
                   onSelectStageTab("terminal");
                 }}
+                agents={agentMembers}
+                activeAgentId={activeAgent?.id ?? null}
+                onDispatchToAgent={(targetAgent, body) =>
+                  handleDispatchMentionToAgent(activeThread, targetAgent, body)
+                }
               />
             </div>
           </div>
@@ -1756,6 +1838,7 @@ export function PrecisionLiveBridge({
       composerDraftsByThread,
       handleAnswerBotAsk,
       handleAnswerRunRequest,
+      handleDispatchMentionToAgent,
       handleRenameThread,
       handleRunControlCommand,
       handleSendMessage,
