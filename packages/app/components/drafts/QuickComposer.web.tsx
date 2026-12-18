@@ -8,15 +8,14 @@ import {
   Button,
   IconButton,
   Input,
+  InputGroup,
+  InputGroupAddon,
   Textarea,
   UnstyledAction,
 } from "@/components/odk-ui";
-import { MONO } from "../draftdb/ui.web";
 import { findActiveHashTrigger, suggestTags, tagTestId } from "@/lib/draftTags";
 import { useReloadBlocker } from "@/lib/reloadGuard";
 import { cn } from "@/lib/cn";
-import { colors, colorAlpha } from "@/lib/colors";
-import { rem } from "@/lib/rem";
 
 interface QuickComposerProps {
   allTagPaths: string[];
@@ -48,16 +47,22 @@ export function QuickComposer({
 
   useReloadBlocker("draft-quick-composer", content.trim().length > 0 || title.trim().length > 0);
 
+  const expanded = focused || content.length > 0 || title.length > 0 || showTitle;
+
   const resize = useCallback(() => {
     const el = textareaRef.current;
     if (!el) return;
+    if (!expanded) {
+      el.style.height = "";
+      return;
+    }
     el.style.height = "auto";
-    el.style.height = `${Math.max(compact ? 64 : 56, Math.min(el.scrollHeight, 220))}px`;
-  }, [compact]);
+    el.style.height = `${Math.max(compact ? 60 : 52, Math.min(el.scrollHeight, 220))}px`;
+  }, [compact, expanded]);
 
   useEffect(() => {
     resize();
-  }, [content, resize]);
+  }, [content, expanded, resize]);
 
   useEffect(() => {
     if (focusNonce > 0) {
@@ -186,74 +191,158 @@ export function QuickComposer({
   return (
     <div
       data-testid="draft-quick-composer"
-      style={{
-        position: "relative",
-        margin: "8px 14px 4px",
-        padding: "10px 12px 8px",
-        borderRadius: 10,
-        border: `1px solid ${focused ? colorAlpha.accentLine : colors.lineSoft}`,
-        background: colors.bg2,
-        boxShadow: focused
-          ? "0 4px 16px rgb(0 0 0 / 0.07), 0 1px 3px rgb(0 0 0 / 0.04)"
-          : "0 1px 3px rgb(0 0 0 / 0.03)",
-        display: "flex",
-        flexDirection: "column",
-        gap: 6,
-        flexShrink: 0,
-        transition: "border-color 120ms ease, box-shadow 120ms ease",
+      onFocusCapture={() => setFocused(true)}
+      onBlurCapture={(e) => {
+        const next = e.relatedTarget as Node | null;
+        if (next && e.currentTarget.contains(next)) return;
+        setFocused(false);
       }}
+      className="relative shrink-0 px-3.5 pt-2 pb-1"
     >
-      {showTitle && (
-        <Input
-          size="sm"
-          unstyled
-          data-testid="draft-quick-composer-title"
-          value={title}
-          onChange={(e) => setTitle(e.target.value)}
-          placeholder="Optional title…"
-          onKeyDown={(e) => {
-            if ((e.metaKey || e.ctrlKey) && e.key === "Enter") {
-              e.preventDefault();
-              void handleSubmit();
-            }
-          }}
-          className="w-full border-b border-border/60 font-semibold"
-        />
-      )}
+      <InputGroup
+        className={cn(
+          "flex-col items-stretch rounded-xl bg-surface",
+          expanded
+            ? "**:[textarea]:min-h-14 **:[textarea]:max-h-[220px] **:[textarea]:py-2.5 **:[textarea]:max-sm:min-h-15"
+            : "**:[textarea]:min-h-9.5 **:[textarea]:max-h-[220px] **:[textarea]:py-2 **:[textarea]:max-sm:min-h-10",
+        )}
+      >
+        {showTitle && (
+          <div className="w-full border-b border-border/60 px-3 pt-2 pb-1">
+            <Input
+              size="sm"
+              unstyled
+              data-testid="draft-quick-composer-title"
+              value={title}
+              onChange={(e) => setTitle(e.target.value)}
+              placeholder={isZh ? "标题（可选）…" : "Optional title…"}
+              onKeyDown={(e) => {
+                if ((e.metaKey || e.ctrlKey) && e.key === "Enter") {
+                  e.preventDefault();
+                  void handleSubmit();
+                }
+              }}
+              className="w-full font-semibold"
+            />
+          </div>
+        )}
 
-      <Textarea
-        ref={textareaRef}
-        unstyled
-        data-testid="draft-quick-composer-input"
-        value={content}
-        placeholder={isZh ? "记一条笔记… 支持 #标签" : "Write a note… use #tag/subtag"}
-        aria-label={isZh ? "快速记录笔记" : "Quick note composer"}
-        rows={focused || content.length > 0 || showTitle ? 2 : 1}
-        onChange={(e) => {
-          setContent(e.target.value);
-          setCaret(e.target.selectionStart ?? e.target.value.length);
-          if (error) setError(null);
-        }}
-        onClick={(e) => setCaret(e.currentTarget.selectionStart ?? content.length)}
-        onKeyUp={(e) => setCaret(e.currentTarget.selectionStart ?? content.length)}
-        onKeyDown={onKeyDown}
-        onFocus={() => setFocused(true)}
-        onBlur={() => setFocused(false)}
-        className="w-full"
-        style={{
-          resize: "none",
-          padding: "2px 2px",
-          minHeight: focused || content.length > 0 || showTitle ? (compact ? 56 : 52) : 28,
-          maxHeight: 220,
-          lineHeight: 1.55,
-        }}
-      />
+        <Textarea
+          ref={textareaRef}
+          unstyled
+          size={compact ? "default" : "sm"}
+          data-testid="draft-quick-composer-input"
+          value={content}
+          placeholder={isZh ? "记一条闪念… 支持 #标签" : "Capture a memo… use #tag/subtag"}
+          aria-label={isZh ? "快速记录闪念" : "Quick memo composer"}
+          rows={expanded ? 2 : 1}
+          onChange={(e) => {
+            setContent(e.target.value);
+            setCaret(e.target.selectionStart ?? e.target.value.length);
+            if (error) setError(null);
+          }}
+          onClick={(e) => setCaret(e.currentTarget.selectionStart ?? content.length)}
+          onKeyUp={(e) => setCaret(e.currentTarget.selectionStart ?? content.length)}
+          onKeyDown={onKeyDown}
+          className="w-full"
+        />
+
+        {error && (
+          <div
+            role="alert"
+            className="px-3 pb-1.5 font-mono text-[11.5px] text-destructive-foreground"
+          >
+            {error}
+          </div>
+        )}
+
+        {expanded && (
+          <InputGroupAddon
+            align="block-end"
+            className="justify-between gap-1 border-t border-border/60 px-2 py-1.5"
+          >
+            <div className="flex min-w-0 items-center gap-1">
+              <IconButton
+                variant="ghost"
+                size={compact ? "icon-sm" : "icon-xs"}
+                title={isZh ? "插入 #标签" : "Insert #tag"}
+                aria-label={isZh ? "插入标签" : "Insert tag"}
+                onMouseDown={(e) => {
+                  e.preventDefault();
+                  insertHash();
+                }}
+              >
+                <Hash className="size-3.5" />
+              </IconButton>
+              <Button
+                variant={showTitle ? "secondary" : "ghost"}
+                size={compact ? "sm" : "xs"}
+                data-testid="draft-quick-composer-title-toggle"
+                title={
+                  showTitle
+                    ? isZh
+                      ? "隐藏标题"
+                      : "Hide title"
+                    : isZh
+                      ? "添加可选标题"
+                      : "Add optional title"
+                }
+                aria-label={isZh ? "切换可选标题" : "Toggle optional title"}
+                aria-pressed={showTitle}
+                onMouseDown={(e) => e.preventDefault()}
+                onClick={() => setShowTitle((v) => !v)}
+              >
+                <Type className="size-3.5" />
+                {!compact && <span>{isZh ? "标题" : "Title"}</span>}
+              </Button>
+              {activeTag &&
+                !content.toLowerCase().includes(`#${activeTag.toLowerCase()}`) && (
+                  <ActionChip
+                    title={`Insert #${activeTag}`}
+                    onMouseDown={(e) => {
+                      e.preventDefault();
+                      insertTagLiteral(activeTag);
+                    }}
+                    className="max-w-[140px] border-dashed px-2 py-0.5 text-[11.5px]"
+                  >
+                    <span className="truncate">+#{activeTag}</span>
+                  </ActionChip>
+                )}
+            </div>
+
+            <div className="flex shrink-0 items-center gap-1.5">
+              {!compact && (
+                <span className="mr-0.5 font-mono text-[10.5px] text-foreground-muted">
+                  ⌘↵
+                </span>
+              )}
+              <Button
+                variant="primary"
+                size={compact ? "sm" : "xs"}
+                data-testid="draft-quick-composer-submit"
+                disabled={!canSubmit}
+                onMouseDown={(e) => e.preventDefault()}
+                onClick={() => void handleSubmit()}
+              >
+                <SendHorizontal className="size-3" />
+                {submitting
+                  ? isZh
+                    ? "保存中…"
+                    : "Saving…"
+                  : isZh
+                    ? "记录"
+                    : "Memo"}
+              </Button>
+            </div>
+          </InputGroupAddon>
+        )}
+      </InputGroup>
 
       {suggestions.length > 0 && hashTrigger && (
         <div
           role="listbox"
           data-testid="draft-composer-tag-suggestions"
-          className="absolute inset-x-2.5 top-full z-25 mt-1 flex flex-col gap-0.5 rounded-lg border border-border bg-popover p-1 text-popover-foreground shadow-lg/5"
+          className="absolute inset-x-3.5 top-full z-25 mt-1 flex flex-col gap-0.5 rounded-lg border border-border bg-popover p-1 text-popover-foreground shadow-lg/5"
         >
           {suggestions.map((s, i) => (
             <UnstyledAction
@@ -277,71 +366,6 @@ export function QuickComposer({
             </UnstyledAction>
           ))}
         </div>
-      )}
-
-      {error && (
-        <div role="alert" style={{ fontFamily: MONO, fontSize: rem(11.5), color: colors.err }}>
-          {error}
-        </div>
-      )}
-
-      {(focused || content.length > 0 || title.length > 0 || showTitle) && (
-      <div style={{ display: "flex", alignItems: "center", gap: 4, borderTop: `1px solid ${colors.lineSoft}`, paddingTop: 5 }}>
-        <IconButton
-          variant="ghost"
-          size={compact ? "icon-sm" : "icon-xs"}
-          title={isZh ? "插入 #标签" : "Insert #tag"}
-          aria-label={isZh ? "插入标签" : "Insert tag"}
-          onMouseDown={(e) => {
-            e.preventDefault();
-            insertHash();
-          }}
-        >
-          <Hash className="size-3.5" />
-        </IconButton>
-        <Button
-          variant={showTitle ? "secondary" : "ghost"}
-          size={compact ? "sm" : "xs"}
-          data-testid="draft-quick-composer-title-toggle"
-          title={showTitle ? (isZh ? "隐藏标题" : "Hide title") : (isZh ? "添加可选标题" : "Add optional title")}
-          aria-label={isZh ? "切换可选标题" : "Toggle optional title"}
-          aria-pressed={showTitle}
-          onMouseDown={(e) => e.preventDefault()}
-          onClick={() => setShowTitle((v) => !v)}
-        >
-          <Type className="size-3.5" />
-          {!compact && <span>{isZh ? "标题" : "Title"}</span>}
-        </Button>
-        {activeTag && !content.toLowerCase().includes(`#${activeTag.toLowerCase()}`) && (
-          <ActionChip
-            title={`Insert #${activeTag}`}
-            onMouseDown={(e) => {
-              e.preventDefault();
-              insertTagLiteral(activeTag);
-            }}
-            className="max-w-[140px] border-dashed px-2 py-0.5 text-[11.5px]"
-          >
-            <span className="truncate">+#{activeTag}</span>
-          </ActionChip>
-        )}
-        <div style={{ flex: 1 }} />
-        {!compact && (
-          <span style={{ fontFamily: MONO, fontSize: rem(10.5), color: colors.fg2, marginRight: 4 }}>
-            ⌘↵
-          </span>
-        )}
-        <Button
-          variant="primary"
-          size={compact ? "sm" : "xs"}
-          data-testid="draft-quick-composer-submit"
-          disabled={!canSubmit}
-          onMouseDown={(e) => e.preventDefault()}
-          onClick={() => void handleSubmit()}
-        >
-          <SendHorizontal className="size-3" />
-          {submitting ? (isZh ? "保存中…" : "Saving…") : isZh ? "记录" : "Memo"}
-        </Button>
-      </div>
       )}
     </div>
   );

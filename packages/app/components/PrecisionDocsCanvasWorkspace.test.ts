@@ -3,6 +3,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, describe, expect, it } from "vitest";
 import { I18nProvider } from "@/lib/i18n";
 import { DatabaseList } from "./draftdb/DatabaseList.web";
+import { QuickComposer } from "./drafts/QuickComposer.web";
 import {
   ARTIFACTS_WORKSPACE_MODE_STORAGE_KEY,
   PrecisionDocsCanvasWorkspace,
@@ -68,7 +69,84 @@ describe("Artifacts UI polish (header chrome & localized Tables list)", () => {
     expect(html).toContain("bg-background-secondary");
     expect(html).toContain('data-testid="artifacts-workspace-header"');
     expect(html).toContain('data-testid="artifacts-mode-notes"');
+    expect(html).toContain("闪念");
     expect(html).toContain('data-testid="artifacts-mode-docs"');
+  });
+
+  it("splits 闪念 and 文档 counts cleanly with zero overlap", () => {
+    const now = Date.now();
+    const html = renderToStaticMarkup(
+      createElement(I18nProvider, {
+        initialPreference: "zh-CN",
+        children: createElement(PrecisionDocsCanvasWorkspace, {
+          surface: "nav",
+          initialDrafts: [
+            {
+              id: "memo-1",
+              user_id: "u1",
+              title: "",
+              content: "一条随手记的闪念 #ideas",
+              project_group: "~",
+              source_terminal_id: null,
+              pinned: false,
+              archived: false,
+              created_at: now,
+              updated_at: now,
+            },
+            {
+              id: "doc-1",
+              user_id: "u1",
+              title: "产品规划",
+              content: "# 产品规划\n\n正式方案内容",
+              project_group: "~",
+              source_terminal_id: null,
+              pinned: false,
+              archived: false,
+              created_at: now,
+              updated_at: now,
+            },
+            {
+              id: "doc-2",
+              user_id: "u1",
+              title: "云端同步文档",
+              content: "已同步到云端",
+              project_group: "~",
+              source_terminal_id: null,
+              pinned: false,
+              archived: false,
+              cloud_id: "cloud-2",
+              created_at: now,
+              updated_at: now,
+            },
+          ],
+        }),
+      }),
+    );
+
+    const notesBtn = html.match(/data-testid="artifacts-mode-notes"[\s\S]*?<\/button>/)?.[0] ?? "";
+    const docsBtn = html.match(/data-testid="artifacts-mode-docs"[\s\S]*?<\/button>/)?.[0] ?? "";
+    expect(notesBtn).toContain("闪念");
+    expect(notesBtn).toContain(">1<");
+    expect(docsBtn).toContain("文档");
+    expect(docsBtn).toContain(">2<");
+  });
+
+  it("renders QuickComposer using native Coss InputGroup styling without legacy inline border", () => {
+    const html = renderToStaticMarkup(
+      createElement(I18nProvider, {
+        initialPreference: "zh-CN",
+        children: createElement(QuickComposer, {
+          allTagPaths: ["ideas"],
+          compact: false,
+          onSubmit: async () => {},
+        }),
+      }),
+    );
+
+    expect(html).toContain('data-testid="draft-quick-composer"');
+    expect(html).toContain('data-slot="input-group"');
+    expect(html).toContain("记一条闪念… 支持 #标签");
+    expect(html).not.toContain("border:1px solid");
   });
 
   it("renders localized Coss UI Tables list without hardcoded English copy", () => {
