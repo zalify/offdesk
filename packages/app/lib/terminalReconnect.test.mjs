@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 
-import { createTerminalReconnectController } from "./terminalReconnect.ts";
+import { createReconnectBackoff, createTerminalReconnectController } from "./terminalReconnect.ts";
 
 function createFakeTimers() {
   let nextId = 1;
@@ -197,4 +197,42 @@ test("a socket close does not lengthen a pending resume reconnect", () => {
   assert.equal(timers.ids().length, 1);
   const [timerId] = timers.ids();
   assert.equal(timers.delayFor(timerId), 0);
+});
+
+test("connections that close right after opening back off, and one that lasts resets it", () => {
+  let clock = 0;
+  const backoff = createReconnectBackoff({ baseMs: 1000, maxMs: 8000, stableMs: 5000, now: () => clock });
+  const delays = [];
+  // A fresh controller per connection, as the terminal view builds them.
+  const connect = (livesMs) => {
+    const timers = createFakeTimers();
+    const controller = createController(timers, { backoff });
+    controller.handleSocketOpen();
+    clock += livesMs;
+    controller.scheduleReconnect();
+    controller.scheduleReconnect();
+    assert.equal(timers.ids().length, 1);
+    delays.push(timers.delayFor(timers.ids()[0]));
+  };
+
+  for (let i = 0; i < 5; i++) connect(200);
+  assert.deepEqual(delays, [1000, 2000, 4000, 8000, 8000]);
+
+  connect(60_000);
+  assert.equal(delays.at(-1), 1000);
+});
+
+test("a socket that never opens backs off too", () => {
+  let clock = 0;
+  const backoff = createReconnectBackoff({ baseMs: 1000, now: () => clock });
+  const timers = createFakeTimers();
+  const controller = createController(timers, { backoff });
+  const delays = [];
+  for (let i = 0; i < 3; i++) {
+    controller.scheduleReconnect();
+    const [timerId] = timers.ids();
+    delays.push(timers.delayFor(timerId));
+    timers.run(timerId);
+  }
+  assert.deepEqual(delays, [1000, 2000, 4000]);
 });

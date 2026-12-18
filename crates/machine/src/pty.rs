@@ -2355,6 +2355,137 @@ pub(crate) fn agent_kind_to_run_agent(kind: crate::revive::AgentKind) -> offdesk
 
 // ── Free helpers ────────────────────────────────────────────────────
 
+/// The tmux binary this node runs, resolved once.
+///
+/// A tmux client only works with a server of its own version: Homebrew's
+/// tmux 3.7c can list a 3.5a server's sessions, but its `attach-session`
+/// prints "open terminal failed: not a terminal" and exits at once. The
+/// server outlives the node (it is what keeps every terminal alive across a
+/// node restart or an upgrade), so the node has to keep using the tmux that
+/// started it, whatever PATH a reinstalled service hands it. Going by PATH
+/// alone is how a shell-run `service install`, with `/opt/homebrew/bin`
+/// ahead of the app bundle, left a hub unable to attach to anything.
+///
+/// In order: `OFFDESK_TMUX` when set; else the tmux shipped beside this
+/// binary (the desktop app's bundle), unless a server is already running
+/// with another version and the tmux on PATH is that version; else `tmux`
+/// from PATH, as on Linux and for the standalone binaries.
+pub(crate) fn tmux_program() -> &'static std::ffi::OsStr {
+    static PROGRAM: OnceLock<std::ffi::OsString> = OnceLock::new();
+    PROGRAM.get_or_init(resolve_tmux_program).as_os_str()
+}
+
+fn resolve_tmux_program() -> std::ffi::OsString {
+    if let Some(explicit) = std::env::var_os("OFFDESK_TMUX").filter(|v| !v.is_empty()) {
+        tracing::info!(tmux = ?explicit, "using tmux from OFFDESK_TMUX");
+        return explicit;
+    }
+    let bundled = std::env::current_exe()
+        .ok()
+        .and_then(|exe| exe.parent().map(|dir| dir.join("tmux")))
+        .filter(|path| path.is_file());
+    let Some(bundled) = bundled else {
+        return std::ffi::OsString::from("tmux");
+    };
+    let bundled_version = tmux_binary_version(bundled.as_os_str());
+    let server_version = running_tmux_server_version(bundled.as_os_str());
+    let on_path = find_on_path("tmux").filter(|path| path != &bundled);
+    let path_version = on_path
+        .as_ref()
+        .and_then(|path| tmux_binary_version(path.as_os_str()));
+    let choice = choose_tmux(
+        TmuxCandidate {
+            program: bundled.clone(),
+            version: bundled_version.clone(),
+        },
+        on_path.map(|program| TmuxCandidate {
+            program,
+            version: path_version,
+        }),
+        server_version.as_deref(),
+    );
+    if choice != bundled {
+        tracing::warn!(
+            server = ?server_version,
+            bundled = ?bundled_version,
+            tmux = %choice.display(),
+            "the running tmux server is not the bundled tmux's version; using the tmux on PATH that matches it until that server exits"
+        );
+    } else if server_version.is_some() && server_version != bundled_version {
+        tracing::warn!(
+            server = ?server_version,
+            bundled = ?bundled_version,
+            "the running tmux server's version matches no tmux here; attaching may fail until it is restarted"
+        );
+    } else {
+        tracing::info!(tmux = %choice.display(), version = ?bundled_version, "using the bundled tmux");
+    }
+    choice.into_os_string()
+}
+
+#[derive(Debug, Clone)]
+struct TmuxCandidate {
+    program: PathBuf,
+    /// What `tmux -V` printed after "tmux ", e.g. "3.5a".
+    version: Option<String>,
+}
+
+/// The bundled tmux, unless a server is running whose version only the tmux
+/// on PATH has.
+fn choose_tmux(
+    bundled: TmuxCandidate,
+    on_path: Option<TmuxCandidate>,
+    server_version: Option<&str>,
+) -> PathBuf {
+    let Some(server_version) = server_version else {
+        return bundled.program;
+    };
+    if bundled.version.as_deref() == Some(server_version) {
+        return bundled.program;
+    }
+    match on_path {
+        Some(other) if other.version.as_deref() == Some(server_version) => other.program,
+        _ => bundled.program,
+    }
+}
+
+fn tmux_binary_version(program: &std::ffi::OsStr) -> Option<String> {
+    let output = std::process::Command::new(program)
+        .arg("-V")
+        .output()
+        .ok()?;
+    output
+        .status
+        .success()
+        .then(|| parse_tmux_version(&String::from_utf8_lossy(&output.stdout)))
+        .flatten()
+}
+
+/// "tmux 3.5a\n" → "3.5a". A build from git says "tmux next-3.6"; keep it whole.
+fn parse_tmux_version(text: &str) -> Option<String> {
+    let version = text.trim().strip_prefix("tmux ")?.trim();
+    (!version.is_empty()).then(|| version.to_string())
+}
+
+/// The version of the tmux server on this node's socket, if one is running.
+/// Asking works across versions: only attaching does not.
+fn running_tmux_server_version(program: &std::ffi::OsStr) -> Option<String> {
+    let output = std::process::Command::new(program)
+        .args(["-L", tmux_socket(), "display-message", "-p", "#{version}"])
+        .env_remove("TMUX")
+        .output()
+        .ok()?;
+    let version = String::from_utf8_lossy(&output.stdout).trim().to_string();
+    (output.status.success() && !version.is_empty()).then_some(version)
+}
+
+fn find_on_path(name: &str) -> Option<PathBuf> {
+    let path = std::env::var_os("PATH")?;
+    std::env::split_paths(&path)
+        .map(|dir| dir.join(name))
+        .find(|candidate| candidate.is_file())
+}
+
 /// Leading tmux arguments shared by every tmux invocation (the config
 /// file flag). Built once so `new-session` can either run them directly
 /// or hand them to the `systemd-run` wrapper.
@@ -2387,7 +2518,7 @@ fn tmux_run_error(what: &str, error: &std::io::Error) -> String {
 
 /// Create a tmux Command with TERM set and our config file.
 fn tmux_cmd() -> std::process::Command {
-    let mut cmd = std::process::Command::new("tmux");
+    let mut cmd = std::process::Command::new(tmux_program());
     set_term_env(&mut cmd);
     cmd.args(tmux_base_args());
     cmd
@@ -2443,10 +2574,11 @@ fn new_session_cmd(tmux_args: &[String]) -> std::process::Command {
 fn build_new_session_cmd(tmux_args: &[String], use_systemd_scope: bool) -> std::process::Command {
     let mut cmd = if use_systemd_scope {
         let mut cmd = std::process::Command::new("systemd-run");
-        cmd.args(["--user", "--scope", "--collect", "--quiet", "--", "tmux"]);
+        cmd.args(["--user", "--scope", "--collect", "--quiet", "--"]);
+        cmd.arg(tmux_program());
         cmd
     } else {
-        std::process::Command::new("tmux")
+        std::process::Command::new(tmux_program())
     };
     // --scope passes systemd-run's environment through to the child, so
     // setting TERM on this Command works for both variants.
@@ -2890,7 +3022,7 @@ pub fn spawn_tmux_attach(session_id: &str, cols: u16, rows: u16) -> Result<TmuxA
         .map_err(|e| format!("Failed to open pty: {}", e))?;
     let portable_pty::PtyPair { slave, master } = pair;
 
-    let mut cmd = CommandBuilder::new("tmux");
+    let mut cmd = CommandBuilder::new(tmux_program());
     // -u for the same reason as in tmux_base_args: the attaching client is
     // what decides how the screen is drawn, and this one is always UTF-8.
     cmd.args(["-u", "-L", tmux_socket(), "attach-session", "-t", &tmux_name]);
@@ -3407,10 +3539,11 @@ mod tests {
             .get_args()
             .map(|arg| arg.to_string_lossy().into_owned())
             .collect();
-        let mut expected: Vec<String> = ["--user", "--scope", "--collect", "--quiet", "--", "tmux"]
+        let mut expected: Vec<String> = ["--user", "--scope", "--collect", "--quiet", "--"]
             .into_iter()
             .map(String::from)
             .collect();
+        expected.push(tmux_program().to_string_lossy().into_owned());
         expected.extend(tmux_args.iter().cloned());
         assert_eq!(args, expected);
     }
@@ -3422,7 +3555,7 @@ mod tests {
             .map(String::from)
             .collect();
         let cmd = build_new_session_cmd(&tmux_args, false);
-        assert_eq!(cmd.get_program(), "tmux");
+        assert_eq!(cmd.get_program(), tmux_program());
         let args: Vec<String> = cmd
             .get_args()
             .map(|arg| arg.to_string_lossy().into_owned())
@@ -3463,6 +3596,66 @@ mod tests {
                 ""
             ]
         );
+    }
+
+    fn candidate(program: &str, version: Option<&str>) -> TmuxCandidate {
+        TmuxCandidate {
+            program: PathBuf::from(program),
+            version: version.map(String::from),
+        }
+    }
+
+    #[test]
+    fn the_bundled_tmux_wins_over_a_newer_one_earlier_on_path() {
+        let bundled = candidate("/Applications/ODK.app/Contents/MacOS/tmux", Some("3.5a"));
+        let homebrew = candidate("/opt/homebrew/bin/tmux", Some("3.7c"));
+        // No server yet: the bundled tmux starts it.
+        assert_eq!(
+            choose_tmux(bundled.clone(), Some(homebrew.clone()), None),
+            bundled.program
+        );
+        // A server the bundled tmux started: keep talking to it with the same tmux,
+        // even though PATH (a shell's, written into the service) leads with Homebrew.
+        assert_eq!(
+            choose_tmux(bundled.clone(), Some(homebrew), Some("3.5a")),
+            bundled.program
+        );
+    }
+
+    #[test]
+    fn a_server_started_by_the_tmux_on_path_keeps_that_tmux() {
+        let bundled = candidate("/Applications/ODK.app/Contents/MacOS/tmux", Some("3.5a"));
+        let homebrew = candidate("/opt/homebrew/bin/tmux", Some("3.7c"));
+        assert_eq!(
+            choose_tmux(bundled.clone(), Some(homebrew.clone()), Some("3.7c")),
+            homebrew.program
+        );
+        // Nothing matches the server: the bundled tmux, which is at least ours.
+        assert_eq!(
+            choose_tmux(bundled.clone(), Some(homebrew), Some("3.6")),
+            bundled.program
+        );
+        assert_eq!(
+            choose_tmux(bundled.clone(), None, Some("3.7c")),
+            bundled.program
+        );
+        // A bundled tmux whose -V failed is still preferred when nothing else matches.
+        let unknown = candidate("/Applications/ODK.app/Contents/MacOS/tmux", None);
+        assert_eq!(
+            choose_tmux(unknown.clone(), None, Some("3.5a")),
+            unknown.program
+        );
+    }
+
+    #[test]
+    fn tmux_versions_are_read_from_dash_v() {
+        assert_eq!(parse_tmux_version("tmux 3.5a\n").as_deref(), Some("3.5a"));
+        assert_eq!(
+            parse_tmux_version("tmux next-3.6").as_deref(),
+            Some("next-3.6")
+        );
+        assert_eq!(parse_tmux_version("tmux \n"), None);
+        assert_eq!(parse_tmux_version("screen 4"), None);
     }
 
     #[test]
