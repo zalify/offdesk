@@ -70,6 +70,7 @@ import {
   detectMcpDisconnectError,
   resolveApprovalPromptPreview,
 } from "@/lib/chatApprovalAndMcp";
+import type { PrecisionAgentMember } from "./PrecisionDesktopShell.web";
 import { PrecisionChatStepsPanel } from "./PrecisionChatStepsPanel.web";
 import { AiWaveLoader } from "./PrecisionThreadActivity.web";
 import { PrecisionConfirmCard } from "./PrecisionConfirmCard.web";
@@ -278,6 +279,15 @@ export interface PrecisionChatPaneProps {
   onConnectMcp?: (serverName: string | null) => void;
   /** Called when the user wants to inspect the live terminal directly. */
   onOpenTerminal?: () => void;
+  /** Available AI Agents for `@agent` composer mention & direct dispatch. */
+  agents?: readonly PrecisionAgentMember[];
+  /** Current thread's own Agent ID (so `@self` stays in current thread). */
+  activeAgentId?: string | null;
+  /** Called when a leading `@agent` message is dispatched directly to another Agent. */
+  onDispatchToAgent?: (
+    agent: PrecisionAgentMember,
+    body: string,
+  ) => Promise<void> | void;
 }
 
 export function PrecisionChatPane({
@@ -317,6 +327,9 @@ export function PrecisionChatPane({
   onSkipBotAsk,
   onConnectMcp,
   onOpenTerminal,
+  agents = [],
+  activeAgentId = null,
+  onDispatchToAgent,
 }: PrecisionChatPaneProps) {
   const { locale, t } = useI18n();
   const isZh = locale === "zh-CN";
@@ -1431,6 +1444,9 @@ export function PrecisionChatPane({
         onSwitchModel={onSwitchModel}
         onSwitchEffort={onSwitchEffort}
         onRunSlashCommand={onRunSlashCommand}
+        agents={agents}
+        activeAgentId={activeAgentId}
+        onDispatchToAgent={onDispatchToAgent}
         attachNotice={attachNotice}
         onAttachNoticeChange={setAttachNotice}
       />
