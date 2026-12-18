@@ -16,6 +16,11 @@ import {
   suggestCompactAgentHandle,
 } from "@/lib/agentHandle";
 import { cn } from "@/lib/cn";
+import {
+  describeBotError,
+  extractBotErrorDetail,
+  isRuntimeSwitchForceableError,
+} from "@/lib/botErrors";
 import { useI18n } from "@/lib/i18n";
 import type { UnifiedSpace } from "@/lib/unifiedSpaces";
 import {
@@ -119,6 +124,22 @@ export function normalizeBotRuntimeEngine(
   return "claude";
 }
 
+/**
+ * Determine whether an explicit runtime switch should pass `force: true`.
+ * Idle/offline agents always bypass the background idle-reaper preflight
+ * (`active_viewer`, `recent_human_input`, `recent_pty_output`, `no_session_id`),
+ * while busy/waiting agents only force when explicitly confirmed by the user.
+ */
+export function resolveRuntimeSwitchForce(
+  status: PrecisionAgentMember["status"] | undefined,
+  forceSwitchChecked: boolean,
+  overrideForce?: boolean,
+): boolean {
+  if (overrideForce) return true;
+  const isBusy = status === "working" || status === "waiting";
+  return !isBusy || forceSwitchChecked;
+}
+
 const RUNTIME_ENGINE_OPTIONS: ReadonlyArray<{
   id: BotRuntimeEngine;
   label: string;
@@ -180,6 +201,7 @@ export function PrecisionAgentEditDialog({
   const [forceSwitch, setForceSwitch] = useState(false);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [canForceRetry, setCanForceRetry] = useState(false);
 
   const initialRuntime = normalizeBotRuntimeEngine(agent?.engine);
 
@@ -199,6 +221,7 @@ export function PrecisionAgentEditDialog({
     setCarryContext(true);
     setForceSwitch(false);
     setError(null);
+    setCanForceRetry(false);
   });
 
   if (!agent) return null;
@@ -213,12 +236,19 @@ export function PrecisionAgentEditDialog({
   }
   const currentSpaceLabel = spaceItems[spaceVal] ?? unassignedLabel;
 
-  const handleSave = async () => {
+  const handleSave = async (overrideForce?: boolean) => {
     const trimmedName = name.trim();
     if (!trimmedName || saving) return;
     setSaving(true);
     setError(null);
+    setCanForceRetry(false);
     const normalizedHandle = normalizeCompactAgentHandle(handle);
+    let phase: "profile" | "switch" = "profile";
+    const shouldForce = resolveRuntimeSwitchForce(
+      agent.status,
+      forceSwitch,
+      overrideForce,
+    );
     try {
       setAgentAvatarPref(agent.id, {
         emoji,
@@ -239,21 +269,38 @@ export function PrecisionAgentEditDialog({
         await onMoveAgentToSpace(agent.id, nextSpaceId);
       }
       if (onSwitchRuntime && runtime !== initialRuntime) {
+        phase = "switch";
         await onSwitchRuntime(agent.id, {
           agent: runtime,
           carryContext,
-          ...(forceSwitch ? { force: true } : {}),
+          ...(shouldForce ? { force: true } : {}),
         });
       }
       onOpenChange(false);
     } catch (err) {
-      setError(
-        err instanceof Error
-          ? err.message
-          : isZh
-            ? "保存失败，请稍后重试"
-            : "Failed to save changes",
-      );
+      if (isZh) {
+        setError(
+          describeBotError(
+            err,
+            phase === "switch" ? "切换引擎失败" : "保存失败",
+          ).message,
+        );
+      } else {
+        const detail = extractBotErrorDetail(err);
+        setError(
+          detail ||
+            (phase === "switch"
+              ? "Failed to switch runtime"
+              : "Failed to save changes"),
+        );
+      }
+      if (
+        phase === "switch" &&
+        !shouldForce &&
+        isRuntimeSwitchForceableError(err)
+      ) {
+        setCanForceRetry(true);
+      }
     } finally {
       setSaving(false);
     }
@@ -484,7 +531,11 @@ export function PrecisionAgentEditDialog({
                 <SegmentedControlItem
                   key={opt.id}
                   aria-pressed={runtime === opt.id}
-                  onClick={() => setRuntime(opt.id)}
+                  onClick={() => {
+                    setRuntime(opt.id);
+                    setError(null);
+                    setCanForceRetry(false);
+                  }}
                   className="flex-1 justify-center"
                   data-testid={`edit-agent-runtime-${opt.id}`}
                 >
@@ -544,13 +595,31 @@ export function PrecisionAgentEditDialog({
             </span>
           </span>
         </label>
-
-        {error ? (
-          <p className="text-xs text-danger" role="alert">
-            {error}
-          </p>
-        ) : null}
       </DialogBody>
+
+      {error ? (
+        <div
+          role="alert"
+          data-testid="edit-agent-error"
+          className="mx-6 mb-2 flex items-start justify-between gap-2.5 rounded-lg border border-danger/30 bg-danger/8 px-3 py-2 text-xs text-danger max-sm:mx-4"
+        >
+          <div className="flex min-w-0 items-start gap-2">
+            <AlertTriangle size={14} className="mt-0.5 shrink-0" />
+            <span className="break-words leading-relaxed">{error}</span>
+          </div>
+          {canForceRetry && !saving ? (
+            <Button
+              variant="outline"
+              size="xs"
+              className="shrink-0"
+              onClick={() => void handleSave(true)}
+              data-testid="edit-agent-force-switch-btn"
+            >
+              {isZh ? "强制立即切换" : "Force switch"}
+            </Button>
+          ) : null}
+        </div>
+      ) : null}
 
       <DialogFooter>
         <Button

@@ -24,8 +24,89 @@ function extractApiMessage(raw: string): string {
   return text;
 }
 
+/** Extract a clean error detail string from ApiError or Error without raw JSON/status prefixes. */
+export function extractBotErrorDetail(err: unknown): string {
+  if (err instanceof ApiError) {
+    return extractApiMessage(err.message.replace(/^\d{3}:\s*/, ""));
+  }
+  if (err instanceof Error) {
+    return extractApiMessage(err.message.replace(/^\d{3}:\s*/, ""));
+  }
+  return "";
+}
+
+/** Whether a runtime-switch failure can be resolved by retrying with `force: true`. */
+export function isRuntimeSwitchForceableError(err: unknown): boolean {
+  const detail = extractBotErrorDetail(err);
+  if (
+    /active_viewer|recent_human_input|recent_pty_output|recent_transcript_activity|no_session_id|currently busy/i.test(
+      detail,
+    )
+  ) {
+    return true;
+  }
+  return err instanceof ApiError && err.status === 409;
+}
+
 /** Known hub error strings (matched case-insensitively by substring). */
 const KNOWN_MESSAGES: Array<{ match: RegExp; info: BotErrorInfo }> = [
+  {
+    match: /active_viewer/i,
+    info: {
+      message: "当前有终端窗口正在查看该智能体，请点击「强制立即切换」。",
+      retryable: true,
+    },
+  },
+  {
+    match: /recent_human_input|recent_pty_output|recent_transcript_activity/i,
+    info: {
+      message: "该智能体刚刚有活动，请稍候或点击「强制立即切换」。",
+      retryable: true,
+    },
+  },
+  {
+    match: /no_session_id/i,
+    info: {
+      message: "当前会话暂不支持无损休眠，请点击「强制立即切换」。",
+      retryable: true,
+    },
+  },
+  {
+    match: /currently busy/i,
+    info: {
+      message: "该智能体正在执行任务，请等待空闲或点击「强制立即切换」。",
+      retryable: true,
+    },
+  },
+  {
+    match: /currently hibernating/i,
+    info: { message: "该智能体正在休眠中，请稍后重试。", retryable: true },
+  },
+  {
+    match: /currently waking/i,
+    info: { message: "该智能体正在唤醒中，请稍后重试。", retryable: true },
+  },
+  {
+    match: /terminal is not reachable/i,
+    info: {
+      message: "该智能体所在终端暂不可达，请确认机器在线后重试。",
+      retryable: true,
+    },
+  },
+  {
+    match: /not installed on machine/i,
+    info: {
+      message: "目标引擎 CLI 未安装在该机器上，请先到设置中检查 CLI 安装状态。",
+      retryable: false,
+    },
+  },
+  {
+    match: /terminal_hibernate|does not support/i,
+    info: {
+      message: "该机器端 Offdesk 版本过旧，请升级机器端后再试。",
+      retryable: false,
+    },
+  },
   {
     match: /machine not found/i,
     info: { message: "找不到这台机器，它可能已被移除或尚未上线。", retryable: false },

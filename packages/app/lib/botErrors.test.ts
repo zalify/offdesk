@@ -1,7 +1,11 @@
 import { describe, expect, test } from "vitest";
 
 import { ApiError } from "./api";
-import { describeBotError } from "./botErrors";
+import {
+  describeBotError,
+  extractBotErrorDetail,
+  isRuntimeSwitchForceableError,
+} from "./botErrors";
 
 describe("describeBotError", () => {
   test("maps the raw 404 machine error to Chinese without leaking JSON", () => {
@@ -33,5 +37,36 @@ describe("describeBotError", () => {
   test("raw English errors are hidden behind the fallback", () => {
     const info = describeBotError(new Error("something odd happened"), "发送失败");
     expect(info.message).toBe("发送失败，请稍后重试。");
+  });
+
+  test("maps runtime switch preflight & busy errors to clear Chinese", () => {
+    expect(
+      describeBotError(new ApiError(409, '{"error":"active_viewer"}'), "切换引擎失败").message,
+    ).toContain("强制立即切换");
+    expect(
+      describeBotError(new ApiError(409, '{"error":"recent_human_input"}'), "切换引擎失败").message,
+    ).toContain("强制立即切换");
+    expect(
+      describeBotError(
+        new ApiError(409, '{"error":"Bot is currently busy; wait until idle or pass force: true"}'),
+        "切换引擎失败",
+      ).message,
+    ).toContain("正在执行任务");
+    expect(
+      describeBotError(
+        new ApiError(400, '{"error":"Agent claude is not installed on machine"}'),
+        "切换引擎失败",
+      ).message,
+    ).toContain("未安装");
+  });
+
+  test("extractBotErrorDetail and isRuntimeSwitchForceableError", () => {
+    const activeViewer = new ApiError(409, '{"error":"active_viewer"}');
+    expect(extractBotErrorDetail(activeViewer)).toBe("active_viewer");
+    expect(isRuntimeSwitchForceableError(activeViewer)).toBe(true);
+
+    const uninstalled = new ApiError(400, '{"error":"Agent claude is not installed on machine"}');
+    expect(extractBotErrorDetail(uninstalled)).toBe("Agent claude is not installed on machine");
+    expect(isRuntimeSwitchForceableError(uninstalled)).toBe(false);
   });
 });

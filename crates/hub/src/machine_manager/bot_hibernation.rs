@@ -895,8 +895,12 @@ impl MachineManager {
         };
 
         // 2. Gracefully tear down the old runtime if active (keeping stable terminal_id).
+        //    The busy guard (`Working` / `Waiting` when `!req.force`) was already enforced above.
+        //    Always pass `require_idle: false` here so an explicit user-triggered runtime switch
+        //    is not rejected by the background idle-reaper preflight (`active_viewer`,
+        //    `recent_human_input`, `recent_pty_output`, or `no_session_id`).
         if was_active {
-            self.hibernate_bot_inner(user_id, bot_id, !req.force)
+            self.hibernate_bot_inner(user_id, bot_id, false)
                 .await
                 .map_err(|e| match e {
                     HibernateError::NotFound(m) => SwitchRuntimeError::NotFound(m),
@@ -2988,7 +2992,10 @@ mod tests {
                     HubToMachine::HibernateTerminal { request_id, terminal_id, require_idle } => {
                         assert!(saw_carry_transcript, "must fetch transcript before hibernating");
                         assert_eq!(terminal_id, "t-sw");
-                        assert!(require_idle);
+                        assert!(
+                            !require_idle,
+                            "explicit runtime switch on idle bot must bypass idle-reaper preflight"
+                        );
                         saw_hibernate = true;
                         mgr.on_terminal_hibernated(
                             "m1",
