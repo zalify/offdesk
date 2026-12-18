@@ -17,6 +17,7 @@ const AGENTS: PrecisionAgentMember[] = [
     name: "ODK开发",
     handle: "odk",
     role: "ODK全栈主程",
+    spaceId: "sp-odk",
     status: "working",
   },
   {
@@ -26,6 +27,7 @@ const AGENTS: PrecisionAgentMember[] = [
     name: "ODK PM",
     handle: "odk-pm",
     role: "产品经理",
+    spaceId: "sp-odk",
     status: "idle",
   },
   {
@@ -35,6 +37,7 @@ const AGENTS: PrecisionAgentMember[] = [
     name: "销售",
     handle: "zalify-sales-en",
     role: "独立站报价顾问",
+    spaceId: "sp-zalify",
     status: "offline",
   },
 ];
@@ -71,6 +74,10 @@ describe("composerAgentMention", () => {
 
     const byRole = filterMentionAgents(AGENTS, "产品");
     expect(byRole.map((a) => a.id)).toEqual(["b2"]);
+
+    // Current space agents sort ahead of other spaces even if offline
+    const zalifyFirst = filterMentionAgents(AGENTS, "", "sp-zalify");
+    expect(zalifyFirst[0]?.id).toBe("b3");
   });
 
   it("applies mention cleanly and preserves trailing text", () => {

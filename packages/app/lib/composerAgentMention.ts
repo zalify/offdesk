@@ -49,12 +49,19 @@ export function extractInlineMentionQuery(
   };
 }
 
-/** Filter and rank agents matching `@query` by handle, name, or role. */
+/**
+ * Filter and rank agents matching `@query` by handle, name, or role.
+ * When `currentSpaceId` is provided, agents belonging to the current space
+ * are always prioritized ahead of agents from other spaces (while still
+ * keeping cross-space agents discoverable).
+ */
 export function filterMentionAgents(
   agents: readonly PrecisionAgentMember[],
   query: string,
+  currentSpaceId?: string | null,
 ): PrecisionAgentMember[] {
   const q = query.trim().toLowerCase();
+  const activeSpace = currentSpaceId?.trim() || null;
   const statusWeight: Record<PrecisionAgentMember["status"], number> = {
     working: 0,
     waiting: 1,
@@ -62,14 +69,23 @@ export function filterMentionAgents(
     offline: 3,
   };
 
-  const scored: Array<{ agent: PrecisionAgentMember; score: number }> = [];
+  const scored: Array<{
+    agent: PrecisionAgentMember;
+    inCurrentSpace: boolean;
+    score: number;
+  }> = [];
   for (const agent of agents) {
     const handle = resolveAgentHandle(agent).toLowerCase();
     const name = agent.name.toLowerCase();
     const role = (agent.role ?? "").toLowerCase();
+    const inCurrentSpace = Boolean(activeSpace && agent.spaceId === activeSpace);
 
     if (!q) {
-      scored.push({ agent, score: statusWeight[agent.status] ?? 2 });
+      scored.push({
+        agent,
+        inCurrentSpace,
+        score: statusWeight[agent.status] ?? 2,
+      });
       continue;
     }
 
@@ -83,12 +99,18 @@ export function filterMentionAgents(
     if (rank >= 0) {
       scored.push({
         agent,
+        inCurrentSpace,
         score: rank * 10 + (statusWeight[agent.status] ?? 2),
       });
     }
   }
 
-  scored.sort((a, b) => a.score - b.score || a.agent.name.localeCompare(b.agent.name));
+  scored.sort((a, b) => {
+    if (a.inCurrentSpace !== b.inCurrentSpace) {
+      return a.inCurrentSpace ? -1 : 1;
+    }
+    return a.score - b.score || a.agent.name.localeCompare(b.agent.name);
+  });
   return scored.map((item) => item.agent);
 }
 

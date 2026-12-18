@@ -80,6 +80,7 @@ import {
 } from "@/lib/precisionChatAttachments";
 import { useReloadBlocker } from "@/lib/reloadGuard";
 import {
+  Badge,
   Button,
   Dialog,
   DialogBody,
@@ -139,6 +140,10 @@ export interface PrecisionChatComposerProps {
   agents?: readonly PrecisionAgentMember[];
   /** Current thread's own Agent ID (if any), so `@self` sends normally in the current thread. */
   activeAgentId?: string | null;
+  /** Active Space ID used to prioritize same-space agents at the top of the `@` picker. */
+  currentSpaceId?: string | null;
+  /** Map of spaceId -> display name for compact Space badges in the `@` picker. */
+  spaceNameById?: Readonly<Record<string, string>>;
   /** Dispatches a leading-`@agent` message directly to the target Agent with context. */
   onDispatchToAgent?: (
     agent: PrecisionAgentMember,
@@ -233,6 +238,8 @@ export function PrecisionChatComposer({
   onRunSlashCommand,
   agents = [],
   activeAgentId = null,
+  currentSpaceId = null,
+  spaceNameById,
   onDispatchToAgent,
   attachNotice,
   onAttachNoticeChange,
@@ -745,8 +752,12 @@ export function PrecisionChatComposer({
 
   const filteredMentionAgents = useMemo(() => {
     if (!inlineMentionMatch) return [];
-    return filterMentionAgents(agents, inlineMentionMatch.query).slice(0, 8);
-  }, [agents, inlineMentionMatch]);
+    return filterMentionAgents(
+      agents,
+      inlineMentionMatch.query,
+      currentSpaceId,
+    ).slice(0, 8);
+  }, [agents, currentSpaceId, inlineMentionMatch]);
 
   const showInlineMention =
     Boolean(inlineMentionMatch) &&
@@ -1463,48 +1474,81 @@ export function PrecisionChatComposer({
                 {filteredMentionAgents.map((agent, idx) => {
                   const isActive = idx === mentionIndex;
                   const handle = resolveAgentHandle(agent);
+                  const spaceName = agent.spaceId
+                    ? spaceNameById?.[agent.spaceId]
+                    : undefined;
+                  const inCurrentSpace = Boolean(
+                    currentSpaceId && agent.spaceId === currentSpaceId,
+                  );
+                  const prevInCurrentSpace =
+                    idx > 0
+                      ? Boolean(
+                          currentSpaceId &&
+                            filteredMentionAgents[idx - 1]?.spaceId ===
+                              currentSpaceId,
+                        )
+                      : false;
+                  const showOtherSpaceDivider =
+                    Boolean(currentSpaceId) &&
+                    !inCurrentSpace &&
+                    (idx === 0 || prevInCurrentSpace);
                   return (
-                    <UnstyledAction
-                      key={agent.id}
-                      data-testid={`composer-mention-item-${handle}`}
-                      onMouseDown={(e) => {
-                        e.preventDefault();
-                        selectMentionAgent(agent);
-                      }}
-                      className={cn(
-                        "flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-2 text-left text-xs transition-colors",
-                        isActive
-                          ? "bg-surface-hover text-foreground"
-                          : "text-foreground-secondary hover:bg-surface-hover/70",
-                      )}
-                    >
-                      <div className="flex min-w-0 items-center gap-2">
-                        <StatusDot
-                          tone={
-                            agent.status === "working"
-                              ? "run"
-                              : agent.status === "waiting"
-                                ? "wa"
-                                : agent.status === "idle"
-                                  ? "ok"
-                                  : "idle"
-                          }
-                          size="xs"
-                          className="shrink-0"
-                        />
-                        <span className="shrink-0 font-semibold text-foreground">
-                          {agent.name}
-                        </span>
-                        <span className="shrink-0 font-mono text-[11px] text-foreground-muted">
-                          @{handle}
-                        </span>
-                      </div>
-                      {agent.role ? (
-                        <span className="hidden max-w-[42%] truncate text-[11px] text-foreground-muted sm:inline">
-                          {agent.role}
-                        </span>
+                    <React.Fragment key={agent.id}>
+                      {showOtherSpaceDivider ? (
+                        <div className="mt-1 border-t border-border-outline/70 px-2 pt-1.5 pb-0.5 text-[10.5px] font-medium text-foreground-muted">
+                          {isZh ? "其他空间" : "Other spaces"}
+                        </div>
                       ) : null}
-                    </UnstyledAction>
+                      <UnstyledAction
+                        data-testid={`composer-mention-item-${handle}`}
+                        onMouseDown={(e) => {
+                          e.preventDefault();
+                          selectMentionAgent(agent);
+                        }}
+                        className={cn(
+                          "flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-2 text-left text-xs transition-colors",
+                          isActive
+                            ? "bg-surface-hover text-foreground"
+                            : "text-foreground-secondary hover:bg-surface-hover/70",
+                        )}
+                      >
+                        <div className="flex min-w-0 items-center gap-2">
+                          <StatusDot
+                            tone={
+                              agent.status === "working"
+                                ? "run"
+                                : agent.status === "waiting"
+                                  ? "wa"
+                                  : agent.status === "idle"
+                                    ? "ok"
+                                    : "idle"
+                            }
+                            size="xs"
+                            className="shrink-0"
+                          />
+                          <span className="shrink-0 font-semibold text-foreground">
+                            {agent.name}
+                          </span>
+                          <span className="shrink-0 font-mono text-[11px] text-foreground-muted">
+                            @{handle}
+                          </span>
+                          {spaceName ? (
+                            <Badge
+                              variant="secondary"
+                              size="sm"
+                              className="max-w-[84px] shrink-0 truncate text-[10px]"
+                            >
+                              {spaceName}
+                            </Badge>
+                          ) : null}
+                        </div>
+                        {agent.role ? (
+                          <span className="hidden max-w-[38%] truncate text-[11px] text-foreground-muted sm:inline">
+                            {agent.role}
+                          </span>
+                        ) : null}
+                      </UnstyledAction>
+                    </React.Fragment>
                   );
                 })}
               </div>
