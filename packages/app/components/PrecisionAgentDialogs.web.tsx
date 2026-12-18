@@ -28,6 +28,8 @@ import {
   DialogHeader,
   DialogTitle,
   Input,
+  SegmentedControl,
+  SegmentedControlItem,
   Select,
   SelectItem,
   SelectPopup,
@@ -104,6 +106,28 @@ export function AgentAvatarBadge({
   );
 }
 
+export type BotRuntimeEngine = "claude" | "codex" | "antigravity";
+
+export function normalizeBotRuntimeEngine(
+  raw?: string | null,
+): BotRuntimeEngine {
+  const lower = (raw ?? "").trim().toLowerCase();
+  if (lower.includes("codex")) return "codex";
+  if (lower.includes("antigravity") || lower === "agy" || lower.includes("gemini")) {
+    return "antigravity";
+  }
+  return "claude";
+}
+
+const RUNTIME_ENGINE_OPTIONS: ReadonlyArray<{
+  id: BotRuntimeEngine;
+  label: string;
+}> = [
+  { id: "claude", label: "Claude Code" },
+  { id: "codex", label: "Codex" },
+  { id: "antigravity", label: "Antigravity" },
+];
+
 export interface PrecisionAgentEditDialogProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
@@ -117,6 +141,14 @@ export interface PrecisionAgentEditDialogProps {
     agentId: string,
     spaceId: string | null,
   ) => Promise<void>;
+  onSwitchRuntime?: (
+    agentId: string,
+    options: {
+      agent: BotRuntimeEngine;
+      carryContext: boolean;
+      force?: boolean;
+    },
+  ) => Promise<void> | void;
 }
 
 /**
@@ -130,6 +162,7 @@ export function PrecisionAgentEditDialog({
   spaces = [],
   onSaveProfile,
   onMoveAgentToSpace,
+  onSwitchRuntime,
 }: PrecisionAgentEditDialogProps) {
   const { locale } = useI18n();
   const isZh = locale === "zh-CN";
@@ -142,8 +175,13 @@ export function PrecisionAgentEditDialog({
   const [color, setColor] = useState<AgentAvatarColorId>("default");
   const [spaceVal, setSpaceVal] = useState<string>(UNASSIGNED_SPACE_VAL);
   const [keepAwake, setKeepAwake] = useState(false);
+  const [runtime, setRuntime] = useState<BotRuntimeEngine>("claude");
+  const [carryContext, setCarryContext] = useState(true);
+  const [forceSwitch, setForceSwitch] = useState(false);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
+
+  const initialRuntime = normalizeBotRuntimeEngine(agent?.engine);
 
   useDialogOpenInit(open, agent?.id ?? null, () => {
     if (!agent) return;
@@ -157,6 +195,9 @@ export function PrecisionAgentEditDialog({
     setColor(savedAvatar?.color ?? "default");
     setSpaceVal(agent.spaceId ?? UNASSIGNED_SPACE_VAL);
     setKeepAwake(Boolean(agent.keepAwake));
+    setRuntime(normalizeBotRuntimeEngine(agent.engine));
+    setCarryContext(true);
+    setForceSwitch(false);
     setError(null);
   });
 
@@ -196,6 +237,13 @@ export function PrecisionAgentEditDialog({
       const prevSpaceId = agent.spaceId ?? null;
       if (onMoveAgentToSpace && nextSpaceId !== prevSpaceId) {
         await onMoveAgentToSpace(agent.id, nextSpaceId);
+      }
+      if (onSwitchRuntime && runtime !== initialRuntime) {
+        await onSwitchRuntime(agent.id, {
+          agent: runtime,
+          carryContext,
+          ...(forceSwitch ? { force: true } : {}),
+        });
       }
       onOpenChange(false);
     } catch (err) {
@@ -418,6 +466,66 @@ export function PrecisionAgentEditDialog({
           </div>
         ) : null}
 
+        {/* Runtime engine switcher */}
+        {onSwitchRuntime ? (
+          <div className="flex flex-col gap-2">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-xs font-medium text-foreground-secondary">
+                {isZh ? "运行引擎 (Runtime)" : "Runtime Engine"}
+              </span>
+              {runtime !== initialRuntime ? (
+                <span className="text-[11px] font-medium text-brand">
+                  {isZh ? "保存后切换引擎" : "Will switch on save"}
+                </span>
+              ) : null}
+            </div>
+            <SegmentedControl size="sm" className="w-full">
+              {RUNTIME_ENGINE_OPTIONS.map((opt) => (
+                <SegmentedControlItem
+                  key={opt.id}
+                  aria-pressed={runtime === opt.id}
+                  onClick={() => setRuntime(opt.id)}
+                  className="flex-1 justify-center"
+                  data-testid={`edit-agent-runtime-${opt.id}`}
+                >
+                  {opt.label}
+                </SegmentedControlItem>
+              ))}
+            </SegmentedControl>
+            {runtime !== initialRuntime ? (
+              <div className="flex flex-col gap-2 rounded-lg border border-border-outline bg-background-secondary/50 px-3 py-2.5 text-xs">
+                <p className="text-[11.5px] leading-relaxed text-foreground-secondary">
+                  {isZh
+                    ? "将优雅休眠当前引擎并唤醒新引擎，保留原终端 ID、人设（SOUL）、规则、记忆与待办。"
+                    : "Gracefully hibernates the current runtime and wakes the new one while keeping terminal ID, SOUL, rules, memory, and work items."}
+                </p>
+                <label className="flex cursor-pointer items-center gap-2 text-[11.5px] text-foreground">
+                  <Checkbox
+                    checked={carryContext}
+                    onCheckedChange={(checked) => setCarryContext(checked === true)}
+                  />
+                  <span>
+                    {isZh ? "延续最近对话上下文" : "Carry recent conversation context"}
+                  </span>
+                </label>
+                {agent.status === "working" || agent.status === "waiting" ? (
+                  <label className="flex cursor-pointer items-center gap-2 text-[11.5px] text-amber-700 dark:text-amber-300">
+                    <Checkbox
+                      checked={forceSwitch}
+                      onCheckedChange={(checked) => setForceSwitch(checked === true)}
+                    />
+                    <span>
+                      {isZh
+                        ? "当前处于运行/等待态，强制立即切换"
+                        : "Agent is busy/waiting — force switch now"}
+                    </span>
+                  </label>
+                ) : null}
+              </div>
+            ) : null}
+          </div>
+        ) : null}
+
         {/* Keep awake toggle */}
         <label className="flex cursor-pointer items-start gap-2.5 rounded-lg border border-border-outline bg-background-secondary/40 px-3 py-2.5 text-xs">
           <Checkbox
@@ -461,7 +569,19 @@ export function PrecisionAgentEditDialog({
           data-testid="edit-agent-save-btn"
         >
           {saving ? <Loader2 size={13} className="animate-spin" /> : null}
-          <span>{isZh ? "保存修改" : "Save changes"}</span>
+          <span>
+            {saving && runtime !== initialRuntime
+              ? isZh
+                ? "正在切换引擎…"
+                : "Switching runtime…"
+              : runtime !== initialRuntime
+                ? isZh
+                  ? "保存并切换引擎"
+                  : "Save & switch runtime"
+                : isZh
+                  ? "保存修改"
+                  : "Save changes"}
+          </span>
         </Button>
       </DialogFooter>
     </Dialog>
