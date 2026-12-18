@@ -4,245 +4,312 @@ const repo = "https://github.com/zalify/offdesk";
 
 const zh: Dict = {
   chrome: {
-    skip: "跳到正文",
-    homeLabel: "Offdesk 首页",
-    navLabel: "主导航",
-    nav: {
-      download: "下载",
-      how: "架构原理",
-      away: "远程访问",
-      docs: "文档",
-      cli: "Agent 与 CLI",
+    "skip": "跳到正文",
+    "homeLabel": "Offdesk 首页",
+    "navLabel": "主导航",
+    "nav": {
+      "download": "下载",
+      "how": "产品特性",
+      "away": "隐私与安全",
+      "docs": "使用指南",
+      "cli": "开发者"
     },
-    discordLabel: "Offdesk 的 Discord",
-    githubLabel: "Offdesk 的 GitHub",
-    language: "语言",
-    languageLabel: "语言：{name}。选择其他语言",
-    footer: {
-      madeBy: "由 {zalify} 打造",
-      tagline: "自托管 AI Agent 协作工作台",
-      gettingStarted: "快速入门",
-      tunnel: "隧道指南",
-      security: "安全模型",
-      releases: "发布说明",
+    "discordLabel": "Offdesk 的 Discord",
+    "githubLabel": "Offdesk 的 GitHub",
+    "language": "语言",
+    "languageLabel": "语言：{name}。选择其他语言",
+    "footer": {
+      "madeBy": "由 {zalify} 打造",
+      "tagline": "你和 AI 团队的协作工作台",
+      "gettingStarted": "Mac 上手指南",
+      "tunnel": "远程访问指南",
+      "security": "安全说明",
+      "releases": "版本发布"
     },
-    copy: "复制",
-    copied: "已复制",
-    copyFailed: "按 ⌘C",
+    "copy": "复制",
+    "copied": "已复制",
+    "copyFailed": "按 ⌘C"
   },
 
   home: {
-    title: "Offdesk — 离开工位，依然指挥你的 AI 团队",
-    description:
-      "本地优先、自托管的 AI Agent 协作工作台与远程指挥中心。为每个 Agent 设定角色、规矩与记忆，在桌面端和手机端随时推进实时对话、审批决策、审阅文档画布、任务看板与跨机器文件。",
-    hero: {
-      badge: "开源 · 本地优先 AI 协作工作台",
-      title: "离开工位，<br class=\"sm:hidden\" />依然指挥你的 AI 团队。",
-      lead: "把你自己的电脑变成 AI 协作工作台。为每个 Agent 设定角色、规矩与长期记忆，无论在桌面端还是手机上，都能随时推进对话、一键拍板决策、审阅文档画布与任务看板。",
-      downloadMac: "下载 Mac 版",
-      allDownloads: "全部下载",
-      copyInstallLabel: "复制安装命令",
-      note: "通用 Mac App（支持 Apple silicon 与 Intel，已签名公证），也可用一行命令在 macOS 或 Linux 上部署自托管 Hub。",
-      figcaption: "可交互预览：点击上方标签切换查看 Agent 对话与审批、任务看板、文档与画布，以及跨机器文件管理。",
+    "title": "Offdesk — 你和 AI 团队的协作工作台",
+    "description": "像用 Slack 和 Notion 一样和你的 AI 团队一起工作。按空间组织项目，给 AI 队友设定角色与记忆，在对话中直接沉淀文档、画布与任务，出门在外也能用手机随时审批推进。",
+    "hero": {
+      "badge": "免费开源 · 支持 Mac、iPhone、Android 与网页",
+      "title": "你和 AI 团队的<br class=\"sm:hidden\" />协作工作台。",
+      "lead": "像用 Slack 和 Notion 一样，和你的 AI 队友一起把事做成。按项目空间分工对话、共创文档与画布、跟进任务进度——即使离开电脑，手机上也能随时查看与拍板。",
+      "downloadMac": "下载 Mac 版",
+      "allDownloads": "查看全部客户端",
+      "copyInstallLabel": "复制安装命令",
+      "note": "免费使用 · 数据留在你自己的电脑上 · 无需注册云端账号即可开始",
+      "figcaption": "点一点试试：切换查看「团队对话」「任务看板」「文档与画布」和「手机协同」。"
     },
-    workbench: {
-      tabs: {
-        chat: "Agent 与对话",
-        tasks: "任务看板",
-        docs: "文档与画布",
-        machines: "机器与文件",
+    "workbench": {
+      "tabs": {
+        "chat": "团队对话",
+        "tasks": "任务看板",
+        "docs": "文档与画布",
+        "machines": "手机协同"
       },
-      spaceName: "Offdesk",
-      online: "Hub 在线 · 3 台机器",
-      approvePrompt: "是否立即发布 Offdesk v0.51.0 到 TestFlight 与桌面端？",
-      approveHint: "16 项 CI 检查已全部通过 · macOS 公证安装包 + iOS IPA + Android APK 就绪",
-      approveBtn: "批准并发布",
-      approvedBtn: "已批准 · 发布中",
-      holdBtn: "暂缓复核",
-      heldBtn: "已暂缓复核",
+      "spaceName": "新品发布",
+      "online": "3 位 AI 队友在线",
+      "approvePrompt": "Q2 发布方案和首页视觉稿已就绪，现在同步给大家吗？",
+      "approveHint": "Maya 已更新发布简报、排期表与用户 FAQ · 附带 2 张视觉方案",
+      "approveBtn": "批准并同步",
+      "approvedBtn": "已同步给团队",
+      "holdBtn": "留条修改意见",
+      "heldBtn": "已标记待修改",
+      "chatMsg1": "已整理好 Q2 发布简报，并把官网首屏文案改得更通俗了。",
+      "chatMsg1Tag": "文档已更新",
+      "chatMsg2": "画布里准备了 3 版干净明亮的视觉方向，点开就能对比。",
+      "chatMsg2Tag": "互动画布",
+      "sidebarSpaces": "工作空间",
+      "sidebarTeammates": "AI 队友",
+      "roleProduct": "产品",
+      "roleDesign": "设计",
+      "roleEng": "工程",
+      "tasksHeader": "新品发布 · 任务",
+      "task1": "敲定 Q2 发布公告文案",
+      "task2": "评审新版官网视觉方案",
+      "task3": "整理用户上手常见问题 FAQ",
+      "task4": "向候补名单发放首批内测邀请",
+      "docTitle": "Q2 产品发布计划",
+      "docSummary": "把产品定位、视觉素材、传播文案与上线节奏集中在一份活文档里，由你的 AI 队友持续同步更新。",
+      "canvasTitle": "视觉概念画布",
+      "mobileTitle": "与手机端实时同步",
+      "mobileCardTitle": "今天向 500 位候补用户开放内测吗？",
+      "mobileCardHint": "来自 Maya · 2 分钟前"
     },
-    proofLabel: "核心特性一览",
-    proof: [
-      { key: "Agent 档案", value: "角色、规矩与跨会话记忆" },
-      { key: "结构化产出", value: "对话、文档、画布与任务看板" },
-      { key: "全端原生同步", value: "macOS、Windows、Linux、iOS 与 Android" },
-      { key: "不绑定模型", value: "Claude Code、Codex、Gemini 与 OpenCode" },
-      { key: "本地优先开源", value: "自托管 SQLite Hub（MIT），可选云同步" },
+    "proofLabel": "为什么选择 Offdesk",
+    "proof": [
+      {
+        "key": "项目空间",
+        "value": "按业务清晰分空间管理"
+      },
+      {
+        "key": "AI 队友",
+        "value": "固定角色、规矩与长期记忆"
+      },
+      {
+        "key": "文档与画布",
+        "value": "对话直接沉淀为真实交付物"
+      },
+      {
+        "key": "手机随时控",
+        "value": "出门也能看进度、一键拍板"
+      },
+      {
+        "key": "数据私有",
+        "value": "默认运行在你自己的电脑上"
+      }
     ],
-    beats: {
-      kicker: "工作台能力",
-      title: "专为“离开电脑也能推进工作”而设计。",
-      items: [
+    "beats": {
+      "kicker": "安静、顺手的一体化空间",
+      "title": "像 Slack 一样沟通，像 Notion 一样沉淀。",
+      "items": [
         {
-          label: "01 · Agent 档案",
-          title: "有角色、有规矩、有记忆的 AI 队友",
-          body: "按 Space 组织你的 AI 团队。每个 Agent 都有持续演进的档案——明确职责（Soul）、不可逾越的工程规矩（Rules）与踩坑记忆（Memory），底层兼容 Claude Code、Codex、Gemini CLI 或 OpenCode。",
+          "label": "空间与 AI 队友",
+          "title": "给每位 AI 队友清晰的分工与记忆",
+          "body": "按产品、设计、调研或研发组建你的 AI 团队。一次定好角色、工作规矩与偏好，它们会在每次协作中持续记住你的习惯，越用越默契。"
         },
         {
-          label: "02 · 实时对话与在线审批",
-          title: "看清晰步骤与结论，而不是翻滚屏日志",
-          body: "用结构化线程跟进执行步骤、代码改动与产物链接。当 Agent 遇到需要拍板的产品或发版决策，在手机上点一下卡片就能让它继续推进。",
+          "label": "文档、画布与任务",
+          "title": "让聊天直接变成可交付的成果",
+          "body": "不用再把 AI 的回复到处复制粘贴。方案文档、视觉画布、结构化表格和任务看板都在同一个空间里实时更新、随时查阅。"
         },
         {
-          label: "03 · 文档、画布与任务看板",
-          title: "所有产出沉淀在同一个工作空间",
-          body: "Agent 不只是聊天：它直接产出长文档、可交互视觉画布、结构化数据表，并维护任务状态——全部存在你的 Hub SQLite 中，桌面端与手机端天然一致。",
+          "label": "随时随地推进",
+          "title": "离开工位，事情也不会卡住",
+          "body": "午饭前布置好任务，出门喝咖啡或在路上时，打开手机就能浏览最新稿件、点一下审批卡片，让 AI 队友继续往下推进。"
+        }
+      ]
+    },
+    "start": {
+      "title": "两分钟，开启你的 AI 协作空间。",
+      "steps": [
+        {
+          "label": "第 1 步",
+          "title": "在 Mac 上打开 Offdesk",
+          "body": "下载安装 Mac 版并点击开始，Offdesk 会自动在你的电脑上建好专属工作空间——不需要配服务器，也不用折腾命令行。"
         },
+        {
+          "label": "第 2 步",
+          "title": "手机扫一扫，立即连上",
+          "body": "打开 iPhone 或 Android 版 Offdesk 扫一下 Mac 上的二维码，两端自动建立端到端加密连接，随时同步。"
+        },
+        {
+          "label": "第 3 步",
+          "title": "创建空间，邀请你的 AI 队友",
+          "body": "接入你正在用的 Claude、OpenAI 或 Gemini 账号，选好项目目录或目标，就可以像和真人同事一样开始协作。"
+        }
       ],
+      "readGuide": "查看 Mac 上手指南",
+      "iphone": "iPhone 版",
+      "android": "Android 版",
+      "orBrowser": "或用浏览器直接打开"
     },
-    start: {
-      title: "三步搭好你的 AI 协作工作台。",
-      steps: [
+    "download": {
+      "title": "一个工作空间，全设备无缝同步。",
+      "lead": "从 Mac 开始最省心，随后在 Windows、Linux、iPhone、Android 或浏览器里随时接着做。",
+      "mac": {
+        "body": "最推荐的起步方式：在你的 Mac 上直接托管私有工作空间，同时也是流畅的原生桌面客户端。",
+        "button": "下载 Mac 版",
+        "meta": "macOS 11+ · 支持 Apple Silicon 与 Intel"
+      },
+      "windows": {
+        "body": "原生 Windows 桌面客户端，随时连接并同步你的工作空间。",
+        "button": "下载 Windows 版"
+      },
+      "linux": {
+        "body": "Linux 桌面客户端；如果你习惯在 Linux 主机或家用服务器上长期运行，也支持一键部署。",
+        "button": "下载 Linux 版",
+        "meta": "AppImage · .deb 与 .rpm 见{release}",
+        "release": "版本发布页"
+      },
+      "iphone": {
+        "body": "通过 TestFlight 安装原生 iPhone / iPad 版，出门在外随时审阅文档与回复审批。",
+        "button": "加入 iPhone 内测"
+      },
+      "android": {
+        "body": "原生 Android 安装包，支持应用内检查更新。不确定机型可选 <a href=\"/apk/universal\">通用版 APK</a>。",
+        "button": "下载 Android 版"
+      },
+      "cli": {
+        "title": "服务器与命令行版",
+        "body": "如果你更喜欢部署在 Linux 服务器、NAS 或云主机上，可用一行命令安装轻量开源服务。"
+      }
+    },
+    "how": {
+      "title": "数据归你所有，体验简单如常。",
+      "items": [
         {
-          label: "第 01 步",
-          title: "在 macOS 或 Linux 上启动 Hub",
-          body: "在常开的那台 Mac 上打开 Offdesk，一键设为 Hub：开机自启、异常自愈，自托管无需任何厂商账号。在 Linux 服务器或 NAS 上，一行命令即可安装同样的 Hub：",
+          "title": "文件与记录留在你自己的电脑",
+          "body": "不像纯云端工具把一切都存在别人服务器上，你的对话、文档、任务与项目文件默认全部存在你自己电脑的本地数据库中。"
         },
         {
-          label: "第 02 步",
-          title: "扫码配对手机，或浏览器直连",
-          body: '用 Offdesk iOS 或 Android App 扫描加密配对码，建立端到端加密连接；也可以运行 <span class="inline-code">offdesk link</span> 生成浏览器访问链接。',
+          "title": "继续用你熟悉的 AI 订阅",
+          "body": "自由搭配 Claude、Codex、Gemini、OpenCode 等工具，随时切换模型，你的空间、文档和队友记忆都完整保留。"
         },
         {
-          label: "第 03 步",
-          title: "创建 Space 与你的 AI 队友",
-          body: "挂载你的项目目录，配置你的 Agent 角色与规矩即可开工。离开工位后，所有对话、文档、画布、任务与后台会话都在你的机器上持续运转。",
-        },
+          "title": "手机远程连接自动端到端加密",
+          "body": "通过二维码配对后的手机与桌面端全程端到端加密，出门在外也能安心查看项目资料与拍板决策。"
+        }
       ],
-      readGuide: "阅读 Mac 安装指南",
-      iphone: "iPhone App",
-      android: "Android App",
-      orBrowser: "或任意手机浏览器",
+      "note": "出门在外不想自己折腾网络？可选配 offdesk.so 加密远程中继服务，数据仍留在你本地电脑上。"
     },
-    download: {
-      title: "桌面端、移动端与自托管服务，全端同步。",
-      lead: "Mac App 既是常开机器上的本地 Hub，也是原生工作台客户端；Windows、Linux、iPhone、Android 和浏览器均可无缝连接同一个 Hub。",
-      mac: {
-        body: "通用安装包，同时支持 Apple silicon 与 Intel，已通过 Developer ID 签名与苹果公证。在常开 Mac 上一键当 Hub，在其他 Mac 上作为客户端。",
-        button: "下载 .dmg",
-        meta: "macOS 11+ · 通用版 · .dmg",
-      },
-      windows: {
-        body: "原生桌面端工作台客户端，可通过局域网、加密隧道或 offdesk.so 连接你的 Mac / Linux Hub。",
-        button: "下载 .msi",
-      },
-      linux: {
-        body: "适用于 Linux 桌面的客户端；若要把 Linux 机器设为常开 Hub，直接使用右侧一行命令安装为系统服务。",
-        button: "下载 .AppImage",
-        meta: "x64 · .AppImage · .deb 与 .rpm 见{release}",
-        release: "发布页面",
-      },
-      iphone: {
-        body: "原生 Swift 壳 + iOS 客户端，通过 TestFlight 安装。打开扫码即可与你的 Hub 建立端到端加密连接。",
-        button: "加入 TestFlight",
-      },
-      android: {
-        body: '官方签名 APK 直接安装。现代手机优先选 <span class="inline-code">arm64-v8a</span>，不确定可选 <a href="/apk/universal">通用版</a>。',
-        button: "下载 APK",
-      },
-      cli: {
-        title: "Hub、Node 与 CLI",
-        body: "单二进制 Rust 套件，适用于无屏服务器、NAS 与 VPS。支持 Linux 与 macOS（x64 / arm64）。",
-      },
-    },
-    how: {
-      title: "本地优先 Rust Hub，出站节点，全端原生客户端。",
-      items: [
-        {
-          title: "Hub（SQLite + 同步中心）",
-          body: "基于 Rust（Axum + SQLite）构建并内置 Coss UI 网页工作台。统一托管 Space、Agent 档案、对话线程、文档画布与任务状态，并在多设备间实时同步。",
-        },
-        {
-          title: "机器节点（Machine Node）",
-          body: "部署在你名下的每台 Mac、Linux 服务器、NAS 或 VPS 上。节点通过 WebSocket 主动向外连接 Hub，无需公网 IP 或开放入站端口，项目文件与底层持久化会话全程留在本地。",
-        },
-        {
-          title: "全端原生与 Web 客户端",
-          body: "桌面端采用 Coss UI + Tauri，移动端采用原生 Swift / Android 壳，并配套可脚本化的 Rust CLI。通过端到端加密配对，即使穿过公网隧道也保持端到端私密。",
-        },
+    "away": {
+      "title": "给开发者与自托管用户。",
+      "body": [
+        "在极简易用的协作界面之下，Offdesk 由开源 Rust 引擎（MIT）驱动，内置本地 SQLite、出站多机节点与完整的 CLI / MCP 能力。",
+        "你可以搭配 Cloudflare Tunnel、<a href=\"https://github.com/zalify/offdesk/blob/main/docs/setup-public.md#tailscale\">Tailscale</a> 或可选的 <a href=\"https://github.com/zalify/offdesk/blob/main/docs/managed-connections.md\">加密云中继</a> 实现任意地点的远程访问。",
+        "所有已配对客户端默认采用 <a href=\"https://github.com/zalify/offdesk/blob/main/docs/encrypted-connections.md\">端到端加密（E2EE）</a>，即使经过第三方隧道也保持内容私密。"
       ],
-      note: "你的源代码、模型密钥与协作记录全部保存在你自己硬件上的 Hub SQLite 中。在结构化对话与交付物界面之下，底层依然由持久化本地会话兜底，网络断开或切出应用都不会中断任务。",
+      "tunnelGuide": "隧道指南",
+      "lanSetup": "局域网设置",
+      "pairing": "加密原理",
+      "cloudSetup": "远程中继说明",
+      "homeTitle": "使用 Docker + Cloudflare Tunnel 自托管",
+      "homeBody": "将隧道指向 <span class=\"inline-code\">server:4317</span>，在 <span class=\"inline-code\">.env</span> 中填入 Token 后启动：",
+      "copyTunnelLabel": "复制隧道命令",
+      "homeAfter": "也可以直接在任意 macOS / Linux 机器上用一行命令安装单二进制服务。",
+      "cloudBadge": "可选",
+      "cloudBody": "本地自托管永远无需云端账号；如果你希望免配置远程访问或团队云同步，可按需选择托管版 offdesk.so。"
     },
-    away: {
-      title: "局域网内私密运行，出门也能安全直连。",
-      body: [
-        "开源 Hub 可直接跑在你的 Mac、Linux 工作站、NAS 或 VPS 上，所有节点出站接入，不需要在路由器上暴露端口。",
-        `出门在外需要远程访问？只需在 Hub 旁配合 Cloudflare Tunnel 或 <a href="${repo}/blob/main/docs/setup-public.md#tailscale">Tailscale</a>，即可获得免开端口的 HTTPS 远程连接。`,
-        `通过二维码配对的 Offdesk 桌面端与手机端支持 App 与 Hub 之间端到端加密（E2EE），即使经过第三方隧道也无法窥探内容。详见 <a href="${repo}/blob/main/docs/encrypted-connections.md">加密连接指南</a>。`,
-      ],
-      tunnelGuide: "隧道配置指南",
-      lanSetup: "局域网设置",
-      pairing: "端到端加密配对",
-      cloudSetup: "云端中继说明",
-      homeTitle: "自建 Cloudflare Tunnel 远程访问",
-      homeBody:
-        '在 Cloudflare 控制台将隧道指向 <span class="inline-code">server:4317</span>，把 Token 填入 <span class="inline-code">.env</span> 后启动：',
-      copyTunnelLabel: "复制隧道启动命令",
-      homeAfter:
-        "随后在 Offdesk 手机端扫码即可启用端到端加密连接；如需普通浏览器访问，按教程配置 OAuth 登录即可。",
-      cloudBadge: "可选云服务",
-      cloudBody:
-        "不想折腾网络与隧道？托管版 offdesk.so 提供可选的加密远程中继与团队云端同步服务。本地自托管永远不强制绑定账号：Hub、Node 与 CLI 以 MIT 开源，客户端以 FSL-1.1-MIT 开放源码。",
-    },
-    more: {
-      title: "多台机器、任意 Agent，一部手机随身统筹。",
-      machines: {
-        title: "把所有机器收进同一个工作台",
-        body: "家里的 Mac Studio、公司的 Linux 编译机、NAS 和云主机——在 Offdesk 里点击<strong>添加机器</strong>并粘贴一行接入命令，文件目录、代码仓与 Agent 立刻上线。",
+    "more": {
+      "title": "把整个工作空间装进口袋。",
+      "machines": {
+        "title": "随时接入你的其他电脑",
+        "body": "家里放一台 Mac、公司放一台 Linux？一步就能把多台电脑接入同一个空间，跨设备文件与队友统一管理。"
       },
-      agents: {
-        title: "兼容你正在用的所有 AI 工具",
-        body: "Offdesk 不强绑特定厂商或模型，继续用你现有的订阅、本地 dotfiles、MCP 服务与 Git Worktree。",
-        anyCli: "任意 CLI / MCP",
+      "agents": {
+        "title": "兼容你手头所有的 AI 工具",
+        "body": "继续使用你现有的订阅与工作流，Offdesk 帮你把它们收进同一个安静整洁的界面。",
+        "anyCli": "以及更多"
       },
-      phone: {
-        title: "在 iPhone 与 Android 上随时审阅与拍板",
-        body: [
-          "出门在外也能直接看 Agent 产出的方案文档与视觉画布、检查文件改动、点击内联审批卡片推进流程，并在不同 Space 间自由切换。",
-          `需要亲自动手微调时，也能一键切入底层实时会话，并支持自定义快捷按键与一键确认（<a href="${repo}/blob/main/docs/terminal-keys.md">快捷键说明</a>）。`,
-          "<strong>iPhone / iPad：</strong>通过公开 TestFlight 安装。<strong>Android：</strong>下载官方签名 APK，支持应用内自动检查更新。",
+      "phone": {
+        "title": "在电脑上开个头，在手机上把关收尾。",
+        "body": [
+          "出门在外打开手机，就能读完 AI 队友整理好的方案文档、浏览视觉画布、查看任务进度，并在需要决定时轻轻一点。",
+          "无论是喝咖啡、通勤还是临时外出，你的团队节奏都不会因为你离开键盘而停下来。",
+          "<strong>iPhone / iPad：</strong>通过公开 TestFlight 几秒安装。<strong>Android：</strong>官方签名安装包，支持应用内自动检查更新。"
         ],
-        android: "下载 Android APK",
-        universal: "下载通用版 APK",
-        iphone: "iPhone · TestFlight",
-        heroAlt: "Offdesk 桌面端与移动端协同工作界面",
-        iosAlt: "Offdesk iPhone App 连接家中 Mac Hub 的实拍画面",
-        stillAlt: "手机上的 Offdesk 工作台界面",
-        caption: "Offdesk iOS 客户端实时连接家中 Mac Hub。",
-      },
+        "android": "下载 Android 版",
+        "universal": "通用版 APK",
+        "iphone": "加入 iPhone 内测",
+        "heroAlt": "Offdesk 桌面端与手机端协同界面",
+        "iosAlt": "Offdesk iPhone 客户端连接工作空间",
+        "stillAlt": "Offdesk 移动端工作空间",
+        "caption": "iPhone 上的 Offdesk——私密连接你自己的电脑。"
+      }
     },
-    cli: {
-      title: "面向自治 Agent 的原生 CLI 与 MCP 工具链。",
-      lead: "Agent 可直接通过 offdesk CLI 与 MCP 工具融入工作空间——建任务、写产出文档、发起带选项的决策提问、沉淀长期记忆，同时也完整保留后台会话的脚本化编排能力。",
-      body: `每个 Agent 或自动化流水线都可签发独立作用域的 Token，按需命名、随时单独吊销。<a href="${repo}/blob/main/SECURITY.md">查看安全模型</a>`,
-      copyLabel: "复制 CLI 示例",
+    "cli": {
+      "title": "面向开发者的 CLI 与 MCP 扩展。",
+      "lead": "Agent 与自动化脚本可以直接通过 offdesk CLI 与 MCP 创建任务、发布文档、发起决策提问并沉淀长期记忆。",
+      "body": "支持按 Agent 签发独立作用域 Token，随时单独吊销。<a href=\"https://github.com/zalify/offdesk/blob/main/SECURITY.md\">查看安全模型</a>",
+      "copyLabel": "复制 CLI 示例"
     },
-    compare: {
-      title: "与同类工具对比",
-      note: "各项目信息均依据其公开文档整理，参考来源详见仓库 README。",
-      project: "项目",
-      columns: [
-        "工作台与交付能力",
-        "多机统一 Hub",
-        "数据与流量归属",
-        "Agent 与 CLI 协作",
-        "自托管支持",
+    "compare": {
+      "title": "与其他方案的区别",
+      "note": "面向普通创作者与团队打造的完整 AI 协作空间，而不只是远程命令行或单一模型聊天框。",
+      "project": "产品",
+      "columns": [
+        "核心体验",
+        "手机端体验",
+        "数据归属",
+        "支持的 AI",
+        "开源与自托管"
       ],
-      rows: [
-        ["Space、Agent 档案、实时对话、文档画布、任务看板、文件与底层会话", "一个 Hub 纳管任意数量机器", "自有 SQLite Hub（可选 offdesk.so）", "工作台 CLI + MCP + 会话编排", "支持（Hub MIT + 客户端 FSL）"],
-        ["云端 Claude Code 会话远程查看", "多机聚合在一个列表", "Anthropic 服务器", "未公开文档", "不支持"],
-        ["浏览器远程终端", "每台机器独立服务", "自行选择：局域网 / Tailscale / Cloudflare", "仅支持启动命令", "支持，MIT"],
-        ["封装 Claude / Codex 的移动端对话", "支持多机 spawn", "默认走厂商云，端到端加密", "create / send / history / wait", "可选，MIT"],
-        ["Agent 会话通知与对话", "支持多 Agent", "默认走厂商云", "CLI 与 REST", "可选，Apache-2.0"],
-        ["面向 CLI Agent 的终端与 Worktree 管理", "通过 SSH Worktree 管理多机", "默认走厂商中继或局域网", "终端 create / send / read / wait", "支持，MIT"],
-      ],
+      "rows": [
+        [
+          "空间、AI 队友、对话、文档、画布、任务与文件一体",
+          "原生 iPhone 与 Android（端到端加密）",
+          "默认留在自己电脑（可选云中继）",
+          "Claude、Codex、Gemini、OpenCode 等",
+          "支持（Hub MIT + 客户端开源可见）"
+        ],
+        [
+          "云端 Claude 会话远程查看",
+          "网页 / Claude App",
+          "厂商云端",
+          "仅 Claude Code",
+          "不支持"
+        ],
+        [
+          "浏览器远程终端",
+          "手机浏览器终端",
+          "单机自托管",
+          "命令行程序",
+          "支持（MIT）"
+        ],
+        [
+          "编程 CLI 移动端对话壳",
+          "移动端 App",
+          "默认走厂商云",
+          "Claude 与 Codex",
+          "可选（MIT）"
+        ],
+        [
+          "Agent 状态提醒与聊天",
+          "手机与网页通知",
+          "默认走厂商云",
+          "受支持的 Agent",
+          "可选（Apache-2.0）"
+        ],
+        [
+          "面向开发者的终端与 Worktree 管理",
+          "偏桌面端",
+          "中继或局域网",
+          "CLI Agent",
+          "支持（MIT）"
+        ]
+      ]
     },
-    close: {
-      title: "把你的 AI 团队带离工位。",
-      lead: "在你的 Mac 或 Linux 上装好 Offdesk，建起你的专属 AI 团队，随时随地保持交付节奏。",
-      iphone: "iPhone App",
-      android: "Android App",
-    },
+    "close": {
+      "title": "换一种更从容的方式，和 AI 一起工作。",
+      "lead": "免费下载 Offdesk，几分钟建起你的 AI 团队——无论在不在工位，事情都能稳步推进。",
+      "iphone": "iPhone 内测版",
+      "android": "Android 安装包"
+    }
   },
 
   tunnel: {

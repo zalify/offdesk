@@ -1,20 +1,18 @@
 ---
-// The homepage, in any language. Combines authentic Coss UI (@base-ui/react)
-// primitives (Frame, FramePanel, CardFrame, Card, Tabs, Table, Badge, Button)
-// with Vercel/GitHub-inspired architectural grid rails, corner crosshairs,
-// high-contrast obsidian focal stages, and live topology visuals.
+// The homepage, in any language. Notion/Slack-grade human positioning built
+// natively with Offdesk's authentic Coss UI (@base-ui/react) primitives.
+// Developer & self-hosting details live cleanly in a tabbed section near the bottom.
 import { existsSync } from "node:fs";
 import Site from "../layouts/Site.astro";
 import Icon from "./Icon.astro";
 import { HeroWorkbench } from "./HeroWorkbench";
-import { CommandBar } from "./CommandBar";
+import { DeveloperTabs } from "./DeveloperTabs";
 import { LinkButton } from "./LinkButton";
-import { HubTopologyVisual, PillarVisual } from "./TechVisuals";
+import { PillarVisual } from "./TechVisuals";
 import { Badge } from "./ui/badge";
 import {
   Card,
   CardFrame,
-  CardFrameAction,
   CardFrameHeader,
   CardFrameTitle,
   CardPanel,
@@ -22,9 +20,7 @@ import {
 import {
   Frame,
   FrameFooter,
-  FrameHeader,
   FramePanel,
-  FrameTitle,
 } from "./ui/frame";
 import {
   Table,
@@ -66,21 +62,17 @@ const join = [
   "  --token <token>",
 ].join("\n");
 
-const agentCli = `# Agents collaborate natively with the workspace
-offdesk item create "Ship v0.51.0 release"
-offdesk draft write --title "Release Plan" < plan.md
-offdesk ask "Publish v0.51.0 to TestFlight?" --options "Approve,Hold"
-offdesk memory add "release-signing" "Always notarize universal DMG"`;
+const agentCli = `offdesk item create "Finalize Q2 launch announcement"
+offdesk draft write --title "Q2 Launch Brief" < brief.md
+offdesk ask "Share launch plan with the team?" --options "Approve,Edit"
+offdesk memory add "tone" "Keep product copy clear and human"`;
 
-const agents = [
-  "Claude Code",
-  "Codex",
-  "Gemini CLI",
+const aiTools = [
+  "Claude",
+  "OpenAI Codex",
+  "Gemini",
   "OpenCode",
   "Aider",
-  "MCP Servers",
-  "Git Worktrees",
-  "tmux",
   c.more.agents.anyCli,
 ];
 
@@ -101,37 +93,32 @@ const rows = projects.map((name, i) => ({
   })),
 }));
 
-const how = [
-  { label: "01", code: "offdesk-hub · SQLite", icon: "server" as const },
-  { label: "02", code: "offdesk-node · WebSocket", icon: "cpu" as const },
-  { label: "03", code: "Coss UI · Tauri · Swift · CLI", icon: "layers" as const },
-].map((item, i) => ({ ...item, ...c.how.items[i] }));
+const privacyItems = [
+  { icon: "shield" as const, ...c.how.items[0] },
+  { icon: "layers" as const, ...c.how.items[1] },
+  { icon: "smartphone" as const, ...c.how.items[2] },
+];
 
 const [releaseBefore, releaseAfter] = around(c.download.linux.meta, "release");
 ---
 
 <Site title={c.title} description={c.description} page="home" locale={locale}>
-  <!-- Hero inside Vercel-style 1px architectural rail frame + blueprint grid -->
+  <!-- Hero: Calm, human, approachable Notion/Slack-grade pitch + Light Coss UI Workspace -->
   <section class="relative overflow-hidden border-b">
-    <div class="hero-grid pointer-events-none absolute inset-0" aria-hidden="true"></div>
-    <div class="arch-rail relative px-4 pt-12 pb-16 sm:px-6 md:pt-20 md:pb-24 lg:px-10">
-      <!-- Corner registration crosshairs -->
-      <span class="crosshair -bottom-[6px] -left-[6px] hidden md:block" aria-hidden="true"></span>
-      <span class="crosshair -right-[6px] -bottom-[6px] hidden md:block" aria-hidden="true"></span>
-
-      <div class="mx-auto flex w-full min-w-0 max-w-[880px] flex-col items-center gap-5 text-center">
-        <Badge variant="outline" size="lg" className="gap-2 rounded-full bg-background/90 px-3.5 font-mono text-xs text-muted-foreground shadow-xs/5 backdrop-blur-sm">
-          <span class="pulse-dot size-1.5 rounded-full bg-success" aria-hidden="true"></span>
+    <div class="wrap flex min-w-0 flex-col gap-10 pt-14 pb-16 md:pt-20 md:pb-24">
+      <div class="mx-auto flex w-full min-w-0 max-w-[820px] flex-col items-center gap-5 text-center">
+        <Badge variant="outline" size="lg" className="gap-2 rounded-full bg-background px-3.5 text-xs text-muted-foreground shadow-xs/5">
+          <span class="size-1.5 rounded-full bg-success" aria-hidden="true"></span>
           <span>{c.hero.badge}</span>
         </Badge>
 
-        <h1 class="display text-[34px] leading-[1.06] sm:text-[50px] lg:text-[60px]">
+        <h1 class="display text-[36px] leading-[1.08] sm:text-[52px] lg:text-[60px]">
           <Fragment set:html={c.hero.title} />
         </h1>
 
         <p class="prose-lead max-w-[640px]" set:html={c.hero.lead} />
 
-        <div class="flex flex-wrap items-center justify-center gap-2.5 pt-1">
+        <div class="flex flex-wrap items-center justify-center gap-2.5 pt-2">
           <LinkButton href="/mac" variant="default" size="lg">
             <Icon name="apple" class="size-4" />
             <span>{c.hero.downloadMac}</span>
@@ -142,38 +129,27 @@ const [releaseBefore, releaseAfter] = around(c.download.linux.meta, "release");
           </LinkButton>
         </div>
 
-        <div class="flex w-full min-w-0 max-w-[540px] flex-col items-center gap-2 pt-1">
-          <CommandBar
-            client:visible
-            command={install}
-            copyLabel={chrome.copy}
-            copiedLabel={chrome.copied}
-            copyFailedLabel={chrome.copyFailed}
-            ariaLabel={c.hero.copyInstallLabel}
-            className="w-full text-left"
-          />
-          <p class="text-[12.5px] leading-[1.55] text-muted-foreground" set:html={c.hero.note} />
-        </div>
+        <p class="text-xs leading-relaxed text-muted-foreground" set:html={c.hero.note} />
       </div>
 
-      <!-- Focal Obsidian Coss UI Workbench floating over atmospheric prism aura -->
-      <figure class="mx-auto mt-10 flex w-full max-w-[1000px] flex-col gap-3 md:mt-14">
+      <!-- Bright, inviting interactive Coss UI Workspace Preview -->
+      <figure class="mx-auto flex w-full max-w-[1000px] flex-col gap-3">
         <HeroWorkbench client:load labels={c.workbench} />
         <figcaption class="text-center text-xs text-muted-foreground" set:html={c.hero.figcaption} />
       </figure>
     </div>
   </section>
 
-  <!-- Proof strip: 5 Coss FramePanels aligned inside architectural rail -->
-  <section aria-label={c.proofLabel} class="border-b bg-sidebar/40">
-    <div class="arch-rail px-4 py-8 sm:px-6 lg:px-10">
+  <!-- Proof strip: 5 plain-language highlights inside a Coss Frame -->
+  <section aria-label={c.proofLabel} class="border-b bg-sidebar/50">
+    <div class="wrap py-8">
       <Frame>
         <ul class="grid grid-cols-1 gap-1 sm:grid-cols-2 lg:grid-cols-5">
           {c.proof.map((p) => (
             <li class="flex">
               <FramePanel className="flex w-full flex-col gap-1 p-4">
-                <span class="font-mono text-[11px] font-medium tracking-[0.02em] text-muted-foreground" set:html={p.key} />
-                <span class="text-sm font-medium text-foreground" set:html={p.value} />
+                <span class="text-xs font-medium text-muted-foreground" set:html={p.key} />
+                <span class="text-sm font-semibold text-foreground" set:html={p.value} />
               </FramePanel>
             </li>
           ))}
@@ -182,14 +158,11 @@ const [releaseBefore, releaseAfter] = around(c.download.linux.meta, "release");
     </div>
   </section>
 
-  <!-- Three Core Pillars: Coss CardFrame Bento Cards with bespoke mini UI artifacts -->
-  <section class="border-b">
-    <div class="arch-rail relative flex flex-col gap-8 px-4 py-16 sm:px-6 md:py-20 lg:px-10">
-      <span class="crosshair -bottom-[6px] -left-[6px] hidden md:block" aria-hidden="true"></span>
-      <span class="crosshair -right-[6px] -bottom-[6px] hidden md:block" aria-hidden="true"></span>
-
+  <!-- Core Features: Notion/Slack familiarity with warm mini UI artifacts -->
+  <section id="how" class="border-b">
+    <div class="wrap flex flex-col gap-8 py-16 md:py-24">
       <div class="flex flex-col gap-2.5">
-        <Badge variant="secondary" className="self-start font-mono text-[11px]">{c.beats.kicker}</Badge>
+        <Badge variant="secondary" className="self-start text-xs">{c.beats.kicker}</Badge>
         <h2 class="h2 max-w-[680px]" set:html={c.beats.title} />
       </div>
 
@@ -198,7 +171,7 @@ const [releaseBefore, releaseAfter] = around(c.download.linux.meta, "release");
           <li class="flex">
             <CardFrame className="w-full">
               <CardFrameHeader className="px-5 py-3">
-                <CardFrameTitle className="font-mono text-xs font-medium text-muted-foreground">
+                <CardFrameTitle className="text-xs font-medium text-muted-foreground">
                   <Fragment set:html={b.label} />
                 </CardFrameTitle>
               </CardFrameHeader>
@@ -216,76 +189,106 @@ const [releaseBefore, releaseAfter] = around(c.download.linux.meta, "release");
     </div>
   </section>
 
-  <!-- Architecture: Animated Topology Diagram + 3-layer Hub/Node/Client breakdown -->
-  <section id="how" class="border-b bg-sidebar/40">
-    <div class="arch-rail relative flex flex-col gap-8 px-4 py-16 sm:px-6 md:py-20 lg:px-10">
-      <span class="crosshair -bottom-[6px] -left-[6px] hidden md:block" aria-hidden="true"></span>
-      <span class="crosshair -right-[6px] -bottom-[6px] hidden md:block" aria-hidden="true"></span>
+  <!-- Mobile Companion & Ecosystem (#more, #phone) -->
+  <section id="more" class="border-b bg-sidebar/50">
+    <div class="wrap flex flex-col gap-7 py-16 md:py-24">
+      <Frame id="phone">
+        <FramePanel className="flex flex-wrap items-center gap-x-12 gap-y-8 p-6 md:p-10">
+          <div class="flex min-w-0 flex-[999_1_380px] flex-col gap-4">
+            <Badge variant="secondary" className="self-start text-xs">iPhone &amp; Android</Badge>
+            <h2 class="h2 text-[26px] md:text-[32px]" set:html={c.more.phone.title} />
+            {c.more.phone.body.map((p) => <p class="prose-body" set:html={p} />)}
+            <div class="flex flex-wrap gap-2 pt-2">
+              <LinkButton href={ios} variant="default" size="sm">{c.more.phone.iphone}</LinkButton>
+              <LinkButton href={apk} variant="outline" size="sm">{c.more.phone.android}</LinkButton>
+              <LinkButton href="https://offdesk.dev/apk/universal" variant="outline" size="sm">{c.more.phone.universal}</LinkButton>
+            </div>
+          </div>
 
-      <div class="flex flex-col gap-2.5">
-        <Badge variant="outline" className="self-start font-mono text-[11px]">Architecture</Badge>
-        <h2 class="h2 max-w-[680px]" set:html={c.how.title} />
-      </div>
-
-      <Frame>
-        <FramePanel className="p-2 sm:p-2.5">
-          <HubTopologyVisual />
-        </FramePanel>
-        <ol class="mt-1 grid grid-cols-1 gap-1 lg:grid-cols-3">
-          {how.map((item) => (
-            <li class="flex">
-              <FramePanel className="flex w-full flex-col gap-3 p-6">
-                <div class="flex items-center justify-between">
-                  <span class="flex size-8 items-center justify-center rounded-lg border bg-muted/60 text-foreground">
-                    <Icon name={item.icon} class="size-4" />
-                  </span>
-                  <span class="font-mono text-xs text-muted-foreground">{item.label}</span>
+          {
+            hasHero ? (
+              <figure class="min-w-0 flex-[1_1_340px] overflow-hidden rounded-xl border">
+                <img src="/media/hero.gif" alt={c.more.phone.heroAlt} width="1200" height="750" loading="lazy" class="block w-full" />
+              </figure>
+            ) : hasIphone || hasStill ? (
+              <figure class="mx-auto flex w-full max-w-[15rem] flex-[0_1_15rem] flex-col gap-2.5">
+                <div class="overflow-hidden rounded-[2rem] border bg-[#111113] p-1.5 shadow-xl">
+                  {hasIphone ? (
+                    <img src="/media/phone-ios.jpg" alt={c.more.phone.iosAlt} width="1179" height="2556" loading="lazy" class="block w-full rounded-[1.6rem]" />
+                  ) : (
+                    <img src="/media/phone-terminal.png" alt={c.more.phone.stillAlt} width="390" height="844" loading="lazy" class="block w-full rounded-[1.6rem]" />
+                  )}
                 </div>
-                <h3 class="h3 mt-0.5" set:html={item.title} />
-                <p class="prose-body grow" set:html={item.body} />
-                <Badge variant="secondary" size="sm" className="mt-1 self-start font-mono">
-                  {item.code}
-                </Badge>
-              </FramePanel>
-            </li>
-          ))}
-        </ol>
-        <FrameFooter className="px-5 py-3.5">
-          <p class="prose-body max-w-3xl text-xs sm:text-[13.5px]" set:html={c.how.note} />
-        </FrameFooter>
+                <figcaption class="text-center text-xs text-muted-foreground" set:html={c.more.phone.caption} />
+              </figure>
+            ) : null
+          }
+        </FramePanel>
       </Frame>
+
+      <!-- Works with the AI you love + multi-computer simplicity -->
+      <div class="grid grid-cols-1 gap-4 lg:grid-cols-2">
+        <CardFrame>
+          <CardFrameHeader className="px-5 py-3">
+            <CardFrameTitle className="text-xs font-medium text-muted-foreground">Bring Your Own AI</CardFrameTitle>
+          </CardFrameHeader>
+          <Card className="flex-1">
+            <CardPanel className="flex flex-col gap-3.5 p-5">
+              <h3 class="h3" set:html={c.more.agents.title} />
+              <p class="prose-body" set:html={c.more.agents.body} />
+              <ul class="mt-auto flex flex-wrap gap-2 pt-2">
+                {aiTools.map((tool, i) => (
+                  <li>
+                    <Badge variant={i === aiTools.length - 1 ? "default" : "outline"} size="lg" className="text-xs">
+                      <Fragment set:html={tool} />
+                    </Badge>
+                  </li>
+                ))}
+              </ul>
+            </CardPanel>
+          </Card>
+        </CardFrame>
+
+        <CardFrame>
+          <CardFrameHeader className="px-5 py-3">
+            <CardFrameTitle className="text-xs font-medium text-muted-foreground">Multi-Device Sync</CardFrameTitle>
+          </CardFrameHeader>
+          <Card className="flex-1">
+            <CardPanel className="flex flex-col gap-3.5 p-5">
+              <h3 class="h3" set:html={c.more.machines.title} />
+              <p class="prose-body" set:html={c.more.machines.body} />
+              <div class="mt-auto flex flex-wrap gap-2 pt-2">
+                <Badge variant="outline" size="lg" className="text-xs">Mac</Badge>
+                <Badge variant="outline" size="lg" className="text-xs">Windows</Badge>
+                <Badge variant="outline" size="lg" className="text-xs">Linux</Badge>
+                <Badge variant="outline" size="lg" className="text-xs">iPhone &amp; iPad</Badge>
+                <Badge variant="outline" size="lg" className="text-xs">Android</Badge>
+              </div>
+            </CardPanel>
+          </Card>
+        </CardFrame>
+      </div>
     </div>
   </section>
 
-  <!-- First setup: 3 steps inside a Coss Frame -->
+  <!-- Quickstart: 3 effortless steps, zero terminal commands -->
   <section id="start" class="border-b">
-    <div class="arch-rail flex flex-col gap-7 px-4 py-16 sm:px-6 md:py-20 lg:px-10">
+    <div class="wrap flex flex-col gap-7 py-16 md:py-24">
       <div class="flex flex-col gap-2.5">
-        <Badge variant="outline" className="self-start font-mono text-[11px]">Quickstart</Badge>
+        <Badge variant="outline" className="self-start text-xs">Quickstart</Badge>
         <h2 class="h2 max-w-[680px]" set:html={c.start.title} />
       </div>
 
       <Frame>
         <ol class="grid grid-cols-1 gap-1 lg:grid-cols-3">
-          {c.start.steps.map((step, i) => (
+          {c.start.steps.map((step) => (
             <li class="flex min-w-0">
               <FramePanel className="flex w-full min-w-0 flex-col gap-3 p-6">
-                <Badge variant="secondary" size="sm" className="self-start font-mono">
+                <Badge variant="secondary" size="sm" className="self-start">
                   <Fragment set:html={step.label} />
                 </Badge>
                 <h3 class="h3" set:html={step.title} />
                 <p class="prose-body grow" set:html={step.body} />
-                {i === 0 && (
-                  <CommandBar
-                    client:visible
-                    command={install}
-                    copyLabel={chrome.copy}
-                    copiedLabel={chrome.copied}
-                    copyFailedLabel={chrome.copyFailed}
-                    ariaLabel={c.hero.copyInstallLabel}
-                    className="mt-1"
-                  />
-                )}
               </FramePanel>
             </li>
           ))}
@@ -303,11 +306,11 @@ const [releaseBefore, releaseAfter] = around(c.download.linux.meta, "release");
     </div>
   </section>
 
-  <!-- Download: Every client inside a Coss Frame matrix -->
-  <section id="download" class="border-b bg-sidebar/40">
-    <div class="arch-rail flex flex-col gap-7 px-4 py-16 sm:px-6 md:py-20 lg:px-10">
+  <!-- Download: Clean 6-platform Coss Frame -->
+  <section id="download" class="border-b bg-sidebar/50">
+    <div class="wrap flex flex-col gap-7 py-16 md:py-24">
       <div class="flex flex-col gap-2.5">
-        <Badge variant="outline" className="self-start font-mono text-[11px]">Download</Badge>
+        <Badge variant="outline" className="self-start text-xs">Download</Badge>
         <h2 class="h2 max-w-[680px]" set:html={c.download.title} />
         <p class="prose-lead max-w-2xl" set:html={c.download.lead} />
       </div>
@@ -320,9 +323,9 @@ const [releaseBefore, releaseAfter] = around(c.download.linux.meta, "release");
                 <span class="flex size-8 items-center justify-center rounded-lg border bg-muted/60 text-foreground">
                   <Icon name="apple" class="size-4" />
                 </span>
-                <h3 class="h3">macOS</h3>
+                <h3 class="h3">Mac</h3>
               </div>
-              <Badge variant="default" size="sm">Hub + Client</Badge>
+              <Badge variant="default" size="sm">Recommended</Badge>
             </div>
             <p class="prose-body grow" set:html={c.download.mac.body} />
             <div class="flex flex-col gap-2 pt-1">
@@ -330,43 +333,7 @@ const [releaseBefore, releaseAfter] = around(c.download.linux.meta, "release");
                 <span>{c.download.mac.button}</span>
                 <Icon name="arrow-right" class="size-3.5" />
               </LinkButton>
-              <p class="font-mono text-[11.5px] text-muted-foreground" set:html={c.download.mac.meta} />
-            </div>
-          </FramePanel>
-
-          <FramePanel className="flex flex-col gap-3.5 p-5">
-            <div class="flex items-center gap-2.5">
-              <span class="flex size-8 items-center justify-center rounded-lg border bg-muted/60 text-foreground">
-                <Icon name="windows" class="size-4" />
-              </span>
-              <h3 class="h3">Windows</h3>
-            </div>
-            <p class="prose-body grow" set:html={c.download.windows.body} />
-            <div class="flex flex-col gap-2 pt-1">
-              <LinkButton href="/windows" variant="outline" className="self-start">
-                <span>{c.download.windows.button}</span>
-                <Icon name="arrow-right" class="size-3.5" />
-              </LinkButton>
-              <p class="font-mono text-[11.5px] text-muted-foreground">x64 · .msi</p>
-            </div>
-          </FramePanel>
-
-          <FramePanel className="flex flex-col gap-3.5 p-5">
-            <div class="flex items-center gap-2.5">
-              <span class="flex size-8 items-center justify-center rounded-lg border bg-muted/60 text-foreground">
-                <Icon name="linux" class="size-4" />
-              </span>
-              <h3 class="h3">Linux</h3>
-            </div>
-            <p class="prose-body grow" set:html={c.download.linux.body} />
-            <div class="flex flex-col gap-2 pt-1">
-              <LinkButton href="/linux" variant="outline" className="self-start">
-                <span>{c.download.linux.button}</span>
-                <Icon name="arrow-right" class="size-3.5" />
-              </LinkButton>
-              <p class="font-mono text-[11.5px] text-muted-foreground">
-                <Fragment set:html={releaseBefore} /><a href="/desktop" class="font-medium text-foreground underline decoration-input underline-offset-4 hover:decoration-foreground" set:html={c.download.linux.release} /><Fragment set:html={releaseAfter} />
-              </p>
+              <p class="text-xs text-muted-foreground" set:html={c.download.mac.meta} />
             </div>
           </FramePanel>
 
@@ -404,6 +371,42 @@ const [releaseBefore, releaseAfter] = around(c.download.linux.meta, "release");
             </LinkButton>
           </FramePanel>
 
+          <FramePanel className="flex flex-col gap-3.5 p-5">
+            <div class="flex items-center gap-2.5">
+              <span class="flex size-8 items-center justify-center rounded-lg border bg-muted/60 text-foreground">
+                <Icon name="windows" class="size-4" />
+              </span>
+              <h3 class="h3">Windows</h3>
+            </div>
+            <p class="prose-body grow" set:html={c.download.windows.body} />
+            <div class="flex flex-col gap-2 pt-1">
+              <LinkButton href="/windows" variant="outline" className="self-start">
+                <span>{c.download.windows.button}</span>
+                <Icon name="arrow-right" class="size-3.5" />
+              </LinkButton>
+              <p class="text-xs text-muted-foreground">Windows 10 / 11 · .msi</p>
+            </div>
+          </FramePanel>
+
+          <FramePanel className="flex flex-col gap-3.5 p-5">
+            <div class="flex items-center gap-2.5">
+              <span class="flex size-8 items-center justify-center rounded-lg border bg-muted/60 text-foreground">
+                <Icon name="linux" class="size-4" />
+              </span>
+              <h3 class="h3">Linux</h3>
+            </div>
+            <p class="prose-body grow" set:html={c.download.linux.body} />
+            <div class="flex flex-col gap-2 pt-1">
+              <LinkButton href="/linux" variant="outline" className="self-start">
+                <span>{c.download.linux.button}</span>
+                <Icon name="arrow-right" class="size-3.5" />
+              </LinkButton>
+              <p class="text-xs text-muted-foreground">
+                <Fragment set:html={releaseBefore} /><a href="/desktop" class="font-medium text-foreground underline decoration-input underline-offset-4 hover:decoration-foreground" set:html={c.download.linux.release} /><Fragment set:html={releaseAfter} />
+              </p>
+            </div>
+          </FramePanel>
+
           <FramePanel className="flex min-w-0 flex-col gap-3.5 p-5">
             <div class="flex items-center justify-between gap-2">
               <div class="flex items-center gap-2.5">
@@ -412,236 +415,66 @@ const [releaseBefore, releaseAfter] = around(c.download.linux.meta, "release");
                 </span>
                 <h3 class="h3" set:html={c.download.cli.title} />
               </div>
-              <Badge variant="secondary" size="sm">MIT</Badge>
+              <Badge variant="secondary" size="sm">Open Source</Badge>
             </div>
             <p class="prose-body grow" set:html={c.download.cli.body} />
-            <CommandBar
-              client:visible
-              command={install}
-              copyLabel={chrome.copy}
-              copiedLabel={chrome.copied}
-              copyFailedLabel={chrome.copyFailed}
-              ariaLabel={c.hero.copyInstallLabel}
-            />
+            <LinkButton href="#agents" variant="outline" className="self-start">
+              <span>{chrome.nav.cli}</span>
+              <Icon name="arrow-right" class="size-3.5" />
+            </LinkButton>
           </FramePanel>
         </div>
       </Frame>
     </div>
   </section>
 
-  <!-- Remote Access & Privacy -->
+  <!-- Privacy & Trust (#away) -->
   <section id="away" class="border-b">
-    <div class="arch-rail px-4 py-16 sm:px-6 md:py-20 lg:px-10">
-      <div class="grid grid-cols-1 items-start gap-10 lg:grid-cols-12">
-        <div class="flex min-w-0 flex-col gap-4 lg:col-span-6">
-          <Badge variant="outline" className="self-start font-mono text-[11px]">Remote Access</Badge>
-          <h2 class="h2" set:html={c.away.title} />
-          {c.away.body.map((p) => <p class="prose-body" set:html={p} />)}
-          <div class="flex flex-wrap gap-2 pt-2">
-            <LinkButton href={localize("/tunnel/", locale)} variant="default" size="sm">
-              <span>{c.away.tunnelGuide}</span>
-              <Icon name="arrow-right" class="size-3.5" />
-            </LinkButton>
-            <LinkButton href={`${repo}/blob/main/docs/setup-lan.md`} variant="outline" size="sm">{c.away.lanSetup}</LinkButton>
-            <LinkButton href={`${repo}/blob/main/docs/encrypted-connections.md`} variant="outline" size="sm">{c.away.pairing}</LinkButton>
-            <LinkButton href={`${repo}/blob/main/docs/managed-connections.md`} variant="outline" size="sm">{c.away.cloudSetup}</LinkButton>
-          </div>
-        </div>
-
-        <div class="flex min-w-0 flex-col gap-4 lg:col-span-6">
-          <CardFrame>
-            <CardFrameHeader className="px-5 py-3">
-              <CardFrameTitle className="flex items-center gap-2 text-xs">
-                <Icon name="shield" class="size-3.5 text-muted-foreground" />
-                <span set:html={c.away.homeTitle} />
-              </CardFrameTitle>
-            </CardFrameHeader>
-            <Card>
-              <CardPanel className="flex flex-col gap-3.5 p-5">
-                <p class="prose-body" set:html={c.away.homeBody} />
-                <CommandBar
-                  client:visible
-                  command={tunnel}
-                  copyLabel={chrome.copy}
-                  copiedLabel={chrome.copied}
-                  copyFailedLabel={chrome.copyFailed}
-                  ariaLabel={c.away.copyTunnelLabel}
-                  multiline
-                />
-                <p class="prose-body text-[13.5px]" set:html={c.away.homeAfter} />
-              </CardPanel>
-            </Card>
-          </CardFrame>
-
-          <CardFrame>
-            <CardFrameHeader className="px-5 py-3">
-              <CardFrameTitle className="font-mono text-xs">offdesk.so</CardFrameTitle>
-              <CardFrameAction>
-                <Badge variant="secondary" size="sm" set:html={c.away.cloudBadge} />
-              </CardFrameAction>
-            </CardFrameHeader>
-            <Card>
-              <CardPanel className="p-5">
-                <p class="prose-body" set:html={c.away.cloudBody} />
-              </CardPanel>
-            </Card>
-          </CardFrame>
-        </div>
-      </div>
-    </div>
-  </section>
-
-  <!-- More: Machines, Runtimes & Mobile Companion -->
-  <section id="more" class="border-b bg-sidebar/40">
-    <div class="arch-rail flex flex-col gap-7 px-4 py-16 sm:px-6 md:py-20 lg:px-10">
+    <div class="wrap flex flex-col gap-7 py-16 md:py-24">
       <div class="flex flex-col gap-2.5">
-        <Badge variant="outline" className="self-start font-mono text-[11px]">Ecosystem</Badge>
-        <h2 class="h2 max-w-[680px]" set:html={c.more.title} />
+        <Badge variant="outline" className="self-start text-xs">{chrome.nav.away}</Badge>
+        <h2 class="h2 max-w-[680px]" set:html={c.how.title} />
       </div>
 
-      <div class="grid grid-cols-1 gap-4 lg:grid-cols-2">
-        <CardFrame>
-          <CardFrameHeader className="px-5 py-3">
-            <CardFrameTitle className="text-xs font-medium text-muted-foreground">Multi-Machine Nodes</CardFrameTitle>
-          </CardFrameHeader>
-          <Card className="flex-1">
-            <CardPanel className="flex min-w-0 flex-col gap-3.5 p-5">
-              <h3 class="h3" set:html={c.more.machines.title} />
-              <p class="prose-body" set:html={c.more.machines.body} />
-              <CommandBar
-                client:visible
-                command={join}
-                copyLabel={chrome.copy}
-                copiedLabel={chrome.copied}
-                copyFailedLabel={chrome.copyFailed}
-                ariaLabel={c.hero.copyInstallLabel}
-                multiline
-                className="mt-auto"
-              />
-            </CardPanel>
-          </Card>
-        </CardFrame>
-
-        <CardFrame>
-          <CardFrameHeader className="px-5 py-3">
-            <CardFrameTitle className="text-xs font-medium text-muted-foreground">AI Runtimes &amp; Tools</CardFrameTitle>
-          </CardFrameHeader>
-          <Card className="flex-1">
-            <CardPanel className="flex min-w-0 flex-col gap-3.5 p-5">
-              <h3 class="h3" set:html={c.more.agents.title} />
-              <p class="prose-body" set:html={c.more.agents.body} />
-              <ul class="mt-auto flex flex-wrap gap-2 pt-2">
-                {agents.map((a, i) => (
-                  <li>
-                    <Badge
-                      variant={i === agents.length - 1 ? "default" : "outline"}
-                      size="lg"
-                      className="font-mono text-xs"
-                    >
-                      <Fragment set:html={a} />
-                    </Badge>
-                  </li>
-                ))}
-              </ul>
-            </CardPanel>
-          </Card>
-        </CardFrame>
-      </div>
-
-      <Frame id="phone">
-        <FramePanel className="flex flex-wrap items-center gap-x-12 gap-y-8 p-6 md:p-9">
-          <div class="flex min-w-0 flex-[999_1_380px] flex-col gap-4">
-            <Badge variant="secondary" className="self-start font-mono text-[11px]">Mobile Companion</Badge>
-            <h3 class="h2 text-[24px] md:text-[28px]" set:html={c.more.phone.title} />
-            {c.more.phone.body.map((p) => <p class="prose-body" set:html={p} />)}
-            <div class="flex flex-wrap gap-2 pt-1">
-              <LinkButton href={apk} variant="default" size="sm">{c.more.phone.android}</LinkButton>
-              <LinkButton href="https://offdesk.dev/apk/universal" variant="outline" size="sm">{c.more.phone.universal}</LinkButton>
-              <LinkButton href={ios} variant="outline" size="sm">{c.more.phone.iphone}</LinkButton>
-            </div>
+      <Frame>
+        <div class="grid grid-cols-1 gap-1 lg:grid-cols-3">
+          {privacyItems.map((item) => (
+            <FramePanel className="flex flex-col gap-3 p-6">
+              <span class="flex size-9 items-center justify-center rounded-xl border bg-muted/60 text-foreground">
+                <Icon name={item.icon} class="size-4" />
+              </span>
+              <h3 class="h3" set:html={item.title} />
+              <p class="prose-body" set:html={item.body} />
+            </FramePanel>
+          ))}
+        </div>
+        <FrameFooter className="flex flex-wrap items-center justify-between gap-3 px-5 py-3.5">
+          <p class="prose-body text-xs sm:text-[13.5px]" set:html={c.how.note} />
+          <div class="flex flex-wrap gap-2">
+            <LinkButton href={localize("/tunnel/", locale)} variant="outline" size="xs">{c.away.tunnelGuide}</LinkButton>
+            <LinkButton href={`${repo}/blob/main/docs/encrypted-connections.md`} variant="outline" size="xs">{c.away.pairing}</LinkButton>
           </div>
-
-          {
-            hasHero ? (
-              <figure class="min-w-0 flex-[1_1_340px] overflow-hidden rounded-xl border">
-                <img src="/media/hero.gif" alt={c.more.phone.heroAlt} width="1200" height="750" loading="lazy" class="block w-full" />
-              </figure>
-            ) : hasIphone || hasStill ? (
-              <figure class="mx-auto flex w-full max-w-[15rem] flex-[0_1_15rem] flex-col gap-2.5">
-                <div class="overflow-hidden rounded-[2rem] border bg-[#111113] p-1.5 shadow-xl">
-                  {hasIphone ? (
-                    <img src="/media/phone-ios.jpg" alt={c.more.phone.iosAlt} width="1179" height="2556" loading="lazy" class="block w-full rounded-[1.6rem]" />
-                  ) : (
-                    <img src="/media/phone-terminal.png" alt={c.more.phone.stillAlt} width="390" height="844" loading="lazy" class="block w-full rounded-[1.6rem]" />
-                  )}
-                </div>
-                <figcaption class="text-center text-xs text-muted-foreground" set:html={c.more.phone.caption} />
-              </figure>
-            ) : null
-          }
-        </FramePanel>
+        </FrameFooter>
       </Frame>
     </div>
   </section>
 
-  <!-- For Agents: High-Contrast Obsidian CLI & MCP Window -->
-  <section id="agents" class="border-b">
-    <div class="arch-rail px-4 py-16 sm:px-6 md:py-20 lg:px-10">
-      <div class="grid grid-cols-1 items-center gap-10 lg:grid-cols-12">
-        <div id="cli" class="flex min-w-0 flex-col gap-4 lg:col-span-5">
-          <Badge variant="outline" className="self-start font-mono text-[11px]">Agents &amp; CLI</Badge>
-          <h2 class="h2" set:html={c.cli.title} />
-          <p class="prose-lead" set:html={c.cli.lead} />
-          <p class="prose-body" set:html={c.cli.body} />
-        </div>
-
-        <div class="dark min-w-0 lg:col-span-7">
-          <Frame className="border border-white/12 bg-[#141418] p-1.5 shadow-xl">
-            <FrameHeader className="flex-row items-center justify-between px-4 py-2.5">
-              <div class="flex items-center gap-2">
-                <div class="flex items-center gap-1.5" aria-hidden="true">
-                  <span class="size-2.5 rounded-full bg-white/15"></span>
-                  <span class="size-2.5 rounded-full bg-white/15"></span>
-                  <span class="size-2.5 rounded-full bg-white/15"></span>
-                </div>
-                <FrameTitle className="font-mono text-xs text-zinc-400">offdesk-cli · workspace &amp; mcp</FrameTitle>
-              </div>
-              <Badge variant="outline" size="sm">JSON · Scoped Tokens</Badge>
-            </FrameHeader>
-            <FramePanel className="border-white/10 bg-[#0b0b0e] p-3.5">
-              <CommandBar
-                client:visible
-                command={agentCli}
-                copyLabel={chrome.copy}
-                copiedLabel={chrome.copied}
-                copyFailedLabel={chrome.copyFailed}
-                ariaLabel={c.cli.copyLabel}
-                multiline
-                className="border-0 bg-transparent p-0 text-zinc-100 shadow-none before:hidden"
-              />
-            </FramePanel>
-          </Frame>
-        </div>
-      </div>
-    </div>
-  </section>
-
-  <!-- Compare: Authentic Coss UI Frame + Table variant="card" -->
-  <section id="compare" class="border-b bg-sidebar/40">
-    <div class="arch-rail flex flex-col gap-6 px-4 py-16 sm:px-6 md:py-20 lg:px-10">
+  <!-- Compare: Clean human-readable Coss Table -->
+  <section id="compare" class="border-b bg-sidebar/50">
+    <div class="wrap flex flex-col gap-6 py-16 md:py-24">
       <div class="flex flex-col gap-2.5">
-        <Badge variant="outline" className="self-start font-mono text-[11px]">Compare</Badge>
+        <Badge variant="outline" className="self-start text-xs">Compare</Badge>
         <h2 class="h2 max-w-[680px]" set:html={c.compare.title} />
         <p class="prose-body max-w-2xl" set:html={c.compare.note} />
       </div>
 
       <Frame>
-        <Table variant="card" className="min-w-[54rem]">
+        <Table variant="card" className="min-w-[52rem]">
           <TableHeader>
             <TableRow>
               <TableHead className="px-4"><span class="sr-only">{c.compare.project}</span></TableHead>
               {c.compare.columns.map((col) => (
-                <TableHead className="px-3.5 font-mono text-xs">
+                <TableHead className="px-3.5 text-xs">
                   <Fragment set:html={col} />
                 </TableHead>
               ))}
@@ -687,10 +520,51 @@ const [releaseBefore, releaseAfter] = around(c.download.linux.meta, "release");
     </div>
   </section>
 
-  <!-- Close: Architectural grid + centered Coss UI Frame CTA -->
-  <section class="relative overflow-hidden">
-    <div class="hero-grid pointer-events-none absolute inset-0" aria-hidden="true"></div>
-    <div class="arch-rail relative px-4 py-16 sm:px-6 md:py-24 lg:px-10">
+  <!-- For Developers & Self-Hosters (#agents, #cli): cleanly tucked at bottom -->
+  <section id="agents" class="border-b">
+    <div id="cli" class="wrap py-16 md:py-24">
+      <div class="grid grid-cols-1 items-start gap-10 lg:grid-cols-12">
+        <div class="flex min-w-0 flex-col gap-4 lg:col-span-5">
+          <Badge variant="outline" className="self-start font-mono text-[11px]">Open Source · Developers</Badge>
+          <h2 class="h2" set:html={c.away.title} />
+          {c.away.body.map((p) => <p class="prose-body" set:html={p} />)}
+          <div class="flex flex-wrap gap-2 pt-1">
+            <LinkButton href={localize("/tunnel/", locale)} variant="outline" size="sm">{c.away.tunnelGuide}</LinkButton>
+            <LinkButton href={`${repo}/blob/main/docs/setup-lan.md`} variant="outline" size="sm">{c.away.lanSetup}</LinkButton>
+            <LinkButton href={`${repo}/blob/main/docs/managed-connections.md`} variant="outline" size="sm">{c.away.cloudSetup}</LinkButton>
+          </div>
+        </div>
+
+        <div class="min-w-0 lg:col-span-7">
+          <DeveloperTabs
+            client:visible
+            installCmd={install}
+            tunnelCmd={tunnel}
+            cliCmd={agentCli}
+            joinCmd={join}
+            copyLabel={chrome.copy}
+            copiedLabel={chrome.copied}
+            copyFailedLabel={chrome.copyFailed}
+            copyInstallAria={c.hero.copyInstallLabel}
+            copyTunnelAria={c.away.copyTunnelLabel}
+            copyCliAria={c.cli.copyLabel}
+            homeTitle={c.away.homeTitle}
+            homeBodyHtml={c.away.homeBody}
+            homeAfterHtml={c.away.homeAfter}
+            cliTitle={c.cli.title}
+            cliLeadHtml={c.cli.lead}
+            cliBodyHtml={c.cli.body}
+            machinesTitle={c.more.machines.title}
+            machinesBodyHtml={c.more.machines.body}
+          />
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- Close: Warm centered Coss UI CTA -->
+  <section class="bg-sidebar/40">
+    <div class="wrap py-16 md:py-24">
       <Frame>
         <FramePanel className="flex flex-col items-center gap-5 px-5 py-12 text-center sm:px-12 sm:py-16">
           <svg width="48" height="48" viewBox="0 0 160 160" fill="none" aria-hidden="true" class="rounded-[12px] shadow-md">
@@ -717,28 +591,21 @@ const [releaseBefore, releaseAfter] = around(c.download.linux.meta, "release");
           <h2 class="display max-w-[640px] text-[30px] leading-[1.1] md:text-[42px]" set:html={c.close.title} />
           <p class="prose-lead max-w-xl" set:html={c.close.lead} />
 
-          <CommandBar
-            client:visible
-            command={install}
-            copyLabel={chrome.copy}
-            copiedLabel={chrome.copied}
-            copyFailedLabel={chrome.copyFailed}
-            ariaLabel={c.hero.copyInstallLabel}
-            className="w-full max-w-[500px] text-left"
-          />
-
-          <div class="flex flex-wrap justify-center gap-2 pt-1">
-            <LinkButton href={repo} variant="default" size="lg">
+          <div class="flex flex-wrap justify-center gap-2.5 pt-2">
+            <LinkButton href="/mac" variant="default" size="lg">
+              <Icon name="apple" class="size-4" />
+              <span>{c.hero.downloadMac}</span>
+            </LinkButton>
+            <LinkButton href={ios} variant="outline" size="lg">{c.close.iphone}</LinkButton>
+            <LinkButton href={apk} variant="outline" size="lg">{c.close.android}</LinkButton>
+            <LinkButton href={repo} variant="outline" size="lg">
               <Icon name="github" class="size-4" />
               <span>GitHub</span>
-              <Icon name="arrow-up-right" class="size-3.5" />
             </LinkButton>
             <LinkButton href={discord} variant="outline" size="lg">
               <Icon name="discord" class="size-4" />
               <span>Discord</span>
             </LinkButton>
-            <LinkButton href={ios} variant="outline" size="lg">{c.close.iphone}</LinkButton>
-            <LinkButton href={apk} variant="outline" size="lg">{c.close.android}</LinkButton>
           </div>
         </FramePanel>
       </Frame>
