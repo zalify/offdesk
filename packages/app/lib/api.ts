@@ -1613,7 +1613,24 @@ export function getBaseUrl(): string { return _baseUrl; }
 export interface SecureDevice {
   id: string; name: string; created_at: number; last_seen_at: number | null; revoked_at: number | null;
 }
+export interface SecurePairingRoute {
+  kind: "local" | "remote";
+  hub_url: string;
+}
+export interface SecurePairingCodeResponse {
+  pairing_uri: string;
+  hub_url: string;
+  public_key: string;
+  expires_at: number;
+  routes: SecurePairingRoute[];
+}
 export const listSecureDevices = () => request<SecureDevice[]>("GET", "/api/security/devices");
+export const createSecurePairingCode = (hubUrl?: string) =>
+  request<SecurePairingCodeResponse>(
+    "POST",
+    "/api/security/pairing-codes",
+    hubUrl ? { hub_url: hubUrl } : {},
+  );
 /** For a screen that has the hub's link but hasn't signed in with it yet. */
 export async function listSecureDevicesAt(baseUrl: string, token: string): Promise<SecureDevice[]> {
   const res = await fetch(`${baseUrl}/api/security/devices`, { headers: { Authorization: `Bearer ${token}` } });
