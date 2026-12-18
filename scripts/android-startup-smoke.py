@@ -294,10 +294,20 @@ finally:
             pass
     else:
         diag = []
-        for cmd in (["adb", "devices", "-l"], ["ps", "-eo", "pid,ppid,stat,rss,comm,args"]):
+        for cmd in (
+            ["adb", "devices", "-l"],
+            ["free", "-h"],
+            ["uname", "-a"],
+            ["sh", "-c", "sudo -n dmesg -T 2>&1 | tail -n 80"],
+            ["sh", "-c", "ls -la /tmp/android-* /tmp/android-runner/* 2>&1 || true"],
+            ["ps", "-eo", "pid,ppid,stat,rss,comm,args"],
+        ):
             try:
-                res = subprocess.run(cmd, capture_output=True, text=True, timeout=5, check=False)
-                diag.append(f"$ {' '.join(cmd)}\n{res.stdout}{res.stderr}")
+                res = subprocess.run(cmd, capture_output=True, text=True, timeout=10, check=False)
+                block = f"$ {' '.join(cmd)}\n{res.stdout}{res.stderr}"
+                diag.append(block)
+                if "dmesg" in " ".join(cmd):
+                    print(block, flush=True)
             except subprocess.SubprocessError as exc:
                 diag.append(f"$ {' '.join(cmd)} failed: {exc}")
         (args.output / "emulator-crash.txt").write_text("\n".join(diag))

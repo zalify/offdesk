@@ -318,7 +318,7 @@ jobs:
           heap-size: 512M
           disk-size: 4096M
           disable-animations: true
-          emulator-options: -no-window -gpu swiftshader_indirect -feature -Vulkan -no-snapshot -noaudio -no-boot-anim -camera-back none
+          emulator-options: -no-window -gpu swangle_indirect -no-snapshot -noaudio -no-boot-anim -camera-back none
           script: python3 "$RUNNER_TEMP/android-startup-smoke.py" artifacts/offdesk-${{ steps.version.outputs.version }}-x86_64.apk
 
       - name: Upload startup evidence
