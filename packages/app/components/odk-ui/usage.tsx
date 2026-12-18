@@ -1,7 +1,7 @@
 "use client";
 
 import * as React from "react";
-import { ArrowUpCircle, Cpu, Laptop, RefreshCw } from "lucide-react";
+import { ArrowUpCircle, Check, Cpu, Laptop, RefreshCw } from "lucide-react";
 import type {
   MachineModelUsageSnapshot,
   ModelUsageBucket,
@@ -10,9 +10,12 @@ import type {
 } from "@offdesk/shared";
 import { cn } from "@/lib/cn";
 import { upgradeMachineAgentCli } from "@/lib/terminalBotsApi";
+import type { CliUpgradeAgent } from "@/lib/upgradeProgressEvents";
 import {
+  cliUpgradeKey,
   HUB_REMOTE_UPGRADE_UNSUPPORTED,
   isVersionBehind,
+  type CliUpgradeState,
   type MachineUpgradeState,
 } from "@/lib/useMachineModelUsage";
 import { Button } from "./controls";
@@ -102,8 +105,10 @@ export interface MachineModelUsagePanelProps {
   latestVersion?: string | null;
   hubSupportsRemoteUpgrade?: boolean;
   upgradingMachines?: Readonly<Record<string, MachineUpgradeState>>;
+  cliUpgradeStates?: Readonly<Record<string, CliUpgradeState>>;
   onRefresh?: (machineId?: string) => void | Promise<void>;
   onUpgradeMachine?: (machineId: string, targetVersion?: string) => void | Promise<void>;
+  onUpgradeAgentCli?: (machineId: string, agent: CliUpgradeAgent) => void | Promise<void>;
   locale?: "zh" | "en";
   compact?: boolean;
   className?: string;
@@ -149,18 +154,22 @@ function ProviderUsageBlock({
   machineId,
   machineOnline,
   provider,
+  cliUpgradeState,
+  onUpgradeAgentCli,
   locale,
   compact,
 }: {
   machineId: string;
   machineOnline: boolean;
   provider: ProviderModelUsage;
+  cliUpgradeState?: CliUpgradeState;
+  onUpgradeAgentCli?: (machineId: string, agent: CliUpgradeAgent) => void | Promise<void>;
   locale: "zh" | "en";
   compact?: boolean;
 }) {
   const isZh = locale === "zh";
-  const [updatingCli, setUpdatingCli] = React.useState(false);
-  const [cliNote, setCliNote] = React.useState<string | null>(null);
+  const [localUpdating, setLocalUpdating] = React.useState(false);
+  const [localNote, setLocalNote] = React.useState<string | null>(null);
   const metaParts: string[] = [];
   if (provider.plan) metaParts.push(provider.plan);
   if (provider.account) metaParts.push(provider.account);
@@ -170,16 +179,39 @@ function ProviderUsageBlock({
       provider.agent === "codex" ||
       provider.agent === "antigravity");
 
+  const currentCliVersion =
+    (cliUpgradeState?.status === "upgraded" && cliUpgradeState.toVersion) ||
+    provider.cli_version ||
+    null;
+  const latestCliVersion = provider.latest_cli_version || null;
+  const cliIsBehind = Boolean(
+    latestCliVersion && isVersionBehind(currentCliVersion, latestCliVersion),
+  );
+  const cliConfirmedLatest = Boolean(
+    (latestCliVersion && currentCliVersion && !cliIsBehind) ||
+      cliUpgradeState?.status === "already_latest",
+  );
+  const isUpdating =
+    localUpdating || cliUpgradeState?.status === "updating";
+
   const handleUpgradeCli = async () => {
-    if (!canUpgradeCli || updatingCli) return;
-    const agent = provider.agent as "claude" | "codex" | "antigravity";
-    setUpdatingCli(true);
-    setCliNote(null);
+    if (!canUpgradeCli || isUpdating) return;
+    const agent = provider.agent as CliUpgradeAgent;
+    if (onUpgradeAgentCli) {
+      await onUpgradeAgentCli(machineId, agent);
+      return;
+    }
+    setLocalUpdating(true);
+    setLocalNote(null);
     try {
       await upgradeMachineAgentCli(machineId, agent);
-      setCliNote(isZh ? "已触发 CLI 更新，后台执行中…" : "CLI update triggered…");
+      setLocalNote(
+        isZh
+          ? "已触发 CLI 检查更新，后台执行中…"
+          : "CLI update check triggered…",
+      );
     } catch (err) {
-      setCliNote(
+      setLocalNote(
         err instanceof Error
           ? err.message
           : isZh
@@ -187,9 +219,75 @@ function ProviderUsageBlock({
             : "Update failed (upgrade node first)",
       );
     } finally {
-      setUpdatingCli(false);
+      setLocalUpdating(false);
     }
   };
+
+  const activeSessions = provider.active_session_count ?? 0;
+
+  let statusLine: { text: string; tone: "muted" | "success" | "error" } | null =
+    null;
+  if (cliUpgradeState) {
+    switch (cliUpgradeState.status) {
+      case "updating":
+        statusLine = {
+          text: isZh
+            ? "正在检查并更新 CLI，完成后将实时显示结果…"
+            : "Checking and updating CLI…",
+          tone: "muted",
+        };
+        break;
+      case "already_latest": {
+        const ver = cliUpgradeState.toVersion || currentCliVersion;
+        statusLine = {
+          text: isZh
+            ? `已是最新版本${ver ? ` (v${ver})` : ""}，无需更新`
+            : `Already up to date${ver ? ` (v${ver})` : ""}`,
+          tone: "success",
+        };
+        break;
+      }
+      case "upgraded": {
+        const toVer = cliUpgradeState.toVersion || currentCliVersion;
+        const fromVer = cliUpgradeState.fromVersion;
+        const restartHint =
+          activeSessions > 0
+            ? isZh
+              ? `；当前有 ${activeSessions} 个进行中的对话仍运行旧版，不会自动重启（新开对话或休眠再唤醒 Bot 后生效）`
+              : `; ${activeSessions} active session(s) stay on the previous version (start a new chat or hibernate/wake Bot to apply)`
+            : isZh
+              ? "；已打开的旧对话不会自动重启，新开对话或休眠再唤醒 Bot 后生效"
+              : "; open sessions do not auto-restart (new chats or hibernated/woken Bots use the new version)";
+        statusLine = {
+          text: isZh
+            ? `已升级至${toVer ? ` v${toVer}` : "最新版"}${fromVer ? `（原 v${fromVer}）` : ""}${restartHint}`
+            : `Updated to${toVer ? ` v${toVer}` : " latest"}${fromVer ? ` (from v${fromVer})` : ""}${restartHint}`,
+          tone: "success",
+        };
+        break;
+      }
+      case "completed": {
+        const ver = cliUpgradeState.toVersion || currentCliVersion;
+        statusLine = {
+          text: isZh
+            ? `CLI 更新检查已完成${ver ? ` (v${ver})` : ""}；已打开的旧对话不会自动重启`
+            : `CLI update finished${ver ? ` (v${ver})` : ""}; open sessions do not auto-restart`,
+          tone: "muted",
+        };
+        break;
+      }
+      case "error":
+        statusLine = {
+          text: isZh
+            ? `更新失败：${cliUpgradeState.message || "请检查节点连接后重试"}`
+            : `Update failed: ${cliUpgradeState.message || "Please retry"}`,
+          tone: "error",
+        };
+        break;
+    }
+  } else if (localNote) {
+    statusLine = { text: localNote, tone: "muted" };
+  }
 
   return (
     <div
@@ -203,6 +301,11 @@ function ProviderUsageBlock({
           <span className="text-xs font-semibold text-foreground-primary">
             {providerDisplayName(provider.agent)}
           </span>
+          {currentCliVersion ? (
+            <Badge variant="mono" size="sm" className="text-[10.5px]">
+              v{currentCliVersion}
+            </Badge>
+          ) : null}
           {metaParts.length > 0 ? (
             <span className="truncate text-[11px] text-foreground-muted">
               {metaParts.join(" · ")}
@@ -216,24 +319,65 @@ function ProviderUsageBlock({
             </Badge>
           ) : null}
           {canUpgradeCli ? (
-            <Button
-              variant="ghost"
-              size="xs"
-              disabled={updatingCli}
-              onClick={() => void handleUpgradeCli()}
-            >
-              {updatingCli ? (
+            isUpdating ? (
+              <Button variant="ghost" size="xs" disabled>
                 <Spinner className="size-3" />
-              ) : (
+                <span>{isZh ? "更新中…" : "Updating…"}</span>
+              </Button>
+            ) : cliIsBehind && latestCliVersion ? (
+              <Button
+                variant="outline"
+                size="xs"
+                onClick={() => void handleUpgradeCli()}
+              >
                 <ArrowUpCircle size={12} strokeWidth={1.8} />
-              )}
-              <span>{isZh ? "更新 CLI" : "Update CLI"}</span>
-            </Button>
+                <span>
+                  {isZh ? `升级 v${latestCliVersion}` : `Update v${latestCliVersion}`}
+                </span>
+              </Button>
+            ) : cliConfirmedLatest ? (
+              <div className="inline-flex items-center gap-1">
+                <span className="inline-flex items-center gap-1 text-[11px] font-medium text-emerald-700 dark:text-emerald-400">
+                  <Check size={11} strokeWidth={2.2} />
+                  <span>{isZh ? "已最新" : "Latest"}</span>
+                </span>
+                <Button
+                  variant="ghost"
+                  size="xs"
+                  title={isZh ? "重新检查并更新 CLI" : "Recheck CLI update"}
+                  aria-label={isZh ? "重新检查并更新 CLI" : "Recheck CLI update"}
+                  onClick={() => void handleUpgradeCli()}
+                  className="px-1.5 text-foreground-muted"
+                >
+                  <RefreshCw size={11} strokeWidth={1.8} />
+                </Button>
+              </div>
+            ) : (
+              <Button
+                variant="ghost"
+                size="xs"
+                onClick={() => void handleUpgradeCli()}
+              >
+                <RefreshCw size={11} strokeWidth={1.8} />
+                <span>{isZh ? "检查更新" : "Check update"}</span>
+              </Button>
+            )
           ) : null}
         </div>
       </div>
-      {cliNote ? (
-        <div className="text-[11px] text-foreground-muted">{cliNote}</div>
+      {statusLine ? (
+        <div
+          className={cn(
+            "text-[11px] leading-relaxed",
+            statusLine.tone === "error"
+              ? "text-rose-600 dark:text-rose-400"
+              : statusLine.tone === "success"
+                ? "text-emerald-700 dark:text-emerald-400"
+                : "text-foreground-muted",
+          )}
+        >
+          {statusLine.text}
+        </div>
       ) : null}
 
       {provider.buckets.length > 0 ? (
@@ -269,8 +413,10 @@ export function MachineModelUsagePanel({
   latestVersion = null,
   hubSupportsRemoteUpgrade = true,
   upgradingMachines = {},
+  cliUpgradeStates = {},
   onRefresh,
   onUpgradeMachine,
+  onUpgradeAgentCli,
   locale = "zh",
   compact = false,
   className,
@@ -444,6 +590,10 @@ export function MachineModelUsagePanel({
                     machineId={snap.machine_id}
                     machineOnline={snap.online}
                     provider={provider}
+                    cliUpgradeState={
+                      cliUpgradeStates[cliUpgradeKey(snap.machine_id, provider.agent)]
+                    }
+                    onUpgradeAgentCli={onUpgradeAgentCli}
                     locale={locale}
                     compact={compact}
                   />

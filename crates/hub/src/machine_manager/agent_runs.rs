@@ -1057,17 +1057,70 @@ impl MachineManager {
         user_id: &str,
     ) -> Vec<offdesk_protocol::MachineModelUsageSnapshot> {
         let known = self.list_known_machines_for_user(user_id).await;
+        let active_counts: std::collections::HashMap<(String, String), u32> = self
+            .db
+            .get()
+            .ok()
+            .and_then(|conn| {
+                let mut stmt = conn
+                    .prepare(
+                        "SELECT machine_id, agent, COUNT(DISTINCT terminal_id) \
+                         FROM agent_runs \
+                         WHERE ended_at IS NULL \
+                         GROUP BY machine_id, agent",
+                    )
+                    .ok()?;
+                let rows = stmt
+                    .query_map([], |row| {
+                        Ok((
+                            row.get::<_, String>(0)?,
+                            row.get::<_, String>(1)?,
+                            row.get::<_, u32>(2)?,
+                        ))
+                    })
+                    .ok()?;
+                let mut map = std::collections::HashMap::new();
+                for r in rows.flatten() {
+                    map.insert((r.0, r.1), r.2);
+                }
+                Some(map)
+            })
+            .unwrap_or_default();
+
         let machines = self.machines.lock().await;
         known
             .into_iter()
             .map(|info| {
                 let conn = machines.get(&info.id);
+                let usage = conn.and_then(|c| {
+                    let mut u = c.latest_model_usage.clone()?;
+                    for provider in &mut u.providers {
+                        if provider.cli_version.is_none() {
+                            provider.cli_version = c
+                                .installed_agents
+                                .iter()
+                                .find(|a| a.agent == provider.agent)
+                                .and_then(|a| a.version.as_deref())
+                                .and_then(crate::versions::extract_semver);
+                        }
+                        if provider.latest_cli_version.is_none() {
+                            provider.latest_cli_version =
+                                crate::versions::latest_cli_version(provider.agent);
+                        }
+                        let active = active_counts
+                            .get(&(info.id.clone(), provider.agent.as_str().to_string()))
+                            .copied()
+                            .unwrap_or(0);
+                        provider.active_session_count = Some(active);
+                    }
+                    Some(u)
+                });
                 offdesk_protocol::MachineModelUsageSnapshot {
                     machine_id: info.id,
                     machine_name: info.name,
                     online: conn.is_some(),
                     node_version: conn.and_then(|c| c.version.clone()),
-                    usage: conn.and_then(|c| c.latest_model_usage.clone()),
+                    usage,
                 }
             })
             .collect()
