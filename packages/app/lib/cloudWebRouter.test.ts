@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { isPublicCloudWebRoute, matchCloudWebRoute, safeNextPath } from "./cloudWebRouter";
+import { isPublicCloudWebRoute, isSettingsCloudWebRoute, matchCloudWebRoute, safeNextPath } from "./cloudWebRouter";
 
 describe("safeNextPath", () => {
   it("allows relative paths and blocks external or protocol-relative redirects", () => {
@@ -81,5 +81,11 @@ describe("matchCloudWebRoute", () => {
     expect(matchCloudWebRoute("/zalify/offdesk/tags")).toEqual({ kind: "tags", org: "zalify", team: "offdesk" });
     expect(matchCloudWebRoute("/me/archive")).toEqual({ kind: "archive", org: null, team: null });
     expect(matchCloudWebRoute("/zalify/offdesk/archive")).toEqual({ kind: "archive", org: "zalify", team: "offdesk" });
+    expect(matchCloudWebRoute("/zalify/offdesk/design-systems")).toEqual({ kind: "design-systems", org: "zalify", team: "offdesk" });
+    expect(matchCloudWebRoute("/zalify/offdesk/design-systems/ds-1")).toEqual({ kind: "design-system-detail", org: "zalify", team: "offdesk", id: "ds-1" });
+    expect(matchCloudWebRoute("/agents/hub%3Ab1%3Am1%3Aclaude")).toEqual({ kind: "agent-detail", key: "hub:b1:m1:claude" });
+    expect(isSettingsCloudWebRoute(matchCloudWebRoute("/account"))).toBe(true);
+    expect(isSettingsCloudWebRoute(matchCloudWebRoute("/zalify/offdesk/design-systems"))).toBe(true);
+    expect(isSettingsCloudWebRoute(matchCloudWebRoute("/zalify/topics"))).toBe(false);
   });
 });
