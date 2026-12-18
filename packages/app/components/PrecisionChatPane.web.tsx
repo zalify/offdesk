@@ -241,7 +241,7 @@ export interface PrecisionChatPaneProps {
     messageId: string,
     questions: readonly TerminalTranscriptQuestion[],
     answers: QuestionAnswerSelection[],
-  ) => void;
+  ) => Promise<void> | void;
   /** Sends a bare Enter keystroke when an answered question card appears stuck in the TUI. */
   onNudgeQuestionConfirm?: () => Promise<void> | void;
   /** Called when the user clicks a `file://` link inside a chat message. */
@@ -249,6 +249,7 @@ export interface PrecisionChatPaneProps {
   /** Called when the user clicks a `#N` Hub work-item reference inside chat. */
   onOpenWorkItem?: (itemNumber: number) => void;
   answeredQuestions: Record<string, string>;
+  answeredQuestionAt?: Record<string, number>;
   /** Open agent run currently waiting on human approval/question/input in this terminal. */
   waitingRun?: AgentRunInfo | null;
   /** Request ID currently being answered (disables buttons while in flight). */
@@ -304,6 +305,7 @@ export function PrecisionChatPane({
   onOpenFileLink,
   onOpenWorkItem,
   answeredQuestions,
+  answeredQuestionAt,
   waitingRun = null,
   answeringRequestId = null,
   answerRequestError = null,
@@ -444,7 +446,7 @@ export function PrecisionChatPane({
       questions: readonly TerminalTranscriptQuestion[],
       answers: QuestionAnswerSelection[],
     ) => {
-      onSubmitQuestionsRef.current(messageId, questions, answers);
+      return onSubmitQuestionsRef.current(messageId, questions, answers);
     },
     [],
   );
@@ -701,6 +703,7 @@ export function PrecisionChatPane({
                         messageId={msg.id}
                         questions={msg.questions}
                         answeredQuestions={answeredQuestions}
+                        answeredAt={answeredQuestionAt?.[msg.id]}
                         resolved={blocks.slice(blockIdx + 1).some((later) => {
                           if (later.kind === "tool-group") return true;
                           if (later.message.role !== "user") return true;
@@ -845,6 +848,7 @@ export function PrecisionChatPane({
       activeThread?.cwd,
       activeThread?.title,
       answeredQuestions,
+      answeredQuestionAt,
       blocks,
       displayRef,
       expandedToolGroups,

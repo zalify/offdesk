@@ -1,5 +1,9 @@
-import { describe, expect, it } from "vitest";
-import { buildQuestionKeystrokes } from "./questionKeystrokes";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import {
+  buildQuestionKeystrokes,
+  deliverTerminalKeystrokes,
+  type KeystrokeSocketLike,
+} from "./questionKeystrokes";
 import type { TerminalTranscriptQuestion } from "./terminalTranscriptApi";
 
 describe("buildQuestionKeystrokes", () => {
@@ -154,5 +158,174 @@ describe("buildQuestionKeystrokes", () => {
     // does not coalesce consecutive Enters in Ink TUI prompts.
     const enterSteps = steps.filter((s) => s.data === "\r");
     expect(enterSteps.every((s) => s.delayAfterMs >= 400)).toBe(true);
+  });
+});
+
+class FakeKeystrokeSocket implements KeystrokeSocketLike {
+  binaryType = "";
+  bufferedAmount = 0;
+  onopen: ((event: unknown) => void) | null = null;
+  onmessage: ((event: { data: unknown }) => void) | null = null;
+  onerror: ((event: unknown) => void) | null = null;
+  onclose: ((event: unknown) => void) | null = null;
+  sent: string[] = [];
+  closed = false;
+
+  send(data: string) {
+    this.sent.push(data);
+  }
+
+  close() {
+    this.closed = true;
+  }
+
+  emitOpen() {
+    this.onopen?.({});
+  }
+
+  emitBinary() {
+    this.onmessage?.({ data: new ArrayBuffer(8) });
+  }
+
+  emitJson(payload: unknown) {
+    this.onmessage?.({ data: JSON.stringify(payload) });
+  }
+
+  emitClose() {
+    this.onclose?.({});
+  }
+}
+
+describe("deliverTerminalKeystrokes", () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it("waits for initial tmux attach binary burst to go quiet before sending command_input", async () => {
+    vi.useFakeTimers();
+    const socket = new FakeKeystrokeSocket();
+
+    const promise = deliverTerminalKeystrokes({
+      steps: [{ data: "\r", delayAfterMs: 480 }],
+      openSocket: () => socket,
+      quietAfterOutputMs: 320,
+      maxSettleAfterFirstOutputMs: 1200,
+      drainQuietMs: 200,
+    });
+
+    await Promise.resolve();
+    socket.emitOpen();
+    socket.emitBinary();
+    await vi.advanceTimersByTimeAsync(200);
+    // Another redraw frame resets the quiet timer so attach-init burst is not interrupted.
+    socket.emitBinary();
+    await vi.advanceTimersByTimeAsync(200);
+    expect(socket.sent).toEqual([]);
+
+    // Once quiet window passes after the last initial binary frame, keystroke is sent.
+    await vi.advanceTimersByTimeAsync(150);
+    expect(socket.sent).toEqual([
+      JSON.stringify({ type: "command_input", data: "\r" }),
+    ]);
+
+    await vi.advanceTimersByTimeAsync(1200);
+    await promise;
+    expect(socket.closed).toBe(true);
+  });
+
+  it("retries automatically with fresh control lease if the first socket drops prematurely", async () => {
+    vi.useFakeTimers();
+    const sockets: FakeKeystrokeSocket[] = [];
+    const prepareControl = vi.fn(async () => {});
+
+    const promise = deliverTerminalKeystrokes({
+      steps: [{ data: "\r", delayAfterMs: 480 }],
+      prepareControl,
+      openSocket: () => {
+        const ws = new FakeKeystrokeSocket();
+        sockets.push(ws);
+        return ws;
+      },
+      maxAttempts: 2,
+      retryDelayMs: 300,
+      quietAfterOutputMs: 100,
+      drainQuietMs: 100,
+    });
+
+    await vi.advanceTimersByTimeAsync(0);
+    expect(sockets).toHaveLength(1);
+    sockets[0]!.emitOpen();
+    // Cloud Relay / bridge disconnects before keystrokes could be delivered.
+    sockets[0]!.emitClose();
+
+    await vi.advanceTimersByTimeAsync(350);
+    expect(sockets).toHaveLength(2);
+    expect(prepareControl).toHaveBeenCalledTimes(2);
+
+    sockets[1]!.emitOpen();
+    sockets[1]!.emitBinary();
+    await vi.advanceTimersByTimeAsync(1500);
+    await promise;
+
+    expect(sockets[0]!.sent).toEqual([]);
+    expect(sockets[1]!.sent).toEqual([
+      JSON.stringify({ type: "command_input", data: "\r" }),
+    ]);
+  });
+
+  it("rejects when Hub returns an error frame and all attempts fail", async () => {
+    vi.useFakeTimers();
+    const sockets: FakeKeystrokeSocket[] = [];
+
+    const promise = deliverTerminalKeystrokes({
+      steps: [{ data: "\r", delayAfterMs: 300 }],
+      openSocket: () => {
+        const ws = new FakeKeystrokeSocket();
+        sockets.push(ws);
+        return ws;
+      },
+      maxAttempts: 2,
+      retryDelayMs: 200,
+    });
+    const rejection = expect(promise).rejects.toThrow(/Not controller/);
+
+    await Promise.resolve();
+    sockets[0]!.emitJson({ type: "error", message: "Not controller" });
+
+    await vi.advanceTimersByTimeAsync(250);
+    expect(sockets).toHaveLength(2);
+    sockets[1]!.emitJson({ type: "error", message: "Not controller" });
+
+    await rejection;
+  });
+
+  it("waits for bufferedAmount to drain before closing socket", async () => {
+    vi.useFakeTimers();
+    const socket = new FakeKeystrokeSocket();
+    socket.bufferedAmount = 64;
+
+    let resolved = false;
+    const promise = deliverTerminalKeystrokes({
+      steps: [{ data: "\r", delayAfterMs: 300 }],
+      openSocket: () => socket,
+      quietAfterOutputMs: 50,
+      drainQuietMs: 100,
+    }).then(() => {
+      resolved = true;
+    });
+
+    await Promise.resolve();
+    socket.emitOpen();
+    socket.emitBinary();
+    await vi.advanceTimersByTimeAsync(1500);
+    expect(socket.sent).toHaveLength(1);
+    expect(resolved).toBe(false);
+    expect(socket.closed).toBe(false);
+
+    socket.bufferedAmount = 0;
+    await vi.advanceTimersByTimeAsync(200);
+    await promise;
+    expect(resolved).toBe(true);
+    expect(socket.closed).toBe(true);
   });
 });
