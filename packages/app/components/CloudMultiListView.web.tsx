@@ -3161,83 +3161,72 @@ export function CloudMultiListView({
           {cloudTeamLists.length > 0 ? (
             <div
               aria-label={isZh ? "任务清单" : "Task lists"}
-              className="scrollbar-hidden flex min-w-0 flex-1 items-center gap-1 overflow-x-auto py-1"
+              className="scrollbar-hidden min-w-0 flex-1 overflow-x-auto [mask-image:linear-gradient(to_right,black_calc(100%-20px),transparent)]"
             >
-              <ActionChip
-                active={selectedListKey === "ALL"}
-                onClick={() => setSelectedListKey("ALL")}
-                className={cn(
-                  "h-8 shrink-0 items-center gap-1.5 rounded-lg px-2.5 text-[12.5px] leading-none transition-all",
-                  selectedListKey === "ALL"
-                    ? "border-border-outline/90 bg-surface font-semibold text-foreground shadow-2xs"
-                    : "border-transparent bg-transparent font-medium text-foreground-secondary hover:bg-surface/60 hover:text-foreground",
-                )}
-              >
-                <span className="leading-none">{isZh ? "全部" : "All"}</span>
-                <span className="font-mono text-[10.5px] leading-none tabular-nums opacity-65">
-                  {listCounts.ALL ?? 0}
-                </span>
-              </ActionChip>
-              <ActionChip
-                active={selectedListKey === personalListKey}
-                onClick={() => setSelectedListKey(personalListKey)}
-                className={cn(
-                  "h-8 shrink-0 items-center gap-1.5 rounded-lg px-2.5 text-[12.5px] leading-none transition-all",
-                  selectedListKey === personalListKey
-                    ? "border-border-outline/90 bg-surface font-semibold text-foreground shadow-2xs"
-                    : "border-transparent bg-transparent font-medium text-foreground-secondary hover:bg-surface/60 hover:text-foreground",
-                )}
-              >
-                <span
-                  className={cn(
-                    "font-mono text-[10px] leading-none",
-                    selectedListKey === personalListKey
-                      ? "text-brand"
-                      : "text-foreground-muted",
-                  )}
-                >
-                  {personalListKey}
-                </span>
-                <span className="leading-none">
-                  {isCloudPersonal
-                    ? isZh
-                      ? "个人"
-                      : "Personal"
-                    : t("tasks.personalLocal")}
-                </span>
-                <span className="font-mono text-[10.5px] leading-none tabular-nums opacity-65">
-                  {listCounts[personalListKey] ?? 0}
-                </span>
-              </ActionChip>
-              {cloudTeamLists.map((list) => {
-                const active = selectedListKey === list.key;
-                return (
-                  <ActionChip
-                    key={`mobile-${list.id}`}
-                    active={active}
-                    onClick={() => setSelectedListKey(list.key)}
-                    className={cn(
-                      "h-8 shrink-0 items-center gap-1.5 rounded-lg px-2.5 text-[12.5px] leading-none transition-all",
-                      active
-                        ? "border-border-outline/90 bg-surface font-semibold text-foreground shadow-2xs"
-                        : "border-transparent bg-transparent font-medium text-foreground-secondary hover:bg-surface/60 hover:text-foreground",
-                    )}
+              <div className="inline-flex items-center pr-4">
+                <SegmentedControl size="sm" className="shrink-0">
+                  <SegmentedControlItem
+                    aria-pressed={selectedListKey === "ALL"}
+                    onClick={() => setSelectedListKey("ALL")}
+                    className="gap-1.5 whitespace-nowrap px-2.5 text-xs"
+                  >
+                    <span>{isZh ? "全部" : "All"}</span>
+                    <span className="font-mono text-[10.5px] tabular-nums opacity-65">
+                      {listCounts.ALL ?? 0}
+                    </span>
+                  </SegmentedControlItem>
+                  <SegmentedControlItem
+                    aria-pressed={selectedListKey === personalListKey}
+                    onClick={() => setSelectedListKey(personalListKey)}
+                    className="gap-1.5 whitespace-nowrap px-2.5 text-xs"
                   >
                     <span
                       className={cn(
-                        "font-mono text-[10px] leading-none",
-                        active ? "text-brand" : "text-foreground-muted",
+                        "font-mono text-[10px]",
+                        selectedListKey === personalListKey
+                          ? "text-brand"
+                          : "opacity-70",
                       )}
                     >
-                      {list.key}
+                      {personalListKey}
                     </span>
-                    <span className="leading-none">{list.name}</span>
-                    <span className="font-mono text-[10.5px] leading-none tabular-nums opacity-65">
-                      {listCounts[list.key] ?? 0}
+                    <span>
+                      {isCloudPersonal
+                        ? isZh
+                          ? "个人"
+                          : "Personal"
+                        : t("tasks.personalLocal")}
                     </span>
-                  </ActionChip>
-                );
-              })}
+                    <span className="font-mono text-[10.5px] tabular-nums opacity-65">
+                      {listCounts[personalListKey] ?? 0}
+                    </span>
+                  </SegmentedControlItem>
+                  {cloudTeamLists.map((list) => {
+                    const active = selectedListKey === list.key;
+                    return (
+                      <SegmentedControlItem
+                        key={`mobile-${list.id}`}
+                        aria-pressed={active}
+                        onClick={() => setSelectedListKey(list.key)}
+                        className="gap-1.5 whitespace-nowrap px-2.5 text-xs"
+                      >
+                        <span
+                          className={cn(
+                            "font-mono text-[10px]",
+                            active ? "text-brand" : "opacity-70",
+                          )}
+                        >
+                          {list.key}
+                        </span>
+                        <span>{list.name}</span>
+                        <span className="font-mono text-[10.5px] tabular-nums opacity-65">
+                          {listCounts[list.key] ?? 0}
+                        </span>
+                      </SegmentedControlItem>
+                    );
+                  })}
+                </SegmentedControl>
+              </div>
             </div>
           ) : (
             <div className="flex min-w-0 flex-1 items-center gap-2">
