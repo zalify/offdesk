@@ -1752,6 +1752,9 @@ export function PrecisionMobileShell({
     activeNav === "bots" && !botChatOpen && !showingBotsWorkspace;
   const showingConversation =
     activeNav === "chat" || (activeNav === "bots" && botChatOpen);
+  // Tasks owns its own compact 2-row Coss header on phone (list switcher + actions,
+  // then search + group toggle), so omit the redundant outer "☰ 任务" top bar.
+  const hidePhoneTopBar = activeNav === "tasks";
 
   // On iOS WKWebView / mobile Safari, `100dvh` does not shrink when the soft
   // keyboard opens; instead iOS pans the visual viewport, pushing the header
@@ -1774,7 +1777,8 @@ export function PrecisionMobileShell({
       style={phoneViewportStyle}
       className="flex h-[100dvh] w-screen flex-col overflow-hidden bg-surface font-sans text-foreground"
     >
-      {/* Safe-area top bar */}
+      {/* Safe-area top bar (hidden on Tasks where CloudMultiListView owns the top chrome) */}
+      {!hidePhoneTopBar ? (
       <header
         className={cn(
           "box-border flex shrink-0 items-center justify-between gap-2 border-b border-border-outline bg-background px-3 py-2",
@@ -1866,14 +1870,10 @@ export function PrecisionMobileShell({
                       : showingConversation
                         ? activeAgent?.name ??
                           (mobileThreadTitle || "Offdesk")
-                        : activeNav === "tasks"
+                        : activeNav === "docs"
                           ? isZh
-                            ? "任务"
-                            : "Tasks"
-                          : activeNav === "docs"
-                            ? isZh
-                              ? "产出"
-                              : "Artifacts"
+                            ? "产出"
+                            : "Artifacts"
                             : activeNav === "files"
                               ? isZh
                                 ? "文件"
@@ -1940,10 +1940,17 @@ export function PrecisionMobileShell({
           ) : null}
         </div>
       </header>
+      ) : null}
 
       {/* Main view */}
       <main
-        className="flex min-h-0 flex-1 flex-col overflow-hidden"
+        className={cn(
+          "flex min-h-0 flex-1 flex-col overflow-hidden",
+          hidePhoneTopBar && "bg-background-secondary",
+          hidePhoneTopBar &&
+            !nativeSafeAreaHandled &&
+            "pt-[max(8px,env(safe-area-inset-top))]",
+        )}
         style={
           iosTabBar.nativeActive && iosTabBar.tabBarHeight > 0
             ? { paddingBottom: iosTabBar.tabBarHeight }

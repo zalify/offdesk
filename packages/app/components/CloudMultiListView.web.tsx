@@ -92,11 +92,13 @@ import {
   CardFrameTitle,
   CardPanel,
   FileInput,
+  IconButton,
   Input,
   Menu,
   MenuItem,
   MenuPopup,
   MenuTrigger,
+  SearchInput,
   SegmentedControl,
   SegmentedControlItem,
   Select,
@@ -3151,97 +3153,150 @@ export function CloudMultiListView({
     >
       {/* Main full-width task list pane (no inner left sidebar, no status tabs) */}
       <div className="flex min-h-0 min-w-0 flex-1 flex-col">
-        {/* Mobile-only list switcher strip (matches right detail drawer's exact h-12 header) */}
-        {cloudTeamLists.length > 0 ? (
-          <div
-            aria-label={isZh ? "任务清单" : "Task lists"}
-            className="scrollbar-hidden flex h-12 shrink-0 items-center gap-1.5 overflow-x-auto border-b border-border-outline/70 bg-background-secondary px-3 md:hidden"
-          >
-            <ActionChip
-              active={selectedListKey === "ALL"}
-              onClick={() => setSelectedListKey("ALL")}
-              className={cn(
-                "h-7 shrink-0 items-center rounded-lg px-2.5 leading-none",
-                selectedListKey === "ALL"
-                  ? "font-semibold"
-                  : "border-transparent bg-transparent",
-              )}
+        {/* Mobile Row 1: Compact Coss frame header — scrollable list pills + Refresh + New */}
+        <header
+          data-testid="tasks-mobile-header"
+          className="flex h-12 shrink-0 items-center gap-1.5 bg-background-secondary px-3 md:hidden"
+        >
+          {cloudTeamLists.length > 0 ? (
+            <div
+              aria-label={isZh ? "任务清单" : "Task lists"}
+              className="scrollbar-hidden flex min-w-0 flex-1 items-center gap-1 overflow-x-auto py-1"
             >
-              <span className="leading-none">{t("tasks.all")}</span>
-              <span className="font-mono text-[11px] leading-none text-foreground-muted">
-                {listCounts.ALL ?? 0}
-              </span>
-            </ActionChip>
-            <ActionChip
-              active={selectedListKey === personalListKey}
-              onClick={() => setSelectedListKey(personalListKey)}
-              className={cn(
-                "h-7 shrink-0 items-center rounded-lg px-2.5 leading-none",
-                selectedListKey === personalListKey
-                  ? "font-semibold"
-                  : "border-transparent bg-transparent",
-              )}
-            >
-              <span
+              <ActionChip
+                active={selectedListKey === "ALL"}
+                onClick={() => setSelectedListKey("ALL")}
                 className={cn(
-                  "font-mono text-[10.5px] leading-none",
-                  selectedListKey === personalListKey
-                    ? "text-brand"
-                    : "text-foreground-muted",
+                  "h-8 shrink-0 items-center gap-1.5 rounded-lg px-2.5 text-[12.5px] leading-none transition-all",
+                  selectedListKey === "ALL"
+                    ? "border-border-outline/90 bg-surface font-semibold text-foreground shadow-2xs"
+                    : "border-transparent bg-transparent font-medium text-foreground-secondary hover:bg-surface/60 hover:text-foreground",
                 )}
               >
-                {personalListKey}
-              </span>
-              <span className="leading-none">
-                {isCloudPersonal
-                  ? isZh
-                    ? "个人"
-                    : "Personal"
-                  : t("tasks.personalLocal")}
-              </span>
-              <span className="font-mono text-[11px] leading-none text-foreground-muted">
-                {listCounts[personalListKey] ?? 0}
-              </span>
-            </ActionChip>
-            {cloudTeamLists.map((list) => {
-              const active = selectedListKey === list.key;
-              return (
-                <ActionChip
-                  key={`mobile-${list.id}`}
-                  active={active}
-                  onClick={() => setSelectedListKey(list.key)}
+                <span className="leading-none">{isZh ? "全部" : "All"}</span>
+                <span className="font-mono text-[10.5px] leading-none tabular-nums opacity-65">
+                  {listCounts.ALL ?? 0}
+                </span>
+              </ActionChip>
+              <ActionChip
+                active={selectedListKey === personalListKey}
+                onClick={() => setSelectedListKey(personalListKey)}
+                className={cn(
+                  "h-8 shrink-0 items-center gap-1.5 rounded-lg px-2.5 text-[12.5px] leading-none transition-all",
+                  selectedListKey === personalListKey
+                    ? "border-border-outline/90 bg-surface font-semibold text-foreground shadow-2xs"
+                    : "border-transparent bg-transparent font-medium text-foreground-secondary hover:bg-surface/60 hover:text-foreground",
+                )}
+              >
+                <span
                   className={cn(
-                    "h-7 shrink-0 items-center rounded-lg px-2.5 leading-none",
-                    active
-                      ? "font-semibold"
-                      : "border-transparent bg-transparent",
+                    "font-mono text-[10px] leading-none",
+                    selectedListKey === personalListKey
+                      ? "text-brand"
+                      : "text-foreground-muted",
                   )}
                 >
-                  <span
+                  {personalListKey}
+                </span>
+                <span className="leading-none">
+                  {isCloudPersonal
+                    ? isZh
+                      ? "个人"
+                      : "Personal"
+                    : t("tasks.personalLocal")}
+                </span>
+                <span className="font-mono text-[10.5px] leading-none tabular-nums opacity-65">
+                  {listCounts[personalListKey] ?? 0}
+                </span>
+              </ActionChip>
+              {cloudTeamLists.map((list) => {
+                const active = selectedListKey === list.key;
+                return (
+                  <ActionChip
+                    key={`mobile-${list.id}`}
+                    active={active}
+                    onClick={() => setSelectedListKey(list.key)}
                     className={cn(
-                      "font-mono text-[10.5px] leading-none",
-                      active ? "text-brand" : "text-foreground-muted",
+                      "h-8 shrink-0 items-center gap-1.5 rounded-lg px-2.5 text-[12.5px] leading-none transition-all",
+                      active
+                        ? "border-border-outline/90 bg-surface font-semibold text-foreground shadow-2xs"
+                        : "border-transparent bg-transparent font-medium text-foreground-secondary hover:bg-surface/60 hover:text-foreground",
                     )}
                   >
-                    {list.key}
-                  </span>
-                  <span className="leading-none">{list.name}</span>
-                  <span className="font-mono text-[11px] leading-none text-foreground-muted">
-                    {listCounts[list.key] ?? 0}
-                  </span>
-                </ActionChip>
-              );
-            })}
-          </div>
-        ) : null}
+                    <span
+                      className={cn(
+                        "font-mono text-[10px] leading-none",
+                        active ? "text-brand" : "text-foreground-muted",
+                      )}
+                    >
+                      {list.key}
+                    </span>
+                    <span className="leading-none">{list.name}</span>
+                    <span className="font-mono text-[10.5px] leading-none tabular-nums opacity-65">
+                      {listCounts[list.key] ?? 0}
+                    </span>
+                  </ActionChip>
+                );
+              })}
+            </div>
+          ) : (
+            <div className="flex min-w-0 flex-1 items-center gap-2">
+              <h2 className="m-0 truncate font-sans text-[15px] font-semibold text-foreground">
+                {t("nav.tasks")}
+              </h2>
+              <Badge variant="mono" className="shrink-0">
+                {visibleTasks.length}
+              </Badge>
+            </div>
+          )}
 
-        {/* Clean 48px Coss muted header (title + count + search) */}
+          <div className="flex shrink-0 items-center gap-1 pl-0.5">
+            {cloudWorkspace?.status === "connected" ? (
+              <IconButton
+                variant="ghost"
+                size="icon-sm"
+                disabled={perListTasksQuery.isFetching}
+                aria-label={isZh ? "刷新任务列表" : "Refresh tasks"}
+                title={isZh ? "刷新任务列表" : "Refresh tasks"}
+                onClick={() => {
+                  if (selectedListKey === "ALL") {
+                    void cloudWorkspace.refresh({ silent: true });
+                  } else {
+                    void perListTasksQuery.refetch();
+                  }
+                }}
+                className="text-foreground-muted hover:text-foreground"
+              >
+                <RefreshCw
+                  size={14}
+                  strokeWidth={1.8}
+                  className={cn(perListTasksQuery.isFetching && "animate-spin")}
+                />
+              </IconButton>
+            ) : null}
+            {onCreateLocalTask ? (
+              <Button
+                type="button"
+                variant={createOpen ? "outline" : "default"}
+                size="xs"
+                title={isZh ? "新建任务 (⌘T)" : "New Task (⌘T)"}
+                onClick={() => setCreateOpen((prev) => !prev)}
+                className="h-8 shrink-0 gap-1 rounded-lg px-2.5 text-xs font-medium"
+              >
+                <Plus size={13.5} strokeWidth={2.1} />
+                <span>{isZh ? "新建" : "New"}</span>
+              </Button>
+            ) : null}
+          </div>
+        </header>
+
+        {/* Desktop 48px Coss muted header (title + count + controls) */}
         <header
           data-tauri-drag-region
-          className="flex min-h-11 shrink-0 items-center justify-between gap-2 px-3 py-1.5 md:min-h-12 md:px-4 md:py-2"
+          className="hidden h-12 shrink-0 items-center justify-between gap-2 px-4 md:flex"
           style={{ WebkitAppRegion: "drag" } as React.CSSProperties}
         >
-          <div className="hidden min-w-0 items-center gap-2 md:flex">
+          <div className="flex min-w-0 items-center gap-2">
             <h2 className="m-0 truncate font-sans text-[15px] font-semibold text-foreground">
               {selectedListKey === "ALL"
                 ? t("tasks.all")
@@ -3259,7 +3314,7 @@ export function CloudMultiListView({
           </div>
 
           <div
-            className="flex w-full min-w-0 items-center gap-1.5 md:w-auto md:gap-2"
+            className="flex items-center gap-2"
             style={{ WebkitAppRegion: "no-drag" } as React.CSSProperties}
           >
             <SegmentedControl
@@ -3270,32 +3325,30 @@ export function CloudMultiListView({
               <SegmentedControlItem
                 aria-pressed={groupBy === "due_date"}
                 onClick={() => setGroupBy("due_date")}
-                className="px-2 text-[11px]"
+                className="px-2.5 text-xs"
               >
                 {isZh ? "排期" : "Due"}
               </SegmentedControlItem>
               <SegmentedControlItem
                 aria-pressed={groupBy === "status"}
                 onClick={() => setGroupBy("status")}
-                className="px-2 text-[11px]"
+                className="px-2.5 text-xs"
               >
                 {isZh ? "状态" : "Status"}
               </SegmentedControlItem>
             </SegmentedControl>
             {searchQuery === undefined ? (
-              <Input
-                type="search"
+              <SearchInput
                 size="sm"
                 value={localQuery}
                 onChange={(e) => setLocalQuery(e.target.value)}
                 placeholder={isZh ? "搜索任务…" : "Search…"}
                 aria-label={t("nav.searchPlaceholder")}
-                className="min-w-0 flex-1 md:w-52 md:flex-none"
+                className="w-52"
               />
             ) : null}
             {cloudWorkspace?.status === "connected" ? (
-              <Button
-                type="button"
+              <IconButton
                 variant="ghost"
                 size="icon-sm"
                 disabled={perListTasksQuery.isFetching}
@@ -3315,7 +3368,7 @@ export function CloudMultiListView({
                   strokeWidth={1.8}
                   className={cn(perListTasksQuery.isFetching && "animate-spin")}
                 />
-              </Button>
+              </IconButton>
             ) : null}
             {onCreateLocalTask ? (
               <Button
@@ -3327,10 +3380,7 @@ export function CloudMultiListView({
                 className="shrink-0"
               >
                 <Plus size={14} strokeWidth={1.9} />
-                <span className="md:hidden">{isZh ? "新建" : "New"}</span>
-                <span className="hidden md:inline">
-                  {isZh ? "新建任务" : "New Task"}
-                </span>
+                <span>{isZh ? "新建任务" : "New Task"}</span>
               </Button>
             ) : null}
           </div>
@@ -3341,9 +3391,45 @@ export function CloudMultiListView({
           role="list"
           className="-mx-px -mb-px flex min-h-0 flex-1 flex-col overflow-y-auto rounded-t-xl border-t border-border-outline bg-surface shadow-xs"
         >
+          {/* Mobile Row 2: Roomy Coss SearchInput + crisp SegmentedControl inside CardPanel */}
+          <div className="flex shrink-0 items-center gap-2 border-b border-border-outline/60 px-3 py-2 md:hidden">
+            {searchQuery === undefined ? (
+              <SearchInput
+                size="sm"
+                value={localQuery}
+                onChange={(e) => setLocalQuery(e.target.value)}
+                placeholder={isZh ? "搜索任务…" : "Search tasks…"}
+                aria-label={t("nav.searchPlaceholder")}
+                className="min-w-0 flex-1"
+              />
+            ) : (
+              <div className="flex-1" />
+            )}
+            <SegmentedControl
+              size="sm"
+              aria-label={isZh ? "分组方式" : "Group by"}
+              className="shrink-0"
+            >
+              <SegmentedControlItem
+                aria-pressed={groupBy === "due_date"}
+                onClick={() => setGroupBy("due_date")}
+                className="px-2.5 text-xs"
+              >
+                {isZh ? "排期" : "Due"}
+              </SegmentedControlItem>
+              <SegmentedControlItem
+                aria-pressed={groupBy === "status"}
+                onClick={() => setGroupBy("status")}
+                className="px-2.5 text-xs"
+              >
+                {isZh ? "状态" : "Status"}
+              </SegmentedControlItem>
+            </SegmentedControl>
+          </div>
+
           {createOpen && onCreateLocalTask ? (
             <div
-              className="flex flex-col gap-2.5 border-b border-border-outline bg-background/60 px-4 py-3"
+              className="border-b border-border-outline/70 bg-background-secondary/45 px-3 py-2.5 sm:px-4"
               onPaste={(e) => {
                 const pasted = extractClipboardImageFiles(e.clipboardData);
                 if (pasted.length > 0) {
@@ -3352,6 +3438,7 @@ export function CloudMultiListView({
                 }
               }}
             >
+            <div className="flex flex-col gap-2.5 rounded-xl border border-border-outline bg-surface p-3 shadow-2xs">
               <FileInput
                 inputRef={newImageInputRef}
                 multiple
@@ -3567,6 +3654,7 @@ export function CloudMultiListView({
                   </Button>
                 </div>
               </div>
+            </div>
             </div>
           ) : null}
           {/* Desktop Inline Quick-Add Bar (Enter to create, parses #tags) */}
