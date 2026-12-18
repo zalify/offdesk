@@ -1352,6 +1352,24 @@ export function PrecisionLiveBridge({
     ],
   );
 
+  // Send model/effort switches and slash commands directly without clearing
+  // whatever the user has already typed in the composer draft or mutating thread title.
+  const handleRunControlCommand = useCallback(
+    (thread: LocalAgentTaskRecord | null, command: string) => {
+      const trimmed = command.trim();
+      if (!thread || !trimmed) return;
+      const isLiveTerminal =
+        thread.agentKind === "terminal" ||
+        Boolean(hubSnapshot?.terminals?.some((t) => t.id === thread.id));
+      if (isLiveTerminal) {
+        void sendPromptToLiveTerminal(thread, trimmed);
+      } else {
+        void hubChat.sendMessage(thread, trimmed);
+      }
+    },
+    [hubChat, hubSnapshot?.terminals, sendPromptToLiveTerminal],
+  );
+
   const handleSendCanvasInstruction = useCallback(
     (instruction: string, artboardLabel: string) => {
       const prompt = `[Canvas · ${artboardLabel}] ${instruction}`;
@@ -1625,6 +1643,15 @@ export function PrecisionLiveBridge({
                   setComposerValueForThread(activeThread?.id ?? "__new__", next)
                 }
                 onSend={(finalText) => handleSendMessage(activeThread, finalText)}
+                onSwitchModel={(_modelId, command) =>
+                  handleRunControlCommand(activeThread, command)
+                }
+                onSwitchEffort={(_effortId, command) =>
+                  handleRunControlCommand(activeThread, command)
+                }
+                onRunSlashCommand={(command) =>
+                  handleRunControlCommand(activeThread, command)
+                }
                 onRetrySend={
                   activeThread
                     ? () => retryLastUnconfirmed(activeThread)
@@ -1718,6 +1745,7 @@ export function PrecisionLiveBridge({
       handleAnswerBotAsk,
       handleAnswerRunRequest,
       handleRenameThread,
+      handleRunControlCommand,
       handleSendMessage,
       handleSkipBotAsk,
       hubBotAsks,
