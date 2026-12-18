@@ -22,10 +22,22 @@ import {
   type CloudWebTask,
   type CloudWebTeam,
 } from "@/lib/cloudWebApi";
+import { isPublicCloudWebRoute, matchCloudWebRoute } from "@/lib/cloudWebRouter";
 import { useI18n } from "@/lib/i18n";
 import { useTheme } from "@/lib/theme";
 import { BootScreen } from "@/components/BootScreen.web";
 import { CloudWebAuthScreen } from "./CloudWebAuthScreen.web";
+import {
+  CloudWebForgotPasswordView,
+  CloudWebOAuthConsentView,
+  CloudWebResetPasswordView,
+  CloudWebTeamInviteView,
+} from "./CloudWebAuthFlows.web";
+import {
+  CloudWebSharedCanvasView,
+  CloudWebSharedDocView,
+} from "./CloudWebSharedViews.web";
+import { CloudWebDownloadView } from "./CloudWebDownloadView.web";
 import {
   Badge,
   Button,
@@ -61,7 +73,30 @@ export function CloudWebShell() {
 
   const client = useMemo(() => createCloudWebClient(), []);
 
-  const [booting, setBooting] = useState(true);
+  const [loc, setLoc] = useState(() => ({
+    pathname: typeof window !== "undefined" ? window.location.pathname : "/",
+    search: typeof window !== "undefined" ? window.location.search : "",
+  }));
+
+  useEffect(() => {
+    const onPop = () => {
+      setLoc({ pathname: window.location.pathname, search: window.location.search });
+    };
+    window.addEventListener("popstate", onPop);
+    return () => window.removeEventListener("popstate", onPop);
+  }, []);
+
+  const navigate = useCallback((path: string) => {
+    if (typeof window === "undefined") return;
+    window.history.pushState({}, "", path);
+    const parsed = new URL(path, window.location.origin);
+    setLoc({ pathname: parsed.pathname, search: parsed.search });
+  }, []);
+
+  const route = useMemo(() => matchCloudWebRoute(loc.pathname, loc.search), [loc.pathname, loc.search]);
+  const isPublicRoute = isPublicCloudWebRoute(route);
+
+  const [booting, setBooting] = useState(!isPublicRoute);
   const [me, setMe] = useState<CloudWebMe | null>(null);
   const [authConfig, setAuthConfig] = useState<CloudAuthConfig>({ providers: [], email: true });
 
@@ -129,8 +164,12 @@ export function CloudWebShell() {
   }, [activeTeamId, client, loadWorkspaceData]);
 
   useEffect(() => {
+    if (isPublicRoute) {
+      setBooting(false);
+      return;
+    }
     void bootstrap();
-  }, [bootstrap]);
+  }, [bootstrap, isPublicRoute]);
 
   useEffect(() => {
     if (!me || (!me.accountId && !me.account?.id)) return;
@@ -182,19 +221,81 @@ export function CloudWebShell() {
     }
   };
 
+  if (route.kind === "shared-doc") {
+    return <CloudWebSharedDocView client={client} token={route.token} onNavigate={navigate} />;
+  }
+  if (route.kind === "shared-canvas") {
+    return <CloudWebSharedCanvasView client={client} token={route.token} onNavigate={navigate} />;
+  }
+  if (route.kind === "download") {
+    return <CloudWebDownloadView client={client} onNavigate={navigate} />;
+  }
+  if (route.kind === "download-android") {
+    return <CloudWebDownloadView client={client} androidOnly onNavigate={navigate} />;
+  }
+  if (route.kind === "forgot-password") {
+    return <CloudWebForgotPasswordView client={client} onNavigate={navigate} />;
+  }
+  if (route.kind === "reset-password") {
+    return (
+      <CloudWebResetPasswordView
+        client={client}
+        token={route.token}
+        urlError={route.error}
+        onNavigate={navigate}
+      />
+    );
+  }
+
   if (booting) {
     return <BootScreen step="signin" />;
   }
 
+  if (route.kind === "oauth-consent") {
+    return (
+      <CloudWebOAuthConsentView
+        client={client}
+        me={me}
+        clientId={route.clientId}
+        scopes={route.scopes}
+        onNavigate={navigate}
+      />
+    );
+  }
+
+  if (route.kind === "team-invite") {
+    return (
+      <CloudWebTeamInviteView
+        client={client}
+        me={me}
+        inviteId={route.id}
+        onNavigate={navigate}
+        onAccepted={bootstrap}
+        onSignOut={handleSignOut}
+      />
+    );
+  }
+
   const hasCloudAccess = Boolean(me && (me.accountId || me.account?.id));
-  if (!me || !hasCloudAccess) {
+  if (!me || !hasCloudAccess || route.kind === "sign-in" || route.kind === "sign-up") {
+    const authInitialMode = route.kind === "sign-up" ? "sign-up" : initialAuthMode;
+    const authNext = route.kind === "sign-in" || route.kind === "sign-up" ? route.next : "/";
     return (
       <CloudWebAuthScreen
         client={client}
         authConfig={authConfig}
         signedInMe={me}
-        initialMode={initialAuthMode}
-        onAuthenticated={bootstrap}
+        initialMode={authInitialMode}
+        nextPath={authNext}
+        onNavigate={navigate}
+        onAuthenticated={async (dest) => {
+          await bootstrap();
+          if (dest && dest !== "/") {
+            navigate(dest);
+          } else if (route.kind === "sign-in" || route.kind === "sign-up") {
+            navigate("/");
+          }
+        }}
         onSignOut={handleSignOut}
       />
     );
@@ -395,9 +496,7 @@ export function CloudWebShell() {
           <Button
             variant="outline"
             size="sm"
-            onClick={() => {
-              window.location.href = "/download";
-            }}
+            onClick={() => navigate("/download")}
           >
             {isZh ? "下载桌面端 / 手机端" : "Get desktop & mobile app"}
           </Button>
