@@ -120,3 +120,280 @@ export function buildQuestionKeystrokes(
 
   return steps;
 }
+
+export interface KeystrokeSocketLike {
+  binaryType: string;
+  readonly bufferedAmount: number;
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  onopen: ((event: any) => void) | null;
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  onmessage: ((event: any) => void) | null;
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  onerror: ((event: any) => void) | null;
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  onclose: ((event: any) => void) | null;
+  send(data: string): void;
+  close(): void;
+}
+
+export interface DeliverTerminalKeystrokesOptions {
+  steps: readonly KeystrokeStep[];
+  openSocket: () => KeystrokeSocketLike;
+  /** Optional hook called before each attempt (e.g. to claim Hub control lease). */
+  prepareControl?: () => Promise<unknown>;
+  /** Total attempts before failing (defaults to 2: initial try + 1 automatic retry). */
+  maxAttempts?: number;
+  /** Backoff delay between failed attempts in ms (defaults to 450). */
+  retryDelayMs?: number;
+  /** Quiet window after initial PTY output burst before sending keys (defaults to 320). */
+  quietAfterOutputMs?: number;
+  /** Max wait after the first PTY output frame so a live spinner cannot block forever (defaults to 1200). */
+  maxSettleAfterFirstOutputMs?: number;
+  /** Fallback delay after ws.onopen if the terminal emits no output frame (defaults to 1600). */
+  silentFallbackMs?: number;
+  /** How long ws.bufferedAmount must remain 0 after the final keystroke before closing (defaults to 350). */
+  drainQuietMs?: number;
+}
+
+function deliverKeystrokesOnce(
+  options: Required<
+    Pick<
+      DeliverTerminalKeystrokesOptions,
+      | "steps"
+      | "openSocket"
+      | "quietAfterOutputMs"
+      | "maxSettleAfterFirstOutputMs"
+      | "silentFallbackMs"
+      | "drainQuietMs"
+    >
+  >,
+): Promise<void> {
+  const {
+    steps,
+    openSocket,
+    quietAfterOutputMs,
+    maxSettleAfterFirstOutputMs,
+    silentFallbackMs,
+    drainQuietMs,
+  } = options;
+
+  const totalDelayMs = steps.reduce((acc, s) => acc + s.delayAfterMs, 0);
+  const lastDelayMs = steps[steps.length - 1]?.delayAfterMs ?? 300;
+  const postSendFlushMs = Math.max(700, lastDelayMs + 350);
+
+  return new Promise<void>((resolve, reject) => {
+    const ws = openSocket();
+    ws.binaryType = "arraybuffer";
+
+    let started = false;
+    let done = false;
+    let drainedAt: number | null = null;
+    let drainInterval: ReturnType<typeof setInterval> | undefined;
+    let quietTimer: ReturnType<typeof setTimeout> | undefined;
+    let firstFrameCapTimer: ReturnType<typeof setTimeout> | undefined;
+    let silentFallbackTimer: ReturnType<typeof setTimeout> | undefined;
+    const timers: Array<ReturnType<typeof setTimeout>> = [];
+
+    const clearSettleTimers = () => {
+      if (quietTimer !== undefined) {
+        clearTimeout(quietTimer);
+        quietTimer = undefined;
+      }
+      if (firstFrameCapTimer !== undefined) {
+        clearTimeout(firstFrameCapTimer);
+        firstFrameCapTimer = undefined;
+      }
+      if (silentFallbackTimer !== undefined) {
+        clearTimeout(silentFallbackTimer);
+        silentFallbackTimer = undefined;
+      }
+    };
+
+    const finish = (err?: Error) => {
+      if (done) return;
+      done = true;
+      clearTimeout(hardTimer);
+      clearSettleTimers();
+      if (drainInterval !== undefined) clearInterval(drainInterval);
+      for (const t of timers) clearTimeout(t);
+      ws.onopen = ws.onmessage = ws.onerror = ws.onclose = null;
+      try {
+        ws.close();
+      } catch {
+        // Ignore close errors.
+      }
+      if (err) {
+        reject(err);
+      } else {
+        resolve();
+      }
+    };
+
+    const runSequence = () => {
+      if (started || done) return;
+      started = true;
+      clearSettleTimers();
+
+      let offsetMs = 0;
+      for (const step of steps) {
+        const sendStep = () => {
+          if (done) return;
+          try {
+            ws.send(JSON.stringify({ type: "command_input", data: step.data }));
+          } catch (err) {
+            finish(
+              err instanceof Error
+                ? err
+                : new Error("Failed to send terminal keystroke"),
+            );
+          }
+        };
+        if (offsetMs === 0) {
+          sendStep();
+          if (done) return;
+        } else {
+          timers.push(setTimeout(sendStep, offsetMs));
+        }
+        offsetMs += step.delayAfterMs;
+      }
+
+      // Wait generously after the final keystroke and until SecureSocket / WS
+      // buffer stays drained so the last Enter over mobile 5G / Cloud Relay
+      // is never truncated by an early ws.close().
+      timers.push(
+        setTimeout(() => {
+          if (done) return;
+          drainInterval = setInterval(() => {
+            if (done) return;
+            if (ws.bufferedAmount !== 0) {
+              drainedAt = null;
+              return;
+            }
+            drainedAt ??= Date.now();
+            if (Date.now() - drainedAt >= drainQuietMs) {
+              finish();
+            }
+          }, 25);
+        }, Math.max(0, offsetMs - lastDelayMs + postSendFlushMs)),
+      );
+    };
+
+    const hardTimer = setTimeout(
+      () => finish(new Error("Terminal keystroke delivery timed out")),
+      Math.max(12_000, totalDelayMs + postSendFlushMs + 6000),
+    );
+
+    ws.onerror = () =>
+      finish(new Error("Terminal WebSocket error during keystroke delivery"));
+    ws.onclose = () =>
+      finish(
+        new Error(
+          "Terminal WebSocket closed before keystroke delivery finished",
+        ),
+      );
+
+    ws.onmessage = (event) => {
+      if (done) return;
+      if (typeof event.data === "string") {
+        try {
+          const parsed = JSON.parse(event.data) as {
+            type?: string;
+            message?: string;
+          };
+          if (parsed?.type === "error") {
+            finish(
+              new Error(
+                parsed.message || "Terminal rejected keystroke command_input",
+              ),
+            );
+          }
+        } catch {
+          // Ignore non-JSON control messages.
+        }
+        return;
+      }
+
+      if (started) return;
+
+      // Binary PTY output confirms the Node attached the PTY writer. Wait for
+      // tmux attach-session's initial screen redraw / DA query burst to settle
+      // (quietAfterOutputMs) before injecting keystrokes so they are not
+      // swallowed during client attach initialization.
+      if (silentFallbackTimer !== undefined) {
+        clearTimeout(silentFallbackTimer);
+        silentFallbackTimer = undefined;
+      }
+      if (quietTimer !== undefined) {
+        clearTimeout(quietTimer);
+      }
+      quietTimer = setTimeout(runSequence, quietAfterOutputMs);
+      if (firstFrameCapTimer === undefined) {
+        firstFrameCapTimer = setTimeout(
+          runSequence,
+          maxSettleAfterFirstOutputMs,
+        );
+      }
+    };
+
+    ws.onopen = () => {
+      if (started || done) return;
+      // Fallback if the terminal is silent and emits no initial binary frame.
+      silentFallbackTimer = setTimeout(runSequence, silentFallbackMs);
+    };
+  });
+}
+
+/**
+ * Reliably delivers a sequence of TUI keystrokes over a short-lived terminal
+ * WebSocket:
+ * - Waits for `tmux attach-session`'s initial binary redraw burst to go quiet
+ *   before injecting keys (prevents swallowed Enter during client attach).
+ * - Sends `command_input` frames and rejects on WS error, premature close,
+ *   Hub `{ type: "error" }` frame, or timeout.
+ * - Retries automatically on transient Relay/bridge disconnects.
+ */
+export async function deliverTerminalKeystrokes(
+  options: DeliverTerminalKeystrokesOptions,
+): Promise<void> {
+  const {
+    steps,
+    openSocket,
+    prepareControl,
+    maxAttempts = 2,
+    retryDelayMs = 450,
+    quietAfterOutputMs = 320,
+    maxSettleAfterFirstOutputMs = 1200,
+    silentFallbackMs = 1600,
+    drainQuietMs = 350,
+  } = options;
+
+  if (steps.length === 0) return;
+
+  const attempts = Math.max(1, maxAttempts);
+  let lastError: Error | null = null;
+
+  for (let attempt = 1; attempt <= attempts; attempt++) {
+    try {
+      await prepareControl?.().catch(() => undefined);
+      await deliverKeystrokesOnce({
+        steps,
+        openSocket,
+        quietAfterOutputMs,
+        maxSettleAfterFirstOutputMs,
+        silentFallbackMs,
+        drainQuietMs,
+      });
+      return;
+    } catch (err) {
+      lastError =
+        err instanceof Error
+          ? err
+          : new Error(String(err || "Terminal keystroke delivery failed"));
+      if (attempt < attempts) {
+        await new Promise<void>((resolve) => setTimeout(resolve, retryDelayMs));
+      }
+    }
+  }
+
+  throw lastError ?? new Error("Terminal keystroke delivery failed");
+}

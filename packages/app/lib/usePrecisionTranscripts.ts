@@ -29,6 +29,7 @@ import {
 } from "@/lib/terminalTranscriptApi";
 import {
   buildQuestionKeystrokes,
+  deliverTerminalKeystrokes,
   type QuestionAnswerSelection,
 } from "@/lib/questionKeystrokes";
 import {
@@ -167,6 +168,9 @@ export function usePrecisionTranscripts({
   >({});
   const [answeredQuestions, setAnsweredQuestions] = useState<
     Record<string, string>
+  >({});
+  const [answeredQuestionAt, setAnsweredQuestionAt] = useState<
+    Record<string, number>
   >({});
   const [queuedByThread, setQueuedByThread] = useState<
     Record<string, QueuedPromptInfo[]>
@@ -1292,84 +1296,11 @@ export function usePrecisionTranscripts({
     ) => {
       if (!machineId || steps.length === 0) return;
       const deviceId = getDeviceId();
-      await requestControl(machineId, deviceId).catch(() => {});
-      const totalDelayMs = steps.reduce((acc, s) => acc + s.delayAfterMs, 0);
-      const lastDelayMs = steps[steps.length - 1]?.delayAfterMs ?? 300;
-      const postSendFlushMs = Math.max(700, lastDelayMs + 350);
-
-      await new Promise<void>((resolve) => {
-        const ws = openSocket(terminalWsUrl(machineId, terminalId, deviceId));
-        ws.binaryType = "arraybuffer";
-        let started = false;
-        let done = false;
-        let drainedAt: number | null = null;
-        let drainInterval: ReturnType<typeof setInterval> | undefined;
-        const timers: Array<ReturnType<typeof setTimeout>> = [];
-        const finish = () => {
-          if (done) return;
-          done = true;
-          clearTimeout(hardTimer);
-          if (drainInterval !== undefined) clearInterval(drainInterval);
-          for (const t of timers) clearTimeout(t);
-          ws.onopen = ws.onmessage = ws.onerror = ws.onclose = null;
-          try {
-            ws.close();
-          } catch {
-            // Ignore close errors.
-          }
-          resolve();
-        };
-        const runSequence = (initialSettleMs: number) => {
-          if (started || done) return;
-          started = true;
-          let offsetMs = initialSettleMs;
-          for (const step of steps) {
-            const t = setTimeout(() => {
-              if (done) return;
-              try {
-                ws.send(JSON.stringify({ type: "input", data: step.data }));
-              } catch {
-                finish();
-              }
-            }, offsetMs);
-            timers.push(t);
-            offsetMs += step.delayAfterMs;
-          }
-          // Wait generously after the final keystroke and until SecureSocket / WS
-          // buffer stays drained so the last Enter over mobile 5G / Cloud Relay
-          // is never truncated by an early ws.close().
-          timers.push(
-            setTimeout(() => {
-              if (done) return;
-              drainInterval = setInterval(() => {
-                if (done) return;
-                if (ws.bufferedAmount !== 0) {
-                  drainedAt = null;
-                  return;
-                }
-                drainedAt ??= Date.now();
-                if (Date.now() - drainedAt >= 350) finish();
-              }, 25);
-            }, offsetMs - lastDelayMs + postSendFlushMs),
-          );
-        };
-        const hardTimer = setTimeout(
-          finish,
-          Math.max(12_000, totalDelayMs + postSendFlushMs + 6000),
-        );
-        ws.onerror = ws.onclose = finish;
-        ws.onmessage = (event) => {
-          // First binary PTY output frame confirms the Node has attached
-          // the PTY writer (sending on ws.onopen alone races over Relay).
-          // Wait 200ms after the initial replay frame so lease + writer settle.
-          if (typeof event.data !== "string") {
-            runSequence(200);
-          }
-        };
-        ws.onopen = () => {
-          // Fallback if the terminal is silent and emits no initial frame.
-          timers.push(setTimeout(() => runSequence(0), 1800));
-        };
+      await deliverTerminalKeystrokes({
+        steps,
+        prepareControl: () => requestControl(machineId, deviceId),
+        openSocket: () =>
+          openSocket(terminalWsUrl(machineId, terminalId, deviceId)),
       });
     },
     [],
@@ -1384,6 +1315,7 @@ export function usePrecisionTranscripts({
     ) => {
       if (questions.length === 0 || answers.length === 0) return;
 
+      const submittedAt = Date.now();
       setAnsweredQuestions((prev) => {
         const next = { ...prev };
         answers.forEach((ans, idx) => {
@@ -1391,6 +1323,10 @@ export function usePrecisionTranscripts({
         });
         return next;
       });
+      setAnsweredQuestionAt((prev) => ({
+        ...prev,
+        [msgId]: prev[msgId] ?? submittedAt,
+      }));
 
       const liveTerm = (hubSnapshot?.terminals ?? []).find(
         (t) => t.id === thread.id,
@@ -1417,7 +1353,12 @@ export function usePrecisionTranscripts({
         try {
           await sendRawTerminalKeystrokes(machineId, thread.id, steps);
         } catch {
-          // Best-effort keystroke delivery; transcript poll will reflect actual state.
+          // Delivery failed even after retry — surface recovery buttons immediately
+          // instead of waiting for the stall timeout.
+          setAnsweredQuestionAt((prev) => ({
+            ...prev,
+            [msgId]: 1,
+          }));
         }
 
         window.setTimeout(() => {
@@ -1579,6 +1520,7 @@ export function usePrecisionTranscripts({
     interruptedAtByThread,
     usageByThread,
     answeredQuestions,
+    answeredQuestionAt,
     queuedByThread,
     resolveThreadAgentActivity,
     sendPromptToLiveTerminal,

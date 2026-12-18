@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from "react";
-import { Check, CornerDownLeft, Loader2, Send } from "lucide-react";
+import { Check, CornerDownLeft, Loader2, RotateCw, Send } from "lucide-react";
 import type { TerminalTranscriptQuestion } from "@/lib/terminalTranscriptApi";
 import type { QuestionAnswerSelection } from "@/lib/questionKeystrokes";
 import { cn } from "@/lib/cn";
@@ -16,27 +16,43 @@ export interface PrecisionQuestionCardProps {
   messageId: string;
   questions: readonly TerminalTranscriptQuestion[];
   answeredQuestions: Record<string, string>;
+  /** Epoch ms when this question card was answered (used so recovery bar survives tab remounts). */
+  answeredAt?: number;
   /** True when subsequent messages/tool calls already exist in the transcript after this question. */
   resolved?: boolean;
   onSubmitQuestions: (
     messageId: string,
     questions: readonly TerminalTranscriptQuestion[],
     answers: QuestionAnswerSelection[],
-  ) => void;
+  ) => Promise<void> | void;
   /** Sends a clean bare Enter to unstick a TUI modal if the final Submit Enter was lost over Relay/5G. */
   onNudgeConfirm?: () => Promise<void> | void;
-  /** Override stall threshold (ms) before showing the fallback confirm button. Defaults to 10_000. */
+  /** Override stall threshold (ms) before showing the fallback recovery bar. Defaults to 4_500. */
   nudgeDelayMs?: number;
+}
+
+function shouldShowRecoveryImmediately(
+  waiting: boolean,
+  delayMs: number,
+  answeredAt?: number,
+): boolean {
+  if (!waiting) return false;
+  if (delayMs <= 0) return true;
+  if (typeof answeredAt === "number" && answeredAt > 0) {
+    return Date.now() - answeredAt >= delayMs;
+  }
+  return false;
 }
 
 export function PrecisionQuestionCard({
   messageId,
   questions,
   answeredQuestions,
+  answeredAt,
   resolved = false,
   onSubmitQuestions,
   onNudgeConfirm,
-  nudgeDelayMs = 10_000,
+  nudgeDelayMs = 4_500,
 }: PrecisionQuestionCardProps) {
   const { locale } = useI18n();
   const isZh = locale === "zh-CN";
@@ -54,33 +70,43 @@ export function PrecisionQuestionCard({
         Boolean(answeredQuestions[`${messageId}:${qIdx}`]),
       ));
   const waitingAfterSubmit = allAnswered && !resolved && Boolean(onNudgeConfirm);
-  const [showNudge, setShowNudge] = useState(
-    () => waitingAfterSubmit && nudgeDelayMs <= 0,
+  const [showNudge, setShowNudge] = useState(() =>
+    shouldShowRecoveryImmediately(waitingAfterSubmit, nudgeDelayMs, answeredAt),
   );
   const [nudging, setNudging] = useState(false);
-  const [nudgeSentCount, setNudgeSentCount] = useState(0);
+  const [resending, setResending] = useState(false);
+  const [lastRecoveryKind, setLastRecoveryKind] = useState<
+    "resent" | "nudged" | null
+  >(null);
 
   useEffect(() => {
     if (!waitingAfterSubmit) {
       setShowNudge(false);
+      setLastRecoveryKind(null);
       return;
     }
-    if (nudgeDelayMs <= 0) {
+    if (showNudge) return;
+    const elapsedMs =
+      typeof answeredAt === "number" && answeredAt > 0
+        ? Math.max(0, Date.now() - answeredAt)
+        : 0;
+    const remainingMs = Math.max(0, nudgeDelayMs - elapsedMs);
+    if (remainingMs <= 0) {
       setShowNudge(true);
       return;
     }
     const timer = window.setTimeout(() => {
       setShowNudge(true);
-    }, nudgeDelayMs);
+    }, remainingMs);
     return () => window.clearTimeout(timer);
-  }, [waitingAfterSubmit, nudgeDelayMs, nudgeSentCount]);
+  }, [waitingAfterSubmit, answeredAt, nudgeDelayMs, showNudge]);
 
   const handleNudgeConfirm = async () => {
-    if (!onNudgeConfirm || nudging) return;
+    if (!onNudgeConfirm || nudging || resending) return;
     setNudging(true);
     try {
       await onNudgeConfirm();
-      setNudgeSentCount((c) => c + 1);
+      setLastRecoveryKind("nudged");
     } finally {
       setNudging(false);
     }
@@ -121,16 +147,29 @@ export function PrecisionQuestionCard({
   };
 
   const resolvedAll = questions.map((q, qIdx) => resolveSelection(q, qIdx));
-  const readyCount = resolvedAll.filter(Boolean).length;
+  const answeredSelections = resolvedAll.filter(
+    (item): item is QuestionAnswerSelection => item !== null,
+  );
+  const readyCount = answeredSelections.length;
   const canSubmitBatch = !allAnswered && readyCount === questions.length;
+  const canResend =
+    waitingAfterSubmit && answeredSelections.length === questions.length;
 
   const handleSubmitAll = () => {
     if (!canSubmitBatch) return;
-    const answers = resolvedAll.filter(
-      (item): item is QuestionAnswerSelection => item !== null,
-    );
-    if (answers.length !== questions.length) return;
-    onSubmitQuestions(messageId, questions, answers);
+    if (answeredSelections.length !== questions.length) return;
+    void onSubmitQuestions(messageId, questions, answeredSelections);
+  };
+
+  const handleResendAnswers = async () => {
+    if (!canResend || resending || nudging) return;
+    setResending(true);
+    try {
+      await onSubmitQuestions(messageId, questions, answeredSelections);
+      setLastRecoveryKind("resent");
+    } finally {
+      setResending(false);
+    }
   };
 
   return (
@@ -334,28 +373,50 @@ export function PrecisionQuestionCard({
       {waitingAfterSubmit && showNudge ? (
         <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border-outline/60 pt-2">
           <span className="text-[11.5px] text-foreground-muted">
-            {nudgeSentCount > 0
+            {lastRecoveryKind === "resent"
               ? isZh
-                ? "已补发回车，若终端仍停在最后一题可再试一次"
-                : "Enter sent. Tap again if the prompt is still waiting."
-              : isZh
-                ? "长时间无响应？可能漏掉了最后一次回车确认"
-                : "Still waiting? The final Enter confirmation may have been dropped."}
+                ? "已重新发送所选答案，若终端仍等待确认可补发回车"
+                : "Answer re-sent. Tap Send Enter if the prompt is still waiting."
+              : lastRecoveryKind === "nudged"
+                ? isZh
+                  ? "已补发回车，若终端仍停留在选项页可重新发送"
+                  : "Enter sent. Tap Resend if the option selection was missed."
+                : isZh
+                  ? "终端暂未收到确认？可重新发送选择或补发回车"
+                  : "No response yet? Resend your answer or send Enter."}
           </span>
-          <Button
-            variant="outline"
-            size="xs"
-            disabled={nudging}
-            onClick={() => void handleNudgeConfirm()}
-            data-testid="question-nudge-confirm"
-          >
-            {nudging ? (
-              <Loader2 size={11} className="animate-spin" />
-            ) : (
-              <CornerDownLeft size={11} />
-            )}
-            <span>{isZh ? "补发回车确认" : "Send Enter"}</span>
-          </Button>
+          <div className="flex shrink-0 items-center gap-1.5">
+            {canResend ? (
+              <Button
+                variant="outline"
+                size="xs"
+                disabled={resending || nudging}
+                onClick={() => void handleResendAnswers()}
+                data-testid="question-resend-answer"
+              >
+                {resending ? (
+                  <Loader2 size={11} className="animate-spin" />
+                ) : (
+                  <RotateCw size={11} />
+                )}
+                <span>{isZh ? "重新发送" : "Resend"}</span>
+              </Button>
+            ) : null}
+            <Button
+              variant="outline"
+              size="xs"
+              disabled={nudging || resending}
+              onClick={() => void handleNudgeConfirm()}
+              data-testid="question-nudge-confirm"
+            >
+              {nudging ? (
+                <Loader2 size={11} className="animate-spin" />
+              ) : (
+                <CornerDownLeft size={11} />
+              )}
+              <span>{isZh ? "补发回车" : "Send Enter"}</span>
+            </Button>
+          </div>
         </div>
       ) : null}
     </div>

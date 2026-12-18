@@ -380,6 +380,7 @@ export function PrecisionLiveBridge({
     interruptedAtByThread,
     usageByThread,
     answeredQuestions,
+    answeredQuestionAt,
     queuedByThread,
     resolveThreadAgentActivity,
     sendPromptToLiveTerminal,
@@ -1670,9 +1671,10 @@ export function PrecisionLiveBridge({
                     : undefined
                 }
                 answeredQuestions={answeredQuestions}
+                answeredQuestionAt={answeredQuestionAt}
                 onSubmitQuestions={(msgId, questions, answers) => {
                   if (activeThread) {
-                    void submitQuestions(activeThread, msgId, questions, answers);
+                    return submitQuestions(activeThread, msgId, questions, answers);
                   }
                 }}
                 onNudgeQuestionConfirm={
@@ -1750,6 +1752,7 @@ export function PrecisionLiveBridge({
       nudgeQuestionConfirm,
       answerRequestErrorByRun,
       answeredQuestions,
+      answeredQuestionAt,
       answeringBotAskId,
       answeringRequestId,
       botAskError,

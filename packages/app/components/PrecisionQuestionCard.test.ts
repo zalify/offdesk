@@ -61,7 +61,7 @@ describe("PrecisionQuestionCard", () => {
     expect(html).not.toContain('data-testid="question-nudge-confirm"');
   });
 
-  it("shows fallback Send Enter button when answered but still unresolved past stall threshold", () => {
+  it("shows both Resend and Send Enter buttons when answered but still unresolved past stall threshold", () => {
     const html = renderToStaticMarkup(
       createElement(
         I18nProvider,
@@ -83,10 +83,63 @@ describe("PrecisionQuestionCard", () => {
         }),
       ),
     );
+    expect(html).toContain('data-testid="question-resend-answer"');
     expect(html).toContain('data-testid="question-nudge-confirm"');
   });
 
-  it("hides fallback Send Enter button once subsequent agent progress resolves the question", () => {
+  it("shows recovery bar immediately on remount when answeredAt is already older than stall threshold", () => {
+    const html = renderToStaticMarkup(
+      createElement(
+        I18nProvider,
+        null,
+        createElement(PrecisionQuestionCard, {
+          messageId: "msg-3b",
+          resolved: false,
+          answeredQuestions: { "msg-3b:0": "Yes" },
+          answeredAt: Date.now() - 30_000,
+          questions: [
+            {
+              question: "Remounted stuck question?",
+              multi_select: false,
+              options: [{ label: "Yes" }, { label: "No" }],
+            },
+          ],
+          onSubmitQuestions: () => {},
+          onNudgeConfirm: () => {},
+        }),
+      ),
+    );
+    expect(html).toContain('data-testid="question-resend-answer"');
+    expect(html).toContain('data-testid="question-nudge-confirm"');
+  });
+
+  it("keeps recovery bar hidden right after answering before stall threshold elapses", () => {
+    const html = renderToStaticMarkup(
+      createElement(
+        I18nProvider,
+        null,
+        createElement(PrecisionQuestionCard, {
+          messageId: "msg-3c",
+          resolved: false,
+          answeredQuestions: { "msg-3c:0": "Yes" },
+          answeredAt: Date.now(),
+          questions: [
+            {
+              question: "Just answered question?",
+              multi_select: false,
+              options: [{ label: "Yes" }, { label: "No" }],
+            },
+          ],
+          onSubmitQuestions: () => {},
+          onNudgeConfirm: () => {},
+        }),
+      ),
+    );
+    expect(html).not.toContain('data-testid="question-resend-answer"');
+    expect(html).not.toContain('data-testid="question-nudge-confirm"');
+  });
+
+  it("hides recovery buttons once subsequent agent progress resolves the question", () => {
     const html = renderToStaticMarkup(
       createElement(
         I18nProvider,
@@ -95,6 +148,7 @@ describe("PrecisionQuestionCard", () => {
           messageId: "msg-4",
           resolved: true,
           answeredQuestions: { "msg-4:0": "Yes" },
+          answeredAt: Date.now() - 30_000,
           questions: [
             {
               question: "Resolved question?",
@@ -108,6 +162,7 @@ describe("PrecisionQuestionCard", () => {
         }),
       ),
     );
+    expect(html).not.toContain('data-testid="question-resend-answer"');
     expect(html).not.toContain('data-testid="question-nudge-confirm"');
   });
 });
