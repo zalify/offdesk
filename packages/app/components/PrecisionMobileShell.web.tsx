@@ -14,6 +14,7 @@ import {
   MessageSquare,
   MoreHorizontal,
   PanelRight,
+  Pencil,
   Plus,
   Settings,
   Shapes,
@@ -74,6 +75,7 @@ import {
   DialogHeader,
   DialogTitle,
   IconButton,
+  Input,
   Menu as DropdownMenu,
   MenuItem,
   MenuPopup,
@@ -99,6 +101,10 @@ import {
 } from "./PrecisionAgentIcon.web";
 import { PrecisionPixelOffice } from "./PrecisionPixelOffice.web";
 import { AgentAvatarBadge } from "./PrecisionAgentDialogs.web";
+import {
+  WorkspaceLogoPicker,
+  WorkspaceSquareLogo,
+} from "./PrecisionWorkspaceLogo.web";
 
 export interface PrecisionMobileShellProps {
   viewportWidth: number;
@@ -115,7 +121,12 @@ export interface PrecisionMobileShellProps {
   spaces?: readonly SpaceInfo[];
   unifiedSpaces?: readonly UnifiedSpace[];
   orgName?: string;
+  orgLogo?: string | null;
   onRenameOrg?: (nextName: string) => void;
+  onUploadOrgLogo?: (file: File) => Promise<void>;
+  onRemoveOrgLogo?: () => Promise<void>;
+  onUploadSpaceLogo?: (space: UnifiedSpace, file: File) => Promise<void>;
+  onRemoveSpaceLogo?: (space: UnifiedSpace) => Promise<void>;
   activeSpaceId?: string;
   onSelectSpace?: (spaceId: string) => void;
   onCreateSpace?: (input: { name: string; color?: string }) => Promise<SpaceInfo | void>;
@@ -188,7 +199,12 @@ export function PrecisionMobileShell({
   spaces = [],
   unifiedSpaces = [],
   orgName,
+  orgLogo,
   onRenameOrg,
+  onUploadOrgLogo,
+  onRemoveOrgLogo,
+  onUploadSpaceLogo,
+  onRemoveSpaceLogo,
   activeSpaceId: controlledSpaceId,
   onSelectSpace,
   onCreateSpace,
@@ -288,6 +304,16 @@ export function PrecisionMobileShell({
     ORG_OVERVIEW_SCOPE_ID,
   );
   const [drawerSpaceSwitcherOpen, setDrawerSpaceSwitcherOpen] = useState(false);
+  const [editOrgOpen, setEditOrgOpen] = useState(false);
+  const [orgNameDraft, setOrgNameDraft] = useState("");
+  const [editingSpaceId, setEditingSpaceId] = useState<string | null>(null);
+  const editingSpace = useMemo(
+    () =>
+      editingSpaceId
+        ? (unifiedSpaces.find((sp) => sp.id === editingSpaceId) ?? null)
+        : null,
+    [editingSpaceId, unifiedSpaces],
+  );
   const activeOfficeSpaceId = controlledSpaceId ?? internalSpaceId;
   const handleSelectOfficeSpace = useCallback(
     (next: string) => {
@@ -612,20 +638,13 @@ export function PrecisionMobileShell({
               className="flex w-full cursor-pointer items-center gap-2 rounded-xl border border-border-outline bg-surface px-2.5 py-2 text-left shadow-xs transition-colors hover:bg-surface-hover"
               data-testid="precision-mobile-drawer-space-trigger"
             >
-              {!activeSpaceObj ? (
-                <span className="flex size-7 shrink-0 items-center justify-center rounded-lg bg-foreground text-xs font-bold text-background">
-                  {orgInitial}
-                </span>
-              ) : (
-                <span className="flex size-7 shrink-0 items-center justify-center rounded-lg border border-border-outline bg-background">
-                  <span
-                    className="size-2.5 rounded-full"
-                    style={{
-                      backgroundColor: activeSpaceObj.color || "#2563eb",
-                    }}
-                  />
-                </span>
-              )}
+              <WorkspaceSquareLogo
+                kind={activeSpaceObj ? "space" : "org"}
+                name={activeSpaceObj ? activeSpaceObj.name : resolvedOrgName}
+                logo={activeSpaceObj ? activeSpaceObj.logo : orgLogo}
+                color={activeSpaceObj?.color}
+                size="md"
+              />
               <span className="flex min-w-0 flex-1 flex-col">
                 <span className="truncate text-[10.5px] leading-tight text-foreground-muted">
                   {!activeSpaceObj
@@ -661,8 +680,24 @@ export function PrecisionMobileShell({
               sideOffset={4}
               className="w-[248px] flex-col rounded-xl p-0 [&_[data-slot=popover-viewport]]:p-1.5 [&_[data-slot=popover-viewport]]:[--viewport-inline-padding:0.375rem]"
             >
-              <div className="px-2 py-1 text-[11px] font-medium text-foreground-muted">
-                {isZh ? "组织（Org）" : "Organization (Org)"}
+              <div className="flex items-center justify-between px-2 py-1">
+                <span className="text-[11px] font-medium text-foreground-muted">
+                  {isZh ? "组织（Org）" : "Organization (Org)"}
+                </span>
+                {onRenameOrg || onUploadOrgLogo ? (
+                  <Button
+                    variant="link"
+                    size="xs"
+                    className="h-auto p-0 text-[11px] font-medium text-brand"
+                    onClick={() => {
+                      setDrawerSpaceSwitcherOpen(false);
+                      setOrgNameDraft(resolvedOrgName);
+                      setEditOrgOpen(true);
+                    }}
+                  >
+                    {isZh ? "编辑" : "Edit"}
+                  </Button>
+                ) : null}
               </div>
               <UnstyledAction
                 onClick={() => {
@@ -677,9 +712,12 @@ export function PrecisionMobileShell({
                 )}
               >
                 <span className="flex min-w-0 items-center gap-2">
-                  <span className="flex size-5 shrink-0 items-center justify-center rounded-md bg-foreground text-[10.5px] font-bold text-background">
-                    {orgInitial}
-                  </span>
+                  <WorkspaceSquareLogo
+                    kind="org"
+                    name={resolvedOrgName}
+                    logo={orgLogo}
+                    size="xs"
+                  />
                   <span className="truncate text-[13px] font-semibold">
                     {resolvedOrgName}
                   </span>
@@ -699,40 +737,59 @@ export function PrecisionMobileShell({
                   {unifiedSpaces.map((sp) => {
                     const isSelected = activeOfficeSpaceId === sp.id;
                     return (
-                      <UnstyledAction
-                        key={sp.id}
-                        onClick={() => {
-                          handleSelectOfficeSpace(sp.id);
-                          setDrawerSpaceSwitcherOpen(false);
-                        }}
-                        className={cn(
-                          "flex w-full items-center justify-between gap-2 rounded-lg px-2 py-1.5 text-left text-[13px] transition-colors",
-                          isSelected
-                            ? "bg-brand/10 font-medium text-brand"
-                            : "text-foreground hover:bg-surface-hover",
-                        )}
-                      >
-                        <span className="flex min-w-0 items-center gap-2">
-                          <span
-                            className="size-2 shrink-0 rounded-full"
-                            style={{ backgroundColor: sp.color || "#2563eb" }}
-                          />
-                          <span className="truncate">{sp.name}</span>
-                        </span>
-                        <Badge
-                          variant={sp.kind === "local" ? "secondary" : "brand"}
-                          size="sm"
-                          className="shrink-0"
+                      <div key={sp.id} className="flex w-full items-center gap-1">
+                        <UnstyledAction
+                          onClick={() => {
+                            handleSelectOfficeSpace(sp.id);
+                            setDrawerSpaceSwitcherOpen(false);
+                          }}
+                          className={cn(
+                            "flex min-w-0 flex-1 items-center justify-between gap-2 rounded-lg px-2 py-1.5 text-left text-[13px] transition-colors",
+                            isSelected
+                              ? "bg-brand/10 font-medium text-brand"
+                              : "text-foreground hover:bg-surface-hover",
+                          )}
                         >
-                          {sp.kind === "local"
-                            ? isZh
-                              ? "本地"
-                              : "Local"
-                            : isZh
-                              ? "云端"
-                              : "Cloud"}
-                        </Badge>
-                      </UnstyledAction>
+                          <span className="flex min-w-0 items-center gap-2">
+                            <WorkspaceSquareLogo
+                              kind="space"
+                              name={sp.name}
+                              logo={sp.logo}
+                              color={sp.color}
+                              size="xs"
+                            />
+                            <span className="truncate">{sp.name}</span>
+                          </span>
+                          <Badge
+                            variant={sp.kind === "local" ? "secondary" : "brand"}
+                            size="sm"
+                            className="shrink-0"
+                          >
+                            {sp.kind === "local"
+                              ? isZh
+                                ? "本地"
+                                : "Local"
+                              : isZh
+                                ? "云端"
+                                : "Cloud"}
+                          </Badge>
+                        </UnstyledAction>
+                        {onUploadSpaceLogo ? (
+                          <IconButton
+                            variant="ghost"
+                            size="icon-xs"
+                            aria-label={isZh ? `编辑 ${sp.name} Logo` : `Edit ${sp.name} logo`}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              setDrawerSpaceSwitcherOpen(false);
+                              setEditingSpaceId(sp.id);
+                            }}
+                            className="size-7 shrink-0 text-foreground-muted hover:text-foreground"
+                          >
+                            <Pencil size={12} />
+                          </IconButton>
+                        ) : null}
+                      </div>
                     );
                   })}
                 </div>
@@ -1440,6 +1497,119 @@ export function PrecisionMobileShell({
             </Button>
           </DialogFooter>
         </>
+      ) : null}
+    </Dialog>
+
+    <Dialog
+      open={editOrgOpen}
+      onOpenChange={(open) => {
+        if (!open) setEditOrgOpen(false);
+      }}
+      className="max-w-[420px]"
+    >
+      <form
+        className="flex min-h-0 flex-1 flex-col"
+        onSubmit={(e) => {
+          e.preventDefault();
+          const next = orgNameDraft.trim();
+          if (next && onRenameOrg) onRenameOrg(next);
+          setEditOrgOpen(false);
+        }}
+      >
+        <DialogHeader>
+          <DialogTitle>
+            {isZh ? "编辑组织（Org）" : "Edit Organization"}
+          </DialogTitle>
+        </DialogHeader>
+        <DialogBody className="flex flex-col gap-4">
+          {onUploadOrgLogo ? (
+            <WorkspaceLogoPicker
+              kind="org"
+              name={orgNameDraft.trim() || resolvedOrgName}
+              logo={orgLogo}
+              cloudSynced={cloudSignedIn}
+              onUpload={onUploadOrgLogo}
+              onRemove={onRemoveOrgLogo}
+            />
+          ) : null}
+          {onRenameOrg ? (
+            <div className="flex flex-col gap-1.5">
+              <label className="text-xs font-medium text-foreground-secondary">
+                {isZh ? "组织名称" : "Organization name"}
+              </label>
+              <Input
+                value={orgNameDraft}
+                onChange={(e) => setOrgNameDraft(e.target.value)}
+                placeholder={isZh ? "例如：Zalify / 我的总部" : "e.g. Zalify / My HQ"}
+              />
+            </div>
+          ) : null}
+        </DialogBody>
+        <DialogFooter>
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            onClick={() => setEditOrgOpen(false)}
+          >
+            {isZh ? "关闭" : "Close"}
+          </Button>
+          {onRenameOrg ? (
+            <Button
+              type="submit"
+              variant="default"
+              size="sm"
+              disabled={!orgNameDraft.trim()}
+            >
+              {isZh ? "保存" : "Save"}
+            </Button>
+          ) : null}
+        </DialogFooter>
+      </form>
+    </Dialog>
+
+    <Dialog
+      open={editingSpace !== null}
+      onOpenChange={(open) => {
+        if (!open) setEditingSpaceId(null);
+      }}
+      className="max-w-[420px]"
+    >
+      {editingSpace ? (
+        <div className="flex min-h-0 flex-1 flex-col">
+          <DialogHeader>
+            <DialogTitle>
+              {isZh ? `编辑空间 Logo · ${editingSpace.name}` : `Edit Space Logo · ${editingSpace.name}`}
+            </DialogTitle>
+          </DialogHeader>
+          <DialogBody className="flex flex-col gap-3">
+            {onUploadSpaceLogo ? (
+              <WorkspaceLogoPicker
+                kind="space"
+                name={editingSpace.name}
+                logo={editingSpace.logo}
+                color={editingSpace.color}
+                cloudSynced={Boolean(cloudSignedIn && editingSpace.cloudListId)}
+                onUpload={(file) => onUploadSpaceLogo(editingSpace, file)}
+                onRemove={
+                  onRemoveSpaceLogo
+                    ? () => onRemoveSpaceLogo(editingSpace)
+                    : undefined
+                }
+              />
+            ) : null}
+          </DialogBody>
+          <DialogFooter>
+            <Button
+              type="button"
+              variant="default"
+              size="sm"
+              onClick={() => setEditingSpaceId(null)}
+            >
+              {isZh ? "完成" : "Done"}
+            </Button>
+          </DialogFooter>
+        </div>
       ) : null}
     </Dialog>
     </>

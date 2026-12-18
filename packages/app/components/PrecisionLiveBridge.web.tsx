@@ -50,10 +50,11 @@ import {
 } from "@/lib/taskAiEnrich";
 import {
   ORG_OVERVIEW_SCOPE_ID,
-  deriveActiveOrgName,
+  deriveActiveOrgMeta,
   deriveUnifiedSpaces,
   type UnifiedSpace,
 } from "@/lib/unifiedSpaces";
+import { useWorkspaceLogos } from "@/lib/workspaceLogos";
 import { useOdkUiStore } from "@/lib/odkUiStore";
 import { buildMcpConnectPrompt } from "@/lib/chatApprovalAndMcp";
 import { odkQueryClient } from "@/lib/queryClient";
@@ -595,18 +596,29 @@ export function PrecisionLiveBridge({
   const cloudLists = cloudOverride?.lists ?? mergedLists;
   const cloudTasks = cloudOverride?.tasks ?? mergedTasks;
 
-  const unifiedSpaces = useMemo(
+  const rawUnifiedSpaces = useMemo(
     () => deriveUnifiedSpaces(hubSpaces, cloudLists),
     [cloudLists, hubSpaces],
   );
-  const activeOrgName = useMemo(
+  const activeOrgMeta = useMemo(
     () =>
-      deriveActiveOrgName({
+      deriveActiveOrgMeta({
         customOrgName,
         cloudLists,
         isZh,
       }),
     [cloudLists, customOrgName, isZh],
+  );
+  const activeOrgName = activeOrgMeta.name;
+  const workspaceLogos = useWorkspaceLogos({
+    hubConnected: effectiveHubConnected,
+    cloudWorkspace,
+    orgMeta: activeOrgMeta,
+    unifiedSpaces: rawUnifiedSpaces,
+  });
+  const unifiedSpaces = useMemo(
+    () => workspaceLogos.enrichSpacesWithLogos(rawUnifiedSpaces),
+    [rawUnifiedSpaces, workspaceLogos],
   );
   const handleRenameOrg = useCallback(
     (nextName: string) => {
@@ -1953,7 +1965,12 @@ export function PrecisionLiveBridge({
         spaces={hubSpaces}
         unifiedSpaces={unifiedSpaces}
         orgName={activeOrgName}
+        orgLogo={workspaceLogos.orgLogo}
         onRenameOrg={handleRenameOrg}
+        onUploadOrgLogo={workspaceLogos.uploadOrgLogo}
+        onRemoveOrgLogo={workspaceLogos.removeOrgLogo}
+        onUploadSpaceLogo={workspaceLogos.uploadSpaceLogo}
+        onRemoveSpaceLogo={workspaceLogos.removeSpaceLogo}
         activeSpaceId={activeSpaceId}
         onSelectSpace={setActiveSpaceId}
         onCreateSpace={handleCreateSpace}

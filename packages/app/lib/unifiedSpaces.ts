@@ -26,13 +26,27 @@ export interface UnifiedSpace {
   name: string;
   kind: "local" | "cloud";
   color: string;
+  /** Custom square logo (Cloud URL or local data URL backup). */
+  logo?: string | null;
   localSpaceId: string | null;
   cloudListId: string | null;
   cloudListKey: string | null;
   orgId: string | null;
   orgName: string | null;
   orgSlug: string | null;
+  orgLogo?: string | null;
   openTaskCount: number;
+}
+
+export function isImageLogoRef(value: string | null | undefined): boolean {
+  if (!value) return false;
+  const trimmed = value.trim();
+  return (
+    trimmed.startsWith("data:image/") ||
+    trimmed.startsWith("https://") ||
+    trimmed.startsWith("http://") ||
+    trimmed.startsWith("/api/logos/")
+  );
 }
 
 function hashColor(seed: string): string {
@@ -63,17 +77,20 @@ export function deriveUnifiedSpaces(
 
   for (const space of hubSpaces) {
     const boundCloudId = space.cloud_list_id?.trim() || null;
+    const localLogo = isImageLogoRef(space.icon) ? space.icon!.trim() : null;
     const item: UnifiedSpace = {
       id: space.id,
       name: space.name,
       kind: boundCloudId ? "cloud" : "local",
       color: space.color || hashColor(space.name),
+      logo: localLogo,
       localSpaceId: space.id,
       cloudListId: boundCloudId,
       cloudListKey: space.cloud_key ?? null,
       orgId: space.cloud_org_id ?? null,
       orgName: space.cloud_org_name ?? null,
       orgSlug: null,
+      orgLogo: null,
       openTaskCount: 0,
     };
     result.push(item);
@@ -85,13 +102,17 @@ export function deriveUnifiedSpaces(
     if (list.kind !== "team") continue;
     const key = normalizeSpaceKey(list.name);
     const existing = byCloudId.get(list.id) ?? byName.get(key);
+    const cloudLogo = isImageLogoRef(list.logo) ? list.logo!.trim() : null;
+    const cloudOrgLogo = isImageLogoRef(list.org?.logo) ? list.org!.logo!.trim() : null;
     if (existing) {
       existing.kind = "cloud";
       existing.cloudListId = list.id;
       existing.cloudListKey = list.key;
+      existing.logo = cloudLogo ?? existing.logo ?? null;
       existing.orgId = list.org?.id ?? existing.orgId;
       existing.orgName = list.org?.name ?? existing.orgName;
       existing.orgSlug = list.org?.slug ?? list.orgSlug ?? existing.orgSlug;
+      existing.orgLogo = cloudOrgLogo ?? existing.orgLogo ?? null;
       existing.openTaskCount = list.openCount;
     } else {
       const item: UnifiedSpace = {
@@ -99,12 +120,14 @@ export function deriveUnifiedSpaces(
         name: list.name,
         kind: "cloud",
         color: hashColor(list.name),
+        logo: cloudLogo,
         localSpaceId: null,
         cloudListId: list.id,
         cloudListKey: list.key,
         orgId: list.org?.id ?? null,
         orgName: list.org?.name ?? null,
         orgSlug: list.org?.slug ?? list.orgSlug ?? null,
+        orgLogo: cloudOrgLogo,
         openTaskCount: list.openCount,
       };
       result.push(item);
@@ -134,6 +157,32 @@ export function deriveActiveOrgName(params: {
     if (name) return name;
   }
   return params.isZh ? "我的总部" : "My HQ";
+}
+
+export interface ActiveOrgMeta {
+  id: string | null;
+  name: string;
+  slug: string | null;
+  cloudLogo: string | null;
+}
+
+export function deriveActiveOrgMeta(params: {
+  customOrgName?: string | null;
+  cloudLists?: readonly CloudTaskList[];
+  isZh: boolean;
+}): ActiveOrgMeta {
+  const name = deriveActiveOrgName(params);
+  for (const list of params.cloudLists ?? []) {
+    if (list.org?.id) {
+      return {
+        id: list.org.id,
+        name,
+        slug: list.org.slug ?? null,
+        cloudLogo: isImageLogoRef(list.org.logo) ? list.org.logo!.trim() : null,
+      };
+    }
+  }
+  return { id: null, name, slug: null, cloudLogo: null };
 }
 
 export function readCustomOrgName(): string | null {
