@@ -142,4 +142,33 @@ describe("createCloudWebClient", () => {
     expect(await client.listOrgMembers("zalify")).toHaveLength(1);
     expect(methods.some((m) => m.method === "PUT" && m.url.endsWith("/api/settings/notifications"))).toBe(true);
   });
+
+  it("supports Batch 3 connect, doc/comments/share, topics, reports, tags, archive, and activity-log", async () => {
+    const fetchMock = vi.fn<typeof fetch>(async (url, init) => {
+      const s = String(url);
+      if (s.includes("/api/connect/")) return new Response(JSON.stringify({ code: "7F3A9C2104BE", hubIdentity: "hub-1", expiresAt: "2026-12-18T20:00:00Z" }), { status: 200 });
+      if (s.endsWith("/api/connect") && init?.method === "POST") return new Response(JSON.stringify({ hub: { id: "h1", hostname: "mac.local" } }), { status: 200 });
+      if (s.endsWith("/api/tasks/OFF-24")) return new Response(JSON.stringify({ id: "tk1", ref: "OFF-24", title: "Release", status: "active", text: "# Hello" }), { status: 200 });
+      if (s.endsWith("/api/tasks/tk1/comments") && init?.method === "GET") return new Response(JSON.stringify([{ id: "c1", body: "LGTM", createdAt: "2026-12-18T00:00:00Z", author: { id: "u1", name: "Lin" } }]), { status: 200 });
+      if (s.endsWith("/api/tasks/tk1/comments") && init?.method === "POST") return new Response(JSON.stringify({ id: "c2", body: "Ship it", createdAt: "2026-12-18T00:01:00Z", author: { id: "u1", name: "Lin" } }), { status: 200 });
+      if (s.includes("/api/topics?")) return new Response(JSON.stringify({ topics: [{ id: "tp1", name: "Launch", overview: null, org: { id: "o1", name: "Zalify", slug: "zalify" }, visibility: "org", progress: { tasks: 4, done: 2, docs: 1 }, canManage: true, path: "/zalify/topics/tp1", archivedAt: null, createdAt: "", updatedAt: "" }] }), { status: 200 });
+      if (s.includes("/api/reports")) return new Response(JSON.stringify({ reports: [{ id: "r1", period: "day", title: "Daily", day: "2026-12-18", body: "Done", doc: null, counts: { done: 3 }, createdAt: "" }], next: null }), { status: 200 });
+      if (s.includes("/api/tags")) return new Response(JSON.stringify({ tags: [{ name: "urgent", count: 2 }] }), { status: 200 });
+      if (s.includes("archived=only")) return new Response(JSON.stringify({ tasks: [{ id: "a1", ref: "OFF-1", name: "Old", status: "done" }], next: null, total: 1 }), { status: 200 });
+      if (s.includes("/api/activity-log")) return new Response(JSON.stringify({ activities: [{ id: "act1", kind: "created", via: "mcp", createdAt: "2026-12-18T00:00:00Z", taskId: "tk1", team: null, actor: { id: "u1", name: "Lin" }, agent: { name: "Claude" }, data: { ref: "OFF-24", name: "Release" } }], more: false }), { status: 200 });
+      return new Response(JSON.stringify({ ok: true }), { status: 200 });
+    });
+
+    const client = createCloudWebClient({ apiOrigin: "https://offdesk.so", fetchImpl: fetchMock });
+    expect((await client.getConnectRequest("7F3A9C2104BE")).hubIdentity).toBe("hub-1");
+    expect((await client.approveConnect("7F3A9C2104BE")).hub.id).toBe("h1");
+    expect((await client.getTask("OFF-24")).ref).toBe("OFF-24");
+    expect(await client.listComments("tk1")).toHaveLength(1);
+    expect((await client.addComment("tk1", "Ship it")).id).toBe("c2");
+    expect(await client.listTopics("zalify")).toHaveLength(1);
+    expect((await client.listReports("personal")).reports).toHaveLength(1);
+    expect(await client.listTags("personal")).toHaveLength(1);
+    expect((await client.listArchived("personal")).tasks).toHaveLength(1);
+    expect((await client.listActivityLog({ via: "mcp" })).activities).toHaveLength(1);
+  });
 });

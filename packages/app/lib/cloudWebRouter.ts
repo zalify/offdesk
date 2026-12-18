@@ -18,6 +18,14 @@ export type CloudWebRoute =
   | { kind: "org-settings"; org: string }
   | { kind: "team-members"; org: string; team: string }
   | { kind: "team-settings"; org: string; team: string }
+  | { kind: "connect"; code: string }
+  | { kind: "activity-log" }
+  | { kind: "doc-detail"; ref: string; org: string | null }
+  | { kind: "reports"; org: string | null; team: string | null }
+  | { kind: "tags"; org: string | null; team: string | null }
+  | { kind: "archive"; org: string | null; team: string | null }
+  | { kind: "topics"; org: string }
+  | { kind: "topic-detail"; org: string; id: string }
   | { kind: "workspace"; pathname: string };
 
 const RESERVED_TOP_SEGMENTS = new Set([
@@ -159,6 +167,80 @@ export function matchCloudWebRoute(pathname: string, search = ""): CloudWebRoute
     const team = decodeURIComponent(teamSettingsMatch[2]).toLowerCase();
     if (!RESERVED_TOP_SEGMENTS.has(org)) {
       return { kind: "team-settings", org, team };
+    }
+  }
+
+  if (cleanPath === "/connect") {
+    return { kind: "connect", code: (params.get("code") ?? "").trim().toUpperCase() };
+  }
+  if (cleanPath === "/activity-log") {
+    return { kind: "activity-log" };
+  }
+  if (cleanPath === "/me/reports") {
+    return { kind: "reports", org: null, team: null };
+  }
+  if (cleanPath === "/me/tags") {
+    return { kind: "tags", org: null, team: null };
+  }
+  if (cleanPath === "/me/archive") {
+    return { kind: "archive", org: null, team: null };
+  }
+
+  const docByIdMatch = /^\/p\/([^/]+)$/.exec(cleanPath);
+  if (docByIdMatch?.[1]) {
+    return { kind: "doc-detail", ref: decodeURIComponent(docByIdMatch[1]), org: null };
+  }
+  const meDocMatch = /^\/me\/p\/([^/]+)$/.exec(cleanPath);
+  if (meDocMatch?.[1]) {
+    return { kind: "doc-detail", ref: decodeURIComponent(meDocMatch[1]), org: null };
+  }
+  const orgDocMatch = /^\/([^/]+)\/p\/([^/]+)$/.exec(cleanPath);
+  if (orgDocMatch?.[1] && orgDocMatch?.[2]) {
+    const org = decodeURIComponent(orgDocMatch[1]).toLowerCase();
+    if (!RESERVED_TOP_SEGMENTS.has(org)) {
+      return { kind: "doc-detail", ref: decodeURIComponent(orgDocMatch[2]), org };
+    }
+  }
+
+  const orgTopicsMatch = /^\/([^/]+)\/topics$/.exec(cleanPath);
+  if (orgTopicsMatch?.[1]) {
+    const org = decodeURIComponent(orgTopicsMatch[1]).toLowerCase();
+    if (!RESERVED_TOP_SEGMENTS.has(org)) {
+      return { kind: "topics", org };
+    }
+  }
+  const orgTopicDetailMatch = /^\/([^/]+)\/topics\/([^/]+)$/.exec(cleanPath);
+  if (orgTopicDetailMatch?.[1] && orgTopicDetailMatch?.[2]) {
+    const org = decodeURIComponent(orgTopicDetailMatch[1]).toLowerCase();
+    if (!RESERVED_TOP_SEGMENTS.has(org)) {
+      return { kind: "topic-detail", org, id: decodeURIComponent(orgTopicDetailMatch[2]) };
+    }
+  }
+
+  const teamReportsMatch = /^\/([^/]+)\/([^/]+)\/reports$/.exec(cleanPath);
+  if (teamReportsMatch?.[1] && teamReportsMatch?.[2]) {
+    const org = decodeURIComponent(teamReportsMatch[1]).toLowerCase();
+    const team = decodeURIComponent(teamReportsMatch[2]).toLowerCase();
+    if (!RESERVED_TOP_SEGMENTS.has(org)) {
+      return { kind: "reports", org, team };
+    }
+  }
+
+  const teamTagsMatch = /^\/([^/]+)\/([^/]+)\/tags$/.exec(cleanPath);
+  if (teamTagsMatch?.[1] && teamTagsMatch?.[2]) {
+    const org = decodeURIComponent(teamTagsMatch[1]).toLowerCase();
+    const team = decodeURIComponent(teamTagsMatch[2]).toLowerCase();
+    if (!RESERVED_TOP_SEGMENTS.has(org)) {
+      return { kind: "tags", org, team };
+    }
+  }
+
+  const teamArchiveMatch = /^\/([^/]+)\/([^/]+)\/archive$/.exec(cleanPath);
+  if (teamArchiveMatch?.[1] && teamArchiveMatch?.[2]) {
+    const org = decodeURIComponent(teamArchiveMatch[1]).toLowerCase();
+    const team = decodeURIComponent(teamArchiveMatch[2]).toLowerCase();
+    if (!RESERVED_TOP_SEGMENTS.has(org)) {
+      return { kind: "archive", org, team };
     }
   }
 
