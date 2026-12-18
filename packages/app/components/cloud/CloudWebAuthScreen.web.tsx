@@ -224,14 +224,15 @@ export function CloudWebAuthScreen({
   };
 
   return (
-    <div className="flex min-h-dvh w-full flex-col bg-background text-foreground">
-      {/* Crisp 56px top bar matching offdesk.so */}
-      <header className="sticky top-0 z-20 border-b border-border bg-background/85 backdrop-blur-md">
-        <div className="mx-auto flex h-14 max-w-6xl items-center justify-between px-4 sm:px-6">
-          <a href={isZh ? "/zh" : "/"} className="inline-flex items-center gap-2.5 text-foreground no-underline">
-            <Logo size={26} />
-            <span className="text-base font-semibold tracking-tight">Offdesk</span>
-          </a>
+    <div className="h-dvh w-full overflow-x-hidden overflow-y-auto bg-background text-foreground">
+      <div className="flex min-h-full w-full flex-col pb-[env(safe-area-inset-bottom)]">
+        {/* Crisp 56px top bar matching offdesk.so */}
+        <header className="sticky top-0 z-20 border-b border-border bg-background/85 backdrop-blur-md">
+          <div className="mx-auto flex h-14 max-w-6xl items-center justify-between px-4 sm:px-6">
+            <a href={isZh ? "https://offdesk.so/zh" : "https://offdesk.so/"} className="inline-flex items-center gap-2.5 text-foreground no-underline">
+              <Logo size={26} />
+              <span className="text-base font-semibold tracking-tight">Offdesk</span>
+            </a>
           <div className="flex items-center gap-2">
             <Button
               variant="ghost"
@@ -533,6 +534,7 @@ export function CloudWebAuthScreen({
           </CardFrameDescription>
         </div>
       </main>
+      </div>
     </div>
   );
 }
