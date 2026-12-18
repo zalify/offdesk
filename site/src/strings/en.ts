@@ -54,7 +54,7 @@ const en = {
 
   waitlist: {
     label: "Work email",
-    placeholder: "Enter your email for invite-only Cloud access…",
+    placeholder: "Enter your email address",
     submit: "Join waitlist",
     loading: "Joining…",
     success: "You're on the waitlist! We'll email your invite as soon as a spot opens.",

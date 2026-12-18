@@ -55,7 +55,7 @@ const zh: Strings = {
 
   waitlist: {
     label: "常用邮箱",
-    placeholder: "输入你的邮箱，申请 Offdesk Cloud 内测资格…",
+    placeholder: "输入你的邮箱地址",
     submit: "加入 Waitlist",
     loading: "提交中…",
     success: "已加入 Offdesk Cloud 候补名单！新一批名额开放时我们会第一时间发邮件邀请你。",
