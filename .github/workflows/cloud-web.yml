@@ -1,0 +1,92 @@
+name: Cloud Web Bundle
+
+# Builds the pure-cloud SPA bundle (`packages/app/dist-cloud-web`) and publishes it
+# as a rolling release asset (`cloud-web-latest`) so offdesk-cloud and self-hosted
+# deployments can consume the open-source UI without compiling Vite on small hosts.
+#
+# Uses `--latest=false` so it never overrides the main semver `vX.Y.Z` release.
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "packages/app/**"
+      - "packages/shared/**"
+      - ".github/workflows/cloud-web.yml"
+  workflow_dispatch:
+
+concurrency:
+  group: cloud-web-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: write
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+
+      - uses: pnpm/action-setup@v6
+        with:
+          package_json_file: package.json
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: pnpm
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Typecheck & cloud-web tests
+        run: |
+          pnpm --filter @offdesk/app exec tsc -b
+          pnpm exec vitest run \
+            packages/app/components/odk-ui-architecture.test.ts \
+            packages/app/lib/runtimeMode.test.ts \
+            packages/app/lib/cloudWebApi.test.ts \
+            packages/app/lib/cloudWebRouter.test.ts
+
+      - name: Build cloud-web SPA
+        run: pnpm --filter @offdesk/app build:cloud-web
+
+      - name: Package tarball & manifest
+        run: |
+          mkdir -p artifacts
+          tar -czf artifacts/offdesk-cloud-web.tar.gz -C packages/app/dist-cloud-web .
+          SHA=$(sha256sum artifacts/offdesk-cloud-web.tar.gz | awk '{print $1}')
+          printf '%s  offdesk-cloud-web.tar.gz\n' "$SHA" > artifacts/offdesk-cloud-web.sha256
+          cat > artifacts/manifest.json <<EOF
+          {
+            "commit": "${{ github.sha }}",
+            "builtAt": "$(date -u +%Y-%m-%dT%H:%M:%SZ)",
+            "sha256": "$SHA"
+          }
+          EOF
+
+      - name: Publish rolling cloud-web-latest release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG="cloud-web-latest"
+          TITLE="Cloud Web Bundle (latest main)"
+          NOTES="Automated pure-cloud SPA bundle built from \`${{ github.sha }}\` for \`app.offdesk.so\` and self-hosted deployments."
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" \
+              artifacts/offdesk-cloud-web.tar.gz \
+              artifacts/offdesk-cloud-web.sha256 \
+              artifacts/manifest.json \
+              --clobber
+            gh release edit "$TAG" --target "${{ github.sha }}" --notes "$NOTES" --latest=false
+          else
+            gh release create "$TAG" \
+              artifacts/offdesk-cloud-web.tar.gz \
+              artifacts/offdesk-cloud-web.sha256 \
+              artifacts/manifest.json \
+              --target "${{ github.sha }}" \
+              --title "$TITLE" \
+              --notes "$NOTES" \
+              --latest=false
+          fi

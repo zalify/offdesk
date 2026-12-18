@@ -1,0 +1,439 @@
+---
+import Base from "../../layouts/Base.astro";
+import WaitlistForm from "../WaitlistForm.astro";
+import { strings, type Lang } from "../../strings";
+
+interface Props {
+  lang: Lang;
+}
+
+const { lang } = Astro.props;
+const t = strings(lang);
+const h = t.home;
+const shot = (name: string) => `/_site/shots/${name}-${lang}.webp`;
+---
+
+<Base lang={lang} title={t.meta.homeTitle} description={t.meta.homeDescription} path="/" translated>
+  <!-- ═══ ACT 1 · HERO: The Thesis + Real Desktop & Pocket View ═══ -->
+  <section class="relative overflow-x-clip px-4 pb-20 pt-14 sm:px-6 sm:pb-28 sm:pt-20">
+    <div class="mx-auto max-w-6xl">
+      <div class="mx-auto max-w-3xl text-center">
+        <div class="coss-badge mx-auto">
+          <span class="size-2 rounded-full bg-emerald-500"></span>
+          <span>{h.hero.badge}</span>
+        </div>
+
+        <h1 class="mt-6 text-[2.25rem] font-semibold leading-[1.12] tracking-[-0.035em] text-ink sm:text-[3.5rem] sm:leading-[1.08]">
+          {h.hero.titleLine1}
+          <span class="block text-ink-muted">{h.hero.titleLine2}</span>
+        </h1>
+
+        <p class="mx-auto mt-6 max-w-2xl text-base leading-relaxed text-ink-muted sm:text-[1.125rem] sm:leading-[1.65]">
+          {h.hero.lead}
+        </p>
+
+        <div class="mt-8">
+          <WaitlistForm lang={lang} id="waitlist" compact />
+        </div>
+
+        <p class="mt-3 text-xs text-ink-subtle">
+          {h.hero.platformsLine}
+        </p>
+      </div>
+
+      <!-- Real App Hero Stage: Desktop + iPhone Companion Overlay -->
+      <div class="relative mx-auto mt-12 max-w-[1120px] sm:mt-16">
+        <div class="coss-frame-lg">
+          <div class="coss-panel-lg overflow-hidden bg-white">
+            <img
+              src={shot("hero-desktop")}
+              alt={h.hero.desktopAlt}
+              width="2560"
+              height="1560"
+              decoding="async"
+              fetchpriority="high"
+              class="block h-auto w-full"
+            />
+          </div>
+        </div>
+
+        <!-- Real iPhone companion overlapping bottom-right on lg+, cleanly stacked below on mobile -->
+        <div class="mx-auto mt-6 w-[250px] sm:w-[270px] lg:absolute lg:-bottom-10 lg:-right-4 lg:mt-0 lg:w-[238px] xl:w-[258px]">
+          <div class="phone-bezel">
+            <div class="phone-screen">
+              <img
+                src={shot("hero-mobile")}
+                alt={h.hero.mobileAlt}
+                width="780"
+                height="1560"
+                decoding="async"
+                class="block h-auto w-full"
+              />
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Calm Ecosystem Strip -->
+      <div class="mt-14 flex flex-col items-center justify-center gap-3 border-t border-line pt-8 text-center sm:mt-20 sm:flex-row sm:gap-6">
+        <span class="text-xs font-medium text-ink-subtle">{h.hero.ecosystemLabel}</span>
+        <ul class="flex flex-wrap items-center justify-center gap-2">
+          {
+            h.hero.ecosystem.map((name) => (
+              <li class="rounded-full border border-line bg-subtle px-3 py-1 text-xs font-medium text-ink-muted">
+                {name}
+              </li>
+            ))
+          }
+        </ul>
+      </div>
+    </div>
+  </section>
+
+  <!-- ═══ ACT 2 · WHY OFFDESK: The Point of View (Beyond Desk-Bound AI Tools) ═══ -->
+  <section id="why" class="border-y border-line bg-subtle px-4 py-20 sm:px-6 sm:py-28">
+    <div class="mx-auto max-w-5xl">
+      <div class="max-w-3xl">
+        <p class="eyebrow">{h.why.eyebrow}</p>
+        <h2 class="mt-3 text-[1.75rem] font-semibold leading-[1.2] text-ink sm:text-[2.5rem] sm:leading-[1.15]">
+          {h.why.title}
+        </h2>
+        <div class="mt-6 space-y-4 text-base leading-[1.75] text-ink-muted sm:text-[1.0625rem]">
+          <p>{h.why.p1}</p>
+          <p class="font-medium text-ink">{h.why.p2}</p>
+        </div>
+      </div>
+
+      <div class="mt-12 grid gap-5 md:grid-cols-2">
+        <!-- Before: Desk-bound -->
+        <div class="coss-frame">
+          <div class="coss-panel flex h-full flex-col p-6 sm:p-7">
+            <span class="text-xs font-semibold uppercase tracking-wider text-ink-subtle">
+              {h.why.beforeLabel}
+            </span>
+            <h3 class="mt-2 text-lg font-semibold text-ink-muted sm:text-xl">
+              {h.why.beforeTitle}
+            </h3>
+            <ul class="mt-5 space-y-3 text-sm leading-relaxed text-ink-muted">
+              {
+                h.why.beforePoints.map((pt) => (
+                  <li class="flex items-start gap-2.5">
+                    <span class="mt-2 size-1.5 shrink-0 rounded-full bg-ink-subtle/60"></span>
+                    <span>{pt}</span>
+                  </li>
+                ))
+              }
+            </ul>
+          </div>
+        </div>
+
+        <!-- After: Offdesk -->
+        <div class="coss-frame ring-1 ring-ink/15">
+          <div class="coss-panel flex h-full flex-col p-6 sm:p-7">
+            <div class="flex items-center gap-2">
+              <span class="size-2 rounded-full bg-emerald-500"></span>
+              <span class="text-xs font-semibold uppercase tracking-wider text-ink">
+                {h.why.afterLabel}
+              </span>
+            </div>
+            <h3 class="mt-2 text-lg font-semibold text-ink sm:text-xl">
+              {h.why.afterTitle}
+            </h3>
+            <ul class="mt-5 space-y-3 text-sm leading-relaxed text-ink">
+              {
+                h.why.afterPoints.map((pt) => (
+                  <li class="flex items-start gap-2.5">
+                    <svg class="mt-0.5 size-4 shrink-0 text-emerald-600 dark:text-emerald-400" viewBox="0 0 20 20" fill="currentColor" aria-hidden="true">
+                      <path fill-rule="evenodd" d="M16.704 5.29a1 1 0 0 1 .006 1.414l-7.2 7.25a1 1 0 0 1-1.42 0l-3.6-3.625a1 1 0 1 1 1.42-1.408l2.89 2.91 6.49-6.535a1 1 0 0 1 1.414-.006Z" clip-rule="evenodd" />
+                    </svg>
+                    <span>{pt}</span>
+                  </li>
+                ))
+              }
+            </ul>
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ═══ ACT 3 · SPACES, PEOPLE + AI TEAMMATES & DOSSIERS ═══ -->
+  <section id="workspace" class="px-4 py-20 sm:px-6 sm:py-28">
+    <div class="mx-auto max-w-6xl">
+      <div class="max-w-3xl">
+        <p class="eyebrow">{h.teammates.eyebrow}</p>
+        <h2 class="mt-3 text-[1.75rem] font-semibold leading-[1.2] text-ink sm:text-[2.5rem] sm:leading-[1.15]">
+          {h.teammates.title}
+        </h2>
+        <p class="mt-4 text-base leading-relaxed text-ink-muted sm:text-lg">
+          {h.teammates.lead}
+        </p>
+      </div>
+
+      <div class="mt-10 coss-frame-lg">
+        <div class="coss-panel-lg overflow-hidden bg-white">
+          <img
+            src={shot("spaces-dossier")}
+            alt={h.teammates.shotAlt}
+            width="2480"
+            height="1440"
+            loading="lazy"
+            decoding="async"
+            class="block h-auto w-full"
+          />
+        </div>
+      </div>
+
+      <div class="mt-8 grid gap-5 md:grid-cols-3">
+        {
+          h.teammates.highlights.map((item) => (
+            <div class="coss-frame">
+              <div class="coss-panel h-full p-5">
+                <h3 class="text-base font-semibold text-ink">{item.title}</h3>
+                <p class="mt-2 text-sm leading-relaxed text-ink-muted">{item.body}</p>
+              </div>
+            </div>
+          ))
+        }
+      </div>
+    </div>
+  </section>
+
+  <!-- ═══ ACT 4 · DELIVERABLES BESIDE CHAT (3-Tab Real Screenshot Showcase) ═══ -->
+  <section class="border-y border-line bg-subtle px-4 py-20 sm:px-6 sm:py-28">
+    <div class="mx-auto max-w-6xl">
+      <div class="max-w-4xl">
+        <p class="eyebrow">{h.deliverables.eyebrow}</p>
+        <h2 class="mt-3 text-[1.75rem] font-semibold leading-[1.2] text-ink sm:text-[2.5rem] sm:leading-[1.15]">
+          {h.deliverables.title}
+        </h2>
+        <p class="mt-4 max-w-3xl text-base leading-relaxed text-ink-muted sm:text-lg">
+          {h.deliverables.lead}
+        </p>
+      </div>
+
+      <div data-coss-tabs class="mt-10">
+        <div class="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
+          <div role="tablist" aria-label={h.deliverables.title} class="coss-tabs-list w-full sm:w-auto">
+            {
+              h.deliverables.tabs.map((tab, idx) => (
+                <button
+                  type="button"
+                  role="tab"
+                  data-tab={tab.id}
+                  aria-selected={idx === 0 ? "true" : "false"}
+                  tabindex={idx === 0 ? "0" : "-1"}
+                  class="coss-tab flex-1 sm:flex-initial"
+                >
+                  {tab.label}
+                </button>
+              ))
+            }
+          </div>
+        </div>
+
+        <div class="mt-6">
+          {
+            h.deliverables.tabs.map((tab, idx) => {
+              const shotName =
+                tab.id === "tasks"
+                  ? "stage-tasks"
+                  : tab.id === "canvas"
+                    ? "stage-canvas"
+                    : "stage-files";
+              return (
+                <div role="tabpanel" data-panel={tab.id} hidden={idx !== 0}>
+                  <p class="mb-5 max-w-3xl text-sm leading-relaxed text-ink-muted sm:text-base">
+                    {tab.caption}
+                  </p>
+                  <div class="coss-frame-lg">
+                    <div class="coss-panel-lg overflow-hidden bg-white">
+                      <img
+                        src={shot(shotName)}
+                        alt={tab.shotAlt}
+                        width="2480"
+                        height="1440"
+                        loading="lazy"
+                        decoding="async"
+                        class="block h-auto w-full"
+                      />
+                    </div>
+                  </div>
+                </div>
+              );
+            })
+          }
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ═══ ACT 5 · THE OFF-DESK MOMENT: Needs You + 3 Real Mobile Screens ═══ -->
+  <section id="offdesk" class="px-4 py-20 sm:px-6 sm:py-28">
+    <div class="mx-auto max-w-6xl">
+      <div class="mx-auto max-w-3xl text-center">
+        <p class="eyebrow">{h.offdesk.eyebrow}</p>
+        <h2 class="mt-3 text-[1.75rem] font-semibold leading-[1.2] text-ink sm:text-[2.5rem] sm:leading-[1.15]">
+          {h.offdesk.title}
+        </h2>
+        <p class="mt-4 text-base leading-relaxed text-ink-muted sm:text-lg">
+          {h.offdesk.lead}
+        </p>
+      </div>
+
+      <div class="mt-14 grid gap-10 md:grid-cols-3 md:gap-7">
+        {
+          h.offdesk.cards.map((card) => (
+            <div class="flex flex-col items-center text-center">
+              <div class="phone-bezel w-[256px] sm:w-[272px] md:w-full md:max-w-[268px]">
+                <div class="phone-screen">
+                  <img
+                    src={shot(card.shot)}
+                    alt={card.alt}
+                    width="780"
+                    height="1560"
+                    loading="lazy"
+                    decoding="async"
+                    class="block h-auto w-full"
+                  />
+                </div>
+              </div>
+              <div class="mt-6 max-w-xs">
+                <span class="coss-badge">{card.tag}</span>
+                <h3 class="mt-3 text-base font-semibold text-ink sm:text-lg">{card.title}</h3>
+                <p class="mt-2 text-sm leading-relaxed text-ink-muted">{card.body}</p>
+              </div>
+            </div>
+          ))
+        }
+      </div>
+    </div>
+  </section>
+
+  <!-- ═══ ACT 6 · OPEN MCP + YOUR OWN COMPUTERS ═══ -->
+  <section class="border-y border-line bg-subtle px-4 py-20 sm:px-6 sm:py-28">
+    <div class="mx-auto max-w-6xl">
+      <div class="max-w-3xl">
+        <p class="eyebrow">{h.connect.eyebrow}</p>
+        <h2 class="mt-3 text-[1.75rem] font-semibold leading-[1.2] text-ink sm:text-[2.5rem] sm:leading-[1.15]">
+          {h.connect.title}
+        </h2>
+        <p class="mt-4 text-base leading-relaxed text-ink-muted sm:text-lg">
+          {h.connect.lead}
+        </p>
+      </div>
+
+      <div class="mt-10 coss-frame-lg">
+        <div class="coss-panel-lg overflow-hidden bg-white">
+          <img
+            src={shot("connect-mcp-devices")}
+            alt={h.connect.shotAlt}
+            width="2400"
+            height="1200"
+            loading="lazy"
+            decoding="async"
+            class="block h-auto w-full"
+          />
+        </div>
+      </div>
+
+      <div class="mt-8 grid gap-5 md:grid-cols-2">
+        {
+          h.connect.pillars.map((pillar) => (
+            <div class="coss-frame">
+              <div class="coss-panel h-full p-6">
+                <span class="coss-badge">{pillar.badge}</span>
+                <h3 class="mt-3 text-lg font-semibold text-ink">{pillar.title}</h3>
+                <p class="mt-2 text-sm leading-relaxed text-ink-muted">{pillar.body}</p>
+              </div>
+            </div>
+          ))
+        }
+      </div>
+    </div>
+  </section>
+
+  <!-- ═══ ACT 7 · ALL PLATFORMS + CLOSING MANIFESTO + COLLAPSED SELF-HOST ═══ -->
+  <section id="download" class="px-4 py-20 sm:px-6 sm:py-28">
+    <div class="mx-auto max-w-6xl">
+      <div class="max-w-3xl">
+        <p class="eyebrow">{h.download.eyebrow}</p>
+        <h2 class="mt-3 text-[1.75rem] font-semibold leading-[1.2] text-ink sm:text-[2.5rem] sm:leading-[1.15]">
+          {h.download.title}
+        </h2>
+        <p class="mt-4 text-base leading-relaxed text-ink-muted sm:text-lg">
+          {h.download.lead}
+        </p>
+      </div>
+
+      <div class="mt-10 grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
+        {
+          h.download.platforms.map((p) => (
+            <a href={p.href} class="coss-frame group block transition-transform hover:-translate-y-0.5">
+              <div class="coss-panel flex h-full items-center justify-between gap-4 p-5">
+                <div>
+                  <div class="text-base font-semibold text-ink">{p.name}</div>
+                  <div class="mt-1 text-xs text-ink-muted">{p.detail}</div>
+                </div>
+                <span class="coss-btn coss-btn-outline !min-h-8 !px-3 text-xs group-hover:bg-muted">
+                  {p.action}
+                </span>
+              </div>
+            </a>
+          ))
+        }
+      </div>
+
+      <!-- Closing Manifesto Card + Waitlist -->
+      <div class="mt-16 coss-frame-lg">
+        <div class="coss-panel-lg px-6 py-12 text-center sm:px-12 sm:py-16">
+          <div class="coss-badge mx-auto">
+            <span class="size-2 rounded-full bg-amber-500"></span>
+            <span>{h.download.closingBadge}</span>
+          </div>
+          <h2 class="mx-auto mt-4 max-w-2xl text-[1.75rem] font-semibold leading-[1.18] text-ink sm:text-[2.625rem]">
+            {h.download.closingTitle}
+          </h2>
+          <p class="mx-auto mt-4 max-w-xl text-base text-ink-muted sm:text-lg">
+            {h.download.closingLead}
+          </p>
+          <div class="mt-8">
+            <WaitlistForm lang={lang} id="waitlist-bottom" />
+          </div>
+        </div>
+      </div>
+
+      <!-- Quiet Collapsed Self-Host Disclosure for Technical Teams -->
+      <div class="mx-auto mt-10 max-w-3xl">
+        <details class="coss-frame group">
+          <summary class="coss-panel flex cursor-pointer list-none items-center justify-between gap-4 px-5 py-3.5 text-sm font-medium text-ink-muted transition-colors hover:text-ink [&::-webkit-details-marker]:hidden">
+            <span>{h.download.selfHostSummary}</span>
+            <svg class="size-4 shrink-0 transition-transform group-open:rotate-180" viewBox="0 0 20 20" fill="currentColor" aria-hidden="true">
+              <path fill-rule="evenodd" d="M5.23 7.21a.75.75 0 0 1 1.06.02L10 11.168l3.71-3.938a.75.75 0 1 1 1.08 1.04l-4.25 4.5a.75.75 0 0 1-1.08 0l-4.25-4.5a.75.75 0 0 1 .02-1.06Z" clip-rule="evenodd" />
+            </svg>
+          </summary>
+          <div class="px-5 pb-5 pt-4 text-sm text-ink-muted">
+            <p>{h.download.selfHostLead}</p>
+            <div class="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-line bg-bg px-4 py-2.5 font-mono text-xs text-ink">
+              <code class="overflow-x-auto">{h.download.selfHostCommand}</code>
+              <button
+                type="button"
+                data-copy={h.download.selfHostCommand}
+                data-copy-label={h.download.copyLabel}
+                data-copied-label={h.download.copiedLabel}
+                class="coss-btn coss-btn-outline !min-h-7 !px-2.5 text-xs"
+              >
+                {h.download.copyLabel}
+              </button>
+            </div>
+            <div class="mt-3">
+              <a href="https://github.com/zalify/Offdesk" class="text-xs font-medium text-ink underline underline-offset-4 hover:opacity-80">
+                {h.download.githubLabel}
+              </a>
+            </div>
+          </div>
+        </details>
+      </div>
+    </div>
+  </section>
+</Base>

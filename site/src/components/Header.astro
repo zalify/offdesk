@@ -1,0 +1,109 @@
+---
+import Logo from "./Logo.astro";
+import { LANG_TAGS, localePath, strings, type Lang } from "../strings";
+
+interface Props {
+  lang: Lang;
+  otherLang: Lang;
+  otherPath: string;
+}
+
+const { lang, otherLang, otherPath } = Astro.props;
+const t = strings(lang);
+const nav = [
+  { href: localePath(lang, "/#why"), label: t.chrome.nav.why },
+  { href: localePath(lang, "/#workspace"), label: t.chrome.nav.workspace },
+  { href: localePath(lang, "/#offdesk"), label: t.chrome.nav.offdesk },
+  { href: localePath(lang, "/features"), label: t.chrome.nav.features },
+  { href: localePath(lang, "/#download"), label: t.chrome.nav.download },
+];
+---
+
+<header class="sticky top-0 z-40 border-b border-line bg-bg/85 backdrop-blur-md">
+  <div class="mx-auto flex h-14 max-w-6xl items-center gap-6 px-4 sm:px-6">
+    <a href={localePath(lang, "/")} aria-label={t.chrome.homeLabel} class="flex shrink-0 items-center">
+      <Logo size={26} />
+    </a>
+
+    <nav aria-label={t.chrome.navLabel} class="hidden md:block">
+      <ul class="flex items-center gap-0.5 text-sm text-ink-muted">
+        {
+          nav.map((item) => (
+            <li>
+              <a
+                href={item.href}
+                class="rounded-lg px-3 py-1.5 font-medium transition-colors hover:bg-muted hover:text-ink"
+              >
+                {item.label}
+              </a>
+            </li>
+          ))
+        }
+      </ul>
+    </nav>
+
+    <div class="ml-auto flex items-center gap-2">
+      <a
+        href={otherPath}
+        hreflang={LANG_TAGS[otherLang]}
+        lang={LANG_TAGS[otherLang]}
+        data-locale={otherLang}
+        class="hidden rounded-lg px-2.5 py-1.5 text-xs font-medium text-ink-muted transition-colors hover:bg-muted hover:text-ink lg:inline-flex"
+      >
+        {otherLang === "zh" ? "中文" : "EN"}
+      </a>
+      <a href="https://app.offdesk.so/sign-in" class="coss-btn coss-btn-ghost hidden !min-h-9 !px-3 text-sm sm:inline-flex">
+        {t.chrome.signIn}
+      </a>
+      <a href={localePath(lang, "/#waitlist")} class="coss-btn coss-btn-primary !min-h-9 !px-3.5 text-sm">
+        {t.chrome.joinWaitlist}
+      </a>
+
+      <details data-mobile-menu class="group relative md:hidden">
+        <summary
+          class="flex size-9 cursor-pointer list-none items-center justify-center rounded-lg text-ink-muted transition-colors hover:bg-muted hover:text-ink [&::-webkit-details-marker]:hidden"
+          aria-label={t.chrome.menu}
+        >
+          <svg class="size-5 group-open:hidden" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" aria-hidden="true">
+            <path d="M4 7h16M4 12h16M4 17h16" stroke-linecap="round" />
+          </svg>
+          <svg class="hidden size-5 group-open:block" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" aria-hidden="true">
+            <path d="M6 6l12 12M18 6L6 18" stroke-linecap="round" />
+          </svg>
+        </summary>
+        <nav
+          aria-label={t.chrome.navLabel}
+          class="coss-panel absolute right-0 top-11 w-56 p-2 shadow-xl"
+        >
+          <ul class="flex flex-col text-sm">
+            {
+              nav.map((item) => (
+                <li>
+                  <a href={item.href} class="block rounded-lg px-3 py-2 font-medium text-ink-muted hover:bg-muted hover:text-ink">
+                    {item.label}
+                  </a>
+                </li>
+              ))
+            }
+            <li class="mt-1 border-t border-line pt-1">
+              <a href="https://app.offdesk.so/sign-in" class="block rounded-lg px-3 py-2 font-medium text-ink hover:bg-muted">
+                {t.chrome.signIn}
+              </a>
+            </li>
+            <li>
+              <a
+                href={otherPath}
+                hreflang={LANG_TAGS[otherLang]}
+                lang={LANG_TAGS[otherLang]}
+                data-locale={otherLang}
+                class="block rounded-lg px-3 py-2 text-ink-muted hover:bg-muted hover:text-ink"
+              >
+                {otherLang === "zh" ? "切换至简体中文" : "Switch to English"}
+              </a>
+            </li>
+          </ul>
+        </nav>
+      </details>
+    </div>
+  </div>
+</header>

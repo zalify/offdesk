@@ -1,0 +1,46 @@
+---
+// Offdesk Precision Glass Bevel (Direction C2 · Floating O) brand mark + crisp wordmark.
+interface Props {
+  size?: number;
+  showWordmark?: boolean;
+  class?: string;
+}
+const { size = 28, showWordmark = true, class: className = "" } = Astro.props;
+const uid = `od-c2-${Math.random().toString(36).slice(2, 8)}`;
+---
+
+<span class:list={["inline-flex items-center gap-2.5 select-none", className]}>
+  <svg
+    width={size}
+    height={size}
+    viewBox="0 0 160 160"
+    fill="none"
+    aria-hidden="true"
+    class="shrink-0"
+  >
+    <defs>
+      <linearGradient id={`${uid}-bg`} x1="0" y1="0" x2="0" y2="1">
+        <stop offset="0%" stop-color="#27272E" />
+        <stop offset="45%" stop-color="#151518" />
+        <stop offset="100%" stop-color="#0B0B0D" />
+      </linearGradient>
+      <linearGradient id={`${uid}-rim`} x1="0.2" y1="0" x2="0.8" y2="1">
+        <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.46" />
+        <stop offset="28%" stop-color="#FFFFFF" stop-opacity="0.16" />
+        <stop offset="72%" stop-color="#FFFFFF" stop-opacity="0.04" />
+        <stop offset="100%" stop-color="#FFFFFF" stop-opacity="0.12" />
+      </linearGradient>
+    </defs>
+    <rect x="2" y="2" width="156" height="156" rx="38" fill={`url(#${uid}-bg)`} />
+    <rect x="3" y="3" width="154" height="154" rx="37" stroke={`url(#${uid}-rim)`} stroke-width="2" />
+    <path d="M32 119H96A11 11 0 0 1 96 141H32A11 11 0 0 1 32 119Z" fill="#A4A4AE" />
+    <path
+      d="M96 17A43 43 0 1 1 96 103A43 43 0 1 1 96 17ZM96 41A19 19 0 1 0 96 79A19 19 0 1 0 96 41Z"
+      fill="#FFFFFF"
+      fill-rule="evenodd"
+    />
+  </svg>
+  {showWordmark && (
+    <span class="text-[1.0625rem] font-semibold tracking-[-0.025em] text-ink">Offdesk</span>
+  )}
+</span>

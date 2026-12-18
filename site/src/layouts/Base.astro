@@ -1,0 +1,101 @@
+---
+import "../styles/global.css";
+import Header from "../components/Header.astro";
+import Footer from "../components/Footer.astro";
+import { localePath, strings, type Lang } from "../strings";
+
+interface Props {
+  lang: Lang;
+  title: string;
+  description: string;
+  path: string;
+  translated?: boolean;
+}
+
+const { lang, title, description, path, translated = false } = Astro.props;
+const t = strings(lang);
+const zh = lang === "zh";
+const site = Astro.site!.origin;
+const canonical = new URL(localePath(lang, path), site).href;
+const enUrl = new URL(localePath("en", path), site).href;
+const zhUrl = new URL(localePath("zh", path), site).href;
+const otherLang: Lang = zh ? "en" : "zh";
+const otherPath = localePath(otherLang, translated ? path : "/");
+const ogImage = new URL("/_site/og.png", site).href;
+const jsonLd = {
+  "@context": "https://schema.org",
+  "@graph": [
+    { "@type": "WebSite", name: t.meta.siteName, url: `${site}/` },
+    {
+      "@type": "SoftwareApplication",
+      name: t.meta.siteName,
+      url: `${site}/`,
+      applicationCategory: "BusinessApplication",
+      operatingSystem: "macOS, Windows, Linux, iOS, Android, Web",
+      description: t.meta.homeDescription,
+    },
+  ],
+};
+---
+
+<!doctype html>
+<html lang={zh ? "zh-CN" : "en"}>
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <title>{title}</title>
+    <meta name="description" content={description} />
+    <link rel="canonical" href={canonical} />
+    {
+      translated && (
+        <>
+          <link rel="alternate" hreflang="en" href={enUrl} />
+          <link rel="alternate" hreflang="zh-CN" href={zhUrl} />
+          <link rel="alternate" hreflang="x-default" href={enUrl} />
+        </>
+      )
+    }
+    <meta name="theme-color" media="(prefers-color-scheme: light)" content="#ffffff" />
+    <meta name="theme-color" media="(prefers-color-scheme: dark)" content="#09090b" />
+    <script is:inline src="/_site/theme.js"></script>
+    <link rel="icon" type="image/svg+xml" href="/_site/brand/favicon.svg" />
+    <link rel="icon" type="image/png" sizes="32x32" href="/_site/brand/favicon-32.png" />
+    <link rel="apple-touch-icon" href="/_site/brand/apple-touch-icon.png" />
+
+    <meta property="og:type" content="website" />
+    <meta property="og:site_name" content={t.meta.siteName} />
+    <meta property="og:title" content={title} />
+    <meta property="og:description" content={description} />
+    <meta property="og:url" content={canonical} />
+    <meta property="og:image" content={ogImage} />
+    <meta property="og:image:width" content="1200" />
+    <meta property="og:image:height" content="630" />
+    <meta property="og:image:alt" content={t.meta.ogAlt} />
+    <meta property="og:locale" content={zh ? "zh_CN" : "en_US"} />
+    <meta name="twitter:card" content="summary_large_image" />
+    <meta name="twitter:title" content={title} />
+    <meta name="twitter:description" content={description} />
+    <meta name="twitter:image" content={ogImage} />
+    <meta name="twitter:image:alt" content={t.meta.ogAlt} />
+
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      rel="stylesheet"
+      href="https://fonts.googleapis.com/css2?family=Geist+Mono:wght@400..600&family=Inter:wght@400;500;600;700&display=swap"
+    />
+    <script type="application/ld+json" set:html={JSON.stringify(jsonLd)} />
+  </head>
+  <body class="min-h-dvh bg-bg text-ink antialiased">
+    <a
+      href="#main"
+      class="sr-only focus:not-sr-only focus:fixed focus:left-4 focus:top-4 focus:z-50 focus:rounded-lg focus:bg-ink focus:px-4 focus:py-2 focus:text-on-ink"
+      >{t.chrome.skip}</a
+    >
+    <Header lang={lang} otherLang={otherLang} otherPath={otherPath} />
+    <main id="main">
+      <slot />
+    </main>
+    <Footer lang={lang} otherLang={otherLang} otherPath={otherPath} />
+  </body>
+</html>

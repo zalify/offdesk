@@ -287,18 +287,120 @@ async function updates(request, env, path) {
   return new Response("Not mirrored.\n", { status: 404, headers: CORS });
 }
 
+const DEFAULT_APP_ORIGIN = "https://app.offdesk.so";
+
+const APP_REDIRECT_EXACT = new Set([
+  "/download",
+  "/download/android",
+  "/sign-in",
+  "/sign-up",
+  "/login",
+  "/forgot-password",
+  "/reset-password",
+  "/account",
+  "/invites",
+  "/mcp",
+  "/api-keys",
+  "/notifications",
+  "/connect",
+  "/activity-log",
+  "/needs-you",
+  "/computers",
+]);
+
+const APP_REDIRECT_PREFIXES = [
+  "/invite/",
+  "/oauth/",
+  "/s/",
+  "/p/",
+  "/me/",
+  "/settings/",
+  "/agents/",
+  "/.well-known/",
+  "/api/",
+];
+
+export function shouldRedirectToApp(pathname) {
+  const clean = pathname.length > 1 ? pathname.replace(/\/+$/, "") : pathname;
+  if (APP_REDIRECT_EXACT.has(clean)) return true;
+  if (clean === "/api/waitlist") return false;
+  return APP_REDIRECT_PREFIXES.some((prefix) => pathname.startsWith(prefix));
+}
+
+async function proxyWaitlist(request, appOrigin) {
+  if (request.method === "OPTIONS") {
+    return new Response(null, {
+      status: 204,
+      headers: {
+        "access-control-allow-origin": "*",
+        "access-control-allow-methods": "POST, OPTIONS",
+        "access-control-allow-headers": "content-type, accept",
+        "access-control-max-age": "86400",
+      },
+    });
+  }
+  if (request.method !== "POST") {
+    return new Response("Method not allowed\n", { status: 405, headers: { allow: "POST, OPTIONS" } });
+  }
+  const upstream = await fetch(`${appOrigin}/api/waitlist`, {
+    method: "POST",
+    headers: {
+      "content-type": request.headers.get("content-type") || "application/json",
+      accept: "application/json",
+    },
+    body: await request.text(),
+  }).catch(() => null);
+  if (!upstream) {
+    return new Response(JSON.stringify({ error: "waitlist_upstream_unavailable" }), {
+      status: 502,
+      headers: { "content-type": "application/json" },
+    });
+  }
+  const body = await upstream.text();
+  return new Response(body, {
+    status: upstream.status,
+    headers: {
+      "content-type": upstream.headers.get("content-type") || "application/json",
+      "cache-control": "no-store",
+    },
+  });
+}
+
 export default {
   async fetch(request, env) {
     const url = new URL(request.url);
+    const appOrigin = (env?.APP_ORIGIN || DEFAULT_APP_ORIGIN).replace(/\/+$/, "");
     const fallback = `https://github.com/${REPO}/releases`;
 
+    // Canonicalize www.offdesk.so -> offdesk.so
+    if (url.hostname === "www.offdesk.so") {
+      return Response.redirect(`https://offdesk.so${url.pathname}${url.search}`, 301);
+    }
+
+    // Same-origin waitlist form proxy to app.offdesk.so/api/waitlist
+    if (url.pathname === "/api/waitlist") {
+      return proxyWaitlist(request, appOrigin);
+    }
+
+    // Release mirror (/download/<tag>/<name> & /updates/*.json)
     const file = DOWNLOAD_PATH.exec(url.pathname);
     const meta = UPDATES_PATH.exec(url.pathname);
-    if (file || meta || url.pathname.startsWith("/download/") || url.pathname.startsWith("/updates/")) {
+    if (file || meta || url.pathname.startsWith("/updates/")) {
       if (request.method === "OPTIONS") return preflight();
       if (request.method !== "GET" && request.method !== "HEAD") return methodNotAllowed();
       if (file) return download(request, env, file[1], file[2]);
       if (meta && !meta[1].includes("..")) return updates(request, env, meta[1]);
+      return new Response("Not found.\n", { status: 404 });
+    }
+
+    // Cloud app & legacy URLs redirect cleanly to app.offdesk.so (308 preserves method/query)
+    if (shouldRedirectToApp(url.pathname)) {
+      return Response.redirect(`${appOrigin}${url.pathname}${url.search}`, 308);
+    }
+
+    if (url.pathname.startsWith("/download/")) {
+      if (request.method === "OPTIONS") return preflight();
+      if (request.method !== "GET" && request.method !== "HEAD") return methodNotAllowed();
       return new Response("Not found.\n", { status: 404 });
     }
 
