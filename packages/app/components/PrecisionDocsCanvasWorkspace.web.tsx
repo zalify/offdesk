@@ -148,6 +148,9 @@ export interface PrecisionDocsCanvasWorkspaceProps {
   cloudWorkspace?: CloudWorkspaceState;
   /** Imperative one-shot create request from the global sidebar Split Create button. */
   createRequest?: { kind: "memo" | "doc" | "table"; seq: number } | null;
+  /** Imperative one-shot doc focus target (e.g. clicking an in-app Cloud doc link). */
+  focusedDocId?: string | null;
+  focusedDocSeq?: number;
   /** Notifies parent when the user switches between 闪念 / 文档 / 表格 so sidebar stays in sync. */
   onWorkspaceModeChange?: (mode: ArtifactsWorkspaceMode) => void;
   /** Spawn a task linked back to the current Output/Doc (mirrors Cloud `sourceId`). */
@@ -344,6 +347,8 @@ export function PrecisionDocsCanvasWorkspace({
   onSendCanvasInstruction,
   cloudWorkspace,
   createRequest,
+  focusedDocId,
+  focusedDocSeq = 0,
   onWorkspaceModeChange,
   onSpawnTaskFromDoc,
 }: PrecisionDocsCanvasWorkspaceProps) {
@@ -385,6 +390,7 @@ export function PrecisionDocsCanvasWorkspace({
   const [tableCreateNonce, setTableCreateNonce] = useState(0);
   const [tableDetailOpen, setTableDetailOpen] = useState(false);
   const lastCreateSeqRef = useRef<number>(0);
+  const lastFocusedDocSeqRef = useRef<number>(0);
   const [viewingVersion, setViewingVersion] = useState<DraftVersion | null>(null);
 
   const [drafts, setDrafts] = useState<DraftInfo[]>(() =>
@@ -498,7 +504,7 @@ export function PrecisionDocsCanvasWorkspace({
               return matched.length > 0 ? matched : sorted;
             })()
           : sorted;
-      if (prev && visible.some((d) => d.id === prev)) return prev;
+      if (prev && (isCloudOnlyDocId(prev) || visible.some((d) => d.id === prev))) return prev;
       return visible[0]?.id ?? null;
     });
   }, [initialDrafts, sourceTerminalId, stageScope, surface]);
@@ -525,7 +531,11 @@ export function PrecisionDocsCanvasWorkspace({
               ? activeOnly.filter((d) => !isMemoDraft(d))
               : activeOnly;
         setSelectedId((prev) => {
-          if (keepSelection && prev && visible.some((d) => d.id === prev)) {
+          if (
+            keepSelection &&
+            prev &&
+            (isCloudOnlyDocId(prev) || visible.some((d) => d.id === prev))
+          ) {
             return prev;
           }
           return visible[0]?.id ?? null;
@@ -548,6 +558,17 @@ export function PrecisionDocsCanvasWorkspace({
   useEffect(() => {
     void syncDrafts(true);
   }, [syncDrafts]);
+
+  useEffect(() => {
+    if (!focusedDocId || !focusedDocSeq) return;
+    if (focusedDocSeq === lastFocusedDocSeqRef.current) return;
+    lastFocusedDocSeqRef.current = focusedDocSeq;
+    handleSelectWorkspaceMode("docs");
+    setSearch("");
+    setSelectedId(focusedDocId);
+    setViewMode("preview");
+    setMobileDocOpen(true);
+  }, [focusedDocId, focusedDocSeq, handleSelectWorkspaceMode]);
 
   useEffect(() => {
     return subscribeDraftSyncEvents(() => {

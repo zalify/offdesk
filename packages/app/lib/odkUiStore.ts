@@ -39,6 +39,12 @@ export interface FocusedTaskTarget {
   seq: number;
 }
 
+export interface FocusedDocTarget {
+  docId: string;
+  listKey?: string;
+  seq: number;
+}
+
 export type OdkPrimaryNav =
   | "chat"
   | "bots"
@@ -67,6 +73,7 @@ export interface OdkUiState {
   customOrgName: string | null;
   focusedFileTarget: FocusedFileTarget | null;
   focusedTaskTarget: FocusedTaskTarget | null;
+  focusedDocTarget: FocusedDocTarget | null;
   focusedWorkItemNumber: number | null;
   composerDraftsByThread: Record<string, string>;
 
@@ -93,6 +100,8 @@ export interface OdkUiState {
   setFocusedFileTarget: (target: FocusedFileTarget | null) => void;
   focusTask: (taskId: string, listKey?: string) => void;
   clearFocusedTask: () => void;
+  focusDoc: (docId: string, listKey?: string) => void;
+  clearFocusedDoc: () => void;
   setFocusedWorkItemNumber: (num: number | null) => void;
   setComposerDraft: (
     threadKey: string,
@@ -128,6 +137,7 @@ function createInitialDataState() {
     customOrgName: readCustomOrgName(),
     focusedFileTarget: null as FocusedFileTarget | null,
     focusedTaskTarget: null as FocusedTaskTarget | null,
+    focusedDocTarget: null as FocusedDocTarget | null,
     focusedWorkItemNumber: null as number | null,
     composerDraftsByThread: {} as Record<string, string>,
     newChatOpen: false,
@@ -213,6 +223,17 @@ export const useOdkUiStore = create<OdkUiState>((set) => ({
     })),
 
   clearFocusedTask: () => set({ focusedTaskTarget: null }),
+
+  focusDoc: (docId, listKey) =>
+    set((state) => ({
+      focusedDocTarget: {
+        docId,
+        listKey,
+        seq: (state.focusedDocTarget?.seq ?? 0) + 1,
+      },
+    })),
+
+  clearFocusedDoc: () => set({ focusedDocTarget: null }),
 
   setFocusedWorkItemNumber: (num) =>
     set((state) =>

@@ -208,6 +208,10 @@ export interface CloudFullCanvas {
   boards: CloudCanvasBoard[]
 }
 
+export type ResolvedCloudRef =
+  | { kind: 'doc'; doc: CloudDocSummary; fullDoc: CloudFullDoc }
+  | { kind: 'task'; task: CloudTaskItem }
+
 export interface CloudWorkspaceState extends CloudWorkspaceSnapshot {
   connect(config: CloudClientConfig): Promise<void>
   disconnect(): void
@@ -219,6 +223,7 @@ export interface CloudWorkspaceState extends CloudWorkspaceSnapshot {
   updateTask(taskId: string, patch: CloudUpdateTaskInput): Promise<CloudTaskItem>
   deleteTask(taskId: string, teamId?: string | null): Promise<void>
   fetchFullDoc(docId: string): Promise<CloudFullDoc>
+  resolveCloudRef?(ref: string): Promise<ResolvedCloudRef | null>
   createDoc(input: { title: string; content: string; tags?: string[]; teamId?: string | null }): Promise<CloudFullDoc>
   updateDoc(docId: string, patch: { title?: string; content?: string; tags?: string[]; teamId?: string | null }): Promise<CloudFullDoc>
   deleteDoc(docId: string, teamId?: string | null): Promise<void>
@@ -1013,6 +1018,50 @@ export class CloudClient {
     }
   }
 
+  async resolveRef(refOrId: string): Promise<ResolvedCloudRef | null> {
+    const trimmed = refOrId.trim()
+    if (!trimmed) return null
+    try {
+      const rec = await this.requestDirectJson<CloudTaskRecord>(
+        'GET',
+        `/tasks/${encodeURIComponent(trimmed)}`,
+      )
+      if (rec.kind === 'doc') {
+        const updatedAt = Date.parse(rec.updatedAt) || Date.now()
+        const doc: CloudDocSummary = {
+          id: rec.id,
+          ref: rec.ref,
+          title: rec.name,
+          listKey: rec.ref?.includes('-') ? rec.ref.split('-')[0] || 'ME' : 'ME',
+          teamId: rec.team?.id ?? null,
+          tags: Array.isArray(rec.tags) ? rec.tags : [],
+          updatedAt,
+          excerpt: rec.description?.slice(0, 200) ?? '',
+          publicToken: rec.publicToken ?? null,
+        }
+        const fullDoc: CloudFullDoc = {
+          id: rec.id,
+          ref: rec.ref,
+          title: rec.name,
+          content: rec.description ?? '',
+          tags: rec.tags ?? [],
+          createdAt: Date.parse(rec.createdAt) || updatedAt,
+          updatedAt,
+          teamId: rec.team?.id ?? null,
+          publicToken: rec.publicToken ?? null,
+        }
+        return { kind: 'doc', doc, fullDoc }
+      }
+      const task = cloudTaskRecordToItem(rec, rec.team?.id ?? null)
+      return { kind: 'task', task }
+    } catch (err) {
+      if (err instanceof CloudApiError && (err.status === 404 || err.status === 403)) {
+        return null
+      }
+      throw err
+    }
+  }
+
   async createDoc(input: {
     title: string
     content: string
@@ -1371,6 +1420,7 @@ export interface CloudWorkspaceController {
   updateTask(taskId: string, patch: CloudUpdateTaskInput): Promise<CloudTaskItem>
   deleteTask(taskId: string, teamId?: string | null): Promise<void>
   fetchFullDoc(docId: string): Promise<CloudFullDoc>
+  resolveCloudRef(ref: string): Promise<ResolvedCloudRef | null>
   createDoc(input: { title: string; content: string; tags?: string[]; teamId?: string | null }): Promise<CloudFullDoc>
   updateDoc(docId: string, patch: { title?: string; content?: string; tags?: string[]; teamId?: string | null }): Promise<CloudFullDoc>
   deleteDoc(docId: string, teamId?: string | null): Promise<void>
@@ -2010,6 +2060,26 @@ export function createCloudWorkspaceController(
     return createActiveClient().fetchFullDoc(docId)
   }
 
+  async function resolveCloudRef(ref: string): Promise<ResolvedCloudRef | null> {
+    await ensureFreshToken()
+    const resolved = await createActiveClient().resolveRef(ref)
+    if (!resolved) return null
+    if (resolved.kind === 'doc') {
+      const { doc } = resolved
+      setSnapshot({
+        ...snapshot,
+        docs: [doc, ...snapshot.docs.filter((d) => d.id !== doc.id)],
+      })
+    } else {
+      const { task } = resolved
+      setSnapshot({
+        ...snapshot,
+        tasks: [task, ...snapshot.tasks.filter((t) => t.id !== task.id)],
+      })
+    }
+    return resolved
+  }
+
   async function createDoc(input: {
     title: string
     content: string
@@ -2216,6 +2286,7 @@ export function createCloudWorkspaceController(
     updateTask,
     deleteTask,
     fetchFullDoc,
+    resolveCloudRef,
     createDoc,
     updateDoc,
     deleteDoc,
@@ -2322,6 +2393,10 @@ export function useCloudWorkspace(
     (docId: string) => controller.fetchFullDoc(docId),
     [controller],
   )
+  const resolveCloudRef = useCallback(
+    (ref: string) => controller.resolveCloudRef(ref),
+    [controller],
+  )
   const createDoc = useCallback(
     (input: { title: string; content: string; tags?: string[]; teamId?: string | null }) =>
       controller.createDoc(input),
@@ -2414,6 +2489,7 @@ export function useCloudWorkspace(
       updateTask,
       deleteTask,
       fetchFullDoc,
+      resolveCloudRef,
       createDoc,
       updateDoc,
       deleteDoc,
@@ -2445,6 +2521,7 @@ export function useCloudWorkspace(
       updateTask,
       deleteTask,
       fetchFullDoc,
+      resolveCloudRef,
       createDoc,
       updateDoc,
       deleteDoc,

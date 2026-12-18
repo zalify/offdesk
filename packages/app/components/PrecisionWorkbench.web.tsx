@@ -176,6 +176,12 @@ export interface PrecisionWorkbenchProps {
     listKey?: string;
     seq: number;
   } | null;
+  /** Cloud or Hub doc to immediately focus in the Docs & Canvas workspace (desktop & mobile). */
+  focusedDocTarget?: {
+    docId: string;
+    listKey?: string;
+    seq: number;
+  } | null;
   /** One-click create a dedicated local PM Agent for task screenshot/context drafting. */
   onCreatePmBot?: () => Promise<string | null>;
   /** Retry / run local PM AI enrichment on an existing task (re-analyzing its screenshots & text). */
@@ -322,6 +328,7 @@ export function PrecisionWorkbench({
   hubTodos,
   onCreateLocalTask,
   focusedTaskTarget,
+  focusedDocTarget,
   onCreatePmBot,
   onRetryTaskAiEnrich,
   onUpdateLocalTask,
@@ -440,6 +447,7 @@ export function PrecisionWorkbench({
   const navFocusSeqRef = useRef(0);
   const artifactCreateSeqRef = useRef(0);
   const lastFocusedTaskSeqRef = useRef(0);
+  const lastFocusedDocSeqRef = useRef(0);
   const [focusNavRequest, setFocusNavRequest] = useState<{
     nav: "chat" | "bots" | "tasks" | "docs" | "files" | "settings";
     seq: number;
@@ -467,6 +475,16 @@ export function PrecisionWorkbench({
       setFocusNavRequest({ nav: "tasks", seq: navFocusSeqRef.current });
     }
   }, [focusedTaskTarget?.listKey, focusedTaskTarget?.seq, selectedTaskListKey]);
+
+  useEffect(() => {
+    if (!focusedDocTarget?.seq) return;
+    if (focusedDocTarget.seq !== lastFocusedDocSeqRef.current) {
+      lastFocusedDocSeqRef.current = focusedDocTarget.seq;
+      navFocusSeqRef.current += 1;
+      setArtifactsMode("docs");
+      setFocusNavRequest({ nav: "docs", seq: navFocusSeqRef.current });
+    }
+  }, [focusedDocTarget?.docId, focusedDocTarget?.seq]);
 
   const dispatchArtifactCreate = (kind: "memo" | "doc" | "table") => {
     navFocusSeqRef.current += 1;
@@ -642,6 +660,16 @@ export function PrecisionWorkbench({
               cloudWorkspace={cloudWorkspace}
               createRequest={
                 (surface ?? "stage") === "nav" ? artifactsCreateRequest : null
+              }
+              focusedDocId={
+                (surface ?? "stage") === "nav"
+                  ? (focusedDocTarget?.docId ?? null)
+                  : null
+              }
+              focusedDocSeq={
+                (surface ?? "stage") === "nav"
+                  ? (focusedDocTarget?.seq ?? 0)
+                  : 0
               }
               onWorkspaceModeChange={
                 (surface ?? "stage") === "nav" ? setArtifactsMode : undefined

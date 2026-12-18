@@ -31,17 +31,24 @@ import {
   isExternalNavigableUrl,
   openExternalUrl,
 } from "@/lib/openExternalUrl";
+import { tryOpenInAppCloudLink } from "@/lib/cloudDeepLinks";
 import "./PrecisionChatPane.css";
 
 const TASK_PROSE_CLASS = "coss-chat-prose coss-task-prose";
 
-/** Open http(s) links from rendered task/comment Markdown in the system browser. */
+/** Intercept Offdesk Cloud links in-app; open other http(s) links in the system browser. */
 function handleTaskProseClick(e: React.MouseEvent<HTMLDivElement>) {
   const target = e.target as HTMLElement | null;
   const anchor = target?.closest("a[href]") as HTMLAnchorElement | null;
   if (!anchor) return;
   const href = anchor.getAttribute("href")?.trim() ?? "";
-  if (!href || !isExternalNavigableUrl(href)) return;
+  if (!href) return;
+  if (tryOpenInAppCloudLink(href)) {
+    e.preventDefault();
+    e.stopPropagation();
+    return;
+  }
+  if (!isExternalNavigableUrl(href)) return;
   e.preventDefault();
   e.stopPropagation();
   openExternalUrl(href);

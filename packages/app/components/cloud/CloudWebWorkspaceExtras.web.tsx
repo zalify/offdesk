@@ -21,6 +21,7 @@ import {
   type CloudWebTeam,
 } from "@/lib/cloudWebApi";
 import { renderSafeMarkdownHtml } from "@/lib/precisionChatMarkdown";
+import { handleCloudWebMarkdownClick } from "@/lib/cloudDeepLinks";
 import { useI18n } from "@/lib/i18n";
 import {
   Alert,
@@ -231,7 +232,11 @@ export function CloudWebReportsView({
                   </Button>
                   {isOpen && bodyHtml && (
                     <div className="mt-3 border-t border-border pt-3">
-                      <div className={PROSE_CLASS} dangerouslySetInnerHTML={{ __html: bodyHtml }} />
+                      <div
+                        className={PROSE_CLASS}
+                        onClick={(e) => handleCloudWebMarkdownClick(e, onNavigate)}
+                        dangerouslySetInnerHTML={{ __html: bodyHtml }}
+                      />
                     </div>
                   )}
                 </div>

@@ -61,6 +61,10 @@ import {
   type UnifiedSpace,
 } from "@/lib/unifiedSpaces";
 import { useWorkspaceLogos } from "@/lib/workspaceLogos";
+import {
+  registerInAppCloudLinkDispatcher,
+  type CloudDeepLinkTarget,
+} from "@/lib/cloudDeepLinks";
 import { useOdkUiStore } from "@/lib/odkUiStore";
 import { buildMcpConnectPrompt } from "@/lib/chatApprovalAndMcp";
 import { odkQueryClient } from "@/lib/queryClient";
@@ -215,6 +219,8 @@ export function PrecisionLiveBridge({
   const setFocusedFileTarget = useOdkUiStore((s) => s.setFocusedFileTarget);
   const focusedTaskTarget = useOdkUiStore((s) => s.focusedTaskTarget);
   const focusTask = useOdkUiStore((s) => s.focusTask);
+  const focusedDocTarget = useOdkUiStore((s) => s.focusedDocTarget);
+  const focusDoc = useOdkUiStore((s) => s.focusDoc);
   const focusedWorkItemNumber = useOdkUiStore((s) => s.focusedWorkItemNumber);
   const setFocusedWorkItemNumber = useOdkUiStore(
     (s) => s.setFocusedWorkItemNumber,
@@ -1639,6 +1645,90 @@ export function PrecisionLiveBridge({
     [isZh, setHubSnapshot, syncFromRealHub],
   );
 
+  const handleOpenCloudLink = useCallback(
+    async (target: CloudDeepLinkTarget, _rawHref: string): Promise<boolean> => {
+      if (target.kind !== "cloud-page") return false;
+      const needle = target.ref.trim().toLowerCase();
+      if (!needle) return false;
+
+      // 1. Instant match against synced Cloud docs (prefer local synced draft id if present)
+      const matchedDoc = cloudWorkspace.docs.find(
+        (d) =>
+          (d.ref && d.ref.trim().toLowerCase() === needle) ||
+          d.id.trim().toLowerCase() === needle,
+      );
+      if (matchedDoc) {
+        const localSynced = hubDrafts.find(
+          (draft) => !draft.archived && draft.cloud_id === matchedDoc.id,
+        );
+        focusDoc(localSynced ? localSynced.id : `cloud-doc:${matchedDoc.id}`, matchedDoc.listKey);
+        return true;
+      }
+
+      // 2. Instant match against synced Cloud tasks (and local tasks with matching ref)
+      const matchedTask = cloudTasks.find(
+        (t) =>
+          (t.ref && t.ref.trim().toLowerCase() === needle) ||
+          t.id.trim().toLowerCase() === needle,
+      );
+      if (matchedTask) {
+        focusTask(matchedTask.id, matchedTask.listKey);
+        return true;
+      }
+
+      // 3. Instant match against local Hub drafts with cloud_ref / cloud_id
+      const matchedDraft = hubDrafts.find(
+        (draft) =>
+          !draft.archived &&
+          ((draft.cloud_ref && draft.cloud_ref.trim().toLowerCase() === needle) ||
+            (draft.cloud_id && draft.cloud_id.trim().toLowerCase() === needle)),
+      );
+      if (matchedDraft) {
+        focusDoc(matchedDraft.id);
+        return true;
+      }
+
+      // 4. Live lookup from Offdesk Cloud when connected (handles newly created docs/tasks)
+      if (
+        cloudWorkspace.status === "connected" &&
+        cloudWorkspace.resolveCloudRef
+      ) {
+        try {
+          const resolved = await cloudWorkspace.resolveCloudRef(target.ref);
+          if (resolved?.kind === "doc") {
+            const localSynced = hubDrafts.find(
+              (draft) => !draft.archived && draft.cloud_id === resolved.doc.id,
+            );
+            focusDoc(
+              localSynced ? localSynced.id : `cloud-doc:${resolved.doc.id}`,
+              resolved.doc.listKey,
+            );
+            return true;
+          }
+          if (resolved?.kind === "task") {
+            focusTask(resolved.task.id, resolved.task.listKey);
+            return true;
+          }
+        } catch {
+          // Fall back to external browser below
+        }
+      }
+
+      return false;
+    },
+    [cloudTasks, cloudWorkspace, focusDoc, focusTask, hubDrafts],
+  );
+
+  useEffect(() => {
+    registerInAppCloudLinkDispatcher(
+      handleOpenCloudLink,
+      cloudWorkspace.baseUrl || null,
+    );
+    return () => {
+      registerInAppCloudLinkDispatcher(null, null);
+    };
+  }, [cloudWorkspace.baseUrl, handleOpenCloudLink]);
+
   const renderChat = useCallback(
     ({
       activeThread,
@@ -2123,6 +2213,7 @@ export function PrecisionLiveBridge({
         focusedFileTarget={focusedFileTarget}
         onClearFocusedFile={() => setFocusedFileTarget(null)}
         focusedTaskTarget={focusedTaskTarget}
+        focusedDocTarget={focusedDocTarget}
         focusedWorkItemNumber={focusedWorkItemNumber}
         onSelectWorkItemNumber={setFocusedWorkItemNumber}
         taskDocData={activeTaskDocData}
