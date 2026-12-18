@@ -4,244 +4,312 @@ const repo = "https://github.com/zalify/offdesk";
 
 const ko: Dict = {
   chrome: {
-    skip: "본문으로 건너뛰기",
-    homeLabel: "Offdesk 홈",
-    navLabel: "주요 메뉴",
-    nav: {
-      download: "다운로드",
-      how: "아키텍처",
-      away: "원격 접속",
-      docs: "문서",
-      cli: "에이전트 & CLI",
+    "skip": "본문으로 건너뛰기",
+    "homeLabel": "Offdesk 홈",
+    "navLabel": "주요 메뉴",
+    "nav": {
+      "download": "다운로드",
+      "how": "기능",
+      "away": "프라이버시",
+      "docs": "가이드",
+      "cli": "개발자"
     },
-    discordLabel: "Offdesk Discord",
-    githubLabel: "Offdesk GitHub",
-    language: "언어",
-    languageLabel: "언어: {name}. 다른 언어 선택",
-    footer: {
-      madeBy: "{zalify} 제작",
-      tagline: "셀프 호스팅 AI 에이전트 워크스페이스",
-      gettingStarted: "시작하기",
-      tunnel: "터널 가이드",
-      security: "보안 모델",
-      releases: "릴리스 노트",
+    "discordLabel": "Offdesk Discord",
+    "githubLabel": "Offdesk GitHub",
+    "language": "언어",
+    "languageLabel": "언어: {name}. 다른 언어 선택",
+    "footer": {
+      "madeBy": "{zalify} 제작",
+      "tagline": "나와 AI 팀이 함께 일하는 워크스페이스",
+      "gettingStarted": "Mac 시작 가이드",
+      "tunnel": "원격 접속 가이드",
+      "security": "보안",
+      "releases": "릴리스"
     },
-    copy: "복사",
-    copied: "복사됨",
-    copyFailed: "⌘C 누르기",
+    "copy": "복사",
+    "copied": "복사됨",
+    "copyFailed": "⌘C"
   },
 
   home: {
-    title: "Offdesk — 책상을 떠나도 이어지는 나만의 AI 팀",
-    description:
-      "셀프 호스팅 AI 에이전트 워크스페이스 및 모바일 지휘 센터. 각 에이전트에 역할·규칙·기억을 부여하고, 데스크톱과 모바일에서 실시간 대화, 승인, 작업 보드, 문서, 캔버스, 원격 파일을 함께 관리하세요.",
-    hero: {
-      badge: "오픈소스 · 로컬 우선 AI 워크스페이스",
-      title: "책상을 떠나도, 내 AI 팀은 계속 일합니다.",
-      lead: "내 컴퓨터를 공유 AI 워크스페이스로 바꾸세요. 각 에이전트에 역할·규칙·기억을 부여하고, 데스크톱과 스마트폰 어디서나 실시간 대화, 원탭 승인, 문서·캔버스, 작업 보드를 지휘할 수 있습니다.",
-      downloadMac: "Mac용 다운로드",
-      allDownloads: "모든 다운로드",
-      copyInstallLabel: "설치 명령 복사",
-      note: "Apple Silicon 및 Intel 공용 서명·공증 Mac 앱. macOS / Linux에서는 한 줄 명령으로 셀프 호스팅 Hub를 설치할 수 있습니다.",
-      figcaption: "인터랙티브 미리보기: 탭을 눌러 에이전트 대화, 작업 보드, 문서·캔버스, 연결된 머신을 살펴보세요.",
+    "title": "Offdesk — 나와 AI 팀이 함께 일하는 워크스페이스",
+    "description": "Slack과 Notion처럼 편안하게 AI 팀원과 대화하고, 문서·캔버스·작업을 함께 완성하며, 외출 중에도 스마트폰으로 확인하고 승인하세요.",
+    "hero": {
+      "badge": "무료 오픈소스 · Mac, iPhone, Android 및 웹 지원",
+      "title": "나와 AI 팀이 함께 일하는<br class=\"sm:hidden\" /> 워크스페이스.",
+      "lead": "Slack과 Notion처럼 익숙한 공간에서 AI 팀원과 대화하고, 문서·시각 캔버스·작업 보드를 함께 완성하세요. 자리를 비워도 스마트폰에서 바로 확인하고 승인할 수 있습니다.",
+      "downloadMac": "Mac용 다운로드",
+      "allDownloads": "모든 플랫폼 보기",
+      "copyInstallLabel": "Copy install command",
+      "note": "무료 시작 · 클라우드 계정 불필요 · 모든 데이터는 내 컴퓨터에 안전하게 보관",
+      "figcaption": "인터랙티브 미리보기: 팀 채팅, 작업, 문서 및 캔버스, 모바일 연동을 전환해 보세요."
     },
-    workbench: {
-      tabs: {
-        chat: "에이전트 & 대화",
-        tasks: "작업 보드",
-        docs: "문서 & 캔버스",
-        machines: "머신 & 파일",
+    "workbench": {
+      "tabs": {
+        "chat": "팀 채팅",
+        "tasks": "작업",
+        "docs": "문서 & 캔버스",
+        "machines": "모바일 연동"
       },
-      spaceName: "Offdesk",
-      online: "Hub 온라인 · 3대 연결됨",
-      approvePrompt: "Offdesk v0.51.0을 TestFlight 및 데스크톱으로 배포할까요?",
-      approveHint: "CI 16개 통과 · macOS 공증 DMG + iOS IPA + Android APK 검증 완료",
-      approveBtn: "승인 및 배포",
-      approvedBtn: "승인됨 · 배포 중",
-      holdBtn: "보류",
-      heldBtn: "검토 보류됨",
+      "spaceName": "신제품 출시",
+      "online": "AI 팀원 3명 활동 중",
+      "approvePrompt": "Q2 출시 계획과 시안을 팀에 공유할까요?",
+      "approveHint": "Maya가 기획서, 일정 및 고객 FAQ를 업데이트함 · 시안 2건 첨부",
+      "approveBtn": "승인 및 공유",
+      "approvedBtn": "팀에 공유됨",
+      "holdBtn": "메모 남기기",
+      "heldBtn": "수정 요청됨",
+      "chatMsg1": "Finished the Q2 launch brief and polished the homepage story.",
+      "chatMsg1Tag": "Doc ready",
+      "chatMsg2": "Updated the visual concept board with 3 clean layout options.",
+      "chatMsg2Tag": "Canvas",
+      "sidebarSpaces": "Spaces",
+      "sidebarTeammates": "AI Teammates",
+      "roleProduct": "Product",
+      "roleDesign": "Design",
+      "roleEng": "Engineering",
+      "tasksHeader": "Q2 Launch · Tasks",
+      "task1": "Finalize Q2 launch announcement",
+      "task2": "Review homepage visual mockups",
+      "task3": "Prepare customer onboarding FAQ",
+      "task4": "Open beta invites to waitlist",
+      "docTitle": "Q2 Product Launch Brief",
+      "docSummary": "A single shared plan covering positioning, launch assets, customer messaging, and rollout milestones—kept up to date by your AI teammates.",
+      "canvasTitle": "Visual Concept Board",
+      "mobileTitle": "Synced to your phone",
+      "mobileCardTitle": "Open beta to 500 waitlist users?",
+      "mobileCardHint": "Asked by Maya · 2m ago"
     },
-    proofLabel: "한눈에 보기",
-    proof: [
-      { key: "에이전트 프로필", value: "역할·규칙·지속 메모리 관리" },
-      { key: "구조화된 결과물", value: "스레드·문서·캔버스·작업 보드" },
-      { key: "모든 기기 지원", value: "macOS, Windows, Linux, iOS, Android" },
-      { key: "모델·도구 자유", value: "Claude Code, Codex, Gemini, OpenCode" },
-      { key: "셀프 호스팅", value: "로컬 SQLite Hub(MIT), 클라우드 선택" },
+    "proofLabel": "Why teams choose Offdesk",
+    "proof": [
+      {
+        "key": "Spaces",
+        "value": "Organize every project cleanly"
+      },
+      {
+        "key": "AI Teammates",
+        "value": "Clear roles, rules & memory"
+      },
+      {
+        "key": "Docs & Canvases",
+        "value": "Real deliverables, not just chat"
+      },
+      {
+        "key": "Phone Ready",
+        "value": "Review and approve anywhere"
+      },
+      {
+        "key": "Private",
+        "value": "Runs on your own computer"
+      }
     ],
-    beats: {
-      kicker: "워크스페이스",
-      title: "자리 밖에서도 AI 팀과 협업하도록 설계했습니다.",
-      items: [
+    "beats": {
+      "kicker": "하나의 차분한 공간에서",
+      "title": "Slack처럼 소통하고, Notion처럼 정리됩니다.",
+      "items": [
         {
-          label: "01 · 에이전트 프로필",
-          title: "역할·규칙·기억을 갖춘 AI 팀원",
-          body: "Space 단위로 에이전트를 구성하세요. 역할(Soul), 팀 규칙(Rules), 누적 기억(Memory)이 유지되며 Claude Code, Codex, Gemini CLI, OpenCode와 함께 동작합니다.",
+          "label": "스페이스 & AI 팀원",
+          "title": "모든 AI 팀원에게 명확한 역할을",
+          "body": "기획, 디자인, 리서치, 개발 등 역할과 규칙, 기억을 한 번 설정하면 매 대화마다 자연스럽게 이어서 협업합니다."
         },
         {
-          label: "02 · 실시간 스레드 & 승인",
-          title: "끝없는 로그 대신 핵심 단계와 즉각 승인",
-          body: "구조화된 작업 단계와 변경 사항을 한눈에 확인하세요. 에이전트가 결정을 요청하면 스마트폰에서 한 번의 탭으로 진행시킬 수 있습니다.",
+          "label": "문서·캔버스·작업",
+          "title": "대화가 곧 실제 결과물로",
+          "body": "채팅창에서 복사해 옮길 필요 없이 문서, 시각 캔버스, 표와 작업 보드가 같은 공간에 정리됩니다."
         },
         {
-          label: "03 · 문서·캔버스·작업 보드",
-          title: "실제 산출물을 하나의 공간에",
-          body: "에이전트가 스펙 문서, 인터랙티브 캔버스, 데이터베이스 테이블과 작업 항목을 직접 업데이트하며, 로컬 SQLite Hub를 통해 모든 기기에 동기화됩니다.",
+          "label": "책상 밖에서도 자유롭게",
+          "title": "자리를 비워도 흐름은 멈추지 않게",
+          "body": "외출 중에도 iPhone과 Android에서 초안을 읽고 한 번의 탭으로 결정을 승인할 수 있습니다."
+        }
+      ]
+    },
+    "start": {
+      "title": "2분 만에 워크스페이스 시작하기.",
+      "steps": [
+        {
+          "label": "Step 1",
+          "title": "Open Offdesk on your Mac",
+          "body": "Download the Mac app and click Get Started. Offdesk sets up your private workspace right on your computer—no server setup, no cloud account needed."
         },
+        {
+          "label": "Step 2",
+          "title": "Connect your phone with one scan",
+          "body": "Open the Offdesk iPhone or Android app and scan the QR code on your Mac. Your devices connect directly with automatic end-to-end encryption."
+        },
+        {
+          "label": "Step 3",
+          "title": "Create a Space and start collaborating",
+          "body": "Bring your existing Claude, OpenAI, or Gemini accounts, add a project folder or goal, and let your AI teammates start drafting, organizing, and shipping."
+        }
       ],
+      "readGuide": "Mac 가이드 보기",
+      "iphone": "iPhone 앱",
+      "android": "Android 앱",
+      "orBrowser": "또는 웹 브라우저로 열기"
     },
-    start: {
-      title: "세 단계로 시작하세요.",
-      steps: [
+    "download": {
+      "title": "모든 기기에서 이어지는 하나의 워크스페이스.",
+      "lead": "Start on your Mac, then stay in sync from Windows, Linux, iPhone, Android, or any browser.",
+      "mac": {
+        "body": "The easiest way to start. Runs your private workspace on your Mac and works as your desktop app everywhere else.",
+        "button": "Mac용 다운로드",
+        "meta": "macOS 11+ · Apple silicon & Intel"
+      },
+      "windows": {
+        "body": "Native Windows desktop app that connects seamlessly to your workspace.",
+        "button": "Windows용 다운로드"
+      },
+      "linux": {
+        "body": "Desktop app for Linux, or host your workspace on any Linux computer or home server.",
+        "button": "Linux용 다운로드",
+        "meta": "AppImage · .deb & .rpm on {release}",
+        "release": "Releases"
+      },
+      "iphone": {
+        "body": "Review drafts, chat with teammates, and approve decisions on the go via TestFlight.",
+        "button": "iPhone 베타 참여"
+      },
+      "android": {
+        "body": "Native Android app with built-in updates. Download the <a href=\"/apk/universal\">universal APK</a> if unsure.",
+        "button": "Android용 다운로드"
+      },
+      "cli": {
+        "title": "Headless Server & CLI",
+        "body": "Prefer running on a Linux server, NAS, or VPS? Install the lightweight open-source server in one line."
+      }
+    },
+    "how": {
+      "title": "기본부터 프라이빗하게, 매일 쓰기 편하게.",
+      "items": [
         {
-          label: "단계 01",
-          title: "macOS 또는 Linux에서 Hub 실행",
-          body: "항상 켜두는 Mac에서 Offdesk를 열어 Hub로 설정하면 자동 실행됩니다. 외부 계정이 필요 없으며, Linux나 NAS에서는 한 줄로 설치됩니다:",
+          "title": "Your files stay on your computer",
+          "body": "Unlike cloud-only tools, your workspace, notes, tasks, and project files live in a private local database on your own machine—you always own your data."
         },
         {
-          label: "단계 02",
-          title: "스마트폰 페어링 또는 브라우저 접속",
-          body: 'Offdesk iOS / Android 앱으로 암호화 QR 코드를 스캔해 종단간 암호화 연결을 맺거나, <span class="inline-code">offdesk link</span>로 브라우저 링크를 여세요.',
+          "title": "Works with the AI you already pay for",
+          "body": "Connect Claude, Codex, Gemini, OpenCode, or any CLI assistant using your own subscriptions. Switch models anytime without losing your Spaces, docs, or memory."
         },
         {
-          label: "단계 03",
-          title: "Space를 만들고 에이전트 배치",
-          body: "프로젝트 폴더를 연결하고 에이전트 팀원을 설정하세요. 자리를 비워도 대화, 문서, 파일, 백그라운드 세션이 내 머신에서 계속 유지됩니다.",
-        },
+          "title": "Encrypted sync to your phone",
+          "body": "When you pair your iPhone or Android app via QR code, everything between your phone and computer is end-to-end encrypted."
+        }
       ],
-      readGuide: "Mac 가이드 읽기",
-      iphone: "iPhone 앱",
-      android: "Android 앱",
-      orBrowser: "또는 모바일 브라우저",
+      "note": "Want zero network setup when traveling? Optional offdesk.so cloud relay keeps your phone connected anywhere while keeping your files local."
     },
-    download: {
-      title: "데스크톱·모바일·웹 네이티브 앱.",
-      lead: "Mac 앱은 상시 Hub이자 네이티브 클라이언트입니다. Windows, Linux, iPhone, Android, 브라우저 모두 같은 Hub에 연결됩니다.",
-      mac: {
-        body: "Apple Silicon 및 Intel 공용 서명·공증 DMG. 상시 Mac에서는 Hub로, 다른 Mac에서는 클라이언트로 동작합니다.",
-        button: ".dmg 다운로드",
-        meta: "macOS 11+ · 유니버설 · .dmg",
-      },
-      windows: {
-        body: "LAN, 암호화 터널 또는 offdesk.so를 통해 Mac / Linux Hub에 연결하는 네이티브 데스크톱 클라이언트입니다.",
-        button: ".msi 다운로드",
-      },
-      linux: {
-        body: "Linux 데스크톱 클라이언트입니다. Linux를 Hub로 사용하려면 오른쪽 한 줄 설치 명령으로 백그라운드 서비스를 실행하세요.",
-        button: ".AppImage 다운로드",
-        meta: "x64 · .AppImage · .deb 및 .rpm은 {release}",
-        release: "릴리스 페이지",
-      },
-      iphone: {
-        body: "TestFlight로 제공되는 네이티브 iOS 앱. QR 스캔으로 종단간 암호화 페어링을 지원합니다.",
-        button: "TestFlight 참여",
-      },
-      android: {
-        body: '공식 서명 APK. 최신 기기는 <span class="inline-code">arm64-v8a</span>, 확실하지 않다면 <a href="/apk/universal">범용 빌드</a>를 선택하세요.',
-        button: "APK 다운로드",
-      },
-      cli: {
-        title: "Hub, Node & CLI",
-        body: "헤드리스 서버, NAS, VPS용 단일 바이너리 Rust 도구 모음. Linux 및 macOS(x64 / arm64).",
-      },
-    },
-    how: {
-      title: "로컬 우선 Rust Hub. 아웃바운드 노드. 네이티브 클라이언트.",
-      items: [
-        {
-          title: "Hub (SQLite + 동기화)",
-          body: "Coss UI 웹 워크스페이스가 내장된 Rust(Axum + SQLite) 서버. Space, 에이전트 프로필, 스레드, 문서, 캔버스, 작업을 로컬에 저장하고 동기화합니다.",
-        },
-        {
-          title: "머신 노드",
-          body: "Mac, Linux 서버, NAS, VPS에 설치합니다. WebSocket 아웃바운드 연결로 포트 포워딩이나 공인 IP 없이 파일과 지속 세션을 로컬에서 유지합니다.",
-        },
-        {
-          title: "네이티브 & 웹 클라이언트",
-          body: "데스크톱은 Coss UI + Tauri, 모바일은 네이티브 Swift/Android, 스크립트 가능한 Rust CLI와 E2E 암호화 페어링을 제공합니다.",
-        },
+    "away": {
+      "title": "개발자 및 셀프 호스팅 안내",
+      "body": [
+        "Under the calm workspace sits a fast, open-source Rust engine (MIT) with local SQLite storage, outbound WebSocket machine nodes, and full CLI + MCP tooling.",
+        "Access your home workspace anywhere with Cloudflare Tunnel, <a href=\"https://github.com/zalify/offdesk/blob/main/docs/setup-public.md#tailscale\">Tailscale</a>, or our optional <a href=\"https://github.com/zalify/offdesk/blob/main/docs/managed-connections.md\">encrypted cloud relay</a>.",
+        "Paired apps keep traffic <a href=\"https://github.com/zalify/offdesk/blob/main/docs/encrypted-connections.md\">end-to-end encrypted</a> even across third-party tunnels."
       ],
-      note: "소스 코드, API 키, 협업 기록은 모두 내 하드웨어의 SQLite Hub에 보관됩니다. 구조화된 UI 아래에서 영속적인 로컬 세션이 동작해 연결이 끊겨도 작업이 중단되지 않습니다.",
+      "tunnelGuide": "Tunnel guide",
+      "lanSetup": "LAN setup",
+      "pairing": "Encryption model",
+      "cloudSetup": "Cloud relay",
+      "homeTitle": "Self-host with Docker & Cloudflare Tunnel",
+      "homeBody": "Point a tunnel at <span class=\"inline-code\">server:4317</span>, add your token to <span class=\"inline-code\">.env</span>, and run:",
+      "copyTunnelLabel": "Copy tunnel commands",
+      "homeAfter": "Or run the single-line Rust installer on any macOS or Linux machine.",
+      "cloudBadge": "Optional",
+      "cloudBody": "Self-hosting never requires an account. Hosted offdesk.so is purely optional if you want zero-config remote relay and team cloud sync."
     },
-    away: {
-      title: "LAN에서는 완벽한 프라이버시, 외부에서도 안전한 원격 접속.",
-      body: [
-        "Mac, Linux, NAS, VPS에서 오픈소스 Hub를 직접 운영하세요. 모든 노드가 아웃바운드로 연결되어 포트 개방이 필요 없습니다.",
-        `외부 접속이 필요할 때는 Cloudflare Tunnel 또는 <a href="${repo}/blob/main/docs/setup-public.md#tailscale">Tailscale</a>로 포트 포워딩 없이 HTTPS 접속을 열 수 있습니다.`,
-        `페어링된 Offdesk 앱은 터널을 거치더라도 App과 Hub 사이를 종단간 암호화(E2EE)합니다. 자세한 내용은 <a href="${repo}/blob/main/docs/encrypted-connections.md">암호화 연결 가이드</a>를 확인하세요.`,
-      ],
-      tunnelGuide: "터널 가이드",
-      lanSetup: "LAN 설정",
-      pairing: "암호화 페어링",
-      cloudSetup: "클라우드 릴레이 문서",
-      homeTitle: "Cloudflare Tunnel 셀프 호스팅",
-      homeBody:
-        'Cloudflare Tunnel을 <span class="inline-code">server:4317</span>로 지정하고 토큰을 <span class="inline-code">.env</span>에 넣은 뒤 실행하세요:',
-      copyTunnelLabel: "터널 명령 복사",
-      homeAfter: "Offdesk 모바일 앱에서 QR을 스캔하면 E2EE 연결이 완료되며, 브라우저 접속은 OAuth를 설정하세요.",
-      cloudBadge: "선택형 클라우드",
-      cloudBody:
-        "네트워크 설정 없이 쓰고 싶다면 호스팅 서비스 offdesk.so에서 암호화 릴레이와 팀 클라우드 동기화를 선택할 수 있습니다. 셀프 호스팅에는 계정이 필요 없습니다(Hub/Node/CLI MIT, 앱 FSL-1.1-MIT).",
-    },
-    more: {
-      title: "모든 머신과 에이전트를 손안에서 지휘하세요.",
-      machines: {
-        title: "여러 머신을 하나의 워크스페이스로",
-        body: "집의 Mac Studio, Linux 빌드 서버, NAS, VPS까지 <strong>Add a machine</strong> 한 줄 명령으로 파일·저장소·에이전트를 즉시 통합합니다.",
+    "more": {
+      "title": "내 워크스페이스를 주머니 속에.",
+      "machines": {
+        "title": "Connect more computers anytime",
+        "body": "Have a Mac at home and a Linux workstation at the office? Add another computer in one step and reach all your folders and AI teammates in one place."
       },
-      agents: {
-        title: "쓰던 AI 런타임 그대로 연결",
-        body: "기존 구독, 로컬 dotfiles, MCP 서버, Git worktree를 그대로 활용합니다.",
-        anyCli: "모든 CLI / MCP",
+      "agents": {
+        "title": "Bring the AI tools you love",
+        "body": "Keep using your favorite AI subscriptions and tools—Offdesk brings them together in one calm interface.",
+        "anyCli": "And more"
       },
-      phone: {
-        title: "iPhone과 Android에서 언제든 검토하고 승인",
-        body: [
-          "이동 중에도 에이전트 문서와 캔버스를 검토하고, 파일 변경 사항을 확인하며, 인라인 결정 카드로 즉시 응답하세요.",
-          `직접 제어가 필요할 때는 커스텀 단축키 바가 포함된 실시간 세션으로 바로 전환할 수 있습니다(<a href="${repo}/blob/main/docs/terminal-keys.md">키 바 가이드</a>).`,
-          "<strong>iPhone &amp; iPad:</strong> 공개 TestFlight로 설치. <strong>Android:</strong> 자체 업데이트가 포함된 서명 APK.",
+      "phone": {
+        "title": "Start at your desk. Finish from your phone.",
+        "body": [
+          "Read clean summaries, review visual canvases and documents, check task progress, and tap once when a teammate asks for your input.",
+          "Whether you are grabbing coffee, commuting, or away from your laptop, your AI team never gets stuck waiting for you.",
+          "<strong>iPhone &amp; iPad:</strong> install in seconds via TestFlight. <strong>Android:</strong> direct signed APK with automatic update checks."
         ],
-        android: "Android APK 다운로드",
-        universal: "범용 APK",
-        iphone: "iPhone · TestFlight",
-        heroAlt: "데스크톱과 모바일에서 실행 중인 Offdesk 워크스페이스",
-        iosAlt: "집 Mac Hub에 연결된 Offdesk iPhone 앱",
-        stillAlt: "Offdesk 모바일 워크스페이스",
-        caption: "집 Mac Hub에 실시간 연결된 Offdesk iOS 앱.",
-      },
+        "android": "Download Android",
+        "universal": "Universal APK",
+        "iphone": "Get iPhone Beta",
+        "heroAlt": "Offdesk running on desktop and phone",
+        "iosAlt": "Offdesk iPhone app connected to a workspace",
+        "stillAlt": "Offdesk mobile workspace",
+        "caption": "Offdesk on iPhone—connected privately to your computer."
+      }
     },
-    cli: {
-      title: "자율 에이전트를 위한 네이티브 CLI & MCP 도구.",
-      lead: "에이전트는 offdesk CLI와 MCP 도구로 작업 생성, 문서 초안 작성, 선택형 질문, 메모리 저장을 워크스페이스와 직접 연동하며 백그라운드 세션 오케스트레이션도 지원합니다.",
-      body: `에이전트별로 독립 토큰을 발급하고 언제든 개별 폐기할 수 있습니다. <a href="${repo}/blob/main/SECURITY.md">보안 모델</a>`,
-      copyLabel: "CLI 예제 복사",
+    "cli": {
+      "title": "Scriptable CLI & MCP for power users.",
+      "lead": "AI agents and custom workflows can create tasks, publish docs, ask structured questions, and save team memory directly via the offdesk CLI and MCP.",
+      "body": "Scoped per-agent tokens can be revoked anytime. <a href=\"https://github.com/zalify/offdesk/blob/main/SECURITY.md\">Read security model</a>",
+      "copyLabel": "Copy CLI example"
     },
-    compare: {
-      title: "다른 도구와 비교",
-      note: "각 프로젝트의 공식 문서를 기준으로 정리했으며 출처는 README에 있습니다.",
-      project: "프로젝트",
-      columns: [
-        "워크스페이스 & 결과물",
-        "멀티 머신 Hub",
-        "데이터 및 트래픽",
-        "에이전트 & CLI 워크플로",
-        "셀프 호스팅",
+    "compare": {
+      "title": "How Offdesk compares",
+      "note": "Designed as a full collaborative AI workspace—not just a remote shell or single-vendor chat.",
+      "project": "Product",
+      "columns": [
+        "What it gives you",
+        "Mobile experience",
+        "Your data",
+        "Works with",
+        "Open & self-hosted"
       ],
-      rows: [
-        ["Space, 에이전트 프로필, 실시간 대화, 문서, 캔버스, 작업, 파일 + 세션", "하나의 Hub로 무제한 머신 연결", "내 SQLite Hub (offdesk.so 선택)", "Workspace CLI + MCP + 세션 오케스트레이션", "지원 (Hub MIT + 앱 FSL)"],
-        ["클라우드 기반 Claude Code 세션 뷰어", "여러 머신 세션을 한 목록에 표시", "Anthropic 서버", "문서화되지 않음", "미지원"],
-        ["브라우저 원격 터미널", "머신당 서버 1개", "LAN, Tailscale, Cloudflare", "명령 실행만 지원", "지원, MIT"],
-        ["Claude & Codex 모바일 채팅 래퍼", "spawn으로 다중 머신", "기본 벤더 클라우드, E2EE", "create / send / history / wait", "선택, MIT"],
-        ["에이전트 알림 및 채팅", "다중 에이전트", "기본 벤더 클라우드", "CLI 및 REST", "선택, Apache-2.0"],
-        ["CLI 에이전트용 터미널 & Worktree 관리자", "SSH worktree로 다중 지원", "기본 릴레이 또는 LAN", "터미널 create / send / read / wait", "지원, MIT"],
-      ],
+      "rows": [
+        [
+          "Spaces, AI teammates, chat, docs, canvases, tasks & files",
+          "Native iPhone & Android apps (E2EE)",
+          "Private on your computer (optional cloud)",
+          "Claude, Codex, Gemini, OpenCode & more",
+          "Yes (MIT Hub + FSL apps)"
+        ],
+        [
+          "Cloud viewer for Claude sessions",
+          "Web / Claude app",
+          "Vendor cloud",
+          "Claude Code only",
+          "No"
+        ],
+        [
+          "Remote terminal in a browser",
+          "Mobile browser terminal",
+          "Self-hosted per machine",
+          "Terminal commands",
+          "Yes (MIT)"
+        ],
+        [
+          "Mobile chat wrapper for coding CLIs",
+          "Mobile app",
+          "Vendor cloud by default",
+          "Claude & Codex",
+          "Optional (MIT)"
+        ],
+        [
+          "Agent status alerts & chat",
+          "Mobile & web alerts",
+          "Vendor cloud by default",
+          "Supported agents",
+          "Optional (Apache-2.0)"
+        ],
+        [
+          "Terminal & git worktree manager",
+          "Desktop focused",
+          "Relay or LAN",
+          "CLI agents",
+          "Yes (MIT)"
+        ]
+      ]
     },
-    close: {
-      title: "당신의 AI 워크스페이스를 책상 밖으로.",
-      lead: "Mac 또는 Linux에 Offdesk를 설치하고 AI 팀을 구성해 어디서나 작업을 이어가세요.",
-      iphone: "iPhone 앱",
-      android: "Android 앱",
-    },
+    "close": {
+      "title": "AI와 함께 일하는 더 여유로운 방식.",
+      "lead": "Offdesk를 무료로 내려받아 몇 분 만에 나만의 AI 팀을 만들고 어디서나 일을 이어가세요.",
+      "iphone": "iPhone 베타",
+      "android": "Android APK"
+    }
   },
 
   tunnel: {

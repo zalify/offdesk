@@ -4,244 +4,312 @@ const repo = "https://github.com/zalify/offdesk";
 
 const fr: Dict = {
   chrome: {
-    skip: "Aller au contenu",
-    homeLabel: "Accueil Offdesk",
-    navLabel: "Navigation principale",
-    nav: {
-      download: "Télécharger",
-      how: "Architecture",
-      away: "Accès distant",
-      docs: "Docs",
-      cli: "Agents & CLI",
+    "skip": "Aller au contenu",
+    "homeLabel": "Accueil Offdesk",
+    "navLabel": "Navigation principale",
+    "nav": {
+      "download": "Télécharger",
+      "how": "Fonctionnalités",
+      "away": "Confidentialité",
+      "docs": "Guide",
+      "cli": "Développeurs"
     },
-    discordLabel: "Offdesk sur Discord",
-    githubLabel: "Offdesk sur GitHub",
-    language: "Langue",
-    languageLabel: "Langue : {name}. Choisir une autre langue",
-    footer: {
-      madeBy: "créé par {zalify}",
-      tagline: "espace de travail d'agents IA auto-hébergé",
-      gettingStarted: "Démarrer",
-      tunnel: "Guide tunnel",
-      security: "Sécurité",
-      releases: "Notes de version",
+    "discordLabel": "Offdesk sur Discord",
+    "githubLabel": "Offdesk sur GitHub",
+    "language": "Langue",
+    "languageLabel": "Langue : {name}. Choisir une autre langue",
+    "footer": {
+      "madeBy": "créé par {zalify}",
+      "tagline": "l'espace de travail pour vous et votre équipe IA",
+      "gettingStarted": "Guide Mac",
+      "tunnel": "Accès distant",
+      "security": "Sécurité",
+      "releases": "Versions"
     },
-    copy: "Copier",
-    copied: "Copié",
-    copyFailed: "Appuyez sur ⌘C",
+    "copy": "Copier",
+    "copied": "Copié",
+    "copyFailed": "⌘C"
   },
 
   home: {
-    title: "Offdesk — Votre équipe IA, loin du bureau",
-    description:
-      "Espace de travail d'agents IA auto-hébergé. Donnez à chaque agent un rôle, des règles et une mémoire — collaborez via fils en direct, tâches, documents, canvas et fichiers sur vos propres machines depuis desktop ou mobile.",
-    hero: {
-      badge: "Open Source · Espace IA Local-First",
-      title: "Votre équipe IA, loin du bureau.",
-      lead: "Transformez vos machines en espace de travail IA partagé. Donnez un rôle, des règles et une mémoire à chaque agent, puis pilotez conversations, tâches, documents et canvas sur ordinateur ou téléphone.",
-      downloadMac: "Télécharger pour Mac",
-      allDownloads: "Tous les téléchargements",
-      copyInstallLabel: "Copier la commande d'installation",
-      note: "Application Mac universelle signée et notarisée (Apple Silicon & Intel). Ou installez le Hub sur macOS/Linux en une ligne.",
-      figcaption: "Aperçu interactif : basculez entre conversations d'agents, tâches, documents & canvas et machines connectées.",
+    "title": "Offdesk — Là où vous et votre équipe IA travaillez ensemble",
+    "description": "Discutez avec vos coéquipiers IA, organisez vos projets par Space, créez documents, canvas et tâches, et validez vos décisions depuis votre téléphone — en toute confidentialité sur votre ordinateur.",
+    "hero": {
+      "badge": "Gratuit & Open Source · Mac, iPhone, Android & Web",
+      "title": "Là où vous et votre équipe IA travaillez ensemble.",
+      "lead": "Discutez avec vos coéquipiers IA, organisez vos projets en Spaces, relisez documents et canvas visuels, et validez les décisions clés depuis votre téléphone — tout reste privé sur votre ordinateur.",
+      "downloadMac": "Télécharger pour Mac",
+      "allDownloads": "Toutes les plateformes",
+      "copyInstallLabel": "Copy install command",
+      "note": "Gratuit pour démarrer · Aucun compte cloud requis · Mac, Windows, Linux, iPhone & Android",
+      "figcaption": "Aperçu interactif : basculez entre Discussion, Tâches, Docs & Canvas et En déplacement."
     },
-    workbench: {
-      tabs: {
-        chat: "Agents & Chat",
-        tasks: "Tâches",
-        docs: "Docs & Canvas",
-        machines: "Machines & Fichiers",
+    "workbench": {
+      "tabs": {
+        "chat": "Discussion",
+        "tasks": "Tâches",
+        "docs": "Docs & Canvas",
+        "machines": "En déplacement"
       },
-      spaceName: "Offdesk",
-      online: "Hub en ligne · 3 machines",
-      approvePrompt: "Publier Offdesk v0.51.0 sur TestFlight et Desktop ?",
-      approveHint: "16 vérifications CI réussies · DMG notarisé + IPA iOS + APK Android prêts",
-      approveBtn: "Approuver & Publier",
-      approvedBtn: "Approuvé · En cours",
-      holdBtn: "Mettre en attente",
-      heldBtn: "En attente",
+      "spaceName": "Lancement Produit",
+      "online": "3 coéquipiers IA actifs",
+      "approvePrompt": "Prêt à partager le plan de lancement T2 avec l'équipe ?",
+      "approveHint": "Maya a mis à jour le brief, le calendrier et la FAQ · 2 visuels joints",
+      "approveBtn": "Approuver & partager",
+      "approvedBtn": "Partagé avec l'équipe",
+      "holdBtn": "Laisser une note",
+      "heldBtn": "À modifier",
+      "chatMsg1": "Finished the Q2 launch brief and polished the homepage story.",
+      "chatMsg1Tag": "Doc ready",
+      "chatMsg2": "Updated the visual concept board with 3 clean layout options.",
+      "chatMsg2Tag": "Canvas",
+      "sidebarSpaces": "Spaces",
+      "sidebarTeammates": "AI Teammates",
+      "roleProduct": "Product",
+      "roleDesign": "Design",
+      "roleEng": "Engineering",
+      "tasksHeader": "Q2 Launch · Tasks",
+      "task1": "Finalize Q2 launch announcement",
+      "task2": "Review homepage visual mockups",
+      "task3": "Prepare customer onboarding FAQ",
+      "task4": "Open beta invites to waitlist",
+      "docTitle": "Q2 Product Launch Brief",
+      "docSummary": "A single shared plan covering positioning, launch assets, customer messaging, and rollout milestones—kept up to date by your AI teammates.",
+      "canvasTitle": "Visual Concept Board",
+      "mobileTitle": "Synced to your phone",
+      "mobileCardTitle": "Open beta to 500 waitlist users?",
+      "mobileCardHint": "Asked by Maya · 2m ago"
     },
-    proofLabel: "En un coup d'œil",
-    proof: [
-      { key: "Dossiers Agents", value: "Rôle, règles et mémoire persistante" },
-      { key: "Livrables", value: "Fils, docs, canvas et tableaux" },
-      { key: "Multi-appareils", value: "macOS, Windows, Linux, iOS & Android" },
-      { key: "Tout agent IA", value: "Claude Code, Codex, Gemini & OpenCode" },
-      { key: "Auto-hébergé", value: "Hub SQLite local (MIT), cloud optionnel" },
+    "proofLabel": "Why teams choose Offdesk",
+    "proof": [
+      {
+        "key": "Spaces",
+        "value": "Organize every project cleanly"
+      },
+      {
+        "key": "AI Teammates",
+        "value": "Clear roles, rules & memory"
+      },
+      {
+        "key": "Docs & Canvases",
+        "value": "Real deliverables, not just chat"
+      },
+      {
+        "key": "Phone Ready",
+        "value": "Review and approve anywhere"
+      },
+      {
+        "key": "Private",
+        "value": "Runs on your own computer"
+      }
     ],
-    beats: {
-      kicker: "Espace de travail",
-      title: "Conçu pour collaborer avec vos agents loin du bureau.",
-      items: [
+    "beats": {
+      "kicker": "Tout dans un espace apaisé",
+      "title": "Aussi familier que Slack et Notion — pensé pour travailler avec l'IA.",
+      "items": [
         {
-          label: "01 · Dossiers Agents",
-          title: "Des coéquipiers avec rôle, règles et mémoire",
-          body: "Organisez vos agents par Space. Chacun conserve son dossier — rôle, règles strictes et mémoire partagée — compatible avec Claude Code, Codex, Gemini CLI ou OpenCode.",
+          "label": "Spaces & Coéquipiers",
+          "title": "Donnez un rôle clair à chaque coéquipier IA",
+          "body": "Créez des profils produit, design, recherche ou tech avec leurs règles et leur mémoire partagée."
         },
         {
-          label: "02 · Fils en direct & validations",
-          title: "Pilotez l'avancement, pas des logs bruts",
-          body: "Suivez étapes structurées et diffs. Lorsqu'un agent demande une décision, validez en un geste depuis votre téléphone.",
+          "label": "Docs, Canvas & Tâches",
+          "title": "Transformez vos échanges en vrais livrables",
+          "body": "Fini le copier-coller : documents structurés, canvas visuels, tableaux et tâches vivent au même endroit."
         },
         {
-          label: "03 · Docs, Canvas & Tâches",
-          title: "De vrais livrables dans un espace unifié",
-          body: "Vos agents rédigent des specs, génèrent des canvas interactifs, mettent à jour vos tableaux et suivent les tâches — le tout synchronisé depuis votre Hub SQLite.",
+          "label": "Loin du bureau",
+          "title": "Partez du bureau tout en gardant le cap",
+          "body": "Lancez un projet avant le déjeuner, puis relisez les brouillons et validez en un geste sur iPhone ou Android."
+        }
+      ]
+    },
+    "start": {
+      "title": "Prêt en deux minutes.",
+      "steps": [
+        {
+          "label": "Step 1",
+          "title": "Open Offdesk on your Mac",
+          "body": "Download the Mac app and click Get Started. Offdesk sets up your private workspace right on your computer—no server setup, no cloud account needed."
         },
+        {
+          "label": "Step 2",
+          "title": "Connect your phone with one scan",
+          "body": "Open the Offdesk iPhone or Android app and scan the QR code on your Mac. Your devices connect directly with automatic end-to-end encryption."
+        },
+        {
+          "label": "Step 3",
+          "title": "Create a Space and start collaborating",
+          "body": "Bring your existing Claude, OpenAI, or Gemini accounts, add a project folder or goal, and let your AI teammates start drafting, organizing, and shipping."
+        }
       ],
+      "readGuide": "Lire le guide Mac",
+      "iphone": "App iPhone",
+      "android": "App Android",
+      "orBrowser": "ou dans tout navigateur"
     },
-    start: {
-      title: "Prêt en trois étapes.",
-      steps: [
+    "download": {
+      "title": "Un espace synchronisé sur tous vos appareils.",
+      "lead": "Start on your Mac, then stay in sync from Windows, Linux, iPhone, Android, or any browser.",
+      "mac": {
+        "body": "The easiest way to start. Runs your private workspace on your Mac and works as your desktop app everywhere else.",
+        "button": "Télécharger pour Mac",
+        "meta": "macOS 11+ · Apple silicon & Intel"
+      },
+      "windows": {
+        "body": "Native Windows desktop app that connects seamlessly to your workspace.",
+        "button": "Télécharger pour Windows"
+      },
+      "linux": {
+        "body": "Desktop app for Linux, or host your workspace on any Linux computer or home server.",
+        "button": "Télécharger pour Linux",
+        "meta": "AppImage · .deb & .rpm on {release}",
+        "release": "Releases"
+      },
+      "iphone": {
+        "body": "Review drafts, chat with teammates, and approve decisions on the go via TestFlight.",
+        "button": "Essayer sur iPhone"
+      },
+      "android": {
+        "body": "Native Android app with built-in updates. Download the <a href=\"/apk/universal\">universal APK</a> if unsure.",
+        "button": "Télécharger pour Android"
+      },
+      "cli": {
+        "title": "Headless Server & CLI",
+        "body": "Prefer running on a Linux server, NAS, or VPS? Install the lightweight open-source server in one line."
+      }
+    },
+    "how": {
+      "title": "Privé par nature. Simple au quotidien.",
+      "items": [
         {
-          label: "Étape 01",
-          title: "Lancez le Hub sur macOS ou Linux",
-          body: "Ouvrez l'application Mac sur la machine qui reste allumée et activez le Hub sans compte tiers. Sur Linux ou NAS, une seule ligne suffit :",
+          "title": "Your files stay on your computer",
+          "body": "Unlike cloud-only tools, your workspace, notes, tasks, and project files live in a private local database on your own machine—you always own your data."
         },
         {
-          label: "Étape 02",
-          title: "Associez votre téléphone ou ouvrez le navigateur",
-          body: 'Scannez le QR code chiffré depuis l\'app Offdesk iOS/Android pour le chiffrement de bout en bout, ou lancez <span class="inline-code">offdesk link</span> pour un accès web.',
+          "title": "Works with the AI you already pay for",
+          "body": "Connect Claude, Codex, Gemini, OpenCode, or any CLI assistant using your own subscriptions. Switch models anytime without losing your Spaces, docs, or memory."
         },
         {
-          label: "Étape 03",
-          title: "Créez un Space et invitez vos agents",
-          body: "Ajoutez vos projets, configurez vos agents et déléguez. Fils, documents, fichiers et sessions restent actifs sur vos machines.",
-        },
+          "title": "Encrypted sync to your phone",
+          "body": "When you pair your iPhone or Android app via QR code, everything between your phone and computer is end-to-end encrypted."
+        }
       ],
-      readGuide: "Lire le guide Mac",
-      iphone: "App iPhone",
-      android: "App Android",
-      orBrowser: "ou tout navigateur mobile",
+      "note": "Want zero network setup when traveling? Optional offdesk.so cloud relay keeps your phone connected anywhere while keeping your files local."
     },
-    download: {
-      title: "Applications natives desktop, mobile et web.",
-      lead: "L'app Mac sert à la fois de Hub local et de client natif. Windows, Linux, iPhone, Android et navigateurs se connectent au même Hub.",
-      mac: {
-        body: "DMG universel Apple Silicon & Intel, signé et notarisé. Hub sur un Mac allumé en continu, client partout ailleurs.",
-        button: "Télécharger .dmg",
-        meta: "macOS 11+ · Universel · .dmg",
-      },
-      windows: {
-        body: "Client desktop natif connecté à votre Hub Mac ou Linux via LAN, tunnel chiffré ou offdesk.so.",
-        button: "Télécharger .msi",
-      },
-      linux: {
-        body: "Client desktop pour Linux. Pour héberger le Hub sur Linux, utilisez l'installeur en une ligne comme service.",
-        button: "Télécharger .AppImage",
-        meta: "x64 · .AppImage · .deb et .rpm sur {release}",
-        release: "la page des versions",
-      },
-      iphone: {
-        body: "App iOS native via TestFlight. Scannez le QR code de votre Hub pour une connexion chiffrée de bout en bout.",
-        button: "Rejoindre TestFlight",
-      },
-      android: {
-        body: 'APK signé. Prenez <span class="inline-code">arm64-v8a</span> sur un téléphone récent, ou <a href="/apk/universal">universal</a>.',
-        button: "Télécharger APK",
-      },
-      cli: {
-        title: "Hub, Node & CLI",
-        body: "Binaires Rust pour serveurs, NAS et VPS. Linux et macOS, x64 et arm64.",
-      },
-    },
-    how: {
-      title: "Hub Rust local-first. Nœuds sortants. Clients natifs.",
-      items: [
-        {
-          title: "Hub (SQLite + Sync)",
-          body: "Serveur Rust (Axum + SQLite) intégrant l'interface Coss UI. Stocke Spaces, dossiers d'agents, fils, documents, canvas et tâches en local.",
-        },
-        {
-          title: "Nœuds machines",
-          body: "Sur chaque Mac, serveur Linux, NAS ou VPS. Connexion WebSocket sortante sans port ouvert, gardant vos fichiers et sessions d'agents actifs en local.",
-        },
-        {
-          title: "Clients natifs & Web",
-          body: "Coss UI et Tauri sur desktop, apps Swift/Android sur mobile et CLI Rust scriptable, avec appairage chiffré de bout en bout.",
-        },
+    "away": {
+      "title": "Pour les développeurs et l'auto-hébergement.",
+      "body": [
+        "Under the calm workspace sits a fast, open-source Rust engine (MIT) with local SQLite storage, outbound WebSocket machine nodes, and full CLI + MCP tooling.",
+        "Access your home workspace anywhere with Cloudflare Tunnel, <a href=\"https://github.com/zalify/offdesk/blob/main/docs/setup-public.md#tailscale\">Tailscale</a>, or our optional <a href=\"https://github.com/zalify/offdesk/blob/main/docs/managed-connections.md\">encrypted cloud relay</a>.",
+        "Paired apps keep traffic <a href=\"https://github.com/zalify/offdesk/blob/main/docs/encrypted-connections.md\">end-to-end encrypted</a> even across third-party tunnels."
       ],
-      note: "Votre code, vos clés et votre historique restent dans votre Hub SQLite. Sous l'interface structurée, les sessions locales persistantes survivent aux déconnexions.",
+      "tunnelGuide": "Tunnel guide",
+      "lanSetup": "LAN setup",
+      "pairing": "Encryption model",
+      "cloudSetup": "Cloud relay",
+      "homeTitle": "Self-host with Docker & Cloudflare Tunnel",
+      "homeBody": "Point a tunnel at <span class=\"inline-code\">server:4317</span>, add your token to <span class=\"inline-code\">.env</span>, and run:",
+      "copyTunnelLabel": "Copy tunnel commands",
+      "homeAfter": "Or run the single-line Rust installer on any macOS or Linux machine.",
+      "cloudBadge": "Optional",
+      "cloudBody": "Self-hosting never requires an account. Hosted offdesk.so is purely optional if you want zero-config remote relay and team cloud sync."
     },
-    away: {
-      title: "Privé sur votre LAN. Accessible partout.",
-      body: [
-        "Hébergez le Hub open-source sur Mac, Linux, NAS ou VPS. Les nœuds se connectent en sortie sans ouvrir de port routeur.",
-        `Ajoutez Cloudflare Tunnel ou <a href="${repo}/blob/main/docs/setup-public.md#tailscale">Tailscale</a> pour un accès HTTPS sécurisé hors de chez vous.`,
-        `Les apps Offdesk appairées chiffrent les échanges de bout en bout entre l'app et le Hub. Voir le <a href="${repo}/blob/main/docs/encrypted-connections.md">guide de chiffrement</a>.`,
-      ],
-      tunnelGuide: "Guide tunnel",
-      lanSetup: "Config LAN",
-      pairing: "Appairage chiffré",
-      cloudSetup: "Docs relais cloud",
-      homeTitle: "Auto-hébergement avec Cloudflare Tunnel",
-      homeBody:
-        'Pointez un tunnel Cloudflare vers <span class="inline-code">server:4317</span>, ajoutez le jeton dans <span class="inline-code">.env</span> puis lancez :',
-      copyTunnelLabel: "Copier les commandes tunnel",
-      homeAfter: "Scannez le QR code dans l'app Offdesk pour E2EE, ou configurez OAuth pour le navigateur.",
-      cloudBadge: "Cloud optionnel",
-      cloudBody:
-        "Besoin de zéro configuration ? offdesk.so propose un relais chiffré géré et une synchronisation cloud optionnels. L'auto-hébergement ne demande aucun compte : Hub, Node et CLI sous licence MIT, apps sous FSL-1.1-MIT.",
-    },
-    more: {
-      title: "Toutes vos machines, tous vos agents, dans votre poche.",
-      machines: {
-        title: "Unifiez toutes vos machines",
-        body: "Mac Studio, serveur Linux, NAS, VPS : cliquez sur <strong>Add a machine</strong> et collez une ligne — fichiers, dépôts et agents apparaissent aussitôt.",
+    "more": {
+      "title": "Emportez votre espace partout avec vous.",
+      "machines": {
+        "title": "Connect more computers anytime",
+        "body": "Have a Mac at home and a Linux workstation at the office? Add another computer in one step and reach all your folders and AI teammates in one place."
       },
-      agents: {
-        title: "Vos propres runtimes IA",
-        body: "Utilisez vos abonnements existants, dotfiles locaux, serveurs MCP et worktrees Git sans compromis.",
-        anyCli: "Tout CLI / MCP",
+      "agents": {
+        "title": "Bring the AI tools you love",
+        "body": "Keep using your favorite AI subscriptions and tools—Offdesk brings them together in one calm interface.",
+        "anyCli": "And more"
       },
-      phone: {
-        title: "Gardez le contrôle sur iPhone et Android",
-        body: [
-          "Relisez les livrables, inspectez fichiers et diffs, répondez aux décisions en un geste et changez de Space en déplacement.",
-          `Besoin d'intervenir directement ? Ouvrez la session sous-jacente avec barre de raccourcis personnalisable (<a href="${repo}/blob/main/docs/terminal-keys.md">guide touches</a>).`,
-          "<strong>iPhone &amp; iPad :</strong> via TestFlight. <strong>Android :</strong> APK signé avec mises à jour intégrées.",
+      "phone": {
+        "title": "Start at your desk. Finish from your phone.",
+        "body": [
+          "Read clean summaries, review visual canvases and documents, check task progress, and tap once when a teammate asks for your input.",
+          "Whether you are grabbing coffee, commuting, or away from your laptop, your AI team never gets stuck waiting for you.",
+          "<strong>iPhone &amp; iPad:</strong> install in seconds via TestFlight. <strong>Android:</strong> direct signed APK with automatic update checks."
         ],
-        android: "Télécharger APK Android",
-        universal: "APK universel",
-        iphone: "iPhone · TestFlight",
-        heroAlt: "Espace Offdesk sur ordinateur et mobile",
-        iosAlt: "Application iPhone Offdesk connectée au Hub Mac",
-        stillAlt: "Espace mobile Offdesk",
-        caption: "Application mobile Offdesk connectée à un Hub Mac.",
-      },
+        "android": "Download Android",
+        "universal": "Universal APK",
+        "iphone": "Get iPhone Beta",
+        "heroAlt": "Offdesk running on desktop and phone",
+        "iosAlt": "Offdesk iPhone app connected to a workspace",
+        "stillAlt": "Offdesk mobile workspace",
+        "caption": "Offdesk on iPhone—connected privately to your computer."
+      }
     },
-    cli: {
-      title: "CLI & outils MCP natifs pour agents autonomes.",
-      lead: "Les agents interagissent nativement avec l'espace de travail via la CLI offdesk et MCP — gestion de tâches, rédaction de brouillons, questions structurées et mémoire — tout en conservant l'orchestration de sessions.",
-      body: `Générez un jeton dédié par agent et révoquez-le individuellement à tout moment. <a href="${repo}/blob/main/SECURITY.md">Modèle de sécurité</a>`,
-      copyLabel: "Copier l'exemple CLI",
+    "cli": {
+      "title": "Scriptable CLI & MCP for power users.",
+      "lead": "AI agents and custom workflows can create tasks, publish docs, ask structured questions, and save team memory directly via the offdesk CLI and MCP.",
+      "body": "Scoped per-agent tokens can be revoked anytime. <a href=\"https://github.com/zalify/offdesk/blob/main/SECURITY.md\">Read security model</a>",
+      "copyLabel": "Copy CLI example"
     },
-    compare: {
-      title: "Comparatif",
-      note: "Basé sur la documentation publique de chaque projet. Sources listées dans le README.",
-      project: "Projet",
-      columns: [
-        "Espace & livrables",
-        "Hub multi-machines",
-        "Données & trafic",
-        "Workflow Agent & CLI",
-        "Auto-hébergé",
+    "compare": {
+      "title": "How Offdesk compares",
+      "note": "Designed as a full collaborative AI workspace—not just a remote shell or single-vendor chat.",
+      "project": "Product",
+      "columns": [
+        "What it gives you",
+        "Mobile experience",
+        "Your data",
+        "Works with",
+        "Open & self-hosted"
       ],
-      rows: [
-        ["Spaces, dossiers d'agents, fils, docs, canvas, tâches, fichiers + sessions", "Machines illimitées derrière un Hub", "Votre Hub SQLite (offdesk.so optionnel)", "CLI Workspace + MCP + orchestration", "Oui, Hub MIT + apps FSL"],
-        ["Visualisation cloud de sessions Claude Code", "Sessions de plusieurs machines dans une liste", "Serveurs Anthropic", "Non documenté", "Non"],
-        ["Terminal distant dans le navigateur", "Un serveur par machine", "LAN, Tailscale, Cloudflare", "Lance des commandes uniquement", "Oui, MIT"],
-        ["Chat mobile autour de Claude & Codex", "Plusieurs machines via spawn", "Cloud éditeur par défaut, E2EE", "create / send / history / wait", "Optionnel, MIT"],
-        ["Notifications & chat d'agents", "Plusieurs agents", "Cloud éditeur par défaut", "CLI et REST", "Optionnel, Apache-2.0"],
-        ["Terminal & worktrees Git pour agents CLI", "Plusieurs via worktrees SSH", "Relais éditeur par défaut ou LAN", "Terminal create / send / read / wait", "Oui, MIT"],
-      ],
+      "rows": [
+        [
+          "Spaces, AI teammates, chat, docs, canvases, tasks & files",
+          "Native iPhone & Android apps (E2EE)",
+          "Private on your computer (optional cloud)",
+          "Claude, Codex, Gemini, OpenCode & more",
+          "Yes (MIT Hub + FSL apps)"
+        ],
+        [
+          "Cloud viewer for Claude sessions",
+          "Web / Claude app",
+          "Vendor cloud",
+          "Claude Code only",
+          "No"
+        ],
+        [
+          "Remote terminal in a browser",
+          "Mobile browser terminal",
+          "Self-hosted per machine",
+          "Terminal commands",
+          "Yes (MIT)"
+        ],
+        [
+          "Mobile chat wrapper for coding CLIs",
+          "Mobile app",
+          "Vendor cloud by default",
+          "Claude & Codex",
+          "Optional (MIT)"
+        ],
+        [
+          "Agent status alerts & chat",
+          "Mobile & web alerts",
+          "Vendor cloud by default",
+          "Supported agents",
+          "Optional (Apache-2.0)"
+        ],
+        [
+          "Terminal & git worktree manager",
+          "Desktop focused",
+          "Relay or LAN",
+          "CLI agents",
+          "Yes (MIT)"
+        ]
+      ]
     },
-    close: {
-      title: "Emmenez votre espace IA loin du bureau.",
-      lead: "Installez Offdesk sur Mac ou Linux, configurez vos coéquipiers IA et continuez à livrer où que vous soyez.",
-      iphone: "App iPhone",
-      android: "App Android",
-    },
+    "close": {
+      "title": "Une façon plus sereine de travailler avec l'IA.",
+      "lead": "Téléchargez Offdesk gratuitement, réunissez votre équipe IA en quelques minutes et avancez où que vous soyez.",
+      "iphone": "Bêta iPhone",
+      "android": "APK Android"
+    }
   },
 
   tunnel: {
