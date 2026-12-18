@@ -38,6 +38,7 @@ import {
   AgentAvatarBadge,
   PrecisionAgentArchiveDialog,
   PrecisionAgentEditDialog,
+  type BotRuntimeEngine,
 } from "./PrecisionAgentDialogs.web";
 import { PrecisionAgentDossierPanel } from "./PrecisionAgentDossierPanel.web";
 import type { PrecisionAgentMember } from "./PrecisionDesktopShell.web";
@@ -74,6 +75,15 @@ export interface PrecisionAgentWorkspaceProps {
   onMoveAgentToSpace?: (
     agentId: string,
     spaceId: string | null,
+  ) => Promise<void>;
+  /** Called when the user switches this Agent's runtime engine (claude / codex / antigravity). */
+  onSwitchAgentRuntime?: (
+    agentId: string,
+    options: {
+      agent: BotRuntimeEngine;
+      carryContext: boolean;
+      force?: boolean;
+    },
   ) => Promise<void>;
   /** Called when the user confirms archiving/removing this Agent. */
   onArchiveAgent?: (agent: PrecisionAgentMember) => Promise<void> | void;
@@ -125,6 +135,7 @@ export function PrecisionAgentWorkspace({
   onAssignTask,
   onAgentUpdated,
   onMoveAgentToSpace,
+  onSwitchAgentRuntime,
   onArchiveAgent,
   onOpenArtifact,
   machineName,
@@ -252,25 +263,28 @@ export function PrecisionAgentWorkspace({
               @{agent.handle}
             </span>
           ) : null}
-          <Badge
-            variant="outline"
-            size="sm"
-            className="hidden shrink-0 @[420px]:inline-flex"
+          <UnstyledAction
+            onClick={() => setEditOpen(true)}
+            title={isZh ? "点击切换运行引擎或编辑资料" : "Switch runtime or edit agent"}
+            className="hidden shrink-0 rounded-full transition-opacity hover:opacity-80 @[420px]:inline-flex"
+            data-testid="agent-workspace-engine-badge"
           >
-            <StatusDot
-              tone={
-                agent.status === "working"
-                  ? "run"
-                  : agent.status === "waiting"
-                    ? "wa"
-                    : agent.status === "offline"
-                      ? "offline"
-                      : "ok"
-              }
-              className="mr-1"
-            />
-            {engineLabel}
-          </Badge>
+            <Badge variant="outline" size="sm">
+              <StatusDot
+                tone={
+                  agent.status === "working"
+                    ? "run"
+                    : agent.status === "waiting"
+                      ? "wa"
+                      : agent.status === "offline"
+                        ? "offline"
+                        : "ok"
+                }
+                className="mr-1"
+              />
+              {engineLabel}
+            </Badge>
+          </UnstyledAction>
         </div>
 
         <div className="flex shrink-0 items-center gap-1">
@@ -781,6 +795,7 @@ export function PrecisionAgentWorkspace({
         spaces={spaces}
         onSaveProfile={onAgentUpdated}
         onMoveAgentToSpace={onMoveAgentToSpace}
+        onSwitchRuntime={onSwitchAgentRuntime}
       />
 
       {/* Archive / Remove Agent Confirmation with explicit resource impact summary */}

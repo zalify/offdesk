@@ -27,6 +27,10 @@ import {
 } from "./PrecisionDesktopShell.web";
 import type { DraftInfo, TodoInfo } from "@/lib/api";
 import { PrecisionAgentDossierPanel } from "./PrecisionAgentDossierPanel.web";
+import {
+  PrecisionAgentEditDialog,
+  type BotRuntimeEngine,
+} from "./PrecisionAgentDialogs.web";
 import { PrecisionAgentWorkspace } from "./PrecisionAgentWorkspace.web";
 import {
   PrecisionDocsCanvasWorkspace,
@@ -143,6 +147,15 @@ export interface PrecisionWorkbenchProps {
     agentId: string,
     patch: { name: string; role: string; keepAwake?: boolean },
   ) => Promise<void> | void;
+  /** Switch a Bot's underlying runtime engine (claude / codex / antigravity) with optional context handoff. */
+  onSwitchAgentRuntime?: (
+    agentId: string,
+    options: {
+      agent: BotRuntimeEngine;
+      carryContext: boolean;
+      force?: boolean;
+    },
+  ) => Promise<void>;
   /** Spawn a brand-new independent conversation under an AI Member (1:N). */
   onStartAgentSession?: (
     agent: PrecisionAgentMember,
@@ -320,6 +333,7 @@ export function PrecisionWorkbench({
   onHandoffThread,
   onArchiveAgent,
   onAgentUpdated,
+  onSwitchAgentRuntime,
   onStartAgentSession,
   relay,
   onRelayClick,
@@ -459,6 +473,8 @@ export function PrecisionWorkbench({
     kind: "memo" | "doc" | "table";
     seq: number;
   } | null>(null);
+  const [editingDossierAgent, setEditingDossierAgent] =
+    useState<PrecisionAgentMember | null>(null);
 
   useEffect(() => {
     if (!focusedTaskTarget?.seq) return;
@@ -535,7 +551,10 @@ export function PrecisionWorkbench({
   const sharedSlots = {
     renderChat,
     renderAgentDossier: ({ agent }: { agent: PrecisionAgentMember }) => (
-      <PrecisionAgentDossierPanel agent={agent} />
+      <PrecisionAgentDossierPanel
+        agent={agent}
+        onEditProfile={() => setEditingDossierAgent(agent)}
+      />
     ),
     renderAgentWorkspace: ({
       agent,
@@ -577,6 +596,7 @@ export function PrecisionWorkbench({
         }
         onAgentUpdated={onAgentUpdated}
         onMoveAgentToSpace={onMoveAgentToSpace}
+        onSwitchAgentRuntime={onSwitchAgentRuntime}
         onArchiveAgent={onArchiveAgent}
       />
     ),
@@ -1191,17 +1211,80 @@ export function PrecisionWorkbench({
     ),
   };
 
+  const dossierEditDialog = (
+    <PrecisionAgentEditDialog
+      open={Boolean(editingDossierAgent)}
+      onOpenChange={(open) => {
+        if (!open) setEditingDossierAgent(null);
+      }}
+      agent={editingDossierAgent}
+      spaces={unifiedSpaces}
+      onSaveProfile={onAgentUpdated}
+      onMoveAgentToSpace={onMoveAgentToSpace}
+      onSwitchRuntime={onSwitchAgentRuntime}
+    />
+  );
+
   if (formFactor === "phone" || formFactor === "foldable") {
     return (
-      <PrecisionMobileShell
-        viewportWidth={width}
-        viewportHeight={height}
-        threads={threads ?? []}
-        activeThreadId={activeThreadId ?? null}
-        onSelectThread={(record) => onSelectThread?.(record)}
+      <>
+        <PrecisionMobileShell
+          viewportWidth={width}
+          viewportHeight={height}
+          threads={threads ?? []}
+          activeThreadId={activeThreadId ?? null}
+          onSelectThread={(record) => onSelectThread?.(record)}
+          onNewChat={onNewChat}
+          onNewChatInCwd={onNewChatInCwd}
+          onNewTask={onNewTask}
+          onNewAgent={onNewAgent}
+          agents={agents}
+          threadLiveActivityById={threadLiveActivityById}
+          spaces={spaces}
+          unifiedSpaces={unifiedSpaces}
+          orgName={orgName}
+          orgLogo={orgLogo}
+          onRenameOrg={onRenameOrg}
+          onUploadOrgLogo={onUploadOrgLogo}
+          onRemoveOrgLogo={onRemoveOrgLogo}
+          onUploadSpaceLogo={onUploadSpaceLogo}
+          onRemoveSpaceLogo={onRemoveSpaceLogo}
+          activeSpaceId={activeSpaceId}
+          onSelectSpace={onSelectSpace}
+          onCreateSpace={onCreateSpace}
+          onMoveAgentToSpace={onMoveAgentToSpace}
+          cloudSignedIn={cloudSignedIn}
+          onPromoteSpaceToCloud={onPromoteSpaceToCloud}
+          cloudTeamMembers={cloudTeamMembers}
+          onSelectAgent={onSelectAgent}
+          onHandoffThread={onHandoffThread}
+          onDeleteThread={onDeleteThread}
+          relay={resolvedRelay}
+          onRelayClick={onRelayClick}
+          focusNavRequest={focusNavRequest}
+          {...sharedSlots}
+        />
+        {dossierEditDialog}
+      </>
+    );
+  }
+
+  return (
+    <>
+      <PrecisionDesktopShell
+        taskRefStore={taskRefStore}
+        threads={threads}
+        activeThreadId={activeThreadId}
+        onSelectThread={onSelectThread}
+        onDeleteThread={onDeleteThread}
+        onRenameThread={onRenameThread}
         onNewChat={onNewChat}
         onNewChatInCwd={onNewChatInCwd}
         onNewTask={onNewTask}
+        onNewMemo={() => dispatchArtifactCreate("memo")}
+        onNewDoc={() => dispatchArtifactCreate("doc")}
+        onNewTable={() => dispatchArtifactCreate("table")}
+        artifactsMode={artifactsMode}
         onNewAgent={onNewAgent}
         agents={agents}
         threadLiveActivityById={threadLiveActivityById}
@@ -1222,66 +1305,23 @@ export function PrecisionWorkbench({
         onPromoteSpaceToCloud={onPromoteSpaceToCloud}
         cloudTeamMembers={cloudTeamMembers}
         onSelectAgent={onSelectAgent}
+        onAdoptThread={onAdoptThread}
         onHandoffThread={onHandoffThread}
-        onDeleteThread={onDeleteThread}
+        onArchiveAgent={onArchiveAgent}
         relay={resolvedRelay}
         onRelayClick={onRelayClick}
+        resolvedTheme={resolvedTheme}
+        onToggleTheme={() =>
+          setTheme(resolvedTheme === "dark" ? "paper" : "graphite")
+        }
+        accent={accent}
+        onSelectAccent={setAccent}
+        onOpenCommandPalette={onOpenCommandPalette}
         focusNavRequest={focusNavRequest}
         {...sharedSlots}
       />
-    );
-  }
-
-  return (
-    <PrecisionDesktopShell
-      taskRefStore={taskRefStore}
-      threads={threads}
-      activeThreadId={activeThreadId}
-      onSelectThread={onSelectThread}
-      onDeleteThread={onDeleteThread}
-      onRenameThread={onRenameThread}
-      onNewChat={onNewChat}
-      onNewChatInCwd={onNewChatInCwd}
-      onNewTask={onNewTask}
-      onNewMemo={() => dispatchArtifactCreate("memo")}
-      onNewDoc={() => dispatchArtifactCreate("doc")}
-      onNewTable={() => dispatchArtifactCreate("table")}
-      artifactsMode={artifactsMode}
-      onNewAgent={onNewAgent}
-      agents={agents}
-      threadLiveActivityById={threadLiveActivityById}
-      spaces={spaces}
-      unifiedSpaces={unifiedSpaces}
-      orgName={orgName}
-      orgLogo={orgLogo}
-      onRenameOrg={onRenameOrg}
-      onUploadOrgLogo={onUploadOrgLogo}
-      onRemoveOrgLogo={onRemoveOrgLogo}
-      onUploadSpaceLogo={onUploadSpaceLogo}
-      onRemoveSpaceLogo={onRemoveSpaceLogo}
-      activeSpaceId={activeSpaceId}
-      onSelectSpace={onSelectSpace}
-      onCreateSpace={onCreateSpace}
-      onMoveAgentToSpace={onMoveAgentToSpace}
-      cloudSignedIn={cloudSignedIn}
-      onPromoteSpaceToCloud={onPromoteSpaceToCloud}
-      cloudTeamMembers={cloudTeamMembers}
-      onSelectAgent={onSelectAgent}
-      onAdoptThread={onAdoptThread}
-      onHandoffThread={onHandoffThread}
-      onArchiveAgent={onArchiveAgent}
-      relay={resolvedRelay}
-      onRelayClick={onRelayClick}
-      resolvedTheme={resolvedTheme}
-      onToggleTheme={() =>
-        setTheme(resolvedTheme === "dark" ? "paper" : "graphite")
-      }
-      accent={accent}
-      onSelectAccent={setAccent}
-      onOpenCommandPalette={onOpenCommandPalette}
-      focusNavRequest={focusNavRequest}
-      {...sharedSlots}
-    />
+      {dossierEditDialog}
+    </>
   );
 }
 

@@ -42,7 +42,9 @@ import {
   patchTerminalBot,
   sendToBot,
   startAgentRun,
+  switchBotRuntime,
 } from "@/lib/terminalBotsApi";
+import type { BotRuntimeEngine } from "./PrecisionAgentDialogs.web";
 import {
   buildMentionDispatchPrompt,
   resolveAgentHandle,
@@ -1729,6 +1731,41 @@ export function PrecisionLiveBridge({
     };
   }, [cloudWorkspace.baseUrl, handleOpenCloudLink]);
 
+  const handleSwitchAgentRuntime = useCallback(
+    async (
+      agentId: string,
+      options: {
+        agent: BotRuntimeEngine;
+        carryContext: boolean;
+        force?: boolean;
+      },
+    ) => {
+      const result = await switchBotRuntime(agentId, {
+        agent: options.agent,
+        carry_context: options.carryContext,
+        wake: true,
+        ...(options.force ? { force: true } : {}),
+      });
+      await syncFromRealHub();
+      const label =
+        options.agent === "claude"
+          ? "Claude Code"
+          : options.agent === "codex"
+            ? "Codex"
+            : "Antigravity";
+      showNotice(
+        isZh
+          ? result.carried_messages > 0
+            ? `已切换运行引擎为 ${label}（已延续 ${result.carried_messages} 条上下文）`
+            : `已切换运行引擎为 ${label}`
+          : result.carried_messages > 0
+            ? `Switched runtime to ${label} (${result.carried_messages} context messages carried)`
+            : `Switched runtime to ${label}`,
+      );
+    },
+    [isZh, syncFromRealHub],
+  );
+
   const renderChat = useCallback(
     ({
       activeThread,
@@ -2191,6 +2228,7 @@ export function PrecisionLiveBridge({
         onHandoffThread={setHandoffTargetThread}
         onArchiveAgent={archiveAgent}
         onAgentUpdated={updateAgent}
+        onSwitchAgentRuntime={handleSwitchAgentRuntime}
         onStartAgentSession={handleStartAgentSession}
         relay={relayStatus}
         onRelayClick={
