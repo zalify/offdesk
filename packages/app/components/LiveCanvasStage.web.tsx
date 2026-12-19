@@ -493,7 +493,7 @@ function InfiniteCanvasViewport({
           data-canvas-ui="true"
           className="pointer-events-auto absolute right-3 bottom-3 left-3 flex items-center justify-center"
         >
-          <div className="inline-flex max-w-full items-center gap-1 overflow-x-auto rounded-full border border-border bg-surface/95 px-2 py-1 shadow-md backdrop-blur-md [scrollbar-width:none] [&>*]:shrink-0">
+          <div className="inline-flex max-w-full items-center gap-1 overflow-hidden rounded-full border border-border bg-surface/95 px-2 py-1 shadow-md backdrop-blur-md [&>*]:shrink-0">
             {placedBoards.length > 1 ? (
               <>
                 <IconButton

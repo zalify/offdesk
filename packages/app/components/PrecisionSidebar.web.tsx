@@ -584,7 +584,7 @@ export function PrecisionSidebar({
                     {isZh ? "旗下空间（Spaces）" : "Spaces"}
                   </div>
                   {unifiedSpaces.length > 0 ? (
-                    <div className="flex max-h-[240px] flex-col gap-0.5 overflow-y-auto">
+                    <div className="flex flex-col gap-0.5">
                       {unifiedSpaces.map((sp) => {
                         const isSelected = activeSpaceId === sp.id;
                         return (

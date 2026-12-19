@@ -258,7 +258,7 @@ export function PrecisionFileMobileView({
 
       {/* Pinned project shortcuts */}
       {pinnedFolders.length > 0 ? (
-        <div className="flex shrink-0 items-center gap-1.5 overflow-x-auto border-b border-border-outline bg-background px-3 py-1.5">
+        <div className="flex shrink-0 items-center gap-1.5 overflow-x-auto overflow-y-hidden border-b border-border-outline bg-background px-3 py-1.5">
           {pinnedFolders.map((pin) => {
             const active =
               pin.machineId === machineId && currentPath === pin.path;
@@ -282,7 +282,7 @@ export function PrecisionFileMobileView({
       ) : null}
 
       {/* Breadcrumb bar */}
-      <div className="flex shrink-0 items-center gap-1 overflow-x-auto border-b border-border-outline bg-background px-3 py-1.5 font-mono text-[11.5px] text-foreground-muted">
+      <div className="flex shrink-0 items-center gap-1 overflow-x-auto overflow-y-hidden border-b border-border-outline bg-background px-3 py-1.5 font-mono text-[11.5px] text-foreground-muted">
         {parentPath ? (
           <IconButton
             variant="outline"
