@@ -202,12 +202,15 @@ export function PrecisionComputerView({
               key={id}
               data-testid={`computer-section-${id}`}
               aria-pressed={section === id}
+              aria-label={isZh ? meta.zh : meta.en}
+              title={isZh ? meta.zh : meta.en}
               onClick={() => selectSection(id)}
               className={cn("relative gap-1 px-2 sm:gap-1.5 sm:px-2.5", phone && "flex-1")}
             >
               <Icon size={12} strokeWidth={1.8} />
-              <span>{isZh ? meta.zh : meta.en}</span>
-              {count ? (
+              {/* Phone: five tabs fit only as icons, the open one with its name */}
+              {!phone || section === id ? <span>{isZh ? meta.zh : meta.en}</span> : null}
+              {count && (!phone || section === id) ? (
                 <span className="font-mono text-[11px] text-foreground-muted">{count}</span>
               ) : null}
               {id === "terminals" && groups.waiting > 0 ? (

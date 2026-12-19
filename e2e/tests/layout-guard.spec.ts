@@ -569,6 +569,19 @@ test.describe("3-Viewport Touch & Desktop Layout Guard", () => {
       }
     }
 
+    // 电脑 › MCP: five sections in one row, server rows with long commands
+    const computerMcp = page.locator('[data-testid="computer-section-mcp"]').first();
+    if (await computerMcp.isVisible().catch(() => false)) {
+      await computerMcp.click();
+      await page.waitForTimeout(400);
+      allFindings.push(...(await auditLayout(page, "phone/computer-mcp")));
+      if (process.env.LAYOUT_SHOTS) {
+        await page.screenshot({ path: path.join(process.env.LAYOUT_SHOTS, "phone-computer-mcp.png") });
+      }
+      await page.locator('[data-testid="computer-section-files"]').first().click();
+      await page.waitForTimeout(300);
+    }
+
     // Markdown files open rendered, with a 源码 toggle
     await page.getByText("README.md", { exact: true }).first().click();
     await expect(page.locator('[data-testid="precision-file-md-rendered"] h1')).toBeVisible();
