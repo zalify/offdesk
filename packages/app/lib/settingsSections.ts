@@ -5,6 +5,7 @@ export type SettingsSection =
   | "agents"
   | "api-keys"
   | "invites"
+  | "space-invites"
   | "org"
   | "org-people"
   | "space"
@@ -25,12 +26,21 @@ export function visibleSettingsGroups(state: {
   signedIn: boolean;
   hasOrg: boolean;
   hasTeam: boolean;
+  /** Space invitations waiting for this person: their page leads the account group. */
+  invitations?: number;
 }): SettingsGroup[] {
   const groups: SettingsGroup[] = [
     {
       key: "account",
       sections: state.signedIn
-        ? ["account", "notifications", "agents", "api-keys", "invites"]
+        ? [
+            ...((state.invitations ?? 0) > 0 ? (["space-invites"] as const) : []),
+            "account",
+            "notifications",
+            "agents",
+            "api-keys",
+            "invites",
+          ]
         : ["account"],
     },
   ];

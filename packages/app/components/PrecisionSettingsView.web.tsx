@@ -6,6 +6,7 @@ import {
   ChevronRight,
   KeyRound,
   Laptop,
+  MailOpen,
   Plug,
   Settings2,
   UserPlus,
@@ -14,8 +15,10 @@ import {
 } from "lucide-react";
 
 import {
+  Badge,
   Button,
   NavRow,
+  NoticeBanner,
   Select,
   SelectItem,
   SelectPopup,
@@ -42,6 +45,11 @@ import {
   type CloudWebMe,
   type CloudWebTeam,
 } from "@/lib/cloudWebApi";
+import {
+  answerCloudInvitation,
+  useCloudInvitations,
+} from "@/lib/cloudInvitations";
+import type { CloudMyInvitation } from "@/lib/cloudClient";
 import { cn } from "@/lib/cn";
 import { useOdkUiStore, type SettingsSection } from "@/lib/odkUiStore";
 import {
@@ -68,6 +76,7 @@ const SECTION_ICONS: Record<SettingsSection, ReactNode> = {
   agents: <Plug className="size-4" />,
   "api-keys": <KeyRound className="size-4" />,
   invites: <UserPlus className="size-4" />,
+  "space-invites": <MailOpen className="size-4" />,
   org: <Building2 className="size-4" />,
   "org-people": <Users className="size-4" />,
   space: <Settings2 className="size-4" />,
@@ -143,7 +152,45 @@ export function PrecisionSettingsView({
     [org, teams],
   );
 
-  const groups = visibleSettingsGroups({ signedIn, hasOrg: Boolean(org), hasTeam: Boolean(team) });
+  const invitations = useCloudInvitations();
+  const [answering, setAnswering] = useState<string | null>(null);
+  const [inviteError, setInviteError] = useState<string | null>(null);
+  const answerInvitation = useCallback(
+    async (invitation: CloudMyInvitation, accept: boolean) => {
+      setAnswering(invitation.id);
+      setInviteError(null);
+      try {
+        const joined = await answerCloudInvitation(invitation, accept);
+        if (accept) {
+          await onWorkspaceChanged();
+          if (joined?.id) {
+            setPickedTeamId(joined.id);
+            setSection("space-members");
+          }
+        }
+      } catch (err) {
+        setInviteError(
+          err instanceof Error && /404|INVITATION_NOT_FOUND/.test(err.message)
+            ? isZh
+              ? "这个邀请已经失效（过期、被撤回或已处理）"
+              : "This invitation is no longer valid"
+            : err instanceof Error
+              ? err.message
+              : String(err),
+        );
+      } finally {
+        setAnswering(null);
+      }
+    },
+    [isZh, onWorkspaceChanged, setSection],
+  );
+
+  const groups = visibleSettingsGroups({
+    signedIn,
+    hasOrg: Boolean(org),
+    hasTeam: Boolean(team),
+    invitations: invitations.length,
+  });
   const visible = new Set(groups.flatMap((g) => g.sections));
   // Wide: a page is always open; a section that can't show falls back to the device
   const current: SettingsSection | null = section && visible.has(section) ? section : null;
@@ -163,6 +210,59 @@ export function PrecisionSettingsView({
   const renderPage = (key: SettingsSection): ReactNode => {
     if (key === "device") return deviceContent;
     if (key === "account" && !signedIn) return cloudConnectPanel;
+    if (key === "space-invites") {
+      return (
+        <div className="flex flex-col gap-3" data-testid="precision-settings-space-invites">
+          {inviteError ? (
+            <NoticeBanner tone="danger" title={inviteError} />
+          ) : null}
+          {invitations.length === 0 ? (
+            <div className="py-10 text-center text-sm text-muted-foreground">
+              {isZh ? "没有待处理的邀请" : "No invitations waiting"}
+            </div>
+          ) : (
+            invitations.map((inv) => (
+              <NoticeBanner
+                key={inv.id}
+                data-testid="precision-space-invite-banner"
+                tone="brand"
+                icon={<MailOpen className="size-[15px] text-brand" />}
+                title={
+                  isZh
+                    ? `${inv.inviter} 邀请你加入「${inv.team}」`
+                    : `${inv.inviter} invited you to ${inv.team}`
+                }
+                description={[
+                  inv.org,
+                  inv.role === "admin" ? (isZh ? "管理员" : "Admin") : isZh ? "成员" : "Member",
+                ]
+                  .filter(Boolean)
+                  .join(" · ")}
+                actions={
+                  <>
+                    <Button
+                      size="sm"
+                      disabled={answering === inv.id}
+                      onClick={() => void answerInvitation(inv, true)}
+                    >
+                      {isZh ? "加入" : "Join"}
+                    </Button>
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      disabled={answering === inv.id}
+                      onClick={() => void answerInvitation(inv, false)}
+                    >
+                      {isZh ? "拒绝" : "Decline"}
+                    </Button>
+                  </>
+                }
+              />
+            ))
+          )}
+        </div>
+      );
+    }
     if (!me) {
       return (
         <div className="py-10 text-center text-sm text-muted-foreground">
@@ -298,7 +398,14 @@ export function PrecisionSettingsView({
               active={(current ?? "device") === key}
               leading={SECTION_ICONS[key]}
               trailing={
-                <ChevronRight className="size-3.5 text-foreground-muted @2xl:hidden" />
+                <span className="flex items-center gap-1.5">
+                  {key === "space-invites" ? (
+                    <Badge variant="warning" size="sm">
+                      {invitations.length}
+                    </Badge>
+                  ) : null}
+                  <ChevronRight className="size-3.5 text-foreground-muted @2xl:hidden" />
+                </span>
               }
               onClick={() => setSection(key)}
               data-testid={`precision-settings-nav-${key}`}
@@ -380,6 +487,7 @@ const SECTION_LABELS: Record<SettingsSection, [string, string]> = {
   agents: ["连接智能体", "Connect agents"],
   "api-keys": ["API Key", "API keys"],
   invites: ["内测邀请", "Beta invites"],
+  "space-invites": ["Space 邀请", "Space invitations"],
   org: ["组织设置", "Organization"],
   "org-people": ["组织成员", "People"],
   space: ["Space 设置", "Space settings"],

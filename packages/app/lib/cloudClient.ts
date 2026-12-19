@@ -174,6 +174,17 @@ export interface UseCloudWorkspaceOptions {
   initialConfig?: CloudClientConfig
 }
 
+/** An invitation to a Space (Cloud team) waiting for the signed-in address. */
+export interface CloudMyInvitation {
+  id: string
+  role: string
+  expiresAt: string
+  teamId: string
+  team: string
+  org: string | null
+  inviter: string
+}
+
 export interface CloudWorkspaceSnapshot {
   status: CloudWorkspaceStatus
   isPreview: boolean
@@ -692,6 +703,34 @@ export class CloudClient {
       role: m.role ?? null,
       image: m.image ?? null,
     }))
+  }
+
+  /**
+   * Space (team) invitations waiting for the signed-in address. A Cloud without the
+   * route (before it was added) has none to show.
+   */
+  async listMyInvitations(): Promise<CloudMyInvitation[]> {
+    try {
+      const payload = await this.requestDirectJson<{ invitations?: CloudMyInvitation[] }>(
+        'GET',
+        '/me/invitations',
+      )
+      return Array.isArray(payload?.invitations) ? payload.invitations : []
+    } catch (error) {
+      if (error instanceof CloudApiError && error.status === 404) return []
+      throw error
+    }
+  }
+
+  /** Accept (joins the Space and its org) or decline an invitation to this address. */
+  async answerInvitation(
+    invitationId: string,
+    accept: boolean,
+  ): Promise<{ team?: { id: string; role: string } }> {
+    return await this.requestDirectJson<{ team?: { id: string; role: string } }>(
+      'POST',
+      `/me/invitations/${encodeURIComponent(invitationId)}/${accept ? 'accept' : 'reject'}`,
+    )
   }
 
   /** Rename an org (`:org` is its id or slug); owners and admins only. */
