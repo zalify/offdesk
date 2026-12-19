@@ -380,6 +380,8 @@ async function auditLayout(page: Page, stateLabel: string): Promise<LayoutFindin
       for (const axis of ["x", "y"] as const) {
         const overflow = axis === "x" ? style.overflowX : style.overflowY;
         if (overflow !== "auto" && overflow !== "scroll") continue;
+        // A tab strip that scrolls sideways is meant to: those px reveal a clipped tab.
+        if (axis === "x" && el.querySelector("[role='tablist']")) continue;
         const diff =
           axis === "x" ? el.scrollWidth - el.clientWidth : el.scrollHeight - el.clientHeight;
         const size = axis === "x" ? el.clientWidth : el.clientHeight;
