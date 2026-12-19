@@ -2160,6 +2160,7 @@ export function PrecisionLiveBridge({
     },
     [
       hubChat.hubStatus.machineId,
+      hubSnapshot?.side_chats,
       isZh,
       messagesByThread,
       primaryMachine?.id,
