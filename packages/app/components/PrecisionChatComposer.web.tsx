@@ -41,6 +41,7 @@ import {
   getComposerEngineSpec,
   isDestructiveSlashCommand,
   readThreadComposerPrefs,
+  resolveEffectiveModelAndEffort,
   writeThreadComposerPrefs,
   type SessionUsageSummary,
 } from "@/lib/composerEngineControls";
@@ -1001,11 +1002,28 @@ export function PrecisionChatComposer({
             .trim() || undefined
         : undefined;
     try {
-      const usageLabel =
+      const usagePercent =
         typeof sessionUsage?.contextPercent === "number" &&
         Number.isFinite(sessionUsage.contextPercent)
-          ? `${Math.round(sessionUsage.contextPercent)}%`
+          ? Math.max(0, Math.min(100, sessionUsage.contextPercent))
           : undefined;
+      const usageLabel =
+        usagePercent !== undefined ? `${Math.round(usagePercent)}%` : undefined;
+      // Show the model / effort actually in use (live session > saved > default),
+      // not an empty value that the native sheet renders as "Model" / "Effort".
+      const resolved = engineSpec
+        ? resolveEffectiveModelAndEffort({
+            spec: engineSpec,
+            liveModel: sessionUsage?.model,
+            pendingModel,
+            savedModel: enginePrefs.model,
+            pendingEffort,
+            savedEffort: enginePrefs.effort,
+            isZh,
+          })
+        : null;
+      const shownModel = resolved?.activeModelId || enginePrefs.model;
+      const shownEffort = resolved?.activeEffortId || enginePrefs.effort;
       const result = await openNativeIosComposer({
         placeholder: composerPlaceholder,
         text: composerValue,
@@ -1018,24 +1036,26 @@ export function PrecisionChatComposer({
           label: m.label,
           shortLabel: m.shortLabel,
         })),
-        selectedModel: enginePrefs.model,
+        selectedModel: shownModel,
         efforts: engineSpec?.efforts.map((e) => ({
           id: e.id,
           label: e.label,
           shortLabel: e.shortLabel,
         })),
-        selectedEffort: enginePrefs.effort,
+        selectedEffort: shownEffort,
         slashCommands: engineSpec?.slashCommands.map((c) => ({
           id: c.id,
           command: c.command,
           label: isZh ? c.labelZh : c.labelEn,
         })),
         usageLabel,
+        usagePercent,
       });
-      if (result.selectedModel && result.selectedModel !== enginePrefs.model) {
+      // Only a choice made in the sheet switches anything.
+      if (result.selectedModel && result.selectedModel !== shownModel) {
         handleSelectModel(result.selectedModel);
       }
-      if (result.selectedEffort && result.selectedEffort !== enginePrefs.effort) {
+      if (result.selectedEffort && result.selectedEffort !== shownEffort) {
         handleSelectEffort(result.selectedEffort);
       }
       if (result.slashCommand) {
@@ -1126,8 +1146,11 @@ export function PrecisionChatComposer({
     onAttachNoticeChange,
     onComposerChange,
     onSend,
-  onRetrySend,
+    onRetrySend,
+    pendingEffort,
+    pendingModel,
     sessionUsage?.contextPercent,
+    sessionUsage?.model,
   ]);
 
   return (
