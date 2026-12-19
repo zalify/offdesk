@@ -173,7 +173,7 @@ export function PrecisionMcpServersView({
         <NoticeBanner
           tone="danger"
           data-testid="precision-mcp-error-banner"
-          title={mcpErrorText(error)}
+          title={mcpErrorText(error, isZh)}
         />
       ) : null}
 
@@ -215,7 +215,7 @@ export function PrecisionMcpServersView({
             try {
               last = await addMcpServer(machineId, agent, name, spec);
             } catch (err) {
-              failed.push(`${AGENT_LABEL[agent]}：${mcpErrorText(err)}`);
+              failed.push(`${AGENT_LABEL[agent]}：${mcpErrorText(err, isZh)}`);
             }
           }
           if (last) setSharedQueryData(queryKey, last, EMPTY);

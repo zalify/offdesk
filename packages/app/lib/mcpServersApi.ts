@@ -73,9 +73,15 @@ export function removeMcpServer(
   );
 }
 
-/** The hub's refusal text without the `503: ` status prefix ApiError adds. */
-export function mcpErrorText(error: unknown): string {
+/**
+ * The hub's refusal text without the `503: ` status prefix ApiError adds. A hub from
+ * before these routes answers a bare 404/405.
+ */
+export function mcpErrorText(error: unknown, isZh = false): string {
   const text = error instanceof Error ? error.message : String(error ?? "");
+  if (/^40[45]:\s*(not found)?\s*$/i.test(text.trim())) {
+    return isZh ? "升级 Hub 后才能在这里管理 MCP 服务" : "Update the Hub to manage MCP servers here";
+  }
   return text.replace(/^\d{3}:\s*/, "").trim() || text;
 }
 

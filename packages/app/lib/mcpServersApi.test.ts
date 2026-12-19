@@ -81,5 +81,6 @@ describe("display helpers", () => {
       "https://x",
     );
     expect(mcpErrorText(new Error("503: The machine is offline"))).toBe("The machine is offline");
+    expect(mcpErrorText(new Error("404: "), true)).toBe("升级 Hub 后才能在这里管理 MCP 服务");
   });
 });
