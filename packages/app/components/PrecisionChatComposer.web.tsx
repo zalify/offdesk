@@ -1344,7 +1344,7 @@ export function PrecisionChatComposer({
           ) : (
           <div
             className={cn(
-              "flex flex-col rounded-2xl border bg-clip-padding shadow-sm transition-all duration-150 focus-within:border-foreground/30 focus-within:ring-[3px] focus-within:ring-foreground/[0.08]",
+              "flex flex-col rounded-2xl border bg-clip-padding shadow-lg/5 transition-all duration-150 focus-within:border-foreground/30 focus-within:ring-[3px] focus-within:ring-foreground/[0.08]",
               isDragging
                 ? "border-brand bg-brand-soft"
                 : "border-border bg-surface",

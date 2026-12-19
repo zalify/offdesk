@@ -92,6 +92,13 @@ export function isTauriIos(): boolean {
   return navigator.platform === "MacIntel" && (navigator.maxTouchPoints ?? 0) > 1;
 }
 
+/**
+ * iOS shells ship a native UITabBar and composer sheet, but the web dock and
+ * composer are what we design and update over the air, so iOS uses them too.
+ * Flip back to `true` to bring the native controls back on shells that have them.
+ */
+export const NATIVE_IOS_CHROME = false;
+
 const KEYBOARD_SHRINK_THRESHOLD_PX = 120;
 
 function detectVisualViewportKeyboardOpen(): boolean {
@@ -119,7 +126,8 @@ export function useNativeIosTabBar(
   const onSelectRef = useRef(options.onSelect);
   onSelectRef.current = options.onSelect;
 
-  const effectiveVisible = options.visible && suppressedCount === 0;
+  const effectiveVisible =
+    NATIVE_IOS_CHROME && options.visible && suppressedCount === 0;
 
   const itemsSignature = options.items
     .map((item) => `${item.id}:${item.title}:${item.icon}`)
@@ -250,5 +258,5 @@ export function useNativeIosTabBar(
   const tabBarHeight =
     nativeActive && effectiveVisible && !keyboardOpen ? measuredHeight : 0;
 
-  return { nativeActive, tabBarHeight };
+  return { nativeActive: NATIVE_IOS_CHROME && nativeActive, tabBarHeight };
 }

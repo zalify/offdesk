@@ -2453,32 +2453,45 @@ export function PrecisionMobileShell({
                 : renderSettings?.({ onClose: () => setActiveNav("chat") })}
       </main>
 
-      {/* 5-tab bottom navigation bar (hidden on iOS when native Swift UITabBar is active) */}
+      {/* Floating 5-tab dock (hidden on iOS only when an old native UITabBar is active) */}
       {!iosTabBar.nativeActive ? (
         <nav
           aria-label="Mobile navigation"
+          data-testid="precision-mobile-dock"
           className={cn(
-            "grid shrink-0 grid-cols-5 border-t border-border-outline bg-background px-2 py-1.5",
-            !nativeSafeAreaHandled && "pb-[max(8px,env(safe-area-inset-bottom))]",
+            "shrink-0 px-3 pt-1.5",
+            nativeSafeAreaHandled
+              ? "pb-2.5"
+              : "pb-[max(10px,env(safe-area-inset-bottom))]",
           )}
         >
-          {navItems.map(({ id, label, icon: Icon }) => {
-            const active = activeNav === id;
-            return (
-              <UnstyledAction
-                key={id}
-                data-testid={`precision-nav-${id}`}
-                onClick={() => handleSelectNav(id)}
-                className={cn(
-                  "flex min-h-[44px] flex-col items-center justify-center gap-0.5 rounded-lg text-[11px] font-medium",
-                  active ? "text-brand" : "text-foreground-muted",
-                )}
-              >
-                <Icon size={18} strokeWidth={active ? 2 : 1.75} />
-                <span>{label}</span>
-              </UnstyledAction>
-            );
-          })}
+          <div className="mx-auto grid max-w-md grid-cols-5 gap-0.5 rounded-full border bg-popover p-1 not-dark:bg-clip-padding shadow-lg/5 dark:bg-input/32">
+            {navItems.map(({ id, label, icon: Icon }) => {
+              const active = activeNav === id;
+              return (
+                <UnstyledAction
+                  key={id}
+                  data-testid={`precision-nav-${id}`}
+                  data-active={active ? "" : undefined}
+                  aria-current={active ? "page" : undefined}
+                  onClick={() => handleSelectNav(id)}
+                  className={cn(
+                    "flex h-12 min-w-0 flex-col items-center justify-center gap-1 rounded-full text-[11px] leading-none font-medium transition-colors",
+                    active
+                      ? "bg-accent text-foreground"
+                      : "text-muted-foreground hover:text-foreground",
+                  )}
+                >
+                  <span
+                    className={cn("flex size-5 items-center justify-center", active && "text-primary")}
+                  >
+                    <Icon size={19} strokeWidth={active ? 2 : 1.75} />
+                  </span>
+                  <span className="max-w-full truncate px-1">{label}</span>
+                </UnstyledAction>
+              );
+            })}
+          </div>
         </nav>
       ) : null}
 
