@@ -31,6 +31,7 @@ export const odkQueryKeys = {
   taskAiSettings: () => ["odk", "hub", "task-ai-settings"] as const,
   workspaceLogos: () => ["odk", "hub", "workspace-logos"] as const,
   threadForks: () => ["odk", "hub", "thread-forks"] as const,
+  computerSections: () => ["odk", "hub", "computer-sections"] as const,
   agentDossier: (agentId: string) => ["odk", "hub", "agent-dossier", agentId] as const,
   remoteFilesDir: (machineId: string, path: string, showHidden: boolean) =>
     ["odk", "hub", "remote-files-dir", machineId, path, showHidden] as const,

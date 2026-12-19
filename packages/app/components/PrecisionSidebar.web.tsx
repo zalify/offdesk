@@ -15,6 +15,7 @@ import {
   Copy,
   FileText,
   Folder,
+  Monitor,
   FolderPlus,
   FolderTree,
   GitBranch,
@@ -127,7 +128,7 @@ const NAV_ICONS: Record<
   bots: Sparkles,
   tasks: CheckSquare,
   docs: Shapes,
-  files: Folder,
+  files: Monitor,
 };
 
 const AGENT_PRESENCE_TONES: Record<

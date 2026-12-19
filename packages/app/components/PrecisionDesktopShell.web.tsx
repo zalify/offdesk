@@ -444,6 +444,8 @@ export interface PrecisionDesktopShellProps {
   renderFiles?: (ctx: {
     activeThread: LocalAgentTaskRecord | null;
     surface: "stage" | "nav";
+    /** Given only by the nav page (电脑); opens a thread in chat. */
+    onOpenThread?: (threadId: string) => void;
   }) => ReactNode;
   renderTerminal?: (ctx: { activeThread: LocalAgentTaskRecord | null }) => ReactNode;
   renderMultiList?: (ctx: {
@@ -1374,7 +1376,11 @@ export function PrecisionDesktopShell({
               )
             ) : activeNav === "files" ? (
               renderFiles ? (
-                renderFiles({ activeThread, surface: "nav" })
+                renderFiles({
+                  activeThread,
+                  surface: "nav",
+                  onOpenThread: handleOpenThreadById,
+                })
               ) : (
                 <div className={SLOT_EMPTY_CLASS}>{t("nav.files")}</div>
               )

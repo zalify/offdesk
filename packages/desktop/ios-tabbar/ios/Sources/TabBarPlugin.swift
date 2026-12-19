@@ -293,9 +293,10 @@ final class OffdeskTabBarPlugin: Plugin, UITabBarDelegate {
           ?? UIImage(systemName: "square.stack.3d.up.fill", withConfiguration: selectedConfig)
       )
     case "files":
+      // The "files" tab is the 电脑 (Computer) page.
       return (
-        UIImage(systemName: "folder", withConfiguration: config),
-        UIImage(systemName: "folder.fill", withConfiguration: selectedConfig)
+        UIImage(systemName: "desktopcomputer", withConfiguration: config),
+        UIImage(systemName: "desktopcomputer", withConfiguration: selectedConfig)
       )
     default:
       return (

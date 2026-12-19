@@ -60,6 +60,7 @@ import {
   type PinnedFolderItem,
   type PrecisionFileNode,
 } from "./PrecisionFilesView.web";
+import { PrecisionComputerView } from "./PrecisionComputerView.web";
 import { resolveMobileFormFactor } from "@/lib/mobileFormFactor";
 import { PrecisionAppearancePanel } from "./PrecisionAppearancePanel.web";
 import { PrecisionCloudConnectPanel } from "./PrecisionCloudConnectPanel.web";
@@ -720,8 +721,37 @@ export function PrecisionWorkbench({
     renderFiles: (opts: {
       activeThread: LocalAgentTaskRecord | null;
       surface: "stage" | "nav";
+      /** Set by the nav page: render the 电脑 page (files is one of its sections). */
+      onOpenThread?: (threadId: string) => void;
     }) =>
-      hubConnected ? (
+      hubConnected && opts.onOpenThread ? (
+        <PrecisionComputerView
+          machines={filesMachines ?? []}
+          initialMachineId={opts.activeThread?.machineId ?? filesMachines?.[0]?.id}
+          threads={threads ?? []}
+          hubConnected={hubConnected}
+          isZh={isZh}
+          phone={formFactor === "phone"}
+          onOpenThread={opts.onOpenThread}
+          renderFiles={(machineId) => (
+            <PrecisionFilesView
+              key={`computer-files:${machineId}`}
+              mode={formFactor === "phone" ? "mobile" : "full"}
+              liveMode={Boolean(filesMachines && filesMachines.length > 0)}
+              machines={filesMachines}
+              initialMachineId={machineId}
+              initialRootPath={
+                opts.activeThread?.machineId === machineId ? opts.activeThread?.cwd || "~" : "~"
+              }
+              pinnedFolders={filesPinnedFolders}
+              treesByMachine={filesTreesByMachine}
+              hideMachinePicker
+              onReferenceInChat={onReferenceFileInChat}
+              onStartAgentHere={(dirPath, mId) => onStartAgentInFolder?.(mId, dirPath)}
+            />
+          )}
+        />
+      ) : hubConnected ? (
         opts.surface === "stage" && focusedFileTarget ? (
           <PrecisionRemoteFilePreview
             machineId={focusedFileTarget.machineId}

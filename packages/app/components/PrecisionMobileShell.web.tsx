@@ -16,6 +16,7 @@ import {
   MoreHorizontal,
   PanelRight,
   Pencil,
+  Monitor,
   Plus,
   RefreshCw,
   Settings,
@@ -185,6 +186,8 @@ export interface PrecisionMobileShellProps {
   renderFiles?: (ctx: {
     activeThread: LocalAgentTaskRecord | null;
     surface: "stage" | "nav";
+    /** Given only by the nav page (电脑); opens a thread in chat. */
+    onOpenThread?: (threadId: string) => void;
   }) => ReactNode;
   renderTerminal?: (ctx: { activeThread: LocalAgentTaskRecord | null }) => ReactNode;
   renderMultiList?: (ctx: {
@@ -363,7 +366,7 @@ export function PrecisionMobileShell({
       { id: "bots", title: isZh ? "智能体" : "Agents", icon: "bots" },
       { id: "tasks", title: isZh ? "任务" : "Tasks", icon: "tasks" },
       { id: "docs", title: isZh ? "产出" : "Artifacts", icon: "shapes" },
-      { id: "files", title: isZh ? "文件" : "Files", icon: "files" },
+      { id: "files", title: isZh ? "电脑" : "Computer", icon: "files" },
     ],
     [isZh],
   );
@@ -595,6 +598,12 @@ export function PrecisionMobileShell({
     [activeAgent, agents, isFoldable, selectedAgentId],
   );
 
+  const openThreadFromNav = (id: string) => {
+    const matched = sortedThreads.find((r) => r.id === id || r.ref === id);
+    if (matched) onSelectThread(matched);
+    setActiveNav("chat");
+  };
+
   const navItems: {
     id: "chat" | "bots" | "tasks" | "docs" | "files";
     label: string;
@@ -604,7 +613,7 @@ export function PrecisionMobileShell({
     { id: "bots", label: isZh ? "智能体" : "Agents", icon: Sparkles },
     { id: "tasks", label: isZh ? "任务" : "Tasks", icon: CheckSquare },
     { id: "docs", label: isZh ? "产出" : "Artifacts", icon: Shapes },
-    { id: "files", label: isZh ? "文件" : "Files", icon: Folder },
+    { id: "files", label: isZh ? "电脑" : "Computer", icon: Monitor },
   ];
 
   // Slide-over drawer backed by official Coss UI Sheet (native slide motion + Esc + backdrop blur)
@@ -1981,7 +1990,11 @@ export function PrecisionMobileShell({
                 : activeNav === "docs"
                   ? renderTaskDoc?.({ mode: "doc", activeThread, surface: "nav" })
                   : activeNav === "files"
-                    ? renderFiles?.({ activeThread, surface: "nav" })
+                    ? renderFiles?.({
+                        activeThread,
+                        surface: "nav",
+                        onOpenThread: openThreadFromNav,
+                      })
                     : renderSettings?.({ onClose: () => setActiveNav("chat") })}
             </div>
           )}
@@ -2123,8 +2136,8 @@ export function PrecisionMobileShell({
                           (mobileThreadTitle || "Offdesk")
                         : activeNav === "files"
                           ? isZh
-                            ? "文件"
-                            : "Files"
+                            ? "电脑"
+                            : "Computer"
                           : isZh
                             ? "设置"
                             : "Settings"}
@@ -2308,7 +2321,11 @@ export function PrecisionMobileShell({
             : activeNav === "docs"
               ? renderTaskDoc?.({ mode: "doc", activeThread, surface: "nav" })
               : activeNav === "files"
-                ? renderFiles?.({ activeThread, surface: "stage" })
+                ? renderFiles?.({
+                    activeThread,
+                    surface: "stage",
+                    onOpenThread: openThreadFromNav,
+                  })
                 : renderSettings?.({ onClose: () => setActiveNav("chat") })}
       </main>
 

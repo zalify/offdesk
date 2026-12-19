@@ -73,6 +73,8 @@ export interface PrecisionFilesViewProps {
   onOpenInTerminal?: (dirPath: string, machineId: string) => void;
   onStartAgentHere?: (dirPath: string, machineId: string) => void;
   onUpload?: (dirPath: string, machineId: string) => void;
+  /** The 电脑 page has its own computer switcher above this view. */
+  hideMachinePicker?: boolean;
   className?: string;
 }
 
@@ -89,6 +91,7 @@ export function PrecisionFilesView({
   onReferenceInChat,
   onStartAgentHere,
   onUpload,
+  hideMachinePicker = false,
   className,
 }: PrecisionFilesViewProps) {
   const { locale, t } = useI18n();
@@ -551,7 +554,7 @@ export function PrecisionFilesView({
         className={className}
         isZh={isZh}
         liveMode={liveMode}
-        machines={machines}
+        machines={hideMachinePicker ? [] : machines}
         machineId={machineId}
         currentPath={currentPath}
         pinnedFolders={pinnedFolders}
@@ -603,7 +606,7 @@ export function PrecisionFilesView({
         isInline={isInline}
         isZh={isZh}
         liveMode={liveMode}
-        machines={machines}
+        machines={hideMachinePicker ? [] : machines}
         machineId={machineId}
         activeMachine={activeMachine}
         currentPath={currentPath}
