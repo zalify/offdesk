@@ -520,6 +520,16 @@
   height: 6px;
 }
 
+/* Touch screens scroll with overlay indicators. Android WebView turns a styled
+   ::-webkit-scrollbar into a classic 6px gutter that pushes content off-center,
+   so drop it there. */
+@media (hover: none) and (pointer: coarse) {
+  *::-webkit-scrollbar {
+    width: 0;
+    height: 0;
+  }
+}
+
 *::-webkit-scrollbar-track,
 *::-webkit-scrollbar-corner {
   background: transparent;
