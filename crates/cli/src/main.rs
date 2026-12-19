@@ -4055,6 +4055,16 @@ mod tests {
             parse(&["rule", "propose", "never", "force-push"]).unwrap().command,
             Commands::Rule { action: commands::dossier::RuleAction::Propose { .. } }
         ));
+        assert!(matches!(
+            parse(&["rule", "edit", "ab12", "only", "touch", "this", "account"]).unwrap().command,
+            Commands::Rule { action: commands::dossier::RuleAction::Edit { ref id, ref text } }
+                if id == "ab12" && text.len() == 4
+        ));
+        assert!(matches!(
+            parse(&["rule", "rm", "ab12"]).unwrap().command,
+            Commands::Rule { action: commands::dossier::RuleAction::Remove { ref id } } if id == "ab12"
+        ));
+        assert!(parse(&["rule", "edit", "ab12"]).is_err(), "edit needs the new text");
         assert!(matches!(parse(&["soul", "show"]).unwrap().command, Commands::Soul { .. }));
         assert!(matches!(parse(&["journal", "--limit", "5"]).unwrap().command, Commands::Journal { limit: 5 }));
         match parse(&["ask", "Ship it?", "--option", "A", "--option", "B", "--recommended", "A", "--item", "4", "--no-free-text"])
