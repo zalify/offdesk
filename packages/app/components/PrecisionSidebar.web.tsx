@@ -69,6 +69,14 @@ import {
   resolveConversationAgent,
 } from "./PrecisionAgentIcon.web";
 import type { ThreadLiveActivity } from "@/lib/threadLiveActivity";
+import {
+  EMPTY_THREAD_FORKS,
+  forkChildRowClass,
+  formatForkRowLabel,
+  nestForkedThreads,
+  resolveThreadParents,
+  type ThreadForkMap,
+} from "@/lib/threadForks";
 import { SidebarThreadMetaRow } from "./PrecisionThreadActivity.web";
 import {
   ActionChip,
@@ -170,6 +178,8 @@ export interface PrecisionSidebarProps {
   onOpenPixelOffice?: () => void;
   agentByTerminalId?: ReadonlyMap<string, PrecisionAgentMember>;
   threadLiveActivityById?: ReadonlyMap<string, ThreadLiveActivity>;
+  /** Temporary engine-switch links (child → parent) used to nest chats. */
+  threadForks?: ThreadForkMap;
   activeThread: LocalAgentTaskRecord | null;
   regularThreads: readonly LocalAgentTaskRecord[];
   formatThreadRef: (record: LocalAgentTaskRecord) => string;
@@ -231,6 +241,7 @@ export function PrecisionSidebar({
   onOpenPixelOffice,
   agentByTerminalId,
   threadLiveActivityById,
+  threadForks,
   activeThread,
   regularThreads,
   formatThreadRef,
@@ -432,6 +443,14 @@ export function PrecisionSidebar({
   const orderedFlatThreads = useMemo(
     () => sortThreadsByMode(scopedThreads, threadSortMode),
     [scopedThreads, threadSortMode],
+  );
+  const threadParentById = useMemo(
+    () => resolveThreadParents(regularThreads, threadForks ?? EMPTY_THREAD_FORKS),
+    [regularThreads, threadForks],
+  );
+  const flatThreadEntries = useMemo(
+    () => nestForkedThreads(orderedFlatThreads, threadParentById),
+    [orderedFlatThreads, threadParentById],
   );
 
   const toggleProjectCollapsed = useCallback((projectKey: string) => {
@@ -1362,12 +1381,14 @@ export function PrecisionSidebar({
                                 </div>
                               ) : null}
 
-                              {wt.threads.map((record) => {
+                              {nestForkedThreads(wt.threads, threadParentById).map(({ record: record, depth, isLastChild }) => {
                                 const isActive = activeThread?.id === record.id;
                                 const linkedRef =
                                   record.cloudBinding?.cloudRef ?? null;
                                 const agentBrand = resolveConversationAgent(record);
                                 const cleanTitle = cleanConversationTitle(record.title);
+                                const isFork = depth === 1;
+                                const forkLabel = isFork ? formatForkRowLabel(record, isZh) : null;
                                 const ownerAgent =
                                   agentByTerminalId?.get(record.id) ?? null;
                                 const liveActivity =
@@ -1384,6 +1405,7 @@ export function PrecisionSidebar({
                                     active={isActive}
                                     className={cn(
                                       "px-2 text-[13px]",
+                                      isFork && forkChildRowClass(isLastChild),
                                       (ownerAgent || liveActivity) && "h-auto py-1.5",
                                     )}
                                     data-active={isActive ? "true" : "false"}
@@ -1422,7 +1444,8 @@ export function PrecisionSidebar({
                                   >
                                     <span className="flex min-w-0 flex-1 flex-col">
                                       <span className="flex min-w-0 items-center gap-1.5">
-                                        {linkedRef &&
+                                        {!isFork &&
+                                        linkedRef &&
                                         !cleanTitle
                                           .toUpperCase()
                                           .startsWith(linkedRef.toUpperCase()) ? (
@@ -1438,11 +1461,11 @@ export function PrecisionSidebar({
                                           </span>
                                         ) : null}
                                         <span className="min-w-0 flex-1 truncate">
-                                          {cleanTitle}
+                                          {forkLabel ?? cleanTitle}
                                         </span>
                                       </span>
                                       <SidebarThreadMetaRow
-                                        ownerAgent={ownerAgent}
+                                        ownerAgent={isFork ? null : ownerAgent}
                                         liveActivity={liveActivity}
                                         testId={`precision-thread-agent-${record.ref}`}
                                       />
@@ -1457,11 +1480,13 @@ export function PrecisionSidebar({
                     </div>
                   );
                 })
-              : orderedFlatThreads.map((record) => {
+              : flatThreadEntries.map(({ record: record, depth, isLastChild }) => {
                   const isActive = activeThread?.id === record.id;
                   const linkedRef = record.cloudBinding?.cloudRef ?? null;
                   const agentBrand = resolveConversationAgent(record);
                   const cleanTitle = cleanConversationTitle(record.title);
+                  const isFork = depth === 1;
+                  const forkLabel = isFork ? formatForkRowLabel(record, isZh) : null;
                   const ownerAgent = agentByTerminalId?.get(record.id) ?? null;
                   const liveActivity =
                     threadLiveActivityById?.get(record.id) ?? null;
@@ -1477,6 +1502,7 @@ export function PrecisionSidebar({
                       active={isActive}
                       className={cn(
                         "text-[13px]",
+                        isFork && forkChildRowClass(isLastChild),
                         (ownerAgent || liveActivity) && "h-auto py-1.5",
                       )}
                       data-active={isActive ? "true" : "false"}
@@ -1512,7 +1538,8 @@ export function PrecisionSidebar({
                     >
                       <span className="flex min-w-0 flex-1 flex-col">
                         <span className="flex min-w-0 items-center gap-1.5">
-                          {linkedRef &&
+                          {!isFork &&
+                          linkedRef &&
                           !cleanTitle
                             .toUpperCase()
                             .startsWith(linkedRef.toUpperCase()) ? (
@@ -1526,11 +1553,11 @@ export function PrecisionSidebar({
                             </span>
                           ) : null}
                           <span className="min-w-0 flex-1 truncate">
-                            {cleanTitle}
+                            {forkLabel ?? cleanTitle}
                           </span>
                         </span>
                         <SidebarThreadMetaRow
-                          ownerAgent={ownerAgent}
+                          ownerAgent={isFork ? null : ownerAgent}
                           liveActivity={liveActivity}
                           testId={`precision-thread-agent-${record.ref}`}
                         />

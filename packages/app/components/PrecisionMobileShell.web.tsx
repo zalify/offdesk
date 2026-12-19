@@ -37,6 +37,14 @@ import { formatRuntimeDisplayName } from "@/lib/conversationRuntimeSwitch";
 import { cn } from "@/lib/cn";
 import { useOdkUiStore } from "@/lib/odkUiStore";
 import type { ThreadLiveActivity } from "@/lib/threadLiveActivity";
+import {
+  EMPTY_THREAD_FORKS,
+  forkChildRowClass,
+  formatForkRowLabel,
+  nestForkedThreads,
+  resolveThreadParents,
+  type ThreadForkMap,
+} from "@/lib/threadForks";
 import { SidebarThreadMetaRow } from "./PrecisionThreadActivity.web";
 import { useVisualViewport } from "@/lib/hooks";
 import { useI18n } from "@/lib/i18n";
@@ -120,6 +128,8 @@ export interface PrecisionMobileShellProps {
   onNewAgent?: () => void;
   agents?: readonly PrecisionAgentMember[];
   threadLiveActivityById?: ReadonlyMap<string, ThreadLiveActivity>;
+  /** Temporary engine-switch links (child → parent) used to nest chats. */
+  threadForks?: ThreadForkMap;
   spaces?: readonly SpaceInfo[];
   unifiedSpaces?: readonly UnifiedSpace[];
   orgName?: string;
@@ -199,6 +209,7 @@ export function PrecisionMobileShell({
   onNewAgent,
   agents = [],
   threadLiveActivityById,
+  threadForks,
   spaces = [],
   unifiedSpaces = [],
   orgName,
@@ -479,6 +490,14 @@ export function PrecisionMobileShell({
   const orderedFlatThreads = useMemo(
     () => sortThreadsByMode(scopedThreads, threadSortMode),
     [scopedThreads, threadSortMode],
+  );
+  const threadParentById = useMemo(
+    () => resolveThreadParents(regularThreads, threadForks ?? EMPTY_THREAD_FORKS),
+    [regularThreads, threadForks],
+  );
+  const flatThreadEntries = useMemo(
+    () => nestForkedThreads(orderedFlatThreads, threadParentById),
+    [orderedFlatThreads, threadParentById],
   );
 
   const activeThread = useMemo(() => {
@@ -1134,11 +1153,13 @@ export function PrecisionMobileShell({
                               </div>
                             ) : null}
 
-                            {wt.threads.map((rec) => {
+                            {nestForkedThreads(wt.threads, threadParentById).map(({ record: rec, depth, isLastChild }) => {
                               const active = activeThread?.id === rec.id;
                               const linkedRef = rec.cloudBinding?.cloudRef ?? null;
                               const agentBrand = resolveConversationAgent(rec);
                               const cleanTitle = cleanConversationTitle(rec.title);
+                              const isFork = depth === 1;
+                              const forkLabel = isFork ? formatForkRowLabel(rec, isZh) : null;
                               const ownerAgent = agentByTerminalId.get(rec.id) ?? null;
                               const liveActivity =
                                 threadLiveActivityById?.get(rec.id) ?? null;
@@ -1185,6 +1206,7 @@ export function PrecisionMobileShell({
                                   }}
                                   className={cn(
                                     "w-full min-w-0 px-2 text-[13px]",
+                                    isFork && forkChildRowClass(isLastChild),
                                     ownerAgent || liveActivity
                                       ? "h-auto min-h-[42px] py-1.5"
                                       : "min-h-[38px]",
@@ -1192,7 +1214,8 @@ export function PrecisionMobileShell({
                                 >
                                   <span className="flex min-w-0 flex-1 flex-col">
                                     <span className="flex min-w-0 items-center gap-1.5">
-                                      {linkedRef &&
+                                      {!isFork &&
+                                      linkedRef &&
                                       !cleanTitle
                                         .toUpperCase()
                                         .startsWith(linkedRef.toUpperCase()) ? (
@@ -1201,11 +1224,11 @@ export function PrecisionMobileShell({
                                         </span>
                                       ) : null}
                                       <span className="min-w-0 flex-1 truncate">
-                                        {cleanTitle}
+                                        {forkLabel ?? cleanTitle}
                                       </span>
                                     </span>
                                     <SidebarThreadMetaRow
-                                      ownerAgent={ownerAgent}
+                                      ownerAgent={isFork ? null : ownerAgent}
                                       liveActivity={liveActivity}
                                       testId={`precision-mobile-thread-agent-${rec.ref}`}
                                     />
@@ -1220,11 +1243,13 @@ export function PrecisionMobileShell({
                   </div>
                 );
               })
-            : orderedFlatThreads.map((rec) => {
+            : flatThreadEntries.map(({ record: rec, depth, isLastChild }) => {
                 const active = activeThread?.id === rec.id;
                 const linkedRef = rec.cloudBinding?.cloudRef ?? null;
                 const agentBrand = resolveConversationAgent(rec);
                 const cleanTitle = cleanConversationTitle(rec.title);
+                const isFork = depth === 1;
+                const forkLabel = isFork ? formatForkRowLabel(rec, isZh) : null;
                 const ownerAgent = agentByTerminalId.get(rec.id) ?? null;
                 const liveActivity =
                   threadLiveActivityById?.get(rec.id) ?? null;
@@ -1268,6 +1293,7 @@ export function PrecisionMobileShell({
                     }}
                     className={cn(
                       "w-full min-w-0 text-[13px]",
+                      isFork && forkChildRowClass(isLastChild),
                       ownerAgent || liveActivity
                         ? "h-auto min-h-[42px] py-1.5"
                         : "min-h-[38px]",
@@ -1275,7 +1301,8 @@ export function PrecisionMobileShell({
                   >
                     <span className="flex min-w-0 flex-1 flex-col">
                       <span className="flex min-w-0 items-center gap-1.5">
-                        {linkedRef &&
+                        {!isFork &&
+                        linkedRef &&
                         !cleanTitle
                           .toUpperCase()
                           .startsWith(linkedRef.toUpperCase()) ? (
@@ -1284,11 +1311,11 @@ export function PrecisionMobileShell({
                           </span>
                         ) : null}
                         <span className="min-w-0 flex-1 truncate">
-                          {cleanTitle}
+                          {forkLabel ?? cleanTitle}
                         </span>
                       </span>
                       <SidebarThreadMetaRow
-                        ownerAgent={ownerAgent}
+                        ownerAgent={isFork ? null : ownerAgent}
                         liveActivity={liveActivity}
                         testId={`precision-mobile-thread-agent-${rec.ref}`}
                       />

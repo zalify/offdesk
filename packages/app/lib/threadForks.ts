@@ -1,0 +1,225 @@
+import { useQuery } from "@tanstack/react-query";
+import type { LocalAgentTaskRecord } from "@offdesk/shared";
+import { getSettings, updateSettings } from "./api";
+import { odkQueryKeys, setSharedQueryData } from "./queryClient";
+import { formatRuntimeDisplayName } from "./conversationRuntimeSwitch";
+
+/**
+ * A "fork" is a conversation started from another one by the temporary runtime
+ * switcher (older-Hub fallback path: a continuation session on another engine).
+ * The link lives in Hub SQLite per-user settings as `thread.fork.<childId>` so
+ * desktop and phone see the same nesting.
+ */
+export const THREAD_FORK_SETTING_PREFIX = "thread.fork.";
+
+export interface ThreadForkLink {
+  parentId: string;
+  agent?: string;
+  at?: number;
+}
+
+export type ThreadForkMap = ReadonlyMap<string, ThreadForkLink>;
+
+export const EMPTY_THREAD_FORKS: ThreadForkMap = new Map();
+
+export function parseThreadForkSettings(
+  settings: Record<string, string> | null | undefined,
+): Map<string, ThreadForkLink> {
+  const out = new Map<string, ThreadForkLink>();
+  if (!settings) return out;
+  for (const [key, raw] of Object.entries(settings)) {
+    if (!key.startsWith(THREAD_FORK_SETTING_PREFIX)) continue;
+    const childId = key.slice(THREAD_FORK_SETTING_PREFIX.length);
+    if (!childId || !raw) continue;
+    try {
+      const parsed = JSON.parse(raw) as Record<string, unknown>;
+      if (typeof parsed.parentId !== "string" || !parsed.parentId) continue;
+      if (parsed.parentId === childId) continue;
+      out.set(childId, {
+        parentId: parsed.parentId,
+        agent: typeof parsed.agent === "string" ? parsed.agent : undefined,
+        at: typeof parsed.at === "number" ? parsed.at : undefined,
+      });
+    } catch {
+      // ignore malformed entries
+    }
+  }
+  return out;
+}
+
+export function useThreadForkLinks(hubConnected: boolean): ThreadForkMap {
+  const { data = EMPTY_THREAD_FORKS } = useQuery<ThreadForkMap>({
+    queryKey: odkQueryKeys.threadForks(),
+    enabled: hubConnected,
+    staleTime: 60_000,
+    queryFn: async () => {
+      const res = await getSettings();
+      return parseThreadForkSettings(res.settings);
+    },
+  });
+  return data;
+}
+
+/** Persist a fork link to the Hub and update the shared cache right away. */
+export async function saveThreadForkLink(
+  childId: string,
+  link: ThreadForkLink,
+): Promise<void> {
+  setSharedQueryData<ThreadForkMap>(
+    odkQueryKeys.threadForks(),
+    (prev) => {
+      const next = new Map(prev);
+      next.set(childId, link);
+      return next;
+    },
+    EMPTY_THREAD_FORKS,
+  );
+  await updateSettings({
+    [`${THREAD_FORK_SETTING_PREFIX}${childId}`]: JSON.stringify(link),
+  });
+}
+
+const RUNTIME_SUFFIX_RE = /\s*\((Claude Code|Codex|Antigravity)\)\s*$/;
+
+function normalizeTitle(title: string): string {
+  return title
+    .trim()
+    .replace(/^[\s✳✴✶✻✽✦✧*•\u2800-\u28FF]+/, "")
+    .trim();
+}
+
+/** Strip the ` (Claude Code)` style suffix the fallback switch path appends. */
+export function stripRuntimeSuffix(title: string): string {
+  return normalizeTitle(title).replace(RUNTIME_SUFFIX_RE, "").trim();
+}
+
+/**
+ * Resolve each thread's root parent: an explicit Hub link first, then (for forks
+ * created before links were saved) a ` (Engine)` title suffix whose base title
+ * matches another thread. Chains collapse to the root so nesting is one level.
+ */
+export function resolveThreadParents(
+  threads: readonly LocalAgentTaskRecord[],
+  forks: ThreadForkMap,
+): Map<string, string> {
+  const byId = new Map(threads.map((t) => [t.id, t] as const));
+  const byTitle = new Map<string, LocalAgentTaskRecord[]>();
+  for (const t of threads) {
+    const title = normalizeTitle(t.title);
+    if (!title || RUNTIME_SUFFIX_RE.test(title)) continue;
+    const list = byTitle.get(title) ?? [];
+    list.push(t);
+    byTitle.set(title, list);
+  }
+
+  const direct = new Map<string, string>();
+  for (const t of threads) {
+    const link = forks.get(t.id);
+    if (link && link.parentId !== t.id && byId.has(link.parentId)) {
+      direct.set(t.id, link.parentId);
+      continue;
+    }
+    const title = normalizeTitle(t.title);
+    if (!RUNTIME_SUFFIX_RE.test(title)) continue;
+    const base = stripRuntimeSuffix(title);
+    const candidates = (byTitle.get(base) ?? []).filter((c) => c.id !== t.id);
+    if (candidates.length === 0) continue;
+    const earlier = candidates.filter((c) => c.createdAt <= t.createdAt);
+    const pool = earlier.length > 0 ? earlier : candidates;
+    const pick = pool.reduce((best, c) =>
+      c.createdAt > best.createdAt ? c : best,
+    );
+    direct.set(t.id, pick.id);
+  }
+
+  const roots = new Map<string, string>();
+  for (const childId of direct.keys()) {
+    let cur = childId;
+    const seen = new Set<string>([cur]);
+    while (direct.has(cur)) {
+      const next = direct.get(cur)!;
+      if (seen.has(next)) break;
+      seen.add(next);
+      cur = next;
+    }
+    if (cur !== childId && !direct.has(cur)) roots.set(childId, cur);
+  }
+  return roots;
+}
+
+export interface NestedThreadEntry {
+  record: LocalAgentTaskRecord;
+  /** 0 = top-level conversation, 1 = temporary engine switch under its parent. */
+  depth: 0 | 1;
+  /** For depth 1: whether this is the last child under its parent. */
+  isLastChild: boolean;
+}
+
+/**
+ * Flatten an ordered thread list into rows where forked conversations sit right
+ * under their parent. A family takes the position of its highest-ranked member,
+ * so a busy fork keeps its original conversation near the top. Children keep
+ * the input order among themselves. A fork whose parent is not in this list
+ * (filtered out, or in another bucket) stays a top-level row.
+ */
+export function nestForkedThreads(
+  ordered: readonly LocalAgentTaskRecord[],
+  parents: ReadonlyMap<string, string>,
+): NestedThreadEntry[] {
+  if (parents.size === 0) {
+    return ordered.map((record) => ({ record, depth: 0, isLastChild: false }));
+  }
+  const present = new Set(ordered.map((t) => t.id));
+  const childrenOf = new Map<string, LocalAgentTaskRecord[]>();
+  const rootOf = (t: LocalAgentTaskRecord): string => {
+    const p = parents.get(t.id);
+    return p && present.has(p) ? p : t.id;
+  };
+  for (const t of ordered) {
+    const root = rootOf(t);
+    if (root === t.id) continue;
+    const list = childrenOf.get(root) ?? [];
+    list.push(t);
+    childrenOf.set(root, list);
+  }
+
+  const out: NestedThreadEntry[] = [];
+  const emitted = new Set<string>();
+  const byId = new Map(ordered.map((t) => [t.id, t] as const));
+  for (const t of ordered) {
+    const rootId = rootOf(t);
+    if (emitted.has(rootId)) continue;
+    emitted.add(rootId);
+    const root = byId.get(rootId);
+    if (!root) continue;
+    out.push({ record: root, depth: 0, isLastChild: false });
+    const kids = childrenOf.get(rootId) ?? [];
+    kids.forEach((kid, i) => {
+      out.push({ record: kid, depth: 1, isLastChild: i === kids.length - 1 });
+    });
+  }
+  return out;
+}
+
+/** Row label for a forked conversation: the engine it continued on. */
+export function formatForkRowLabel(
+  record: Pick<LocalAgentTaskRecord, "agentKind" | "title">,
+  isZh: boolean,
+): string {
+  const suffix = RUNTIME_SUFFIX_RE.exec(normalizeTitle(record.title))?.[1];
+  const engine = suffix ?? formatRuntimeDisplayName(record.agentKind);
+  return isZh ? `${engine} · 临时切换` : `${engine} · temporary switch`;
+}
+
+/**
+ * Indent a forked row under its parent and draw a tree guide (vertical line,
+ * plus an elbow into the row). The last child's line stops at its middle.
+ */
+export function forkChildRowClass(isLastChild: boolean): string {
+  return [
+    "ml-4 w-[calc(100%-1rem)]",
+    "before:pointer-events-none before:absolute before:-left-2 before:top-[-3px] before:w-px before:bg-border-outline before:content-['']",
+    isLastChild ? "before:h-[calc(50%+3px)]" : "before:bottom-[-3px]",
+    "after:pointer-events-none after:absolute after:-left-2 after:top-1/2 after:h-px after:w-1.5 after:bg-border-outline after:content-['']",
+  ].join(" ");
+}
