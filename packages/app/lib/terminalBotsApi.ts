@@ -365,7 +365,23 @@ export function startAgentRun(input: StartAgentRunInput): Promise<StartedAgentRu
   if (!body.manager) delete body.manager;
   if (!body.model?.trim()) delete body.model;
   if (!body.effort?.trim()) delete body.effort;
+  if (!body.fork_of?.trim()) delete body.fork_of;
   return orchRequest<StartedAgentRun>("POST", "/api/agent-runs", body);
+}
+
+/**
+ * 支线对话: start Claude Code or Codex as a branch of the conversation in `fork_of`
+ * (a copy of its session; the original goes on). An older Hub has no such route and
+ * answers 404, so the caller seeds a fresh session instead.
+ */
+export function startSideChat(
+  input: Pick<StartAgentRunInput, "machine_id" | "agent" | "cwd" | "label" | "device_id"> & {
+    fork_of: string;
+  },
+): Promise<StartedAgentRun> {
+  const body: Record<string, string> = { ...input };
+  if (!body.label?.trim()) delete body.label;
+  return orchRequest<StartedAgentRun>("POST", "/api/side-chats", body);
 }
 
 /** The coding agent CLIs a machine found installed; empty while its node hasn't reported. */

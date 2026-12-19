@@ -271,6 +271,7 @@ pub fn spawn_request(
     space_id: Option<String>,
 ) -> StartAgentRun {
     StartAgentRun {
+        fork_of: None,
         machine_id,
         agent,
         cwd,

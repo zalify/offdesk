@@ -930,6 +930,11 @@ pub struct StartAgentRun {
     /// start a new one. Needs `LOCAL_SESSIONS_CAPABILITY`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub resume: Option<String>,
+    /// Branch off the conversation running in this terminal (on the same machine): the
+    /// agent starts as a copy of that session (`claude --resume <id> --fork-session`,
+    /// `codex fork <id>`) and the original goes on untouched. Needs `AGENT_FORK_CAPABILITY`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fork_of: Option<String>,
     /// The calling device, which must hold the machine's control lease.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub device_id: Option<String>,
@@ -986,6 +991,10 @@ pub struct AgentStart {
     /// `LOCAL_SESSIONS_CAPABILITY`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub resume: Option<String>,
+    /// See `StartAgentRun::fork_of`: the node finds that terminal's session, puts it in
+    /// `resume` and starts a copy of it. The hub never sends both.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fork_of: Option<String>,
     /// A Bot's terminal: Claude starts with the dossier hooks and without the person's
     /// global CLAUDE.md / AGENTS.md. Other agents ignore it.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -1018,6 +1027,10 @@ pub const AGENT_TRANSCRIPT_CAPABILITY: &str = "agent-transcript-v1";
 /// machine (`HubToMachine::LocalSessions`), reads one (`LocalSessionTranscript`), and
 /// starts an agent that continues one (`AgentStart::resume`).
 pub const LOCAL_SESSIONS_CAPABILITY: &str = "local-sessions-v1";
+
+/// A node that starts an agent as a branch of another terminal's conversation
+/// (`AgentStart::fork_of`).
+pub const AGENT_FORK_CAPABILITY: &str = "agent-fork-v1";
 
 /// A node that reports live PTY dimensions (not stale startup dimensions) in
 /// `MachineToHub::ExistingTerminals` on reconnect.
@@ -1443,6 +1456,14 @@ impl AgentStart {
         }
         if self.resume.as_deref().is_some_and(|id| !is_session_id(id)) {
             return Err("Invalid session id");
+        }
+        if let Some(parent) = &self.fork_of {
+            if !is_session_id(parent) {
+                return Err("Invalid terminal id");
+            }
+            if self.agent == RunAgent::Antigravity {
+                return Err("Antigravity can't branch a conversation");
+            }
         }
         if let Some(model) = &self.model {
             if Self::normalize_cli_token(model)?.as_deref() != Some(model.as_str()) {
@@ -4963,6 +4984,7 @@ mod tests {
         assert!(serde_json::from_str::<AgentPermissionMode>(r#""bypass_permissions""#).is_err());
 
         let mut start = AgentStart {
+            fork_of: None,
             run_id: "44444444-4444-4444-8444-444444444444".into(),
             agent: RunAgent::Codex,
             prompt: Some("Fix it".into()),
@@ -5334,4 +5356,34 @@ mod login_command_tests {
             let _: MachineToHub = serde_json::from_value(wire).unwrap();
         }
     }
+
+    #[test]
+    fn a_branch_names_a_terminal_and_an_agent_that_can_fork() {
+        let mut start = AgentStart {
+            fork_of: Some("t-1".into()),
+            run_id: uuid::Uuid::new_v4().to_string(),
+            agent: RunAgent::Claude,
+            prompt: None,
+            permission_mode: None,
+            external_ref: None,
+            allowed_dirs: None,
+            resume: None,
+            bot: false,
+            worktree: false,
+            manager: false,
+            label: None,
+            model: None,
+            effort: None,
+        };
+        assert!(start.validate().is_ok());
+        start.fork_of = Some("-x; rm".into());
+        assert!(start.validate().is_err());
+        start.fork_of = Some("t-1".into());
+        start.agent = RunAgent::Antigravity;
+        assert!(start.validate().is_err());
+        // Older hubs and nodes leave it out entirely
+        let json = serde_json::to_value(AgentStart { fork_of: None, agent: RunAgent::Claude, ..start }).unwrap();
+        assert!(json.get("fork_of").is_none());
+    }
+
 }

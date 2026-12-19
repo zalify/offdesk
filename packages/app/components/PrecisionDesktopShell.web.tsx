@@ -394,6 +394,10 @@ export interface PrecisionDesktopShellProps {
   onSelectAgent?: (agent: PrecisionAgentMember) => void;
   /** Called when the user promotes a regular conversation into an AI Member. */
   onAdoptThread?: (record: LocalAgentTaskRecord) => void;
+  /** 支线对话: branch a conversation into a side chat nested under it. */
+  onBranchThread?: (record: LocalAgentTaskRecord) => void;
+  /** 转为主对话: move a nested conversation back to the top level. */
+  onUnnestThread?: (record: LocalAgentTaskRecord) => void;
   onHandoffThread?: (record: LocalAgentTaskRecord) => void;
   /** Called when the user archives an AI Member from its context menu. */
   onArchiveAgent?: (agent: PrecisionAgentMember) => Promise<void> | void;
@@ -510,6 +514,8 @@ export function PrecisionDesktopShell({
   cloudTeamMembers = [],
   onSelectAgent,
   onAdoptThread,
+  onBranchThread,
+  onUnnestThread,
   onHandoffThread,
   onArchiveAgent,
   renderAgentDossier,
@@ -1055,6 +1061,8 @@ export function PrecisionDesktopShell({
         onSelectThread={handleSelectThread}
         onRenameThread={onRenameThread}
         onAdoptThread={onAdoptThread}
+        onBranchThread={onBranchThread}
+        onUnnestThread={onUnnestThread}
         onHandoffThread={onHandoffThread}
         onDeleteThread={handleDeleteThread}
         renderTasksSidebar={renderTasksSidebar}

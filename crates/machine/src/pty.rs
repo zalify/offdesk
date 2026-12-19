@@ -908,6 +908,21 @@ impl PtyManager {
             .unwrap_or_default()
     }
 
+    /// The agent session running (or hibernated) in terminal `id`, from the last pane
+    /// poll: what a branch of that conversation starts from.
+    pub fn agent_session(&self, id: &str) -> Option<(crate::revive::AgentKind, String)> {
+        let live = self.resume_commands.lock().unwrap().get(id).cloned();
+        let resume = live.or_else(|| {
+            self.hibernated_sessions
+                .lock()
+                .unwrap()
+                .get(id)
+                .and_then(|h| h.resume.clone())
+        })?;
+        let session = resume.session_id()?.to_string();
+        Some((resume.agent, session))
+    }
+
     pub fn locate_agent_transcript(
         &self,
         id: &str,
@@ -2454,6 +2469,7 @@ where
                 | offdesk_protocol::RunAgent::Antigravity
         ) {
             let start = offdesk_protocol::AgentStart {
+                fork_of: None,
                 run_id: uuid::Uuid::new_v4().to_string(),
                 agent: run_agent,
                 prompt: None,

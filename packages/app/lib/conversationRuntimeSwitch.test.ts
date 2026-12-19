@@ -44,4 +44,19 @@ describe("conversationRuntimeSwitch", () => {
     expect(res.carriedMessages).toBe(0);
     expect(res.prompt).not.toContain("不应带入");
   });
+  test("a side chat's seed says it is a branch, not a switch", () => {
+    const res = buildConversationHandoffPrompt({
+      fromAgent: "antigravity",
+      toAgent: "antigravity",
+      carryContext: true,
+      isZh: true,
+      purpose: "branch",
+      messages: [{ role: "user", text: "把 OFF-172 做了" }],
+    });
+    expect(res.carriedMessages).toBe(1);
+    expect(res.prompt).toContain("[支线对话]");
+    expect(res.prompt).toContain("OFF-172");
+    expect(res.prompt).not.toContain("临时切换");
+    expect(res.prompt).toContain("不要接着做主对话里的事");
+  });
 });

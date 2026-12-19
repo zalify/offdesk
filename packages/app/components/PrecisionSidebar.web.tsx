@@ -38,6 +38,7 @@ import {
   Trash2,
   UserCheck,
   UserPlus,
+  CornerLeftUp,
 } from "lucide-react";
 import type { LocalAgentTaskRecord, SpaceInfo } from "@offdesk/shared";
 import { useI18n, type MessageKey } from "@/lib/i18n";
@@ -64,6 +65,7 @@ import {
 import type { ThreadLiveActivity } from "@/lib/threadLiveActivity";
 import {
   EMPTY_THREAD_FORKS,
+  canBranch,
   forkChildRowClass,
   formatForkRowLabel,
   nestForkedThreads,
@@ -193,6 +195,10 @@ export interface PrecisionSidebarProps {
   onSelectThread: (record: LocalAgentTaskRecord) => void;
   onRenameThread?: (record: LocalAgentTaskRecord, nextTitle: string) => void;
   onAdoptThread?: (record: LocalAgentTaskRecord) => void;
+  /** 支线对话: branch a conversation into a side chat nested under it. */
+  onBranchThread?: (record: LocalAgentTaskRecord) => void;
+  /** 转为主对话: move a nested conversation back to the top level. */
+  onUnnestThread?: (record: LocalAgentTaskRecord) => void;
   onHandoffThread?: (record: LocalAgentTaskRecord) => void;
   onDeleteThread: (record: LocalAgentTaskRecord) => void;
 
@@ -253,6 +259,8 @@ export function PrecisionSidebar({
   onSelectThread,
   onRenameThread,
   onAdoptThread,
+  onBranchThread,
+  onUnnestThread,
   onHandoffThread,
   onDeleteThread,
   renderTasksSidebar,
@@ -1329,7 +1337,7 @@ export function PrecisionSidebar({
                                 const agentBrand = resolveConversationAgent(record);
                                 const cleanTitle = cleanConversationTitle(record.title);
                                 const isFork = depth === 1;
-                                const forkLabel = isFork ? formatForkRowLabel(record, isZh) : null;
+                                const forkLabel = isFork ? formatForkRowLabel(record, isZh, threadForks?.get(record.id)) : null;
                                 const ownerAgent =
                                   agentByTerminalId?.get(record.id) ?? null;
                                 const liveActivity =
@@ -1427,7 +1435,7 @@ export function PrecisionSidebar({
                   const agentBrand = resolveConversationAgent(record);
                   const cleanTitle = cleanConversationTitle(record.title);
                   const isFork = depth === 1;
-                  const forkLabel = isFork ? formatForkRowLabel(record, isZh) : null;
+                  const forkLabel = isFork ? formatForkRowLabel(record, isZh, threadForks?.get(record.id)) : null;
                   const ownerAgent = agentByTerminalId?.get(record.id) ?? null;
                   const liveActivity =
                     threadLiveActivityById?.get(record.id) ?? null;
@@ -1784,6 +1792,34 @@ export function PrecisionSidebar({
                 >
                   <UserPlus strokeWidth={1.75} />
                   <span>{isZh ? "升格为智能体" : "Promote to Agent"}</span>
+                </FloatingMenuItem>
+              ) : null}
+
+              {onBranchThread && canBranch(contextMenu.record) ? (
+                <FloatingMenuItem
+                  data-testid="precision-context-branch-thread"
+                  onClick={() => {
+                    const target = contextMenu.record;
+                    setContextMenu(null);
+                    onBranchThread(target);
+                  }}
+                >
+                  <GitBranch strokeWidth={1.75} />
+                  <span>{isZh ? "开支线对话" : "Open side chat"}</span>
+                </FloatingMenuItem>
+              ) : null}
+
+              {onUnnestThread && threadForks?.has(contextMenu.record.id) ? (
+                <FloatingMenuItem
+                  data-testid="precision-context-unnest-thread"
+                  onClick={() => {
+                    const target = contextMenu.record;
+                    setContextMenu(null);
+                    onUnnestThread(target);
+                  }}
+                >
+                  <CornerLeftUp strokeWidth={1.75} />
+                  <span>{isZh ? "转为主对话" : "Move to main list"}</span>
                 </FloatingMenuItem>
               ) : null}
 

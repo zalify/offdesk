@@ -2874,6 +2874,7 @@ async fn run(cli: Cli) -> Result<(), CliError> {
                 None => prompt,
             };
             let start = offdesk_protocol::StartAgentRun {
+                fork_of: None,
                 machine_id: String::new(),
                 agent: agent.run_agent(),
                 cwd,

@@ -1,8 +1,9 @@
 import React, { useEffect, useState } from "react";
 import { isImeComposingEvent } from "@/lib/imeGuard";
-import { ArrowLeftRight, PanelRight, Pencil, SlidersHorizontal, Terminal, UserCheck } from "lucide-react";
+import { ArrowLeftRight, GitBranch, PanelRight, Pencil, SlidersHorizontal, Terminal, UserCheck } from "lucide-react";
 import type { LocalAgentTaskRecord } from "@offdesk/shared";
 import { formatRuntimeDisplayName } from "@/lib/conversationRuntimeSwitch";
+import { canBranch } from "@/lib/threadForks";
 import { useI18n } from "@/lib/i18n";
 import { isTauri, isTauriMobile } from "@/lib/platform";
 import type {
@@ -37,6 +38,8 @@ export interface PrecisionLiveChatHeaderProps {
   onHandoffThread?: (record: LocalAgentTaskRecord) => void;
   /** Opens the temporary conversation-scoped runtime switcher (without changing Agent default). */
   onSwitchThreadRuntime?: (record: LocalAgentTaskRecord) => void;
+  /** 支线对话: branch this conversation into a side chat nested under it. */
+  onBranchThread?: (record: LocalAgentTaskRecord) => void;
 }
 
 const DOT_TONE: Record<string, StatusDotTone> = {
@@ -62,6 +65,7 @@ export function PrecisionLiveChatHeader({
   onRenameThread,
   onHandoffThread,
   onSwitchThreadRuntime,
+  onBranchThread,
 }: PrecisionLiveChatHeaderProps) {
   const { locale } = useI18n();
   const isZh = locale === "zh-CN";
@@ -297,6 +301,24 @@ export function PrecisionLiveChatHeader({
             className="inline-flex shrink-0 items-center gap-1.5"
             style={{ WebkitAppRegion: "no-drag" } as React.CSSProperties}
           >
+            {activeThread && onBranchThread && canBranch(activeThread) ? (
+              <Button
+                variant="outline"
+                size="sm"
+                data-testid="precision-header-branch-btn"
+                onClick={() => onBranchThread(activeThread)}
+                style={{ WebkitAppRegion: "no-drag" } as React.CSSProperties}
+                title={
+                  isZh
+                    ? "开一个支线对话：带着这里的上下文顺手处理别的事，不打断这个对话"
+                    : "Open a side chat: handle something else with this chat's context, without interrupting it"
+                }
+              >
+                <GitBranch size={13} strokeWidth={1.8} />
+                <span>{isZh ? "支线" : "Side chat"}</span>
+              </Button>
+            ) : null}
+
             {activeThread && onSwitchThreadRuntime ? (
               <Button
                 variant="outline"

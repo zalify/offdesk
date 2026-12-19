@@ -10,7 +10,7 @@ use offdesk_protocol::{
     AgentAnswer, AgentKey, AgentReportKind, AgentRequestKind, AgentRunInfo, AgentRunRequest,
     AgentRunStatus, AgentSignal, AgentStart, BrowserEvent, HubToMachine, InstalledAgent, RunAgent,
     StartAgentRun, TerminalAttention, TerminalInfo, TerminalOpener, AGENT_CHOOSE_CAPABILITY,
-    AGENT_KEYS_CAPABILITY, AGENT_START_CAPABILITY, AGENT_START_DIRS_CAPABILITY, AGENT_TRANSCRIPT_CAPABILITY, FOLDER_TRUST_PROMPT, LOCAL_SESSIONS_CAPABILITY,
+    AGENT_FORK_CAPABILITY, AGENT_KEYS_CAPABILITY, AGENT_START_CAPABILITY, AGENT_START_DIRS_CAPABILITY, AGENT_TRANSCRIPT_CAPABILITY, FOLDER_TRUST_PROMPT, LOCAL_SESSIONS_CAPABILITY,
     FOLDER_TRUST_SOURCE, FOLDER_TRUST_YES,
 };
 
@@ -898,6 +898,12 @@ impl MachineManager {
         }
         let label = AgentStart::normalize_label(start.label.as_deref().unwrap_or("")).map_err(bad)?;
         let agent_start = AgentStart {
+            fork_of: start
+                .fork_of
+                .as_deref()
+                .map(str::trim)
+                .filter(|id| !id.is_empty())
+                .map(str::to_string),
             run_id: uuid::Uuid::new_v4().to_string(),
             agent: start.agent,
             prompt: AgentStart::normalize_prompt(start.prompt.as_deref().unwrap_or("")).map_err(bad)?,
@@ -926,6 +932,31 @@ impl MachineManager {
         }
         if agent_start.worktree && agent_start.resume.is_some() {
             return Err(bad("A continued session can't start in a new worktree"));
+        }
+        if let Some(parent) = &agent_start.fork_of {
+            if agent_start.resume.is_some() {
+                return Err(bad("A branch can't also continue a session"));
+            }
+            if agent_start.worktree {
+                return Err(bad("A branch can't start in a new worktree"));
+            }
+            // The conversation it branches off runs on the same machine
+            if !self
+                .list_terminals(Some(&start.machine_id))
+                .await
+                .iter()
+                .any(|terminal| &terminal.id == parent)
+            {
+                return Err(bad("That conversation isn't running on this machine"));
+            }
+            if !self
+                .machine_supports(&start.machine_id, AGENT_FORK_CAPABILITY)
+                .await
+            {
+                return Err(StartError::Unavailable(
+                    "Update Offdesk on that machine to branch its conversations".to_string(),
+                ));
+            }
         }
         if agent_start.resume.is_some()
             && !self
@@ -962,6 +993,7 @@ impl MachineManager {
             "external_ref": agent_start.external_ref,
             "prompt_chars": agent_start.prompt.as_deref().map_or(0, |p| p.chars().count()),
             "resume": agent_start.resume,
+            "fork_of": agent_start.fork_of,
         });
         let (run_id, agent, external_ref) = (
             agent_start.run_id.clone(),

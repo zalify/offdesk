@@ -214,6 +214,7 @@ async fn send_message(
     // A prompt can't start with '-' (it would read as a flag)
     let prompt = if text.starts_with('-') { format!("用户：{text}") } else { text };
     let start = StartAgentRun {
+        fork_of: None,
         machine_id,
         agent: RunAgent::Claude,
         cwd,

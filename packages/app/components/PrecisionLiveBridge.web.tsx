@@ -43,6 +43,7 @@ import {
   patchTerminalBot,
   sendToBot,
   startAgentRun,
+  startSideChat,
   switchBotRuntime,
   switchTerminalRuntime,
 } from "@/lib/terminalBotsApi";
@@ -55,6 +56,7 @@ import {
   formatRuntimeDisplayName,
 } from "@/lib/conversationRuntimeSwitch";
 import {
+  removeThreadForkLink,
   saveThreadForkLink,
   stripRuntimeSuffix,
   useThreadForkLinks,
@@ -64,6 +66,7 @@ import {
   resolveAgentHandle,
 } from "@/lib/composerAgentMention";
 import { showNotice } from "@/lib/workspaceToast";
+import { cleanConversationTitle } from "./PrecisionAgentIcon.web";
 import { putSoul } from "@/lib/botDossierApi";
 import {
   getCachedTaskAiSettings,
@@ -1991,6 +1994,167 @@ export function PrecisionLiveBridge({
     ],
   );
 
+  /**
+   * 支线对话 (OFF-172): branch the conversation into a side chat nested under it.
+   * Claude Code and Codex fork their session on the machine (the whole history,
+   * full tools, the original untouched). Antigravity, or a machine that can't fork
+   * yet, gets a fresh session in the same folder seeded with the latest turns.
+   */
+  const handleBranchThread = useCallback(
+    async (thread: LocalAgentTaskRecord) => {
+      const kind = (thread.agentKind ?? "").toLowerCase();
+      const agent: BotRuntimeEngine | null =
+        kind === "claude" || kind === "codex" || kind === "antigravity"
+          ? kind
+          : null;
+      if (!agent) {
+        showNotice(
+          isZh
+            ? "这个对话里没有在跑 Claude Code、Codex 或 Antigravity，没法开支线"
+            : "No Claude Code, Codex or Antigravity runs in this chat to branch from",
+        );
+        return;
+      }
+      const machineId =
+        thread.machineId || primaryMachine?.id || hubChat.hubStatus.machineId;
+      if (!machineId) {
+        showNotice(isZh ? "未找到可用机器" : "No available machine");
+        return;
+      }
+      const deviceId = getDeviceId();
+      try {
+        await requestControl(machineId, deviceId);
+      } catch {
+        // Best-effort control lease
+      }
+      const cwd = thread.cwd || recentCwds[0] || "~";
+      const baseTitle =
+        stripRuntimeSuffix(cleanConversationTitle(thread.title || "")) ||
+        (isZh ? "对话" : "Chat");
+      const label = isZh ? `${baseTitle} · 支线` : `${baseTitle} · side chat`;
+
+      let started: Awaited<ReturnType<typeof startAgentRun>> | null = null;
+      let seed: string | null = null;
+      let carried = -1; // -1: the whole history (a real fork)
+      if (agent !== "antigravity") {
+        try {
+          started = await startSideChat({
+            machine_id: machineId,
+            agent,
+            cwd,
+            label,
+            device_id: deviceId,
+            fork_of: thread.id,
+          });
+        } catch {
+          // An older Hub (404) or node (503), or no session found there yet: seed a
+          // fresh one below
+        }
+      }
+      if (!started) {
+        let turns: Array<{ role: string; text: string }> = [];
+        try {
+          const fetched = await getTerminalTranscript(machineId, thread.id, {
+            limit: 40,
+          });
+          if (fetched.found) {
+            turns = fetched.messages.map((m) => ({ role: m.role, text: m.text }));
+          }
+        } catch {
+          // Fall back to what this device already loaded
+        }
+        if (turns.length === 0) {
+          turns = (transcriptsByThread[thread.id] ?? messagesByThread[thread.id] ?? []).map(
+            (m) => ({ role: m.role, text: m.text }),
+          );
+        }
+        const handoff = buildConversationHandoffPrompt({
+          fromAgent: thread.agentKind,
+          toAgent: agent,
+          messages: turns,
+          carryContext: true,
+          isZh,
+          purpose: "branch",
+        });
+        seed = handoff.prompt;
+        carried = handoff.carriedMessages;
+        started = await startAgentRun({
+          machine_id: machineId,
+          agent,
+          cwd,
+          label,
+          prompt: seed,
+          device_id: deviceId,
+        });
+      }
+
+      const term = started.terminal;
+      const run = started.run;
+      if (!taskRefStore.getBySessionId(term.id)) {
+        taskRefStore.allocate({
+          sessionId: term.id,
+          title: label,
+          cwd: term.cwd || cwd,
+          machineId: term.machine_id || machineId,
+          agentKind: agent,
+          status: "in-progress",
+        });
+      }
+      setHubSnapshot((prev) =>
+        prev
+          ? {
+              ...prev,
+              terminals: [term, ...(prev.terminals ?? []).filter((t) => t.id !== term.id)],
+              agent_runs: [run, ...(prev.agent_runs ?? []).filter((r) => r.id !== run.id)],
+            }
+          : prev,
+      );
+      void saveThreadForkLink(term.id, {
+        parentId: thread.id,
+        agent,
+        at: Date.now(),
+        kind: "branch",
+      }).catch(() => {});
+      if (seed) seedOptimisticTurn(term.id, seed);
+      setActiveThreadId(term.id);
+      showNotice(
+        isZh
+          ? carried < 0
+            ? "已开支线对话：带着主对话的完整上下文，主对话不受影响"
+            : `已开支线对话（带入 ${carried} 条上下文），主对话不受影响`
+          : carried < 0
+            ? "Side chat opened with the main conversation's full context; the main one is untouched"
+            : `Side chat opened (${carried} context turns carried); the main one is untouched`,
+      );
+    },
+    [
+      hubChat.hubStatus.machineId,
+      isZh,
+      messagesByThread,
+      primaryMachine?.id,
+      recentCwds,
+      seedOptimisticTurn,
+      setActiveThreadId,
+      setHubSnapshot,
+      taskRefStore,
+      transcriptsByThread,
+    ],
+  );
+
+  /** 转为主对话: a side chat (or switch) moves back to the top of the list. */
+  const handleUnnestThread = useCallback(
+    (thread: LocalAgentTaskRecord) => {
+      void removeThreadForkLink(thread.id)
+        .then(() =>
+          showNotice(isZh ? "已转为主对话" : "Moved to the main list"),
+        )
+        .catch(() =>
+          showNotice(isZh ? "没能转为主对话，请稍后再试" : "Couldn't move it, try again"),
+        );
+    },
+    [isZh],
+  );
+
   const renderChat = useCallback(
     ({
       activeThread,
@@ -2047,6 +2211,12 @@ export function PrecisionLiveBridge({
             onRenameThread={handleRenameThread}
             onHandoffThread={setHandoffTargetThread}
             onSwitchThreadRuntime={setSwitchRuntimeThread}
+        onBranchThread={(record) => {
+          void handleBranchThread(record).catch((err) =>
+            showNotice(err instanceof Error ? err.message : String(err)),
+          );
+        }}
+        
           />
 
           <div
@@ -2455,6 +2625,12 @@ export function PrecisionLiveBridge({
         }
         onHandoffThread={setHandoffTargetThread}
         onSwitchThreadRuntime={setSwitchRuntimeThread}
+        onBranchThread={(record) => {
+          void handleBranchThread(record).catch((err) =>
+            showNotice(err instanceof Error ? err.message : String(err)),
+          );
+        }}
+        onUnnestThread={handleUnnestThread}
         onArchiveAgent={archiveAgent}
         onAgentUpdated={updateAgent}
         onSwitchAgentRuntime={handleSwitchAgentRuntime}

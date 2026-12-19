@@ -266,6 +266,7 @@ impl HubConnection {
                 offdesk_protocol::AGENT_START_DIRS_CAPABILITY.to_string(),
                 offdesk_protocol::AGENT_TRANSCRIPT_CAPABILITY.to_string(),
                 offdesk_protocol::LOCAL_SESSIONS_CAPABILITY.to_string(),
+                offdesk_protocol::AGENT_FORK_CAPABILITY.to_string(),
                 offdesk_protocol::LIVE_TERMINAL_SIZES_CAPABILITY.to_string(),
                 offdesk_protocol::ROUTINE_RUN_CAPABILITY.to_string(),
                 offdesk_protocol::TERMINAL_HIBERNATE_CAPABILITY.to_string(),
@@ -1028,7 +1029,11 @@ async fn handle_hub_message(
                         .await;
                     return;
                 }
-                Some(start) => match crate::agent_start::startup_command(&terminal_id, &start) {
+                Some(start) => match crate::agent_start::resolve_fork(start, |parent| {
+                    pty.agent_session(parent)
+                })
+                .and_then(|start| crate::agent_start::startup_command(&terminal_id, &start))
+                {
                     Ok(command) => Some(command),
                     Err(error) => {
                         let _ = send_tx

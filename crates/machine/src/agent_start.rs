@@ -441,6 +441,29 @@ fn output_of(command: &mut std::process::Command) -> Option<String> {
 
 // ── The command ─────────────────────────────────────────────────────
 
+/// A branch (`fork_of`): finds the session running in that terminal and starts from it
+/// (`resume` set, so the command forks it). The agents must match: a Claude session can
+/// only be branched by Claude.
+pub fn resolve_fork(
+    mut start: AgentStart,
+    session_of: impl FnOnce(&str) -> Option<(crate::revive::AgentKind, String)>,
+) -> Result<AgentStart, String> {
+    let Some(parent) = start.fork_of.clone() else {
+        return Ok(start);
+    };
+    let Some((kind, session)) = session_of(&parent) else {
+        return Err("No Claude Code or Codex conversation is running in that terminal yet".into());
+    };
+    if crate::pty::agent_kind_to_run_agent(kind) != start.agent {
+        return Err("A branch has to use the same agent as its conversation".into());
+    }
+    if !offdesk_protocol::is_session_id(&session) {
+        return Err("Invalid session id".into());
+    }
+    start.resume = Some(session);
+    Ok(start)
+}
+
 /// The command line that starts `start` in the terminal `terminal_id`, after writing
 /// its files to the config directory.
 pub fn startup_command(terminal_id: &str, start: &AgentStart) -> Result<String, String> {
@@ -507,13 +530,22 @@ fn startup_command_in(
     );
     // Continuing one of the person's sessions: an id `validate` checked (letters, digits
     // and dashes, never a leading dash), so it's one shell word as it is
+    // A branch copies it instead: the original conversation goes on untouched
     if let Some(session) = &start.resume {
+        let fork = start.fork_of.is_some();
         match start.agent {
             RunAgent::Claude => words.push("--resume".into()),
-            RunAgent::Antigravity => words.push("--conversation".into()),
+            RunAgent::Antigravity if !fork => words.push("--conversation".into()),
+            RunAgent::Antigravity => return Err("Antigravity can't branch a conversation".into()),
+            _ if fork => words.push("fork".into()),
             _ => words.push("resume".into()),
         }
         words.push(session.clone());
+        if fork && start.agent == RunAgent::Claude {
+            words.push("--fork-session".into());
+        }
+    } else if start.fork_of.is_some() {
+        return Err("The conversation to branch from wasn't found".into());
     }
     // An unattended Claude Bot in `Auto` runs in `bypassPermissions`: Claude's own `auto` is a
     // classifier that still denies "risky" calls, which in a Bot nobody watches comes back
@@ -1129,6 +1161,7 @@ mod tests {
 
     fn start(agent: RunAgent, prompt: Option<&str>) -> AgentStart {
         AgentStart {
+            fork_of: None,
             run_id: RUN.into(),
             agent,
             prompt: prompt.map(str::to_string),
@@ -1264,6 +1297,42 @@ mod tests {
         );
         // The reference reaches the agent as it was given
         assert_eq!(run_fake(&command).1, "ZAL-12 $(id)");
+    }
+
+    #[test]
+    fn a_branch_copies_the_terminals_session_and_leaves_it_alone() {
+        use crate::revive::AgentKind;
+        let dir = temp_dir("fork");
+        let claude_session = "3f2c1a9e-1b2c-4d5e-8f90-123456789abc";
+        let mut claude = start(RunAgent::Claude, None);
+        claude.fork_of = Some("t-parent".into());
+        let resolved = resolve_fork(claude.clone(), |parent| {
+            assert_eq!(parent, "t-parent");
+            Some((AgentKind::Claude, claude_session.into()))
+        })
+        .unwrap();
+        let command = startup_command_in(&dir, TERMINAL, &resolved, &no_hooks()).unwrap();
+        assert_eq!(run_fake(&command).0, ["--resume", claude_session, "--fork-session"]);
+
+        let mut codex = start(RunAgent::Codex, None);
+        codex.fork_of = Some("t-parent".into());
+        let resolved = resolve_fork(codex.clone(), |_| {
+            Some((AgentKind::Codex, "01a1e949-c33c-7740-896d-873ba7421beb".into()))
+        })
+        .unwrap();
+        let command = startup_command_in(&dir, TERMINAL, &resolved, &no_hooks()).unwrap();
+        assert_eq!(
+            run_fake(&command).0[..2],
+            ["fork", "01a1e949-c33c-7740-896d-873ba7421beb"]
+        );
+
+        // Nothing running there, another agent's session, or an unresolved branch: refused
+        assert!(resolve_fork(claude.clone(), |_| None).is_err());
+        assert!(resolve_fork(claude.clone(), |_| Some((AgentKind::Codex, "abc".into()))).is_err());
+        assert!(startup_command_in(&dir, TERMINAL, &claude, &no_hooks()).is_err());
+        // A plain start passes through untouched
+        let plain = start(RunAgent::Claude, None);
+        assert_eq!(resolve_fork(plain.clone(), |_| unreachable!()).unwrap(), plain);
     }
 
     #[test]

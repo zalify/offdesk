@@ -143,6 +143,10 @@ export interface PrecisionWorkbenchProps {
   onSelectAgent?: (agent: PrecisionAgentMember) => void;
   /** Called when the user promotes a regular conversation into an AI Member. */
   onAdoptThread?: (record: LocalAgentTaskRecord) => void;
+  /** 支线对话: branch a conversation into a side chat nested under it. */
+  onBranchThread?: (record: LocalAgentTaskRecord) => void;
+  /** 转为主对话: move a nested conversation back to the top level. */
+  onUnnestThread?: (record: LocalAgentTaskRecord) => void;
   onHandoffThread?: (record: LocalAgentTaskRecord) => void;
   /** Opens the temporary conversation-scoped runtime switcher. */
   onSwitchThreadRuntime?: (record: LocalAgentTaskRecord) => void;
@@ -337,6 +341,8 @@ export function PrecisionWorkbench({
   cloudTeamMembers = [],
   onSelectAgent,
   onAdoptThread,
+  onBranchThread,
+  onUnnestThread,
   onHandoffThread,
   onSwitchThreadRuntime,
   onArchiveAgent,
@@ -1298,6 +1304,8 @@ export function PrecisionWorkbench({
           cloudTeamMembers={cloudTeamMembers}
           onSelectAgent={onSelectAgent}
           onAdoptThread={onAdoptThread}
+          onBranchThread={onBranchThread}
+          onUnnestThread={onUnnestThread}
           onHandoffThread={onHandoffThread}
           onSwitchThreadRuntime={onSwitchThreadRuntime}
           onDeleteThread={onDeleteThread}
@@ -1349,6 +1357,8 @@ export function PrecisionWorkbench({
         cloudTeamMembers={cloudTeamMembers}
         onSelectAgent={onSelectAgent}
         onAdoptThread={onAdoptThread}
+        onBranchThread={onBranchThread}
+        onUnnestThread={onUnnestThread}
         onHandoffThread={onHandoffThread}
         onArchiveAgent={onArchiveAgent}
         relay={resolvedRelay}

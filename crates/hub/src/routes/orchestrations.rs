@@ -930,6 +930,7 @@ async fn spawn_child_run(
     };
 
     let start = StartAgentRun {
+        fork_of: None,
         machine_id: req.machine_id,
         agent: req.agent,
         cwd: req.cwd,
