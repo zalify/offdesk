@@ -167,7 +167,7 @@ shows the error and keeps retrying with backoff. Messages are JSON text frames w
 ## Shared Bots
 
 A person can share one of their Claude Bots with a member of their Space (共享 Bot,
-`/api/bots/<bot_id>/shares`). The member talks to it from their own Offdesk through the
+`/api/terminal-bots/<bot_id>/shares`). The member talks to it from their own Offdesk through the
 server; it runs on the person's machine, locked down to what the share grants.
 
 - Right after the snapshot, and again whenever a share changes, the hub sends `{ "type":
