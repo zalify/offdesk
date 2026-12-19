@@ -66,6 +66,7 @@ import type { ThreadLiveActivity } from "@/lib/threadLiveActivity";
 import {
   EMPTY_THREAD_FORKS,
   canBranch,
+  FORK_GROUP_GAP_CLASS,
   forkChildRowClass,
   formatForkRowLabel,
   nestForkedThreads,
@@ -1330,7 +1331,7 @@ export function PrecisionSidebar({
                                 </div>
                               ) : null}
 
-                              {nestForkedThreads(wt.threads, threadParentById).map(({ record: record, depth, isLastChild }) => {
+                              {nestForkedThreads(wt.threads, threadParentById).map(({ record: record, depth, isLastChild, gapBefore }) => {
                                 const isActive = activeThread?.id === record.id;
                                 const linkedRef =
                                   record.cloudBinding?.cloudRef ?? null;
@@ -1354,8 +1355,8 @@ export function PrecisionSidebar({
                                     active={isActive}
                                     className={cn(
                                       "px-2 text-[13px]",
-                                      isFork && forkChildRowClass(isLastChild),
                                       (ownerAgent || liveActivity) && "h-auto py-1.5",
+                                      isFork ? forkChildRowClass(isLastChild, isActive) : gapBefore && FORK_GROUP_GAP_CLASS,
                                     )}
                                     data-active={isActive ? "true" : "false"}
                                     data-testid={`precision-thread-${record.ref}`}
@@ -1429,7 +1430,7 @@ export function PrecisionSidebar({
                     </div>
                   );
                 })
-              : flatThreadEntries.map(({ record: record, depth, isLastChild }) => {
+              : flatThreadEntries.map(({ record: record, depth, isLastChild, gapBefore }) => {
                   const isActive = activeThread?.id === record.id;
                   const linkedRef = record.cloudBinding?.cloudRef ?? null;
                   const agentBrand = resolveConversationAgent(record);
@@ -1451,8 +1452,8 @@ export function PrecisionSidebar({
                       active={isActive}
                       className={cn(
                         "text-[13px]",
-                        isFork && forkChildRowClass(isLastChild),
                         (ownerAgent || liveActivity) && "h-auto py-1.5",
+                        isFork ? forkChildRowClass(isLastChild, isActive) : gapBefore && FORK_GROUP_GAP_CLASS,
                       )}
                       data-active={isActive ? "true" : "false"}
                       data-testid={`precision-thread-${record.ref}`}

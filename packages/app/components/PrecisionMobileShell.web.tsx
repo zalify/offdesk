@@ -44,6 +44,7 @@ import type { ThreadLiveActivity } from "@/lib/threadLiveActivity";
 import {
   EMPTY_THREAD_FORKS,
   canBranch,
+  FORK_GROUP_GAP_CLASS,
   forkChildRowClass,
   formatForkRowLabel,
   nestForkedThreads,
@@ -1201,7 +1202,7 @@ export function PrecisionMobileShell({
                               </div>
                             ) : null}
 
-                            {nestForkedThreads(wt.threads, threadParentById).map(({ record: rec, depth, isLastChild }) => {
+                            {nestForkedThreads(wt.threads, threadParentById).map(({ record: rec, depth, isLastChild, gapBefore }) => {
                               const active = activeThread?.id === rec.id;
                               const linkedRef = rec.cloudBinding?.cloudRef ?? null;
                               const agentBrand = resolveConversationAgent(rec);
@@ -1254,10 +1255,10 @@ export function PrecisionMobileShell({
                                   }}
                                   className={cn(
                                     "w-full min-w-0 px-2 text-[13px]",
-                                    isFork && forkChildRowClass(isLastChild),
                                     ownerAgent || liveActivity
                                       ? "h-auto min-h-[42px] py-1.5"
                                       : "min-h-[38px]",
+                                    isFork ? forkChildRowClass(isLastChild, active) : gapBefore && FORK_GROUP_GAP_CLASS,
                                   )}
                                 >
                                   <span className="flex min-w-0 flex-1 flex-col">
@@ -1291,7 +1292,7 @@ export function PrecisionMobileShell({
                   </div>
                 );
               })
-            : flatThreadEntries.map(({ record: rec, depth, isLastChild }) => {
+            : flatThreadEntries.map(({ record: rec, depth, isLastChild, gapBefore }) => {
                 const active = activeThread?.id === rec.id;
                 const linkedRef = rec.cloudBinding?.cloudRef ?? null;
                 const agentBrand = resolveConversationAgent(rec);
@@ -1341,10 +1342,10 @@ export function PrecisionMobileShell({
                     }}
                     className={cn(
                       "w-full min-w-0 text-[13px]",
-                      isFork && forkChildRowClass(isLastChild),
                       ownerAgent || liveActivity
                         ? "h-auto min-h-[42px] py-1.5"
                         : "min-h-[38px]",
+                      isFork ? forkChildRowClass(isLastChild, active) : gapBefore && FORK_GROUP_GAP_CLASS,
                     )}
                   >
                     <span className="flex min-w-0 flex-1 flex-col">

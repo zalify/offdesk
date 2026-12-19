@@ -88,9 +88,22 @@ describe("nestForkedThreads", () => {
     ]);
   });
 
+  it("spaces a family apart from its neighbours", () => {
+    const ordered = [rec("y", "y", 4), rec("fork", "t (Codex)", 3), rec("p", "t", 2), rec("x", "x", 1)];
+    const rows = nestForkedThreads(ordered, new Map([["fork", "p"]]));
+    expect(rows.map((r) => [r.record.id, !!r.gapBefore])).toEqual([
+      ["y", false],
+      ["p", true],
+      ["fork", false],
+      ["x", true],
+    ]);
+  });
+
   it("keeps a fork top-level when its parent is not in the list", () => {
     const rows = nestForkedThreads([rec("fork", "t", 1)], new Map([["fork", "p"]]));
-    expect(rows).toEqual([{ record: expect.objectContaining({ id: "fork" }), depth: 0, isLastChild: false }]);
+    expect(rows).toEqual([
+      { record: expect.objectContaining({ id: "fork" }), depth: 0, isLastChild: false, gapBefore: false },
+    ]);
   });
 });
 
@@ -106,8 +119,8 @@ describe("labels and classes", () => {
   });
 
   it("stops the guide line midway on the last child", () => {
-    expect(forkChildRowClass(true)).toContain("before:h-[calc(50%+3px)]");
-    expect(forkChildRowClass(false)).toContain("before:bottom-[-3px]");
+    expect(forkChildRowClass(true)).toContain("before:h-[calc(50%+8px)]");
+    expect(forkChildRowClass(false)).toContain("before:bottom-0");
   });
   it("side chats keep their kind and are labelled 支线对话", () => {
     const links = parseThreadForkSettings({
