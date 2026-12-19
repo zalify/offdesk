@@ -32,6 +32,8 @@ export interface OpenNativeComposerArgs {
   selectedEffort?: string;
   slashCommands?: readonly NativeComposerSlashOption[];
   usageLabel?: string;
+  /** Context window used, 0–100; native shells that know it draw a ring around send. */
+  usagePercent?: number;
 }
 
 export interface OpenNativeComposerResult {
@@ -121,6 +123,7 @@ export async function openNativeIosComposer(
         selectedEffort: args.selectedEffort ?? null,
         slashCommands: args.slashCommands ?? null,
         usageLabel: args.usageLabel ?? null,
+        usagePercent: args.usagePercent ?? null,
       },
     },
   );

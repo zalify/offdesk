@@ -29,6 +29,8 @@ struct ChatComposerArgs: Decodable {
   let selectedEffort: String?
   let slashCommands: [ComposerSlashOption]?
   let usageLabel: String?
+  /// Context window used, 0–100 (newer web bundles); drawn as a ring around send.
+  let usagePercent: Double?
 }
 
 struct ChatComposerImage: Encodable {
@@ -88,6 +90,7 @@ final class ChatComposerSheet: NSObject, UISheetPresentationControllerDelegate {
       initialEffort: args.selectedEffort,
       slashCommands: args.slashCommands ?? [],
       usageLabel: args.usageLabel,
+      usagePercent: args.usagePercent ?? parseUsagePercent(args.usageLabel),
       onTextChanged: { [weak self] next in
         self?.latestText = next
       },
@@ -240,6 +243,7 @@ private struct ChatComposerView: View {
   let efforts: [ComposerOption]
   let slashCommands: [ComposerSlashOption]
   let usageLabel: String?
+  let usagePercent: Double?
   let onTextChanged: (String) -> Void
   let onModelChanged: (String) -> Void
   let onEffortChanged: (String) -> Void
@@ -269,6 +273,7 @@ private struct ChatComposerView: View {
     initialEffort: String?,
     slashCommands: [ComposerSlashOption],
     usageLabel: String?,
+    usagePercent: Double?,
     onTextChanged: @escaping (String) -> Void,
     onModelChanged: @escaping (String) -> Void,
     onEffortChanged: @escaping (String) -> Void,
@@ -283,6 +288,7 @@ private struct ChatComposerView: View {
     self.efforts = efforts
     self.slashCommands = slashCommands
     self.usageLabel = usageLabel
+    self.usagePercent = usagePercent
     self.onTextChanged = onTextChanged
     self.onModelChanged = onModelChanged
     self.onEffortChanged = onEffortChanged
@@ -299,6 +305,14 @@ private struct ChatComposerView: View {
 
   private var canSend: Bool {
     !loadingAttachments && (!trimmed.isEmpty || !picked.isEmpty)
+  }
+
+  private var currentModelLabel: String? {
+    models.first(where: { $0.id == selectedModel })?.shortLabel
+  }
+
+  private var currentEffortLabel: String? {
+    efforts.first(where: { $0.id == selectedEffort })?.shortLabel
   }
 
   var body: some View {
@@ -378,7 +392,7 @@ private struct ChatComposerView: View {
           .foregroundStyle(.red)
       }
 
-      HStack(spacing: 10) {
+      HStack(spacing: 2) {
         if allowImages {
           Menu {
             Button {
@@ -395,81 +409,75 @@ private struct ChatComposerView: View {
               Label("选择文件", systemImage: "doc")
             }
           } label: {
-            HStack(spacing: 5) {
+            ComposerToolbarIcon {
               if loadingAttachments {
                 ProgressView()
                   .controlSize(.small)
               } else {
                 Image(systemName: "paperclip")
-                  .font(.subheadline.weight(.medium))
               }
-              Text("\(picked.count > 0 ? "\(picked.count)/\(maxComposerAttachments)" : "")")
-                .font(.caption)
             }
-            .foregroundStyle(.secondary)
-            .padding(.horizontal, 10)
-            .padding(.vertical, 6)
-            .background(Color(uiColor: .secondarySystemFill), in: Capsule())
+            .overlay(alignment: .topTrailing) {
+              if !picked.isEmpty {
+                Text("\(picked.count)")
+                  .font(.caption2.weight(.semibold).monospacedDigit())
+                  .foregroundStyle(Color(uiColor: .systemBackground))
+                  .frame(minWidth: 15, minHeight: 15)
+                  .background(Color.primary.opacity(0.8), in: Capsule())
+                  .offset(x: -2, y: 4)
+              }
+            }
           }
+          .menuStyle(.button)
+          .buttonStyle(.plain)
           .disabled(picked.count >= maxComposerAttachments || loadingAttachments)
+          .accessibilityLabel("Attach")
         }
 
-        if !models.isEmpty {
+        if !models.isEmpty || !efforts.isEmpty {
           Menu {
-            ForEach(models) { item in
-              Button {
-                selectedModel = item.id
-                onModelChanged(item.id)
-              } label: {
-                if selectedModel == item.id {
-                  Label(item.label, systemImage: "checkmark")
-                } else {
-                  Text(item.label)
+            if !models.isEmpty {
+              Section(currentModelLabel.map { "模型 · \($0)" } ?? "模型") {
+                ForEach(models) { item in
+                  Button {
+                    selectedModel = item.id
+                    onModelChanged(item.id)
+                  } label: {
+                    if selectedModel == item.id {
+                      Label(item.label, systemImage: "checkmark")
+                    } else {
+                      Text(item.label)
+                    }
+                  }
+                }
+              }
+            }
+            if !efforts.isEmpty {
+              Section(currentEffortLabel.map { "思考强度 · \($0)" } ?? "思考强度") {
+                ForEach(efforts) { item in
+                  Button {
+                    selectedEffort = item.id
+                    onEffortChanged(item.id)
+                  } label: {
+                    if selectedEffort == item.id {
+                      Label(item.label, systemImage: "checkmark")
+                    } else {
+                      Text(item.label)
+                    }
+                  }
                 }
               }
             }
           } label: {
-            HStack(spacing: 3) {
-              Image(systemName: "sparkles")
-                .font(.caption.weight(.medium))
-              Text(models.first(where: { $0.id == selectedModel })?.shortLabel ?? "Model")
-                .font(.caption.weight(.medium))
-                .lineLimit(1)
+            ComposerToolbarIcon {
+              Image(systemName: "slider.horizontal.3")
             }
-            .foregroundStyle(.secondary)
-            .padding(.horizontal, 9)
-            .padding(.vertical, 6)
-            .background(Color(uiColor: .secondarySystemFill), in: Capsule())
           }
-        }
-
-        if !efforts.isEmpty {
-          Menu {
-            ForEach(efforts) { item in
-              Button {
-                selectedEffort = item.id
-                onEffortChanged(item.id)
-              } label: {
-                if selectedEffort == item.id {
-                  Label(item.label, systemImage: "checkmark")
-                } else {
-                  Text(item.label)
-                }
-              }
-            }
-          } label: {
-            HStack(spacing: 3) {
-              Image(systemName: "bolt")
-                .font(.caption.weight(.medium))
-              Text(efforts.first(where: { $0.id == selectedEffort })?.shortLabel ?? "Effort")
-                .font(.caption.weight(.medium))
-                .lineLimit(1)
-            }
-            .foregroundStyle(.secondary)
-            .padding(.horizontal, 9)
-            .padding(.vertical, 6)
-            .background(Color(uiColor: .secondarySystemFill), in: Capsule())
-          }
+          .menuStyle(.button)
+          .buttonStyle(.plain)
+          .accessibilityLabel(
+            [currentModelLabel, currentEffortLabel].compactMap { $0 }.joined(separator: " · ")
+          )
         }
 
         if !slashCommands.isEmpty {
@@ -482,44 +490,62 @@ private struct ChatComposerView: View {
               }
             }
           } label: {
-            Text("/")
-              .font(.caption.weight(.bold).monospaced())
-              .foregroundStyle(.secondary)
-              .padding(.horizontal, 9)
-              .padding(.vertical, 6)
-              .background(Color(uiColor: .secondarySystemFill), in: Capsule())
+            ComposerToolbarIcon {
+              Text("/")
+                .font(.body.weight(.semibold).monospaced())
+            }
           }
+          .menuStyle(.button)
+          .buttonStyle(.plain)
+          .accessibilityLabel("Slash commands")
         }
 
         Spacer(minLength: 4)
 
-        if let usageLabel, !usageLabel.isEmpty {
-          Text(usageLabel)
-            .font(.caption2.monospaced())
-            .foregroundStyle(.secondary)
-        } else if busy {
+        if busy {
           Text("排队")
             .font(.caption2)
             .foregroundStyle(.secondary)
+            .padding(.trailing, 6)
         }
 
         Button {
           guard canSend else { return }
           onSubmit(trimmed, picked.map(\.payload), nil)
         } label: {
-          Image(systemName: "arrow.up")
-            .font(.headline.weight(.semibold))
-            .foregroundStyle(Color(uiColor: .systemBackground))
-            .frame(width: 34, height: 34)
-            .background(canSend ? accentColor : Color(uiColor: .quaternaryLabel), in: Circle())
+          ZStack {
+            if let usagePercent {
+              let fraction = min(max(usagePercent / 100, 0), 1)
+              Circle()
+                .stroke(Color.primary.opacity(0.14), lineWidth: 2)
+              Circle()
+                .trim(from: 0, to: fraction)
+                .stroke(
+                  usagePercent >= 80 ? Color.orange : Color.primary.opacity(0.6),
+                  style: StrokeStyle(lineWidth: 2, lineCap: .round)
+                )
+                .rotationEffect(.degrees(-90))
+            }
+            Image(systemName: "arrow.up")
+              .font(.subheadline.weight(.bold))
+              .foregroundStyle(Color(uiColor: .systemBackground))
+              .frame(width: 30, height: 30)
+              .background(canSend ? accentColor : Color(uiColor: .tertiaryLabel), in: Circle())
+          }
+          .frame(width: 38, height: 38)
+          .contentShape(Circle())
         }
+        .buttonStyle(.plain)
         .disabled(!canSend)
         .accessibilityLabel("Send")
+        .accessibilityValue(usagePercent.map { "Context \(Int($0.rounded()))% used" } ?? "")
       }
+      .tint(.primary)
+      .padding(.leading, -8)
     }
     .padding(.horizontal, 18)
-    .padding(.top, 22)
-    .padding(.bottom, 16)
+    .padding(.top, 14)
+    .padding(.bottom, 8)
     .background(
       GeometryReader { proxy in
         Color.clear.preference(key: ComposerHeightKey.self, value: proxy.size.height)
@@ -739,4 +765,26 @@ private func encodeComposerJpeg(_ image: UIImage, index: Int) -> ChatComposerIma
     mime: "image/jpeg",
     data: jpeg.base64EncodedString()
   )
+}
+
+/// 36×36 neutral toolbar glyph: Menus would otherwise paint labels in the app tint (blue).
+@available(iOS 16.0, *)
+private struct ComposerToolbarIcon<Content: View>: View {
+  @ViewBuilder let content: () -> Content
+
+  var body: some View {
+    content()
+      .font(.body.weight(.regular))
+      .foregroundStyle(Color.primary.opacity(0.72))
+      .frame(width: 36, height: 36)
+      .contentShape(Rectangle())
+  }
+}
+
+/// Older web bundles only send "11%".
+private func parseUsagePercent(_ label: String?) -> Double? {
+  guard let label else { return nil }
+  let digits = label.trimmingCharacters(in: .whitespaces).replacingOccurrences(of: "%", with: "")
+  guard let value = Double(digits), value.isFinite else { return nil }
+  return min(max(value, 0), 100)
 }
