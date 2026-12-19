@@ -26,6 +26,29 @@ function clipText(raw: string, maxChars: number): string {
 }
 
 /**
+ * What an agent in a side chat (支线对话) is told first: it's a branch for one thing,
+ * names it short, hands it back with `offdesk chat done`, and never closes it itself.
+ */
+export function sideChatRules(isZh: boolean): string {
+  return isZh
+    ? [
+        "[支线对话] 这是从主对话分出来的支线，用来顺手处理一件事。主对话还在继续，这里的工作不会影响它，也不要接着做主对话里的事。",
+        "先用 `offdesk chat title <要做的事>` 起个短标题（12 个字以内，不带引号和表情）。",
+        "做完后用 `offdesk chat done \"<一句话结果>\"` 交给我确认；不要自己关闭或删除对话。",
+      ].join("\n")
+    : [
+        "[Side chat] This is a side chat branched off the main conversation to handle one thing. The main conversation goes on; nothing here changes it, and don't carry on its work here.",
+        "First name it with `offdesk chat title <what it's for>` (24 letters at most, no quotes or emoji).",
+        "When it's done, hand it back with `offdesk chat done \"<the result in one line>\"` for me to confirm; never close or delete the conversation yourself.",
+      ].join("\n");
+}
+
+/** The first message of a forked side chat: it has the whole history already. */
+export function buildSideChatIntro(isZh: boolean): string {
+  return `${sideChatRules(isZh)}\n${isZh ? "请简短确认，然后等待我的问题。" : "Briefly confirm, then wait for my question."}`;
+}
+
+/**
  * Build a compact context-handoff prompt when switching a conversation's runtime
  * (used by the older-Hub fallback path that spawns a continuation session on the
  * target engine while keeping the Agent's default engine unchanged).
@@ -68,9 +91,7 @@ export function buildConversationHandoffPrompt(opts: {
   const recent = cleanedTurns.slice(-MAX_TURNS);
   const branch = opts.purpose === "branch";
   const header = branch
-    ? opts.isZh
-      ? "[支线对话] 这是从主对话分出来的支线，用来顺手处理别的事。主对话还在继续，这里的工作不会影响它。"
-      : "[Side chat] This is a side chat branched off the main conversation to handle something else. The main conversation goes on; nothing here changes it."
+    ? sideChatRules(opts.isZh)
     : opts.isZh
     ? fromLabel && fromLabel !== toLabel
       ? `[临时切换引擎] 本对话已从 ${fromLabel} 临时切换至 ${toLabel} 继续处理（原智能体默认引擎未修改）。`

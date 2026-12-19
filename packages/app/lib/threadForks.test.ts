@@ -1,7 +1,10 @@
 import { describe, expect, it } from "vitest";
 import type { LocalAgentTaskRecord } from "@offdesk/shared";
 import {
+  foldedSideChats,
   forkChildRowClass,
+  mergeSideChats,
+  openSideChatCount,
   formatForkRowLabel,
   nestForkedThreads,
   parseThreadForkSettings,
@@ -142,5 +145,36 @@ describe("labels and classes", () => {
       ["main", 0],
       ["side", 1],
     ]);
+  });
+  it("the Hub's side chats carry their state, and done ones fold away outside their family", () => {
+    const settings = parseThreadForkSettings({
+      "thread.fork.sw": JSON.stringify({ parentId: "main", agent: "codex" }),
+      "thread.fork.a": JSON.stringify({ parentId: "main", agent: "claude", kind: "branch" }),
+    });
+    const at = { created_at_ms: 1, updated_at_ms: 2 };
+    const links = mergeSideChats(settings, [
+      { terminal_id: "a", parent_terminal_id: "main", state: "review", summary: "Token 过期", ...at },
+      { terminal_id: "b", parent_terminal_id: "main", state: "done", ...at },
+      { terminal_id: "c", parent_terminal_id: "main", state: "active", ...at },
+      { terminal_id: "loop", parent_terminal_id: "loop", state: "active", ...at },
+    ]);
+    expect(links.get("a")).toMatchObject({ kind: "branch", state: "review", summary: "Token 过期", agent: "claude" });
+    expect(links.get("sw")?.kind).toBeUndefined();
+    expect(links.has("loop")).toBe(false);
+    expect(mergeSideChats(settings, undefined)).toBe(settings);
+    expect(openSideChatCount(links, "main")).toBe(2);
+    expect(formatForkRowLabel(rec("a", "x", 2), true, links.get("a"))).toBe("支线 · 等你确认");
+    expect(formatForkRowLabel(rec("b", "x", 2), true, links.get("b"))).toBe("支线 · 已完成");
+
+    const threads = [rec("main", "主对话", 1), rec("a", "a", 2), rec("b", "b", 3), rec("c", "c", 4), rec("other", "其他", 5)];
+    const parents = resolveThreadParents(threads, links);
+    // Somewhere else: the done one folds away
+    expect([...foldedSideChats(links, parents, "other")]).toEqual(["b"]);
+    expect(nestForkedThreads(threads, parents, foldedSideChats(links, parents, "other")).map((e) => e.record.id))
+      .toEqual(["main", "a", "c", "other"]);
+    // In its conversation, or in one of its side chats, or in it: it shows
+    expect(foldedSideChats(links, parents, "main").size).toBe(0);
+    expect(foldedSideChats(links, parents, "c").size).toBe(0);
+    expect(foldedSideChats(links, parents, "b").size).toBe(0);
   });
 });

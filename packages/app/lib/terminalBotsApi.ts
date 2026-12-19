@@ -9,6 +9,8 @@ import type {
   StartAgentRun,
   StartedAgentRun,
   UpgradeAcceptedResponse,
+  SideChatInfo,
+  SideChatState,
 } from "@offdesk/shared";
 import { orchRequest } from "./orchestrationApi";
 import { spaceScopeQuery, type SpaceScope } from "./botsModel";
@@ -375,13 +377,32 @@ export function startAgentRun(input: StartAgentRunInput): Promise<StartedAgentRu
  * answers 404, so the caller seeds a fresh session instead.
  */
 export function startSideChat(
-  input: Pick<StartAgentRunInput, "machine_id" | "agent" | "cwd" | "label" | "device_id"> & {
+  input: Pick<StartAgentRunInput, "machine_id" | "agent" | "cwd" | "label" | "device_id" | "prompt"> & {
     fork_of: string;
   },
 ): Promise<StartedAgentRun> {
   const body: Record<string, string> = { ...input };
   if (!body.label?.trim()) delete body.label;
+  if (!body.prompt?.trim()) delete body.prompt;
   return orchRequest<StartedAgentRun>("POST", "/api/side-chats", body);
+}
+
+/** Record a side chat the app started itself (seeded) under its conversation. */
+export function registerSideChat(terminalId: string, parentTerminalId: string): Promise<SideChatInfo> {
+  return orchRequest<SideChatInfo>("POST", "/api/side-chats/register", {
+    terminal_id: terminalId,
+    parent_terminal_id: parentTerminalId,
+  });
+}
+
+/** The user confirms a side chat (`done`) or sends it back (`active`). */
+export function setSideChatState(terminalId: string, state: SideChatState): Promise<SideChatInfo> {
+  return orchRequest<SideChatInfo>("PATCH", `/api/side-chats/${encodeURIComponent(terminalId)}`, { state });
+}
+
+/** 转为主对话: the conversation is no longer a side chat. */
+export function removeSideChat(terminalId: string): Promise<void> {
+  return orchRequest<void>("DELETE", `/api/side-chats/${encodeURIComponent(terminalId)}`);
 }
 
 /** The coding agent CLIs a machine found installed; empty while its node hasn't reported. */

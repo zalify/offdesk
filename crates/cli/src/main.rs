@@ -1480,6 +1480,12 @@ enum Commands {
         #[command(subcommand)]
         action: commands::dossier::MemoryAction,
     },
+    /// Inside a side chat (支线对话): `title` names it in a few words, `done` hands it back for
+    /// the user to confirm, `reopen` goes back to work. Only the user closes it
+    Chat {
+        #[command(subcommand)]
+        action: commands::side_chat::ChatAction,
+    },
     /// Your rules as a Bot: `propose` one (applies immediately), `list` them
     Rule {
         #[command(subcommand)]
@@ -2741,6 +2747,7 @@ async fn run(cli: Cli) -> Result<(), CliError> {
         Commands::Routine { action } => commands::routine::run(&hub_client, action).await,
         Commands::Memory { action } => commands::dossier::run_memory(&hub_client, action).await,
         Commands::Rule { action } => commands::dossier::run_rule(&hub_client, action).await,
+        Commands::Chat { action } => commands::side_chat::run(&hub_client, action).await,
         Commands::Soul { action } => commands::dossier::run_soul(&hub_client, action).await,
         Commands::Journal { limit } => commands::dossier::run_journal(&hub_client, limit).await,
         Commands::Spaces { action } => match action {
@@ -4056,6 +4063,16 @@ mod tests {
                 if topic == "deploy" && text.len() == 2
         ));
         assert!(parse(&["memory", "add", "no topic"]).is_err());
+        assert!(matches!(
+            parse(&["chat", "title", "查", "OTA", "失败原因"]).unwrap().command,
+            Commands::Chat { action: commands::side_chat::ChatAction::Title { ref text } } if text.join(" ") == "查 OTA 失败原因"
+        ));
+        assert!(matches!(
+            parse(&["chat", "done", "Token 过期，已换新"]).unwrap().command,
+            Commands::Chat { action: commands::side_chat::ChatAction::Done { .. } }
+        ));
+        assert!(parse(&["chat", "done"]).is_err(), "done says what it delivered");
+        assert!(parse(&["chat", "close"]).is_err(), "there is no close for an agent");
         assert!(matches!(
             parse(&["rule", "propose", "never", "force-push"]).unwrap().command,
             Commands::Rule { action: commands::dossier::RuleAction::Propose { .. } }

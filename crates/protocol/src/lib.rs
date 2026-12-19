@@ -2030,7 +2030,73 @@ pub struct BrowserStateSnapshot {
     /// Agent runs on the user's machines: open ones and those ended in the last day.
     #[serde(default)]
     pub agent_runs: Vec<AgentRunInfo>,
+    /// Side chats (支线对话): conversations branched off another one, with their state.
+    #[serde(default)]
+    pub side_chats: Vec<SideChatInfo>,
 }
+
+/// Where a side chat stands. The agent in it may only move it to `Review` (it says it's
+/// done) or back to `Active`; only the person makes it `Done`.
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum SideChatState {
+    #[default]
+    Active,
+    /// The agent says it's done and waits for the person to confirm.
+    Review,
+    /// The person confirmed: the side chat folds away under its conversation.
+    Done,
+}
+
+impl SideChatState {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Active => "active",
+            Self::Review => "review",
+            Self::Done => "done",
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<Self> {
+        match s {
+            "active" => Some(Self::Active),
+            "review" => Some(Self::Review),
+            "done" => Some(Self::Done),
+            _ => None,
+        }
+    }
+}
+
+/// A side chat (支线对话): the terminal it runs in, the conversation it branched off,
+/// and where it stands.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct SideChatInfo {
+    pub terminal_id: String,
+    pub parent_terminal_id: String,
+    #[serde(default)]
+    pub state: SideChatState,
+    /// What the agent says it delivered, when it moved the side chat to review.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub summary: Option<String>,
+    pub created_at_ms: i64,
+    pub updated_at_ms: i64,
+}
+
+/// `PATCH /api/side-chats/{terminal_id}`: the agent in the side chat (its own only) or the
+/// person. A title is short enough for a phone's list row.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub struct SideChatUpdate {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub state: Option<SideChatState>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub summary: Option<String>,
+}
+
+/// A side chat's title: what it's for, short enough for a phone's list row: at most this
+/// many CJK characters, or twice as many letters (each CJK character takes two columns).
+pub const SIDE_CHAT_TITLE_MAX: usize = 12;
 
 // ── Hub → Machine messages ──
 
@@ -3314,6 +3380,13 @@ pub enum MachineToHub {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "type")]
 pub enum BrowserEvent {
+    /// A side chat was registered, changed state, or moved to the top level (`removed`).
+    #[serde(rename = "terminal_side_chat_updated")]
+    SideChatUpdated {
+        terminal_id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        side_chat: Option<SideChatInfo>,
+    },
     #[serde(rename = "machine_online")]
     MachineOnline { machine: MachineInfo },
     #[serde(rename = "machine_offline")]

@@ -1,5 +1,5 @@
 import { useQuery } from "@tanstack/react-query";
-import type { LocalAgentTaskRecord } from "@offdesk/shared";
+import type { LocalAgentTaskRecord, SideChatInfo, SideChatState } from "@offdesk/shared";
 import { getSettings, updateSettings } from "./api";
 import { odkQueryKeys, setSharedQueryData } from "./queryClient";
 import { formatRuntimeDisplayName } from "./conversationRuntimeSwitch";
@@ -22,6 +22,10 @@ export interface ThreadForkLink {
    * else without touching it.
    */
   kind?: ThreadForkKind;
+  /** A side chat the Hub tracks: where it stands. */
+  state?: SideChatState;
+  /** What the agent says it delivered, when it handed the side chat back. */
+  summary?: string;
 }
 
 export type ThreadForkKind = "switch" | "branch";
@@ -86,6 +90,62 @@ export async function saveThreadForkLink(
   await updateSettings({
     [`${THREAD_FORK_SETTING_PREFIX}${childId}`]: JSON.stringify(link),
   });
+}
+
+/**
+ * The Hub's side chats (newer Hubs) on top of the links saved in settings: the Hub's
+ * row wins, and carries the state. A side chat the user moved to the top level has no
+ * Hub row, and its settings link is gone too.
+ */
+export function mergeSideChats(
+  links: ThreadForkMap,
+  sideChats: readonly SideChatInfo[] | null | undefined,
+): ThreadForkMap {
+  if (!sideChats || sideChats.length === 0) return links;
+  const next = new Map(links);
+  for (const chat of sideChats) {
+    if (!chat.terminal_id || chat.terminal_id === chat.parent_terminal_id) continue;
+    const prev = next.get(chat.terminal_id);
+    next.set(chat.terminal_id, {
+      parentId: chat.parent_terminal_id,
+      agent: prev?.agent,
+      at: chat.created_at_ms,
+      kind: "branch",
+      state: chat.state,
+      summary: chat.summary,
+    });
+  }
+  return next;
+}
+
+/**
+ * Side chats that are done fold away: they show only while their conversation, or one
+ * of its side chats, is the one open.
+ */
+export function foldedSideChats(
+  links: ThreadForkMap,
+  parents: ReadonlyMap<string, string>,
+  activeId: string | null | undefined,
+): Set<string> {
+  const activeRoot = activeId ? (parents.get(activeId) ?? activeId) : null;
+  const folded = new Set<string>();
+  for (const [childId, link] of links) {
+    if (link.kind !== "branch" || link.state !== "done") continue;
+    if (childId === activeId) continue;
+    const root = parents.get(childId) ?? link.parentId;
+    if (root === activeRoot) continue;
+    folded.add(childId);
+  }
+  return folded;
+}
+
+/** How many of a conversation's side chats aren't done yet. */
+export function openSideChatCount(links: ThreadForkMap, parentId: string): number {
+  let n = 0;
+  for (const link of links.values()) {
+    if (link.kind === "branch" && link.parentId === parentId && link.state !== "done") n += 1;
+  }
+  return n;
 }
 
 /** A side chat needs an agent to branch: Claude Code, Codex or Antigravity. */
@@ -203,7 +263,11 @@ export interface NestedThreadEntry {
 export function nestForkedThreads(
   ordered: readonly LocalAgentTaskRecord[],
   parents: ReadonlyMap<string, string>,
+  hidden?: ReadonlySet<string>,
 ): NestedThreadEntry[] {
+  if (hidden && hidden.size > 0) {
+    ordered = ordered.filter((t) => !hidden.has(t.id));
+  }
   if (parents.size === 0) {
     return ordered.map((record) => ({ record, depth: 0, isLastChild: false }));
   }
@@ -254,7 +318,11 @@ export function formatForkRowLabel(
   isZh: boolean,
   link?: ThreadForkLink | null,
 ): string {
-  if (link?.kind === "branch") return isZh ? "支线对话" : "Side chat";
+  if (link?.kind === "branch") {
+    if (link.state === "review") return isZh ? "支线 · 等你确认" : "Side chat · needs you";
+    if (link.state === "done") return isZh ? "支线 · 已完成" : "Side chat · done";
+    return isZh ? "支线对话" : "Side chat";
+  }
   const suffix = RUNTIME_SUFFIX_RE.exec(normalizeTitle(record.title))?.[1];
   const engine = suffix ?? formatRuntimeDisplayName(record.agentKind);
   return isZh ? `${engine} · 临时切换` : `${engine} · temporary switch`;
