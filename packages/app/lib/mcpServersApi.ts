@@ -38,9 +38,22 @@ export interface McpAgentServers {
   error?: string;
 }
 
+/** A sign-in waiting for the browser (`claude mcp login` on the machine). */
+export interface McpLoginStarted {
+  login_id: string;
+  /** The authorization page to open. */
+  auth_url: string;
+  /** Where the browser comes back: `http://localhost:<port>/callback`. */
+  port: number;
+  /** How long the machine waits, in seconds. */
+  expires_in: number;
+}
+
 export interface McpServersSnapshot {
   agents: McpAgentServers[];
   checked: boolean;
+  /** Only from `startMcpLogin`. */
+  login?: McpLoginStarted;
 }
 
 const base = (machineId: string) => `/api/machines/${encodeURIComponent(machineId)}/mcp-servers`;
@@ -71,6 +84,46 @@ export function removeMcpServer(
     "DELETE",
     `${base(machineId)}/${agent}/${encodeURIComponent(name)}`,
   );
+}
+
+/** Starts signing the machine's agent in to an OAuth server (the answer's `login`). */
+export function startMcpLogin(
+  machineId: string,
+  agent: McpAgent,
+  name: string,
+): Promise<McpServersSnapshot> {
+  return orchRequest("POST", `${base(machineId)}/${agent}/${encodeURIComponent(name)}/login`, {});
+}
+
+/** Hands the machine the address the browser came back to. */
+export function finishMcpLogin(
+  machineId: string,
+  loginId: string,
+  callbackUrl: string,
+): Promise<McpServersSnapshot> {
+  return orchRequest(
+    "POST",
+    `/api/machines/${encodeURIComponent(machineId)}/mcp-logins/${encodeURIComponent(loginId)}`,
+    { callback_url: callbackUrl },
+  );
+}
+
+/**
+ * The sign-in's callback in some text (the clipboard, a pasted address): the first
+ * `http://localhost:<port>/callback?…` on that port with a code or an error.
+ */
+export function findMcpCallback(text: string, port: number): string | null {
+  const re = /https?:\/\/(?:localhost|127\.0\.0\.1|\[::1\]):(\d+)\/callback\?[^\s"'<>]+/gi;
+  for (const match of text.matchAll(re)) {
+    if (Number(match[1]) !== port) continue;
+    try {
+      const url = new URL(match[0]);
+      if (url.searchParams.has("code") || url.searchParams.has("error")) return match[0];
+    } catch {
+      /* not an address */
+    }
+  }
+  return null;
 }
 
 /**

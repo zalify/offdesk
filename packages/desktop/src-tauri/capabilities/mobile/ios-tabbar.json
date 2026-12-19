@@ -8,6 +8,7 @@
     "offdesk-ios-tabbar:allow-set-state",
     "offdesk-ios-tabbar:allow-get-metrics",
     "offdesk-ios-tabbar:allow-get-capabilities",
-    "offdesk-ios-tabbar:allow-open-composer"
+    "offdesk-ios-tabbar:allow-open-composer",
+    "offdesk-ios-tabbar:allow-open-auth-session"
   ]
 }

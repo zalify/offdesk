@@ -34,6 +34,7 @@ final class OffdeskTabBarPlugin: Plugin, UITabBarDelegate {
   private var keyboardVisible: Bool = false
   private var lastSignature: String = ""
   private var activeComposer: AnyObject?
+  private let authSession = AuthSessionPresenter()
 
   override func load(webview: WKWebView) {
     self.webView = webview
@@ -151,6 +152,25 @@ final class OffdeskTabBarPlugin: Plugin, UITabBarDelegate {
       supportsComposer = false
     }
     invoke.resolve(IosCapabilitiesResult(tabBar: true, composer: supportsComposer))
+  }
+
+  @objc public func openAuthSession(_ invoke: Invoke) {
+    guard let args = try? invoke.parseArgs(OpenAuthSessionArgs.self),
+          let url = URL(string: args.url),
+          url.scheme == "https"
+    else {
+      invoke.reject("Invalid openAuthSession arguments")
+      return
+    }
+    DispatchQueue.main.async { [weak self] in
+      guard let self = self else {
+        invoke.resolve(OpenAuthSessionResult(callbackUrl: nil, cancelled: true))
+        return
+      }
+      self.authSession.start(url: url, callbackScheme: args.callbackScheme, anchor: self.webView?.window) { result in
+        invoke.resolve(result)
+      }
+    }
   }
 
   @objc public func openComposer(_ invoke: Invoke) {

@@ -1850,6 +1850,9 @@ pub struct LocalAgentReport {
 /// The node lists and edits its coding agents' own MCP servers
 /// (`HubToMachine::McpServers`): Claude Code's user scope and Codex's config.toml.
 pub const MCP_SERVERS_CAPABILITY: &str = "mcp-servers-v1";
+/// The node can sign Claude Code in to an MCP server for an app on another device
+/// (`McpServersOp::LoginStart` / `LoginFinish`).
+pub const MCP_LOGIN_CAPABILITY: &str = "mcp-login-v1";
 
 /// How an MCP server is reached.
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
@@ -1944,6 +1947,25 @@ pub enum McpServersOp {
         server: McpServerSpec,
     },
     Remove { agent: RunAgent, name: String },
+    /// Start signing the agent in to an OAuth server (`claude mcp login --no-browser`):
+    /// answered with `McpServersSnapshot::login`. The agent then waits, a few minutes,
+    /// for the browser to come back to `http://localhost:<port>/callback`.
+    LoginStart { agent: RunAgent, name: String },
+    /// The address the browser came back to, wherever it was opened (a phone, another
+    /// computer): the node hands it to the waiting agent on this machine.
+    LoginFinish { login_id: String, callback_url: String },
+}
+
+/// A sign-in waiting for the browser (`McpServersOp::LoginStart`).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct McpLoginStarted {
+    pub login_id: String,
+    /// The authorization page to open.
+    pub auth_url: String,
+    /// The port of `http://localhost:<port>/callback`, where the browser comes back.
+    pub port: u16,
+    /// How long the agent waits, in seconds.
+    pub expires_in: u64,
 }
 
 /// Whether a server answered the last check.
@@ -2002,6 +2024,9 @@ pub struct McpServersSnapshot {
     /// Whether health was checked this time.
     #[serde(default)]
     pub checked: bool,
+    /// For `LoginStart`: the sign-in it started.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub login: Option<McpLoginStarted>,
 }
 
 /// The coding agent of an agent run: a CLI in a terminal (docs/plans/2026-10-14-agent-runs.md).

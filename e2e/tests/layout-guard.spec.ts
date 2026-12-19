@@ -231,6 +231,18 @@ async function setupApiMocks(page: Page) {
     }
     if (p === "/api/version") return json({ version: "0.50.4", commit: "layout-guard" });
     if (p === "/api/machines/versions") return json([]);
+    if (p.includes("/mcp-servers/") && p.endsWith("/login")) {
+      return json({
+        checked: false,
+        agents: [],
+        login: {
+          login_id: "login-1",
+          auth_url: "https://api.mogiu.com/oauth/authorize?redirect_uri=http%3A%2F%2Flocalhost%3A54587%2Fcallback&state=s1",
+          port: 54587,
+          expires_in: 300,
+        },
+      });
+    }
     if (p.endsWith("/mcp-servers")) {
       return json({
         checked: true,
@@ -578,6 +590,16 @@ test.describe("3-Viewport Touch & Desktop Layout Guard", () => {
       if (process.env.LAYOUT_SHOTS) {
         await page.screenshot({ path: path.join(process.env.LAYOUT_SHOTS, "phone-computer-mcp.png") });
       }
+      // Signing in from the phone: the page to open, and (in a browser) the paste box
+      await page.locator('[data-testid="precision-mcp-login-mogiu-staff"]').first().click();
+      await expect(page.locator('[data-testid="precision-mcp-login-open"]')).toBeVisible();
+      await page.waitForTimeout(400);
+      allFindings.push(...(await auditLayout(page, "phone/computer-mcp-login")));
+      if (process.env.LAYOUT_SHOTS) {
+        await page.screenshot({ path: path.join(process.env.LAYOUT_SHOTS, "phone-computer-mcp-login.png") });
+      }
+      await page.keyboard.press("Escape");
+      await page.waitForTimeout(300);
       await page.locator('[data-testid="computer-section-files"]').first().click();
       await page.waitForTimeout(300);
     }

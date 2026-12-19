@@ -1,6 +1,7 @@
 import { useMemo, useState, type ReactNode } from "react";
 import { useMutation, useQuery } from "@tanstack/react-query";
-import { Activity, Braces, Plus, Server, Trash2 } from "lucide-react";
+import { Activity, Braces, KeyRound, Plus, Server, Trash2 } from "lucide-react";
+import { PrecisionMcpLoginDialog } from "@/components/PrecisionMcpLoginDialog.web";
 import {
   Badge,
   Button,
@@ -97,6 +98,7 @@ export function PrecisionMcpServersView({
   });
 
   const [adding, setAdding] = useState(false);
+  const [signingIn, setSigningIn] = useState<string | null>(null);
   const [confirmRemove, setConfirmRemove] = useState<{ agent: McpAgent; name: string } | null>(
     null,
   );
@@ -197,6 +199,7 @@ export function PrecisionMcpServersView({
           checked={Boolean(snapshot?.checked)}
           removing={remove.isPending ? remove.variables : undefined}
           onRemove={(name) => setConfirmRemove({ agent: agent.agent, name })}
+          onLogin={agent.agent === "claude" ? (name) => setSigningIn(name) : undefined}
         />
       ))}
 
@@ -207,6 +210,15 @@ export function PrecisionMcpServersView({
             : "User-level servers: every folder on this computer uses them, from the next new session. Bots shared with members never use them."}
         </p>
       ) : null}
+
+      <PrecisionMcpLoginDialog
+        isZh={isZh}
+        open={signingIn !== null}
+        machineId={machineId}
+        name={signingIn ?? ""}
+        onClose={() => setSigningIn(null)}
+        onSignedIn={(next) => setSharedQueryData(queryKey, next, EMPTY)}
+      />
 
       <AddMcpServerDialog
         isZh={isZh}
@@ -277,12 +289,15 @@ function AgentServers({
   checked,
   removing,
   onRemove,
+  onLogin,
 }: {
   isZh: boolean;
   agent: McpAgentServers;
   checked: boolean;
   removing?: { agent: McpAgent; name: string };
   onRemove: (name: string) => void;
+  /** Claude Code's servers: sign in to one that needs it. */
+  onLogin?: (name: string) => void;
 }) {
   return (
     <CardFrame data-testid={`precision-mcp-agent-${agent.agent}`}>
@@ -317,6 +332,7 @@ function AgentServers({
             first={i === 0}
             busy={removing?.agent === agent.agent && removing.name === server.name}
             onRemove={() => onRemove(server.name)}
+            onLogin={onLogin ? () => onLogin(server.name) : undefined}
           />
         ))}
       </CardPanel>
@@ -362,6 +378,7 @@ function ServerRow({
   first,
   busy,
   onRemove,
+  onLogin,
 }: {
   isZh: boolean;
   server: McpServerEntry;
@@ -369,6 +386,7 @@ function ServerRow({
   first: boolean;
   busy: boolean;
   onRemove: () => void;
+  onLogin?: () => void;
 }) {
   const secrets = [...(server.env_keys ?? []), ...(server.header_keys ?? [])];
   return (
@@ -403,6 +421,17 @@ function ServerRow({
           <span className="text-xs break-words text-destructive">{server.detail}</span>
         ) : null}
       </div>
+      {onLogin && checked && server.health === "needs_auth" ? (
+        <Button
+          size="xs"
+          variant="outline"
+          data-testid={`precision-mcp-login-${server.name}`}
+          onClick={onLogin}
+        >
+          <KeyRound />
+          {isZh ? "登录" : "Sign in"}
+        </Button>
+      ) : null}
       <IconButton
         size="icon-sm"
         variant="ghost"

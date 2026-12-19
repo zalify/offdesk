@@ -25,6 +25,7 @@ fn main() {
         "app_update_status",
         "bundled_services",
         "start_oauth_listener",
+        "mcp_login_relay",
         "hub_pair",
         "cloud_action",
         "secure_hubs",

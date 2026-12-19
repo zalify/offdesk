@@ -5,6 +5,10 @@
 //!   `check` also asks Claude Code which of them connect (takes seconds).
 //! - `POST /api/machines/{machine_id}/mcp-servers`: add one (`{agent, name, server}`).
 //! - `DELETE /api/machines/{machine_id}/mcp-servers/{agent}/{name}`: remove one.
+//! - `POST /api/machines/{machine_id}/mcp-servers/{agent}/{name}/login`: start signing
+//!   the agent in to an OAuth server; the answer's `login` has the page to open.
+//! - `POST /api/machines/{machine_id}/mcp-logins/{login_id}`: finish it with the address
+//!   the browser came back to (`{callback_url}`), from whichever device it was opened on.
 //!
 //! Only with full access (the person's own app): a stdio server is a command the agents
 //! run, so a scoped token or a bridge never reads or changes them.
@@ -13,7 +17,7 @@ use axum::{
     extract::{Path, Query, State},
     http::StatusCode,
     response::Json,
-    routing::{delete, get},
+    routing::{delete, get, post},
     Router,
 };
 use offdesk_protocol::{
@@ -141,6 +145,52 @@ async fn remove(
     .await
 }
 
+async fn login_start(
+    State(state): State<AppState>,
+    auth_user: AuthUser,
+    Path((machine_id, agent, name)): Path<(String, String, String)>,
+) -> Result<Json<McpServersSnapshot>, ApiErr> {
+    full_access(&auth_user)?;
+    let agent = agent_named(&agent)?;
+    if !is_mcp_server_name(&name) {
+        return Err((StatusCode::NOT_FOUND, "No such server".into()));
+    }
+    ask(
+        &state,
+        &auth_user,
+        &machine_id,
+        McpServersOp::LoginStart { agent, name },
+    )
+    .await
+}
+
+#[derive(Deserialize)]
+struct LoginFinishBody {
+    callback_url: String,
+}
+
+async fn login_finish(
+    State(state): State<AppState>,
+    auth_user: AuthUser,
+    Path((machine_id, login_id)): Path<(String, String)>,
+    Json(body): Json<LoginFinishBody>,
+) -> Result<Json<McpServersSnapshot>, ApiErr> {
+    full_access(&auth_user)?;
+    if login_id.len() > 64 || body.callback_url.len() > 8192 {
+        return Err((StatusCode::BAD_REQUEST, "That isn't a sign-in".into()));
+    }
+    ask(
+        &state,
+        &auth_user,
+        &machine_id,
+        McpServersOp::LoginFinish {
+            login_id,
+            callback_url: body.callback_url,
+        },
+    )
+    .await
+}
+
 pub fn router() -> Router<AppState> {
     Router::new()
         .route(
@@ -150,5 +200,13 @@ pub fn router() -> Router<AppState> {
         .route(
             "/api/machines/{machine_id}/mcp-servers/{agent}/{name}",
             delete(remove),
+        )
+        .route(
+            "/api/machines/{machine_id}/mcp-servers/{agent}/{name}/login",
+            post(login_start),
+        )
+        .route(
+            "/api/machines/{machine_id}/mcp-logins/{login_id}",
+            post(login_finish),
         )
 }
