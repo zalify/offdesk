@@ -4,7 +4,7 @@ export const zhCN = {
   "nav.bots": "智能体",
   "nav.tasks": "任务",
   "nav.docsCanvas": "产出",
-  "nav.files": "文件",
+  "nav.files": "电脑",
   "nav.settings": "设置",
   "nav.searchPlaceholder": "搜索对话、任务、文件或命令…",
 

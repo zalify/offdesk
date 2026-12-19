@@ -6,7 +6,7 @@ export const enUS: LocaleMessages = {
   "nav.bots": "Agents",
   "nav.tasks": "Tasks",
   "nav.docsCanvas": "Artifacts",
-  "nav.files": "Files",
+  "nav.files": "Computer",
   "nav.settings": "Settings",
   "nav.searchPlaceholder": "Search chats, tasks, files, or commands…",
 
