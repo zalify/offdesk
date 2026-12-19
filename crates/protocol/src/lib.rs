@@ -3659,6 +3659,14 @@ pub enum MachineToHub {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "type")]
 pub enum BrowserEvent {
+    /// A Bot asked a question (`offdesk ask`), or one was answered, skipped or replaced:
+    /// apps reload the open question cards (`GET /api/bot-asks`).
+    #[serde(rename = "bot_ask_updated")]
+    BotAskUpdated {
+        ask_id: String,
+        terminal_id: String,
+        status: String,
+    },
     /// A side chat was registered, changed state, or moved to the top level (`removed`).
     #[serde(rename = "terminal_side_chat_updated")]
     SideChatUpdated {
