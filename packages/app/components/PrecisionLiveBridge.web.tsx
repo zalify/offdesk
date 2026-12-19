@@ -20,6 +20,7 @@ import {
   answerAgentRun,
   createSpace,
   createTodo,
+  deleteSpace,
   deleteTodo,
   getDeviceId,
   getSettings,
@@ -766,8 +767,27 @@ export function PrecisionLiveBridge({
         }).catch(() => {});
       }
       await Promise.all([syncFromRealHub(), cloudWorkspace.refresh()]);
+      return createdTeam;
     },
     [cloudWorkspace, isZh, syncFromRealHub, unifiedSpaces],
+  );
+
+  /** A Space on this Hub: rename, recolor, unlink from Cloud. */
+  const handleUpdateSpace = useCallback(
+    async (spaceId: string, patch: Parameters<typeof updateSpace>[1]) => {
+      await updateSpace(spaceId, patch);
+      await syncFromRealHub();
+    },
+    [syncFromRealHub],
+  );
+  /** Its conversations, Bots and outputs go back to the default Space. */
+  const handleDeleteSpace = useCallback(
+    async (spaceId: string) => {
+      await deleteSpace(spaceId);
+      if (activeSpaceId === spaceId) setActiveSpaceId(ORG_OVERVIEW_SCOPE_ID);
+      await syncFromRealHub();
+    },
+    [activeSpaceId, setActiveSpaceId, syncFromRealHub],
   );
 
   const prevAgentMembersRef = useRef<PrecisionAgentMember[]>([]);
@@ -2730,6 +2750,8 @@ export function PrecisionLiveBridge({
         onCreateSpace={handleCreateSpace}
         onMoveAgentToSpace={handleMoveAgentToSpace}
         onPromoteSpaceToCloud={handlePromoteSpaceToCloud}
+        onUpdateSpace={handleUpdateSpace}
+        onDeleteSpace={handleDeleteSpace}
         cloudTeamMembers={
           activeUnifiedSpace?.cloudListId
             ? (cloudTeamMembersBySpace[activeUnifiedSpace.cloudListId] ?? [])

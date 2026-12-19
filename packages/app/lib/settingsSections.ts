@@ -28,6 +28,8 @@ export function visibleSettingsGroups(state: {
   hasTeam: boolean;
   /** Space invitations waiting for this person: their page leads the account group. */
   invitations?: number;
+  /** The open Space is only on this computer: its pages show without Cloud. */
+  localSpace?: boolean;
 }): SettingsGroup[] {
   const groups: SettingsGroup[] = [
     {
@@ -45,7 +47,7 @@ export function visibleSettingsGroups(state: {
     },
   ];
   if (state.signedIn && state.hasOrg) groups.push({ key: "org", sections: ["org", "org-people"] });
-  if (state.signedIn && state.hasTeam) {
+  if (state.localSpace || (state.signedIn && state.hasTeam)) {
     groups.push({ key: "space", sections: ["space-members", "space"] });
   }
   groups.push({ key: "device", sections: ["device"] });
