@@ -319,6 +319,18 @@
           "markdownDescription": "Denies the get_metrics command without any pre-configured scope."
         },
         {
+          "description": "Enables the open_auth_session command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-open-auth-session",
+          "markdownDescription": "Enables the open_auth_session command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the open_auth_session command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-open-auth-session",
+          "markdownDescription": "Denies the open_auth_session command without any pre-configured scope."
+        },
+        {
           "description": "Enables the open_composer command without any pre-configured scope.",
           "type": "string",
           "const": "allow-open-composer",
@@ -343,10 +355,10 @@
           "markdownDescription": "Denies the set_state command without any pre-configured scope."
         },
         {
-          "description": "Default permissions for the native iOS UITabBar plugin\n#### This default permission set includes:\n\n- `allow-set-state`\n- `allow-get-metrics`\n- `allow-get-capabilities`\n- `allow-open-composer`",
+          "description": "Default permissions for the native iOS UITabBar plugin\n#### This default permission set includes:\n\n- `allow-set-state`\n- `allow-get-metrics`\n- `allow-get-capabilities`\n- `allow-open-composer`\n- `allow-open-auth-session`",
           "type": "string",
           "const": "default",
-          "markdownDescription": "Default permissions for the native iOS UITabBar plugin\n#### This default permission set includes:\n\n- `allow-set-state`\n- `allow-get-metrics`\n- `allow-get-capabilities`\n- `allow-open-composer`"
+          "markdownDescription": "Default permissions for the native iOS UITabBar plugin\n#### This default permission set includes:\n\n- `allow-set-state`\n- `allow-get-metrics`\n- `allow-get-capabilities`\n- `allow-open-composer`\n- `allow-open-auth-session`"
         }
       ]
     }

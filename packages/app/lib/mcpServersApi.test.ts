@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  findMcpCallback,
   importMcpJson,
   joinCommandLine,
   mcpErrorText,
@@ -84,3 +85,18 @@ describe("display helpers", () => {
     expect(mcpErrorText(new Error("404: "), true)).toBe("升级 Hub 后才能在这里管理 MCP 服务");
   });
 });
+
+describe("findMcpCallback", () => {
+  it("finds the sign-in's callback on its port in copied text", () => {
+    const url = "http://localhost:60557/callback?code=abc&state=s1&iss=https%3A%2F%2Fapp.zalify.com%2Fapi%2Fauth";
+    expect(findMcpCallback(url, 60557)).toBe(url);
+    expect(findMcpCallback(`地址：${url} 复制好了`, 60557)).toBe(url);
+    expect(findMcpCallback("http://127.0.0.1:60557/callback?error=access_denied&state=s1", 60557)).toBe(
+      "http://127.0.0.1:60557/callback?error=access_denied&state=s1",
+    );
+    expect(findMcpCallback(url, 60558)).toBeNull();
+    expect(findMcpCallback("http://localhost:60557/callback?state=s1", 60557)).toBeNull();
+    expect(findMcpCallback("https://example.com/callback?code=abc", 60557)).toBeNull();
+  });
+});
+

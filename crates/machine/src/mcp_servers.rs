@@ -27,7 +27,18 @@ const CHECK_TIMEOUT: Duration = Duration::from_secs(60);
 
 pub async fn run(op: McpServersOp) -> Result<McpServersSnapshot, String> {
     let mut checked = false;
+    let mut login = None;
+    let mut signed_in = None;
     match op {
+        McpServersOp::LoginStart { agent, name } => {
+            login = Some(crate::mcp_login::start(agent, &name).await?);
+        }
+        McpServersOp::LoginFinish {
+            login_id,
+            callback_url,
+        } => {
+            signed_in = Some(crate::mcp_login::finish(&login_id, &callback_url).await?);
+        }
         McpServersOp::List => {}
         McpServersOp::Check => checked = true,
         McpServersOp::Add {
@@ -73,9 +84,16 @@ pub async fn run(op: McpServersOp) -> Result<McpServersSnapshot, String> {
             Err(error) => claude.error = Some(error),
         }
     }
+    if let Some(name) = signed_in {
+        if let Some(server) = claude.servers.iter_mut().find(|s| s.name == name) {
+            server.health = Some(McpServerHealth::Connected);
+            server.detail = None;
+        }
+    }
     Ok(McpServersSnapshot {
         agents: vec![claude, codex_servers()],
         checked,
+        login,
     })
 }
 

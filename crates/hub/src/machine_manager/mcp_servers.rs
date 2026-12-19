@@ -1,7 +1,9 @@
 //! A machine's coding agents' own MCP servers (`HubToMachine::McpServers`): the node
 //! reads and edits their config files; the hub only passes the request on.
 
-use offdesk_protocol::{HubToMachine, McpServersOp, McpServersSnapshot, MCP_SERVERS_CAPABILITY};
+use offdesk_protocol::{
+    HubToMachine, McpServersOp, McpServersSnapshot, MCP_LOGIN_CAPABILITY, MCP_SERVERS_CAPABILITY,
+};
 
 use super::{MachineManager, PendingResult};
 
@@ -32,9 +34,20 @@ impl MachineManager {
                 "Update Offdesk on that machine to manage its MCP servers here",
             ));
         }
-        // Checking starts every server; adding runs the agent's CLI
+        let login = matches!(
+            op,
+            McpServersOp::LoginStart { .. } | McpServersOp::LoginFinish { .. }
+        );
+        if login && !self.machine_supports(machine_id, MCP_LOGIN_CAPABILITY).await {
+            return Err(McpServersError::Unavailable(
+                "Update Offdesk on that machine to sign in to MCP servers from here",
+            ));
+        }
+        // Checking starts every server; adding runs the agent's CLI; signing in waits
+        // for the CLI to print its page, or to trade the code for tokens
         let wait = match op {
             McpServersOp::List => 15,
+            McpServersOp::LoginStart { .. } | McpServersOp::LoginFinish { .. } => 60,
             _ => 75,
         };
         let request_id = uuid::Uuid::new_v4().to_string();

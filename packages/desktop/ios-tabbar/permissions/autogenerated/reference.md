@@ -8,6 +8,7 @@ Default permissions for the native iOS UITabBar plugin
 - `allow-get-metrics`
 - `allow-get-capabilities`
 - `allow-open-composer`
+- `allow-open-auth-session`
 
 ## Permission Table
 
@@ -66,6 +67,32 @@ Enables the get_metrics command without any pre-configured scope.
 <td>
 
 Denies the get_metrics command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`offdesk-ios-tabbar:allow-open-auth-session`
+
+</td>
+<td>
+
+Enables the open_auth_session command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`offdesk-ios-tabbar:deny-open-auth-session`
+
+</td>
+<td>
+
+Denies the open_auth_session command without any pre-configured scope.
 
 </td>
 </tr>

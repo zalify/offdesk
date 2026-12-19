@@ -32,6 +32,7 @@
     "allow-secure-pair",
     "allow-secure-forget",
     "allow-secure-request",
+    "allow-mcp-login-relay",
     "allow-secure-socket-open",
     "allow-secure-socket-send",
     "allow-secure-socket-close",

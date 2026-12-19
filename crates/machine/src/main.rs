@@ -15,6 +15,7 @@ mod fs_zip;
 mod hub_conn;
 mod keep_awake;
 mod local_sessions;
+mod mcp_login;
 mod mcp_servers;
 mod model_usage;
 mod osc_title;

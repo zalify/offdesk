@@ -11,6 +11,8 @@ mod hub_url;
 mod bundle_name;
 mod downloads;
 mod file_preview;
+// Catches an MCP sign-in's callback for another machine (desktop and phones).
+mod mcp_relay;
 mod native_term;
 // Asked by the phone's setup screen before it opens a hub.
 #[cfg(any(mobile, test))]
@@ -114,7 +116,8 @@ pub fn run() {
             native_term::native_term_scroll,
             native_term::native_term_snap_bottom,
             native_term::native_term_plain_lines,
-            native_term::native_term_close
+            native_term::native_term_close,
+            mcp_relay::mcp_login_relay
         ]);
 
     builder
@@ -205,7 +208,8 @@ fn configure_desktop<R: tauri::Runtime>(builder: tauri::Builder<R>) -> tauri::Bu
             native_term::native_term_scroll,
             native_term::native_term_snap_bottom,
             native_term::native_term_plain_lines,
-            native_term::native_term_close
+            native_term::native_term_close,
+            mcp_relay::mcp_login_relay
         ])
         .plugin(
             tauri_plugin_global_shortcut::Builder::new()

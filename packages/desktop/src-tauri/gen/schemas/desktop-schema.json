@@ -633,6 +633,12 @@
           "markdownDescription": "Enables the hub_uninstall command without any pre-configured scope."
         },
         {
+          "description": "Enables the mcp_login_relay command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-mcp-login-relay",
+          "markdownDescription": "Enables the mcp_login_relay command without any pre-configured scope."
+        },
+        {
           "description": "Enables the mobile_hub_url command without any pre-configured scope.",
           "type": "string",
           "const": "allow-mobile-hub-url",
@@ -913,6 +919,12 @@
           "type": "string",
           "const": "deny-hub-uninstall",
           "markdownDescription": "Denies the hub_uninstall command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the mcp_login_relay command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-mcp-login-relay",
+          "markdownDescription": "Denies the mcp_login_relay command without any pre-configured scope."
         },
         {
           "description": "Denies the mobile_hub_url command without any pre-configured scope.",
