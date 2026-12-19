@@ -119,30 +119,6 @@ export function PrecisionLiveChatHeader({
           }
         >
           <div className="flex min-w-0 flex-1 items-center gap-2.5">
-            {activeThread && onSwitchThreadRuntime ? (
-              <Button
-                variant="outline"
-                size="sm"
-                data-testid="precision-header-switch-runtime-btn"
-                onClick={() => onSwitchThreadRuntime(activeThread)}
-                style={{ WebkitAppRegion: "no-drag" } as React.CSSProperties}
-                title={
-                  isZh
-                    ? "临时切换当前对话引擎（不修改智能体默认引擎）"
-                    : "Temporarily switch runtime for this chat"
-                }
-              >
-                <ArrowLeftRight size={13} strokeWidth={1.8} />
-                <span>
-                  {activeThread.agentKind && activeThread.agentKind !== "terminal"
-                    ? formatRuntimeDisplayName(activeThread.agentKind)
-                    : isZh
-                      ? "切引擎"
-                      : "Switch"}
-                </span>
-              </Button>
-            ) : null}
-
             {activeAgent ? (
               <>
                 <AgentAvatarBadge agent={activeAgent} size="sm" />
