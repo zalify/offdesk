@@ -111,21 +111,16 @@ export function isBotAskAlreadyClosedError(err: unknown): boolean {
 }
 
 /**
- * Selects open `offdesk ask` cards relevant to the active chat thread (matched
- * by `terminal_id` or owning `bot_id`), sorted oldest-first.
+ * Selects open `offdesk ask` cards raised from the active chat thread, sorted
+ * oldest-first. An ask belongs to the terminal that ran `offdesk ask`, so a Bot
+ * with several conversations only shows each ask in the one that asked it.
  */
 export function filterOpenBotAsksForThread(
   asks: readonly BotAskInfo[],
   threadId: string | null | undefined,
-  botId?: string | null,
 ): BotAskInfo[] {
-  if (!threadId && !botId) return [];
+  if (!threadId) return [];
   return asks
-    .filter((ask) => {
-      if (ask.status !== "open") return false;
-      if (threadId && ask.terminal_id === threadId) return true;
-      if (botId && ask.bot_id === botId) return true;
-      return false;
-    })
+    .filter((ask) => ask.status === "open" && ask.terminal_id === threadId)
     .sort((a, b) => a.created_at - b.created_at);
 }

@@ -2166,7 +2166,6 @@ export function PrecisionLiveBridge({
                 openBotAsks={filterOpenBotAsksForThread(
                   hubBotAsks,
                   activeThread?.id,
-                  activeAgent?.id,
                 )}
                 answeringBotAskId={answeringBotAskId}
                 botAskError={botAskError}

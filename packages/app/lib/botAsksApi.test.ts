@@ -35,21 +35,26 @@ function makeAsk(overrides: Partial<BotAskInfo> & Pick<BotAskInfo, "id">): BotAs
 }
 
 describe("filterOpenBotAsksForThread", () => {
-  it("matches open asks by terminal_id or owning bot_id and excludes closed asks", () => {
+  it("matches open asks raised from this thread only, oldest first", () => {
     const asks: BotAskInfo[] = [
       makeAsk({ id: "a-late", terminal_id: "term-1", created_at: 2000 }),
-      makeAsk({ id: "a-early", terminal_id: "term-other", bot_id: "bot-1", created_at: 1000 }),
+      makeAsk({ id: "a-early", terminal_id: "term-1", created_at: 1000 }),
       makeAsk({ id: "a-closed", terminal_id: "term-1", status: "answered", created_at: 500 }),
       makeAsk({ id: "a-other-bot", terminal_id: "term-2", bot_id: "bot-2", created_at: 800 }),
     ];
 
     expect(
-      filterOpenBotAsksForThread(asks, "term-1", "bot-1").map((a) => a.id),
+      filterOpenBotAsksForThread(asks, "term-1").map((a) => a.id),
     ).toEqual(["a-early", "a-late"]);
+    expect(filterOpenBotAsksForThread(asks, null)).toEqual([]);
+  });
 
-    expect(
-      filterOpenBotAsksForThread(asks, "term-1", null).map((a) => a.id),
-    ).toEqual(["a-late"]);
+  it("does not show a Bot's ask in its other conversations", () => {
+    const asks: BotAskInfo[] = [
+      makeAsk({ id: "a-elsewhere", terminal_id: "term-other", bot_id: "bot-1" }),
+    ];
+
+    expect(filterOpenBotAsksForThread(asks, "term-1")).toEqual([]);
   });
 });
 
