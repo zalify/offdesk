@@ -74,6 +74,16 @@ describe("deriveUnifiedSpaces & deriveActiveOrgName", () => {
     });
   });
 
+  it("names a linked Space after its Cloud team, so a rename on Cloud shows everywhere", () => {
+    const team = CLOUD_LISTS.find((l) => l.kind === "team")!;
+    const linked = deriveUnifiedSpaces(
+      [{ ...HUB_SPACES[1]!, name: "旧名字", cloud_list_id: team.id }],
+      [team],
+    );
+    expect(linked).toHaveLength(1);
+    expect(linked[0]).toMatchObject({ name: team.name, localSpaceId: "sp-lab", cloudListId: team.id });
+  });
+
   it("derives Org name from the Cloud Org, then the Hub's name, then localized default", () => {
     expect(
       deriveActiveOrgName({

@@ -45,4 +45,9 @@ describe("settings sections", () => {
       "space-invites",
     );
   });
+  it("shows a Space only on this computer without Cloud", () => {
+    expect(
+      visibleSettingsGroups({ signedIn: false, hasOrg: false, hasTeam: false, localSpace: true }).map((g) => g.key),
+    ).toEqual(["account", "space", "device"]);
+  });
 });

@@ -51,6 +51,11 @@ import {
 } from "@/lib/cloudInvitations";
 import type { CloudMyInvitation } from "@/lib/cloudClient";
 import { cn } from "@/lib/cn";
+import {
+  PrecisionLocalSpaceMembers,
+  PrecisionLocalSpaceSettings,
+  type LocalSpaceInfo,
+} from "@/components/PrecisionLocalSpaceSettings.web";
 import { useOdkUiStore, type SettingsSection } from "@/lib/odkUiStore";
 import {
   settingsSectionForCloudPath,
@@ -66,6 +71,12 @@ export interface PrecisionSettingsViewProps {
   cloudWorkspace?: CloudWorkspaceState;
   /** The Cloud team of the Space that is open, to start the Space pages on it. */
   activeCloudTeamId?: string | null;
+  /** The open Space when it is only on this computer: the Space pages manage it locally. */
+  localSpace?: LocalSpaceInfo | null;
+  onRenameLocalSpace?: (spaceId: string, name: string) => Promise<void>;
+  onDeleteLocalSpace?: (spaceId: string) => Promise<void>;
+  /** Creates the Cloud team for the local Space and links it (first invitation). */
+  onLinkLocalSpace?: (spaceId: string) => Promise<{ id: string }>;
   /** Right of the title (the Hub's host). */
   headerDetail?: ReactNode;
 }
@@ -96,6 +107,10 @@ export function PrecisionSettingsView({
   cloudConnectPanel,
   cloudWorkspace,
   activeCloudTeamId,
+  localSpace,
+  onRenameLocalSpace,
+  onDeleteLocalSpace,
+  onLinkLocalSpace,
   headerDetail,
 }: PrecisionSettingsViewProps) {
   const section = useOdkUiStore((s) => s.settingsSection);
@@ -190,6 +205,7 @@ export function PrecisionSettingsView({
     hasOrg: Boolean(org),
     hasTeam: Boolean(team),
     invitations: invitations.length,
+    localSpace: Boolean(localSpace),
   });
   const visible = new Set(groups.flatMap((g) => g.sections));
   // Wide: a page is always open; a section that can't show falls back to the device
@@ -261,6 +277,37 @@ export function PrecisionSettingsView({
             ))
           )}
         </div>
+      );
+    }
+    if (localSpace && (key === "space" || key === "space-members")) {
+      return key === "space" ? (
+        <PrecisionLocalSpaceSettings
+          key={localSpace.id}
+          isZh={isZh}
+          space={localSpace}
+          onRename={async (name) => {
+            await onRenameLocalSpace?.(localSpace.id, name);
+          }}
+          onDelete={async () => {
+            await onDeleteLocalSpace?.(localSpace.id);
+            setSection(null);
+          }}
+        />
+      ) : (
+        <PrecisionLocalSpaceMembers
+          key={localSpace.id}
+          isZh={isZh}
+          space={localSpace}
+          signedIn={signedIn}
+          onSignIn={() => setSection("account")}
+          onInvite={async (email, role) => {
+            if (!onLinkLocalSpace) throw new Error("Offdesk Cloud is not available");
+            const linked = await onLinkLocalSpace(localSpace.id);
+            await client.inviteToTeam(linked.id, email, role);
+            setPickedTeamId(linked.id);
+            await onWorkspaceChanged();
+          }}
+        />
       );
     }
     if (!me) {
@@ -384,12 +431,20 @@ export function PrecisionSettingsView({
             <span className="text-[11.5px] font-medium text-foreground-muted">
               {group.key === "org" && org
                 ? org.name
-                : group.key === "space" && team && !teamPicker
-                  ? team.name
+                : group.key === "space" && localSpace
+                  ? localSpace.name
+                  : group.key === "space" && team && !teamPicker
+                    ? team.name
                   : GROUP_LABELS[group.key][isZh ? 0 : 1]}
             </span>
           </div>
-          {group.key === "space" && teamPicker ? (
+          {group.key === "space" && localSpace ? (
+            <div className="px-2.5 pb-1">
+              <Badge variant="outline" size="sm">
+                {isZh ? "仅本机" : "This computer only"}
+              </Badge>
+            </div>
+          ) : group.key === "space" && teamPicker ? (
             <div className="px-1.5 pb-1">{teamPicker}</div>
           ) : null}
           {group.sections.map((key) => (

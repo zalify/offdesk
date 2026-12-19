@@ -388,7 +388,7 @@ export interface PrecisionDesktopShellProps {
   /** Move an AI Member (Bot) to another Hub Space (null = Default Space). */
   onMoveAgentToSpace?: (agentId: string, spaceId: string | null) => Promise<void>;
   cloudSignedIn?: boolean;
-  onPromoteSpaceToCloud?: (space: UnifiedSpace) => Promise<void>;
+  onPromoteSpaceToCloud?: (space: UnifiedSpace) => Promise<unknown>;
   cloudTeamMembers?: readonly CloudTeamMember[];
   /** Called when the user selects an AI Member to open its direct chat. */
   onSelectAgent?: (agent: PrecisionAgentMember) => void;

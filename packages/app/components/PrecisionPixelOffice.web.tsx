@@ -269,7 +269,7 @@ export interface PrecisionPixelOfficeProps {
   onCreateSpace?: (input: { name: string; color?: string }) => Promise<SpaceInfo | void>;
   onMoveAgentToSpace?: (agentId: string, spaceId: string | null) => Promise<void>;
   cloudSignedIn?: boolean;
-  onPromoteSpaceToCloud?: (space: UnifiedSpace) => Promise<void>;
+  onPromoteSpaceToCloud?: (space: UnifiedSpace) => Promise<unknown>;
   cloudTeamMembers?: readonly CloudTeamMember[];
   /** Controlled selected agent ID (kept in sync with Desktop/Foldable shell). */
   selectedAgentId?: string | null;
