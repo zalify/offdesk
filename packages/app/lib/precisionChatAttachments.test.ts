@@ -1,7 +1,10 @@
 import { describe, expect, it } from "vitest";
 
 import {
+  MAX_PROMPT_CHARS,
   extractAllAttachments,
+  isTooLongForPrompt,
+  longTextAsFile,
   isImageAttachmentPath,
   sentAttachmentName,
   sentAttachmentPreviewItems,
@@ -25,5 +28,22 @@ describe("sent attachments", () => {
     expect(sentAttachmentPreviewItems(paths)).toMatchObject([
       { id: path, url: path, name: "Screenshot_2026-12-19-22-07.jpg" },
     ]);
+  });
+});
+
+describe("messages too long to paste", () => {
+  it("counts characters like the Hub, after trimming", () => {
+    expect(isTooLongForPrompt("长".repeat(MAX_PROMPT_CHARS))).toBe(false);
+    expect(isTooLongForPrompt(`  ${"x".repeat(MAX_PROMPT_CHARS)}\n\n`)).toBe(false);
+    expect(isTooLongForPrompt("x".repeat(MAX_PROMPT_CHARS + 1))).toBe(true);
+    // An emoji is two UTF-16 units but one character
+    expect(isTooLongForPrompt("😀".repeat(MAX_PROMPT_CHARS))).toBe(false);
+  });
+
+  it("turns long text into a Markdown attachment", async () => {
+    const file = longTextAsFile("a\nb", new Date("2026-12-20T01:29:00Z"));
+    expect(file.name).toBe("pasted-text-202612200129.md");
+    expect(file.type).toBe("text/markdown");
+    expect(await file.text()).toBe("a\nb");
   });
 });

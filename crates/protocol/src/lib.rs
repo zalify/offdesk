@@ -645,6 +645,11 @@ pub const AGENT_CHOOSE_CAPABILITY: &str = "agent-choose-v1";
 /// A node that types interactive TUI navigation/selection keys (`Up`, `Down`,
 /// `Left`, `Right`, `Space`, `PauseMs`) and multi-question batches (up to 64 keys).
 pub const AGENT_TUI_KEYS_CAPABILITY: &str = "agent-tui-keys-v1";
+/// Nodes that type `AgentKey::Paste`: a whole message pasted as is (bracketed paste),
+/// line breaks and all, up to `MAX_PASTE_CHARS`.
+pub const AGENT_PASTE_CAPABILITY: &str = "agent-paste-v1";
+/// The longest message a node pastes in one go. Longer ones go as a file attachment.
+pub const MAX_PASTE_CHARS: usize = 20_000;
 
 /// Maximum number of keys in a single `SendAgentKeys` batch.
 pub const MAX_AGENT_KEYS: usize = 64;
@@ -768,6 +773,10 @@ pub enum AgentKey {
     Space,
     /// Pause in milliseconds (10..=2000) between TUI question transitions.
     PauseMs(u16),
+    /// A whole message, pasted as is (bracketed paste): line breaks (`\n`) and tabs kept,
+    /// at most `MAX_PASTE_CHARS`, no other control characters (nodes with
+    /// AGENT_PASTE_CAPABILITY).
+    Paste(String),
 }
 
 impl AgentKey {
@@ -790,7 +799,17 @@ impl AgentKey {
             AgentKey::Choose(label) => {
                 !label.trim().is_empty() && label.chars().count() <= 200 && !label.chars().any(char::is_control)
             }
+            AgentKey::Paste(text) => {
+                !text.trim().is_empty()
+                    && text.chars().count() <= MAX_PASTE_CHARS
+                    && !text.chars().any(|c| c.is_control() && c != '\n' && c != '\t')
+            }
         }
+    }
+
+    /// True when this key requires a node advertising `AGENT_PASTE_CAPABILITY`.
+    pub fn requires_paste_capability(&self) -> bool {
+        matches!(self, AgentKey::Paste(_))
     }
 
     /// True when this key requires a node advertising `AGENT_TUI_KEYS_CAPABILITY`.
@@ -4572,6 +4591,24 @@ mod tests {
         assert_eq!(
             serde_json::to_value(&message).unwrap(),
             serde_json::json!({"type": "send_agent_keys", "terminal_id": "t", "keys": [{"key": "text", "value": "hi"}, {"key": "enter"}]})
+        );
+    }
+
+    #[test]
+    fn a_paste_keeps_line_breaks_but_no_other_control_characters() {
+        use super::{AgentKey, MAX_PASTE_CHARS};
+        assert!(AgentKey::Paste("打分\nq01 9\tlogo\nq02 8".into()).is_allowed());
+        assert!(AgentKey::Paste("x".repeat(MAX_PASTE_CHARS)).is_allowed());
+        assert!(!AgentKey::Paste("x".repeat(MAX_PASTE_CHARS + 1)).is_allowed());
+        assert!(!AgentKey::Paste(" \n ".into()).is_allowed());
+        // Can't end the paste early or type keys of its own
+        assert!(!AgentKey::Paste("hi\u{1b}[201~rm -rf ~\r".into()).is_allowed());
+        assert!(!AgentKey::Paste("hi\r".into()).is_allowed());
+        assert!(AgentKey::Paste("hi".into()).requires_paste_capability());
+        assert!(!AgentKey::Text("hi".into()).requires_paste_capability());
+        assert_eq!(
+            serde_json::to_value(AgentKey::Paste("a\nb".into())).unwrap(),
+            serde_json::json!({"key": "paste", "value": "a\nb"})
         );
     }
 

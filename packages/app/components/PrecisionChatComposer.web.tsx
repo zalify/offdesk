@@ -69,6 +69,9 @@ import {
 } from "@/lib/iosComposer";
 import {
   composeMessageWithAttachments,
+  isTooLongForPrompt,
+  longTextAsFile,
+  MAX_PROMPT_CHARS,
   formatAttachmentSize,
   getPersistedAttachmentsSnapshot,
   MAX_ATTACHMENT_BYTES,
@@ -699,6 +702,21 @@ export function PrecisionChatComposer({
     ],
   );
 
+  // Text too long for the agent to take as a message goes as a Markdown attachment
+  const attachLongText = useCallback(
+    (text: string) => {
+      const file = longTextAsFile(text);
+      addFiles([file]);
+      onAttachNoticeChange(
+        isZh
+          ? `内容超过 ${MAX_PROMPT_CHARS.toLocaleString()} 字，已转成附件 ${file.name}`
+          : `Over ${MAX_PROMPT_CHARS.toLocaleString()} characters: attached as ${file.name}`,
+      );
+    },
+    [addFiles, isZh, onAttachNoticeChange],
+  );
+
+
   const removeAttachment = useCallback(
     (id: string) => {
       const entry = uploadMapRef.current.get(id);
@@ -841,6 +859,12 @@ export function PrecisionChatComposer({
       void onDispatchToAgent(leadingDispatch.agent, dispatchBody);
       return;
     }
+    if (isTooLongForPrompt(composerValue)) {
+      // Typed or edited past the limit: attach it, the person sends once it's uploaded
+      attachLongText(composerValue);
+      onComposerChange("");
+      return;
+    }
     const finalText = composeMessageWithAttachments(
       composerValue,
       doneAttachments,
@@ -965,9 +989,15 @@ export function PrecisionChatComposer({
       if (pastedImages.length > 0) {
         e.preventDefault();
         addFiles(pastedImages);
+        return;
+      }
+      const pastedText = e.clipboardData?.getData("text/plain") ?? "";
+      if (isTooLongForPrompt(pastedText)) {
+        e.preventDefault();
+        attachLongText(pastedText);
       }
     },
-    [addFiles],
+    [addFiles, attachLongText],
   );
 
   const targetLabel = displayRef?.trim() || "";
