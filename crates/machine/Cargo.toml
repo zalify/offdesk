@@ -35,6 +35,7 @@ mime_guess = "2"
 sha2.workspace = true
 hex.workspace = true
 toml = "0.8"
+toml_edit = "0.22"
 zip = { version = "8.6.0", default-features = false, features = ["deflate"] }
 trash = "5"
 

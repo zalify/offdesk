@@ -231,6 +231,23 @@ async function setupApiMocks(page: Page) {
     }
     if (p === "/api/version") return json({ version: "0.50.4", commit: "layout-guard" });
     if (p === "/api/machines/versions") return json([]);
+    if (p.endsWith("/mcp-servers")) {
+      return json({
+        checked: true,
+        agents: [
+          {
+            agent: "claude",
+            installed: true,
+            servers: [
+              { name: "pencil", transport: "stdio", command: "/Users/dev/.pencil/mcp/out/mcp-server-darwin-arm64", args: ["--app", "visual_studio_code"], env_keys: ["PENCIL_TOKEN"], enabled: true, health: "connected" },
+              { name: "offdesk", transport: "http", url: "https://offdesk.so/api/mcp", enabled: true, health: "failed", detail: "Protected resource https://app.offdesk.so/api/mcp does not match expected https://offdesk.so (or origin)" },
+              { name: "mogiu-staff", transport: "http", url: "https://api.mogiu.com/api/v1/backoffice/mcp", header_keys: ["Authorization"], enabled: true, health: "needs_auth" },
+            ],
+          },
+          { agent: "codex", installed: true, servers: [{ name: "pencil", transport: "stdio", command: "pencil", enabled: false }] },
+        ],
+      });
+    }
     if (p.includes("/usage") || p.includes("/models") || p.includes("/agents")) return json([]);
     if (p.includes("/fs/read")) {
       const md =
@@ -597,6 +614,26 @@ test.describe("3-Viewport Touch & Desktop Layout Guard", () => {
       if (process.env.LAYOUT_SHOTS) {
         await page.screenshot({ path: path.join(process.env.LAYOUT_SHOTS, "foldable-settings.png") });
       }
+    }
+    // MCP 服务: rows with long commands, health badges and an error detail
+    const settingsBack = page.locator('[data-testid="precision-settings-back"]').first();
+    if (await settingsBack.isVisible().catch(() => false)) await settingsBack.click();
+    const settingsMcp = page.locator('[data-testid="precision-settings-nav-mcp-servers"]').first();
+    if (await settingsMcp.isVisible().catch(() => false)) {
+      await settingsMcp.click();
+      await page.waitForTimeout(400);
+      allFindings.push(...(await auditLayout(page, "foldable/settings-mcp-servers")));
+      if (process.env.LAYOUT_SHOTS) {
+        await page.screenshot({ path: path.join(process.env.LAYOUT_SHOTS, "foldable-settings-mcp.png") });
+      }
+      await page.locator('[data-testid="precision-mcp-add"]').first().click();
+      await page.waitForTimeout(400);
+      allFindings.push(...(await auditLayout(page, "foldable/settings-mcp-add")));
+      if (process.env.LAYOUT_SHOTS) {
+        await page.screenshot({ path: path.join(process.env.LAYOUT_SHOTS, "foldable-settings-mcp-add.png") });
+      }
+      await page.keyboard.press("Escape");
+      await page.waitForTimeout(300);
     }
 
     // Canvas view and its floating controls

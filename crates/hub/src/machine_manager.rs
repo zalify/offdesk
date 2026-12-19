@@ -5,6 +5,8 @@ use std::time::{Duration, Instant};
 use crate::agent_browser_stream::{Frame, NodeAction, Params, Streams, ViewerMsg};
 
 mod agent_runs;
+mod mcp_servers;
+pub use mcp_servers::McpServersError;
 mod bot_hibernation;
 pub use agent_runs::{AnswerError, StartError, START_TIMEOUT};
 pub use bot_hibernation::{
@@ -136,6 +138,7 @@ pub enum PendingResult {
     },
     AgentTranscript(offdesk_protocol::AgentConversation),
     LocalSessions(Vec<offdesk_protocol::LocalSession>),
+    McpServers(offdesk_protocol::McpServersSnapshot),
     ForegroundProcessResult {
         has_foreground_process: bool,
         process_name: Option<String>,
@@ -3592,6 +3595,19 @@ impl MachineManager {
                 }
             }
             MachineToHub::LocalSessionsError { request_id, error } => {
+                if let Some(tx) = self.pending.lock().await.remove(&request_id) {
+                    let _ = tx.send(Err(error));
+                }
+            }
+            MachineToHub::McpServersResult {
+                request_id,
+                snapshot,
+            } => {
+                if let Some(tx) = self.pending.lock().await.remove(&request_id) {
+                    let _ = tx.send(Ok(PendingResult::McpServers(snapshot)));
+                }
+            }
+            MachineToHub::McpServersError { request_id, error } => {
                 if let Some(tx) = self.pending.lock().await.remove(&request_id) {
                     let _ = tx.send(Err(error));
                 }

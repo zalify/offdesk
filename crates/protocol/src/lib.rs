@@ -1828,6 +1828,163 @@ pub struct LocalAgentReport {
     pub signal: AgentSignal,
 }
 
+/// The node lists and edits its coding agents' own MCP servers
+/// (`HubToMachine::McpServers`): Claude Code's user scope and Codex's config.toml.
+pub const MCP_SERVERS_CAPABILITY: &str = "mcp-servers-v1";
+
+/// How an MCP server is reached.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum McpTransport {
+    Stdio,
+    Http,
+    Sse,
+}
+
+/// An MCP server to add to an agent's own config, as the person typed it.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct McpServerSpec {
+    pub transport: McpTransport,
+    /// The command to start (stdio).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub command: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub args: Vec<String>,
+    /// Environment of the command (stdio).
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub env: std::collections::BTreeMap<String, String>,
+    /// The server's address (http, sse).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
+    /// Request headers (http, sse), e.g. Authorization.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub headers: std::collections::BTreeMap<String, String>,
+}
+
+/// Longest MCP server name; it becomes part of the agent's tool names.
+pub const MCP_SERVER_NAME_MAX: usize = 64;
+
+/// An MCP server's name: letters, digits, - and _ (what both agents accept).
+pub fn is_mcp_server_name(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= MCP_SERVER_NAME_MAX
+        && name
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+}
+
+impl McpServerSpec {
+    /// Refuses what an agent couldn't start: no command for stdio, no http(s) address
+    /// otherwise, odd environment or header names, SSE for Codex (it only speaks HTTP).
+    pub fn validate(&self, agent: RunAgent) -> Result<(), &'static str> {
+        let word = |k: &str| {
+            !k.is_empty()
+                && k.len() <= 128
+                && k.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+        };
+        match self.transport {
+            McpTransport::Stdio => {
+                if self.command.as_deref().is_none_or(|c| c.trim().is_empty()) {
+                    return Err("A stdio server needs a command");
+                }
+                if !self.env.keys().all(|k| word(k)) {
+                    return Err("An environment variable's name is letters, digits, - and _");
+                }
+            }
+            McpTransport::Http | McpTransport::Sse => {
+                let url = self.url.as_deref().unwrap_or("").trim();
+                if !(url.starts_with("https://") || url.starts_with("http://")) {
+                    return Err("The server's address starts with https:// or http://");
+                }
+                if !self.headers.keys().all(|k| word(k)) {
+                    return Err("A header's name is letters, digits, - and _");
+                }
+                if self.transport == McpTransport::Sse && agent == RunAgent::Codex {
+                    return Err("Codex only connects to HTTP servers, not SSE");
+                }
+            }
+        }
+        if !matches!(agent, RunAgent::Claude | RunAgent::Codex) {
+            return Err("Only Claude Code and Codex servers can be managed here");
+        }
+        Ok(())
+    }
+}
+
+/// What the app asks the node to do with its agents' MCP servers.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(tag = "op", rename_all = "snake_case")]
+pub enum McpServersOp {
+    /// Read the servers from the agents' config files.
+    List,
+    /// List, and ask Claude Code which of its servers connect (`claude mcp list`).
+    Check,
+    Add {
+        agent: RunAgent,
+        name: String,
+        server: McpServerSpec,
+    },
+    Remove { agent: RunAgent, name: String },
+}
+
+/// Whether a server answered the last check.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum McpServerHealth {
+    Connected,
+    NeedsAuth,
+    Failed,
+    #[serde(other)]
+    Unknown,
+}
+
+/// One server in an agent's config. Environment and header values are never sent:
+/// they're usually keys; only their names are.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct McpServerEntry {
+    pub name: String,
+    pub transport: McpTransport,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub command: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub args: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub env_keys: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub header_keys: Vec<String>,
+    /// Codex can turn a server off in its config; Claude's are always on.
+    pub enabled: bool,
+    /// Set by `Check` (Claude Code only).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub health: Option<McpServerHealth>,
+    /// Why it failed, as the agent put it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
+}
+
+/// One agent's servers on the machine.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct McpAgentServers {
+    pub agent: RunAgent,
+    /// Whether the agent's CLI is on the machine.
+    pub installed: bool,
+    pub servers: Vec<McpServerEntry>,
+    /// The config couldn't be read (the list is then empty).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
+/// The node's answer to `HubToMachine::McpServers`: every agent's servers after the op.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct McpServersSnapshot {
+    pub agents: Vec<McpAgentServers>,
+    /// Whether health was checked this time.
+    #[serde(default)]
+    pub checked: bool,
+}
+
 /// The coding agent of an agent run: a CLI in a terminal (docs/plans/2026-10-14-agent-runs.md).
 /// Distinct from `AgentKind`, which names ACP adapters.
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Hash)]
@@ -2987,6 +3144,13 @@ pub enum HubToMachine {
         since_ms: i64,
         limit: u32,
     },
+    /// List or change the agents' own MCP servers (nodes with MCP_SERVERS_CAPABILITY).
+    /// Answered by `McpServersResult` or `McpServersError`.
+    #[serde(rename = "mcp_servers")]
+    McpServers {
+        request_id: String,
+        op: McpServersOp,
+    },
     /// Read one of those sessions (nodes with LOCAL_SESSIONS_CAPABILITY). Answered by
     /// `AgentTranscriptResult` or `AgentTranscriptError`.
     #[serde(rename = "local_session_transcript")]
@@ -3229,6 +3393,13 @@ pub enum MachineToHub {
     },
     #[serde(rename = "local_sessions_error")]
     LocalSessionsError { request_id: String, error: String },
+    #[serde(rename = "mcp_servers_result")]
+    McpServersResult {
+        request_id: String,
+        snapshot: McpServersSnapshot,
+    },
+    #[serde(rename = "mcp_servers_error")]
+    McpServersError { request_id: String, error: String },
     #[serde(rename = "fs_read_result")]
     FsReadResult {
         request_id: String,

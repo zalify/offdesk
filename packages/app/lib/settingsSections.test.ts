@@ -6,7 +6,7 @@ describe("settings sections", () => {
   it("shows only the sign-in and this device while signed out of Cloud", () => {
     expect(visibleSettingsGroups({ signedIn: false, hasOrg: true, hasTeam: true })).toEqual([
       { key: "account", sections: ["account"] },
-      { key: "device", sections: ["device"] },
+      { key: "device", sections: ["device", "mcp-servers"] },
     ]);
   });
 

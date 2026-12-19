@@ -10,7 +10,8 @@ export type SettingsSection =
   | "org-people"
   | "space"
   | "space-members"
-  | "device";
+  | "device"
+  | "mcp-servers";
 
 export interface SettingsGroup {
   key: "account" | "org" | "space" | "device";
@@ -50,7 +51,7 @@ export function visibleSettingsGroups(state: {
   if (state.localSpace || (state.signedIn && state.hasTeam)) {
     groups.push({ key: "space", sections: ["space-members", "space"] });
   }
-  groups.push({ key: "device", sections: ["device"] });
+  groups.push({ key: "device", sections: ["device", "mcp-servers"] });
   return groups;
 }
 
