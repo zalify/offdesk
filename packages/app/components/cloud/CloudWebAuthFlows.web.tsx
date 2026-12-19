@@ -73,10 +73,9 @@ export function CloudWebOAuthConsentView({
     };
   }, [client, clientId, me]);
 
-  const signInHref =
-    typeof window !== "undefined"
-      ? `/sign-in?next=${encodeURIComponent(window.location.pathname + window.location.search)}`
-      : "/sign-in";
+  // Signed out: sign in with the same signed request, and the server resumes the
+  // authorization after it (back here, or straight to the app).
+  const signInHref = typeof window !== "undefined" ? `/sign-in${window.location.search}` : "/sign-in";
 
   const respond = async (accept: boolean) => {
     setBusy(true);

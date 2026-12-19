@@ -412,6 +412,11 @@ export interface CloudWebClientOptions {
    * can show the same account, org and member pages.
    */
   getToken?: () => string | null | undefined;
+  /**
+   * The page's query string, where an MCP client's OAuth flow carries its signed request
+   * (`/sign-in?…&sig=…`, `/oauth/consent?…`). Defaults to `window.location.search`.
+   */
+  getPageSearch?: () => string;
 }
 
 function normalizeTask(raw: Record<string, unknown>): CloudWebTask {
@@ -535,9 +540,33 @@ function normalizeReviewTask(raw: Record<string, unknown>): CloudNeedsYouItem | 
   };
 }
 
+/**
+ * The signed OAuth authorization request in a page's query, as better-auth's
+ * `oauthProviderClient` sends it back: `sig`, the `ba_param` list and the parameters it
+ * names. Sign-in, sign-up and consent must carry it, or the server can't resume the MCP
+ * client's authorization ("missing oauth query" → invalid_request).
+ */
+export function signedOAuthQuery(search: string): string | undefined {
+  const params = new URLSearchParams(search.startsWith("?") ? search.slice(1) : search);
+  if (!params.has("sig")) return undefined;
+  const names = new Set(params.getAll("ba_param"));
+  if (!names.size) return undefined;
+  const signed = new URLSearchParams();
+  for (const [key, value] of params) {
+    if (key === "sig" || key === "ba_param" || names.has(key)) signed.append(key, value);
+  }
+  return signed.toString();
+}
+
 export function createCloudWebClient(options: CloudWebClientOptions = {}) {
   const apiOrigin = (options.apiOrigin ?? resolveCloudWebApiOrigin()).replace(/\/+$/, "");
   const fetcher = options.fetchImpl ?? globalThis.fetch.bind(globalThis);
+  const pageSearch = () => options.getPageSearch?.() ?? (typeof window !== "undefined" ? window.location?.search ?? "" : "");
+  /** Adds the page's signed OAuth request, when there is one, to a better-auth call. */
+  const withOAuthQuery = <B extends Record<string, unknown>>(body: B): B & { oauth_query?: string } => {
+    const oauthQuery = signedOAuthQuery(pageSearch());
+    return oauthQuery ? { ...body, oauth_query: oauthQuery } : body;
+  };
 
   const buildUrl = (path: string) => {
     const clean = path.startsWith("/") ? path : `/${path}`;
@@ -603,22 +632,22 @@ export function createCloudWebClient(options: CloudWebClientOptions = {}) {
     },
 
     signInEmail: (input: { email: string; password: string; callbackURL?: string }) =>
-      request<{ redirect?: boolean; url?: string; user?: CloudWebUser }>("POST", "/api/auth/sign-in/email", {
+      request<{ redirect?: boolean; url?: string; user?: CloudWebUser }>("POST", "/api/auth/sign-in/email", withOAuthQuery({
         email: input.email,
         password: input.password,
         ...(input.callbackURL ? { callbackURL: input.callbackURL } : {}),
-      }),
+      })),
 
     signUpEmail: (input: { name: string; email: string; password: string; callbackURL?: string }) =>
-      request<{ redirect?: boolean; url?: string; user?: CloudWebUser }>("POST", "/api/auth/sign-up/email", {
+      request<{ redirect?: boolean; url?: string; user?: CloudWebUser }>("POST", "/api/auth/sign-up/email", withOAuthQuery({
         name: input.name,
         email: input.email,
         password: input.password,
         ...(input.callbackURL ? { callbackURL: input.callbackURL } : {}),
-      }),
+      })),
 
     signInSocial: (input: { provider: CloudSocialProvider; callbackURL: string; errorCallbackURL: string }) =>
-      request<{ url?: string; redirect?: boolean }>("POST", "/api/auth/sign-in/social", input),
+      request<{ url?: string; redirect?: boolean }>("POST", "/api/auth/sign-in/social", withOAuthQuery({ ...input })),
 
     signOut: () => request<Record<string, unknown>>("POST", "/api/auth/sign-out", {}),
 
@@ -635,7 +664,7 @@ export function createCloudWebClient(options: CloudWebClientOptions = {}) {
       request<CloudOAuthPublicClient>("GET", `/api/auth/oauth2/public-client?client_id=${encodeURIComponent(clientId)}`),
 
     respondOAuthConsent: (accept: boolean) =>
-      request<{ redirect?: boolean; url?: string; redirectURI?: string }>("POST", "/api/auth/oauth2/consent", { accept }),
+      request<{ redirect?: boolean; url?: string; redirectURI?: string }>("POST", "/api/auth/oauth2/consent", withOAuthQuery({ accept })),
 
     getTeamInvitation: (id: string) =>
       request<CloudTeamInvitation>("GET", `/api/auth/organization/get-invitation?id=${encodeURIComponent(id)}`),
