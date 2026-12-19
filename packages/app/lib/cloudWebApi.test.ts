@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { CloudWebApiError, createCloudWebClient } from "./cloudWebApi";
+import { CloudWebApiError, createCloudWebClient, signedOAuthQuery } from "./cloudWebApi";
 
 describe("createCloudWebClient", () => {
   it("uses credentials: include for cookie sessions and parses /api/me cleanly", async () => {
@@ -61,6 +61,40 @@ describe("createCloudWebClient", () => {
     expect(await client.listTasks("t1")).toHaveLength(1);
     expect(await client.listNeedsYou()).toEqual([]);
     expect(calls[0].method).toBe("POST");
+  });
+
+  it("sends an MCP client's signed OAuth request back from sign-in, sign-up and consent", async () => {
+    const search =
+      "?response_type=code&client_id=https%3A%2F%2Fclaude.ai%2Foauth%2Fclaude-code-client-metadata&redirect_uri=http%3A%2F%2Flocalhost%3A63912%2Fcallback" +
+      "&state=s1&scope=openid+profile&exp=1797708574&ba_iat=1797707974359&ba_param=ba_iat&ba_param=ba_param&ba_param=client_id" +
+      "&ba_param=exp&ba_param=redirect_uri&ba_param=response_type&ba_param=scope&ba_param=state&sig=abc%2Bdef&next=%2Fx";
+    const signed = signedOAuthQuery(search);
+    expect(signed).toBeDefined();
+    const params = new URLSearchParams(signed);
+    expect(params.get("sig")).toBe("abc+def");
+    expect(params.get("client_id")).toBe("https://claude.ai/oauth/claude-code-client-metadata");
+    expect(params.has("next")).toBe(false);
+    expect(signedOAuthQuery("?client_id=x&scope=openid")).toBeUndefined();
+
+    const bodies: Record<string, Record<string, unknown>> = {};
+    const fetchMock = vi.fn<typeof fetch>(async (url, init) => {
+      bodies[new URL(String(url)).pathname] = JSON.parse(String(init?.body ?? "{}"));
+      return new Response(JSON.stringify({ redirect: true, url: "https://offdesk.so/oauth/consent" }), { status: 200 });
+    });
+    const client = createCloudWebClient({ apiOrigin: "https://offdesk.so", fetchImpl: fetchMock, getPageSearch: () => search });
+    await client.respondOAuthConsent(true);
+    await client.signInEmail({ email: "a@b.com", password: "password123" });
+    await client.signUpEmail({ name: "A", email: "a@b.com", password: "password123" });
+    await client.signInSocial({ provider: "google", callbackURL: "/", errorCallbackURL: "/sign-in" });
+    for (const path of ["/api/auth/oauth2/consent", "/api/auth/sign-in/email", "/api/auth/sign-up/email", "/api/auth/sign-in/social"]) {
+      expect(bodies[path]?.oauth_query, path).toBe(signed);
+    }
+    expect(bodies["/api/auth/oauth2/consent"].accept).toBe(true);
+
+    // An ordinary sign-in carries nothing extra
+    const plain = createCloudWebClient({ apiOrigin: "https://offdesk.so", fetchImpl: fetchMock, getPageSearch: () => "?next=%2Ftasks" });
+    await plain.signInEmail({ email: "a@b.com", password: "password123" });
+    expect(bodies["/api/auth/sign-in/email"].oauth_query).toBeUndefined();
   });
 
   it("supports password reset, OAuth consent, team invitations, public docs/canvases, and app-release", async () => {
